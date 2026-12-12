@@ -336,15 +336,61 @@ Nothing is set up on the Pi by hand. `tern-shell` looks in three places:
 | `/storage/network` | one network share | `TERN_MEDIA_MOUNT` at build time |
 
 - `TERN_MEDIA_MOUNT` in `.libreelec/options`: `nfs://host/export/path` or
-  `smb://host/share/path`, letters, digits and `. _ - /` only (no spaces, ports or
-  credentials). `make image` then generates `storage-network.mount`: read-only, NFS or CIFS
-  (as a guest), mounted once connman reports the network online (it waits up to 30 s),
-  wanted by `tern.target` so that `tern-shell` doesn't wait for it. Unset, nothing is
-  generated and `/storage/network` doesn't exist (the program shows the error). The build never prints the value.
-- On the Pi: `systemctl status storage-network.mount`; if the share was not reachable at
-  boot, `systemctl restart storage-network.mount`.
-- The kernel has the NFS (v3, v4.x) and CIFS clients built in; `mount.nfs` and `mount.cifs`
-  are in the image (`NFS_SUPPORT`, `SAMBA_SUPPORT`).
+  `smb://host/share/path`, letters, digits and `. _ - /` only (no spaces, commas, ports or
+  credentials; anything else stops the build). `make image` then generates
+  `storage-network.automount` (wanted by `tern.target`) and `storage-network.mount` (started
+  only by it). Unset, nothing is generated and `/storage/network` doesn't exist (the program
+  shows the error). The build never prints the value. Mount the export's root to see all
+  its folders.
+- **Tern never writes to a network share** (`CLAUDE.md`). The options are fixed in
+  `package.mk`, with no build option, variable or setting that changes them, and the recipe
+  stops the build if they ever lack `ro` or hold `rw`:
+
+  | Option | Why |
+  |---|---|
+  | `ro` | read-only mount and superblock: the kernel refuses every write, create, remove, rename and attribute change with `EROFS` before anything reaches the server; a bind mount or bind remount of it stays read-only (only `mount -o remount,rw` by root, by hand, could change that) |
+  | `nosuid,nodev,noexec` | nothing on the share is set-uid, a device or executable |
+  | `noatime` | no access times (NFS inodes never update them anyway) |
+  | `soft` | a server that stops answering returns an error instead of blocking for ever |
+  | NFS `timeo=50,retrans=1` | sent at 0 and 5 s, `EIO` at 10 s; the TCP connection is also dropped after 10 s unanswered |
+  | NFS `nolock` | locks stay on the box: no lockd or statd, nothing talks to the server's lock manager (the image has no `rpc.statd`; an NFSv3 mount without `nolock` fails) |
+  | NFS `retry=0` | `mount.nfs` tries once per access, not for 2 minutes |
+  | CIFS `guest,nobrl,echo_interval=2` | no credentials; no byte-range locks sent; a silent server is dropped after about 7 s |
+
+  What a client mounted so still sends: NFS lookups, getattr, access, readdir(plus), read,
+  readlink and, for NFSv4, OPEN without create, CLOSE and lease renewals (client state, not
+  files), NFSv3 also MOUNT and UMOUNT to mountd (the server notes the client in its own
+  list); never write, create, remove, rename, setattr or commit. CIFS: negotiate, session,
+  tree connect, create (opening existing files for reading), query, read, close, echo.
+  The server may still update access times on its own disks as it reads, by its own
+  settings.
+  A drop-in in `/storage/.config/system.d/` written by hand as root could still change the
+  options: nothing of Tern's does.
+- **Mounted on first access**, not at boot: the boot and `tern-shell` never wait for the
+  server, and every access while it isn't mounted tries again (no start limit). No wait for
+  the network either. While the server is down:
+
+  | Case | What the program sees |
+  |---|---|
+  | not mounted yet (down at boot, or unmounted after 10 minutes unused) | opening `/storage/network` triggers the mount; it fails at once if the host refuses or is unreachable, after at most 10 s (`TimeoutSec`) if it is silent: `ENODEV` ("No such device") |
+  | mounted, server gone | each call that needs the server fails with `EIO` after 10 s (NFSv3, and NFSv4 once the TCP connection drops; CIFS after about 7 s, then up to 10 s more per call while it reconnects) |
+  | mounted, NFSv4, host up but its NFS server hung | no timeout: the kernel waits on a live NFSv4 connection; the program's own 10 s listing deadline answers |
+
+  A healthy server that is slow (a NAS spinning its disks up) can fail the first access; the
+  next one works.
+- No `ReadOnlyPaths=/storage/network` in `tern-shell.service`: setting up the unit's
+  namespace opens that path, which triggers the automount, so a share that is down would
+  hold up and then fail the program's start; and a share mounted after the start would not
+  be covered. The `ro` mount is the guarantee.
+- USB drives (`/var/media`) stay as udevil mounts them: writable, `nosuid,noexec,nodev,
+  noatime`. They are not network shares.
+- Test the generator with made-up hosts: `packages/tern/tern-shell/tests/test-media-mount.sh`
+  (needs `libreelec/`; runs `systemd-analyze verify` on the units).
+- On the Pi: `systemctl status storage-network.automount storage-network.mount`,
+  `grep /storage/network /proc/mounts` (shows the options in effect).
+- The kernel has the NFS (v3, v4.x) and CIFS clients built in; `mount.nfs` (nfs-utils) and
+  `mount.cifs` are in the image (`NFS_SUPPORT`, `SAMBA_SUPPORT`); systemd calls util-linux's
+  `mount`, which runs them.
 
 ## Flash a fresh SD card
 

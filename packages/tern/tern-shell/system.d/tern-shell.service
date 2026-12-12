@@ -12,6 +12,10 @@ StartLimitIntervalSec=300
 StartLimitBurst=5
 
 [Service]
+# No ReadOnlyPaths=/storage/network (docs/workflows/build.md, "Test media"): systemd opens
+# that path, and so triggers its automount, while it sets up the unit's mount namespace; a
+# share that is down would hold up tern-shell's start, then fail it. The mount itself is
+# read-only in the kernel instead.
 # as root, like Kodi: it is DRM master and opens the sound, CEC and input devices
 # test settings (TERN_*=value), read at each start: /storage/.config/tern-shell.conf.sample
 EnvironmentFile=-/storage/.config/tern-shell.conf

@@ -89,6 +89,8 @@ services on (`/storage/.cache/services/`) to see what must now happen without it
 - Defaults carry no one's setup: region, timezone, keyboard, languages, shares, services
   (requirement of 2026-12-08). Never open `docs/private.md` or the gitignored
   `.libreelec/options`, which may hold the user's MDBList key; nothing on this branch needs it.
+- Tern never writes to a network share (`CLAUDE.md`): every share mount is `ro`, fixed in the
+  recipe with no setting that changes it (build.md, "Test media"; `tests/test-media-mount.sh`).
 - Check with the `package-builder` agent's rules: `make package PKG=<pkg>`,
   `make run CMD="tools/pkgcheck <pkg>"`, then look into `${BUILD}/install_pkg/<pkg>-*/`;
   `shellcheck` on scripts. No full image unless the caller says the user asked; then `image-inspector`.
