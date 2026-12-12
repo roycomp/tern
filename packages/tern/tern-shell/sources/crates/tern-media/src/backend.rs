@@ -7,10 +7,12 @@
 
 use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
+use tern_core::chapters::Chapter;
 use tern_core::hdr::{ContentLight, MasteringDisplay};
-use tern_core::iec61937::{Codec, WireFormat};
+use tern_core::iec61937::WireFormat;
 use tern_core::mode::FrameRate;
 use tern_core::settings::Settings;
 use tern_core::status::Dynamic;
@@ -52,20 +54,8 @@ pub struct VideoStream {
     pub sar: (u32, u32),
 }
 
-/// An audio stream.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AudioStream {
-    pub index: usize,
-    /// FFmpeg's codec name ("truehd", "aac").
-    pub name: String,
-    /// The codec when it can go out as IEC 61937.
-    pub codec: Option<Codec>,
-    pub rate: u32,
-    pub channels: u8,
-    pub atmos: bool,
-    /// The file marks it as the default track.
-    pub default: bool,
-}
+/// An audio stream (tern-core's, where the choice among them is made).
+pub use tern_core::audio::AudioStream;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaInfo {
@@ -76,8 +66,12 @@ pub struct MediaInfo {
     /// 0 when unknown.
     pub duration_us: i64,
     pub video: Option<VideoStream>,
-    /// Every audio stream, best first (FFmpeg's pick, then file order).
+    /// Every audio stream, in file order.
     pub audio: Vec<AudioStream>,
+    /// The chapters, on the player's timeline (from `start_us`), in any order; the player
+    /// puts them in order (`tern_core::chapters::normalise`) and shares the list with the
+    /// status.
+    pub chapters: Arc<[Chapter]>,
 }
 
 /// A demuxed packet's timing, in microseconds of file time.

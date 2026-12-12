@@ -47,6 +47,7 @@ pub fn apply(commands: Vec<Command>, player: &mut dyn PlayerControl) -> Vec<std:
             Command::Play => player.play(),
             Command::Pause => player.pause(),
             Command::Seek { seconds, relative } => player.seek(seconds, relative),
+            Command::Chapter(step) => player.chapter(step),
             Command::Stop => player.stop(),
             Command::List(dir) => lists.push(dir),
         }

@@ -29,6 +29,7 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use tern_core::chapters::ChapterStep;
 use tern_core::event::Event;
 use tern_core::status::{PlayerControl, PlayerEvent, PlayerState, PlayerStatus};
 use tern_display::{Display, DrmHotplug, Hotplug, HotplugMonitor};
@@ -160,6 +161,7 @@ impl PlayerControl for NoPlayer {
     fn play(&mut self) {}
     fn pause(&mut self) {}
     fn seek(&mut self, _seconds: f64, _relative: bool) {}
+    fn chapter(&mut self, _step: ChapterStep) {}
     fn stop(&mut self) {}
     fn status(&self) -> PlayerStatus {
         self.status.clone()
@@ -206,6 +208,9 @@ impl PlayerControl for PlayerSlot {
     fn seek(&mut self, seconds: f64, relative: bool) {
         self.player.seek(seconds, relative)
     }
+    fn chapter(&mut self, step: ChapterStep) {
+        self.player.chapter(step)
+    }
     fn stop(&mut self) {
         self.player.stop()
     }
@@ -234,6 +239,8 @@ fn command_text(c: &Command) -> String {
         Command::Pause => "pause".into(),
         Command::Seek { seconds, relative } if *relative => format!("seek {seconds:+} s"),
         Command::Seek { seconds, .. } => format!("seek to {seconds} s"),
+        Command::Chapter(ChapterStep::Next) => "next chapter".into(),
+        Command::Chapter(ChapterStep::Previous) => "previous chapter".into(),
         Command::Stop => "stop".into(),
         Command::List(d) => format!("list {}", d.display()),
     }

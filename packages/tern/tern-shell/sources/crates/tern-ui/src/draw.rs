@@ -330,9 +330,22 @@ fn draw_overlay(o: &Overlay, c: &mut Canvas<'_>, l: &Layout) {
     let title = font::fit(&o.title, content_w.max(0) as u32, heading);
     c.text(x, l.px(1080 - 300), &title, heading, text1(), true);
     let line_y = l.px(1080 - 228);
-    c.text(x, line_y, &o.state, body, text2(), false);
     let times = format!("{} / {}", o.position, o.duration);
     let tw = font::text_width(&times, body) as i32;
+    // the state, then the chapter, in what the times leave
+    let left = match &o.chapter {
+        Some(ch) => format!("{} · {ch}", o.state),
+        None => o.state.clone(),
+    };
+    let left_w = (content_w - tw - l.px(48)).max(0) as u32;
+    c.text(
+        x,
+        line_y,
+        &font::fit(&left, left_w, body),
+        body,
+        text2(),
+        false,
+    );
     c.text(x + content_w - tw, line_y, &times, body, text1(), false);
     // the bar
     let bar = Rect::new(x, l.px(1080 - 172), content_w, l.px(8));

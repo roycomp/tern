@@ -69,7 +69,8 @@ struct tern_ff_consts {
     int seek_backward;
     int profile_dts_hd_hra, profile_dts_hd_ma, profile_dts_hd_ma_x, profile_dts_hd_ma_x_imax;
     int profile_eac3_atmos, profile_truehd_atmos;
-    int disposition_default;
+    int disposition_default, disposition_comment, disposition_hearing_impaired,
+        disposition_visual_impaired, disposition_descriptions;
     int discard_all, discard_default;
     int log_quiet, log_error, log_warning, log_info, log_verbose, log_debug;
 };
@@ -159,6 +160,10 @@ void tern_ff_consts(struct tern_ff_consts *c)
     c->profile_eac3_atmos = AV_PROFILE_EAC3_DDP_ATMOS;
     c->profile_truehd_atmos = AV_PROFILE_TRUEHD_ATMOS;
     c->disposition_default = AV_DISPOSITION_DEFAULT;
+    c->disposition_comment = AV_DISPOSITION_COMMENT;
+    c->disposition_hearing_impaired = AV_DISPOSITION_HEARING_IMPAIRED;
+    c->disposition_visual_impaired = AV_DISPOSITION_VISUAL_IMPAIRED;
+    c->disposition_descriptions = AV_DISPOSITION_DESCRIPTIONS;
     c->discard_all = AVDISCARD_ALL;
     c->discard_default = AVDISCARD_DEFAULT;
     c->log_quiet = AV_LOG_QUIET;
@@ -218,6 +223,35 @@ int tern_ff_stream_info(AVFormatContext *s, int i, struct tern_ff_stream *o)
     o->color_space = p->color_space;
     o->sar_num = p->sample_aspect_ratio.num;
     o->sar_den = p->sample_aspect_ratio.den;
+    return 0;
+}
+
+// A stream's metadata tag ("language", "title"), or NULL. The string is the context's, valid
+// until its metadata changes (the caller copies it at once).
+const char *tern_ff_stream_tag(const AVFormatContext *s, int i, const char *key)
+{
+    if (i < 0 || (unsigned)i >= s->nb_streams)
+        return NULL;
+    const AVDictionaryEntry *e = av_dict_get(s->streams[i]->metadata, key, NULL, 0);
+    return e ? e->value : NULL;
+}
+
+// --- chapters ---
+
+int tern_ff_fmt_nb_chapters(const AVFormatContext *s) { return (int)s->nb_chapters; }
+
+// Chapter i's start in AV_TIME_BASE (microseconds of file time) and its title (NULL when it
+// has none; the context's string, copied by the caller at once). -1 when out of range.
+int tern_ff_chapter(const AVFormatContext *s, int i, int64_t *start_us, const char **title)
+{
+    if (i < 0 || (unsigned)i >= s->nb_chapters || !s->chapters[i])
+        return -1;
+    const AVChapter *c = s->chapters[i];
+    if (c->time_base.num <= 0 || c->time_base.den <= 0)
+        return -1;
+    *start_us = av_rescale_q(c->start, c->time_base, AV_TIME_BASE_Q);
+    const AVDictionaryEntry *e = av_dict_get(c->metadata, "title", NULL, 0);
+    *title = e ? e->value : NULL;
     return 0;
 }
 

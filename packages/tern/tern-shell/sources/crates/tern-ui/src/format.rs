@@ -125,7 +125,8 @@ pub fn display(d: Option<&DisplayInfo>) -> String {
     parts.join(" · ")
 }
 
-/// `TrueHD Atmos · 48 kHz 8 ch · passthrough, HDMI 192 kHz 8 ch HBR`, and when decoded, why.
+/// `TrueHD Atmos · eng · 48 kHz 8 ch · passthrough, HDMI 192 kHz 8 ch HBR` (the stream's
+/// language as the file tags it, when it does), and when decoded, why.
 pub fn audio(a: Option<&AudioInfo>) -> String {
     let Some(a) = a else { return "—".to_string() };
     let atmos = if a.atmos { " Atmos" } else { "" };
@@ -139,8 +140,13 @@ pub fn audio(a: Option<&AudioInfo>) -> String {
     if !a.note.is_empty() {
         path.push_str(&format!(" ({})", a.note));
     }
+    let language = if a.language.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", a.language)
+    };
     format!(
-        "{}{atmos} · {} {} ch · {path}",
+        "{}{atmos}{language} · {} {} ch · {path}",
         codec(&a.codec),
         sample_rate(a.stream_rate),
         a.stream_channels
@@ -233,6 +239,7 @@ mod tests {
         );
         let a = AudioInfo {
             codec: "truehd".into(),
+            language: "eng".into(),
             passthrough: true,
             atmos: true,
             stream_rate: 48000,
@@ -244,7 +251,7 @@ mod tests {
         };
         assert_eq!(
             audio(Some(&a)),
-            "TrueHD Atmos · 48 kHz 8 ch · passthrough, HDMI 192 kHz 8 ch HBR"
+            "TrueHD Atmos · eng · 48 kHz 8 ch · passthrough, HDMI 192 kHz 8 ch HBR"
         );
         let pcm = AudioInfo {
             codec: "eac3".into(),

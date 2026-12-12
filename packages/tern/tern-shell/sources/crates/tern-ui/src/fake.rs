@@ -9,6 +9,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use tern_core::chapters::{self, Chapter, ChapterJump, ChapterStep};
 use tern_core::status::{
     AudioInfo, DisplayInfo, Dynamic, PlayerControl, PlayerState, PlayerStatus, VideoInfo,
 };
@@ -104,6 +105,7 @@ impl FakePlayer {
             });
             self.status.audio = Some(AudioInfo {
                 codec: "truehd".into(),
+                language: "eng".into(),
                 passthrough: true,
                 atmos: true,
                 stream_rate: 48000,
@@ -113,6 +115,17 @@ impl FakePlayer {
                 hbr: true,
                 note: String::new(),
             });
+            // a disc's chapters: every 10 minutes, the seventh with a title
+            self.status.chapters = (0..13)
+                .map(|i| Chapter {
+                    start: Duration::from_secs(i * 600),
+                    title: if i == 6 {
+                        "The Long Night".into()
+                    } else {
+                        format!("Chapter {:02}", i + 1)
+                    },
+                })
+                .collect();
         } else {
             self.status.video = Some(VideoInfo {
                 codec: "h264".into(),
@@ -135,6 +148,7 @@ impl FakePlayer {
             });
             self.status.audio = Some(AudioInfo {
                 codec: "ac3".into(),
+                language: "eng".into(),
                 passthrough: true,
                 atmos: false,
                 stream_rate: 48000,
@@ -215,6 +229,24 @@ impl PlayerControl for FakePlayer {
         self.status.position = Duration::from_secs_f64(target);
     }
 
+    fn chapter(&mut self, step: ChapterStep) {
+        self.calls.push(match step {
+            ChapterStep::Next => "chapter next".into(),
+            ChapterStep::Previous => "chapter previous".into(),
+        });
+        // as far as `seek` goes: the end
+        let last = (!self.status.duration.is_zero()).then_some(self.status.duration);
+        let jump = chapters::step(&self.status.chapters, self.status.position, step, last);
+        match jump {
+            ChapterJump::To { position, .. } => self.seek(position.as_secs_f64(), false),
+            ChapterJump::Stay => {}
+            ChapterJump::NoChapters => match step {
+                ChapterStep::Next => self.seek(chapters::FALLBACK_SECONDS, true),
+                ChapterStep::Previous => self.seek(-chapters::FALLBACK_SECONDS, true),
+            },
+        }
+    }
+
     fn stop(&mut self) {
         self.calls.push("stop".into());
         self.status = PlayerStatus {
@@ -253,6 +285,34 @@ mod tests {
         p.stop();
         assert_eq!(p.status().state, PlayerState::Idle);
         assert_eq!(p.status().opened, 1, "the count of opens stays");
+    }
+
+    #[test]
+    fn chapters_or_a_minute_each_way() {
+        let mut p = FakePlayer::new();
+        p.open(Path::new("Film 2160p.mkv"));
+        p.play();
+        p.advance(OPEN_TIME);
+        p.advance(Duration::from_secs(700));
+        p.chapter(ChapterStep::Next);
+        assert_eq!(p.status().position, Duration::from_secs(1200));
+        p.advance(Duration::from_secs(2));
+        p.chapter(ChapterStep::Previous);
+        assert_eq!(p.status().position, Duration::from_secs(600));
+        assert_eq!(
+            chapters::label(&p.status().chapters, Duration::from_secs(3700)).as_deref(),
+            Some("Chapter 7/13 · The Long Night")
+        );
+        // a file without chapters: 60 s
+        let mut p = FakePlayer::new();
+        p.open(Path::new("clip.mkv"));
+        p.play();
+        p.advance(OPEN_TIME);
+        p.advance(Duration::from_secs(100));
+        p.chapter(ChapterStep::Next);
+        assert_eq!(p.status().position, Duration::from_secs(160));
+        p.chapter(ChapterStep::Previous);
+        assert_eq!(p.status().position, Duration::from_secs(100));
     }
 
     #[test]

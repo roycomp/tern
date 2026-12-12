@@ -19,6 +19,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use tern_core::audio;
+use tern_core::chapters::{self, ChapterJump, ChapterStep};
 use tern_core::hdr::HdrMetadata;
 use tern_core::iec61937::Eld;
 use tern_core::mode::{self, ModeMatch, ModePolicy, ModeTiming};
@@ -159,6 +161,7 @@ enum Command {
     Play,
     Pause,
     Seek(f64, bool),
+    Chapter(ChapterStep),
     Stop,
     Quit,
 }
@@ -230,6 +233,9 @@ impl PlayerControl for Player {
             self.send(Command::Seek(seconds, relative));
         }
     }
+    fn chapter(&mut self, step: ChapterStep) {
+        self.send(Command::Chapter(step));
+    }
     fn stop(&mut self) {
         self.send(Command::Stop);
     }
@@ -282,6 +288,11 @@ fn control_loop<B: Backend>(ctx: Ctx<B>, rx: Receiver<Command>) {
             Some(Command::Seek(secs, rel)) => {
                 if let Some(s) = &mut session {
                     s.seek(&ctx, secs, rel);
+                }
+            }
+            Some(Command::Chapter(step)) => {
+                if let Some(s) = &mut session {
+                    s.chapter(&ctx, step);
                 }
             }
             Some(Command::Stop) => {
@@ -353,7 +364,8 @@ impl<B: Backend> Session<B> {
                 return None;
             }
         };
-        let info = demux.info().clone();
+        let mut info = demux.info().clone();
+        info.chapters = chapters::normalise(info.chapters.to_vec()).into();
         let sh = Arc::new(Shared {
             stop: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -459,14 +471,17 @@ impl<B: Backend> Session<B> {
             log!("the file gives no frame rate; assuming 24000/1001 for the schedule");
         }
         for a in &info.audio {
+            log!("audio {a}");
+        }
+        if !info.chapters.is_empty() {
             log!(
-                "audio #{}: {} {} Hz {} ch{}{}",
-                a.index,
-                a.name,
-                a.rate,
-                a.channels,
-                if a.atmos { " Atmos" } else { "" },
-                if a.default { " (default)" } else { "" }
+                "{} chapter(s){}",
+                info.chapters.len(),
+                if chapters::usable(&info.chapters) {
+                    ""
+                } else {
+                    ": too few to move between, Up and Down seek 60 s"
+                }
             );
         }
 
@@ -501,17 +516,18 @@ impl<B: Backend> Session<B> {
         } else {
             None
         };
-        let choice = choose::choose_audio(&info.audio, s, eld.as_ref());
+        let choice = audio::choose_audio(&info.audio, s, eld.as_ref());
         match (&choice.stream, &choice.wire) {
             (Some(i), Some(w)) => log!(
-                "audio: #{i} passes through as {w}{}",
+                "audio: #{i} passes through as {w}: {}{}",
+                choice.reason,
                 if choice.info.note.is_empty() {
                     String::new()
                 } else {
-                    format!(" (skipped: {})", choice.info.note)
+                    format!(" (can't play: {})", choice.info.note)
                 }
             ),
-            _ => log!("audio: none ({})", choice.info.note),
+            _ => log!("audio: none: {} ({})", choice.reason, choice.info.note),
         }
         demux.select(Some(video.index), choice.stream);
         let vparams = demux
@@ -531,6 +547,7 @@ impl<B: Backend> Session<B> {
                 hardware: true,
             });
             st.audio = Some(choice.info.clone());
+            st.chapters = info.chapters.clone();
         }
 
         // demux and decode start; the first frame decides the rest
@@ -753,18 +770,69 @@ impl<B: Backend> Session<B> {
         );
     }
 
-    fn seek(&mut self, ctx: &Ctx<B>, secs: f64, relative: bool) {
+    /// The position now, from the file's start, in µs.
+    fn position(&self, ctx: &Ctx<B>) -> i64 {
         let now = ctx.display.now_us();
         let tl = self.sh.tl();
-        let pos = tl
-            .clock
+        tl.clock
             .position_at(now)
             .or(tl.start_us)
             .unwrap_or(self.info.start_us)
-            - self.info.start_us;
-        let mut to = ((secs * 1_000_000.0) as i64).saturating_add(if relative { pos } else { 0 });
+            - self.info.start_us
+    }
+
+    fn seek(&mut self, ctx: &Ctx<B>, secs: f64, relative: bool) {
+        let pos = self.position(ctx);
+        let to = ((secs * 1_000_000.0) as i64).saturating_add(if relative { pos } else { 0 });
+        self.seek_to(ctx, to, pos);
+    }
+
+    /// To the start of the next chapter, or of the current or previous one; by 60 s in a
+    /// file without chapters.
+    fn chapter(&mut self, ctx: &Ctx<B>, step: ChapterStep) {
+        let pos = self.position(ctx);
+        let at = Duration::from_micros(pos.max(0) as u64);
+        let micros = |d: Duration| i64::try_from(d.as_micros()).unwrap_or(i64::MAX);
+        // as far as seek_to goes
+        let last = (self.info.duration_us > 0)
+            .then(|| Duration::from_micros(self.last_seek_us().max(0) as u64));
+        match chapters::step(&self.info.chapters, at, step, last) {
+            ChapterJump::To { chapter, position } => {
+                match chapter {
+                    Some(i) => log!(
+                        "chapter {:?}: to chapter {}/{} at {}",
+                        step,
+                        i + 1,
+                        self.info.chapters.len(),
+                        ms(micros(position))
+                    ),
+                    None => log!("chapter {step:?}: to the start, before the first chapter"),
+                }
+                self.seek_to(ctx, micros(position), pos);
+            }
+            ChapterJump::Stay => log!(
+                "chapter {step:?}: in the last chapter, or the next starts in the file's last second"
+            ),
+            ChapterJump::NoChapters => {
+                let by = match step {
+                    ChapterStep::Next => chapters::FALLBACK_SECONDS,
+                    ChapterStep::Previous => -chapters::FALLBACK_SECONDS,
+                };
+                self.seek(ctx, by, true);
+            }
+        }
+    }
+
+    /// The latest position a seek goes to, in µs from the file's start: a second before its
+    /// end, so a frame is left to show. Meaningful when the duration is known.
+    fn last_seek_us(&self) -> i64 {
+        self.info.duration_us.saturating_sub(1_000_000)
+    }
+
+    /// To `to` µs from the file's start (from `pos`, for the log).
+    fn seek_to(&mut self, ctx: &Ctx<B>, mut to: i64, pos: i64) {
         if self.info.duration_us > 0 {
-            to = to.min(self.info.duration_us - 1_000_000);
+            to = to.min(self.last_seek_us());
         }
         let to = to.max(0);
         let target = self.info.start_us + to;
@@ -855,6 +923,8 @@ fn match_name(kind: ModeMatch, switching: bool) -> String {
         ModeMatch::Multiple(n) => format!("{n}x"),
         ModeMatch::OtherSize => "exact, other size".into(),
         ModeMatch::OtherSizeMultiple(n) => format!("{n}x, other size"),
+        ModeMatch::ContentSize => "exact, content size".into(),
+        ModeMatch::ContentSizeMultiple(n) => format!("{n}x, content size"),
         ModeMatch::None => "no match".into(),
     }
 }
@@ -870,6 +940,7 @@ fn pick_mode(
         tolerance_ppm: s.mode_tolerance_ppm,
         max_multiple: s.mode_max_multiple.max(1),
         allow_other_size: s.mode_other_size,
+        match_resolution: s.match_resolution,
     };
     if !s.mode_switch || modes.is_empty() {
         let kind = if mode::refresh_matches(&now.mode, video.rate, 1, policy.tolerance_ppm) {
@@ -883,14 +954,16 @@ fn pick_mode(
         );
         return (now.mode.clone(), kind);
     }
-    let c = mode::choose_mode(modes, ui, video.rate, &policy);
+    let c = mode::choose_mode(modes, ui, video.rate, (video.width, video.height), &policy);
     let m = modes
         .get(c.index)
         .or_else(|| modes.get(ui))
         .cloned()
         .unwrap_or_else(|| now.mode.clone());
     log!(
-        "mode for {}/{} fps: {} ({:?}); the UI mode is {}",
+        "mode for {}x{} at {}/{} fps: {} ({}); the UI mode is {}",
+        video.width,
+        video.height,
         video.rate.num,
         video.rate.den,
         m,

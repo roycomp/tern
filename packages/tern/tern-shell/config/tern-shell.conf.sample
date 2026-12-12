@@ -9,6 +9,12 @@
 #
 # This file (tern-shell.conf.sample) is replaced at every boot.
 
+# Audio languages wanted, earliest first: ISO 639-2 (ger or deu) or 639-1 (de) codes;
+# empty or "any" (the default) for no preference: the best format wins. For example:
+# TERN_AUDIO_LANG=eng,fre
+# 1: the display takes the film's resolution (720p, 1080p, 2160p) when the TV has it at the
+# film's frame rate; 0: every film plays at the TV's preferred resolution.
+# TERN_MATCH_RESOLUTION=1
 # TERN_HDR=off
 # TERN_AUDIO_OFFSET_MS=0
 # TERN_TRACE_FRAMES=1

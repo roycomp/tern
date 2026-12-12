@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use tern_core::chapters;
 use tern_core::status::{PlayerState, PlayerStatus};
 
 use crate::app::{App, BUTTONS, Button, Loading, ROWS_VISIBLE, Screen};
@@ -46,6 +47,8 @@ pub struct Row {
 pub struct Overlay {
     pub title: String,
     pub state: String,
+    /// "Chapter 3/12 · Title", when the file has chapters to move between.
+    pub chapter: Option<String>,
     pub position: String,
     pub duration: String,
     /// How far, in thousandths, when the duration is known.
@@ -195,6 +198,7 @@ fn overlay(app: &App, status: &PlayerStatus) -> Overlay {
     Overlay {
         title,
         state: format::state(&status.state),
+        chapter: chapters::label(&status.chapters, status.position),
         position: format::time(status.position),
         duration: if d.is_zero() {
             "–:––".to_string()
@@ -427,6 +431,12 @@ mod tests {
         let labels: Vec<&str> = o.details.iter().map(|(l, _)| l.as_str()).collect();
         assert_eq!(labels, ["Video", "Display", "Audio", "Frames"]);
         assert!(o.details[1].1.starts_with("3840×2160 @ 23.976 Hz"));
+        assert!(
+            o.details[2].1.starts_with("TrueHD Atmos · eng · "),
+            "{}",
+            o.details[2].1
+        );
+        assert_eq!(o.chapter.as_deref(), Some("Chapter 1/13"));
         // the counters run with every frame, but the frame is the same until a second has
         // passed, or a key was pressed
         let first = View::build(&app, &player.status(), now);
@@ -453,5 +463,12 @@ mod tests {
             View::build(&app, &player.status(), now),
             View::Playback(None)
         );
+        // Up: the next chapter, which the overlay says at once
+        press(&mut app, &mut player, Key::Up, now);
+        let View::Playback(Some(o)) = View::build(&app, &player.status(), now) else {
+            panic!("the overlay shows")
+        };
+        assert_eq!(o.position, "10:00");
+        assert_eq!(o.chapter.as_deref(), Some("Chapter 2/13"));
     }
 }

@@ -77,9 +77,14 @@ pub fn status_line(st: &PlayerStatus) -> String {
     };
     let audio = match &st.audio {
         Some(a) if a.passthrough => format!(
-            "{}{} -> IEC 61937 {} Hz {} ch{}",
+            "{}{}{} -> IEC 61937 {} Hz {} ch{}",
             a.codec,
             if a.atmos { " Atmos" } else { "" },
+            if a.language.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", a.language)
+            },
             a.wire_rate,
             a.wire_channels,
             if a.hbr { " HBR" } else { "" }
@@ -217,6 +222,7 @@ mod tests {
             }),
             audio: Some(AudioInfo {
                 codec: "TrueHD".into(),
+                language: "eng".into(),
                 passthrough: true,
                 atmos: true,
                 stream_rate: 48000,
@@ -237,11 +243,12 @@ mod tests {
                 decode_errors: 0,
             },
             av_offset_micros: -1250,
+            chapters: Arc::default(),
         };
         assert_eq!(
             status_line(&st),
             "status: playing 1:02:05/2:00:00 | 3840x2160@23.976 (exact) HDR10 12 bpc BT2020_RGB | \
-             TrueHD Atmos -> IEC 61937 192000 Hz 8 ch HBR | shown 89000 dropped 1 (jumps 0) repeated 2 \
+             TrueHD Atmos eng -> IEC 61937 192000 Hz 8 ch HBR | shown 89000 dropped 1 (jumps 0) repeated 2 \
              late 3 underruns 0 corrupt 0 errors 0 | A/V -1.2 ms"
         );
         let idle = status_line(&PlayerStatus::default());

@@ -84,6 +84,16 @@ impl Drop for Frame {
 }
 
 fn frame(fd: i32, released: &Arc<AtomicUsize>, ten_bit: bool) -> Box<dyn PrimeFrame> {
+    frame_sized(fd, released, ten_bit, 3840, 2160)
+}
+
+fn frame_sized(
+    fd: i32,
+    released: &Arc<AtomicUsize>,
+    ten_bit: bool,
+    width: u32,
+    height: u32,
+) -> Box<dyn PrimeFrame> {
     let col = if ten_bit { 2192 } else { 1088 };
     Box::new(Frame {
         desc: PrimeDesc {
@@ -109,8 +119,8 @@ fn frame(fd: i32, released: &Arc<AtomicUsize>, ten_bit: bool) -> Box<dyn PrimeFr
                     pitch: 3840,
                 },
             ],
-            width: 3840,
-            height: 2160,
+            width,
+            height,
             crop_left: 0,
             crop_top: 0,
             sar: (1, 1),
@@ -274,6 +284,73 @@ fn restore_goes_back_to_sdr_in_the_ui_mode_and_releases_frames() {
     drop(state);
     assert_eq!(released.load(Ordering::SeqCst), 1);
     assert_eq!(d.info().dynamic, Dynamic::Sdr);
+}
+
+/// A 1080p film on a TV whose UI mode is 2160p60 (resolution matching): HDR10 at
+/// 1080p23.976, the scope picture letterboxed 1:1, the 1080p UI buffer unscaled, and the
+/// UI mode back after it.
+#[test]
+fn a_1080p_mode_from_a_2160p_ui_fits_both_planes_and_goes_back() {
+    // the UI drawn at 1080p, as tern-shell's default TERN_UI_SIZE
+    let (dev, s) = FakeDevice::pi5(modes(), 0, None);
+    let cfg = DisplayConfig {
+        ui_size: (1920, 1080),
+        ..config()
+    };
+    let d = Display::with_device(Box::new(dev), cfg).unwrap();
+    d.submit_ui(d.ui_surface().unwrap()).unwrap();
+    let released = Arc::new(AtomicUsize::new(0));
+    let m1080 = cea(1920, 1080, 74176, 2750, 1125);
+    let req = OutputRequest {
+        mode: m1080.clone(),
+        ..hdr10_request()
+    };
+    let out = d
+        .set_output(&req, Some(frame_sized(11, &released, true, 1920, 800)))
+        .unwrap();
+    assert_eq!((out.mode.hdisplay, out.mode.vdisplay), (1920, 1080));
+    assert_eq!(out.dynamic, Dynamic::Hdr10);
+    {
+        let state = st(&s);
+        let (real, _) = state.commits.last().unwrap();
+        let mode_blob = value(real, CRTC, prop::MODE_ID).unwrap() as u32;
+        assert_eq!(state.blobs[&mode_blob], modeinfo_bytes(&m1080).to_vec());
+        assert!(value(real, CONNECTOR, prop::HDR_OUTPUT_METADATA).unwrap() > 0);
+        assert_eq!(value(real, CONNECTOR, prop::MAX_BPC), Some(12));
+        let v = prop::PRIMARY_BASE;
+        assert_eq!(value(real, PRIMARY, v + prop::SRC_W), Some(1920 << 16));
+        assert_eq!(value(real, PRIMARY, v + prop::SRC_H), Some(800 << 16));
+        assert_eq!(value(real, PRIMARY, v + prop::CRTC_X), Some(0));
+        assert_eq!(value(real, PRIMARY, v + prop::CRTC_Y), Some(140));
+        assert_eq!(value(real, PRIMARY, v + prop::CRTC_W), Some(1920));
+        assert_eq!(value(real, PRIMARY, v + prop::CRTC_H), Some(800));
+        let o = prop::OVERLAY_BASE;
+        assert!(value(real, OVERLAY, o + prop::FB_ID).unwrap() > 0);
+        assert_eq!(value(real, OVERLAY, o + prop::CRTC_W), Some(1920));
+        assert_eq!(value(real, OVERLAY, o + prop::CRTC_H), Some(1080));
+    }
+    let info = d.info();
+    assert_eq!(
+        (info.width, info.height, info.refresh_millihertz),
+        (1920, 1080, 23976)
+    );
+    assert_eq!(d.ui_transfer(), UiTransfer::Pq);
+    d.wait_event(Duration::from_millis(100)).unwrap();
+    d.restore_ui().unwrap();
+    let state = st(&s);
+    let (real, _) = state.commits.last().unwrap();
+    let mode_blob = value(real, CRTC, prop::MODE_ID).unwrap() as u32;
+    assert_eq!(
+        state.blobs[&mode_blob],
+        modeinfo_bytes(&modes()[0]).to_vec()
+    );
+    assert_eq!(value(real, CONNECTOR, prop::HDR_OUTPUT_METADATA), Some(0));
+    // the UI buffer scaled to 2160p again
+    let o = prop::OVERLAY_BASE;
+    assert_eq!(value(real, OVERLAY, o + prop::CRTC_W), Some(3840));
+    assert_eq!(value(real, OVERLAY, o + prop::CRTC_H), Some(2160));
+    drop(state);
+    assert_eq!(d.info().width, 3840);
 }
 
 #[test]

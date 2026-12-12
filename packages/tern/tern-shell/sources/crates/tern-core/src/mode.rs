@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! Choosing a display mode for a frame rate, and where the picture goes on it.
+//! Choosing a display mode for a frame rate and a picture size, and where the picture goes on
+//! it.
 //!
 //! A mode's refresh rate is measured from its pixel clock and totals, never from the integer
 //! `vrefresh` the kernel also reports: 3840x2160 comes once at 297000 kHz (24.000 Hz) and once
@@ -162,6 +163,11 @@ pub enum ModeMatch {
     OtherSize,
     /// Another size with refresh a multiple of the frame rate.
     OtherSizeMultiple(u32),
+    /// The content's resolution ([`content_size`]), another than the UI mode's, with refresh
+    /// equal to the frame rate.
+    ContentSize,
+    /// The content's resolution, refresh a multiple of the frame rate.
+    ContentSizeMultiple(u32),
     /// Nothing fits: the UI mode stays, and frames are dropped or repeated to follow the clock.
     None,
 }
@@ -170,8 +176,10 @@ impl ModeMatch {
     /// Refreshes per frame when the cadence is locked, `None` when it is not.
     pub fn cadence(&self) -> Option<u32> {
         match self {
-            ModeMatch::Exact | ModeMatch::OtherSize => Some(1),
-            ModeMatch::Multiple(n) | ModeMatch::OtherSizeMultiple(n) => Some(*n),
+            ModeMatch::Exact | ModeMatch::OtherSize | ModeMatch::ContentSize => Some(1),
+            ModeMatch::Multiple(n)
+            | ModeMatch::OtherSizeMultiple(n)
+            | ModeMatch::ContentSizeMultiple(n) => Some(*n),
             ModeMatch::None => None,
         }
     }
@@ -184,6 +192,8 @@ impl fmt::Display for ModeMatch {
             ModeMatch::Multiple(n) => write!(f, "{n}x"),
             ModeMatch::OtherSize => f.write_str("exact, other size"),
             ModeMatch::OtherSizeMultiple(n) => write!(f, "{n}x, other size"),
+            ModeMatch::ContentSize => f.write_str("exact, content size"),
+            ModeMatch::ContentSizeMultiple(n) => write!(f, "{n}x, content size"),
             ModeMatch::None => f.write_str("no match"),
         }
     }
@@ -200,6 +210,8 @@ pub struct ModePolicy {
     pub max_multiple: u32,
     /// Whether a mode of another size may be chosen for an exact rate.
     pub allow_other_size: bool,
+    /// Whether the content's resolution ([`content_size`]) is looked for first.
+    pub match_resolution: bool,
 }
 
 impl Default for ModePolicy {
@@ -208,6 +220,7 @@ impl Default for ModePolicy {
             tolerance_ppm: 500,
             max_multiple: 4,
             allow_other_size: true,
+            match_resolution: true,
         }
     }
 }
@@ -239,8 +252,56 @@ pub fn refresh_matches(
     diff * 1_000_000 <= rhs * u128::from(tolerance_ppm)
 }
 
-/// Chooses the mode for content at `rate`, given the connector's modes and the index of the UI
-/// mode (the one in use before playback). In order:
+/// The resolutions a mode is chosen at to match the content, smallest first: 16:9, and
+/// 4096x2160 (DCI) only for content wider than 3840.
+pub const CONTENT_SIZES: [(u16, u16); 4] = [(1280, 720), (1920, 1080), (3840, 2160), (4096, 2160)];
+
+/// The smallest of [`CONTENT_SIZES`] that the sink has a progressive mode at and that covers a
+/// picture of `width` x `height` (the stream's picture size, not the decoder's padded one: a
+/// cropped 1920x800 film is 1080p, 3840x1600 is 2160p). `None` when the size is unknown or
+/// nothing covers it.
+pub fn content_size(modes: &[ModeTiming], width: u32, height: u32) -> Option<(u16, u16)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    CONTENT_SIZES
+        .iter()
+        .copied()
+        .filter(|&(w, _)| w != 4096 || width > 3840)
+        .filter(|&(w, h)| u32::from(w) >= width && u32::from(h) >= height)
+        .find(|&(w, h)| {
+            modes.iter().any(|m| {
+                !m.interlaced() && m.refresh().is_some() && m.hdisplay == w && m.vdisplay == h
+            })
+        })
+}
+
+/// Which modes a pick looks at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sizes {
+    /// The UI mode's size.
+    Ui,
+    /// Any other size, the largest first.
+    Other,
+    /// This size.
+    Exactly(u16, u16),
+}
+
+/// Chooses the mode for content at `rate` whose picture is `size` (width, height; 0 when
+/// unknown), given the connector's modes and the index of the UI mode (the one in use before
+/// playback).
+///
+/// With `match_resolution` and a [`content_size`] for the picture:
+/// 1. that size, refresh equal to the frame rate;
+/// 2. an exact rate as below (steps 1 and 3): the rate's exactness outranks the size;
+/// 3. that size, refresh 2, 3 ... `max_multiple` times the frame rate;
+/// 4. as below.
+///
+/// Every whole multiple shows each frame the same number of times, so among multiples the
+/// size wins: the content's size at 3 or 4 times the rate is taken before the UI mode's size
+/// at 2 times.
+///
+/// Otherwise (and when the content's size has no mode at the rate):
 /// 1. the UI mode's size, refresh equal to the frame rate;
 /// 2. the UI mode's size, refresh 2, 3 ... `max_multiple` times the frame rate;
 /// 3. another size with an exact rate (the largest), then with a multiple;
@@ -252,6 +313,7 @@ pub fn choose_mode(
     modes: &[ModeTiming],
     ui: usize,
     rate: FrameRate,
+    size: (u32, u32),
     policy: &ModePolicy,
 ) -> ModeChoice {
     let none = ModeChoice {
@@ -265,12 +327,17 @@ pub fn choose_mode(
         return none;
     }
     let max_multiple = policy.max_multiple.max(1);
-    let usable = |m: &&ModeTiming| !m.interlaced() && m.refresh().is_some();
+    let usable = |m: &ModeTiming| !m.interlaced() && m.refresh().is_some();
 
-    let pick = |same_size: bool, multiple: u32| -> Option<usize> {
+    let pick = |sizes: Sizes, multiple: u32| -> Option<usize> {
         let mut best: Option<(usize, (bool, bool, u64))> = None;
         for (i, m) in modes.iter().enumerate() {
-            if !usable(&m) || m.same_size(ui_mode) != same_size {
+            let in_set = match sizes {
+                Sizes::Ui => m.same_size(ui_mode),
+                Sizes::Other => !m.same_size(ui_mode),
+                Sizes::Exactly(w, h) => m.hdisplay == w && m.vdisplay == h,
+            };
+            if !usable(m) || !in_set {
                 continue;
             }
             if !refresh_matches(m, rate, multiple, policy.tolerance_ppm) {
@@ -282,10 +349,10 @@ pub fn choose_mode(
                 None => true,
                 Some((_, b)) => {
                     // larger area first for other sizes; then the UI mode; then preferred
-                    if same_size {
-                        (rank.0, rank.1) > (b.0, b.1)
-                    } else {
+                    if sizes == Sizes::Other {
                         (rank.2, rank.0, rank.1) > (b.2, b.0, b.1)
+                    } else {
+                        (rank.0, rank.1) > (b.0, b.1)
                     }
                 }
             };
@@ -296,37 +363,77 @@ pub fn choose_mode(
         best.map(|(i, _)| i)
     };
 
-    if let Some(i) = pick(true, 1) {
-        return ModeChoice {
-            index: i,
-            kind: ModeMatch::Exact,
-        };
-    }
-    for n in 2..=max_multiple {
-        if let Some(i) = pick(true, n) {
+    // the order by rate alone, without the content's size
+    let by_rate = || -> ModeChoice {
+        if let Some(i) = pick(Sizes::Ui, 1) {
             return ModeChoice {
                 index: i,
-                kind: ModeMatch::Multiple(n),
-            };
-        }
-    }
-    if policy.allow_other_size {
-        if let Some(i) = pick(false, 1) {
-            return ModeChoice {
-                index: i,
-                kind: ModeMatch::OtherSize,
+                kind: ModeMatch::Exact,
             };
         }
         for n in 2..=max_multiple {
-            if let Some(i) = pick(false, n) {
+            if let Some(i) = pick(Sizes::Ui, n) {
                 return ModeChoice {
                     index: i,
-                    kind: ModeMatch::OtherSizeMultiple(n),
+                    kind: ModeMatch::Multiple(n),
                 };
             }
         }
+        if policy.allow_other_size {
+            if let Some(i) = pick(Sizes::Other, 1) {
+                return ModeChoice {
+                    index: i,
+                    kind: ModeMatch::OtherSize,
+                };
+            }
+            for n in 2..=max_multiple {
+                if let Some(i) = pick(Sizes::Other, n) {
+                    return ModeChoice {
+                        index: i,
+                        kind: ModeMatch::OtherSizeMultiple(n),
+                    };
+                }
+            }
+        }
+        none
+    };
+
+    let target = if policy.match_resolution {
+        content_size(modes, size.0, size.1)
+    } else {
+        None
+    };
+    let Some((w, h)) = target else {
+        return by_rate();
+    };
+    let is_ui_size = ui_mode.hdisplay == w && ui_mode.vdisplay == h;
+    if let Some(i) = pick(Sizes::Exactly(w, h), 1) {
+        return ModeChoice {
+            index: i,
+            kind: if is_ui_size {
+                ModeMatch::Exact
+            } else {
+                ModeMatch::ContentSize
+            },
+        };
     }
-    none
+    let fallback = by_rate();
+    if fallback.kind.cadence() == Some(1) {
+        return fallback;
+    }
+    for n in 2..=max_multiple {
+        if let Some(i) = pick(Sizes::Exactly(w, h), n) {
+            return ModeChoice {
+                index: i,
+                kind: if is_ui_size {
+                    ModeMatch::Multiple(n)
+                } else {
+                    ModeMatch::ContentSizeMultiple(n)
+                },
+            };
+        }
+    }
+    fallback
 }
 
 /// A rectangle on the screen or in a buffer, in pixels.
@@ -445,8 +552,13 @@ pub(crate) mod tests {
     const R5994: FrameRate = FrameRate::new(60000, 1001);
     const R60: FrameRate = FrameRate::new(60, 1);
 
+    /// Without the content's size: the rate alone decides.
     fn choose(modes: &[ModeTiming], rate: FrameRate) -> ModeChoice {
-        choose_mode(modes, 0, rate, &ModePolicy::default())
+        choose_mode(modes, 0, rate, (0, 0), &ModePolicy::default())
+    }
+
+    fn choose_sized(modes: &[ModeTiming], rate: FrameRate, w: u32, h: u32) -> ModeChoice {
+        choose_mode(modes, 0, rate, (w, h), &ModePolicy::default())
     }
 
     #[test]
@@ -570,7 +682,10 @@ pub(crate) mod tests {
             allow_other_size: false,
             ..Default::default()
         };
-        assert_eq!(choose_mode(&m, 0, R25, &strict).kind, ModeMatch::None);
+        assert_eq!(
+            choose_mode(&m, 0, R25, (0, 0), &strict).kind,
+            ModeMatch::None
+        );
         assert_eq!(ModeMatch::None.cadence(), None);
     }
 
@@ -586,17 +701,176 @@ pub(crate) mod tests {
         let mut m = tv_modes();
         m.push(m[7].clone()); // a duplicate of 2160p23.976 at index 15
         assert_eq!(
-            choose_mode(&m, 15, R23976, &ModePolicy::default()).index,
+            choose_mode(&m, 15, R23976, (0, 0), &ModePolicy::default()).index,
             15
         );
-        assert_eq!(choose_mode(&m, 0, R23976, &ModePolicy::default()).index, 7);
+        assert_eq!(
+            choose_mode(&m, 0, R23976, (0, 0), &ModePolicy::default()).index,
+            7
+        );
     }
 
     #[test]
     fn an_out_of_range_ui_index_is_no_match() {
         assert_eq!(
-            choose_mode(&tv_modes(), 99, R24, &ModePolicy::default()).kind,
+            choose_mode(&tv_modes(), 99, R24, (1920, 1080), &ModePolicy::default()).kind,
             ModeMatch::None
+        );
+    }
+
+    #[test]
+    fn content_sizes_cover_the_picture() {
+        let m = tv_modes();
+        assert_eq!(content_size(&m, 1920, 1080), Some((1920, 1080)));
+        assert_eq!(content_size(&m, 1920, 800), Some((1920, 1080)));
+        assert_eq!(content_size(&m, 1440, 1080), Some((1920, 1080)));
+        assert_eq!(content_size(&m, 1921, 1080), Some((3840, 2160)));
+        assert_eq!(content_size(&m, 3840, 1600), Some((3840, 2160)));
+        assert_eq!(content_size(&m, 3840, 2160), Some((3840, 2160)));
+        assert_eq!(content_size(&m, 1280, 720), Some((1280, 720)));
+        assert_eq!(content_size(&m, 720, 576), Some((1280, 720)));
+        assert_eq!(content_size(&m, 0, 0), None);
+        // DCI 4K only where the sink has it, and only for content wider than 3840
+        assert_eq!(content_size(&m, 4096, 1716), None);
+        let mut dci = m.clone();
+        dci.push(cea(4096, 2160, 297000, 5500, 2250, false));
+        assert_eq!(content_size(&dci, 4096, 1716), Some((4096, 2160)));
+        assert_eq!(content_size(&dci, 3840, 2160), Some((3840, 2160)));
+        // 1080 only as 1080i: not a size to match
+        let no_1080p: Vec<_> = m
+            .iter()
+            .filter(|x| x.hdisplay != 1920 || x.interlaced())
+            .cloned()
+            .collect();
+        assert_eq!(content_size(&no_1080p, 1920, 1080), Some((3840, 2160)));
+    }
+
+    #[test]
+    fn a_1080p_film_gets_a_1080p_mode() {
+        // the Pi on 2026-12-12: a 1920x1080 file at 23.976 went out at 3840x2160@23.976
+        let m = tv_modes();
+        let c = choose_sized(&m, R23976, 1920, 1080);
+        assert_eq!(
+            c,
+            ModeChoice {
+                index: 12,
+                kind: ModeMatch::ContentSize
+            }
+        );
+        assert_eq!(c.kind.cadence(), Some(1));
+        assert_eq!(c.kind.to_string(), "exact, content size");
+        // cropped: what covers it
+        assert_eq!(choose_sized(&m, R23976, 1920, 800).index, 12);
+        assert_eq!(choose_sized(&m, R24, 1920, 1080).index, 11);
+        assert_eq!(choose_sized(&m, R50, 1920, 1080).index, 10);
+        assert_eq!(choose_sized(&m, R5994, 1920, 1080).index, 9);
+        // 2160p content stays in the UI size, as an exact match
+        assert_eq!(
+            choose_sized(&m, R23976, 3840, 1600),
+            ModeChoice {
+                index: 7,
+                kind: ModeMatch::Exact
+            }
+        );
+        assert_eq!(choose_sized(&m, R23976, 3840, 2160).index, 7);
+        // 720p60 content on 720p60
+        assert_eq!(
+            choose_sized(&m, R60, 1280, 720),
+            ModeChoice {
+                index: 14,
+                kind: ModeMatch::ContentSize
+            }
+        );
+    }
+
+    #[test]
+    fn the_rate_outranks_the_resolution() {
+        // 1080p without 23.976: 2160p23.976 (exact) rather than 1080p24 or 1080p59.94
+        let m: Vec<_> = tv_modes()
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| *i != 12)
+            .map(|(_, m)| m)
+            .collect();
+        let c = choose_sized(&m, R23976, 1920, 1080);
+        assert_eq!(c.kind, ModeMatch::Exact);
+        assert_eq!(
+            (m[c.index].hdisplay, m[c.index].refresh_millihertz()),
+            (3840, 23976)
+        );
+        // 720p59.94 content: no 720p59.94, so 2160p59.94 (exact) over 720p60
+        let c = choose_sized(&tv_modes(), R5994, 1280, 720);
+        assert_eq!(
+            c,
+            ModeChoice {
+                index: 1,
+                kind: ModeMatch::Exact
+            }
+        );
+    }
+
+    #[test]
+    fn the_content_size_at_a_multiple_when_no_size_has_the_exact_rate() {
+        // PAL DVD (720x576 at 25) on a TV with 720p50 but no 25 Hz mode at all
+        let mut m: Vec<_> = tv_modes()
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| *i != 5)
+            .map(|(_, m)| m)
+            .collect();
+        m.push(cea(1280, 720, 74250, 1980, 750, false));
+        let c = choose_sized(&m, R25, 720, 576);
+        assert_eq!(c.kind, ModeMatch::ContentSizeMultiple(2));
+        assert_eq!(
+            (m[c.index].hdisplay, m[c.index].refresh_millihertz()),
+            (1280, 50000)
+        );
+        assert_eq!(c.kind.cadence(), Some(2));
+        // with 2160p25 listed, the exact rate wins over 720p50
+        let mut with_25 = tv_modes();
+        with_25.push(cea(1280, 720, 74250, 1980, 750, false));
+        assert_eq!(choose_sized(&with_25, R25, 720, 576).index, 5);
+    }
+
+    #[test]
+    fn without_a_covering_size_or_with_matching_off_the_rate_alone_decides() {
+        let m = tv_modes();
+        // DCI 4K content, the TV has no 4096x2160: as before
+        assert_eq!(
+            choose_sized(&m, R24, 4096, 2160),
+            ModeChoice {
+                index: 6,
+                kind: ModeMatch::Exact
+            }
+        );
+        let off = ModePolicy {
+            match_resolution: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            choose_mode(&m, 0, R23976, (1920, 1080), &off),
+            ModeChoice {
+                index: 7,
+                kind: ModeMatch::Exact
+            }
+        );
+        // a 1080p UI mode and 1080p content: plain exact
+        let c = choose_mode(&m, 8, R23976, (1920, 1080), &ModePolicy::default());
+        assert_eq!(
+            c,
+            ModeChoice {
+                index: 12,
+                kind: ModeMatch::Exact
+            }
+        );
+        // a 1080p UI mode and 2160p content: the content's size
+        let c = choose_mode(&m, 8, R23976, (3840, 2160), &ModePolicy::default());
+        assert_eq!(
+            c,
+            ModeChoice {
+                index: 7,
+                kind: ModeMatch::ContentSize
+            }
         );
     }
 

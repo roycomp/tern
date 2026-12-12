@@ -10,11 +10,12 @@
 //! - File list: Up and Down move (Page and Channel keys by a page), OK or Right opens a folder
 //!   or plays a file, Back or Left goes up a folder, up to the three places.
 //! - Playback with the overlay closed: OK pauses or resumes and opens the overlay, Back stops
-//!   and returns to the list, Left and Right seek 10 s, Up and Down 60 s; any other key opens
-//!   the overlay.
+//!   and returns to the list, Left and Right seek 10 s, Up goes to the next chapter and Down
+//!   to the start of this one (or the one before, in its first 5 s), 60 s each way in a file
+//!   without chapters; any other key opens the overlay.
 //! - Playback with the overlay open: Left and Right move along its buttons (−60 s, −10 s,
 //!   play/pause, +10 s, +60 s, stop), OK presses the focused one, Back closes it, Up and Down
-//!   still seek 60 s. It closes after 5 s without a key while playing; pausing opens it and
+//!   still move by chapters. It closes after 5 s without a key while playing; pausing opens it and
 //!   it stays while paused (milestone 0 has no pause screen, which design.md shows after
 //!   10 s), until Back closes it.
 //! - Everywhere: the play keys act at once (play, pause, play/pause, stop; fast forward and
@@ -23,6 +24,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use tern_core::chapters::ChapterStep;
 use tern_core::event::Event;
 use tern_core::key::{Key, KeyState};
 use tern_core::status::{PlayerState, PlayerStatus};
@@ -57,6 +59,9 @@ pub enum Command {
         seconds: f64,
         relative: bool,
     },
+    /// To the next chapter, or the current or previous one (the player seeks 60 s in a file
+    /// without chapters).
+    Chapter(ChapterStep),
     Stop,
     /// List this directory and hand the result to [`App::listed`].
     List(PathBuf),
@@ -396,8 +401,8 @@ impl App {
             Key::Rewind => self.seek(-SEEK_SMALL, state, now),
             Key::SkipForward => self.seek(SEEK_BIG, state, now),
             Key::SkipBackward => self.seek(-SEEK_BIG, state, now),
-            Key::Up => self.seek(SEEK_BIG, state, now),
-            Key::Down => self.seek(-SEEK_BIG, state, now),
+            Key::Up => self.chapter(ChapterStep::Next, state, now),
+            Key::Down => self.chapter(ChapterStep::Previous, state, now),
             Key::Left | Key::Right if visible => {
                 let by: isize = if key == Key::Left { -1 } else { 1 };
                 self.overlay_focus = (self.overlay_focus as isize + by)
@@ -451,18 +456,33 @@ impl App {
     }
 
     fn seek(&mut self, seconds: f64, state: KeyState, now: Duration) -> Vec<Command> {
+        if !self.seek_allowed(state, now) {
+            return Vec::new();
+        }
+        vec![Command::Seek {
+            seconds,
+            relative: true,
+        }]
+    }
+
+    fn chapter(&mut self, step: ChapterStep, state: KeyState, now: Duration) -> Vec<Command> {
+        if !self.seek_allowed(state, now) {
+            return Vec::new();
+        }
+        vec![Command::Chapter(step)]
+    }
+
+    /// A held key seeks at most every [`SEEK_REPEAT_INTERVAL`].
+    fn seek_allowed(&mut self, state: KeyState, now: Duration) -> bool {
         if state == KeyState::Repeated
             && self
                 .last_seek
                 .is_some_and(|t| now.saturating_sub(t) < SEEK_REPEAT_INTERVAL)
         {
-            return Vec::new();
+            return false;
         }
         self.last_seek = Some(now);
-        vec![Command::Seek {
-            seconds,
-            relative: true,
-        }]
+        true
     }
 
     fn leave_playback(&mut self) -> Vec<Command> {
@@ -866,7 +886,7 @@ mod tests {
         assert_eq!(rig.key(Key::Select), vec![Command::Play]);
         rig.wait(Duration::from_secs(5));
         assert!(!rig.overlay());
-        // Left and Right seek 10 s, Up and Down 60 s
+        // Left and Right seek 10 s, Up and Down move by chapters
         assert_eq!(
             rig.key(Key::Right),
             vec![Command::Seek {
@@ -882,20 +902,19 @@ mod tests {
                 relative: true
             }]
         );
-        assert_eq!(
-            rig.key(Key::Up),
-            vec![Command::Seek {
-                seconds: 60.0,
-                relative: true
-            }]
-        );
+        assert_eq!(rig.key(Key::Up), vec![Command::Chapter(ChapterStep::Next)]);
         assert_eq!(
             rig.key(Key::Down),
-            vec![Command::Seek {
-                seconds: -60.0,
-                relative: true
-            }]
+            vec![Command::Chapter(ChapterStep::Previous)]
         );
+        // with the overlay open too, and held keys go at most every 300 ms
+        assert!(rig.overlay());
+        let mut steps = 0;
+        for _ in 0..10 {
+            rig.now += Duration::from_millis(100);
+            steps += rig.held(Key::Up).len();
+        }
+        assert_eq!(steps, 3);
     }
 
     #[test]

@@ -10,6 +10,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::language;
+
 /// Which plane shows the video.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VideoPlane {
@@ -67,6 +69,9 @@ pub struct Settings {
     pub mode_max_multiple: u32,
     pub mode_other_size: bool,
     pub mode_tolerance_ppm: u32,
+    /// The mode takes the smallest of 720p, 1080p, 2160p (4096x2160 for content wider than
+    /// 3840) that covers the video, when the sink has it at the right rate.
+    pub match_resolution: bool,
     pub settle: Duration,
     /// While the connector has no EDID (the TV off or in standby, keeping its hot-plug line
     /// up), how often to look for one; zero: never (only hot-plug events).
@@ -87,6 +92,9 @@ pub struct Settings {
     pub audio_buffer: Duration,
     pub audio_periods: u32,
     pub passthrough: Vec<String>,
+    /// The audio languages wanted, earliest first, as ISO 639-2/T codes
+    /// (`tern_core::language`); empty: no preference.
+    pub audio_languages: Vec<String>,
     pub eld_check: bool,
     pub audio_pause: AudioPause,
     pub audio_offset_us: i64,
@@ -108,6 +116,7 @@ impl Default for Settings {
             mode_max_multiple: 4,
             mode_other_size: true,
             mode_tolerance_ppm: 500,
+            match_resolution: true,
             settle: Duration::from_millis(2000),
             edid_recheck: Duration::from_millis(5000),
             hdr: HdrPolicy::Auto,
@@ -126,6 +135,7 @@ impl Default for Settings {
             audio_buffer: Duration::from_millis(160),
             audio_periods: 4,
             passthrough: vec!["ac3".into(), "eac3".into(), "truehd".into()],
+            audio_languages: Vec::new(),
             eld_check: true,
             audio_pause: AudioPause::Auto,
             audio_offset_us: 0,
@@ -139,7 +149,7 @@ impl Default for Settings {
 }
 
 /// Every variable [`Settings::from_lookup`] reads, for the log and the docs.
-pub const VARIABLES: [&str; 34] = [
+pub const VARIABLES: [&str; 36] = [
     "TERN_DRM_DEVICE",
     "TERN_CONNECTOR",
     "TERN_VIDEO_PLANE",
@@ -148,6 +158,7 @@ pub const VARIABLES: [&str; 34] = [
     "TERN_MODE_MAX_MULTIPLE",
     "TERN_MODE_OTHER_SIZE",
     "TERN_MODE_TOLERANCE_PPM",
+    "TERN_MATCH_RESOLUTION",
     "TERN_SETTLE_MS",
     "TERN_EDID_RECHECK_MS",
     "TERN_HDR",
@@ -166,6 +177,7 @@ pub const VARIABLES: [&str; 34] = [
     "TERN_AUDIO_BUFFER_MS",
     "TERN_AUDIO_PERIODS",
     "TERN_PASSTHROUGH",
+    "TERN_AUDIO_LANG",
     "TERN_ELD_CHECK",
     "TERN_AUDIO_PAUSE",
     "TERN_AUDIO_OFFSET_MS",
@@ -287,6 +299,7 @@ impl Settings {
             1,
             5000,
         );
+        r.flag("TERN_MATCH_RESOLUTION", &mut s.match_resolution);
         let mut settle_ms = s.settle.as_millis() as u64;
         r.number("TERN_SETTLE_MS", &mut settle_ms, 0, 30_000);
         s.settle = Duration::from_millis(settle_ms);
@@ -344,6 +357,16 @@ impl Settings {
                 s.passthrough = list.into_iter().filter(|c| c != "none").collect();
             }
         }
+        // set but empty, or `any`: no language preference (also the default)
+        if let Some(v) = get("TERN_AUDIO_LANG") {
+            match language::parse_preferences(&v) {
+                Ok(list) => s.audio_languages = list,
+                Err(bad) => r.warnings.push(format!(
+                    "TERN_AUDIO_LANG={}: {bad} is not an ISO 639 language code, kept the default",
+                    v.trim()
+                )),
+            }
+        }
         r.flag("TERN_ELD_CHECK", &mut s.eld_check);
         r.choice(
             "TERN_AUDIO_PAUSE",
@@ -388,11 +411,12 @@ impl Settings {
     pub fn describe(&self) -> String {
         format!(
             "drm_device={} connector={} video_plane={:?} ui_size={}x{} mode_switch={} \
-             mode_max_multiple={} mode_other_size={} mode_tolerance_ppm={} settle_ms={} edid_recheck_ms={} hdr={:?} \
+             mode_max_multiple={} mode_other_size={} mode_tolerance_ppm={} match_resolution={} settle_ms={} \
+             edid_recheck_ms={} hdr={:?} \
              hdr_colorspace={} sdr_colorspace={} hdr_max_bpc={} sdr_max_bpc={} decode_threads={} \
              frame_queue={} extra_hw_frames={} hw_device={} seek={:?} show_corrupt={} \
              alsa_device={} alsa_card={} audio_buffer_ms={} audio_periods={} passthrough={} \
-             eld_check={} audio_pause={:?} audio_offset_ms={} sync_window={} \
+             audio_lang={} eld_check={} audio_pause={:?} audio_offset_ms={} sync_window={} \
              sync_threshold_pct={} idle_vblank={:?} ffmpeg_log={} trace_frames={}",
             self.drm_device
                 .as_ref()
@@ -406,6 +430,7 @@ impl Settings {
             self.mode_max_multiple,
             self.mode_other_size,
             self.mode_tolerance_ppm,
+            self.match_resolution,
             self.settle.as_millis(),
             self.edid_recheck.as_millis(),
             self.hdr,
@@ -427,6 +452,11 @@ impl Settings {
                 "none".to_string()
             } else {
                 self.passthrough.join(",")
+            },
+            if self.audio_languages.is_empty() {
+                "any".to_string()
+            } else {
+                self.audio_languages.join(",")
             },
             self.eld_check,
             self.audio_pause,
@@ -467,6 +497,37 @@ mod tests {
         assert!(s.passes("truehd") && !s.passes("dts"));
         assert!(s.describe().contains("settle_ms=2000"));
         assert!(s.describe().contains("edid_recheck_ms=5000"));
+        // no language is baked in: the box's own conf sets one
+        assert!(s.describe().contains("audio_lang=any "));
+        assert!(s.describe().contains("match_resolution=true"));
+        assert!(s.audio_languages.is_empty());
+        // every variable read is listed once
+        let mut names = VARIABLES.to_vec();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), VARIABLES.len());
+    }
+
+    #[test]
+    fn audio_languages_and_resolution_matching() {
+        let (s, w) = read(&[
+            ("TERN_AUDIO_LANG", "GER, en,fra"),
+            ("TERN_MATCH_RESOLUTION", "0"),
+        ]);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.audio_languages, ["deu", "eng", "fra"]);
+        assert!(!s.match_resolution);
+        // set but empty, or any: no preference
+        for v in ["", "  ", "any", "Any"] {
+            let (s, w) = read(&[("TERN_AUDIO_LANG", v)]);
+            assert!(w.is_empty(), "{v:?}: {w:?}");
+            assert!(s.audio_languages.is_empty(), "{v:?}");
+            assert!(s.describe().contains("audio_lang=any "));
+        }
+        let (s, w) = read(&[("TERN_AUDIO_LANG", "eng,english")]);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("english"));
+        assert!(s.audio_languages.is_empty(), "the default, no preference");
     }
 
     #[test]

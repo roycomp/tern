@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use tern_core::chapters::Chapter;
 use tern_core::iec61937::{Codec, WireFormat};
 use tern_core::mode::FrameRate;
 use tern_core::settings::Settings;
@@ -35,6 +36,8 @@ pub struct FakeBackend {
     pub bad_frames: Vec<u32>,
     /// The decoder fails when drained at the end (a damaged last picture).
     pub bad_end: bool,
+    /// The file's chapters.
+    pub chapters: Vec<Chapter>,
 }
 
 impl FakeBackend {
@@ -48,6 +51,7 @@ impl FakeBackend {
             audio: None,
             bad_frames: Vec::new(),
             bad_end: false,
+            chapters: Vec::new(),
         }
     }
 }
@@ -586,8 +590,11 @@ impl Backend for FakeBackend {
                         channels: if a.codec == Codec::Ac3 { 6 } else { 8 },
                         atmos: false,
                         default: true,
+                        language: "eng".into(),
+                        ..AudioStream::default()
                     })
                     .collect(),
+                chapters: self.chapters.clone().into(),
             },
             next: 0,
             frames: self.frames,

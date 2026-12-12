@@ -5,7 +5,10 @@
 //! which shows it (docs/tern-shell/architecture.md). Plain data; `media-dev` owns this module
 //! and adds fields as playback needs them, without renaming what the UI already reads.
 
+use std::sync::Arc;
 use std::time::Duration;
+
+use crate::chapters::{Chapter, ChapterStep};
 
 /// Where playback stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -64,6 +67,8 @@ pub struct DisplayInfo {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AudioInfo {
     pub codec: String,
+    /// The stream's language tag as the file has it ("eng", "ger"), empty when it has none.
+    pub language: String,
     /// True when the stream is sent as it is (IEC 61937), false when decoded or silent.
     pub passthrough: bool,
     /// True when the stream says it carries Atmos (TrueHD or E-AC3 with object audio).
@@ -119,6 +124,10 @@ pub struct PlayerStatus {
     pub counters: Counters,
     /// Audio position minus video position at the last shown frame, in microseconds.
     pub av_offset_micros: i64,
+    /// The file's chapters in order, on the same timeline as `position`; empty when it has
+    /// none (`tern_core::chapters::label` says which one plays). Shared with the player, so
+    /// a status read doesn't copy the list.
+    pub chapters: Arc<[Chapter]>,
 }
 
 /// What the player tells the caller as it happens, beside the status it can read at any time.
@@ -142,6 +151,9 @@ pub trait PlayerControl {
     fn pause(&mut self);
     /// Seek by `seconds` from the current position when `relative`, else to that position.
     fn seek(&mut self, seconds: f64, relative: bool);
+    /// To the next chapter's start, or the current or previous one's
+    /// (`tern_core::chapters::step`); a file without chapters seeks by 60 s instead.
+    fn chapter(&mut self, step: ChapterStep);
     fn stop(&mut self);
     fn status(&self) -> PlayerStatus;
 }

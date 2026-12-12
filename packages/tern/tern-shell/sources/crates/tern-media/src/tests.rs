@@ -14,6 +14,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tern_core::chapters::{Chapter, ChapterStep};
 use tern_core::mode::{FrameRate, ModeTiming, TYPE_PREFERRED};
 use tern_core::settings::Settings;
 use tern_core::status::{Dynamic, PlayerControl, PlayerEvent, PlayerState};
@@ -233,6 +234,52 @@ fn plays_to_the_end_in_the_matching_mode_and_restores_the_screen() {
     drop(p);
 }
 
+/// The Pi on 2026-12-12: a 1920x1080 file played at 3840x2160@23.976, the TV's preferred
+/// resolution. With resolution matching it plays at 1080p23.976, and the UI mode comes back.
+#[test]
+fn a_1080p_file_plays_at_1080p_on_a_2160p_ui() {
+    let uhd_ui = vec![
+        mode(3840, 2160, 594000, 4400, 2250, true),
+        mode(3840, 2160, 296703, 5500, 2250, false),
+        mode(1920, 1080, 148500, 2200, 1125, false),
+        mode(1920, 1080, 74176, 2750, 1125, false),
+    ];
+    for (matching, want) in [(true, (1920, 1080)), (false, (3840, 2160))] {
+        let s = Settings {
+            match_resolution: matching,
+            ..settings()
+        };
+        let (dev, _fake) = FakeDevice::pi5(uhd_ui.clone(), 0, None);
+        let display = Arc::new(
+            Display::with_device(Box::new(dev), DisplayConfig::from_settings(&s))
+                .expect("the fake display opens"),
+        );
+        let backend = Arc::new(FakeBackend::new(24 * 3600, FrameRate::new(24000, 1001)));
+        let (tx, rx) = mpsc::channel();
+        let mut p = Player::new(backend, display.clone(), s, tx).expect("the player starts");
+        p.open(Path::new("film.mkv"));
+        let started = events_until(&rx, &PlayerEvent::Started, Duration::from_secs(10));
+        assert!(started.contains(&PlayerEvent::Started), "{started:?}");
+        let d = p.status().display.expect("the display as set");
+        assert_eq!(
+            (d.width, d.height, d.refresh_millihertz),
+            (want.0, want.1, 23976),
+            "matching {matching}"
+        );
+        assert_eq!(
+            d.mode_match,
+            if matching {
+                "exact, content size"
+            } else {
+                "exact"
+            }
+        );
+        p.stop();
+        assert!(wait_for(&p, |s| s.state == PlayerState::Idle));
+        assert_eq!(display.output().mode, uhd_ui[0], "the UI mode again");
+    }
+}
+
 #[test]
 fn a_seek_reopens_the_decoder_and_plays_on_from_the_target() {
     let (mut p, display, backend, rx) = setup(24 * 3600);
@@ -260,6 +307,118 @@ fn a_seek_reopens_the_decoder_and_plays_on_from_the_target() {
         st.counters
     );
     back_in_the_ui_mode(&display);
+}
+
+fn near(position: Duration, secs: u64) -> bool {
+    position.abs_diff(Duration::from_secs(secs)) < Duration::from_millis(100)
+}
+
+#[test]
+fn up_and_down_move_between_chapters() {
+    let mut t = Test::new(24 * 600, false, |b, _| {
+        // listed out of order and one twice, as a container may
+        let mut list: Vec<Chapter> = [240, 0, 120, 360, 480, 120]
+            .iter()
+            .map(|&s| Chapter {
+                start: Duration::from_secs(s),
+                title: format!("at {s}"),
+            })
+            .collect();
+        list.swap(0, 3);
+        b.chapters = list;
+    });
+    t.started("chapters.mkv");
+    assert_eq!(t.p.status().chapters.len(), 5, "in order, once each");
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    t.p.chapter(ChapterStep::Next);
+    assert!(
+        wait_for(&t.p, |s| near(s.position, 120)),
+        "{:?}",
+        t.p.status().position
+    );
+    t.p.chapter(ChapterStep::Next);
+    assert!(
+        wait_for(&t.p, |s| near(s.position, 240)),
+        "{:?}",
+        t.p.status().position
+    );
+    // just after a chapter's start: to the one before
+    t.p.chapter(ChapterStep::Previous);
+    assert!(
+        wait_for(&t.p, |s| near(s.position, 120)),
+        "{:?}",
+        t.p.status().position
+    );
+    let status = t.p.status();
+    assert_eq!(
+        tern_core::chapters::label(&status.chapters, status.position).as_deref(),
+        Some("Chapter 2/5 · at 120")
+    );
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+    back_in_the_ui_mode(&t.display);
+}
+
+#[test]
+fn a_chapter_in_the_files_last_second_is_not_jumped_to() {
+    // a 600.6 s file; seeks stop a second before the end, before its last chapter at 600 s
+    let mut t = Test::new(24 * 600, false, |b, _| {
+        b.chapters = [0, 300, 600]
+            .iter()
+            .map(|&s| Chapter {
+                start: Duration::from_secs(s),
+                title: String::new(),
+            })
+            .collect();
+    });
+    t.started("credits.mkv");
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    t.p.seek(400.0, false);
+    assert!(wait_for(&t.p, |s| near(s.position, 400)));
+    let decoders = t.backend.decoders.load(Ordering::Relaxed);
+    // Up stays (it went to the last second, short of the chapter, each time); Down restarts
+    // the second chapter: one seek in all
+    t.p.chapter(ChapterStep::Next);
+    t.p.chapter(ChapterStep::Previous);
+    assert!(
+        wait_for(&t.p, |s| near(s.position, 300)),
+        "{:?}",
+        t.p.status().position
+    );
+    assert_eq!(
+        t.backend.decoders.load(Ordering::Relaxed),
+        decoders + 1,
+        "one seek, not two"
+    );
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+    back_in_the_ui_mode(&t.display);
+}
+
+#[test]
+fn without_chapters_up_and_down_seek_a_minute() {
+    let (mut p, _display, _backend, rx) = setup(24 * 600);
+    p.open(Path::new("plain.mkv"));
+    let started = events_until(&rx, &PlayerEvent::Started, Duration::from_secs(10));
+    assert!(started.contains(&PlayerEvent::Started), "{started:?}");
+    p.pause();
+    assert!(wait_for(&p, |s| s.state == PlayerState::Paused));
+    p.seek(200.0, false);
+    assert!(wait_for(&p, |s| near(s.position, 200)));
+    p.chapter(ChapterStep::Next);
+    assert!(
+        wait_for(&p, |s| near(s.position, 260)),
+        "{:?}",
+        p.status().position
+    );
+    p.chapter(ChapterStep::Previous);
+    assert!(
+        wait_for(&p, |s| near(s.position, 200)),
+        "{:?}",
+        p.status().position
+    );
 }
 
 #[test]
@@ -304,8 +463,10 @@ fn the_audio_drives_the_clock_to_the_end() {
     t.ended(Duration::from_secs(15));
     let st = t.p.status();
     assert_eq!(
-        st.audio.as_ref().map(|a| a.passthrough),
-        Some(true),
+        st.audio
+            .as_ref()
+            .map(|a| (a.passthrough, a.language.as_str())),
+        Some((true, "eng")),
         "{:?}",
         st.audio
     );

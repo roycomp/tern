@@ -20,8 +20,10 @@ use std::ptr;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use tern_core::chapters;
 use tern_core::hdr::{ContentLight, MasteringDisplay, Rational};
 use tern_core::readonly::MediaFile;
+use tern_core::tag;
 
 use crate::fflog::{self, LineJoiner, LogLimiter};
 
@@ -99,6 +101,10 @@ pub struct Consts {
     pub profile_eac3_atmos: c_int,
     pub profile_truehd_atmos: c_int,
     pub disposition_default: c_int,
+    pub disposition_comment: c_int,
+    pub disposition_hearing_impaired: c_int,
+    pub disposition_visual_impaired: c_int,
+    pub disposition_descriptions: c_int,
     pub discard_all: c_int,
     pub discard_default: c_int,
     pub log_quiet: c_int,
@@ -222,6 +228,15 @@ unsafe extern "C" {
     fn tern_ff_stream_codecpar(s: *mut AVFormatContext, i: c_int) -> *mut AVCodecParameters;
     fn tern_ff_stream_info(s: *mut AVFormatContext, i: c_int, o: *mut StreamInfo) -> c_int;
     fn tern_ff_stream_set_discard(s: *mut AVFormatContext, i: c_int, discard: c_int);
+    fn tern_ff_stream_tag(s: *const AVFormatContext, i: c_int, key: *const c_char)
+    -> *const c_char;
+    fn tern_ff_fmt_nb_chapters(s: *const AVFormatContext) -> c_int;
+    fn tern_ff_chapter(
+        s: *const AVFormatContext,
+        i: c_int,
+        start_us: *mut i64,
+        title: *mut *const c_char,
+    ) -> c_int;
     fn tern_ff_log_to(sink: LogFn);
     fn tern_ff_par_mastering(p: *const AVCodecParameters, o: *mut RawMastering) -> c_int;
     fn tern_ff_par_cll(p: *const AVCodecParameters, cll: *mut c_uint, fall: *mut c_uint) -> c_int;
@@ -377,12 +392,25 @@ pub fn err_text(code: c_int) -> String {
 }
 
 fn cstr_or(p: *const c_char, default: &str) -> String {
+    cstr_prefix(p, default, usize::MAX)
+}
+
+/// At most `max_bytes` of the C string at `p` (lossy UTF-8), `default` when null.
+fn cstr_prefix(p: *const c_char, default: &str, max_bytes: usize) -> String {
     if p.is_null() {
-        default.to_string()
-    } else {
-        // SAFETY: FFmpeg returns static NUL-terminated names (or null, handled above).
-        unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+        return default.to_string();
     }
+    // SAFETY: the callers pass a NUL-terminated string valid for this call (a static name,
+    // or a tag or title owned by an open context they hold), or null, handled above; it is
+    // copied here before they go on.
+    let bytes = unsafe { CStr::from_ptr(p) }.to_bytes();
+    String::from_utf8_lossy(&bytes[..bytes.len().min(max_bytes)]).into_owned()
+}
+
+/// A tag or title from the file, bounded and cleaned (`tern_core::tag`): at most four bytes
+/// a character are read of it.
+fn tag_text(p: *const c_char) -> String {
+    tag::clean(&cstr_prefix(p, "", tag::MAX_CHARS * 4), tag::MAX_CHARS)
 }
 
 /// A pixel format's name ("drm_prime", "nv12").
@@ -664,6 +692,32 @@ impl Input {
         let p = Params { ptr: dst, info };
         // SAFETY: both are valid parameters; dst is ours.
         (unsafe { avcodec_parameters_copy(dst, src) } >= 0).then_some(p)
+    }
+
+    /// A stream's metadata tag ("language", "title"), cleaned and cut (`tern_core::tag`);
+    /// `None` when absent or empty.
+    pub fn stream_tag(&self, index: usize, key: &CStr) -> Option<String> {
+        // SAFETY: `ctx` is open; the shim checks the index; the key is NUL-terminated.
+        let p = unsafe { tern_ff_stream_tag(self.ctx, index as c_int, key.as_ptr()) };
+        let v = tag_text(p);
+        (!v.is_empty()).then_some(v)
+    }
+
+    /// The chapters: start in microseconds of file time, and title (empty when none). At
+    /// most `chapters::MAX_CHAPTERS`, the titles cleaned and cut (`tern_core::tag`).
+    pub fn chapters(&self) -> Vec<(i64, String)> {
+        // SAFETY: `ctx` is open.
+        let n = unsafe { tern_ff_fmt_nb_chapters(self.ctx) };
+        let n = n.clamp(0, chapters::MAX_CHAPTERS as c_int);
+        (0..n)
+            .filter_map(|i| {
+                let (mut start, mut title) = (0i64, ptr::null());
+                // SAFETY: `i` is in range (the shim checks it again); it writes both outputs.
+                let r = unsafe { tern_ff_chapter(self.ctx, i, &mut start, &mut title) };
+                // the title, when there is one, is the context's string: copied at once
+                (r == 0).then(|| (start, tag_text(title)))
+            })
+            .collect()
     }
 
     /// Whether the demuxer reads a stream at all (others are skipped cheaply).

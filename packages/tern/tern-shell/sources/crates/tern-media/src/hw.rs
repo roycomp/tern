@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tern_core::chapters::Chapter;
 use tern_core::iec61937::{self, Codec, Eld, WireFormat};
 use tern_core::mode::FrameRate;
 use tern_core::settings::{AudioPause, Settings};
@@ -238,33 +239,49 @@ impl HwDemuxer {
                     },
                 }
             });
-        let best_audio = input.best_stream(c.media_audio);
-        let mut audio: Vec<AudioStream> = streams
+        let audio: Vec<AudioStream> = streams
             .iter()
             .filter(|s| s.codec_type == c.media_audio)
             .map(|s| {
                 let codec = audio_codec(s);
+                let index = s.index as usize;
+                let has = |flag: i32| s.disposition & flag != 0;
                 AudioStream {
-                    index: s.index as usize,
+                    index,
                     name: ff::codec_name(s.codec_id),
                     codec,
                     rate: s.sample_rate.max(0) as u32,
                     channels: s.channels.clamp(0, 255) as u8,
                     atmos: (codec == Some(Codec::Eac3) && s.profile == c.profile_eac3_atmos)
                         || (codec == Some(Codec::TrueHd) && s.profile == c.profile_truehd_atmos),
-                    default: s.disposition & c.disposition_default != 0,
+                    default: has(c.disposition_default),
+                    language: input.stream_tag(index, c"language").unwrap_or_default(),
+                    title: input.stream_tag(index, c"title").unwrap_or_default(),
+                    commentary: has(c.disposition_comment),
+                    descriptions: has(c.disposition_descriptions),
+                    hearing_impaired: has(c.disposition_hearing_impaired),
+                    visual_impaired: has(c.disposition_visual_impaired),
                 }
             })
             .collect();
-        audio.sort_by_key(|a| Some(a.index) != best_audio);
+        let file_start = if start == c.nopts { 0 } else { start };
+        let chapters = input
+            .chapters()
+            .into_iter()
+            .map(|(start_us, title)| Chapter {
+                start: Duration::from_micros(start_us.saturating_sub(file_start).max(0) as u64),
+                title,
+            })
+            .collect::<Arc<[Chapter]>>();
         Ok(HwDemuxer {
             input,
             info: MediaInfo {
                 format,
-                start_us: if start == c.nopts { 0 } else { start },
+                start_us: file_start,
                 duration_us: if dur == c.nopts || dur < 0 { 0 } else { dur },
                 video,
                 audio,
+                chapters,
             },
             tbs,
             selected: (None, None),
