@@ -1,4 +1,8 @@
-# Settings for tern-shell's tests on the Pi, read at each start of tern-shell.service.
+# Overrides for tern-shell's tests on the Pi, read at each start of tern-shell.service.
+#
+# Settings are made on the Settings page and kept in /storage/.config/tern-shell/settings.conf.
+# A variable set here wins over the page: the page shows that setting as "Fixed by
+# configuration" until the line goes. Use it for tests, not for everyday settings.
 #
 # Copy this file to /storage/.config/tern-shell.conf and set the values there, one
 # NAME=value per line, then: systemctl restart tern-shell

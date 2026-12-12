@@ -44,12 +44,15 @@ defaults there, and Tern's generated options refuse it.
   - `TERN_AUDIO_LANG="ger,eng"`: the audio languages wanted, earliest first, as the
     program reads them ([settings](../tern-shell/architecture.md#settings-for-the-pi-tests)):
     codes of 2 or 3 letters (or `any`) separated by commas, at most 64 characters; anything
-    else stops the build, without printing the value. Set, `tern-shell`'s recipe writes
-    `/usr/lib/systemd/system/tern-shell.service.d/tern-audio-lang.conf`
-    (`Environment=TERN_AUDIO_LANG=…`); unset, nothing, and the program has no preference.
-    A box's own `/storage/.config/tern-shell.conf` still wins: systemd lets
-    `EnvironmentFile=` override `Environment=` (`systemd.exec(5)`). Like the shares, it is
-    written at install (`post_install`), so it shows in an image, not in `install_pkg/`.
+    else stops the build, without printing the value. Set, `tern-shell`'s recipe writes the
+    image's settings defaults, `/usr/share/tern-shell/defaults.conf` (mode 644, read-only
+    in the image), with the line `player.audio_language=<value>`
+    ([settings layers](../tern-shell/architecture.md#settings)); unset, no file, and the
+    program has no preference. It is a default, not a fixed value: the Settings page
+    still changes it (the user's store is the layer above), whereas `TERN_AUDIO_LANG` in a
+    box's `/storage/.config/tern-shell.conf` fixes it. No systemd drop-in is written. Like
+    the shares, it is written at install (`post_install`), so it shows in an image, not in
+    `install_pkg/`.
   - `TERN_MDBLIST_KEY` (MDBList ratings) belongs to `master`'s Kodi and has no effect here.
 - Output in `target/`, named `Tern-RPi5.aarch64-<version>`:
   - `….img.gz` (+ `.sha256`): the **SD card image**, for a fresh install.

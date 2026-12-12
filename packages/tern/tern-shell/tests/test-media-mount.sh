@@ -4,9 +4,9 @@
 
 # Tests the storage-network-<name> units that package.mk's post_install generates from
 # TERN_MEDIA_MOUNT, with made-up hosts, outside LibreELEC's build: post_install runs
-# against a scratch INSTALL with LibreELEC's own enable_service. Also checks the
-# TERN_AUDIO_LANG drop-in post_install writes, and that the patched linux recipe builds
-# the kernel without NFSv2. Not installed into the image.
+# against a scratch INSTALL with LibreELEC's own enable_service. Also checks the image
+# defaults file post_install writes from TERN_AUDIO_LANG, and that the patched linux
+# recipe builds the kernel without NFSv2. Not installed into the image.
 #
 #   packages/tern/tern-shell/tests/test-media-mount.sh
 #
@@ -108,17 +108,21 @@ no_nfsv2_kernel() {
     grep -qxF '  if grep -q "^CONFIG_NFS_V2=" ${PKG_BUILD}/.config; then' "${mk}"
 }
 
-# the TERN_AUDIO_LANG drop-in of a case
-lang_dropin() { echo "$(units "$1")/tern-shell.service.d/tern-audio-lang.conf"; }
-# lang <case> <value>: the drop-in sets exactly that value, in [Service]
+# the image defaults file of a case (tern_core::store::IMAGE_DEFAULTS_PATH)
+defaults_file() { echo "${scratch}/$1/usr/share/tern-shell/defaults.conf"; }
+# no drop-in for tern-shell.service: an Environment= there would fix the setting
+no_dropin() { [ ! -e "$(units "$1")/tern-shell.service.d" ]; }
+# lang <case> <value>: the defaults file, mode 644, sets exactly that value as the
+# setting, and nothing else; no drop-in
 lang() {
   local f
-  f="$(lang_dropin "$1")"
-  [ -f "${f}" ] &&
-    [ "$(grep -v '^#' "${f}")" = \
-      "$(printf '[Service]\nEnvironment=TERN_AUDIO_LANG=%s' "$2")" ]
+  f="$(defaults_file "$1")"
+  [ -f "${f}" ] && [ ! -L "${f}" ] && [ "$(stat -c %a "${f}")" = "644" ] &&
+    [ "$(grep -v '^#' "${f}")" = "player.audio_language=$2" ] &&
+    no_dropin "$1"
 }
-no_lang() { [ ! -e "$(units "$1")/tern-shell.service.d" ]; }
+# nothing at all: no defaults file (nor its folder), no drop-in
+no_lang() { [ ! -e "${scratch}/$1/usr/share/tern-shell" ] && no_dropin "$1"; }
 
 # the automount is wanted by tern.target, a link to the unit next to it
 enabled() {
@@ -173,9 +177,10 @@ check "kernel: no NFSv2 client" no_nfsv2_kernel
 # unset or blank: nothing
 check "unset: post_install succeeds" generate none ""
 check "unset: no units" no_unit none
-check "unset: no TERN_AUDIO_LANG drop-in" no_lang none
+check "unset: no defaults file, no drop-in" no_lang none
 check "blank: post_install succeeds" generate blank "   "
 check "blank: no units" no_unit blank
+check "blank: no defaults file, no drop-in" no_lang blank
 
 # one share: at /storage/network/<name>, as in the list form, never at /storage/network
 check "nfs: generated" generate nfs "nfs://nas.example/srv"
@@ -183,6 +188,7 @@ share nfs storage-network-srv srv "nas.example:/srv" nfs "${nfs_options}"
 check "nfs: only its units" only_units nfs \
   storage-network-srv.mount storage-network-srv.automount
 check "nfs: mount not enabled" mounts_not_enabled nfs
+check "nfs: no defaults file, no drop-in" no_lang nfs
 
 check "nfs-deep: generated" generate nfs-deep "nfs://nas.example/srv/media/films"
 share nfs-deep storage-network-films films "nas.example:/srv/media/films" nfs \
@@ -218,15 +224,15 @@ check "long: generated" generate long "nfs://nas.example/srv/${long}"
 share long "storage-network-${long}" "${long}" "nas.example:/srv/${long}" nfs \
   "${nfs_options}"
 
-# TERN_AUDIO_LANG: a drop-in for tern-shell.service when set, nothing else changes
+# TERN_AUDIO_LANG: the image defaults file when set, nothing else changes
 for v in eng ger,eng any DE,en,fra; do
   case="lang-${v//,/_}"
   check "${case}: generated" generate "${case}" "" "${v}"
-  check "${case}: drop-in" lang "${case}" "${v}"
+  check "${case}: defaults file" lang "${case}" "${v}"
   check "${case}: no share units" no_unit "${case}"
 done
 check "lang with a share: generated" generate lang-nfs "nfs://nas.example/srv" ger
-check "lang with a share: drop-in" lang lang-nfs ger
+check "lang with a share: defaults file" lang lang-nfs ger
 share lang-nfs storage-network-srv srv "nas.example:/srv" nfs "${nfs_options}"
 # refused: the build stops, nothing is written, and the value isn't in the message
 n=0
@@ -236,7 +242,7 @@ for bad in english ger,english e "ger;eng" "ger, eng" "ger," ",eng" "ger,,eng" "
   check "lang refused: case ${n}" eval \
     "! generate langbad${n} nfs://nas.example/srv \"\${bad}\""
   check "lang refused: case ${n} died" test -s "${scratch}/langbad${n}.died"
-  check "lang refused: case ${n} no drop-in" no_lang "langbad${n}"
+  check "lang refused: case ${n} no defaults file, no drop-in" no_lang "langbad${n}"
   check "lang refused: case ${n} no units" no_unit "langbad${n}"
 done
 check "lang refused: no value in the message" eval \
@@ -275,8 +281,8 @@ if command -v systemd-analyze >/dev/null; then
     check "${case}: systemd-analyze verify" \
       eval '(cd "$(units "${case}")" && systemd-analyze verify "${files[@]/#/./}")'
   done
-  # tern-shell.service with the TERN_AUDIO_LANG drop-in: nothing to say but that the
-  # program isn't on this machine
+  # tern-shell.service as installed with TERN_AUDIO_LANG set: nothing to say but that
+  # the program isn't on this machine
   check "lang-nfs: systemd-analyze verify tern-shell.service" eval \
     '(cd "$(units lang-nfs)" && ! systemd-analyze verify ./tern-shell.service 2>&1 |
       grep -v "Command /usr/bin/tern-shell is not executable")'

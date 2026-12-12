@@ -67,23 +67,24 @@ post_install() {
   enable_service tern-sshd-defaults.service
 
   # The audio languages wanted: TERN_AUDIO_LANG in the gitignored .libreelec/options,
-  # baked in as the service's default. A language is personal setup, so the repository
-  # sets none; unset, nothing is generated and the program has no preference. A box's own
-  # /storage/.config/tern-shell.conf still overrides it: systemd lets EnvironmentFile=
-  # override Environment= (systemd.exec(5)). Codes of 2 or 3 letters (or any), separated
-  # by commas; the program checks each against its language table at start.
+  # baked in as the image's default of the setting player.audio_language, in the image's
+  # defaults file (tern_core::store::IMAGE_DEFAULTS_PATH; docs/tern-shell/architecture.md,
+  # "Settings"). A language is personal setup, so the repository sets none; unset, nothing
+  # is generated and the program has no preference. The box's settings screen still
+  # changes it (the user's store is the layer above). Codes of 2 or 3 letters (or any),
+  # separated by commas; the program checks each against its language table at start.
   if [ -n "${TERN_AUDIO_LANG}" ]; then
     if [ ${#TERN_AUDIO_LANG} -gt 64 ] ||
        [[ ! "${TERN_AUDIO_LANG}" =~ ^[A-Za-z]{2,3}(,[A-Za-z]{2,3})*$ ]]; then
       die "TERN_AUDIO_LANG: 2- or 3-letter codes, comma-separated (ger,eng), 64 at most"
     fi
-    mkdir -p ${dir}/tern-shell.service.d
-      cat >${dir}/tern-shell.service.d/tern-audio-lang.conf <<EOF
-# The build's TERN_AUDIO_LANG (tern-shell's package.mk); /storage/.config/tern-shell.conf
-# overrides it.
-[Service]
-Environment=TERN_AUDIO_LANG=${TERN_AUDIO_LANG}
+    mkdir -p ${INSTALL}/usr/share/tern-shell
+      cat >${INSTALL}/usr/share/tern-shell/defaults.conf <<EOF
+# The image's defaults for tern-shell's settings, from the build's options (tern-shell's
+# package.mk); the box's own settings override them.
+player.audio_language=${TERN_AUDIO_LANG}
 EOF
+      chmod 0644 ${INSTALL}/usr/share/tern-shell/defaults.conf
   fi
 
   # The test media shares (milestone 0): TERN_MEDIA_MOUNT in the gitignored
