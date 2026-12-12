@@ -79,6 +79,14 @@ test" became milestone 0.
   quieter). Not heard on the Pi yet: the channel order at 5.1 and 7.1. By the ranking, on
   a sink with multichannel LPCM a TrueHD Atmos track that must be decoded (its bed only)
   outranks an E-AC-3 Atmos track that could pass through with its objects.
+- **Software video, open after step B (2026-12-12):** nothing measured on the Pi yet (decode
+  time per codec and size, temperature, memory); zero-copy decoding into the scanout buffers
+  waits for that measurement; soft-telecined NTSC DVDs and hard-telecine removal are not
+  handled; a file the CPU can't keep up with plays as a slideshow, and for AV1 and VP9 (no way
+  to shed work in this FFmpeg) the picture then trails the sound by a growing lag: the fix for
+  every decoder is to discard packets up to the next key frame when far behind and the levers
+  change nothing. The untagged-colour defaults changed for the hardware path too: 10-bit UHD
+  without tags is now BT.2020 (was BT.709); tagged streams are unchanged.
 - **Seen in the second playback (2026-12-12), not changed:** about 13 "not packed" lines
   per start, seek or resume (harmless, noisy); one frame dropped about 0.65 s into every
   start; the output format during playback (`output_bpc`, RGB or YCbCr) and a periodic A/V

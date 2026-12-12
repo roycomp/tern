@@ -667,3 +667,40 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   `docs/logs/2026-12-12-gaps-a-decoded-audio.md` ("On the Pi after the update to
   0125385"), `docs/logs/2026-12-12-make-image-0125385.log`.
 - **Commits:** "docs: image 0125385 on the Pi".
+
+## 2026-12-12 — Playback gaps, step B: video codecs on the CPU
+
+- **Software decoding (media-dev):** H.264, VC-1 and WMV3, MPEG-1 and -2, MPEG-4 part 2,
+  VP8, VP9, AV1 (libdav1d) and any HEVC stream the hardware decoder refuses are decoded
+  by FFmpeg on the CPU, with frame or slice threads as each decoder takes them (VC-1 gets
+  one).
+- **Frames to the screen:** each frame is copied into a pool of DMA-heap scanout buffers
+  in a format the Pi's planes take as is: 8-bit 4:2:0, 4:2:2 and 4:4:4, 10- and 12-bit
+  4:2:0 (S010), P010, NV12, NV16. Only 10- and 12-bit 4:2:2 and 4:4:4, grey and RGB go
+  through libswscale. Zero-copy decoding into the buffers is left until the copy is
+  measured on the Pi.
+- **Colour:** the plane's encoding and range come from the stream; untagged content is
+  BT.601 for SD and BT.709 for HD and 8-bit UHD, BT.2020 only for 10-bit UHD or PQ and
+  HLG (an untagged 10-bit UHD HEVC stream therefore changes from BT.709 to BT.2020).
+- **Interlaced content** is deinterlaced with `bwdif` at field rate, so 1080i50 plays as
+  50p in a 50 Hz mode. Left: soft-telecined NTSC DVDs and hard-telecine removal.
+- **A slow decoder** shows as dropped frames, counted on the overlay; the sound is never
+  held back. The decoder sheds work while it is behind (loop filter, then non-reference
+  frames, then key frames only), and one late frame is let through about every 250 ms so
+  the picture keeps moving. libdav1d and vp9 have no such levers in this FFmpeg: a file
+  they can't keep up with shows a picture that trails the sound by a growing lag. The
+  journal gets the decode time per frame (average and worst) at the end of a file.
+- **The hardware path:** full-range 8-bit HEVC stays on the hardware decoder. The
+  untagged-colour defaults are shared, so they changed there too (10-bit above 2560
+  wide or 1440 lines without tags is BT.2020, was BT.709); tagged streams are unchanged.
+- **Linked now:** `libavfilter.so.12` and `libswscale.so.10`, both already in the image.
+- **Checks:** fmt, clippy for host and target, 409 tests, the release build. The write
+  guard has one new entry: the access mode of a new DMA buffer (no file is written).
+- **To check on the Pi:** decode headroom and temperature per codec, that the default DMA
+  heap's buffers scan out, chroma order and colour, the display's bandwidth with 4K
+  10-bit, `bwdif`'s timing, memory (MemAvailable, CmaFree).
+- **Logs:** `docs/logs/2026-12-12-gaps-b-software-video.md`,
+  `docs/logs/2026-12-12-review-gaps-b.md`.
+- **Commits:** "tern-shell: decode the other video codecs on the CPU", "docs: playback
+  gaps, step B".
+

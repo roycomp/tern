@@ -48,12 +48,14 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
 - **`tern_core::status::PlayerStatus`**: state (idle, opening, playing, paused, ended, failed),
   the file's name and `opened` (the count of opens, so the UI tells this file's "failed" from
   the last one's in the same words), position and duration; the video (codec, size, frame rate,
-  bit depth, SDR, HDR10 or HLG); the display as set (mode with exact refresh rate, HDR on or
-  off, `max bpc`, colourspace, output format where the driver tells); the audio (codec,
-  passthrough or decoded, rate and channels on the wire, HBR, Atmos flagged where the stream
-  says so, the stream's language tag, a downmix such as "5.1 to 2.0", a note on why it isn't
-  passed through; the overlay: "decoded, PCM 48 kHz 2 ch, downmix 5.1 to 2.0 (<note>)");
-  counters (frames shown, dropped and of those in jumps, repeated, late, corrupt; audio
+  bit depth, SDR, HDR10 or HLG, hardware or software and the decoder's label for the overlay,
+  "software h264, 4 frame threads, bwdif", empty until the first frame); the display as set
+  (mode with exact refresh rate, HDR on or off, `max bpc`, colourspace, output format where the
+  driver tells); the audio (codec, passthrough or decoded, rate and channels on the wire, HBR,
+  Atmos flagged where the stream says so, the stream's language tag, a downmix such as "5.1 to
+  2.0", a note on why it isn't passed through; the overlay: "decoded, PCM 48 kHz 2 ch, downmix
+  5.1 to 2.0 (<note>)"); counters (frames shown, dropped and of those in jumps and those a
+  software decoder delivered too late, `dropped_decoding`, repeated, late, corrupt; audio
   underruns); the A/V offset at the last shown frame; the file's chapters (start on the
   position's timeline, title), in order, at most 999, a shared `Arc<[Chapter]>` so a status read
   copies no list (`tern_core::chapters::label` gives "Chapter 3/12 · Title" for a position).
@@ -153,19 +155,71 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   mode) and isn't tried again until the choice or the TV changes. What became of it
   (`UiModeOutcome`) goes back to the settings page (`Note::UiMode`), where the Resolution
   and Refresh rate rows say it; the stored choice is never changed by it.
+- Software video (`tern-media` `hw` and `soft`, `tern-display` `scanout`): every codec but HEVC,
+  and HEVC the Pi's block can't decode (not 4:2:0 8 or 10-bit, no hardware path, or
+  `TERN_VIDEO_DECODER=software`; get_format's own fallback too, which switches the overlay to
+  software at the first frame) is decoded by FFmpeg on the CPU: h264, vc1, wmv3, mpeg1/2video,
+  mpeg4, msmpeg4, vp8, vp9, hevc, and AV1 through libdav1d only (FFmpeg's own av1 decodes
+  through hwaccels alone). `TERN_SOFT_THREADS` (4) threads, frame threading first (FFmpeg takes
+  frame or slice, not both), low delay off, error concealment (guess MVs, deblock); a damaged
+  packet is skipped and counted as for HEVC. Each frame is copied (or converted) into a scanout
+  buffer the video plane shows as it is, LINEAR: yuv420p as `YUV420`, yuv422p `YUV422`, yuv444p
+  `YUV444`, nv12 `NV12`, nv16 `NV16`, p010 `P010`, yuv420p10le `S010` and yuv420p12le `S012`
+  (gen 6's formats with the samples in the low bits, byte for byte FFmpeg's); anything else the
+  plane doesn't take (10 and 12-bit 4:2:2 and 4:4:4, 4:4:0, 4:1:1, grey, RGB) goes through
+  libswscale (bicubic) to `S010` above 8 bits, else `YUV420` (`soft::frame_path`). Buffers
+  (`formats::layout`): planes one after another in one dma-buf, pitches a multiple of 64 bytes,
+  chroma rounded up for odd sizes, 64 bytes slack after the last plane for libswscale's vector
+  writes, the whole rounded to pages. They come from a DMA heap (`TERN_DMA_HEAP`, default
+  `system`, then `linux,cma`, `reserved`: the first whose test buffer the display imports,
+  `Display::check_import`), cached, each write bracketed by `DMA_BUF_IOCTL_SYNC`, in a pool
+  (`scanout::Pool`) of the frame queue + 4 (queue, the presenter's frame, on screen, pending,
+  the one being written) made as needed and kept across seeks; the display imports each buffer
+  once (`ImportedFrames`), and a size or format change makes a new pool (the old framebuffers
+  forgotten). A frame holds its buffer until the display has flipped away from it; the decoder's
+  own buffer goes back at once. Colour (`soft::color`, the hardware path's too): the stream's
+  matrix and range tags; untagged, BT.2020 for PQ or HLG and for UHD above 8 bits (wider than
+  2560 or taller than 1440), BT.709 for HD (1280 wide or more, or taller than 576) and 8-bit
+  UHD, else BT.601 (PAL, NTSC, anamorphic and half-width SD); full range for yuvj formats and
+  range tags. Full-range HEVC (`yuvj420p`) stays on the hardware decoder, its plane range full.
+  libswscale writes only into its target's own layout at the frame's size (`Target::takes`,
+  checked in `ff::Scaler::convert`). Converted frames: YUV keeps its tags, RGB becomes BT.601
+  limited. HDR metadata comes from the stream and frame side data as for HEVC (VP9 and AV1
+  profile 2 in Matroska or WebM). Interlaced frames (`AV_FRAME_FLAG_INTERLACED`) go through
+  libavfilter's `bwdif` (send-field, parity from each frame, interlaced frames only, the graph's
+  threads `TERN_SOFT_THREADS`) when `TERN_DEINTERLACE` is on: a frame per field, timestamps in
+  the sink's half time base, and the mode chosen for the field rate (`soft::field_rate`: 25i to
+  50, 29.97i to 59.94; a stream already reporting more than 30.5 fps keeps its rate); the graph
+  is made at the first interlaced frame, drained at the end and dropped on a seek. Off, or
+  without bwdif, frames are shown woven. A seek flushes a software decoder (no reopen). Catch-up
+  (`soft::Governor`, `TERN_CATCH_UP`): a software frame decoded more than a frame period behind
+  the running clock is dropped in the decode thread, not queued (`dropped_decoding`, part of
+  `dropped`), and the decoder sheds work one lever a second while it is behind: no loop filter
+  on non-reference frames, then those frames skipped, then (over 500 ms behind) key frames only;
+  it steps back after 5 s ahead. A late frame is still let through when none was queued for 250
+  ms (`SHOW_LATE_US`, counted as shown late), so a decoder that never catches up (libdav1d reads
+  `skip_frame` only at open, vp9 has no levers) shows a moving picture a few times a second
+  rather than a frozen one; with no lever to shed work, that picture trails the sound by a lag
+  that grows for as long as the decoder stays behind. The sound is never held back. The overlay
+  says `software <decoder>, <threads>[, bwdif]`; each file ends with a journal line of decode
+  time per frame (average, worst, headroom against the output frame period), frames dropped and
+  skipped, the levers reached, copy time and pool, and the CPU's temperature. Not yet: decoding
+  straight into scanout buffers (`get_buffer2`, no copy), left for a later step until the copy
+  is measured on the Pi.
 - `tern-display`: `device` (the `Device` trait, topology and frame types), `display` (the
   `Display`: one commit path for both planes, modesets, the decoder buffers' framebuffers
-  (`ImportedFrames`, one per dma-buf, keyed by inode), the UI surface; every request with
-  an event carries a tag, so a late event of a request given up on completes nothing),
-  `formats` (fourccs, SAND modifiers, `IN_FORMATS`), `uevent` (the kernel's DRM hot-plug
+  (`ImportedFrames`, one per dma-buf, keyed by inode), the UI surface; every request with an
+  event carries a tag, so a late event of a request given up on completes nothing), `formats`
+  (fourccs, SAND modifiers, `IN_FORMATS`, the software frames' buffer layouts), `scanout` (the
+  software frames' buffers: DMA heap, pool, `PrimeFrame`), `uevent` (the kernel's DRM hot-plug
   events: `HotplugMonitor`, a netlink socket on the kernel's uevent group, and the parser),
   `ddc` (whether a sink's EDID answers on the connector's DDC bus: its header read at 0x50
-  through `/dev/i2c-N`, found from sysfs `card1-HDMI-A-1/ddc`, opened read-only),
-  `fake` (a Pi 5-shaped fake device whose clock jumps from event to event, or follows the
-  system clock for tests with audio; it can refuse commits with `EBUSY` or `EINVAL`; its
-  `sink` is what a probe of the connector finds, for hot-plug tests; `no_ddc` takes the DDC
-  bus away); binding modules `sys` (poll, mmap, fstat, clock, the uevent socket, the
-  i2c-dev read) and `drm` (libdrm, Pi only), checked by `csrc/drm_layout.c`.
+  through `/dev/i2c-N`, found from sysfs `card1-HDMI-A-1/ddc`, opened read-only), `fake` (a Pi
+  5-shaped fake device whose clock jumps from event to event, or follows the system clock for
+  tests with audio; it can refuse commits with `EBUSY` or `EINVAL`; its `sink` is what a probe
+  of the connector finds, for hot-plug tests; `no_ddc` takes the DDC bus away); binding modules
+  `sys` (poll, mmap, fstat, clock, the uevent socket, the i2c-dev read, DMA heap allocation and
+  dma-buf cache sync) and `drm` (libdrm, Pi only), checked by `csrc/drm_layout.c`.
 - Following the TV (`Display::hotplug`): the display reads the connector once at open; a
   hot-plug event for it (`HOTPLUG=1`, `CONNECTOR=<id>` or none) makes it probe the connector
   again (`ConnectorProbe`, a `drmModeGetConnector` on the master's descriptor, which runs the
@@ -192,12 +246,16 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   (`mode_list`). The UI mode with a TV's preferred 2160p60 stays that mode
   (docs/considerations.md).
 - `tern-media`: `backend` (traits: `Demuxer`, `VideoDecoder`, `AudioSink`, `Backend`),
-  `player` (the threads below), `choose` (the HDR decision), `fflog` (FFmpeg's log lines
+  `player` (the threads below), `choose` (the HDR decision), `soft` (software video's
+  logic: pixel format to plane format, the copy, colour, field rate, the catch-up governor,
+  decode times), `fflog` (FFmpeg's log lines
   rate-limited: each kind, its text with the numbers masked, at most 3 times a minute, then
   one count per minute; 50 lines a minute in all; the counts are flushed when a file
   closes; the caps hold at `warning` and quieter, a more verbose `TERN_FFMPEG_LOG` shows
   every line), `queue`
-  (bounded queue with timeouts), `fake` (a backend without devices: numbered HEVC frames,
+  (bounded queue with timeouts), `fake` (a backend without devices: numbered frames, HEVC
+  in hardware or any codec in software into a `scanout` pool, a decode cost per frame, the
+  catch-up levers, interlaced frames deinterlaced two for one, HEVC the hardware refuses,
   damaged packets on demand, and optionally an audio stream with gaps or late
   packets, passed through or decoded (a channel map to read back, an ELD), played by a sink
   into a virtual PCM that runs dry like ALSA's), `hw` (the Pi's
@@ -323,7 +381,7 @@ takes over in SDR.
 |---|---|---|
 | `player` | commands, open (first frame, modeset, settle), seek, pause, end | commands (50 ms steps) |
 | `demux` | `av_read_frame`, routes packets (drops the audio's when no sink reads them), seeks | room in the packet queues (96 video, 4096 audio; 512 in tests) |
-| `decode` | HEVC to DRM PRIME frames; reopens (or flushes) on a seek | packets; room in the frame queue (`TERN_FRAME_QUEUE`) |
+| `decode` | HEVC to DRM PRIME frames, or software decoding into scanout buffers (with bwdif, and dropping late frames); reopens the HEVC decoder (or flushes) on a seek, flushes a software one | packets; room in the frame queue (`TERN_FRAME_QUEUE`); a free scanout buffer (2 s) |
 | `audio` | `spdif` muxer (or the decoder and libswresample) to ALSA, the clock from `snd_pcm_status` | the PCM (`snd_pcm_wait`, at most a period) |
 | `present` | one non-blocking commit per refresh, the frame the clock asks for | DRM flip and vblank events |
 
@@ -460,6 +518,11 @@ page.
 | `TERN_HW_DEVICE` | none | the DRM node for FFmpeg's hw device context |
 | `TERN_SEEK` | `reopen` | `flush` tries `avcodec_flush_buffers` instead |
 | `TERN_SHOW_CORRUPT` | `1` | `0` drops frames the decoder flags corrupt |
+| `TERN_VIDEO_DECODER` | `auto` | `software` decodes HEVC on the CPU too (other codecs always are) |
+| `TERN_SOFT_THREADS` | `4` | a software decoder's threads (1 to 16), and bwdif's |
+| `TERN_DEINTERLACE` | `1` | `0` shows interlaced software frames woven at the frame rate instead of bwdif at the field rate |
+| `TERN_DMA_HEAP` | `system` | the DMA heap tried first for software frames' buffers (then `system`, `linux,cma`, `reserved`) |
+| `TERN_CATCH_UP` | `1` | `0` queues every software frame however late, with no decoder levers (the drift shows) |
 | `TERN_ALSA_DEVICE` | `hdmi:CARD=vc4hdmi0,DEV=0` | the PCM (channel status appended) |
 | `TERN_ALSA_CARD` | `vc4hdmi0` | the card the ELD is read from |
 | `TERN_AUDIO_BUFFER_MS` / `TERN_AUDIO_PERIODS` | `160` / `4` | the PCM buffer |

@@ -85,20 +85,20 @@ or FFmpeg solved something, the main session asks `reference-reader` and passes 
 ## Status
 
 - **This branch (`study/replacing-kodi`), since 2026-12-12: no Kodi.** Tern's own program
-  `tern-shell` (Rust) replaces it on LibreELEC ([ADR-0008](decisions/0008-tern-shell-no-kodi.md)),
-  and LibreELEC becomes a pinned base outside this repository
-  ([ADR-0009](decisions/0009-libreelec-as-a-pinned-base.md), done 2026-12-12).
-  Milestone 0, the playback test (4K HDR HEVC in hardware, HDR and refresh-rate switching,
-  Dolby passthrough up to TrueHD Atmos, CEC on HDMI0, a barebones UI), is code-complete and
-  in a checked image. On the Pi (2026-12-12) the program boots, draws its UI and takes the
-  TV's remote, and plays: hardware HEVC at an exact 23.976 Hz, HDR10, E-AC-3 and TrueHD
-  Atmos passed through (journal, "First playback on the Pi" and "Second playback").
-  Settings are kept on the box, detected from the TV and sound system by default, and
-  changed on a settings screen ([ADR-0010](decisions/0010-settings-store-and-auto.md)).
-  Audio the sink can't take is decoded and sent as PCM (journal, "Playback gaps, step
-  A"). Next: software video codecs and subtitles, then a core and a UI apart (requests,
-  2026-12-12). The entries below are the Kodi-based work, which
-  continues only on `master`.
+  `tern-shell` (Rust) replaces it on LibreELEC
+  ([ADR-0008](decisions/0008-tern-shell-no-kodi.md)), and LibreELEC becomes a pinned base
+  outside this repository ([ADR-0009](decisions/0009-libreelec-as-a-pinned-base.md), done
+  2026-12-12). Milestone 0, the playback test (4K HDR HEVC in hardware, HDR and refresh-rate
+  switching, Dolby passthrough up to TrueHD Atmos, CEC on HDMI0, a barebones UI), is
+  code-complete and in a checked image. On the Pi (2026-12-12) the program boots, draws its UI
+  and takes the TV's remote, and plays: hardware HEVC at an exact 23.976 Hz, HDR10, E-AC-3 and
+  TrueHD Atmos passed through (journal, "First playback on the Pi" and "Second playback").
+  Settings are kept on the box, detected from the TV and sound system by default, and changed on
+  a settings screen ([ADR-0010](decisions/0010-settings-store-and-auto.md)). Audio the sink
+  can't take is decoded and sent as PCM (journal, "Playback gaps, step A"), and the video codecs
+  without a hardware decoder are decoded on the CPU ("step B"). Next: subtitles, then a core and
+  a UI apart (requests, 2026-12-12). The entries below are the Kodi-based work, which continues
+  only on `master`.
 - **Phase 0** (2026-12-07 to 2026-12-08): baseline taken, LibreELEC surveyed, Kodi fork arranged
   and wired into the build ([ADR-0001](decisions/0001-kodi-source.md)).
 - **Identity and settings** (2026-12-08): Tern distro, splash, hostname `tern`, update
