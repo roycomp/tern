@@ -1,0 +1,13 @@
+[package]
+name = "tern-media"
+description = "Demuxing, HEVC decoding, audio passthrough, the player and its clock."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+libc.workspace = true
+tern-core = { path = "../tern-core" }
+tern-display = { path = "../tern-display" }

@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! A player that plays nothing: it implements `PlayerControl` with made-up but plausible
+//! status (an HDR10 4K film with TrueHD passthrough when the name says "2160p" or "HDR", a
+//! 1080p SDR one otherwise; "fail" in the name fails), and moves its clock when told. For
+//! the tests, the screens' snapshots and the demo; the real player is `tern-media`'s.
+
+use std::path::Path;
+use std::time::Duration;
+
+use tern_core::status::{
+    AudioInfo, DisplayInfo, Dynamic, PlayerControl, PlayerState, PlayerStatus, VideoInfo,
+};
+
+/// How long the fake takes to open a file.
+pub const OPEN_TIME: Duration = Duration::from_millis(400);
+pub const DEFAULT_DURATION: Duration = Duration::from_secs(2 * 3600 + 11 * 60 + 7);
+
+#[derive(Clone, Debug, Default)]
+pub struct FakePlayer {
+    status: PlayerStatus,
+    /// Time spent opening, and whether play was asked for meanwhile.
+    opening_for: Duration,
+    play_when_open: bool,
+    fail: Option<String>,
+    /// Every call, for tests: "open name", "play", "seek +10", ...
+    pub calls: Vec<String>,
+}
+
+impl FakePlayer {
+    pub fn new() -> FakePlayer {
+        FakePlayer::default()
+    }
+
+    /// Moves the fake's clock on by `dt`: opening finishes, the position and counters run,
+    /// the end ends.
+    pub fn advance(&mut self, dt: Duration) {
+        match self.status.state {
+            PlayerState::Opening => {
+                self.opening_for += dt;
+                if self.opening_for >= OPEN_TIME {
+                    if let Some(reason) = self.fail.take() {
+                        self.status = PlayerStatus {
+                            state: PlayerState::Failed(reason),
+                            name: std::mem::take(&mut self.status.name),
+                            opened: self.status.opened,
+                            ..PlayerStatus::default()
+                        };
+                        return;
+                    }
+                    self.fill_info();
+                    self.status.state = if self.play_when_open {
+                        PlayerState::Playing
+                    } else {
+                        PlayerState::Paused
+                    };
+                }
+            }
+            PlayerState::Playing => {
+                let duration = self.status.duration;
+                let position = (self.status.position + dt).min(duration);
+                let rate = self
+                    .status
+                    .video
+                    .as_ref()
+                    .map_or((24000, 1001), |v| v.frame_rate);
+                let frames =
+                    |d: Duration| (d.as_secs_f64() * rate.0 as f64 / rate.1.max(1) as f64) as u64;
+                self.status.counters.shown +=
+                    frames(position).saturating_sub(frames(self.status.position));
+                self.status.position = position;
+                if position >= duration {
+                    self.status.state = PlayerState::Ended;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn fill_info(&mut self) {
+        let name = self.status.name.to_ascii_lowercase();
+        let uhd = name.contains("2160") || name.contains("hdr") || name.contains("4k");
+        self.status.duration = DEFAULT_DURATION;
+        if uhd {
+            self.status.video = Some(VideoInfo {
+                codec: "hevc".into(),
+                width: 3840,
+                height: 2160,
+                frame_rate: (24000, 1001),
+                bit_depth: 10,
+                dynamic: Dynamic::Hdr10,
+                hardware: true,
+            });
+            self.status.display = Some(DisplayInfo {
+                width: 3840,
+                height: 2160,
+                refresh_millihertz: 23976,
+                dynamic: Dynamic::Hdr10,
+                max_bpc: 12,
+                colorspace: "BT2020_RGB".into(),
+                output_format: "RGB".into(),
+                mode_match: "exact".into(),
+            });
+            self.status.audio = Some(AudioInfo {
+                codec: "truehd".into(),
+                passthrough: true,
+                atmos: true,
+                stream_rate: 48000,
+                stream_channels: 8,
+                wire_rate: 192000,
+                wire_channels: 8,
+                hbr: true,
+                note: String::new(),
+            });
+        } else {
+            self.status.video = Some(VideoInfo {
+                codec: "h264".into(),
+                width: 1920,
+                height: 1080,
+                frame_rate: (24000, 1001),
+                bit_depth: 8,
+                dynamic: Dynamic::Sdr,
+                hardware: false,
+            });
+            self.status.display = Some(DisplayInfo {
+                width: 1920,
+                height: 1080,
+                refresh_millihertz: 23976,
+                dynamic: Dynamic::Sdr,
+                max_bpc: 8,
+                colorspace: "Default".into(),
+                output_format: "RGB".into(),
+                mode_match: "exact".into(),
+            });
+            self.status.audio = Some(AudioInfo {
+                codec: "ac3".into(),
+                passthrough: true,
+                atmos: false,
+                stream_rate: 48000,
+                stream_channels: 6,
+                wire_rate: 48000,
+                wire_channels: 2,
+                hbr: false,
+                note: String::new(),
+            });
+        }
+        self.status.av_offset_micros = 1200;
+    }
+
+    /// Sets the status outright (for tests and snapshots).
+    pub fn set_status(&mut self, status: PlayerStatus) {
+        self.status = status;
+    }
+}
+
+impl PlayerControl for FakePlayer {
+    fn open(&mut self, path: &Path) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.calls.push(format!("open {name}"));
+        self.fail = name
+            .to_ascii_lowercase()
+            .contains("fail")
+            .then(|| "no decoder for this stream".to_string());
+        self.status = PlayerStatus {
+            state: PlayerState::Opening,
+            name,
+            opened: self.status.opened + 1,
+            ..PlayerStatus::default()
+        };
+        self.opening_for = Duration::ZERO;
+        self.play_when_open = false;
+    }
+
+    fn play(&mut self) {
+        self.calls.push("play".into());
+        match self.status.state {
+            PlayerState::Opening => self.play_when_open = true,
+            PlayerState::Paused => self.status.state = PlayerState::Playing,
+            _ => {}
+        }
+    }
+
+    fn pause(&mut self) {
+        self.calls.push("pause".into());
+        match self.status.state {
+            PlayerState::Opening => self.play_when_open = false,
+            PlayerState::Playing => self.status.state = PlayerState::Paused,
+            _ => {}
+        }
+    }
+
+    fn seek(&mut self, seconds: f64, relative: bool) {
+        self.calls.push(if relative {
+            format!("seek {seconds:+}")
+        } else {
+            format!("seek to {seconds}")
+        });
+        if !matches!(
+            self.status.state,
+            PlayerState::Playing | PlayerState::Paused
+        ) {
+            return;
+        }
+        let duration = self.status.duration.as_secs_f64();
+        let base = if relative {
+            self.status.position.as_secs_f64()
+        } else {
+            0.0
+        };
+        let target = (base + seconds).clamp(0.0, duration);
+        self.status.position = Duration::from_secs_f64(target);
+    }
+
+    fn stop(&mut self) {
+        self.calls.push("stop".into());
+        self.status = PlayerStatus {
+            opened: self.status.opened,
+            ..PlayerStatus::default()
+        };
+    }
+
+    fn status(&self) -> PlayerStatus {
+        self.status.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opens_plays_seeks_and_ends() {
+        let mut p = FakePlayer::new();
+        p.open(Path::new("/storage/videos/Film 2160p HDR.mkv"));
+        p.play();
+        assert_eq!(p.status().state, PlayerState::Opening);
+        p.advance(OPEN_TIME);
+        let s = p.status();
+        assert_eq!(s.state, PlayerState::Playing);
+        assert_eq!(s.display.as_ref().map(|d| d.dynamic), Some(Dynamic::Hdr10));
+        p.advance(Duration::from_secs(10));
+        assert_eq!(p.status().position, Duration::from_secs(10));
+        assert_eq!(p.status().counters.shown, 239);
+        p.seek(-60.0, true);
+        assert_eq!(p.status().position, Duration::ZERO);
+        p.seek(1e9, true);
+        p.advance(Duration::from_millis(1));
+        assert_eq!(p.status().state, PlayerState::Ended);
+        p.stop();
+        assert_eq!(p.status().state, PlayerState::Idle);
+        assert_eq!(p.status().opened, 1, "the count of opens stays");
+    }
+
+    #[test]
+    fn a_failing_file_fails() {
+        let mut p = FakePlayer::new();
+        p.open(Path::new("fail.mkv"));
+        p.advance(OPEN_TIME);
+        assert!(matches!(p.status().state, PlayerState::Failed(_)));
+        assert_eq!(p.status().name, "fail.mkv");
+        p.open(Path::new("fail.mkv"));
+        assert_eq!(p.status().opened, 2);
+    }
+}

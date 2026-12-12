@@ -1,0 +1,992 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! Binding module: libavformat, libavcodec and libavutil, for the Pi only (`cfg(tern_hw)`).
+//!
+//! No FFmpeg struct is declared here: every FFmpeg type is an opaque pointer, and fields are
+//! read and written through csrc/ffshim.c, compiled against the sysroot's headers at every
+//! build. The shim's plain result structs are mirrored below and their sizes checked against
+//! the shim's at [`init`]. Function prototypes are FFmpeg's public API (stable within a major
+//! version; enums passed as `c_int`, which is how the C ABI passes them).
+
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
+use std::fmt;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::ptr;
+use std::sync::OnceLock;
+
+use tern_core::hdr::{ContentLight, MasteringDisplay, Rational};
+
+#[repr(C)]
+struct AVFormatContext {
+    _o: [u8; 0],
+}
+#[repr(C)]
+struct AVCodecContext {
+    _o: [u8; 0],
+}
+#[repr(C)]
+struct AVCodecParameters {
+    _o: [u8; 0],
+}
+#[repr(C)]
+struct AVCodec {
+    _o: [u8; 0],
+}
+#[repr(C)]
+struct AVPacket {
+    _o: [u8; 0],
+}
+#[repr(C)]
+struct AVFrame {
+    _o: [u8; 0],
+}
+#[repr(C)]
+struct AVBufferRef {
+    _o: [u8; 0],
+}
+#[repr(C)]
+struct AVIOContext {
+    _o: [u8; 0],
+}
+#[repr(C)]
+struct AVDictionary {
+    _o: [u8; 0],
+}
+
+/// csrc/ffshim.c `struct tern_ff_consts`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Consts {
+    pub nopts: i64,
+    pub averror_eof: c_int,
+    pub averror_eagain: c_int,
+    pub pix_drm_prime: c_int,
+    pub pix_none: c_int,
+    pub codec_hevc: c_int,
+    pub codec_ac3: c_int,
+    pub codec_eac3: c_int,
+    pub codec_truehd: c_int,
+    pub codec_mlp: c_int,
+    pub codec_dts: c_int,
+    pub media_video: c_int,
+    pub media_audio: c_int,
+    pub hwdevice_drm: c_int,
+    pub trc_pq: c_int,
+    pub trc_hlg: c_int,
+    pub spc_bt709: c_int,
+    pub spc_bt2020_ncl: c_int,
+    pub spc_bt2020_cl: c_int,
+    pub spc_bt470bg: c_int,
+    pub spc_smpte170m: c_int,
+    pub range_jpeg: c_int,
+    pub frame_flag_corrupt: c_int,
+    pub frame_flag_key: c_int,
+    pub pkt_flag_key: c_int,
+    pub seek_backward: c_int,
+    pub profile_dts_hd_hra: c_int,
+    pub profile_dts_hd_ma: c_int,
+    pub profile_dts_hd_ma_x: c_int,
+    pub profile_dts_hd_ma_x_imax: c_int,
+    pub profile_eac3_atmos: c_int,
+    pub profile_truehd_atmos: c_int,
+    pub disposition_default: c_int,
+    pub discard_all: c_int,
+    pub discard_default: c_int,
+    pub log_quiet: c_int,
+    pub log_error: c_int,
+    pub log_warning: c_int,
+    pub log_info: c_int,
+    pub log_verbose: c_int,
+    pub log_debug: c_int,
+}
+
+/// csrc/ffshim.c `struct tern_ff_stream`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StreamInfo {
+    pub start_time: i64,
+    pub duration: i64,
+    pub bit_rate: i64,
+    pub index: c_int,
+    pub tb_num: c_int,
+    pub tb_den: c_int,
+    pub avg_num: c_int,
+    pub avg_den: c_int,
+    pub guess_num: c_int,
+    pub guess_den: c_int,
+    pub disposition: c_int,
+    pub codec_type: c_int,
+    pub codec_id: c_int,
+    pub width: c_int,
+    pub height: c_int,
+    pub format: c_int,
+    pub bits_per_raw_sample: c_int,
+    pub profile: c_int,
+    pub sample_rate: c_int,
+    pub channels: c_int,
+    pub color_range: c_int,
+    pub color_primaries: c_int,
+    pub color_trc: c_int,
+    pub color_space: c_int,
+    pub sar_num: c_int,
+    pub sar_den: c_int,
+}
+
+/// csrc/ffshim.c `struct tern_ff_mastering`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct RawMastering {
+    prim: [[[c_int; 2]; 2]; 3],
+    white: [[c_int; 2]; 2],
+    min_lum: [c_int; 2],
+    max_lum: [c_int; 2],
+    has_primaries: c_int,
+    has_luminance: c_int,
+}
+
+/// csrc/ffshim.c `struct tern_ff_packet`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PacketInfo {
+    pub pts: i64,
+    pub dts: i64,
+    pub duration: i64,
+    pub stream_index: c_int,
+    pub flags: c_int,
+    pub size: c_int,
+    pad: c_int,
+}
+
+/// csrc/ffshim.c `struct tern_ff_frame`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameInfo {
+    pub pts: i64,
+    pub best_effort: i64,
+    pub duration: i64,
+    pub crop_left: u64,
+    pub crop_top: u64,
+    pub crop_right: u64,
+    pub crop_bottom: u64,
+    pub format: c_int,
+    pub width: c_int,
+    pub height: c_int,
+    pub flags: c_int,
+    pub color_range: c_int,
+    pub color_primaries: c_int,
+    pub color_trc: c_int,
+    pub colorspace: c_int,
+    pub sar_num: c_int,
+    pub sar_den: c_int,
+    pub pict_type: c_int,
+    pad: c_int,
+}
+
+/// csrc/ffshim.c `struct tern_ff_drm`: layer 0 of an `AVDRMFrameDescriptor`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DrmInfo {
+    pub size: [u64; 4],
+    pub modifier: [u64; 4],
+    pub plane_offset: [i64; 4],
+    pub plane_pitch: [i64; 4],
+    pub nb_objects: c_int,
+    pub fd: [c_int; 4],
+    pub nb_layers: c_int,
+    pub format: u32,
+    pub nb_planes: c_int,
+    pub plane_object: [c_int; 4],
+}
+
+type WriteFn = unsafe extern "C" fn(*mut c_void, *const u8, c_int) -> c_int;
+
+unsafe extern "C" {
+    // the shim
+    fn tern_ff_sizeof(which: c_int) -> usize;
+    fn tern_ff_consts(c: *mut Consts);
+    fn tern_ff_fmt_nb_streams(s: *const AVFormatContext) -> c_int;
+    fn tern_ff_fmt_duration(s: *const AVFormatContext) -> i64;
+    fn tern_ff_fmt_start_time(s: *const AVFormatContext) -> i64;
+    fn tern_ff_fmt_name(s: *const AVFormatContext) -> *const c_char;
+    fn tern_ff_fmt_set_pb(s: *mut AVFormatContext, pb: *mut AVIOContext);
+    fn tern_ff_stream_codecpar(s: *mut AVFormatContext, i: c_int) -> *mut AVCodecParameters;
+    fn tern_ff_stream_info(s: *mut AVFormatContext, i: c_int, o: *mut StreamInfo) -> c_int;
+    fn tern_ff_stream_set_discard(s: *mut AVFormatContext, i: c_int, discard: c_int);
+    fn tern_ff_par_mastering(p: *const AVCodecParameters, o: *mut RawMastering) -> c_int;
+    fn tern_ff_par_cll(p: *const AVCodecParameters, cll: *mut c_uint, fall: *mut c_uint) -> c_int;
+    fn tern_ff_par_dovi(p: *const AVCodecParameters) -> c_int;
+    fn tern_ff_frame_mastering(f: *const AVFrame, o: *mut RawMastering) -> c_int;
+    fn tern_ff_frame_cll(f: *const AVFrame, cll: *mut c_uint, fall: *mut c_uint) -> c_int;
+    fn tern_ff_packet_info(p: *const AVPacket, o: *mut PacketInfo);
+    fn tern_ff_packet_set_stream(p: *mut AVPacket, index: c_int);
+    fn tern_ff_frame_info(f: *const AVFrame, o: *mut FrameInfo);
+    fn tern_ff_frame_drm(f: *const AVFrame, o: *mut DrmInfo) -> c_int;
+    fn tern_ff_decoder_setup(
+        ctx: *mut AVCodecContext,
+        hw: *mut AVBufferRef,
+        threads: c_int,
+        extra_hw_frames: c_int,
+        tb_num: c_int,
+        tb_den: c_int,
+    ) -> c_int;
+    fn tern_ff_decoder_pix_fmt(ctx: *const AVCodecContext) -> c_int;
+    fn tern_ff_decoder_sw_pix_fmt(ctx: *const AVCodecContext) -> c_int;
+    fn tern_ff_hevc_drm_hwaccel() -> c_int;
+    fn tern_ff_avio_writer(opaque: *mut c_void, write: WriteFn, size: c_int) -> *mut AVIOContext;
+    fn tern_ff_avio_free(pb: *mut *mut AVIOContext);
+    fn tern_ff_spdif_stream(oc: *mut AVFormatContext, par: *const AVCodecParameters) -> c_int;
+
+    // FFmpeg's API
+    fn av_log_set_level(level: c_int);
+    fn av_strerror(errnum: c_int, buf: *mut c_char, size: usize) -> c_int;
+    fn av_get_pix_fmt_name(fmt: c_int) -> *const c_char;
+    fn avcodec_get_name(id: c_int) -> *const c_char;
+    fn avformat_open_input(
+        ps: *mut *mut AVFormatContext,
+        url: *const c_char,
+        fmt: *const c_void,
+        options: *mut *mut AVDictionary,
+    ) -> c_int;
+    fn avformat_find_stream_info(
+        ic: *mut AVFormatContext,
+        options: *mut *mut AVDictionary,
+    ) -> c_int;
+    fn avformat_close_input(s: *mut *mut AVFormatContext);
+    fn av_find_best_stream(
+        ic: *mut AVFormatContext,
+        kind: c_int,
+        wanted: c_int,
+        related: c_int,
+        decoder: *mut *const AVCodec,
+        flags: c_int,
+    ) -> c_int;
+    fn av_read_frame(s: *mut AVFormatContext, pkt: *mut AVPacket) -> c_int;
+    fn avformat_seek_file(
+        s: *mut AVFormatContext,
+        stream: c_int,
+        min_ts: i64,
+        ts: i64,
+        max_ts: i64,
+        flags: c_int,
+    ) -> c_int;
+    fn avformat_alloc_output_context2(
+        ctx: *mut *mut AVFormatContext,
+        oformat: *const c_void,
+        format_name: *const c_char,
+        filename: *const c_char,
+    ) -> c_int;
+    fn avformat_free_context(s: *mut AVFormatContext);
+    fn avformat_write_header(s: *mut AVFormatContext, options: *mut *mut AVDictionary) -> c_int;
+    fn av_write_frame(s: *mut AVFormatContext, pkt: *mut AVPacket) -> c_int;
+    fn av_dict_set(
+        pm: *mut *mut AVDictionary,
+        key: *const c_char,
+        value: *const c_char,
+        flags: c_int,
+    ) -> c_int;
+    fn av_dict_free(m: *mut *mut AVDictionary);
+    fn avio_flush(s: *mut AVIOContext);
+    fn avcodec_parameters_alloc() -> *mut AVCodecParameters;
+    fn avcodec_parameters_copy(dst: *mut AVCodecParameters, src: *const AVCodecParameters)
+    -> c_int;
+    fn avcodec_parameters_free(p: *mut *mut AVCodecParameters);
+    fn avcodec_parameters_to_context(
+        ctx: *mut AVCodecContext,
+        par: *const AVCodecParameters,
+    ) -> c_int;
+    fn avcodec_find_decoder(id: c_int) -> *const AVCodec;
+    fn avcodec_alloc_context3(codec: *const AVCodec) -> *mut AVCodecContext;
+    fn avcodec_open2(
+        ctx: *mut AVCodecContext,
+        codec: *const AVCodec,
+        options: *mut *mut AVDictionary,
+    ) -> c_int;
+    fn avcodec_free_context(ctx: *mut *mut AVCodecContext);
+    fn avcodec_send_packet(ctx: *mut AVCodecContext, pkt: *const AVPacket) -> c_int;
+    fn avcodec_receive_frame(ctx: *mut AVCodecContext, frame: *mut AVFrame) -> c_int;
+    fn avcodec_flush_buffers(ctx: *mut AVCodecContext);
+    fn av_packet_alloc() -> *mut AVPacket;
+    fn av_packet_free(pkt: *mut *mut AVPacket);
+    fn av_frame_alloc() -> *mut AVFrame;
+    fn av_frame_free(frame: *mut *mut AVFrame);
+    fn av_hwdevice_ctx_create(
+        device: *mut *mut AVBufferRef,
+        kind: c_int,
+        name: *const c_char,
+        opts: *mut AVDictionary,
+        flags: c_int,
+    ) -> c_int;
+    fn av_buffer_unref(buf: *mut *mut AVBufferRef);
+}
+
+/// An FFmpeg error: what was tried and FFmpeg's code and text.
+#[derive(Debug, Clone)]
+pub struct FfError {
+    pub what: String,
+    pub code: i32,
+}
+
+impl fmt::Display for FfError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {} ({})", self.what, err_text(self.code), self.code)
+    }
+}
+
+impl std::error::Error for FfError {}
+
+fn err(what: impl Into<String>, code: c_int) -> FfError {
+    FfError {
+        what: what.into(),
+        code,
+    }
+}
+
+fn check(what: &str, code: c_int) -> Result<c_int, FfError> {
+    if code < 0 {
+        Err(err(what, code))
+    } else {
+        Ok(code)
+    }
+}
+
+/// FFmpeg's text for an error code.
+pub fn err_text(code: c_int) -> String {
+    let mut buf = [0 as c_char; 128];
+    // SAFETY: `buf` is writable for its length; av_strerror NUL-terminates within it.
+    let r = unsafe { av_strerror(code, buf.as_mut_ptr(), buf.len()) };
+    if r < 0 {
+        return format!("error {code}");
+    }
+    // SAFETY: NUL-terminated by av_strerror within `buf`.
+    unsafe { CStr::from_ptr(buf.as_ptr()) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn cstr_or(p: *const c_char, default: &str) -> String {
+    if p.is_null() {
+        default.to_string()
+    } else {
+        // SAFETY: FFmpeg returns static NUL-terminated names (or null, handled above).
+        unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+    }
+}
+
+/// A pixel format's name ("drm_prime", "nv12").
+pub fn pix_fmt_name(fmt: c_int) -> String {
+    // SAFETY: returns a static name or null for an unknown format.
+    cstr_or(unsafe { av_get_pix_fmt_name(fmt) }, "unknown")
+}
+
+/// A codec id's name ("hevc", "truehd").
+pub fn codec_name(id: c_int) -> String {
+    // SAFETY: returns a static name ("unknown_codec" for an unknown id).
+    cstr_or(unsafe { avcodec_get_name(id) }, "unknown")
+}
+
+static CONSTS: OnceLock<Result<Consts, String>> = OnceLock::new();
+
+/// Checks the shim against this file and reads FFmpeg's constants; sets FFmpeg's log level.
+/// Call once before anything else here; later calls return the same result.
+pub fn init(log_level: &str) -> Result<Consts, String> {
+    let c = CONSTS
+        .get_or_init(|| {
+            let want = [
+                std::mem::size_of::<Consts>(),
+                std::mem::size_of::<StreamInfo>(),
+                std::mem::size_of::<RawMastering>(),
+                std::mem::size_of::<PacketInfo>(),
+                std::mem::size_of::<FrameInfo>(),
+                std::mem::size_of::<DrmInfo>(),
+            ];
+            for (i, &w) in want.iter().enumerate() {
+                // SAFETY: a pure function of its argument.
+                let got = unsafe { tern_ff_sizeof(i as c_int) };
+                if got != w {
+                    return Err(format!(
+                        "ffshim struct {i} is {got} bytes in C and {w} in Rust: rebuild both"
+                    ));
+                }
+            }
+            let mut c = Consts::default();
+            // SAFETY: `c` has the layout checked above; the shim only writes it.
+            unsafe { tern_ff_consts(&mut c) };
+            Ok(c)
+        })
+        .clone()?;
+    let level = match log_level {
+        "quiet" => c.log_quiet,
+        "error" => c.log_error,
+        "info" => c.log_info,
+        "verbose" => c.log_verbose,
+        "debug" => c.log_debug,
+        _ => c.log_warning,
+    };
+    // SAFETY: sets a global int; FFmpeg reads it atomically enough for logging.
+    unsafe { av_log_set_level(level) };
+    Ok(c)
+}
+
+/// The constants, once [`init`] succeeded.
+pub fn consts() -> Consts {
+    match CONSTS.get() {
+        Some(Ok(c)) => *c,
+        _ => Consts::default(),
+    }
+}
+
+/// Whether the HEVC decoder has a hardware path for DRM device contexts (the V4L2 request
+/// hwaccel): -1 without an HEVC decoder.
+pub fn hevc_drm_hwaccel() -> i32 {
+    // SAFETY: walks FFmpeg's static codec tables.
+    unsafe { tern_ff_hevc_drm_hwaccel() }
+}
+
+fn mastering_from(m: &RawMastering) -> Option<MasteringDisplay> {
+    if m.has_primaries == 0 && m.has_luminance == 0 {
+        return None;
+    }
+    let r = |v: [c_int; 2]| Rational::new(v[0], v[1]);
+    Some(MasteringDisplay {
+        primaries: [
+            [r(m.prim[0][0]), r(m.prim[0][1])],
+            [r(m.prim[1][0]), r(m.prim[1][1])],
+            [r(m.prim[2][0]), r(m.prim[2][1])],
+        ],
+        white_point: [r(m.white[0]), r(m.white[1])],
+        min_luminance: r(m.min_lum),
+        max_luminance: r(m.max_lum),
+        has_primaries: m.has_primaries != 0,
+        has_luminance: m.has_luminance != 0,
+    })
+}
+
+/// Codec parameters copied out of a stream: owned, read-only, shareable between threads.
+pub struct Params {
+    ptr: *mut AVCodecParameters,
+    pub info: StreamInfo,
+}
+
+// SAFETY: the parameters are a private copy, never written after `Input::params` made them,
+// and FFmpeg only reads them (decoder setup, muxer stream).
+unsafe impl Send for Params {}
+// SAFETY: as above: shared reads only.
+unsafe impl Sync for Params {}
+
+impl Params {
+    pub fn mastering(&self) -> Option<MasteringDisplay> {
+        let mut m = RawMastering::default();
+        // SAFETY: `ptr` is valid while self lives; the shim writes `m` only.
+        (unsafe { tern_ff_par_mastering(self.ptr, &mut m) } == 1)
+            .then(|| mastering_from(&m))
+            .flatten()
+    }
+
+    pub fn content_light(&self) -> Option<ContentLight> {
+        let (mut cll, mut fall) = (0, 0);
+        // SAFETY: as above.
+        (unsafe { tern_ff_par_cll(self.ptr, &mut cll, &mut fall) } == 1).then_some(ContentLight {
+            max_cll: cll,
+            max_fall: fall,
+        })
+    }
+
+    /// Dolby Vision: profile × 100 + base-layer compatibility id.
+    pub fn dovi(&self) -> Option<u32> {
+        // SAFETY: as above.
+        let v = unsafe { tern_ff_par_dovi(self.ptr) };
+        (v >= 0).then_some(v as u32)
+    }
+}
+
+impl Drop for Params {
+    fn drop(&mut self) {
+        // SAFETY: allocated by avcodec_parameters_alloc, freed once.
+        unsafe { avcodec_parameters_free(&mut self.ptr) };
+    }
+}
+
+/// An open input file.
+pub struct Input {
+    ctx: *mut AVFormatContext,
+}
+
+// SAFETY: a format context is not tied to a thread; `Input` is used by one thread at a time
+// (`&mut self` for everything that touches it).
+unsafe impl Send for Input {}
+
+impl Input {
+    pub fn open(path: &Path) -> Result<Input, FfError> {
+        let c = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| err("the path has a NUL byte", -22))?;
+        let mut ctx = ptr::null_mut();
+        // SAFETY: `ctx` is a null pointer to fill; the path is NUL-terminated; on failure
+        // FFmpeg frees what it allocated and leaves `ctx` null.
+        check("avformat_open_input", unsafe {
+            avformat_open_input(&mut ctx, c.as_ptr(), ptr::null(), ptr::null_mut())
+        })?;
+        let input = Input { ctx };
+        // SAFETY: `ctx` is open.
+        check("avformat_find_stream_info", unsafe {
+            avformat_find_stream_info(input.ctx, ptr::null_mut())
+        })?;
+        Ok(input)
+    }
+
+    pub fn format_name(&self) -> String {
+        // SAFETY: `ctx` is open; the name is static.
+        cstr_or(unsafe { tern_ff_fmt_name(self.ctx) }, "")
+    }
+
+    /// The file's duration and start time in microseconds (`AV_TIME_BASE`), `nopts` if unknown.
+    pub fn duration_start(&self) -> (i64, i64) {
+        // SAFETY: `ctx` is open.
+        unsafe {
+            (
+                tern_ff_fmt_duration(self.ctx),
+                tern_ff_fmt_start_time(self.ctx),
+            )
+        }
+    }
+
+    pub fn streams(&self) -> Vec<StreamInfo> {
+        // SAFETY: `ctx` is open.
+        let n = unsafe { tern_ff_fmt_nb_streams(self.ctx) };
+        (0..n)
+            .filter_map(|i| {
+                let mut s = StreamInfo::default();
+                // SAFETY: `i` is in range; the shim writes `s` only.
+                (unsafe { tern_ff_stream_info(self.ctx, i, &mut s) } == 0).then_some(s)
+            })
+            .collect()
+    }
+
+    /// FFmpeg's pick for the best stream of a media type, or `None`.
+    pub fn best_stream(&self, media: c_int) -> Option<usize> {
+        // SAFETY: `ctx` is open; no decoder is asked for.
+        let r = unsafe { av_find_best_stream(self.ctx, media, -1, -1, ptr::null_mut(), 0) };
+        (r >= 0).then_some(r as usize)
+    }
+
+    pub fn params(&self, index: usize) -> Option<Params> {
+        let info = self
+            .streams()
+            .into_iter()
+            .find(|s| s.index as usize == index)?;
+        // SAFETY: `ctx` is open, `index` checked against its streams.
+        let src = unsafe { tern_ff_stream_codecpar(self.ctx, index as c_int) };
+        if src.is_null() {
+            return None;
+        }
+        // SAFETY: allocates fresh parameters (null on failure).
+        let dst = unsafe { avcodec_parameters_alloc() };
+        if dst.is_null() {
+            return None;
+        }
+        let p = Params { ptr: dst, info };
+        // SAFETY: both are valid parameters; dst is ours.
+        (unsafe { avcodec_parameters_copy(dst, src) } >= 0).then_some(p)
+    }
+
+    /// Whether the demuxer reads a stream at all (others are skipped cheaply).
+    pub fn set_discard(&mut self, index: usize, discard: bool) {
+        let c = consts();
+        // SAFETY: `ctx` is open; the shim checks the index.
+        unsafe {
+            tern_ff_stream_set_discard(
+                self.ctx,
+                index as c_int,
+                if discard {
+                    c.discard_all
+                } else {
+                    c.discard_default
+                },
+            )
+        };
+    }
+
+    /// The next packet, `None` at the end of the file.
+    pub fn read(&mut self) -> Result<Option<Packet>, FfError> {
+        let pkt = Packet::new()?;
+        // SAFETY: `ctx` is open, `pkt` an allocated empty packet.
+        let r = unsafe { av_read_frame(self.ctx, pkt.ptr) };
+        if r == consts().averror_eof {
+            return Ok(None);
+        }
+        check("av_read_frame", r)?;
+        Ok(Some(pkt))
+    }
+
+    /// Seeks to the last key frame at or before `ts_us` (microseconds, file time).
+    pub fn seek(&mut self, ts_us: i64) -> Result<(), FfError> {
+        // SAFETY: `ctx` is open; stream -1 means AV_TIME_BASE units.
+        let r = unsafe { avformat_seek_file(self.ctx, -1, i64::MIN, ts_us, ts_us, 0) };
+        if r >= 0 {
+            return Ok(());
+        }
+        // SAFETY: as above; a looser seek for formats without an index before ts.
+        check("avformat_seek_file", unsafe {
+            avformat_seek_file(self.ctx, -1, i64::MIN, ts_us, i64::MAX, 0)
+        })
+        .map(|_| ())
+    }
+}
+
+impl Drop for Input {
+    fn drop(&mut self) {
+        // SAFETY: opened by avformat_open_input; closes and nulls it once.
+        unsafe { avformat_close_input(&mut self.ctx) };
+    }
+}
+
+/// A demuxed packet.
+pub struct Packet {
+    ptr: *mut AVPacket,
+}
+
+// SAFETY: a packet's data is reference-counted and not tied to a thread; one owner at a time.
+unsafe impl Send for Packet {}
+
+impl Packet {
+    fn new() -> Result<Packet, FfError> {
+        // SAFETY: allocates an empty packet (null on failure).
+        let ptr = unsafe { av_packet_alloc() };
+        if ptr.is_null() {
+            Err(err("av_packet_alloc", -12))
+        } else {
+            Ok(Packet { ptr })
+        }
+    }
+
+    pub fn info(&self) -> PacketInfo {
+        let mut i = PacketInfo::default();
+        // SAFETY: `ptr` is a valid packet; the shim writes `i` only.
+        unsafe { tern_ff_packet_info(self.ptr, &mut i) };
+        i
+    }
+}
+
+impl Drop for Packet {
+    fn drop(&mut self) {
+        // SAFETY: allocated by av_packet_alloc; frees it and its data reference once.
+        unsafe { av_packet_free(&mut self.ptr) };
+    }
+}
+
+/// The DRM hardware device context the V4L2 request hwaccel needs (as a format filter).
+pub struct HwDevice {
+    ptr: *mut AVBufferRef,
+}
+
+// SAFETY: an AVBufferRef to a device context; FFmpeg's buffer references are thread-safe and
+// the context is only read after creation.
+unsafe impl Send for HwDevice {}
+// SAFETY: as above.
+unsafe impl Sync for HwDevice {}
+
+impl HwDevice {
+    /// `path`: a DRM node, or `None` (FFmpeg then uses fd -1, enough for the format filter).
+    pub fn drm(path: Option<&str>) -> Result<HwDevice, FfError> {
+        let name = match path {
+            Some(p) => {
+                Some(CString::new(p).map_err(|_| err("the device path has a NUL byte", -22))?)
+            }
+            None => None,
+        };
+        let mut ptr = ptr::null_mut();
+        // SAFETY: `ptr` is filled on success; the name is NUL-terminated or null.
+        check("av_hwdevice_ctx_create(DRM)", unsafe {
+            av_hwdevice_ctx_create(
+                &mut ptr,
+                consts().hwdevice_drm,
+                name.as_ref().map_or(ptr::null(), |n| n.as_ptr()),
+                ptr::null_mut(),
+                0,
+            )
+        })?;
+        Ok(HwDevice { ptr })
+    }
+}
+
+impl Drop for HwDevice {
+    fn drop(&mut self) {
+        // SAFETY: our reference, dropped once.
+        unsafe { av_buffer_unref(&mut self.ptr) };
+    }
+}
+
+/// What a receive gave.
+pub enum Received {
+    Frame(Frame),
+    Again,
+    Eof,
+}
+
+/// An open video decoder.
+pub struct Decoder {
+    ctx: *mut AVCodecContext,
+}
+
+// SAFETY: a codec context is used by one thread at a time (`&mut self`); FFmpeg's own decode
+// threads are internal to it.
+unsafe impl Send for Decoder {}
+
+impl Decoder {
+    pub fn open(
+        par: &Params,
+        hw: Option<&HwDevice>,
+        threads: u32,
+        extra_hw_frames: u32,
+    ) -> Result<Decoder, FfError> {
+        // SAFETY: looks up a static codec.
+        let codec = unsafe { avcodec_find_decoder(par.info.codec_id) };
+        if codec.is_null() {
+            return Err(err(
+                format!("no decoder for {}", codec_name(par.info.codec_id)),
+                -38,
+            ));
+        }
+        // SAFETY: allocates a context for `codec` (null on failure).
+        let ctx = unsafe { avcodec_alloc_context3(codec) };
+        if ctx.is_null() {
+            return Err(err("avcodec_alloc_context3", -12));
+        }
+        let d = Decoder { ctx };
+        // SAFETY: both are valid; copies the stream's parameters into the context.
+        check("avcodec_parameters_to_context", unsafe {
+            avcodec_parameters_to_context(d.ctx, par.ptr)
+        })?;
+        // SAFETY: the context is valid and not yet open; the hw reference is taken by the shim.
+        check("decoder setup", unsafe {
+            tern_ff_decoder_setup(
+                d.ctx,
+                hw.map_or(ptr::null_mut(), |h| h.ptr),
+                threads.min(16) as c_int,
+                extra_hw_frames.min(64) as c_int,
+                par.info.tb_num,
+                par.info.tb_den,
+            )
+        })?;
+        // SAFETY: opens the context with its own codec; no options.
+        check("avcodec_open2", unsafe {
+            avcodec_open2(d.ctx, codec, ptr::null_mut())
+        })?;
+        Ok(d)
+    }
+
+    /// The output format as negotiated: (pix_fmt, sw_pix_fmt) names.
+    pub fn formats(&self) -> (String, String) {
+        // SAFETY: the context is open.
+        unsafe {
+            (
+                pix_fmt_name(tern_ff_decoder_pix_fmt(self.ctx)),
+                pix_fmt_name(tern_ff_decoder_sw_pix_fmt(self.ctx)),
+            )
+        }
+    }
+
+    /// Sends a packet (`None` drains). `Ok(false)` when the decoder wants frames taken first.
+    pub fn send(&mut self, pkt: Option<&Packet>) -> Result<bool, FfError> {
+        // SAFETY: the context is open; the packet is valid or null (drain); FFmpeg refs it.
+        let r = unsafe { avcodec_send_packet(self.ctx, pkt.map_or(ptr::null(), |p| p.ptr)) };
+        let c = consts();
+        if r == c.averror_eagain {
+            Ok(false)
+        } else if r == c.averror_eof {
+            Ok(true)
+        } else {
+            check("avcodec_send_packet", r).map(|_| true)
+        }
+    }
+
+    pub fn receive(&mut self) -> Result<Received, FfError> {
+        // SAFETY: allocates an empty frame (null on failure).
+        let f = unsafe { av_frame_alloc() };
+        if f.is_null() {
+            return Err(err("av_frame_alloc", -12));
+        }
+        let frame = Frame { ptr: f };
+        // SAFETY: the context is open; `f` is an empty frame it fills.
+        let r = unsafe { avcodec_receive_frame(self.ctx, frame.ptr) };
+        let c = consts();
+        if r == c.averror_eagain {
+            Ok(Received::Again)
+        } else if r == c.averror_eof {
+            Ok(Received::Eof)
+        } else {
+            check("avcodec_receive_frame", r)?;
+            Ok(Received::Frame(frame))
+        }
+    }
+
+    pub fn flush(&mut self) {
+        // SAFETY: the context is open.
+        unsafe { avcodec_flush_buffers(self.ctx) };
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        // SAFETY: allocated by avcodec_alloc_context3; closes and frees once. Frames already
+        // received keep their buffers (reference-counted).
+        unsafe { avcodec_free_context(&mut self.ctx) };
+    }
+}
+
+/// A decoded frame: its buffers stay the decoder's until this is dropped.
+pub struct Frame {
+    ptr: *mut AVFrame,
+}
+
+// SAFETY: a frame's buffers are reference-counted; the frame has one owner at a time and is
+// only read after decoding.
+unsafe impl Send for Frame {}
+
+impl Frame {
+    pub fn info(&self) -> FrameInfo {
+        let mut i = FrameInfo::default();
+        // SAFETY: a valid frame; the shim writes `i` only.
+        unsafe { tern_ff_frame_info(self.ptr, &mut i) };
+        i
+    }
+
+    /// Layer 0 of the DRM PRIME descriptor; `None` when the frame isn't DRM PRIME.
+    pub fn drm(&self) -> Option<DrmInfo> {
+        let mut d = DrmInfo::default();
+        // SAFETY: as above.
+        (unsafe { tern_ff_frame_drm(self.ptr, &mut d) } == 0).then_some(d)
+    }
+
+    pub fn mastering(&self) -> Option<MasteringDisplay> {
+        let mut m = RawMastering::default();
+        // SAFETY: as above.
+        (unsafe { tern_ff_frame_mastering(self.ptr, &mut m) } == 1)
+            .then(|| mastering_from(&m))
+            .flatten()
+    }
+
+    pub fn content_light(&self) -> Option<ContentLight> {
+        let (mut cll, mut fall) = (0, 0);
+        // SAFETY: as above.
+        (unsafe { tern_ff_frame_cll(self.ptr, &mut cll, &mut fall) } == 1).then_some(ContentLight {
+            max_cll: cll,
+            max_fall: fall,
+        })
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        // SAFETY: allocated by av_frame_alloc; unrefs its buffers and frees it once.
+        unsafe { av_frame_free(&mut self.ptr) };
+    }
+}
+
+/// libavformat's `spdif` muxer writing IEC 61937 bursts into a byte buffer.
+pub struct Spdif {
+    oc: *mut AVFormatContext,
+    pb: *mut AVIOContext,
+    /// The output buffer, from `Box::into_raw` and freed in `Drop`. It is also the
+    /// AVIOContext's `opaque`: every access, ours and the write callback's, goes through
+    /// this one raw pointer, so none invalidates another.
+    out: *mut Vec<u8>,
+}
+
+// SAFETY: the muxer and its buffer are used by one thread at a time (`&mut self`).
+unsafe impl Send for Spdif {}
+
+unsafe extern "C" fn spdif_write(opaque: *mut c_void, buf: *const u8, len: c_int) -> c_int {
+    if opaque.is_null() || buf.is_null() || len <= 0 {
+        return len.max(0);
+    }
+    // SAFETY: `opaque` is `Spdif::out` (from `Box::into_raw`), valid until `Spdif`'s Drop,
+    // which frees this AVIOContext first. FFmpeg calls this only inside `Spdif::write`
+    // (av_write_frame, avio_flush), which holds `&mut Spdif` and touches `*out` nowhere
+    // else, so this is the only reference to the Vec while it lives; it comes from the same
+    // raw pointer as every other access.
+    let out = unsafe { &mut *opaque.cast::<Vec<u8>>() };
+    // SAFETY: FFmpeg passes `len` readable bytes at `buf`.
+    out.extend_from_slice(unsafe { std::slice::from_raw_parts(buf, len as usize) });
+    len
+}
+
+impl Spdif {
+    /// A muxer for one stream with `par`'s codec; `dtshd_rate` for DTS-HD (0 for core only).
+    pub fn new(par: &Params, dtshd_rate: u32) -> Result<Spdif, FfError> {
+        let mut oc = ptr::null_mut();
+        // SAFETY: `oc` is filled on success; the format name is a static C string.
+        check("avformat_alloc_output_context2(spdif)", unsafe {
+            avformat_alloc_output_context2(&mut oc, ptr::null(), c"spdif".as_ptr(), ptr::null())
+        })?;
+        let mut s = Spdif {
+            oc,
+            pb: ptr::null_mut(),
+            out: Box::into_raw(Box::new(Vec::with_capacity(65536))),
+        };
+        // SAFETY: the writer keeps `out` as its opaque pointer; `out` outlives it (Drop frees
+        // the AVIOContext before the Vec).
+        s.pb = unsafe { tern_ff_avio_writer(s.out.cast::<c_void>(), spdif_write, 65536) };
+        if s.pb.is_null() {
+            return Err(err("avio_alloc_context", -12));
+        }
+        // SAFETY: both are valid; the muxer writes through `pb` (which we free).
+        unsafe { tern_ff_fmt_set_pb(s.oc, s.pb) };
+        // SAFETY: adds one stream with a copy of `par`.
+        check("spdif stream", unsafe {
+            tern_ff_spdif_stream(s.oc, par.ptr)
+        })?;
+        let mut opts: *mut AVDictionary = ptr::null_mut();
+        if dtshd_rate > 0 {
+            let v = CString::new(dtshd_rate.to_string()).map_err(|_| err("dtshd_rate", -22))?;
+            // SAFETY: `opts` is a dictionary pointer to fill; key and value NUL-terminated.
+            unsafe { av_dict_set(&mut opts, c"dtshd_rate".as_ptr(), v.as_ptr(), 0) };
+        }
+        // SAFETY: the context is set up; the options are consumed or left in `opts`.
+        let r = unsafe { avformat_write_header(s.oc, &mut opts) };
+        // SAFETY: frees what is left of the options (null is fine).
+        unsafe { av_dict_free(&mut opts) };
+        check("avformat_write_header(spdif)", r)?;
+        Ok(s)
+    }
+
+    /// Packs one packet; the bursts it completes are appended to the output buffer.
+    pub fn write(&mut self, pkt: &mut Packet) -> Result<(), FfError> {
+        // SAFETY: the packet is ours; the muxer has one stream, 0.
+        unsafe { tern_ff_packet_set_stream(pkt.ptr, 0) };
+        // SAFETY: the context is set up; av_write_frame doesn't take the packet's reference.
+        check("av_write_frame(spdif)", unsafe {
+            av_write_frame(self.oc, pkt.ptr)
+        })?;
+        // SAFETY: `pb` is the muxer's live I/O context; flushing calls `spdif_write`.
+        unsafe { avio_flush(self.pb) };
+        Ok(())
+    }
+
+    /// Moves the bytes written so far to the end of `dst`; returns where they landed.
+    pub fn take_output(&mut self, dst: &mut Vec<u8>) -> std::ops::Range<usize> {
+        // SAFETY: `out` is valid until Drop (from `Box::into_raw`). `&mut self` means no
+        // `write`, hence no callback, runs while this reference lives, and the reference ends
+        // with this function; it comes from the same raw pointer as the callback's.
+        let out = unsafe { &mut *self.out };
+        let start = dst.len();
+        dst.extend_from_slice(out);
+        out.clear();
+        start..dst.len()
+    }
+}
+
+impl Drop for Spdif {
+    fn drop(&mut self) {
+        // SAFETY: the context was allocated by avformat_alloc_output_context2 and doesn't own
+        // `pb` (custom I/O); `pb` and its buffer are freed by the shim after it. Each once.
+        unsafe {
+            avformat_free_context(self.oc);
+            tern_ff_avio_free(&mut self.pb);
+        }
+        // SAFETY: `out` came from `Box::into_raw` in `new` and is freed once, here, after the
+        // AVIOContext that pointed to it.
+        drop(unsafe { Box::from_raw(self.out) });
+    }
+}

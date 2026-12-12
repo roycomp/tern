@@ -1,0 +1,2323 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The player: one control thread that takes the commands, and per file a session of four
+//! threads joined by bounded queues (docs/tern-shell/architecture.md, "Threads"):
+//!
+//! - demux: reads packets, routes them to the video and audio queues;
+//! - decode: video packets to DRM PRIME frames, into the frame queue;
+//! - audio: packets to IEC 61937 bursts to ALSA, and the clock from its delay;
+//! - present: one commit per refresh, the frame the clock asks for.
+//!
+//! Every queue item carries the generation it belongs to; a seek starts a new generation, and
+//! each thread drops what is older.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use tern_core::hdr::HdrMetadata;
+use tern_core::iec61937::Eld;
+use tern_core::mode::{self, ModeMatch, ModePolicy, ModeTiming};
+use tern_core::settings::{SeekMode, Settings};
+use tern_core::status::{
+    Counters, DisplayInfo, Dynamic, PlayerControl, PlayerEvent, PlayerState, PlayerStatus,
+    VideoInfo,
+};
+use tern_core::sync::{
+    self, AudioClockSnapshot, Decision, FlipTracker, KeepReason, PlaybackClock, Scheduler,
+    SchedulerConfig,
+};
+use tern_display::{Display, DisplayError, OutputRequest, OutputState};
+
+use crate::backend::*;
+use crate::choose;
+use crate::queue::{Pop, Queue};
+
+macro_rules! log {
+    ($($arg:tt)*) => { eprintln!("player: {}", format!($($arg)*)) };
+}
+
+const VIDEO_PACKETS: usize = 96;
+/// 3.4 s of TrueHD, 2 min of AC3 (small in tests, so a queue nobody empties fills fast).
+const AUDIO_PACKETS: usize = if cfg!(test) { 512 } else { 4096 };
+const STEP: Duration = Duration::from_millis(50);
+
+fn ms(us: i64) -> String {
+    format!("{:.1} ms", us as f64 / 1000.0)
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    // panics abort the binary; in tests the data stays consistent (one change per lock)
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+enum Item<P> {
+    Packet {
+        generation: u64,
+        meta: PacketMeta,
+        pkt: P,
+    },
+    End {
+        generation: u64,
+    },
+}
+
+impl<P> Item<P> {
+    fn generation(&self) -> u64 {
+        match self {
+            Item::Packet { generation, .. } | Item::End { generation } => *generation,
+        }
+    }
+}
+
+enum FrameItem {
+    Frame {
+        generation: u64,
+        pts_us: i64,
+        decoded: Decoded,
+    },
+    End {
+        generation: u64,
+    },
+}
+
+impl FrameItem {
+    fn generation(&self) -> u64 {
+        match self {
+            FrameItem::Frame { generation, .. } | FrameItem::End { generation } => *generation,
+        }
+    }
+}
+
+/// Where a session's playback stands; every thread reads it, few write it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Timeline {
+    generation: u64,
+    /// Before the first frame of the generation is shown and the audio is buffered.
+    priming: bool,
+    /// The pts of the generation's first frame, once shown.
+    start_us: Option<i64>,
+    /// After a seek: frames before this are decoded but not shown.
+    target_us: Option<i64>,
+    clock: PlaybackClock,
+    paused: bool,
+    audio_ready: bool,
+    audio_ended: bool,
+    video_ended: bool,
+}
+
+struct Shared<P> {
+    stop: AtomicBool,
+    generation: AtomicU64,
+    tl: Mutex<Timeline>,
+    video_q: Queue<Item<P>>,
+    audio_q: Queue<Item<P>>,
+    frames: Queue<FrameItem>,
+    seek_req: Mutex<Option<(u64, i64)>>,
+    failure: Mutex<Option<String>>,
+    corrupt: AtomicU64,
+    decode_errors: AtomicU64,
+    underruns: AtomicU64,
+    status: Arc<Mutex<PlayerStatus>>,
+    has_audio: AtomicBool,
+    /// The demuxer drops the audio stream's packets: no sink, or it failed.
+    audio_drop: AtomicBool,
+    start_us: i64,
+}
+
+impl<P> Shared<P> {
+    fn tl(&self) -> Timeline {
+        *lock(&self.tl)
+    }
+
+    fn update(&self, f: impl FnOnce(&mut Timeline)) {
+        f(&mut lock(&self.tl));
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
+    fn fail(&self, what: String) {
+        log!("failed: {what}");
+        lock(&self.failure).get_or_insert(what);
+    }
+
+    fn sleep(&self, d: Duration) {
+        if !self.stopped() {
+            thread::sleep(d);
+        }
+    }
+}
+
+enum Command {
+    Open(PathBuf),
+    Play,
+    Pause,
+    Seek(f64, bool),
+    Stop,
+    Quit,
+}
+
+/// The player for the program: commands go to its control thread and never block.
+pub struct Player {
+    tx: SyncSender<Command>,
+    status: Arc<Mutex<PlayerStatus>>,
+    control: Option<JoinHandle<()>>,
+}
+
+struct Ctx<B: Backend> {
+    backend: Arc<B>,
+    display: Arc<Display>,
+    settings: Arc<Settings>,
+    status: Arc<Mutex<PlayerStatus>>,
+    events: Sender<PlayerEvent>,
+}
+
+impl Player {
+    /// Starts the control thread. `events` gets `Started`, `Ended`, `Failed` and
+    /// `ModeChanged` as they happen.
+    pub fn new<B: Backend>(
+        backend: Arc<B>,
+        display: Arc<Display>,
+        settings: Settings,
+        events: Sender<PlayerEvent>,
+    ) -> std::io::Result<Player> {
+        let (tx, rx) = mpsc::sync_channel(16);
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let ctx = Ctx {
+            backend,
+            display,
+            settings: Arc::new(settings),
+            status: status.clone(),
+            events,
+        };
+        let control = thread::Builder::new()
+            .name("player".into())
+            .spawn(move || control_loop(ctx, rx))?;
+        Ok(Player {
+            tx,
+            status,
+            control: Some(control),
+        })
+    }
+
+    fn send(&self, c: Command) {
+        match self.tx.try_send(c) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => log!("command dropped: the player is busy"),
+            Err(TrySendError::Disconnected(_)) => log!("command dropped: the player has stopped"),
+        }
+    }
+}
+
+impl PlayerControl for Player {
+    fn open(&mut self, path: &Path) {
+        self.send(Command::Open(path.to_path_buf()));
+    }
+    fn play(&mut self) {
+        self.send(Command::Play);
+    }
+    fn pause(&mut self) {
+        self.send(Command::Pause);
+    }
+    fn seek(&mut self, seconds: f64, relative: bool) {
+        if seconds.is_finite() {
+            self.send(Command::Seek(seconds, relative));
+        }
+    }
+    fn stop(&mut self) {
+        self.send(Command::Stop);
+    }
+    fn status(&self) -> PlayerStatus {
+        lock(&self.status).clone()
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        // a blocking send: the control thread takes commands every step
+        let _ = self.tx.send(Command::Quit);
+        if let Some(t) = self.control.take()
+            && t.join().is_err()
+        {
+            log!("the control thread panicked");
+        }
+    }
+}
+
+fn set_state<B: Backend>(ctx: &Ctx<B>, state: PlayerState) {
+    lock(&ctx.status).state = state;
+}
+
+fn control_loop<B: Backend>(ctx: Ctx<B>, rx: Receiver<Command>) {
+    let mut session: Option<Session<B>> = None;
+    loop {
+        let cmd = match rx.recv_timeout(STEP) {
+            Ok(c) => Some(c),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Command::Quit),
+        };
+        match cmd {
+            Some(Command::Open(path)) => {
+                if let Some(s) = session.take() {
+                    s.finish(&ctx);
+                }
+                session = Session::open(&ctx, &path);
+            }
+            Some(Command::Play) => {
+                if let Some(s) = &mut session {
+                    s.pause(&ctx, false);
+                }
+            }
+            Some(Command::Pause) => {
+                if let Some(s) = &mut session {
+                    s.pause(&ctx, true);
+                }
+            }
+            Some(Command::Seek(secs, rel)) => {
+                if let Some(s) = &mut session {
+                    s.seek(&ctx, secs, rel);
+                }
+            }
+            Some(Command::Stop) => {
+                if let Some(s) = session.take() {
+                    s.finish(&ctx);
+                    set_state(&ctx, PlayerState::Idle);
+                }
+            }
+            Some(Command::Quit) => {
+                if let Some(s) = session.take() {
+                    s.finish(&ctx);
+                    set_state(&ctx, PlayerState::Idle);
+                }
+                return;
+            }
+            None => {}
+        }
+        let outcome = session.as_ref().and_then(|s| s.outcome());
+        if let Some(outcome) = outcome {
+            if let Some(s) = session.take() {
+                s.finish(&ctx);
+            }
+            match outcome {
+                Ok(()) => {
+                    log!("ended");
+                    set_state(&ctx, PlayerState::Ended);
+                    let _ = ctx.events.send(PlayerEvent::Ended);
+                }
+                Err(e) => {
+                    set_state(&ctx, PlayerState::Failed(e.clone()));
+                    let _ = ctx.events.send(PlayerEvent::Failed(e));
+                }
+            }
+        }
+    }
+}
+
+struct Session<B: Backend> {
+    sh: Arc<Shared<B::Packet>>,
+    threads: Vec<(&'static str, JoinHandle<()>)>,
+    info: MediaInfo,
+    frame_us: i64,
+}
+
+impl<B: Backend> Session<B> {
+    fn open(ctx: &Ctx<B>, path: &Path) -> Option<Session<B>> {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        {
+            let mut st = lock(&ctx.status);
+            let opened = st.opened + 1;
+            *st = PlayerStatus {
+                state: PlayerState::Opening,
+                name,
+                opened,
+                ..PlayerStatus::default()
+            };
+        }
+        log!("opening {}", path.display());
+        let demux = match ctx.backend.open(path) {
+            Ok(d) => d,
+            Err(e) => {
+                let msg = format!("can't open {}: {e}", path.display());
+                log!("{msg}");
+                set_state(ctx, PlayerState::Failed(msg.clone()));
+                let _ = ctx.events.send(PlayerEvent::Failed(msg));
+                return None;
+            }
+        };
+        let info = demux.info().clone();
+        let sh = Arc::new(Shared {
+            stop: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            tl: Mutex::new(Timeline {
+                priming: true,
+                ..Timeline::default()
+            }),
+            video_q: Queue::new(VIDEO_PACKETS),
+            audio_q: Queue::new(AUDIO_PACKETS),
+            frames: Queue::new(ctx.settings.frame_queue.max(1)),
+            seek_req: Mutex::new(None),
+            failure: Mutex::new(None),
+            corrupt: AtomicU64::new(0),
+            decode_errors: AtomicU64::new(0),
+            underruns: AtomicU64::new(0),
+            status: ctx.status.clone(),
+            has_audio: AtomicBool::new(false),
+            audio_drop: AtomicBool::new(false),
+            start_us: info.start_us,
+        });
+        let frame_us = info.video.as_ref().map_or(41_708, |v| v.rate.frame_us());
+        let mut s = Session {
+            sh,
+            threads: Vec::new(),
+            info,
+            frame_us,
+        };
+        match s.start(ctx, demux) {
+            Ok(()) => Some(s),
+            Err(e) => {
+                let msg = e.to_string();
+                log!("can't play: {msg}");
+                s.finish(ctx);
+                set_state(ctx, PlayerState::Failed(msg.clone()));
+                let _ = ctx.events.send(PlayerEvent::Failed(msg));
+                None
+            }
+        }
+    }
+
+    fn spawn(
+        &mut self,
+        name: &'static str,
+        f: impl FnOnce() + Send + 'static,
+    ) -> Result<(), MediaError> {
+        let t = thread::Builder::new()
+            .name(name.into())
+            .spawn(f)
+            .map_err(|e| MediaError::new(format!("can't start the {name} thread: {e}")))?;
+        self.threads.push((name, t));
+        Ok(())
+    }
+
+    fn failure(&self) -> Option<String> {
+        lock(&self.sh.failure).clone()
+    }
+
+    fn start(&mut self, ctx: &Ctx<B>, mut demux: B::Demuxer) -> Result<(), MediaError> {
+        let s = &ctx.settings;
+        let info = self.info.clone();
+        log!(
+            "{}: {} s, start {}, {} audio stream(s)",
+            info.format,
+            info.duration_us / 1_000_000,
+            ms(info.start_us),
+            info.audio.len()
+        );
+        let video = info
+            .video
+            .clone()
+            .ok_or_else(|| MediaError::new("the file has no video stream"))?;
+        log!(
+            "video #{}: {} {}x{} {}/{} fps, {} bit, {:?}{}{}",
+            video.index,
+            video.codec,
+            video.width,
+            video.height,
+            video.rate.num,
+            video.rate.den,
+            video.bit_depth,
+            video.dynamic,
+            if video.mastering.is_some() {
+                ", mastering display in the container"
+            } else {
+                ""
+            },
+            video
+                .dovi
+                .map(|d| format!(
+                    ", Dolby Vision profile {}.{} (played as its base layer)",
+                    d / 100,
+                    d % 100
+                ))
+                .unwrap_or_default()
+        );
+        if !video.hevc {
+            return Err(MediaError::new(format!(
+                "the video is {}; milestone 0 plays HEVC only",
+                video.codec
+            )));
+        }
+        if !video.rate.is_known() {
+            log!("the file gives no frame rate; assuming 24000/1001 for the schedule");
+        }
+        for a in &info.audio {
+            log!(
+                "audio #{}: {} {} Hz {} ch{}{}",
+                a.index,
+                a.name,
+                a.rate,
+                a.channels,
+                if a.atmos { " Atmos" } else { "" },
+                if a.default { " (default)" } else { "" }
+            );
+        }
+
+        // the sink's ELD, read before choosing (it is valid while the TV is on)
+        let eld = if s.eld_check {
+            match ctx.backend.eld(s) {
+                Ok(bytes) => match Eld::parse(&bytes) {
+                    Ok(e) => {
+                        log!(
+                            "ELD of {:?}: {}",
+                            e.monitor_name,
+                            e.sads
+                                .iter()
+                                .map(|s| s.to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
+                        Some(e)
+                    }
+                    Err(err) => {
+                        log!(
+                            "the ELD doesn't parse ({err:?}); passthrough is not checked against the sink"
+                        );
+                        None
+                    }
+                },
+                Err(e) => {
+                    log!("no ELD ({e}); passthrough is not checked against the sink");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let choice = choose::choose_audio(&info.audio, s, eld.as_ref());
+        match (&choice.stream, &choice.wire) {
+            (Some(i), Some(w)) => log!(
+                "audio: #{i} passes through as {w}{}",
+                if choice.info.note.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (skipped: {})", choice.info.note)
+                }
+            ),
+            _ => log!("audio: none ({})", choice.info.note),
+        }
+        demux.select(Some(video.index), choice.stream);
+        let vparams = demux
+            .params(video.index)
+            .ok_or_else(|| MediaError::new("no codec parameters for the video"))?;
+        let aparams = choice.stream.and_then(|i| demux.params(i));
+        {
+            let mut st = lock(&ctx.status);
+            st.duration = Duration::from_micros(info.duration_us.max(0) as u64);
+            st.video = Some(VideoInfo {
+                codec: video.codec.clone(),
+                width: video.width,
+                height: video.height,
+                frame_rate: (video.rate.num, video.rate.den),
+                bit_depth: video.bit_depth,
+                dynamic: video.dynamic,
+                hardware: true,
+            });
+            st.audio = Some(choice.info.clone());
+        }
+
+        // demux and decode start; the first frame decides the rest
+        let decoder = ctx.backend.decoder(&vparams, s)?;
+        log!("decoder: {}", decoder.describe());
+        let (sh, aidx) = (self.sh.clone(), choice.stream);
+        self.spawn("demux", move || demux_thread(sh, demux, video.index, aidx))?;
+        let (sh, backend, settings, display, frame_us) = (
+            self.sh.clone(),
+            ctx.backend.clone(),
+            ctx.settings.clone(),
+            ctx.display.clone(),
+            self.frame_us,
+        );
+        self.spawn("decode", move || {
+            decode_thread(sh, backend, vparams, decoder, settings, display, frame_us)
+        })?;
+        let (first_pts, first) = self.first_frame(Duration::from_secs(10))?;
+        log!("first frame at {}", ms(first_pts));
+
+        // HDR and the mode
+        let mastering = video.mastering.or(first.mastering);
+        let light = video.light.or(first.light);
+        let edid = ctx.display.sink_edid();
+        let (dynamic, why) = choose::output_dynamic(
+            video.dynamic,
+            s.hdr,
+            ctx.display.has_hdr_property(),
+            edid.as_ref(),
+        );
+        if let Some(why) = why {
+            log!("output {dynamic:?} for {:?} video: {why}", video.dynamic);
+        }
+        let hdr = HdrMetadata::new(dynamic, mastering.as_ref(), light.as_ref());
+        if let Some(h) = &hdr {
+            log!(
+                "HDR metadata: {:?}, primaries {:?} white {:?}, mastering {}..{} cd/m², MaxCLL {} MaxFALL {}{}",
+                h.eotf,
+                h.primaries,
+                h.white_point,
+                f64::from(h.min_mastering_luminance) / 10000.0,
+                h.max_mastering_luminance,
+                h.max_cll,
+                h.max_fall,
+                if mastering.is_none() {
+                    " (no mastering data in the file)"
+                } else {
+                    ""
+                }
+            );
+        }
+        let modes = ctx.display.modes();
+        let before = ctx.display.output();
+        let (mode, kind) = pick_mode(&modes, ctx.display.ui_mode_index(), &before, &video, s);
+        let hdr_out = dynamic != Dynamic::Sdr;
+        let req = OutputRequest {
+            mode: mode.clone(),
+            dynamic,
+            hdr,
+            max_bpc: if hdr_out || video.bit_depth > 8 {
+                s.hdr_max_bpc
+            } else {
+                s.sdr_max_bpc
+            },
+            colorspace: if hdr_out {
+                s.hdr_colorspace.clone()
+            } else {
+                s.sdr_colorspace.clone()
+            },
+        };
+        let out = set_output(ctx, req, first.frame, &modes)?;
+        self.sh.update(|t| t.start_us = Some(first_pts));
+        let changed = !same_output(&before, &out);
+        let mut dinfo: DisplayInfo = ctx.display.info();
+        dinfo.mode_match = match_name(kind, s.mode_switch);
+        lock(&ctx.status).display = Some(dinfo);
+        if changed {
+            let _ = ctx.events.send(PlayerEvent::ModeChanged);
+            if !s.settle.is_zero() {
+                log!("waiting {} ms for the TV to settle", s.settle.as_millis());
+                let end = Instant::now() + s.settle;
+                while Instant::now() < end && self.failure().is_none() {
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+
+        // audio, opened after the modeset (the HDMI audio clock is set up when the PCM is)
+        if let (Some(p), Some(wire)) = (aparams, choice.wire) {
+            match ctx.backend.sink(&p, &wire, s) {
+                Ok(sink) => {
+                    log!("audio sink: {}", sink.describe());
+                    self.sh.has_audio.store(true, Ordering::Release);
+                    let (sh, display, offset) =
+                        (self.sh.clone(), ctx.display.clone(), s.audio_offset_us);
+                    self.spawn("audio", move || audio_thread(sh, sink, display, offset))?;
+                }
+                Err(e) => {
+                    log!("can't open the audio output ({e}); playing silent");
+                    self.sh.audio_drop.store(true, Ordering::Release);
+                    self.sh.audio_q.clear();
+                    let mut st = lock(&ctx.status);
+                    if let Some(a) = st.audio.as_mut() {
+                        a.passthrough = false;
+                        a.note = format!("the audio output failed: {e}");
+                    }
+                }
+            }
+        }
+
+        // the presenter, then go
+        let refresh_us = out.mode.period_us();
+        let mut cfg = SchedulerConfig::new(self.frame_us, refresh_us, kind.cadence());
+        cfg.window = s.sync_window.max(1);
+        cfg.threshold_us = self.frame_us * i64::from(s.sync_threshold_pct) / 100;
+        log!(
+            "schedule: frame {} on refresh {} ({}), correct past {} averaged over {} frames, jump past {}",
+            ms(self.frame_us),
+            ms(refresh_us),
+            match_name(kind, s.mode_switch),
+            ms(cfg.threshold_us),
+            cfg.window,
+            ms(cfg.resync_us)
+        );
+        let (sh, display, trace) = (self.sh.clone(), ctx.display.clone(), s.trace_frames);
+        let frame_us = self.frame_us;
+        self.spawn("present", move || {
+            present_thread(sh, display, cfg, frame_us, trace)
+        })?;
+        self.go(ctx);
+        set_state(ctx, PlayerState::Playing);
+        let _ = ctx.events.send(PlayerEvent::Started);
+        Ok(())
+    }
+
+    /// Waits for the first frame of generation 0 and takes it off the queue.
+    fn first_frame(&self, timeout: Duration) -> Result<(i64, Decoded), MediaError> {
+        let end = Instant::now() + timeout;
+        loop {
+            if let Some(f) = self.failure() {
+                return Err(MediaError(f));
+            }
+            let got = self.sh.frames.with(|q| match q.front() {
+                Some(FrameItem::Frame { generation: 0, .. }) => q.pop_front().map(Ok),
+                Some(FrameItem::End { .. }) => Some(Err(())),
+                _ => None,
+            });
+            match got {
+                Some(Ok(FrameItem::Frame {
+                    pts_us, decoded, ..
+                })) => return Ok((pts_us, decoded)),
+                Some(_) => return Err(MediaError::new("the video ended before its first frame")),
+                None => {}
+            }
+            if Instant::now() > end {
+                return Err(MediaError::new(format!(
+                    "no frame from the decoder within {} s",
+                    timeout.as_secs()
+                )));
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Ends the priming of the current generation: waits (a little) for the audio buffer,
+    /// then lets the clock run.
+    fn go(&self, ctx: &Ctx<B>) {
+        let has_audio = self.sh.has_audio.load(Ordering::Acquire);
+        if has_audio {
+            let end = Instant::now() + Duration::from_millis(1500);
+            while Instant::now() < end && !self.sh.tl().audio_ready && self.failure().is_none() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            if !self.sh.tl().audio_ready {
+                log!("the audio buffer isn't full after 1.5 s; starting anyway");
+            }
+        }
+        let now = ctx.display.now_us();
+        self.sh.update(|t| {
+            t.priming = false;
+            if !has_audio || t.audio_ended {
+                let start = t.start_us.unwrap_or(0);
+                t.clock = if t.paused {
+                    PlaybackClock::Paused { media_us: start }
+                } else {
+                    PlaybackClock::Free {
+                        media_us: start,
+                        mono_us: now,
+                    }
+                };
+            }
+        });
+    }
+
+    fn pause(&mut self, ctx: &Ctx<B>, on: bool) {
+        let now = ctx.display.now_us();
+        let audio_runs = self.sh.has_audio.load(Ordering::Acquire);
+        self.sh.update(|t| {
+            if t.paused == on {
+                return;
+            }
+            t.paused = on;
+            if !audio_runs || t.audio_ended {
+                t.clock = if on {
+                    t.clock.paused_at(now)
+                } else {
+                    t.clock.free_from(now)
+                };
+            }
+        });
+        log!("{}", if on { "pause" } else { "play" });
+        set_state(
+            ctx,
+            if on {
+                PlayerState::Paused
+            } else {
+                PlayerState::Playing
+            },
+        );
+    }
+
+    fn seek(&mut self, ctx: &Ctx<B>, secs: f64, relative: bool) {
+        let now = ctx.display.now_us();
+        let tl = self.sh.tl();
+        let pos = tl
+            .clock
+            .position_at(now)
+            .or(tl.start_us)
+            .unwrap_or(self.info.start_us)
+            - self.info.start_us;
+        let mut to = ((secs * 1_000_000.0) as i64).saturating_add(if relative { pos } else { 0 });
+        if self.info.duration_us > 0 {
+            to = to.min(self.info.duration_us - 1_000_000);
+        }
+        let to = to.max(0);
+        let target = self.info.start_us + to;
+        let generation = self.sh.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        log!(
+            "seek to {} (from {}), generation {generation}",
+            ms(to),
+            ms(pos)
+        );
+        let t0 = Instant::now();
+        self.sh.update(|t| {
+            *t = Timeline {
+                generation,
+                priming: true,
+                target_us: Some(target),
+                paused: t.paused,
+                ..Timeline::default()
+            }
+        });
+        *lock(&self.sh.seek_req) = Some((generation, target));
+        self.sh.video_q.clear();
+        self.sh.audio_q.clear();
+        self.sh.frames.clear();
+        let end = Instant::now() + Duration::from_secs(10);
+        while self.sh.tl().start_us.is_none() {
+            if self.failure().is_some() || Instant::now() > end {
+                if self.failure().is_none() {
+                    self.sh.fail("no frame within 10 s of a seek".into());
+                }
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        self.go(ctx);
+        log!("seek done in {} ms", t0.elapsed().as_millis());
+    }
+
+    /// `Some` once the session is over: `Ok` at the end of the file, `Err` on a failure.
+    fn outcome(&self) -> Option<Result<(), String>> {
+        if let Some(f) = self.failure() {
+            return Some(Err(f));
+        }
+        let t = self.sh.tl();
+        let audio_done = !self.sh.has_audio.load(Ordering::Acquire) || t.audio_ended;
+        (t.video_ended && audio_done).then_some(Ok(()))
+    }
+
+    /// Stops and joins the threads, then puts the screen back as the UI had it.
+    fn finish(mut self, ctx: &Ctx<B>) {
+        self.sh.stop.store(true, Ordering::Release);
+        self.sh.video_q.close();
+        self.sh.audio_q.close();
+        self.sh.frames.close();
+        // queued frames go first: with a fixed pool, a decoder waiting for a free buffer
+        // inside FFmpeg only returns once frames are released
+        self.sh.frames.clear();
+        // the presenter first (it drives the display), then audio (closes the PCM before the
+        // modeset back), then the decoder and the demuxer
+        let order = ["present", "audio", "decode", "demux"];
+        for name in order {
+            if let Some(pos) = self.threads.iter().position(|(n, _)| *n == name) {
+                let (_, t) = self.threads.remove(pos);
+                if t.join().is_err() {
+                    log!("the {name} thread panicked");
+                }
+            }
+            self.sh.frames.clear();
+        }
+        self.sh.frames.clear();
+        self.sh.video_q.clear();
+        self.sh.audio_q.clear();
+        ctx.display.set_driven(false);
+        match ctx.display.restore_ui() {
+            Ok(()) => log!("display back to the UI mode in SDR"),
+            Err(e) => log!("can't restore the UI mode: {e}"),
+        }
+        let mut st = lock(&ctx.status);
+        st.display = None;
+    }
+}
+
+fn match_name(kind: ModeMatch, switching: bool) -> String {
+    if !switching {
+        return "off".into();
+    }
+    match kind {
+        ModeMatch::Exact => "exact".into(),
+        ModeMatch::Multiple(n) => format!("{n}x"),
+        ModeMatch::OtherSize => "exact, other size".into(),
+        ModeMatch::OtherSizeMultiple(n) => format!("{n}x, other size"),
+        ModeMatch::None => "no match".into(),
+    }
+}
+
+fn pick_mode(
+    modes: &[ModeTiming],
+    ui: usize,
+    now: &OutputState,
+    video: &VideoStream,
+    s: &Settings,
+) -> (ModeTiming, ModeMatch) {
+    let policy = ModePolicy {
+        tolerance_ppm: s.mode_tolerance_ppm,
+        max_multiple: s.mode_max_multiple.max(1),
+        allow_other_size: s.mode_other_size,
+    };
+    if !s.mode_switch || modes.is_empty() {
+        let kind = if mode::refresh_matches(&now.mode, video.rate, 1, policy.tolerance_ppm) {
+            ModeMatch::Exact
+        } else {
+            ModeMatch::None
+        };
+        log!(
+            "mode switching off (TERN_MODE_SWITCH=0): staying in {}",
+            now.mode
+        );
+        return (now.mode.clone(), kind);
+    }
+    let c = mode::choose_mode(modes, ui, video.rate, &policy);
+    let m = modes
+        .get(c.index)
+        .or_else(|| modes.get(ui))
+        .cloned()
+        .unwrap_or_else(|| now.mode.clone());
+    log!(
+        "mode for {}/{} fps: {} ({:?}); the UI mode is {}",
+        video.rate.num,
+        video.rate.den,
+        m,
+        c.kind,
+        modes.get(ui).map(|m| m.to_string()).unwrap_or_default()
+    );
+    (m, c.kind)
+}
+
+fn same_output(a: &OutputState, b: &OutputState) -> bool {
+    a.mode == b.mode
+        && a.dynamic == b.dynamic
+        && a.colorspace == b.colorspace
+        && a.max_bpc == b.max_bpc
+}
+
+/// The modeset, with fallbacks: the same mode in SDR, then the UI mode in SDR.
+fn set_output<B: Backend>(
+    ctx: &Ctx<B>,
+    req: OutputRequest,
+    first: Box<dyn tern_display::PrimeFrame>,
+    modes: &[ModeTiming],
+) -> Result<OutputState, MediaError> {
+    let err = match ctx.display.set_output(&req, Some(first)) {
+        Ok(o) => return Ok(o),
+        Err(e) => e,
+    };
+    log!("the modeset was refused ({err}); trying fallbacks");
+    let s = &ctx.settings;
+    let mut tries = Vec::new();
+    if req.dynamic != Dynamic::Sdr {
+        tries.push(OutputRequest {
+            dynamic: Dynamic::Sdr,
+            hdr: None,
+            max_bpc: s.sdr_max_bpc,
+            colorspace: s.sdr_colorspace.clone(),
+            ..req.clone()
+        });
+    }
+    if let Some(ui) = modes.get(ctx.display.ui_mode_index()) {
+        tries.push(OutputRequest {
+            mode: ui.clone(),
+            dynamic: Dynamic::Sdr,
+            hdr: None,
+            max_bpc: s.sdr_max_bpc,
+            colorspace: s.sdr_colorspace.clone(),
+        });
+    }
+    let mut last: DisplayError = err;
+    for t in tries {
+        match ctx.display.set_output(&t, None) {
+            Ok(o) => {
+                log!("fallback taken: {} {:?}", t.mode, t.dynamic);
+                return Ok(o);
+            }
+            Err(e) => {
+                log!("fallback {} {:?} refused: {e}", t.mode, t.dynamic);
+                last = e;
+            }
+        }
+    }
+    Err(MediaError::new(format!("no modeset works: {last}")))
+}
+
+fn demux_thread<D: Demuxer>(
+    sh: Arc<Shared<D::Packet>>,
+    mut demux: D,
+    video: usize,
+    audio: Option<usize>,
+) {
+    let mut generation = 0u64;
+    let mut at_end = false;
+    let mut errors = 0u32;
+    let (mut vpkts, mut apkts) = (0u64, 0u64);
+    while !sh.stopped() {
+        let req = lock(&sh.seek_req).take();
+        if let Some((g, target)) = req {
+            match demux.seek(target) {
+                Ok(()) => log!("demuxer at {} for generation {g}", ms(target - sh.start_us)),
+                Err(e) => log!("the seek failed ({e}); reading on from where the demuxer is"),
+            }
+            generation = g;
+            at_end = false;
+        }
+        if at_end {
+            sh.sleep(Duration::from_millis(20));
+            continue;
+        }
+        match demux.read() {
+            Ok(Some((meta, pkt))) => {
+                errors = 0;
+                let q = if meta.stream == video {
+                    vpkts += 1;
+                    &sh.video_q
+                } else if Some(meta.stream) == audio {
+                    apkts += 1;
+                    // no sink, or it failed: nobody reads this queue
+                    if sh.audio_drop.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    &sh.audio_q
+                } else {
+                    continue;
+                };
+                push_packet(
+                    &sh,
+                    q,
+                    Item::Packet {
+                        generation,
+                        meta,
+                        pkt,
+                    },
+                );
+            }
+            Ok(None) => {
+                log!(
+                    "end of file: {vpkts} video and {apkts} audio packets in generation {generation}"
+                );
+                push_packet(&sh, &sh.video_q, Item::End { generation });
+                if audio.is_some() && !sh.audio_drop.load(Ordering::Acquire) {
+                    push_packet(&sh, &sh.audio_q, Item::End { generation });
+                }
+                at_end = true;
+            }
+            Err(e) => {
+                errors += 1;
+                log!("read error {errors}: {e}");
+                if errors >= 50 {
+                    sh.fail(format!("the file can't be read: {e}"));
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Waits for room, giving up when the session stops or a seek waits (the packet is stale).
+fn push_packet<P>(sh: &Shared<P>, q: &Queue<Item<P>>, mut item: Item<P>) {
+    let audio = std::ptr::eq(q, &sh.audio_q);
+    loop {
+        if sh.stopped() || lock(&sh.seek_req).is_some() {
+            return;
+        }
+        if audio && sh.audio_drop.load(Ordering::Acquire) {
+            return;
+        }
+        match q.push(item, STEP) {
+            Ok(()) => return,
+            Err(back) => item = back,
+        }
+    }
+}
+
+fn push_frame<P>(sh: &Shared<P>, generation: u64, mut item: FrameItem) {
+    loop {
+        if sh.stopped() || sh.generation.load(Ordering::Acquire) != generation {
+            return;
+        }
+        match sh.frames.push(item, STEP) {
+            Ok(()) => return,
+            Err(back) => item = back,
+        }
+    }
+}
+
+struct DecodeState {
+    generation: u64,
+    target: Option<i64>,
+    last_pts: Option<i64>,
+    skipped: u64,
+    frames: u64,
+    errors_in_a_row: u32,
+}
+
+/// Decoder errors in a row that end the session (one damaged packet doesn't).
+const DECODE_ERRORS: u32 = 30;
+
+fn decode_thread<B: Backend>(
+    sh: Arc<Shared<B::Packet>>,
+    backend: Arc<B>,
+    params: B::Params,
+    decoder: B::Decoder,
+    settings: Arc<Settings>,
+    display: Arc<Display>,
+    frame_us: i64,
+) {
+    let mut dec = Some(decoder);
+    let mut st = DecodeState {
+        generation: 0,
+        target: None,
+        last_pts: None,
+        skipped: 0,
+        frames: 0,
+        errors_in_a_row: 0,
+    };
+    while !sh.stopped() {
+        let item = match sh.video_q.pop(STEP) {
+            Pop::Item(i) => i,
+            Pop::Empty => continue,
+            Pop::Closed => break,
+        };
+        let g = item.generation();
+        if g < sh.generation.load(Ordering::Acquire) {
+            continue;
+        }
+        if g != st.generation {
+            let t0 = Instant::now();
+            st = DecodeState {
+                generation: g,
+                target: sh.tl().target_us,
+                last_pts: None,
+                skipped: 0,
+                frames: 0,
+                errors_in_a_row: 0,
+            };
+            match settings.seek {
+                SeekMode::Reopen => {
+                    drop(dec.take());
+                    display.forget_buffers();
+                    match backend.decoder(&params, &settings) {
+                        Ok(d) => {
+                            log!(
+                                "decoder reopened for generation {g} in {} ms",
+                                t0.elapsed().as_millis()
+                            );
+                            dec = Some(d);
+                        }
+                        Err(e) => {
+                            sh.fail(format!("can't reopen the decoder: {e}"));
+                            break;
+                        }
+                    }
+                }
+                SeekMode::Flush => {
+                    if let Some(d) = dec.as_mut() {
+                        d.flush();
+                    }
+                    log!("decoder flushed for generation {g}");
+                }
+            }
+        }
+        let Some(d) = dec.as_mut() else { break };
+        let pkt = match &item {
+            Item::Packet { pkt, .. } => Some(pkt),
+            Item::End { .. } => None,
+        };
+        if let Err(e) = feed(&sh, d, pkt, &mut st, &settings, frame_us) {
+            let n = sh.decode_errors.fetch_add(1, Ordering::Relaxed) + 1;
+            if pkt.is_none() {
+                // the stream is over whatever the decoder says: the video ends here
+                log!(
+                    "decode error {n} while draining at the end: {e}; the video ends after {} frames",
+                    st.frames
+                );
+                let generation = st.generation;
+                push_frame(&sh, generation, FrameItem::End { generation });
+                continue;
+            }
+            st.errors_in_a_row += 1;
+            log!(
+                "decode error {n} ({} in a row): {e}; skipping the packet",
+                st.errors_in_a_row
+            );
+            if st.errors_in_a_row >= DECODE_ERRORS {
+                sh.fail(format!(
+                    "decoding failed {} times in a row: {e}",
+                    st.errors_in_a_row
+                ));
+                break;
+            }
+        }
+    }
+}
+
+fn feed<P, D: VideoDecoder<Packet = P>>(
+    sh: &Shared<P>,
+    dec: &mut D,
+    pkt: Option<&P>,
+    st: &mut DecodeState,
+    s: &Settings,
+    frame_us: i64,
+) -> Result<(), MediaError> {
+    let mut stuck = 0;
+    loop {
+        let accepted = dec.send(pkt)?;
+        let (got, eof) = drain(sh, dec, st, s, frame_us)?;
+        if pkt.is_none() {
+            if eof || !accepted {
+                log!(
+                    "decoder drained: {} frames in generation {}",
+                    st.frames,
+                    st.generation
+                );
+                push_frame(
+                    sh,
+                    st.generation,
+                    FrameItem::End {
+                        generation: st.generation,
+                    },
+                );
+                return Ok(());
+            }
+            continue;
+        }
+        if accepted {
+            return Ok(());
+        }
+        if got == 0 {
+            stuck += 1;
+            if stuck > 2000 {
+                return Err(MediaError::new(
+                    "the decoder takes no packet and gives no frame",
+                ));
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        if sh.stopped() {
+            return Ok(());
+        }
+    }
+}
+
+/// Takes the frames the decoder has: (frames taken, end of stream reached).
+fn drain<P, D: VideoDecoder<Packet = P>>(
+    sh: &Shared<P>,
+    dec: &mut D,
+    st: &mut DecodeState,
+    s: &Settings,
+    frame_us: i64,
+) -> Result<(usize, bool), MediaError> {
+    let mut got = 0;
+    loop {
+        let d = match dec.receive()? {
+            Received::Again => return Ok((got, false)),
+            Received::Eof => return Ok((got, true)),
+            Received::Frame(d) => d,
+        };
+        got += 1;
+        st.frames += 1;
+        st.errors_in_a_row = 0;
+        if st.frames == 1 {
+            let desc = d.frame.desc();
+            log!(
+                "generation {}: first frame {}x{} {} {} {} objects {} planes {:?} {:?}, crop {},{}",
+                st.generation,
+                desc.width,
+                desc.height,
+                tern_display::formats::fourcc_name(desc.format),
+                tern_display::formats::modifier_name(
+                    desc.objects.first().map_or(0, |o| o.modifier)
+                ),
+                desc.objects.len(),
+                desc.planes.len(),
+                desc.encoding,
+                desc.range,
+                desc.crop_left,
+                desc.crop_top
+            );
+        }
+        if d.corrupt {
+            let n = sh.corrupt.fetch_add(1, Ordering::Relaxed) + 1;
+            log!(
+                "corrupt frame {n} at {} ({})",
+                ms(d.pts_us.unwrap_or(0)),
+                if s.show_corrupt { "shown" } else { "dropped" }
+            );
+            if !s.show_corrupt {
+                continue;
+            }
+        }
+        let pts = d.pts_us.or(st.last_pts.map(|p| p + frame_us)).unwrap_or(0);
+        st.last_pts = Some(pts);
+        if let Some(t) = st.target {
+            if pts < t - frame_us / 2 {
+                st.skipped += 1;
+                continue;
+            }
+            log!(
+                "seek target reached at {} after {} frames decoded and not shown",
+                ms(pts - sh.start_us),
+                st.skipped
+            );
+            st.target = None;
+        }
+        push_frame(
+            sh,
+            st.generation,
+            FrameItem::Frame {
+                generation: st.generation,
+                pts_us: pts,
+                decoded: d,
+            },
+        );
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AudioState {
+    /// Waiting for the generation's start and its first packet that packs.
+    Wait,
+    /// Filling the PCM before starting it.
+    Fill,
+    Run,
+    Paused,
+    Drain,
+    /// Played to the end of the stream (a seek starts it again).
+    Ended,
+    /// The sink failed: no audio until the next file; its packets are dropped.
+    Dead,
+}
+
+/// How long the audio may hold the clock (no packet, or nothing to start the PCM with)
+/// before the video goes on by the system clock and the audio joins it later.
+const AUDIO_PATIENCE: Duration = Duration::from_secs(1);
+/// The most silence written before the audio's first burst, or into a gap in the stream;
+/// audio that starts (or resumes) later joins the running clock instead.
+const MAX_LEAD_US: i64 = 2_000_000;
+/// A jump forward in the audio's timestamps beyond this is a gap, filled with silence so the
+/// audio clock stays on the stream's time (smaller ones are timestamp jitter).
+const GAP_US: i64 = 100_000;
+
+struct AudioRun<P> {
+    generation: u64,
+    state: AudioState,
+    /// Media time of the first frame written in this run (lead-in included), set by the
+    /// first packet that packs.
+    base_us: i64,
+    /// Frames the PCM took since `base_us`.
+    written: u64,
+    /// Frames the PCM took since it was last prepared (reset, recover): a start needs some.
+    since_prepare: u64,
+    eof: bool,
+    hw_paused: bool,
+    /// The video runs on the system clock; the audio joins it at its next packet.
+    join: bool,
+    /// A packet taken off the queue but not packed yet: the first wanted one while a seek
+    /// primes or before the clock nears it, or the first after a long gap.
+    held: Option<(PacketMeta, P)>,
+    /// The stream time the next packet should start at (the last packed one's end).
+    next_pts: Option<i64>,
+    /// When the current wait for packets or data began (counted after priming).
+    since: Instant,
+    dropped: u64,
+    pack_errors: u64,
+}
+
+impl<P> AudioRun<P> {
+    fn new(generation: u64) -> Self {
+        AudioRun {
+            generation,
+            state: AudioState::Wait,
+            base_us: 0,
+            written: 0,
+            since_prepare: 0,
+            eof: false,
+            hw_paused: false,
+            join: false,
+            held: None,
+            next_pts: None,
+            since: Instant::now(),
+            dropped: 0,
+            pack_errors: 0,
+        }
+    }
+}
+
+/// The audio thread's state and devices.
+struct Audio<'a, S: AudioSink> {
+    sh: &'a Shared<S::Packet>,
+    display: &'a Display,
+    sink: S,
+    rate: u32,
+    /// `TERN_AUDIO_OFFSET_MS`: the clock the video follows is the audio's media time minus
+    /// this (positive shows the video later).
+    offset_us: i64,
+    period: Duration,
+    buffer_us: i64,
+    a: AudioRun<S::Packet>,
+}
+
+fn audio_thread<S: AudioSink>(
+    sh: Arc<Shared<S::Packet>>,
+    sink: S,
+    display: Arc<Display>,
+    offset_us: i64,
+) where
+    S::Packet: Send + 'static,
+{
+    let rate = sink.wire().rate.max(1);
+    let per_us = |frames: u64| frames.saturating_mul(1_000_000) / u64::from(rate);
+    let mut au = Audio {
+        sh: &sh,
+        display: &display,
+        rate,
+        offset_us,
+        period: Duration::from_micros(per_us(sink.period_frames().max(1))),
+        buffer_us: per_us(sink.buffer_frames()) as i64,
+        sink,
+        a: AudioRun::new(u64::MAX),
+    };
+    while !sh.stopped() {
+        let tl = sh.tl();
+        if tl.generation != au.a.generation {
+            au.new_generation(&tl);
+            continue;
+        }
+        match au.a.state {
+            AudioState::Wait => au.wait(&tl),
+            AudioState::Fill => au.fill_step(&tl),
+            AudioState::Run => au.run(&tl),
+            AudioState::Paused => au.paused(&tl),
+            AudioState::Drain => au.drain(&tl),
+            AudioState::Ended | AudioState::Dead => au.idle(&tl),
+        }
+    }
+    log!(
+        "audio thread done: {} underruns",
+        sh.underruns.load(Ordering::Relaxed)
+    );
+}
+
+impl<S: AudioSink> Audio<'_, S> {
+    fn media_end(&self) -> i64 {
+        self.a.base_us + (self.a.written.saturating_mul(1_000_000) / u64::from(self.rate)) as i64
+    }
+
+    fn new_generation(&mut self, tl: &Timeline) {
+        let dead = self.a.state == AudioState::Dead;
+        let first = self.a.generation == u64::MAX;
+        self.a = AudioRun::new(tl.generation);
+        if dead {
+            self.a.state = AudioState::Dead;
+        } else if !first && let Err(e) = self.sink.reset() {
+            self.die(tl, &format!("the sink can't be reset: {e}"));
+        }
+    }
+
+    /// Played out: the video goes on by the system clock from where the clock is.
+    fn end(&mut self, tl: &Timeline, why: &str) {
+        let now = self.display.now_us();
+        let media = tl
+            .clock
+            .position_at(now)
+            .or(tl.start_us)
+            .unwrap_or(self.sh.start_us);
+        log!(
+            "audio ended ({why}); the video follows the system clock from {}",
+            ms(media - self.sh.start_us)
+        );
+        self.sh.update(|t| {
+            t.audio_ended = true;
+            t.audio_ready = true;
+            t.clock = if t.paused {
+                PlaybackClock::Paused { media_us: media }
+            } else {
+                PlaybackClock::Free {
+                    media_us: media,
+                    mono_us: now,
+                }
+            };
+        });
+        self.a.state = AudioState::Ended;
+    }
+
+    /// The sink failed: audio off for this file, its packets no longer read.
+    fn die(&mut self, tl: &Timeline, why: &str) {
+        self.end(tl, why);
+        self.a.state = AudioState::Dead;
+        // from now on the session runs as if the file had no audio (later seeks too)
+        self.sh.has_audio.store(false, Ordering::Release);
+        self.sh.audio_drop.store(true, Ordering::Release);
+        self.sh.audio_q.clear();
+        let mut st = lock(&self.sh.status);
+        if let Some(a) = st.audio.as_mut() {
+            a.passthrough = false;
+            a.note = format!("the audio output failed: {why}");
+        }
+    }
+
+    /// Keeps a system clock in step with pause and play while the audio doesn't drive it.
+    fn follow_pause(&self, tl: &Timeline) {
+        let paused_clock = matches!(tl.clock, PlaybackClock::Paused { .. });
+        let free_clock = matches!(tl.clock, PlaybackClock::Free { .. });
+        if (tl.paused && free_clock) || (!tl.paused && paused_clock) {
+            let now = self.display.now_us();
+            self.sh.update(|t| {
+                t.clock = if t.paused {
+                    t.clock.paused_at(now)
+                } else {
+                    t.clock.free_from(now)
+                }
+            });
+        }
+    }
+
+    /// Nothing to play for a while: the video goes on by the system clock and the audio
+    /// joins it at its next packet.
+    fn free_run(&mut self, tl: &Timeline, why: &str) {
+        let now = self.display.now_us();
+        let media = match tl.clock {
+            PlaybackClock::Paused { media_us } => media_us,
+            PlaybackClock::Stopped => tl.start_us.unwrap_or(self.sh.start_us),
+            other => other.media_time_at(now).unwrap_or(self.sh.start_us),
+        };
+        log!(
+            "{why}: the video goes on by the system clock from {}; the audio joins it later",
+            ms(media - self.sh.start_us)
+        );
+        self.sh.update(|t| {
+            t.audio_ready = true;
+            t.clock = if t.paused {
+                PlaybackClock::Paused { media_us: media }
+            } else {
+                PlaybackClock::Free {
+                    media_us: media,
+                    mono_us: now,
+                }
+            };
+        });
+        self.a.join = true;
+        self.a.since = Instant::now();
+    }
+
+    fn pack_error(&mut self, pts: i64, e: &MediaError) {
+        self.a.pack_errors += 1;
+        if self.a.pack_errors <= 10 || self.a.pack_errors.is_power_of_two() {
+            log!(
+                "audio packet at {} not packed ({} so far): {e}",
+                ms(pts - self.sh.start_us),
+                self.a.pack_errors
+            );
+        }
+    }
+
+    /// While a seek primes: drops the packets that end before the target, holds the first
+    /// one that doesn't, so the demuxer can read on to the video it needs.
+    fn skip_before(&mut self, target: i64) {
+        while self.a.held.is_none() {
+            match self.sh.audio_q.pop(Duration::ZERO) {
+                Pop::Item(Item::Packet {
+                    generation,
+                    meta,
+                    pkt,
+                }) if generation == self.a.generation => {
+                    let pts = meta.pts_us.unwrap_or(target);
+                    if sync::audio_packet_wanted(pts, meta.duration_us, target) {
+                        self.a.held = Some((meta, pkt));
+                    } else {
+                        self.a.dropped += 1;
+                    }
+                }
+                Pop::Item(Item::End { generation }) if generation == self.a.generation => {
+                    self.a.eof = true;
+                    return;
+                }
+                Pop::Item(_) => {}
+                Pop::Empty | Pop::Closed => return,
+            }
+        }
+    }
+
+    fn wait(&mut self, tl: &Timeline) {
+        if tl.priming {
+            self.a.since = Instant::now();
+        }
+        if self.a.join {
+            self.follow_pause(tl);
+        }
+        let Some(start) = tl.start_us else {
+            if let Some(target) = tl.target_us {
+                self.skip_before(target);
+            }
+            self.sh.sleep(Duration::from_millis(5));
+            return;
+        };
+        if self.a.eof && self.a.held.is_none() {
+            self.end(tl, "the stream ends before the start");
+            return;
+        }
+        let stalled = matches!(
+            tl.clock,
+            PlaybackClock::Stopped | PlaybackClock::Paused { .. }
+        );
+        if !tl.priming && !self.a.join && stalled && self.a.since.elapsed() > AUDIO_PATIENCE {
+            let why = format!(
+                "no audio packet for {} ms",
+                self.a.since.elapsed().as_millis()
+            );
+            self.free_run(tl, &why);
+            return;
+        }
+        // the media time the first frame written will play at: the generation's start, or,
+        // when joining a running system clock, where that clock will be once the PCM is full
+        let now = self.display.now_us();
+        // (paused, the clock's frozen position: the PCM starts when play resumes and the
+        // clock reaches the audio's first frame)
+        let ref_us = if self.a.join {
+            tl.clock
+                .position_at(now)
+                .map_or(start, |v| v + self.offset_us + self.buffer_us)
+        } else {
+            start
+        };
+        let item = match self.a.held.take() {
+            Some((meta, pkt)) => Pop::Item(Item::Packet {
+                generation: self.a.generation,
+                meta,
+                pkt,
+            }),
+            None => self.sh.audio_q.pop(Duration::from_millis(20)),
+        };
+        match item {
+            Pop::Item(Item::Packet {
+                generation,
+                meta,
+                pkt,
+            }) if generation == self.a.generation => {
+                let pts = meta.pts_us.unwrap_or(ref_us);
+                if !sync::audio_packet_wanted(pts, meta.duration_us, ref_us) {
+                    self.a.dropped += 1;
+                    return;
+                }
+                if pts - ref_us > MAX_LEAD_US {
+                    // starts too late for a lead-in: held until the running clock nears it
+                    self.a.held = Some((meta, pkt));
+                    if !self.a.join {
+                        self.sh.update(|t| t.audio_ready = true);
+                        if !tl.priming {
+                            let why =
+                                format!("the audio starts {} after the video", ms(pts - ref_us));
+                            self.free_run(tl, &why);
+                        }
+                    }
+                    self.sh.sleep(Duration::from_millis(5));
+                    return;
+                }
+                // the base is set by the first packet that packs (TrueHD refuses packets
+                // before its first major sync); the lead-in goes out before its burst
+                let lead = sync::audio_lead_in_frames(pts, ref_us, self.rate, MAX_LEAD_US);
+                if let Err(e) = self.sink.pack(pkt, lead) {
+                    self.pack_error(pts, &e);
+                    return;
+                }
+                self.a.next_pts = Some(pts + meta.duration_us.max(0));
+                // the first frame written plays at the packet's time less the lead-in
+                self.a.base_us =
+                    pts - (lead.saturating_mul(1_000_000) / u64::from(self.rate)) as i64;
+                self.a.written = 0;
+                log!(
+                    "audio of generation {} starts at {} for {} at {}{}: {} lead-in frames, {} packets dropped, {} refused",
+                    self.a.generation,
+                    ms(pts - self.sh.start_us),
+                    if self.a.join {
+                        "the running clock"
+                    } else {
+                        "video"
+                    },
+                    ms(ref_us - self.sh.start_us),
+                    if self.a.join { " (joining)" } else { "" },
+                    lead,
+                    self.a.dropped,
+                    self.a.pack_errors
+                );
+                self.a.state = AudioState::Fill;
+                self.a.since = Instant::now();
+            }
+            Pop::Item(Item::End { generation }) if generation == self.a.generation => {
+                self.end(tl, "no audio after the start")
+            }
+            Pop::Item(_) | Pop::Empty | Pop::Closed => {}
+        }
+    }
+
+    /// Writes what is pending and packs more until the PCM is full (`Ok(true)`) or nothing
+    /// is queued (`Ok(false)`).
+    fn fill(&mut self) -> Result<bool, SinkError> {
+        loop {
+            if self.sink.pending_bytes() > 0 {
+                let n = self.sink.write()? as u64;
+                self.a.written += n;
+                self.a.since_prepare += n;
+                if n == 0 {
+                    return Ok(true);
+                }
+                continue;
+            }
+            if self.a.eof || self.a.held.is_some() {
+                return Ok(false);
+            }
+            match self.sh.audio_q.pop(Duration::ZERO) {
+                Pop::Item(Item::Packet {
+                    generation,
+                    meta,
+                    pkt,
+                }) if generation == self.a.generation => {
+                    let gap = match (meta.pts_us, self.a.next_pts) {
+                        (Some(pts), Some(next)) => pts - next,
+                        _ => 0,
+                    };
+                    if gap > MAX_LEAD_US {
+                        // too long to fill: play out what is buffered, then rejoin
+                        log!(
+                            "a gap of {} in the audio at {}: playing out, then joining the running clock",
+                            ms(gap),
+                            ms(meta.pts_us.unwrap_or(0) - gap - self.sh.start_us)
+                        );
+                        self.a.held = Some((meta, pkt));
+                        return Ok(false);
+                    }
+                    // the zeros go before the bytes this packet produces. TrueHD's packer
+                    // holds packets until a MAT frame (20 ms) is full, so when this packet
+                    // completes one, packets from before the gap play after the zeros: off
+                    // by up to one burst (a MAT frame can't be cut short to flush it)
+                    let mut silence = 0;
+                    if gap > GAP_US {
+                        silence = (gap as u64).saturating_mul(u64::from(self.rate)) / 1_000_000;
+                        log!(
+                            "a gap of {} in the audio at {}: {silence} frames of silence",
+                            ms(gap),
+                            ms(meta.pts_us.unwrap_or(0) - gap - self.sh.start_us)
+                        );
+                    }
+                    match self.sink.pack(pkt, silence) {
+                        Ok(()) => {
+                            let start = meta.pts_us.or(self.a.next_pts);
+                            self.a.next_pts = start.map(|p| p + meta.duration_us.max(0));
+                        }
+                        Err(e) => self.pack_error(meta.pts_us.unwrap_or(0), &e),
+                    }
+                }
+                Pop::Item(Item::End { generation }) if generation == self.a.generation => {
+                    log!("audio: end of stream, {} frames written", self.a.written);
+                    self.a.eof = true;
+                }
+                Pop::Item(_) => {}
+                Pop::Empty | Pop::Closed => return Ok(false),
+            }
+        }
+    }
+
+    fn fill_step(&mut self, tl: &Timeline) {
+        if tl.priming {
+            self.a.since = Instant::now();
+        }
+        if self.a.join {
+            self.follow_pause(tl);
+        }
+        let full = match self.fill() {
+            Ok(f) => f,
+            Err(SinkError::Underrun) => {
+                log!("the PCM ran dry while filling; preparing it again");
+                if let Err(e) = self.sink.recover() {
+                    self.die(tl, &format!("can't recover: {e}"));
+                    return;
+                }
+                self.a.since_prepare = 0;
+                false
+            }
+            Err(SinkError::Fatal(e)) => {
+                self.die(tl, &format!("write failed: {e}"));
+                return;
+            }
+        };
+        if full || self.a.eof {
+            self.sh.update(|t| t.audio_ready = true);
+        }
+        if self.a.eof && self.a.since_prepare == 0 && self.sink.pending_bytes() == 0 {
+            self.end(tl, "drained to the end");
+            return;
+        }
+        let now = self.display.now_us();
+        // when joining, the PCM starts as the video's clock reaches the audio's first frame
+        let due = !self.a.join
+            || tl
+                .clock
+                .media_time_at(now)
+                .is_none_or(|v| v + self.offset_us >= self.a.base_us);
+        let waited = self.a.since.elapsed() > Duration::from_millis(300);
+        if !tl.priming
+            && !tl.paused
+            && self.a.since_prepare > 0
+            && (full || self.a.eof || waited)
+            && due
+        {
+            match self.sink.start() {
+                Ok(()) => {
+                    log!(
+                        "audio running{}: {} frames ({}) in the PCM",
+                        if self.a.join {
+                            ", joined the running clock"
+                        } else {
+                            ""
+                        },
+                        self.a.since_prepare,
+                        ms(
+                            (self.a.since_prepare.saturating_mul(1_000_000) / u64::from(self.rate))
+                                as i64
+                        )
+                    );
+                    self.a.state = AudioState::Run;
+                    self.a.join = false;
+                }
+                // nothing in the PCM after all: fill on, the audio isn't over
+                Err(SinkError::Underrun) => log!("the PCM had nothing to start with; filling on"),
+                Err(SinkError::Fatal(e)) => self.die(tl, &format!("can't start the PCM: {e}")),
+            }
+            return;
+        }
+        if !tl.priming
+            && !self.a.join
+            && self.a.since_prepare == 0
+            && self.a.since.elapsed() > AUDIO_PATIENCE
+        {
+            let why = format!(
+                "no audio data for {} ms",
+                self.a.since.elapsed().as_millis()
+            );
+            self.free_run(tl, &why);
+            // a fresh packer: what it holds belongs to the old timeline
+            if let Err(e) = self.sink.reset() {
+                self.die(tl, &format!("the sink can't be reset: {e}"));
+                return;
+            }
+            self.a.state = AudioState::Wait;
+            return;
+        }
+        self.sh
+            .sleep(Duration::from_millis(if full { 2 } else { 5 }));
+    }
+
+    fn publish(&self, delay_frames: i64, tstamp_us: i64) {
+        let tstamp = if tstamp_us > 0 {
+            tstamp_us
+        } else {
+            self.display.now_us()
+        };
+        let snap = AudioClockSnapshot {
+            written_end_us: self.media_end() - self.offset_us,
+            delay_frames,
+            rate: self.rate,
+            tstamp_us: tstamp,
+        };
+        self.sh.update(|t| t.clock = PlaybackClock::Audio(snap));
+    }
+
+    fn pause_now(&mut self, tl: &Timeline) {
+        let now = self.display.now_us();
+        match self.sink.pause(true) {
+            Ok(true) => self.a.hw_paused = true,
+            Ok(false) => {
+                self.a.hw_paused = false;
+                if let Err(e) = self.sink.reset() {
+                    self.die(tl, &format!("can't stop for the pause: {e}"));
+                    return;
+                }
+                self.a.since_prepare = 0;
+            }
+            Err(e) => {
+                self.die(tl, &format!("can't pause: {e}"));
+                return;
+            }
+        }
+        log!(
+            "audio paused ({})",
+            if self.a.hw_paused {
+                "in the hardware"
+            } else {
+                "dropped; refilled on play"
+            }
+        );
+        self.sh.update(|t| t.clock = t.clock.paused_at(now));
+        self.a.state = AudioState::Paused;
+    }
+
+    fn underrun(&mut self, tl: &Timeline) {
+        let n = self.sh.underruns.fetch_add(1, Ordering::Relaxed) + 1;
+        let media = self.media_end() - self.offset_us;
+        log!(
+            "audio underrun {n} at {}: refilling",
+            ms(media - self.sh.start_us)
+        );
+        self.sh
+            .update(|t| t.clock = PlaybackClock::Paused { media_us: media });
+        match self.sink.recover() {
+            Ok(()) => {
+                self.a.since_prepare = 0;
+                self.a.state = AudioState::Fill;
+                self.a.since = Instant::now();
+            }
+            Err(e) => self.die(tl, &format!("can't recover: {e}")),
+        }
+    }
+
+    fn run(&mut self, tl: &Timeline) {
+        if tl.paused {
+            self.pause_now(tl);
+            return;
+        }
+        let before = self.a.written;
+        let status = match self.fill().and_then(|_| self.sink.status()) {
+            Ok(st) if !st.xrun => st,
+            Ok(_) | Err(SinkError::Underrun) => {
+                self.underrun(tl);
+                return;
+            }
+            Err(SinkError::Fatal(e)) => {
+                self.die(tl, &format!("the sink failed: {e}"));
+                return;
+            }
+        };
+        self.publish(status.delay_frames, status.tstamp_us);
+        if (self.a.eof || self.a.held.is_some()) && self.sink.pending_bytes() == 0 {
+            self.a.state = AudioState::Drain;
+        } else if self.a.written == before {
+            self.sink.wait(self.period);
+            if self.sink.pending_bytes() == 0 {
+                self.sh
+                    .sleep(self.period.min(Duration::from_millis(10)) / 2);
+            }
+        }
+    }
+
+    fn paused(&mut self, tl: &Timeline) {
+        if tl.paused {
+            self.sh.sleep(Duration::from_millis(20));
+            return;
+        }
+        if self.a.hw_paused {
+            match self.sink.pause(false) {
+                Ok(_) => self.a.state = AudioState::Run,
+                Err(e) => {
+                    self.die(tl, &format!("can't resume: {e}"));
+                    return;
+                }
+            }
+        } else {
+            // what the PCM and the packer held was dropped: the video goes on from where it
+            // paused and the audio joins it at its next packet, with silence before it
+            self.free_run(tl, "resumed after a pause that dropped the audio buffer");
+            let generation = self.a.generation;
+            self.a = AudioRun::new(generation);
+            self.a.join = true;
+        }
+        log!("audio resumed");
+    }
+
+    fn drain(&mut self, tl: &Timeline) {
+        if tl.paused {
+            self.pause_now(tl);
+            return;
+        }
+        match self.sink.status() {
+            Ok(st) if st.running && !st.xrun && st.delay_frames > 0 => {
+                self.publish(st.delay_frames, st.tstamp_us);
+                self.sh.sleep(Duration::from_millis(10));
+            }
+            _ if self.a.held.is_some() => {
+                // played out before a long gap: the clock runs free until the audio resumes
+                self.free_run(tl, "the audio has a gap");
+                if let Err(e) = self.sink.reset() {
+                    self.die(tl, &format!("the sink can't be reset: {e}"));
+                    return;
+                }
+                self.a.state = AudioState::Wait;
+                self.a.next_pts = None;
+            }
+            _ => self.end(tl, "drained to the end"),
+        }
+    }
+
+    /// Ended or dead: keeps taking packets so the demuxer never waits on this queue, and
+    /// keeps the system clock in step with pause and play.
+    fn idle(&mut self, tl: &Timeline) {
+        self.follow_pause(tl);
+        let _ = self.sh.audio_q.pop(Duration::from_millis(20));
+    }
+}
+
+struct Presenter {
+    sched: Scheduler,
+    tracker: FlipTracker,
+    generation: u64,
+    last_flip: Option<i64>,
+    shown_pts: Option<i64>,
+    av_offset: i64,
+    starving: u64,
+    refresh_us: i64,
+    frame_us: i64,
+    trace: bool,
+    /// Since when requests have gone without their event (None after an event).
+    silent_since: Option<Instant>,
+    /// Display errors in a row.
+    errors: u32,
+}
+
+/// No flip or vblank event for this long ends the session (the CRTC is gone).
+const NO_EVENTS: Duration = Duration::from_secs(3);
+/// Display errors in a row that end the session.
+const DISPLAY_ERRORS: u32 = 50;
+
+fn present_thread<P: Send + 'static>(
+    sh: Arc<Shared<P>>,
+    display: Arc<Display>,
+    cfg: SchedulerConfig,
+    frame_us: i64,
+    trace: bool,
+) {
+    display.set_driven(true);
+    // the modeset's flip first, so the first frame finds the display free
+    if let Err(e) = display.wait_event(Duration::from_millis(200)) {
+        log!("waiting for the modeset's flip: {e}");
+    }
+    let mut p = Presenter {
+        sched: Scheduler::new(cfg),
+        tracker: FlipTracker::new(),
+        generation: sh.tl().generation,
+        last_flip: None,
+        shown_pts: sh.tl().start_us,
+        av_offset: 0,
+        starving: 0,
+        refresh_us: cfg.refresh_us.max(1000),
+        frame_us,
+        trace,
+        silent_since: None,
+        errors: 0,
+    };
+    // the modeset put the first frame up: the next waits for its time
+    p.sched.shown_outside();
+    let mut published = Instant::now();
+    while !sh.stopped() {
+        match present_step(&sh, &display, &mut p) {
+            Ok(()) => p.errors = 0,
+            Err(e) => {
+                p.errors += 1;
+                log!("display error {} in a row: {e}", p.errors);
+                if p.errors >= DISPLAY_ERRORS {
+                    sh.fail(format!(
+                        "the display failed {} times in a row: {e}",
+                        p.errors
+                    ));
+                    break;
+                }
+                thread::sleep(Duration::from_micros(p.refresh_us as u64));
+            }
+        }
+        if p.silent_since.is_some_and(|t| t.elapsed() > NO_EVENTS) {
+            sh.fail(format!(
+                "no flip or vblank event for {} s",
+                NO_EVENTS.as_secs()
+            ));
+            break;
+        }
+        if published.elapsed() >= Duration::from_millis(200) {
+            publish(&sh, &display, &p);
+            published = Instant::now();
+        }
+    }
+    publish(&sh, &display, &p);
+    display.set_driven(false);
+    let c = p.sched.counters;
+    log!(
+        "presenter done: {} shown, {} dropped ({} in jumps), {} repeated, {} late",
+        c.shown,
+        c.dropped + c.dropped_resync,
+        c.dropped_resync,
+        c.repeated,
+        p.tracker.late
+    );
+}
+
+fn publish<P>(sh: &Shared<P>, display: &Display, p: &Presenter) {
+    let tl = sh.tl();
+    let now = display.now_us();
+    let pos = tl
+        .clock
+        .position_at(now)
+        .or(p.shown_pts)
+        .unwrap_or(sh.start_us)
+        - sh.start_us;
+    let c = p.sched.counters;
+    let mut st = lock(&sh.status);
+    st.position = Duration::from_micros(pos.max(0) as u64);
+    st.av_offset_micros = p.av_offset;
+    st.counters = Counters {
+        shown: c.shown,
+        // the status counts the jumps' frames in `dropped` too (status.rs)
+        dropped: c.dropped + c.dropped_resync,
+        repeated: c.repeated,
+        late: p.tracker.late,
+        audio_underruns: sh.underruns.load(Ordering::Relaxed),
+        dropped_in_jumps: c.dropped_resync,
+        corrupt: sh.corrupt.load(Ordering::Relaxed),
+        decode_errors: sh.decode_errors.load(Ordering::Relaxed),
+    };
+}
+
+fn present_step<P>(
+    sh: &Shared<P>,
+    display: &Display,
+    p: &mut Presenter,
+) -> Result<(), DisplayError> {
+    let tl = sh.tl();
+    if tl.generation != p.generation {
+        p.sched.reset();
+        p.tracker.reset();
+        p.generation = tl.generation;
+        p.shown_pts = None;
+        p.last_flip = None;
+    }
+    let wait = Duration::from_micros((p.refresh_us * 3) as u64);
+    if tl.start_us.is_none() {
+        // after a seek: the generation's first frame goes up as soon as it is decoded
+        let generation = p.generation;
+        let first = sh.frames.with(|q| {
+            while q.front().is_some_and(|f| f.generation() != generation) {
+                q.pop_front();
+            }
+            match q.front() {
+                Some(FrameItem::Frame { .. }) => q.pop_front(),
+                _ => None,
+            }
+        });
+        match first {
+            Some(FrameItem::Frame {
+                pts_us, decoded, ..
+            }) => {
+                display.wait_event(wait)?;
+                if let Some(back) = display.present(decoded.frame)? {
+                    log!("the display is busy: the first frame waits a refresh");
+                    requeue(sh, generation, pts_us, back);
+                    display.idle_refresh()?;
+                    return track(display, p, wait);
+                }
+                p.shown_pts = Some(pts_us);
+                p.sched.shown_outside();
+                sh.update(|t| {
+                    if t.generation == generation {
+                        t.start_us = Some(pts_us);
+                    }
+                });
+                log!(
+                    "generation {generation}: first frame up at {}",
+                    ms(pts_us - sh.start_us)
+                );
+                track(display, p, wait)?;
+            }
+            _ => {
+                display.wait_event(Duration::from_millis(5))?;
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        return Ok(());
+    }
+    if tl.priming {
+        if display.wait_event(Duration::from_millis(5))?.is_none() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        return Ok(());
+    }
+
+    // the refresh this commit will land on, and the media time at it
+    let now = display.now_us();
+    let mut at = p.last_flip.map_or(now + p.refresh_us, |t| t + p.refresh_us);
+    while at < now {
+        at += p.refresh_us;
+    }
+    let clock = tl.clock.media_time_at(at);
+    let generation = p.generation;
+    let (queue, end_next) = sh.frames.with(|q| {
+        while q.front().is_some_and(|f| f.generation() != generation) {
+            q.pop_front();
+        }
+        let mut pts = Vec::with_capacity(q.len());
+        let mut end = false;
+        for f in q.iter() {
+            match f {
+                FrameItem::Frame { pts_us, .. } => pts.push(*pts_us),
+                FrameItem::End { .. } => {
+                    end = true;
+                    break;
+                }
+            }
+        }
+        (pts, end)
+    });
+    if tl.video_ended {
+        // the last frame stays up while the audio plays out; nothing to decide or count
+        display.idle_refresh()?;
+        return track(display, p, wait);
+    }
+    let before = p.sched.counters;
+    match p.sched.decide(clock, &queue) {
+        Decision::Show { skip } => {
+            let (dropped, next) = sh.frames.with(|q| {
+                let mut dropped = Vec::new();
+                for _ in 0..skip {
+                    if let Some(FrameItem::Frame { pts_us, .. }) = q.pop_front() {
+                        dropped.push(pts_us);
+                    }
+                }
+                (dropped, q.pop_front())
+            });
+            if !dropped.is_empty() {
+                let jump = p.sched.counters.dropped_resync > before.dropped_resync;
+                log!(
+                    "dropped {} frame(s) [{}]: behind the clock by {} (smoothed {}){}",
+                    dropped.len(),
+                    dropped
+                        .iter()
+                        .map(|t| ms(t - sh.start_us))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    ms(-p.sched.last_error_us().unwrap_or(0)),
+                    ms(-p.sched.smoothed_error_us().unwrap_or(0)),
+                    if jump { ", a jump after a stall" } else { "" }
+                );
+            }
+            if let Some(FrameItem::Frame {
+                pts_us, decoded, ..
+            }) = next
+            {
+                if p.starving > 0 {
+                    log!("frames again after {} refreshes without one", p.starving);
+                    p.starving = 0;
+                }
+                if let Some(back) = display.present(decoded.frame)? {
+                    // not this refresh: the frame goes up at the next one, counted late
+                    p.sched.not_shown();
+                    p.tracker.late += 1;
+                    log!(
+                        "late: frame {} waits a refresh, the display is busy",
+                        ms(pts_us - sh.start_us)
+                    );
+                    requeue(sh, generation, pts_us, back);
+                    display.idle_refresh()?;
+                    return track(display, p, wait);
+                }
+                p.tracker.arm();
+                p.shown_pts = Some(pts_us);
+                if let Some(c) = clock {
+                    p.av_offset = c - pts_us;
+                }
+                if p.trace {
+                    log!(
+                        "frame {} for refresh at {}, clock {}",
+                        ms(pts_us - sh.start_us),
+                        at,
+                        clock.map(ms).unwrap_or_default()
+                    );
+                }
+            }
+        }
+        Decision::Keep(reason) => {
+            match reason {
+                KeepReason::Correction => log!(
+                    "repeated frame {}: ahead of the clock by {} (smoothed {})",
+                    p.shown_pts.map(|t| ms(t - sh.start_us)).unwrap_or_default(),
+                    ms(p.sched.last_error_us().unwrap_or(0)),
+                    ms(p.sched.smoothed_error_us().unwrap_or(0))
+                ),
+                KeepReason::Empty if end_next => {
+                    let shown_out = match (clock, p.shown_pts) {
+                        (Some(c), Some(s)) => c >= s + p.frame_us,
+                        _ => true,
+                    };
+                    if shown_out && !tl.video_ended {
+                        log!(
+                            "video ended at {}",
+                            p.shown_pts.map(|t| ms(t - sh.start_us)).unwrap_or_default()
+                        );
+                        sh.update(|t| t.video_ended = true);
+                    }
+                }
+                KeepReason::Empty => {
+                    if p.starving == 0 && clock.is_some() {
+                        log!("no decoded frame ready: the decoder is behind");
+                    }
+                    p.starving += 1;
+                }
+                _ => {}
+            }
+            display.idle_refresh()?;
+        }
+    }
+    track(display, p, wait)
+}
+
+fn track(display: &Display, p: &mut Presenter, wait: Duration) -> Result<(), DisplayError> {
+    match display.wait_event(wait)? {
+        Some(ev) => {
+            let missed = p.tracker.on_event(ev.sequence, ev.time_us, ev.new_frame);
+            if missed > 0 && ev.new_frame {
+                log!(
+                    "late: frame {} went up {missed} refresh(es) late (vblank {})",
+                    p.shown_pts.map(ms).unwrap_or_default(),
+                    ev.sequence
+                );
+            }
+            p.last_flip = Some(ev.time_us);
+            p.silent_since = None;
+        }
+        None => {
+            log!("no flip or vblank event within {} ms", wait.as_millis());
+            p.last_flip = None;
+            p.silent_since.get_or_insert_with(Instant::now);
+        }
+    }
+    Ok(())
+}
+
+/// Puts a frame the display couldn't take back at the front of the queue.
+fn requeue<P>(
+    sh: &Shared<P>,
+    generation: u64,
+    pts_us: i64,
+    frame: Box<dyn tern_display::PrimeFrame>,
+) {
+    sh.frames.with(|q| {
+        q.push_front(FrameItem::Frame {
+            generation,
+            pts_us,
+            decoded: Decoded {
+                frame,
+                pts_us: Some(pts_us),
+                corrupt: false,
+                mastering: None,
+                light: None,
+            },
+        })
+    });
+}

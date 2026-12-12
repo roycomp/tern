@@ -1,0 +1,9 @@
+[package]
+name = "tern-core"
+description = "Plain data and pure logic shared by tern-shell's crates; no C libraries."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

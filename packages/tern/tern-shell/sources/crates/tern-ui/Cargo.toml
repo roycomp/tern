@@ -1,0 +1,14 @@
+[package]
+name = "tern-ui"
+description = "The UI: screens, focus, drawing into a pixel buffer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tern-core = { path = "../tern-core" }
+
+[dev-dependencies]
+# the demo (examples/ui_demo.rs) runs the UI against the real input
+tern-input = { path = "../tern-input" }

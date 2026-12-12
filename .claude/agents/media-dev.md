@@ -36,7 +36,9 @@ Read first:
 - **Timing and A/V sync:** page-flip events and their timestamps; one frame per refresh; late,
   dropped and repeated frames counted and exposed for the UI. Passthrough audio can't be
   resampled, so audio is the clock (`snd_pcm_delay`) and video follows it.
-- **Passthrough:** ALSA's `hw:` device for HDMI0, no plugin, mixer or PulseAudio in the path.
+- **Passthrough:** ALSA's `hdmi:` device for HDMI0 (alsa-lib's iec958 plugin over `hw:`, which the
+  Pi 5's driver needs: it takes IEC958 subframes only). No mixer, resampler, `plug` or PulseAudio
+  in the path; the bytes of each burst must reach the wire unchanged.
   IEC 61937 packing with libavformat's `spdif` muxer at first (ADR-0008); IEC958 channel
   status with the non-audio bit and the right rate. TrueHD (MAT) at 8 channels and 192 kHz
   (HBR), E-AC3 at four times its rate, AC3 at its own; DTS and DTS-HD are not part of

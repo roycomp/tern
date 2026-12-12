@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! What the player reports: the contract between `tern-media`, which fills it in, and the UI,
+//! which shows it (docs/tern-shell/architecture.md). Plain data; `media-dev` owns this module
+//! and adds fields as playback needs them, without renaming what the UI already reads.
+
+use std::time::Duration;
+
+/// Where playback stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PlayerState {
+    #[default]
+    Idle,
+    Opening,
+    Playing,
+    Paused,
+    Ended,
+    Failed(String),
+}
+
+/// The transfer characteristic of the video, and of the output once it is set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dynamic {
+    #[default]
+    Sdr,
+    Hdr10,
+    Hlg,
+}
+
+/// The video stream as the file declares it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VideoInfo {
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+    /// Frames per second as a fraction, for example 24000/1001.
+    pub frame_rate: (u32, u32),
+    pub bit_depth: u8,
+    pub dynamic: Dynamic,
+    /// True when the decoder runs in hardware and its buffers go to the plane uncopied.
+    pub hardware: bool,
+}
+
+/// The display as the player set it for this file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DisplayInfo {
+    pub width: u32,
+    pub height: u32,
+    /// The mode's exact refresh rate in millihertz (23976 for 23.976 Hz).
+    pub refresh_millihertz: u32,
+    pub dynamic: Dynamic,
+    /// The connector's `max bpc` as set; 0 when unknown.
+    pub max_bpc: u8,
+    /// The connector's colourspace property by name, empty when unknown.
+    pub colorspace: String,
+    /// The signal format on the wire where the driver tells ("YCbCr 4:2:2", "RGB"), else empty.
+    pub output_format: String,
+    /// How the mode relates to the frame rate ("exact", "2x", "no match"), empty when idle.
+    pub mode_match: String,
+}
+
+/// The audio stream and what goes out over HDMI.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AudioInfo {
+    pub codec: String,
+    /// True when the stream is sent as it is (IEC 61937), false when decoded or silent.
+    pub passthrough: bool,
+    /// True when the stream says it carries Atmos (TrueHD or E-AC3 with object audio).
+    pub atmos: bool,
+    /// The stream's own sample rate and channel count.
+    pub stream_rate: u32,
+    pub stream_channels: u8,
+    /// The rate and channel count of the ALSA stream that carries it (192000 and 8 for TrueHD).
+    pub wire_rate: u32,
+    pub wire_channels: u8,
+    /// High bitrate audio (8 channels at 192 kHz carrying a 768 kHz link): TrueHD, DTS-HD MA.
+    pub hbr: bool,
+    /// Why the audio is not passed through, when it isn't ("the sink doesn't list E-AC3").
+    pub note: String,
+}
+
+/// Counters since the file was opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counters {
+    /// Frames shown, each on its own refresh.
+    pub shown: u64,
+    /// Frames skipped to catch up with the audio.
+    pub dropped: u64,
+    /// Refreshes on which the previous frame was shown again.
+    pub repeated: u64,
+    /// Commits that missed the refresh they were meant for.
+    pub late: u64,
+    pub audio_underruns: u64,
+    /// Of `dropped`, the frames dropped in one jump after a stall or a big jump in the clock.
+    pub dropped_in_jumps: u64,
+    /// Frames the decoder flagged as corrupt (shown anyway).
+    pub corrupt: u64,
+    /// Packets or frames the decoder refused with an error (skipped; playback goes on).
+    pub decode_errors: u64,
+}
+
+/// A snapshot the UI can read at any time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayerStatus {
+    pub state: PlayerState,
+    /// The file being played, for the title line; empty when idle.
+    pub name: String,
+    /// How many files the player has been asked to open, this one included (0 before the
+    /// first). It changes with every open, so the UI can tell this file's status from the
+    /// previous one's even when both failed with the same words.
+    pub opened: u64,
+    pub position: Duration,
+    /// Zero when the file doesn't say.
+    pub duration: Duration,
+    pub video: Option<VideoInfo>,
+    pub display: Option<DisplayInfo>,
+    pub audio: Option<AudioInfo>,
+    pub counters: Counters,
+    /// Audio position minus video position at the last shown frame, in microseconds.
+    pub av_offset_micros: i64,
+}
+
+/// What the player tells the caller as it happens, beside the status it can read at any time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlayerEvent {
+    /// The file plays (after opening, the mode switch and the TV's settle time).
+    Started,
+    /// The file played to its end; the display is back in the UI mode.
+    Ended,
+    /// Opening or playing failed; the display is back in the UI mode.
+    Failed(String),
+    /// The display mode or HDR state changed (the status says to what).
+    ModeChanged,
+}
+
+/// The commands the UI gives the player. `tern-media`'s player implements it; tests use a fake.
+/// No call blocks: the result shows up in `status`.
+pub trait PlayerControl {
+    fn open(&mut self, path: &std::path::Path);
+    fn play(&mut self);
+    fn pause(&mut self);
+    /// Seek by `seconds` from the current position when `relative`, else to that position.
+    fn seek(&mut self, seconds: f64, relative: bool);
+    fn stop(&mut self);
+    fn status(&self) -> PlayerStatus;
+}

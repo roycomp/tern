@@ -1,0 +1,588 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The normal mode: the file list, the remote and the keyboard, the player and the overlay,
+//! driven by one main loop on the program's first thread.
+//!
+//! The loop waits (poll) on three descriptors and a deadline:
+//! - the input (`tern_input::Input`'s epoll: keyboards, CEC, device hot-plug, key timers);
+//! - the stop signals (a signalfd);
+//! - a wake-up pipe the other threads write after putting news on a bounded channel: the
+//!   screen thread (the display is open, the player made), the player's events (a small
+//!   forwarding thread, as the player reports on an mpsc channel), a listing that is done;
+//! - the deadline: the overlay's timeout and its once-a-second clock, a listing's deadline,
+//!   and a look at the player's state every 50 ms for a second after each command.
+//!
+//! Each pass ([`Shell::turn`]) takes what is there, feeds the model (`tern_ui::App`), sends the
+//! player its commands (none blocks: they go on the player's queue) and the lister its
+//! folders (each on a thread of its own), and hands a changed view to the screen thread. The
+//! loop never waits on the display, a share or the player, so the TV's CEC messages are
+//! answered at once whatever else happens.
+
+use std::os::fd::{AsFd, BorrowedFd};
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use tern_core::event::Event;
+use tern_core::status::{PlayerControl, PlayerEvent, PlayerState, PlayerStatus};
+use tern_display::Display;
+use tern_input::{Input, monotonic_now, wait_readable};
+use tern_ui::app::{App, Command, Screen as Page};
+use tern_ui::media::{ListFn, Lister, Root};
+use tern_ui::view::View;
+
+use crate::screen::{MakePlayer, OnDisplay, OpenDisplay, Screen, ScreenConfig};
+use crate::signals::SignalFd;
+use crate::wake::{self, WakeReader, Waker};
+
+macro_rules! log {
+    ($($arg:tt)*) => { eprintln!("tern-shell: {}", format!($($arg)*)) };
+}
+
+/// After a command, the loop looks at the player's state this often for [`LOOK_FOR`], so a
+/// pause or a stop shows (and reaches the TV's Deck Status) at once though the player sends
+/// no event for it.
+const LOOK_EVERY: Duration = Duration::from_millis(50);
+const LOOK_FOR: Duration = Duration::from_secs(1);
+/// News waiting for the loop at most (the senders are other threads; they wait if it's full).
+const NOTES: usize = 32;
+
+/// Where events come from: the real input, or a script in tests.
+pub trait EventSource {
+    /// Readable when `next_event` has something.
+    fn fd(&self) -> BorrowedFd<'_>;
+    /// The next event; never blocks.
+    fn next_event(&mut self) -> Option<Event>;
+    /// The player's state, for the TV's Deck Status.
+    fn set_player_state(&mut self, state: &PlayerState);
+}
+
+impl EventSource for Input {
+    fn fd(&self) -> BorrowedFd<'_> {
+        self.as_fd()
+    }
+    fn next_event(&mut self) -> Option<Event> {
+        Input::next_event(self)
+    }
+    fn set_player_state(&mut self, state: &PlayerState) {
+        Input::set_player_state(self, state)
+    }
+}
+
+/// Makes the player once the display is open: `tern_media::hw_player` on the Pi.
+pub type PlayerMaker = Box<
+    dyn FnOnce(Arc<Display>, Sender<PlayerEvent>) -> Result<Box<dyn PlayerControl + Send>, String>
+        + Send,
+>;
+
+/// News for the loop from its other threads.
+pub enum Note {
+    Ready {
+        display: Arc<Display>,
+        player: Result<Box<dyn PlayerControl + Send>, String>,
+    },
+    Player(PlayerEvent),
+}
+
+/// What other threads use to give the loop news: the channel, then a wake-up.
+#[derive(Clone)]
+pub struct Notifier {
+    tx: SyncSender<Note>,
+    waker: Waker,
+}
+
+impl Notifier {
+    pub fn send(&self, note: Note) {
+        if self.tx.send(note).is_ok() {
+            self.waker.wake();
+        }
+    }
+}
+
+pub struct ShellConfig {
+    pub roots: Vec<Root>,
+    /// The waits between attempts to open the display; the last repeats.
+    pub display_retry: Vec<Duration>,
+    /// An early attempt (the TV came on) comes at most this soon after the last.
+    pub display_min_gap: Duration,
+    pub on_display: Option<OnDisplay>,
+    /// How folders are listed and how long they may take (`list_dir` and 10 s by default).
+    pub list: Option<(ListFn, Duration)>,
+}
+
+/// Stands in for the player while there is none: before the display is open, or when the
+/// player couldn't be made. Every file it is given fails with the reason.
+struct NoPlayer {
+    reason: String,
+    status: PlayerStatus,
+}
+
+impl PlayerControl for NoPlayer {
+    fn open(&mut self, path: &Path) {
+        self.status = PlayerStatus {
+            state: PlayerState::Failed(self.reason.clone()),
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            opened: self.status.opened + 1,
+            ..PlayerStatus::default()
+        };
+    }
+    fn play(&mut self) {}
+    fn pause(&mut self) {}
+    fn seek(&mut self, _seconds: f64, _relative: bool) {}
+    fn stop(&mut self) {}
+    fn status(&self) -> PlayerStatus {
+        self.status.clone()
+    }
+}
+
+/// The player the loop uses: the stand-in, then the real one. The count of opens carries on
+/// across the change, as the model compares it.
+struct PlayerSlot {
+    player: Box<dyn PlayerControl + Send>,
+    base: u64,
+    real: bool,
+}
+
+impl PlayerSlot {
+    fn none(reason: &str) -> PlayerSlot {
+        PlayerSlot {
+            player: Box::new(NoPlayer {
+                reason: reason.to_string(),
+                status: PlayerStatus::default(),
+            }),
+            base: 0,
+            real: false,
+        }
+    }
+
+    fn replace(&mut self, player: Box<dyn PlayerControl + Send>, real: bool) {
+        self.base += self.player.status().opened;
+        self.player = player;
+        self.real = real;
+    }
+}
+
+impl PlayerControl for PlayerSlot {
+    fn open(&mut self, path: &Path) {
+        self.player.open(path)
+    }
+    fn play(&mut self) {
+        self.player.play()
+    }
+    fn pause(&mut self) {
+        self.player.pause()
+    }
+    fn seek(&mut self, seconds: f64, relative: bool) {
+        self.player.seek(seconds, relative)
+    }
+    fn stop(&mut self) {
+        self.player.stop()
+    }
+    fn status(&self) -> PlayerStatus {
+        let mut s = self.player.status();
+        s.opened += self.base;
+        s
+    }
+}
+
+fn state_name(s: &PlayerState) -> String {
+    match s {
+        PlayerState::Idle => "idle".into(),
+        PlayerState::Opening => "opening".into(),
+        PlayerState::Playing => "playing".into(),
+        PlayerState::Paused => "paused".into(),
+        PlayerState::Ended => "ended".into(),
+        PlayerState::Failed(e) => format!("failed ({e})"),
+    }
+}
+
+fn command_text(c: &Command) -> String {
+    match c {
+        Command::Open(p) => format!("open {}", p.display()),
+        Command::Play => "play".into(),
+        Command::Pause => "pause".into(),
+        Command::Seek { seconds, relative } if *relative => format!("seek {seconds:+} s"),
+        Command::Seek { seconds, .. } => format!("seek to {seconds} s"),
+        Command::Stop => "stop".into(),
+        Command::List(d) => format!("list {}", d.display()),
+    }
+}
+
+fn page_name(p: Page) -> &'static str {
+    match p {
+        Page::Files => "file list",
+        Page::Playback => "playback",
+    }
+}
+
+/// Whether an event may mean a TV is there now to open the display on.
+fn wakes_the_display(e: &Event) -> bool {
+    match e {
+        Event::TvOn | Event::SourceSelected => true,
+        Event::Key { state, .. } => state.is_down(),
+        Event::TvStandby | Event::SourceLost => false,
+    }
+}
+
+pub struct Shell<S: EventSource> {
+    app: App,
+    input: Option<S>,
+    player: Option<PlayerSlot>,
+    lister: Option<Lister>,
+    screen: Option<Screen>,
+    display: Option<Arc<Display>>,
+    notes: Option<Receiver<Note>>,
+    wake: WakeReader,
+    forwarder: Option<JoinHandle<()>>,
+    /// What the loop last saw and sent, for the log and to send only changes.
+    sent_view: Option<View>,
+    seen_state: PlayerState,
+    seen_page: Page,
+    look_until: Option<Duration>,
+    stopped: bool,
+}
+
+impl<S: EventSource> Shell<S> {
+    /// Starts the screen thread (which opens the display and makes the player) and the
+    /// player events' forwarder; the loop itself runs in [`Shell::run`] or [`Shell::turn`].
+    pub fn start(
+        input: S,
+        open: OpenDisplay,
+        make_player: PlayerMaker,
+        cfg: ShellConfig,
+    ) -> std::io::Result<Shell<S>> {
+        let (wake, waker) = wake::pipe()?;
+        let (tx, notes) = mpsc::sync_channel(NOTES);
+        let notifier = Notifier {
+            tx,
+            waker: waker.clone(),
+        };
+        // the player reports on an mpsc channel; this thread turns each report into news
+        // and a wake-up. It ends when the player (the channel's only sender) is gone.
+        let (events_tx, events_rx) = mpsc::channel::<PlayerEvent>();
+        let fwd = notifier.clone();
+        let forwarder = thread::Builder::new()
+            .name("player-events".into())
+            .spawn(move || {
+                while let Ok(ev) = events_rx.recv() {
+                    fwd.send(Note::Player(ev));
+                }
+            })?;
+        let make: MakePlayer = Box::new(move |display| make_player(display, events_tx));
+        let screen = Screen::start(
+            open,
+            make,
+            notifier,
+            ScreenConfig {
+                retry: cfg.display_retry,
+                min_gap: cfg.display_min_gap,
+                on_display: cfg.on_display,
+            },
+        )?;
+        let notify_waker = waker.clone();
+        let notify: tern_ui::media::Notify = Arc::new(move || notify_waker.wake());
+        let lister = match cfg.list {
+            Some((list, timeout)) => Lister::with(list, timeout, notify),
+            None => Lister::new(notify),
+        };
+        log!(
+            "normal mode: places {}",
+            cfg.roots
+                .iter()
+                .map(|r| format!("{} ({})", r.label, r.path.display()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        Ok(Shell {
+            app: App::new(cfg.roots),
+            input: Some(input),
+            player: Some(PlayerSlot::none(
+                "no display yet (is the TV on and connected to HDMI0?)",
+            )),
+            lister: Some(lister),
+            screen: Some(screen),
+            display: None,
+            notes: Some(notes),
+            wake,
+            forwarder: Some(forwarder),
+            sent_view: None,
+            seen_state: PlayerState::Idle,
+            seen_page: Page::Files,
+            look_until: None,
+            stopped: false,
+        })
+    }
+
+    /// Runs the loop until a stop signal: then stops playback (the display back in SDR),
+    /// stops the threads, releases the input, and returns success.
+    pub fn run(mut self, stop: &SignalFd) -> ExitCode {
+        let code = loop {
+            let timeout = self.turn(monotonic_now());
+            let Some(input) = self.input.as_ref() else {
+                break ExitCode::FAILURE;
+            };
+            let fds = [input.fd(), stop.as_fd(), self.wake.as_fd()];
+            match wait_readable(&fds, timeout) {
+                Ok(ready) => {
+                    if ready.get(1).copied().unwrap_or(false) {
+                        match stop.take() {
+                            Ok(Some(name)) => {
+                                log!("{name}: stopping");
+                                break ExitCode::SUCCESS;
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                log!("reading the stop signal failed: {e}; stopping");
+                                break ExitCode::FAILURE;
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    log!("waiting for input failed: {e}; stopping");
+                    break ExitCode::FAILURE;
+                }
+            }
+        };
+        self.shutdown();
+        code
+    }
+
+    /// One pass of the loop at `now` (the monotonic clock): takes what is there and hands on
+    /// what changed. Returns how long the loop may sleep without input.
+    pub fn turn(&mut self, now: Duration) -> Option<Duration> {
+        self.wake.drain();
+        let notes: Vec<Note> = match &self.notes {
+            Some(rx) => rx.try_iter().collect(),
+            None => Vec::new(),
+        };
+        for note in notes {
+            self.note(note);
+        }
+        let mut status = self.status();
+        while let Some(event) = self.input.as_mut().and_then(|i| i.next_event()) {
+            if self.display.is_none()
+                && wakes_the_display(&event)
+                && let Some(s) = &self.screen
+            {
+                s.retry_display();
+            }
+            let commands = self.app.handle_event(&event, &status, now);
+            self.send(commands, now);
+            status = self.player.as_ref().map(|p| p.status()).unwrap_or_default();
+        }
+        if let Some(lister) = self.lister.as_mut() {
+            for (dir, listing) in lister.poll(now) {
+                match &listing {
+                    Ok(entries) => log!("listed {}: {} entries", dir.display(), entries.len()),
+                    Err(e) => log!("can't list {}: {e}", dir.display()),
+                }
+                self.app.listed(&dir, listing);
+            }
+        }
+        let status = self.player.as_ref().map(|p| p.status()).unwrap_or_default();
+        if status.state != self.seen_state {
+            log!(
+                "player: {} -> {}{}",
+                state_name(&self.seen_state),
+                state_name(&status.state),
+                if status.name.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", status.name)
+                }
+            );
+            self.seen_state = status.state.clone();
+            // the output may have changed (HDR on or off), and a presenter that stopped may
+            // have left a UI change uncommitted: draw again
+            if let Some(s) = &self.screen {
+                s.redraw();
+            }
+        }
+        self.app.update(&status, now);
+        if self.app.screen() != self.seen_page {
+            log!(
+                "page: {} -> {}",
+                page_name(self.seen_page),
+                page_name(self.app.screen())
+            );
+            self.seen_page = self.app.screen();
+        }
+        if let Some(input) = self.input.as_mut() {
+            input.set_player_state(&status.state);
+        }
+        let view = View::build(&self.app, &status, now);
+        if self.sent_view.as_ref() != Some(&view) {
+            if let Some(s) = &self.screen {
+                s.show(view.clone());
+            }
+            self.sent_view = Some(view);
+        }
+
+        let mut next = self.app.next_deadline(&status, now);
+        let mut consider = |t: Duration| next = Some(next.map_or(t, |n: Duration| n.min(t)));
+        if let Some(t) = self.lister.as_ref().and_then(|l| l.next_deadline()) {
+            consider(t);
+        }
+        match self.look_until {
+            Some(until) if now < until => consider(now + LOOK_EVERY),
+            Some(_) => self.look_until = None,
+            None => {}
+        }
+        next.map(|t| t.saturating_sub(now))
+    }
+
+    fn note(&mut self, note: Note) {
+        match note {
+            Note::Ready { display, player } => {
+                // kept only to close it last; the loop itself never calls the display (its
+                // lock can be held through a modeset)
+                self.display = Some(display);
+                if let Some(slot) = self.player.as_mut() {
+                    match player {
+                        Ok(p) => {
+                            log!("player ready");
+                            slot.replace(p, true);
+                        }
+                        Err(e) => {
+                            log!("no player: {e}; files can't be played");
+                            slot.replace(
+                                Box::new(NoPlayer {
+                                    reason: format!("no player ({e})"),
+                                    status: PlayerStatus::default(),
+                                }),
+                                false,
+                            );
+                        }
+                    }
+                }
+            }
+            Note::Player(ev) => {
+                log!("player event: {ev:?}");
+                if ev == PlayerEvent::ModeChanged
+                    && let Some(s) = &self.screen
+                {
+                    // the overlay's curve may have changed with the output
+                    s.redraw();
+                }
+            }
+        }
+    }
+
+    fn send(&mut self, commands: Vec<Command>, now: Duration) {
+        if commands.is_empty() {
+            return;
+        }
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        for c in &commands {
+            if !matches!(c, Command::List(_)) {
+                log!(
+                    "command: {}{}",
+                    command_text(c),
+                    if player.real { "" } else { " (no player)" }
+                );
+                self.look_until = Some(now + LOOK_FOR);
+            }
+        }
+        let dirs = tern_ui::apply(commands, player);
+        if let Some(lister) = self.lister.as_mut() {
+            for dir in dirs {
+                log!("listing {}", dir.display());
+                lister.request(&dir, now);
+            }
+        }
+    }
+
+    /// What the screen thread has done, once it has handled the views sent so far.
+    #[cfg(test)]
+    pub fn screen_report(&self, timeout: Duration) -> Option<crate::screen::ScreenReport> {
+        self.screen.as_ref()?.report(timeout)
+    }
+
+    #[cfg(test)]
+    pub fn app(&self) -> &App {
+        &self.app
+    }
+
+    /// The view last handed to the screen.
+    #[cfg(test)]
+    pub fn view(&self) -> Option<&View> {
+        self.sent_view.as_ref()
+    }
+
+    pub fn status(&self) -> PlayerStatus {
+        self.player.as_ref().map(|p| p.status()).unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub fn display_ready(&self) -> bool {
+        self.display.is_some()
+    }
+
+    /// In this order: playback stopped and its threads joined (the player puts the display
+    /// back in the UI mode in SDR), the screen thread stopped, the player events' forwarder
+    /// joined, the display closed (SDR once more if anything left it otherwise), listings
+    /// done or left, the input closed (the keyboards' grabs go with their descriptors).
+    fn shutdown(&mut self) {
+        if self.stopped {
+            return;
+        }
+        self.stopped = true;
+        if let Some(slot) = self.player.take() {
+            if slot.real {
+                log!(
+                    "stopping the player ({})",
+                    state_name(&slot.player.status().state)
+                );
+            }
+            drop(slot);
+        }
+        if let Some(screen) = self.screen.take() {
+            drop(screen);
+        }
+        // news not taken: a player made as the loop stopped goes with it
+        if let Some(rx) = self.notes.take() {
+            for note in rx.try_iter() {
+                if let Note::Ready { player: Ok(p), .. } = note {
+                    log!("stopping a player made as the loop stopped");
+                    drop(p);
+                }
+            }
+        }
+        if let Some(t) = self.forwarder.take()
+            && t.join().is_err()
+        {
+            log!("the player events' thread panicked");
+        }
+        if let Some(d) = self.display.take() {
+            let others = Arc::strong_count(&d) - 1;
+            if others > 0 {
+                log!("the display is still held {others} time(s) elsewhere");
+            }
+            drop(d);
+        }
+        drop(self.lister.take());
+        if self.input.take().is_some() {
+            log!("input closed");
+        }
+        log!("stopped");
+    }
+}
+
+impl<S: EventSource> Drop for Shell<S> {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

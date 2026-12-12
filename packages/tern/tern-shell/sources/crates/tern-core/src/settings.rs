@@ -1,0 +1,504 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The playback settings that only tests on the Pi can settle, read from the environment in
+//! one place. Each has the brief's best value as its default
+//! (docs/logs/2026-12-12-m0-playback-recipe.md); the table is in
+//! docs/tern-shell/architecture.md. On the Pi: `TERN_SETTLE_MS=4000 tern-shell --play f.mkv`,
+//! or `Environment=` in a drop-in for tern-shell.service.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Which plane shows the video.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoPlane {
+    /// The CRTC's primary plane (zpos 0 on vc4, nothing can go below it), the UI on an overlay.
+    Primary,
+    /// An overlay plane, in case the primary can't take the decoder's format.
+    Overlay,
+}
+
+/// Whether HDR content switches the TV into HDR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HdrPolicy {
+    /// When the sink's EDID lists the EOTF and static metadata type 1.
+    Auto,
+    /// Whatever the EDID says.
+    Force,
+    /// Never: HDR content goes out as SDR signalling.
+    Off,
+}
+
+/// How a seek resets the decoder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeekMode {
+    /// Free the codec context and open a new one (rpi-ffmpeg's flush is reported broken).
+    Reopen,
+    /// `avcodec_flush_buffers`.
+    Flush,
+}
+
+/// How audio pauses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioPause {
+    /// `snd_pcm_pause` where the device can pause, else drop and refill.
+    Auto,
+    /// Always drop and refill.
+    Drop,
+}
+
+/// What the presenter does on a refresh without a new frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdleVblank {
+    /// Ask for a vblank event (`DRM_IOCTL_CRTC_QUEUE_SEQUENCE`).
+    Sequence,
+    /// Commit the same framebuffer again.
+    Recommit,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub drm_device: Option<PathBuf>,
+    pub connector: String,
+    pub video_plane: VideoPlane,
+    pub ui_size: (u32, u32),
+    pub mode_switch: bool,
+    pub mode_max_multiple: u32,
+    pub mode_other_size: bool,
+    pub mode_tolerance_ppm: u32,
+    pub settle: Duration,
+    pub hdr: HdrPolicy,
+    pub hdr_colorspace: String,
+    pub sdr_colorspace: String,
+    pub hdr_max_bpc: u8,
+    pub sdr_max_bpc: u8,
+    pub decode_threads: u32,
+    pub frame_queue: usize,
+    pub extra_hw_frames: u32,
+    pub hw_device: Option<String>,
+    pub seek: SeekMode,
+    pub show_corrupt: bool,
+    pub alsa_device: String,
+    pub alsa_card: String,
+    pub audio_buffer: Duration,
+    pub audio_periods: u32,
+    pub passthrough: Vec<String>,
+    pub eld_check: bool,
+    pub audio_pause: AudioPause,
+    pub audio_offset_us: i64,
+    pub sync_window: usize,
+    pub sync_threshold_pct: u32,
+    pub idle_vblank: IdleVblank,
+    pub ffmpeg_log: String,
+    pub trace_frames: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            drm_device: None,
+            connector: "HDMI-A-1".into(),
+            video_plane: VideoPlane::Primary,
+            ui_size: (1920, 1080),
+            mode_switch: true,
+            mode_max_multiple: 4,
+            mode_other_size: true,
+            mode_tolerance_ppm: 500,
+            settle: Duration::from_millis(2000),
+            hdr: HdrPolicy::Auto,
+            hdr_colorspace: "BT2020_RGB".into(),
+            sdr_colorspace: "Default".into(),
+            hdr_max_bpc: 12,
+            sdr_max_bpc: 8,
+            decode_threads: 3,
+            frame_queue: 4,
+            extra_hw_frames: 6,
+            hw_device: None,
+            seek: SeekMode::Reopen,
+            show_corrupt: true,
+            alsa_device: "hdmi:CARD=vc4hdmi0,DEV=0".into(),
+            alsa_card: "vc4hdmi0".into(),
+            audio_buffer: Duration::from_millis(160),
+            audio_periods: 4,
+            passthrough: vec!["ac3".into(), "eac3".into(), "truehd".into()],
+            eld_check: true,
+            audio_pause: AudioPause::Auto,
+            audio_offset_us: 0,
+            sync_window: 30,
+            sync_threshold_pct: 50,
+            idle_vblank: IdleVblank::Sequence,
+            ffmpeg_log: "warning".into(),
+            trace_frames: false,
+        }
+    }
+}
+
+/// Every variable [`Settings::from_lookup`] reads, for the log and the docs.
+pub const VARIABLES: [&str; 33] = [
+    "TERN_DRM_DEVICE",
+    "TERN_CONNECTOR",
+    "TERN_VIDEO_PLANE",
+    "TERN_UI_SIZE",
+    "TERN_MODE_SWITCH",
+    "TERN_MODE_MAX_MULTIPLE",
+    "TERN_MODE_OTHER_SIZE",
+    "TERN_MODE_TOLERANCE_PPM",
+    "TERN_SETTLE_MS",
+    "TERN_HDR",
+    "TERN_HDR_COLORSPACE",
+    "TERN_SDR_COLORSPACE",
+    "TERN_HDR_MAX_BPC",
+    "TERN_SDR_MAX_BPC",
+    "TERN_DECODE_THREADS",
+    "TERN_FRAME_QUEUE",
+    "TERN_EXTRA_HW_FRAMES",
+    "TERN_HW_DEVICE",
+    "TERN_SEEK",
+    "TERN_SHOW_CORRUPT",
+    "TERN_ALSA_DEVICE",
+    "TERN_ALSA_CARD",
+    "TERN_AUDIO_BUFFER_MS",
+    "TERN_AUDIO_PERIODS",
+    "TERN_PASSTHROUGH",
+    "TERN_ELD_CHECK",
+    "TERN_AUDIO_PAUSE",
+    "TERN_AUDIO_OFFSET_MS",
+    "TERN_SYNC_WINDOW",
+    "TERN_SYNC_THRESHOLD_PCT",
+    "TERN_IDLE_VBLANK",
+    "TERN_FFMPEG_LOG",
+    "TERN_TRACE_FRAMES",
+];
+
+struct Reader<'a, F: Fn(&str) -> Option<String>> {
+    get: &'a F,
+    warnings: Vec<String>,
+}
+
+impl<F: Fn(&str) -> Option<String>> Reader<'_, F> {
+    fn raw(&self, name: &str) -> Option<String> {
+        (self.get)(name)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    }
+
+    fn string(&mut self, name: &str, into: &mut String) {
+        if let Some(v) = self.raw(name) {
+            *into = v;
+        }
+    }
+
+    fn number<T: std::str::FromStr + PartialOrd + Copy>(
+        &mut self,
+        name: &str,
+        into: &mut T,
+        min: T,
+        max: T,
+    ) {
+        if let Some(v) = self.raw(name) {
+            match v.parse::<T>() {
+                Ok(n) if n >= min && n <= max => *into = n,
+                _ => self.warnings.push(format!(
+                    "{name}={v}: not a number in range, kept the default"
+                )),
+            }
+        }
+    }
+
+    fn flag(&mut self, name: &str, into: &mut bool) {
+        if let Some(v) = self.raw(name) {
+            match v.to_ascii_lowercase().as_str() {
+                "1" | "yes" | "on" | "true" => *into = true,
+                "0" | "no" | "off" | "false" => *into = false,
+                _ => self
+                    .warnings
+                    .push(format!("{name}={v}: not 0 or 1, kept the default")),
+            }
+        }
+    }
+
+    fn choice<T: Copy>(&mut self, name: &str, into: &mut T, options: &[(&str, T)]) {
+        if let Some(v) = self.raw(name) {
+            let lower = v.to_ascii_lowercase();
+            match options.iter().find(|(n, _)| *n == lower) {
+                Some((_, t)) => *into = *t,
+                None => {
+                    let names: Vec<&str> = options.iter().map(|(n, _)| *n).collect();
+                    self.warnings.push(format!(
+                        "{name}={v}: not one of {}, kept the default",
+                        names.join(", ")
+                    ));
+                }
+            }
+        }
+    }
+}
+
+impl Settings {
+    /// Reads the settings from the process environment. Returns warnings for values that
+    /// didn't parse (the default is kept), for the log.
+    pub fn from_env() -> (Settings, Vec<String>) {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// Reads the settings through `get` (the environment, or a map in tests).
+    pub fn from_lookup<F: Fn(&str) -> Option<String>>(get: F) -> (Settings, Vec<String>) {
+        let mut s = Settings::default();
+        let mut r = Reader {
+            get: &get,
+            warnings: Vec::new(),
+        };
+        if let Some(v) = r.raw("TERN_DRM_DEVICE") {
+            s.drm_device = Some(PathBuf::from(v));
+        }
+        r.string("TERN_CONNECTOR", &mut s.connector);
+        r.choice(
+            "TERN_VIDEO_PLANE",
+            &mut s.video_plane,
+            &[
+                ("primary", VideoPlane::Primary),
+                ("overlay", VideoPlane::Overlay),
+            ],
+        );
+        if let Some(v) = r.raw("TERN_UI_SIZE") {
+            let parsed = v
+                .split_once('x')
+                .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
+                .filter(|&(w, h)| (64..=8192).contains(&w) && (64..=8192).contains(&h));
+            match parsed {
+                Some(size) => s.ui_size = size,
+                None => r
+                    .warnings
+                    .push(format!("TERN_UI_SIZE={v}: not WxH, kept the default")),
+            }
+        }
+        r.flag("TERN_MODE_SWITCH", &mut s.mode_switch);
+        r.number("TERN_MODE_MAX_MULTIPLE", &mut s.mode_max_multiple, 1, 8);
+        r.flag("TERN_MODE_OTHER_SIZE", &mut s.mode_other_size);
+        r.number(
+            "TERN_MODE_TOLERANCE_PPM",
+            &mut s.mode_tolerance_ppm,
+            1,
+            5000,
+        );
+        let mut settle_ms = s.settle.as_millis() as u64;
+        r.number("TERN_SETTLE_MS", &mut settle_ms, 0, 30_000);
+        s.settle = Duration::from_millis(settle_ms);
+        r.choice(
+            "TERN_HDR",
+            &mut s.hdr,
+            &[
+                ("auto", HdrPolicy::Auto),
+                ("force", HdrPolicy::Force),
+                ("off", HdrPolicy::Off),
+            ],
+        );
+        r.string("TERN_HDR_COLORSPACE", &mut s.hdr_colorspace);
+        r.string("TERN_SDR_COLORSPACE", &mut s.sdr_colorspace);
+        r.number("TERN_HDR_MAX_BPC", &mut s.hdr_max_bpc, 8, 16);
+        r.number("TERN_SDR_MAX_BPC", &mut s.sdr_max_bpc, 6, 16);
+        r.number("TERN_DECODE_THREADS", &mut s.decode_threads, 1, 8);
+        r.number("TERN_FRAME_QUEUE", &mut s.frame_queue, 3, 16);
+        s.extra_hw_frames = s.frame_queue as u32 + 2;
+        r.number("TERN_EXTRA_HW_FRAMES", &mut s.extra_hw_frames, 0, 32);
+        if let Some(v) = r.raw("TERN_HW_DEVICE") {
+            s.hw_device = Some(v);
+        }
+        r.choice(
+            "TERN_SEEK",
+            &mut s.seek,
+            &[("reopen", SeekMode::Reopen), ("flush", SeekMode::Flush)],
+        );
+        r.flag("TERN_SHOW_CORRUPT", &mut s.show_corrupt);
+        r.string("TERN_ALSA_DEVICE", &mut s.alsa_device);
+        r.string("TERN_ALSA_CARD", &mut s.alsa_card);
+        let mut buffer_ms = s.audio_buffer.as_millis() as u64;
+        r.number("TERN_AUDIO_BUFFER_MS", &mut buffer_ms, 40, 2000);
+        s.audio_buffer = Duration::from_millis(buffer_ms);
+        r.number("TERN_AUDIO_PERIODS", &mut s.audio_periods, 2, 16);
+        if let Some(v) = r.raw("TERN_PASSTHROUGH") {
+            let known = ["ac3", "eac3", "truehd", "dts", "dtshd"];
+            let list: Vec<String> = v
+                .split(',')
+                .map(|c| c.trim().to_ascii_lowercase())
+                .filter(|c| !c.is_empty())
+                .collect();
+            if let Some(bad) = list
+                .iter()
+                .find(|c| !known.contains(&c.as_str()) && *c != "none")
+            {
+                r.warnings.push(format!(
+                    "TERN_PASSTHROUGH: {bad} is not one of {}, kept the default",
+                    known.join(",")
+                ));
+            } else {
+                s.passthrough = list.into_iter().filter(|c| c != "none").collect();
+            }
+        }
+        r.flag("TERN_ELD_CHECK", &mut s.eld_check);
+        r.choice(
+            "TERN_AUDIO_PAUSE",
+            &mut s.audio_pause,
+            &[("auto", AudioPause::Auto), ("drop", AudioPause::Drop)],
+        );
+        let mut offset_ms = 0i64;
+        r.number("TERN_AUDIO_OFFSET_MS", &mut offset_ms, -1000, 1000);
+        s.audio_offset_us = offset_ms * 1000;
+        r.number("TERN_SYNC_WINDOW", &mut s.sync_window, 2, 600);
+        r.number(
+            "TERN_SYNC_THRESHOLD_PCT",
+            &mut s.sync_threshold_pct,
+            10,
+            200,
+        );
+        r.choice(
+            "TERN_IDLE_VBLANK",
+            &mut s.idle_vblank,
+            &[
+                ("sequence", IdleVblank::Sequence),
+                ("recommit", IdleVblank::Recommit),
+            ],
+        );
+        if let Some(v) = r.raw("TERN_FFMPEG_LOG") {
+            let levels = ["quiet", "error", "warning", "info", "verbose", "debug"];
+            let lower = v.to_ascii_lowercase();
+            if levels.contains(&lower.as_str()) {
+                s.ffmpeg_log = lower;
+            } else {
+                r.warnings.push(format!(
+                    "TERN_FFMPEG_LOG={v}: not one of {}, kept the default",
+                    levels.join(", ")
+                ));
+            }
+        }
+        r.flag("TERN_TRACE_FRAMES", &mut s.trace_frames);
+        (s, r.warnings)
+    }
+
+    /// One line for the log: every setting and its value.
+    pub fn describe(&self) -> String {
+        format!(
+            "drm_device={} connector={} video_plane={:?} ui_size={}x{} mode_switch={} \
+             mode_max_multiple={} mode_other_size={} mode_tolerance_ppm={} settle_ms={} hdr={:?} \
+             hdr_colorspace={} sdr_colorspace={} hdr_max_bpc={} sdr_max_bpc={} decode_threads={} \
+             frame_queue={} extra_hw_frames={} hw_device={} seek={:?} show_corrupt={} \
+             alsa_device={} alsa_card={} audio_buffer_ms={} audio_periods={} passthrough={} \
+             eld_check={} audio_pause={:?} audio_offset_ms={} sync_window={} \
+             sync_threshold_pct={} idle_vblank={:?} ffmpeg_log={} trace_frames={}",
+            self.drm_device
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "scan".into()),
+            self.connector,
+            self.video_plane,
+            self.ui_size.0,
+            self.ui_size.1,
+            self.mode_switch,
+            self.mode_max_multiple,
+            self.mode_other_size,
+            self.mode_tolerance_ppm,
+            self.settle.as_millis(),
+            self.hdr,
+            self.hdr_colorspace,
+            self.sdr_colorspace,
+            self.hdr_max_bpc,
+            self.sdr_max_bpc,
+            self.decode_threads,
+            self.frame_queue,
+            self.extra_hw_frames,
+            self.hw_device.as_deref().unwrap_or("none"),
+            self.seek,
+            self.show_corrupt,
+            self.alsa_device,
+            self.alsa_card,
+            self.audio_buffer.as_millis(),
+            self.audio_periods,
+            if self.passthrough.is_empty() {
+                "none".to_string()
+            } else {
+                self.passthrough.join(",")
+            },
+            self.eld_check,
+            self.audio_pause,
+            self.audio_offset_us / 1000,
+            self.sync_window,
+            self.sync_threshold_pct,
+            self.idle_vblank,
+            self.ffmpeg_log,
+            self.trace_frames,
+        )
+    }
+
+    /// Whether passthrough of the codec named as in `TERN_PASSTHROUGH` is on.
+    pub fn passes(&self, name: &str) -> bool {
+        self.passthrough.iter().any(|c| c == name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn read(pairs: &[(&str, &str)]) -> (Settings, Vec<String>) {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Settings::from_lookup(|name| map.get(name).cloned())
+    }
+
+    #[test]
+    fn defaults_are_the_briefs() {
+        let (s, w) = read(&[]);
+        assert!(w.is_empty());
+        assert_eq!(s, Settings::default());
+        assert_eq!(s.extra_hw_frames, s.frame_queue as u32 + 2);
+        assert!(s.passes("truehd") && !s.passes("dts"));
+        assert!(s.describe().contains("settle_ms=2000"));
+    }
+
+    #[test]
+    fn values_are_read_and_checked() {
+        let (s, w) = read(&[
+            ("TERN_SETTLE_MS", "4500"),
+            ("TERN_VIDEO_PLANE", "Overlay"),
+            ("TERN_UI_SIZE", "3840x2160"),
+            ("TERN_HDR", "force"),
+            ("TERN_FRAME_QUEUE", "6"),
+            ("TERN_SEEK", "flush"),
+            ("TERN_PASSTHROUGH", "ac3, dts"),
+            ("TERN_AUDIO_OFFSET_MS", "-40"),
+            ("TERN_MODE_SWITCH", "off"),
+            ("TERN_FFMPEG_LOG", "INFO"),
+        ]);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.settle, Duration::from_millis(4500));
+        assert_eq!(s.video_plane, VideoPlane::Overlay);
+        assert_eq!(s.ui_size, (3840, 2160));
+        assert_eq!(s.hdr, HdrPolicy::Force);
+        assert_eq!((s.frame_queue, s.extra_hw_frames), (6, 8));
+        assert_eq!(s.seek, SeekMode::Flush);
+        assert_eq!(s.passthrough, vec!["ac3".to_string(), "dts".to_string()]);
+        assert_eq!(s.audio_offset_us, -40_000);
+        assert!(!s.mode_switch);
+        assert_eq!(s.ffmpeg_log, "info");
+    }
+
+    #[test]
+    fn bad_values_keep_the_default_and_warn() {
+        let (s, w) = read(&[
+            ("TERN_SETTLE_MS", "soon"),
+            ("TERN_HDR_MAX_BPC", "99"),
+            ("TERN_UI_SIZE", "big"),
+            ("TERN_HDR", "maybe"),
+            ("TERN_PASSTHROUGH", "ac3,mp3"),
+            ("TERN_ELD_CHECK", "2"),
+        ]);
+        assert_eq!(w.len(), 6, "{w:?}");
+        assert_eq!(s, Settings::default());
+        let (s, _) = read(&[("TERN_PASSTHROUGH", "none")]);
+        assert!(s.passthrough.is_empty());
+    }
+}

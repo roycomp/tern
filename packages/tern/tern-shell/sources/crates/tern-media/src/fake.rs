@@ -1,0 +1,656 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! A backend without devices, for tests: a synthetic HEVC stream of numbered frames (a key
+//! frame every `gop`), a decoder that hands each packet back as a frame, and optionally a
+//! bitstream audio stream with a sink that plays into a virtual PCM ([`FakePcm`]) on the
+//! clock the test gives it.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use tern_core::iec61937::{Codec, WireFormat};
+use tern_core::mode::FrameRate;
+use tern_core::settings::Settings;
+use tern_core::status::Dynamic;
+use tern_display::formats;
+use tern_display::{ColorEncoding, ColorRange, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane};
+
+use crate::backend::*;
+
+pub struct FakeBackend {
+    pub frames: u32,
+    pub rate: FrameRate,
+    pub gop: u32,
+    pub dynamic: Dynamic,
+    /// How many decoders were opened (a seek reopens one).
+    pub decoders: Arc<AtomicU32>,
+    /// The audio stream, stream 1 (none by default).
+    pub audio: Option<FakeAudio>,
+    /// The decoder refuses these frames' packets (damaged data).
+    pub bad_frames: Vec<u32>,
+    /// The decoder fails when drained at the end (a damaged last picture).
+    pub bad_end: bool,
+}
+
+impl FakeBackend {
+    pub fn new(frames: u32, rate: FrameRate) -> Self {
+        FakeBackend {
+            frames,
+            rate,
+            gop: 24,
+            dynamic: Dynamic::Sdr,
+            decoders: Arc::new(AtomicU32::new(0)),
+            audio: None,
+            bad_frames: Vec::new(),
+            bad_end: false,
+        }
+    }
+}
+
+/// The fake file's audio stream and the sink it plays through.
+#[derive(Clone)]
+pub struct FakeAudio {
+    pub codec: Codec,
+    /// The stream's sample rate.
+    pub rate: u32,
+    /// Each packet's duration: 32 ms for AC3, 1/1200 s for TrueHD.
+    pub packet_us: i64,
+    /// The first packet's time.
+    pub start_us: i64,
+    /// No packets from here on (default: the video's end).
+    pub end_us: Option<i64>,
+    /// No packets in this span (a gap in the stream).
+    pub gap_us: Option<(i64, i64)>,
+    /// The packets from this time on come this much (real time) later than the video around
+    /// them (a badly interleaved file, a slow source): the PCM runs dry meanwhile.
+    pub late: Option<(i64, Duration)>,
+    /// The packer refuses this many packets after each reset (TrueHD before a major sync).
+    pub refuse_first: u32,
+    /// The sink doesn't open (no HDMI audio device).
+    pub open_fails: bool,
+    /// The PCM pauses in the hardware (else the player drops and refills).
+    pub can_pause: bool,
+    /// The virtual PCM, shared with the test.
+    pub pcm: Arc<Mutex<FakePcm>>,
+    /// The time the PCM plays by: the fake display's clock.
+    pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+impl FakeAudio {
+    /// AC3 at 48 kHz from 0 to the video's end, on `clock`.
+    pub fn ac3(clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        FakeAudio {
+            codec: Codec::Ac3,
+            rate: 48000,
+            packet_us: 32_000,
+            start_us: 0,
+            end_us: None,
+            gap_us: None,
+            late: None,
+            refuse_first: 0,
+            open_fails: false,
+            can_pause: true,
+            pcm: Arc::new(Mutex::new(FakePcm::default())),
+            clock,
+        }
+    }
+
+    /// TrueHD's small packets (1/1200 s): the queue fills in a fraction of a second.
+    pub fn truehd(clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        FakeAudio {
+            codec: Codec::TrueHd,
+            packet_us: 833,
+            ..FakeAudio::ac3(clock)
+        }
+    }
+
+    /// The virtual PCM's state.
+    pub fn pcm(&self) -> MutexGuard<'_, FakePcm> {
+        self.pcm.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+impl fmt::Debug for FakeAudio {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FakeAudio")
+            .field("codec", &self.codec)
+            .field("packet_us", &self.packet_us)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What went into the sink, in the order it goes out on the wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chunk {
+    /// Zero frames.
+    Silence(u64),
+    /// A packet's burst, by the packet's time.
+    Packet(i64),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FakePcmState {
+    #[default]
+    Prepared,
+    Running,
+    Paused,
+    Xrun,
+}
+
+/// A PCM that plays the frames written to it at the wire rate as the clock runs, and runs
+/// dry (an underrun) when they are used up, as ALSA's does with the default stop threshold.
+#[derive(Debug, Default)]
+pub struct FakePcm {
+    /// Makes the PCM run dry once the clock passes this (a stalled writer).
+    pub xrun_at_us: Option<i64>,
+    /// Fails every call once the clock passes this (the device went away).
+    pub fail_at_us: Option<i64>,
+    pub opens: u32,
+    pub starts: u32,
+    /// Starts of an empty PCM (ALSA answers those with -EPIPE).
+    pub empty_starts: u32,
+    pub underruns: u32,
+    pub resets: u32,
+    pub recovers: u32,
+    pub hw_pauses: u32,
+    /// The time of each packet packed.
+    pub packed: Vec<i64>,
+    /// The silences written (lead-ins and gap fills), in frames.
+    pub lead_ins: Vec<u64>,
+    /// Silences and packets in wire order.
+    pub stream: Vec<Chunk>,
+    pub written: u64,
+    pub state: FakePcmState,
+    pub rate: u32,
+    pub buffer_frames: u64,
+    queued: u64,
+    /// Frames played in all.
+    played: u64,
+    /// Since when it runs, and `played` then.
+    run: Option<(i64, u64)>,
+}
+
+impl FakePcm {
+    /// Plays what the time since the last look allows; runs dry when nothing is left.
+    fn update(&mut self, now: i64) {
+        let Some((since, played0)) = self.run else {
+            return;
+        };
+        let mut due = played0 + ((now - since).max(0) as u64) * u64::from(self.rate) / 1_000_000;
+        if self.xrun_at_us.is_some_and(|t| now >= t) {
+            self.xrun_at_us = None;
+            due = u64::MAX;
+        }
+        let more = due.saturating_sub(self.played);
+        if more >= self.queued {
+            self.played += self.queued;
+            self.queued = 0;
+            self.state = FakePcmState::Xrun;
+            self.run = None;
+            self.underruns += 1;
+        } else {
+            self.played += more;
+            self.queued -= more;
+        }
+    }
+}
+
+pub struct FakeSink {
+    audio: FakeAudio,
+    wire: WireFormat,
+    /// Packed frames not yet written.
+    pending: u64,
+    refused: u32,
+}
+
+impl FakeSink {
+    fn pcm(&self) -> (MutexGuard<'_, FakePcm>, i64) {
+        let now = (self.audio.clock)();
+        let mut p = self.audio.pcm();
+        p.update(now);
+        (p, now)
+    }
+
+    fn gone(&self) -> Result<(), SinkError> {
+        let (p, now) = self.pcm();
+        match p.fail_at_us {
+            Some(t) if now >= t => Err(SinkError::Fatal("the device is gone".into())),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl AudioSink for FakeSink {
+    type Packet = FakePacket;
+    fn wire(&self) -> WireFormat {
+        self.wire
+    }
+    fn pack(&mut self, pkt: FakePacket, silence: u64) -> Result<(), MediaError> {
+        if self.refused < self.audio.refuse_first {
+            self.refused += 1;
+            return Err(MediaError::new("no major sync yet"));
+        }
+        self.pending += silence;
+        self.pending += (self.audio.packet_us as u64) * u64::from(self.wire.rate) / 1_000_000;
+        let mut p = self.audio.pcm();
+        if silence > 0 {
+            p.lead_ins.push(silence);
+            p.stream.push(Chunk::Silence(silence));
+        }
+        p.packed.push(pkt.pts_us);
+        p.stream.push(Chunk::Packet(pkt.pts_us));
+        Ok(())
+    }
+    fn pending_bytes(&self) -> usize {
+        self.pending as usize * usize::from(self.wire.channels) * 2
+    }
+    fn write(&mut self) -> Result<usize, SinkError> {
+        self.gone()?;
+        let pending = self.pending;
+        let (mut p, _) = self.pcm();
+        if p.state == FakePcmState::Xrun {
+            return Err(SinkError::Underrun);
+        }
+        let n = pending.min(p.buffer_frames - p.queued);
+        p.queued += n;
+        p.written += n;
+        drop(p);
+        self.pending -= n;
+        Ok(n as usize)
+    }
+    fn start(&mut self) -> Result<(), SinkError> {
+        self.gone()?;
+        let (mut p, now) = self.pcm();
+        match p.state {
+            FakePcmState::Prepared if p.queued == 0 => {
+                p.empty_starts += 1;
+                Err(SinkError::Underrun)
+            }
+            FakePcmState::Prepared => {
+                p.starts += 1;
+                p.state = FakePcmState::Running;
+                p.run = Some((now, p.played));
+                Ok(())
+            }
+            other => Err(SinkError::Fatal(format!("start in state {other:?}"))),
+        }
+    }
+    fn status(&mut self) -> Result<SinkStatus, SinkError> {
+        self.gone()?;
+        let (p, now) = self.pcm();
+        Ok(SinkStatus {
+            running: p.state == FakePcmState::Running,
+            xrun: p.state == FakePcmState::Xrun,
+            delay_frames: p.queued as i64,
+            avail_frames: p.buffer_frames - p.queued,
+            tstamp_us: now,
+        })
+    }
+    fn pause(&mut self, on: bool) -> Result<bool, MediaError> {
+        if !self.audio.can_pause {
+            return Ok(false);
+        }
+        let (mut p, now) = self.pcm();
+        match (on, p.state) {
+            (true, FakePcmState::Running) => {
+                p.state = FakePcmState::Paused;
+                p.run = None;
+                p.hw_pauses += 1;
+            }
+            (false, FakePcmState::Paused) => {
+                p.state = FakePcmState::Running;
+                p.run = Some((now, p.played));
+            }
+            _ => {}
+        }
+        Ok(true)
+    }
+    fn reset(&mut self) -> Result<(), MediaError> {
+        let (mut p, _) = self.pcm();
+        p.state = FakePcmState::Prepared;
+        p.queued = 0;
+        p.run = None;
+        p.resets += 1;
+        drop(p);
+        self.pending = 0;
+        self.refused = 0;
+        Ok(())
+    }
+    fn recover(&mut self) -> Result<(), MediaError> {
+        let (mut p, _) = self.pcm();
+        p.state = FakePcmState::Prepared;
+        p.queued = 0;
+        p.run = None;
+        p.recovers += 1;
+        Ok(())
+    }
+    fn wait(&mut self, timeout: Duration) {
+        std::thread::sleep(timeout.min(Duration::from_millis(5)));
+    }
+    fn period_frames(&self) -> u64 {
+        u64::from(self.wire.rate) / 50
+    }
+    fn buffer_frames(&self) -> u64 {
+        self.audio.pcm().buffer_frames
+    }
+    fn describe(&self) -> String {
+        format!(
+            "fake PCM, {} at {} Hz",
+            self.wire.codec.name(),
+            self.wire.rate
+        )
+    }
+}
+
+pub struct FakePacket {
+    pts_us: i64,
+}
+
+pub struct FakeDemuxer {
+    info: MediaInfo,
+    next: u32,
+    frames: u32,
+    frame_us: i64,
+    gop: u32,
+    /// The audio stream's packet duration, first time and end, and the next packet's number.
+    audio: Option<(i64, i64, i64)>,
+    audio_gap: Option<(i64, i64)>,
+    audio_late: Option<(i64, Duration)>,
+    /// Until when the late audio is held back (set when the demuxer reaches it).
+    late_until: Option<Instant>,
+    audio_next: i64,
+    audio_on: bool,
+}
+
+impl FakeDemuxer {
+    fn audio_pts(&mut self) -> Option<i64> {
+        let (packet_us, start, end) = self.audio?;
+        let mut pts = start + self.audio_next * packet_us;
+        if let Some((from, to)) = self.audio_gap
+            && (from..to).contains(&pts)
+        {
+            self.audio_next = (to - start + packet_us - 1) / packet_us;
+            pts = start + self.audio_next * packet_us;
+        }
+        if let Some((from, wait)) = self.audio_late
+            && pts >= from
+        {
+            let until = *self.late_until.get_or_insert_with(|| Instant::now() + wait);
+            if Instant::now() < until {
+                return None;
+            }
+        }
+        (self.audio_on && pts < end).then_some(pts)
+    }
+}
+
+impl Demuxer for FakeDemuxer {
+    type Packet = FakePacket;
+    type Params = ();
+    fn info(&self) -> &MediaInfo {
+        &self.info
+    }
+    fn params(&self, _index: usize) -> Option<()> {
+        Some(())
+    }
+    fn select(&mut self, _video: Option<usize>, audio: Option<usize>) {
+        self.audio_on = audio == Some(1);
+    }
+    fn read(&mut self) -> Result<Option<(PacketMeta, FakePacket)>, MediaError> {
+        let video = (self.next < self.frames).then(|| i64::from(self.next) * self.frame_us);
+        if let Some(pts_us) = self.audio_pts()
+            && video.is_none_or(|v| pts_us <= v)
+        {
+            self.audio_next += 1;
+            let duration_us = self.audio.map_or(0, |a| a.0);
+            return Ok(Some((
+                PacketMeta {
+                    stream: 1,
+                    pts_us: Some(pts_us),
+                    duration_us,
+                    key: true,
+                    size: 100,
+                },
+                FakePacket { pts_us },
+            )));
+        }
+        let Some(pts_us) = video else {
+            // only late audio left: a slow source makes the reader wait for it
+            if let Some(until) = self.late_until
+                && self.audio_on
+                && Instant::now() < until
+            {
+                std::thread::sleep(until.saturating_duration_since(Instant::now()));
+                return self.read();
+            }
+            return Ok(None);
+        };
+        let key = self.next.is_multiple_of(self.gop);
+        self.next += 1;
+        Ok(Some((
+            PacketMeta {
+                stream: 0,
+                pts_us: Some(pts_us),
+                duration_us: self.frame_us,
+                key,
+                size: 1000,
+            },
+            FakePacket { pts_us },
+        )))
+    }
+    fn seek(&mut self, ts_us: i64) -> Result<(), MediaError> {
+        let frame = (ts_us.max(0) / self.frame_us.max(1)) as u32;
+        self.next = frame / self.gop * self.gop;
+        // the audio from the key frame on, as an interleaved file reads
+        if let Some((packet_us, start, _)) = self.audio {
+            let key_us = i64::from(self.next) * self.frame_us;
+            self.audio_next = (key_us - start).max(0) / packet_us.max(1);
+        }
+        Ok(())
+    }
+}
+
+pub struct FakeDecoder {
+    out: VecDeque<i64>,
+    eof: bool,
+    n: u64,
+    bad: Vec<i64>,
+    bad_end: bool,
+}
+
+struct FakeFrame {
+    desc: PrimeDesc,
+}
+
+impl PrimeFrame for FakeFrame {
+    fn desc(&self) -> &PrimeDesc {
+        &self.desc
+    }
+}
+
+impl VideoDecoder for FakeDecoder {
+    type Packet = FakePacket;
+    fn send(&mut self, pkt: Option<&FakePacket>) -> Result<bool, MediaError> {
+        match pkt {
+            None if self.bad_end => {
+                return Err(MediaError::new("invalid data found when processing input"));
+            }
+            None => self.eof = true,
+            Some(_) if self.out.len() >= 2 => return Ok(false),
+            Some(p) if self.bad.contains(&p.pts_us) => {
+                return Err(MediaError::new("invalid data found when processing input"));
+            }
+            Some(p) => self.out.push_back(p.pts_us),
+        }
+        Ok(true)
+    }
+    fn receive(&mut self) -> Result<Received, MediaError> {
+        let Some(pts) = self.out.pop_front() else {
+            return Ok(if self.eof {
+                Received::Eof
+            } else {
+                Received::Again
+            });
+        };
+        self.n += 1;
+        let col = formats::sand128_col_height(1088);
+        Ok(Received::Frame(Decoded {
+            frame: Box::new(FakeFrame {
+                desc: PrimeDesc {
+                    objects: vec![PrimeObject {
+                        fd: 100 + (self.n % 8) as i32,
+                        size: 1920 * 1088 * 3 / 2,
+                        modifier: col,
+                    }],
+                    format: formats::NV12,
+                    planes: vec![
+                        PrimePlane {
+                            object: 0,
+                            offset: 0,
+                            pitch: 1920,
+                        },
+                        PrimePlane {
+                            object: 0,
+                            offset: 1088 * 128,
+                            pitch: 1920,
+                        },
+                    ],
+                    width: 1920,
+                    height: 1080,
+                    crop_left: 0,
+                    crop_top: 0,
+                    sar: (1, 1),
+                    encoding: ColorEncoding::Bt709,
+                    range: ColorRange::Limited,
+                },
+            }),
+            pts_us: Some(pts),
+            corrupt: false,
+            mastering: None,
+            light: None,
+        }))
+    }
+    fn flush(&mut self) {
+        self.out.clear();
+        self.eof = false;
+    }
+    fn describe(&self) -> String {
+        "fake decoder".into()
+    }
+}
+
+impl Backend for FakeBackend {
+    type Packet = FakePacket;
+    type Params = ();
+    type Demuxer = FakeDemuxer;
+    type Decoder = FakeDecoder;
+    type Sink = FakeSink;
+
+    fn open(&self, path: &Path) -> Result<FakeDemuxer, MediaError> {
+        if path.extension().is_some_and(|e| e == "broken") {
+            return Err(MediaError::new("invalid data found when processing input"));
+        }
+        let frame_us = self.rate.frame_us();
+        Ok(FakeDemuxer {
+            info: MediaInfo {
+                format: "fake".into(),
+                start_us: 0,
+                duration_us: i64::from(self.frames) * frame_us,
+                video: Some(VideoStream {
+                    index: 0,
+                    codec: "hevc".into(),
+                    hevc: true,
+                    width: 1920,
+                    height: 1080,
+                    rate: self.rate,
+                    bit_depth: 8,
+                    dynamic: self.dynamic,
+                    mastering: None,
+                    light: None,
+                    dovi: None,
+                    sar: (1, 1),
+                }),
+                audio: self
+                    .audio
+                    .iter()
+                    .map(|a| AudioStream {
+                        index: 1,
+                        name: a.codec.name().to_lowercase(),
+                        codec: Some(a.codec),
+                        rate: a.rate,
+                        channels: if a.codec == Codec::Ac3 { 6 } else { 8 },
+                        atmos: false,
+                        default: true,
+                    })
+                    .collect(),
+            },
+            next: 0,
+            frames: self.frames,
+            frame_us,
+            gop: self.gop.max(1),
+            audio: self.audio.as_ref().map(|a| {
+                let end = a.end_us.unwrap_or(i64::from(self.frames) * frame_us);
+                (a.packet_us.max(1), a.start_us, end)
+            }),
+            audio_gap: self.audio.as_ref().and_then(|a| a.gap_us),
+            audio_late: self.audio.as_ref().and_then(|a| a.late),
+            late_until: None,
+            audio_next: 0,
+            audio_on: false,
+        })
+    }
+
+    fn decoder(&self, _params: &(), _settings: &Settings) -> Result<FakeDecoder, MediaError> {
+        self.decoders.fetch_add(1, Ordering::Relaxed);
+        let frame_us = self.rate.frame_us();
+        Ok(FakeDecoder {
+            out: VecDeque::new(),
+            eof: false,
+            n: 0,
+            bad: self
+                .bad_frames
+                .iter()
+                .map(|&n| i64::from(n) * frame_us)
+                .collect(),
+            bad_end: self.bad_end,
+        })
+    }
+
+    fn sink(
+        &self,
+        _params: &(),
+        wire: &WireFormat,
+        _settings: &Settings,
+    ) -> Result<FakeSink, MediaError> {
+        let Some(audio) = self.audio.clone() else {
+            return Err(MediaError::new("the fake file has no audio"));
+        };
+        if audio.open_fails {
+            return Err(MediaError::new("no such device"));
+        }
+        {
+            let mut p = audio.pcm();
+            p.opens += 1;
+            p.rate = wire.rate;
+            p.buffer_frames = u64::from(wire.rate) / 2;
+            p.state = FakePcmState::Prepared;
+            p.queued = 0;
+            p.run = None;
+        }
+        Ok(FakeSink {
+            audio,
+            wire: *wire,
+            pending: 0,
+            refused: 0,
+        })
+    }
+
+    fn eld(&self, _settings: &Settings) -> Result<Vec<u8>, MediaError> {
+        Err(MediaError::new("no ELD in the fake"))
+    }
+}

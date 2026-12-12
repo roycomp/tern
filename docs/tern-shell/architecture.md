@@ -29,16 +29,22 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
 
 ## Contracts between the two halves
 
-- **Player** (`tern-media`): `Player::new(display)`, then commands `open(path)`, `play`,
-  `pause`, `seek(seconds, relative)`, `stop`; it never blocks the caller. It reports through
-  a `PlayerStatus` value the caller can read at any time and through a channel of events
-  (`Started`, `Ended`, `Failed(reason)`, `ModeChanged`).
+- **Player** (`tern-media`): `tern_media::hw_player(display: Arc<Display>, settings,
+  events: Sender<PlayerEvent>) -> Result<Player, MediaError>` on the Pi (`Player::new` with
+  any `Backend` in tests); `Player` implements `tern_core::status::PlayerControl`: `open(path)`,
+  `play`, `pause`, `seek(seconds, relative)`, `stop`, `status()`. No call blocks the caller.
+  Events (`Started`, `Ended`, `Failed(reason)`, `ModeChanged`) come over the `mpsc` channel
+  given at start (not a pollable fd: the normal mode forwards them into its wake-up pipe on
+  a small thread). The `Display` is shared (`Arc`): the player drives the commits while a
+  file plays (`set_driven`); UI changes ride on its next commit.
 - **`tern_core::status::PlayerStatus`**: state (idle, opening, playing, paused, ended,
-  failed), position and duration; the video (codec, size, frame rate, bit depth, SDR, HDR10
+  failed), the file's name and `opened` (the count of opens, so the UI tells this file's
+  "failed" from the last one's in the same words), position and duration; the video (codec, size, frame rate, bit depth, SDR, HDR10
   or HLG); the display as set (mode with exact refresh rate, HDR on or off, `max bpc`,
   colourspace, output format where the driver tells); the audio (codec, passthrough or not,
-  rate and channels on the wire, Atmos flagged where the stream says so); counters (frames
-  shown, dropped, repeated, late; audio underruns).
+  rate and channels on the wire, HBR, Atmos flagged where the stream says so, a note on why
+  it isn't passed through); counters (frames shown, dropped and of those in jumps, repeated,
+  late, corrupt; audio underruns); the A/V offset at the last shown frame.
 - **UI surface** (`tern-display`): `Display::ui_surface()` gives the UI a buffer to draw
   (ARGB8888, premultiplied alpha, with its size and stride) and `Display::submit_ui()` shows
   it on the UI plane with the next commit; `Display::ui_transfer()` says whether the output
@@ -49,6 +55,185 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   stop, fast forward, rewind, and what the remote sends beyond that) and state (pressed,
   repeated, released); from CEC also `TvStandby`, `TvOn`, `SourceSelected`, `SourceLost`.
   A pollable fd, so the main loop waits on input and player events together.
+
+## media-dev's crates
+
+- `tern-core` (media-dev's modules): `mode` (exact refresh from clock/htotal/vtotal; the
+  mode for a frame rate; `fit_rect`), `hdr` (`HDR_OUTPUT_METADATA` blob), `sync` (the
+  playback clock, the scheduler, `FlipTracker`), `iec61937` (wire formats, burst checks,
+  ELD), `edid` (the sink's HDR, deep colour and audio blocks), `settings` (below), `status`.
+- `tern-display`: `device` (the `Device` trait, topology and frame types), `display` (the
+  `Display`: one commit path for both planes, modesets, the decoder buffers' framebuffers
+  (`ImportedFrames`, one per dma-buf, keyed by inode), the UI surface; every request with
+  an event carries a tag, so a late event of a request given up on completes nothing),
+  `formats` (fourccs, SAND modifiers, `IN_FORMATS`), `fake` (a Pi 5-shaped fake device whose
+  clock jumps from event to event, or follows the system clock for tests with audio; it can
+  refuse commits with `EBUSY` or `EINVAL`); binding modules `sys` (poll, mmap, fstat, clock)
+  and `drm` (libdrm, Pi only), checked by `csrc/drm_layout.c`.
+- `tern-media`: `backend` (traits: `Demuxer`, `VideoDecoder`, `AudioSink`, `Backend`),
+  `player` (the threads below), `choose` (audio stream and HDR decisions), `queue`
+  (bounded queue with timeouts), `fake` (a backend without devices: numbered HEVC frames,
+  damaged packets on demand, and optionally a bitstream audio stream with gaps or late
+  packets, played by a sink into a virtual PCM that runs dry like ALSA's), `hw` (the Pi's
+  backend); binding modules `ff` (FFmpeg) and `alsa` (alsa-lib), Pi only.
+- Bindings: FFmpeg's structs are touched only in `tern-media/csrc/ffshim.c`, compiled by
+  build.rs with the target's compiler against the sysroot's headers (no Rust declaration of
+  an FFmpeg struct exists); libdrm and alsa-lib are declared by hand, their layouts, values
+  and (libdrm) prototypes checked by `_Static_assert`s and typed pointers compiled the same
+  way. Both build scripts rerun when a header the C file included changes (the compiler's
+  `-MD` list), or `TERN_SYSROOT`, `CC` or `CFLAGS`. `cfg(tern_hw)` (aarch64 Linux, or
+  `TERN_HW=1`) builds them; the host builds the logic and the fakes.
+- The binary: `--play <file>` and `--probe` (`tern-shell/src/play.rs`); with no argument it
+  runs the normal mode (`shell-dev`'s).
+
+## shell-dev's crates
+
+- `tern-core` (shell-dev's modules): `key` (the keys, remote first) and `event` (keys with
+  pressed, repeated and released; the TV's `TvStandby`, `TvOn`, `SourceSelected`,
+  `SourceLost`).
+- `tern-input`: keyboards and the TV's remote as one pollable source. `Input::open
+  (InputConfig)` opens every evdev keyboard (picked by capabilities; non-blocking, grabbed)
+  and the CEC adapter whose `CEC_ADAP_G_CAPS` name is HDMI0's (`vc4-hdmi-0`), and watches
+  `/dev` and `/dev/input` with inotify for devices coming and going. `Input` is `AsFd` (one
+  epoll fd); `next_event()` never blocks. CEC: initiator and exclusive follower (the kernel
+  answers the core messages), a Recording device's logical address with OSD name "Tern"
+  (settings `TERN_CEC_DEVICE_TYPE`, `TERN_CEC_ADAPTER`, `TERN_CEC_VERSION`), remote keys
+  decoded by the program (`CONFIG_MEDIA_CEC_RC` is off). It follows the TV: it answers what
+  it is asked (power status, deck status, menu status, Active Source on Set Stream Path to
+  its address, Feature Abort for the rest) and never sends Image/Text View On or an
+  unprompted Active Source. `set_player_state` feeds Deck Status. The policy
+  (`cec::follower`) and the decoders are pure and tested with message bytes; `sys` is the
+  crate's binding module. The claim stays on the adapter after the program ends
+  (`tern-sleep`'s wake reads it); a keyboard's grab ends with its descriptor.
+- `tern-ui`: the barebones UI, drawn by the CPU, depending only on `tern-core`. Model
+  (`App`: the pages Files and Playback, focus, keys to `Command`s for the player and the
+  lister), view (`View`: a frame's content, compared to redraw only on change; the overlay
+  samples the status once a second), drawing (`Canvas` over an ARGB8888 premultiplied buffer
+  of any size and stride; grey only, mapped by `Transfer` so white sits at 203 cd/m² on PQ
+  and 75 % on HLG; a public-domain 8×18 bitmap font at ×2 for 1080p, ×4 for 2160p).
+  `media::Lister` lists folders on a thread each, with a 10 s deadline ("Not available"
+  after it), at most 4 at once. Tested without a display: navigation as a state machine,
+  formatting, both pages at 1080p and 2160p against small reference images
+  (`examples/render_screens.rs` writes them as PNG to `.work/tern-ui/`).
+- The binary's normal mode (`tern-shell` with no argument): `shell` (the main loop),
+  `screen` (the screen thread), `wake` (the loop's wake-up pipe), `panic_guard`; `signals`
+  is the binary's binding module (signalfd, sigtimedwait).
+
+## The normal mode
+
+One main loop on the program's first thread (`shell::Shell::run`). It polls three
+descriptors with a deadline:
+
+- `Input`'s epoll fd (keyboards, CEC, hot-plug, key-release timers);
+- a signalfd for SIGTERM and SIGINT (blocked in every thread from the start);
+- a wake-up pipe: other threads put news on one bounded channel (32), then write a byte: the
+  screen thread (display open, player made), the player events' forwarder, a finished
+  listing;
+- the deadline: the overlay's 5 s timeout and once-a-second clock, a listing's deadline,
+  a look at the player's state every 50 ms for 1 s after each command (the player sends no
+  event for pause, play or stop), 250 ms while the player hasn't taken a new file yet.
+
+Each pass takes the news, the input events (to `App::handle_event`; commands to the player,
+folders to the lister), the finished listings, the player's status (to `App::update`, and
+its state to `Input::set_player_state` for Deck Status), builds the `View` and hands it to
+the screen thread if it changed. Nothing in a pass waits: player commands go on the
+player's queue (`try_send`), listings run on their own threads, and the loop never calls the
+display (its lock is held through the player's modesets). A still list wakes nothing.
+
+| Thread | Does | Waits on |
+|---|---|---|
+| main | the loop above; CEC answers (in `Input`) | poll: input, signalfd, wake pipe, deadline |
+| `screen` | opens the display (retries: 1, 2, 3, 5, 10, then every 30 s; at once on a key or the TV coming on, at most once a second), makes the player, then draws: `ui_transfer`, `ui_surface` (none free: again in 20 ms), draw into a `Shadow`, copy, `submit_ui`; an empty view is `hide_ui` | a mailbox holding only the latest view (and redraw, retry, quit) |
+| `player-events` | forwards each `PlayerEvent` as news plus a wake-up; ends with the player | the player's `mpsc` channel |
+| `tern-ui-lister` (one per listing) | `list_dir` (`d_type`, a `stat` only for links) | the file system |
+| player threads | as below | |
+
+Behaviour: the list redrawn only when it changes; during playback the UI plane is off unless
+a key was pressed in the last 5 s or playback is paused (pausing opens the overlay, which
+stays until Back; milestone 0 has no pause screen); the overlay is redrawn once a second,
+drawn through `ui_transfer` (PQ or HLG over HDR video). Every player state change also
+redraws (the curve may have changed; a UI change the stopped presenter didn't commit goes
+out). The end of a file, a stop or a failure returns to the list at the same entry; a
+failure says "Could not play <name>: <reason>" over it. The TV's Standby pauses.
+
+Start-up and failure: the display is opened on the screen thread and retried while it can't
+be (no TV, HDMI not up), each attempt logged; the program stays up meanwhile, answering CEC,
+so systemd's start limit isn't spent. Until the player exists a stand-in fails each file
+with the reason. SIGTERM: the loop ends, the player is dropped (its teardown puts the
+display back in the UI mode in SDR), the screen thread and the forwarder are joined, the
+display is closed (SDR again if anything differs), finished listings joined (one stuck on a
+dead share is left to the process's end), the input closed (grabs released); exit 0. A
+panic aborts (release profile): the hook prints the message, then asks the display for SDR
+on a helper thread for at most 1.5 s (`panic_guard`); the kernel closes the descriptors
+(grabs and DRM master released), and systemd restarts the program 2 s later, whose display
+takes over in SDR.
+
+## Threads (one file)
+
+| Thread | Does | Waits on |
+|---|---|---|
+| `player` | commands, open (first frame, modeset, settle), seek, pause, end | commands (50 ms steps) |
+| `demux` | `av_read_frame`, routes packets (drops the audio's when no sink reads them), seeks | room in the packet queues (96 video, 4096 audio; 512 in tests) |
+| `decode` | HEVC to DRM PRIME frames; reopens (or flushes) on a seek | packets; room in the frame queue (`TERN_FRAME_QUEUE`) |
+| `audio` | `spdif` muxer to ALSA, the clock from `snd_pcm_status` | the PCM (`snd_pcm_wait`, at most a period) |
+| `present` | one non-blocking commit per refresh, the frame the clock asks for | DRM flip and vblank events |
+
+Every queue item carries a generation; a seek starts a new one and each thread drops older
+items. While a seek primes, the audio thread drops the packets before the target, so the
+demuxer can read on to the video it needs.
+
+What a thread survives (each logged with its reason): the decoder skips a packet it refuses
+(counted in `decode_errors`; 30 in a row fail the file); the presenter keeps a frame the
+display can't take this refresh (a flip still pending, or `EBUSY`) for the next one (counted
+`late`), gives up on an event after a second, and fails the file only after 50 display
+errors in a row or 3 s without any event. The audio is the clock while it plays; when it
+can't be (no packet or no data for 1 s, a gap over 2 s, a resume after a pause that dropped
+the buffer, the sink failing) the video goes on by the system clock from where it is and the
+audio joins it at its next packet with silence before it. Shorter gaps in the audio's
+timestamps (over 100 ms) are filled with silence. After an underrun the PCM is prepared and
+started again only once data is in it. A failed sink turns the audio off for the file (the
+demuxer drops its packets); a sink that can't open plays the file silent. Frames held: the frame queue, the one on screen and the one in a pending commit,
+which is what `TERN_EXTRA_HW_FRAMES` (queue + 2) adds to the decoder's fixed pool.
+Teardown: stop flag, queues closed and frames released, threads joined (present, audio,
+decode, demux), then the screen back to the UI mode in SDR (the PCM is closed before that
+modeset).
+
+## Settings for the Pi tests
+
+Read once at start from the environment (`tern_core::settings`); bad values are logged and
+the default kept. `tern-shell --probe` and `--play` log them all.
+
+| Variable | Default | What it changes |
+|---|---|---|
+| `TERN_DRM_DEVICE` | scan for vc4 | the DRM card |
+| `TERN_CONNECTOR` | `HDMI-A-1` | the connector (HDMI0) |
+| `TERN_VIDEO_PLANE` | `primary` | `overlay` puts the video on an overlay below the UI |
+| `TERN_UI_SIZE` | `1920x1080` | the UI buffers' size (scaled by the plane) |
+| `TERN_MODE_SWITCH` | `1` | `0` keeps the UI mode for every file |
+| `TERN_MODE_MAX_MULTIPLE` | `4` | the highest refresh multiple of the frame rate accepted |
+| `TERN_MODE_OTHER_SIZE` | `1` | a mode of another size may be taken for an exact rate |
+| `TERN_MODE_TOLERANCE_PPM` | `500` | how close a refresh must be (23.976 and 24 differ by 1000) |
+| `TERN_SETTLE_MS` | `2000` | wait after a modeset before the clock starts |
+| `TERN_HDR` | `auto` | `force` ignores the EDID, `off` keeps SDR |
+| `TERN_HDR_COLORSPACE` / `TERN_SDR_COLORSPACE` | `BT2020_RGB` / `Default` | the connector's `Colorspace` |
+| `TERN_HDR_MAX_BPC` / `TERN_SDR_MAX_BPC` | `12` / `8` | `max bpc` (HDR, or video above 8 bits / SDR) |
+| `TERN_DECODE_THREADS` | `3` | the decoder's `thread_count` (brief: 1 against 3) |
+| `TERN_FRAME_QUEUE` | `4` | decoded frames queued for the presenter |
+| `TERN_EXTRA_HW_FRAMES` | queue + 2 | `extra_hw_frames` (fixed pool) |
+| `TERN_HW_DEVICE` | none | the DRM node for FFmpeg's hw device context |
+| `TERN_SEEK` | `reopen` | `flush` tries `avcodec_flush_buffers` instead |
+| `TERN_SHOW_CORRUPT` | `1` | `0` drops frames the decoder flags corrupt |
+| `TERN_ALSA_DEVICE` | `hdmi:CARD=vc4hdmi0,DEV=0` | the PCM (channel status appended) |
+| `TERN_ALSA_CARD` | `vc4hdmi0` | the card the ELD is read from |
+| `TERN_AUDIO_BUFFER_MS` / `TERN_AUDIO_PERIODS` | `160` / `4` | the PCM buffer |
+| `TERN_PASSTHROUGH` | `ac3,eac3,truehd` | codecs passed through (`dts`, `dtshd` also known) |
+| `TERN_ELD_CHECK` | `1` | `0` sends a codec the ELD doesn't list |
+| `TERN_AUDIO_PAUSE` | `auto` | `drop` always drops on pause instead of `snd_pcm_pause` |
+| `TERN_AUDIO_OFFSET_MS` | `0` | positive shows the video later (a receiver's audio delay) |
+| `TERN_SYNC_WINDOW` / `TERN_SYNC_THRESHOLD_PCT` | `30` / `50` | the scheduler's averaging and correction threshold |
+| `TERN_IDLE_VBLANK` | `sequence` | `recommit` re-commits the frame instead of `CRTC_QUEUE_SEQUENCE` |
+| `TERN_FFMPEG_LOG` | `warning` | FFmpeg's log level |
+| `TERN_TRACE_FRAMES` | `0` | `1` logs every frame and commit |
 
 ## Rules
 

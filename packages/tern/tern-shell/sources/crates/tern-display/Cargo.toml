@@ -1,0 +1,12 @@
+[package]
+name = "tern-display"
+description = "The DRM device, planes, modes, HDR properties and the one atomic-commit path."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+tern-core = { path = "../tern-core" }
+libc.workspace = true

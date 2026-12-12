@@ -1,0 +1,464 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+// Build glue for src/ff.rs, compiled by build.rs with the target's compiler against the
+// sysroot's FFmpeg and ALSA headers (the Pi's rpi-ffmpeg; no Rust declaration of an FFmpeg
+// struct exists, so none can drift from the real layout between FFmpeg versions).
+//
+// - Accessors: FFmpeg's structs are read and written here only, into the small fixed-width
+//   structs below, which src/ff.rs mirrors and checks by size at start (tern_ff_sizes).
+// - Constants: enum values that change between FFmpeg versions (pixel formats, codec ids).
+// - get_format: the decoder's callback, picking AV_PIX_FMT_DRM_PRIME.
+// - _Static_asserts on the ALSA values src/alsa.rs declares by hand (a stable ABI).
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/dovi_meta.h>
+#include <libavutil/hwcontext.h>
+#include <libavutil/hwcontext_drm.h>
+#include <libavutil/log.h>
+#include <libavutil/mastering_display_metadata.h>
+#include <libavutil/pixdesc.h>
+
+#include <alsa/asoundlib.h>
+
+#define SAME(a, b) _Static_assert((a) == (b), #a " is not " #b)
+
+// --- ALSA (src/alsa.rs) ---
+SAME(SND_PCM_STREAM_PLAYBACK, 0);
+SAME(SND_PCM_ACCESS_RW_INTERLEAVED, 3);
+SAME(SND_PCM_FORMAT_S16_LE, 2);
+SAME(SND_PCM_NONBLOCK, 1);
+SAME(SND_PCM_TSTAMP_ENABLE, 1);
+SAME(SND_PCM_TSTAMP_TYPE_MONOTONIC, 1);
+SAME(SND_CTL_ELEM_IFACE_PCM, 3);
+SAME(SND_CTL_ELEM_IFACE_MIXER, 2);
+SAME(SND_PCM_STATE_PREPARED, 2);
+SAME(SND_PCM_STATE_RUNNING, 3);
+SAME(SND_PCM_STATE_XRUN, 4);
+SAME(SND_PCM_STATE_PAUSED, 6);
+SAME(SND_PCM_STATE_SUSPENDED, 7);
+SAME(SND_PCM_STATE_DISCONNECTED, 8);
+SAME(sizeof(snd_pcm_uframes_t), 8);
+SAME(sizeof(snd_pcm_sframes_t), 8);
+SAME(sizeof(snd_htimestamp_t), 16);
+SAME(sizeof(snd_aes_iec958_t), 176);
+
+// --- the structs src/ff.rs mirrors ---
+
+struct tern_ff_consts {
+    int64_t nopts;
+    int averror_eof, averror_eagain;
+    int pix_drm_prime, pix_none;
+    int codec_hevc, codec_ac3, codec_eac3, codec_truehd, codec_mlp, codec_dts;
+    int media_video, media_audio;
+    int hwdevice_drm;
+    int trc_pq, trc_hlg;
+    int spc_bt709, spc_bt2020_ncl, spc_bt2020_cl, spc_bt470bg, spc_smpte170m;
+    int range_jpeg;
+    int frame_flag_corrupt, frame_flag_key;
+    int pkt_flag_key;
+    int seek_backward;
+    int profile_dts_hd_hra, profile_dts_hd_ma, profile_dts_hd_ma_x, profile_dts_hd_ma_x_imax;
+    int profile_eac3_atmos, profile_truehd_atmos;
+    int disposition_default;
+    int discard_all, discard_default;
+    int log_quiet, log_error, log_warning, log_info, log_verbose, log_debug;
+};
+
+struct tern_ff_stream {
+    int64_t start_time, duration, bit_rate;
+    int index, tb_num, tb_den, avg_num, avg_den, guess_num, guess_den, disposition;
+    int codec_type, codec_id, width, height, format, bits_per_raw_sample, profile;
+    int sample_rate, channels;
+    int color_range, color_primaries, color_trc, color_space, sar_num, sar_den;
+};
+
+struct tern_ff_mastering {
+    int prim[3][2][2]; // R, G, B; x, y; num, den
+    int white[2][2];
+    int min_lum[2], max_lum[2];
+    int has_primaries, has_luminance;
+};
+
+struct tern_ff_packet {
+    int64_t pts, dts, duration;
+    int stream_index, flags, size, pad;
+};
+
+struct tern_ff_frame {
+    int64_t pts, best_effort, duration;
+    uint64_t crop_left, crop_top, crop_right, crop_bottom;
+    int format, width, height, flags, color_range, color_primaries, color_trc, colorspace;
+    int sar_num, sar_den, pict_type, pad;
+};
+
+struct tern_ff_drm {
+    uint64_t size[4], modifier[4];
+    int64_t plane_offset[4], plane_pitch[4];
+    int nb_objects, fd[4], nb_layers;
+    uint32_t format;
+    int nb_planes, plane_object[4];
+};
+
+enum { SIZE_CONSTS, SIZE_STREAM, SIZE_MASTERING, SIZE_PACKET, SIZE_FRAME, SIZE_DRM };
+
+size_t tern_ff_sizeof(int which)
+{
+    switch (which) {
+    case SIZE_CONSTS: return sizeof(struct tern_ff_consts);
+    case SIZE_STREAM: return sizeof(struct tern_ff_stream);
+    case SIZE_MASTERING: return sizeof(struct tern_ff_mastering);
+    case SIZE_PACKET: return sizeof(struct tern_ff_packet);
+    case SIZE_FRAME: return sizeof(struct tern_ff_frame);
+    case SIZE_DRM: return sizeof(struct tern_ff_drm);
+    }
+    return 0;
+}
+
+void tern_ff_consts(struct tern_ff_consts *c)
+{
+    c->nopts = AV_NOPTS_VALUE;
+    c->averror_eof = AVERROR_EOF;
+    c->averror_eagain = AVERROR(EAGAIN);
+    c->pix_drm_prime = AV_PIX_FMT_DRM_PRIME;
+    c->pix_none = AV_PIX_FMT_NONE;
+    c->codec_hevc = AV_CODEC_ID_HEVC;
+    c->codec_ac3 = AV_CODEC_ID_AC3;
+    c->codec_eac3 = AV_CODEC_ID_EAC3;
+    c->codec_truehd = AV_CODEC_ID_TRUEHD;
+    c->codec_mlp = AV_CODEC_ID_MLP;
+    c->codec_dts = AV_CODEC_ID_DTS;
+    c->media_video = AVMEDIA_TYPE_VIDEO;
+    c->media_audio = AVMEDIA_TYPE_AUDIO;
+    c->hwdevice_drm = AV_HWDEVICE_TYPE_DRM;
+    c->trc_pq = AVCOL_TRC_SMPTE2084;
+    c->trc_hlg = AVCOL_TRC_ARIB_STD_B67;
+    c->spc_bt709 = AVCOL_SPC_BT709;
+    c->spc_bt2020_ncl = AVCOL_SPC_BT2020_NCL;
+    c->spc_bt2020_cl = AVCOL_SPC_BT2020_CL;
+    c->spc_bt470bg = AVCOL_SPC_BT470BG;
+    c->spc_smpte170m = AVCOL_SPC_SMPTE170M;
+    c->range_jpeg = AVCOL_RANGE_JPEG;
+    c->frame_flag_corrupt = AV_FRAME_FLAG_CORRUPT;
+    c->frame_flag_key = AV_FRAME_FLAG_KEY;
+    c->pkt_flag_key = AV_PKT_FLAG_KEY;
+    c->seek_backward = AVSEEK_FLAG_BACKWARD;
+    c->profile_dts_hd_hra = AV_PROFILE_DTS_HD_HRA;
+    c->profile_dts_hd_ma = AV_PROFILE_DTS_HD_MA;
+    c->profile_dts_hd_ma_x = AV_PROFILE_DTS_HD_MA_X;
+    c->profile_dts_hd_ma_x_imax = AV_PROFILE_DTS_HD_MA_X_IMAX;
+    c->profile_eac3_atmos = AV_PROFILE_EAC3_DDP_ATMOS;
+    c->profile_truehd_atmos = AV_PROFILE_TRUEHD_ATMOS;
+    c->disposition_default = AV_DISPOSITION_DEFAULT;
+    c->discard_all = AVDISCARD_ALL;
+    c->discard_default = AVDISCARD_DEFAULT;
+    c->log_quiet = AV_LOG_QUIET;
+    c->log_error = AV_LOG_ERROR;
+    c->log_warning = AV_LOG_WARNING;
+    c->log_info = AV_LOG_INFO;
+    c->log_verbose = AV_LOG_VERBOSE;
+    c->log_debug = AV_LOG_DEBUG;
+}
+
+// --- format context ---
+
+int tern_ff_fmt_nb_streams(const AVFormatContext *s) { return (int)s->nb_streams; }
+int64_t tern_ff_fmt_duration(const AVFormatContext *s) { return s->duration; }
+int64_t tern_ff_fmt_start_time(const AVFormatContext *s) { return s->start_time; }
+const char *tern_ff_fmt_name(const AVFormatContext *s) { return s->iformat ? s->iformat->name : ""; }
+void tern_ff_fmt_set_pb(AVFormatContext *s, AVIOContext *pb) { s->pb = pb; }
+
+AVCodecParameters *tern_ff_stream_codecpar(AVFormatContext *s, int i)
+{
+    if (i < 0 || (unsigned)i >= s->nb_streams)
+        return NULL;
+    return s->streams[i]->codecpar;
+}
+
+int tern_ff_stream_info(AVFormatContext *s, int i, struct tern_ff_stream *o)
+{
+    if (i < 0 || (unsigned)i >= s->nb_streams)
+        return -1;
+    AVStream *st = s->streams[i];
+    AVCodecParameters *p = st->codecpar;
+    AVRational g = av_guess_frame_rate(s, st, NULL);
+    memset(o, 0, sizeof(*o));
+    o->start_time = st->start_time;
+    o->duration = st->duration;
+    o->bit_rate = p->bit_rate;
+    o->index = st->index;
+    o->tb_num = st->time_base.num;
+    o->tb_den = st->time_base.den;
+    o->avg_num = st->avg_frame_rate.num;
+    o->avg_den = st->avg_frame_rate.den;
+    o->guess_num = g.num;
+    o->guess_den = g.den;
+    o->disposition = st->disposition;
+    o->codec_type = p->codec_type;
+    o->codec_id = p->codec_id;
+    o->width = p->width;
+    o->height = p->height;
+    o->format = p->format;
+    o->bits_per_raw_sample = p->bits_per_raw_sample;
+    o->profile = p->profile;
+    o->sample_rate = p->sample_rate;
+    o->channels = p->ch_layout.nb_channels;
+    o->color_range = p->color_range;
+    o->color_primaries = p->color_primaries;
+    o->color_trc = p->color_trc;
+    o->color_space = p->color_space;
+    o->sar_num = p->sample_aspect_ratio.num;
+    o->sar_den = p->sample_aspect_ratio.den;
+    return 0;
+}
+
+void tern_ff_stream_set_discard(AVFormatContext *s, int i, int discard)
+{
+    if (i >= 0 && (unsigned)i < s->nb_streams)
+        s->streams[i]->discard = discard;
+}
+
+static void mastering_out(const AVMasteringDisplayMetadata *m, struct tern_ff_mastering *o)
+{
+    memset(o, 0, sizeof(*o));
+    for (int c = 0; c < 3; c++)
+        for (int xy = 0; xy < 2; xy++) {
+            o->prim[c][xy][0] = m->display_primaries[c][xy].num;
+            o->prim[c][xy][1] = m->display_primaries[c][xy].den;
+        }
+    for (int xy = 0; xy < 2; xy++) {
+        o->white[xy][0] = m->white_point[xy].num;
+        o->white[xy][1] = m->white_point[xy].den;
+    }
+    o->min_lum[0] = m->min_luminance.num;
+    o->min_lum[1] = m->min_luminance.den;
+    o->max_lum[0] = m->max_luminance.num;
+    o->max_lum[1] = m->max_luminance.den;
+    o->has_primaries = m->has_primaries;
+    o->has_luminance = m->has_luminance;
+}
+
+// The container's side data (Matroska, MP4): known before the first frame.
+int tern_ff_par_mastering(const AVCodecParameters *p, struct tern_ff_mastering *o)
+{
+    const AVPacketSideData *sd = av_packet_side_data_get(p->coded_side_data, p->nb_coded_side_data,
+                                                         AV_PKT_DATA_MASTERING_DISPLAY_METADATA);
+    if (!sd || sd->size < sizeof(AVMasteringDisplayMetadata))
+        return 0;
+    mastering_out((const AVMasteringDisplayMetadata *)sd->data, o);
+    return 1;
+}
+
+int tern_ff_par_cll(const AVCodecParameters *p, unsigned *max_cll, unsigned *max_fall)
+{
+    const AVPacketSideData *sd = av_packet_side_data_get(p->coded_side_data, p->nb_coded_side_data,
+                                                         AV_PKT_DATA_CONTENT_LIGHT_LEVEL);
+    if (!sd || sd->size < sizeof(AVContentLightMetadata))
+        return 0;
+    const AVContentLightMetadata *l = (const AVContentLightMetadata *)sd->data;
+    *max_cll = l->MaxCLL;
+    *max_fall = l->MaxFALL;
+    return 1;
+}
+
+// Dolby Vision configuration: profile * 100 + base-layer compatibility id, or -1.
+int tern_ff_par_dovi(const AVCodecParameters *p)
+{
+    const AVPacketSideData *sd = av_packet_side_data_get(p->coded_side_data, p->nb_coded_side_data,
+                                                         AV_PKT_DATA_DOVI_CONF);
+    if (!sd || sd->size < sizeof(AVDOVIDecoderConfigurationRecord))
+        return -1;
+    const AVDOVIDecoderConfigurationRecord *d = (const AVDOVIDecoderConfigurationRecord *)sd->data;
+    return d->dv_profile * 100 + d->dv_bl_signal_compatibility_id;
+}
+
+// The frame's side data (SEI): when the container has none.
+int tern_ff_frame_mastering(const AVFrame *f, struct tern_ff_mastering *o)
+{
+    const AVFrameSideData *sd = av_frame_get_side_data(f, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
+    if (!sd || sd->size < sizeof(AVMasteringDisplayMetadata))
+        return 0;
+    mastering_out((const AVMasteringDisplayMetadata *)sd->data, o);
+    return 1;
+}
+
+int tern_ff_frame_cll(const AVFrame *f, unsigned *max_cll, unsigned *max_fall)
+{
+    const AVFrameSideData *sd = av_frame_get_side_data(f, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
+    if (!sd || sd->size < sizeof(AVContentLightMetadata))
+        return 0;
+    const AVContentLightMetadata *l = (const AVContentLightMetadata *)sd->data;
+    *max_cll = l->MaxCLL;
+    *max_fall = l->MaxFALL;
+    return 1;
+}
+
+// --- packets ---
+
+void tern_ff_packet_info(const AVPacket *p, struct tern_ff_packet *o)
+{
+    o->pts = p->pts;
+    o->dts = p->dts;
+    o->duration = p->duration;
+    o->stream_index = p->stream_index;
+    o->flags = p->flags;
+    o->size = p->size;
+    o->pad = 0;
+}
+
+void tern_ff_packet_set_stream(AVPacket *p, int stream_index) { p->stream_index = stream_index; }
+
+// --- frames ---
+
+void tern_ff_frame_info(const AVFrame *f, struct tern_ff_frame *o)
+{
+    memset(o, 0, sizeof(*o));
+    o->pts = f->pts;
+    o->best_effort = f->best_effort_timestamp;
+    o->duration = f->duration;
+    o->crop_left = f->crop_left;
+    o->crop_top = f->crop_top;
+    o->crop_right = f->crop_right;
+    o->crop_bottom = f->crop_bottom;
+    o->format = f->format;
+    o->width = f->width;
+    o->height = f->height;
+    o->flags = f->flags;
+    o->color_range = f->color_range;
+    o->color_primaries = f->color_primaries;
+    o->color_trc = f->color_trc;
+    o->colorspace = f->colorspace;
+    o->sar_num = f->sample_aspect_ratio.num;
+    o->sar_den = f->sample_aspect_ratio.den;
+    o->pict_type = f->pict_type;
+}
+
+// The DRM PRIME descriptor of a hardware frame (data[0]), layer 0. -1 when the frame is not
+// DRM PRIME or the descriptor is out of range.
+int tern_ff_frame_drm(const AVFrame *f, struct tern_ff_drm *o)
+{
+    memset(o, 0, sizeof(*o));
+    if (f->format != AV_PIX_FMT_DRM_PRIME || !f->data[0])
+        return -1;
+    const AVDRMFrameDescriptor *d = (const AVDRMFrameDescriptor *)f->data[0];
+    if (d->nb_objects < 1 || d->nb_objects > 4 || d->nb_layers < 1)
+        return -1;
+    const AVDRMLayerDescriptor *l = &d->layers[0];
+    if (l->nb_planes < 1 || l->nb_planes > 4)
+        return -1;
+    o->nb_objects = d->nb_objects;
+    for (int i = 0; i < d->nb_objects; i++) {
+        o->fd[i] = d->objects[i].fd;
+        o->size[i] = d->objects[i].size;
+        o->modifier[i] = d->objects[i].format_modifier;
+    }
+    o->nb_layers = d->nb_layers;
+    o->format = l->format;
+    o->nb_planes = l->nb_planes;
+    for (int i = 0; i < l->nb_planes; i++) {
+        if (l->planes[i].object_index < 0 || l->planes[i].object_index >= d->nb_objects)
+            return -1;
+        o->plane_object[i] = l->planes[i].object_index;
+        o->plane_offset[i] = l->planes[i].offset;
+        o->plane_pitch[i] = l->planes[i].pitch;
+    }
+    return 0;
+}
+
+// --- the decoder ---
+
+// FFmpeg offers the formats it can output; the V4L2 request hwaccel adds DRM_PRIME. Anything
+// else would be software decoding, which milestone 0 doesn't do: NONE fails the decode.
+static enum AVPixelFormat get_drm_prime(AVCodecContext *ctx, const enum AVPixelFormat *fmts)
+{
+    char offered[256] = "";
+    enum AVPixelFormat chosen = AV_PIX_FMT_NONE;
+    for (const enum AVPixelFormat *p = fmts; *p != AV_PIX_FMT_NONE; p++) {
+        const char *name = av_get_pix_fmt_name(*p);
+        size_t used = strlen(offered);
+        if (used + 24 < sizeof(offered))
+            snprintf(offered + used, sizeof(offered) - used, "%s%s", used ? " " : "", name ? name : "?");
+        if (*p == AV_PIX_FMT_DRM_PRIME)
+            chosen = *p;
+    }
+    av_log(ctx, AV_LOG_INFO, "tern: get_format offered [%s], chose %s\n", offered,
+           chosen == AV_PIX_FMT_NONE ? "nothing (no hardware path)" : "drm_prime");
+    return chosen;
+}
+
+int tern_ff_decoder_setup(AVCodecContext *ctx, AVBufferRef *hw, int threads, int extra_hw_frames,
+                          int tb_num, int tb_den)
+{
+    if (hw) {
+        ctx->hw_device_ctx = av_buffer_ref(hw);
+        if (!ctx->hw_device_ctx)
+            return AVERROR(ENOMEM);
+    }
+    ctx->get_format = get_drm_prime;
+    ctx->thread_count = threads;
+    ctx->extra_hw_frames = extra_hw_frames;
+    ctx->pkt_timebase = (AVRational){tb_num, tb_den};
+    return 0;
+}
+
+int tern_ff_decoder_pix_fmt(const AVCodecContext *ctx) { return ctx->pix_fmt; }
+int tern_ff_decoder_sw_pix_fmt(const AVCodecContext *ctx) { return ctx->sw_pix_fmt; }
+void tern_ff_decoder_skip_nonref(AVCodecContext *ctx, int on) { ctx->skip_frame = on ? AVDISCARD_NONREF : AVDISCARD_DEFAULT; }
+
+// Whether the HEVC decoder has a hardware config for DRM device contexts (the V4L2 request
+// hwaccel on the Pi).
+int tern_ff_hevc_drm_hwaccel(void)
+{
+    const AVCodec *c = avcodec_find_decoder(AV_CODEC_ID_HEVC);
+    if (!c)
+        return -1;
+    for (int i = 0;; i++) {
+        const AVCodecHWConfig *h = avcodec_get_hw_config(c, i);
+        if (!h)
+            return 0;
+        if (h->device_type == AV_HWDEVICE_TYPE_DRM && h->pix_fmt == AV_PIX_FMT_DRM_PRIME)
+            return 1;
+    }
+}
+
+// --- the spdif muxer's output ---
+
+AVIOContext *tern_ff_avio_writer(void *opaque, int (*write)(void *, const uint8_t *, int), int size)
+{
+    unsigned char *buf = av_malloc(size);
+    if (!buf)
+        return NULL;
+    AVIOContext *pb = avio_alloc_context(buf, size, 1, opaque, NULL, write, NULL);
+    if (!pb)
+        av_free(buf);
+    return pb;
+}
+
+void tern_ff_avio_free(AVIOContext **pb)
+{
+    if (!pb || !*pb)
+        return;
+    av_freep(&(*pb)->buffer);
+    avio_context_free(pb);
+}
+
+// One audio stream on the muxer with the demuxer's parameters (profile included, which the
+// DTS-HD path reads) and a 1/rate time base.
+int tern_ff_spdif_stream(AVFormatContext *oc, const AVCodecParameters *par)
+{
+    AVStream *st = avformat_new_stream(oc, NULL);
+    if (!st)
+        return AVERROR(ENOMEM);
+    int r = avcodec_parameters_copy(st->codecpar, par);
+    if (r < 0)
+        return r;
+    st->codecpar->codec_tag = 0;
+    st->time_base = (AVRational){1, par->sample_rate > 0 ? par->sample_rate : 48000};
+    return 0;
+}

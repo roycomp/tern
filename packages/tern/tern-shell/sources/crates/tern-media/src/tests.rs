@@ -1,0 +1,657 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The player's threads against the fake backend and the fake display: open, the mode
+//! switch, playing to the end, seeking, pausing, stopping and failing, each ending with the
+//! screen back in the UI mode. Without audio the fake display's clock is virtual (it
+//! advances one refresh per event), so those check the hand-offs and the bookkeeping. With
+//! audio it follows the system clock, because the audio thread sleeps in real time and the
+//! virtual PCM plays by the display's clock.
+
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tern_core::mode::{FrameRate, ModeTiming, TYPE_PREFERRED};
+use tern_core::settings::Settings;
+use tern_core::status::{Dynamic, PlayerControl, PlayerEvent, PlayerState};
+use tern_display::fake::{FakeDevice, FakeState};
+use tern_display::{Display, DisplayConfig};
+
+use crate::Player;
+use crate::fake::{Chunk, FakeAudio, FakeBackend};
+
+fn mode(w: u16, h: u16, clock_khz: u32, htotal: u16, vtotal: u16, preferred: bool) -> ModeTiming {
+    let mut m = ModeTiming {
+        clock_khz,
+        hdisplay: w,
+        hsync_start: w + 8,
+        hsync_end: w + 16,
+        htotal,
+        vdisplay: h,
+        vsync_start: h + 4,
+        vsync_end: h + 9,
+        vtotal,
+        type_: if preferred {
+            TYPE_PREFERRED | 0x40
+        } else {
+            0x40
+        },
+        name: format!("{w}x{h}"),
+        ..Default::default()
+    };
+    m.vrefresh = (m.refresh_millihertz() + 500) / 1000;
+    m
+}
+
+fn modes() -> Vec<ModeTiming> {
+    vec![
+        mode(1920, 1080, 148500, 2200, 1125, true),
+        mode(1920, 1080, 148352, 2200, 1125, false),
+        mode(1920, 1080, 74250, 2750, 1125, false),
+        mode(1920, 1080, 74176, 2750, 1125, false),
+        mode(3840, 2160, 594000, 4400, 2250, false),
+        mode(3840, 2160, 296703, 5500, 2250, false),
+    ]
+}
+
+fn settings() -> Settings {
+    Settings {
+        settle: Duration::ZERO,
+        ..Settings::default()
+    }
+}
+
+fn setup(
+    frames: u32,
+) -> (
+    Player,
+    Arc<Display>,
+    Arc<FakeBackend>,
+    Receiver<PlayerEvent>,
+) {
+    let t = Test::new(frames, false, |_, _| {});
+    (t.p, t.display, t.backend, t.rx)
+}
+
+/// A player on the fake display and backend, with the parts a test looks into.
+struct Test {
+    p: Player,
+    display: Arc<Display>,
+    fake: Arc<Mutex<FakeState>>,
+    backend: Arc<FakeBackend>,
+    rx: Receiver<PlayerEvent>,
+}
+
+type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+impl Test {
+    /// A 23.976 fps file of `frames`; `real_time` runs the display's clock with the system's;
+    /// `edit` changes the backend (its audio gets the display's clock).
+    fn new(frames: u32, real_time: bool, edit: impl FnOnce(&mut FakeBackend, Clock)) -> Self {
+        let s = settings();
+        let (dev, fake) = FakeDevice::pi5(modes(), 0, None);
+        if real_time {
+            fake.lock().unwrap().follow_real_time();
+        }
+        let display = Arc::new(
+            Display::with_device(Box::new(dev), DisplayConfig::from_settings(&s))
+                .expect("the fake display opens"),
+        );
+        let mut backend = FakeBackend::new(frames, FrameRate::new(24000, 1001));
+        let d = display.clone();
+        edit(&mut backend, Arc::new(move || d.now_us()));
+        let backend = Arc::new(backend);
+        let (tx, rx) = mpsc::channel();
+        let p = Player::new(backend.clone(), display.clone(), s, tx).expect("the player starts");
+        Test {
+            p,
+            display,
+            fake,
+            backend,
+            rx,
+        }
+    }
+
+    /// With audio from `make`, on a real-time clock.
+    fn with_audio(frames: u32, gop: u32, make: impl FnOnce(Clock) -> FakeAudio) -> Self {
+        Test::new(frames, true, |b, clock| {
+            b.gop = gop;
+            b.audio = Some(make(clock));
+        })
+    }
+
+    fn audio(&self) -> &FakeAudio {
+        self.backend.audio.as_ref().expect("a test with audio")
+    }
+
+    fn started(&mut self, name: &str) {
+        self.p.open(Path::new(name));
+        let ev = events_until(&self.rx, &PlayerEvent::Started, Duration::from_secs(10));
+        assert!(ev.contains(&PlayerEvent::Started), "{ev:?}");
+    }
+
+    fn ended(&self, timeout: Duration) {
+        let ev = events_until(&self.rx, &PlayerEvent::Ended, timeout);
+        assert_eq!(ev.last(), Some(&PlayerEvent::Ended), "{ev:?}");
+    }
+}
+
+/// Events until `last` (or a failure), at most `timeout`.
+fn events_until(
+    rx: &Receiver<PlayerEvent>,
+    last: &PlayerEvent,
+    timeout: Duration,
+) -> Vec<PlayerEvent> {
+    let end = Instant::now() + timeout;
+    let mut got = Vec::new();
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(e) => {
+                let stop = &e == last || matches!(e, PlayerEvent::Failed(_));
+                got.push(e);
+                if stop {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    got
+}
+
+fn wait_for(p: &Player, what: impl Fn(&tern_core::status::PlayerStatus) -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end {
+        if what(&p.status()) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+/// Plays to the end, watching the published position against the system clock: the
+/// largest difference between how far the position moved and how much time passed, from one
+/// published position to the next while playing (a jump of the clock at a handover between
+/// the audio and the system clock shows here).
+fn clock_jump_until_the_end(p: &Player, timeout: Duration) -> Duration {
+    let end = Instant::now() + timeout;
+    let mut last: Option<(Instant, Duration)> = None;
+    let mut worst = Duration::ZERO;
+    while Instant::now() < end {
+        let st = p.status();
+        if st.state == PlayerState::Ended {
+            break;
+        }
+        let now = Instant::now();
+        match last {
+            _ if st.state != PlayerState::Playing => last = None,
+            Some((_, pos)) if pos == st.position => {}
+            Some((at, pos)) => {
+                let moved = st.position.saturating_sub(pos);
+                let passed = now - at;
+                worst = worst.max(moved.abs_diff(passed));
+                last = Some((now, st.position));
+            }
+            None => last = Some((now, st.position)),
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    worst
+}
+
+fn back_in_the_ui_mode(display: &Display) {
+    let out = display.output();
+    assert_eq!(out.mode, modes()[0], "the UI mode again");
+    assert_eq!(out.dynamic, Dynamic::Sdr);
+}
+
+#[test]
+fn plays_to_the_end_in_the_matching_mode_and_restores_the_screen() {
+    let (mut p, display, _backend, rx) = setup(48);
+    p.open(Path::new("film.mkv"));
+    let events = events_until(&rx, &PlayerEvent::Ended, Duration::from_secs(20));
+    assert!(events.contains(&PlayerEvent::ModeChanged), "{events:?}");
+    assert!(events.contains(&PlayerEvent::Started), "{events:?}");
+    assert_eq!(events.last(), Some(&PlayerEvent::Ended), "{events:?}");
+    let st = p.status();
+    assert_eq!(st.state, PlayerState::Ended);
+    let v = st.video.expect("video info");
+    assert_eq!(v.frame_rate, (24000, 1001));
+    // every frame after the first (which went up with the modeset) is shown or dropped
+    assert_eq!(
+        st.counters.shown + st.counters.dropped,
+        47,
+        "{:?}",
+        st.counters
+    );
+    assert_eq!(st.audio.map(|a| a.passthrough), Some(false));
+    back_in_the_ui_mode(&display);
+    drop(p);
+}
+
+#[test]
+fn a_seek_reopens_the_decoder_and_plays_on_from_the_target() {
+    let (mut p, display, backend, rx) = setup(24 * 3600);
+    p.open(Path::new("long.mkv"));
+    let started = events_until(&rx, &PlayerEvent::Started, Duration::from_secs(10));
+    assert!(started.contains(&PlayerEvent::Started), "{started:?}");
+    // near the end, so the rest plays quickly on the virtual clock
+    p.seek(3590.0, false);
+    assert!(
+        wait_for(&p, |s| s.position >= Duration::from_secs(3590)),
+        "position after the seek: {:?}",
+        p.status().position
+    );
+    let events = events_until(&rx, &PlayerEvent::Ended, Duration::from_secs(30));
+    assert_eq!(events.last(), Some(&PlayerEvent::Ended), "{events:?}");
+    assert_eq!(
+        backend.decoders.load(Ordering::Relaxed),
+        2,
+        "opened once, reopened for the seek"
+    );
+    let st = p.status();
+    assert!(
+        st.counters.shown < 24 * 60,
+        "most of the file was skipped: {:?}",
+        st.counters
+    );
+    back_in_the_ui_mode(&display);
+}
+
+#[test]
+fn pause_freezes_the_position_and_stop_restores_the_screen() {
+    let (mut p, display, _backend, rx) = setup(24 * 3600 * 10);
+    p.open(Path::new("long.mkv"));
+    let started = events_until(&rx, &PlayerEvent::Started, Duration::from_secs(10));
+    assert!(started.contains(&PlayerEvent::Started), "{started:?}");
+    p.pause();
+    assert!(wait_for(&p, |s| s.state == PlayerState::Paused));
+    std::thread::sleep(Duration::from_millis(300));
+    let a = p.status().position;
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(p.status().position, a, "paused");
+    p.play();
+    assert!(wait_for(&p, |s| s.state == PlayerState::Playing && s.position > a));
+    p.stop();
+    assert!(wait_for(&p, |s| s.state == PlayerState::Idle));
+    back_in_the_ui_mode(&display);
+}
+
+#[test]
+fn a_broken_file_fails_without_touching_the_screen() {
+    let (mut p, display, _backend, rx) = setup(10);
+    p.open(Path::new("bad.broken"));
+    let events = events_until(&rx, &PlayerEvent::Ended, Duration::from_secs(10));
+    assert!(
+        matches!(events.last(), Some(PlayerEvent::Failed(m)) if m.contains("invalid data")),
+        "{events:?}"
+    );
+    assert!(matches!(p.status().state, PlayerState::Failed(_)));
+    back_in_the_ui_mode(&display);
+}
+
+// The audio thread (S1-S3, S6, S8 of the review) and the presenter's and decoder's error
+// paths (S4, S5).
+
+#[test]
+fn the_audio_drives_the_clock_to_the_end() {
+    let mut t = Test::with_audio(48, 24, FakeAudio::ac3);
+    t.started("film.mkv");
+    t.ended(Duration::from_secs(15));
+    let st = t.p.status();
+    assert_eq!(
+        st.audio.as_ref().map(|a| a.passthrough),
+        Some(true),
+        "{:?}",
+        st.audio
+    );
+    assert_eq!(
+        st.counters.shown + st.counters.dropped,
+        47,
+        "{:?}",
+        st.counters
+    );
+    let pcm = t.audio().pcm();
+    assert_eq!((pcm.opens, pcm.empty_starts), (1, 0), "{pcm:?}");
+    assert!(pcm.starts >= 1, "{pcm:?}");
+    assert_eq!(
+        pcm.stream.first(),
+        Some(&Chunk::Packet(0)),
+        "the audio starts with the video"
+    );
+    back_in_the_ui_mode(&t.display);
+}
+
+#[test]
+fn without_an_audio_device_the_video_plays_to_the_end() {
+    // TrueHD's small packets fill the audio queue at once: nobody may leave it full
+    let mut t = Test::with_audio(48, 24, |c| FakeAudio {
+        open_fails: true,
+        ..FakeAudio::truehd(c)
+    });
+    t.started("film.mkv");
+    t.ended(Duration::from_secs(15));
+    let st = t.p.status();
+    assert_eq!(st.audio.map(|a| a.passthrough), Some(false));
+    assert_eq!(
+        st.counters.shown + st.counters.dropped,
+        47,
+        "{:?}",
+        st.counters
+    );
+}
+
+#[test]
+fn when_the_audio_device_fails_the_video_plays_on_to_the_end() {
+    let mut t = Test::with_audio(72, 24, FakeAudio::truehd);
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(300)));
+    t.audio().pcm().fail_at_us = Some(t.display.now_us());
+    t.ended(Duration::from_secs(15));
+    let st = t.p.status();
+    let audio = st.audio.expect("audio info");
+    assert!(
+        !audio.passthrough && audio.note.contains("failed"),
+        "{audio:?}"
+    );
+    assert_eq!(
+        st.counters.shown + st.counters.dropped,
+        71,
+        "{:?}",
+        st.counters
+    );
+}
+
+#[test]
+fn a_seek_drops_the_audio_before_the_target_without_blocking_the_demuxer() {
+    // a key frame every 10 s: the decoder reads 8 s of video, and of TrueHD, to reach 8 s
+    let mut t = Test::with_audio(24 * 20, 240, FakeAudio::truehd);
+    t.started("film.mkv");
+    t.p.seek(8.0, false);
+    assert!(
+        wait_for(&t.p, |s| s.position >= Duration::from_millis(8100)),
+        "position after the seek: {:?} ({:?})",
+        t.p.status().position,
+        t.p.status().state
+    );
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+    let pcm = t.audio().pcm();
+    let skipped = pcm
+        .packed
+        .iter()
+        .filter(|&&pts| (3_000_000..7_999_000).contains(&pts))
+        .count();
+    assert_eq!(
+        skipped, 0,
+        "the audio between the key frame and the target isn't played"
+    );
+    assert!(pcm.packed.iter().any(|&pts| pts >= 8_000_000));
+    assert_eq!(pcm.empty_starts, 0, "{pcm:?}");
+}
+
+#[test]
+fn after_an_underrun_the_audio_refills_before_it_starts_again() {
+    let mut t = Test::with_audio(72, 24, FakeAudio::ac3);
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(500)));
+    t.audio().pcm().xrun_at_us = Some(t.display.now_us());
+    t.ended(Duration::from_secs(15));
+    let st = t.p.status();
+    assert!(st.counters.audio_underruns >= 1, "{:?}", st.counters);
+    assert_eq!(
+        st.audio.map(|a| a.passthrough),
+        Some(true),
+        "the audio went on"
+    );
+    let pcm = t.audio().pcm();
+    assert!(pcm.underruns >= 1 && pcm.recovers >= 1, "{pcm:?}");
+    assert_eq!(pcm.empty_starts, 0, "never started empty: {pcm:?}");
+    assert!(pcm.starts >= 2, "started again after the underrun: {pcm:?}");
+}
+
+#[test]
+fn audio_that_comes_late_runs_the_pcm_dry_and_it_starts_again_only_with_data() {
+    let mut t = Test::with_audio(24 * 4, 24, |c| FakeAudio {
+        late: Some((600_000, Duration::from_millis(2500))),
+        ..FakeAudio::ac3(c)
+    });
+    t.started("film.mkv");
+    t.ended(Duration::from_secs(15));
+    let st = t.p.status();
+    assert_eq!(
+        st.audio.map(|a| a.passthrough),
+        Some(true),
+        "the audio went on"
+    );
+    assert!(st.counters.audio_underruns >= 1, "{:?}", st.counters);
+    let pcm = t.audio().pcm();
+    assert!(pcm.underruns >= 1, "{pcm:?}");
+    assert_eq!(pcm.empty_starts, 0, "never started empty: {pcm:?}");
+    assert!(
+        pcm.starts >= 2,
+        "started again when the audio came: {pcm:?}"
+    );
+}
+
+#[test]
+fn a_short_gap_in_the_audio_is_filled_with_silence() {
+    let mut t = Test::with_audio(24 * 4, 24, |c| FakeAudio {
+        gap_us: Some((1_000_000, 2_500_000)),
+        ..FakeAudio::ac3(c)
+    });
+    t.started("film.mkv");
+    t.ended(Duration::from_secs(15));
+    let st = t.p.status();
+    assert!(st.counters.dropped < 12, "{:?}", st.counters);
+    let pcm = t.audio().pcm();
+    // from the end of the packet before the gap (992 + 32 ms) to the next one (2528 ms)
+    assert!(
+        pcm.lead_ins.contains(&((2_528 - 1_024) * 48)),
+        "silence for the gap: {:?}",
+        pcm.lead_ins
+    );
+    assert_eq!(st.counters.audio_underruns, 0, "{:?}", st.counters);
+    assert_eq!(pcm.starts, 1, "{pcm:?}");
+}
+
+#[test]
+fn a_long_gap_in_the_audio_lets_the_video_run_on_and_the_audio_rejoin() {
+    let mut t = Test::with_audio(24 * 6, 24, |c| FakeAudio {
+        gap_us: Some((800_000, 3_900_000)),
+        ..FakeAudio::ac3(c)
+    });
+    t.started("film.mkv");
+    let jump = clock_jump_until_the_end(&t.p, Duration::from_secs(20));
+    t.ended(Duration::from_secs(5));
+    assert!(
+        jump < Duration::from_millis(80),
+        "the clock jumped {jump:?}"
+    );
+    let st = t.p.status();
+    assert_eq!(
+        st.audio.map(|a| a.passthrough),
+        Some(true),
+        "the audio went on"
+    );
+    assert!(st.counters.dropped < 12, "{:?}", st.counters);
+    let pcm = t.audio().pcm();
+    assert!(pcm.starts >= 2 && pcm.resets >= 1, "{pcm:?}");
+    assert_eq!(pcm.empty_starts, 0, "{pcm:?}");
+}
+
+#[test]
+fn pausing_without_a_hardware_pause_drops_and_refills() {
+    let mut t = Test::with_audio(72, 24, |c| FakeAudio {
+        can_pause: false,
+        ..FakeAudio::ac3(c)
+    });
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(400)));
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    std::thread::sleep(Duration::from_millis(300));
+    let a = t.p.status().position;
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(t.p.status().position, a, "paused");
+    t.p.play();
+    t.ended(Duration::from_secs(15));
+    let pcm = t.audio().pcm();
+    assert_eq!((pcm.hw_pauses, pcm.empty_starts), (0, 0), "{pcm:?}");
+    assert!(
+        pcm.resets >= 1 && pcm.starts >= 2,
+        "dropped and started again: {pcm:?}"
+    );
+}
+
+#[test]
+fn audio_that_doesnt_come_lets_the_video_run_on_the_system_clock() {
+    // the audio's first packet is a minute in: the demuxer doesn't reach it for a while
+    let mut t = Test::with_audio(24 * 90, 24, |c| FakeAudio {
+        start_us: 60_000_000,
+        ..FakeAudio::ac3(c)
+    });
+    t.started("film.mkv");
+    assert!(
+        wait_for(&t.p, |s| s.position > Duration::from_millis(500)),
+        "the clock runs: {:?}",
+        t.p.status().position
+    );
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+    assert_eq!(t.audio().pcm().starts, 0);
+}
+
+#[test]
+fn audio_that_starts_late_joins_the_running_clock() {
+    let mut t = Test::with_audio(24 * 5, 24, |c| FakeAudio {
+        start_us: 3_500_000,
+        ..FakeAudio::ac3(c)
+    });
+    t.started("film.mkv");
+    let jump = clock_jump_until_the_end(&t.p, Duration::from_secs(20));
+    t.ended(Duration::from_secs(5));
+    assert!(
+        jump < Duration::from_millis(80),
+        "the clock jumped {jump:?}"
+    );
+    let st = t.p.status();
+    // nothing skipped at the start for a long lead-in
+    assert!(st.counters.dropped < 12, "{:?}", st.counters);
+    let pcm = t.audio().pcm();
+    assert!(pcm.starts >= 1, "{pcm:?}");
+    // the joining audio: its lead-in, then its first burst
+    let lead = pcm.lead_ins.first().copied().unwrap_or(0);
+    assert!(lead > 0 && lead <= 2 * 48000, "lead-in {lead} frames");
+    assert_eq!(
+        pcm.stream[..2],
+        [Chunk::Silence(lead), Chunk::Packet(3_500_000)],
+        "{:?}",
+        &pcm.stream[..3]
+    );
+}
+
+#[test]
+fn the_lead_in_goes_out_before_the_first_burst() {
+    // AC3 20 ms after the video: 960 zero frames, then the first burst
+    let mut t = Test::with_audio(48, 24, |c| FakeAudio {
+        start_us: 20_000,
+        ..FakeAudio::ac3(c)
+    });
+    t.started("film.mkv");
+    let end = Instant::now() + Duration::from_secs(5);
+    while t.audio().pcm().starts == 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    t.p.stop();
+    let pcm = t.audio().pcm();
+    assert_eq!(
+        pcm.stream[..2],
+        [Chunk::Silence(960), Chunk::Packet(20_000)],
+        "{:?}",
+        &pcm.stream[..4]
+    );
+}
+
+#[test]
+fn truehd_starts_at_its_first_packet_that_packs() {
+    // the packer refuses packets before the first major sync; the audio's timeline starts
+    // at the first one it takes, with silence before it back to the video's start
+    let mut t = Test::with_audio(48, 24, |c| FakeAudio {
+        refuse_first: 30,
+        ..FakeAudio::truehd(c)
+    });
+    t.started("film.mkv");
+    let end = Instant::now() + Duration::from_secs(5);
+    while t.audio().pcm().starts == 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    t.p.stop();
+    let pcm = t.audio().pcm();
+    assert_eq!(
+        pcm.packed.first(),
+        Some(&(30 * 833)),
+        "{:?}",
+        &pcm.packed[..3]
+    );
+    let want = 30 * 833 * 192_000 / 1_000_000;
+    assert_eq!(pcm.lead_ins.first(), Some(&want));
+}
+
+#[test]
+fn a_busy_display_keeps_the_frame_for_the_next_refresh() {
+    let mut t = Test::new(48, false, |_, _| {});
+    t.started("film.mkv");
+    t.fake.lock().unwrap().busy_commits = 5;
+    t.ended(Duration::from_secs(20));
+    let st = t.p.status();
+    assert!(st.counters.late >= 1, "{:?}", st.counters);
+    assert_eq!(
+        st.counters.shown + st.counters.dropped,
+        47,
+        "{:?}",
+        st.counters
+    );
+}
+
+#[test]
+fn a_damaged_packet_is_skipped_and_counted() {
+    let mut t = Test::new(48, false, |b, _| b.bad_frames = vec![10, 11, 12]);
+    t.started("film.mkv");
+    t.ended(Duration::from_secs(20));
+    let st = t.p.status();
+    assert_eq!(st.counters.decode_errors, 3, "{:?}", st.counters);
+    assert_eq!(
+        st.counters.shown + st.counters.dropped,
+        44,
+        "{:?}",
+        st.counters
+    );
+}
+
+#[test]
+fn a_decoder_error_at_the_end_still_ends_the_file() {
+    let mut t = Test::new(48, false, |b, _| b.bad_end = true);
+    t.started("film.mkv");
+    t.ended(Duration::from_secs(20));
+    let st = t.p.status();
+    assert_eq!(st.state, PlayerState::Ended);
+    assert_eq!(st.counters.decode_errors, 1, "{:?}", st.counters);
+    back_in_the_ui_mode(&t.display);
+}
+
+#[test]
+fn a_run_of_damaged_packets_fails_the_file() {
+    let mut t = Test::new(96, false, |b, _| b.bad_frames = (5..60).collect());
+    t.p.open(Path::new("film.mkv"));
+    let ev = events_until(&t.rx, &PlayerEvent::Ended, Duration::from_secs(20));
+    assert!(
+        matches!(ev.last(), Some(PlayerEvent::Failed(m)) if m.contains("in a row")),
+        "{ev:?}"
+    );
+    back_in_the_ui_mode(&t.display);
+}

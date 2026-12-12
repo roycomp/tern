@@ -1,0 +1,653 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! Bitstream passthrough over HDMI (IEC 61937 in IEC 60958 frames): what rate and channel
+//! count carry each codec, the channel-status bytes, checks on the bursts FFmpeg's `spdif`
+//! muxer writes, and the sink's ELD (which formats it takes).
+//!
+//! Values: FFmpeg `libavformat/spdif.h` and `spdifenc.c` (burst types, repetition periods);
+//! `alsa/asoundef.h` and the kernel's `include/sound/asoundef.h` (channel-status codes);
+//! `drivers/gpu/drm/vc4/vc4_hdmi.c` (the Pi 5 takes 32-192 kHz, up to 8 channels, and switches
+//! to HBR for a non-audio stream on 8 channels).
+
+use std::fmt;
+
+/// Pa and Pb, the burst preamble's sync words.
+pub const SYNC_PA: u16 = 0xF872;
+pub const SYNC_PB: u16 = 0x4E1F;
+pub const BURST_HEADER_BYTES: usize = 8;
+
+/// The codecs Tern can pass through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Codec {
+    Ac3,
+    Eac3,
+    TrueHd,
+    /// DTS core (types I-III): not in milestone 0, accepted where it costs nothing.
+    Dts,
+    /// DTS-HD (type IV); `hd_ma` when the stream is Master Audio (8 channels, HBR).
+    DtsHd {
+        hd_ma: bool,
+    },
+}
+
+impl Codec {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Codec::Ac3 => "AC3",
+            Codec::Eac3 => "E-AC3",
+            Codec::TrueHd => "TrueHD",
+            Codec::Dts => "DTS",
+            Codec::DtsHd { hd_ma: true } => "DTS-HD MA",
+            Codec::DtsHd { hd_ma: false } => "DTS-HD HRA",
+        }
+    }
+
+    /// The CTA-861 audio format code the sink lists for this codec in its ELD/EDID.
+    pub fn sad_format_code(&self) -> u8 {
+        match self {
+            Codec::Ac3 => 2,
+            Codec::Dts => 7,
+            Codec::Eac3 => 10,
+            Codec::DtsHd { .. } => 11,
+            Codec::TrueHd => 12,
+        }
+    }
+
+    /// The burst data type (Pc bits 0-6) the muxer writes for this codec.
+    pub fn burst_types(&self) -> &'static [u8] {
+        match self {
+            Codec::Ac3 => &[0x01],
+            Codec::Eac3 => &[0x15],
+            Codec::TrueHd => &[0x16],
+            Codec::Dts => &[0x0b, 0x0c, 0x0d],
+            Codec::DtsHd { .. } => &[0x11, 0x0b, 0x0c, 0x0d],
+        }
+    }
+}
+
+impl fmt::Display for Codec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// How a codec travels over HDMI: the ALSA stream that carries it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WireFormat {
+    pub codec: Codec,
+    /// The ALSA rate (the IEC 60958 frame rate per channel pair).
+    pub rate: u32,
+    /// 2, or 8 for high bitrate (HBR) audio.
+    pub channels: u8,
+    /// Channel status byte 3: the sampling frequency code of the link.
+    pub aes3: u8,
+    /// The muxer's `dtshd_rate` option, for DTS-HD; 0 otherwise.
+    pub dtshd_rate: u32,
+}
+
+impl WireFormat {
+    pub fn hbr(&self) -> bool {
+        self.channels == 8
+    }
+
+    /// Bytes of one interleaved S16 frame on the wire.
+    pub fn frame_bytes(&self) -> usize {
+        usize::from(self.channels) * 2
+    }
+
+    /// The channel-status bytes AES0-AES3: consumer, non-audio, not copyrighted; original,
+    /// PCM coder category; source and channel unspecified; the link's rate code.
+    pub fn channel_status(&self) -> [u8; 4] {
+        [
+            AES0_NONAUDIO | AES0_CON_NOT_COPYRIGHT,
+            AES1_CON_ORIGINAL | AES1_CON_PCM_CODER,
+            0x00,
+            self.aes3,
+        ]
+    }
+
+    /// The bytes one burst of this codec takes on the wire (the muxer's `pkt_offset`), where
+    /// it is fixed; `None` for DTS, whose period follows the stream.
+    pub fn burst_bytes(&self) -> Option<usize> {
+        match self.codec {
+            Codec::Ac3 => Some(6144),
+            Codec::Eac3 => Some(24576),
+            Codec::TrueHd => Some(61440),
+            Codec::Dts | Codec::DtsHd { .. } => None,
+        }
+    }
+
+    /// alsa-lib's `hdmi:` device for the card with these channel-status bytes. On the Pi 5
+    /// that device is alsa-lib's iec958 plugin (`cards/vc4-hdmi.conf`): it turns the S16 words
+    /// into IEC958 subframes, the only format the hardware takes, sets the channel status in
+    /// them and writes it to the card's "IEC958 Playback Default" control.
+    pub fn alsa_device(&self, base: &str) -> String {
+        let s = self.channel_status();
+        format!(
+            "{base},AES0=0x{:02x},AES1=0x{:02x},AES2=0x{:02x},AES3=0x{:02x}",
+            s[0], s[1], s[2], s[3]
+        )
+    }
+}
+
+impl fmt::Display for WireFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} as IEC 61937 at {} Hz x {} ch{} (AES3 0x{:02x})",
+            self.codec,
+            self.rate,
+            self.channels,
+            if self.hbr() { " HBR" } else { "" },
+            self.aes3
+        )
+    }
+}
+
+pub const AES0_NONAUDIO: u8 = 1 << 1;
+pub const AES0_CON_NOT_COPYRIGHT: u8 = 1 << 2;
+pub const AES1_CON_ORIGINAL: u8 = 1 << 7;
+pub const AES1_CON_PCM_CODER: u8 = 0x02;
+
+/// The IEC 60958-3 sampling-frequency code for a link rate (alsa-lib and kernel
+/// `asoundef.h`); `None` for a rate without one.
+pub fn fs_code(rate: u32) -> Option<u8> {
+    Some(match rate {
+        22050 => 0x04,
+        24000 => 0x06,
+        32000 => 0x03,
+        44100 => 0x00,
+        48000 => 0x02,
+        88200 => 0x08,
+        96000 => 0x0a,
+        128000 => 0x8b,
+        176400 => 0x0c,
+        192000 => 0x0e,
+        705600 => 0x8d,
+        768000 => 0x09,
+        _ => return None,
+    })
+}
+
+/// The rates the Pi 5's HDMI audio takes (`vc4_hdmi_audio_cpu_dai_drv`).
+pub const PI5_RATES: [u32; 7] = [32000, 44100, 48000, 88200, 96000, 176400, 192000];
+
+/// How `codec` at `stream_rate` goes over HDMI, or `None` when the Pi can't carry it:
+/// - AC3 and DTS core at the stream's rate, 2 channels;
+/// - E-AC3 at four times the stream's rate, 2 channels (192 kHz for 48 kHz);
+/// - TrueHD (MAT) and DTS-HD MA at four times 48 or 44.1 kHz on 8 channels (HBR), with the
+///   link's rate (768 or 705.6 kHz) in the channel status;
+/// - DTS-HD High Resolution at 192 kHz, 2 channels.
+pub fn wire_format(codec: Codec, stream_rate: u32) -> Option<WireFormat> {
+    let family_48 = stream_rate.is_multiple_of(48000) || stream_rate == 32000;
+    let (rate, channels, link) = match codec {
+        Codec::Ac3 | Codec::Dts => (stream_rate, 2, stream_rate),
+        Codec::Eac3 => (stream_rate.checked_mul(4)?, 2, stream_rate.checked_mul(4)?),
+        Codec::TrueHd | Codec::DtsHd { hd_ma: true } => {
+            if family_48 {
+                (192000, 8, 768000)
+            } else {
+                (176400, 8, 705600)
+            }
+        }
+        Codec::DtsHd { hd_ma: false } => (192000, 2, 192000),
+    };
+    if !PI5_RATES.contains(&rate) {
+        return None;
+    }
+    let dtshd_rate = match codec {
+        Codec::DtsHd { hd_ma: true } => 768000,
+        Codec::DtsHd { hd_ma: false } => 192000,
+        _ => 0,
+    };
+    Some(WireFormat {
+        codec,
+        rate,
+        channels,
+        aes3: fs_code(link)?,
+        dtshd_rate,
+    })
+}
+
+/// One burst's preamble.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BurstHeader {
+    /// Pc bits 0-6.
+    pub data_type: u8,
+    /// Pc bits 8-12 (the AC3 bitstream mode, the DTS-HD subtype).
+    pub type_info: u8,
+    /// Pd: payload length, in bits or bytes depending on the type.
+    pub length_code: u16,
+}
+
+impl BurstHeader {
+    /// The payload in bytes: E-AC3, TrueHD and DTS-HD give Pd in bytes, the others in bits.
+    pub fn payload_bytes(&self) -> usize {
+        match self.data_type {
+            0x15 | 0x16 | 0x11 => usize::from(self.length_code),
+            _ => usize::from(self.length_code).div_ceil(8),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BurstError {
+    Short(usize),
+    NoSync,
+    UnexpectedType { got: u8, codec: Codec },
+    WrongSize { got: usize, want: usize },
+    PayloadTooLong { payload: usize, burst: usize },
+}
+
+impl fmt::Display for BurstError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BurstError::Short(n) => write!(f, "burst of {n} bytes is shorter than its header"),
+            BurstError::NoSync => f.write_str("burst doesn't start with Pa/Pb"),
+            BurstError::UnexpectedType { got, codec } => {
+                write!(f, "burst type 0x{got:02x} is not {codec}")
+            }
+            BurstError::WrongSize { got, want } => {
+                write!(f, "burst of {got} bytes, expected {want}")
+            }
+            BurstError::PayloadTooLong { payload, burst } => {
+                write!(f, "payload of {payload} bytes in a burst of {burst}")
+            }
+        }
+    }
+}
+
+/// Reads the preamble of a burst in the muxer's output: 16-bit little-endian words, the way
+/// S16_LE samples carry them.
+pub fn parse_burst_header(bytes: &[u8]) -> Result<BurstHeader, BurstError> {
+    if bytes.len() < BURST_HEADER_BYTES {
+        return Err(BurstError::Short(bytes.len()));
+    }
+    let word = |i: usize| u16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]);
+    if word(0) != SYNC_PA || word(1) != SYNC_PB {
+        return Err(BurstError::NoSync);
+    }
+    let pc = word(2);
+    Ok(BurstHeader {
+        data_type: (pc & 0x7f) as u8,
+        type_info: ((pc >> 8) & 0x1f) as u8,
+        length_code: word(3),
+    })
+}
+
+/// Checks one burst as the muxer wrote it for `wire`: preamble, type, total size (the
+/// repetition period, zero padded), and that the payload fits.
+pub fn check_burst(wire: &WireFormat, bytes: &[u8]) -> Result<BurstHeader, BurstError> {
+    let h = parse_burst_header(bytes)?;
+    if !wire.codec.burst_types().contains(&h.data_type) {
+        return Err(BurstError::UnexpectedType {
+            got: h.data_type,
+            codec: wire.codec,
+        });
+    }
+    if let Some(want) = wire.burst_bytes()
+        && bytes.len() != want
+    {
+        return Err(BurstError::WrongSize {
+            got: bytes.len(),
+            want,
+        });
+    }
+    if h.payload_bytes() + BURST_HEADER_BYTES > bytes.len() {
+        return Err(BurstError::PayloadTooLong {
+            payload: h.payload_bytes(),
+            burst: bytes.len(),
+        });
+    }
+    Ok(h)
+}
+
+/// A CTA-861 short audio descriptor, from the EDID or the ELD.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sad {
+    pub format_code: u8,
+    pub max_channels: u8,
+    /// Bit 0 32 kHz, 1 44.1, 2 48, 3 88.2, 4 96, 5 176.4, 6 192.
+    pub rates: u8,
+    /// The format-dependent third byte (for AC3 the max bitrate / 8 kHz; for E-AC3 and MAT,
+    /// bit 0 flags Dolby Atmos/JOC support).
+    pub byte3: u8,
+}
+
+impl Sad {
+    pub fn from_bytes(b: [u8; 3]) -> Self {
+        Self {
+            format_code: (b[0] >> 3) & 0x0f,
+            max_channels: (b[0] & 0x07) + 1,
+            rates: b[1] & 0x7f,
+            byte3: b[2],
+        }
+    }
+
+    pub fn format_name(&self) -> &'static str {
+        match self.format_code {
+            1 => "LPCM",
+            2 => "AC3",
+            3 => "MPEG-1",
+            4 => "MP3",
+            5 => "MPEG-2",
+            6 => "AAC",
+            7 => "DTS",
+            8 => "ATRAC",
+            9 => "DSD",
+            10 => "E-AC3",
+            11 => "DTS-HD",
+            12 => "MAT (TrueHD)",
+            13 => "DST",
+            14 => "WMA Pro",
+            15 => "extended",
+            _ => "reserved",
+        }
+    }
+
+    pub fn rates_khz(&self) -> Vec<&'static str> {
+        const NAMES: [&str; 7] = ["32", "44.1", "48", "88.2", "96", "176.4", "192"];
+        (0..7)
+            .filter(|b| self.rates & (1 << b) != 0)
+            .map(|b| NAMES[b])
+            .collect()
+    }
+}
+
+impl fmt::Display for Sad {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} {}ch {} kHz (byte3 0x{:02x})",
+            self.format_name(),
+            self.max_channels,
+            self.rates_khz().join("/"),
+            self.byte3
+        )
+    }
+}
+
+/// The HDMI sink's ELD as ALSA's "ELD" control gives it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Eld {
+    pub version: u8,
+    pub monitor_name: String,
+    pub sads: Vec<Sad>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EldError {
+    Empty,
+    TooShort(usize),
+    BadVersion(u8),
+}
+
+impl fmt::Display for EldError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EldError::Empty => f.write_str("ELD is empty (no sink, or hot-plug low)"),
+            EldError::TooShort(n) => write!(f, "ELD of {n} bytes is cut short"),
+            EldError::BadVersion(v) => write!(f, "ELD version {v} is unknown"),
+        }
+    }
+}
+
+impl Eld {
+    /// Parses the ELD: version in byte 0 bits 3-7 (2, or 31 for a vendor ELD), the monitor
+    /// name length in byte 4, the SAD count in byte 5, the name from byte 20, then the SADs.
+    pub fn parse(data: &[u8]) -> Result<Eld, EldError> {
+        if data.is_empty() || data.iter().all(|&b| b == 0) {
+            return Err(EldError::Empty);
+        }
+        if data.len() < 20 {
+            return Err(EldError::TooShort(data.len()));
+        }
+        let version = data[0] >> 3;
+        if version != 2 && version != 31 {
+            return Err(EldError::BadVersion(version));
+        }
+        let mnl = usize::from(data[4] & 0x1f);
+        let sad_count = usize::from(data[5] >> 4);
+        let name_end = 20 + mnl;
+        let sads_end = name_end + 3 * sad_count;
+        if data.len() < sads_end {
+            return Err(EldError::TooShort(data.len()));
+        }
+        let monitor_name = data[20..name_end]
+            .iter()
+            .take_while(|&&c| c != 0)
+            .map(|&c| {
+                if c.is_ascii_graphic() || c == b' ' {
+                    char::from(c)
+                } else {
+                    '?'
+                }
+            })
+            .collect();
+        let sads = data[name_end..sads_end]
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|s| Sad::from_bytes(*s))
+            .collect();
+        Ok(Eld {
+            version,
+            monitor_name,
+            sads,
+        })
+    }
+
+    /// Whether the sink lists `codec` at the wire format's needs: its SAD present, and for
+    /// HBR formats room for 8 channels.
+    pub fn supports(&self, wire: &WireFormat) -> bool {
+        let code = wire.codec.sad_format_code();
+        self.sads
+            .iter()
+            .any(|s| s.format_code == code && (!wire.hbr() || s.max_channels >= 8 || code == 12))
+    }
+
+    /// Whether the sink says it takes Dolby Atmos in E-AC3 (JOC) or MAT.
+    pub fn atmos(&self) -> bool {
+        self.sads
+            .iter()
+            .any(|s| (s.format_code == 10 || s.format_code == 12) && s.byte3 & 0x01 != 0)
+    }
+}
+
+/// The order in which the formats of a file's audio streams are preferred: the richest the
+/// sink takes first.
+pub fn preference(codec: Codec) -> u8 {
+    match codec {
+        Codec::TrueHd => 5,
+        Codec::DtsHd { hd_ma: true } => 4,
+        Codec::Eac3 => 3,
+        Codec::DtsHd { hd_ma: false } => 2,
+        Codec::Ac3 => 1,
+        Codec::Dts => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_rates_and_channels_per_codec() {
+        let ac3 = wire_format(Codec::Ac3, 48000).unwrap();
+        assert_eq!((ac3.rate, ac3.channels, ac3.aes3), (48000, 2, 0x02));
+        let ac3 = wire_format(Codec::Ac3, 44100).unwrap();
+        assert_eq!((ac3.rate, ac3.aes3), (44100, 0x00));
+        let eac3 = wire_format(Codec::Eac3, 48000).unwrap();
+        assert_eq!((eac3.rate, eac3.channels, eac3.aes3), (192000, 2, 0x0e));
+        let eac3 = wire_format(Codec::Eac3, 44100).unwrap();
+        assert_eq!((eac3.rate, eac3.aes3), (176400, 0x0c));
+        // E-AC3 at 32 kHz needs 128 kHz, which the Pi's HDMI doesn't list
+        assert_eq!(wire_format(Codec::Eac3, 32000), None);
+        let thd = wire_format(Codec::TrueHd, 48000).unwrap();
+        assert_eq!((thd.rate, thd.channels, thd.aes3), (192000, 8, 0x09));
+        assert!(thd.hbr());
+        let thd = wire_format(Codec::TrueHd, 96000).unwrap();
+        assert_eq!((thd.rate, thd.aes3), (192000, 0x09));
+        let thd = wire_format(Codec::TrueHd, 44100).unwrap();
+        assert_eq!((thd.rate, thd.channels, thd.aes3), (176400, 8, 0x8d));
+        let ma = wire_format(Codec::DtsHd { hd_ma: true }, 48000).unwrap();
+        assert_eq!(
+            (ma.rate, ma.channels, ma.aes3, ma.dtshd_rate),
+            (192000, 8, 0x09, 768000)
+        );
+        let hra = wire_format(Codec::DtsHd { hd_ma: false }, 48000).unwrap();
+        assert_eq!(
+            (hra.rate, hra.channels, hra.dtshd_rate),
+            (192000, 2, 192000)
+        );
+        assert_eq!(wire_format(Codec::Ac3, 8000), None);
+    }
+
+    #[test]
+    fn channel_status_and_device() {
+        let ac3 = wire_format(Codec::Ac3, 48000).unwrap();
+        assert_eq!(ac3.channel_status(), [0x06, 0x82, 0x00, 0x02]);
+        assert_eq!(
+            ac3.alsa_device("hdmi:CARD=vc4hdmi0,DEV=0"),
+            "hdmi:CARD=vc4hdmi0,DEV=0,AES0=0x06,AES1=0x82,AES2=0x00,AES3=0x02"
+        );
+        let thd = wire_format(Codec::TrueHd, 48000).unwrap();
+        assert_eq!(thd.channel_status(), [0x06, 0x82, 0x00, 0x09]);
+        assert_eq!(thd.frame_bytes(), 16);
+        assert_eq!(thd.burst_bytes(), Some(61440));
+        // 61440 bytes = 3840 frames of 8 channels = 20 ms at 192 kHz
+        assert_eq!(61440 / thd.frame_bytes() * 1000 / thd.rate as usize, 20);
+    }
+
+    /// A burst built the way spdifenc writes it (Pa, Pb, Pc, Pd as LE words, payload,
+    /// zero padding to the period).
+    fn burst(pc: u16, pd: u16, payload: usize, total: usize) -> Vec<u8> {
+        let mut b = Vec::with_capacity(total);
+        for w in [SYNC_PA, SYNC_PB, pc, pd] {
+            b.extend_from_slice(&w.to_le_bytes());
+        }
+        b.extend((0..payload).map(|i| i as u8));
+        b.resize(total, 0);
+        b
+    }
+
+    #[test]
+    fn bursts_as_the_muxer_writes_them() {
+        let ac3 = wire_format(Codec::Ac3, 48000).unwrap();
+        // a 448 kb/s AC3 frame is 1792 bytes: Pd in bits; bitstream mode 0
+        let b = burst(0x0001, 1792 * 8, 1792, 6144);
+        assert_eq!(&b[..8], &[0x72, 0xf8, 0x1f, 0x4e, 0x01, 0x00, 0x00, 0x38]);
+        let h = check_burst(&ac3, &b).unwrap();
+        assert_eq!((h.data_type, h.type_info, h.payload_bytes()), (1, 0, 1792));
+        // bitstream mode 7 in Pc's high byte
+        assert_eq!(
+            check_burst(&ac3, &burst(0x0701, 1792 * 8, 1792, 6144))
+                .unwrap()
+                .type_info,
+            7
+        );
+
+        let eac3 = wire_format(Codec::Eac3, 48000).unwrap();
+        let h = check_burst(&eac3, &burst(0x0015, 2560, 2560, 24576)).unwrap();
+        assert_eq!(h.payload_bytes(), 2560); // Pd in bytes for E-AC3
+
+        let thd = wire_format(Codec::TrueHd, 48000).unwrap();
+        let h = check_burst(&thd, &burst(0x0016, 61424, 61424, 61440)).unwrap();
+        assert_eq!(h.payload_bytes(), 61424);
+    }
+
+    #[test]
+    fn bad_bursts_are_reported() {
+        let ac3 = wire_format(Codec::Ac3, 48000).unwrap();
+        assert_eq!(check_burst(&ac3, &[0x72, 0xf8]), Err(BurstError::Short(2)));
+        assert_eq!(check_burst(&ac3, &[0u8; 6144]), Err(BurstError::NoSync));
+        assert_eq!(
+            check_burst(&ac3, &burst(0x0015, 100, 100, 6144)),
+            Err(BurstError::UnexpectedType {
+                got: 0x15,
+                codec: Codec::Ac3
+            })
+        );
+        assert_eq!(
+            check_burst(&ac3, &burst(0x0001, 800, 100, 6000)),
+            Err(BurstError::WrongSize {
+                got: 6000,
+                want: 6144
+            })
+        );
+        assert_eq!(
+            check_burst(&ac3, &burst(0x0001, 0xffff, 100, 6144)),
+            Err(BurstError::PayloadTooLong {
+                payload: 8192,
+                burst: 6144
+            })
+        );
+    }
+
+    /// An ELD as the vc4 HDMI driver exposes it: version 2, name "AVR", three SADs.
+    fn sample_eld(sads: &[[u8; 3]]) -> Vec<u8> {
+        let mut e = vec![0u8; 20];
+        e[0] = 2 << 3;
+        e[2] = 0x10;
+        e[4] = (1 << 5) | 3; // CEA EDID version 1, name length 3
+        e[5] = (sads.len() as u8) << 4;
+        e.extend_from_slice(b"AVR");
+        for s in sads {
+            e.extend_from_slice(s);
+        }
+        e.resize(e.len() + 8, 0);
+        e
+    }
+
+    #[test]
+    fn eld_gates_the_formats() {
+        // AC3 6ch, E-AC3 8ch with JOC, MAT 8ch
+        let eld = Eld::parse(&sample_eld(&[
+            [0x15, 0x07, 0x50],
+            [0x57, 0x06, 0x01],
+            [0x67, 0x54, 0x01],
+        ]))
+        .unwrap();
+        assert_eq!(eld.version, 2);
+        assert_eq!(eld.monitor_name, "AVR");
+        assert_eq!(eld.sads.len(), 3);
+        assert!(eld.supports(&wire_format(Codec::Ac3, 48000).unwrap()));
+        assert!(eld.supports(&wire_format(Codec::Eac3, 48000).unwrap()));
+        assert!(eld.supports(&wire_format(Codec::TrueHd, 48000).unwrap()));
+        assert!(!eld.supports(&wire_format(Codec::Dts, 48000).unwrap()));
+        assert!(eld.atmos());
+        assert_eq!(
+            eld.sads[2].to_string(),
+            "MAT (TrueHD) 8ch 48/96/192 kHz (byte3 0x01)"
+        );
+
+        // a TV that takes AC3 only
+        let tv = Eld::parse(&sample_eld(&[[0x11, 0x07, 0x50]])).unwrap();
+        assert!(tv.supports(&wire_format(Codec::Ac3, 48000).unwrap()));
+        assert!(!tv.supports(&wire_format(Codec::TrueHd, 48000).unwrap()));
+        assert!(!tv.atmos());
+    }
+
+    #[test]
+    fn eld_errors() {
+        assert_eq!(Eld::parse(&[]), Err(EldError::Empty));
+        assert_eq!(Eld::parse(&[0u8; 64]), Err(EldError::Empty));
+        assert_eq!(Eld::parse(&[0x10, 1, 2]), Err(EldError::TooShort(3)));
+        let mut bad = sample_eld(&[]);
+        bad[0] = 5 << 3;
+        assert_eq!(Eld::parse(&bad), Err(EldError::BadVersion(5)));
+        // says 4 SADs but holds one
+        let mut short = sample_eld(&[[0x15, 0x07, 0x50]]);
+        short[5] = 4 << 4;
+        short.truncate(26);
+        assert!(matches!(Eld::parse(&short), Err(EldError::TooShort(_))));
+    }
+
+    #[test]
+    fn preference_order() {
+        let mut c = vec![Codec::Ac3, Codec::TrueHd, Codec::Eac3, Codec::Dts];
+        c.sort_by_key(|c| std::cmp::Reverse(preference(*c)));
+        assert_eq!(c, vec![Codec::TrueHd, Codec::Eac3, Codec::Ac3, Codec::Dts]);
+    }
+}
