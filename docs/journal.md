@@ -433,3 +433,29 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   language, chapter steps, resolution follows the content", "linux: no NFSv2 client",
   "tern-system: a 32 MB journal in RAM", "tern-shell: a build can preset the audio
   language; test NFS's version rule", "docs: first playback on the Pi".
+
+## 2026-12-12 — Image `d589b53` on the Pi: the first-playback changes
+
+- **Image `d589b53`:** built from `24fac0defc` (`make image`, exit 0). The offline check
+  passed all 14 checklist items and the seven for this build: `CONFIG_NFS_V2` not set with
+  v3 and v4 present, the 32 MB journal drop-in, the audio-language drop-in beside the
+  unit's `EnvironmentFile=`, two read-only share mounts with no version option, the binary
+  and its libraries, the key 0 times, the update guard and the 5 s wait. A personal image
+  (a share's address, the audio language).
+- **Installed** with `tools/tern/pi.sh update` after a read-only look by Claude found the
+  box idle (both PCMs closed, the TV in standby for an hour; not in a log).
+- **On the Pi after the update (`pi-inspector`, read-only):** system `running`, no failed
+  units, `tern-shell` up with no restarts and nothing at warning level. The kernel's NFS
+  client is built in, and `modules.builtin` lists `nfs`, `nfsv3` and `nfsv4` but no
+  `nfsv2` (read by Claude; the inspector's log calls them modules, which is wrong). The
+  journal's limit is 32 MB and it holds the boot from its first line. The program logs
+  `audio_lang=eng` (from the drop-in) and `match_resolution=true` (its default). The TV
+  was in standby: fallback mode, CEC's claim queued, the file list up. The shares were not
+  entered.
+- **Not tested yet:** everything the changes do during playback (the audio choice,
+  chapter steps, a 1080p mode for 1080p content, a quiet journal during TrueHD).
+- **Logs:** `docs/logs/2026-12-12-image-d589b53.md`,
+  `docs/logs/2026-12-12-pi-first-playback.md` ("After the update to d589b53"),
+  `docs/logs/2026-12-12-make-image-d589b53.log`.
+- **Commits:** "docs: image d589b53 on the Pi".
+
