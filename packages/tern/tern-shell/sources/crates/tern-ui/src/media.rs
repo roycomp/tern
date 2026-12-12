@@ -688,6 +688,49 @@ mod tests {
     }
 
     #[test]
+    fn dot_entries_are_hidden_everywhere() {
+        // what a Mac leaves on a share: AppleDouble `._*` companions (with the video's own
+        // extension), `.DS_Store`, `.Trashes`; a NAS's `.@__thumb` folders
+        let st = Storage::new("dots");
+        let shares = st.shares();
+        let films = shares.join("films");
+        let classics = films.join("Classics");
+        let videos = st.0.join("videos");
+        std::fs::create_dir_all(&classics).expect("scratch");
+        for dir in [&shares, &films, &classics, &videos] {
+            for d in [".Trashes", ".@__thumb", ".AppleDouble"] {
+                std::fs::create_dir_all(dir.join(d)).expect("scratch");
+            }
+            std::fs::write(dir.join(".DS_Store"), b"").expect("scratch");
+        }
+        for (dir, name) in [
+            (&films, "._Film (2020).mkv"),
+            (&classics, "._Old (1950).mp4"),
+            (&videos, "._clip.mkv"),
+        ] {
+            std::fs::write(dir.join(name), b"").expect("scratch");
+        }
+        std::fs::write(classics.join("Old (1950).mp4"), b"").expect("scratch");
+        // the shares' folder, a share, a folder in it, a local place
+        assert_eq!(
+            st.list(&shares, &[]),
+            Ok(vec![e("films", true), e("shows", true)])
+        );
+        assert_eq!(
+            st.list(&films, &["films"]),
+            Ok(vec![e("Classics", true), e("Film (2020).mkv", false)])
+        );
+        assert_eq!(
+            st.list(&classics, &[]),
+            Ok(vec![e("Old (1950).mp4", false)])
+        );
+        assert_eq!(
+            st.list(&videos, &[]),
+            Ok(vec![e("Films", true), e("clip.mkv", false)])
+        );
+    }
+
+    #[test]
     fn a_shares_folder_missing_or_empty_is_not_set_up() {
         let st = Storage::new("noshares");
         let shares = st.shares();
