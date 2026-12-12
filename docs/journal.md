@@ -495,3 +495,25 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Logs:** `docs/logs/2026-12-12-cec-playback-type.md`.
 - **Commits:** "tern-shell: claim a CEC Playback device", "docs: CEC Playback device".
 
+## 2026-12-12 — Image `0def7db` on the Pi: a CEC Playback device
+
+- **Image `0def7db`:** built from `38447b34a9` (`make image`, exit 0). The offline check
+  passed all 14 items and the expectations of `d589b53`. Against `d589b53` the file lists
+  are the same and the kernel is byte-identical; only `tern-shell`, its sample config and
+  the version files differ. Nothing in the image sets `TERN_CEC_DEVICE_TYPE`;
+  `tern-cec-wake` and its units are unchanged.
+- **Installed** with `tools/tern/pi.sh update` after a read-only look by Claude found the
+  box idle (both PCMs closed, no line in `tern-shell`'s journal since its boot; not in a
+  log).
+- **On the Pi after the update (`pi-inspector`, read-only):** system `running`, no failed
+  units, `tern-shell` up with no restarts and nothing at warning level. It logged its
+  claim with type playback. The TV was in standby, so the claim waits: no physical or
+  logical address yet, no CEC traffic. `tern-cec-wake` waits for an address; the
+  bootloader still holds `WAKE_CEC_LA=0x1`, nothing pending.
+- **Not tested yet:** the claim itself (address 4 expected), the bootloader write that
+  follows it, the remote's keys and the TV's banner; all need the TV on.
+- **Logs:** `docs/logs/2026-12-12-image-0def7db.md`,
+  `docs/logs/2026-12-12-cec-playback-type.md` ("On the Pi after the update to 0def7db"),
+  `docs/logs/2026-12-12-make-image-0def7db.log`.
+- **Commits:** "docs: image 0def7db on the Pi".
+
