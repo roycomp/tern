@@ -647,3 +647,23 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Commits:** "tern-shell: decode audio the sink can't take, send it as PCM", "docs:
   playback gaps, step A".
 
+## 2026-12-12 — Image `0125385` on the Pi: decoded audio
+
+- **Image `0125385`:** built from `b71090b3a7` (`make image`, exit 0). The offline check
+  passed all 14 items, the eight expectations of the earlier images and the six for this
+  build: `tern-shell` links `libswresample.so.7`, which was already in the image with all
+  it needs; FFmpeg has the nine audio decoders the path uses; `TERN_AUDIO_DRC` is in the
+  binary and the sample config. The file list is the same as `174cf23`'s; only the
+  program (65 kB more), its sample config and the version files differ.
+- **Installed** with `tools/tern/pi.sh update` after a read-only look by Claude found the
+  box idle (both PCMs closed, no line from `tern-shell` since its boot; not in a log).
+- **On the Pi after the update (`pi-inspector`, read-only):** system `running`, no failed
+  units, `tern-shell` up with no restarts and nothing at warning level. The settings
+  summary is logged (compression off; audio formats not detected yet). The TV was in
+  standby: empty ELD, PCM closed, fallback mode, CEC's claim waiting.
+- **Not tested yet:** any decoded audio; it needs playback and a listening test (channel
+  order, the downmix, sound with the TV in standby).
+- **Logs:** `docs/logs/2026-12-12-image-0125385.md`,
+  `docs/logs/2026-12-12-gaps-a-decoded-audio.md` ("On the Pi after the update to
+  0125385"), `docs/logs/2026-12-12-make-image-0125385.log`.
+- **Commits:** "docs: image 0125385 on the Pi".
