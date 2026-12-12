@@ -8,6 +8,16 @@ here.
 - `master`: keep Tern's delta a small commit stack rebased onto `upstream/master`. This
   branch: move the pin in `libreelec.pin` instead (ADR-0009, `libreelec-sync`).
 
+## Images people other than the user flash
+
+- **Build paths in the image:** like any LibreELEC build, the image carries the build checkout's
+  absolute path, compiled into about 120 files (Python's sysconfig, `.pyc` files, binaries). It
+  names the build user's home directory. That doesn't matter for the user's own images. Before
+  publishing images, build from a neutral path (for example a dedicated build user or
+  `/build/tern`) or look into LibreELEC's reproducible-build options.
+  `tern-shell` has them too (2026-12-12): 21 paths from Rust's standard library as LibreELEC's
+  `rust:host` builds it, which the recipe can't remap; a neutral build path covers these as well.
+
 ## Replacing Kodi entirely
 
 **Decided 2026-12-12 for this branch: Kodi is replaced (ADR-0008).** What follows is the

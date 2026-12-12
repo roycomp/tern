@@ -168,3 +168,58 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Commits:** "tern-shell: don't wait for the network, give up after a crash loop",
   "tools: cargo for development", "tern: LibreELEC as a pinned base, its tree out of the
   branch".
+
+## 2026-12-12 — Milestone 0 in code: playback, input and the test UI
+
+- **Asked:** the bare minimum that plays 4K HDR HEVC in hardware with Dolby passthrough,
+  HDR and refresh-rate switching and CEC, behind a barebones UI (ADR-0008).
+- **State:** code-complete and tested on the build machine against a simulated display,
+  decoder and audio device. **Nothing has run on a Pi.** About 24,000 lines in six crates
+  (`docs/tern-shell/architecture.md` has the layout, threads, contracts and settings).
+- **Playback (`media-dev`):** `tern-core` (mode choice, HDR metadata, the frame scheduler,
+  IEC 61937 and ELD helpers), `tern-display` (KMS through libdrm: modes, HDR properties,
+  the video and UI planes on one atomic-commit path, frames imported from the decoder's
+  buffers), `tern-media` (FFmpeg demux and the Pi's HEVC decoder, audio as the clock,
+  passthrough through FFmpeg's `spdif` muxer into ALSA's `hdmi:` device). `tern-shell
+  --play <file>` plays one file and logs a status line a second; `--probe` prints what the
+  display, audio device and decoder offer.
+- **Bindings:** no crates added. FFmpeg through a small C shim compiled against the
+  sysroot's headers, so no FFmpeg struct is declared in Rust; libdrm, ALSA and kernel
+  layouts are declared by hand and checked by static asserts in C at build time.
+- **Settings:** 33 `TERN_*` environment variables with the recipe's values as defaults, for
+  the choices only the Pi can settle (seek by reopen or flush, HDR, settle delay, …).
+- **Passthrough device:** `hdmi:` (alsa-lib's iec958 plugin), not `hw:`: the Pi 5's driver
+  takes IEC958 subframes only. No mixer or resampler; `media-dev.md` says so now.
+- **Input and UI (`shell-dev`):** `tern-input` (keyboards through evdev, grabbed; CEC on
+  HDMI0 through the kernel's API as a recording device named "Tern", keys decoded in the
+  program; the box follows the TV and never wakes it or takes the input), `tern-ui`
+  (CPU-drawn, a public-domain bitmap font, a file list over the three media directories,
+  a playback overlay from `PlayerStatus`, greys mapped for a PQ or HLG output).
+- **The program:** `tern-shell` with no arguments runs one loop over input, player events
+  and signals; display work and directory listings run off that loop. With no TV it stays
+  up and retries; on SIGTERM or a panic the display goes back to SDR.
+- **Review of the playback code:** one `unsafe` aliasing fault and nine faults that would
+  have stalled or ended playback (a full audio queue blocking the demuxer, audio dead after
+  one underrun, one bad packet or late page flip ending the file, no timeout on late
+  audio). All fixed; the audio thread now has tests against a virtual PCM, which fail on
+  the old code.
+- **Second review** (input, UI, main loop, and the fixes): nothing blocking. The CEC and
+  evdev bindings match the kernel's headers; no send path exists for Standby, Image View On
+  or Text View On. Two faults the fixes had introduced are fixed: lead-in silence written
+  after the first audio burst instead of before it, and a damaged file end never ending.
+- **The package:** `package.mk` sets `TERN_HW=1` and `TERN_SYSROOT` and builds the real
+  program through `make package` (1.1 MB stripped; needs libavformat, libavcodec, libavutil,
+  libasound, libdrm, all in the image). The unit reads an optional
+  `/storage/.config/tern-shell.conf` for the `TERN_*` test settings; a sample is installed.
+  The linker's attribute-parse noise comes from LibreELEC's gold-linked libraries and is
+  harmless; gold was not adopted for Rust (deprecated there).
+- **Checked:** 217 tests pass; fmt, clippy for this machine and for the
+  Pi (`-D warnings`) clean; the release binary links for the Pi; pkgcheck clean.
+- **Untested until the Pi:** everything on hardware. The checklists are in the two logs.
+- **Logs:** `docs/logs/2026-12-12-m0-media-dev.md`, `docs/logs/2026-12-12-m0-shell-dev.md`,
+  `docs/logs/2026-12-12-review-m0-playback.md`,
+  `docs/logs/2026-12-12-review-m0-shell-and-fixes.md`,
+  `docs/logs/2026-12-12-pinned-libreelec.md` ("The real tern-shell package"); pictures of
+  both screens in `.work/tern-ui/`.
+- **Commits:** "tern-shell: milestone 0 playback, input and test UI", "tern-shell: the
+  hardware path set by the recipe, a settings file for tests", "docs: milestone 0 in code".
