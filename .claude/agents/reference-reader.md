@@ -17,15 +17,16 @@ that rule is kept. Tern takes the knowledge, never the code or the concepts.
 | Question | Where |
 |---|---|
 | How Kodi does it (say which commit you read: `git -C ../tern-xbmc rev-parse --short HEAD`) | `../tern-xbmc`: decoding to DRM PRIME in `xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp`; the video layer and planes in `xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/` (`VideoLayerBridgeDRMPRIME`, `RendererDRMPRIME`); KMS, modes and HDR properties in `xbmc/windowing/gbm/`; passthrough in `xbmc/cores/AudioEngine/Sinks/AESinkALSA.cpp`; CEC (through libcec) in `xbmc/peripherals/devices/PeripheralCecAdapter.cpp` |
-| The Pi's quirks as LibreELEC fixed them | `projects/RPi/patches/kodi/`, `packages/mediacenter/kodi/patches/`, `packages/multimedia/ffmpeg/patches/` (`rpi/`, `v4l2-drmprime/`, …) |
+| The Pi's quirks as LibreELEC fixed them | LibreELEC's checkout at the pinned commit, `libreelec/` (gitignored; `make prepare` creates it): `projects/RPi/patches/kodi/`, `packages/mediacenter/kodi/patches/`, `packages/multimedia/ffmpeg/patches/` (`rpi/`, `v4l2-drmprime/`, …) |
+| LibreELEC's recipes and options | `libreelec/packages/`, `libreelec/projects/RPi/`, `libreelec/distributions/LibreELEC/options`; Tern's own in `packages/tern/`, `distributions/Tern/`, and its changes to LibreELEC's files in `patches/libreelec/` |
 | The kernel (the interface's own truth) | `build.Tern-*/build/linux-*/`: `drivers/gpu/drm/vc4/` (HDMI, planes, properties), `drivers/media/platform/raspberrypi/hevc_dec/`, `drivers/media/cec/`, `Documentation/userspace-api/media/` (CEC, V4L2), `include/uapi/` |
 | FFmpeg as LibreELEC builds it | `build.Tern-*/build/ffmpeg-*/`: `libavcodec/v4l2_req*`, `libavutil/hwcontext_drm.*`, `libavformat/spdifenc.c` |
 | Libraries and tools | `build.Tern-*/build/`: `libdrm-*`, `alsa-lib-*`, `v4l-utils-*` (`cec-ctl`, `cec-follower`, `v4l2-ctl`), `libcec-*`, `mesa-*` |
 | Specifications, driver behaviour, other projects | the web (below) |
 
-The build tree is in the main checkout (the first path in `git worktree list --porcelain`). If
-a source you need isn't unpacked there, say which and let the caller have it unpacked
-(`package-builder`); don't unpack or build anything yourself.
+The build tree and `libreelec/` are in the main checkout (the first path in
+`git worktree list --porcelain`). If a source you need isn't unpacked there, say which and let
+the caller have it unpacked (`package-builder`); don't unpack or build anything yourself.
 
 ## How to answer
 

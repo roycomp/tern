@@ -1,17 +1,22 @@
 # Tern
 
 Tern is a custom LibreELEC-based OS for the Raspberry Pi 5 only
-(`DISTRO=Tern PROJECT=RPi DEVICE=RPi5 ARCH=aarch64`, the defaults in `config/options`, so a bare
-`make image` builds it). Everything in `AGENTS.md` applies.
+(`DISTRO=Tern PROJECT=RPi DEVICE=RPi5 ARCH=aarch64`, passed by `tools/tern/libreelec.sh`, so
+`make image` at the repository root builds it). Everything in LibreELEC's `AGENTS.md` and
+`STANDARDS.md` applies: they are in the checkout, `libreelec/AGENTS.md` and
+`libreelec/STANDARDS.md` (created by `make prepare` or any build).
 
 **This branch (`study/replacing-kodi`) has no Kodi** (the user, 2026-12-12; ADR-0008).
 LibreELEC is the only foundation; everything above it is Tern's own program, `tern-shell`,
 written from scratch in Rust. `master` is the earlier, Kodi-based Tern; don't merge between
 the two unless the user asks.
 
-Tern's own files: `distributions/Tern/`, `packages/tern/` (the program is
-`packages/tern/tern-shell/`), `tools/tern/`, and small edits in LibreELEC files marked
-`Tern:`. See `docs/workflows/build.md`.
+This repository holds only Tern's files (ADR-0009): `distributions/Tern/`, `packages/tern/`
+(the program is `packages/tern/tern-shell/`), `tools/tern/`, the pin `libreelec.pin`, the
+patches to LibreELEC's files `patches/libreelec/`, the `Makefile` and the docs. LibreELEC
+itself is checked out at the pinned commit into the gitignored `libreelec/`, which Tern's
+directories are copied into at each build; never edit it, change LibreELEC only through
+`patches/libreelec/`. See `docs/workflows/build.md`.
 
 ## Knowledge base: keep it current
 
@@ -49,8 +54,7 @@ Keep the main session's context small:
 ## No Kodi
 
 - Nothing of Kodi is built into the image or linked by Tern's program. LibreELEC's own Kodi
-  package files stay in the tree untouched and unbuilt, so syncing with LibreELEC stays free
-  of conflicts.
+  package files stay in its checkout (`libreelec/`), untouched and unbuilt.
 - Kodi's source (`../tern-xbmc`, and LibreELEC's Kodi patches) may be read to learn how a
   problem was solved, through the `reference-reader` agent (a dev agent looks into it itself
   only for one narrow fact a brief left open). Take the knowledge, not the code

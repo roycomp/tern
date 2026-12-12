@@ -3,18 +3,29 @@
 Tern builds and installs exactly like LibreELEC. Decisions behind this:
 [ADR-0002](../decisions/0002-tern-identity.md) (identity, splash, updates) and, on this branch
 (`study/replacing-kodi`), [ADR-0008](../decisions/0008-tern-shell-no-kodi.md): no Kodi, Tern's
-own program `tern-shell` instead. **The user does all flashing and updating of the Pi**;
-nothing here is run against the user's Pi.
+own program `tern-shell` instead, and [ADR-0009](../decisions/0009-libreelec-as-a-pinned-base.md):
+the repository holds only Tern's files and builds with LibreELEC at a pinned commit. **The
+user does all flashing and updating of the Pi**; nothing here is run against the user's Pi.
 
 ## Build
 
 ```bash
 cd tern
-make image          # = DISTRO=Tern PROJECT=RPi DEVICE=RPi5 ARCH=aarch64 ./scripts/image mkimage
+make image                       # the SD card image and the update .tar, in target/
+make package PKG=tern-shell      # one package and what it needs (scripts/build_mt)
+make clean-package PKG=tern-shell
+make run CMD="tools/pkgcheck tern-shell"   # any of LibreELEC's scripts or tools
 ```
 
-- Host packages: `./scripts/checkdeps`, plus `libcrypt-dev` and `rpcsvc-proto` on Ubuntu 26.10
-  ([overview](../libreelec/overview.md#host-and-ci)).
+`make` calls `tools/tern/libreelec.sh` (`image`, `release`, `system`, `noobs`, `build <pkg>`,
+`clean <pkg>`, `run <script> [args]`, `prepare`, `status`), which first prepares LibreELEC's
+checkout (next section), then runs LibreELEC's script there with `DISTRO=Tern PROJECT=RPi
+DEVICE=RPi5 ARCH=aarch64` and `BUILD_DIR`, `SOURCES_DIR`, `TARGET_DIR` set to the repository
+root. Never run LibreELEC's scripts in `libreelec/` directly: they would build LibreELEC's
+defaults there, and Tern's generated options refuse it.
+
+- Host packages: `make run CMD=scripts/checkdeps`, plus `libcrypt-dev` and `rpcsvc-proto` on
+  Ubuntu 26.10 ([overview](../libreelec/overview.md#host-and-ci)); `git` and `rsync`.
 - Build directory: `build.Tern-RPi5.aarch64-13.0-devel/`. The first build takes a few hours;
   later builds rebuild only what changed. The first build of `tern-shell` also builds
   LibreELEC's Rust toolchain (`llvm:host`, `rust:host`, `cargo:host`).
@@ -25,8 +36,9 @@ make image          # = DISTRO=Tern PROJECT=RPi DEVICE=RPi5 ARCH=aarch64 ./scrip
   `<file>.url` (where it came from) next to it, then re-run. (`get` trusts the `.sha256` file
   without re-hashing, so never skip the check.)
 - **Personal images** (private settings preset): put them in the gitignored
-  `.libreelec/options`, never in git or the knowledge base. An image built with one contains
-  it, so it is for its owner only. A change takes effect at the next `make image`.
+  `.libreelec/options` at the repository root, never in git or the knowledge base. The build
+  reads it in place (see [Options](#options)). An image built with one contains it, so it is
+  for its owner only. A change takes effect at the next `make image`.
   - `TERN_MEDIA_MOUNT="nfs://host/export/path"` or `"smb://host/share/path"`: the test media
     share (see [Test media](#test-media-milestone-0)).
   - `TERN_MDBLIST_KEY` (MDBList ratings) belongs to `master`'s Kodi and has no effect here.
@@ -35,13 +47,106 @@ make image          # = DISTRO=Tern PROJECT=RPi DEVICE=RPi5 ARCH=aarch64 ./scrip
   - `….tar` (+ `.sha256`): the **update file**, for an installed system.
   - `….kernel` / `….system`: intermediate files, not needed.
 
+## LibreELEC at a pinned commit
+
+| What | Where |
+|---|---|
+| The pin: LibreELEC's repository and one commit | `libreelec.pin` (`url=`, `commit=`, a full hash) |
+| LibreELEC's tree, checked out at the pin | `libreelec/` (gitignored, made by `make prepare` or any build) |
+| Tern's changes to LibreELEC's own files | `patches/libreelec/*.patch`, one per reason |
+| The entry point | `tools/tern/libreelec.sh`, behind the root `Makefile` |
+
+Before each command `tools/tern/libreelec.sh`:
+1. **Checks out the pin** into `libreelec/` if it isn't there: from this repository's own
+   objects when it has the commit (no network), else from the pin's URL (a shallow fetch of
+   that one commit). If `libreelec/` is at another commit it says so and moves it to the pin.
+   A first fetch that failed or was cut short (a `libreelec/.git` with no commit) is simply
+   done again.
+2. **Refuses local changes** in `libreelec/` that the patches don't explain: a LibreELEC file
+   that is neither at the pin's text nor as the patches make it, a new file outside Tern's
+   copied directories, anything staged. Make the change a patch, or undo it
+   (`git -C libreelec checkout -- <file>`).
+   It also refuses edits in the **copies** of Tern's directories (`libreelec/packages/tern/`,
+   `libreelec/distributions/Tern/`, the paths LibreELEC's build errors name): a file changed
+   or created there since the last copy, or one Tern's directory doesn't have, would be
+   overwritten or deleted by the next copy. It names each file and the real one in this
+   repository: make the change there, delete the copy's, run again.
+3. **Applies `patches/libreelec/`** in name order to the pinned text of the files they touch,
+   writing only files whose result differs: running again changes nothing, and a changed or
+   removed patch takes effect at the next run.
+4. **Copies `distributions/Tern/` and `packages/tern/`** into `libreelec/` (`rsync --delete
+   --checksum`). Copies, not symlinks: LibreELEC finds packages with `find`, which doesn't
+   enter symlinked directories. A package's stamp hashes its files' contents and their paths
+   relative to LibreELEC's root, not their times, so the copy itself rebuilds nothing, and an
+   edit in Tern's directory rebuilds that package at the next build.
+5. **Writes `libreelec/.libreelec/options`** (see [Options](#options)).
+6. **Keeps the image Tern's:** `scripts/image` names the image and sets `BUILD_ID` from the
+   commit of the tree it runs in, and `BUG_REPORT_URL` from its `origin` remote. The entry
+   point passes Tern's commit (`CUSTOM_GIT_HASH`, LibreELEC's own switch) and gives the
+   checkout Tern's `origin` (LibreELEC's URL is its remote `libreelec`), so both are Tern's
+   as before.
+
+`make status` shows the pin, the checkout's commit and the patched files.
+
+### Options
+
+LibreELEC reads, in order: `distributions/Tern/options` (Tern's, which starts from
+LibreELEC's distro options), `projects/RPi/options`, `projects/RPi/devices/RPi5/options`, then
+`libreelec/.libreelec/options` and `~/.libreelec/options`. The generated
+`libreelec/.libreelec/options` reads:
+- `distributions/Tern/late-options`: the few values Tern must set over the project's or the
+  device's (today: no `dvb-firmware` in `FIRMWARE`);
+- then the developer's own `.libreelec/options` from Tern's root, in place: never copied,
+  never printed.
+
+### The patches
+
+| Patch | Why it is a patch |
+|---|---|
+| `0001-busybox-init-refuse-another-distributions-update.patch` | The update check runs in the initramfs, whose `/init` is this script: no option or package can change it (ADR-0002). |
+| `0002-busybox-fs-resize-reboot-after-5s.patch` | The 15 s is a literal in LibreELEC's script; replacing the whole script from a Tern package would keep a copy that drifts unseen. |
+
+Each patch starts with a few lines saying what and why (text before the first `diff --git`,
+which `git apply` skips). What needs no patch: the defaults `DISTRO`, `PROJECT`, `DEVICE` and
+`ARCH` (passed by the entry point), the default hostname (`tern-system`), the firmware list
+(`late-options`).
+
+To change a LibreELEC file: edit it in `libreelec/`, then put
+`git -C libreelec diff -- <file>` under a header, as a new numbered patch or in place of the
+diff of the patch it belongs to; then `make prepare`. It accepts the edited file because it
+now equals what the patches make of the pinned text (and says nothing); while the patch
+doesn't yet match the edit, it refuses the edit as a local change. `git diff` shows the file
+against the pin, so for a file two patches touch, keep in each patch only its own hunks (the
+later one applies after the earlier).
+
+### Moving the pin
+
+1. Choose the commit (LibreELEC's `master`), put its full hash in `libreelec.pin`.
+2. `make prepare`: fetches it, moves `libreelec/`, re-applies the patches. A patch that no
+   longer applies stops it with its name, leaving `libreelec/` at the new pin's text: make
+   the change again there, put `git -C libreelec diff -- <file>` in the patch in place of
+   its old diff, and run `make prepare` again (as in "To change a LibreELEC file").
+3. Build (`make image`), check the image (`image-inspector`), note the move in the journal.
+
+No rebase and no merge: only the pin and the patches change. `libreelec/` holds the pinned
+commit alone (a shallow fetch); to read what LibreELEC changed between two pins, use a full
+clone of LibreELEC (this repository's `upstream` remote, while its history still has
+LibreELEC's) and `git log <old>..<new>`.
+
+### Going back to the old layout
+
+The branch held LibreELEC's whole tree up to commit `212b7d8cae`
+(`git switch -c old-layout 212b7d8cae` gives it back). The build tree, `sources/` and
+`target/` serve both layouts.
+
 ## What the image is on this branch
 
 - `distributions/Tern/options` sets `MEDIACENTER="no"`: no Kodi, no skin, no settings add-on
-  (`DISTRO_PKG_SETTINGS=""`). LibreELEC's Kodi recipes stay in the tree, unbuilt and at their
-  upstream text, so syncing with LibreELEC stays free of conflicts.
+  (`DISTRO_PKG_SETTINGS=""`). LibreELEC's Kodi recipes stay in its checkout, unbuilt.
 - Tern's packages: `tern-shell` (the program, its boot target, SSH on by default, the test
-  media mount) and `tern-sleep` (the bootloader's CEC wake). `tern-shell` depends on what Kodi
+  media mount), `tern-sleep` (the bootloader's CEC wake) and `tern-system` (what the settings
+  add-on brought and the boot still needs: the backup-restore and factory-reset targets; and
+  the default hostname). `tern-shell` depends on what Kodi
   used to bring in and the program needs: `ffmpeg`, `libdrm`, `alsa-lib`, plus `v4l-utils`
   (`cec-ctl`, `v4l2-ctl`, `edid-decode`) and `nss-mdns` (`.local` names).
 - FFmpeg is built as for Kodi: its recipe keys on the project, not on Kodi. `PROJECT=RPi` adds
@@ -61,49 +166,98 @@ make image          # = DISTRO=Tern PROJECT=RPi DEVICE=RPi5 ARCH=aarch64 ./scrip
 | Cargo workspace | `packages/tern/tern-shell/sources/` (`Cargo.toml`, `Cargo.lock`, `crates/tern-shell/`) |
 | Units | `packages/tern/tern-shell/system.d/` (`tern.target`, `tern-shell.service`, `tern-sshd-defaults.service`) |
 
-- Build only it: `./scripts/build_mt tern-shell`. The binary is
+- Build only it: `make package PKG=tern-shell`. The binary is
   `build.Tern-RPi5.aarch64-13.0-devel/build/tern-shell-<version>/.aarch64-libreelec-linux-gnu/target/aarch64-libreelec-linux-gnu/release/tern-shell`,
   with line tables (for `addr2line`/`gdb` on a backtrace); the image gets a stripped copy.
   `DEBUG=yes make image` keeps the symbols in the image too (tern-shell and its direct
   dependencies, `DEBUG_GROUP_YES`).
 - **Rebuilds:** `scripts/unpack` copies `sources/` into the build directory, and the package's
   stamp hashes every file under `packages/tern/tern-shell/`. Any edit there rebuilds the
-  package (from scratch) at the next `build_mt` or `make image`. To force one without an
-  edit: `./scripts/clean tern-shell && ./scripts/build_mt tern-shell`.
-- **Crates** are fetched from crates.io as the build runs (as LibreELEC's own Rust packages
-  do), into the toolchain's `CARGO_HOME` (`toolchain/cargo_home`), and pinned by the
-  committed `Cargo.lock`: the build passes `--locked`, so it fails rather than change the
-  lock. After changing a dependency, update the lock with the toolchain's cargo (below) and
-  commit both files.
-- **On this machine** (checks, unit tests), with the toolchain's cargo, run **inside**
-  `sources/`: cargo reads `sources/.cargo/config.toml` from the current directory (not from
-  `--manifest-path`), and that file sends the output to the gitignored
-  `.work/tern-shell-target/`. Run from elsewhere, cargo writes into the Rust build directory
-  instead.
-
-  ```bash
-  T="$PWD/build.Tern-RPi5.aarch64-13.0-devel/toolchain"
-  cd packages/tern/tern-shell/sources
-  PATH="$T/bin:$PATH" CARGO_HOME="$T/cargo_home" cargo test --locked
-  PATH="$T/bin:$PATH" CARGO_HOME="$T/cargo_home" cargo update   # after changing a dependency
-  ```
-  The host build of the stub runs too (`.work/tern-shell-target/debug/tern-shell`): it logs
-  its start, and stops on Ctrl-C or SIGTERM.
+  package (from scratch) at the next `make package` or `make image`. To force one without an
+  edit: `make clean-package PKG=tern-shell && make package PKG=tern-shell`.
+- **Crates (decided 2026-12-12):** fetched from crates.io as the build runs, with `--locked`,
+  as LibreELEC's own Rust packages are; not vendored. They go into the toolchain's
+  `CARGO_HOME` (`toolchain/cargo_home`). The committed `Cargo.lock` pins each crate's version
+  and checksum, and `--locked` makes the build fail rather than change it; so the build needs
+  the network the first time a crate is used. After changing a dependency, update the lock
+  (`tools/tern/cargo.sh update`) and commit both files.
+- **On this machine** (checks, unit tests, fmt, clippy, a build for the Pi without
+  LibreELEC's package build): `tools/tern/cargo.sh`, see
+  [Cargo for development](#cargo-for-development).
 - Release profile (`sources/Cargo.toml`): `opt-level = 3`, `lto = "thin"`,
   `panic = "abort"` (a panic ends the process and systemd restarts it clean, with a core at
   the panic), `debug = "limited"`; `RUSTFLAGS="-C target-cpu=cortex-a76"` from the recipe.
 - On the Pi: `journalctl -u tern-shell` (it logs `tern-shell <version> starting`),
   `systemctl status tern-shell`.
 
+## Cargo for development
+
+One command for the developers, whatever the layout of LibreELEC's scripts:
+`tools/tern/cargo.sh`. It runs the build tree's toolchain
+(`build.Tern-RPi5.aarch64-*/toolchain/`, or `TERN_BUILD_DIR`) inside
+`packages/tern/tern-shell/sources/`, so that
+`sources/.cargo/config.toml` sends the output to the gitignored `.work/tern-shell-target/`. It
+needs `rust:host` and `cargo:host` built (the first build of `tern-shell` does it); it runs
+none of LibreELEC's scripts.
+
+| Command | What |
+|---|---|
+| `tools/tern/cargo.sh test --locked` | unit tests on this machine (x86_64); also `check`, `build`, `run`, `doc`, `tree`, `update` (after changing a dependency), `fetch`, `metadata` |
+| `tools/tern/cargo.sh fmt --check` | rustfmt (`fmt` alone rewrites the files) |
+| `tools/tern/cargo.sh clippy --locked --all-targets` | clippy, for this machine |
+| `tools/tern/cargo.sh target-check --locked` | for the Pi: also `target-build` (`--release` as the image) and `target-clippy`; output in `.work/tern-shell-target/aarch64-libreelec-linux-gnu/` |
+| `tools/tern/cargo.sh target-bindgen header.h [args] [-- clang args]` | bindings from the sysroot's headers (`bindgen` for this machine's); run from anywhere |
+| `tools/tern/cargo.sh env` | the build tree, cargo, rustc and directories it uses |
+
+- **For the Pi** (`target-*`): the target `aarch64-libreelec-linux-gnu`, the cross linker from
+  the toolchain's `cargo_home/config.toml`, `RUSTFLAGS="-C target-cpu=cortex-a76"` (as the
+  recipe), the toolchain's `pkg-config` pointed at the sysroot
+  (`PKG_CONFIG_LIBDIR`, `PKG_CONFIG_SYSROOT_DIR`, as `setup_pkg_config_target`), and `CC`,
+  `CFLAGS` for C code built by a `-sys` crate. FFmpeg (`libavcodec` …), `libdrm` and ALSA
+  (`alsa`) are found and linked from the sysroot, so code that uses them is compiled and
+  linked without LibreELEC's package build. The binary can't run here (no qemu-user): copy it
+  to the Pi, or run the tests that need no device on this machine.
+- **On this machine** the C libraries are the host's: it has no FFmpeg, libdrm or ALSA
+  development files, so crates that link them build only with `target-*`. Keep the logic in
+  crates that link no C library (`tern-core`), and test it with `test`.
+- **fmt and clippy:** LibreELEC's `rust:host` build makes `rustfmt`, `cargo-fmt`,
+  `clippy-driver`, `cargo-clippy` and `rust-analyzer` for its own compiler
+  (`build/rust-*/build/x86_64-unknown-linux-gnu/stage2-tools-bin/`) but installs only
+  `rustc`, `rustdoc` and `cargo`. The first `fmt` or `clippy` copies them into the gitignored
+  `.work/rust-tools/bin/` (with `lib/` pointing at the toolchain's), after checking that they
+  link this toolchain's `librustc_driver`. After a Rust update, delete `.work/rust-tools/`.
+  `rust-analyzer` is there too, for an editor.
+- **bindgen:** the toolchain has `libclang.so` (from `llvm:host`). It doesn't find clang's own
+  headers by itself (`'limits.h' file not found`), so `cargo.sh` sets `LIBCLANG_PATH` and
+  `BINDGEN_EXTRA_CLANG_ARGS=-resource-dir=<toolchain>/lib/clang/<version>`, and for the Pi
+  also the target and the sysroot (`BINDGEN_EXTRA_CLANG_ARGS_aarch64_libreelec_linux_gnu`). A
+  crate that runs bindgen in its build script then works with `target-*`; the `tern-shell`
+  recipe would need the same variables. The `bindgen` command is LibreELEC's
+  `bindgen-cli:host` (0.73.2), built into `toolchain/bin/` on its own in half a minute
+  (nothing else rebuilt): `tools/tern/cargo.sh target-bindgen header.h --allowlist-function
+  '…' -- -I…` makes bindings from the sysroot's headers, to commit; `bindgen` for this
+  machine.
+- **Crates** come from crates.io, as for the image (below).
+
 ## How it starts
 
 - `tern.target` is the default target (`Alias=default.target`, as `kodi.target` was): it
   needs `multi-user.target` and `graphical.target` and wants `tern-shell.service`.
 - `tern-shell.service` runs `/usr/bin/tern-shell` as root after udev has settled (the DRM
-  card, the HDMI sound cards, the CEC adapters, the HEVC decoder module), `sound.target` and
-  `graphical.target`. It doesn't wait for the network. It logs to the journal, restarts on a
-  failure after 2 s, and stays stopped after five failures within 10 s.
-- `tern-sleep`'s units are ordered around it as they were around Kodi.
+  card, the HDMI sound cards, the CEC adapters, the HEVC decoder module) and `sound.target`.
+  It doesn't wait for the network, Samba, the test media share or `graphical.target`. It logs
+  to the journal and restarts on a failure after 2 s.
+- **A crash loop stops:** a sixth start within 5 minutes is refused
+  (`StartLimitIntervalSec=300`, `StartLimitBurst=5` in `[Unit]`), so a program that crashes
+  within about a minute of each start runs five times, then the unit stays failed. The box
+  stays up and reachable: SSH, the network and the rest of `tern.target` don't depend on it,
+  and the TV keeps the splash with the version line. On the Pi: `systemctl status tern-shell`
+  (`start-limit-hit`), `journalctl -u tern-shell`; to try again,
+  `systemctl reset-failed tern-shell && systemctl start tern-shell`. Manual restarts count
+  too: after a sixth `systemctl restart` within 5 minutes, `reset-failed` first.
+- `tern-sleep`'s units are ordered around it as they were around Kodi:
+  `tern-cec-wake-sleep.service` (rarely runs) comes after what `tern-shell` waits for and
+  before it, so that it doesn't make `tern-shell` wait for anything more.
 - **Booting without it:** add `textmode` to `cmdline.txt` on the SD card's FAT partition. The
   Pi then boots to LibreELEC's `textmode.target`: no `tern-shell`, a root shell on the screen.
 - **The screen:** the initramfs draws the splash on the framebuffer console (`ply-image`) and
@@ -124,8 +278,9 @@ With no settings screen yet, the image is for development:
   - An **updated box** keeps what its `/storage` says: SSH on with its own options and
     password where it was on; **off where it was switched off** (`sshd.disabled`). Then add
     `ssh` to `cmdline.txt`, which starts sshd whatever `/storage` says.
-- **Wired network:** connman brings Ethernet up with DHCP by itself. Hostname `tern` (the
-  kernel default), or `/storage/.cache/hostname` where a box already has one; avahi announces
+- **Wired network:** connman brings Ethernet up with DHCP by itself. Hostname `tern`
+  (`DISTRO_HOSTNAME`, set by `tern-system` just before LibreELEC's `network-base.service`; the
+  kernel's default is `Tern`), or `/storage/.cache/hostname` where a box has one; avahi announces
   `<hostname>.local`. **Time:** `systemd-timesyncd`, with systemd's built-in NTP servers;
   the time zone is UTC unless `/storage/.cache/timezone` says otherwise.
 - Wi-Fi, Bluetooth and the Samba server are built as in LibreELEC, with no screen to set them
@@ -200,10 +355,14 @@ From this machine, `TERN_HOST=<address> tools/tern/pi.sh update target/<image>.t
 - Tern does not check for updates online; there is no update server.
 - A box updated from `master` keeps `/storage` as it is: Kodi's data in `/storage/.kodi` stays
   unused, and `master`'s next update finds it again.
-- **Before updating a box to this branch**, check that `/storage/.restore/` is empty and that
-  no `/storage/.cache/reset_hard` or `reset_soft` is there: LibreELEC's boot would then pick
-  its backup-restore or factory-reset target, which came with the settings add-on and is not
-  in this image, and the Pi would not finish booting.
+- **Backup restore and factory reset** work as in LibreELEC: a backup `.tar` in
+  `/storage/.restore/`, or `/storage/.cache/reset_hard` or `reset_soft`, makes the next boot
+  restore or reset, then reboot. The targets, units and scripts came with the settings add-on;
+  `tern-system` installs LibreELEC's own, taken from the pinned checkout at build time. With
+  no settings screen, only a file put there by hand starts them. Keep `/storage/.restore/`
+  free of anything but a backup: LibreELEC's boot picks the restore target for **any** file
+  there, and its restore script then fails on a non-archive, doesn't remove it, and reboots
+  into the same restore again, with no SSH (LibreELEC's behaviour too).
 
 ## Moving the current LibreELEC Pi to Tern
 
@@ -220,7 +379,7 @@ Two ways; the user decides and does it:
 - Regenerate after changing the design: `./tools/tern/make-splash.py` (text) or
   `./tools/tern/make-splash.py --source art.png` (the user's 4K artwork, scaled to each size).
   It rewrites `distributions/Tern/splash/splash-*.png`. Then
-  `./scripts/clean plymouth-lite && ./scripts/clean linux && make image`. The boot splash sits
+  `make clean-package PKG="plymouth-lite linux" && make image`. The boot splash sits
   in the kernel's built-in initramfs, and the build doesn't notice changes in the distro's
   `splash/` directory by itself.
 - **Try a boot splash without rebuilding:** copy a PNG to the SD card's boot partition as

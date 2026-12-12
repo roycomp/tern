@@ -1,0 +1,8 @@
+# Tern's options that must override LibreELEC's project or device options, which
+# config/options reads after the distro's (distributions/Tern/options). LibreELEC reads this
+# file through libreelec/.libreelec/options, which tools/tern/libreelec.sh writes; the
+# developer's own .libreelec/options comes after it (docs/workflows/build.md, "Options").
+
+# No dvb-firmware (projects/RPi/options lists it): Tern has no live TV, so no tuner.
+  FIRMWARE=" ${FIRMWARE} "
+  FIRMWARE="${FIRMWARE// dvb-firmware / }"

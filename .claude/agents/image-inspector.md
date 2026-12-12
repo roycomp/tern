@@ -77,13 +77,16 @@ line it printed):
    by UUID.
 3. `sys/etc/os-release`: `NAME="Tern"`, `ID="tern"`, `BUILD_ID` = the commit in the file name.
 4. SSH banner and `/etc/issue` say Tern (from `distributions/Tern/options` `GREETING*`).
-5. Default hostname `tern`: `CONFIG_DEFAULT_HOSTNAME` in the build dir's
-   `build/linux-*/.config`.
+5. Default hostname `tern`: `tern-system`'s drop-in
+   `sys/usr/lib/systemd/system/network-base.service.d/tern-hostname.conf` sets it
+   (`DISTRO_HOSTNAME`); the kernel's own `CONFIG_DEFAULT_HOSTNAME` (build dir's
+   `build/linux-*/.config`) is `Tern`, LibreELEC's `DISTRONAME`.
 6. Boot splash: the PNGs in `<build dir>/initramfs/splash/` are byte-identical to
    `distributions/Tern/splash/` (the initramfs is built into the kernel, so this is the
    reachable copy; say so if the build dir is newer than the image).
-7. Update guard: `<build dir>/initramfs/init` contains the `Tern:` distro check from
-   `packages/sysutils/busybox/scripts/init`.
+7. Update guard: `<build dir>/initramfs/init` contains the `Tern:` distro check that
+   `patches/libreelec/0001-busybox-init-refuse-another-distributions-update.patch` adds to
+   LibreELEC's `packages/sysutils/busybox/scripts/init`.
 8. **No Kodi:** `find sys -iname '*kodi*'` prints nothing: no `kodi.bin`, no
    `usr/share/kodi` or `usr/lib/kodi`, no `kodi*.service` or `kodi.target`; no
    `service.libreelec.settings` anywhere. List every hit by path; one that is only a
@@ -91,7 +94,9 @@ line it printed):
 9. **`tern-shell`:** the binary its `package.mk` installs is there, `file` says ELF 64-bit
    ARM aarch64; `tern-shell.service` is there; `default.target` (follow the symlinks in
    `sys/usr/lib/systemd/system/` and `sys/etc/systemd/system/`, inside `sys/`) resolves to a
-   target that pulls `tern-shell.service` in.
+   target that pulls `tern-shell.service` in. `backup-restore.target`, `factory-reset.target`,
+   their services and `usr/lib/libreelec/{backup-restore,factory-reset}` are there
+   (`tern-system`), so LibreELEC's boot can never point `default.target` at a missing unit.
 10. **FFmpeg:** `libavcodec`, `libavformat` and `libavutil` are in `sys/usr/lib/`, and
     libavcodec has the V4L2 request HEVC hwaccel:
     `command strings -a <libavcodec.so.N> | command grep -c hevc_v4l2request` is non-zero.

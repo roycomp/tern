@@ -1,0 +1,6 @@
+# LibreELEC, the base Tern is built from (docs/decisions/0009-libreelec-as-a-pinned-base.md).
+# tools/tern/libreelec.sh checks it out into the gitignored libreelec/ at this commit, copies
+# Tern's directories into it and applies patches/libreelec/. To move the pin, see
+# docs/workflows/build.md ("Moving the pin").
+url=https://github.com/LibreELEC/LibreELEC.tv.git
+commit=b20f387f9f6306f3d355cafe52e83e8534be9afc

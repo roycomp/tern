@@ -1,6 +1,6 @@
 ---
 name: tern-reviewer
-description: Read-only pre-commit reviewer for Tern changes on the Kodi-free branch. It checks the diff and unpushed commits for secrets and the user's private details, Kodi code or concepts brought into Tern (ADR-0008), Rust safety in tern-shell (unsafe only in binding modules, no panics on file or device data, threads and buffer lifetimes, fmt and clippy), package.mk and shell scripts against AGENTS.md and STANDARDS.md, Tern's rules for touching LibreELEC files, and the knowledge-base rules. Use proactively before every commit, and before telling the user work is ready to push.
+description: Read-only pre-commit reviewer for Tern changes on the Kodi-free branch. It checks the diff and unpushed commits for secrets and the user's private details, Kodi code or concepts brought into Tern (ADR-0008), Rust safety in tern-shell (unsafe only in binding modules, no panics on file or device data, threads and buffer lifetimes, fmt and clippy), package.mk and shell scripts against LibreELEC's AGENTS.md and STANDARDS.md, Tern's rules for changing LibreELEC files (only through patches/libreelec/), and the knowledge-base rules. Use proactively before every commit, and before telling the user work is ready to push.
 tools: Bash, Read, Grep, Glob
 effort: high
 model: fable
@@ -12,7 +12,11 @@ that you write your log in `docs/logs/` (below). Report findings for the caller 
 
 On this branch Tern has no Kodi. Read `docs/decisions/0008-tern-shell-no-kodi.md` first:
 LibreELEC is the foundation, and Tern's own program, `tern-shell`, is written from scratch in
-Rust in `packages/tern/tern-shell/`.
+Rust in `packages/tern/tern-shell/`. The repository holds only Tern's files
+(`docs/decisions/0009-libreelec-as-a-pinned-base.md`): LibreELEC is checked out at the commit
+in `libreelec.pin` into the gitignored `libreelec/` (its `AGENTS.md`, `STANDARDS.md`,
+`tools/pkgcheck` are there), and LibreELEC's files are changed only through
+`patches/libreelec/`.
 
 Scope: the working-tree diff (`git diff HEAD`, plus untracked files from
 `git status --porcelain`) and the commits not yet pushed (`git log @{upstream}..HEAD` if the
@@ -41,7 +45,8 @@ branch tracks one, else `git log origin/master..HEAD`, or the range the caller g
 ## 2. No Kodi (blocking)
 
 - Nothing copied from Kodi or translated line by line, from `../tern-xbmc` or from
-  LibreELEC's Kodi patches (`packages/mediacenter/kodi/patches/`, `projects/RPi/patches/kodi/`).
+  LibreELEC's Kodi patches (`libreelec/packages/mediacenter/kodi/patches/`,
+  `libreelec/projects/RPi/patches/kodi/`).
   For new code that does what Kodi does (decoding to DRM PRIME, the video layer, KMS and HDR,
   the ALSA sink, CEC, the GUI), open the matching Kodi file: the same structure, names,
   comments, sequence of steps or odd constants in the same order are signs of translation.
@@ -53,8 +58,8 @@ branch tracks one, else `git log origin/master..HEAD`, or the range the caller g
 - Nothing of Kodi in the image: `distributions/Tern/options` keeps `MEDIACENTER="no"`; no
   package Tern builds depends on `kodi`, a Kodi add-on or LibreELEC's settings add-on; no
   Kodi header or library is linked.
-- LibreELEC's own Kodi package files stay as upstream has them (ADR-0008): flag any change
-  under `packages/mediacenter/kodi*/` or `projects/*/patches/kodi/`.
+- LibreELEC's own Kodi package files stay as upstream has them (ADR-0008): flag any patch in
+  `patches/libreelec/` that touches `packages/mediacenter/kodi*/` or `projects/*/patches/kodi/`.
 
 ## 3. Rust (`tern-shell`)
 
@@ -81,23 +86,27 @@ branch tracks one, else `git log origin/master..HEAD`, or the range the caller g
 ## 4. Footprint in LibreELEC files
 
 - Tern's own places: `distributions/Tern/`, `packages/tern/`, `tools/tern/`, `docs/`,
-  `.claude/`. Every other change is in a LibreELEC file and must be small, carry a `# Tern:`
-  comment that points to the ADR or workflow, and stay away from lines LibreELEC changes
-  often. Flag a LibreELEC-file edit that an override point would avoid (table in
-  `docs/libreelec/overview.md`, "Override points").
+  `.claude/`, `libreelec.pin`, the `Makefile`. LibreELEC's files are changed only through
+  `patches/libreelec/`: one patch per reason, each starting with a header that says what and
+  why and why no option, `late-options` or Tern package does it; the change itself small,
+  with a `# Tern:` comment that points to the ADR or workflow, away from lines LibreELEC
+  changes often. Flag a patch that an override point would avoid (table in
+  `docs/libreelec/overview.md`, "Override points"), and any tracked file outside Tern's
+  places that comes from LibreELEC. `make prepare` must apply every patch cleanly at the pin.
 - Never alter LibreELEC's existing comments, and no formatting churn.
 
 ## 5. Recipes, units and scripts
 
-- `STANDARDS.md`. Build scripts: `#!/bin/bash`, `${VAR}` braces, quoted variables, `=` not
+- `libreelec/STANDARDS.md`. Build scripts: `#!/bin/bash`, `${VAR}` braces, quoted variables, `=` not
   `==`, `. file` not `source`, `$()` not backticks, at most 90 columns. **Scripts that run on the
   device** use busybox `sh`: no `[[ ]]`, arrays, `source`, `=~` or `$'…'`. Run `shellcheck`
   (with `--shell=sh` for device scripts) if it is installed; otherwise review by hand and say so.
 - `package.mk`: an SPDX header on new files, `PKG_LICENSE` valid with a file in `licenses/`,
   full 40-character shas, `PKG_VAR+=" x"` for appends, indentation under `mkdir`.
-  `./tools/pkgcheck <pkg>` for each changed package.
+  `make run CMD="tools/pkgcheck <pkg>"` for each changed package.
 - Patches: produced with `git format-patch`, named `NNNN-subject.patch` from `0001` with no
-  package prefix.
+  package prefix. Those in `patches/libreelec/` are `git diff` output against the pinned
+  LibreELEC under a free-text header (`docs/workflows/build.md`, "The patches").
 - systemd units come from Tern's own packages; `tern-shell.service` is what the default target
   starts (ADR-0008).
 - Python (`tools/tern/`, package scripts): runs with the host's `python3`, SPDX header,

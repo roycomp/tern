@@ -127,3 +127,44 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   for `cargo fmt` and `clippy`; vendored crates or a recorded choice to fetch; a first test.
 - **Commits:** "tern: Kodi out of the image, tern-shell in", "docs: the tern-shell
   architecture and LibreELEC as a pinned base".
+
+## 2026-12-12 — LibreELEC as a pinned base; its tree leaves the branch
+
+- **Asked:** can the repository hold only Tern and take LibreELEC at a set commit when
+  building, or should Tern do what LibreELEC does itself; prune the branch; start on the
+  best course. Decided in ADR-0009: a pinned base, no rewrite of LibreELEC, the team stays.
+- **Layout:** the branch tracks 71 files (3784 before): Tern's distro, packages, tools and
+  docs, `libreelec.pin` (LibreELEC at `b20f387f9f`, the commit the branch was based on),
+  `patches/libreelec/`, a root `Makefile` and `tools/tern/libreelec.sh`. Before each command
+  the entry point checks the pinned commit out into the gitignored `libreelec/` (from local
+  objects, or the network), refuses changes there it didn't make, applies the patches,
+  copies Tern's directories in, and passes Tern's build settings and the root `build.*`,
+  `sources/` and `target/`. Copies, not symlinks: LibreELEC's `find` doesn't enter linked
+  directories, and its stamps hash contents, so a copy rebuilds nothing.
+- **Commands:** `make image`, `make package PKG=…`, `make clean-package PKG=…`,
+  `make run CMD=…`, `make status`; `tools/tern/cargo.sh` for cargo on this machine and for
+  the Pi (`test`, `check`, `fmt`, `clippy`, `target-check`, `target-build`, `bindgen`).
+- **Patches left, two:** the update guard in the initramfs `init`, and the 5 s reboot in
+  `fs-resize`. The build defaults are passed instead; the firmware list moved to
+  `distributions/Tern/late-options`; the hostname is set by a new package.
+- **`packages/tern/tern-system/`:** installs LibreELEC's backup-restore and factory-reset
+  targets and scripts, taken from the pinned checkout at build time (the settings add-on
+  used to bring them; without them a reset or restore marker stopped the boot), and sets
+  the hostname `tern`.
+- **Units:** `tern-shell` and the CEC wake unit no longer wait for the network, Samba or
+  `graphical.target`; `tern-shell` gives up after 5 starts in 300 s and the box stays
+  reachable over SSH.
+- **Checked:** the old build tree is reused (rebuilt: linux:host, `tern-shell`, `tern-sleep`,
+  `tern-system`); pkgcheck, shellcheck and `systemd-analyze verify` clean; `tern-sleep`'s 180
+  tests pass. No image yet: the next one rebuilds the kernel (the hostname patch is gone).
+- **Open:** Python stays in the image for `tern-sleep` and backup-restore; a non-archive
+  file in `/storage/.restore/` still loops the boot (LibreELEC's own bug, unpatched).
+- **Going back:** the old layout is commit `212b7d8cae`.
+- **Also:** a root `LICENSE` (GPL-2.0-or-later, LibreELEC's copy) and a short `README.md`,
+  since LibreELEC's own left with its tree.
+- **Review:** nothing blocking; the entry point now recovers from an interrupted first
+  fetch, the patch workflow works as documented, and stray edits in the copies are refused.
+- **Logs:** `docs/logs/2026-12-12-pinned-libreelec.md`.
+- **Commits:** "tern-shell: don't wait for the network, give up after a crash loop",
+  "tools: cargo for development", "tern: LibreELEC as a pinned base, its tree out of the
+  branch".

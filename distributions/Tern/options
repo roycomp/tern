@@ -1,7 +1,8 @@
 # Tern distro options (docs/decisions/0002-tern-identity.md).
 #
 # Start from LibreELEC's options so that new or changed upstream options arrive with each
-# rebase, then override only what makes Tern different.
+# move of the pin (libreelec.pin), then override only what makes Tern different. Options that
+# must override the RPi project's are in late-options.
 . "${DISTRO_DIR}/LibreELEC/options"
 
 ### DISTRO INFORMATION ###
@@ -9,7 +10,8 @@
 # Distro name (full name, without special characters)
   DISTRONAME="Tern"
 
-# Default hostname (the kernel default; /storage/.cache/hostname overrides it)
+# Default hostname, set at boot by tern-system (the kernel's is DISTRONAME);
+# /storage/.cache/hostname overrides it
   DISTRO_HOSTNAME="tern"
 
 # Short distro description
@@ -38,9 +40,9 @@
 ### MEDIA CENTRE ###
 
 # No Kodi: Tern's own program, tern-shell, is the default target
-# (packages/tern/tern-shell, docs/decisions/0008-tern-shell-no-kodi.md). Kodi's package files
-# stay in the tree, unbuilt. LibreELEC's Kodi-only options (skins, KODI_*, joystick) then have
-# no effect.
+# (packages/tern/tern-shell, docs/decisions/0008-tern-shell-no-kodi.md). LibreELEC's Kodi
+# recipes stay in its checkout, unbuilt; its Kodi-only options (skins, KODI_*, joystick) then
+# have no effect.
   MEDIACENTER="no"
 
 # Settings add-on: none, it is a Kodi add-on
@@ -59,3 +61,7 @@
 
 # Sleep with the TV: the bootloader's HDMI wake sources (packages/tern/tern-sleep)
   ADDITIONAL_PACKAGES+=" tern-sleep"
+
+# What the settings add-on brought and the boot still needs (backup restore, factory reset),
+# and the default hostname (packages/tern/tern-system)
+  ADDITIONAL_PACKAGES+=" tern-system"

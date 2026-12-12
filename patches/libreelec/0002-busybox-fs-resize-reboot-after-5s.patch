@@ -1,0 +1,23 @@
+Tern: reboot 5 s after a successful first-boot resize, not 15 s
+
+Why: the first boot of a fresh card waits less (docs/workflows/build.md "First boot").
+LibreELEC's error messages keep their 15 s, to be read.
+
+Why a patch: the countdown is a literal in LibreELEC's fs-resize script, which the busybox
+package installs; there is no option for it, and overriding the file from a Tern package
+would mean keeping a full copy of LibreELEC's script, which would drift from it unseen.
+
+diff --git a/packages/sysutils/busybox/scripts/fs-resize b/packages/sysutils/busybox/scripts/fs-resize
+index 37bb0a1763..24c45263f1 100755
+--- a/packages/sysutils/busybox/scripts/fs-resize
++++ b/packages/sysutils/busybox/scripts/fs-resize
+@@ -65,7 +65,8 @@ if [ -e /storage/.please_resize_me ] ; then
+     StartProgressLog spinner "Resizing partition...   " "parted -s -f -m $DISK resizepart 2 100% >>$LOG 2>&1"
+     StartProgressLog spinner "Creating file system... " "mke2fs -F -q -t ext4 -m 0 -L \"$LABEL\" -U \"$UUID\" $PART >>$LOG 2>&1"
+     StartProgressLog spinner "Checking file system... " "e2fsck -f -p $PART >>$LOG 2>&1"
+-    StartProgress countdown "Rebooting in 15s...     " 15 "NOW"
++    # Tern: 5 s, not 15 s, once the resize worked (docs/workflows/build.md, First boot)
++    StartProgress countdown "Rebooting in 5s...      " 5 "NOW"
+   else
+     echo "Partition was not detected - resizing aborted."
+     StartProgress countdown "Rebooting in 15s... " 15 "NOW"

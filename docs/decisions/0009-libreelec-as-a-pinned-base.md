@@ -2,7 +2,9 @@
 
 - **Status:** accepted for the branch `study/replacing-kodi`, 2026-12-12. The user asked
   which course is best and to start on it; the choice below is Claude's, for the user to
-  reverse. The move itself is still to be done when this is written.
+  reverse. Done the same day (journal, "LibreELEC as a pinned base"), with two differences
+  from the text below: Tern's directories are copied into the checkout on each build, not
+  linked, and the private options file is read in place, never copied.
 - **Replaces:** ADR-0008's point that LibreELEC's Kodi package files stay in the tree.
 
 ## Context

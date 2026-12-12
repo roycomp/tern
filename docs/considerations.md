@@ -3,6 +3,11 @@
 Nothing here is decided. When something is settled, write an ADR in `decisions/` and trim it
 here.
 
+## Tracking upstream
+
+- `master`: keep Tern's delta a small commit stack rebased onto `upstream/master`. This
+  branch: move the pin in `libreelec.pin` instead (ADR-0009, `libreelec-sync`).
+
 ## Replacing Kodi entirely
 
 **Decided 2026-12-12 for this branch: Kodi is replaced (ADR-0008).** What follows is the

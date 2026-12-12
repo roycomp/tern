@@ -31,7 +31,7 @@ decided and what was done. Read it before starting work, and keep it current.
 
 | Repo | Local clone | Role |
 |---|---|---|
-| `roycomp/tern` | `tern/` | This tree: LibreELEC fork (`upstream` = LibreELEC/LibreELEC.tv) |
+| `roycomp/tern` | `tern/` | This tree. On `master`, a LibreELEC fork (`upstream` = LibreELEC/LibreELEC.tv); on `study/replacing-kodi`, Tern's files only, with LibreELEC at the commit in `libreelec.pin`, checked out into the gitignored `tern/libreelec/` by `make prepare` or any build (ADR-0009, [build.md](workflows/build.md)) |
 | `roycomp/tern-xbmc` | `tern-xbmc/`, next to `tern/` | Kodi fork, branch `tern/piers` (`upstream` = xbmc/xbmc) |
 
 ## Project subagents
@@ -62,7 +62,7 @@ or FFmpeg solved something, the main session asks `reference-reader` and passes 
 | `package-builder` | building, unpacking, cleaning one package; building and testing `tern-shell`; reading failed build logs | small build fixes | Sonnet `high` |
 | `image-inspector` | checking a finished image in `target/` before the user flashes it: no Kodi, `tern-shell` and its libraries, defaults, nothing personal | only its log in `docs/logs/` | Sonnet `high` |
 | `pi-inspector` | read-only questions about the user's live Pi: `tern-shell`'s journal, KMS, ALSA, CEC and decoder state | only its log in `docs/logs/` | Opus `high` |
-| `libreelec-sync` | syncing this branch with LibreELEC upstream | yes, local only; stops before the push | Opus `xhigh` |
+| `libreelec-sync` | moving this branch's LibreELEC pin (`libreelec.pin`) and keeping `patches/libreelec/` applying | yes, local only; stops before the push | Opus `xhigh` |
 | `tern-reviewer` | pre-commit review: secrets and private details, no Kodi code, Rust safety, standards, LibreELEC footprint, KB | only its log in `docs/logs/` | Fable 5.2 `high` |
 
 ## Rules for this KB
@@ -87,7 +87,7 @@ or FFmpeg solved something, the main session asks `reference-reader` and passes 
 - **This branch (`study/replacing-kodi`), since 2026-12-12: no Kodi.** Tern's own program
   `tern-shell` (Rust) replaces it on LibreELEC ([ADR-0008](decisions/0008-tern-shell-no-kodi.md)),
   and LibreELEC becomes a pinned base outside this repository
-  ([ADR-0009](decisions/0009-libreelec-as-a-pinned-base.md), the move still to do).
+  ([ADR-0009](decisions/0009-libreelec-as-a-pinned-base.md), done 2026-12-12).
   In progress: milestone 0, the playback test (4K HDR HEVC in hardware, HDR and refresh-rate
   switching, Dolby passthrough up to TrueHD Atmos, CEC on HDMI0, a barebones UI). The entries
   below are the Kodi-based work, which continues only on `master`.

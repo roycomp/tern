@@ -1,0 +1,50 @@
+Tern: refuse an update file made for another distribution
+
+Why: an installed Tern must not take a LibreELEC update by mistake, and the other way round
+(docs/decisions/0002-tern-identity.md, docs/workflows/build.md "Update an installed Tern").
+The initramfs compares the ID in the running system's and the update's /etc/os-release and
+cancels on a difference; /storage/.update/.nocompat still skips every check.
+
+Why a patch: the check runs in the initramfs, whose /init is this script (busybox:init
+copies it there); no option, hook or other package can change what /init does.
+
+diff --git a/packages/sysutils/busybox/scripts/init b/packages/sysutils/busybox/scripts/init
+index e460a66b5f..7665576dd0 100755
+--- a/packages/sysutils/busybox/scripts/init
++++ b/packages/sysutils/busybox/scripts/init
+@@ -202,6 +202,14 @@ get_project_arch() {
+   fi
+ }
+ 
++# output a value (ID, NAME, ...) from the /etc/os-release of the specified SYSTEM
++get_os_release_value() {
++  if [ -f ${1}/etc/os-release ]; then
++    . ${1}/etc/os-release
++    eval echo "\"\${${2}}\""
++  fi
++}
++
+ # If the project/arch of current matches the update, then it is considered compatible.
+ # Otherwise, mount the update SYSTEM partition and, if canupdate.sh is available,
+ # call the script to determine if the current update file can be applied on to the
+@@ -224,6 +232,20 @@ is_compatible() {
+ check_is_compatible() {
+   local update_filename="${1}"
+   local old_project_arch new_project_arch
++  local old_distro new_distro
++
++  # Tern: refuse an update built for a different distribution, such as a LibreELEC
++  # update file on a Tern system (docs/decisions/0002-tern-identity.md)
++  old_distro="$(get_os_release_value "/sysroot" ID)"
++  new_distro="$(get_os_release_value "/update" ID)"
++  if [ -n "${old_distro}" -a -n "${new_distro}" -a "${old_distro}" != "${new_distro}" ]; then
++    echo ""
++    echo "ERROR: $(basename "${update_filename}") is a $(get_os_release_value "/update" NAME) update, but this system runs $(get_os_release_value "/sysroot" NAME) - update cancelled."
++    echo ""
++    echo "Create $UPDATE_ROOT/.nocompat to disable compatibility checks and install it anyway."
++    echo ""
++    return 1
++  fi
+ 
+   old_project_arch="$(get_project_arch "/sysroot")" || return
+   new_project_arch="$(get_project_arch "/update")" || return

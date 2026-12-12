@@ -1,0 +1,3 @@
+# Tern follows the LibreELEC release it is built on (OS_VERSION, ADDON_VERSION),
+# so binary add-ons from the LibreELEC repository stay compatible.
+. "${DISTRO_DIR}/LibreELEC/version"

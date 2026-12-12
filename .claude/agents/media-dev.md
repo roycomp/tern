@@ -62,7 +62,7 @@ the crate and module layout down in `docs/tern-shell/architecture.md` and keep i
 - Few dependencies: add a crate only when writing the thing would be worse; say why in the log
   and check its licence fits GPL-3.0-or-later (what the binary is under, because LibreELEC's
   FFmpeg build is). LibreELEC carries `bindgen` and `cbindgen`
-  (`packages/rust/`) if the route in `docs/workflows/build.md` uses them.
+  (`libreelec/packages/rust/`) if the route in `docs/workflows/build.md` uses them.
 - An SPDX header (`GPL-2.0-or-later`) on each source file, as Tern's other files carry.
 - Before you report: `cargo fmt`, `cargo clippy` with warnings denied, and `cargo test` pass,
   through the route in `docs/workflows/build.md`. If no route works, report that; never install

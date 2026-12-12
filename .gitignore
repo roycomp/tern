@@ -1,0 +1,23 @@
+# Tern's repository holds only Tern's files (docs/decisions/0009-libreelec-as-a-pinned-base.md)
+
+# LibreELEC at the pinned commit, checked out by tools/tern/libreelec.sh
+/libreelec
+
+# LibreELEC's build directories, downloads and images, kept in the repository root
+# (BUILD_DIR, SOURCES_DIR, TARGET_DIR)
+/build.*
+/sources
+/target
+
+# the developer's own build options (private, never committed)
+/.libreelec
+
+# private working directory: cargo output, rust tools, locks
+/.work
+
+# backup files
+*.orig
+
+# crap
+.DS_Store
+.directory
