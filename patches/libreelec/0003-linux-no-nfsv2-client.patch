@@ -1,0 +1,42 @@
+Tern: build the kernel without the NFSv2 client, and stop the build if it has one
+
+Why: Tern mounts NFS shares with NFSv3 or later only (docs/workflows/build.md, "Test
+media"). The share units leave the version to mount.nfs, so that a server with NFSv4 gets
+v4; with no NFSv2 in the kernel, nothing (a negotiation, an option, LibreELEC's NFS boot,
+the kernel's own nfsroot default) can mount a share with v2. RPi5's kernel config has
+CONFIG_NFS_V2=y, built in, so no modprobe setting can keep it out.
+
+Why a patch: the kernel config is LibreELEC's (projects/RPi/devices/RPi5/linux/), chosen
+by the linux recipe from the project and device directories only; distributions/Tern/
+kernel_options is LibreELEC's check, which warns and changes nothing. Disabling the option
+in the recipe, rather than editing the RPi5 config file, keeps the patch clear of
+LibreELEC's regular config refreshes.
+
+diff --git a/packages/linux/package.mk b/packages/linux/package.mk
+index 2a0e1b8149..4ec5c59a3f 100644
+--- a/packages/linux/package.mk
++++ b/packages/linux/package.mk
+@@ -195,6 +195,10 @@ pre_make_target() {
+     ${PKG_BUILD}/scripts/config --set-str CONFIG_EXTRA_FIRMWARE_DIR "external-firmware"
+   fi
+ 
++  # Tern: no NFSv2 client, NFS mounts negotiate v4 or v3 only
++  # (docs/workflows/build.md, Test media)
++  ${PKG_BUILD}/scripts/config --disable CONFIG_NFS_V2
++
+   kernel_make listnewconfig
+   if [ "${INTERACTIVE_CONFIG}" = "yes" ]; then
+     # manually answer .config changes
+@@ -204,6 +208,12 @@ pre_make_target() {
+     yes "" | kernel_make oldconfig >/dev/null
+   fi
+ 
++  # Tern: stop the build if the kernel could still mount NFSv2
++  # (docs/workflows/build.md, Test media)
++  if grep -q "^CONFIG_NFS_V2=" ${PKG_BUILD}/.config; then
++    die "linux: CONFIG_NFS_V2 is set; Tern mounts NFS v3 or later only"
++  fi
++
+   if [ -f "${DISTRO_DIR}/${DISTRO}/kernel_options" ]; then
+     while read OPTION; do
+       [ -z "${OPTION}" -o -n "$(echo "${OPTION}" | grep '^#')" ] && continue
