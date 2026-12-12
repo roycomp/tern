@@ -39,7 +39,7 @@ defaults there, and Tern's generated options refuse it.
   `.libreelec/options` at the repository root, never in git or the knowledge base. The build
   reads it in place (see [Options](#options)). An image built with one contains it, so it is
   for its owner only. A change takes effect at the next `make image`.
-  - `TERN_MEDIA_MOUNT="nfs://host/export/path smb://host/share/path …"`: the test media
+  - `TERN_MEDIA_MOUNT="nfs://host/path smb://host/share/path …"`: the test media
     shares, one or more, separated by spaces (see [Test media](#test-media-milestone-0)).
   - `TERN_AUDIO_LANG="ger,eng"`: the audio languages wanted, earliest first, as the
     program reads them ([settings](../tern-shell/architecture.md#settings-for-the-pi-tests)):
@@ -347,7 +347,7 @@ Nothing is set up on the Pi by hand. `tern-shell` looks in three places:
 | `/storage/network/<name>` | network shares, one folder each | `TERN_MEDIA_MOUNT` at build time |
 
 - `TERN_MEDIA_MOUNT` in `.libreelec/options`: one or more URLs separated by spaces, each
-  `nfs://host/export/path` or `smb://host/share/path`, letters, digits and `. _ - /` only
+  `nfs://host/path` or `smb://host/share/path`, letters, digits and `. _ - /` only
   (no commas, ports or credentials; the host starts with a letter or digit). Each share is
   mounted at `/storage/network/<name>`, `<name>` being the URL's last path component; one
   share works the same way as several. A name must not start with `.` or `-` (so no `.` or

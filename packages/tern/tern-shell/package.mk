@@ -87,7 +87,7 @@ EOF
   fi
 
   # The test media shares (milestone 0): TERN_MEDIA_MOUNT in the gitignored
-  # .libreelec/options, a space-separated list of nfs://host/export/path or
+  # .libreelec/options, a space-separated list of nfs://host/path or
   # smb://host/share/path, without credentials. Each is mounted at
   # /storage/network/<name>, <name> being its URL's last path component; /storage/network
   # itself is a local directory (tmpfiles.d/tern-shell.conf). Unset, nothing is generated.
@@ -107,7 +107,7 @@ EOF
     url="${urls[i]}"
     # the host starts with a letter or digit, so mount can't take it for an option
     if [[ ! "${url}" =~ ^(nfs|smb)://[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._/-]+$ ]]; then
-      die "TERN_MEDIA_MOUNT, share $((i + 1)): nfs://host/export/path or smb://host/share/path"
+      die "TERN_MEDIA_MOUNT, share $((i + 1)): nfs://host/path or smb://host/share/path"
     fi
     name="${url##*/}"
     case "${name}" in

@@ -247,8 +247,8 @@ n=0
 for bad in "nfs://nas.example/srv,rw" "nfs://nas.example/srv rw" \
   "nfs://nas.example/srv"$'\n'"Options=rw" "smb://user:secret@nas.example/media" \
   "smb://nas.example/media;rw" "nfs://nas.example" "nfs://nas.example/" \
-  "ftp://nas.example/srv" "nfs://nas.example:2049/export" \
-  "NFS://nas.example/srv" "nfs://-o/export" "smb://-nas.example/media" \
+  "ftp://nas.example/srv" "nfs://nas.example:2049/srv" \
+  "NFS://nas.example/srv" "nfs://-o/srv" "smb://-nas.example/media" \
   "nfs://nas.example/srv/"$'\t'"nfs://nas.example/other" \
   "nfs://nas.example/srv/" "nfs://nas.example/srv//" "nfs://nas.example/srv/." \
   "nfs://nas.example/srv/.." "nfs://nas.example/srv/.hidden" \
@@ -258,7 +258,7 @@ for bad in "nfs://nas.example/srv,rw" "nfs://nas.example/srv rw" \
   "nfs://nas.example/a/x nfs://nas.example/b/y smb://files.example/c/x" \
   "nfs://nas.example/srv/films nfs://nas.example/srv,rw" \
   "nfs://nas.example/srv/films smb://files.example/media/shows nfs://nas.example/" \
-  "smb://files.example/media/shows nfs://-o/export"; do
+  "smb://files.example/media/shows nfs://-o/srv"; do
   n=$((n + 1))
   check "refused: case ${n}" eval "! generate bad${n} \"\${bad}\""
   check "refused: case ${n} died" test -s "${scratch}/bad${n}.died"

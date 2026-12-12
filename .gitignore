@@ -15,6 +15,9 @@
 # private working directory: cargo output, rust tools, locks
 /.work
 
+# Claude Code's local settings (per machine)
+/.claude/settings.local.json
+
 # backup files
 *.orig
 

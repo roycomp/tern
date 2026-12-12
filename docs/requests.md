@@ -79,3 +79,25 @@ confirmed by the sound system, the remote's controls working. Changes asked for:
   recorder icon); Claude recommended Playback. "Do it": switch Tern to Playback and install
   it on the Pi, with the one-time write of the new wake address to the bootloader's
   settings.
+
+## 2026-12-12 — Privacy audit; settings with auto-detection; a settings screen
+
+- "My network share is of course private, so ensure that that is never committed to the
+  repository. Go through and check again that there is nothing in our project repository
+  which is private or personal information about me or my lan or my system that is being
+  committed. All of that should stay local and ignored from git."
+- Can the Pi read the TV's resolutions and refresh rates itself and build its own
+  whitelist (Kodi needed it done by hand)? If so, the settings default to **auto**:
+  - Video: auto detects the modes, detects whether the TV takes HDR and enables it; the
+    frame-rate adjustment is on by default.
+  - Audio: auto reads the formats the TV or sound system accepts and aims for the best
+    quality: passthrough on for every accepted format, off for the rest (a system with
+    Dolby but no DTS gets Dolby passed through and DTS not).
+  - With auto on, every setting is visible but greyed out, showing the value auto set.
+    With auto off, the values stay as auto left them and become editable, so the user
+    changes only what they want.
+- "On our barebones homescreen add a settings option which shows all of the same settings
+  as kodi/libreelec used to", whether or not they have a control endpoint yet or ever
+  will. Each settings view is split: active settings (they apply to Tern) at the top,
+  inactive ones (no endpoint yet, or maybe never) at the bottom. The UI is temporary;
+  "keep things simple".
