@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! A backend without devices, for tests: a synthetic HEVC stream of numbered frames (a key
-//! frame every `gop`), a decoder that hands each packet back as a frame, and optionally an
+//! A backend without devices, for tests: a synthetic video stream of numbered frames (a key
+//! frame every `gop`), a decoder that hands each packet back as a frame (a hardware one's
+//! DRM PRIME frame, or a software one's copied into scanout buffers of
+//! `tern_display::scanout`, with catch-up levers, a cost per frame and a deinterlacer that
+//! doubles the frames), and optionally an
 //! audio stream with a sink that plays into a virtual PCM ([`FakePcm`]) on the clock the test
 //! gives it: passed through (a packet's bytes per packet), or decoded (a packet's samples, in
 //! the order the channel map read back gives, routed by tern-core's matrix).
@@ -21,9 +24,11 @@ use tern_core::pcm::{self, Matrix, Speaker};
 use tern_core::settings::Settings;
 use tern_core::status::Dynamic;
 use tern_display::formats;
+use tern_display::scanout::{FrameMeta, MemoryAllocator, Pool};
 use tern_display::{ColorEncoding, ColorRange, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane};
 
 use crate::backend::*;
+use crate::soft::CatchUp;
 
 pub struct FakeBackend {
     pub frames: u32,
@@ -42,6 +47,23 @@ pub struct FakeBackend {
     pub chapters: Vec<Chapter>,
     /// The sink's ELD bytes (none: the fake has no sink, as a TV in standby).
     pub eld: Option<Vec<u8>>,
+    /// The video codec's name ("hevc"; anything else has no hardware decoder).
+    pub codec: &'static str,
+    /// Decoded in software: frames copied into scanout buffers from `scanout`.
+    pub software: bool,
+    /// An HEVC stream the hardware refuses: its decoder falls back to software at the first
+    /// frame, as get_format does.
+    pub hw_refuses: bool,
+    /// Frames flagged interlaced (deinterlaced to two frames each when the settings say).
+    pub interlaced: bool,
+    /// What a software frame costs to decode (a slow CPU), unless the catch-up skips it.
+    pub decode_cost: Duration,
+    /// The catch-up levers skip frames (false: a decoder without them, as libdav1d and vp9).
+    pub levers: bool,
+    /// Where software frames' buffers come from.
+    pub scanout: Arc<MemoryAllocator>,
+    /// The catch-up levels the decoders were set to, in order.
+    pub levels: Arc<Mutex<Vec<CatchUp>>>,
 }
 
 impl FakeBackend {
@@ -57,6 +79,14 @@ impl FakeBackend {
             bad_end: false,
             chapters: Vec::new(),
             eld: None,
+            codec: "hevc",
+            software: false,
+            hw_refuses: false,
+            interlaced: false,
+            decode_cost: Duration::ZERO,
+            levers: true,
+            scanout: Arc::new(MemoryAllocator::new()),
+            levels: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -540,6 +570,22 @@ pub struct FakeDecoder {
     n: u64,
     bad: Vec<i64>,
     bad_end: bool,
+    frame_us: i64,
+    gop: i64,
+    software: bool,
+    /// A hardware decoder that fell back to software at its first frame.
+    falls_back: bool,
+    interlaced: bool,
+    deinterlace: bool,
+    /// The second field's frame of a deinterlaced one, out next.
+    field: Option<i64>,
+    cost: Duration,
+    levers: bool,
+    level: CatchUp,
+    levels: Arc<Mutex<Vec<CatchUp>>>,
+    alloc: Arc<MemoryAllocator>,
+    capacity: usize,
+    pool: Option<Pool>,
 }
 
 struct FakeFrame {
@@ -549,6 +595,82 @@ struct FakeFrame {
 impl PrimeFrame for FakeFrame {
     fn desc(&self) -> &PrimeDesc {
         &self.desc
+    }
+}
+
+impl FakeDecoder {
+    fn hardware_frame(&self) -> Box<dyn PrimeFrame> {
+        let col = formats::sand128_col_height(1088);
+        Box::new(FakeFrame {
+            desc: PrimeDesc {
+                objects: vec![PrimeObject {
+                    fd: 100 + (self.n % 8) as i32,
+                    size: 1920 * 1088 * 3 / 2,
+                    modifier: col,
+                }],
+                format: formats::NV12,
+                planes: vec![
+                    PrimePlane {
+                        object: 0,
+                        offset: 0,
+                        pitch: 1920,
+                    },
+                    PrimePlane {
+                        object: 0,
+                        offset: 1088 * 128,
+                        pitch: 1920,
+                    },
+                ],
+                width: 1920,
+                height: 1080,
+                crop_left: 0,
+                crop_top: 0,
+                sar: (1, 1),
+                encoding: ColorEncoding::Bt709,
+                range: ColorRange::Limited,
+            },
+        })
+    }
+
+    /// A frame "copied" into the next free scanout buffer: its number in the first bytes.
+    fn software_frame(&mut self) -> Result<Box<dyn PrimeFrame>, MediaError> {
+        let pool = match &self.pool {
+            Some(p) => p,
+            None => {
+                let layout = formats::layout(formats::YUV420, 1920, 1080)
+                    .ok_or_else(|| MediaError::new("no layout"))?;
+                self.pool
+                    .insert(Pool::new(self.alloc.clone(), layout, self.capacity))
+            }
+        };
+        let mut w = pool
+            .take(Duration::from_secs(2))
+            .map_err(|e| MediaError::new(format!("no scanout buffer: {e}")))?
+            .ok_or_else(|| MediaError::new("no scanout buffer came back within 2 s"))?;
+        w.bytes()[..8].copy_from_slice(&self.n.to_le_bytes());
+        let f = w
+            .finish(FrameMeta {
+                sar: (1, 1),
+                encoding: ColorEncoding::Bt709,
+                range: ColorRange::Limited,
+            })
+            .map_err(|e| MediaError::new(e.to_string()))?;
+        Ok(Box::new(f))
+    }
+
+    /// Whether the catch-up level skips this frame (every other one counts as a
+    /// non-reference frame, the gop's first as the key frame).
+    fn skipped(&self, pts: i64) -> bool {
+        let n = pts / self.frame_us.max(1);
+        let key = n % self.gop.max(1) == 0;
+        if !self.levers {
+            return false;
+        }
+        match self.level {
+            CatchUp::NonRef => !key && n % 2 == 1,
+            CatchUp::KeyOnly => !key,
+            _ => false,
+        }
     }
 }
 
@@ -569,57 +691,90 @@ impl VideoDecoder for FakeDecoder {
         Ok(true)
     }
     fn receive(&mut self) -> Result<Received, MediaError> {
-        let Some(pts) = self.out.pop_front() else {
-            return Ok(if self.eof {
-                Received::Eof
-            } else {
-                Received::Again
-            });
+        let (pts, second_field) = match self.field.take() {
+            Some(p) => (p, true),
+            None => loop {
+                let Some(pts) = self.out.pop_front() else {
+                    return Ok(if self.eof {
+                        Received::Eof
+                    } else {
+                        Received::Again
+                    });
+                };
+                if !(self.software() && self.skipped(pts)) {
+                    break (pts, false);
+                }
+            },
         };
         self.n += 1;
-        let col = formats::sand128_col_height(1088);
+        if self.n == 1 && self.falls_back {
+            self.software = true;
+        }
+        let deinterlaced = self.software && self.interlaced && self.deinterlace;
+        if deinterlaced && !second_field {
+            self.field = Some(pts + self.frame_us / 2);
+        }
+        let frame = if self.software {
+            if !second_field && !self.cost.is_zero() {
+                std::thread::sleep(self.cost);
+            }
+            self.software_frame()?
+        } else {
+            self.hardware_frame()
+        };
         Ok(Received::Frame(Decoded {
-            frame: Box::new(FakeFrame {
-                desc: PrimeDesc {
-                    objects: vec![PrimeObject {
-                        fd: 100 + (self.n % 8) as i32,
-                        size: 1920 * 1088 * 3 / 2,
-                        modifier: col,
-                    }],
-                    format: formats::NV12,
-                    planes: vec![
-                        PrimePlane {
-                            object: 0,
-                            offset: 0,
-                            pitch: 1920,
-                        },
-                        PrimePlane {
-                            object: 0,
-                            offset: 1088 * 128,
-                            pitch: 1920,
-                        },
-                    ],
-                    width: 1920,
-                    height: 1080,
-                    crop_left: 0,
-                    crop_top: 0,
-                    sar: (1, 1),
-                    encoding: ColorEncoding::Bt709,
-                    range: ColorRange::Limited,
-                },
-            }),
+            frame,
             pts_us: Some(pts),
             corrupt: false,
             mastering: None,
             light: None,
+            interlaced: self.interlaced,
+            deinterlaced,
         }))
     }
     fn flush(&mut self) {
         self.out.clear();
+        self.field = None;
         self.eof = false;
     }
     fn describe(&self) -> String {
         "fake decoder".into()
+    }
+    fn software(&self) -> bool {
+        self.software
+    }
+    fn label(&self) -> String {
+        if self.software {
+            format!(
+                "software fake, 4 threads{}",
+                if self.interlaced && self.deinterlace {
+                    ", bwdif"
+                } else {
+                    ""
+                }
+            )
+        } else {
+            "hardware".into()
+        }
+    }
+    fn catch_up(&mut self, level: CatchUp) {
+        self.level = level;
+        self.levels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(level);
+    }
+    fn stats(&self) -> String {
+        self.pool
+            .as_ref()
+            .map(|p| {
+                let (made, free) = p.counts();
+                format!(
+                    "{made} of {} scanout buffers made, {free} free",
+                    p.capacity()
+                )
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -642,8 +797,8 @@ impl Backend for FakeBackend {
                 duration_us: i64::from(self.frames) * frame_us,
                 video: Some(VideoStream {
                     index: 0,
-                    codec: "hevc".into(),
-                    hevc: true,
+                    codec: self.codec.into(),
+                    hevc: self.codec == "hevc",
                     width: 1920,
                     height: 1080,
                     rate: self.rate,
@@ -691,9 +846,10 @@ impl Backend for FakeBackend {
         })
     }
 
-    fn decoder(&self, _params: &(), _settings: &Settings) -> Result<FakeDecoder, MediaError> {
+    fn decoder(&self, _params: &(), settings: &Settings) -> Result<FakeDecoder, MediaError> {
         self.decoders.fetch_add(1, Ordering::Relaxed);
         let frame_us = self.rate.frame_us();
+        let hevc = self.codec == "hevc";
         Ok(FakeDecoder {
             out: VecDeque::new(),
             eof: false,
@@ -704,6 +860,20 @@ impl Backend for FakeBackend {
                 .map(|&n| i64::from(n) * frame_us)
                 .collect(),
             bad_end: self.bad_end,
+            frame_us,
+            gop: i64::from(self.gop.max(1)),
+            software: self.software || !hevc,
+            falls_back: hevc && self.hw_refuses,
+            interlaced: self.interlaced,
+            deinterlace: settings.deinterlace,
+            field: None,
+            cost: self.decode_cost,
+            levers: self.levers,
+            level: CatchUp::Off,
+            levels: self.levels.clone(),
+            alloc: self.scanout.clone(),
+            capacity: settings.frame_queue + 4,
+            pool: None,
         })
     }
 

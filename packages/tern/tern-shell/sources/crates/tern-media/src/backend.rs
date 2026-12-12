@@ -20,6 +20,8 @@ use tern_core::settings::Settings;
 use tern_core::status::Dynamic;
 use tern_display::PrimeFrame;
 
+use crate::soft::CatchUp;
+
 /// Opens the PCM for a decoded `plan` with `open`; when the PCM refuses a multichannel
 /// layout (the kernel's channel allocation, or the driver), once more as stereo
 /// ([`pcm::retry_plan`]). Returns what opened and the plan it opened for.
@@ -113,6 +115,11 @@ pub struct Decoded {
     /// HDR side data on the frame (SEI), for files whose container has none.
     pub mastering: Option<MasteringDisplay>,
     pub light: Option<ContentLight>,
+    /// The stream coded this frame interlaced (shown woven unless `deinterlaced`).
+    pub interlaced: bool,
+    /// It came out of the deinterlacer, which gives a frame per field: the video runs at
+    /// field rate.
+    pub deinterlaced: bool,
 }
 
 pub enum Received {
@@ -145,6 +152,29 @@ pub trait VideoDecoder: Send {
     fn flush(&mut self);
     /// The negotiated output, for the log.
     fn describe(&self) -> String;
+    /// It decodes on the CPU (its frames copied into scanout buffers): late frames are
+    /// dropped before they are queued, the catch-up levers apply, and a seek flushes it
+    /// instead of opening a new one. A hardware decoder that fell back to software says so
+    /// from its first software frame on.
+    fn software(&self) -> bool {
+        false
+    }
+    /// For the overlay: "hardware", or "software h264, 4 threads" (", bwdif" while it
+    /// deinterlaces).
+    fn label(&self) -> String {
+        if self.software() {
+            "software".into()
+        } else {
+            "hardware".into()
+        }
+    }
+    /// How much work to skip to catch up with the clock (software decoders).
+    fn catch_up(&mut self, _level: CatchUp) {}
+    /// What it did, for the line at the end of a file (copy times, buffers); empty if
+    /// nothing.
+    fn stats(&self) -> String {
+        String::new()
+    }
 }
 
 /// One reading of the sink: its delay and the time that was true at.

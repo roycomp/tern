@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! Demuxing, HEVC decoding, audio passthrough, the player and its clock.
+//! Demuxing, video decoding (HEVC in hardware, the rest in software: `soft`), audio
+//! passthrough and decoding, the player and its clock.
 //! See docs/tern-shell/architecture.md for the crate's owner and its contracts.
 //!
 //! The binding modules (`ff`, `alsa`) and the Pi's backend (`hw`) are built for the Pi only
@@ -13,6 +14,7 @@ pub mod fake;
 pub mod fflog;
 mod player;
 mod queue;
+pub mod soft;
 
 #[cfg(tern_hw)]
 mod alsa;
@@ -41,7 +43,7 @@ pub fn hw_player(
     settings: Settings,
     events: Sender<PlayerEvent>,
 ) -> Result<Player, MediaError> {
-    let backend = Arc::new(hw::HwBackend::new(&settings)?);
+    let backend = Arc::new(hw::HwBackend::new(&settings, display.clone())?);
     Player::new(backend, display, settings, events)
         .map_err(|e| MediaError::new(format!("can't start the player: {e}")))
 }

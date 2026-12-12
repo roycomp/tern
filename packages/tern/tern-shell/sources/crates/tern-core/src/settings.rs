@@ -43,6 +43,16 @@ pub enum SeekMode {
     Flush,
 }
 
+/// Which decoder a video stream gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoDecoder {
+    /// HEVC in hardware (software when the hardware refuses its format or profile), every
+    /// other codec in software.
+    Auto,
+    /// Every codec in software, HEVC too (a test of the software path).
+    Software,
+}
+
 /// How audio pauses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioPause {
@@ -100,6 +110,19 @@ pub struct Settings {
     pub hw_device: Option<String>,
     pub seek: SeekMode,
     pub show_corrupt: bool,
+    /// Hardware where there is some (HEVC), or software for everything.
+    pub video_decoder: VideoDecoder,
+    /// A software decoder's threads (`thread_count`; frame and slice threads, dav1d's own).
+    pub soft_threads: u32,
+    /// Interlaced frames from a software decoder go through `bwdif` at field rate; off, they
+    /// are shown woven.
+    pub deinterlace: bool,
+    /// The DMA heap software frames are copied into first (then `system`, `linux,cma`).
+    pub dma_heap: String,
+    /// A software decoder that falls behind the clock drops late frames and, while it
+    /// stays behind, skips work (`skip_loop_filter`, then `skip_frame`, then key frames
+    /// only).
+    pub catch_up: bool,
     pub alsa_device: String,
     pub alsa_card: String,
     pub audio_buffer: Duration,
@@ -154,6 +177,11 @@ impl Default for Settings {
             hw_device: None,
             seek: SeekMode::Reopen,
             show_corrupt: true,
+            video_decoder: VideoDecoder::Auto,
+            soft_threads: 4,
+            deinterlace: true,
+            dma_heap: "system".into(),
+            catch_up: true,
             alsa_device: "hdmi:CARD=vc4hdmi0,DEV=0".into(),
             alsa_card: "vc4hdmi0".into(),
             audio_buffer: Duration::from_millis(160),
@@ -174,7 +202,7 @@ impl Default for Settings {
 }
 
 /// Every variable [`Settings::from_lookup`] reads, for the log and the docs.
-pub const VARIABLES: [&str; 37] = [
+pub const VARIABLES: [&str; 42] = [
     "TERN_DRM_DEVICE",
     "TERN_CONNECTOR",
     "TERN_VIDEO_PLANE",
@@ -197,6 +225,11 @@ pub const VARIABLES: [&str; 37] = [
     "TERN_HW_DEVICE",
     "TERN_SEEK",
     "TERN_SHOW_CORRUPT",
+    "TERN_VIDEO_DECODER",
+    "TERN_SOFT_THREADS",
+    "TERN_DEINTERLACE",
+    "TERN_DMA_HEAP",
+    "TERN_CATCH_UP",
     "TERN_ALSA_DEVICE",
     "TERN_ALSA_CARD",
     "TERN_AUDIO_BUFFER_MS",
@@ -358,6 +391,26 @@ impl Settings {
             &[("reopen", SeekMode::Reopen), ("flush", SeekMode::Flush)],
         );
         r.flag("TERN_SHOW_CORRUPT", &mut s.show_corrupt);
+        r.choice(
+            "TERN_VIDEO_DECODER",
+            &mut s.video_decoder,
+            &[
+                ("auto", VideoDecoder::Auto),
+                ("software", VideoDecoder::Software),
+            ],
+        );
+        r.number("TERN_SOFT_THREADS", &mut s.soft_threads, 1, 16);
+        r.flag("TERN_DEINTERLACE", &mut s.deinterlace);
+        if let Some(v) = r.raw("TERN_DMA_HEAP") {
+            if v.is_empty() || v.contains('/') || v.chars().any(char::is_whitespace) {
+                r.warnings.push(format!(
+                    "TERN_DMA_HEAP={v}: not a heap name, kept the default"
+                ));
+            } else {
+                s.dma_heap = v;
+            }
+        }
+        r.flag("TERN_CATCH_UP", &mut s.catch_up);
         r.string("TERN_ALSA_DEVICE", &mut s.alsa_device);
         r.string("TERN_ALSA_CARD", &mut s.alsa_card);
         let mut buffer_ms = s.audio_buffer.as_millis() as u64;
@@ -442,6 +495,7 @@ impl Settings {
              edid_recheck_ms={} hdr={:?} hdr10_output={} hlg_output={} modes_off={} \
              hdr_colorspace={} sdr_colorspace={} hdr_max_bpc={} sdr_max_bpc={} decode_threads={} \
              frame_queue={} extra_hw_frames={} hw_device={} seek={:?} show_corrupt={} \
+             video_decoder={:?} soft_threads={} deinterlace={} dma_heap={} catch_up={} \
              alsa_device={} alsa_card={} audio_buffer_ms={} audio_periods={} passthrough={} \
              audio_lang={} eld_check={} audio_drc={} audio_pause={:?} audio_offset_ms={} sync_window={} \
              sync_threshold_pct={} idle_vblank={:?} ffmpeg_log={} trace_frames={}",
@@ -483,6 +537,11 @@ impl Settings {
             self.hw_device.as_deref().unwrap_or("none"),
             self.seek,
             self.show_corrupt,
+            self.video_decoder,
+            self.soft_threads,
+            self.deinterlace,
+            self.dma_heap,
+            self.catch_up,
             self.alsa_device,
             self.alsa_card,
             self.audio_buffer.as_millis(),
@@ -540,12 +599,42 @@ mod tests {
         // no language is baked in: the box's own conf sets one
         assert!(s.describe().contains("audio_lang=any "));
         assert!(s.describe().contains("match_resolution=true"));
+        assert!(
+            s.describe()
+                .contains("soft_threads=4 deinterlace=true dma_heap=system")
+        );
         assert!(s.audio_languages.is_empty());
         // every variable read is listed once
         let mut names = VARIABLES.to_vec();
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), VARIABLES.len());
+    }
+
+    #[test]
+    fn software_video_settings() {
+        let (s, w) = read(&[
+            ("TERN_VIDEO_DECODER", "Software"),
+            ("TERN_SOFT_THREADS", "2"),
+            ("TERN_DEINTERLACE", "0"),
+            ("TERN_DMA_HEAP", "linux,cma"),
+            ("TERN_CATCH_UP", "off"),
+        ]);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.video_decoder, VideoDecoder::Software);
+        assert_eq!(s.soft_threads, 2);
+        assert!(!s.deinterlace && !s.catch_up);
+        assert_eq!(s.dma_heap, "linux,cma");
+        // a path or nonsense keeps the defaults, with a warning each
+        let (s, w) = read(&[
+            ("TERN_DMA_HEAP", "../system"),
+            ("TERN_SOFT_THREADS", "0"),
+            ("TERN_VIDEO_DECODER", "gpu"),
+        ]);
+        assert_eq!(w.len(), 3, "{w:?}");
+        assert_eq!(s.dma_heap, "system");
+        assert_eq!(s.soft_threads, 4);
+        assert_eq!(s.video_decoder, VideoDecoder::Auto);
     }
 
     #[test]

@@ -8,7 +8,11 @@
 // - Accessors: FFmpeg's structs are read and written here only, into the small fixed-width
 //   structs below, which src/ff.rs mirrors and checks by size at start (tern_ff_sizes).
 // - Constants: enum values that change between FFmpeg versions (pixel formats, codec ids).
-// - get_format: the decoder's callback, picking AV_PIX_FMT_DRM_PRIME.
+// - get_format: the decoder's callback, picking AV_PIX_FMT_DRM_PRIME, else (the hardware
+//   refuses the stream's format or profile) FFmpeg's software format.
+// - Software video: the decoder for a codec by name, its threads, a frame's planes, the
+//   pixel format sorted for src/soft.rs, libswscale into a scanout buffer, and a `bwdif`
+//   graph (libavfilter) for interlaced frames.
 // - Decoded audio: a frame's samples described, and libswresample set up with the matrix
 //   tern-core computes (reorder and downmix to the PCM's slots), converting to S32.
 // - The log callback, which hands FFmpeg's lines to the program's rate limit.
@@ -22,10 +26,14 @@
 #include <string.h>
 
 #include <libavcodec/avcodec.h>
+#include <libavfilter/avfilter.h>
+#include <libavfilter/buffersink.h>
+#include <libavfilter/buffersrc.h>
 #include <libavformat/avformat.h>
 #include <libavutil/dovi_meta.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_drm.h>
+#include <libavutil/imgutils.h>
 #include <libavutil/log.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/mastering_display_metadata.h>
@@ -33,6 +41,7 @@
 #include <libavutil/pixdesc.h>
 #include <libavutil/samplefmt.h>
 #include <libswresample/swresample.h>
+#include <libswscale/swscale.h>
 
 #include <alsa/asoundlib.h>
 
@@ -106,7 +115,7 @@ struct tern_ff_consts {
     int trc_pq, trc_hlg;
     int spc_bt709, spc_bt2020_ncl, spc_bt2020_cl, spc_bt470bg, spc_smpte170m;
     int range_jpeg;
-    int frame_flag_corrupt, frame_flag_key;
+    int frame_flag_corrupt, frame_flag_key, frame_flag_interlaced, frame_flag_tff;
     int pkt_flag_key;
     int seek_backward;
     int profile_dts_hd_hra, profile_dts_hd_ma, profile_dts_hd_ma_x, profile_dts_hd_ma_x_imax;
@@ -114,7 +123,7 @@ struct tern_ff_consts {
     int sample_fmt_s32;
     int disposition_default, disposition_comment, disposition_hearing_impaired,
         disposition_visual_impaired, disposition_descriptions;
-    int discard_all, discard_default;
+    int discard_all, discard_default, discard_nonref, discard_nonkey;
     int log_quiet, log_error, log_warning, log_info, log_verbose, log_debug;
 };
 
@@ -143,7 +152,20 @@ struct tern_ff_frame {
     int64_t pts, best_effort, duration;
     uint64_t crop_left, crop_top, crop_right, crop_bottom;
     int format, width, height, flags, color_range, color_primaries, color_trc, colorspace;
-    int sar_num, sar_den, pict_type, pad;
+    int sar_num, sar_den, pict_type, repeat_pict;
+};
+
+// A software frame's planes: data from the first row, the distance between rows, the rows
+// and the bytes of picture in each (from FFmpeg's own pixel format table).
+struct tern_ff_planes {
+    const uint8_t *data[4];
+    int linesize[4], rows[4], row_bytes[4];
+    int nb_planes, pad;
+};
+
+// A pixel format sorted for src/soft.rs: `code` is TERN_PIX_*, 0 for anything else.
+struct tern_ff_pix {
+    int code, depth, rgb, jpeg, hw, pad;
 };
 
 struct tern_ff_audio {
@@ -160,7 +182,10 @@ struct tern_ff_drm {
     int nb_planes, plane_object[4];
 };
 
-enum { SIZE_CONSTS, SIZE_STREAM, SIZE_MASTERING, SIZE_PACKET, SIZE_FRAME, SIZE_DRM, SIZE_AUDIO };
+enum {
+    SIZE_CONSTS, SIZE_STREAM, SIZE_MASTERING, SIZE_PACKET, SIZE_FRAME, SIZE_DRM, SIZE_AUDIO,
+    SIZE_PLANES, SIZE_PIX
+};
 
 size_t tern_ff_sizeof(int which)
 {
@@ -172,6 +197,8 @@ size_t tern_ff_sizeof(int which)
     case SIZE_FRAME: return sizeof(struct tern_ff_frame);
     case SIZE_DRM: return sizeof(struct tern_ff_drm);
     case SIZE_AUDIO: return sizeof(struct tern_ff_audio);
+    case SIZE_PLANES: return sizeof(struct tern_ff_planes);
+    case SIZE_PIX: return sizeof(struct tern_ff_pix);
     }
     return 0;
 }
@@ -202,6 +229,8 @@ void tern_ff_consts(struct tern_ff_consts *c)
     c->range_jpeg = AVCOL_RANGE_JPEG;
     c->frame_flag_corrupt = AV_FRAME_FLAG_CORRUPT;
     c->frame_flag_key = AV_FRAME_FLAG_KEY;
+    c->frame_flag_interlaced = AV_FRAME_FLAG_INTERLACED;
+    c->frame_flag_tff = AV_FRAME_FLAG_TOP_FIELD_FIRST;
     c->pkt_flag_key = AV_PKT_FLAG_KEY;
     c->seek_backward = AVSEEK_FLAG_BACKWARD;
     c->profile_dts_hd_hra = AV_PROFILE_DTS_HD_HRA;
@@ -219,6 +248,8 @@ void tern_ff_consts(struct tern_ff_consts *c)
     c->disposition_descriptions = AV_DISPOSITION_DESCRIPTIONS;
     c->discard_all = AVDISCARD_ALL;
     c->discard_default = AVDISCARD_DEFAULT;
+    c->discard_nonref = AVDISCARD_NONREF;
+    c->discard_nonkey = AVDISCARD_NONKEY;
     c->log_quiet = AV_LOG_QUIET;
     c->log_error = AV_LOG_ERROR;
     c->log_warning = AV_LOG_WARNING;
@@ -442,6 +473,7 @@ void tern_ff_frame_info(const AVFrame *f, struct tern_ff_frame *o)
     o->sar_num = f->sample_aspect_ratio.num;
     o->sar_den = f->sample_aspect_ratio.den;
     o->pict_type = f->pict_type;
+    o->repeat_pict = f->repeat_pict;
 }
 
 // The DRM PRIME descriptor of a hardware frame (data[0]), layer 0. -1 when the frame is not
@@ -478,8 +510,10 @@ int tern_ff_frame_drm(const AVFrame *f, struct tern_ff_drm *o)
 
 // --- the decoder ---
 
-// FFmpeg offers the formats it can output; the V4L2 request hwaccel adds DRM_PRIME. Anything
-// else would be software decoding, which milestone 0 doesn't do: NONE fails the decode.
+// FFmpeg offers the formats it can output; the V4L2 request hwaccel adds DRM_PRIME when it
+// takes the stream. Without it (4:2:2, 4:4:4, 12-bit HEVC: profiles the Pi's block doesn't
+// decode) the context decodes in software: FFmpeg's default choice, the first format that
+// is not a hardware one. src/hw.rs copies those frames like any software decoder's.
 static enum AVPixelFormat get_drm_prime(AVCodecContext *ctx, const enum AVPixelFormat *fmts)
 {
     char offered[256] = "";
@@ -492,8 +526,15 @@ static enum AVPixelFormat get_drm_prime(AVCodecContext *ctx, const enum AVPixelF
         if (*p == AV_PIX_FMT_DRM_PRIME)
             chosen = *p;
     }
-    av_log(ctx, AV_LOG_INFO, "tern: get_format offered [%s], chose %s\n", offered,
-           chosen == AV_PIX_FMT_NONE ? "nothing (no hardware path)" : "drm_prime");
+    if (chosen == AV_PIX_FMT_NONE) {
+        chosen = avcodec_default_get_format(ctx, fmts);
+        const char *name = av_get_pix_fmt_name(chosen);
+        av_log(ctx, AV_LOG_WARNING,
+               "tern: get_format offered [%s]: no hardware path, decoding in software as %s\n",
+               offered, name ? name : "nothing");
+        return chosen;
+    }
+    av_log(ctx, AV_LOG_INFO, "tern: get_format offered [%s], chose drm_prime\n", offered);
     return chosen;
 }
 
@@ -514,7 +555,252 @@ int tern_ff_decoder_setup(AVCodecContext *ctx, AVBufferRef *hw, int threads, int
 
 int tern_ff_decoder_pix_fmt(const AVCodecContext *ctx) { return ctx->pix_fmt; }
 int tern_ff_decoder_sw_pix_fmt(const AVCodecContext *ctx) { return ctx->sw_pix_fmt; }
-void tern_ff_decoder_skip_nonref(AVCodecContext *ctx, int on) { ctx->skip_frame = on ? AVDISCARD_NONREF : AVDISCARD_DEFAULT; }
+
+// --- software video ---
+
+// The decoder for a codec on the CPU, chosen by name where the build has several (the
+// native AV1 decoder is hardware-only: "Your platform doesn't support hardware accelerated
+// AV1 decoding"; libdav1d decodes it; the v4l2m2m wrappers have no device on the Pi 5), so
+// a change in FFmpeg's registration order can't move the choice. NULL without one.
+const AVCodec *tern_ff_soft_decoder(int codec_id)
+{
+    const char *name = NULL;
+    switch (codec_id) {
+    case AV_CODEC_ID_H264: name = "h264"; break;
+    case AV_CODEC_ID_HEVC: name = "hevc"; break;
+    case AV_CODEC_ID_VC1: name = "vc1"; break;
+    case AV_CODEC_ID_WMV3: name = "wmv3"; break;
+    case AV_CODEC_ID_MPEG1VIDEO: name = "mpeg1video"; break;
+    case AV_CODEC_ID_MPEG2VIDEO: name = "mpeg2video"; break;
+    case AV_CODEC_ID_MPEG4: name = "mpeg4"; break;
+    case AV_CODEC_ID_MSMPEG4V3: name = "msmpeg4"; break;
+    case AV_CODEC_ID_VP8: name = "vp8"; break;
+    case AV_CODEC_ID_VP9: name = "vp9"; break;
+    case AV_CODEC_ID_AV1: return avcodec_find_decoder_by_name("libdav1d");
+    default: break;
+    }
+    const AVCodec *c = name ? avcodec_find_decoder_by_name(name) : NULL;
+    if (!c)
+        c = avcodec_find_decoder(codec_id);
+    if (c && (c->capabilities & AV_CODEC_CAP_HARDWARE))
+        return NULL;
+    return c;
+}
+
+const char *tern_ff_codec_name(const AVCodec *c) { return c ? c->name : ""; }
+
+// A codec id by its descriptor's name ("h264"); AV_CODEC_ID_NONE for an unknown name.
+int tern_ff_codec_id(const char *name)
+{
+    const AVCodecDescriptor *d = avcodec_descriptor_get_by_name(name);
+    return d ? (int)d->id : (int)AV_CODEC_ID_NONE;
+}
+
+// The threading a decoder offers: 1 frame threads, 2 slice threads, 4 its own (dav1d).
+int tern_ff_codec_threads(const AVCodec *c)
+{
+    if (!c)
+        return 0;
+    return ((c->capabilities & AV_CODEC_CAP_FRAME_THREADS) ? 1 : 0) |
+           ((c->capabilities & AV_CODEC_CAP_SLICE_THREADS) ? 2 : 0) |
+           ((c->capabilities & AV_CODEC_CAP_OTHER_THREADS) ? 4 : 0);
+}
+
+// A software decoder's context before avcodec_open2: `threads` of frame and slice threading
+// (libdav1d takes the count as its own), no low-delay mode (it turns frame threads off),
+// FFmpeg's error concealment (guess motion vectors, deblock), and the stream's time base
+// for packets.
+int tern_ff_soft_decoder_setup(AVCodecContext *ctx, int threads, int tb_num, int tb_den)
+{
+    ctx->thread_count = threads;
+    ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+    ctx->flags &= ~AV_CODEC_FLAG_LOW_DELAY;
+    ctx->error_concealment = FF_EC_GUESS_MVS | FF_EC_DEBLOCK;
+    ctx->pkt_timebase = (AVRational){tb_num, tb_den};
+    return 0;
+}
+
+// The threading an open decoder uses: its thread count, and 1 frame or 2 slice threading
+// (0: none, or the decoder's own threads, as libdav1d's).
+void tern_ff_decoder_threading(const AVCodecContext *ctx, int *count, int *type)
+{
+    *count = ctx->thread_count;
+    *type = ctx->active_thread_type & (FF_THREAD_FRAME | FF_THREAD_SLICE);
+}
+
+// The catch-up levers (src/soft.rs `CatchUp`): 0 everything, 1 no loop filter on
+// non-reference frames, 2 non-reference frames skipped, 3 key frames only.
+void tern_ff_decoder_catch_up(AVCodecContext *ctx, int level)
+{
+    ctx->skip_loop_filter = level >= 1 ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+    ctx->skip_frame = level >= 3 ? AVDISCARD_NONKEY : level >= 2 ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+}
+
+enum {
+    TERN_PIX_OTHER = 0,
+    TERN_PIX_YUV420P = 1,
+    TERN_PIX_YUV422P = 2,
+    TERN_PIX_YUV444P = 3,
+    TERN_PIX_NV12 = 4,
+    TERN_PIX_NV16 = 5,
+    TERN_PIX_P010 = 6,
+    TERN_PIX_YUV420P10 = 7,
+    TERN_PIX_YUV420P12 = 8,
+};
+
+int tern_ff_pix_kind(int fmt, struct tern_ff_pix *o)
+{
+    memset(o, 0, sizeof(*o));
+    const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(fmt);
+    if (!d)
+        return -1;
+    o->hw = (d->flags & AV_PIX_FMT_FLAG_HWACCEL) != 0;
+    o->rgb = (d->flags & AV_PIX_FMT_FLAG_RGB) != 0;
+    for (int i = 0; i < d->nb_components; i++)
+        if (d->comp[i].depth > o->depth)
+            o->depth = d->comp[i].depth;
+    switch (fmt) {
+    case AV_PIX_FMT_YUV420P: o->code = TERN_PIX_YUV420P; break;
+    case AV_PIX_FMT_YUVJ420P: o->code = TERN_PIX_YUV420P; o->jpeg = 1; break;
+    case AV_PIX_FMT_YUV422P: o->code = TERN_PIX_YUV422P; break;
+    case AV_PIX_FMT_YUVJ422P: o->code = TERN_PIX_YUV422P; o->jpeg = 1; break;
+    case AV_PIX_FMT_YUV444P: o->code = TERN_PIX_YUV444P; break;
+    case AV_PIX_FMT_YUVJ444P: o->code = TERN_PIX_YUV444P; o->jpeg = 1; break;
+    case AV_PIX_FMT_NV12: o->code = TERN_PIX_NV12; break;
+    case AV_PIX_FMT_NV16: o->code = TERN_PIX_NV16; break;
+    case AV_PIX_FMT_P010LE: o->code = TERN_PIX_P010; break;
+    case AV_PIX_FMT_YUV420P10LE: o->code = TERN_PIX_YUV420P10; break;
+    case AV_PIX_FMT_YUV420P12LE: o->code = TERN_PIX_YUV420P12; break;
+    case AV_PIX_FMT_YUVJ411P:
+    case AV_PIX_FMT_YUVJ440P: o->jpeg = 1; break;
+    default: break;
+    }
+    return 0;
+}
+
+int tern_ff_frame_planes(const AVFrame *f, struct tern_ff_planes *o)
+{
+    memset(o, 0, sizeof(*o));
+    const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(f->format);
+    if (!d || (d->flags & AV_PIX_FMT_FLAG_HWACCEL) || f->width <= 0 || f->height <= 0)
+        return -1;
+    int n = av_pix_fmt_count_planes(f->format);
+    int lines[4] = {0};
+    if (n < 1 || n > 4 || av_image_fill_linesizes(lines, f->format, f->width) < 0)
+        return -1;
+    for (int i = 0; i < n; i++) {
+        // a negative linesize (a picture stored bottom up) is refused too
+        if (!f->data[i] || lines[i] <= 0 || f->linesize[i] < lines[i])
+            return -1;
+        o->data[i] = f->data[i];
+        o->linesize[i] = f->linesize[i];
+        o->rows[i] = (i == 1 || i == 2) ? AV_CEIL_RSHIFT(f->height, d->log2_chroma_h) : f->height;
+        o->row_bytes[i] = lines[i];
+    }
+    o->nb_planes = n;
+    return 0;
+}
+
+// libswscale from `fmt` to yuv420p (TERN_PIX_YUV420P) or yuv420p10le (TERN_PIX_YUV420P10),
+// same size. NULL when it can't.
+SwsContext *tern_ff_sws_new(int fmt, int width, int height, int target)
+{
+    enum AVPixelFormat dst = target == TERN_PIX_YUV420P10 ? AV_PIX_FMT_YUV420P10LE : AV_PIX_FMT_YUV420P;
+    return sws_getContext(width, height, fmt, width, height, dst, SWS_BICUBIC, NULL, NULL, NULL);
+}
+
+// Converts `f` (the format and size the context was made for: the caller checks) into a
+// buffer of three planes at `dst + offset[i]`, `pitch[i]` apart (the caller checked they
+// fit). Returns the rows written or an AVERROR.
+int tern_ff_sws_convert(SwsContext *s, const AVFrame *f, uint8_t *dst, const uint32_t offset[3],
+                        const uint32_t pitch[3])
+{
+    uint8_t *planes[4] = {dst + offset[0], dst + offset[1], dst + offset[2], NULL};
+    int strides[4] = {(int)pitch[0], (int)pitch[1], (int)pitch[2], 0};
+    return sws_scale(s, (const uint8_t *const *)f->data, f->linesize, 0, f->height, planes, strides);
+}
+
+void tern_ff_sws_free(SwsContext *s) { sws_freeContext(s); }
+
+// --- deinterlacing: buffer -> bwdif -> buffersink ---
+//
+// bwdif in send-field mode (one frame per field), its parity from each frame, only frames
+// flagged interlaced (progressive ones pass), with the filter's slice threads. The buffer
+// source is told the frame rate: without it the doubled-rate timestamps come out wrong
+// (docs/logs/2026-12-12-playback-gaps-recipe.md, 1.6). Output timestamps are in the sink's
+// time base (half the input's).
+
+struct tern_ff_deint {
+    AVFilterGraph *graph;
+    AVFilterContext *src, *sink;
+};
+
+void tern_ff_deint_free(struct tern_ff_deint **pd)
+{
+    if (!pd || !*pd)
+        return;
+    avfilter_graph_free(&(*pd)->graph);
+    av_freep(pd);
+}
+
+int tern_ff_deint_new(struct tern_ff_deint **out, const AVFrame *f, int tb_num, int tb_den,
+                      int rate_num, int rate_den, int threads, int *out_tb_num, int *out_tb_den)
+{
+    char args[256];
+    AVFilterContext *bw = NULL;
+    int r;
+    *out = NULL;
+    const AVFilter *buffer = avfilter_get_by_name("buffer");
+    const AVFilter *sink = avfilter_get_by_name("buffersink");
+    const AVFilter *bwdif = avfilter_get_by_name("bwdif");
+    if (!buffer || !sink || !bwdif)
+        return AVERROR_FILTER_NOT_FOUND;
+    struct tern_ff_deint *d = av_mallocz(sizeof(*d));
+    if (!d)
+        return AVERROR(ENOMEM);
+    d->graph = avfilter_graph_alloc();
+    if (!d->graph) {
+        av_free(d);
+        return AVERROR(ENOMEM);
+    }
+    d->graph->nb_threads = threads;
+    snprintf(args, sizeof(args),
+             "video_size=%dx%d:pix_fmt=%d:time_base=%d/%d:pixel_aspect=%d/%d:frame_rate=%d/%d"
+             ":colorspace=%d:range=%d",
+             f->width, f->height, f->format, tb_num, tb_den,
+             f->sample_aspect_ratio.num > 0 ? f->sample_aspect_ratio.num : 1,
+             f->sample_aspect_ratio.den > 0 ? f->sample_aspect_ratio.den : 1, rate_num, rate_den,
+             (int)f->colorspace, (int)f->color_range);
+    if ((r = avfilter_graph_create_filter(&d->src, buffer, "in", args, NULL, d->graph)) < 0 ||
+        (r = avfilter_graph_create_filter(&bw, bwdif, "bwdif", "mode=send_field:parity=auto:deint=interlaced",
+                                          NULL, d->graph)) < 0 ||
+        (r = avfilter_graph_create_filter(&d->sink, sink, "out", NULL, NULL, d->graph)) < 0 ||
+        (r = avfilter_link(d->src, 0, bw, 0)) < 0 || (r = avfilter_link(bw, 0, d->sink, 0)) < 0 ||
+        (r = avfilter_graph_config(d->graph, NULL)) < 0) {
+        tern_ff_deint_free(&d);
+        return r;
+    }
+    AVRational tb = av_buffersink_get_time_base(d->sink);
+    *out_tb_num = tb.num;
+    *out_tb_den = tb.den;
+    *out = d;
+    return 0;
+}
+
+// Gives the graph a frame (it keeps its own reference; the best-effort time becomes the
+// pts, which is what the filter reads), or NULL at the end of the stream.
+int tern_ff_deint_push(struct tern_ff_deint *d, AVFrame *f)
+{
+    if (f && f->best_effort_timestamp != AV_NOPTS_VALUE)
+        f->pts = f->best_effort_timestamp;
+    return av_buffersrc_add_frame_flags(d->src, f, AV_BUFFERSRC_FLAG_KEEP_REF);
+}
+
+// A frame out of the graph into `f` (empty), or AVERROR(EAGAIN) / AVERROR_EOF.
+int tern_ff_deint_pull(struct tern_ff_deint *d, AVFrame *f) { return av_buffersink_get_frame(d->sink, f); }
+
+// Whether this FFmpeg has the bwdif filter (for --probe and the log).
+int tern_ff_has_bwdif(void) { return avfilter_get_by_name("bwdif") != NULL; }
 
 // Whether the HEVC decoder has a hardware config for DRM device contexts (the V4L2 request
 // hwaccel on the Pi).

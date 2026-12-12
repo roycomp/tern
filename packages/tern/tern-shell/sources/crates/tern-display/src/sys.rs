@@ -2,8 +2,9 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! Binding module: the system calls the display needs (poll, the monotonic clock, fstat, mmap,
-//! the kernel's uevent socket), behind safe functions. Built for every target; the libdrm
-//! bindings are in `drm`.
+//! the kernel's uevent socket, an i2c-dev read, a DMA heap's allocation and a dma-buf's CPU
+//! access brackets), behind safe functions. Built for every target; the libdrm bindings are
+//! in `drm`.
 
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
@@ -262,6 +263,84 @@ pub fn i2c_read_at(fd: BorrowedFd<'_>, addr: u16, offset: u8, buf: &mut [u8]) ->
     Ok(())
 }
 
+// --- DMA heaps and dma-bufs (linux/dma-heap.h, linux/dma-buf.h) ---
+
+/// `struct dma_heap_allocation_data`.
+#[repr(C)]
+struct DmaHeapAllocation {
+    len: u64,
+    fd: u32,
+    fd_flags: u32,
+    heap_flags: u64,
+}
+
+const _: () = assert!(std::mem::size_of::<DmaHeapAllocation>() == 24);
+
+/// `DMA_HEAP_IOCTL_ALLOC`: `_IOWR('H', 0, struct dma_heap_allocation_data)`.
+pub const DMA_HEAP_IOCTL_ALLOC: u32 = 0xc018_4800;
+/// `DMA_BUF_IOCTL_SYNC`: `_IOW('b', 0, struct dma_buf_sync)` (one u64 of flags).
+pub const DMA_BUF_IOCTL_SYNC: u32 = 0x4008_6200;
+/// `DMA_BUF_SYNC_WRITE`, `DMA_BUF_SYNC_START`, `DMA_BUF_SYNC_END`.
+pub const DMA_BUF_SYNC_WRITE: u64 = 2;
+pub const DMA_BUF_SYNC_START: u64 = 0;
+pub const DMA_BUF_SYNC_END: u64 = 4;
+
+/// A new dma-buf of `len` bytes from the DMA heap open at `heap` (`/dev/dma_heap/<name>`):
+/// anonymous memory the display can scan out, never a file. Its descriptor is read-write (to
+/// be mapped writable) and close-on-exec.
+pub fn dma_heap_alloc(heap: BorrowedFd<'_>, len: u64) -> io::Result<OwnedFd> {
+    let mut data = DmaHeapAllocation {
+        len,
+        fd: 0,
+        fd_flags: (libc::O_RDWR | libc::O_CLOEXEC) as u32,
+        heap_flags: 0,
+    };
+    // SAFETY: `data` is the kernel's `struct dma_heap_allocation_data` (size asserted above),
+    // living on this frame for the whole call; the kernel only fills in `fd`.
+    let r = unsafe {
+        libc::ioctl(
+            heap.as_raw_fd(),
+            DMA_HEAP_IOCTL_ALLOC as libc::Ioctl,
+            &raw mut data,
+        )
+    };
+    if r < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let fd = i32::try_from(data.fd).map_err(|_| io::Error::other("the heap gave a bad fd"))?;
+    if fd < 0 {
+        return Err(io::Error::other("the heap gave no fd"));
+    }
+    // SAFETY: the ioctl succeeded, so `fd` is a new descriptor this process owns and nothing
+    // else refers to; OwnedFd closes it once.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Brackets CPU access to a dma-buf (`DMA_BUF_SYNC_START` or `_END`, with `_WRITE`): the
+/// exporter makes the CPU's view coherent before, and flushes its caches for the devices
+/// after. EINTR and EAGAIN are retried, as the kernel documents.
+pub fn dma_buf_sync(fd: BorrowedFd<'_>, flags: u64) -> io::Result<()> {
+    loop {
+        let mut f = flags;
+        // SAFETY: `struct dma_buf_sync` is one u64, `f`, on this frame for the call; the
+        // kernel only reads it.
+        let r = unsafe {
+            libc::ioctl(
+                fd.as_raw_fd(),
+                DMA_BUF_IOCTL_SYNC as libc::Ioctl,
+                &raw mut f,
+            )
+        };
+        if r == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if !matches!(e.raw_os_error(), Some(libc::EINTR) | Some(libc::EAGAIN)) {
+            return Err(e);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,6 +386,23 @@ mod tests {
         let t0 = std::time::Instant::now();
         while s.recv(&mut buf).unwrap().is_some() {}
         assert!(t0.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn dma_heap_and_sync_on_something_else_fail_cleanly() {
+        let null = std::fs::File::open("/dev/null").unwrap();
+        assert_eq!(
+            dma_heap_alloc(null.as_fd(), 4096)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::ENOTTY)
+        );
+        assert_eq!(
+            dma_buf_sync(null.as_fd(), DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::ENOTTY)
+        );
     }
 
     #[test]

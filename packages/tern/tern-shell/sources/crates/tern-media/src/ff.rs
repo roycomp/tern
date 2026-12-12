@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! Binding module: libavformat, libavcodec, libswresample and libavutil, for the Pi only
-//! (`cfg(tern_hw)`).
+//! Binding module: libavformat, libavcodec, libavfilter, libswscale, libswresample and
+//! libavutil, for the Pi only (`cfg(tern_hw)`).
 //!
 //! No FFmpeg struct is declared here: every FFmpeg type is an opaque pointer, and fields are
 //! read and written through csrc/ffshim.c, compiled against the sysroot's headers at every
@@ -29,6 +29,8 @@ use tern_core::readonly::MediaFile;
 use tern_core::tag;
 
 use crate::fflog::{self, LineJoiner, LogLimiter};
+use crate::soft::{self, PixFmt, SrcPlane};
+use tern_display::formats::Layout;
 
 #[repr(C)]
 struct AVFormatContext {
@@ -70,6 +72,14 @@ struct AVDictionary {
 struct SwrContext {
     _o: [u8; 0],
 }
+#[repr(C)]
+struct SwsContext {
+    _o: [u8; 0],
+}
+#[repr(C)]
+struct DeintGraph {
+    _o: [u8; 0],
+}
 
 /// csrc/ffshim.c `struct tern_ff_consts`.
 #[repr(C)]
@@ -99,6 +109,8 @@ pub struct Consts {
     pub range_jpeg: c_int,
     pub frame_flag_corrupt: c_int,
     pub frame_flag_key: c_int,
+    pub frame_flag_interlaced: c_int,
+    pub frame_flag_tff: c_int,
     pub pkt_flag_key: c_int,
     pub seek_backward: c_int,
     pub profile_dts_hd_hra: c_int,
@@ -116,6 +128,8 @@ pub struct Consts {
     pub disposition_descriptions: c_int,
     pub discard_all: c_int,
     pub discard_default: c_int,
+    pub discard_nonref: c_int,
+    pub discard_nonkey: c_int,
     pub log_quiet: c_int,
     pub log_error: c_int,
     pub log_warning: c_int,
@@ -205,7 +219,53 @@ pub struct FrameInfo {
     pub sar_num: c_int,
     pub sar_den: c_int,
     pub pict_type: c_int,
+    /// Extra fields to show the frame for (soft telecine); the player ignores it.
+    pub repeat_pict: c_int,
+}
+
+/// csrc/ffshim.c `struct tern_ff_planes`: a software frame's planes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct RawPlanes {
+    data: [*const u8; 4],
+    linesize: [c_int; 4],
+    rows: [c_int; 4],
+    row_bytes: [c_int; 4],
+    nb_planes: c_int,
     pad: c_int,
+}
+
+impl Default for RawPlanes {
+    fn default() -> Self {
+        RawPlanes {
+            data: [ptr::null(); 4],
+            linesize: [0; 4],
+            rows: [0; 4],
+            row_bytes: [0; 4],
+            nb_planes: 0,
+            pad: 0,
+        }
+    }
+}
+
+/// csrc/ffshim.c `struct tern_ff_pix`: a pixel format sorted for src/soft.rs.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PixInfo {
+    pub code: c_int,
+    pub depth: c_int,
+    pub rgb: c_int,
+    /// A `yuvj` format (full range by its name).
+    pub jpeg: c_int,
+    /// A hardware format (DRM PRIME): no planes to read.
+    pub hw: c_int,
+    pad: c_int,
+}
+
+impl PixInfo {
+    pub fn kind(&self) -> PixFmt {
+        PixFmt::from_code(self.code, self.depth, self.rgb != 0)
+    }
 }
 
 /// csrc/ffshim.c `struct tern_ff_audio`: a decoded audio frame.
@@ -290,6 +350,45 @@ unsafe extern "C" {
     fn tern_ff_decoder_pix_fmt(ctx: *const AVCodecContext) -> c_int;
     fn tern_ff_decoder_sw_pix_fmt(ctx: *const AVCodecContext) -> c_int;
     fn tern_ff_hevc_drm_hwaccel() -> c_int;
+    fn tern_ff_soft_decoder(codec_id: c_int) -> *const AVCodec;
+    fn tern_ff_codec_name(c: *const AVCodec) -> *const c_char;
+    fn tern_ff_codec_id(name: *const c_char) -> c_int;
+    fn tern_ff_decoder_threading(ctx: *const AVCodecContext, count: *mut c_int, kind: *mut c_int);
+    fn tern_ff_codec_threads(c: *const AVCodec) -> c_int;
+    fn tern_ff_soft_decoder_setup(
+        ctx: *mut AVCodecContext,
+        threads: c_int,
+        tb_num: c_int,
+        tb_den: c_int,
+    ) -> c_int;
+    fn tern_ff_decoder_catch_up(ctx: *mut AVCodecContext, level: c_int);
+    fn tern_ff_pix_kind(fmt: c_int, o: *mut PixInfo) -> c_int;
+    fn tern_ff_frame_planes(f: *const AVFrame, o: *mut RawPlanes) -> c_int;
+    fn tern_ff_sws_new(fmt: c_int, width: c_int, height: c_int, target: c_int) -> *mut SwsContext;
+    fn tern_ff_sws_convert(
+        s: *mut SwsContext,
+        f: *const AVFrame,
+        dst: *mut u8,
+        offset: *const u32,
+        pitch: *const u32,
+    ) -> c_int;
+    fn tern_ff_sws_free(s: *mut SwsContext);
+    fn tern_ff_deint_new(
+        out: *mut *mut DeintGraph,
+        f: *const AVFrame,
+        tb_num: c_int,
+        tb_den: c_int,
+        rate_num: c_int,
+        rate_den: c_int,
+        threads: c_int,
+        out_tb_num: *mut c_int,
+        out_tb_den: *mut c_int,
+    ) -> c_int;
+    fn tern_ff_deint_push(d: *mut DeintGraph, f: *mut AVFrame) -> c_int;
+    fn tern_ff_deint_pull(d: *mut DeintGraph, f: *mut AVFrame) -> c_int;
+    fn tern_ff_deint_free(d: *mut *mut DeintGraph);
+    fn tern_ff_has_bwdif() -> c_int;
+    fn swscale_version() -> c_uint;
     fn tern_ff_avio_writer(opaque: *mut c_void, write: WriteFn, size: c_int) -> *mut AVIOContext;
     fn tern_ff_avio_free(pb: *mut *mut AVIOContext);
     fn tern_ff_fmt_refuse_io(s: *mut AVFormatContext);
@@ -503,6 +602,8 @@ pub fn init(log_level: &str) -> Result<Consts, String> {
                 std::mem::size_of::<FrameInfo>(),
                 std::mem::size_of::<DrmInfo>(),
                 std::mem::size_of::<AudioInfo>(),
+                std::mem::size_of::<RawPlanes>(),
+                std::mem::size_of::<PixInfo>(),
             ];
             for (i, &w) in want.iter().enumerate() {
                 // SAFETY: a pure function of its argument.
@@ -590,6 +691,50 @@ pub fn consts() -> Consts {
         Some(Ok(c)) => *c,
         _ => Consts::default(),
     }
+}
+
+/// A codec id by name ("h264"); 0 (none) for a name FFmpeg doesn't know.
+pub fn codec_id(name: &str) -> c_int {
+    let Ok(name) = CString::new(name) else {
+        return 0;
+    };
+    // SAFETY: `name` is a NUL-terminated string that outlives the call; the shim only looks
+    // it up in FFmpeg's static descriptor table.
+    unsafe { tern_ff_codec_id(name.as_ptr()) }
+}
+
+/// The software decoder for a codec id, if this FFmpeg has one: its name and threading
+/// (1 frame threads, 2 slice threads, 4 its own).
+pub fn soft_decoder(codec_id: c_int) -> Option<(String, i32)> {
+    // SAFETY: walks FFmpeg's static codec tables; the result is a static codec or null.
+    let c = unsafe { tern_ff_soft_decoder(codec_id) };
+    if c.is_null() {
+        return None;
+    }
+    // SAFETY: `c` is a static codec; its name is a static string.
+    let name = cstr_or(unsafe { tern_ff_codec_name(c) }, "?");
+    // SAFETY: as above.
+    Some((name, unsafe { tern_ff_codec_threads(c) }))
+}
+
+/// A pixel format sorted for src/soft.rs; `None` for an unknown format.
+pub fn pix_kind(fmt: c_int) -> Option<PixInfo> {
+    let mut p = PixInfo::default();
+    // SAFETY: looks up FFmpeg's static pixel format table; the shim writes `p` only.
+    (unsafe { tern_ff_pix_kind(fmt, &mut p) } == 0).then_some(p)
+}
+
+/// Whether libavfilter has `bwdif`.
+pub fn has_bwdif() -> bool {
+    // SAFETY: looks up libavfilter's static filter table.
+    unsafe { tern_ff_has_bwdif() != 0 }
+}
+
+/// libswscale's version ("9.1.100").
+pub fn swscale_release() -> String {
+    // SAFETY: returns a constant; no arguments, no state.
+    let v = unsafe { swscale_version() };
+    format!("{}.{}.{}", v >> 16, (v >> 8) & 0xff, v & 0xff)
 }
 
 /// Whether the HEVC decoder has a hardware path for DRM device contexts (the V4L2 request
@@ -976,6 +1121,65 @@ impl Decoder {
         Ok(d)
     }
 
+    /// A software decoder for the stream ([`soft_decoder`]'s choice) with `threads` of frame
+    /// and slice threading; returns the decoder's name too.
+    pub fn open_soft(par: &Params, threads: u32) -> Result<(Decoder, String), FfError> {
+        // SAFETY: walks FFmpeg's static codec tables; the result is a static codec or null.
+        let codec = unsafe { tern_ff_soft_decoder(par.info.codec_id) };
+        if codec.is_null() {
+            return Err(err(
+                format!("no software decoder for {}", codec_name(par.info.codec_id)),
+                -38,
+            ));
+        }
+        // SAFETY: a static codec's static name.
+        let name = cstr_or(unsafe { tern_ff_codec_name(codec) }, "?");
+        // SAFETY: allocates a context for `codec` (null on failure).
+        let ctx = unsafe { avcodec_alloc_context3(codec) };
+        if ctx.is_null() {
+            return Err(err("avcodec_alloc_context3", -12));
+        }
+        let d = Decoder { ctx };
+        // SAFETY: both are valid; copies the stream's parameters into the context.
+        check("avcodec_parameters_to_context", unsafe {
+            avcodec_parameters_to_context(d.ctx, par.ptr)
+        })?;
+        // SAFETY: the context is valid and not yet open; plain fields are set.
+        check("software decoder setup", unsafe {
+            tern_ff_soft_decoder_setup(
+                d.ctx,
+                threads.clamp(1, 16) as c_int,
+                par.info.tb_num,
+                par.info.tb_den,
+            )
+        })?;
+        // SAFETY: opens the context with its own codec; no options.
+        check("avcodec_open2", unsafe {
+            avcodec_open2(d.ctx, codec, ptr::null_mut())
+        })?;
+        Ok((d, name))
+    }
+
+    /// The threads an open decoder uses: "4 frame threads", "1 thread".
+    pub fn threading(&self) -> String {
+        let (mut count, mut kind) = (0, 0);
+        // SAFETY: the context is valid; the shim reads two of its fields into ours.
+        unsafe { tern_ff_decoder_threading(self.ctx, &mut count, &mut kind) };
+        match (count, kind) {
+            (..=1, _) => "1 thread".into(),
+            (n, 1) => format!("{n} frame threads"),
+            (n, 2) => format!("{n} slice threads"),
+            (n, _) => format!("{n} threads"),
+        }
+    }
+
+    /// The catch-up levers: 0 everything decoded, 1 no loop filter on non-reference frames,
+    /// 2 those frames skipped, 3 key frames only.
+    pub fn catch_up(&mut self, level: i32) {
+        // SAFETY: the context is open; two plain fields the decoder reads per frame.
+        unsafe { tern_ff_decoder_catch_up(self.ctx, level.clamp(0, 3)) };
+    }
+
     /// An audio decoder for the stream: FFmpeg's own for its codec, the stream's time base for
     /// its packets, one thread, and `options` (the decoder's AVOptions). An option the decoder
     /// doesn't know is returned by name, for the log.
@@ -1129,6 +1333,44 @@ impl Frame {
         i
     }
 
+    /// The frame's pixel format sorted, `None` for an unknown one.
+    pub fn pix(&self) -> Option<PixInfo> {
+        pix_kind(self.info().format)
+    }
+
+    /// A software frame's planes, borrowed from it; `None` for a hardware frame, or one
+    /// FFmpeg's tables don't describe.
+    pub fn planes(&self) -> Option<Vec<SrcPlane<'_>>> {
+        let mut p = RawPlanes::default();
+        // SAFETY: a valid frame; the shim writes `p` only.
+        if unsafe { tern_ff_frame_planes(self.ptr, &mut p) } != 0 {
+            return None;
+        }
+        let n = p.nb_planes.clamp(0, 4) as usize;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let (Ok(stride), Ok(rows), Ok(bytes)) = (
+                usize::try_from(p.linesize[i]),
+                usize::try_from(p.rows[i]),
+                usize::try_from(p.row_bytes[i]),
+            ) else {
+                return None;
+            };
+            if p.data[i].is_null() || rows == 0 || bytes == 0 || stride < bytes {
+                return None;
+            }
+            let len = (rows - 1).checked_mul(stride)?.checked_add(bytes)?;
+            // SAFETY: FFmpeg's plane `i` holds `rows` rows of `bytes` bytes, `stride` apart,
+            // from `data[i]` (the shim read the three from the frame and the format's table,
+            // and checked the stride is no narrower than a row); the frame owns that memory
+            // (reference-counted buffers nobody writes once decoded) for as long as `self`
+            // is borrowed, which the slice's lifetime ties it to.
+            let data = unsafe { std::slice::from_raw_parts(p.data[i], len) };
+            out.push(SrcPlane { data, stride });
+        }
+        Some(out)
+    }
+
     /// Layer 0 of the DRM PRIME descriptor; `None` when the frame isn't DRM PRIME.
     pub fn drm(&self) -> Option<DrmInfo> {
         let mut d = DrmInfo::default();
@@ -1158,6 +1400,207 @@ impl Drop for Frame {
     fn drop(&mut self) {
         // SAFETY: allocated by av_frame_alloc; unrefs its buffers and frees it once.
         unsafe { av_frame_free(&mut self.ptr) };
+    }
+}
+
+/// libswscale from a decoder's format to `yuv420p` or `yuv420p10le`, same size, written
+/// straight into a scanout buffer.
+pub struct Scaler {
+    ptr: *mut SwsContext,
+    format: c_int,
+    width: c_int,
+    height: c_int,
+    /// What the context writes: the only layout `convert` writes into.
+    target: soft::Target,
+}
+
+// SAFETY: a scaling context is used by one thread at a time (`&mut self`).
+unsafe impl Send for Scaler {}
+
+impl Scaler {
+    pub fn new(
+        format: c_int,
+        width: u32,
+        height: u32,
+        target: soft::Target,
+    ) -> Result<Scaler, FfError> {
+        let (Ok(w), Ok(h)) = (c_int::try_from(width), c_int::try_from(height)) else {
+            return Err(err("sws_getContext: the picture is too large", -22));
+        };
+        // SAFETY: plain values; the result is a new context or null.
+        let ptr = unsafe { tern_ff_sws_new(format, w, h, target.code()) };
+        if ptr.is_null() {
+            return Err(err(
+                format!("sws_getContext from {}", pix_fmt_name(format)),
+                -22,
+            ));
+        }
+        Ok(Scaler {
+            ptr,
+            format,
+            width: w,
+            height: h,
+            target,
+        })
+    }
+
+    /// Whether `frame` is what this context converts.
+    pub fn fits(&self, info: &FrameInfo) -> bool {
+        info.format == self.format && info.width == self.width && info.height == self.height
+    }
+
+    /// Converts `frame` into `dst`, a buffer of `layout`. The frame must be the format and
+    /// size the context was made for, and `layout` exactly the context's target at that size
+    /// (`soft::Target::takes`), held by `dst`; anything else is an error and nothing is
+    /// written.
+    pub fn convert(
+        &mut self,
+        frame: &Frame,
+        layout: &Layout,
+        dst: &mut [u8],
+    ) -> Result<(), FfError> {
+        let info = frame.info();
+        if !self.fits(&info) {
+            return Err(err(
+                "the frame changed format or size under the scaler",
+                -22,
+            ));
+        }
+        if frame.planes().is_none() {
+            return Err(err("the scaler's frame has no readable planes", -22));
+        }
+        let (w, h) = (self.width as u32, self.height as u32);
+        if !self.target.takes(w, h, layout, dst.len()) {
+            return Err(err(
+                "the scaler's buffer is not its target's layout at its size",
+                -22,
+            ));
+        }
+        // SAFETY: the context was made for frames of exactly this format and size and
+        // converts to `self.target` at that size (`fits`, and `new` stored both); `layout` is
+        // `formats::layout(target, width, height)` itself, the layout libswscale writes for
+        // that target (three planes, each `rows` rows of at most `pitch` bytes, the pitch at
+        // least the target's bytes a row, offsets one after the other), and `dst` holds the
+        // whole layout, slack included (`Target::takes`); `dst` is borrowed mutably for the
+        // call. The frame is a software frame whose planes FFmpeg's tables describe
+        // (`planes()` checked them), which libswscale reads as FFmpeg made them.
+        let r = unsafe {
+            tern_ff_sws_convert(
+                self.ptr,
+                frame.ptr,
+                dst.as_mut_ptr(),
+                layout.offset.as_ptr(),
+                layout.pitch.as_ptr(),
+            )
+        };
+        check("sws_scale", r).map(|_| ())
+    }
+}
+
+impl Drop for Scaler {
+    fn drop(&mut self) {
+        // SAFETY: made by sws_getContext, freed once.
+        unsafe { tern_ff_sws_free(self.ptr) };
+    }
+}
+
+/// A `bwdif` graph (send-field mode, interlaced frames only) for one frame size and format.
+pub struct Deinterlacer {
+    ptr: *mut DeintGraph,
+    /// The output's time base (half the input's).
+    pub out_tb: (i32, i32),
+    format: c_int,
+    width: c_int,
+    height: c_int,
+}
+
+// SAFETY: the graph is used by one thread at a time (`&mut self`); its worker threads are
+// internal to it.
+unsafe impl Send for Deinterlacer {}
+
+impl Deinterlacer {
+    /// A graph for frames like `first`, from a stream of time base `tb` and frame `rate`.
+    pub fn new(
+        first: &Frame,
+        tb: (i32, i32),
+        rate: (u32, u32),
+        threads: u32,
+    ) -> Result<Deinterlacer, FfError> {
+        let i = first.info();
+        let mut ptr = ptr::null_mut();
+        let (mut num, mut den) = (0, 0);
+        // SAFETY: `first` is a valid frame (read for its size and format only); the shim
+        // fills `ptr` and the time base on success.
+        check("the bwdif graph", unsafe {
+            tern_ff_deint_new(
+                &mut ptr,
+                first.ptr,
+                tb.0,
+                tb.1,
+                rate.0.min(i32::MAX as u32) as c_int,
+                rate.1.clamp(1, i32::MAX as u32) as c_int,
+                threads.clamp(1, 16) as c_int,
+                &mut num,
+                &mut den,
+            )
+        })?;
+        Ok(Deinterlacer {
+            ptr,
+            out_tb: (num, den),
+            format: i.format,
+            width: i.width,
+            height: i.height,
+        })
+    }
+
+    /// Whether frames like `info` go through this graph.
+    pub fn fits(&self, info: &FrameInfo) -> bool {
+        info.format == self.format && info.width == self.width && info.height == self.height
+    }
+
+    /// Gives the graph a frame (it takes its own reference), or `None` at the end. A frame
+    /// of another format or size than the graph's is refused here (`Err`), not left to
+    /// libavfilter.
+    pub fn push(&mut self, frame: Option<&mut Frame>) -> Result<(), FfError> {
+        if let Some(f) = &frame
+            && !self.fits(&f.info())
+        {
+            return Err(err(
+                "a frame of another format or size than the bwdif graph's",
+                -22,
+            ));
+        }
+        // SAFETY: the graph is valid; the frame is valid or null (the end); the graph refs it
+        // and the shim sets its pts from its best-effort time.
+        check("av_buffersrc_add_frame", unsafe {
+            tern_ff_deint_push(self.ptr, frame.map_or(ptr::null_mut(), |f| f.ptr))
+        })
+        .map(|_| ())
+    }
+
+    /// The next frame out, `Ok(None)` when it needs more (or is done).
+    pub fn pull(&mut self) -> Result<Option<Frame>, FfError> {
+        // SAFETY: allocates an empty frame (null on failure).
+        let f = unsafe { av_frame_alloc() };
+        if f.is_null() {
+            return Err(err("av_frame_alloc", -12));
+        }
+        let frame = Frame { ptr: f };
+        // SAFETY: the graph is valid; `frame` is empty and filled by the sink.
+        let r = unsafe { tern_ff_deint_pull(self.ptr, frame.ptr) };
+        let c = consts();
+        if r == c.averror_eagain || r == c.averror_eof {
+            Ok(None)
+        } else {
+            check("av_buffersink_get_frame", r).map(|_| Some(frame))
+        }
+    }
+}
+
+impl Drop for Deinterlacer {
+    fn drop(&mut self) {
+        // SAFETY: made by tern_ff_deint_new, freed once (frames pulled keep their buffers).
+        unsafe { tern_ff_deint_free(&mut self.ptr) };
     }
 }
 

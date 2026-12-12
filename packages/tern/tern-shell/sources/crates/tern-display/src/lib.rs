@@ -7,13 +7,15 @@
 //! Binding modules (the only ones with `unsafe`): `sys` (system calls, every target) and `drm`
 //! (libdrm, built for the Pi only: `cfg(tern_hw)`, set by build.rs for aarch64 Linux).
 //! `uevent` hears the kernel's hot-plug events (its socket is in `sys`); `ddc` asks a sink's
-//! EDID on the DDC bus without the kernel's probe (its i2c-dev read is in `sys`).
+//! EDID on the DDC bus without the kernel's probe (its i2c-dev read is in `sys`); `scanout`
+//! holds software-decoded frames in DMA-heap buffers (its ioctls are in `sys`).
 
 pub mod ddc;
 mod device;
 mod display;
 pub mod fake;
 pub mod formats;
+pub mod scanout;
 pub mod sys;
 pub mod uevent;
 

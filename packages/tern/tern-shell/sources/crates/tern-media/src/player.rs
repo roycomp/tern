@@ -5,7 +5,8 @@
 //! threads joined by bounded queues (docs/tern-shell/architecture.md, "Threads"):
 //!
 //! - demux: reads packets, routes them to the video and audio queues;
-//! - decode: video packets to DRM PRIME frames, into the frame queue;
+//! - decode: video packets to DRM PRIME frames (hardware) or frames copied into scanout
+//!   buffers (software; late ones dropped here), into the frame queue;
 //! - audio: packets to IEC 61937 bursts (or decoded to LPCM) to ALSA, and the clock from
 //!   its delay;
 //! - present: one commit per refresh, the frame the clock asks for.
@@ -39,6 +40,7 @@ use tern_display::{Display, DisplayError, OutputRequest, OutputState};
 use crate::backend::*;
 use crate::choose;
 use crate::queue::{Pop, Queue};
+use crate::soft::{self, DecodeTimes, Governor};
 
 macro_rules! log {
     ($($arg:tt)*) => { eprintln!("player: {}", format!($($arg)*)) };
@@ -124,6 +126,9 @@ struct Shared<P> {
     failure: Mutex<Option<String>>,
     corrupt: AtomicU64,
     decode_errors: AtomicU64,
+    /// Frames a software decoder was too slow for: dropped late, or skipped while it caught
+    /// up.
+    late_drops: AtomicU64,
     underruns: AtomicU64,
     status: Arc<Mutex<PlayerStatus>>,
     has_audio: AtomicBool,
@@ -393,6 +398,7 @@ impl<B: Backend> Session<B> {
             failure: Mutex::new(None),
             corrupt: AtomicU64::new(0),
             decode_errors: AtomicU64::new(0),
+            late_drops: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             status: ctx.status.clone(),
             has_audio: AtomicBool::new(false),
@@ -474,12 +480,6 @@ impl<B: Backend> Session<B> {
                 ))
                 .unwrap_or_default()
         );
-        if !video.hevc {
-            return Err(MediaError::new(format!(
-                "the video is {}; milestone 0 plays HEVC only",
-                video.codec
-            )));
-        }
         if !video.rate.is_known() {
             log!("the file gives no frame rate; assuming 24000/1001 for the schedule");
         }
@@ -573,6 +573,7 @@ impl<B: Backend> Session<B> {
                 bit_depth: video.bit_depth,
                 dynamic: video.dynamic,
                 hardware: true,
+                decoder: String::new(),
             });
             st.audio = Some(choice.info.clone());
             st.chapters = info.chapters.clone();
@@ -581,6 +582,10 @@ impl<B: Backend> Session<B> {
         // demux and decode start; the first frame decides the rest
         let decoder = ctx.backend.decoder(&vparams, s)?;
         log!("decoder: {}", decoder.describe());
+        if let Some(v) = lock(&ctx.status).video.as_mut() {
+            v.hardware = !decoder.software();
+            v.decoder = decoder.label();
+        }
         let (sh, aidx) = (self.sh.clone(), choice.stream);
         self.spawn("demux", move || demux_thread(sh, demux, video.index, aidx))?;
         let (sh, backend, settings, display, frame_us) = (
@@ -595,6 +600,20 @@ impl<B: Backend> Session<B> {
         })?;
         let (first_pts, first) = self.first_frame(Duration::from_secs(10))?;
         log!("first frame at {}", ms(first_pts));
+        let mut video = video;
+        if first.deinterlaced {
+            // a frame per field: the mode and the schedule take the field rate
+            let rate = soft::field_rate(video.rate);
+            log!(
+                "interlaced: deinterlaced to a frame per field, {}/{} fps",
+                rate.num,
+                rate.den
+            );
+            video.rate = rate;
+            self.frame_us = rate.frame_us();
+        } else if first.interlaced {
+            log!("interlaced: shown woven (deinterlacing off, or not available)");
+        }
 
         // HDR and the mode
         let mastering = video.mastering.or(first.mastering);
@@ -1219,8 +1238,36 @@ struct DecodeState {
     errors_in_a_row: u32,
 }
 
+/// The decoder thread's pace: time spent in the decoder per frame, the catch-up of a
+/// software decoder that falls behind, and what the status says about the decoder.
+struct Pace<'a> {
+    display: &'a Display,
+    gov: Governor,
+    times: DecodeTimes,
+    /// Time in decoder calls since the last frame came out.
+    busy_us: u64,
+    /// The decoder's label as the status has it, and whether frames come deinterlaced.
+    label: String,
+    deinterlaced: bool,
+    /// The late frames said in the log since `logged`.
+    unlogged_drops: u64,
+    logged: Option<Instant>,
+}
+
+impl Pace<'_> {
+    fn busy(&mut self, since: Instant) {
+        self.busy_us += since.elapsed().as_micros() as u64;
+    }
+}
+
 /// Decoder errors in a row that end the session (one damaged packet doesn't).
 const DECODE_ERRORS: u32 = 30;
+
+/// The SoC's temperature, for the line at the end of a file (`None` off the Pi).
+fn cpu_temperature() -> Option<f64> {
+    let t = std::fs::read_to_string("/sys/class/thermal/thermal_zone0/temp").ok()?;
+    t.trim().parse::<f64>().ok().map(|m| m / 1000.0)
+}
 
 fn decode_thread<B: Backend>(
     sh: Arc<Shared<B::Packet>>,
@@ -1239,6 +1286,16 @@ fn decode_thread<B: Backend>(
         skipped: 0,
         frames: 0,
         errors_in_a_row: 0,
+    };
+    let mut pace = Pace {
+        display: &display,
+        gov: Governor::default(),
+        times: DecodeTimes::default(),
+        busy_us: 0,
+        label: dec.as_ref().map(|d| d.label()).unwrap_or_default(),
+        deinterlaced: false,
+        unlogged_drops: 0,
+        logged: None,
     };
     while !sh.stopped() {
         let item = match sh.video_q.pop(STEP) {
@@ -1260,29 +1317,33 @@ fn decode_thread<B: Backend>(
                 frames: 0,
                 errors_in_a_row: 0,
             };
-            match settings.seek {
-                SeekMode::Reopen => {
-                    drop(dec.take());
-                    display.forget_buffers();
-                    match backend.decoder(&params, &settings) {
-                        Ok(d) => {
-                            log!(
-                                "decoder reopened for generation {g} in {} ms",
-                                t0.elapsed().as_millis()
-                            );
-                            dec = Some(d);
-                        }
-                        Err(e) => {
-                            sh.fail(format!("can't reopen the decoder: {e}"));
-                            break;
-                        }
+            let level = pace.gov.reset();
+            // a software decoder flushes (its scanout buffers stay imported); the hardware
+            // one is opened anew unless TERN_SEEK=flush
+            let software = dec.as_ref().is_some_and(|d| d.software());
+            if settings.seek == SeekMode::Flush || software {
+                if let Some(d) = dec.as_mut() {
+                    d.flush();
+                    if let Some(l) = level {
+                        d.catch_up(l);
                     }
                 }
-                SeekMode::Flush => {
-                    if let Some(d) = dec.as_mut() {
-                        d.flush();
+                log!("decoder flushed for generation {g}");
+            } else {
+                drop(dec.take());
+                display.forget_buffers();
+                match backend.decoder(&params, &settings) {
+                    Ok(d) => {
+                        log!(
+                            "decoder reopened for generation {g} in {} ms",
+                            t0.elapsed().as_millis()
+                        );
+                        dec = Some(d);
                     }
-                    log!("decoder flushed for generation {g}");
+                    Err(e) => {
+                        sh.fail(format!("can't reopen the decoder: {e}"));
+                        break;
+                    }
                 }
             }
         }
@@ -1291,7 +1352,7 @@ fn decode_thread<B: Backend>(
             Item::Packet { pkt, .. } => Some(pkt),
             Item::End { .. } => None,
         };
-        if let Err(e) = feed(&sh, d, pkt, &mut st, &settings, frame_us) {
+        if let Err(e) = feed(&sh, d, pkt, &mut st, &settings, frame_us, &mut pace) {
             let n = sh.decode_errors.fetch_add(1, Ordering::Relaxed) + 1;
             if pkt.is_none() {
                 // the stream is over whatever the decoder says: the video ends here
@@ -1317,6 +1378,35 @@ fn decode_thread<B: Backend>(
             }
         }
     }
+    // the file's line: how long a frame took, so the journal shows the headroom
+    let out_us = if pace.deinterlaced {
+        frame_us / 2
+    } else {
+        frame_us
+    };
+    let g = &pace.gov;
+    let stats = dec.as_ref().map(|d| d.stats()).unwrap_or_default();
+    log!(
+        "decode times ({}, copy included): {}{}{}{}",
+        pace.label,
+        pace.times.summary(out_us),
+        if g.dropped + g.skipped + g.shown_late > 0 {
+            format!(
+                "; {} dropped late, {} shown late (the picture kept moving), {} not decoded while catching up (levels reached: loop filter {}, non-reference {}, key frames {})",
+                g.dropped, g.shown_late, g.skipped, g.raised[1], g.raised[2], g.raised[3]
+            )
+        } else {
+            String::new()
+        },
+        if stats.is_empty() {
+            String::new()
+        } else {
+            format!("; {stats}")
+        },
+        cpu_temperature()
+            .map(|t| format!("; CPU {t:.1} °C"))
+            .unwrap_or_default()
+    );
 }
 
 fn feed<P, D: VideoDecoder<Packet = P>>(
@@ -1326,11 +1416,15 @@ fn feed<P, D: VideoDecoder<Packet = P>>(
     st: &mut DecodeState,
     s: &Settings,
     frame_us: i64,
+    pace: &mut Pace<'_>,
 ) -> Result<(), MediaError> {
     let mut stuck = 0;
     loop {
-        let accepted = dec.send(pkt)?;
-        let (got, eof) = drain(sh, dec, st, s, frame_us)?;
+        let t = Instant::now();
+        let sent = dec.send(pkt);
+        pace.busy(t);
+        let accepted = sent?;
+        let (got, eof) = drain(sh, dec, st, s, frame_us, pace)?;
         if pkt.is_none() {
             if eof || !accepted {
                 log!(
@@ -1374,21 +1468,27 @@ fn drain<P, D: VideoDecoder<Packet = P>>(
     st: &mut DecodeState,
     s: &Settings,
     frame_us: i64,
+    pace: &mut Pace<'_>,
 ) -> Result<(usize, bool), MediaError> {
     let mut got = 0;
     loop {
-        let d = match dec.receive()? {
+        let t = Instant::now();
+        let received = dec.receive();
+        pace.busy(t);
+        let d = match received? {
             Received::Again => return Ok((got, false)),
             Received::Eof => return Ok((got, true)),
             Received::Frame(d) => d,
         };
+        pace.times.add(pace.busy_us);
+        pace.busy_us = 0;
         got += 1;
         st.frames += 1;
         st.errors_in_a_row = 0;
         if st.frames == 1 {
             let desc = d.frame.desc();
             log!(
-                "generation {}: first frame {}x{} {} {} {} objects {} planes {:?} {:?}, crop {},{}",
+                "generation {}: first frame {}x{} {} {} {} objects {} planes {:?} {:?}, crop {},{}{}",
                 st.generation,
                 desc.width,
                 desc.height,
@@ -1401,8 +1501,26 @@ fn drain<P, D: VideoDecoder<Packet = P>>(
                 desc.encoding,
                 desc.range,
                 desc.crop_left,
-                desc.crop_top
+                desc.crop_top,
+                match (d.interlaced, d.deinterlaced) {
+                    (_, true) => ", deinterlaced",
+                    (true, false) => ", interlaced (woven)",
+                    _ => "",
+                }
             );
+        }
+        if st.frames == 1 || d.deinterlaced != pace.deinterlaced {
+            // a hardware decoder that fell back to software, or a deinterlacer that started
+            pace.deinterlaced = d.deinterlaced;
+            let label = dec.label();
+            if label != pace.label {
+                log!("decoder now: {label}");
+                if let Some(v) = lock(&sh.status).video.as_mut() {
+                    v.hardware = !dec.software();
+                    v.decoder = label.clone();
+                }
+                pace.label = label;
+            }
         }
         if d.corrupt {
             let n = sh.corrupt.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1429,6 +1547,9 @@ fn drain<P, D: VideoDecoder<Packet = P>>(
             );
             st.target = None;
         }
+        if s.catch_up && dec.software() && behind(sh, dec, st, pts, frame_us, pace) {
+            continue;
+        }
         push_frame(
             sh,
             st.generation,
@@ -1439,6 +1560,56 @@ fn drain<P, D: VideoDecoder<Packet = P>>(
             },
         );
     }
+}
+
+/// A software decoder's frame against the running clock: true when it is too late to
+/// queue (dropped, counted). Moves the catch-up levers as the governor says.
+fn behind<P, D: VideoDecoder<Packet = P>>(
+    sh: &Shared<P>,
+    dec: &mut D,
+    st: &DecodeState,
+    pts: i64,
+    frame_us: i64,
+    pace: &mut Pace<'_>,
+) -> bool {
+    let tl = sh.tl();
+    if tl.generation != st.generation || tl.priming || tl.paused || tl.start_us.is_none() {
+        return false;
+    }
+    let now = pace.display.now_us();
+    let Some(clock) = tl.clock.media_time_at(now) else {
+        return false;
+    };
+    let v = pace.gov.frame(pts, clock, now, frame_us);
+    sh.late_drops
+        .store(pace.gov.dropped + pace.gov.skipped, Ordering::Relaxed);
+    if let Some(level) = v.change {
+        dec.catch_up(level);
+        log!(
+            "catch-up: {level} (the decoder is {} behind the clock)",
+            ms(clock - pts)
+        );
+    }
+    if v.drop {
+        // the first, then a count at most every 5 s: a slow CPU drops many
+        pace.unlogged_drops += 1;
+        if pace
+            .logged
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+        {
+            log!(
+                "dropped {} late frame(s), the last {} behind the clock at {} (catch-up {})",
+                pace.unlogged_drops,
+                ms(clock - pts),
+                ms(pts - sh.start_us),
+                pace.gov.level()
+            );
+            pace.unlogged_drops = 0;
+            pace.logged = Some(Instant::now());
+        }
+        return true;
+    }
+    false
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2233,7 +2404,8 @@ fn publish<P>(sh: &Shared<P>, display: &Display, p: &Presenter) {
     st.counters = Counters {
         shown: c.shown,
         // the status counts the jumps' frames in `dropped` too (status.rs)
-        dropped: c.dropped + c.dropped_resync,
+        dropped: c.dropped + c.dropped_resync + sh.late_drops.load(Ordering::Relaxed),
+        dropped_decoding: sh.late_drops.load(Ordering::Relaxed),
         repeated: c.repeated,
         late: p.tracker.late,
         audio_underruns: sh.underruns.load(Ordering::Relaxed),
@@ -2474,6 +2646,8 @@ fn requeue<P>(
                 corrupt: false,
                 mastering: None,
                 light: None,
+                interlaced: false,
+                deinterlaced: false,
             },
         })
     });

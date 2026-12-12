@@ -53,7 +53,8 @@ pub type Listing = Result<Vec<Entry>, String>;
 /// Extensions of the containers FFmpeg opens that hold video.
 pub const VIDEO_EXTENSIONS: &[&str] = &[
     "mkv", "mp4", "m4v", "mov", "ts", "m2ts", "mts", "m2t", "avi", "webm", "mpg", "mpeg", "vob",
-    "wmv", "flv", "ogv", "hevc", "h265", "265",
+    "wmv", "flv", "ogv", "hevc", "h265", "265", "asf", "divx", "3gp", "ogm", "m2v", "h264", "264",
+    "avc", "vc1", "ivf", "obu",
 ];
 
 pub fn is_video(name: &str) -> bool {
@@ -439,6 +440,9 @@ mod tests {
         assert!(is_video("clip.MP4"));
         assert!(is_video("stream.m2ts"));
         assert!(is_video("raw.hevc"));
+        // the software decoders' raw streams and containers
+        assert!(is_video("clip.ivf") && is_video("raw.h264") && is_video("film.VC1"));
+        assert!(is_video("old.divx") && is_video("talk.asf") && is_video("av1.obu"));
         assert!(!is_video("notes.txt"));
         assert!(!is_video("cover.jpg"));
         assert!(!is_video("Film.mkv.part"));

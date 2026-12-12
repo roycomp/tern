@@ -98,12 +98,13 @@ pub fn status_line(st: &PlayerStatus) -> String {
     };
     let c = &st.counters;
     format!(
-        "status: {state} {}/{} | {display} | {audio} | shown {} dropped {} (jumps {}) repeated {} late {} underruns {} corrupt {} errors {} | A/V {:+.1} ms",
+        "status: {state} {}/{} | {display} | {audio} | shown {} dropped {} (jumps {}, decoding {}) repeated {} late {} underruns {} corrupt {} errors {} | A/V {:+.1} ms",
         clock(st.position),
         clock(st.duration),
         c.shown,
         c.dropped,
         c.dropped_in_jumps,
+        c.dropped_decoding,
         c.repeated,
         c.late,
         c.audio_underruns,
@@ -240,6 +241,7 @@ mod tests {
                 late: 3,
                 audio_underruns: 0,
                 dropped_in_jumps: 0,
+                dropped_decoding: 0,
                 corrupt: 0,
                 decode_errors: 0,
             },
@@ -249,7 +251,7 @@ mod tests {
         assert_eq!(
             status_line(&st),
             "status: playing 1:02:05/2:00:00 | 3840x2160@23.976 (exact) HDR10 12 bpc BT2020_RGB | \
-             TrueHD Atmos eng -> IEC 61937 192000 Hz 8 ch HBR | shown 89000 dropped 1 (jumps 0) repeated 2 \
+             TrueHD Atmos eng -> IEC 61937 192000 Hz 8 ch HBR | shown 89000 dropped 1 (jumps 0, decoding 0) repeated 2 \
              late 3 underruns 0 corrupt 0 errors 0 | A/V -1.2 ms"
         );
         let idle = status_line(&PlayerStatus::default());

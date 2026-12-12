@@ -1,26 +1,32 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The Pi's backend: FFmpeg's demuxer and HEVC decoder (V4L2 request hwaccel, DRM PRIME
-//! frames), FFmpeg's `spdif` muxer or its audio decoders with libswresample, and ALSA's HDMI
-//! PCM. Safe code over `ff` and `alsa`.
+//! The Pi's backend: FFmpeg's demuxer; its HEVC decoder with the V4L2 request hwaccel
+//! (DRM PRIME frames, shown as they are) and its software decoders for everything else
+//! (frames copied, or converted by libswscale, into DMA-heap scanout buffers; interlaced ones
+//! through `bwdif`); FFmpeg's `spdif` muxer or its audio decoders with libswresample, and
+//! ALSA's HDMI PCM. Safe code over `ff` and `alsa`.
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tern_core::chapters::Chapter;
 use tern_core::iec61937::{self, Codec, Eld, WireFormat};
 use tern_core::mode::FrameRate;
 use tern_core::pcm::{self, FrameKind, PcmPlan, Priming, Speaker};
-use tern_core::settings::{AudioPause, Settings};
+use tern_core::settings::{AudioPause, Settings, VideoDecoder as DecoderChoice};
 use tern_core::status::Dynamic;
-use tern_display::{ColorEncoding, ColorRange, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane};
+use tern_display::formats::{self, Layout};
+use tern_display::scanout::{Allocator as _, DmaHeap, FrameMeta, Pool};
+use tern_display::{Display, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane};
 
 use crate::alsa::{self, PcmState};
 use crate::backend::*;
 use crate::ff;
+use crate::soft::{self, CatchUp, ColorTags, DecodeTimes, FramePath, Matrix};
 
 macro_rules! log {
     ($($arg:tt)*) => { eprintln!("media: {}", format!($($arg)*)) };
@@ -47,12 +53,76 @@ fn to_us(ts: i64, tb: (i32, i32)) -> Option<i64> {
 
 pub struct HwBackend {
     hw: Option<Arc<ff::HwDevice>>,
+    display: Arc<Display>,
+    /// The formats the video plane takes LINEAR (software frames' buffers).
+    plane_formats: Arc<Vec<u32>>,
+}
+
+/// The codecs Tern decodes in software, by FFmpeg's codec name, for the log and the probe.
+const SOFT_CODECS: [&str; 11] = [
+    "h264",
+    "vc1",
+    "wmv3",
+    "mpeg2video",
+    "mpeg1video",
+    "mpeg4",
+    "msmpeg4v3",
+    "vp8",
+    "vp9",
+    "av1",
+    "hevc",
+];
+
+/// "h264 (frame+slice threads), vc1 (one thread), …, av1: libdav1d (its own threads)".
+fn soft_decoders() -> String {
+    SOFT_CODECS
+        .iter()
+        .map(|name| {
+            let id = ff::codec_id(name);
+            match ff::soft_decoder(id) {
+                Some((dec, caps)) => {
+                    let threads = match caps & 7 {
+                        0 => "one thread",
+                        1 => "frame threads",
+                        2 => "slice threads",
+                        3 => "frame+slice threads",
+                        _ => "its own threads",
+                    };
+                    if dec == *name {
+                        format!("{name} ({threads})")
+                    } else {
+                        format!("{name}: {dec} ({threads})")
+                    }
+                }
+                None => format!("{name}: none"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl HwBackend {
-    /// Checks the FFmpeg shim and makes the DRM device context the hardware decoder needs.
-    pub fn new(settings: &Settings) -> Result<HwBackend, MediaError> {
+    /// Checks the FFmpeg shim and makes the DRM device context the hardware decoder needs;
+    /// software frames go to `display`'s video plane.
+    pub fn new(settings: &Settings, display: Arc<Display>) -> Result<HwBackend, MediaError> {
         ff::init(&settings.ffmpeg_log).map_err(MediaError)?;
+        log!("software decoders: {}", soft_decoders());
+        log!(
+            "deinterlacing: {}",
+            if !settings.deinterlace {
+                "off (TERN_DEINTERLACE=0): interlaced frames are shown woven"
+            } else if ff::has_bwdif() {
+                "bwdif (libavfilter), a frame per field"
+            } else {
+                "no bwdif in libavfilter: interlaced frames are shown woven"
+            }
+        );
+        let plane_formats: Vec<u32> = display
+            .video_plane_formats()
+            .iter()
+            .filter(|f| f.modifiers.is_empty() || f.modifiers.contains(&formats::MOD_LINEAR))
+            .map(|f| f.format)
+            .collect();
         match ff::hevc_drm_hwaccel() {
             1 => log!("FFmpeg's HEVC decoder has a DRM PRIME hardware path (V4L2 request)"),
             0 => log!("FFmpeg's HEVC decoder has no DRM hardware path: HEVC won't play"),
@@ -76,8 +146,21 @@ impl HwBackend {
                 None
             }
         };
-        Ok(HwBackend { hw })
+        Ok(HwBackend {
+            hw,
+            display,
+            plane_formats: Arc::new(plane_formats),
+        })
     }
+}
+
+/// Whether the Pi's HEVC block takes a stream of this pixel format: Main and Main 10, 4:2:0,
+/// full range (`yuvj420p`) too (rpi-hevc-dec; FFmpeg offers it the same hwaccels as yuv420p);
+/// an unknown format is tried (get_format falls back if it isn't).
+fn hevc_hardware_format(format: i32) -> bool {
+    format < 0
+        || ff::pix_kind(format)
+            .is_none_or(|p| matches!(p.kind(), soft::PixFmt::Yuv420p | soft::PixFmt::Yuv420p10))
 }
 
 impl Backend for HwBackend {
@@ -96,20 +179,53 @@ impl Backend for HwBackend {
         params: &Arc<ff::Params>,
         settings: &Settings,
     ) -> Result<HwDecoder, MediaError> {
-        let dec = ff::Decoder::open(
-            params,
-            self.hw.as_deref(),
-            settings.decode_threads,
-            settings.extra_hw_frames,
-        )
-        .map_err(merr)?;
-        Ok(HwDecoder {
+        let i = &params.info;
+        let hevc = i.codec_id == ff::consts().codec_hevc;
+        let hardware = if !hevc {
+            None
+        } else if settings.video_decoder == DecoderChoice::Software {
+            Some("TERN_VIDEO_DECODER=software")
+        } else if self.hw.is_none() || ff::hevc_drm_hwaccel() != 1 {
+            Some("no hardware path in FFmpeg")
+        } else if !hevc_hardware_format(i.format) {
+            Some("a format the Pi's HEVC block doesn't decode")
+        } else {
+            None
+        };
+        let rate = if i.avg_num > 0 && i.avg_den > 0 {
+            (i.avg_num as u32, i.avg_den as u32)
+        } else if i.guess_num > 0 && i.guess_den > 0 {
+            (i.guess_num as u32, i.guess_den as u32)
+        } else {
+            (25, 1)
+        };
+        let out = SoftOutput::new(self, settings, rate);
+        let common = |dec, soft_name: Option<String>, threads| HwDecoder {
             dec,
-            tb: (params.info.tb_num, params.info.tb_den),
-            threads: settings.decode_threads,
+            tb: (i.tb_num, i.tb_den),
+            threads,
             extra: settings.extra_hw_frames,
-            sar: (params.info.sar_num, params.info.sar_den),
-        })
+            sar: (i.sar_num, i.sar_den),
+            full_range: ff::pix_kind(i.format).is_some_and(|p| p.jpeg != 0),
+            soft_name,
+            fell_back: false,
+            out,
+        };
+        if hevc && hardware.is_none() {
+            let dec = ff::Decoder::open(
+                params,
+                self.hw.as_deref(),
+                settings.decode_threads,
+                settings.extra_hw_frames,
+            )
+            .map_err(merr)?;
+            return Ok(common(dec, None, settings.decode_threads));
+        }
+        if let Some(why) = hardware {
+            log!("HEVC ({}) in software: {why}", ff::pix_fmt_name(i.format));
+        }
+        let (dec, name) = ff::Decoder::open_soft(params, settings.soft_threads).map_err(merr)?;
+        Ok(common(dec, Some(name), settings.soft_threads))
     }
 
     fn sink(
@@ -429,12 +545,23 @@ impl Demuxer for HwDemuxer {
     }
 }
 
+/// The Pi's video decoder: HEVC through the V4L2 request hwaccel (DRM PRIME frames shown as
+/// they are); every other codec, and HEVC the hardware refuses, by FFmpeg on the CPU, each
+/// frame copied (or converted) into a scanout buffer ([`SoftOutput`]).
 pub struct HwDecoder {
     dec: ff::Decoder,
     tb: (i32, i32),
     threads: u32,
     extra: u32,
     sar: (i32, i32),
+    /// The stream's format is a full-range `yuvj` one: its frames are full range whatever
+    /// their `color_range` says (FFmpeg sets both for HEVC, hevcdec.c and decode.c).
+    full_range: bool,
+    /// Opened as a software decoder: its name ("h264", "libdav1d").
+    soft_name: Option<String>,
+    /// The hardware decoder gave software frames (get_format found no hardware path).
+    fell_back: bool,
+    out: SoftOutput,
 }
 
 /// A decoded frame on its way to the display: the descriptor's fds stay valid while `frame`
@@ -451,16 +578,39 @@ impl PrimeFrame for HwFrame {
     }
 }
 
+/// The colour tags of a frame, for `soft::color`.
+fn color_tags(i: &ff::FrameInfo, jpeg: bool) -> ColorTags {
+    let c = ff::consts();
+    let matrix = if i.colorspace == c.spc_bt2020_ncl || i.colorspace == c.spc_bt2020_cl {
+        Matrix::Bt2020
+    } else if i.colorspace == c.spc_bt709 {
+        Matrix::Bt709
+    } else if i.colorspace == c.spc_bt470bg || i.colorspace == c.spc_smpte170m {
+        Matrix::Bt601
+    } else {
+        Matrix::Unspecified
+    };
+    ColorTags {
+        matrix,
+        full_range: jpeg || i.color_range == c.range_jpeg,
+        hdr: i.color_trc == c.trc_pq || i.color_trc == c.trc_hlg,
+    }
+}
+
 impl HwDecoder {
-    fn to_decoded(&self, frame: ff::Frame) -> Result<Decoded, MediaError> {
+    fn sar(&self, i: &ff::FrameInfo) -> (u32, u32) {
+        if i.sar_num > 0 && i.sar_den > 0 {
+            (i.sar_num as u32, i.sar_den as u32)
+        } else if self.sar.0 > 0 && self.sar.1 > 0 {
+            (self.sar.0 as u32, self.sar.1 as u32)
+        } else {
+            (1, 1)
+        }
+    }
+
+    fn to_decoded(&self, frame: ff::Frame, d: ff::DrmInfo) -> Result<Decoded, MediaError> {
         let c = ff::consts();
         let i = frame.info();
-        let Some(d) = frame.drm() else {
-            return Err(MediaError(format!(
-                "the decoder gave a {} frame, not DRM PRIME: no hardware path (rpi-hevc-dec loaded? a DMA heap?)",
-                ff::pix_fmt_name(i.format)
-            )));
-        };
         let n_obj = d.nb_objects.clamp(0, 4) as usize;
         let objects = (0..n_obj)
             .map(|k| PrimeObject {
@@ -476,41 +626,21 @@ impl HwDecoder {
                 pitch: d.plane_pitch[k].clamp(0, i64::from(u32::MAX)) as u32,
             })
             .collect();
-        let encoding = if i.colorspace == c.spc_bt2020_ncl || i.colorspace == c.spc_bt2020_cl {
-            ColorEncoding::Bt2020
-        } else if i.colorspace == c.spc_bt709 {
-            ColorEncoding::Bt709
-        } else if i.colorspace == c.spc_bt470bg || i.colorspace == c.spc_smpte170m {
-            ColorEncoding::Bt601
-        } else if i.color_trc == c.trc_pq || i.color_trc == c.trc_hlg {
-            ColorEncoding::Bt2020
-        } else if i.height >= 720 {
-            ColorEncoding::Bt709
-        } else {
-            ColorEncoding::Bt601
-        };
-        let sar = if i.sar_num > 0 && i.sar_den > 0 {
-            (i.sar_num as u32, i.sar_den as u32)
-        } else if self.sar.0 > 0 && self.sar.1 > 0 {
-            (self.sar.0 as u32, self.sar.1 as u32)
-        } else {
-            (1, 1)
-        };
+        let width = i.width.max(0) as u32;
+        let height = i.height.max(0) as u32;
+        let depth = if d.format == formats::P030 { 10 } else { 8 };
+        let (encoding, range) = soft::color(color_tags(&i, self.full_range), width, height, depth);
         let desc = PrimeDesc {
             objects,
             format: d.format,
             planes,
-            width: i.width.max(0) as u32,
-            height: i.height.max(0) as u32,
+            width,
+            height,
             crop_left: i.crop_left.min(u64::from(u32::MAX)) as u32,
             crop_top: i.crop_top.min(u64::from(u32::MAX)) as u32,
-            sar,
+            sar: self.sar(&i),
             encoding,
-            range: if i.color_range == c.range_jpeg {
-                ColorRange::Full
-            } else {
-                ColorRange::Limited
-            },
+            range,
         };
         let ts = if i.best_effort != c.nopts {
             i.best_effort
@@ -522,8 +652,280 @@ impl HwDecoder {
             corrupt: i.flags & c.frame_flag_corrupt != 0,
             mastering: frame.mastering(),
             light: frame.content_light(),
+            interlaced: i.flags & c.frame_flag_interlaced != 0,
+            deinterlaced: false,
             frame: Box::new(HwFrame { frame, desc }),
         })
+    }
+
+    /// A software frame into a scanout buffer: copied as it is where the plane takes its
+    /// format, else converted by libswscale. The decoder's buffer goes back at once.
+    fn soft_frame(
+        &mut self,
+        frame: ff::Frame,
+        interlaced: bool,
+        deinterlaced: bool,
+    ) -> Result<Decoded, MediaError> {
+        let c = ff::consts();
+        let i = frame.info();
+        let pix = frame.pix().ok_or_else(|| {
+            MediaError(format!(
+                "the decoder gave frames of an unknown format ({})",
+                i.format
+            ))
+        })?;
+        let kind = pix.kind();
+        let (width, height) = (i.width.max(0) as u32, i.height.max(0) as u32);
+        let takes = self.out.plane_formats.clone();
+        let path = soft::frame_path(kind, |f| takes.contains(&f));
+        let key = (i.format, width, height);
+        if self.out.logged != Some(key) {
+            log!(
+                "software frames: {} {width}x{height}, {path}",
+                ff::pix_fmt_name(i.format)
+            );
+            self.out.logged = Some(key);
+        }
+        let (fourcc, target) = match path {
+            FramePath::Copy { fourcc } => (fourcc, None),
+            FramePath::Convert { target, fourcc } => (fourcc, Some(target)),
+            FramePath::Unsupported => {
+                return Err(MediaError(format!(
+                    "the video plane takes no format for {} frames",
+                    ff::pix_fmt_name(i.format)
+                )));
+            }
+        };
+        let layout = formats::layout(fourcc, width, height)
+            .ok_or_else(|| MediaError(format!("no buffer layout for {width}x{height} frames")))?;
+        let t0 = Instant::now();
+        let mut w = self
+            .out
+            .pool_for(layout)?
+            .take(Duration::from_secs(2))
+            .map_err(|e| MediaError(format!("no scanout buffer: {e}")))?
+            .ok_or_else(|| MediaError::new("no scanout buffer came back within 2 s"))?;
+        match target {
+            None => {
+                let planes = frame
+                    .planes()
+                    .ok_or_else(|| MediaError::new("the frame's planes can't be read"))?;
+                soft::copy_frame(&planes, &layout, w.bytes()).map_err(MediaError)?;
+            }
+            Some(t) => {
+                if !self.out.scaler.as_ref().is_some_and(|s| s.fits(&i)) {
+                    self.out.scaler = None;
+                    self.out.scaler =
+                        Some(ff::Scaler::new(i.format, width, height, t).map_err(merr)?);
+                }
+                if let Some(s) = self.out.scaler.as_mut() {
+                    s.convert(&frame, &layout, w.bytes()).map_err(merr)?;
+                }
+            }
+        }
+        let tags = color_tags(&i, pix.jpeg != 0);
+        let (encoding, range) = match target {
+            None => soft::color(tags, width, height, kind.depth()),
+            Some(_) => soft::converted_color(kind, pix.jpeg != 0, tags, width, height),
+        };
+        let shown = w
+            .finish(FrameMeta {
+                sar: self.sar(&i),
+                encoding,
+                range,
+            })
+            .map_err(|e| MediaError(format!("finishing a scanout buffer: {e}")))?;
+        self.out.copy.add(t0.elapsed().as_micros() as u64);
+        let ts = if deinterlaced {
+            to_us(i.pts, self.out.deint_tb)
+        } else if i.best_effort != c.nopts {
+            to_us(i.best_effort, self.tb)
+        } else {
+            to_us(i.pts, self.tb)
+        };
+        Ok(Decoded {
+            pts_us: ts,
+            corrupt: i.flags & c.frame_flag_corrupt != 0,
+            mastering: frame.mastering(),
+            light: frame.content_light(),
+            interlaced,
+            deinterlaced,
+            frame: Box::new(shown),
+        })
+    }
+
+    /// An interlaced frame (or any frame once the graph runs) into `bwdif`; what it gives
+    /// waits in `pending`. `Err` when the graph can't be made or fed: the caller shows the
+    /// frame woven, and deinterlacing stays off for the decoder.
+    fn deinterlace(&mut self, frame: &mut ff::Frame) -> Result<(), String> {
+        let i = frame.info();
+        if !self.out.deint.as_ref().is_some_and(|d| d.fits(&i)) {
+            self.out.deint = None;
+            let d = ff::Deinterlacer::new(frame, self.tb, self.out.rate, self.out.threads)
+                .map_err(|e| e.to_string())?;
+            log!(
+                "bwdif for {} {}x{} frames (send field, interlaced frames only), output time base {}/{}",
+                ff::pix_fmt_name(i.format),
+                i.width,
+                i.height,
+                d.out_tb.0,
+                d.out_tb.1
+            );
+            self.out.deint_tb = d.out_tb;
+            self.out.deint = Some(d);
+        }
+        let Some(d) = self.out.deint.as_mut() else {
+            return Err("no graph".into());
+        };
+        d.push(Some(frame)).map_err(|e| e.to_string())?;
+        while let Some(f) = d.pull().map_err(|e| e.to_string())? {
+            self.out.pending.push_back((f, true, true));
+        }
+        Ok(())
+    }
+
+    fn soft_label(&self) -> String {
+        format!(
+            "software {}, {}{}",
+            self.soft_name.as_deref().unwrap_or("hevc"),
+            self.dec.threading(),
+            if self.out.deint.is_some() {
+                ", bwdif"
+            } else {
+                ""
+            }
+        )
+    }
+}
+
+/// Where a software decoder's frames go: scanout buffers from a DMA heap the display
+/// imports, libswscale for formats the plane doesn't take, and `bwdif` for interlaced
+/// frames.
+struct SoftOutput {
+    display: Arc<Display>,
+    plane_formats: Arc<Vec<u32>>,
+    /// The heaps to try, in order; the one that worked.
+    heaps: Vec<String>,
+    heap: Option<Arc<DmaHeap>>,
+    /// The frame queue plus the frames the display holds (on screen, pending), the one in
+    /// the presenter's hand and the one being written.
+    capacity: usize,
+    pool: Option<Pool>,
+    scaler: Option<ff::Scaler>,
+    /// The frames' format and size last logged.
+    logged: Option<(i32, u32, u32)>,
+    deinterlace: bool,
+    deint: Option<ff::Deinterlacer>,
+    deint_tb: (i32, i32),
+    /// The graph was given the end of the stream.
+    deint_drained: bool,
+    /// Frames waiting to be shown, in order: (frame, interlaced, deinterlaced).
+    pending: VecDeque<(ff::Frame, bool, bool)>,
+    rate: (u32, u32),
+    threads: u32,
+    /// Time to take a buffer and copy (or convert) a frame into it.
+    copy: DecodeTimes,
+}
+
+impl SoftOutput {
+    fn new(b: &HwBackend, s: &Settings, rate: (u32, u32)) -> SoftOutput {
+        let mut heaps = vec![s.dma_heap.clone()];
+        for h in ["system", "linux,cma", "reserved"] {
+            if !heaps.iter().any(|x| x == h) {
+                heaps.push(h.into());
+            }
+        }
+        SoftOutput {
+            display: b.display.clone(),
+            plane_formats: b.plane_formats.clone(),
+            heaps,
+            heap: None,
+            capacity: s.frame_queue + 4,
+            pool: None,
+            scaler: None,
+            logged: None,
+            deinterlace: s.deinterlace && ff::has_bwdif(),
+            deint: None,
+            deint_tb: (1, 1_000_000),
+            deint_drained: false,
+            pending: VecDeque::new(),
+            rate,
+            threads: s.soft_threads,
+            copy: DecodeTimes::default(),
+        }
+    }
+
+    /// The pool for frames of `layout`: the one there, or a new one (the old one's buffers
+    /// go once the display lets go of them).
+    fn pool_for(&mut self, layout: Layout) -> Result<&Pool, MediaError> {
+        if !self.pool.as_ref().is_some_and(|p| *p.layout() == layout) {
+            if self.pool.take().is_some() {
+                // the old buffers' framebuffers go, so their memory can (frames of theirs
+                // still queued are imported again when shown)
+                self.display.forget_buffers();
+            }
+            self.pool = Some(self.new_pool(layout)?);
+        }
+        self.pool
+            .as_ref()
+            .ok_or_else(|| MediaError::new("no scanout pool"))
+    }
+
+    fn new_pool(&mut self, layout: Layout) -> Result<Pool, MediaError> {
+        let heap = match &self.heap {
+            Some(h) => h.clone(),
+            None => self.pick_heap(&layout)?,
+        };
+        log!(
+            "scanout pool: up to {} buffers of {} {}x{} ({:.1} MB each) from {}",
+            self.capacity,
+            formats::fourcc_name(layout.format.fourcc),
+            layout.width,
+            layout.height,
+            layout.size as f64 / 1e6,
+            heap.name()
+        );
+        Ok(Pool::new(heap, layout, self.capacity))
+    }
+
+    /// The first heap that gives a buffer the display imports.
+    fn pick_heap(&mut self, layout: &Layout) -> Result<Arc<DmaHeap>, MediaError> {
+        let mut why = Vec::new();
+        for name in &self.heaps {
+            let heap = match DmaHeap::open(name) {
+                Ok(h) => Arc::new(h),
+                Err(e) => {
+                    why.push(format!("{name}: {e}"));
+                    continue;
+                }
+            };
+            let pool = Pool::new(heap.clone(), *layout, 1);
+            let frame = match pool.take(Duration::ZERO) {
+                Ok(Some(w)) => w.finish(FrameMeta {
+                    sar: (1, 1),
+                    encoding: Default::default(),
+                    range: Default::default(),
+                }),
+                Ok(None) => Err(std::io::Error::other("no buffer")),
+                Err(e) => Err(e),
+            };
+            match frame.map_err(|e| e.to_string()).and_then(|f| {
+                self.display
+                    .check_import(f.desc())
+                    .map_err(|e| format!("the display refuses its buffers: {e}"))
+            }) {
+                Ok(()) => {
+                    log!("software frames go into {}", heap.name());
+                    self.heap = Some(heap.clone());
+                    return Ok(heap);
+                }
+                Err(e) => why.push(format!("{name}: {e}")),
+            }
+        }
+        Err(MediaError(format!(
+            "no DMA heap for software frames ({})",
+            why.join("; ")
+        )))
     }
 }
 
@@ -535,22 +937,124 @@ impl VideoDecoder for HwDecoder {
     }
 
     fn receive(&mut self) -> Result<Received, MediaError> {
-        match self.dec.receive().map_err(merr)? {
-            ff::Received::Again => Ok(Received::Again),
-            ff::Received::Eof => Ok(Received::Eof),
-            ff::Received::Frame(f) => self.to_decoded(f).map(Received::Frame),
+        loop {
+            if let Some((f, interlaced, deinterlaced)) = self.out.pending.pop_front() {
+                return self
+                    .soft_frame(f, interlaced, deinterlaced)
+                    .map(Received::Frame);
+            }
+            let mut f = match self.dec.receive().map_err(merr)? {
+                ff::Received::Again => return Ok(Received::Again),
+                ff::Received::Eof => {
+                    // the deinterlacer's last frames, once
+                    if !self.out.deint_drained
+                        && let Some(d) = self.out.deint.as_mut()
+                    {
+                        self.out.deint_drained = true;
+                        let _ = d.push(None);
+                        while let Ok(Some(f)) = d.pull() {
+                            self.out.pending.push_back((f, true, true));
+                        }
+                        continue;
+                    }
+                    return Ok(Received::Eof);
+                }
+                ff::Received::Frame(f) => f,
+            };
+            if let Some(d) = f.drm() {
+                return self.to_decoded(f, d).map(Received::Frame);
+            }
+            if self.soft_name.is_none() && !self.fell_back {
+                self.fell_back = true;
+                log!(
+                    "the hardware decoder gave a {} frame: HEVC decodes in software from here",
+                    ff::pix_fmt_name(f.info().format)
+                );
+            }
+            let interlaced = f.info().flags & ff::consts().frame_flag_interlaced != 0;
+            if self.out.deinterlace && (interlaced || self.out.deint.is_some()) {
+                match self.deinterlace(&mut f) {
+                    Ok(()) => continue,
+                    Err(e) => {
+                        log!("can't deinterlace ({e}): interlaced frames are shown woven");
+                        self.out.deinterlace = false;
+                        self.out.deint = None;
+                        // after the graph's frames still waiting, not before them
+                        if !self.out.pending.is_empty() {
+                            self.out.pending.push_back((f, interlaced, false));
+                            continue;
+                        }
+                    }
+                }
+            }
+            return self.soft_frame(f, interlaced, false).map(Received::Frame);
         }
     }
 
     fn flush(&mut self) {
         self.dec.flush();
+        // the graph holds frames of before the seek: a new one at the next interlaced frame
+        self.out.deint = None;
+        self.out.deint_drained = false;
+        self.out.pending.clear();
     }
 
     fn describe(&self) -> String {
-        let (fmt, sw) = self.dec.formats();
+        match &self.soft_name {
+            Some(name) => format!(
+                "{name} on the CPU ({} of {} asked for), frames copied into scanout buffers{}",
+                self.dec.threading(),
+                self.threads,
+                if self.out.deinterlace {
+                    ", bwdif for interlaced frames"
+                } else {
+                    ""
+                }
+            ),
+            None => {
+                let (fmt, sw) = self.dec.formats();
+                format!(
+                    "hevc, output {fmt} (sw {sw}; set at the first get_format), {} threads, extra_hw_frames {}",
+                    self.threads, self.extra
+                )
+            }
+        }
+    }
+
+    fn software(&self) -> bool {
+        self.soft_name.is_some() || self.fell_back
+    }
+
+    fn label(&self) -> String {
+        if self.software() {
+            self.soft_label()
+        } else {
+            "hardware".into()
+        }
+    }
+
+    fn catch_up(&mut self, level: CatchUp) {
+        if self.software() {
+            self.dec.catch_up(level as i32);
+        }
+    }
+
+    fn stats(&self) -> String {
+        let Some(pool) = &self.out.pool else {
+            return String::new();
+        };
+        let (made, _) = pool.counts();
+        let l = pool.layout();
         format!(
-            "hevc, output {fmt} (sw {sw}; set at the first get_format), {} threads, extra_hw_frames {}",
-            self.threads, self.extra
+            "copy into scanout buffers {:.1} ms a frame on average, worst {:.1} ms; {made} of {} buffers made ({} {}x{}, {:.1} MB each, {})",
+            self.out.copy.average_us() as f64 / 1000.0,
+            self.out.copy.worst_us as f64 / 1000.0,
+            pool.capacity(),
+            formats::fourcc_name(l.format.fourcc),
+            l.width,
+            l.height,
+            l.size as f64 / 1e6,
+            pool.allocator()
         )
     }
 }
@@ -951,6 +1455,13 @@ pub fn probe_report(settings: &Settings) -> String {
                     0 => "no",
                     _ => "no HEVC decoder",
                 }
+            );
+            let _ = writeln!(s, "media: software decoders: {}", soft_decoders());
+            let _ = writeln!(
+                s,
+                "media: bwdif deinterlacer: {}; libswscale: {}",
+                if ff::has_bwdif() { "yes" } else { "no" },
+                ff::swscale_release()
             );
         }
         Err(e) => {

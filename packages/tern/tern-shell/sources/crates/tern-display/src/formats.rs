@@ -13,6 +13,20 @@ pub const NV12: u32 = fourcc(b'N', b'V', b'1', b'2');
 /// 10-bit 4:2:0, three 10-bit values in 32 bits; the Pi's HEVC decoder gives it in SAND128.
 pub const P030: u32 = fourcc(b'P', b'0', b'3', b'0');
 pub const ARGB8888: u32 = fourcc(b'A', b'R', b'2', b'4');
+/// 8-bit 4:2:0 in three planes (Y, Cb, Cr): FFmpeg's `yuv420p`, byte for byte.
+pub const YUV420: u32 = fourcc(b'Y', b'U', b'1', b'2');
+/// 8-bit 4:2:2 in three planes: `yuv422p`.
+pub const YUV422: u32 = fourcc(b'Y', b'U', b'1', b'6');
+/// 8-bit 4:4:4 in three planes: `yuv444p`.
+pub const YUV444: u32 = fourcc(b'Y', b'U', b'2', b'4');
+/// 8-bit 4:2:2, Y and interleaved CbCr: `nv16`.
+pub const NV16: u32 = fourcc(b'N', b'V', b'1', b'6');
+/// 10-bit 4:2:0, Y and interleaved CbCr, each value in the high bits of 16: `p010le`.
+pub const P010: u32 = fourcc(b'P', b'0', b'1', b'0');
+/// 10-bit 4:2:0 in three planes, each value in the low bits of 16: `yuv420p10le`.
+pub const S010: u32 = fourcc(b'S', b'0', b'1', b'0');
+/// 12-bit 4:2:0 in three planes, low bits of 16: `yuv420p12le`.
+pub const S012: u32 = fourcc(b'S', b'0', b'1', b'2');
 pub const XRGB8888: u32 = fourcc(b'X', b'R', b'2', b'4');
 
 pub const MOD_LINEAR: u64 = 0;
@@ -34,6 +48,104 @@ pub const fn base_modifier(m: u64) -> u64 {
     } else {
         m
     }
+}
+
+/// The shape of a linear YCbCr format: its planes, bytes per sample, and how the chroma is
+/// subsampled (kernel `drm_fourcc.c`'s table for these formats).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct YuvFormat {
+    pub fourcc: u32,
+    /// 2 (Y, then CbCr interleaved) or 3 (Y, Cb, Cr).
+    pub planes: usize,
+    /// 1 for 8-bit formats, 2 for the 10, 12 and 16-bit ones.
+    pub bytes_per_sample: u32,
+    /// Chroma subsampling as shifts: (1, 1) is 4:2:0, (1, 0) 4:2:2, (0, 0) 4:4:4.
+    pub chroma_shift: (u32, u32),
+}
+
+/// The linear YCbCr formats software frames are copied into, as the Pi 5's planes take them
+/// (`vc4_plane.c`, gen 6: LINEAR for all of these).
+pub const fn yuv_format(fourcc: u32) -> Option<YuvFormat> {
+    let (planes, bytes, shift) = match fourcc {
+        YUV420 => (3, 1, (1, 1)),
+        YUV422 => (3, 1, (1, 0)),
+        YUV444 => (3, 1, (0, 0)),
+        NV12 => (2, 1, (1, 1)),
+        NV16 => (2, 1, (1, 0)),
+        P010 => (2, 2, (1, 1)),
+        S010 | S012 => (3, 2, (1, 1)),
+        _ => return None,
+    };
+    Some(YuvFormat {
+        fourcc,
+        planes,
+        bytes_per_sample: bytes,
+        chroma_shift: shift,
+    })
+}
+
+/// Every row of every plane starts on this many bytes: the HVS fetches in 32-byte words
+/// (`vc6_upm_size`), FFmpeg's SIMD writers want 32 or 64.
+pub const PITCH_ALIGN: u32 = 64;
+
+/// Where each plane of one linear YCbCr buffer is: one buffer object holds them all, one
+/// after the other, each row `pitch` bytes apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub format: YuvFormat,
+    /// The picture's size in pixels (any size, odd ones included).
+    pub width: u32,
+    pub height: u32,
+    pub planes: usize,
+    pub pitch: [u32; 3],
+    pub offset: [u32; 3],
+    /// Rows in each plane (the chroma's rounded up).
+    pub rows: [u32; 3],
+    /// The bytes of picture in a row of each plane (the rest of the pitch is padding).
+    pub row_bytes: [u32; 3],
+    /// The buffer's size, whole pages, at least [`PITCH_ALIGN`] past the last plane.
+    pub size: u64,
+}
+
+/// The layout of a `width` x `height` buffer in `fourcc`: `None` for a format that isn't
+/// one of [`yuv_format`]'s, an empty size, or one past 8192 (the HVS's limit is lower).
+pub fn layout(fourcc: u32, width: u32, height: u32) -> Option<Layout> {
+    let f = yuv_format(fourcc)?;
+    if width == 0 || height == 0 || width > 8192 || height > 8192 {
+        return None;
+    }
+    let mut l = Layout {
+        format: f,
+        width,
+        height,
+        planes: f.planes,
+        pitch: [0; 3],
+        offset: [0; 3],
+        rows: [0; 3],
+        row_bytes: [0; 3],
+        size: 0,
+    };
+    let (sx, sy) = f.chroma_shift;
+    let mut at: u64 = 0;
+    for i in 0..f.planes {
+        let (w, h) = if i == 0 {
+            (width, height)
+        } else {
+            (width.div_ceil(1 << sx), height.div_ceil(1 << sy))
+        };
+        // the interleaved plane of NV12/NV16/P010 holds Cb and Cr side by side
+        let samples = if i == 1 && f.planes == 2 { w * 2 } else { w };
+        let row = samples * f.bytes_per_sample;
+        l.row_bytes[i] = row;
+        l.pitch[i] = row.div_ceil(PITCH_ALIGN) * PITCH_ALIGN;
+        l.rows[i] = h;
+        l.offset[i] = u32::try_from(at).ok()?;
+        at += u64::from(l.pitch[i]) * u64::from(h);
+    }
+    // whole pages, with a row's alignment to spare past the last row (a SIMD writer may
+    // round its last store up)
+    l.size = (at + u64::from(PITCH_ALIGN)).div_ceil(4096) * 4096;
+    Some(l)
 }
 
 /// A fourcc as text ("NV12").
@@ -168,6 +280,11 @@ pub(crate) mod tests {
         assert_eq!(P030, 0x3033_3050);
         assert_eq!(ARGB8888, 0x3432_5241);
         assert_eq!(fourcc_name(P030), "P030");
+        // drm_fourcc.h's values (the target build checks them against the header too)
+        assert_eq!(YUV420, 0x3231_5559);
+        assert_eq!(S010, 0x3031_3053);
+        assert_eq!(fourcc_name(S010), "S010");
+        assert_eq!(fourcc_name(YUV444), "YU24");
         assert_eq!(MOD_BROADCOM_SAND128, 0x0700_0000_0000_0004);
         assert_eq!(sand128_col_height(1088), 0x0700_0000_0004_4004);
         assert_eq!(
@@ -179,6 +296,47 @@ pub(crate) mod tests {
             modifier_name(sand128_col_height(2192)),
             "SAND128(col_height 2192)"
         );
+    }
+
+    #[test]
+    fn layouts_of_the_copy_formats() {
+        // 1080p 8-bit 4:2:0: three planes, chroma half each way
+        let l = layout(YUV420, 1920, 1080).unwrap();
+        assert_eq!(l.planes, 3);
+        assert_eq!(l.pitch, [1920, 960, 960]);
+        assert_eq!(l.rows, [1080, 540, 540]);
+        assert_eq!(l.offset, [0, 1920 * 1080, 1920 * 1080 + 960 * 540]);
+        assert_eq!(l.row_bytes, [1920, 960, 960]);
+        assert_eq!(l.size, (1920 * 1080 * 3 / 2 + 64u64).div_ceil(4096) * 4096);
+        // odd sizes: the chroma rounds up, every pitch is a multiple of 64
+        let l = layout(YUV420, 719, 405).unwrap();
+        assert_eq!(l.row_bytes, [719, 360, 360]);
+        assert_eq!(l.pitch, [768, 384, 384]);
+        assert_eq!(l.rows, [405, 203, 203]);
+        assert!(l.pitch.iter().all(|p| p % PITCH_ALIGN == 0));
+        assert!(l.offset.iter().all(|o| o % PITCH_ALIGN == 0));
+        // 10-bit: two bytes a sample
+        let l = layout(S010, 3840, 2160).unwrap();
+        assert_eq!(l.pitch, [7680, 3840, 3840]);
+        // exactly 6075 pages of picture, so one more for the slack
+        assert_eq!(l.size, 3840 * 2160 * 3 + 4096);
+        // interleaved chroma: Cb and Cr side by side, full width in bytes
+        let l = layout(NV12, 1279, 719).unwrap();
+        assert_eq!(l.planes, 2);
+        assert_eq!(l.row_bytes[..2], [1279, 1280]);
+        assert_eq!(l.rows[..2], [719, 360]);
+        let l = layout(P010, 1920, 1080).unwrap();
+        assert_eq!(l.row_bytes[..2], [3840, 3840]);
+        // 4:2:2 halves the width only, 4:4:4 nothing
+        let l = layout(YUV422, 1921, 1080).unwrap();
+        assert_eq!((l.row_bytes[1], l.rows[1]), (961, 1080));
+        let l = layout(YUV444, 720, 576).unwrap();
+        assert_eq!((l.row_bytes[2], l.rows[2]), (720, 576));
+        // not a copy format, or no picture
+        assert_eq!(layout(P030, 1920, 1080), None);
+        assert_eq!(layout(ARGB8888, 1920, 1080), None);
+        assert_eq!(layout(YUV420, 0, 1080), None);
+        assert_eq!(layout(YUV420, 16384, 1080), None);
     }
 
     #[test]

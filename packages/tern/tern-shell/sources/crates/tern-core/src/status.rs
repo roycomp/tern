@@ -44,6 +44,9 @@ pub struct VideoInfo {
     pub dynamic: Dynamic,
     /// True when the decoder runs in hardware and its buffers go to the plane uncopied.
     pub hardware: bool,
+    /// The decoder for the overlay once the first frame says ("hardware", or "software
+    /// h264, 4 threads", with ", bwdif" while it deinterlaces); empty before.
+    pub decoder: String,
 }
 
 /// The display as the player set it for this file.
@@ -96,6 +99,9 @@ pub struct Counters {
     pub shown: u64,
     /// Frames skipped to catch up with the audio.
     pub dropped: u64,
+    /// Of `dropped`, the frames a software decoder was too slow for: decoded behind the
+    /// clock and not shown, or not decoded while it caught up.
+    pub dropped_decoding: u64,
     /// Refreshes on which the previous frame was shown again.
     pub repeated: u64,
     /// Commits that missed the refresh they were meant for.

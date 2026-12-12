@@ -29,3 +29,16 @@
 # 4, 8 or 11) or recording (1, 2 or 9, as the box claimed under Kodi). A new type moves the
 # logical address, and tern-cec-wake writes each new one into the bootloader's wake settings.
 # TERN_CEC_DEVICE_TYPE=recording
+# Software video (every codec but HEVC, and HEVC the hardware can't decode). Threads of a
+# software decoder and of the deinterlacer, 1 to 16 (4: the Pi 5's cores):
+# TERN_SOFT_THREADS=4
+# software: decode HEVC on the CPU too, to compare with the hardware decoder.
+# TERN_VIDEO_DECODER=software
+# 0: show interlaced video woven at its frame rate instead of deinterlaced (bwdif) at its
+# field rate (1080i50 as 50p).
+# TERN_DEINTERLACE=0
+# 0: keep every software frame however late (no frames dropped, no decoder short cuts), to
+# see how far behind the CPU falls.
+# TERN_CATCH_UP=0
+# The DMA heap for software frames' buffers (system, then linux,cma, then reserved).
+# TERN_DMA_HEAP=linux,cma

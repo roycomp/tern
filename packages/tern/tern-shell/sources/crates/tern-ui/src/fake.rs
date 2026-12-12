@@ -95,6 +95,7 @@ impl FakePlayer {
                 bit_depth: 10,
                 dynamic: Dynamic::Hdr10,
                 hardware: true,
+                decoder: String::new(),
             });
             self.status.display = Some(DisplayInfo {
                 width: 3840,
@@ -139,6 +140,7 @@ impl FakePlayer {
                 bit_depth: 8,
                 dynamic: Dynamic::Sdr,
                 hardware: false,
+                decoder: String::new(),
             });
             self.status.display = Some(DisplayInfo {
                 width: 1920,

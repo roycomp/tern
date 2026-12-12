@@ -82,10 +82,17 @@ pub fn state(s: &PlayerState) -> String {
     }
 }
 
-/// `HEVC 3840×2160 · 23.976 fps · 10-bit · HDR10 · hardware`.
+/// `HEVC 3840×2160 · 23.976 fps · 10-bit · HDR10 · hardware`; a software decoder as the
+/// player names it (`software h264, 4 threads`).
 pub fn video(v: Option<&VideoInfo>) -> String {
     let Some(v) = v else { return "—".to_string() };
-    let decoder = if v.hardware { "hardware" } else { "software" };
+    let decoder = if !v.decoder.is_empty() {
+        v.decoder.as_str()
+    } else if v.hardware {
+        "hardware"
+    } else {
+        "software"
+    };
     format!(
         "{} {}×{} · {} fps · {}-bit · {} · {decoder}",
         codec(&v.codec),
@@ -235,10 +242,27 @@ mod tests {
             bit_depth: 10,
             dynamic: Dynamic::Hdr10,
             hardware: true,
+            decoder: String::new(),
         };
         assert_eq!(
             video(Some(&v)),
             "HEVC 3840×2160 · 23.976 fps · 10-bit · HDR10 · hardware"
+        );
+        // a software decoder as the player names it
+        let sw = VideoInfo {
+            codec: "h264".into(),
+            width: 1920,
+            height: 1080,
+            frame_rate: (25, 1),
+            bit_depth: 8,
+            dynamic: Dynamic::Sdr,
+            hardware: false,
+            decoder: "software h264, 4 threads, bwdif".into(),
+        };
+        assert!(
+            video(Some(&sw)).ends_with("· software h264, 4 threads, bwdif"),
+            "{}",
+            video(Some(&sw))
         );
         let d = DisplayInfo {
             width: 3840,

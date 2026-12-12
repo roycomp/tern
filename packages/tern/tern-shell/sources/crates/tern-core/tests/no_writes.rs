@@ -103,6 +103,13 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         "the DRM device node",
     ),
     (
+        "tern-display/src/sys.rs",
+        "O_RDWR",
+        1,
+        "dma_heap_alloc: the access mode of a new dma-buf (anonymous scanout memory from \
+         /dev/dma_heap, opened read-only; no file is written)",
+    ),
+    (
         "tern-input/src/sys.rs",
         "OpenOptions",
         2,

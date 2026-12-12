@@ -273,6 +273,25 @@ fn vc4_formats() -> Vec<FormatModifiers> {
             modifiers: vec![formats::MOD_BROADCOM_SAND128],
         },
     ]
+    .into_iter()
+    .chain(
+        // the linear YCbCr formats software frames use (vc4_plane.c, gen 6)
+        [
+            formats::YUV420,
+            formats::YUV422,
+            formats::YUV444,
+            formats::NV16,
+            formats::P010,
+            formats::S010,
+            formats::S012,
+        ]
+        .into_iter()
+        .map(|format| FormatModifiers {
+            format,
+            modifiers: vec![formats::MOD_LINEAR],
+        }),
+    )
+    .collect()
 }
 
 impl FakeDevice {

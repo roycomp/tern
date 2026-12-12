@@ -3,7 +3,8 @@
 
 //! For the Pi (aarch64 Linux, or TERN_HW=1): sets `cfg(tern_hw)`, compiles csrc/ffshim.c with
 //! the target's C compiler against the sysroot's FFmpeg and ALSA headers into a static library,
-//! and links it with libavformat, libavcodec, libswresample, libavutil and libasound. The shim
+//! and links it with libavformat, libavfilter, libavcodec, libswscale, libswresample,
+//! libavutil and libasound. The shim
 //! is the only code that touches FFmpeg's structs (see its header comment), so it is rebuilt
 //! whenever one of the headers it includes changes (cargo is told each, from the compiler's
 //! `-MD` list).
@@ -64,7 +65,15 @@ fn main() {
     run(Command::new(&ar).arg("crs").arg(&lib).arg(&obj), &ar);
     println!("cargo::rustc-link-search=native={}", out.display());
     println!("cargo::rustc-link-lib=static=ternffshim");
-    for l in ["avformat", "avcodec", "swresample", "avutil", "asound"] {
+    for l in [
+        "avformat",
+        "avfilter",
+        "avcodec",
+        "swscale",
+        "swresample",
+        "avutil",
+        "asound",
+    ] {
         println!("cargo::rustc-link-lib={l}");
     }
 }

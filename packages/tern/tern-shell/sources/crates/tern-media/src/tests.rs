@@ -23,6 +23,7 @@ use tern_display::{Display, DisplayConfig};
 
 use crate::Player;
 use crate::fake::{Chunk, FakeAudio, FakeBackend};
+use crate::soft::CatchUp;
 
 fn mode(w: u16, h: u16, clock_khz: u32, htotal: u16, vtotal: u16, preferred: bool) -> ModeTiming {
     let mut m = ModeTiming {
@@ -58,9 +59,13 @@ fn modes() -> Vec<ModeTiming> {
     ]
 }
 
+/// The tests' settings. Catch-up off: on the fake display's virtual clock (which jumps a
+/// refresh whenever the presenter has no frame) a software decoder looks late whenever its
+/// thread is slower in real time; the tests on the system clock turn it on.
 fn settings() -> Settings {
     Settings {
         settle: Duration::ZERO,
+        catch_up: false,
         ..Settings::default()
     }
 }
@@ -1105,4 +1110,242 @@ fn a_run_of_damaged_packets_fails_the_file() {
         "{ev:?}"
     );
     back_in_the_ui_mode(&t.display);
+}
+
+// --- software video ---
+
+/// A software stream through scanout buffers: the overlay names the decoder, seeks flush it
+/// (no new decoder, the same buffers), each buffer is imported once, and when the file ends
+/// every buffer is back and freed.
+#[test]
+fn a_software_stream_uses_a_small_pool_through_seeks_and_frees_it_at_the_end() {
+    let mut t = Test::new(24 * 600, false, |b, _| {
+        b.codec = "h264";
+        b.gop = 12;
+    });
+    t.started("film.mkv");
+    let st = t.p.status();
+    let v = st.video.expect("video info");
+    assert_eq!(v.codec, "h264");
+    assert!(!v.hardware);
+    assert_eq!(v.decoder, "software fake, 4 threads");
+    for to in [120.0, 300.0, 590.0] {
+        t.p.seek(to, false);
+        assert!(
+            wait_for(&t.p, |s| s.position >= Duration::from_secs(to as u64)),
+            "position after the seek to {to}: {:?}",
+            t.p.status().position
+        );
+    }
+    t.ended(Duration::from_secs(30));
+    assert_eq!(
+        t.backend.decoders.load(Ordering::Relaxed),
+        1,
+        "a software decoder is flushed on a seek, not opened anew"
+    );
+    let alloc = &t.backend.scanout;
+    let made = alloc.allocated.load(Ordering::Relaxed);
+    let capacity = settings().frame_queue as u64 + 4;
+    assert!(
+        (2..=capacity).contains(&made),
+        "{made} buffers made, at most {capacity}"
+    );
+    // one framebuffer per buffer, not per frame
+    let imports = t.fake.lock().unwrap().imports;
+    assert!(imports <= made, "{imports} imports for {made} buffers");
+    // every write bracketed for the display's caches
+    assert_eq!(
+        alloc.begins.load(Ordering::Relaxed),
+        alloc.ends.load(Ordering::Relaxed)
+    );
+    // the file is over: no buffer is held any more
+    assert!(
+        wait_until(|| alloc.live.load(Ordering::Relaxed) == 0),
+        "{} buffers still alive",
+        alloc.live.load(Ordering::Relaxed)
+    );
+    back_in_the_ui_mode(&t.display);
+}
+
+fn wait_until(what: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        if what() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+/// HEVC the Pi's block can't decode (4:2:2, 12-bit): get_format falls back to software in
+/// the same decoder; the overlay says so from the first frame.
+#[test]
+fn hevc_the_hardware_refuses_falls_back_to_software() {
+    let mut t = Test::new(48, false, |b, _| b.hw_refuses = true);
+    t.started("422.mkv");
+    let v = t.p.status().video.expect("video info");
+    assert!(!v.hardware, "{v:?}");
+    assert!(v.decoder.starts_with("software"), "{v:?}");
+    t.ended(Duration::from_secs(20));
+    let st = t.p.status();
+    assert_eq!(
+        st.counters.shown + st.counters.dropped,
+        47,
+        "{:?}",
+        st.counters
+    );
+    assert!(t.backend.scanout.allocated.load(Ordering::Relaxed) > 0);
+}
+
+/// A CPU too slow for the stream: frames decoded behind the clock are dropped (counted)
+/// rather than queued, the decoder skips work, and the video keeps up with the clock
+/// instead of drifting behind it.
+#[test]
+fn a_slow_software_decoder_drops_late_frames_instead_of_drifting() {
+    // 60 ms a frame for a 41.7 ms period: 44 % too slow without help
+    let mut t = Test::new(24 * 4, true, |b, _| {
+        b.codec = "h264";
+        b.decode_cost = Duration::from_millis(60);
+        b.gop = 48;
+    });
+    t.p.configure(&Settings {
+        catch_up: true,
+        ..settings()
+    });
+    let t0 = Instant::now();
+    t.started("slow.mkv");
+    t.ended(Duration::from_secs(30));
+    let took = t0.elapsed();
+    let st = t.p.status();
+    assert!(
+        st.counters.dropped_decoding > 0,
+        "late frames are dropped: {:?}",
+        st.counters
+    );
+    assert!(st.counters.dropped >= st.counters.dropped_decoding);
+    let levels = t.backend.levels.lock().unwrap().clone();
+    assert!(
+        levels.contains(&CatchUp::LoopFilter) && levels.contains(&CatchUp::NonRef),
+        "{levels:?}"
+    );
+    // a frame on screen is near the clock, not seconds behind it
+    assert!(
+        st.av_offset_micros.abs() < 250_000,
+        "A/V offset {} µs",
+        st.av_offset_micros
+    );
+    // 4 s of video; drifting it would take 5.8 s and more
+    assert!(took < Duration::from_millis(5500), "took {took:?}");
+}
+
+/// A decoder too slow for the stream whose levers do nothing (libdav1d, vp9): frames stay
+/// late for good, yet the picture keeps moving (a late frame let through every 250 ms or
+/// so), not frozen on the last frame on time.
+#[test]
+fn a_slow_decoder_without_levers_still_moves_the_picture() {
+    let mut t = Test::new(24 * 4, true, |b, _| {
+        b.codec = "av1";
+        b.decode_cost = Duration::from_millis(60);
+        b.levers = false;
+    });
+    t.p.configure(&Settings {
+        catch_up: true,
+        ..settings()
+    });
+    t.started("slow-av1.mkv");
+    let mut shown = Vec::new();
+    let end = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < end {
+        let st = t.p.status();
+        if st.state == PlayerState::Ended {
+            break;
+        }
+        shown.push((Instant::now(), st.counters.shown));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    t.ended(Duration::from_secs(30));
+    let st = t.p.status();
+    assert!(st.counters.dropped_decoding > 0, "{:?}", st.counters);
+    // frozen, about 3 frames would show (those before the decoder fell a period behind)
+    assert!(st.counters.shown >= 10, "{:?}", st.counters);
+    // and the longest stretch without a new frame stays well under a second
+    let mut longest = Duration::ZERO;
+    let mut since = None;
+    let mut last = 0;
+    for (at, n) in shown {
+        if n != last || since.is_none() {
+            since = Some(at);
+            last = n;
+        } else if let Some(s) = since {
+            longest = longest.max(at - s);
+        }
+    }
+    assert!(
+        longest < Duration::from_millis(700),
+        "stood still {longest:?}"
+    );
+}
+
+/// The same CPU with catch-up off (TERN_CATCH_UP=0): every frame is shown, late.
+#[test]
+fn without_catch_up_a_slow_decoder_shows_every_frame_late() {
+    let mut t = Test::new(24, true, |b, _| {
+        b.codec = "h264";
+        b.decode_cost = Duration::from_millis(60);
+    });
+    t.p.configure(&Settings {
+        catch_up: false,
+        ..settings()
+    });
+    t.started("slow.mkv");
+    t.ended(Duration::from_secs(30));
+    let st = t.p.status();
+    assert_eq!(st.counters.dropped_decoding, 0, "{:?}", st.counters);
+    assert!(t.backend.levels.lock().unwrap().is_empty());
+}
+
+/// 1080i25 decoded in software: bwdif gives a frame per field, so the mode is 1080p50 (not
+/// 25); with deinterlacing off the frames are shown woven at 1080p25.
+#[test]
+fn interlaced_software_video_plays_at_field_rate() {
+    let ui = vec![
+        mode(1920, 1080, 148500, 2200, 1125, true),
+        mode(1920, 1080, 148500, 2640, 1125, false),
+        mode(1920, 1080, 74250, 2640, 1125, false),
+    ];
+    for (deinterlace, refresh, label) in [
+        (true, 50_000, "software fake, 4 threads, bwdif"),
+        (false, 25_000, "software fake, 4 threads"),
+    ] {
+        let s = Settings {
+            deinterlace,
+            ..settings()
+        };
+        let (dev, _fake) = FakeDevice::pi5(ui.clone(), 0, None);
+        let display = Arc::new(
+            Display::with_device(Box::new(dev), DisplayConfig::from_settings(&s))
+                .expect("the fake display opens"),
+        );
+        let mut b = FakeBackend::new(25 * 4, FrameRate::new(25, 1));
+        b.codec = "mpeg2video";
+        b.interlaced = true;
+        let (tx, rx) = mpsc::channel();
+        let mut p = Player::new(Arc::new(b), display.clone(), s, tx).expect("the player starts");
+        p.open(Path::new("concert.ts"));
+        let started = events_until(&rx, &PlayerEvent::Started, Duration::from_secs(10));
+        assert!(started.contains(&PlayerEvent::Started), "{started:?}");
+        let st = p.status();
+        let d = st.display.expect("the display as set");
+        assert_eq!(d.refresh_millihertz, refresh, "deinterlace {deinterlace}");
+        assert_eq!(d.mode_match, "exact");
+        assert_eq!(st.video.expect("video").decoder, label);
+        let ev = events_until(&rx, &PlayerEvent::Ended, Duration::from_secs(20));
+        assert_eq!(ev.last(), Some(&PlayerEvent::Ended), "{ev:?}");
+        let c = p.status().counters;
+        // a frame per field: twice the frames, every one shown or dropped
+        let frames = if deinterlace { 200 } else { 100 };
+        assert_eq!(c.shown + c.dropped, frames - 1, "{c:?}");
+        assert_eq!(display.output().mode, ui[0], "the UI mode again");
+    }
 }

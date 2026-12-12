@@ -1403,6 +1403,25 @@ impl Display {
         imported.remove_retired(dev.as_mut(), &in_use);
     }
 
+    /// Whether the device imports `desc`'s buffers as a framebuffer: one is made and removed
+    /// at once (a scanout buffer's heap, tried before frames are copied into its buffers).
+    pub fn check_import(&self, desc: &PrimeDesc) -> Result<(), DisplayError> {
+        let mut g = self.lock();
+        let fb = g
+            .dev
+            .add_prime_fb(desc)
+            .map_err(|e| DisplayError::Io("importing a frame (AddFB2)", e))?;
+        if let Err(e) = g.dev.remove_fb(fb) {
+            log!("removing framebuffer {fb} after an import check failed: {e}");
+        }
+        Ok(())
+    }
+
+    /// The video plane's formats and modifiers (`IN_FORMATS`).
+    pub fn video_plane_formats(&self) -> Vec<formats::FormatModifiers> {
+        self.lock().video_plane.formats.clone()
+    }
+
     /// Whether the video plane takes `format` with `modifier`.
     pub fn video_plane_supports(&self, format: u32, modifier: u64) -> bool {
         let g = self.lock();
