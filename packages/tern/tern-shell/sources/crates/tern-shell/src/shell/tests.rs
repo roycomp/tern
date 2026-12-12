@@ -870,12 +870,12 @@ fn the_tv_waking_after_a_boot_in_standby_brings_its_mode_and_the_remote() {
             .input
             .as_ref()
             .and_then(|i| i.cec.as_ref())
-            .is_some_and(|p| p.state().logical_address == Some(1))
+            .is_some_and(|p| p.state().logical_address == Some(4))
     });
-    assert_eq!(r.cec().logical_address(), Some(1));
+    assert_eq!(r.cec().logical_address(), Some(4), "Playback 1");
     // the TV's remote works now
-    r.cec().bus(&[0x01, 0x44, 0x02]); // Down pressed
-    r.cec().bus(&[0x01, 0x45]);
+    r.cec().bus(&[0x04, 0x44, 0x02]); // Down pressed
+    r.cec().bus(&[0x04, 0x45]);
     r.until("Down from the TV", |r| {
         r.files().rows.iter().position(|x| x.focused) == Some(1)
     });
@@ -1048,7 +1048,7 @@ fn a_tv_that_wakes_without_a_hotplug_is_found_within_one_look() {
         "one probe: the one that found it"
     );
     r.until("a logical address", |r| {
-        r.cec().logical_address() == Some(1)
+        r.cec().logical_address() == Some(4)
     });
     // found: no more looks
     let done = r.shown().rechecks;

@@ -427,7 +427,7 @@ fn deck_info_name(i: u8) -> &'static str {
 }
 
 /// A one-line description of a message for the logs:
-/// `TV(0) -> Recording 1(1): User Control Pressed: Select`.
+/// `TV(0) -> Playback 1(4): User Control Pressed: Select`.
 pub fn describe(frame: &Frame) -> String {
     let from = frame.initiator();
     let to = frame.destination();
@@ -536,45 +536,54 @@ mod tests {
 
     #[test]
     fn frames_round_trip() {
-        let f = Frame::from_bytes(&[0x01, 0x44, 0x00]).expect("3 bytes");
+        let f = Frame::from_bytes(&[0x04, 0x44, 0x00]).expect("3 bytes");
         assert_eq!(f.initiator(), 0);
-        assert_eq!(f.destination(), 1);
+        assert_eq!(f.destination(), 4);
         assert_eq!(f.opcode(), Some(USER_CONTROL_PRESSED));
         assert_eq!(f.operands(), &[0x00]);
         assert!(!f.is_broadcast());
-        assert_eq!(hex(f.as_bytes()), "01:44:00");
+        assert_eq!(hex(f.as_bytes()), "04:44:00");
 
-        let poll = Frame::from_bytes(&[0x01]).expect("a poll");
+        let poll = Frame::from_bytes(&[0x04]).expect("a poll");
         assert_eq!(poll.opcode(), None);
         assert!(poll.operands().is_empty());
 
         assert!(Frame::from_bytes(&[]).is_none());
         assert!(Frame::from_bytes(&[0; 17]).is_none());
-        assert_eq!(Frame::new(1, 0, 0x47, &[b'x'; 20]).as_bytes().len(), 16);
+        assert_eq!(Frame::new(4, 0, 0x47, &[b'x'; 20]).as_bytes().len(), 16);
     }
 
     #[test]
     fn builders_byte_for_byte() {
-        // Recording 1 at 1.0.0.0
+        // Playback 1 at 1.0.0.0
+        assert_eq!(
+            active_source(4, 0x1000).as_bytes(),
+            &[0x4f, 0x82, 0x10, 0x00]
+        );
+        assert_eq!(
+            report_power_status(4, 0, POWER_STATUS_ON).as_bytes(),
+            &[0x40, 0x90, 0x00]
+        );
+        assert_eq!(
+            feature_abort(4, 0, VENDOR_COMMAND, ABORT_UNRECOGNIZED_OP).as_bytes(),
+            &[0x40, 0x00, 0x89, 0x00]
+        );
+        assert_eq!(
+            menu_status(4, 0, MENU_STATE_ACTIVATED).as_bytes(),
+            &[0x40, 0x8e, 0x00]
+        );
+        assert_eq!(
+            deck_status(4, 0, DECK_INFO_PLAY).as_bytes(),
+            &[0x40, 0x1b, 0x11]
+        );
+        // Playback 3, and Recording 1 (TERN_CEC_DEVICE_TYPE=recording)
+        assert_eq!(
+            active_source(11, 0x1000).as_bytes(),
+            &[0xbf, 0x82, 0x10, 0x00]
+        );
         assert_eq!(
             active_source(1, 0x1000).as_bytes(),
             &[0x1f, 0x82, 0x10, 0x00]
-        );
-        assert_eq!(
-            report_power_status(1, 0, POWER_STATUS_ON).as_bytes(),
-            &[0x10, 0x90, 0x00]
-        );
-        assert_eq!(
-            feature_abort(1, 0, VENDOR_COMMAND, ABORT_UNRECOGNIZED_OP).as_bytes(),
-            &[0x10, 0x00, 0x89, 0x00]
-        );
-        assert_eq!(
-            menu_status(1, 0, MENU_STATE_ACTIVATED).as_bytes(),
-            &[0x10, 0x8e, 0x00]
-        );
-        assert_eq!(
-            deck_status(1, 0, DECK_INFO_PLAY).as_bytes(),
-            &[0x10, 0x1b, 0x11]
         );
     }
 
@@ -599,12 +608,16 @@ mod tests {
     fn descriptions_for_the_journal() {
         let d = |b: &[u8]| describe(&Frame::from_bytes(b).expect("frame"));
         assert_eq!(
-            d(&[0x01, 0x44, 0x00]),
-            "TV(0) -> Recording 1(1): User Control Pressed: Select (0x00)"
+            d(&[0x04, 0x44, 0x00]),
+            "TV(0) -> Playback 1(4): User Control Pressed: Select (0x00)"
         );
         assert_eq!(
-            d(&[0x01, 0x45]),
-            "TV(0) -> Recording 1(1): User Control Released"
+            d(&[0x04, 0x45]),
+            "TV(0) -> Playback 1(4): User Control Released"
+        );
+        assert_eq!(
+            d(&[0x01, 0x44, 0x00]),
+            "TV(0) -> Recording 1(1): User Control Pressed: Select (0x00)"
         );
         assert_eq!(d(&[0x0f, 0x36]), "TV(0) -> all: Standby");
         assert_eq!(
@@ -616,23 +629,27 @@ mod tests {
             "TV(0) -> all: Routing Change: 0.0.0.0 to 1.0.0.0"
         );
         assert_eq!(
-            d(&[0x10, 0x00, 0x89, 0x00]),
-            "Recording 1(1) -> TV(0): Feature Abort: Vendor Command (0x89): unrecognized opcode"
+            d(&[0x40, 0x00, 0x89, 0x00]),
+            "Playback 1(4) -> TV(0): Feature Abort: Vendor Command (0x89): unrecognized opcode"
         );
         assert_eq!(
-            d(&[0x10, 0x90, 0x00]),
-            "Recording 1(1) -> TV(0): Report Power Status: on"
+            d(&[0x40, 0x90, 0x00]),
+            "Playback 1(4) -> TV(0): Report Power Status: on"
         );
-        assert_eq!(d(&[0x01]), "TV(0) -> Recording 1(1): poll");
+        assert_eq!(
+            d(&[0x80, 0x1b, 0x14]),
+            "Playback 2(8) -> TV(0): Deck Status: still"
+        );
+        assert_eq!(d(&[0x04]), "TV(0) -> Playback 1(4): poll");
         assert_eq!(
             d(&[0x0f, 0x87, 0x00, 0x00, 0xf0]),
             "TV(0) -> all: Device Vendor ID: 0x0000f0"
         );
         assert_eq!(
-            d(&[0x01, 0x47, b'T', b'V']),
-            "TV(0) -> Recording 1(1): Set OSD Name: \"TV\""
+            d(&[0x04, 0x47, b'T', b'V']),
+            "TV(0) -> Playback 1(4): Set OSD Name: \"TV\""
         );
-        assert_eq!(d(&[0x01, 0xe7]), "TV(0) -> Recording 1(1): opcode 0xe7");
+        assert_eq!(d(&[0x04, 0xe7]), "TV(0) -> Playback 1(4): opcode 0xe7");
         assert_eq!(
             d(&[0x0f, 0x84, 0x00, 0x00, 0x00]),
             "TV(0) -> all: Report Physical Address: 0.0.0.0, device type 0"

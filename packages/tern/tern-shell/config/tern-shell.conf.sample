@@ -18,3 +18,7 @@
 # TERN_HDR=off
 # TERN_AUDIO_OFFSET_MS=0
 # TERN_TRACE_FRAMES=1
+# The CEC device type the box claims on the TV's bus: playback (the default; logical address
+# 4, 8 or 11) or recording (1, 2 or 9, as the box claimed under Kodi). A new type moves the
+# logical address, and tern-cec-wake writes each new one into the bootloader's wake settings.
+# TERN_CEC_DEVICE_TYPE=recording

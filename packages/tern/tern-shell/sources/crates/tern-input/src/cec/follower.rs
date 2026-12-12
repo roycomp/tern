@@ -17,7 +17,11 @@
 //! (`Documentation/userspace-api/media/cec/cec-ioc-g-mode.rst`, `cec_receive_notify` in
 //! `drivers/media/cec/core/cec-adap.c`); everything else directed to the box comes here, and
 //! with a follower present the core sends no Feature Abort itself, so this module answers
-//! what a recording or playback device must and sends Feature Abort for the rest. It never
+//! what a playback device must (power status, routing, standby, remote keys, menu status,
+//! and the Deck Control feature: Give Deck Status, Deck Control, Play) and sends Feature
+//! Abort for the rest. Nothing here depends on the device type: a recording device has the
+//! playback functions too, and Tern does none of a recorder's own (One Touch Record,
+//! timers, a tuner), so those get Feature Abort as anything else unsupported. It never
 //! answers a broadcast with Feature Abort, never answers a Feature Abort, and never sends a
 //! directed message to the unregistered address.
 
@@ -444,8 +448,9 @@ pub fn deck_info(state: &tern_core::status::PlayerState) -> u8 {
 mod tests {
     use super::*;
 
-    const REC1: u8 = 1;
-    /// The box at 1.0.0.0 (the TV's first input), as Recording 1.
+    /// The box as Playback 1, the default type's first address.
+    const PLAY1: u8 = 4;
+    /// The box at 1.0.0.0 (the TV's first input).
     const PA: u16 = 0x1000;
 
     fn ms(n: u64) -> Duration {
@@ -454,7 +459,7 @@ mod tests {
 
     fn configured() -> Follower {
         let mut f = Follower::new();
-        let out = f.set_addresses(PA, 1 << REC1);
+        let out = f.set_addresses(PA, 1 << PLAY1);
         assert_eq!(out, Output::default());
         f
     }
@@ -475,10 +480,12 @@ mod tests {
     fn addresses_from_state_changes() {
         let mut f = Follower::new();
         assert_eq!(f.state().logical_address, None);
-        f.set_addresses(0x1000, 0b10); // Recording 1
+        f.set_addresses(0x1000, 0x0010); // Playback 1
+        assert_eq!(f.state().logical_address, Some(4));
+        f.set_addresses(0x1000, 0x0900); // Playback 2 and 3: the lowest
+        assert_eq!(f.state().logical_address, Some(8));
+        f.set_addresses(0x1000, 0b10); // Recording 1 (TERN_CEC_DEVICE_TYPE=recording)
         assert_eq!(f.state().logical_address, Some(1));
-        f.set_addresses(0x1000, 0b10_0000_0100); // Recording 2 and 3: the lowest
-        assert_eq!(f.state().logical_address, Some(2));
         f.set_addresses(0x1000, 1 << 15); // unregistered only
         assert_eq!(f.state().logical_address, None);
         f.set_addresses(0xffff, 0); // unplugged
@@ -490,19 +497,19 @@ mod tests {
     fn remote_keys_from_recorded_messages() {
         let mut f = configured();
         // TV presses Down, holds it (a repeat 450 ms later), releases
-        let out = rx(&mut f, &[0x01, 0x44, 0x02], ms(0));
+        let out = rx(&mut f, &[0x04, 0x44, 0x02], ms(0));
         assert_eq!(
             out.events,
             vec![Event::SourceSelected, key(Key::Down, KeyState::Pressed)]
         );
         assert!(out.frames.is_empty());
-        let out = rx(&mut f, &[0x01, 0x44, 0x02], ms(450));
+        let out = rx(&mut f, &[0x04, 0x44, 0x02], ms(450));
         assert_eq!(out.events, vec![key(Key::Down, KeyState::Repeated)]);
-        let out = rx(&mut f, &[0x01, 0x45], ms(500));
+        let out = rx(&mut f, &[0x04, 0x45], ms(500));
         assert_eq!(out.events, vec![key(Key::Down, KeyState::Released)]);
         assert!(out.frames.is_empty());
         // OK with no release from the TV: the release is made up after the timeout
-        let out = rx(&mut f, &[0x01, 0x44, 0x00], ms(2000));
+        let out = rx(&mut f, &[0x04, 0x44, 0x00], ms(2000));
         assert_eq!(out.events, vec![key(Key::Select, KeyState::Pressed)]);
         assert_eq!(f.deadline(), Some(ms(2550)));
         assert_eq!(
@@ -510,14 +517,14 @@ mod tests {
             vec![key(Key::Select, KeyState::Released)]
         );
         // a key Tern doesn't use (volume up) answers nothing and reports nothing
-        let out = rx(&mut f, &[0x01, 0x44, 0x41], ms(3000));
+        let out = rx(&mut f, &[0x04, 0x44, 0x41], ms(3000));
         assert_eq!(out, Output::default());
     }
 
     #[test]
     fn a_power_key_does_not_select_the_box() {
         let mut f = configured();
-        let out = rx(&mut f, &[0x01, 0x44, 0x40], ms(0));
+        let out = rx(&mut f, &[0x04, 0x44, 0x40], ms(0));
         assert_eq!(out.events, vec![key(Key::Power, KeyState::Pressed)]);
         assert!(!f.state().active_source);
     }
@@ -525,7 +532,7 @@ mod tests {
     #[test]
     fn standby_flow() {
         let mut f = configured();
-        rx(&mut f, &[0x01, 0x44, 0x00], ms(0)); // the TV's first key: the box is its source
+        rx(&mut f, &[0x04, 0x44, 0x00], ms(0)); // the TV's first key: the box is its source
         assert!(f.state().active_source);
         // the TV goes off: Standby broadcast, then the same directed
         let out = rx(&mut f, &[0x0f, 0x36], ms(1000));
@@ -538,7 +545,7 @@ mod tests {
             ]
         );
         assert!(out.frames.is_empty());
-        let out = rx(&mut f, &[0x01, 0x36], ms(1200));
+        let out = rx(&mut f, &[0x04, 0x36], ms(1200));
         assert!(out.events.is_empty(), "a repeated Standby counts once");
         assert_eq!(f.state().tv, TvPower::Standby);
         // an AV receiver's Request Active Source as the TV goes off: no answer, TV still off
@@ -554,7 +561,7 @@ mod tests {
         let mut f = configured();
         rx(&mut f, &[0x0f, 0x36], ms(0));
         // the TV reports its power as turning on (to whoever asked)
-        let out = rx(&mut f, &[0x01, 0x90, 0x02], ms(100));
+        let out = rx(&mut f, &[0x04, 0x90, 0x02], ms(100));
         assert_eq!(out.events, vec![Event::TvOn]);
         assert!(out.frames.is_empty());
         // its own Request Active Source: on, but the box isn't the source, so no answer
@@ -563,7 +570,7 @@ mod tests {
         assert_eq!(out.events, vec![Event::TvOn]);
         assert!(out.frames.is_empty());
         // reporting standby to a query counts as the TV's standby
-        let out = rx(&mut f, &[0x01, 0x90, 0x01], ms(31_000));
+        let out = rx(&mut f, &[0x04, 0x90, 0x01], ms(31_000));
         assert_eq!(out.events, vec![Event::TvStandby]);
     }
 
@@ -571,15 +578,15 @@ mod tests {
     fn set_stream_path_to_the_box() {
         let mut f = configured();
         let out = rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(0));
-        assert_eq!(frames(&out), vec![vec![0x1f, 0x82, 0x10, 0x00]]);
+        assert_eq!(frames(&out), vec![vec![0x4f, 0x82, 0x10, 0x00]]);
         assert_eq!(out.events, vec![Event::TvOn, Event::SourceSelected]);
         // asked again (the TV checks): answers again, no new event
         let out = rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(10));
-        assert_eq!(frames(&out), vec![vec![0x1f, 0x82, 0x10, 0x00]]);
+        assert_eq!(frames(&out), vec![vec![0x4f, 0x82, 0x10, 0x00]]);
         assert!(out.events.is_empty());
         // the TV now answers Request Active Source from anyone with the box's address
         let out = rx(&mut f, &[0x5f, 0x85], ms(20));
-        assert_eq!(frames(&out), vec![vec![0x1f, 0x82, 0x10, 0x00]]);
+        assert_eq!(frames(&out), vec![vec![0x4f, 0x82, 0x10, 0x00]]);
         // another input selected
         let out = rx(&mut f, &[0x0f, 0x86, 0x20, 0x00], ms(30));
         assert!(out.frames.is_empty());
@@ -603,7 +610,7 @@ mod tests {
     #[test]
     fn behind_a_switch() {
         let mut f = Follower::new();
-        f.set_addresses(0x1200, 1 << REC1); // on input 2 of a receiver at 1.0.0.0
+        f.set_addresses(0x1200, 1 << PLAY1); // on input 2 of a receiver at 1.0.0.0
         // the TV routes to the receiver: wait for it to say which of its inputs
         let out = rx(&mut f, &[0x0f, 0x80, 0x00, 0x00, 0x10, 0x00], ms(0));
         assert!(out.events.is_empty());
@@ -617,50 +624,51 @@ mod tests {
     fn another_source_takes_over() {
         let mut f = configured();
         rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(0));
-        let out = rx(&mut f, &[0x4f, 0x82, 0x20, 0x00], ms(10));
+        // another player (Playback 2) on input 2
+        let out = rx(&mut f, &[0x8f, 0x82, 0x20, 0x00], ms(10));
         assert_eq!(out.events, vec![Event::SourceLost]);
         assert!(out.frames.is_empty());
     }
 
     #[test]
-    fn answers_a_recording_device_owes() {
+    fn answers_a_playback_device_owes() {
         let mut f = configured();
         let ask = |f: &mut Follower, b: &[u8]| frames(&rx(f, b, ms(0)));
-        assert_eq!(ask(&mut f, &[0x01, 0x8f]), vec![vec![0x10, 0x90, 0x00]]);
+        assert_eq!(ask(&mut f, &[0x04, 0x8f]), vec![vec![0x40, 0x90, 0x00]]);
         assert_eq!(
-            ask(&mut f, &[0x01, 0x8d, 0x02]),
-            vec![vec![0x10, 0x8e, 0x00]]
+            ask(&mut f, &[0x04, 0x8d, 0x02]),
+            vec![vec![0x40, 0x8e, 0x00]]
         );
         assert_eq!(
-            ask(&mut f, &[0x01, 0x8d, 0x01]),
-            vec![vec![0x10, 0x8e, 0x00]]
+            ask(&mut f, &[0x04, 0x8d, 0x01]),
+            vec![vec![0x40, 0x8e, 0x00]]
         );
         assert_eq!(
-            ask(&mut f, &[0x01, 0x1a, 0x03]),
-            vec![vec![0x10, 0x1b, 0x1a]]
+            ask(&mut f, &[0x04, 0x1a, 0x03]),
+            vec![vec![0x40, 0x1b, 0x1a]]
         );
         assert_eq!(
-            ask(&mut f, &[0x01, 0x1a, 0x09]),
-            vec![vec![0x10, 0x00, 0x1a, 0x03]]
+            ask(&mut f, &[0x04, 0x1a, 0x09]),
+            vec![vec![0x40, 0x00, 0x1a, 0x03]]
         );
         // from an AV receiver too
-        assert_eq!(ask(&mut f, &[0x51, 0x8f]), vec![vec![0x15, 0x90, 0x00]]);
+        assert_eq!(ask(&mut f, &[0x54, 0x8f]), vec![vec![0x45, 0x90, 0x00]]);
     }
 
     #[test]
     fn deck_status_reports_changes_when_asked() {
         let mut f = configured();
-        let out = rx(&mut f, &[0x01, 0x1a, 0x01], ms(0));
-        assert_eq!(frames(&out), vec![vec![0x10, 0x1b, 0x1a]]);
+        let out = rx(&mut f, &[0x04, 0x1a, 0x01], ms(0));
+        assert_eq!(frames(&out), vec![vec![0x40, 0x1b, 0x1a]]);
         assert_eq!(
             frames(&f.set_deck(msg::DECK_INFO_PLAY)),
-            vec![vec![0x10, 0x1b, 0x11]]
+            vec![vec![0x40, 0x1b, 0x11]]
         );
         assert!(
             f.set_deck(msg::DECK_INFO_PLAY).frames.is_empty(),
             "no change, no report"
         );
-        rx(&mut f, &[0x01, 0x1a, 0x02], ms(10));
+        rx(&mut f, &[0x04, 0x1a, 0x02], ms(10));
         assert!(
             f.set_deck(msg::DECK_INFO_STILL).frames.is_empty(),
             "reports turned off"
@@ -674,42 +682,42 @@ mod tests {
         // vendor command, vendor remote button, Record On, Image View On, Get Menu Language,
         // Give Audio Status
         assert_eq!(
-            ask(&mut f, &[0x01, 0x89, 0x01, 0x02]),
-            vec![vec![0x10, 0x00, 0x89, 0x00]]
+            ask(&mut f, &[0x04, 0x89, 0x01, 0x02]),
+            vec![vec![0x40, 0x00, 0x89, 0x00]]
         );
         assert_eq!(
-            ask(&mut f, &[0x01, 0xa0, 0x00, 0x00, 0xf0, 0x01]),
-            vec![vec![0x10, 0x00, 0xa0, 0x00]]
+            ask(&mut f, &[0x04, 0xa0, 0x00, 0x00, 0xf0, 0x01]),
+            vec![vec![0x40, 0x00, 0xa0, 0x00]]
         );
         assert_eq!(
-            ask(&mut f, &[0x01, 0x8a, 0x91]),
-            vec![vec![0x10, 0x00, 0x8a, 0x00]]
+            ask(&mut f, &[0x04, 0x8a, 0x91]),
+            vec![vec![0x40, 0x00, 0x8a, 0x00]]
         );
         assert_eq!(
-            ask(&mut f, &[0x01, 0x09, 0x01]),
-            vec![vec![0x10, 0x00, 0x09, 0x00]]
+            ask(&mut f, &[0x04, 0x09, 0x01]),
+            vec![vec![0x40, 0x00, 0x09, 0x00]]
         );
         assert_eq!(
-            ask(&mut f, &[0x01, 0x04]),
-            vec![vec![0x10, 0x00, 0x04, 0x00]]
+            ask(&mut f, &[0x04, 0x04]),
+            vec![vec![0x40, 0x00, 0x04, 0x00]]
         );
         assert_eq!(
-            ask(&mut f, &[0x01, 0x91]),
-            vec![vec![0x10, 0x00, 0x91, 0x00]]
+            ask(&mut f, &[0x04, 0x91]),
+            vec![vec![0x40, 0x00, 0x91, 0x00]]
         );
         assert_eq!(
-            ask(&mut f, &[0x01, 0x71]),
-            vec![vec![0x10, 0x00, 0x71, 0x00]]
+            ask(&mut f, &[0x04, 0x71]),
+            vec![vec![0x40, 0x00, 0x71, 0x00]]
         );
         // an unknown opcode
         assert_eq!(
-            ask(&mut f, &[0x01, 0xe7]),
-            vec![vec![0x10, 0x00, 0xe7, 0x00]]
+            ask(&mut f, &[0x04, 0xe7]),
+            vec![vec![0x40, 0x00, 0xe7, 0x00]]
         );
         // Deck Control eject: refused
         assert_eq!(
-            ask(&mut f, &[0x01, 0x42, 0x04]),
-            vec![vec![0x10, 0x00, 0x42, 0x04]]
+            ask(&mut f, &[0x04, 0x42, 0x04]),
+            vec![vec![0x40, 0x00, 0x42, 0x04]]
         );
     }
 
@@ -719,19 +727,21 @@ mod tests {
         let ask = |f: &mut Follower, b: &[u8]| frames(&rx(f, b, ms(0)));
         // a Feature Abort, a broadcast of an unknown or vendor opcode, a directed message from
         // the unregistered address, a reply nobody asked for
-        assert!(ask(&mut f, &[0x01, 0x00, 0x8f, 0x00]).is_empty());
+        assert!(ask(&mut f, &[0x04, 0x00, 0x8f, 0x00]).is_empty());
         assert!(ask(&mut f, &[0x0f, 0xa0, 0x00, 0x00, 0xf0]).is_empty());
         assert!(ask(&mut f, &[0x0f, 0xe7]).is_empty());
-        assert!(ask(&mut f, &[0xf1, 0x8f]).is_empty());
-        assert!(ask(&mut f, &[0xf1, 0x89]).is_empty());
-        assert!(ask(&mut f, &[0x01, 0x9e, 0x05]).is_empty());
-        assert!(ask(&mut f, &[0x01, 0x47, b'T', b'V']).is_empty());
+        assert!(ask(&mut f, &[0xf4, 0x8f]).is_empty());
+        assert!(ask(&mut f, &[0xf4, 0x89]).is_empty());
+        assert!(ask(&mut f, &[0x04, 0x9e, 0x05]).is_empty());
+        assert!(ask(&mut f, &[0x04, 0x47, b'T', b'V']).is_empty());
         // what the kernel answers
         for op in [0x9f, 0x83, 0x46, 0x8c, 0xa5, 0xff] {
-            assert!(ask(&mut f, &[0x01, op]).is_empty(), "0x{op:02x}");
+            assert!(ask(&mut f, &[0x04, op]).is_empty(), "0x{op:02x}");
         }
-        // a message for another device
-        assert!(ask(&mut f, &[0x04, 0x8f]).is_empty());
+        // a message for another device: Playback 2, or Recording 1 (the box's address
+        // before Playback was the default)
+        assert!(ask(&mut f, &[0x08, 0x8f]).is_empty());
+        assert!(ask(&mut f, &[0x01, 0x8f]).is_empty());
     }
 
     #[test]
@@ -739,13 +749,13 @@ mod tests {
         let mut f = Follower::new();
         f.set_addresses(0x1000, 0);
         assert!(frames(&rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(0))).is_empty());
-        assert!(frames(&rx(&mut f, &[0x01, 0x8f], ms(0))).is_empty());
+        assert!(frames(&rx(&mut f, &[0x04, 0x8f], ms(0))).is_empty());
     }
 
     #[test]
     fn deck_commands_are_keys() {
         let mut f = configured();
-        let out = rx(&mut f, &[0x01, 0x41, 0x24], ms(0));
+        let out = rx(&mut f, &[0x04, 0x41, 0x24], ms(0));
         assert_eq!(
             out.events,
             vec![
@@ -754,7 +764,7 @@ mod tests {
                 key(Key::Play, KeyState::Released)
             ]
         );
-        let out = rx(&mut f, &[0x01, 0x41, 0x25], ms(10));
+        let out = rx(&mut f, &[0x04, 0x41, 0x25], ms(10));
         assert_eq!(
             out.events,
             vec![
@@ -762,7 +772,7 @@ mod tests {
                 key(Key::Pause, KeyState::Released)
             ]
         );
-        let out = rx(&mut f, &[0x01, 0x42, 0x03], ms(20));
+        let out = rx(&mut f, &[0x04, 0x42, 0x03], ms(20));
         assert_eq!(
             out.events,
             vec![
@@ -770,8 +780,109 @@ mod tests {
                 key(Key::Stop, KeyState::Released)
             ]
         );
-        let out = rx(&mut f, &[0x01, 0x41, 0x15], ms(30)); // slow forward: not supported
-        assert_eq!(frames(&out), vec![vec![0x10, 0x00, 0x41, 0x03]]);
+        let out = rx(&mut f, &[0x04, 0x41, 0x15], ms(30)); // slow forward: not supported
+        assert_eq!(frames(&out), vec![vec![0x40, 0x00, 0x41, 0x03]]);
+        // skip forward and back, fast forward and reverse at the slowest speed
+        for (bytes, k) in [
+            (&[0x04, 0x42, 0x01], Key::SkipForward),
+            (&[0x04, 0x42, 0x02], Key::SkipBackward),
+            (&[0x04, 0x41, 0x05], Key::FastForward),
+            (&[0x04, 0x41, 0x09], Key::Rewind),
+        ] {
+            let out = rx(&mut f, bytes, ms(40));
+            assert!(out.frames.is_empty(), "{}", msg::hex(bytes));
+            assert_eq!(
+                out.events,
+                vec![key(k, KeyState::Pressed), key(k, KeyState::Released)]
+            );
+        }
+    }
+
+    /// The Deck Control feature's operands outside the specification: Feature Abort with
+    /// "invalid operand", as cec-compliance checks of a playback or recording device
+    /// (`deck_ctl_*_invalid` in v4l-utils' `utils/cec-compliance/cec-test.cpp`).
+    #[test]
+    fn deck_control_invalid_operands() {
+        let mut f = configured();
+        let ask = |f: &mut Follower, b: &[u8]| frames(&rx(f, b, ms(0)));
+        for status_request in [0x00, 0x04] {
+            assert_eq!(
+                ask(&mut f, &[0x04, 0x1a, status_request]),
+                vec![vec![0x40, 0x00, 0x1a, 0x03]]
+            );
+        }
+        for mode in [0x00, 0x05] {
+            assert_eq!(
+                ask(&mut f, &[0x04, 0x42, mode]),
+                vec![vec![0x40, 0x00, 0x42, 0x03]]
+            );
+        }
+        for mode in [0x00, 0x04, 0x26] {
+            assert_eq!(
+                ask(&mut f, &[0x04, 0x41, mode]),
+                vec![vec![0x40, 0x00, 0x41, 0x03]]
+            );
+        }
+        // reports turned off: no Deck Status in answer
+        assert!(ask(&mut f, &[0x04, 0x1a, 0x02]).is_empty());
+    }
+
+    /// A recorder's messages (One Touch Record, the tuner, timers) are no playback device's:
+    /// Feature Abort, "unrecognized opcode".
+    #[test]
+    fn a_recorders_messages_are_aborted() {
+        let mut f = configured();
+        for bytes in [
+            &[0x04, 0x09, 0x01][..], // Record On, own source
+            &[0x04, 0x0b],           // Record Off
+            &[0x04, 0x0f],           // Record TV Screen
+            &[0x04, 0x08, 0x03],     // Give Tuner Device Status
+            &[0x04, 0x05],           // Tuner Step Increment
+            // Select Digital Service
+            &[0x04, 0x93, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+            &[0x04, 0x67, b'T'], // Set Timer Program Title
+        ] {
+            let out = rx(&mut f, bytes, ms(0));
+            assert_eq!(
+                frames(&out),
+                vec![vec![0x40, 0x00, bytes[1], 0x00]],
+                "{}",
+                msg::hex(bytes)
+            );
+            assert!(out.events.is_empty());
+        }
+    }
+
+    /// Every key the keymap takes arrives through User Control Pressed at whichever address
+    /// the box holds, Playback (the default) or Recording: the follower looks at the
+    /// destination only. A key for another address is not the box's.
+    #[test]
+    fn every_mapped_key_arrives_at_any_address_of_either_type() {
+        for la in [4u8, 8, 11, 1, 2, 9] {
+            let mut f = Follower::new();
+            f.set_addresses(PA, 1 << la);
+            let mut t = 0;
+            for cmd in 0..=0xffu8 {
+                let Some(k) = keys::ui_command_key(cmd) else {
+                    continue;
+                };
+                t += 1000;
+                let out = rx(&mut f, &[la, 0x44, cmd], ms(t));
+                assert!(
+                    out.events.contains(&key(k, KeyState::Pressed)),
+                    "address {la}, command 0x{cmd:02x}: {:?}",
+                    out.events
+                );
+                assert!(out.frames.is_empty());
+                let out = rx(&mut f, &[la, 0x45], ms(t + 100));
+                assert_eq!(out.events, vec![key(k, KeyState::Released)]);
+            }
+            let other = if la == 4 { 1 } else { 4 };
+            assert_eq!(
+                rx(&mut f, &[other, 0x44, 0x00], ms(t + 1000)),
+                Output::default()
+            );
+        }
     }
 
     #[test]
@@ -780,7 +891,7 @@ mod tests {
         rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(0));
         let out = f.set_addresses(0xffff, 0); // unplugged
         assert_eq!(out.events, vec![Event::SourceLost]);
-        let out = f.set_addresses(0x2000, 1 << REC1); // replugged into input 2
+        let out = f.set_addresses(0x2000, 1 << PLAY1); // replugged into input 2
         assert!(out.events.is_empty());
         let out = rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(10));
         assert!(out.frames.is_empty(), "the old address is not ours");
@@ -792,20 +903,20 @@ mod tests {
     fn never_wakes_the_tv() {
         let inputs: &[&[u8]] = &[
             &[0x0f, 0x36],
-            &[0x01, 0x36],
-            &[0x01, 0x44, 0x00],
-            &[0x01, 0x44, 0x40],
-            &[0x01, 0x44, 0x6d],
-            &[0x01, 0x45],
+            &[0x04, 0x36],
+            &[0x04, 0x44, 0x00],
+            &[0x04, 0x44, 0x40],
+            &[0x04, 0x44, 0x6d],
+            &[0x04, 0x45],
             &[0x0f, 0x80, 0x00, 0x00, 0x10, 0x00],
             &[0x5f, 0x81, 0x10, 0x00],
-            &[0x01, 0x90, 0x00],
-            &[0x01, 0x8f],
-            &[0x01, 0x8d, 0x00],
+            &[0x04, 0x90, 0x00],
+            &[0x04, 0x8f],
+            &[0x04, 0x8d, 0x00],
             &[0x0f, 0x87, 0x00, 0x00, 0xf0],
             &[0x0f, 0x84, 0x00, 0x00, 0x00],
-            &[0x01, 0x04],
-            &[0x01, 0x0d],
+            &[0x04, 0x04],
+            &[0x04, 0x0d],
         ];
         let mut f = configured();
         for (i, bytes) in inputs.iter().enumerate() {

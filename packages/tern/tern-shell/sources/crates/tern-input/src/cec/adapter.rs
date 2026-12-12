@@ -615,7 +615,7 @@ fn claim_text(las: &CecLogAddrs) -> String {
     )
 }
 
-/// `0x0002 (1 Recording 1)`.
+/// `0x0010 (4 Playback 1)`.
 pub fn mask_text(mask: u16) -> String {
     let names: Vec<String> = (0..16u8)
         .filter(|la| mask & (1 << la) != 0)
@@ -699,10 +699,22 @@ mod tests {
         assert_eq!(las.vendor_id, 0xffff_ffff); // CEC_VENDOR_ID_NONE
         assert_eq!(las.flags, 1); // CEC_LOG_ADDRS_FL_ALLOW_UNREG_FALLBACK
         assert_eq!(&las.osd_name[..5], b"Tern\0");
+        assert_eq!(las.log_addr_type[0], 3); // CEC_LOG_ADDR_TYPE_PLAYBACK
+        assert_eq!(las.primary_device_type[0], 4); // CEC_OP_PRIM_DEVTYPE_PLAYBACK
+        assert_eq!(las.all_device_types[0], 0x10); // CEC_OP_ALL_DEVTYPE_PLAYBACK
+        assert_eq!(las.features, [[0; 12]; 4]);
+        assert_eq!(
+            claim_text(&las),
+            "1 address(es), type playback, OSD name \"Tern\", CEC 1.4, no vendor ID"
+        );
+        // still selectable: what the box claimed under Kodi
+        let las = desired_log_addrs(&CecConfig {
+            device_type: DeviceType::Recording,
+            ..CecConfig::default()
+        });
         assert_eq!(las.log_addr_type[0], 1); // CEC_LOG_ADDR_TYPE_RECORD
         assert_eq!(las.primary_device_type[0], 1); // CEC_OP_PRIM_DEVTYPE_RECORD
         assert_eq!(las.all_device_types[0], 0x40); // CEC_OP_ALL_DEVTYPE_RECORD
-        assert_eq!(las.features, [[0; 12]; 4]);
         assert_eq!(
             claim_text(&las),
             "1 address(es), type recording, OSD name \"Tern\", CEC 1.4, no vendor ID"
@@ -713,14 +725,17 @@ mod tests {
     fn an_earlier_claim_is_kept_only_when_it_matches() {
         let desired = desired_log_addrs(&CecConfig::default());
         let mut current = desired;
-        current.log_addr[0] = 1;
-        current.log_addr_mask = 0b10;
+        current.log_addr[0] = 4;
+        current.log_addr_mask = 1 << 4;
         assert!(same_claim(&current, &desired));
-        let playback = desired_log_addrs(&CecConfig {
-            device_type: DeviceType::Playback,
+        // the Recording claim an earlier Tern left on the adapter is replaced
+        let mut recording = desired_log_addrs(&CecConfig {
+            device_type: DeviceType::Recording,
             ..CecConfig::default()
         });
-        assert!(!same_claim(&playback, &desired));
+        recording.log_addr[0] = 1;
+        recording.log_addr_mask = 1 << 1;
+        assert!(!same_claim(&recording, &desired));
         let v2 = desired_log_addrs(&CecConfig {
             version: CecVersion::V2_0,
             ..CecConfig::default()
@@ -733,6 +748,8 @@ mod tests {
 
     #[test]
     fn texts_for_the_journal() {
+        assert_eq!(mask_text(0x0010), "0x0010 (4 Playback 1)");
+        assert_eq!(mask_text(0x0900), "0x0900 (8 Playback 2, 11 Playback 3)");
         assert_eq!(mask_text(0x0002), "0x0002 (1 Recording 1)");
         assert_eq!(mask_text(0), "0x0000 (none)");
         assert_eq!(mask_text(0x8000), "0x8000 (15 Unregistered)");

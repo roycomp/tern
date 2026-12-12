@@ -265,11 +265,19 @@ mod tests {
         // the TV wakes: its EDID gives HDMI0 1.0.0.0, and the kernel claims by itself
         lock(&kernel).set_phys_addr(0x1000);
         pump(&mut port, t);
-        assert_eq!(lock(&kernel).logical_address(), Some(1));
+        {
+            let k = lock(&kernel);
+            assert_eq!(k.logical_address(), Some(4));
+            assert_eq!(k.las.log_addr_type[0], 3, "CEC_LOG_ADDR_TYPE_PLAYBACK");
+            assert_eq!(
+                k.las.primary_device_type[0], 4,
+                "CEC_OP_PRIM_DEVTYPE_PLAYBACK"
+            );
+        }
         assert_eq!(port.state().physical_address, 0x1000);
-        assert_eq!(port.state().logical_address, Some(1), "Recording 1");
+        assert_eq!(port.state().logical_address, Some(4), "Playback 1");
         // the TV can talk to the box now: its remote's keys come through
-        lock(&kernel).bus(&[0x01, 0x44, 0x01]);
+        lock(&kernel).bus(&[0x04, 0x44, 0x01]);
         let events = pump(&mut port, t);
         assert!(
             events.iter().any(|e| matches!(
@@ -290,7 +298,7 @@ mod tests {
         // awake again: claimed again, without the program asking
         lock(&kernel).set_phys_addr(0x1000);
         pump(&mut port, t);
-        assert_eq!(port.state().logical_address, Some(1));
+        assert_eq!(port.state().logical_address, Some(4));
         let k = lock(&kernel);
         assert_eq!(k.claims, 2);
         // the box never asked the TV to come on, nor took the screen
