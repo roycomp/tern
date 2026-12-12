@@ -589,3 +589,26 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   file", "docs: settings store, Auto groups and the settings screen", "docs: record the
   request for the playback gaps and the core/UI split".
 
+## 2026-12-12 — Image `174cf23` on the Pi: the settings
+
+- **Image `174cf23`:** built from `599b2558cc` (`make image`, exit 0). The offline check
+  passed all 14 items, the expectations of the earlier images and the five for this
+  build: the image defaults file with one well-formed `player.audio_language` line; the
+  old audio-language drop-in gone and no unit setting a `TERN_*` variable; nothing
+  pre-creating the store; the store and defaults paths and the catalogue in the binary
+  (1.5 MB, 0.26 MB more); the file list differing from `0def7db` only by those two files.
+  The kernel is byte-identical.
+- **Installed** with `tools/tern/pi.sh update` after a read-only look by Claude found the
+  box idle (both PCMs closed, no journal line from `tern-shell` for an hour; not in a
+  log).
+- **On the Pi after the update (`pi-inspector`, read-only):** system `running`, no failed
+  units, `tern-shell` up with no restarts and nothing at warning level. No override; the
+  audio language comes from the image defaults file. The store doesn't exist yet (nothing
+  detected or changed). The TV was in standby: no EDID, so no detection and no cached
+  values; fallback mode; CEC's claim waits. The bootloader now holds `WAKE_CEC_LA=0x4`.
+- **Not tested yet:** the detection against the TV and sound system, the settings screen
+  with the remote, Auto off and an edit, a UI mode change, the store across a reboot.
+- **Logs:** `docs/logs/2026-12-12-image-174cf23.md`,
+  `docs/logs/2026-12-12-settings-shell-dev.md` ("On the Pi after the update to 174cf23"),
+  `docs/logs/2026-12-12-make-image-174cf23.log`.
+- **Commits:** "docs: image 174cf23 on the Pi".
