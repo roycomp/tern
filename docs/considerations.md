@@ -46,3 +46,18 @@ test" became milestone 0.
 - **Licences to check before a library of Tern's own:** TMDB is for non-commercial use with
   a cache limit and its logo shown; TheTVDB needs a licence or a per-user subscription;
   OpenSubtitles limits downloads per day.
+
+## `tern-shell` after the first boot (2026-12-12)
+
+- **NFS version:** with NFSv4 a server whose connection stays up while its NFS service
+  hangs has no timeout, so a read could block until it recovers. Pinning `vers=3` bounds
+  every call at 10 s, but the server then needs rpcbind and mountd. Unpinned now.
+- **`CAP_SYS_ADMIN`:** dropping it from `tern-shell.service` would mean the program could
+  not remount anything, a further layer under the read-only rule. It needs a test on the Pi
+  first, because of the rules for becoming DRM master.
+- **UI mode:** the program starts in the TV's preferred 3840x2160@60 (594 MHz of the TV's
+  600 MHz limit), which leaves no room for 10- or 12-bit RGB at 50 or 60 Hz. The player
+  switches mode per file; check `output_bpc` and the output format during HDR playback at
+  24 and at 60 Hz, then decide whether the UI should idle in 1080p or 4K.
+- **FFmpeg's container formats:** `format_whitelist` is not set. Setting it narrows what a
+  crafted file can reach but drops the containers left out.

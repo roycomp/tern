@@ -35,3 +35,12 @@ was interpreted.
 - Either way: prune everything this branch doesn't need, and start on the best course. If
   that is to drop LibreELEC too, rebuild the subagent team again; if LibreELEC stays, keep
   the team.
+
+## 2026-12-12 — The test share's path; never write to network shares
+
+- The user flashed the first image without Kodi (their own build of the same code,
+  `c8649d7`); it runs and SSH is reachable.
+  The test media doesn't show: the share path in the build options was wrong. The user gave
+  the right export (in `docs/private.md`); it holds two folders, use those.
+- Both are read-only on the server. Even so: "make sure that tern has no ability to write
+  to nfs shares, or at the very least, will never try to do so."

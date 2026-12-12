@@ -251,3 +251,57 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Logs:** `docs/logs/2026-12-12-image-d8d8d85.md`,
   `docs/logs/2026-12-12-make-image-d8d8d85.log`.
 - **Commits:** "docs: the first image without Kodi".
+
+## 2026-12-12 — First boot on the Pi; network shares are read-only by construction
+
+- **First boot (the user flashed build `c8649d7`; `pi-inspector`, read-only):** `tern-shell`
+  runs. The display opened on the first attempt (3840x2160@60, a 1080p UI plane scaled up),
+  the file list drew in 9.6 ms, redraws take 3 ms. CEC on `/dev/cec0`: Recording 1 at
+  1.0.0.0, named "Tern"; the TV's power query, Set Stream Path and Standby were handled and
+  all 35 remote key presses mapped; nothing was sent that wakes the TV. No restarts, no
+  warnings.
+- **`--probe` on the user's TV and sound system:** every 4K rate from 23.976 to 60 is listed
+  exactly; NV12 and P030 SAND128 on the primary and overlay planes; `HDR_OUTPUT_METADATA`,
+  `Colorspace` with BT2020 and `max bpc` 8 to 12; the EDID gives PQ and HLG; the ELD lists
+  AC3, E-AC3, TrueHD/MAT 8 ch at 192 kHz with Atmos, no DTS; the PCM accepted each
+  passthrough setup; `rpi-hevc-dec` with DRM PRIME. CMA 512 MB, 500 MB free. The
+  bootloader's wake settings match the address the program claims.
+- **Playback not tried:** the share didn't mount. The export path in the build options was
+  wrong (the user gave the right one; `docs/private.md`), and NFSv3 also failed for lack of
+  `rpc.statd`. A failed mount looked like an empty folder.
+- **Asked:** use the right export, and make sure Tern can't write to a network share, or
+  at least never tries. Now a rule in `CLAUDE.md`.
+- **The mount (`os-dev`):** options fixed in `package.mk`, and the build stops if `ro` is
+  missing or `rw` appears: NFS `ro,nosuid,nodev,noexec,noatime,soft,timeo=50,retrans=1,
+  nolock,retry=0`; CIFS `ro,nosuid,nodev,noexec,noatime,soft,guest,nobrl,echo_interval=2`.
+  With `ro` the kernel refuses every write before it reaches the server; the client sends
+  lookups, getattr, access, readdir and reads only. A `storage-network.automount` mounts on
+  first access (idle unmount after 10 min), so boot never waits and a server that was down
+  is retried on each access; a dead server gives an error after about 10 s.
+  `packages/tern/tern-shell/tests/test-media-mount.sh` has 58 checks.
+- **Not done:** `ReadOnlyPaths=` on the service. systemd opens the path when it sets up the
+  namespace, which triggers the automount; with the server down the program would not
+  start.
+- **The program (`media-dev`):** the audit found no write that could reach media. New
+  `tern_core::readonly` is the only way media is opened or listed (`O_RDONLY`, regular
+  files only, no write methods). FFmpeg no longer opens by path: it reads the read-only
+  descriptor through its `fd` protocol with the protocol whitelist set to `fd`, so a file
+  can't make it open anything else. `tern-core/tests/no_writes.rs` fails the tests when a
+  file-system write call appears outside a short allow-list. An unmounted or failed share
+  shows "Not available".
+- **Checked:** 227 tests pass; fmt and clippy for this machine and the Pi clean; the release
+  binary links; FFmpeg in the image has the `fd` protocol. shellcheck is not installed
+  here, so the new shell test was read by hand.
+- **Review:** nothing blocking. The mount can't be made writable by any input, no Samba
+  share covers `/storage/network`, and the `fd` hand-over matches FFmpeg's source. Fixed:
+  the write guard missed glob imports and several calls and now tests its own coverage; a
+  host starting with `-` is refused.
+- **Open** (in `docs/considerations.md`): NFSv4 has no timeout while the connection stays up
+  but the server's NFS service hangs (pin `vers=3`?); dropping `CAP_SYS_ADMIN` from the
+  service; the UI mode is the TV's 4K60, whose 594 MHz leaves no room for 10-bit RGB at
+  50/60 Hz (the player switches mode per file; check `output_bpc` during HDR play).
+- **Logs:** `docs/logs/2026-12-12-pi-first-boot.md`,
+  `docs/logs/2026-12-12-pinned-libreelec.md` ("Read-only network shares"),
+  `docs/logs/2026-12-12-m0-media-dev.md` ("Read-only media").
+- **Commits:** "tern-shell: media is opened and listed read-only", "tern-shell: the share
+  mounts read-only, on first access", "docs: first boot on the Pi and read-only shares".

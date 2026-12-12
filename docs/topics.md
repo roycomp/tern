@@ -14,5 +14,7 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | `tern-shell` playback: decode, KMS, HDR, mode switching, A/V sync, passthrough | `journal.md:172` 2026-12-12 — Milestone 0 in code: playback, input and the test UI | [ADR-0008](decisions/0008-tern-shell-no-kodi.md)<br>[architecture](tern-shell/architecture.md) | `docs/logs/2026-12-12-m0-media-dev.md`<br>`docs/logs/2026-12-12-review-m0-playback.md`<br>`docs/logs/2026-12-12-m0-playback-recipe.md` |
 | `tern-shell` input (keyboard, CEC), test UI, main loop | `journal.md:172` 2026-12-12 — Milestone 0 in code: playback, input and the test UI | [architecture](tern-shell/architecture.md) | `docs/logs/2026-12-12-m0-shell-dev.md` |
 | Images without Kodi: builds and offline checks | `journal.md:227` 2026-12-12 — The first image without Kodi: `d8d8d85` | [build.md](workflows/build.md) | `docs/logs/2026-12-12-image-d8d8d85.md` |
+| `tern-shell` on the Pi: first boot, probe of the TV and sound system | `journal.md:255` 2026-12-12 — First boot on the Pi; network shares are read-only by construction | | `docs/logs/2026-12-12-pi-first-boot.md` |
+| Network shares: read-only mounts, automount, no writes by the program | `journal.md:255` 2026-12-12 — First boot on the Pi; network shares are read-only by construction | [build.md](workflows/build.md)<br>[architecture](tern-shell/architecture.md) | `docs/logs/2026-12-12-pinned-libreelec.md`<br>`docs/logs/2026-12-12-m0-media-dev.md` |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
