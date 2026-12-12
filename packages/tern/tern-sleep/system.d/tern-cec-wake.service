@@ -1,0 +1,14 @@
+[Unit]
+Description=Set up wake from the TV (the bootloader's HDMI CEC wake)
+After=tern-shell.service
+
+[Service]
+ExecStart=/usr/bin/tern-cec-wake watch
+# A shutdown must not cut a bootloader write short: SIGTERM goes to the tool alone, which
+# lets the write finish, and systemd waits as long as a write can take
+# (rpi-eeprom-config's 180 s, then up to 600 s for a flashrom it left running).
+KillMode=mixed
+TimeoutStopSec=900
+
+[Install]
+WantedBy=tern-shell.service

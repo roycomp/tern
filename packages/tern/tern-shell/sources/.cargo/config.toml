@@ -1,0 +1,6 @@
+# Builds on the development machine (cargo check, cargo test) put their output outside the
+# package, in the repository's gitignored .work/, so that it is neither hashed into the
+# package's stamp nor copied into the image build. LibreELEC's build doesn't read this file: it
+# copies only the visible files of sources/ and sets CARGO_TARGET_DIR itself.
+[build]
+target-dir = "../../../../.work/tern-shell-target"

@@ -1,0 +1,15 @@
+[Unit]
+Description=Sleep again after the restart that set up wake from the TV
+ConditionPathExists=/storage/.cache/tern-cec-wake/sleep-after-restart
+# not in the middle of the boot: after what tern-shell itself waits for, and before it
+After=graphical.target
+Before=tern-shell.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/tern-cec-wake sleep
+# returns once the Pi wakes, so tern-shell waits for it
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=tern-shell.service

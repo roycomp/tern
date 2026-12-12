@@ -1,0 +1,18 @@
+[Unit]
+Description=Tern shell
+# After the devices it uses have come up: the DRM card, the HDMI sound cards, the CEC adapters
+# and the HEVC decoder (a module, loaded as udev processes the boot's devices). It doesn't wait
+# for the network.
+Wants=systemd-udev-settle.service
+After=systemd-udev-settle.service sound.target graphical.target
+
+[Service]
+# as root, like Kodi: it is DRM master and opens the sound, CEC and input devices
+ExecStart=/usr/bin/tern-shell
+StandardError=journal
+# a crash restarts it; five crashes within 10 s leave it stopped (systemctl status shows it)
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=tern.target

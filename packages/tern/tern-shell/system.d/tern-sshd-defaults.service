@@ -1,0 +1,16 @@
+[Unit]
+Description=SSH on by default (Tern development image)
+# As LibreELEC's *-defaults services: only where SSH was never set either way. sshd.service runs
+# while sshd.conf exists; turning SSH off renames that file to sshd.disabled, which stays off.
+ConditionPathExists=!/storage/.cache/services/sshd.conf
+ConditionPathExists=!/storage/.cache/services/sshd.disabled
+After=local-fs.target
+Before=sshd.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'cp /usr/share/services/sshd.conf /storage/.cache/services/'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

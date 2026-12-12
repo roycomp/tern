@@ -1,0 +1,579 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+"""Sleep with the TV: Tern sets up the bootloader's HDMI CEC wake by itself (ADR-0007).
+
+The Raspberry Pi 5 bootloader (2026-12-02 or newer) can suspend the Pi to RAM and wake it on
+the HDMI events its EEPROM config names: WAKE_SOURCES, with the Pi's CEC addresses in
+WAKE_CEC_PA and WAKE_CEC_LA (the low 16 bits for HDMI0, the high 16 for HDMI1). Tern's
+program, tern-shell, owns CEC: it is to claim the Pi's logical address and to put the Pi to
+sleep when the TV sends Standby. Tern assumes one TV, on HDMI0 (next to the USB-C power
+input), and wakes on:
+
+  bit 0  hot plug attach: the TV raised hot plug (many TVs do as they turn on)
+  bit 2  Set Stream Path to the Pi's physical address: the TV selected the Pi's input
+  bit 4  User Control Pressed (power), sent to the Pi's logical address
+
+It leaves out bit 1 (hot plug detach) and bit 5 (any message sent to the Pi), which wakes the
+Pi again at once on some TVs.
+
+    tern-cec-wake status   JSON: whether the Pi can sleep, the ports' CEC addresses, the
+                           bootloader's wake values, and a write waiting for a restart
+    tern-cec-wake watch    tern-cec-wake.service, after tern-shell: once a logical address is
+                           claimed on HDMI0 (by tern-shell, through the kernel's CEC API),
+                           write the wake values if the bootloader lacks them
+    tern-cec-wake restart  in place of a sleep after that write: restart, to sleep at once
+    tern-cec-wake sleep    tern-cec-wake-sleep.service, before tern-shell: sleep, after that
+                           restart
+
+watch writes only when the values differ, only while no other bootloader update waits, at
+most once for the same values, and only into the bootloader image Tern ships when that is the
+very build running: the bootloader stays the same, only its settings change (HDMI1's half of
+each value is kept). rpi-eeprom-config --apply has rpi-eeprom-update write the whole SPI flash
+with flashrom. No sleep may start during the write (a sleep.conf.d block, and a wait for one
+already under way), and a shutdown waits for it. The running bootloader keeps its old
+settings until a restart, and resuming with a changed flash is unsafe (rpi-eeprom-update
+blocks sleep until then). So the next sleep becomes a restart that sleeps again before
+tern-shell starts: a plain restart would leave the Pi awake with the TV off. Notices go to the
+journal (this tool's stderr).
+"""
+
+import contextlib
+import ctypes
+import fcntl
+import glob
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+ATTACH, STREAM_PATH, POWER_KEY = 0x01, 0x04, 0x10
+HDMI0 = 0
+WAKE_KEYS = ("WAKE_SOURCES", "WAKE_CEC_PA", "WAKE_CEC_LA")
+PA_INVALID = 0xFFFF
+LA_UNREGISTERED = 15
+MARK = "# tern-cec-wake"
+POLL_SECONDS = 15
+# how long "restart" holds the sleep it replaces open, for the shutdown to end it
+RESTART_GRACE_SECONDS = 120
+# how long watch waits for the updater's processes after a write (a timed-out flashrom)
+CHILDREN_LIMIT_SECONDS = 600
+UNIT = "tern-cec-wake.service"
+# rpi-eeprom-update marks a bootloader update written or staged during this boot here, and
+# blocks sleep with a drop-in until the restart
+UPDATE_PENDING = "/run/rpi-eeprom-update-pending"
+# On LibreELEC rpi-eeprom-update is a wrapper that remounts /flash read-write and back on every
+# call, even for -l. Reads go to the script behind it, which doesn't touch the mount.
+UPDATER_REAL = "/usr/bin/.rpi-eeprom-update.real"
+UPDATER_SLEEP_BLOCK = "/run/systemd/sleep.conf.d/40-rpi-eeprom-update-pending.conf"
+# Tern's own block, from before the write until sleep becomes a restart
+WRITE_SLEEP_BLOCK = "/run/systemd/sleep.conf.d/39-tern-cec-wake-writing.conf"
+# Tern's write during this boot, and the updater's last output
+WRITTEN = "/run/tern-cec-wake.written"
+LOG = "/run/tern-cec-wake.log"
+# until the restart: a sleep runs "tern-cec-wake restart" instead
+SLEEP_TO_RESTART = "/run/systemd/system/systemd-suspend.service.d/50-tern-cec-wake.conf"
+# kept across restarts
+STATE = "/storage/.cache/tern-cec-wake"
+SLEEP_AFTER_RESTART = STATE + "/sleep-after-restart"
+LAST_WRITE = STATE + "/last-write.json"
+NOTICE = STATE + "/notice-"
+BOOT_PARTITION = "/flash"
+RUNNING_BUILD = "/proc/device-tree/chosen/bootloader/build-timestamp"
+# the kernel registers CEC adapters on the cec bus, not as a class: cecN there links to
+# .../<hdmi controller>/cecN, and the controller is the adapter's parent
+CEC_SYSFS = "/sys/bus/cec/devices"
+CEC_DEV = "/dev"
+
+
+class CecLogAddrs(ctypes.Structure):
+    """struct cec_log_addrs (include/uapi/linux/cec.h)"""
+    _fields_ = [("log_addr", ctypes.c_uint8 * 4),
+                ("log_addr_mask", ctypes.c_uint16),
+                ("cec_version", ctypes.c_uint8),
+                ("num_log_addrs", ctypes.c_uint8),
+                ("vendor_id", ctypes.c_uint32),
+                ("flags", ctypes.c_uint32),
+                ("osd_name", ctypes.c_char * 15),
+                ("primary_device_type", ctypes.c_uint8 * 4),
+                ("log_addr_type", ctypes.c_uint8 * 4),
+                ("all_device_types", ctypes.c_uint8 * 4),
+                ("features", (ctypes.c_uint8 * 12) * 4)]
+
+
+def ior(nr, size):
+    """_IOR('a', nr, size), as in include/uapi/asm-generic/ioctl.h"""
+    return (2 << 30) | (size << 16) | (ord("a") << 8) | nr
+
+
+CEC_ADAP_G_PHYS_ADDR = ior(1, ctypes.sizeof(ctypes.c_uint16))
+CEC_ADAP_G_LOG_ADDRS = ior(3, ctypes.sizeof(CecLogAddrs))
+
+
+def sleep_supported():
+    """The kernel offers suspend to RAM ("deep") only when the bootloader supports it."""
+    try:
+        with open("/sys/power/mem_sleep") as f:
+            return "deep" in f.read().replace("[", " ").replace("]", " ").split()
+    except OSError:
+        return False
+
+
+def port_of(cec_dir):
+    """HDMI port of a CEC adapter, from its HDMI controller's compatible string. The
+    controller is the parent of the adapter's resolved sysfs path; an adapter with a "device"
+    link (older kernels) is read through it."""
+    controller = os.path.dirname(os.path.realpath(cec_dir))
+    for base in (controller, os.path.join(cec_dir, "device")):
+        try:
+            with open(os.path.join(base, "of_node", "compatible"), "rb") as f:
+                names = f.read().decode("ascii", "replace").split("\0")
+        except OSError:
+            continue
+        for name in names:
+            m = re.fullmatch(r"brcm,bcm2712-hdmi([01])", name)
+            if m:
+                return int(m.group(1))
+    return None
+
+
+def read_ports(report=True):
+    """{port: {"pa": int, "la": int or None}} for each HDMI port with a CEC adapter."""
+    ports = {}
+    for cec_dir in sorted(glob.glob(os.path.join(CEC_SYSFS, "cec*"))):
+        port = port_of(cec_dir)
+        if port is None:
+            continue
+        pa, las = ctypes.c_uint16(), CecLogAddrs()
+        try:
+            fd = os.open(os.path.join(CEC_DEV, os.path.basename(cec_dir)),
+                         os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                fcntl.ioctl(fd, CEC_ADAP_G_PHYS_ADDR, pa)
+                fcntl.ioctl(fd, CEC_ADAP_G_LOG_ADDRS, las)
+            finally:
+                os.close(fd)
+        except OSError as e:
+            # an adapter that went away counts as a port without a TV
+            if report:
+                print(f"Skipping {cec_dir}: {e}", file=sys.stderr)
+            continue
+        la = None
+        for addr in range(LA_UNREGISTERED):
+            if las.log_addr_mask & (1 << addr):
+                la = addr
+                break
+        ports[port] = {"pa": pa.value, "la": la}
+    return ports
+
+
+def pa_text(pa):
+    if pa == PA_INVALID:
+        return None
+    return ".".join(str((pa >> shift) & 0xF) for shift in (12, 8, 4, 0))
+
+
+def wake_values(addr):
+    """The wake values for HDMI0, once a TV gave it a physical address and tern-shell claimed
+    a logical one; None until then."""
+    if not addr or addr["pa"] == PA_INVALID or addr["la"] is None:
+        return None
+    return {"WAKE_SOURCES": ATTACH | STREAM_PATH | POWER_KEY,
+            "WAKE_CEC_PA": addr["pa"], "WAKE_CEC_LA": addr["la"]}
+
+
+def with_hdmi1_kept(current, hdmi0):
+    """HDMI0's values, with the high (HDMI1) half of each current value kept."""
+    return {key: (current.get(key, 0) & 0xFFFF0000) | hdmi0[key] for key in WAKE_KEYS}
+
+
+def run(args, **kwargs):
+    return subprocess.run(args, capture_output=True, text=True, check=False, **kwargs)
+
+
+def read_config():
+    """The configuration the running bootloader was started with."""
+    result = run(["rpi-eeprom-config"])
+    if result.returncode != 0:
+        fail(2, "Can't read the bootloader configuration: " + result.stderr.strip())
+    return result.stdout
+
+
+def config_values(config):
+    values = {}
+    for line in config.splitlines():
+        m = re.match(r"\s*(WAKE_SOURCES|WAKE_CEC_PA|WAKE_CEC_LA)\s*=\s*(\S+)", line)
+        if m:
+            try:
+                values[m.group(1)] = int(m.group(2), 0)
+            except ValueError:
+                pass
+    return values
+
+
+def without_wake(config):
+    """The config with Tern's block and any wake lines taken out."""
+    lines, skip_all = [], False
+    for line in config.splitlines():
+        if line.strip() == MARK:
+            skip_all = True
+            continue
+        if skip_all and line.strip() == "[all]":
+            skip_all = False
+            continue
+        skip_all = False
+        if re.match(r"\s*(WAKE_SOURCES|WAKE_CEC_PA|WAKE_CEC_LA)\s*=", line):
+            continue
+        lines.append(line)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines) + "\n"
+
+
+def with_wake(config, values):
+    block = [MARK]
+    if re.search(r"^\s*\[", config, re.M):
+        # a conditional section ([gpio4=1], [none], ...) may be open at the end of the file
+        block.append("[all]")
+    block += [f"{key}=0x{values[key]:x}" for key in WAKE_KEYS]
+    return without_wake(config) + "\n".join(block) + "\n"
+
+
+def pending():
+    return os.path.exists(UPDATE_PENDING) or os.path.exists(
+        os.path.join(BOOT_PARTITION, "pieeprom.upd"))
+
+
+def running_build():
+    """Build time of the running bootloader: a big-endian u32 the bootloader puts in the DT."""
+    try:
+        with open(RUNNING_BUILD, "rb") as f:
+            return int.from_bytes(f.read(), "big") or None
+    except OSError:
+        return None
+
+
+def shipped_build():
+    """Build time of the bootloader image rpi-eeprom-config --apply would use."""
+    if os.path.exists(UPDATER_REAL):
+        result = run(["sh", UPDATER_REAL, "-l"])
+    else:
+        result = run(["rpi-eeprom-update", "-l"])
+    try:
+        with open(result.stdout.strip(), "rb") as f:
+            m = re.search(rb"BUILD_TIMESTAMP=(\d+)", f.read())
+    except OSError:
+        return None
+    return int(m.group(1)) if m else None
+
+
+def day(timestamp):
+    return time.strftime("%Y-%m-%d", time.gmtime(timestamp)) if timestamp else "unknown"
+
+
+def reason(output):
+    """rpi-eeprom-update's own reason: its last line, not rpi-eeprom-config's summary line."""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    lines = [line for line in lines
+             if not re.fullmatch(r"ERROR: rpi-eeprom-update failed: \d+", line)]
+    if not lines:
+        return ""
+    if lines[-1].endswith(" timeout"):
+        # rpi-eeprom-config stops waiting, but the flashrom write may go on
+        return lines[-1] + (" (the write may still be running: wait a few minutes before"
+                            " restarting)")
+    return lines[-1]
+
+
+def notify(message):
+    """A notice for the journal (stderr, under tern-cec-wake.service)."""
+    print("Notice: " + message, file=sys.stderr, flush=True)
+
+
+def write(config):
+    """Write the config into the bootloader; None on success, else the updater's reason."""
+    with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as f:
+        f.write(config)
+        path = f.name
+    try:
+        # a new session has no controlling terminal: rpi-eeprom-update then refuses a
+        # downgrade instead of asking on /dev/tty
+        result = run(["rpi-eeprom-config", "--apply", path], start_new_session=True)
+    finally:
+        os.unlink(path)
+    with open(LOG, "w") as f:
+        f.write(result.stdout + result.stderr)
+    if result.returncode != 0:
+        return reason(result.stderr) or reason(result.stdout) or "no reason given"
+    with open(WRITTEN, "w") as f:
+        f.write("watch\n")
+    return None
+
+
+def block_sleep():
+    """No sleep from now on: logind and systemd-sleep both read sleep.conf.d."""
+    os.makedirs(os.path.dirname(WRITE_SLEEP_BLOCK), exist_ok=True)
+    with open(WRITE_SLEEP_BLOCK, "w") as f:
+        f.write("# tern-cec-wake: writing the bootloader\n[Sleep]\nAllowSuspend=no\n")
+
+
+def sleep_under_way():
+    """A sleep that started before the block (systemd-sleep read sleep.conf already)."""
+    jobs = run(["systemctl", "list-jobs", "--no-legend", "--plain"]).stdout
+    state = run(["systemctl", "is-active", "sleep.target"]).stdout.strip()
+    return state in ("active", "activating", "deactivating") or any(
+        unit in jobs for unit in ("sleep.target", "suspend.target", "systemd-suspend.service"))
+
+
+def wait_for_children():
+    """After a write, wait for the updater's processes: when rpi-eeprom-config times out it
+    kills only its own child, and flashrom may still be writing. Only in Tern's unit, where
+    an exit would have systemd kill whatever is left in its cgroup."""
+    try:
+        with open("/proc/self/cgroup") as f:
+            path = f.read().strip().split("::", 1)[1]
+    except (OSError, IndexError):
+        return
+    if not path.endswith("/" + UNIT):
+        return
+    deadline = time.monotonic() + CHILDREN_LIMIT_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            with open("/sys/fs/cgroup" + path + "/cgroup.procs") as f:
+                others = [pid for pid in f.read().split() if pid != str(os.getpid())]
+        except OSError:
+            return
+        if not others:
+            return
+        time.sleep(2)
+
+
+def last_write():
+    try:
+        with open(LAST_WRITE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def remember_write(values):
+    os.makedirs(STATE, exist_ok=True)
+    with open(LAST_WRITE, "w") as f:
+        json.dump(values, f)
+
+
+def sleep_becomes_restart():
+    """Until the restart, a sleep (tern-shell's, on the TV's Standby, or any other) runs
+    "tern-cec-wake restart" in place of systemd-sleep. Only once systemd has taken that up is
+    rpi-eeprom-update's block on sleeping removed; otherwise the Pi stays awake until a
+    restart, as rpi-eeprom-update intends."""
+    os.makedirs(os.path.dirname(SLEEP_TO_RESTART), exist_ok=True)
+    with open(SLEEP_TO_RESTART, "w") as f:
+        f.write("# tern-cec-wake: the bootloader was written; restart in place of sleeping\n"
+                "[Service]\nExecStart=\nExecStart=/usr/bin/tern-cec-wake restart\n")
+    reload = run(["systemctl", "daemon-reload"])
+    shown = run(["systemctl", "show", "--property=ExecStart", "systemd-suspend.service"])
+    if reload.returncode == 0 and "tern-cec-wake restart" in shown.stdout:
+        for block in (UPDATER_SLEEP_BLOCK, WRITE_SLEEP_BLOCK):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(block)
+        return True
+    print("systemd didn't take up the restart in place of sleep: the Pi stays awake until it "
+          "restarts.", file=sys.stderr)
+    return False
+
+
+def notify_once(key, message):
+    """A notification shown once per key, across restarts."""
+    mark = NOTICE + key
+    if os.path.exists(mark):
+        return
+    notify(message)
+    os.makedirs(STATE, exist_ok=True)
+    with open(mark, "w"):
+        pass
+
+
+def fail(code, message):
+    print(message, file=sys.stderr)
+    sys.exit(code)
+
+
+def decide(config, hdmi0):
+    """What watch does with HDMI0's wake values once it has them, from the current config:
+    (values to write or None, why nothing is written, a notice to show or None). Only reads
+    (shipped_build asks the updater's script, not its remounting wrapper)."""
+    values = with_hdmi1_kept(config_values(config), hdmi0)
+    if config_values(config) == values:
+        return None, "Unchanged: the bootloader already wakes the Pi with the TV.", None
+    if pending():
+        return None, ("A bootloader update is waiting for a restart: nothing to do until "
+                      "then."), None
+    running, shipped = running_build(), shipped_build()
+    if not running or running != shipped:
+        has = (f"has bootloader {day(running)}" if running
+               else "has a bootloader of unknown date")
+        return None, (f"Not set up: this Pi's bootloader ({day(running)}) isn't the build this "
+                      f"system ships ({day(shipped)}), and Tern changes only the settings of "
+                      f"its own build."), (
+            f"build-{running}-{shipped}",
+            f"Wake from the TV is not set up: this Pi {has} and Tern ships {day(shipped)}.")
+    if last_write() == values:
+        return None, ("Not written again: these values were written before, but the "
+                      "bootloader didn't start with them."), None
+    return values, "The bootloader's values differ from the TV's.", None
+
+
+def would_write(ports, config):
+    """What watch would write now, without writing: (values or None, the reason). The same
+    checks as watch, in its order, through decide()."""
+    if not sleep_supported():
+        return None, "This bootloader can't put the Pi to sleep."
+    if pending():
+        return None, "A bootloader update is waiting for a restart."
+    hdmi0 = wake_values(ports.get(HDMI0))
+    if hdmi0 is None:
+        return None, ("HDMI0 has no TV address or tern-shell hasn't claimed a logical address "
+                      "yet.")
+    values, why, _ = decide(config, hdmi0)
+    return values, why
+
+
+def status():
+    """Only reads: /sys, the CEC ioctls that get addresses, rpi-eeprom-config without an
+    option, the updater's -l (its script behind the wrapper, which would remount /flash
+    read-write), /run and Tern's state files."""
+    ports = read_ports()
+    config = read_config()
+    values, why = would_write(ports, config)
+    written = None
+    if pending() and os.path.exists(WRITTEN):
+        with open(WRITTEN) as f:
+            written = f.read().strip()
+    print(json.dumps({
+        "sleep": sleep_supported(),
+        "ports": {str(p): {"pa": pa_text(a["pa"]), "la": a["la"]} for p, a in ports.items()},
+        "current": {key: f"0x{value:x}" for key, value in config_values(config).items()},
+        "wanted": {key: f"0x{value:x}" for key, value in
+                   (wake_values(ports.get(HDMI0)) or {}).items()},
+        "would_write": ({key: f"0x{value:x}" for key, value in values.items()}
+                        if values else None),
+        "would_write_reason": why,
+        "pending": pending(),
+        "written": written,
+        "running_bootloader": day(running_build()),
+        "shipped_bootloader": day(shipped_build()),
+    }, indent=2))
+
+
+def wait_for_tv():
+    """HDMI0's wake values, once two readings a poll apart agree (tern-shell may still be
+    settling its CEC addresses as it starts)."""
+    previous = None
+    while True:
+        values = wake_values(read_ports(report=False).get(HDMI0))
+        if values is not None and values == previous:
+            return values
+        previous = values
+        time.sleep(POLL_SECONDS)
+
+
+def watch():
+    if not sleep_supported():
+        print("This bootloader can't put the Pi to sleep (it needs 2026-12-02 or newer): "
+              "nothing to set up.")
+        return
+    if pending():
+        print("A bootloader update is waiting for a restart: nothing to do until then.")
+        return
+    hdmi0 = wait_for_tv()
+    config = read_config()
+    values, why, notice = decide(config, hdmi0)
+    if values is None:
+        print(why)
+        if notice:
+            notify_once(*notice)
+        return
+    writing = {"now": False}
+
+    def on_stop(signum, frame):
+        # a shutdown waits for the write (KillMode=mixed: only this process gets SIGTERM)
+        if not writing["now"]:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(WRITE_SLEEP_BLOCK)
+            sys.exit(0)
+    signal.signal(signal.SIGTERM, on_stop)
+    block_sleep()
+    while sleep_under_way():
+        time.sleep(POLL_SECONDS)
+    notify("Setting up wake from the TV. Don't switch the Pi off.")
+    writing["now"] = True
+    failure = write(with_wake(config, values))
+    wait_for_children()
+    writing["now"] = False
+    if failure:
+        # once the updater has started on the flash, it may be part written: both sleep
+        # blocks stay, so no sleep until a restart
+        if not pending():
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(WRITE_SLEEP_BLOCK)
+        notify("Wake from the TV could not be set up.")
+        fail(2, "The bootloader update failed: " + failure)
+    remember_write(values)
+    sleep_becomes_restart()
+    notify("Wake from the TV is set up.")
+    print(f"Updated: the bootloader wakes the Pi with the TV on HDMI0 "
+          f"({pa_text(values['WAKE_CEC_PA'] & 0xFFFF)}, "
+          f"logical address {values['WAKE_CEC_LA'] & 0xF}).")
+
+
+def restart():
+    """In place of systemd-sleep, after a write: restart, then sleep before tern-shell
+    starts."""
+    os.makedirs(STATE, exist_ok=True)
+    with open(SLEEP_AFTER_RESTART, "w"):
+        pass
+    os.sync()
+    # straight to the target, not through logind, which refuses a reboot while its own
+    # suspend (this one) is in progress. The sleep units have no Conflicts=shutdown.target,
+    # so this job doesn't end the suspend job.
+    queued = run(["systemctl", "--no-block", "--job-mode=replace-irreversibly",
+                  "start", "reboot.target"])
+    if queued.returncode != 0:
+        os.unlink(SLEEP_AFTER_RESTART)
+        fail(2, "Couldn't restart: " + queued.stderr.strip())
+    # hold the sleep open until the shutdown ends this process: tern-shell must not see a wake,
+    # which would leave the Pi awake with the TV off. A slow shutdown is still one.
+    time.sleep(RESTART_GRACE_SECONDS)
+    while run(["systemctl", "is-system-running"]).stdout.strip() == "stopping":
+        time.sleep(POLL_SECONDS)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(SLEEP_AFTER_RESTART)
+    fail(2, "The restart didn't come.")
+
+
+def sleep():
+    """Before tern-shell starts, after that restart: sleep; returns once the Pi wakes."""
+    try:
+        os.unlink(SLEEP_AFTER_RESTART)
+    except FileNotFoundError:
+        return
+    if sleep_supported():
+        # straight to the target, not through logind: systemctl waits for the job, so tern-shell
+        # starts only after the Pi wakes
+        run(["systemctl", "start", "suspend.target"])
+
+
+def main():
+    commands = {"status": status, "watch": watch, "restart": restart, "sleep": sleep}
+    if len(sys.argv) != 2 or sys.argv[1] not in commands:
+        fail(1, __doc__)
+    commands[sys.argv[1]]()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,25 @@
+# Tern's program (docs/decisions/0008-tern-shell-no-kodi.md). packages/tern/tern-shell/package.mk
+# builds this workspace for the Pi with LibreELEC's Rust toolchain.
+
+[workspace]
+members = ["crates/tern-shell"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+libc = "0.2"
+
+# An appliance: fast code and one way to fail. A panic aborts the whole process, so systemd
+# restarts it from a clean state (no thread left running beside a dead one, no unwinding
+# through C callbacks), and the abort leaves a core at the panic. Line tables stay in the build
+# directory's copy for backtraces; LibreELEC strips the copy in the image.
+[profile.release]
+opt-level = 3
+lto = "thin"
+panic = "abort"
+debug = "limited"

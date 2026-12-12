@@ -1,0 +1,4 @@
+# Tern builds no Kodi (MEDIACENTER="no"), so LibreELEC's Kodi section has nothing to show.
+show_distro_config() {
+  : no-op
+}

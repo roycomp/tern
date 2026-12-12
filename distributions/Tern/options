@@ -1,0 +1,61 @@
+# Tern distro options (docs/decisions/0002-tern-identity.md).
+#
+# Start from LibreELEC's options so that new or changed upstream options arrive with each
+# rebase, then override only what makes Tern different.
+. "${DISTRO_DIR}/LibreELEC/options"
+
+### DISTRO INFORMATION ###
+
+# Distro name (full name, without special characters)
+  DISTRONAME="Tern"
+
+# Default hostname (the kernel default; /storage/.cache/hostname overrides it)
+  DISTRO_HOSTNAME="tern"
+
+# Short distro description
+  DESCRIPTION="Tern is a simple media player for the Raspberry Pi 5, based on LibreELEC."
+
+# Distribution Home URL
+  DISTRO_HOME_URL="https://github.com/roycomp/tern"
+
+# Welcome Message for SSH Server (up to 5 Lines)
+  GREETING0="##############################################"
+  GREETING1="#                    Tern                    #"
+  GREETING2="#      https://github.com/roycomp/tern       #"
+  GREETING3="##############################################"
+  GREETING4=""
+
+# Root password to integrate in the target system (a public default, like LibreELEC's)
+  ROOT_PASSWORD="tern"
+
+# Partition labels for USB/SD installation media (booting uses UUIDs, not labels)
+  DISTRO_BOOTLABEL="TERN"
+  DISTRO_DISKLABEL="STORAGE"
+
+# VFD panel boot message (use UPPERCASE and padding)
+  VFD_MESSAGE="    TERN"
+
+### MEDIA CENTRE ###
+
+# No Kodi: Tern's own program, tern-shell, is the default target
+# (packages/tern/tern-shell, docs/decisions/0008-tern-shell-no-kodi.md). Kodi's package files
+# stay in the tree, unbuilt. LibreELEC's Kodi-only options (skins, KODI_*, joystick) then have
+# no effect.
+  MEDIACENTER="no"
+
+# Settings add-on: none, it is a Kodi add-on
+  DISTRO_PKG_SETTINGS=""
+  DISTRO_PKG_SETTINGS_ID=""
+
+# DEBUG=yes builds tern-shell and its direct dependencies with debug info
+  DEBUG_GROUPS=""
+  DEBUG_GROUP_YES="tern-shell+"
+
+### TERN PACKAGES ###
+
+# The program, its boot target, SSH on by default and the test media mount
+# (packages/tern/tern-shell)
+  ADDITIONAL_PACKAGES+=" tern-shell"
+
+# Sleep with the TV: the bootloader's HDMI wake sources (packages/tern/tern-sleep)
+  ADDITIONAL_PACKAGES+=" tern-sleep"

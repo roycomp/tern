@@ -1,0 +1,10 @@
+[package]
+name = "tern-shell"
+description = "Tern's program: the display, input, CEC and audio of a Raspberry Pi 5 media player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc.workspace = true
