@@ -66,6 +66,26 @@ post_install() {
   enable_service tern-shell.service
   enable_service tern-sshd-defaults.service
 
+  # The audio languages wanted: TERN_AUDIO_LANG in the gitignored .libreelec/options,
+  # baked in as the service's default. A language is personal setup, so the repository
+  # sets none; unset, nothing is generated and the program has no preference. A box's own
+  # /storage/.config/tern-shell.conf still overrides it: systemd lets EnvironmentFile=
+  # override Environment= (systemd.exec(5)). Codes of 2 or 3 letters (or any), separated
+  # by commas; the program checks each against its language table at start.
+  if [ -n "${TERN_AUDIO_LANG}" ]; then
+    if [ ${#TERN_AUDIO_LANG} -gt 64 ] ||
+       [[ ! "${TERN_AUDIO_LANG}" =~ ^[A-Za-z]{2,3}(,[A-Za-z]{2,3})*$ ]]; then
+      die "TERN_AUDIO_LANG: 2- or 3-letter codes, comma-separated (ger,eng), 64 at most"
+    fi
+    mkdir -p ${dir}/tern-shell.service.d
+      cat >${dir}/tern-shell.service.d/tern-audio-lang.conf <<EOF
+# The build's TERN_AUDIO_LANG (tern-shell's package.mk); /storage/.config/tern-shell.conf
+# overrides it.
+[Service]
+Environment=TERN_AUDIO_LANG=${TERN_AUDIO_LANG}
+EOF
+  fi
+
   # The test media shares (milestone 0): TERN_MEDIA_MOUNT in the gitignored
   # .libreelec/options, a space-separated list of nfs://host/export/path or
   # smb://host/share/path, without credentials. Each is mounted at
@@ -123,7 +143,9 @@ post_install() {
     # NFS: nolock keeps locks local (no statd or lockd; the image has no rpc.statd, which
     # an NFSv3 mount without it would need); retry=0, one attempt per access. CIFS: no
     # byte-range locks sent; a silent server is dropped after 3 echo intervals. The NFS
-    # version is left to mount.nfs: v4 first, v3 if the server has no such v4 path.
+    # version is left to mount.nfs: v4 first, v3 if the server has no such v4 path; never
+    # v2, which the kernel lacks (patches/libreelec/0003-linux-no-nfsv2-client.patch). No
+    # vers= here: v4 must stay possible.
     options="ro,nosuid,nodev,noexec,noatime,soft"
     case "${url}" in
       nfs://*)

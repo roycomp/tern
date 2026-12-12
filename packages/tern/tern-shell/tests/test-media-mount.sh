@@ -4,8 +4,9 @@
 
 # Tests the storage-network-<name> units that package.mk's post_install generates from
 # TERN_MEDIA_MOUNT, with made-up hosts, outside LibreELEC's build: post_install runs
-# against a scratch INSTALL with LibreELEC's own enable_service. Not installed into the
-# image.
+# against a scratch INSTALL with LibreELEC's own enable_service. Also checks the
+# TERN_AUDIO_LANG drop-in post_install writes, and that the patched linux recipe builds
+# the kernel without NFSv2. Not installed into the image.
 #
 #   packages/tern/tern-shell/tests/test-media-mount.sh
 #
@@ -35,7 +36,8 @@ check() {
   fi
 }
 
-# generate <case> <value>: post_install into ${scratch}/<case>, with its status
+# generate <case> <TERN_MEDIA_MOUNT> [TERN_AUDIO_LANG]: post_install into
+# ${scratch}/<case>, with its status
 generate() {
   local install="${scratch}/$1"
   mkdir -p "${install}/usr/lib/systemd/system"
@@ -48,6 +50,7 @@ generate() {
     . "${pkg}/package.mk"
     INSTALL="${install}"
     TERN_MEDIA_MOUNT="$2"
+    TERN_AUDIO_LANG="${3:-}"
     post_install
   )
 }
@@ -82,6 +85,41 @@ read_only() {
   done
 }
 
+# NFS: no version option, so mount.nfs takes v4 when the server offers it, else v3; never
+# v2, which the kernel lacks (patches/libreelec/0003-linux-no-nfsv2-client.patch)
+negotiated() {
+  local line opt
+  local -a opts
+  line="$(grep '^Options=' "$1")"
+  IFS=, read -r -a opts <<<"${line#Options=}"
+  for opt in "${opts[@]}"; do
+    case "${opt}" in
+      vers=*|nfsvers=*|v2|v3|v4|v4.*|minorversion=*|mountvers=*) return 1 ;;
+    esac
+  done
+}
+
+# the linux recipe, as patched, builds the kernel without NFSv2 and stops the build if
+# the option is still set after oldconfig
+no_nfsv2_kernel() {
+  local mk="${functions%/config/functions}/packages/linux/package.mk"
+  # shellcheck disable=SC2016 # the recipe's own text, not expanded here
+  grep -qxF '  ${PKG_BUILD}/scripts/config --disable CONFIG_NFS_V2' "${mk}" &&
+    grep -qxF '  if grep -q "^CONFIG_NFS_V2=" ${PKG_BUILD}/.config; then' "${mk}"
+}
+
+# the TERN_AUDIO_LANG drop-in of a case
+lang_dropin() { echo "$(units "$1")/tern-shell.service.d/tern-audio-lang.conf"; }
+# lang <case> <value>: the drop-in sets exactly that value, in [Service]
+lang() {
+  local f
+  f="$(lang_dropin "$1")"
+  [ -f "${f}" ] &&
+    [ "$(grep -v '^#' "${f}")" = \
+      "$(printf '[Service]\nEnvironment=TERN_AUDIO_LANG=%s' "$2")" ]
+}
+no_lang() { [ ! -e "$(units "$1")/tern-shell.service.d" ]; }
+
 # the automount is wanted by tern.target, a link to the unit next to it
 enabled() {
   local link
@@ -112,6 +150,9 @@ share() {
   check "${case} ${name}: Type" has_line "${m}" "Type=${type}"
   check "${case} ${name}: Options" has_line "${m}" "Options=${options}"
   check "${case} ${name}: read-only" read_only "${m}"
+  if [ "${type}" = "nfs" ]; then
+    check "${case} ${name}: NFS version negotiated" negotiated "${m}"
+  fi
   check "${case} ${name}: TimeoutSec" has_line "${m}" "TimeoutSec=10"
   check "${case} ${name}: no network-online wait" has_line "${m}" "DefaultDependencies=no"
   check "${case} ${name}: no start limit" has_line "${m}" "StartLimitIntervalSec=0"
@@ -126,9 +167,13 @@ share() {
 nfs_options="ro,nosuid,nodev,noexec,noatime,soft,timeo=50,retrans=1,nolock,retry=0"
 smb_options="ro,nosuid,nodev,noexec,noatime,soft,guest,nobrl,echo_interval=2"
 
+# never NFSv2: the kernel is built without it
+check "kernel: no NFSv2 client" no_nfsv2_kernel
+
 # unset or blank: nothing
 check "unset: post_install succeeds" generate none ""
 check "unset: no units" no_unit none
+check "unset: no TERN_AUDIO_LANG drop-in" no_lang none
 check "blank: post_install succeeds" generate blank "   "
 check "blank: no units" no_unit blank
 
@@ -173,6 +218,30 @@ check "long: generated" generate long "nfs://nas.example/srv/${long}"
 share long "storage-network-${long}" "${long}" "nas.example:/srv/${long}" nfs \
   "${nfs_options}"
 
+# TERN_AUDIO_LANG: a drop-in for tern-shell.service when set, nothing else changes
+for v in eng ger,eng any DE,en,fra; do
+  case="lang-${v//,/_}"
+  check "${case}: generated" generate "${case}" "" "${v}"
+  check "${case}: drop-in" lang "${case}" "${v}"
+  check "${case}: no share units" no_unit "${case}"
+done
+check "lang with a share: generated" generate lang-nfs "nfs://nas.example/srv" ger
+check "lang with a share: drop-in" lang lang-nfs ger
+share lang-nfs storage-network-srv srv "nas.example:/srv" nfs "${nfs_options}"
+# refused: the build stops, nothing is written, and the value isn't in the message
+n=0
+for bad in english ger,english e "ger;eng" "ger, eng" "ger," ",eng" "ger,,eng" "eng=x" \
+  "ger"$'\n'"ExecStart=/bin/sh" "ger eng" "de-DE" "$(printf 'eng,%.0s' {1..16})eng"; do
+  n=$((n + 1))
+  check "lang refused: case ${n}" eval \
+    "! generate langbad${n} nfs://nas.example/srv \"\${bad}\""
+  check "lang refused: case ${n} died" test -s "${scratch}/langbad${n}.died"
+  check "lang refused: case ${n} no drop-in" no_lang "langbad${n}"
+  check "lang refused: case ${n} no units" no_unit "langbad${n}"
+done
+check "lang refused: no value in the message" eval \
+  "! grep -q -e english -e ExecStart -e 'ger;' '${scratch}'/langbad*.died"
+
 # refused: the build stops, and no unit at all is written
 n=0
 for bad in "nfs://nas.example/srv,rw" "nfs://nas.example/srv rw" \
@@ -201,11 +270,16 @@ check "refused: no value in the message" eval \
 
 # systemd's own check of the generated units
 if command -v systemd-analyze >/dev/null; then
-  for case in nfs smb two spaces long; do
+  for case in nfs smb two spaces long lang-nfs; do
     mapfile -t files < <(generated "${case}")
     check "${case}: systemd-analyze verify" \
       eval '(cd "$(units "${case}")" && systemd-analyze verify "${files[@]/#/./}")'
   done
+  # tern-shell.service with the TERN_AUDIO_LANG drop-in: nothing to say but that the
+  # program isn't on this machine
+  check "lang-nfs: systemd-analyze verify tern-shell.service" eval \
+    '(cd "$(units lang-nfs)" && ! systemd-analyze verify ./tern-shell.service 2>&1 |
+      grep -v "Command /usr/bin/tern-shell is not executable")'
 fi
 
 echo "all ${ok} checks passed"
