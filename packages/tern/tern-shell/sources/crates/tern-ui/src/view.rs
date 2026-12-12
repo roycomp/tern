@@ -11,7 +11,7 @@ use tern_core::status::{PlayerState, PlayerStatus};
 
 use crate::app::{App, BUTTONS, Button, Loading, ROWS_VISIBLE, Screen};
 use crate::format;
-use crate::media::NO_SUCH_FOLDER;
+use crate::media::{NO_SHARES, NO_SUCH_FOLDER};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum View {
@@ -107,9 +107,11 @@ fn files_view(app: &App) -> FilesView {
     }
     let notice = match &level.loading {
         Loading::Pending => Some("Loading…".to_string()),
-        // a place whose folder isn't there (a share not mounted, a disk not plugged in)
+        // a place whose folder isn't there (no share set up, a disk not plugged in), or the
+        // shares' folder with no share in it
         Loading::Failed(reason)
-            if reason == NO_SUCH_FOLDER && app.roots.iter().any(|r| r.path == level.dir) =>
+            if reason == NO_SHARES
+                || (reason == NO_SUCH_FOLDER && app.roots.iter().any(|r| r.path == level.dir)) =>
         {
             Some("Not set up".to_string())
         }
@@ -342,18 +344,48 @@ mod tests {
                 .as_deref(),
             Some("Not set up")
         );
-        // the share's folder with nothing mounted on it (or an automount that failed)
+        // the shares' folder with no share in it
         press(&mut app, &mut player, Key::Back, now);
         let dir = press(&mut app, &mut player, Key::Select, now)
             .pop()
             .expect("listing");
         assert_eq!(dir, std::path::Path::new("/storage/network"));
-        app.listed(&dir, Err(crate::media::SHARE_NOT_MOUNTED.into()));
+        app.listed(&dir, Err(NO_SHARES.into()));
         assert_eq!(
             files(View::build(&app, &player.status(), now))
                 .notice
                 .as_deref(),
+            Some("Not set up")
+        );
+        // a share's folder with nothing mounted on it (or an automount that failed)
+        press(&mut app, &mut player, Key::Back, now);
+        let dir = press(&mut app, &mut player, Key::Select, now)
+            .pop()
+            .expect("listing");
+        app.listed(
+            &dir,
+            Ok(vec![Entry {
+                name: "films".into(),
+                is_dir: true,
+            }]),
+        );
+        let dir = press(&mut app, &mut player, Key::Select, now)
+            .pop()
+            .expect("listing");
+        assert_eq!(dir, std::path::Path::new("/storage/network/films"));
+        app.listed(&dir, Err(crate::media::SHARE_NOT_MOUNTED.into()));
+        let v = files(View::build(&app, &player.status(), now));
+        assert_eq!(v.title, "Network share › films");
+        assert_eq!(
+            v.notice.as_deref(),
             Some("Not available (the share isn't mounted)")
+        );
+        // Back: the list of shares again; entering the share again lists it again
+        press(&mut app, &mut player, Key::Back, now);
+        let again = press(&mut app, &mut player, Key::Select, now);
+        assert_eq!(
+            again,
+            vec![std::path::PathBuf::from("/storage/network/films")]
         );
     }
 

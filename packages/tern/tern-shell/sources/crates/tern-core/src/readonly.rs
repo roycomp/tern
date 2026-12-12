@@ -14,8 +14,16 @@
 //!   A [`MediaFile`] reads and seeks; it has no `Write`, and its descriptor can't write.
 //! - [`read_dir`], [`metadata`]: `opendir(3)` (`O_RDONLY | O_DIRECTORY | O_CLOEXEC`) and
 //!   `stat(2)`.
-//! - [`is_mount_point`]: whether a folder is a file system of its own (a share's root that
+//! - [`is_mount_point`]: whether a folder is a file system of its own (a share's folder that
 //!   isn't, is an empty local folder: the share isn't mounted).
+//!
+//! Automounts: every `stat` here is Rust's (`statx(2)` without `AT_NO_AUTOMOUNT`), which
+//! mounts an autofs mount point it lands on (the kernel's `statx_lookup_flags` sets
+//! `LOOKUP_AUTOMOUNT`, fs/stat.c; glibc's `stat` goes through `newfstatat`, which adds
+//! `AT_NO_AUTOMOUNT`, and doesn't). Listing a folder (`getdents`) touches none of the mount
+//! points in it; an entry's kind comes with it (`d_type`) where the file system gives one
+//! (ext4 does), and `DirEntry::file_type` `stat`s the entry where it doesn't
+//! (`DT_UNKNOWN`), which mounts.
 //!
 //! FFmpeg gets a [`MediaFile`]'s descriptor, never a path to open (tern-media's `ff.rs`).
 //! A test in this crate (`tests/no_writes.rs`) fails the build when the workspace's program
@@ -91,9 +99,11 @@ pub fn read_dir(dir: &Path) -> io::Result<ReadDir> {
     fs::read_dir(dir)
 }
 
-/// Whether `e` is `ENODEV`: what an automount that failed answers for a path through it.
-pub fn is_no_device(e: &io::Error) -> bool {
-    e.raw_os_error() == Some(libc::ENODEV)
+/// Whether `e` is what systemd's automount answers for a path through a mount point whose
+/// mount failed (`ENODEV`) or whose automount unit is stopping or gone (`EHOSTDOWN`):
+/// systemd's src/core/automount.c, passed on by the kernel's `AUTOFS_DEV_IOCTL_FAIL`.
+pub fn is_automount_failure(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::ENODEV | libc::EHOSTDOWN))
 }
 
 /// `stat(2)` of `path`, symbolic links followed.
@@ -103,9 +113,9 @@ pub fn metadata(path: &Path) -> io::Result<Metadata> {
 
 /// Whether the folder `dir` is a mount point: on another device than its parent, or the
 /// root. A bind mount of a folder of the same file system doesn't count (it shares the
-/// device), which is fine for a network share, always a device of its own. Neither `stat`
-/// (of `dir`, and of its parent by name, not through `dir/..`) triggers an automount, so
-/// ask after listing (which does) for an autofs mount point.
+/// device), which is fine for a network share, always a device of its own. The `stat` of
+/// `dir` mounts an autofs mount point (module comment), so ask only after listing `dir`,
+/// which mounts it anyway; the parent is taken by name, not through `dir/..`.
 pub fn is_mount_point(dir: &Path) -> io::Result<bool> {
     let here = fs::metadata(dir)?;
     let parent = match dir.parent() {
@@ -267,10 +277,18 @@ mod tests {
     }
 
     #[test]
-    fn a_device_node_is_refused_and_enodev_is_known() {
+    fn a_device_node_is_refused_and_automount_failures_are_known() {
         let e = MediaFile::open(Path::new("/dev/null")).expect_err("a device");
         assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
-        assert!(is_no_device(&io::Error::from_raw_os_error(libc::ENODEV)));
-        assert!(!is_no_device(&io::Error::from_raw_os_error(libc::ENOENT)));
+        for (errno, failed) in [
+            (libc::ENODEV, true),
+            (libc::EHOSTDOWN, true),
+            (libc::ENOENT, false),
+            (libc::EIO, false),
+            (libc::ETIMEDOUT, false),
+        ] {
+            let e = io::Error::from_raw_os_error(errno);
+            assert_eq!(is_automount_failure(&e), failed, "{e}");
+        }
     }
 }

@@ -471,6 +471,18 @@ impl App {
         vec![Command::Stop]
     }
 
+    /// Playback has to stop for a reason of the box's (the TV no longer takes the file's
+    /// mode): back to the list at the same entry, saying `why` there. Nothing when no file
+    /// plays.
+    pub fn stop_playback(&mut self, why: &str, now: Duration) -> Vec<Command> {
+        if self.screen != Screen::Playback {
+            return Vec::new();
+        }
+        let name = self.playing_name();
+        self.message = Some((format!("Stopped {name}: {why}"), now + MESSAGE_TIMEOUT));
+        self.leave_playback()
+    }
+
     /// The player's status and the time: the overlay and messages time out, and playback
     /// that ended or failed returns to the list.
     pub fn update(&mut self, status: &PlayerStatus, now: Duration) {
