@@ -1,8 +1,9 @@
 [Unit]
 Description=Sleep again after the restart that set up wake from the TV
 ConditionPathExists=/storage/.cache/tern-cec-wake/sleep-after-restart
-# not in the middle of the boot: after what tern-shell itself waits for, and before it
-After=graphical.target
+# after what tern-shell itself waits for, and before it; not after the network or
+# graphical.target, which tern-shell would then wait for too, even when this doesn't run
+After=systemd-udev-settle.service sound.target
 Before=tern-shell.service
 
 [Service]

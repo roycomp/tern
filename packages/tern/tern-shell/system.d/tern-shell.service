@@ -1,16 +1,19 @@
 [Unit]
 Description=Tern shell
 # After the devices it uses have come up: the DRM card, the HDMI sound cards, the CEC adapters
-# and the HEVC decoder (a module, loaded as udev processes the boot's devices). It doesn't wait
-# for the network.
+# and the HEVC decoder (a module, loaded as udev processes the boot's devices). Not after the
+# network, Samba or graphical.target: nothing it needs is there.
 Wants=systemd-udev-settle.service
-After=systemd-udev-settle.service sound.target graphical.target
+After=systemd-udev-settle.service sound.target
+# A crash restarts it, but a sixth start within 5 minutes is refused: the unit stays failed
+# (systemctl status tern-shell), the box stays up with SSH, and no core dump piles on another.
+# Start it again with: systemctl reset-failed tern-shell; systemctl start tern-shell
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 # as root, like Kodi: it is DRM master and opens the sound, CEC and input devices
 ExecStart=/usr/bin/tern-shell
-StandardError=journal
-# a crash restarts it; five crashes within 10 s leave it stopped (systemctl status shows it)
 Restart=on-failure
 RestartSec=2
 
