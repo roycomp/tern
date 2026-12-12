@@ -57,8 +57,8 @@ test" became milestone 0.
   stayed at 4k". It hands the upscaling of 720p and 1080p files to the TV.
   `TERN_MATCH_RESOLUTION=0` gives the earlier behaviour if the user meant otherwise.
 - **Default audio language:** the program has none (the best format decides); a build can
-  set one with `TERN_AUDIO_LANG` in its options, as the user's does. Whether Tern should
-  ship a default, or take it from a language setting of its UI, waits for the settings UI.
+  set a starting value (`TERN_AUDIO_LANG` in its options), and the settings page changes
+  it. Whether it should follow a language setting of the UI waits for the real UI.
 - **Sleep with the TV (off for now, the user 2026-12-12):** nothing on this branch
   suspends the Pi when the TV goes off: that was Kodi's doing on `master`, and `tern-shell`
   only pauses. The user wants the box awake with the TV off so it stays reachable. Don't
@@ -80,10 +80,10 @@ test" became milestone 0.
 - **`CAP_SYS_ADMIN`:** dropping it from `tern-shell.service` would mean the program could
   not remount anything, a further layer under the read-only rule. It needs a test on the Pi
   first, because of the rules for becoming DRM master.
-- **UI mode:** the program starts in the TV's preferred 3840x2160@60 (594 MHz of the TV's
-  600 MHz limit), which leaves no room for 10- or 12-bit RGB at 50 or 60 Hz. The player
-  switches mode per file; check `output_bpc` and the output format during HDR playback at
-  24 and at 60 Hz, then decide whether the UI should idle in 1080p or 4K.
+- **UI mode:** with Auto the UI idles in the TV's preferred mode (seen: 3840x2160@60, 594
+  of the TV's 600 MHz, no room for 10- or 12-bit RGB at 50 or 60 Hz); the settings page can
+  pick another. Whether Auto should prefer 1080p waits for a look at `output_bpc` and the
+  output format during HDR playback at 24 and at 60 Hz.
 - **FFmpeg's container formats:** `format_whitelist` is not set. Setting it narrows what a
   crafted file can reach but drops the containers left out.
 - **Stray share folders:** a share taken out of `TERN_MEDIA_MOUNT` leaves its empty folder

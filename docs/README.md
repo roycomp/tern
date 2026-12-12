@@ -92,8 +92,12 @@ or FFmpeg solved something, the main session asks `reference-reader` and passes 
   Dolby passthrough up to TrueHD Atmos, CEC on HDMI0, a barebones UI), is code-complete and
   in a checked image. On the Pi (2026-12-12) the program boots, draws its UI and takes the
   TV's remote, and plays: hardware HEVC at an exact 23.976 Hz, HDR10, E-AC-3 and TrueHD
-  Atmos passed through (journal, "First playback on the Pi" and "Second playback"). The
-  entries below are the Kodi-based work, which continues only on `master`.
+  Atmos passed through (journal, "First playback on the Pi" and "Second playback").
+  Settings are kept on the box, detected from the TV and sound system by default, and
+  changed on a settings screen ([ADR-0010](decisions/0010-settings-store-and-auto.md)).
+  Next: the playback gaps (decoded audio, software video codecs, subtitles), then a core
+  and a UI apart (requests, 2026-12-12). The entries below are the Kodi-based work, which
+  continues only on `master`.
 - **Phase 0** (2026-12-07 to 2026-12-08): baseline taken, LibreELEC surveyed, Kodi fork arranged
   and wired into the build ([ADR-0001](decisions/0001-kodi-source.md)).
 - **Identity and settings** (2026-12-08): Tern distro, splash, hostname `tern`, update

@@ -21,8 +21,9 @@ A Cargo workspace in `packages/tern/tern-shell/` (exact path and build route:
 `hdr` (metadata blobs), `sync` (frame scheduling against a clock trait), `iec61937` (framing
 checks, ELD parsing), `audio` (the audio stream's choice), `language` (ISO 639 codes),
 `chapters` (chapter steps), `tag` (a file's text, bounded and cleaned), `status` (below) are
-`media-dev`'s; `key` and `event` (below) are `shell-dev`'s; `readonly` (the only way to open
-media or list a media folder: "Read-only media" below) is shared.
+`media-dev`'s; `key` and `event` (below), `prefs` and `store` ("Settings" below) are
+`shell-dev`'s; `readonly` (the only way to open media or list a media folder: "Read-only
+media" below) is shared.
 A crate may depend on `tern-core` and on nothing of the other owner's, except that the
 binary depends on all.
 
@@ -76,8 +77,13 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   position a seek reaches, a second before the end, stays), `tag` (a stream's language and
   title and a chapter's title as read from the file: control characters out, at most 200
   characters), `settings` (below), `status`.
-- The audio stream (`tern_core::audio::choose_audio`): only a stream the sink can take (codec in
-  `TERN_PASSTHROUGH`, an IEC 61937 rate the Pi's HDMI has, listed in the ELD) is ever chosen.
+- The audio stream (`tern_core::audio::choose_audio`): only a stream the sink can take (its
+  passthrough on in the settings or `TERN_PASSTHROUGH`, an IEC 61937 rate the Pi's HDMI has,
+  listed in the ELD, at a rate and channel count the kernel's HDMI audio driver opens for
+  that ELD: `Eld::kernel_takes`, pcm_drm_eld.c's rule) is ever chosen. Tern doesn't decode
+  audio, so a file with no such stream plays its video silent: the overlay's audio line and
+  the journal say "no sound: <each stream and why>". The ELD wins over the settings: a
+  format switched on that the ELD doesn't list is not sent (`TERN_ELD_CHECK=0` overrides).
   Main tracks before commentary, audio description and tracks for the hearing or visually
   impaired (dispositions; a title with "commentary", "audio description" or "descriptive"),
   which play only when nothing else can; then the earliest language of `TERN_AUDIO_LANG` (none
@@ -93,7 +99,25 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   often, so its 3x beats the UI size's 2x); with no mode of that size at the rate, the old
   order: the UI size at the exact rate, then multiples, then other sizes. The planes follow
   the mode at each modeset (`fit_rect`: the video letterboxed, the 1080p UI buffer scaled),
-  and the file's end puts the UI mode back.
+  and the file's end puts the UI mode back. Modes the Pi can't drive are not in the list
+  (vc4 prunes them: pixel clock over 600 MHz, HDMI 2.0 rates without the firmware's core
+  clock, 4096x2160 at 50 Hz and up below a 600 MHz core clock; doublescan); interlaced and
+  3D modes (and modes of an unknown refresh) are never chosen, and a timing listed twice
+  (16:9 and 64:27 picture aspect) is taken in its 16:9 form. With the refresh rate not
+  adjusted (`mode_switch` off), resolution matching still applies at the screen's rate
+  (`choose_size_only`: the content's size at the UI mode's refresh, if the TV has it); with
+  both off, the UI mode. A filter (`ModePolicy::excluded`) that leaves no suitable mode
+  gives the UI mode, never a failure.
+- The UI mode (`Display::set_ui_mode`, `tern_core::mode::ui_mode_for`): the settings'
+  Resolution and Refresh rate while the Video group's Auto is off (`Settings::ui_mode`,
+  taken at open; `Command::UiMode` at each change, through the screen thread), else the
+  TV's preferred mode. Taken at the take-over, at every new sink (hot-plug or look), at once
+  when it changes and no file plays (one SDR modeset, the UI plane refitted), and at a
+  file's end. A mode the connected TV doesn't list gives its preferred mode; a switch the
+  kernel refuses keeps the mode on screen (at a hot-plug or a file's end: the preferred
+  mode) and isn't tried again until the choice or the TV changes. What became of it
+  (`UiModeOutcome`) goes back to the settings page (`Note::UiMode`), where the Resolution
+  and Refresh rate rows say it; the stored choice is never changed by it.
 - `tern-display`: `device` (the `Device` trait, topology and frame types), `display` (the
   `Display`: one commit path for both planes, modesets, the decoder buffers' framebuffers
   (`ImportedFrames`, one per dma-buf, keyed by inode), the UI surface; every request with
@@ -195,11 +219,13 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   and 75 % on HLG; a public-domain 8×18 bitmap font at ×2 for 1080p, ×4 for 2160p).
   `media::Lister` lists folders on a thread each, with a 10 s deadline ("Not available"
   after it), at most 4 at once. Tested without a display: navigation as a state machine,
-  formatting, both pages at 1080p and 2160p against small reference images
-  (`examples/render_screens.rs` writes them as PNG to `.work/tern-ui/`).
+  formatting, every page at 1080p and 2160p against small reference images
+  (`examples/render_screens.rs` writes them as PNG to `.work/tern-ui/`). The third page,
+  Settings (`tern_ui::settings`), is below.
 - The binary's normal mode (`tern-shell` with no argument): `shell` (the main loop),
-  `screen` (the screen thread), `wake` (the loop's wake-up pipe), `panic_guard`; `signals`
-  is the binary's binding module (signalfd, sigtimedwait).
+  `screen` (the screen thread), `wake` (the loop's wake-up pipe), `persist` (the settings
+  store's writer thread), `panic_guard`; `signals` is the binary's binding module
+  (signalfd, sigtimedwait).
 
 ## The normal mode
 
@@ -228,7 +254,7 @@ display (its lock is held through the player's modesets). A still list wakes not
 | Thread | Does | Waits on |
 |---|---|---|
 | main | the loop above; CEC answers (in `Input`) | poll: input, signalfd, hot-plug, wake pipe, deadline |
-| `screen` | opens the display (retries: 1, 2, 3, 5, 10, then every 30 s; at once on a key, the TV coming on or a hot-plug, at most once a second), makes the player, then draws: `ui_transfer`, `ui_surface` (none free: again in 20 ms), draw into a `Shadow`, copy, `submit_ui`; an empty view is `hide_ui`; on a hot-plug for its connector, `Display::hotplug` (a file whose mode is gone goes to the loop as `Note::Display`, which stops it with "Stopped <name>: the TV no longer takes its mode"); while the connector has no EDID and no file plays, `Display::recheck` every `TERN_EDID_RECHECK_MS` | a mailbox holding only the latest view (and redraw, retry, hot-plugs, quit), or the next look |
+| `screen` | opens the display (retries: 1, 2, 3, 5, 10, then every 30 s; at once on a key, the TV coming on or a hot-plug, at most once a second), makes the player, then draws: `ui_transfer`, `ui_surface` (none free: again in 20 ms), draw into a `Shadow`, copy, `submit_ui`; an empty view is `hide_ui`; on a hot-plug for its connector, `Display::hotplug` (a file whose mode is gone goes to the loop as `Note::Display`, which stops it with "Stopped <name>: the TV no longer takes its mode"); while the connector has no EDID and no file plays, `Display::recheck` every `TERN_EDID_RECHECK_MS`; the settings' UI mode to `Display::set_ui_mode` (kept until the display opens), and `Note::UiMode` when its outcome changes | a mailbox holding only the latest view (and redraw, retry, hot-plugs, the UI mode, quit), or the next look |
 | `player-events` | forwards each `PlayerEvent` as news plus a wake-up; ends with the player | the player's `mpsc` channel |
 | `tern-ui-lister` (one per listing) | `list_dir` (`d_type`; a `stat` for links and kinds the file system doesn't give; in the shares folder no kind is asked at all) | the file system |
 | player threads | as below | |
@@ -285,10 +311,96 @@ Teardown: stop flag, queues closed and frames released, threads joined (present,
 decode, demux), then the screen back to the UI mode in SDR (the PCM is closed before that
 modeset).
 
+## Settings
+
+A person's settings are kept on the box and changed on the Settings page; the environment's
+`TERN_*` variables (the table below) stay as test overrides (ADR-0010). Layers, lowest
+first (`tern_core::prefs::Prefs`):
+
+1. Tern's defaults (`Settings::default()`) and what the TV and the sound system say
+   (below).
+2. The image's defaults, `/usr/share/tern-shell/defaults.conf`, read-only, optional; a
+   build fills it from its options (`player.audio_language` from `TERN_AUDIO_LANG`;
+   docs/workflows/build.md, "Personal images"), else the image has none.
+3. The user's store, `/storage/.config/tern-shell/settings.conf` (`tern_core::store`): the
+   box's own card, a fixed path, never under `/storage/network`.
+4. A `TERN_*` variable that is set and valid: it wins, and the page shows the setting as
+   "Fixed by configuration: <variable>", not changeable.
+
+The store and the image's file are `key=value` text, one a line, `#` comments; unknown keys and
+comments are kept, bad lines (not `key=value`, not UTF-8, a key or value out of bounds) are
+skipped with one warning (a count and the first line's number, never its text); only a regular
+file is read, never through a symbolic link, and one over 256 KiB reads as empty; the last of a
+repeated key wins. The program writes the store only through `store::save` (a `<name>.tmp`
+beside it, `fsync`, `rename`, the directory `fsync`). It refuses any path under
+`/storage/network`, a directory whose real path is not the expected one, and a store or
+temporary file that is a symbolic link (the temporary file is created with `O_EXCL|O_NOFOLLOW`).
+The existing part of the directory is checked before anything is created, and every write goes
+through that one opened directory, so swapping it afterwards changes nothing. The main loop
+hands the text to `persist::Saver`, a thread with a one-deep, latest-wins slot, written out
+before the program ends. A write that fails is logged; the setting holds until the program
+stops.
+
+Auto groups (the user's design): Video and Audio each have an **Auto** switch, on by default.
+
+| Group | Member | Auto value | Feeds |
+|---|---|---|---|
+| Video | Resolution, Refresh rate | the TV's preferred mode | `Prefs::ui_mode()`, `Settings::ui_mode`: the display's UI mode, at once |
+| Video | Allowed modes, one switch per progressive resolution@rate the TV lists | all on | `Settings::modes_off`, `ModePolicy::excluded` |
+| Video | HDR10 (PQ), HLG output | on exactly when the EDID lists the EOTF | `Settings::hdr10_output`, `hlg_output` (off: SDR for that video) |
+| Video | Adjust refresh rate to the video | on | `Settings::mode_switch` |
+| Video | Match resolution to the video | on | `Settings::match_resolution` (with the refresh rate not adjusted: at the screen's rate) |
+| Audio | Passthrough | on when the sink takes any of the formats below | `Settings::passthrough` empty when off |
+| Audio | Dolby Digital, Dolby Digital Plus, Dolby TrueHD, DTS, DTS-HD | on exactly for the formats the sink's Short Audio Descriptors list | `Settings::passthrough` |
+| Audio | Channels | the sink's most channels (information only) | |
+
+The audio formats are read from the EDID's Short Audio Descriptors, the first 15, the ones the
+kernel copies into the ELD (drm_edid.c, `drm_edid_to_eld`), so the shell needs no ALSA call; the
+player still checks the ELD itself at each file (`TERN_ELD_CHECK`), and the ELD wins: the
+settings can only narrow what it lists. The two can differ when the detection is the cached one
+of another TV, Auto is off with a format switched on by hand, or the TV is in standby (ELD
+empty: the player then sends what the settings allow). A sound system behind the TV over ARC or
+eARC is not in either: both show the TV's EDID (an eARC TV rewrites it with the receiver's
+formats and pulses hot plug; plain ARC can't carry TrueHD anyway). While Auto is on, the members
+are shown greyed with the detected values, re-detected at every connection (the screen thread
+sends `Note::Sink` after the display opens and after every hot-plug or look that finds a TV).
+Turning Auto off copies the values shown into the store, where they are edited one by one;
+turning it on removes them (the next off copies afresh). The last detection is cached in the
+store (`cache.*` keys); with no TV, the page shows it marked "last detected from <TV> · no TV
+now". Not in a group but used: Delay after change of refresh rate (`TERN_SETTLE_MS`), Audio
+offset (`TERN_AUDIO_OFFSET_MS`), Preferred audio language (`TERN_AUDIO_LANG`; one of 36
+languages or Any, a list from the image's file shown as is), CEC device type
+(`TERN_CEC_DEVICE_TYPE`, used at the next start).
+
+When they apply: the player's settings at the next file. `PlayerControl::configure`
+(default: nothing) takes the effective `Settings`; `tern_ui::App` gives them before an
+`Open` when they changed, and again to a player that replaces the stand-in; `tern-media`'s
+control thread keeps them for the next `open`. The UI mode (Resolution, Refresh rate)
+applies at once: `Prefs::ui_mode()` (none while Auto is on) goes to the display through
+`Command::UiMode` and the screen thread; the display's answer (`Note::UiMode`) comes back to
+`Prefs::ui_mode_applied`, and the rows' line says when the TV doesn't offer the mode or the
+switch failed (media-dev's crates, "The UI mode").
+
+The page (`tern_ui::settings`, from the top list's last row, "Settings"): sections, then
+categories, then one view per category, as Kodi's and LibreELEC's settings had them (the
+catalogue `tern-core/data/settings-catalogue.txt`: 430 rows, labels and places only, the
+user's exception to ADR-0008's rule on Kodi's concepts). A view lists Tern's settings under
+"Active", then the catalogue's other rows under "Inactive" (dimmed, their old default, not
+changeable); a row Tern covers is shown once, among the active. Up and Down move, OK
+toggles a switch or opens a choice (or the allowed modes), Left and Right step a choice or a
+number, Back goes up a level and, at the top, back to the file list. A greyed row (Auto,
+fixed, information, inactive) can be focused; the line above the keys says why it can't be
+changed, or when a change applies.
+
 ## Settings for the Pi tests
 
 Read once at start from the environment (`tern_core::settings`); bad values are logged and
-the default kept. `tern-shell --probe` and `--play` log them all.
+the default kept. `tern-shell --probe` and `--play` log them all. A variable set here fixes
+the matching setting of the Settings page (above): `TERN_MODE_SWITCH`,
+`TERN_MATCH_RESOLUTION`, `TERN_SETTLE_MS`, `TERN_HDR` (both HDR10 and HLG),
+`TERN_PASSTHROUGH` (passthrough and the five formats), `TERN_AUDIO_OFFSET_MS`,
+`TERN_AUDIO_LANG`, `TERN_CEC_DEVICE_TYPE`; the others are test knobs with no place on the
+page.
 
 | Variable | Default | What it changes |
 |---|---|---|
@@ -316,7 +428,7 @@ the default kept. `tern-shell --probe` and `--play` log them all.
 | `TERN_ALSA_CARD` | `vc4hdmi0` | the card the ELD is read from |
 | `TERN_AUDIO_BUFFER_MS` / `TERN_AUDIO_PERIODS` | `160` / `4` | the PCM buffer |
 | `TERN_PASSTHROUGH` | `ac3,eac3,truehd` | codecs passed through (`dts`, `dtshd` also known) |
-| `TERN_AUDIO_LANG` | `any` | audio languages wanted, earliest first, comma-separated: ISO 639-2 (`ger` or `deu`) or 639-1 (`de`), any case; empty or `any`: no preference (the best format wins). The program assumes no language; a box's own `tern-shell.conf` sets one, or a build presets one with the build option of the same name (docs/workflows/build.md, "Personal images"), which `tern-shell.conf` still overrides |
+| `TERN_AUDIO_LANG` | `any` | audio languages wanted, earliest first, comma-separated: ISO 639-2 (`ger` or `deu`) or 639-1 (`de`), any case; empty or `any`: no preference (the best format wins). The program assumes no language; a build presets one with the build option of the same name, as the image's default `player.audio_language` (docs/workflows/build.md, "Personal images"), which the Settings page changes; set here (a box's own `tern-shell.conf`), it fixes the setting |
 | `TERN_ELD_CHECK` | `1` | `0` sends a codec the ELD doesn't list |
 | `TERN_AUDIO_PAUSE` | `auto` | `drop` always drops on pause instead of `snd_pcm_pause` |
 | `TERN_AUDIO_OFFSET_MS` | `0` | positive shows the video later (a receiver's audio delay) |
@@ -370,11 +482,13 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
   the kernel has no NFSv2 client (docs/workflows/build.md, "Test media"). Nothing in the
   program asks for a version.
 - The guard: `crates/tern-core/tests/no_writes.rs` scans the program's sources (comments,
-  strings and test code left out) for file-system writes and fails `cargo test` on any not
-  on its allow-list, exactly: the DRM, evdev and CEC device nodes (read-write by necessity),
-  the read-only opener, the examples' PNG writer (`tern-ui` `snapshot::write_png`) and the
-  shim's two FFmpeg I/O contexts. A new writer that can't reach a share goes on the list
-  with its reason; its limits are in the file's top comment.
+  strings and test code left out) for file-system writes and fails `cargo test` on any not on
+  its allow-list, exactly: the DRM, evdev and CEC device nodes (read-write by necessity), the
+  read-only opener, the examples' PNG writer (`tern-ui` `snapshot::write_png`), the shim's two
+  FFmpeg I/O contexts, and the settings store (`tern-core` `store.rs`, one entry per call: its
+  directory, its temporary file, the rename; a fixed path on the box's card that refuses
+  `/storage/network` and follows no symbolic link). A new writer that can't reach a share goes
+  on the list with its reason; its limits are in the file's top comment.
 
 ## Rules
 

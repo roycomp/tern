@@ -24,5 +24,6 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | Network shares: NFS never below v3 (kernel without NFSv2) | `journal.md:381` 2026-12-12 — First playback on the Pi; audio by language, chapters, resolution match | [considerations.md](considerations.md) | `docs/logs/2026-12-12-nfs-min-version.md` |
 | Sleep with the TV on the no-Kodi branch: off, the Pi stays awake | `journal.md:462` 2026-12-12 — The Pi stays awake with the TV off | [considerations.md](considerations.md)<br>[ADR-0007](decisions/0007-sleep-with-the-tv.md) | — |
 | CEC device type: Playback (was Recording), deck messages, the wake address | `journal.md:475` 2026-12-12 — CEC: a Playback device | [architecture.md](tern-shell/architecture.md)<br>[considerations.md](considerations.md) | `docs/logs/2026-12-12-cec-playback-type.md` |
+| Settings: store, layers, Auto groups from EDID, the settings screen, the Kodi and LibreELEC inventory | `journal.md:548` 2026-12-12 — Settings: a store, Auto from the TV, a settings screen | [ADR-0010](decisions/0010-settings-store-and-auto.md)<br>[architecture.md](tern-shell/architecture.md) | `docs/logs/2026-12-12-settings-shell-dev.md`<br>`docs/logs/2026-12-12-settings-inventory.md` |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.

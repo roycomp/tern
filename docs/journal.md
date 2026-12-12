@@ -545,3 +545,47 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Logs:** `docs/logs/2026-12-12-pi-second-playback.md`.
 - **Commits:** "docs: second playback on the Pi".
 
+## 2026-12-12 — Settings: a store, Auto from the TV, a settings screen
+
+- **Asked (the user):** can the Pi read the TV's modes itself (Kodi's whitelist was set by
+  hand)? Then settings default to Auto for video and audio; with Auto on every value is
+  visible but greyed out, with Auto off the values stay and become editable. And a
+  settings entry on the home screen showing everything Kodi and LibreELEC had, active
+  settings above inactive ones.
+- **Answer:** yes; the program already read the TV's modes, its HDR support (EDID) and the
+  audio formats on each connection. The settings are built on that
+  ([ADR-0010](decisions/0010-settings-store-and-auto.md)).
+- **Layers:** built-in and detected values; an image defaults file
+  (`/usr/share/tern-shell/defaults.conf`); the user's store on the box
+  (`/storage/.config/tern-shell/settings.conf`, written atomically, never under
+  `/storage/network`); `TERN_*` variables as test overrides, shown as fixed.
+- **Auto groups:** video (the UI's mode, one switch per mode the TV offers and the Pi can
+  drive, HDR10 and HLG, adjust the refresh rate, match the resolution) and audio
+  (passthrough, one switch each for Dolby Digital, Dolby Digital Plus, TrueHD, DTS and
+  DTS-HD, the channel count). Auto re-detects at every connection; turning it off copies
+  the detected values into the store as editable ones. Values apply from the next file;
+  a chosen UI mode applies at once and falls back to the TV's own if refused.
+- **The screen:** Settings on the home list, then sections and categories as Kodi and
+  LibreELEC had them (430 rows imported from an inventory, by the user's explicit
+  exception to the no-Kodi-concepts rule: labels and structure only). 20 settings are
+  active, the rest are listed as inactive. PVR, games and controllers stay out, as on
+  `master`.
+- **Found while wiring (media-dev):** match-resolution needed adjust-refresh-rate on (now
+  independent); the passthrough check used the format alone, not the rates and channels
+  the kernel's ELD rule allows (fixed); detection read more audio descriptors than the
+  ELD holds (fixed). With passthrough off a track is not playable until the decoded-audio
+  path exists: another track is preferred, else the video plays with "no sound" shown.
+- **The build's audio language** is now a line in the image defaults file, so it is a
+  starting value the screen can change, not an override.
+- **Checks:** fmt, clippy for host and target, 360 tests, the release build; the package
+  test's 296 checks; pkgcheck clean.
+- **To check on the Pi:** the detected values against the TV and sound system, Auto off
+  and one edit, a UI mode change, the store surviving a reboot; with the TV in standby
+  the audio formats are unknown, so a file started then plays silent.
+- **Logs:** `docs/logs/2026-12-12-settings-shell-dev.md`,
+  `docs/logs/2026-12-12-settings-inventory.md`, `docs/logs/2026-12-12-review-settings.md`.
+- **Commits:** "tern-shell: keep settings on the box, detect them from the TV, add a
+  settings screen", "tern-shell: bake the build's audio language into the image defaults
+  file", "docs: settings store, Auto groups and the settings screen", "docs: record the
+  request for the playback gaps and the core/UI split".
+
