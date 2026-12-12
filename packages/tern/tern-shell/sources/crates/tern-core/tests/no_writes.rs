@@ -37,6 +37,59 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         1,
         "the read-only media opener (O_RDONLY: no write mode)",
     ),
+    // the settings store: one module; its path is a constant on the box's own card, and
+    // store::save refuses anything under /storage/network, by the path's text and by its
+    // directory's real path, works inside the directory it checked and holds open, and
+    // follows no symbolic link (store.rs's top comment)
+    (
+        "tern-core/src/store.rs",
+        "File::options",
+        2,
+        "store::load (read-only, O_NOFOLLOW, a regular file only) and open_dir (read-only, \
+         O_DIRECTORY | O_NOFOLLOW: the directory save holds)",
+    ),
+    (
+        "tern-core/src/store.rs",
+        "create_dir",
+        1,
+        "store::save: a missing directory of the store's, inside the one held",
+    ),
+    (
+        "tern-core/src/store.rs",
+        "remove_file",
+        1,
+        "store::save: a leftover temporary file (a link itself, never its target)",
+    ),
+    (
+        "tern-core/src/store.rs",
+        "OpenOptions",
+        1,
+        "store::save: the temporary file beside the store, O_EXCL | O_NOFOLLOW",
+    ),
+    (
+        "tern-core/src/store.rs",
+        ".write(true)",
+        1,
+        "store::save: the temporary file, as above",
+    ),
+    (
+        "tern-core/src/store.rs",
+        "create_new",
+        1,
+        "store::save: the temporary file only where nothing is (O_CREAT | O_EXCL)",
+    ),
+    (
+        "tern-core/src/store.rs",
+        ".create_new(true)",
+        1,
+        "store::save: the same call, as a mode",
+    ),
+    (
+        "tern-core/src/store.rs",
+        "fs::rename",
+        1,
+        "store::save: the temporary file over the store (atomic)",
+    ),
     (
         "tern-display/src/drm.rs",
         "OpenOptions",

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The barebones UI's model and update: two screens, the file list and playback, and their
-//! focus. Keys and the player's status go in; commands (for the player, and directory
+//! The barebones UI's model and update: three screens, the file list, playback and the
+//! settings (their model is [`crate::settings`]), and their focus. Keys and the player's status go in; commands (for the player, and directory
 //! listings) come out. No pixels, no devices, no clock of its own (the caller passes `now`),
 //! so all of it is tested without a buffer.
 //!
 //! Keys, remote first (docs/ui/design.md, "Playback", the keymap Tern had on `master`):
 //! - File list: Up and Down move (Page and Channel keys by a page), OK or Right opens a folder
-//!   or plays a file, Back or Left goes up a folder, up to the three places.
+//!   or plays a file, Back or Left goes up a folder, up to the three places; below them,
+//!   "Settings" opens the settings, whose Back at the top returns here.
 //! - Playback with the overlay closed: OK pauses or resumes and opens the overlay, Back stops
 //!   and returns to the list, Left and Right seek 10 s, Up goes to the next chapter and Down
 //!   to the start of this one (or the one before, in its first 5 s), 60 s each way in a file
@@ -27,9 +28,17 @@ use std::time::Duration;
 use tern_core::chapters::ChapterStep;
 use tern_core::event::Event;
 use tern_core::key::{Key, KeyState};
+use tern_core::mode::{ModeKey, UiModeOutcome};
+use tern_core::prefs::catalogue::Catalogue;
+use tern_core::prefs::{Detected, Prefs};
+use tern_core::settings::Settings;
 use tern_core::status::{PlayerState, PlayerStatus};
 
 use crate::media::{Entry, Listing, Root};
+use crate::settings::Nav;
+
+/// The top list's last row, below the places.
+pub const SETTINGS_LABEL: &str = "Settings";
 
 /// Rows the file list shows at once (at 1080p, 56 px each).
 pub const ROWS_VISIBLE: usize = 14;
@@ -65,12 +74,20 @@ pub enum Command {
     Stop,
     /// List this directory and hand the result to [`App::listed`].
     List(PathBuf),
+    /// The settings for the next file (given to the player before its `Open`).
+    Configure(Box<Settings>),
+    /// The settings store changed: write this text to it (the caller's writer does).
+    SaveSettings(String),
+    /// The UI mode the settings ask for changed (none: the TV's preferred): the display
+    /// takes it at once (the caller hands it to the screen's thread).
+    UiMode(Option<ModeKey>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Files,
     Playback,
+    Settings,
 }
 
 /// The overlay's buttons, left to right.
@@ -137,10 +154,23 @@ pub struct App {
     /// The status the overlay shows, and when it was taken.
     sampled: Option<(PlayerStatus, Duration)>,
     resample: bool,
+    /// The settings and the settings screen's place.
+    pub(crate) prefs: Prefs,
+    pub(crate) settings: Nav,
+    /// The settings the player was last given (it was made with the first).
+    configured: Settings,
+    /// The UI mode last asked of the display (at start, the settings' as loaded).
+    ui_mode_given: Option<ModeKey>,
 }
 
 impl App {
+    /// With the built-in settings and nothing detected (tests, the demo).
     pub fn new(roots: Vec<Root>) -> App {
+        App::with_prefs(roots, Prefs::defaults())
+    }
+
+    /// With the settings as loaded; the player is made with `prefs.settings()`.
+    pub fn with_prefs(roots: Vec<Root>, prefs: Prefs) -> App {
         App {
             screen: Screen::Files,
             roots,
@@ -157,7 +187,62 @@ impl App {
             last_state: PlayerState::Idle,
             sampled: None,
             resample: false,
+            configured: prefs.settings(),
+            ui_mode_given: prefs.ui_mode(),
+            prefs,
+            settings: Nav::new(),
         }
+    }
+
+    pub fn prefs(&self) -> &Prefs {
+        &self.prefs
+    }
+
+    /// A TV was found (at each connection): the Auto groups follow it. A save when the
+    /// store's cache of it changed.
+    pub fn sink_detected(&mut self, d: Detected) -> Vec<Command> {
+        let mut commands = if self.prefs.sink_detected(d) {
+            vec![Command::SaveSettings(self.prefs.store_text())]
+        } else {
+            Vec::new()
+        };
+        commands.extend(self.ui_mode_changed());
+        commands
+    }
+
+    /// The UI mode as the settings ask for it now, for the display at start.
+    pub fn ui_mode(&self) -> Option<ModeKey> {
+        self.ui_mode_given
+    }
+
+    /// The display's answer about the UI mode: the settings screen shows it.
+    pub fn ui_mode_applied(&mut self, outcome: UiModeOutcome) {
+        self.prefs.ui_mode_applied(outcome);
+    }
+
+    /// A [`Command::UiMode`] when the settings' UI mode differs from the one last given.
+    fn ui_mode_changed(&mut self) -> Option<Command> {
+        let now = self.prefs.ui_mode();
+        (now != self.ui_mode_given).then(|| {
+            self.ui_mode_given = now;
+            Command::UiMode(now)
+        })
+    }
+
+    /// The TV went: the settings show the last detection as such.
+    pub fn sink_lost(&mut self) {
+        self.prefs.sink_lost();
+    }
+
+    /// The settings for a new player (it replaced the stand-in): the current ones.
+    pub fn reconfigure(&mut self) -> Vec<Command> {
+        self.configured = self.prefs.settings();
+        vec![Command::Configure(Box::new(self.configured.clone()))]
+    }
+
+    /// The top list's rows: the places, then the settings.
+    pub(crate) fn top_rows(&self) -> usize {
+        self.roots.len() + 1
     }
 
     pub fn screen(&self) -> Screen {
@@ -230,6 +315,7 @@ impl App {
         match self.screen {
             Screen::Files => self.files_key(key, state, status, now),
             Screen::Playback => self.playback_key(key, state, status, now),
+            Screen::Settings => self.settings_key(key),
         }
     }
 
@@ -261,10 +347,29 @@ impl App {
         Vec::new()
     }
 
+    // --- the settings ---
+
+    fn settings_key(&mut self, key: Key) -> Vec<Command> {
+        let outcome = self
+            .settings
+            .key(key, &mut self.prefs, Catalogue::builtin());
+        if outcome.leave {
+            self.screen = Screen::Files;
+            self.settings = Nav::new();
+        }
+        let mut commands = if outcome.save {
+            vec![Command::SaveSettings(self.prefs.store_text())]
+        } else {
+            Vec::new()
+        };
+        commands.extend(self.ui_mode_changed());
+        commands
+    }
+
     fn move_focus(&mut self, by: isize) {
         let (count, focus) = match self.levels.last() {
             Some(level) => (level.entries.len(), level.focus),
-            None => (self.roots.len(), self.root_focus),
+            None => (self.top_rows(), self.root_focus),
         };
         if count == 0 {
             return;
@@ -288,6 +393,10 @@ impl App {
     ) -> Vec<Command> {
         let Some(level) = self.levels.last() else {
             let Some(root) = self.roots.get(self.root_focus) else {
+                if self.root_focus == self.roots.len() {
+                    self.screen = Screen::Settings;
+                    self.settings = Nav::new();
+                }
                 return Vec::new();
             };
             let (dir, place) = (root.path.clone(), root.label.clone());
@@ -377,7 +486,15 @@ impl App {
         self.overlay_focus = 2;
         self.last_key = now;
         self.sampled = None;
-        vec![Command::Open(path), Command::Play]
+        let mut commands = Vec::new();
+        let settings = self.prefs.settings();
+        if settings != self.configured {
+            self.configured = settings.clone();
+            commands.push(Command::Configure(Box::new(settings)));
+        }
+        commands.push(Command::Open(path));
+        commands.push(Command::Play);
+        commands
     }
 
     fn playback_key(
@@ -784,14 +901,127 @@ mod tests {
     }
 
     #[test]
+    fn settings_open_from_the_top_list_and_back_returns_there() {
+        let mut rig = Rig::new();
+        for _ in 0..3 {
+            rig.key(Key::Down);
+        }
+        assert_eq!(rig.key(Key::Select), Vec::new());
+        assert_eq!(rig.app.screen(), Screen::Settings);
+        // into System › Audio, the Auto switch off: a save, and the next file gets them
+        rig.key(Key::Down);
+        rig.key(Key::Down);
+        rig.key(Key::Down);
+        rig.key(Key::Down); // System, the fifth section
+        rig.key(Key::Select);
+        rig.key(Key::Down); // Audio
+        rig.key(Key::Select);
+        let saved = rig.key(Key::Select); // Auto off
+        assert!(
+            matches!(saved.as_slice(), [Command::SaveSettings(t)] if t.contains("audio.auto=off"))
+        );
+        rig.key(Key::Down); // Passthrough
+        let saved = rig.key(Key::Select); // off
+        assert!(
+            matches!(saved.as_slice(), [Command::SaveSettings(t)] if t.contains("audio.passthrough=off"))
+        );
+        rig.key(Key::Back);
+        rig.key(Key::Back);
+        assert_eq!(rig.app.screen(), Screen::Settings);
+        rig.key(Key::Back);
+        assert_eq!(rig.app.screen(), Screen::Files);
+        assert_eq!(rig.focus(), 3, "on Settings again");
+        // a file: the new settings go to the player before it opens
+        rig.key(Key::Up);
+        rig.key(Key::Up);
+        rig.key(Key::Select);
+        rig.answer(Ok(entries(&[("clip.mkv", false)])));
+        let commands = rig.key(Key::Select);
+        assert!(
+            matches!(&commands[0], Command::Configure(s) if s.passthrough.is_empty()),
+            "{commands:?}"
+        );
+        assert!(matches!(&commands[1], Command::Open(_)));
+        assert!(
+            rig.player
+                .configured()
+                .is_some_and(|s| s.passthrough.is_empty())
+        );
+        // the same settings for the next file: not given again
+        rig.key(Key::Stop);
+        assert_eq!(rig.app.screen(), Screen::Files);
+        let again = rig.key(Key::Select);
+        assert!(
+            matches!(again.as_slice(), [Command::Open(_), Command::Play]),
+            "{again:?}"
+        );
+    }
+
+    /// The UI mode goes to the display when the settings' choice changes, and only then.
+    #[test]
+    fn the_ui_mode_is_given_when_the_choice_changes() {
+        use tern_core::mode::{ModeKey, UiModeOutcome};
+        let mut rig = Rig::new();
+        assert_eq!(rig.app.ui_mode(), None);
+        assert!(
+            rig.app
+                .sink_detected(crate::samples::sample_tv())
+                .iter()
+                .all(|c| !matches!(c, Command::UiMode(_))),
+            "Auto: no wish"
+        );
+        for _ in 0..3 {
+            rig.key(Key::Down);
+        }
+        rig.key(Key::Select); // Settings
+        for _ in 0..4 {
+            rig.key(Key::Down); // System
+        }
+        rig.key(Key::Select);
+        rig.key(Key::Select); // Display
+        let uhd = ModeKey::parse("3840x2160@60").expect("a key");
+        let off = rig.key(Key::Select); // the Video group's Auto off
+        assert!(
+            matches!(off.as_slice(), [Command::SaveSettings(_), Command::UiMode(Some(k))] if *k == uhd),
+            "{off:?}"
+        );
+        rig.key(Key::Down); // Resolution
+        let hd = ModeKey::parse("1920x1080@60").expect("a key");
+        let step = rig.key(Key::Right);
+        assert!(
+            matches!(step.as_slice(), [Command::SaveSettings(_), Command::UiMode(Some(k))] if *k == hd),
+            "{step:?}"
+        );
+        // the display's refusal changes nothing to give
+        rig.app.ui_mode_applied(UiModeOutcome::Refused {
+            wanted: hd,
+            kept: Some(uhd),
+        });
+        assert!(rig.key(Key::Down).is_empty());
+        // the same TV again: nothing new
+        assert!(
+            rig.app
+                .sink_detected(crate::samples::sample_tv())
+                .iter()
+                .all(|c| !matches!(c, Command::UiMode(_)))
+        );
+        assert_eq!(rig.app.ui_mode(), Some(hd));
+    }
+
+    #[test]
     fn moving_and_scrolling_a_long_list() {
         let mut rig = Rig::new();
         rig.key(Key::Up);
         assert_eq!(rig.focus(), 0, "stops at the top");
-        rig.key(Key::Down);
-        rig.key(Key::Down);
-        rig.key(Key::Down);
-        assert_eq!(rig.focus(), 2, "stops at the bottom (three places)");
+        for _ in 0..4 {
+            rig.key(Key::Down);
+        }
+        assert_eq!(
+            rig.focus(),
+            3,
+            "stops at the bottom (three places, then Settings)"
+        );
+        rig.key(Key::Up);
         rig.key(Key::Select);
         let many: Vec<(String, bool)> = (1..=40)
             .map(|i| (format!("Episode {i}.mkv"), false))

@@ -220,6 +220,8 @@ struct Options {
     cec: Option<u16>,
     /// How often the display looks for a TV while there is no EDID (zero: never).
     edid_recheck: Duration,
+    /// The settings store as it was saved before.
+    store: tern_core::store::Store,
 }
 
 impl Default for Options {
@@ -232,6 +234,7 @@ impl Default for Options {
             hotplug: None,
             cec: None,
             edid_recheck: Duration::ZERO,
+            store: tern_core::store::Store::new(),
         }
     }
 }
@@ -243,6 +246,8 @@ struct Rig {
     hotplugs: Hotplugs,
     cec: Option<Arc<Mutex<FakeKernel>>>,
     decoders: Arc<AtomicU32>,
+    /// The settings store's texts, as the saver wrote them.
+    saved: Arc<Mutex<Vec<String>>>,
     now: Duration,
     /// Holds the dead share's listings until the rig goes.
     _share_gate: mpsc::Sender<()>,
@@ -255,6 +260,9 @@ impl Rig {
             edid_recheck: o.edid_recheck,
             ..Settings::default()
         };
+        let settings_for_prefs = settings.clone();
+        let saved = Arc::new(Mutex::new(Vec::<String>::new()));
+        let saved_by_saver = saved.clone();
         let (start_modes, running, start_edid) = o.start.clone();
         let (dev, fake) = FakeDevice::pi5(start_modes, running, start_edid);
         let mut dev = Some(dev);
@@ -340,6 +348,17 @@ impl Rig {
             on_display: None,
             list: Some((list, Duration::from_secs(10))),
             hotplug,
+            prefs: tern_core::prefs::Prefs::new(
+                settings_for_prefs.clone(),
+                &|_| None,
+                tern_core::store::Store::new(),
+                o.store.clone(),
+            )
+            .0,
+            save: Some(Box::new(move |text: &str| {
+                saved_by_saver.lock().expect("saved").push(text.to_string());
+                Ok(())
+            })),
         };
         let shell = Shell::start(input, open, make, cfg).expect("the shell starts");
         Rig {
@@ -349,6 +368,7 @@ impl Rig {
             hotplugs,
             cec,
             decoders,
+            saved,
             now: Duration::from_secs(1000),
             _share_gate: gate_tx,
         }
@@ -908,6 +928,13 @@ fn the_tv_waking_after_a_boot_in_standby_brings_its_mode_and_the_remote() {
         r.shown().last_hotplug,
         Some(Hotplug::NoSink { .. })
     ));
+    // the settings show the last detection as such
+    r.until("the TV gone from the settings", |r| {
+        matches!(
+            r.shell.app().prefs().detection(),
+            tern_core::prefs::Detection::Cached(_)
+        )
+    });
     // the mode is kept, nothing committed for it, the list still works
     assert_eq!(r.output_mode(), Some(preferred.clone()));
     assert_eq!(r.modesets(), (sets, last));
@@ -1059,4 +1086,286 @@ fn a_tv_that_wakes_without_a_hotplug_is_found_within_one_look() {
     for op in [msg::IMAGE_VIEW_ON, msg::TEXT_VIEW_ON, msg::ACTIVE_SOURCE] {
         assert!(!k.sent_opcode(op), "sent 0x{op:02x}");
     }
+}
+
+#[test]
+fn the_tv_is_detected_and_a_setting_changed_on_screen_reaches_the_next_file() {
+    let mut r = Rig::new(Options {
+        start: (modes(), 0, Some(edid(1))),
+        ..Options::default()
+    });
+    r.until("the display", |r| r.shell.display_ready());
+    r.until("the TV detected", |r| {
+        matches!(
+            r.shell.app().prefs().detection(),
+            tern_core::prefs::Detection::Live(_)
+        )
+    });
+    let saved = |r: &Rig, what: &str| {
+        r.saved
+            .lock()
+            .expect("saved")
+            .last()
+            .is_some_and(|t| t.contains(what))
+    };
+    r.until("its cache saved", |r| {
+        saved(r, "cache.modes=3840x2160@60.000,")
+    });
+    // Settings, below the two places
+    r.key(Key::Down);
+    r.key(Key::Down);
+    r.key(Key::Select);
+    assert_eq!(r.shell.app().screen(), Page::Settings);
+    for _ in 0..4 {
+        r.key(Key::Down); // to System
+    }
+    r.key(Key::Select);
+    r.key(Key::Select); // Display
+    assert!(
+        matches!(r.shell.view(), Some(View::Settings(v)) if v.title == "Settings › System › Display")
+    );
+    r.key(Key::Select); // the Video group's Auto off
+    for _ in 0..6 {
+        r.key(Key::Down); // to "Adjust refresh rate to the video"
+    }
+    r.key(Key::Select); // off
+    r.until("the store saved", |r| {
+        saved(r, "video.auto=off") && saved(r, "video.adjust_refresh_rate=off")
+    });
+    for _ in 0..3 {
+        r.key(Key::Back);
+    }
+    assert_eq!(r.shell.app().screen(), Page::Files);
+    assert_eq!(r.focused(), "Settings");
+    r.key(Key::Up);
+    r.key(Key::Up);
+    // a 23.976 fps file stays in the UI mode (1080p60) instead of 1080p23.976
+    r.play(0);
+    assert_eq!(r.mode_index(), Some(0));
+}
+
+// --- the settings' UI mode ---
+
+/// A store with the Video group's Auto off and this UI mode chosen.
+fn chosen(size: &str, rate: &str) -> tern_core::store::Store {
+    let mut st = tern_core::store::Store::new();
+    st.set(tern_core::prefs::VIDEO_AUTO, "off");
+    st.set(tern_core::prefs::VIDEO_RESOLUTION, size);
+    st.set(tern_core::prefs::VIDEO_REFRESH, rate);
+    st
+}
+
+/// `edid(which)` with a CTA-861 block listing HDR static metadata (PQ and HLG).
+fn hdr_edid(which: u8) -> Vec<u8> {
+    let mut e = edid(which);
+    e[126] = 1;
+    let mut cta = vec![0u8; 128];
+    cta[..4].copy_from_slice(&[0x02, 3, 11, 0]);
+    cta[4..11].copy_from_slice(&[(7 << 5) | 6, 0x06, 0x0d, 0x01, 0x78, 0x5a, 0x10]);
+    e.extend(cta);
+    e
+}
+
+fn key_of(m: &ModeTiming) -> tern_core::mode::ModeKey {
+    tern_core::mode::ModeKey::of(m).expect("a mode key")
+}
+
+impl Rig {
+    fn ui_outcome(&self) -> Option<tern_core::mode::UiModeOutcome> {
+        self.shell.app().prefs().ui_mode_outcome()
+    }
+
+    /// Commits the kernel refused.
+    fn refused(&self) -> usize {
+        self.fake
+            .lock()
+            .expect("fake")
+            .commits
+            .iter()
+            .filter(|(_, f)| *f & 0x8000_0000 != 0)
+            .count()
+    }
+}
+
+#[test]
+fn the_chosen_ui_mode_holds_at_start_after_a_film_and_across_tvs() {
+    use tern_core::mode::UiModeOutcome;
+    let hotplugs = Hotplugs::default();
+    let mut r = Rig::new(Options {
+        dynamic: Dynamic::Hdr10,
+        start: (modes(), 0, Some(hdr_edid(1))),
+        hotplug: Some(hotplugs.clone()),
+        store: chosen("3840x2160", "60.000"),
+        ..Options::default()
+    });
+    let uhd = modes()[4].clone();
+    r.until("the chosen mode at start", |r| {
+        r.output_mode().as_ref() == Some(&uhd)
+    });
+    r.until("its outcome on the page", |r| {
+        r.ui_outcome() == Some(UiModeOutcome::Applied(key_of(&uhd)))
+    });
+    r.until("the list on the UI plane", |r| {
+        r.ui_plane().is_some_and(|fb| fb != 0)
+    });
+    // the UI drawn at 1080p fills the 2160p screen
+    assert_eq!(
+        r.last(OVERLAY, prop::OVERLAY_BASE + prop::CRTC_W),
+        Some(3840)
+    );
+    assert_eq!(
+        r.last(OVERLAY, prop::OVERLAY_BASE + prop::CRTC_H),
+        Some(2160)
+    );
+    // an HDR10 film at 23.976 in 1080p: its own mode, from the chosen one
+    r.play(0);
+    assert_eq!(r.output_mode(), Some(modes()[3].clone()));
+    assert!(
+        r.last(CONNECTOR, prop::HDR_OUTPUT_METADATA)
+            .is_some_and(|b| b != 0)
+    );
+    // its end: the chosen mode in SDR again
+    r.key(Key::Stop);
+    r.until("stopped", |r| r.state() == PlayerState::Idle);
+    r.until("the chosen mode again", |r| {
+        r.output_mode().as_ref() == Some(&uhd)
+    });
+    assert_eq!(r.last(CONNECTOR, prop::HDR_OUTPUT_METADATA), Some(0));
+    r.until("the list on the UI plane", |r| {
+        r.ui_plane().is_some_and(|fb| fb != 0)
+    });
+    assert_eq!(
+        r.last(OVERLAY, prop::OVERLAY_BASE + prop::CRTC_W),
+        Some(3840)
+    );
+
+    // a TV without 2160p: its preferred mode, and the page says why
+    let hd_only: Vec<ModeTiming> = modes()[..4].to_vec();
+    {
+        let mut f = r.fake.lock().expect("fake");
+        f.sink = FakeSink {
+            connection: Connection::Connected,
+            modes: hd_only.clone(),
+            edid: Some(edid(2)),
+        };
+    }
+    hotplugs.push(Some(CONNECTOR));
+    r.until("the other TV's preferred mode", |r| {
+        r.output_mode().as_ref() == Some(&hd_only[0])
+    });
+    r.until("the outcome", |r| {
+        matches!(r.ui_outcome(), Some(UiModeOutcome::NotOffered { .. }))
+    });
+    // the UI plane fitted to 1080p
+    r.until("the UI plane refitted", |r| {
+        r.last(OVERLAY, prop::OVERLAY_BASE + prop::CRTC_W) == Some(1920)
+    });
+    // the first TV back: the chosen mode again
+    {
+        let mut f = r.fake.lock().expect("fake");
+        f.sink = FakeSink {
+            connection: Connection::Connected,
+            modes: modes(),
+            edid: Some(hdr_edid(1)),
+        };
+    }
+    hotplugs.push(Some(CONNECTOR));
+    r.until("the chosen mode with the first TV", |r| {
+        r.output_mode().as_ref() == Some(&uhd)
+            && r.ui_outcome() == Some(UiModeOutcome::Applied(key_of(&uhd)))
+    });
+    // the store still has the choice: nothing was written over it
+    assert!(
+        r.saved
+            .lock()
+            .expect("saved")
+            .iter()
+            .all(|t| !t.contains("video.resolution=") || t.contains("video.resolution=3840x2160"))
+    );
+}
+
+#[test]
+fn a_ui_mode_changed_on_screen_applies_at_once_and_a_refusal_shows_on_the_page() {
+    use tern_core::mode::UiModeOutcome;
+    let mut r = Rig::new(Options {
+        start: (modes(), 0, Some(edid(1))),
+        ..Options::default()
+    });
+    r.until("the display", |r| r.shell.display_ready());
+    r.until("the TV detected", |r| {
+        matches!(
+            r.shell.app().prefs().detection(),
+            tern_core::prefs::Detection::Live(_)
+        )
+    });
+    let saved = |r: &Rig, what: &str| {
+        r.saved
+            .lock()
+            .expect("saved")
+            .last()
+            .is_some_and(|t| t.contains(what))
+    };
+    // Settings › System › Display
+    r.key(Key::Down);
+    r.key(Key::Down);
+    r.key(Key::Select);
+    for _ in 0..4 {
+        r.key(Key::Down);
+    }
+    r.key(Key::Select);
+    r.key(Key::Select);
+    let (sets, _) = r.modesets();
+    r.key(Key::Select); // the Video group's Auto off: its mode, the one on screen
+    r.until("the store saved", |r| saved(r, "video.auto=off"));
+    let p1080 = key_of(&modes()[0]);
+    r.until("the outcome", |r| {
+        r.ui_outcome() == Some(UiModeOutcome::Applied(p1080))
+    });
+    assert_eq!(r.modesets().0, sets, "already on screen: no modeset");
+    // Resolution, one step up (the largest is first): 2160p, at 60 Hz as before, at once
+    r.key(Key::Down);
+    r.key(Key::Left);
+    r.until("the store saved", |r| {
+        saved(r, "video.resolution=3840x2160")
+    });
+    let uhd = modes()[4].clone();
+    r.until("the new UI mode", |r| {
+        r.output_mode().as_ref() == Some(&uhd)
+    });
+    r.until("its outcome", |r| {
+        r.ui_outcome() == Some(UiModeOutcome::Applied(key_of(&uhd)))
+    });
+    assert_eq!(r.modesets().0, sets + 1);
+    // back to 1080p, which the kernel now refuses: the screen stays, the store keeps the
+    // choice, the page says so, and it isn't tried again
+    r.fake
+        .lock()
+        .expect("fake")
+        .refuse_modes
+        .push((1920, 1080, 148500));
+    r.key(Key::Right);
+    r.until("the store saved", |r| {
+        saved(r, "video.resolution=1920x1080")
+    });
+    r.until("the refusal", |r| {
+        matches!(r.ui_outcome(), Some(UiModeOutcome::Refused { .. }))
+    });
+    assert_eq!(r.output_mode(), Some(uhd.clone()));
+    r.turn();
+    match r.shell.view() {
+        Some(View::Settings(v)) => assert!(
+            v.note.starts_with("The switch to 1920×1080") && v.note.contains("failed"),
+            "{}",
+            v.note
+        ),
+        other => panic!("not the settings: {other:?}"),
+    }
+    let refusals = r.refused();
+    assert!(refusals > 0);
+    for _ in 0..5 {
+        r.wait(Duration::from_millis(50));
+    }
+    let _ = r.shown();
+    assert_eq!(r.refused(), refusals, "no retry");
+    assert_eq!(r.output_mode(), Some(uhd));
 }

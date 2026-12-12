@@ -19,7 +19,12 @@ pub fn output_dynamic(
         return (Dynamic::Sdr, None);
     }
     match policy {
-        HdrPolicy::Off => return (Dynamic::Sdr, Some("TERN_HDR=off".into())),
+        HdrPolicy::Off => {
+            return (
+                Dynamic::Sdr,
+                Some("HDR output is off (the settings, or TERN_HDR=off)".into()),
+            );
+        }
         HdrPolicy::Force if has_property => return (stream, None),
         _ => {}
     }

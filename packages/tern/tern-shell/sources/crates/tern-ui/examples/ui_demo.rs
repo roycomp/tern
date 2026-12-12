@@ -302,6 +302,7 @@ fn run(o: Options) -> Result<(), String> {
                 View::Files(f) => format!("file list \"{}\"", f.title),
                 View::Playback(Some(o)) => format!("overlay {} {}", o.state, o.position),
                 View::Playback(None) => "playback, overlay hidden".to_string(),
+                View::Settings(v) => format!("settings \"{}\"", v.title),
             };
             eprintln!(
                 "ui_demo: frame {frames} into buffer {back}: {what} ({:.1} ms)",

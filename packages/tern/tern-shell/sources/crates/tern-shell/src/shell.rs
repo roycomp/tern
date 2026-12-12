@@ -10,16 +10,18 @@
 //! - the kernel's display hot-plug events (a uevent socket: the TV coming on or going to
 //!   standby, a new EDID), passed to the screen thread, which follows the TV;
 //! - a wake-up pipe the other threads write after putting news on a bounded channel: the
-//!   screen thread (the display is open, the player made), the player's events (a small
-//!   forwarding thread, as the player reports on an mpsc channel), a listing that is done;
+//!   screen thread (the display is open, the player made, the TV found at a connection),
+//!   the player's events (a small forwarding thread, as the player reports on an mpsc
+//!   channel), a listing that is done;
 //! - the deadline: the overlay's timeout and its once-a-second clock, a listing's deadline,
 //!   and a look at the player's state every 50 ms for a second after each command.
 //!
 //! Each pass ([`Shell::turn`]) takes what is there, feeds the model (`tern_ui::App`), sends the
 //! player its commands (none blocks: they go on the player's queue) and the lister its
-//! folders (each on a thread of its own), and hands a changed view to the screen thread. The
-//! loop never waits on the display, a share or the player, so the TV's CEC messages are
-//! answered at once whatever else happens.
+//! folders (each on a thread of its own), the settings store's new text to the saver (a
+//! thread of its own), and hands a changed view to the screen thread. The loop never waits
+//! on the display, a share, the SD card or the player, so the TV's CEC messages are answered
+//! at once whatever else happens.
 
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
@@ -31,6 +33,9 @@ use std::time::Duration;
 
 use tern_core::chapters::ChapterStep;
 use tern_core::event::Event;
+use tern_core::mode::UiModeOutcome;
+use tern_core::prefs::{Detected, Prefs};
+use tern_core::settings::Settings;
 use tern_core::status::{PlayerControl, PlayerEvent, PlayerState, PlayerStatus};
 use tern_display::{Display, DrmHotplug, Hotplug, HotplugMonitor};
 use tern_input::{Input, monotonic_now, wait_readable};
@@ -38,6 +43,7 @@ use tern_ui::app::{App, Command, Screen as Page};
 use tern_ui::media::{ListFn, Lister, Root};
 use tern_ui::view::View;
 
+use crate::persist::{SaveFn, Saver};
 use crate::screen::{MakePlayer, OnDisplay, OpenDisplay, Screen, ScreenConfig};
 use crate::signals::SignalFd;
 use crate::wake::{self, WakeReader, Waker};
@@ -109,6 +115,15 @@ pub enum Note {
     /// The screen thread followed the TV and the file playing can't stay
     /// ([`Hotplug::PlayingModeGone`]).
     Display(Hotplug),
+    /// A TV is there (the display opened on it, or a hot-plug or a look found it): what it
+    /// takes, for the settings' Auto groups.
+    Sink(Detected),
+    /// The TV went (a hot-plug or a look found none): the settings fall back to the last
+    /// detection, marked as such.
+    SinkGone,
+    /// What the display made of the settings' UI mode (at open, a connection, a change, a
+    /// file's end): the settings screen shows a refusal.
+    UiMode(UiModeOutcome),
 }
 
 /// What other threads use to give the loop news: the channel, then a wake-up.
@@ -137,6 +152,10 @@ pub struct ShellConfig {
     pub list: Option<(ListFn, Duration)>,
     /// The display's hot-plug events; without them the display keeps what it found at open.
     pub hotplug: Option<Box<dyn HotplugSource>>,
+    /// The settings as loaded (the player is made with their `settings()`).
+    pub prefs: Prefs,
+    /// Where the settings store goes; none: changes last until the program stops.
+    pub save: Option<SaveFn>,
 }
 
 /// Stands in for the player while there is none: before the display is open, or when the
@@ -219,6 +238,9 @@ impl PlayerControl for PlayerSlot {
         s.opened += self.base;
         s
     }
+    fn configure(&mut self, settings: &Settings) {
+        self.player.configure(settings)
+    }
 }
 
 fn state_name(s: &PlayerState) -> String {
@@ -243,6 +265,10 @@ fn command_text(c: &Command) -> String {
         Command::Chapter(ChapterStep::Previous) => "previous chapter".into(),
         Command::Stop => "stop".into(),
         Command::List(d) => format!("list {}", d.display()),
+        Command::Configure(_) => "settings for the next file".into(),
+        Command::SaveSettings(_) => "save the settings".into(),
+        Command::UiMode(None) => "UI mode: the TV's preferred".into(),
+        Command::UiMode(Some(k)) => format!("UI mode: {}", k.label()),
     }
 }
 
@@ -250,6 +276,7 @@ fn page_name(p: Page) -> &'static str {
     match p {
         Page::Files => "file list",
         Page::Playback => "playback",
+        Page::Settings => "settings",
     }
 }
 
@@ -267,6 +294,7 @@ pub struct Shell<S: EventSource> {
     input: Option<S>,
     player: Option<PlayerSlot>,
     lister: Option<Lister>,
+    saver: Option<Saver>,
     screen: Option<Screen>,
     display: Option<Arc<Display>>,
     hotplug: Option<Box<dyn HotplugSource>>,
@@ -329,21 +357,32 @@ impl<S: EventSource> Shell<S> {
         if cfg.hotplug.is_none() {
             log!("no hot-plug events: the display keeps the TV it finds at open");
         }
-        log!(
-            "normal mode: places {}",
-            cfg.roots
-                .iter()
-                .map(|r| format!("{} ({})", r.label, r.path.display()))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+        let places = cfg
+            .roots
+            .iter()
+            .map(|r| format!("{} ({})", r.label, r.path.display()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        // the UI mode the settings ask for: the display takes it once open (on the Pi it
+        // already has it from the settings it opened with)
+        let app = App::with_prefs(cfg.roots, cfg.prefs);
+        screen.set_ui_mode(app.ui_mode());
+        let saver = match cfg.save {
+            Some(save) => Some(Saver::start(save)?),
+            None => {
+                log!("no settings store: changes last until the program stops");
+                None
+            }
+        };
+        log!("normal mode: places {places}");
         Ok(Shell {
-            app: App::new(cfg.roots),
+            app,
             input: Some(input),
             player: Some(PlayerSlot::none(
                 "no display yet (is the TV on and connected to HDMI0?)",
             )),
             lister: Some(lister),
+            saver,
             screen: Some(screen),
             display: None,
             hotplug: cfg.hotplug,
@@ -518,6 +557,19 @@ impl<S: EventSource> Shell<S> {
                 self.send(commands, now);
             }
             Note::Display(_) => {}
+            Note::SinkGone => {
+                self.app.sink_lost();
+                log!("settings: no TV now; the last detection stands in");
+            }
+            Note::Sink(d) => {
+                let commands = self.app.sink_detected(d);
+                log!("settings: {}", self.app.prefs().describe());
+                self.send(commands, now);
+            }
+            Note::UiMode(outcome) => {
+                log!("UI mode: {outcome}");
+                self.app.ui_mode_applied(outcome);
+            }
             Note::Ready { display, player } => {
                 // kept only to close it last; the loop itself never calls the display (its
                 // lock can be held through a modeset)
@@ -527,6 +579,12 @@ impl<S: EventSource> Shell<S> {
                         Ok(p) => {
                             log!("player ready");
                             slot.replace(p, true);
+                            // made with the settings at start: what they are now
+                            for c in self.app.reconfigure() {
+                                if let Command::Configure(s) = c {
+                                    slot.configure(&s);
+                                }
+                            }
                         }
                         Err(e) => {
                             log!("no player: {e}; files can't be played");
@@ -558,11 +616,29 @@ impl<S: EventSource> Shell<S> {
         if commands.is_empty() {
             return;
         }
+        if let Some(text) = tern_ui::saves(&commands).pop() {
+            match &self.saver {
+                Some(saver) => saver.save(text),
+                None => log!("settings changed; no store to save them in"),
+            }
+        }
+        // the display's, through the screen thread (the loop never calls the display)
+        for c in &commands {
+            if let Command::UiMode(wish) = c {
+                log!("command: {}", command_text(c));
+                if let Some(s) = &self.screen {
+                    s.set_ui_mode(*wish);
+                }
+            }
+        }
         let Some(player) = self.player.as_mut() else {
             return;
         };
         for c in &commands {
-            if !matches!(c, Command::List(_)) {
+            if !matches!(
+                c,
+                Command::List(_) | Command::SaveSettings(_) | Command::UiMode(_)
+            ) {
                 log!(
                     "command: {}{}",
                     command_text(c),
@@ -655,6 +731,8 @@ impl<S: EventSource> Shell<S> {
             drop(d);
         }
         drop(self.lister.take());
+        // what waits is written before the program goes
+        drop(self.saver.take());
         if self.input.take().is_some() {
             log!("input closed");
         }

@@ -447,11 +447,80 @@ impl Eld {
             .any(|s| s.format_code == code && (!wire.hbr() || s.max_channels >= 8 || code == 12))
     }
 
+    /// Whether the kernel's HDMI audio driver will open the PCM at the wire format's rate
+    /// and channels for this ELD. On the Pi 5, hdmi-codec limits the PCM by the ELD at open
+    /// (`hdmi_codec_startup` → `snd_pcm_hw_constraint_eld`, sound/core/pcm_drm_eld.c): a
+    /// rate is allowed when a SAD with at least that many channels lists it (32, 44.1 and
+    /// 48 kHz always), and the channels up to the most any SAD listing the rate has (2
+    /// always). Compressed formats count at the rates they go out at: AC-3 and DTS at their
+    /// own (2 channels), E-AC-3 at the 176.4/192 kHz family (2 channels), DTS-HD and MAT at
+    /// it with 8. A wire format it fails is refused by `snd_pcm_hw_params` (the stream
+    /// would play silent), so the choice passes it over.
+    pub fn kernel_takes(&self, wire: &WireFormat) -> bool {
+        let Some(bit) = PI5_RATES.iter().position(|&r| r == wire.rate) else {
+            return false;
+        };
+        let channels = u32::from(wire.channels);
+        let mut rates: u8 = 0b111;
+        for sad in &self.sads {
+            if channels <= kernel_max_channels(sad) {
+                rates |= kernel_rate_mask(sad);
+            }
+        }
+        let most = self
+            .sads
+            .iter()
+            .filter(|s| kernel_rate_mask(s) & (1 << bit) != 0)
+            .map(kernel_max_channels)
+            .max()
+            .unwrap_or(0)
+            .max(2);
+        rates & (1 << bit) != 0 && channels <= most
+    }
+
     /// Whether the sink says it takes Dolby Atmos in E-AC3 (JOC) or MAT.
     pub fn atmos(&self) -> bool {
         self.sads
             .iter()
             .any(|s| (s.format_code == 10 || s.format_code == 12) && s.byte3 & 0x01 != 0)
+    }
+}
+
+/// The rates a SAD allows the PCM, as the kernel reads it (pcm_drm_eld.c, `sad_rate_mask`):
+/// bits as [`Sad::rates`].
+fn kernel_rate_mask(sad: &Sad) -> u8 {
+    const R32: u8 = 1;
+    const R44: u8 = 1 << 1;
+    const R48: u8 = 1 << 2;
+    const R176: u8 = 1 << 5;
+    const R192: u8 = 1 << 6;
+    // the 44.1 kHz family (44.1, 88.2, 176.4) and the 48 kHz family (48, 96, 192)
+    let families = |m32: u8, m44: u8, m48: u8| {
+        let mut m = 0;
+        if sad.rates & R32 != 0 {
+            m |= m32;
+        }
+        if sad.rates & (R44 | 1 << 3 | R176) != 0 {
+            m |= m44;
+        }
+        if sad.rates & (R48 | 1 << 4 | R192) != 0 {
+            m |= m48;
+        }
+        m
+    };
+    match sad.format_code {
+        2 | 7 => families(R32, R44, R48),
+        10..=12 => families(0, R176, R192),
+        _ => sad.rates & 0x7f,
+    }
+}
+
+/// The channels a SAD allows the PCM, as the kernel reads it (`sad_max_channels`).
+fn kernel_max_channels(sad: &Sad) -> u32 {
+    match sad.format_code {
+        2 | 7 | 10 => 2,
+        11 | 12 => 8,
+        _ => u32::from(sad.max_channels),
     }
 }
 
@@ -649,5 +718,46 @@ mod tests {
         let mut c = vec![Codec::Ac3, Codec::TrueHd, Codec::Eac3, Codec::Dts];
         c.sort_by_key(|c| std::cmp::Reverse(preference(*c)));
         assert_eq!(c, vec![Codec::TrueHd, Codec::Eac3, Codec::Ac3, Codec::Dts]);
+    }
+
+    /// The ELD's limits on the PCM as the Pi's kernel applies them (pcm_drm_eld.c).
+    #[test]
+    fn the_kernel_takes_what_the_eld_allows() {
+        let eld = |sads: &[[u8; 3]]| Eld {
+            version: 2,
+            monitor_name: "TV".into(),
+            sads: sads.iter().map(|b| Sad::from_bytes(*b)).collect(),
+        };
+        let lpcm2 = [0x09, 0x07, 0x07]; // LPCM 2 ch 32/44.1/48
+        let ac3 = [0x15, 0x07, 0x50]; // AC-3 6 ch 32/44.1/48
+        let eac3 = [0x57, 0x06, 0x01]; // E-AC-3 8 ch 44.1/48
+        let mat48 = [0x67, 0x54, 0x01]; // MAT 8 ch 48/96/192
+        let wire = |c, r| wire_format(c, r).expect("a wire format");
+        // a Dolby TV: AC-3, E-AC-3 and TrueHD at 48 kHz all open
+        let tv = eld(&[lpcm2, ac3, eac3, mat48]);
+        for (c, r) in [
+            (Codec::Ac3, 48000),
+            (Codec::Ac3, 44100),
+            (Codec::Eac3, 48000),
+            (Codec::Eac3, 44100),
+            (Codec::TrueHd, 48000),
+        ] {
+            assert!(tv.kernel_takes(&wire(c, r)), "{c:?} {r}");
+        }
+        // TrueHD at 44.1 kHz is 176.4 kHz 8 ch: MAT listed at 48/96/192 only allows 192
+        assert!(!tv.kernel_takes(&wire(Codec::TrueHd, 44100)));
+        let mat_both = [0x67, 0x7f, 0x01];
+        assert!(eld(&[lpcm2, mat_both]).kernel_takes(&wire(Codec::TrueHd, 44100)));
+        // a stereo TV with AC-3 only: no 192 kHz, no 8 channels
+        let stereo = eld(&[lpcm2, ac3]);
+        assert!(stereo.kernel_takes(&wire(Codec::Ac3, 48000)));
+        assert!(!stereo.kernel_takes(&wire(Codec::Eac3, 48000)));
+        assert!(!stereo.kernel_takes(&wire(Codec::TrueHd, 48000)));
+        // 8 ch LPCM at 192 kHz opens any HBR format, as the kernel doesn't look at formats
+        let lpcm8 = [0x0f, 0x7f, 0x07];
+        assert!(eld(&[lpcm8]).kernel_takes(&wire(Codec::TrueHd, 48000)));
+        // an ELD without SADs: 32 to 48 kHz, 2 channels
+        assert!(eld(&[]).kernel_takes(&wire(Codec::Ac3, 48000)));
+        assert!(!eld(&[]).kernel_takes(&wire(Codec::Eac3, 48000)));
     }
 }

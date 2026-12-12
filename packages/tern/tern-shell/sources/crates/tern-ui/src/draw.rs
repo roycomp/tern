@@ -12,8 +12,9 @@
 
 use crate::canvas::{Canvas, Paint, Rect, SurfaceError};
 use crate::font::{self, GLYPH_HEIGHT};
+use crate::settings::Style;
 use crate::transfer::Transfer;
-use crate::view::{FilesView, Overlay, View};
+use crate::view::{FilesView, Overlay, SettingsView, View};
 
 const BG: u8 = 0x0b;
 const TEXT: u8 = 0xf5;
@@ -176,6 +177,7 @@ pub fn draw(view: &View, canvas: &mut Canvas<'_>) {
     let layout = Layout::new(canvas.width(), canvas.height());
     match view {
         View::Files(files) => draw_files(files, canvas, &layout),
+        View::Settings(settings) => draw_settings(settings, canvas, &layout),
         View::Playback(overlay) => {
             canvas.clear();
             if let Some(overlay) = overlay {
@@ -282,6 +284,117 @@ fn draw_files(v: &FilesView, c: &mut Canvas<'_>, l: &Layout) {
         );
     }
     // the keys
+    c.text(l.px(MARGIN), l.px(1080 - 80), &v.hint, body, text3(), false);
+}
+
+/// The settings: the list as the file list draws it, with headings, greyed and dimmed rows,
+/// members indented, and the focused row's note above the keys.
+fn draw_settings(v: &SettingsView, c: &mut Canvas<'_>, l: &Layout) {
+    let (w, h) = (l.width, l.height);
+    c.fill_rect(Rect::new(0, 0, w, h), Paint::grey(BG));
+    let body = l.body();
+    let heading = l.heading();
+    let title_w = (l.right(MARGIN) - l.px(MARGIN)).max(0) as u32;
+    c.text(
+        l.px(MARGIN),
+        l.px(64),
+        &font::fit(&v.title, title_w, heading),
+        heading,
+        text1(),
+        true,
+    );
+    let row_h = l.px(ROW_HEIGHT);
+    let left = l.px(MARGIN - 24);
+    let right = l.right(MARGIN - 24) - if v.scroll.is_some() { l.px(32) } else { 0 };
+    let text_y = (row_h - l.text_height(body)) / 2;
+    for (i, row) in v.rows.iter().enumerate() {
+        let y = l.px(LIST_TOP) + i as i32 * row_h;
+        let indent = if row.indent { l.px(40) } else { 0 };
+        let (label_paint, value_paint, bold) = match (row.style, row.focused) {
+            (Style::Heading, _) => (text2(), text3(), true),
+            (Style::Group, _) => (text2(), text3(), false),
+            (Style::Normal, true) => {
+                c.fill_round_rect(
+                    Rect::new(left, y, right - left, row_h),
+                    row_h / 2,
+                    Paint::grey(TEXT),
+                );
+                (Paint::grey(BG), Paint::with_alpha(BG, 0xb0), true)
+            }
+            (Style::Normal, false) => (text1(), text2(), false),
+            (Style::Greyed | Style::Inactive, true) => {
+                // focused but not changeable: a faint pill, the text still dim
+                c.fill_round_rect(
+                    Rect::new(left, y, right - left, row_h),
+                    row_h / 2,
+                    Paint::with_alpha(TEXT, 0x33),
+                );
+                (text2(), text2(), false)
+            }
+            (Style::Greyed | Style::Inactive, false) => (text3(), text3(), false),
+        };
+        let (x, value_right) = match row.style {
+            // headings sit at the margin, a group's a little in
+            Style::Heading => (l.px(MARGIN), right - l.px(24)),
+            Style::Group => (l.px(MARGIN + 16), right - l.px(24)),
+            _ => (left + l.px(24) + indent, right - l.px(24)),
+        };
+        let max_value = ((value_right - x) / 2).max(0) as u32;
+        let value = font::fit(&row.value, max_value, body);
+        let value_w = font::text_width(&value, body) as i32;
+        let value_x = value_right - value_w;
+        let label_w = (value_x - l.px(32) - x).max(0) as u32;
+        c.text(
+            x,
+            y + text_y,
+            &font::fit(&row.label, label_w, body),
+            body,
+            label_paint,
+            bold,
+        );
+        c.text(value_x, y + text_y, &value, body, value_paint, false);
+    }
+    if let Some((top, total)) = v.scroll {
+        let rows = crate::settings::SETTINGS_ROWS;
+        let track_x = l.right(MARGIN - 24) - l.px(8);
+        let track_y = l.px(LIST_TOP);
+        let track_h = row_h * rows as i32;
+        c.fill_round_rect(
+            Rect::new(track_x, track_y, l.px(6), track_h),
+            l.px(3),
+            Paint::with_alpha(TEXT, 0x26),
+        );
+        let total = total.max(1) as i64;
+        let thumb_h = ((track_h as i64 * rows as i64) / total).max(l.px(24) as i64) as i32;
+        let max_top = (total - rows as i64).max(1);
+        let thumb_y = track_y + ((track_h - thumb_h) as i64 * top as i64 / max_top) as i32;
+        c.fill_round_rect(
+            Rect::new(track_x, thumb_y, l.px(6), thumb_h),
+            l.px(3),
+            text2(),
+        );
+    }
+    let max_w = (w - 2 * l.px(MARGIN)).max(0) as u32;
+    if let Some(notice) = &v.notice {
+        c.text(
+            l.px(MARGIN),
+            l.px(LIST_TOP) + text_y,
+            &font::fit(notice, max_w, body),
+            body,
+            text2(),
+            false,
+        );
+    }
+    if !v.note.is_empty() {
+        c.text(
+            l.px(MARGIN),
+            l.px(1080 - 136),
+            &font::fit(&v.note, max_w, body),
+            body,
+            text2(),
+            false,
+        );
+    }
     c.text(l.px(MARGIN), l.px(1080 - 80), &v.hint, body, text3(), false);
 }
 

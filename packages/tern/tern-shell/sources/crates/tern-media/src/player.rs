@@ -24,7 +24,7 @@ use tern_core::chapters::{self, ChapterJump, ChapterStep};
 use tern_core::hdr::HdrMetadata;
 use tern_core::iec61937::Eld;
 use tern_core::mode::{self, ModeMatch, ModePolicy, ModeTiming};
-use tern_core::settings::{SeekMode, Settings};
+use tern_core::settings::{HdrPolicy, SeekMode, Settings};
 use tern_core::status::{
     Counters, DisplayInfo, Dynamic, PlayerControl, PlayerEvent, PlayerState, PlayerStatus,
     VideoInfo,
@@ -157,6 +157,8 @@ impl<P> Shared<P> {
 }
 
 enum Command {
+    /// The settings for the files opened after it (the settings screen's, at each change).
+    Configure(Box<Settings>),
     Open(PathBuf),
     Play,
     Pause,
@@ -242,6 +244,9 @@ impl PlayerControl for Player {
     fn status(&self) -> PlayerStatus {
         lock(&self.status).clone()
     }
+    fn configure(&mut self, settings: &Settings) {
+        self.send(Command::Configure(Box::new(settings.clone())));
+    }
 }
 
 impl Drop for Player {
@@ -260,7 +265,7 @@ fn set_state<B: Backend>(ctx: &Ctx<B>, state: PlayerState) {
     lock(&ctx.status).state = state;
 }
 
-fn control_loop<B: Backend>(ctx: Ctx<B>, rx: Receiver<Command>) {
+fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
     let mut session: Option<Session<B>> = None;
     loop {
         let cmd = match rx.recv_timeout(STEP) {
@@ -269,6 +274,13 @@ fn control_loop<B: Backend>(ctx: Ctx<B>, rx: Receiver<Command>) {
             Err(RecvTimeoutError::Disconnected) => Some(Command::Quit),
         };
         match cmd {
+            Some(Command::Configure(settings)) => {
+                // a session holds its own copy: only the next open sees these
+                if *ctx.settings != *settings {
+                    log!("settings for the next file: {}", settings.describe());
+                    ctx.settings = Arc::new(*settings);
+                }
+            }
             Some(Command::Open(path)) => {
                 if let Some(s) = session.take() {
                     s.finish(&ctx);
@@ -527,7 +539,11 @@ impl<B: Backend> Session<B> {
                     format!(" (can't play: {})", choice.info.note)
                 }
             ),
-            _ => log!("audio: none: {} ({})", choice.reason, choice.info.note),
+            _ => log!(
+                "audio: none, the video plays silent: {} ({})",
+                choice.reason,
+                choice.info.note
+            ),
         }
         demux.select(Some(video.index), choice.stream);
         let vparams = demux
@@ -572,9 +588,15 @@ impl<B: Backend> Session<B> {
         let mastering = video.mastering.or(first.mastering);
         let light = video.light.or(first.light);
         let edid = ctx.display.sink_edid();
+        // the settings' HDR10 and HLG switches: off, that content goes out as SDR
+        let allowed = match video.dynamic {
+            Dynamic::Hdr10 => s.hdr10_output,
+            Dynamic::Hlg => s.hlg_output,
+            Dynamic::Sdr => true,
+        };
         let (dynamic, why) = choose::output_dynamic(
             video.dynamic,
-            s.hdr,
+            if allowed { s.hdr } else { HdrPolicy::Off },
             ctx.display.has_hdr_property(),
             edid.as_ref(),
         );
@@ -653,6 +675,7 @@ impl<B: Backend> Session<B> {
                     let mut st = lock(&ctx.status);
                     if let Some(a) = st.audio.as_mut() {
                         a.passthrough = false;
+                        (a.wire_rate, a.wire_channels, a.hbr) = (0, 0, false);
                         a.note = format!("the audio output failed: {e}");
                     }
                 }
@@ -914,18 +937,17 @@ impl<B: Backend> Session<B> {
     }
 }
 
+/// How the mode matches the video, for the overlay: "off" when the refresh rate isn't
+/// adjusted and the mode stayed.
 fn match_name(kind: ModeMatch, switching: bool) -> String {
-    if !switching {
-        return "off".into();
-    }
-    match kind {
-        ModeMatch::Exact => "exact".into(),
-        ModeMatch::Multiple(n) => format!("{n}x"),
-        ModeMatch::OtherSize => "exact, other size".into(),
-        ModeMatch::OtherSizeMultiple(n) => format!("{n}x, other size"),
-        ModeMatch::ContentSize => "exact, content size".into(),
-        ModeMatch::ContentSizeMultiple(n) => format!("{n}x, content size"),
-        ModeMatch::None => "no match".into(),
+    let stayed = matches!(
+        kind,
+        ModeMatch::Exact | ModeMatch::Multiple(_) | ModeMatch::None
+    );
+    if !switching && stayed {
+        "off".into()
+    } else {
+        kind.to_string()
     }
 }
 
@@ -941,20 +963,51 @@ fn pick_mode(
         max_multiple: s.mode_max_multiple.max(1),
         allow_other_size: s.mode_other_size,
         match_resolution: s.match_resolution,
+        excluded: s.modes_off.clone(),
     };
+    let size = (video.width, video.height);
     if !s.mode_switch || modes.is_empty() {
-        let kind = if mode::refresh_matches(&now.mode, video.rate, 1, policy.tolerance_ppm) {
-            ModeMatch::Exact
-        } else {
-            ModeMatch::None
+        // the refresh rate stays the screen's; "Match resolution" may still take the video's
+        // size at that rate (mode::choose_size_only)
+        let Some(here) = modes.iter().position(|m| *m == now.mode) else {
+            let kind = if mode::refresh_matches(&now.mode, video.rate, 1, policy.tolerance_ppm) {
+                ModeMatch::Exact
+            } else {
+                ModeMatch::None
+            };
+            log!(
+                "refresh rate not adjusted (the settings, or TERN_MODE_SWITCH=0): staying in {}",
+                now.mode
+            );
+            return (now.mode.clone(), kind);
         };
-        log!(
-            "mode switching off (TERN_MODE_SWITCH=0): staying in {}",
-            now.mode
-        );
-        return (now.mode.clone(), kind);
+        let c = mode::choose_size_only(modes, here, video.rate, size, &policy);
+        let m = modes
+            .get(c.index)
+            .cloned()
+            .unwrap_or_else(|| now.mode.clone());
+        if c.index == here {
+            log!(
+                "refresh rate not adjusted (the settings, or TERN_MODE_SWITCH=0): staying in {} ({}){}",
+                now.mode,
+                c.kind,
+                if s.match_resolution {
+                    "; no mode of the video's size at this rate"
+                } else {
+                    ""
+                }
+            );
+        } else {
+            log!(
+                "refresh rate not adjusted (the settings, or TERN_MODE_SWITCH=0), resolution matched: {}x{} in {m} ({})",
+                video.width,
+                video.height,
+                c.kind
+            );
+        }
+        return (m, c.kind);
     }
-    let c = mode::choose_mode(modes, ui, video.rate, (video.width, video.height), &policy);
+    let c = mode::choose_mode(modes, ui, video.rate, size, &policy);
     let m = modes
         .get(c.index)
         .or_else(|| modes.get(ui))
@@ -1541,6 +1594,7 @@ impl<S: AudioSink> Audio<'_, S> {
         let mut st = lock(&self.sh.status);
         if let Some(a) = st.audio.as_mut() {
             a.passthrough = false;
+            (a.wire_rate, a.wire_channels, a.hbr) = (0, 0, false);
             a.note = format!("the audio output failed: {why}");
         }
     }

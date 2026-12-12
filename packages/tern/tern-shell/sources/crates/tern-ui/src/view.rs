@@ -10,15 +10,43 @@ use std::time::Duration;
 use tern_core::chapters;
 use tern_core::status::{PlayerState, PlayerStatus};
 
-use crate::app::{App, BUTTONS, Button, Loading, ROWS_VISIBLE, Screen};
+use crate::app::{App, BUTTONS, Button, Loading, ROWS_VISIBLE, SETTINGS_LABEL, Screen};
 use crate::format;
 use crate::media::{NO_SHARES, NO_SUCH_FOLDER};
+use crate::settings::{self, SETTINGS_ROWS, Style};
+use tern_core::prefs::catalogue::Catalogue;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum View {
     Files(FilesView),
     /// The video and, when shown, the overlay over it.
     Playback(Option<Overlay>),
+    Settings(SettingsView),
+}
+
+/// The settings screen: a list of sections, categories, settings or options.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsView {
+    /// "Settings › System › Display".
+    pub title: String,
+    /// The rows shown (at most [`SETTINGS_ROWS`]).
+    pub rows: Vec<SettingsRow>,
+    /// (first row shown, rows in all), when the list is longer than the screen.
+    pub scroll: Option<(usize, usize)>,
+    /// Shown instead of rows (nothing detected yet).
+    pub notice: Option<String>,
+    /// The focused row's line: why it can't be changed, or when a change applies.
+    pub note: String,
+    pub hint: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsRow {
+    pub label: String,
+    pub value: String,
+    pub style: Style,
+    pub indent: bool,
+    pub focused: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +96,7 @@ impl View {
     pub fn build(app: &App, status: &PlayerStatus, now: Duration) -> View {
         match app.screen() {
             Screen::Files => View::Files(files_view(app)),
+            Screen::Settings => View::Settings(settings_view(app)),
             Screen::Playback => View::Playback(
                 app.overlay_visible(status, now)
                     .then(|| overlay(app, app.shown_status().unwrap_or(status))),
@@ -79,7 +108,7 @@ impl View {
 fn files_view(app: &App) -> FilesView {
     let message = app.message.as_ref().map(|(m, _)| m.clone());
     let Some(level) = app.levels.last() else {
-        let rows = app
+        let mut rows: Vec<Row> = app
             .roots
             .iter()
             .enumerate()
@@ -89,6 +118,11 @@ fn files_view(app: &App) -> FilesView {
                 focused: i == app.root_focus,
             })
             .collect();
+        rows.push(Row {
+            label: SETTINGS_LABEL.to_string(),
+            detail: "Video, audio, language…".to_string(),
+            focused: app.root_focus == app.roots.len(),
+        });
         return FilesView {
             title: "Tern".to_string(),
             rows,
@@ -151,6 +185,58 @@ fn files_view(app: &App) -> FilesView {
         notice,
         message,
         hint: "↑↓ move · OK open/play · Back up".to_string(),
+    }
+}
+
+fn settings_view(app: &App) -> SettingsView {
+    // the model's place made valid for the rows as they are now (a detection may have
+    // changed them since the last key)
+    let mut nav = app.settings.clone();
+    let rows = nav.shown(&app.prefs, Catalogue::builtin());
+    let note = nav.note(&rows);
+    let (title, focus, top, place) = match nav.levels.last() {
+        Some(l) => (
+            settings::title(&nav.levels),
+            l.focus,
+            l.top,
+            l.place.clone(),
+        ),
+        None => ("Settings".to_string(), 0, 0, settings::Place::Sections),
+    };
+    let notice = rows.is_empty().then(|| match place {
+        settings::Place::Modes | settings::Place::Choice { .. } => {
+            "No TV detected yet: nothing to choose from".to_string()
+        }
+        _ => "Nothing here".to_string(),
+    });
+    let hint = match place {
+        settings::Place::Sections | settings::Place::Categories { .. } => {
+            "↑↓ move · OK open · Back up"
+        }
+        settings::Place::View { .. } => "↑↓ move · OK change/open · ←→ step · Back up",
+        settings::Place::Choice { .. } => "↑↓ move · OK choose · Back keep",
+        settings::Place::Modes => "↑↓ move · OK on/off · Back up",
+    }
+    .to_string();
+    SettingsView {
+        title,
+        scroll: (rows.len() > SETTINGS_ROWS).then_some((top, rows.len())),
+        rows: rows
+            .iter()
+            .enumerate()
+            .skip(top)
+            .take(SETTINGS_ROWS)
+            .map(|(i, r)| SettingsRow {
+                label: r.label.clone(),
+                value: r.value.clone(),
+                style: r.style,
+                indent: r.indent,
+                focused: i == focus,
+            })
+            .collect(),
+        notice,
+        note,
+        hint,
     }
 }
 
@@ -253,7 +339,7 @@ mod tests {
     fn files(view: View) -> FilesView {
         match view {
             View::Files(f) => f,
-            View::Playback(_) => panic!("not the file list"),
+            _ => panic!("not the file list"),
         }
     }
 
@@ -264,7 +350,8 @@ mod tests {
         let now = Duration::from_secs(1);
         let top = files(View::build(&app, &player.status(), now));
         assert_eq!(top.title, "Tern");
-        assert_eq!(top.rows.len(), 3);
+        assert_eq!(top.rows.len(), 4);
+        assert_eq!(top.rows[3].label, "Settings");
         assert!(top.rows[0].focused);
         assert_eq!(top.rows[0].detail, "/storage/network");
         let dir = press(&mut app, &mut player, Key::Select, now)

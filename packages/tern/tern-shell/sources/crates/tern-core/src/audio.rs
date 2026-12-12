@@ -4,9 +4,13 @@
 //! Which audio stream of a file goes out, and as what: a pure function of the streams, the
 //! settings and the sink's ELD.
 //!
-//! A stream is playable when its codec is in `TERN_PASSTHROUGH`, the Pi 5's HDMI takes an
-//! IEC 61937 rate for it, and the sink's ELD lists it (`TERN_ELD_CHECK`); an unplayable stream
-//! is never chosen. Among the playable ones, main tracks come before commentary, audio
+//! A stream is playable when its passthrough is on (the settings' Audio group, or
+//! `TERN_PASSTHROUGH`), the Pi 5's HDMI takes an IEC 61937 rate for it, and the sink's ELD
+//! lists it, at a rate and channel count the kernel's HDMI audio driver then opens
+//! (`TERN_ELD_CHECK`); an unplayable stream is never chosen: Tern doesn't decode audio, so a
+//! file with none plays its video silent, saying why. The ELD wins over the settings: a
+//! format switched on for a sink whose ELD doesn't list it is not sent. Among the playable
+//! ones, main tracks come before commentary, audio
 //! description and tracks for the hearing or visually impaired (the file's dispositions, or a
 //! title saying so), which are chosen only when nothing else is playable. Then:
 //! 1. the language: earliest in `TERN_AUDIO_LANG` wins (all match when it is `any`, the
@@ -160,11 +164,19 @@ pub struct AudioChoice {
 /// Whether the stream can go out on this sink, and as what; `Err` says why not.
 fn playable(s: &AudioStream, settings: &Settings, eld: Option<&Eld>) -> Result<WireFormat, String> {
     let Some(codec) = s.codec else {
-        return Err(format!("#{} {}: not a bitstream format", s.index, s.name));
+        return Err(format!(
+            "#{} {}: not a bitstream format (Tern doesn't decode audio yet)",
+            s.index, s.name
+        ));
     };
     if !settings.passes(setting_name(codec)) {
+        let what = if settings.passthrough.is_empty() {
+            "passthrough is off"
+        } else {
+            "its passthrough is off"
+        };
         return Err(format!(
-            "#{} {}: not in TERN_PASSTHROUGH",
+            "#{} {}: {what} (the settings, or TERN_PASSTHROUGH)",
             s.index,
             codec.name()
         ));
@@ -185,6 +197,19 @@ fn playable(s: &AudioStream, settings: &Settings, eld: Option<&Eld>) -> Result<W
             "#{} {}: the sink's ELD doesn't list it",
             s.index,
             codec.name()
+        ));
+    }
+    if settings.eld_check
+        && let Some(eld) = eld
+        && !eld.kernel_takes(&wire)
+    {
+        return Err(format!(
+            "#{} {} at {} Hz: the sink's ELD allows no {} Hz {} ch, so the HDMI audio driver would refuse it",
+            s.index,
+            codec.name(),
+            s.rate,
+            wire.rate,
+            wire.channels
         ));
     }
     Ok(wire)
@@ -234,7 +259,7 @@ pub fn choose_audio(
                 note: if streams.is_empty() {
                     "no audio stream".into()
                 } else {
-                    format!("silent: {}", notes.join("; "))
+                    format!("no sound: {}", notes.join("; "))
                 },
             },
             reason: if streams.is_empty() {
@@ -314,13 +339,28 @@ pub fn choose_audio(
         }
         None => {
             let wanted = prefs.join(", ");
+            // a track in the language that can't play (its passthrough off, say) is no help
+            let unplayable: Vec<String> = streams
+                .iter()
+                .filter(|s| lang_rank(s).is_some())
+                .filter(|s| !candidates.iter().any(|(c, _)| c.index == s.index))
+                .map(|s| format!("#{}", s.index))
+                .collect();
+            let wanted = if unplayable.is_empty() {
+                format!("no track in {wanted}")
+            } else {
+                format!(
+                    "no playable track in {wanted} ({} can't play)",
+                    unplayable.join(", ")
+                )
+            };
             match pool
                 .iter()
                 .filter(|(s, _)| s.default)
                 .min_by_key(|(s, _)| s.index)
             {
                 Some(&(s, w)) => {
-                    why.insert(0, format!("no track in {wanted}: the file's default track"));
+                    why.insert(0, format!("{wanted}: the file's default track"));
                     (s, w)
                 }
                 None => {
@@ -331,7 +371,7 @@ pub fn choose_audio(
                         .unwrap_or(candidates[0]);
                     why.insert(
                         0,
-                        format!("no track in {wanted} and none marked default: the first one"),
+                        format!("{wanted} and none marked default: the first one"),
                     );
                     (s, w)
                 }
@@ -628,6 +668,115 @@ mod tests {
         assert!(c.info.note.contains("TERN_PASSTHROUGH"));
         let none = choose_audio(&[], &Settings::default(), None);
         assert_eq!(none.info.note, "no audio stream");
+    }
+
+    /// Passthrough off for a format, or altogether: the choice takes a track that can play,
+    /// and with none the file plays silent, saying why.
+    #[test]
+    fn with_passthrough_off_a_playable_track_wins_or_the_reason_is_given() {
+        // DTS off in the settings: the English DTS-HD MA (default) passes over for the
+        // English AC-3; then English wanted and only the German AC-3 playable
+        let s = Settings {
+            passthrough: vec!["ac3".into(), "eac3".into(), "truehd".into()],
+            ..with_langs(&["eng"])
+        };
+        let dts = AudioStream {
+            default: true,
+            ..stream(1, Codec::DtsHd { hd_ma: true }, 8, "eng")
+        };
+        let dts_eld = eld(&[(2, 6), (11, 8)]);
+        let c = choose_audio(
+            &[dts.clone(), stream(2, Codec::Ac3, 6, "eng")],
+            &s,
+            Some(&dts_eld),
+        );
+        assert_eq!(c.stream, Some(2));
+        assert!(
+            c.info.note.contains("#1 DTS-HD MA: its passthrough is off"),
+            "{}",
+            c.info.note
+        );
+        let c = choose_audio(
+            &[dts.clone(), stream(2, Codec::Ac3, 6, "ger")],
+            &s,
+            Some(&dts_eld),
+        );
+        assert_eq!(c.stream, Some(2));
+        assert!(
+            c.reason
+                .contains("no playable track in eng (#1 can't play)"),
+            "{}",
+            c.reason
+        );
+        // passthrough off altogether: silent, the overlay's line says so
+        let off = Settings {
+            passthrough: Vec::new(),
+            ..Settings::default()
+        };
+        let c = choose_audio(&[dts, stream(2, Codec::Ac3, 6, "ger")], &off, None);
+        assert_eq!((c.stream, c.wire), (None, None));
+        assert!(!c.info.passthrough);
+        assert_eq!(
+            c.info.note,
+            "no sound: #1 DTS-HD MA: passthrough is off (the settings, or TERN_PASSTHROUGH); \
+             #2 AC3: passthrough is off (the settings, or TERN_PASSTHROUGH)"
+        );
+    }
+
+    /// The ELD's rates as the kernel applies them: TrueHD at 44.1 kHz on a sink whose MAT
+    /// descriptor lists the 48 kHz family only would be refused at open, so the AC-3 plays.
+    #[test]
+    fn a_rate_the_kernel_would_refuse_is_passed_over() {
+        let mat48 = Eld {
+            version: 2,
+            monitor_name: "TV".into(),
+            sads: vec![
+                Sad::from_bytes([0x15, 0x07, 0x50]),
+                Sad::from_bytes([0x67, 0x54, 0x01]),
+            ],
+        };
+        let truehd = AudioStream {
+            rate: 44100,
+            ..stream(1, Codec::TrueHd, 8, "eng")
+        };
+        let c = choose_audio(
+            &[truehd.clone(), stream(2, Codec::Ac3, 6, "eng")],
+            &Settings::default(),
+            Some(&mat48),
+        );
+        assert_eq!(c.stream, Some(2));
+        assert!(
+            c.info.note.contains("allows no 176400 Hz 8 ch"),
+            "{}",
+            c.info.note
+        );
+        let at48 = stream(1, Codec::TrueHd, 8, "eng");
+        let c = choose_audio(&[at48], &Settings::default(), Some(&mat48));
+        assert_eq!(c.stream, Some(1));
+    }
+
+    /// The settings' format switches (detected from the EDID's audio descriptors) and the
+    /// passthrough check (against the ELD the kernel makes of the same descriptors) name
+    /// the same formats by the same codes.
+    #[test]
+    fn the_settings_formats_are_the_passthrough_formats() {
+        let codecs = [
+            Codec::Ac3,
+            Codec::Eac3,
+            Codec::TrueHd,
+            Codec::Dts,
+            Codec::DtsHd { hd_ma: true },
+            Codec::DtsHd { hd_ma: false },
+        ];
+        for c in codecs {
+            let (name, code, _) = crate::prefs::FORMATS
+                .iter()
+                .find(|(n, _, _)| *n == setting_name(c))
+                .copied()
+                .unwrap_or_else(|| panic!("{c:?} has a switch"));
+            assert_eq!(code, c.sad_format_code(), "{name}");
+        }
+        assert_eq!(crate::prefs::FORMATS.len(), 5);
     }
 
     #[test]

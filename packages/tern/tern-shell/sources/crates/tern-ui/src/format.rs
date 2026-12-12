@@ -126,7 +126,8 @@ pub fn display(d: Option<&DisplayInfo>) -> String {
 }
 
 /// `TrueHD Atmos · eng · 48 kHz 8 ch · passthrough, HDMI 192 kHz 8 ch HBR` (the stream's
-/// language as the file tags it, when it does), and when decoded, why.
+/// language as the file tags it, when it does), and when decoded, why. Nothing on the wire
+/// (no track could go out, or the output failed): `no sound: <why>`.
 pub fn audio(a: Option<&AudioInfo>) -> String {
     let Some(a) = a else { return "—".to_string() };
     let atmos = if a.atmos { " Atmos" } else { "" };
@@ -134,10 +135,20 @@ pub fn audio(a: Option<&AudioInfo>) -> String {
     let wire = format!("{} {} ch{hbr}", sample_rate(a.wire_rate), a.wire_channels);
     let mut path = if a.passthrough {
         format!("passthrough, HDMI {wire}")
+    } else if a.wire_rate == 0 {
+        String::new()
     } else {
         format!("PCM, HDMI {wire}")
     };
-    if !a.note.is_empty() {
+    if path.is_empty() {
+        path = if a.note.is_empty() {
+            "no sound".into()
+        } else if a.note.starts_with("no sound") || a.note == "no audio stream" {
+            a.note.clone()
+        } else {
+            format!("no sound: {}", a.note)
+        };
+    } else if !a.note.is_empty() {
         path.push_str(&format!(" ({})", a.note));
     }
     let language = if a.language.is_empty() {
@@ -265,6 +276,27 @@ mod tests {
         assert_eq!(
             audio(Some(&pcm)),
             "E-AC-3 · 48 kHz 6 ch · PCM, HDMI 48 kHz 6 ch (the sink doesn't list E-AC3)"
+        );
+        // nothing on the wire: no track could go out, or the output failed
+        let silent = AudioInfo {
+            codec: "dts".into(),
+            language: "eng".into(),
+            stream_rate: 48000,
+            stream_channels: 6,
+            note: "no sound: #1 DTS: its passthrough is off".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            audio(Some(&silent)),
+            "DTS · eng · 48 kHz 6 ch · no sound: #1 DTS: its passthrough is off"
+        );
+        let failed = AudioInfo {
+            note: "the audio output failed: EIO".into(),
+            ..silent
+        };
+        assert_eq!(
+            audio(Some(&failed)),
+            "DTS · eng · 48 kHz 6 ch · no sound: the audio output failed: EIO"
         );
         let c = Counters {
             shown: 1234,

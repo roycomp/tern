@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::chapters::{Chapter, ChapterStep};
+use crate::settings::Settings;
 
 /// Where playback stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -156,4 +157,7 @@ pub trait PlayerControl {
     fn chapter(&mut self, step: ChapterStep);
     fn stop(&mut self);
     fn status(&self) -> PlayerStatus;
+    /// The settings for the files opened from now on (a file playing keeps its own). Given
+    /// before an `open`, they apply to that file.
+    fn configure(&mut self, _settings: &Settings) {}
 }

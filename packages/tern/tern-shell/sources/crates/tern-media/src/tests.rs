@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tern_core::chapters::{Chapter, ChapterStep};
-use tern_core::mode::{FrameRate, ModeTiming, TYPE_PREFERRED};
+use tern_core::mode::{FrameRate, ModeKey, ModeTiming, TYPE_PREFERRED};
 use tern_core::settings::Settings;
 use tern_core::status::{Dynamic, PlayerControl, PlayerEvent, PlayerState};
 use tern_display::fake::{FakeDevice, FakeState};
@@ -280,6 +280,84 @@ fn a_1080p_file_plays_at_1080p_on_a_2160p_ui() {
     }
 }
 
+/// The settings screen's changes reach the next file, not the one playing: resolution
+/// matching off, then a mode switched off.
+#[test]
+fn settings_given_between_files_apply_to_the_next() {
+    let uhd_ui = vec![
+        mode(3840, 2160, 594000, 4400, 2250, true),
+        mode(3840, 2160, 296703, 5500, 2250, false),
+        mode(1920, 1080, 148500, 2200, 1125, false),
+        mode(1920, 1080, 74176, 2750, 1125, false),
+    ];
+    let s = settings();
+    let (dev, _fake) = FakeDevice::pi5(uhd_ui.clone(), 0, None);
+    let display = Arc::new(
+        Display::with_device(Box::new(dev), DisplayConfig::from_settings(&s))
+            .expect("the fake display opens"),
+    );
+    let backend = Arc::new(FakeBackend::new(24 * 3600, FrameRate::new(24000, 1001)));
+    let (tx, rx) = mpsc::channel();
+    let mut p = Player::new(backend, display.clone(), s.clone(), tx).expect("the player starts");
+    let last_match = std::cell::RefCell::new(String::new());
+    let play = |p: &mut Player| {
+        p.open(Path::new("film.mkv"));
+        let started = events_until(&rx, &PlayerEvent::Started, Duration::from_secs(10));
+        assert!(started.contains(&PlayerEvent::Started), "{started:?}");
+        let d = p.status().display.expect("the display as set");
+        last_match.replace(d.mode_match.clone());
+        p.stop();
+        assert!(wait_for(p, |s| s.state == PlayerState::Idle));
+        (d.width, d.height, d.refresh_millihertz)
+    };
+    assert_eq!(play(&mut p), (1920, 1080, 23976), "matching, as started");
+    p.configure(&Settings {
+        match_resolution: false,
+        ..s.clone()
+    });
+    assert_eq!(play(&mut p), (3840, 2160, 23976), "matching off");
+    let off = ModeKey::of(&uhd_ui[3]).expect("1080p23.976");
+    p.configure(&Settings {
+        modes_off: vec![off],
+        ..s.clone()
+    });
+    assert_eq!(
+        play(&mut p),
+        (3840, 2160, 23976),
+        "1080p23.976 switched off: the other size at the exact rate"
+    );
+    // every mode at the film's rate switched off: the UI mode, not a failure
+    let rate_modes = [&uhd_ui[1], &uhd_ui[3]]
+        .map(|m| ModeKey::of(m).expect("a 23.976 mode"))
+        .to_vec();
+    p.configure(&Settings {
+        modes_off: rate_modes,
+        ..s.clone()
+    });
+    assert_eq!(
+        play(&mut p),
+        (3840, 2160, 60000),
+        "nothing suitable left: the mode the screen is in"
+    );
+    // the refresh rate not adjusted: resolution matching alone takes 1080p at the UI's
+    // 60 Hz; with it off too, the UI mode
+    p.configure(&Settings {
+        mode_switch: false,
+        ..s.clone()
+    });
+    assert_eq!(play(&mut p), (1920, 1080, 60000), "matching alone");
+    assert_eq!(*last_match.borrow(), "content size, refresh rate kept");
+    p.configure(&Settings {
+        mode_switch: false,
+        match_resolution: false,
+        ..s.clone()
+    });
+    assert_eq!(play(&mut p), (3840, 2160, 60000), "neither");
+    p.configure(&s);
+    assert_eq!(play(&mut p), (1920, 1080, 23976), "all modes again");
+    assert_eq!(display.output().mode, uhd_ui[0], "the UI mode again");
+}
+
 #[test]
 fn a_seek_reopens_the_decoder_and_plays_on_from_the_target() {
     let (mut p, display, backend, rx) = setup(24 * 3600);
@@ -483,6 +561,36 @@ fn the_audio_drives_the_clock_to_the_end() {
         pcm.stream.first(),
         Some(&Chunk::Packet(0)),
         "the audio starts with the video"
+    );
+    back_in_the_ui_mode(&t.display);
+}
+
+/// Passthrough off in the settings, and no decoder for audio: the film's video plays to the
+/// end, silent, the status saying why (the overlay's audio line).
+#[test]
+fn with_passthrough_off_the_video_plays_silent_and_says_why() {
+    let mut t = Test::with_audio(48, 24, FakeAudio::ac3);
+    t.p.configure(&Settings {
+        passthrough: Vec::new(),
+        ..settings()
+    });
+    t.started("film.mkv");
+    t.ended(Duration::from_secs(15));
+    let st = t.p.status();
+    let audio = st.audio.expect("audio info");
+    assert!(!audio.passthrough);
+    assert_eq!((audio.wire_rate, audio.wire_channels), (0, 0));
+    assert!(
+        audio.note.starts_with("no sound: ") && audio.note.contains("passthrough is off"),
+        "{}",
+        audio.note
+    );
+    assert_eq!(t.audio().pcm().opens, 0, "no audio device opened");
+    assert_eq!(
+        st.counters.shown + st.counters.dropped,
+        47,
+        "{:?}",
+        st.counters
     );
     back_in_the_ui_mode(&t.display);
 }

@@ -21,12 +21,19 @@
 //! no longer takes the mode a file plays in, the loop hears of it and stops the file. While
 //! the connector has no EDID and no file plays, the thread also looks for the TV every
 //! `TERN_EDID_RECHECK_MS` (a TV may wake without a hot-plug event).
+//!
+//! The UI mode (the settings' Resolution and Refresh rate): the loop hands the choice over
+//! at start and at each change, the thread gives it to the display
+//! ([`Display::set_ui_mode`]: at once when no file plays), and tells the loop what became
+//! of it whenever that changes (a refusal, a TV that lacks the mode, a new TV).
 
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use tern_core::mode::{ModeKey, UiModeOutcome};
+use tern_core::prefs::{Detected, detect};
 use tern_core::status::PlayerControl;
 use tern_display::{Display, DisplayError, DrmHotplug, Hotplug, UiTransfer};
 use tern_ui::draw::{Renderer, Shadow};
@@ -105,6 +112,8 @@ struct Mail {
     redraw: bool,
     retry: bool,
     hotplug: Vec<DrmHotplug>,
+    /// The latest UI mode asked for.
+    ui_mode: Option<Option<ModeKey>>,
     quit: bool,
     reports: Vec<SyncSender<ScreenReport>>,
 }
@@ -115,6 +124,7 @@ impl Mail {
             && !self.redraw
             && !self.retry
             && self.hotplug.is_empty()
+            && self.ui_mode.is_none()
             && !self.quit
             && self.reports.is_empty()
     }
@@ -210,6 +220,12 @@ impl Screen {
         });
     }
 
+    /// The UI mode the settings ask for (none: the TV's preferred): the display takes it, at
+    /// once or as soon as it is open.
+    pub fn set_ui_mode(&self, wish: Option<ModeKey>) {
+        self.mailbox.put(|m| m.ui_mode = Some(wish));
+    }
+
     /// What the thread has done, once it has handled everything sent before; None when it
     /// doesn't answer within `timeout`.
     #[cfg(test)]
@@ -261,6 +277,7 @@ fn describe(view: &View) -> String {
         }
         View::Playback(Some(o)) => format!("playback overlay ({})", o.state),
         View::Playback(None) => "playback, overlay hidden (UI plane off)".to_string(),
+        View::Settings(v) => format!("settings \"{}\"", v.title),
     }
 }
 
@@ -427,6 +444,7 @@ fn follow_the_tv(
             if let Hotplug::PlayingModeGone { .. } = &outcome {
                 notes.send(Note::Display(outcome.clone()));
             }
+            tell_the_sink(display, &outcome, notes);
             report.last_hotplug = Some(outcome);
         }
         // logged by the display; the next hot-plug tries again
@@ -469,6 +487,7 @@ impl Looking {
                 if let Hotplug::PlayingModeGone { .. } = &outcome {
                     notes.send(Note::Display(outcome.clone()));
                 }
+                tell_the_sink(display, &outcome, notes);
                 report.last_hotplug = Some(outcome);
             }
             Err(e) => {
@@ -480,6 +499,37 @@ impl Looking {
             }
         }
         self.next = display.edid_recheck().map(|every| Instant::now() + every);
+    }
+}
+
+/// What the TV takes, for the settings' Auto groups: read from the display's mode list and
+/// the sink's EDID whenever there is a TV (at open, and after each hot-plug or look that
+/// found one, the same TV again included: every connection re-detects).
+fn sink(display: &Display) -> Option<Detected> {
+    let edid = display.sink_edid()?;
+    let (modes, _) = display.mode_list();
+    Some(detect(&modes, &edid))
+}
+
+fn tell_the_sink(display: &Display, outcome: &Hotplug, notes: &Notifier) {
+    if matches!(outcome, Hotplug::NoSink { .. }) {
+        notes.send(Note::SinkGone);
+        return;
+    }
+    if let Some(d) = sink(display) {
+        notes.send(Note::Sink(d));
+    }
+}
+
+/// Tells the loop what became of the settings' UI mode when that changed since it was last
+/// told (a switch made or refused, a TV without the mode, a file's end that gave way).
+fn tell_the_ui_mode(display: &Display, notes: &Notifier, told: &mut Option<UiModeOutcome>) {
+    let now = display.ui_mode_outcome();
+    if now.is_some() && now != *told {
+        *told = now;
+        if let Some(o) = now {
+            notes.send(Note::UiMode(o));
+        }
     }
 }
 
@@ -503,6 +553,8 @@ fn run(
     // reports asked for with a reason to try at once are answered after that attempt, so
     // they count it
     let mut waiting = Vec::new();
+    // the UI mode asked for before the display opened
+    let mut wish: Option<Option<ModeKey>> = None;
     let display = loop {
         painter.report.display_attempts += 1;
         let attempt = painter.report.display_attempts;
@@ -525,6 +577,9 @@ fn run(
                     }
                     let mut mail = mailbox.take(Some(left));
                     painter.absorb(&mut mail);
+                    if let Some(w) = mail.ui_mode.take() {
+                        wish = Some(w);
+                    }
                     if mail.quit {
                         painter.answer(std::mem::take(&mut mail.reports));
                         log!("stopping before the display opened");
@@ -561,8 +616,16 @@ fn run(
         display: display.clone(),
         player,
     });
+    if let Some(d) = sink(&display) {
+        notes.send(Note::Sink(d));
+    }
+    if let Some(w) = wish {
+        display.set_ui_mode(w);
+    }
+    let mut told: Option<UiModeOutcome> = None;
     let mut looking = Looking::default();
     loop {
+        tell_the_ui_mode(&display, &notes, &mut told);
         painter.present(&display);
         painter.answer(std::mem::take(&mut waiting));
         looking.schedule(&display);
@@ -578,6 +641,9 @@ fn run(
             painter.answer(std::mem::take(&mut mail.reports));
             break;
         }
+        if let Some(w) = mail.ui_mode.take() {
+            display.set_ui_mode(w);
+        }
         if !mail.hotplug.is_empty() {
             follow_the_tv(&display, &mail.hotplug, &notes, &mut painter.report);
         }
@@ -585,6 +651,7 @@ fn run(
             looking.look(&display, &notes, &mut painter.report);
         }
         if !mail.reports.is_empty() {
+            tell_the_ui_mode(&display, &notes, &mut told);
             painter.present(&display);
             painter.answer(std::mem::take(&mut mail.reports));
         }

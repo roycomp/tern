@@ -16,6 +16,14 @@ pub const FLAG_INTERLACE: u32 = 1 << 4;
 pub const FLAG_DBLSCAN: u32 = 1 << 5;
 /// `DRM_MODE_TYPE_PREFERRED`.
 pub const TYPE_PREFERRED: u32 = 1 << 3;
+/// `DRM_MODE_FLAG_3D_MASK`: a stereo layout. The kernel lists such modes only to a client
+/// that set `DRM_CLIENT_CAP_STEREO_3D` (Tern doesn't), so none should come; they are never
+/// chosen or offered all the same.
+pub const FLAG_3D_MASK: u32 = 0x1f << 14;
+/// `DRM_MODE_FLAG_PIC_AR_MASK`: the picture aspect of a CTA mode. An atomic client sees it
+/// (`DRM_CLIENT_CAP_ATOMIC` sets `aspect_ratio_allowed`), so a TV that lists a timing both as
+/// 16:9 and as 64:27 shows it twice; values 3 (64:27) and 4 (256:135) are the wide ones.
+pub const FLAG_PIC_AR_MASK: u32 = 0x0f << 19;
 
 /// A display mode as the connector lists it: the fields of `struct drm_mode_modeinfo`, so the
 /// display module can turn it back into a `MODE_ID` blob unchanged.
@@ -77,6 +85,16 @@ impl ModeTiming {
 
     pub fn interlaced(&self) -> bool {
         self.flags & FLAG_INTERLACE != 0
+    }
+
+    pub fn stereo(&self) -> bool {
+        self.flags & FLAG_3D_MASK != 0
+    }
+
+    /// The timing says its picture is 64:27 or 256:135 (the TV would stretch a 16:9
+    /// picture): among timings of one size and rate, the others are taken first.
+    pub fn wide_aspect(&self) -> bool {
+        (self.flags & FLAG_PIC_AR_MASK) >> 19 >= 3
     }
 
     pub fn preferred(&self) -> bool {
@@ -152,6 +170,99 @@ impl fmt::Display for FrameRate {
     }
 }
 
+/// A mode as a person picks it: its size and refresh rate (to the millihertz), without the
+/// timing details. Two timings of the same size and rate (a CEA mode and a detailed one) are
+/// one key; 23.976 and 24 Hz are two. Written `3840x2160@23.976` in the settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ModeKey {
+    pub width: u16,
+    pub height: u16,
+    pub millihertz: u32,
+}
+
+impl ModeKey {
+    /// The key of a progressive mode with a known refresh rate; `None` for others (never
+    /// chosen, so never offered).
+    pub fn of(m: &ModeTiming) -> Option<ModeKey> {
+        let millihertz = m.refresh_millihertz();
+        (!m.interlaced() && !m.stereo() && millihertz > 0).then_some(ModeKey {
+            width: m.hdisplay,
+            height: m.vdisplay,
+            millihertz,
+        })
+    }
+
+    /// Reads `3840x2160@23.976` (the rate with up to three decimals).
+    pub fn parse(text: &str) -> Option<ModeKey> {
+        let (size, rate) = text.trim().split_once('@')?;
+        let (width, height) = parse_size(size)?;
+        let millihertz = parse_rate(rate)?;
+        Some(ModeKey {
+            width,
+            height,
+            millihertz,
+        })
+    }
+
+    /// `3840x2160`, as the resolution setting stores it.
+    pub fn size_text(&self) -> String {
+        format!("{}x{}", self.width, self.height)
+    }
+
+    /// `23.976`, as the refresh rate setting stores it.
+    pub fn rate_text(&self) -> String {
+        format!("{}.{:03}", self.millihertz / 1000, self.millihertz % 1000)
+    }
+
+    /// `23.976 Hz`, `59.94 Hz`, `60 Hz`: for people.
+    pub fn rate_label(&self) -> String {
+        let text = self.rate_text();
+        let text = text.trim_end_matches('0').trim_end_matches('.');
+        format!("{text} Hz")
+    }
+
+    /// `3840×2160 @ 23.976 Hz`.
+    pub fn label(&self) -> String {
+        format!("{}×{} @ {}", self.width, self.height, self.rate_label())
+    }
+
+    pub fn same_size(&self, other: &ModeKey) -> bool {
+        self.width == other.width && self.height == other.height
+    }
+}
+
+impl fmt::Display for ModeKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}@{}", self.size_text(), self.rate_text())
+    }
+}
+
+/// Reads `3840x2160`.
+pub fn parse_size(text: &str) -> Option<(u16, u16)> {
+    let (w, h) = text.trim().split_once('x')?;
+    let w: u16 = w.parse().ok()?;
+    let h: u16 = h.parse().ok()?;
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// Reads a refresh rate in Hz with up to three decimals (`60`, `59.94`, `23.976`) as
+/// millihertz.
+pub fn parse_rate(text: &str) -> Option<u32> {
+    let text = text.trim();
+    let (whole, frac) = text.split_once('.').unwrap_or((text, ""));
+    if whole.is_empty() || frac.len() > 3 || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let whole: u32 = whole.parse().ok()?;
+    let frac: u32 = if frac.is_empty() {
+        0
+    } else {
+        format!("{frac:0<3}").parse().ok()?
+    };
+    let mhz = whole.checked_mul(1000)?.checked_add(frac)?;
+    (mhz > 0 && mhz <= 1_000_000).then_some(mhz)
+}
+
 /// How the chosen mode relates to the content's frame rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModeMatch {
@@ -168,6 +279,10 @@ pub enum ModeMatch {
     ContentSize,
     /// The content's resolution, refresh a multiple of the frame rate.
     ContentSizeMultiple(u32),
+    /// The content's resolution at the UI mode's refresh rate, which is no multiple of the
+    /// frame rate ([`choose_size_only`]: resolution matching with the refresh rate left
+    /// alone); frames are dropped or repeated to follow the clock.
+    SizeOnly,
     /// Nothing fits: the UI mode stays, and frames are dropped or repeated to follow the clock.
     None,
 }
@@ -180,7 +295,7 @@ impl ModeMatch {
             ModeMatch::Multiple(n)
             | ModeMatch::OtherSizeMultiple(n)
             | ModeMatch::ContentSizeMultiple(n) => Some(*n),
-            ModeMatch::None => None,
+            ModeMatch::SizeOnly | ModeMatch::None => None,
         }
     }
 }
@@ -194,6 +309,7 @@ impl fmt::Display for ModeMatch {
             ModeMatch::OtherSizeMultiple(n) => write!(f, "{n}x, other size"),
             ModeMatch::ContentSize => f.write_str("exact, content size"),
             ModeMatch::ContentSizeMultiple(n) => write!(f, "{n}x, content size"),
+            ModeMatch::SizeOnly => f.write_str("content size, refresh rate kept"),
             ModeMatch::None => f.write_str("no match"),
         }
     }
@@ -212,6 +328,9 @@ pub struct ModePolicy {
     pub allow_other_size: bool,
     /// Whether the content's resolution ([`content_size`]) is looked for first.
     pub match_resolution: bool,
+    /// Modes switched off in the settings: never chosen. When that leaves nothing that
+    /// fits, the UI mode stays (as [`ModeMatch::None`]), whether or not it is among them.
+    pub excluded: Vec<ModeKey>,
 }
 
 impl Default for ModePolicy {
@@ -221,6 +340,7 @@ impl Default for ModePolicy {
             max_multiple: 4,
             allow_other_size: true,
             match_resolution: true,
+            excluded: Vec::new(),
         }
     }
 }
@@ -271,7 +391,11 @@ pub fn content_size(modes: &[ModeTiming], width: u32, height: u32) -> Option<(u1
         .filter(|&(w, h)| u32::from(w) >= width && u32::from(h) >= height)
         .find(|&(w, h)| {
             modes.iter().any(|m| {
-                !m.interlaced() && m.refresh().is_some() && m.hdisplay == w && m.vdisplay == h
+                !m.interlaced()
+                    && !m.stereo()
+                    && m.refresh().is_some()
+                    && m.hdisplay == w
+                    && m.vdisplay == h
             })
         })
 }
@@ -307,8 +431,9 @@ enum Sizes {
 /// 3. another size with an exact rate (the largest), then with a multiple;
 /// 4. the UI mode itself, as "no match".
 ///
-/// Interlaced modes are never chosen. Among equal candidates the UI mode itself, then the
-/// connector's preferred mode, then the first listed wins.
+/// Interlaced modes are never chosen, nor modes the policy excludes (the settings' allowed
+/// modes). Among equal candidates the UI mode itself, then the connector's preferred mode,
+/// then the first listed wins.
 pub fn choose_mode(
     modes: &[ModeTiming],
     ui: usize,
@@ -327,10 +452,10 @@ pub fn choose_mode(
         return none;
     }
     let max_multiple = policy.max_multiple.max(1);
-    let usable = |m: &ModeTiming| !m.interlaced() && m.refresh().is_some();
+    let usable = |m: &ModeTiming| usable(m, policy);
 
     let pick = |sizes: Sizes, multiple: u32| -> Option<usize> {
-        let mut best: Option<(usize, (bool, bool, u64))> = None;
+        let mut best: Option<(usize, (bool, bool, bool, u64))> = None;
         for (i, m) in modes.iter().enumerate() {
             let in_set = match sizes {
                 Sizes::Ui => m.same_size(ui_mode),
@@ -344,15 +469,16 @@ pub fn choose_mode(
                 continue;
             }
             let area = u64::from(m.hdisplay) * u64::from(m.vdisplay);
-            let rank = (i == ui, m.preferred(), area);
+            let rank = (i == ui, m.preferred(), !m.wide_aspect(), area);
             let better = match best {
                 None => true,
                 Some((_, b)) => {
-                    // larger area first for other sizes; then the UI mode; then preferred
+                    // larger area first for other sizes; then the UI mode; then preferred;
+                    // then a 16:9 (or unsaid) aspect over a wide one
                     if sizes == Sizes::Other {
-                        (rank.2, rank.0, rank.1) > (b.2, b.0, b.1)
+                        (rank.3, rank.0, rank.1, rank.2) > (b.3, b.0, b.1, b.2)
                     } else {
-                        (rank.0, rank.1) > (b.0, b.1)
+                        (rank.0, rank.1, rank.2) > (b.0, b.1, b.2)
                     }
                 }
             };
@@ -434,6 +560,178 @@ pub fn choose_mode(
         }
     }
     fallback
+}
+
+/// Whether the choice may take `m`: progressive, not stereo, a known refresh rate, not
+/// switched off in the settings.
+fn usable(m: &ModeTiming, policy: &ModePolicy) -> bool {
+    !m.interlaced()
+        && !m.stereo()
+        && m.refresh().is_some()
+        && ModeKey::of(m).is_none_or(|k| !policy.excluded.contains(&k))
+}
+
+/// How a mode shows `rate`: its refresh as 1 to `max_multiple` times the frame rate (the
+/// UI mode's `Exact`/`Multiple`), else `None`.
+fn cadence_in(m: &ModeTiming, rate: FrameRate, policy: &ModePolicy) -> ModeMatch {
+    if !rate.is_known() {
+        return ModeMatch::None;
+    }
+    (1..=policy.max_multiple.max(1))
+        .find(|&n| refresh_matches(m, rate, n, policy.tolerance_ppm))
+        .map_or(ModeMatch::None, |n| {
+            if n == 1 {
+                ModeMatch::Exact
+            } else {
+                ModeMatch::Multiple(n)
+            }
+        })
+}
+
+/// The mode while "Adjust refresh rate" is off: the refresh rate stays the UI mode's. With
+/// `policy.match_resolution`, the content's size ([`content_size`]) at that same refresh
+/// rate, when the sink has it, usable and not the UI mode's size; else the UI mode. The
+/// kind says how the frames fit the refresh (`Exact`, `Multiple`, `ContentSize`,
+/// `ContentSizeMultiple`, `SizeOnly`, `None`), for the schedule's cadence.
+///
+/// "Match resolution" thus works on its own: the TV scales a 1080p film itself on a 2160p60
+/// UI (1080p60), without the rate change that "Adjust refresh rate" would add.
+pub fn choose_size_only(
+    modes: &[ModeTiming],
+    ui: usize,
+    rate: FrameRate,
+    size: (u32, u32),
+    policy: &ModePolicy,
+) -> ModeChoice {
+    let Some(ui_mode) = modes.get(ui) else {
+        return ModeChoice {
+            index: ui,
+            kind: ModeMatch::None,
+        };
+    };
+    let stay = ModeChoice {
+        index: ui,
+        kind: cadence_in(ui_mode, rate, policy),
+    };
+    let target = if policy.match_resolution {
+        content_size(modes, size.0, size.1)
+    } else {
+        None
+    };
+    let Some((w, h)) = target else {
+        return stay;
+    };
+    if ui_mode.hdisplay == w && ui_mode.vdisplay == h {
+        return stay;
+    }
+    let Some(ui_rate) = ui_mode.refresh() else {
+        return stay;
+    };
+    // the same refresh as the UI mode: within the tolerance, as a film's rate is matched
+    let same_rate = |m: &ModeTiming| {
+        m.refresh().is_some_and(|(num, den)| {
+            let lhs = u128::from(num) * u128::from(ui_rate.1);
+            let rhs = u128::from(ui_rate.0) * u128::from(den);
+            lhs.abs_diff(rhs) * 1_000_000 <= rhs * u128::from(policy.tolerance_ppm)
+        })
+    };
+    let found = modes
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.hdisplay == w && m.vdisplay == h && usable(m, policy) && same_rate(m))
+        .max_by_key(|(i, m)| (m.preferred(), !m.wide_aspect(), std::cmp::Reverse(*i)));
+    let Some((index, m)) = found else {
+        return stay;
+    };
+    let kind = match cadence_in(m, rate, policy) {
+        ModeMatch::Exact => ModeMatch::ContentSize,
+        ModeMatch::Multiple(n) => ModeMatch::ContentSizeMultiple(n),
+        _ => ModeMatch::SizeOnly,
+    };
+    ModeChoice { index, kind }
+}
+
+/// The UI mode among a connector's `modes` for the settings' choice (`wish`; none while the
+/// Video group's Auto is on): a mode whose [`ModeKey`] is the wish (of several timings, the
+/// preferred one, then one not of a wide aspect, then the first listed), else the sink's
+/// preferred mode, else the first. `None` when there are no modes; else the index and
+/// whether the wish was found.
+pub fn ui_mode_for(modes: &[ModeTiming], wish: Option<ModeKey>) -> Option<(usize, bool)> {
+    if modes.is_empty() {
+        return None;
+    }
+    if let Some(k) = wish
+        && let Some((i, _)) = modes
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| ModeKey::of(m) == Some(k))
+            .max_by_key(|(i, m)| (m.preferred(), !m.wide_aspect(), std::cmp::Reverse(*i)))
+    {
+        return Some((i, true));
+    }
+    Some((preferred_index(modes), false))
+}
+
+/// The sink's preferred mode (the first so flagged), else the first listed; 0 when empty.
+pub fn preferred_index(modes: &[ModeTiming]) -> usize {
+    modes.iter().position(|m| m.preferred()).unwrap_or(0)
+}
+
+/// What the display made of the UI mode the settings ask for (`Prefs::ui_mode`), for the
+/// settings screen and the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiModeOutcome {
+    /// None asked for (the Video group's Auto is on): the TV's preferred mode (at start, the
+    /// mode the screen was already in).
+    Auto,
+    /// The chosen mode is the UI mode (on screen now, or after the file playing).
+    Applied(ModeKey),
+    /// The connected TV doesn't list it: the UI uses `used`, the TV's preferred mode.
+    NotOffered {
+        wanted: ModeKey,
+        used: Option<ModeKey>,
+    },
+    /// The switch to it was refused (by the kernel, so the TV can't take it from the Pi):
+    /// the screen stays in `kept`.
+    Refused {
+        wanted: ModeKey,
+        kept: Option<ModeKey>,
+    },
+}
+
+impl UiModeOutcome {
+    /// The mode it is about, when one was asked for.
+    pub fn wanted(&self) -> Option<ModeKey> {
+        match *self {
+            UiModeOutcome::Auto => None,
+            UiModeOutcome::Applied(k) => Some(k),
+            UiModeOutcome::NotOffered { wanted, .. } | UiModeOutcome::Refused { wanted, .. } => {
+                Some(wanted)
+            }
+        }
+    }
+}
+
+impl fmt::Display for UiModeOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let or_unknown = |k: &Option<ModeKey>| k.map_or("an unknown mode".into(), |k| k.label());
+        match self {
+            UiModeOutcome::Auto => f.write_str("the TV's preferred mode (Auto)"),
+            UiModeOutcome::Applied(k) => write!(f, "{} as chosen", k.label()),
+            UiModeOutcome::NotOffered { wanted, used } => write!(
+                f,
+                "{} is not offered by this TV: its preferred mode {} instead",
+                wanted.label(),
+                or_unknown(used)
+            ),
+            UiModeOutcome::Refused { wanted, kept } => write!(
+                f,
+                "the switch to {} was refused: the screen stays in {}",
+                wanted.label(),
+                or_unknown(kept)
+            ),
+        }
+    }
 }
 
 /// A rectangle on the screen or in a buffer, in pixels.
@@ -872,6 +1170,231 @@ pub(crate) mod tests {
                 kind: ModeMatch::ContentSize
             }
         );
+    }
+
+    #[test]
+    fn a_mode_switched_off_is_never_chosen() {
+        let m = tv_modes();
+        let key = |i: usize| ModeKey::of(&m[i]).expect("a progressive mode");
+        // 2160p23.976 off: 1080p23.976 (another size, exact) instead
+        let p = ModePolicy {
+            excluded: vec![key(7)],
+            ..Default::default()
+        };
+        assert_eq!(
+            choose_mode(&m, 0, R23976, (0, 0), &p),
+            ModeChoice {
+                index: 12,
+                kind: ModeMatch::OtherSize
+            }
+        );
+        // content-size 1080p23.976 off too: 2160p at a multiple is gone (none); the UI size's
+        // other multiples (2x 47.95 doesn't exist) don't fit; the UI mode stays
+        let p = ModePolicy {
+            excluded: vec![key(7), key(12)],
+            ..Default::default()
+        };
+        assert_eq!(
+            choose_mode(&m, 0, R23976, (1920, 1080), &p),
+            ModeChoice {
+                index: 0,
+                kind: ModeMatch::None
+            }
+        );
+        // the UI mode itself off: it is still where nothing else fits, never an error
+        let p = ModePolicy {
+            excluded: m.iter().filter_map(ModeKey::of).collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            choose_mode(&m, 0, R24, (3840, 2160), &p),
+            ModeChoice {
+                index: 0,
+                kind: ModeMatch::None
+            }
+        );
+        // 50 Hz off: 25 fps goes to 2160p25 instead of 2x
+        let p = ModePolicy {
+            excluded: vec![key(2)],
+            ..Default::default()
+        };
+        assert_eq!(choose_mode(&m, 0, R25, (0, 0), &p).index, 5);
+    }
+
+    /// "Adjust refresh rate" off, "Match resolution" on: the content's size at the UI
+    /// mode's rate, or the UI mode; the kind gives the cadence.
+    #[test]
+    fn resolution_matching_alone_keeps_the_refresh_rate() {
+        let m = tv_modes();
+        let p = ModePolicy::default();
+        // a 1080p film on the 2160p60 UI: 1080p60, the rate kept (23.976 isn't a multiple)
+        assert_eq!(
+            choose_size_only(&m, 0, R23976, (1920, 1080), &p),
+            ModeChoice {
+                index: 8,
+                kind: ModeMatch::SizeOnly
+            }
+        );
+        // 30 fps and 60 fps 1080p video at 60 Hz: a locked cadence
+        assert_eq!(
+            choose_size_only(&m, 0, R60, (1920, 1080), &p).kind,
+            ModeMatch::ContentSize
+        );
+        assert_eq!(
+            choose_size_only(&m, 0, FrameRate::new(30, 1), (1920, 1080), &p).kind,
+            ModeMatch::ContentSizeMultiple(2)
+        );
+        // the 50 Hz UI keeps 50 Hz: 1080p50, and 25 fps is shown twice
+        assert_eq!(
+            choose_size_only(&m, 2, R25, (1920, 1080), &p),
+            ModeChoice {
+                index: 10,
+                kind: ModeMatch::ContentSizeMultiple(2)
+            }
+        );
+        // a 720p film: 720p60
+        assert_eq!(choose_size_only(&m, 0, R23976, (1280, 720), &p).index, 14);
+        // 2160p content, or matching off: the UI mode, with its own cadence
+        assert_eq!(
+            choose_size_only(&m, 0, R60, (3840, 2160), &p),
+            ModeChoice {
+                index: 0,
+                kind: ModeMatch::Exact
+            }
+        );
+        let off = ModePolicy {
+            match_resolution: false,
+            ..ModePolicy::default()
+        };
+        assert_eq!(
+            choose_size_only(&m, 0, FrameRate::new(30, 1), (1920, 1080), &off),
+            ModeChoice {
+                index: 0,
+                kind: ModeMatch::Multiple(2)
+            }
+        );
+        assert_eq!(
+            choose_size_only(&m, 0, R23976, (1920, 1080), &off).kind,
+            ModeMatch::None
+        );
+        // the content's size without the UI's rate (59.94 UI, no 1080p59.94 here), or that
+        // mode switched off: the UI mode
+        let no_5994: Vec<ModeTiming> = m
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != 9)
+            .map(|(_, x)| x.clone())
+            .collect();
+        assert_eq!(
+            choose_size_only(&no_5994, 1, R23976, (1920, 1080), &p).index,
+            1
+        );
+        let excl = ModePolicy {
+            excluded: vec![ModeKey::of(&m[8]).expect("1080p60")],
+            ..ModePolicy::default()
+        };
+        assert_eq!(
+            choose_size_only(&m, 0, R23976, (1920, 1080), &excl).index,
+            0
+        );
+        // a UI index out of the list: no match, the index as given
+        assert_eq!(
+            choose_size_only(&m, 99, R23976, (1920, 1080), &p).kind,
+            ModeMatch::None
+        );
+    }
+
+    #[test]
+    fn the_ui_mode_is_the_wish_else_the_preferred_mode() {
+        let m = tv_modes();
+        let key = |i: usize| ModeKey::of(&m[i]).expect("a progressive mode");
+        assert_eq!(ui_mode_for(&m, None), Some((0, false)));
+        assert_eq!(ui_mode_for(&m, Some(key(10))), Some((10, true)));
+        assert_eq!(ui_mode_for(&m, Some(key(7))), Some((7, true)), "23.976");
+        // not offered (1080p25), or a size the TV lacks: its preferred mode
+        let absent = ModeKey::parse("1920x1080@25").expect("a key");
+        assert_eq!(ui_mode_for(&m, Some(absent)), Some((0, false)));
+        let absent = ModeKey::parse("2560x1440@60").expect("a key");
+        assert_eq!(ui_mode_for(&m, Some(absent)), Some((0, false)));
+        // no preferred mode: the first; no modes at all: none
+        let plain: Vec<ModeTiming> = m
+            .iter()
+            .map(|x| ModeTiming {
+                type_: 0x40,
+                ..x.clone()
+            })
+            .collect();
+        assert_eq!(ui_mode_for(&plain, Some(absent)), Some((0, false)));
+        assert_eq!(preferred_index(&plain), 0);
+        assert_eq!(ui_mode_for(&[], None), None);
+        // one rate listed twice: the 16:9 timing over the 64:27 one, the preferred over both
+        let mut twins = m.clone();
+        twins.insert(
+            8,
+            ModeTiming {
+                flags: 3 << 19,
+                ..m[8].clone()
+            },
+        );
+        assert!(twins[8].wide_aspect() && !twins[9].wide_aspect());
+        assert_eq!(ui_mode_for(&twins, Some(key(8))), Some((9, true)));
+        twins[8].type_ |= TYPE_PREFERRED;
+        assert_eq!(ui_mode_for(&twins, Some(key(8))), Some((8, true)));
+    }
+
+    #[test]
+    fn stereo_and_wide_aspect_timings_are_passed_over() {
+        let mut m = tv_modes();
+        // 1080p23.976 as a frame-packed 3D timing first, then as 64:27, then plain
+        let film = m[12].clone();
+        m.insert(
+            8,
+            ModeTiming {
+                flags: 1 << 14,
+                ..film.clone()
+            },
+        );
+        m.insert(
+            9,
+            ModeTiming {
+                flags: 3 << 19,
+                ..film.clone()
+            },
+        );
+        assert_eq!(ModeKey::of(&m[8]), None, "stereo");
+        assert!(ModeKey::of(&m[9]).is_some());
+        let c = choose_mode(&m, 10, R23976, (1920, 1080), &ModePolicy::default());
+        assert_eq!(c.index, 14, "the plain 1080p23.976");
+        assert_eq!(m[c.index], film);
+    }
+
+    #[test]
+    fn mode_keys_read_and_write() {
+        let m = tv_modes();
+        let k = ModeKey::of(&m[7]).expect("2160p23.976");
+        assert_eq!(k.to_string(), "3840x2160@23.976");
+        assert_eq!(ModeKey::parse("3840x2160@23.976"), Some(k));
+        assert_eq!(k.label(), "3840×2160 @ 23.976 Hz");
+        assert_eq!(
+            ModeKey::of(&m[0]).map(|k| k.rate_label()).as_deref(),
+            Some("60 Hz")
+        );
+        assert_eq!(
+            ModeKey::of(&m[1]).map(|k| k.rate_label()).as_deref(),
+            Some("59.94 Hz")
+        );
+        assert_eq!(ModeKey::of(&m[13]), None, "interlaced");
+        assert_ne!(ModeKey::of(&m[6]), ModeKey::of(&m[7]), "24 and 23.976");
+        assert_eq!(parse_rate("60"), Some(60_000));
+        assert_eq!(parse_rate("59.94"), Some(59_940));
+        for bad in ["", "x", "1.2345", "-1", "0", ".5", "60.x"] {
+            assert_eq!(parse_rate(bad), None, "{bad}");
+        }
+        assert_eq!(parse_size("1920x1080"), Some((1920, 1080)));
+        for bad in ["1920", "0x1080", "1920x", "ax1"] {
+            assert_eq!(parse_size(bad), None, "{bad}");
+        }
+        assert_eq!(ModeKey::parse("1920x1080"), None);
     }
 
     #[test]

@@ -12,9 +12,11 @@
 //!
 //! Modules: `signals` is the binary's binding module (its only `unsafe`); `shell` the main
 //! loop; `screen` the thread that opens the display and draws; `wake` the loop's wake-up
-//! pipe; `panic_guard` what a panic does to the display.
+//! pipe; `persist` the settings store's writer thread; `panic_guard` what a panic does to
+//! the display.
 
 mod panic_guard;
+mod persist;
 mod play;
 mod screen;
 mod shell;
@@ -26,8 +28,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tern_core::prefs::Prefs;
 use tern_core::settings::Settings;
 use tern_core::status::PlayerControl;
+use tern_core::store;
 use tern_display::{Display, HotplugMonitor};
 use tern_input::{CecConfig, Input, InputConfig};
 
@@ -97,6 +101,32 @@ const DISPLAY_RETRY: [Duration; 6] = [
     Duration::from_secs(30),
 ];
 
+/// The settings: the environment's (`TERN_*`, test overrides), the image's defaults file and
+/// the user's store laid over them (`tern_core::prefs`). Every warning and the result are
+/// logged. Returns the settings and the player's settings from them.
+fn load_settings() -> (Prefs, Settings) {
+    let (base, warnings) = Settings::from_env();
+    for w in warnings {
+        eprintln!("tern-shell: {w}");
+    }
+    let (image, warning) = store::load(std::path::Path::new(store::IMAGE_DEFAULTS_PATH));
+    if let Some(w) = warning {
+        eprintln!("tern-shell: {w}");
+    }
+    let (user, warning) = store::load(std::path::Path::new(store::STORE_PATH));
+    if let Some(w) = warning {
+        eprintln!("tern-shell: {w}");
+    }
+    let (prefs, warnings) = Prefs::new(base, &|name| std::env::var(name).ok(), image, user);
+    for w in warnings {
+        eprintln!("tern-shell: {w}");
+    }
+    let settings = prefs.settings();
+    eprintln!("tern-shell: settings: {}", prefs.describe());
+    eprintln!("tern-shell: player settings: {}", settings.describe());
+    (prefs, settings)
+}
+
 fn normal(stop: &signals::StopSignals) -> ExitCode {
     let signals = match stop.fd() {
         Ok(fd) => fd,
@@ -106,14 +136,20 @@ fn normal(stop: &signals::StopSignals) -> ExitCode {
         }
     };
     panic_guard::install();
-    let (settings, warnings) = Settings::from_env();
+    let (prefs, settings) = load_settings();
+    let (mut cec, warnings) = CecConfig::from_env();
     for w in warnings {
         eprintln!("tern-shell: {w}");
     }
-    eprintln!("tern-shell: settings: {}", settings.describe());
-    let (cec, warnings) = CecConfig::from_env();
-    for w in warnings {
-        eprintln!("tern-shell: {w}");
+    if prefs.fixed_by(tern_core::prefs::CEC_DEVICE_TYPE).is_none() {
+        let wanted = prefs.cec_device_type();
+        match tern_input::DeviceType::parse(&wanted) {
+            Some(t) => cec.device_type = t,
+            None => eprintln!(
+                "tern-shell: CEC device type {wanted:?} unknown; using {}",
+                cec.device_type.name()
+            ),
+        }
     }
     let input = match Input::open(InputConfig {
         cec: Some(cec),
@@ -149,6 +185,10 @@ fn normal(stop: &signals::StopSignals) -> ExitCode {
         on_display: Some(Box::new(|d: &Arc<Display>| panic_guard::watch(d))),
         list: None,
         hotplug,
+        prefs,
+        save: Some(Box::new(|text: &str| {
+            store::save(std::path::Path::new(store::STORE_PATH), text)
+        })),
     };
     match shell::Shell::start(input, open, make, cfg) {
         Ok(shell) => shell.run(&signals),

@@ -70,6 +70,9 @@ pub struct FakeState {
     /// Fail every commit that sets HDR_OUTPUT_METADATA to a blob (a TV-less test of the
     /// fallback).
     pub refuse_hdr: bool,
+    /// Fail every commit (tested or not) that sets a mode of this width, height and pixel
+    /// clock (kHz), as the kernel refuses a mode it can't drive.
+    pub refuse_modes: Vec<(u16, u16, u32)>,
     pub sequence: u32,
     /// The time of the last vblank an event was made for.
     pub time_us: i64,
@@ -481,6 +484,18 @@ impl Device for FakeDevice {
         {
             s.commits.push((props.to_vec(), flags | 0x8000_0000));
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        if let Some(&(_, _, blob)) = props.iter().find(|(_, p, _)| *p == prop::MODE_ID)
+            && let Some(m) = s.blobs.get(&(blob as u32))
+            && m.len() >= 16
+        {
+            let clock = u32::from_ne_bytes([m[0], m[1], m[2], m[3]]);
+            let width = u16::from_ne_bytes([m[4], m[5]]);
+            let height = u16::from_ne_bytes([m[14], m[15]]);
+            if s.refuse_modes.contains(&(width, height, clock)) {
+                s.commits.push((props.to_vec(), flags | 0x8000_0000));
+                return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            }
         }
         if flags & ATOMIC_NONBLOCK != 0 && !s.pending.is_empty() {
             return Err(io::Error::from_raw_os_error(libc::EBUSY));

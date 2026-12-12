@@ -1,0 +1,466 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+#
+# Every settings row Kodi and LibreELEC's settings add-on showed on a Pi 5, for tern-shell's
+# temporary settings screen (docs/decisions/0010-settings-store-and-auto.md): its sections and
+# categories as they were, so things are found where they used to be. Labels and structure
+# only, by the user's explicit exception to ADR-0008 (no Kodi code, ids or help texts). Taken
+# from the settings inventory of 2026-12-12 (Kodi 897b494674, LibreELEC b20f387 and the
+# Kodi-based Tern's overlay; Live TV, games and controllers left out by the user's decision).
+#
+# [rows]: SECTION | CATEGORY | GROUP | LABEL | KIND | DEFAULT | OPTIONS
+#   KIND: switch, choice, number, text, action, list, info. GROUP "#N": a group without a
+#   heading; "-": none. A LABEL starting with "- " belongs to the row above it.
+# [tern]: SECTION | CATEGORY | LABEL -> key: the rows Tern's own settings stand for. Those
+#   rows show once, as Tern's settings (tern_core::prefs), not among the inactive ones.
+#
+# Parsed by tern_core::prefs::catalogue; its tests check that every line parses and the counts.
+
+[rows]
+Player | Videos | Actions | Play next video automatically | list | (none) | Music videos, TV shows, Episodes, Movies, Uncategorized
+Player | Videos | Actions | Skip steps | list | -10, 10 | -24 h .. -5 s, +5 s .. +24 h
+Player | Videos | Actions | Skip delay | number | 750 | 0..3000 step 250 (None at 0) unit "N ms"
+Player | Videos | Playback | Adjust display refresh rate | choice | On start / stop | Off, Always, On start / stop, On start
+Player | Videos | Playback | Adjust display HDR mode | switch | on | 
+Player | Videos | Playback | Sync playback to display | switch | off | 
+Player | Videos | Playback | Minimise black bars | number | 0 | 0..20 step 1 (Off at 0) unit "N %"
+Player | Videos | Playback | Display 4:3 videos as | choice | Normal | Normal, Wide zoom, Stretch 16:9, Stretch 16:9 - Nonlinear, Zoom
+Player | Videos | Playback | Maximum smooth fast-forward speed | choice | 4x | 2x, 4x, 8x, 16x, 32x
+Player | Videos | Processing | Render method | choice | Auto detect | Auto detect
+Player | Videos | Processing | - Enable HQ scalers for scaling above | number | 20 | 0..100 step 10 unit "N %"
+Player | Videos | Processing | HQ upscaler intermediate format | choice | 10 bit per channel | 8 bit per channel, 10 bit per channel, 16 bit per channel
+Player | Videos | Processing | Allow using DRM PRIME decoder | switch | on | 
+Player | Videos | Processing | - Allow hardware acceleration with DRM PRIME | switch | on | 
+Player | Videos | Processing | - Allow hardware deinterlace with DRM PRIME | switch | off | 
+Player | Videos | Stereoscopic 3D | Playback mode of stereoscopic 3D videos | choice | Ask me | Ask me, Preferred mode, Monoscopic / 2D, Ignore
+Player | Videos | Stereoscopic 3D | Disable stereoscopic 3D mode when playback ended | switch | on | 
+Player | Music | Actions | Play next song automatically | switch | on | 
+Player | Music | Actions | Queue songs on selection | switch | off | 
+Player | Music | Actions | Skip steps | list | -60, -30, -10, 10, 30, 60 | -24 h .. -5 s, +5 s .. +24 h
+Player | Music | Actions | Skip delay | number | 750 | 0..3000 step 250 (None at 0) unit "N ms"
+Player | Music | Playback | Crossfade between songs | number | 0 | 0..15 step 1 (Off at 0) unit "N sec"
+Player | Music | Playback | - Crossfade between songs on the same album | switch | on | 
+Player | Music | Playback | Visualisation | choice | None | None, installed visualisations
+Player | Music | Playback | Volume adjustments | choice | Use album levels | Off, Use track levels, Use album levels
+Player | Music | Playback | - Preamp for files with ReplayGain information | number | 0 | -15..15 step 0.2 unit "N dB"
+Player | Music | Playback | - Preamp for files without ReplayGain information | number | 0 | -15..15 step 0.2 unit "N dB"
+Player | Music | Playback | - Avoid clipping protection on ReplayGained files | switch | off | 
+Player | Discs | DVD | Video disc insert action | choice | None | None, Play, Browse
+Player | Discs | DVD | Forced DVD player region | number | 0 | 0..8 step 1 (Off at 0)
+Player | Discs | DVD | Attempt to skip introduction before DVD menu | switch | off | 
+Player | Discs | Blu-ray | Blu-ray region Code | choice | Region A | Region A, Region B, Region C
+Player | Discs | Blu-ray | Blu-ray playback mode | choice | Automatic menu selection | Automatic menu selection, Show simplified menu, Show Blu-ray menu, Play main movie
+Player | Discs | Audio CDs | Audio CD insert action | choice | None | None, Play, Rip
+Player | Discs | Audio CDs | Load audio CD information from online service | switch | on | 
+Player | Discs | Audio CDs | Saved music folder | text | (empty) | folder path
+Player | Discs | Audio CDs | Track naming template | text | %A/%A - %B/[%N. ][%A - ]%T | 
+Player | Discs | Audio CDs | Encoder | choice | AAC encoder | installed audio encoders (AAC, FLAC, MP3, WAV, ...)
+Player | Discs | Audio CDs | - Settings | action | - | 
+Player | Discs | Audio CDs | Eject disc when the CD ripping is complete | switch | on | 
+Player | Pictures | Slideshow | Amount of time to display each image | number | 5 | 1..100 step 1 unit "N sec"
+Player | Pictures | Slideshow | Use pan and zoom effects | switch | on | 
+Player | Pictures | Slideshow | Randomise | switch | off | 
+Player | Pictures | Slideshow | High quality downscaling | switch | off | 
+Player | Language | Audio | Preferred audio language | choice | Media default | Media default, Original language, User interface language, any language
+Player | Language | Audio | Prefer default audio streams | switch | on | 
+Player | Language | Subtitles | Preferred subtitle language | choice | Forced only | None, Forced only, Original language, User interface language, any language
+Player | Language | Subtitles | - Don't show subtitles matching the audio language | switch | off | 
+Player | Language | Accessibility | Prefer audio stream for the visually impaired | switch | off | 
+Player | Language | Accessibility | Prefer audio stream for the hearing impaired | switch | off | 
+Player | Language | Accessibility | Prefer subtitles for the hearing impaired | switch | off | 
+Player | Language | Closed caption subtitles | Set CC subtitles only for the hearing impaired | switch | off | 
+Player | Subtitles | Styles for text based subtitles | Position on screen | choice | Bottom of screen | Manual, Bottom of video, Bottom of screen, Top of video, Top of screen
+Player | Subtitles | Styles for text based subtitles | Font | choice | Default | Default, fonts installed
+Player | Subtitles | Styles for text based subtitles | Size | number | 36 | 12..74 step 2
+Player | Subtitles | Styles for text based subtitles | Style | choice | Normal | Normal, Bold, Italics, Bold italics
+Player | Subtitles | Styles for text based subtitles | Colour | choice | FFFFFFFF | colour picker
+Player | Subtitles | Styles for text based subtitles | Opacity | number | 100 | 0..100 %
+Player | Subtitles | Styles for text based subtitles | Border size | number | 20 | 0..100 %
+Player | Subtitles | Styles for text based subtitles | Border colour | choice | FF000000 | colour picker
+Player | Subtitles | Styles for text based subtitles | Blur | number | 0 | 0..100 %
+Player | Subtitles | Styles for text based subtitles | Line spacing | number | 12 | 0..100 %
+Player | Subtitles | Styles for text based subtitles | Background type | choice | No background | No background, Shadow, Box, Square box
+Player | Subtitles | Styles for text based subtitles | - Background colour | choice | FF000000 | colour picker
+Player | Subtitles | Styles for text based subtitles | - Background opacity | number | 80 | 0..100 %
+Player | Subtitles | Styles for text based subtitles | - Shadow colour | choice | FF000000 | colour picker
+Player | Subtitles | Styles for text based subtitles | - Shadow opacity | number | 100 | 0..100 %
+Player | Subtitles | Styles for text based subtitles | - Shadow size | number | 15 | 0..100 %
+Player | Subtitles | Styles for text based subtitles | Vertical margin | number | 3 | 0..50 step 0.05 %
+Player | Subtitles | Styles for text based subtitles | Override subtitles fonts | switch | off | 
+Player | Subtitles | Styles for text based subtitles | Override subtitles styles | choice | Disabled | Disabled, Positions, Styles, Styles and positions
+Player | Subtitles | Styles for text based subtitles | Stereoscopic 3D depth of subtitles | number | 0 | 0..10 step 1
+Player | Subtitles | Styles for text based subtitles | Character set | choice | Default | Default, every character set
+Player | Subtitles | Closed caption subtitles | Enable parsing for closed captions | switch | off | 
+Player | Subtitles | Closed caption subtitles | - Text alignment | choice | Left | Left, Center, Right
+Player | Subtitles | Download Services | Languages to download subtitles for | list | English | Original language, User interface language, any language
+Player | Subtitles | Download Services | Subtitle storage location | choice | Next to the video | Next to the video, Custom location
+Player | Subtitles | Download Services | - Custom subtitle folder | text | (empty) | folder path
+Player | Subtitles | Download Services | Pause when searching for subtitles | switch | on | 
+Player | Subtitles | Download Services | Auto download first subtitle | switch | off | 
+Player | Subtitles | Download Services | Default TV show service | choice | None | None, installed subtitle services
+Player | Subtitles | Download Services | Default movie service | choice | None | None, installed subtitle services
+Player | Advanced | General | Video file stream display order | choice | Media | Media, Sorted
+Player | Advanced | Player audio/video queues | Audio/video queue time | choice | 4 seconds | 0.5, 1, 2, 4, 8, 16 seconds
+Player | Advanced | Player audio/video queues | Video queue maximum size | choice | 256 MB | 16 MB .. 1 GB
+Media | Library | Manage Sources | Videos... | action | - | 
+Media | Library | Manage Sources | Music... | action | - | 
+Media | Library | Manage Sources | Pictures... | action | - | 
+Media | Library | Video Library | Update library on startup | switch | off | 
+Media | Library | Video Library | Hide progress of library updates | switch | off | 
+Media | Library | Video Library | Group the different versions of videos | choice | Auto | Off, Ask, Auto
+Media | Library | Video Library | - Make the most recent version the default version | switch | on | 
+Media | Library | Video Library | Ignore video extras on scan | switch | on | 
+Media | Library | Video Library | Clean library | action | - | 
+Media | Library | Video Library | Export library | action | - | 
+Media | Library | Video Library | Import library | action | - | 
+Media | Library | Music Library | Update library on startup | switch | off | 
+Media | Library | Music Library | Hide progress of library updates | switch | off | 
+Media | Library | Music Library | Clean library | action | - | 
+Media | Library | Music Library | Export library | action | - | 
+Media | Library | Music Library | Import library | action | - | 
+Media | Library | Maintenance | Clean image cache | action | - | 
+Media | General | All | Show parent folder items | switch | off | 
+Media | General | All | Ignore articles when sorting | switch | on | 
+Media | General | Files | Show file extensions | switch | on | 
+Media | General | Files | Show "Add source" buttons | switch | on | 
+Media | General | Files | Show hidden files and directories | switch | off | 
+Media | General | Files | Allow file renaming and deletion | switch | off | 
+Media | General | Files | Confirm file deletion | switch | on | 
+Media | Videos | All | Default select action | choice | Show information | Choose, Play, Show information, Queue item
+Media | Videos | All | Default play action | choice | Ask if resumable | Ask if resumable, Resume, Play from beginning
+Media | Videos | All | Use video tags | switch | off | 
+Media | Videos | All | Extract video information from files | switch | on | 
+Media | Videos | All | Extract chapter thumbnails | switch | on | 
+Media | Videos | Files | Combine split video items | switch | off | 
+Media | Videos | Files | Replace file names with library titles | switch | on | 
+Media | Videos | Library | Show "All items" entry | switch | off | 
+Media | Videos | Library | Show information for unwatched items | list | Movie plot, Episode plot, Episode thumb | Movie plot, Episode plot, Episode thumb
+Media | Videos | Library | Language details to display | choice | Player | Player, Media default, Best
+Media | Videos | Library | Show movie sets | switch | on | 
+Media | Videos | Library | Include sets containing a single movie | switch | off | 
+Media | Videos | Library | Flatten hierarchy | switch | on | 
+Media | Videos | Library | Flatten movie versions | switch | off | 
+Media | Videos | Library | Flatten TV show seasons | choice | If only one season | Never, If only one season, Always
+Media | Videos | Library | Show empty TV shows | switch | on | 
+Media | Videos | Library | Select first unwatched TV show season / episode | choice | Always | Never, On first entry, Always
+Media | Videos | Library | - Include "All seasons" and "Specials" | choice | Neither | Neither, Both, Just "All seasons", Just "Specials"
+Media | Videos | Library | Movie set information folder | text | (empty) | folder path
+Media | Videos | Library | Show all performers for music videos | switch | on | 
+Media | Videos | Artwork | Artwork level | choice | Maximum | Maximum, Basic, Custom, None
+Media | Videos | Artwork | - Movie art types whitelist | list | (none) | clearart, discart, keyart, banner, landscape, clearlogo
+Media | Videos | Artwork | - TV show art types whitelist | list | (none) | clearart, discart, keyart, banner, landscape, clearlogo
+Media | Videos | Artwork | - Episode art types whitelist | list | (none) | fanart
+Media | Videos | Artwork | - Music video art types whitelist | list | (none) | clearart, discart, banner, landscape, clearlogo
+Media | Videos | Artwork | Download actor thumbnails | switch | on | 
+Media | Videos | Artwork | Extract thumbnails from video files | switch | on | 
+Media | Videos | Artwork | Retrieve art | choice | After scrape | During scrape, After scrape
+Media | Music | Library Display and Navigation | Show "All items" entry | switch | on | 
+Media | Music | Library Display and Navigation | Show song and album artists | switch | on | 
+Media | Music | Library Display and Navigation | Split albums into individual discs | switch | on | 
+Media | Music | Library Display and Navigation | Use artist sortname when sorting by artist | switch | off | 
+Media | Music | Library Display and Navigation | Use original release date of albums for year | switch | off | 
+Media | Music | Library Information Sources | Fetch additional information during updates | switch | off | 
+Media | Music | Library Information Sources | Artist information folder | text | (empty) | folder path
+Media | Music | Library Information Sources | Default provider for album information | choice | Generic Album Scraper | installed album information providers
+Media | Music | Library Information Sources | Default provider for artist information | choice | Generic Artist Scraper | installed artist information providers
+Media | Music | Library Information Sources | Prefer online information | switch | off | 
+Media | Music | Artwork | Artwork level | choice | Maximum | Maximum, Basic, Custom, None
+Media | Music | Artwork | - Use all local image files as artwork | switch | off | 
+Media | Music | Artwork | - Use all remote artwork fetched by scrapers | switch | off | 
+Media | Music | Artwork | - Artist art types whitelist | list | (none) | banner, clearart, clearlogo, landscape, fanart
+Media | Music | Artwork | - Album art types whitelist | list | (none) | discart, back, spine, 3dcase, 3dflat, 3dface
+Media | Music | Artwork | Thumbnail image files | list | folder.jpg, cover.jpg, cover.jpeg, thumb.jpg | folder.jpg, cover.jpg, cover.jpeg, thumb.jpg
+Media | Music | Artwork | Prefer online album art | switch | off | 
+Media | Music | General | Switch to visualisation on playback | switch | off | 
+Media | Music | General | Track naming template | text | [%N. ]%A - %T | 
+Media | Music | General | Search for thumbnails on remote shares | switch | on | 
+Media | Music | General | Enable tag reading in file view | switch | on | 
+Media | Pictures | Files | Show EXIF picture information | switch | on | 
+Media | Pictures | Files | Automatically generate thumbnails | switch | on | 
+Media | Pictures | Files | Show video files in listings | switch | on | 
+Media | Ratings | MDBList | MDBList API key | text | (empty) | 
+Media | Ratings | Appearance | Style | choice | Coloured icons | Coloured icons, White icons, Text
+Media | Ratings | Movies | IMDb | switch | on | 
+Media | Ratings | Movies | Rotten Tomatoes critics | switch | on | 
+Media | Ratings | Movies | Rotten Tomatoes audience | switch | on | 
+Media | Ratings | Movies | Metacritic | switch | off | 
+Media | Ratings | Movies | Metacritic users | switch | off | 
+Media | Ratings | Movies | TMDb | switch | off | 
+Media | Ratings | Movies | Trakt | switch | off | 
+Media | Ratings | Movies | Letterboxd | switch | off | 
+Media | Ratings | Movies | Roger Ebert | switch | off | 
+Media | Ratings | Movies | MyAnimeList | switch | off | 
+Media | Ratings | TV shows | IMDb | switch | on | 
+Media | Ratings | TV shows | Rotten Tomatoes critics | switch | off | 
+Media | Ratings | TV shows | Rotten Tomatoes audience | switch | off | 
+Media | Ratings | TV shows | Metacritic | switch | on | 
+Media | Ratings | TV shows | Metacritic users | switch | off | 
+Media | Ratings | TV shows | TMDb | switch | off | 
+Media | Ratings | TV shows | Trakt | switch | off | 
+Media | Ratings | TV shows | Letterboxd | switch | off | 
+Media | Ratings | TV shows | Roger Ebert | switch | off | 
+Media | Ratings | TV shows | MyAnimeList | switch | off | 
+Services | General | System | Device name | text | Tern | 
+Services | General | Zeroconf | Announce services to other systems | switch | on | 
+Services | Control | Web server | Allow remote control via HTTP | switch | off | 
+Services | Control | Web server | - Port | number | 8080 | 1..65535 step 1
+Services | Control | Web server | - Require authentication | switch | on | 
+Services | Control | Web server | - Username | text | kodi | 
+Services | Control | Web server | - Password | text | (empty) | 
+Services | Control | Web server | - Enable SSL | switch | off | 
+Services | Control | Web server | Web interface | choice | Kodi web interface - Chorus2 | installed web interfaces
+Services | Control | Application control | Allow remote control from applications on this system | switch | on | 
+Services | Control | Application control | Allow remote control from applications on other systems | switch | off | 
+Services | UPnP / DLNA | General | Enable UPnP support | switch | off | 
+Services | UPnP / DLNA | General | - Share my libraries | switch | off | 
+Services | UPnP / DLNA | General | - Announce library updates | switch | on | 
+Services | UPnP / DLNA | General | - Look for external subtitles | switch | off | 
+Services | UPnP / DLNA | General | - Look for remote UPnP players | switch | off | 
+Services | UPnP / DLNA | General | - Synchronize volume level to remote UPnP players | switch | on | 
+Services | UPnP / DLNA | General | Allow remote control via UPnP | switch | off | 
+Services | AirPlay | General | Enable AirPlay support | switch | off | 
+Services | AirPlay | General | - Allow volume control | switch | on | 
+Services | AirPlay | General | - Enable AirPlay "Videos" and "Pictures" support | switch | off | 
+Services | AirPlay | General | - Use password protection | switch | off | 
+Services | AirPlay | General | - Password | text | (empty) | 
+Services | SMB client | General | Workgroup | text | WORKGROUP | 
+Services | SMB client | Client | WINS server | text | 0.0.0.0 | IP address
+Services | SMB client | Client | Minimum protocol version | choice | SMBv2 and Large MTU | None, SMBv1, SMBv2, SMBv2 and Large MTU, SMBv3
+Services | SMB client | Client | Maximum protocol version | choice | None | None, SMBv1, SMBv2, SMBv2 and Large MTU, SMBv3
+Services | SMB client | Client | Use legacy security | switch | off | 
+Services | SMB client | WS-Discovery | Enable WS-Discovery Service | switch | on | 
+Services | SMB client | Chunk Size | SMB Chunk Size | choice | 128 KB | 16 KB .. 1 MB
+Services | NFS Client | General | NFS Protocol Version | number | 3 | 3..4 step 1
+Services | NFS Client | Chunk Size | NFS Chunk Size | choice | 128 KB | 16 KB .. 1 MB
+Services | Caching | General | Buffer Mode | choice | All filesystems | No buffer, Only internet streams, All internet filesystems, All network filesystems, All filesystems
+Services | Caching | General | Memory Size | choice | 64 MB | 16 MB .. 2 GB, cache whole file on disk
+Services | Caching | General | Read Factor | choice | Adaptive | Adaptive, 1.1x .. 50x
+Services | Caching | Chunk Size | Chunk Size | choice | 128 KB | 256 B .. 1 MB
+Services | Weather | General | Service for weather information | choice | None | None, installed weather services
+Services | Weather | General | - Settings | action | - | 
+Interface | Skin | Look and feel | Skin | choice | Tern skin (stock: Estuary) | installed skins
+Interface | Skin | Look and feel | - Configure skin... | action | - | 
+Interface | Skin | Look and feel | - Theme | choice | Skin default | the skin's themes
+Interface | Skin | Look and feel | - Colours | choice | Skin default | the skin's colour sets
+Interface | Skin | Look and feel | - Fonts | choice | Default | the skin's fonts
+Interface | Skin | Look and feel | - Zoom | number | 0 | -30..30 step 2 unit "N %"
+Interface | Skin | Look and feel | Stereoscopic 3D effect strength | number | 5 | 0..10 step 1
+Interface | Skin | Look and feel | Show RSS news feeds | switch | off | 
+Interface | Skin | Look and feel | - Edit | text | (empty) | 
+Interface | Regional | Language | Language | choice | English | installed languages
+Interface | Regional | Language | Character set | choice | Default | Default, every character set
+Interface | Regional | Language | Virtual keyboard layouts | list | English QWERTY | on-screen keyboard layouts (English QWERTY, ...)
+Interface | Regional | Unit Formats | Region default format | choice | USA (12h) | regions (Australia, Canada, UK, USA 12h/24h, ...)
+Interface | Regional | Unit Formats | Short date format | choice | Regional | Regional, date format variants
+Interface | Regional | Unit Formats | Long date format | choice | Regional | Regional, date format variants
+Interface | Regional | Unit Formats | Time format | choice | Regional | Regional, time format variants
+Interface | Regional | Unit Formats | Use 12 / 24-hour format | choice | Regional | Regional, 12-hour, 24-hour
+Interface | Regional | Unit Formats | Temperature unit | choice | Regional | Regional, then each temperature unit (C, F, K, ...)
+Interface | Regional | Unit Formats | Speed unit | choice | Regional | Regional, then each speed unit (km/h, mph, m/s, ...)
+Interface | Screensaver | General | Screensaver mode | choice | Dim | None, installed screensavers (Dim, Black, ...)
+Interface | Screensaver | General | - Settings | action | - | 
+Interface | Screensaver | General | - Preview | action | - | 
+Interface | Screensaver | General | Wait time | number | 3 | 1..60 step 1 unit "N min"
+Interface | Screensaver | Audio | Disable screensaver when playing audio | switch | on | 
+Interface | Screensaver | Video | Use dim if paused during video playback | switch | on | 
+Interface | Master lock | General | Master lock code and settings | action | - | 
+Interface | Master lock | General | - Ask for master lock code on startup | switch | off | 
+Interface | Startup | Startup Settings | Startup window | choice | Home window | Home window, Videos, Settings
+System | Display | General | Resolution | choice | 1920x1080 | resolutions the display offers
+System | Display | General | Refresh rate | choice | 60 Hz | refresh rates of the chosen resolution
+System | Display | General | Blank other displays | switch | off | 
+System | Display | General | Delay after change of refresh rate | choice | Off | Off, 0.1 .. 20.0 seconds
+System | Display | General | Dithering | switch | off | 
+System | Display | General | Dither depth | choice | Auto | Auto, 2 bit, 3 bit, 4 bit, 5 bit, 6 bit, 7 bit, 8 bit
+System | Display | General | Set GUI resolution limit | choice | 1080 | Unlimited, 720, 1080 / 720 (>30Hz), 1080, Unlimited / 1080 (>30Hz)
+System | Display | General | Colour range | choice | Auto | Auto, Full (0-255), Limited (16-235)
+System | Display | Whitelist | Whitelist | list | (none) | modes the display offers (resolution and refresh rate)
+System | Display | Whitelist | - Allow 3:2 pulldown refresh rates | switch | off | 
+System | Display | Whitelist | - Allow double refresh rates | switch | on | 
+System | Display | Stereoscopic 3D | Stereoscopic 3D mode / Current | choice | Off (2D) | Off (2D), the 3D modes the display can show
+System | Display | Stereoscopic 3D | - Preferred mode | choice | Same as movie | Same as movie, the 3D modes
+System | Display | Calibration | Number of buffers used by graphics driver | number | 2 | 2..3 step 1
+System | Display | Calibration | Video calibration | action | - | 
+System | Audio | Audio Decoder | Audio output device | choice | ALSA:hdmi:CARD=vc4hdmi0,DEV=0 | ALSA devices found (HDMI 0, HDMI 1, USB, ...)
+System | Audio | Audio Decoder | Number of channels | choice | 2.0 | 2.0, 2.1, 3.0, 3.1, 4.0, 4.1, 5.0, 5.1, 7.0, 7.1
+System | Audio | Audio Decoder | Output configuration | choice | Optimized | Fixed, Optimized, Best match
+System | Audio | Audio Decoder | Volume control steps | number | 30 | 10..90 step 5
+System | Audio | Audio Decoder | Maintain original volume on downmix | switch | on | 
+System | Audio | Audio Decoder | Stereo upmix | switch | off | 
+System | Audio | Audio Decoder | Low latency mode | switch | on | 
+System | Audio | Audio Decoder | Resample quality | choice | Medium | Low (fast), Medium, High
+System | Audio | Audio Decoder | Threshold for pitch correction | number | 2 | 0..100 step 1
+System | Audio | Audio Decoder | Limit sampling rate (kHz) | choice | 48.0 | 44.1, 48.0, 88.2, 96.0, 192.0, 352.8, 384.0
+System | Audio | Audio Decoder | Keep audio device alive | choice | 1 minute | Always, Off, 1 minute, 2..10 minutes
+System | Audio | Audio Decoder | Send low volume noise | switch | on | 
+System | Audio | Audio Decoder | Include LFE when downmixing | choice | Off | Off, 50%, 100%
+System | Audio | GUI Sounds | Play GUI sounds | choice | Never | Only when playback stopped, Always, Never
+System | Audio | GUI Sounds | Volume | number | 100 | 0..100 %
+System | Audio | GUI Sounds | GUI sounds | choice | Kodi UI Sounds | None, installed GUI sound packs
+System | Audio | Audio Passthrough | Allow passthrough | switch | off | 
+System | Audio | Audio Passthrough | Passthrough output device | choice | Default | ALSA devices able to pass through
+System | Audio | Audio Passthrough | Dolby Digital (AC3) capable receiver | switch | on | 
+System | Audio | Audio Passthrough | - Enable Dolby Digital transcoding | switch | off | 
+System | Audio | Audio Passthrough | Dolby Digital Plus (E-AC3) capable receiver | switch | on | 
+System | Audio | Audio Passthrough | DTS capable receiver | switch | on | 
+System | Audio | Audio Passthrough | TrueHD capable receiver | switch | on | 
+System | Audio | Audio Passthrough | DTS-HD capable receiver | switch | on | 
+System | Audio | Audio Passthrough | - Use DTS Core | switch | on | 
+System | Input | Peripherals | Peripherals | action | - | 
+System | Input | Peripherals: CEC adapter | Enabled | switch | on | 
+System | Input | Peripherals: CEC adapter | Switch source to this device on startup | switch | on | 
+System | Input | Peripherals: CEC adapter | Devices to power on during startup | choice | TV | TV, Amplifier / AVR device, TV and AVR device (explicit), None
+System | Input | Peripherals: CEC adapter | Devices to power off during shutdown | choice | TV | TV, Amplifier / AVR device, TV and AVR device (explicit), None
+System | Input | Peripherals: CEC adapter | Send "Inactive source" command on shutdown | switch | on | 
+System | Input | Peripherals: CEC adapter | Put devices in standby mode when activating the screensaver | choice | None | None, Always, Unless media is playing
+System | Input | Peripherals: CEC adapter | Wake devices when deactivating the screensaver | switch | on | 
+System | Input | Peripherals: CEC adapter | When the TV is switched off | choice | Suspend | Ignore, Shutdown, Suspend, Hibernate, Quit, Stop Playback, Pause Playback
+System | Input | Peripherals: CEC adapter | Devices to also put in standby mode | switch | on | 
+System | Input | Peripherals: CEC adapter | Use the TV's language setting | switch | off | 
+System | Input | Peripherals: CEC adapter | Action when switching to another source | choice | None | None, Stop Playback, Pause Playback
+System | Input | Peripherals: CEC adapter | Connected to HDMI device | choice | TV | TV, Amplifier / AVR device
+System | Input | Peripherals: CEC adapter | HDMI port number | number | 1 | 1..15
+System | Input | Peripherals: CEC adapter | Physical address (overrules HDMI port) | text | 0 | 
+System | Input | Peripherals: CEC adapter | Force AVR to wake up when Kodi is activated | switch | off | 
+System | Input | Peripherals: CEC adapter | Send volume commands over CEC | choice | Automatic | None, Automatic, Always
+System | Input | Peripherals: CEC adapter | Remote button double press timeout (ms) (0 = off) | number | 0 | 0..1000 step 50 ms
+System | Input | Peripherals: CEC adapter | Remote button press repeat rate (ms) | number | 0 | 0..250 step 10 ms
+System | Input | Peripherals: CEC adapter | Remote button press release time (ms) | number | 0 | 0..500 step 50 ms
+System | Input | Peripherals: CEC adapter | CEC client device mode | choice | Recording Device | Recording Device, Playback Device, Tuner Device
+System | Input | Devices | Enable mouse and touch screen support | switch | on | 
+System | Input | Keyboard | Hardware keyboard layouts | choice | us | XKB layouts (us, gb, de, ...)
+System | Internet access | General | Use proxy server | switch | off | 
+System | Internet access | General | - Proxy type | choice | HTTP | HTTP, HTTPS, SOCKS4, SOCKS4A, SOCKS5, SOCKS5 with remote DNS resolving
+System | Internet access | General | - Server | text | (empty) | 
+System | Internet access | General | - Port | number | 8080 | 1..65535 step 1
+System | Internet access | General | - Username | text | (empty) | 
+System | Internet access | General | - Password | text | (empty) | 
+System | Internet access | General | Internet connection bandwidth limitation | number | 0 | 0..102400 step 512 (Off at 0) unit "N kbps"
+System | Power saving | Sleep / Shutdown | Put display to sleep when idle | number | 0 | 0..120 step 5 (Off at 0) unit "N min"
+System | Power saving | Sleep / Shutdown | Restart playback after waking up | switch | off | 
+System | Power saving | Sleep / Shutdown | Shutdown function timer | number | 0 | 0..1440 step 15 (Off at 0) unit "N min"
+System | Power saving | Sleep / Shutdown | Shutdown function | choice | Quit (not offered on a standalone system) | Shutdown, Hibernate, Suspend (as the system allows)
+System | Power saving | Sleep / Shutdown | Maximum wait time for network | number | 0 | 0..30 step 1 (Off at 0) unit "N sec"
+System | Power saving | Wake | Try to wakeup remote servers on access | switch | off | 
+System | Add-ons | General | Updates | choice | Install updates automatically | Install updates automatically, Notify, but don't install updates, Never check for updates
+System | Add-ons | General | Show notifications | switch | off | 
+System | Add-ons | General | Manage dependencies | action | - | 
+System | Add-ons | General | Remove all orphaned add-ons | action | - | 
+System | Add-ons | General | Running | action | - | 
+System | Add-ons | General | Unknown sources | switch | off | 
+System | Add-ons | General | - Update official add-ons from | choice | Official repositories only (default) | Official repositories only (default), Any repositories
+System | Logging | Debug | Enable debug logging | switch | off | 
+System | Logging | Debug | Enable component-specific logging | switch | off | 
+System | Logging | Debug | - Specify component-specific logging... | list | (none) | Kodi components to log (SMB, curl, CEC, audio, video, ...)
+System | Logging | Debug | Screenshot folder | text | /storage/screenshots/ | folder path
+System | Logging | Events | Enable event logging | switch | on | 
+System | Logging | Events | - Enable notification event logging | switch | off | 
+System | Logging | Events | Show event log | action | - | 
+LibreELEC: System | OS Configuration | - | System Name | text | tern (stock: LibreELEC) | hostname: letters, digits, - and .
+LibreELEC: System | OS Configuration | - | Timezone | choice | (not set: UTC; the first-run wizard guesses it from the IP) | time zones (Area/City)
+LibreELEC: System | Keyboard | - | Keyboard Layout | choice | us | console keymaps (us, uk, de, fr, ...)
+LibreELEC: System | PIN lock | - | Enable Tern Settings PIN Lock | switch | off | 
+LibreELEC: System | PIN lock | - | - Change Tern Settings PIN Lock | action | - | 
+LibreELEC: System | Backup | - | Create System and Kodi Backup | action | - | 
+LibreELEC: System | Backup | - | Restore Backup | action | - | 
+LibreELEC: System | Reset to Defaults | - | Reset System Settings to defaults | action | - | 
+LibreELEC: System | Reset to Defaults | - | Reset Tern to defaults | action | - | 
+LibreELEC: System | Submit Log | - | Upload latest Kodi log and configs, and view the short URL | action | - | 
+LibreELEC: System | Submit Log | - | Upload latest Kodi crash log and configs, and view the short URL | action | - | 
+LibreELEC: System | Logging | - | Use Persistent Logs | switch | off | 
+LibreELEC: System | Logging | - | - Journal Size | choice | 30 MiB | 30 MiB, 60 MiB, 100 MiB, 150 MiB, 200 MiB, 300 MiB
+LibreELEC: System | Logging | - | - Disable journald Rate Limit | switch | on | 
+LibreELEC: Updates | OS Updates | - | Automatic Updates | choice | auto | auto, manual
+LibreELEC: Updates | OS Updates | - | Submit Statistics | switch | on | 
+LibreELEC: Updates | OS Updates | - | Show Update Notifications | switch | on | 
+LibreELEC: Updates | OS Updates | - | - Show Custom Channels | switch | off | 
+LibreELEC: Updates | OS Updates | - | - Custom Channel 1 | text | (empty) | URL
+LibreELEC: Updates | OS Updates | - | - Custom Channel 2 | text | (empty) | URL
+LibreELEC: Updates | OS Updates | - | - Custom Channel 3 | text | (empty) | URL
+LibreELEC: Updates | OS Updates | - | - Update Channel | choice | (current release channel) | channels the update server offers
+LibreELEC: Updates | OS Updates | - | - Available Versions | action | - | builds of the chosen channel
+LibreELEC: Updates | Firmware Updates | - | Bootloader EEPROM (state) | switch | off | on = flash the latest bootloader at next reboot
+LibreELEC: Network | Wireless Networks | - | Active | switch | on | 
+LibreELEC: Network | Wireless Networks | - | - Enable 'tethered' Wireless Access Point | switch | off | 
+LibreELEC: Network | Wireless Networks | - | - SSID | text | LibreELEC-AP | 
+LibreELEC: Network | Wireless Networks | - | - Passphrase | text | (random, 10 characters) | 8 to 64 ASCII characters
+LibreELEC: Network | Wireless Networks | - | - Wireless Regulatory Domain | choice | NOT SET (DEFAULT) | GLOBAL (00), then countries (XX)
+LibreELEC: Network | Wired Networks | - | Active | switch | on | 
+LibreELEC: Network | NTP Servers | - | Timeserver #1 | text | (empty) | host name
+LibreELEC: Network | NTP Servers | - | Timeserver #2 | text | (empty) | host name
+LibreELEC: Network | NTP Servers | - | Timeserver #3 | text | (empty) | host name
+LibreELEC: Network | Advanced Network Settings | - | Wait for network before starting Kodi | switch | off | 
+LibreELEC: Network | Advanced Network Settings | - | - Maximum Wait Time (Sec.) | number | 10 | seconds
+LibreELEC: Network | Advanced Network Settings | - | Firewall | choice | Off | Off, Home, Public, Custom (only with own rules)
+LibreELEC: Connections | Connection list | - | Network connections | list | - | wired and Wi-Fi networks found (state, strength, security)
+LibreELEC: Connections | Connection list | - | Connect | action | - | asks the Wi-Fi passphrase if needed
+LibreELEC: Connections | Connection list | - | Disconnect | action | - | 
+LibreELEC: Connections | Connection list | - | Edit | action | - | opens the connection settings below (saved connections)
+LibreELEC: Connections | Connection list | - | Delete | action | - | forget a saved Wi-Fi network
+LibreELEC: Connections | Connection list | - | Refresh | action | - | scan for Wi-Fi networks
+LibreELEC: Connections | Connection settings | Connection | Connect Automatically | switch | on | 
+LibreELEC: Connections | Connection settings | IPv4 | IP Address Method | choice | dhcp | dhcp, manual, off
+LibreELEC: Connections | Connection settings | IPv4 | - IP Address | text | (from DHCP) | IP address
+LibreELEC: Connections | Connection settings | IPv4 | - Subnet Mask | text | (from DHCP) | IP address
+LibreELEC: Connections | Connection settings | IPv4 | - Default Gateway | text | (from DHCP) | IP address
+LibreELEC: Connections | Connection settings | IPv6 | IP Address Method | choice | auto | auto, manual, 6to4, off
+LibreELEC: Connections | Connection settings | IPv6 | - IP Address | text | (automatic) | 
+LibreELEC: Connections | Connection settings | IPv6 | - Default Gateway | text | (automatic) | 
+LibreELEC: Connections | Connection settings | IPv6 | - Prefix Length | text | (automatic) | 
+LibreELEC: Connections | Connection settings | IPv6 | - Privacy | choice | disabled | disabled, enabled, prefered
+LibreELEC: Connections | Connection settings | DNS Servers | Nameserver #1 | text | (from DHCP) | IP address
+LibreELEC: Connections | Connection settings | DNS Servers | Nameserver #2 | text | (from DHCP) | IP address
+LibreELEC: Connections | Connection settings | DNS Servers | Nameserver #3 | text | (from DHCP) | IP address
+LibreELEC: Connections | Connection settings | DNS Domains | Domain #1 | text | (from DHCP) | 
+LibreELEC: Connections | Connection settings | DNS Domains | Domain #2 | text | (from DHCP) | 
+LibreELEC: Connections | Connection settings | DNS Domains | Domain #3 | text | (from DHCP) | 
+LibreELEC: Connections | Connection settings | NTP Servers | Timeserver #1 | text | (from DHCP) | 
+LibreELEC: Connections | Connection settings | NTP Servers | Timeserver #2 | text | (from DHCP) | 
+LibreELEC: Connections | Connection settings | NTP Servers | Timeserver #3 | text | (from DHCP) | 
+LibreELEC: Bluetooth | Device list | - | Bluetooth devices | list | - | paired and discovered devices (name, type, connected)
+LibreELEC: Bluetooth | Device list | - | Pair | action | - | 
+LibreELEC: Bluetooth | Device list | - | Trust and Connect | action | - | 
+LibreELEC: Bluetooth | Device list | - | Connect | action | - | 
+LibreELEC: Bluetooth | Device list | - | Disconnect | action | - | 
+LibreELEC: Bluetooth | Device list | - | Enable Standby | action | - | disconnect it after the Bluetooth idle timeout
+LibreELEC: Bluetooth | Device list | - | Disable Standby | action | - | 
+LibreELEC: Bluetooth | Device list | - | Delete | action | - | remove a paired device
+LibreELEC: Bluetooth | Device list | - | Refresh | action | - | scan for devices
+LibreELEC: Services | Samba | - | Enable Samba | switch | on | 
+LibreELEC: Services | Samba | - | - Workgroup name | text | WORKGROUP | 
+LibreELEC: Services | Samba | - | - Use Samba Password Authentication | switch | off | 
+LibreELEC: Services | Samba | - | - Username | text | libreelec | 
+LibreELEC: Services | Samba | - | - Passphrase | text | libreelec | 
+LibreELEC: Services | Samba | - | - Minimum supported protocol | choice | SMB2 | SMB1, SMB2, SMB3
+LibreELEC: Services | Samba | - | - Maximum supported protocol | choice | SMB3 | SMB1, SMB2, SMB3
+LibreELEC: Services | Samba | - | - Auto-Share External Drives | switch | on | 
+LibreELEC: Services | SSH | - | Enable SSH | switch | off (this branch: on) | 
+LibreELEC: Services | SSH | - | - Disable SSH Password | switch | off | 
+LibreELEC: Services | SSH | - | - SSH Password | action | - | set the root password
+LibreELEC: Services | Avahi | - | Enable Avahi (Zeroconf) | switch | on | 
+LibreELEC: Services | Cron | - | Enable Cron | switch | on | 
+LibreELEC: Services | Bluetooth | - | Enable Bluetooth | switch | on | 
+LibreELEC: Services | Bluetooth | - | - OBEX Enabled | switch | off | 
+LibreELEC: Services | Bluetooth | - | - OBEX Upload Folder | text | /storage/downloads/ | folder path
+LibreELEC: Services | Bluetooth | - | - Idle Timeout | choice | 0 (off) | 0, 1, 3, 5, 15, 30, 60 (minutes)
+LibreELEC: About | About | - | Distribution (build) | info | - | 
+LibreELEC: About | About | - | Version | info | - | 
+LibreELEC: About | About | - | Architecture | info | - | 
+LibreELEC: About | About | - | Support, documentation and code links | info | - | 
+
+[tern]
+System | Display | Resolution -> video.resolution
+System | Display | Refresh rate -> video.refresh_rate
+System | Display | Whitelist -> video.modes
+System | Display | Delay after change of refresh rate -> video.refresh_change_delay_ms
+Player | Videos | Adjust display refresh rate -> video.adjust_refresh_rate
+Player | Videos | Adjust display HDR mode -> video.hdr10
+System | Audio | Allow passthrough -> audio.passthrough
+System | Audio | Dolby Digital (AC3) capable receiver -> audio.ac3
+System | Audio | Dolby Digital Plus (E-AC3) capable receiver -> audio.eac3
+System | Audio | TrueHD capable receiver -> audio.truehd
+System | Audio | DTS capable receiver -> audio.dts
+System | Audio | DTS-HD capable receiver -> audio.dtshd
+System | Audio | Number of channels -> audio.channels
+Player | Language | Preferred audio language -> player.audio_language
+System | Input | CEC client device mode -> cec.device_type

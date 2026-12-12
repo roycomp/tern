@@ -10,6 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use tern_core::chapters::{self, Chapter, ChapterJump, ChapterStep};
+use tern_core::settings::Settings;
 use tern_core::status::{
     AudioInfo, DisplayInfo, Dynamic, PlayerControl, PlayerState, PlayerStatus, VideoInfo,
 };
@@ -27,6 +28,8 @@ pub struct FakePlayer {
     fail: Option<String>,
     /// Every call, for tests: "open name", "play", "seek +10", ...
     pub calls: Vec<String>,
+    /// The settings last given.
+    configured: Option<Box<Settings>>,
 }
 
 impl FakePlayer {
@@ -166,9 +169,19 @@ impl FakePlayer {
     pub fn set_status(&mut self, status: PlayerStatus) {
         self.status = status;
     }
+
+    /// The settings last given with `configure`.
+    pub fn configured(&self) -> Option<&Settings> {
+        self.configured.as_deref()
+    }
 }
 
 impl PlayerControl for FakePlayer {
+    fn configure(&mut self, settings: &Settings) {
+        self.calls.push("configure".into());
+        self.configured = Some(Box::new(settings.clone()));
+    }
+
     fn open(&mut self, path: &Path) {
         let name = path
             .file_name()

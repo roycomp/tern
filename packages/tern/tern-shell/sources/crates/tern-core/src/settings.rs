@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The playback settings that only tests on the Pi can settle, read from the environment in
-//! one place. Each has the brief's best value as its default
-//! (docs/logs/2026-12-12-m0-playback-recipe.md); the table is in
-//! docs/tern-shell/architecture.md. On the Pi: `TERN_SETTLE_MS=4000 tern-shell --play f.mkv`,
-//! or `Environment=` in a drop-in for tern-shell.service.
+//! The playback settings, as the player and the display take them. Each has the brief's
+//! best value as its default (docs/logs/2026-12-12-m0-playback-recipe.md); the table is in
+//! docs/tern-shell/architecture.md. Read here from the environment (`TERN_*`, test overrides:
+//! `TERN_SETTLE_MS=4000 tern-shell --play f.mkv`, or `/storage/.config/tern-shell.conf`);
+//! the settings a person sets (the store, the image's defaults, the TV's detection) are laid
+//! over them by `tern_core::prefs`, which leaves alone every one a variable sets.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::language;
+use crate::mode::ModeKey;
 
 /// Which plane shows the video.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +67,10 @@ pub struct Settings {
     pub connector: String,
     pub video_plane: VideoPlane,
     pub ui_size: (u32, u32),
+    /// The UI mode the settings ask for (`prefs::Prefs::ui_mode`; no variable sets it): the
+    /// display takes it at open. `None`: the mode the screen is in at open, the TV's
+    /// preferred mode at a new connection.
+    pub ui_mode: Option<ModeKey>,
     pub mode_switch: bool,
     pub mode_max_multiple: u32,
     pub mode_other_size: bool,
@@ -77,6 +83,13 @@ pub struct Settings {
     /// up), how often to look for one; zero: never (only hot-plug events).
     pub edid_recheck: Duration,
     pub hdr: HdrPolicy,
+    /// HDR10 and HLG content may switch the output to HDR (as `hdr` allows); off, that
+    /// content goes out as SDR (the settings' HDR10 and HLG output switches).
+    pub hdr10_output: bool,
+    pub hlg_output: bool,
+    /// Modes the settings switched off: the mode choice never takes them
+    /// (`tern_core::mode::ModePolicy::excluded`).
+    pub modes_off: Vec<ModeKey>,
     pub hdr_colorspace: String,
     pub sdr_colorspace: String,
     pub hdr_max_bpc: u8,
@@ -112,6 +125,7 @@ impl Default for Settings {
             connector: "HDMI-A-1".into(),
             video_plane: VideoPlane::Primary,
             ui_size: (1920, 1080),
+            ui_mode: None,
             mode_switch: true,
             mode_max_multiple: 4,
             mode_other_size: true,
@@ -120,6 +134,9 @@ impl Default for Settings {
             settle: Duration::from_millis(2000),
             edid_recheck: Duration::from_millis(5000),
             hdr: HdrPolicy::Auto,
+            hdr10_output: true,
+            hlg_output: true,
+            modes_off: Vec::new(),
             hdr_colorspace: "BT2020_RGB".into(),
             sdr_colorspace: "Default".into(),
             hdr_max_bpc: 12,
@@ -410,9 +427,9 @@ impl Settings {
     /// One line for the log: every setting and its value.
     pub fn describe(&self) -> String {
         format!(
-            "drm_device={} connector={} video_plane={:?} ui_size={}x{} mode_switch={} \
+            "drm_device={} connector={} video_plane={:?} ui_size={}x{} ui_mode={} mode_switch={} \
              mode_max_multiple={} mode_other_size={} mode_tolerance_ppm={} match_resolution={} settle_ms={} \
-             edid_recheck_ms={} hdr={:?} \
+             edid_recheck_ms={} hdr={:?} hdr10_output={} hlg_output={} modes_off={} \
              hdr_colorspace={} sdr_colorspace={} hdr_max_bpc={} sdr_max_bpc={} decode_threads={} \
              frame_queue={} extra_hw_frames={} hw_device={} seek={:?} show_corrupt={} \
              alsa_device={} alsa_card={} audio_buffer_ms={} audio_periods={} passthrough={} \
@@ -426,6 +443,7 @@ impl Settings {
             self.video_plane,
             self.ui_size.0,
             self.ui_size.1,
+            self.ui_mode.map_or("auto".to_string(), |k| k.to_string()),
             self.mode_switch,
             self.mode_max_multiple,
             self.mode_other_size,
@@ -434,6 +452,17 @@ impl Settings {
             self.settle.as_millis(),
             self.edid_recheck.as_millis(),
             self.hdr,
+            self.hdr10_output,
+            self.hlg_output,
+            if self.modes_off.is_empty() {
+                "none".to_string()
+            } else {
+                self.modes_off
+                    .iter()
+                    .map(|k| k.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            },
             self.hdr_colorspace,
             self.sdr_colorspace,
             self.hdr_max_bpc,

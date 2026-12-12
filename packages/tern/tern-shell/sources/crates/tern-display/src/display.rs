@@ -28,7 +28,9 @@ use std::time::{Duration, Instant};
 
 use tern_core::edid::{self, Edid};
 use tern_core::hdr::HdrMetadata;
-use tern_core::mode::{ModeTiming, Rect, fit_rect};
+use tern_core::mode::{
+    ModeKey, ModeTiming, Rect, UiModeOutcome, fit_rect, preferred_index, ui_mode_for,
+};
 use tern_core::settings::{IdleVblank, Settings, VideoPlane};
 use tern_core::status::{DisplayInfo, Dynamic};
 
@@ -46,6 +48,9 @@ pub struct DisplayConfig {
     pub connector: String,
     pub video_plane: VideoPlane,
     pub ui_size: (u32, u32),
+    /// The UI mode the settings ask for (`Settings::ui_mode`); `None`: the mode on screen at
+    /// open, the TV's preferred mode at a new connection. [`Display::set_ui_mode`] changes it.
+    pub ui_mode: Option<ModeKey>,
     pub sdr_colorspace: String,
     pub sdr_max_bpc: u8,
     pub idle_vblank: IdleVblank,
@@ -60,6 +65,7 @@ impl DisplayConfig {
             connector: s.connector.clone(),
             video_plane: s.video_plane,
             ui_size: s.ui_size,
+            ui_mode: s.ui_mode,
             sdr_colorspace: s.sdr_colorspace.clone(),
             sdr_max_bpc: s.sdr_max_bpc,
             idle_vblank: s.idle_vblank,
@@ -157,9 +163,9 @@ pub enum Hotplug {
     /// No EDID (the TV is off, in standby, or unplugged): the mode, the modes and the last
     /// EDID are kept; the screen doesn't fall back to the kernel's no-EDID modes.
     NoSink { connection: Connection },
-    /// A new sink, or a new EDID: its modes are the display's now, and `ui` the UI mode (its
-    /// preferred mode). `switched`: the screen went to it at once (the file list); else a
-    /// file plays and the UI mode comes with its end.
+    /// A new sink, or a new EDID: its modes are the display's now, and `ui` the UI mode (the
+    /// settings' choice if it lists it, else its preferred mode). `switched`: the screen went
+    /// to it at once (the file list); else a file plays and the UI mode comes with its end.
     NewSink { ui: ModeTiming, switched: bool },
     /// A new sink whose modes lack the mode the playing file is shown in: the file should
     /// stop (its teardown puts the screen in the new UI mode, `ui`).
@@ -184,23 +190,25 @@ pub enum HotplugPlan {
 }
 
 /// What a hot-plug changes. `known`: the connector as last taken; `found`: as probed now;
-/// `output`: the mode on screen; `playing`: a file's output is set (its mode is the file's).
+/// `output`: the mode on screen; `playing`: a file's output is set (its mode is the file's);
+/// `wish`: the UI mode the settings ask for (none: the TV's preferred).
 ///
 /// - No EDID (or not connected, or no modes): nothing changes. A TV in standby or switched
 ///   off often keeps hot plug up but answers no EDID, and the kernel then lists its
 ///   fallback modes (1024x768 and below); taking those would drop the screen to 1024x768
 ///   each time the TV sleeps.
 /// - The same EDID and modes: nothing changes.
-/// - A new EDID: its modes are taken, and its preferred mode (else the first) is the UI
-///   mode, as at start (docs/considerations.md, "UI mode", is open on that choice). On the
-///   file list the screen goes there if it isn't already; while a file plays it stays in the
-///   file's mode as long as the new modes have it, and the UI mode comes with the file's
+/// - A new EDID: its modes are taken, and the UI mode is the settings' choice when the sink
+///   lists it, else its preferred mode (else the first; `tern_core::mode::ui_mode_for`). On
+///   the file list the screen goes there if it isn't already; while a file plays it stays in
+///   the file's mode as long as the new modes have it, and the UI mode comes with the file's
 ///   end.
 pub fn plan_hotplug(
     known: &ConnectorInfo,
     found: &ConnectorInfo,
     output: &ModeTiming,
     playing: bool,
+    wish: Option<ModeKey>,
 ) -> HotplugPlan {
     if !has_edid(found) || found.modes.is_empty() {
         return HotplugPlan::NoSink;
@@ -208,7 +216,7 @@ pub fn plan_hotplug(
     if found.edid == known.edid && found.modes == known.modes {
         return HotplugPlan::Unchanged;
     }
-    let ui = found.modes.iter().position(|m| m.preferred()).unwrap_or(0);
+    let ui = ui_mode_for(&found.modes, wish).map_or(0, |(i, _)| i);
     if playing {
         if found.modes.iter().any(|m| same_timing(m, output)) {
             HotplugPlan::Adopt { ui, switch: false }
@@ -466,6 +474,14 @@ struct Inner {
     other_planes: Vec<PlaneInfo>,
     modes: Vec<ModeTiming>,
     ui_mode: usize,
+    /// The UI mode the settings ask for, and what became of it: `None` until it is tried
+    /// against a TV's modes (at the take-over, [`Display::set_ui_mode`] or a new sink). It is
+    /// tried once each time: a refused choice is not tried again until it changes or a new
+    /// sink comes.
+    ui_wish: Option<ModeKey>,
+    ui_outcome: Option<UiModeOutcome>,
+    /// The modes are a sink's (read with an EDID), not the kernel's no-EDID list.
+    sink_modes: bool,
     output: OutputState,
     /// A file's output is set (`set_output` until `restore_ui`).
     file_output: bool,
@@ -726,6 +742,10 @@ impl Display {
         }
         let conn_id = conn.id;
         let has_edid = has_edid(&conn);
+        let ui_wish = cfg.ui_mode;
+        if let Some(k) = ui_wish {
+            log!("UI mode chosen in the settings: {}", k.label());
+        }
         Ok(Display {
             inner: Mutex::new(Inner {
                 dev,
@@ -738,6 +758,9 @@ impl Display {
                 other_planes,
                 modes,
                 ui_mode,
+                ui_wish,
+                ui_outcome: ui_wish.is_none().then_some(UiModeOutcome::Auto),
+                sink_modes: has_edid,
                 output,
                 file_output: false,
                 has_edid,
@@ -770,25 +793,104 @@ impl Display {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Takes the screen over at start: the output back to SDR (a crash may have left HDR on)
-    /// and the console's planes off.
-    fn take_over(&self) -> Result<(), DisplayError> {
-        let needs_sdr = {
-            let g = self.lock();
-            g.output.dynamic != Dynamic::Sdr
-                || g.output
-                    .colorspace
-                    .as_deref()
-                    .is_some_and(|c| c != g.cfg.sdr_colorspace)
-                || g.output.max_bpc.is_some_and(|b| b != g.cfg.sdr_max_bpc)
-                || !g.other_planes.is_empty()
-                || g.video_plane.crtc_id != 0
-        };
-        if needs_sdr {
-            log!("taking over the screen: SDR, console planes off");
-            self.restore_ui_forced()?;
+    /// Takes the screen over at start, in one modeset: the output back to SDR (a crash may
+    /// have left HDR on), the console's planes off, and the UI mode the settings ask for
+    /// (else the mode the screen is in). A chosen mode the kernel refuses leaves the mode the
+    /// screen was in, and the outcome says so.
+    pub(crate) fn take_over(&self) -> Result<(), DisplayError> {
+        let mut g = self.lock();
+        let start = g.ui_mode;
+        if g.ui_outcome.is_none() && g.sink_modes {
+            let (index, outcome) = g.resolve_ui();
+            g.ui_mode = index;
+            g.ui_outcome = Some(outcome);
+            log!("UI mode at start: {outcome}");
         }
-        Ok(())
+        let needs = g.differs_from_ui() || !g.other_planes.is_empty() || g.video_plane.crtc_id != 0;
+        if !needs {
+            return Ok(());
+        }
+        log!(
+            "taking over the screen: SDR in the UI mode {}, console planes off",
+            g.ui_timing()
+        );
+        match g.force_ui(self.event_fd) {
+            Ok(()) => Ok(()),
+            Err(e) if g.ui_mode != start => {
+                let chosen = g.ui_timing();
+                g.ui_mode = start;
+                g.ui_outcome = Some(g.refused_outcome(start));
+                log!(
+                    "the UI mode {chosen} was refused ({e}); taking over in {} instead",
+                    g.ui_timing()
+                );
+                g.force_ui(self.event_fd)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The UI mode the settings ask for (`tern_core::prefs::Prefs::ui_mode`; `None`: the
+    /// TV's preferred mode), taken at once: the screen switches to it now when no file plays
+    /// (one SDR modeset, the UI plane refitted), else at the file's end. A mode the TV
+    /// doesn't list gives its preferred mode; a switch the kernel refuses keeps the mode on
+    /// screen, and is not tried again until the choice changes or another TV comes. With no
+    /// TV's modes yet (a start with the TV off), it is kept for the first TV. Returns what
+    /// became of it, as [`Display::ui_mode_outcome`] does.
+    pub fn set_ui_mode(&self, wish: Option<ModeKey>) -> Option<UiModeOutcome> {
+        let mut g = self.lock();
+        if g.ui_wish == wish && g.ui_outcome.is_some() {
+            return g.ui_outcome;
+        }
+        g.ui_wish = wish;
+        g.ui_outcome = None;
+        if !g.sink_modes {
+            log!(
+                "UI mode {}: kept for when a TV is there",
+                wish.map_or("the TV's preferred".to_string(), |k| k.label())
+            );
+            return None;
+        }
+        let previous = g.ui_mode;
+        let (index, outcome) = g.resolve_ui();
+        g.ui_mode = index;
+        if g.file_output || g.driven {
+            g.ui_outcome = Some(outcome);
+            log!("UI mode: {outcome}; the screen goes there when the file ends");
+            return g.ui_outcome;
+        }
+        if !g.differs_from_ui() {
+            g.ui_outcome = Some(outcome);
+            log!("UI mode: {outcome}, already on screen");
+            return g.ui_outcome;
+        }
+        log!(
+            "UI mode: {outcome}; switching from {} to {}",
+            g.output.mode,
+            g.ui_timing()
+        );
+        g.settle_pending(self.event_fd);
+        let req = g.ui_request();
+        match g.modeset(&req, None) {
+            Ok(_) => {
+                g.settle_pending(self.event_fd);
+                g.ui_outcome = Some(outcome);
+            }
+            Err(e) => {
+                g.ui_mode = previous;
+                g.ui_outcome = Some(g.refused_outcome(previous));
+                log!(
+                    "UI mode: the switch was refused ({e}); the screen stays in {} (not tried again until the choice changes or another TV comes)",
+                    g.output.mode
+                );
+            }
+        }
+        g.ui_outcome
+    }
+
+    /// What became of the settings' UI mode; `None` while it waits for a TV's modes.
+    pub fn ui_mode_outcome(&self) -> Option<UiModeOutcome> {
+        self.lock().ui_outcome
     }
 
     /// The connector's modes (with the UI mode added if the CRTC ran one not in the list).
@@ -894,12 +996,19 @@ impl Display {
     /// refused before is tried again without the lines said then.
     fn follow(&self, found: ConnectorInfo, probe_ms: u128) -> Result<Hotplug, DisplayError> {
         let mut g = self.lock();
-        let before = (g.conn.clone(), g.modes.clone(), g.ui_mode, g.has_edid);
+        let before = (
+            g.conn.clone(),
+            g.modes.clone(),
+            g.ui_mode,
+            g.has_edid,
+            g.ui_outcome,
+            g.sink_modes,
+        );
         let again = has_edid(&found) && g.refused.is_some() && g.refused == found.edid;
         let edid = found.edid.clone();
         g.has_edid = has_edid(&found);
         let playing = g.file_output || g.driven;
-        let plan = plan_hotplug(&g.conn, &found, &g.output.mode, playing);
+        let plan = plan_hotplug(&g.conn, &found, &g.output.mode, playing, g.ui_wish);
         if !again {
             log!(
                 "hot-plug on {}: {} (probed in {probe_ms} ms); on screen {}{}",
@@ -927,6 +1036,9 @@ impl Display {
             HotplugPlan::Adopt { ui, switch } => {
                 g.take_sink(found, ui);
                 let ui_mode = g.ui_timing();
+                if g.ui_wish.is_some() {
+                    log!("hot-plug: UI mode: {}", g.outcome_for(ui));
+                }
                 if !switch {
                     if playing {
                         log!(
@@ -950,13 +1062,39 @@ impl Display {
                 g.settle_pending(self.event_fd);
                 let req = g.ui_request();
                 if let Err(e) = g.modeset(&req, None) {
+                    // a chosen mode refused: the sink's preferred mode at once instead
+                    let preferred = preferred_index(&g.modes);
+                    if g.ui_wish.is_some() && preferred != ui {
+                        g.ui_mode = preferred;
+                        let req = g.ui_request();
+                        if g.modeset(&req, None).is_ok() {
+                            g.ui_outcome = Some(g.refused_outcome(preferred));
+                            log!(
+                                "hot-plug: switching to the chosen UI mode {ui_mode} failed ({e}); the TV's preferred mode {} instead",
+                                g.ui_timing()
+                            );
+                            g.refused = None;
+                            g.settle_pending(self.event_fd);
+                            return Ok(Hotplug::NewSink {
+                                ui: g.ui_timing(),
+                                switched: true,
+                            });
+                        }
+                    }
                     if !again {
                         log!(
                             "hot-plug: switching to {ui_mode} failed ({e}); keeping the screen as it was (tried again at the next hot-plug or look, without these lines)"
                         );
                     }
                     // everything as it was, the EDID unread included: the looking goes on
-                    (g.conn, g.modes, g.ui_mode, g.has_edid) = before;
+                    (
+                        g.conn,
+                        g.modes,
+                        g.ui_mode,
+                        g.has_edid,
+                        g.ui_outcome,
+                        g.sink_modes,
+                    ) = before;
                     g.refused = edid;
                     return Err(e);
                 }
@@ -974,6 +1112,9 @@ impl Display {
                 let playing_mode = g.output.mode.clone();
                 g.take_sink(found, ui);
                 let ui_mode = g.ui_timing();
+                if g.ui_wish.is_some() {
+                    log!("hot-plug: UI mode: {}", g.outcome_for(ui));
+                }
                 log!(
                     "hot-plug: a new sink without {playing_mode}, the mode the file plays in: the file should stop (the UI mode becomes {ui_mode})"
                 );
@@ -1067,34 +1208,36 @@ impl Display {
 
     /// Back to the UI mode in SDR with the video plane off, the way the screen was before the
     /// file (one modeset when anything differs). Frames and their framebuffers are released.
+    ///
+    /// A UI mode the kernel refuses here (the settings' choice, taken during the file for a
+    /// TV that came meanwhile) gives way to the TV's preferred mode.
     pub fn restore_ui(&self) -> Result<(), DisplayError> {
         let mut g = self.lock();
         g.settle_pending(self.event_fd);
-        let ui = g.ui_timing();
-        let differs = !same_timing(&g.output.mode, &ui)
-            || g.output.dynamic != Dynamic::Sdr
-            || g.output
-                .colorspace
-                .as_deref()
-                .is_some_and(|c| c != g.cfg.sdr_colorspace)
-            || g.output.max_bpc.is_some_and(|b| b != g.cfg.sdr_max_bpc);
-        if differs {
+        if g.differs_from_ui() {
             let req = g.ui_request();
-            g.modeset(&req, None)?;
+            if let Err(e) = g.modeset(&req, None) {
+                let (chosen, preferred) = (g.ui_mode, preferred_index(&g.modes));
+                if preferred == chosen || g.modes.get(preferred).is_none() {
+                    return Err(e);
+                }
+                let refused = g.ui_timing();
+                g.ui_mode = preferred;
+                let req = g.ui_request();
+                if let Err(e) = g.modeset(&req, None) {
+                    g.ui_mode = chosen;
+                    return Err(e);
+                }
+                g.ui_outcome = Some(g.refused_outcome(preferred));
+                log!(
+                    "the UI mode {refused} was refused ({e}); the TV's preferred mode {} instead",
+                    g.ui_timing()
+                );
+            }
             g.settle_pending(self.event_fd);
         } else {
             g.video_off()?;
         }
-        g.file_output = false;
-        g.release_video();
-        Ok(())
-    }
-
-    fn restore_ui_forced(&self) -> Result<(), DisplayError> {
-        let mut g = self.lock();
-        let req = g.ui_request();
-        g.modeset(&req, None)?;
-        g.settle_pending(self.event_fd);
         g.file_output = false;
         g.release_video();
         Ok(())
@@ -1389,6 +1532,63 @@ impl Inner {
         self.conn.modes = found.modes.clone();
         self.modes = found.modes;
         self.ui_mode = ui.min(self.modes.len().saturating_sub(1));
+        self.sink_modes = true;
+        self.ui_outcome = Some(self.outcome_for(self.ui_mode));
+    }
+
+    /// Whether the screen is anything but the UI mode in SDR.
+    fn differs_from_ui(&self) -> bool {
+        let ui = self.ui_timing();
+        !same_timing(&self.output.mode, &ui)
+            || self.output.dynamic != Dynamic::Sdr
+            || self
+                .output
+                .colorspace
+                .as_deref()
+                .is_some_and(|c| c != self.cfg.sdr_colorspace)
+            || self
+                .output
+                .max_bpc
+                .is_some_and(|b| b != self.cfg.sdr_max_bpc)
+    }
+
+    /// One modeset to the UI mode in SDR with the video plane off, whatever is on screen.
+    fn force_ui(&mut self, fd: Option<RawFd>) -> Result<(), DisplayError> {
+        let req = self.ui_request();
+        self.modeset(&req, None)?;
+        self.settle_pending(fd);
+        self.file_output = false;
+        self.release_video();
+        Ok(())
+    }
+
+    /// The UI mode for the settings' choice among the modes as they are, and the outcome
+    /// once it is shown.
+    fn resolve_ui(&self) -> (usize, UiModeOutcome) {
+        let (index, _) = ui_mode_for(&self.modes, self.ui_wish).unwrap_or((self.ui_mode, false));
+        (index, self.outcome_for(index))
+    }
+
+    /// The outcome with the mode at `index` as the UI mode.
+    fn outcome_for(&self, index: usize) -> UiModeOutcome {
+        let key = self.modes.get(index).and_then(ModeKey::of);
+        match self.ui_wish {
+            None => UiModeOutcome::Auto,
+            Some(w) if key == Some(w) => UiModeOutcome::Applied(w),
+            Some(w) => UiModeOutcome::NotOffered {
+                wanted: w,
+                used: key,
+            },
+        }
+    }
+
+    /// The outcome when the switch to the choice was refused and the mode at `kept` stays.
+    fn refused_outcome(&self, kept: usize) -> UiModeOutcome {
+        let kept = self.modes.get(kept).and_then(ModeKey::of);
+        match self.ui_wish {
+            Some(w) => UiModeOutcome::Refused { wanted: w, kept },
+            None => UiModeOutcome::Auto,
+        }
     }
 
     fn ui_request(&self) -> OutputRequest {
@@ -1946,15 +2146,7 @@ impl Drop for Display {
         let mut g = self.lock();
         g.settle_pending(fd);
         // never leave the TV in HDR (the console doesn't reset these properties)
-        let ui = g.ui_timing();
-        let differs = !same_timing(&g.output.mode, &ui)
-            || g.output.dynamic != Dynamic::Sdr
-            || g.output
-                .colorspace
-                .as_ref()
-                .is_some_and(|c| *c != g.cfg.sdr_colorspace)
-            || g.output.max_bpc.is_some_and(|b| b != g.cfg.sdr_max_bpc);
-        if differs {
+        if g.differs_from_ui() {
             log!("closing: back to the UI mode in SDR");
             let req = g.ui_request();
             if let Err(e) = g.modeset(&req, None) {
