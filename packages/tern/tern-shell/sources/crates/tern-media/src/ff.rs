@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! Binding module: libavformat, libavcodec and libavutil, for the Pi only (`cfg(tern_hw)`).
+//! Binding module: libavformat, libavcodec, libswresample and libavutil, for the Pi only
+//! (`cfg(tern_hw)`).
 //!
 //! No FFmpeg struct is declared here: every FFmpeg type is an opaque pointer, and fields are
 //! read and written through csrc/ffshim.c, compiled against the sysroot's headers at every
@@ -19,6 +20,8 @@ use std::path::Path;
 use std::ptr;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use tern_core::pcm::FrameKind;
 
 use tern_core::chapters;
 use tern_core::hdr::{ContentLight, MasteringDisplay, Rational};
@@ -63,6 +66,10 @@ struct AVIOContext {
 struct AVDictionary {
     _o: [u8; 0],
 }
+#[repr(C)]
+struct SwrContext {
+    _o: [u8; 0],
+}
 
 /// csrc/ffshim.c `struct tern_ff_consts`.
 #[repr(C)]
@@ -100,6 +107,8 @@ pub struct Consts {
     pub profile_dts_hd_ma_x_imax: c_int,
     pub profile_eac3_atmos: c_int,
     pub profile_truehd_atmos: c_int,
+    pub profile_dts_express: c_int,
+    pub sample_fmt_s32: c_int,
     pub disposition_default: c_int,
     pub disposition_comment: c_int,
     pub disposition_hearing_impaired: c_int,
@@ -122,6 +131,8 @@ pub struct StreamInfo {
     pub start_time: i64,
     pub duration: i64,
     pub bit_rate: i64,
+    /// The native channel mask (`AV_CH_*`); 0 for other orders.
+    pub ch_mask: u64,
     pub index: c_int,
     pub tb_num: c_int,
     pub tb_den: c_int,
@@ -197,6 +208,27 @@ pub struct FrameInfo {
     pad: c_int,
 }
 
+/// csrc/ffshim.c `struct tern_ff_audio`: a decoded audio frame.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AudioInfo {
+    pub pts: i64,
+    pub best_effort: i64,
+    pub nb_samples: c_int,
+    pub sample_rate: c_int,
+    pub format: c_int,
+    pub nb_channels: c_int,
+    /// FFmpeg channel ids in the frame's order (the first 16).
+    pub chan: [c_int; 16],
+}
+
+impl AudioInfo {
+    /// The channels in order (at most 16).
+    pub fn layout(&self) -> Vec<i32> {
+        self.chan[..(self.nb_channels.clamp(0, 16) as usize)].to_vec()
+    }
+}
+
 /// csrc/ffshim.c `struct tern_ff_drm`: layer 0 of an `AVDRMFrameDescriptor`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -269,6 +301,26 @@ unsafe extern "C" {
     ) -> c_int;
     fn tern_ff_avio_close(pb: *mut *mut AVIOContext);
     fn tern_ff_spdif_stream(oc: *mut AVFormatContext, par: *const AVCodecParameters) -> c_int;
+    fn tern_ff_audio_info(f: *const AVFrame, o: *mut AudioInfo);
+    fn tern_ff_dict_key(m: *const AVDictionary, i: c_int) -> *const c_char;
+    fn tern_ff_audio_decoder_setup(ctx: *mut AVCodecContext, tb_num: c_int, tb_den: c_int)
+    -> c_int;
+    fn tern_ff_swr_new(
+        f: *const AVFrame,
+        out_rate: c_int,
+        out_channels: c_int,
+        matrix: *const f64,
+        err: *mut c_int,
+    ) -> *mut SwrContext;
+    fn tern_ff_swr_out_samples(s: *mut SwrContext, in_samples: c_int) -> c_int;
+    fn tern_ff_swr_convert(
+        s: *mut SwrContext,
+        f: *const AVFrame,
+        out: *mut u8,
+        cap: c_int,
+    ) -> c_int;
+    fn tern_ff_swr_free(s: *mut *mut SwrContext);
+    fn av_get_sample_fmt_name(fmt: c_int) -> *const c_char;
 
     // FFmpeg's API
     fn av_log_set_level(level: c_int);
@@ -425,6 +477,17 @@ pub fn codec_name(id: c_int) -> String {
     cstr_or(unsafe { avcodec_get_name(id) }, "unknown")
 }
 
+/// Whether this FFmpeg has a decoder for the codec id.
+pub fn has_decoder(id: c_int) -> bool {
+    // SAFETY: looks up a static codec table; any id is fine.
+    !unsafe { avcodec_find_decoder(id) }.is_null()
+}
+
+pub fn sample_fmt_name(fmt: c_int) -> String {
+    // SAFETY: returns a static string or null for an unknown format.
+    cstr_or(unsafe { av_get_sample_fmt_name(fmt) }, "?")
+}
+
 static CONSTS: OnceLock<Result<Consts, String>> = OnceLock::new();
 
 /// Checks the shim against this file and reads FFmpeg's constants; sets FFmpeg's log level.
@@ -439,6 +502,7 @@ pub fn init(log_level: &str) -> Result<Consts, String> {
                 std::mem::size_of::<PacketInfo>(),
                 std::mem::size_of::<FrameInfo>(),
                 std::mem::size_of::<DrmInfo>(),
+                std::mem::size_of::<AudioInfo>(),
             ];
             for (i, &w) in want.iter().enumerate() {
                 // SAFETY: a pure function of its argument.
@@ -912,6 +976,63 @@ impl Decoder {
         Ok(d)
     }
 
+    /// An audio decoder for the stream: FFmpeg's own for its codec, the stream's time base for
+    /// its packets, one thread, and `options` (the decoder's AVOptions). An option the decoder
+    /// doesn't know is returned by name, for the log.
+    pub fn open_audio(
+        par: &Params,
+        options: &[(&str, &str)],
+    ) -> Result<(Decoder, Vec<String>), FfError> {
+        // SAFETY: looks up a static codec.
+        let codec = unsafe { avcodec_find_decoder(par.info.codec_id) };
+        if codec.is_null() {
+            return Err(err(
+                format!("no decoder for {}", codec_name(par.info.codec_id)),
+                -38,
+            ));
+        }
+        // SAFETY: allocates a context for `codec` (null on failure).
+        let ctx = unsafe { avcodec_alloc_context3(codec) };
+        if ctx.is_null() {
+            return Err(err("avcodec_alloc_context3", -12));
+        }
+        let d = Decoder { ctx };
+        // SAFETY: both are valid; copies the stream's parameters into the context.
+        check("avcodec_parameters_to_context", unsafe {
+            avcodec_parameters_to_context(d.ctx, par.ptr)
+        })?;
+        // SAFETY: the context is valid and not yet open; plain fields are set.
+        check("audio decoder setup", unsafe {
+            tern_ff_audio_decoder_setup(d.ctx, par.info.tb_num, par.info.tb_den)
+        })?;
+        let mut opts: *mut AVDictionary = ptr::null_mut();
+        for (k, v) in options {
+            let (Ok(k), Ok(v)) = (CString::new(*k), CString::new(*v)) else {
+                continue;
+            };
+            // SAFETY: both strings are NUL-terminated and copied by FFmpeg; `opts` is null or
+            // a dictionary FFmpeg made.
+            unsafe { av_dict_set(&mut opts, k.as_ptr(), v.as_ptr(), 0) };
+        }
+        // SAFETY: opens the context with its own codec; FFmpeg takes the options it knows out
+        // of `opts` and leaves the rest.
+        let r = unsafe { avcodec_open2(d.ctx, codec, &mut opts) };
+        let mut unknown = Vec::new();
+        for i in 0..64 {
+            // SAFETY: reads the (possibly null) dictionary; the key lives until it is freed,
+            // and is copied at once.
+            let k = unsafe { tern_ff_dict_key(opts, i) };
+            if k.is_null() {
+                break;
+            }
+            unknown.push(cstr_or(k, "?"));
+        }
+        // SAFETY: frees what is left of the dictionary (null is fine).
+        unsafe { av_dict_free(&mut opts) };
+        check("avcodec_open2", r)?;
+        Ok((d, unknown))
+    }
+
     /// The output format as negotiated: (pix_fmt, sw_pix_fmt) names.
     pub fn formats(&self) -> (String, String) {
         // SAFETY: the context is open.
@@ -985,6 +1106,26 @@ impl Frame {
         let mut i = FrameInfo::default();
         // SAFETY: a valid frame; the shim writes `i` only.
         unsafe { tern_ff_frame_info(self.ptr, &mut i) };
+        i
+    }
+
+    /// What a resampler needs to know of a decoded audio frame (a video frame has no
+    /// channels, so no resampler takes it).
+    pub fn audio_kind(&self) -> FrameKind {
+        let a = self.audio();
+        FrameKind {
+            channels: a.nb_channels,
+            layout: a.layout(),
+            format: a.format,
+            rate: a.sample_rate,
+        }
+    }
+
+    /// A decoded audio frame's timing, format and channels.
+    pub fn audio(&self) -> AudioInfo {
+        let mut i = AudioInfo::default();
+        // SAFETY: a valid frame; the shim writes `i` only.
+        unsafe { tern_ff_audio_info(self.ptr, &mut i) };
         i
     }
 
@@ -1135,5 +1276,120 @@ impl Drop for Spdif {
         // SAFETY: `out` came from `Box::into_raw` in `new` and is freed once, here, after the
         // AVIOContext that pointed to it.
         drop(unsafe { Box::from_raw(self.out) });
+    }
+}
+
+/// libswresample taking decoded frames of one layout, format and rate to interleaved S32 of
+/// the PCM's channels and rate, through tern-core's matrix. It converts only frames of the
+/// kind it was built for: swresample reads every input plane that kind has.
+pub struct Resampler {
+    ptr: *mut SwrContext,
+    channels: usize,
+    kind: FrameKind,
+}
+
+// SAFETY: a resampler is used by one thread at a time (`&mut self`); it holds no thread state.
+unsafe impl Send for Resampler {}
+
+/// The most frames one `convert` appends; swresample keeps any more for the next call.
+const MAX_CONVERT_FRAMES: usize = 1 << 20;
+
+impl Resampler {
+    /// For frames of `frame`'s kind, to `channels` at `rate`; `matrix` has `channels` rows of
+    /// the frame's channel count (row-major).
+    pub fn new(
+        frame: &Frame,
+        rate: u32,
+        channels: u8,
+        matrix: &[f64],
+    ) -> Result<Resampler, FfError> {
+        let kind = frame.audio_kind();
+        if let Some(why) = kind.refusal() {
+            return Err(err(format!("no resampler for {why}"), -22));
+        }
+        let n_in = kind.channels as usize;
+        if matrix.len() != n_in * usize::from(channels) || channels == 0 {
+            return Err(err(
+                format!(
+                    "a matrix of {} gains for {n_in} to {channels} channels",
+                    matrix.len()
+                ),
+                -22,
+            ));
+        }
+        let mut code = 0;
+        // SAFETY: the frame is a valid audio frame of 1..=16 channels (checked above); the
+        // matrix holds `channels` rows of `n_in` gains (checked above), read during the call
+        // only; `code` is written.
+        let ptr = unsafe {
+            tern_ff_swr_new(
+                frame.ptr,
+                rate.min(i32::MAX as u32) as c_int,
+                c_int::from(channels),
+                matrix.as_ptr(),
+                &mut code,
+            )
+        };
+        if ptr.is_null() {
+            return Err(err("swresample setup", code.min(-1)));
+        }
+        Ok(Resampler {
+            ptr,
+            channels: usize::from(channels),
+            kind,
+        })
+    }
+
+    /// The kind of frame this resampler takes.
+    pub fn kind(&self) -> &FrameKind {
+        &self.kind
+    }
+
+    /// Converts `frame`, appending S32 frames to `out`; returns the frames appended. A frame
+    /// of another kind than the resampler's is refused (`Err`), never read.
+    pub fn convert(&mut self, frame: &Frame, out: &mut Vec<u8>) -> Result<usize, FfError> {
+        let info = frame.audio();
+        if let Some(why) = self.kind.mismatch(&frame.audio_kind()) {
+            return Err(err(why, -22));
+        }
+        if info.nb_samples <= 0 {
+            return Ok(0);
+        }
+        // SAFETY: the context is initialised; a pure computation on it.
+        let need = unsafe { tern_ff_swr_out_samples(self.ptr, info.nb_samples) };
+        let cap = usize::try_from(need)
+            .unwrap_or(0)
+            .saturating_add(32)
+            .min(MAX_CONVERT_FRAMES);
+        let bytes = cap * self.channels * 4;
+        let start = out.len();
+        out.resize(start + bytes, 0);
+        // SAFETY: `out[start..]` has room for `cap` frames of `channels` S32 samples, and
+        // swresample writes at most `cap` (≤ 2^20, so it fits a c_int) there, keeping the
+        // rest. The frame is an audio frame of the very channel count, layout, sample format
+        // and rate the context was built for (checked above against `self.kind`), so the
+        // `nb_samples` swresample reads from each of its planes are FFmpeg's own buffers.
+        let got = unsafe {
+            tern_ff_swr_convert(
+                self.ptr,
+                frame.ptr.cast_const(),
+                out[start..].as_mut_ptr(),
+                cap as c_int,
+            )
+        };
+        if got < 0 {
+            out.truncate(start);
+            return Err(err("swr_convert", got));
+        }
+        let got = (got as usize).min(cap);
+        out.truncate(start + got * self.channels * 4);
+        Ok(got)
+    }
+}
+
+impl Drop for Resampler {
+    fn drop(&mut self) {
+        // SAFETY: allocated by tern_ff_swr_new, freed once.
+        unsafe { tern_ff_swr_free(&mut self.ptr) };
     }
 }

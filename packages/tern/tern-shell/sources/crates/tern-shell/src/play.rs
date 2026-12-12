@@ -231,6 +231,7 @@ mod tests {
                 wire_channels: 8,
                 hbr: true,
                 note: String::new(),
+                downmix: String::new(),
             }),
             counters: Counters {
                 shown: 89000,

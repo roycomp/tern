@@ -208,6 +208,14 @@ fn auto_off_keeps_the_values_and_makes_them_editable() {
     assert_eq!(p.store().get("audio.truehd"), Some("on"));
     assert_eq!(p.store().get(AUDIO_PASSTHROUGH), Some("on"));
     assert_eq!(item(&p, "audio.dts").lock, Lock::Open);
+    assert_eq!(
+        item(&p, "audio.dts").note,
+        "Applies from the next video; off: decoded and sent as PCM"
+    );
+    assert_eq!(
+        item(&p, "audio.dtshd").note,
+        "Applies from the next video; off: decoded to PCM, or its DTS core when PCM would lose more"
+    );
     assert_eq!(item(&p, AUDIO_CHANNELS).lock, Lock::Info);
     // one by one
     assert_eq!(p.edit("audio.dts", Edit::Toggle), Ok(true));

@@ -117,6 +117,7 @@ impl FakePlayer {
                 wire_channels: 8,
                 hbr: true,
                 note: String::new(),
+                downmix: String::new(),
             });
             // a disc's chapters: every 10 minutes, the seventh with a title
             self.status.chapters = (0..13)
@@ -160,6 +161,7 @@ impl FakePlayer {
                 wire_channels: 2,
                 hbr: false,
                 note: String::new(),
+                downmix: String::new(),
             });
         }
         self.status.av_offset_micros = 1200;

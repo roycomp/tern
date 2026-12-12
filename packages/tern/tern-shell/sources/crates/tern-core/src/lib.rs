@@ -15,6 +15,7 @@ pub mod iec61937;
 pub mod key;
 pub mod language;
 pub mod mode;
+pub mod pcm;
 pub mod prefs;
 pub mod readonly;
 pub mod settings;

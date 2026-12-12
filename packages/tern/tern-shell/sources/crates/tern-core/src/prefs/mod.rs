@@ -999,6 +999,22 @@ impl Prefs {
             Lock::Open if d.key == VIDEO_RESOLUTION || d.key == VIDEO_REFRESH => {
                 self.ui_mode_note(d)
             }
+            // what Off means: the track is decoded and sent as PCM, not dropped
+            Lock::Open if d.key == AUDIO_PASSTHROUGH => format!(
+                "{}; off: every track is decoded and sent as PCM",
+                Self::open_note(d)
+            ),
+            // DTS-HD off: MA decoded where the sink takes multichannel PCM (it ranks above the
+            // lossy core), else the DTS core if DTS is on
+            Lock::Open if d.key == "audio.dtshd" => format!(
+                "{}; off: decoded to PCM, or its DTS core when PCM would lose more",
+                Self::open_note(d)
+            ),
+            Lock::Open
+                if ["audio.ac3", "audio.eac3", "audio.truehd", "audio.dts"].contains(&d.key) =>
+            {
+                format!("{}; off: decoded and sent as PCM", Self::open_note(d))
+            }
             Lock::Open
                 if d.key == VIDEO_MATCH_RESOLUTION && !self.bool_value(VIDEO_ADJUST_REFRESH) =>
             {

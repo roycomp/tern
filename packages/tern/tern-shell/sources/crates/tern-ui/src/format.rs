@@ -126,8 +126,9 @@ pub fn display(d: Option<&DisplayInfo>) -> String {
 }
 
 /// `TrueHD Atmos · eng · 48 kHz 8 ch · passthrough, HDMI 192 kHz 8 ch HBR` (the stream's
-/// language as the file tags it, when it does), and when decoded, why. Nothing on the wire
-/// (no track could go out, or the output failed): `no sound: <why>`.
+/// language as the file tags it, when it does); decoded: `decoded, PCM 48 kHz 2 ch, downmix
+/// 5.1 to 2.0`, and why it wasn't passed through. Nothing on the wire (FFmpeg can't decode
+/// the track, or the output failed): `no sound: <why>`.
 pub fn audio(a: Option<&AudioInfo>) -> String {
     let Some(a) = a else { return "—".to_string() };
     let atmos = if a.atmos { " Atmos" } else { "" };
@@ -138,7 +139,12 @@ pub fn audio(a: Option<&AudioInfo>) -> String {
     } else if a.wire_rate == 0 {
         String::new()
     } else {
-        format!("PCM, HDMI {wire}")
+        let downmix = if a.downmix.is_empty() {
+            String::new()
+        } else {
+            format!(", downmix {}", a.downmix)
+        };
+        format!("decoded, PCM {wire}{downmix}")
     };
     if path.is_empty() {
         path = if a.note.is_empty() {
@@ -259,6 +265,7 @@ mod tests {
             wire_channels: 8,
             hbr: true,
             note: String::new(),
+            downmix: String::new(),
         };
         assert_eq!(
             audio(Some(&a)),
@@ -275,7 +282,18 @@ mod tests {
         };
         assert_eq!(
             audio(Some(&pcm)),
-            "E-AC-3 · 48 kHz 6 ch · PCM, HDMI 48 kHz 6 ch (the sink doesn't list E-AC3)"
+            "E-AC-3 · 48 kHz 6 ch · decoded, PCM 48 kHz 6 ch (the sink doesn't list E-AC3)"
+        );
+        let stereo = AudioInfo {
+            codec: "aac".into(),
+            wire_channels: 2,
+            downmix: "5.1 to 2.0".into(),
+            note: String::new(),
+            ..pcm
+        };
+        assert_eq!(
+            audio(Some(&stereo)),
+            "AAC · 48 kHz 6 ch · decoded, PCM 48 kHz 2 ch, downmix 5.1 to 2.0"
         );
         // nothing on the wire: no track could go out, or the output failed
         let silent = AudioInfo {
@@ -283,12 +301,12 @@ mod tests {
             language: "eng".into(),
             stream_rate: 48000,
             stream_channels: 6,
-            note: "no sound: #1 DTS: its passthrough is off".into(),
+            note: "no sound: #1 DTS: FFmpeg has no decoder for it".into(),
             ..Default::default()
         };
         assert_eq!(
             audio(Some(&silent)),
-            "DTS · eng · 48 kHz 6 ch · no sound: #1 DTS: its passthrough is off"
+            "DTS · eng · 48 kHz 6 ch · no sound: #1 DTS: FFmpeg has no decoder for it"
         );
         let failed = AudioInfo {
             note: "the audio output failed: EIO".into(),

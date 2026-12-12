@@ -6,7 +6,8 @@
 //!
 //! - demux: reads packets, routes them to the video and audio queues;
 //! - decode: video packets to DRM PRIME frames, into the frame queue;
-//! - audio: packets to IEC 61937 bursts to ALSA, and the clock from its delay;
+//! - audio: packets to IEC 61937 bursts (or decoded to LPCM) to ALSA, and the clock from
+//!   its delay;
 //! - present: one commit per refresh, the frame the clock asks for.
 //!
 //! Every queue item carries the generation it belongs to; a seek starts a new generation, and
@@ -497,47 +498,58 @@ impl<B: Backend> Session<B> {
             );
         }
 
-        // the sink's ELD, read before choosing (it is valid while the TV is on)
-        let eld = if s.eld_check {
-            match ctx.backend.eld(s) {
-                Ok(bytes) => match Eld::parse(&bytes) {
-                    Ok(e) => {
-                        log!(
-                            "ELD of {:?}: {}",
-                            e.monitor_name,
-                            e.sads
-                                .iter()
-                                .map(|s| s.to_string())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        );
-                        Some(e)
-                    }
-                    Err(err) => {
-                        log!(
-                            "the ELD doesn't parse ({err:?}); passthrough is not checked against the sink"
-                        );
-                        None
-                    }
-                },
-                Err(e) => {
-                    log!("no ELD ({e}); passthrough is not checked against the sink");
+        // the sink's ELD, read before choosing (it is valid while the TV is on): it gates
+        // passthrough (with TERN_ELD_CHECK) and lays out decoded audio (always)
+        let eld = match ctx.backend.eld(s) {
+            Ok(bytes) => match Eld::parse(&bytes) {
+                Ok(e) => {
+                    log!(
+                        "ELD of {:?}: {}; speakers 0x{:02x}",
+                        e.monitor_name,
+                        e.sads
+                            .iter()
+                            .map(|s| s.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        e.speakers
+                    );
+                    Some(e)
+                }
+                Err(err) => {
+                    log!(
+                        "the ELD doesn't parse ({err:?}); passthrough is not checked against the sink, decoded audio goes out as stereo"
+                    );
                     None
                 }
+            },
+            Err(e) => {
+                log!(
+                    "no ELD ({e}); passthrough is not checked against the sink, decoded audio goes out as stereo"
+                );
+                None
             }
-        } else {
-            None
         };
         let choice = audio::choose_audio(&info.audio, s, eld.as_ref());
-        match (&choice.stream, &choice.wire) {
-            (Some(i), Some(w)) => log!(
+        // the note: for a decoded track why it wasn't passed through; for a passed one, the
+        // DTS core's reason or the other tracks'
+        let note = |what: &str| {
+            if choice.info.note.is_empty() {
+                String::new()
+            } else {
+                format!(" ({what}{})", choice.info.note)
+            }
+        };
+        match (&choice.stream, &choice.wire, &choice.pcm) {
+            (Some(i), Some(w), _) => log!(
                 "audio: #{i} passes through as {w}: {}{}",
                 choice.reason,
-                if choice.info.note.is_empty() {
-                    String::new()
-                } else {
-                    format!(" (can't play: {})", choice.info.note)
-                }
+                note("")
+            ),
+            (Some(i), None, Some(p)) => log!(
+                "audio: #{i} is decoded to {p}: {}{}; the layout: {}",
+                choice.reason,
+                note("not passed through: "),
+                p.why
             ),
             _ => log!(
                 "audio: none, the video plays silent: {} ({})",
@@ -659,10 +671,23 @@ impl<B: Backend> Session<B> {
         }
 
         // audio, opened after the modeset (the HDMI audio clock is set up when the PCM is)
-        if let (Some(p), Some(wire)) = (aparams, choice.wire) {
-            match ctx.backend.sink(&p, &wire, s) {
+        let output = match (choice.wire, choice.pcm) {
+            (Some(w), _) => Some(Output::Pass(w)),
+            (None, Some(p)) => Some(Output::Pcm(p)),
+            _ => None,
+        };
+        if let (Some(p), Some(output)) = (aparams, output) {
+            match ctx.backend.sink(&p, &output, s) {
                 Ok(sink) => {
                     log!("audio sink: {}", sink.describe());
+                    if let Output::Pcm(_) = output {
+                        // what opened (a refused layout falls back to stereo)
+                        let mut st = lock(&ctx.status);
+                        if let Some(a) = st.audio.as_mut() {
+                            (a.wire_rate, a.wire_channels) = (sink.rate(), sink.channels());
+                            a.downmix = sink.downmix();
+                        }
+                    }
                     self.sh.has_audio.store(true, Ordering::Release);
                     let (sh, display, offset) =
                         (self.sh.clone(), ctx.display.clone(), s.audio_offset_us);
@@ -676,6 +701,7 @@ impl<B: Backend> Session<B> {
                     if let Some(a) = st.audio.as_mut() {
                         a.passthrough = false;
                         (a.wire_rate, a.wire_channels, a.hbr) = (0, 0, false);
+                        a.downmix.clear();
                         a.note = format!("the audio output failed: {e}");
                     }
                 }
@@ -1507,7 +1533,7 @@ fn audio_thread<S: AudioSink>(
 ) where
     S::Packet: Send + 'static,
 {
-    let rate = sink.wire().rate.max(1);
+    let rate = sink.rate().max(1);
     let per_us = |frames: u64| frames.saturating_mul(1_000_000) / u64::from(rate);
     let mut au = Audio {
         sh: &sh,
@@ -1595,6 +1621,7 @@ impl<S: AudioSink> Audio<'_, S> {
         if let Some(a) = st.audio.as_mut() {
             a.passthrough = false;
             (a.wire_rate, a.wire_channels, a.hbr) = (0, 0, false);
+            a.downmix.clear();
             a.note = format!("the audio output failed: {why}");
         }
     }

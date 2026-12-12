@@ -104,11 +104,18 @@ pub struct Settings {
     pub alsa_card: String,
     pub audio_buffer: Duration,
     pub audio_periods: u32,
+    /// The formats passed through as bitstreams (`TERN_PASSTHROUGH`); a track in another
+    /// format is decoded and sent as LPCM (`tern_core::audio`).
     pub passthrough: Vec<String>,
     /// The audio languages wanted, earliest first, as ISO 639-2/T codes
     /// (`tern_core::language`); empty: no preference.
     pub audio_languages: Vec<String>,
+    /// Passthrough only of what the sink's ELD lists (`TERN_ELD_CHECK`). Decoded audio is
+    /// laid out from the ELD whatever this says: the kernel refuses a layout it doesn't fit.
     pub eld_check: bool,
+    /// Dynamic range compression in the decoders that apply it by default (AC-3, E-AC-3;
+    /// `TERN_AUDIO_DRC`, a test variable): off, the track as mastered.
+    pub audio_drc: bool,
     pub audio_pause: AudioPause,
     pub audio_offset_us: i64,
     pub sync_window: usize,
@@ -154,6 +161,7 @@ impl Default for Settings {
             passthrough: vec!["ac3".into(), "eac3".into(), "truehd".into()],
             audio_languages: Vec::new(),
             eld_check: true,
+            audio_drc: false,
             audio_pause: AudioPause::Auto,
             audio_offset_us: 0,
             sync_window: 30,
@@ -166,7 +174,7 @@ impl Default for Settings {
 }
 
 /// Every variable [`Settings::from_lookup`] reads, for the log and the docs.
-pub const VARIABLES: [&str; 36] = [
+pub const VARIABLES: [&str; 37] = [
     "TERN_DRM_DEVICE",
     "TERN_CONNECTOR",
     "TERN_VIDEO_PLANE",
@@ -196,6 +204,7 @@ pub const VARIABLES: [&str; 36] = [
     "TERN_PASSTHROUGH",
     "TERN_AUDIO_LANG",
     "TERN_ELD_CHECK",
+    "TERN_AUDIO_DRC",
     "TERN_AUDIO_PAUSE",
     "TERN_AUDIO_OFFSET_MS",
     "TERN_SYNC_WINDOW",
@@ -385,6 +394,7 @@ impl Settings {
             }
         }
         r.flag("TERN_ELD_CHECK", &mut s.eld_check);
+        r.flag("TERN_AUDIO_DRC", &mut s.audio_drc);
         r.choice(
             "TERN_AUDIO_PAUSE",
             &mut s.audio_pause,
@@ -433,7 +443,7 @@ impl Settings {
              hdr_colorspace={} sdr_colorspace={} hdr_max_bpc={} sdr_max_bpc={} decode_threads={} \
              frame_queue={} extra_hw_frames={} hw_device={} seek={:?} show_corrupt={} \
              alsa_device={} alsa_card={} audio_buffer_ms={} audio_periods={} passthrough={} \
-             audio_lang={} eld_check={} audio_pause={:?} audio_offset_ms={} sync_window={} \
+             audio_lang={} eld_check={} audio_drc={} audio_pause={:?} audio_offset_ms={} sync_window={} \
              sync_threshold_pct={} idle_vblank={:?} ffmpeg_log={} trace_frames={}",
             self.drm_device
                 .as_ref()
@@ -488,6 +498,7 @@ impl Settings {
                 self.audio_languages.join(",")
             },
             self.eld_check,
+            self.audio_drc,
             self.audio_pause,
             self.audio_offset_us / 1000,
             self.sync_window,
@@ -598,10 +609,14 @@ mod tests {
             ("TERN_PASSTHROUGH", "ac3,mp3"),
             ("TERN_ELD_CHECK", "2"),
             ("TERN_EDID_RECHECK_MS", "-1"),
+            ("TERN_AUDIO_DRC", "some"),
         ]);
-        assert_eq!(w.len(), 7, "{w:?}");
+        assert_eq!(w.len(), 8, "{w:?}");
         assert_eq!(s, Settings::default());
         let (s, _) = read(&[("TERN_PASSTHROUGH", "none")]);
         assert!(s.passthrough.is_empty());
+        assert!(!Settings::default().audio_drc, "the track as mastered");
+        let (s, _) = read(&[("TERN_AUDIO_DRC", "1")]);
+        assert!(s.audio_drc);
     }
 }

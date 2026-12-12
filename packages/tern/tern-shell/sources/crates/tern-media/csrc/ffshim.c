@@ -9,6 +9,8 @@
 //   structs below, which src/ff.rs mirrors and checks by size at start (tern_ff_sizes).
 // - Constants: enum values that change between FFmpeg versions (pixel formats, codec ids).
 // - get_format: the decoder's callback, picking AV_PIX_FMT_DRM_PRIME.
+// - Decoded audio: a frame's samples described, and libswresample set up with the matrix
+//   tern-core computes (reorder and downmix to the PCM's slots), converting to S32.
 // - The log callback, which hands FFmpeg's lines to the program's rate limit.
 // - _Static_asserts on the ALSA values src/alsa.rs declares by hand (a stable ABI).
 
@@ -25,8 +27,12 @@
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_drm.h>
 #include <libavutil/log.h>
+#include <libavutil/channel_layout.h>
 #include <libavutil/mastering_display_metadata.h>
+#include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
+#include <libavutil/samplefmt.h>
+#include <libswresample/swresample.h>
 
 #include <alsa/asoundlib.h>
 
@@ -36,6 +42,42 @@
 SAME(SND_PCM_STREAM_PLAYBACK, 0);
 SAME(SND_PCM_ACCESS_RW_INTERLEAVED, 3);
 SAME(SND_PCM_FORMAT_S16_LE, 2);
+SAME(SND_PCM_FORMAT_S32_LE, 10);
+// channel positions (tern-core src/pcm.rs, `Speaker::alsa`)
+SAME(SND_CHMAP_UNKNOWN, 0);
+SAME(SND_CHMAP_NA, 1);
+SAME(SND_CHMAP_FL, 3);
+SAME(SND_CHMAP_FR, 4);
+SAME(SND_CHMAP_RL, 5);
+SAME(SND_CHMAP_RR, 6);
+SAME(SND_CHMAP_FC, 7);
+SAME(SND_CHMAP_LFE, 8);
+SAME(SND_CHMAP_SL, 9);
+SAME(SND_CHMAP_SR, 10);
+SAME(SND_CHMAP_RC, 11);
+SAME(SND_CHMAP_FLC, 12);
+SAME(SND_CHMAP_FRC, 13);
+SAME(SND_CHMAP_RLC, 14);
+SAME(SND_CHMAP_RRC, 15);
+
+// --- FFmpeg's channel ids (tern-core src/pcm.rs, `chan`) ---
+SAME(AV_CHAN_FRONT_LEFT, 0);
+SAME(AV_CHAN_FRONT_RIGHT, 1);
+SAME(AV_CHAN_FRONT_CENTER, 2);
+SAME(AV_CHAN_LOW_FREQUENCY, 3);
+SAME(AV_CHAN_BACK_LEFT, 4);
+SAME(AV_CHAN_BACK_RIGHT, 5);
+SAME(AV_CHAN_FRONT_LEFT_OF_CENTER, 6);
+SAME(AV_CHAN_FRONT_RIGHT_OF_CENTER, 7);
+SAME(AV_CHAN_BACK_CENTER, 8);
+SAME(AV_CHAN_SIDE_LEFT, 9);
+SAME(AV_CHAN_SIDE_RIGHT, 10);
+SAME(AV_CHAN_TOP_CENTER, 11);
+SAME(AV_CHAN_TOP_BACK_RIGHT, 17);
+SAME(AV_CHAN_STEREO_LEFT, 29);
+SAME(AV_CHAN_WIDE_LEFT, 31);
+SAME(AV_CHAN_LOW_FREQUENCY_2, 35);
+SAME(AV_CHAN_TOP_SURROUND_RIGHT, 44);
 SAME(SND_PCM_NONBLOCK, 1);
 SAME(SND_PCM_TSTAMP_ENABLE, 1);
 SAME(SND_PCM_TSTAMP_TYPE_MONOTONIC, 1);
@@ -68,7 +110,8 @@ struct tern_ff_consts {
     int pkt_flag_key;
     int seek_backward;
     int profile_dts_hd_hra, profile_dts_hd_ma, profile_dts_hd_ma_x, profile_dts_hd_ma_x_imax;
-    int profile_eac3_atmos, profile_truehd_atmos;
+    int profile_eac3_atmos, profile_truehd_atmos, profile_dts_express;
+    int sample_fmt_s32;
     int disposition_default, disposition_comment, disposition_hearing_impaired,
         disposition_visual_impaired, disposition_descriptions;
     int discard_all, discard_default;
@@ -77,6 +120,7 @@ struct tern_ff_consts {
 
 struct tern_ff_stream {
     int64_t start_time, duration, bit_rate;
+    uint64_t ch_mask; // the native channel mask; 0 for other orders
     int index, tb_num, tb_den, avg_num, avg_den, guess_num, guess_den, disposition;
     int codec_type, codec_id, width, height, format, bits_per_raw_sample, profile;
     int sample_rate, channels;
@@ -102,6 +146,12 @@ struct tern_ff_frame {
     int sar_num, sar_den, pict_type, pad;
 };
 
+struct tern_ff_audio {
+    int64_t pts, best_effort;
+    int nb_samples, sample_rate, format, nb_channels;
+    int chan[16]; // FFmpeg channel ids in the frame's order (the first 16)
+};
+
 struct tern_ff_drm {
     uint64_t size[4], modifier[4];
     int64_t plane_offset[4], plane_pitch[4];
@@ -110,7 +160,7 @@ struct tern_ff_drm {
     int nb_planes, plane_object[4];
 };
 
-enum { SIZE_CONSTS, SIZE_STREAM, SIZE_MASTERING, SIZE_PACKET, SIZE_FRAME, SIZE_DRM };
+enum { SIZE_CONSTS, SIZE_STREAM, SIZE_MASTERING, SIZE_PACKET, SIZE_FRAME, SIZE_DRM, SIZE_AUDIO };
 
 size_t tern_ff_sizeof(int which)
 {
@@ -121,6 +171,7 @@ size_t tern_ff_sizeof(int which)
     case SIZE_PACKET: return sizeof(struct tern_ff_packet);
     case SIZE_FRAME: return sizeof(struct tern_ff_frame);
     case SIZE_DRM: return sizeof(struct tern_ff_drm);
+    case SIZE_AUDIO: return sizeof(struct tern_ff_audio);
     }
     return 0;
 }
@@ -159,6 +210,8 @@ void tern_ff_consts(struct tern_ff_consts *c)
     c->profile_dts_hd_ma_x_imax = AV_PROFILE_DTS_HD_MA_X_IMAX;
     c->profile_eac3_atmos = AV_PROFILE_EAC3_DDP_ATMOS;
     c->profile_truehd_atmos = AV_PROFILE_TRUEHD_ATMOS;
+    c->profile_dts_express = AV_PROFILE_DTS_EXPRESS;
+    c->sample_fmt_s32 = AV_SAMPLE_FMT_S32;
     c->disposition_default = AV_DISPOSITION_DEFAULT;
     c->disposition_comment = AV_DISPOSITION_COMMENT;
     c->disposition_hearing_impaired = AV_DISPOSITION_HEARING_IMPAIRED;
@@ -217,6 +270,7 @@ int tern_ff_stream_info(AVFormatContext *s, int i, struct tern_ff_stream *o)
     o->profile = p->profile;
     o->sample_rate = p->sample_rate;
     o->channels = p->ch_layout.nb_channels;
+    o->ch_mask = p->ch_layout.order == AV_CHANNEL_ORDER_NATIVE ? p->ch_layout.u.mask : 0;
     o->color_range = p->color_range;
     o->color_primaries = p->color_primaries;
     o->color_trc = p->color_trc;
@@ -611,3 +665,95 @@ int tern_ff_spdif_stream(AVFormatContext *oc, const AVCodecParameters *par)
     st->time_base = (AVRational){1, par->sample_rate > 0 ? par->sample_rate : 48000};
     return 0;
 }
+
+// --- decoded audio ---
+
+// A decoded audio frame: its timing, sample format and channels in order. A frame whose
+// layout says no order (UNSPEC) gets FFmpeg's default for its count, as swresample takes it.
+void tern_ff_audio_info(const AVFrame *f, struct tern_ff_audio *o)
+{
+    memset(o, 0, sizeof(*o));
+    o->pts = f->pts;
+    o->best_effort = f->best_effort_timestamp;
+    o->nb_samples = f->nb_samples;
+    o->sample_rate = f->sample_rate;
+    o->format = f->format;
+    o->nb_channels = f->ch_layout.nb_channels;
+    AVChannelLayout l = {0};
+    if (f->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC)
+        av_channel_layout_default(&l, f->ch_layout.nb_channels);
+    else if (av_channel_layout_copy(&l, &f->ch_layout) < 0)
+        av_channel_layout_default(&l, f->ch_layout.nb_channels);
+    for (int i = 0; i < l.nb_channels && i < 16; i++)
+        o->chan[i] = av_channel_layout_channel_from_index(&l, i);
+    av_channel_layout_uninit(&l);
+}
+
+// The key of the dictionary's `i`th entry (what avcodec_open2 left: options the decoder
+// doesn't know), or NULL.
+const char *tern_ff_dict_key(const AVDictionary *m, int i)
+{
+    const AVDictionaryEntry *e = NULL;
+    while ((e = av_dict_iterate(m, e)))
+        if (i-- == 0)
+            return e->key;
+    return NULL;
+}
+
+// The audio decoder's context before avcodec_open2: the stream's time base for packets
+// (AAC and Opus priming and end trimming count in it, decode.c), and one thread.
+int tern_ff_audio_decoder_setup(AVCodecContext *ctx, int tb_num, int tb_den)
+{
+    ctx->pkt_timebase = (AVRational){tb_num, tb_den};
+    ctx->thread_count = 1;
+    return 0;
+}
+
+// libswresample from `f`'s layout, format and rate to `out_channels` of interleaved S32 at
+// `out_rate`, through `matrix` (out_channels rows of f's channel count, row-major: tern-core's
+// pcm::Matrix) in float (a 24-bit sample survives the trip exactly). NULL on failure, *err set.
+SwrContext *tern_ff_swr_new(const AVFrame *f, int out_rate, int out_channels,
+                            const double *matrix, int *err)
+{
+    AVChannelLayout in = {0}, out = {0};
+    SwrContext *s = NULL;
+    int r;
+    if (f->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC)
+        av_channel_layout_default(&in, f->ch_layout.nb_channels);
+    else if ((r = av_channel_layout_copy(&in, &f->ch_layout)) < 0)
+        goto fail;
+    av_channel_layout_default(&out, out_channels);
+    r = swr_alloc_set_opts2(&s, &out, AV_SAMPLE_FMT_S32, out_rate, &in, f->format,
+                            f->sample_rate, 0, NULL);
+    if (r < 0)
+        goto fail;
+    if ((r = av_opt_set_sample_fmt(s, "internal_sample_fmt", AV_SAMPLE_FMT_FLTP, 0)) < 0)
+        goto fail;
+    if ((r = swr_set_matrix(s, matrix, in.nb_channels)) < 0)
+        goto fail;
+    if ((r = swr_init(s)) < 0)
+        goto fail;
+    av_channel_layout_uninit(&in);
+    av_channel_layout_uninit(&out);
+    *err = 0;
+    return s;
+fail:
+    swr_free(&s);
+    av_channel_layout_uninit(&in);
+    av_channel_layout_uninit(&out);
+    *err = r;
+    return NULL;
+}
+
+// At most how many frames converting `in_samples` more gives (the resampler's tail included).
+int tern_ff_swr_out_samples(SwrContext *s, int in_samples) { return swr_get_out_samples(s, in_samples); }
+
+// Converts `f`, a frame of the format, rate and layout `s` was made for (the caller checks),
+// into `out`, room for `cap` frames; returns the frames written or an AVERROR.
+int tern_ff_swr_convert(SwrContext *s, const AVFrame *f, uint8_t *out, int cap)
+{
+    uint8_t *o[1] = {out};
+    return swr_convert(s, o, cap, (const uint8_t *const *)f->extended_data, f->nb_samples);
+}
+
+void tern_ff_swr_free(SwrContext **s) { swr_free(s); }

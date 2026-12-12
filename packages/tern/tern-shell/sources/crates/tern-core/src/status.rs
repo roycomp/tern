@@ -70,7 +70,8 @@ pub struct AudioInfo {
     pub codec: String,
     /// The stream's language tag as the file has it ("eng", "ger"), empty when it has none.
     pub language: String,
-    /// True when the stream is sent as it is (IEC 61937), false when decoded or silent.
+    /// True when the stream is sent as it is (IEC 61937), false when decoded (`wire_rate` set:
+    /// LPCM) or silent (`wire_rate` 0).
     pub passthrough: bool,
     /// True when the stream says it carries Atmos (TrueHD or E-AC3 with object audio).
     pub atmos: bool,
@@ -84,6 +85,8 @@ pub struct AudioInfo {
     pub hbr: bool,
     /// Why the audio is not passed through, when it isn't ("the sink doesn't list E-AC3").
     pub note: String,
+    /// Decoded to fewer channels than the stream has: "5.1 to 2.0"; else empty.
+    pub downmix: String,
 }
 
 /// Counters since the file was opened.

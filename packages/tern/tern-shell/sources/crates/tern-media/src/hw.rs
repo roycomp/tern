@@ -2,7 +2,8 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The Pi's backend: FFmpeg's demuxer and HEVC decoder (V4L2 request hwaccel, DRM PRIME
-//! frames), FFmpeg's `spdif` muxer and ALSA's HDMI PCM. Safe code over `ff` and `alsa`.
+//! frames), FFmpeg's `spdif` muxer or its audio decoders with libswresample, and ALSA's HDMI
+//! PCM. Safe code over `ff` and `alsa`.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -12,6 +13,7 @@ use std::time::Duration;
 use tern_core::chapters::Chapter;
 use tern_core::iec61937::{self, Codec, Eld, WireFormat};
 use tern_core::mode::FrameRate;
+use tern_core::pcm::{self, FrameKind, PcmPlan, Priming, Speaker};
 use tern_core::settings::{AudioPause, Settings};
 use tern_core::status::Dynamic;
 use tern_display::{ColorEncoding, ColorRange, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane};
@@ -113,29 +115,100 @@ impl Backend for HwBackend {
     fn sink(
         &self,
         params: &Arc<ff::Params>,
-        wire: &WireFormat,
+        output: &Output,
         settings: &Settings,
     ) -> Result<HwSink, MediaError> {
-        let device = wire.alsa_device(&settings.alsa_device);
-        let pcm = alsa::Pcm::open(
-            &device,
-            wire.rate,
-            u32::from(wire.channels),
-            settings.audio_buffer,
-            settings.audio_periods,
-        )
-        .map_err(merr)?;
-        let spdif = ff::Spdif::new(params, wire.dtshd_rate).map_err(merr)?;
+        let open = |device: &str, rate: u32, channels: u8, format| {
+            alsa::Pcm::open(
+                device,
+                rate,
+                u32::from(channels),
+                format,
+                settings.audio_buffer,
+                settings.audio_periods,
+            )
+        };
+        let (pcm, packer, rate, channels, downmix, what) = match output {
+            Output::Pass(wire) => {
+                let device = wire.alsa_device(&settings.alsa_device);
+                let pcm =
+                    open(&device, wire.rate, wire.channels, alsa::Format::S16).map_err(merr)?;
+                let spdif = ff::Spdif::new(params, wire.dtshd_rate).map_err(merr)?;
+                let packer = Packer::Spdif {
+                    spdif,
+                    wire: *wire,
+                    burst_logged: false,
+                };
+                (
+                    pcm,
+                    packer,
+                    wire.rate,
+                    wire.channels,
+                    String::new(),
+                    wire.to_string(),
+                )
+            }
+            Output::Pcm(plan) => {
+                let codec = ff::codec_name(params.info.codec_id);
+                let options = pcm::decoder_options(&codec, settings.audio_drc);
+                let (dec, unknown) = ff::Decoder::open_audio(params, &options).map_err(merr)?;
+                log!(
+                    "audio decoder {codec}: {}{}",
+                    if options.is_empty() {
+                        "FFmpeg's defaults".to_string()
+                    } else {
+                        options
+                            .iter()
+                            .map(|(k, v)| format!("{k}={v}"))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    },
+                    if unknown.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (not known to it: {})", unknown.join(", "))
+                    }
+                );
+                let (mut pcm, plan) = open_pcm(plan, |p| {
+                    open(
+                        &p.alsa_device(&settings.alsa_device),
+                        p.rate,
+                        p.channels,
+                        alsa::Format::S32,
+                    )
+                    .map_err(merr)
+                })?;
+                let read_back = pcm.chmap();
+                let (order, why) = pcm::routing(&plan, read_back.as_deref());
+                log!("decoded audio: {plan}; {why}");
+                let what = plan.to_string();
+                let (rate, channels, downmix) = (plan.rate, plan.channels, plan.downmix.clone());
+                let packer = Packer::Pcm(Box::new(PcmDecoder {
+                    dec,
+                    plan,
+                    order,
+                    tb: (params.info.tb_num, params.info.tb_den),
+                    swr: None,
+                    refused: None,
+                    priming: Priming::default(),
+                }));
+                (pcm, packer, rate, channels, downmix, what)
+            }
+        };
+        let frame_bytes = usize::from(channels.max(1)) * pcm.config.format.bytes();
         Ok(HwSink {
             pcm,
-            spdif,
+            packer,
             params: params.clone(),
-            wire: *wire,
+            rate,
+            channels,
+            downmix,
+            what,
+            frame_bytes,
             pending: Vec::with_capacity(256 * 1024),
             pos: 0,
             last_err: None,
             hw_pause: settings.audio_pause == AudioPause::Auto,
-            burst_logged: false,
         })
     }
 
@@ -176,7 +249,12 @@ fn audio_codec(s: &ff::StreamInfo) -> Option<Codec> {
         Some(Codec::TrueHd)
     } else if id == c.codec_dts {
         let p = s.profile;
-        if p == c.profile_dts_hd_ma || p == c.profile_dts_hd_ma_x || p == c.profile_dts_hd_ma_x_imax
+        if p == c.profile_dts_express {
+            // LBR only, no core: the spdif muxer refuses its frames; it is decoded
+            None
+        } else if p == c.profile_dts_hd_ma
+            || p == c.profile_dts_hd_ma_x
+            || p == c.profile_dts_hd_ma_x_imax
         {
             Some(Codec::DtsHd { hd_ma: true })
         } else if p == c.profile_dts_hd_hra {
@@ -250,8 +328,10 @@ impl HwDemuxer {
                     index,
                     name: ff::codec_name(s.codec_id),
                     codec,
+                    decodable: ff::has_decoder(s.codec_id),
                     rate: s.sample_rate.max(0) as u32,
                     channels: s.channels.clamp(0, 255) as u8,
+                    channel_mask: s.ch_mask,
                     atmos: (codec == Some(Codec::Eac3) && s.profile == c.profile_eac3_atmos)
                         || (codec == Some(Codec::TrueHd) && s.profile == c.profile_truehd_atmos),
                     default: has(c.disposition_default),
@@ -475,21 +555,181 @@ impl VideoDecoder for HwDecoder {
     }
 }
 
+/// What turns packets into the PCM's bytes.
+enum Packer {
+    /// IEC 61937 bursts from FFmpeg's `spdif` muxer.
+    Spdif {
+        spdif: ff::Spdif,
+        wire: WireFormat,
+        burst_logged: bool,
+    },
+    /// FFmpeg's decoder, then libswresample to S32 in the PCM's channel order.
+    Pcm(Box<PcmDecoder>),
+}
+
+struct PcmDecoder {
+    dec: ff::Decoder,
+    plan: PcmPlan,
+    /// The PCM's slots as read back (else planned): the matrix's rows.
+    order: Vec<Option<Speaker>>,
+    tb: (i32, i32),
+    /// The resampler for the frames coming now (it knows their kind).
+    swr: Option<ff::Resampler>,
+    /// A kind of frame no resampler could be made for, and how many of its frames were
+    /// dropped since: logged at the first, the 10th, 100th, ...
+    refused: Option<(FrameKind, u64)>,
+    priming: Priming,
+}
+
+/// Rounds of send and receive one packet may take before the decoder counts as stuck.
+const MAX_SEND_ROUNDS: u32 = 8;
+
+impl PcmDecoder {
+    fn frame_bytes(&self) -> usize {
+        usize::from(self.plan.channels) * 4
+    }
+
+    /// Decodes one packet, appending what it gives (S32 frames) to `out`.
+    fn decode(&mut self, pkt: &ff::Packet, out: &mut Vec<u8>) -> Result<(), MediaError> {
+        let i = pkt.info();
+        let ts = if i.pts != ff::consts().nopts {
+            i.pts
+        } else {
+            i.dts
+        };
+        self.priming.packet(to_us(ts, self.tb));
+        let r = self.send(pkt, out);
+        self.priming.packet_done(r.is_ok());
+        r
+    }
+
+    fn send(&mut self, pkt: &ff::Packet, out: &mut Vec<u8>) -> Result<(), MediaError> {
+        for _ in 0..MAX_SEND_ROUNDS {
+            let taken = self.dec.send(Some(pkt)).map_err(merr)?;
+            self.drain(out)?;
+            if taken {
+                return Ok(());
+            }
+        }
+        Err(MediaError::new(
+            "the audio decoder takes no packet though it gives no frame",
+        ))
+    }
+
+    fn drain(&mut self, out: &mut Vec<u8>) -> Result<(), MediaError> {
+        loop {
+            match self.dec.receive().map_err(merr)? {
+                ff::Received::Frame(f) => self.frame(&f, out)?,
+                ff::Received::Again | ff::Received::Eof => return Ok(()),
+            }
+        }
+    }
+
+    /// A resampler for frames of `kind` (`f` is one); `false` when none can be made (logged
+    /// once a kind, its frames then dropped).
+    fn resampler_for(&mut self, f: &ff::Frame, kind: &FrameKind) -> bool {
+        if let Some((k, n)) = self.refused.as_mut()
+            && k == kind
+        {
+            *n += 1;
+            if [10, 100, 1_000, 10_000, 100_000].contains(n) {
+                log!("decoded audio: {n} frames of {kind} dropped so far");
+            }
+            return false;
+        }
+        if self.swr.as_ref().is_some_and(|r| r.kind() == kind) {
+            return true;
+        }
+        self.swr = None;
+        let m = pcm::matrix(&kind.layout, &self.order);
+        let made = match kind.refusal() {
+            Some(why) => Err(why),
+            None => ff::Resampler::new(f, self.plan.rate, self.plan.channels, &m.gains)
+                .map_err(|e| e.to_string()),
+        };
+        match made {
+            Ok(r) => {
+                let resampled = if kind.rate as u32 == self.plan.rate {
+                    String::new()
+                } else {
+                    format!(", resampled from {} Hz", kind.rate)
+                };
+                log!(
+                    "decoded audio: {} {} Hz {} to {} Hz x {} ({}): {}{resampled}",
+                    ff::sample_fmt_name(kind.format),
+                    kind.rate,
+                    pcm::source_name(&kind.layout),
+                    self.plan.rate,
+                    self.plan.channels,
+                    PcmPlan::order_names(&self.order),
+                    m.describe(&kind.layout)
+                );
+                self.swr = Some(r);
+                self.refused = None;
+                true
+            }
+            Err(why) => {
+                log!("decoded audio: no resampler for {kind}: {why}; its frames are dropped");
+                self.refused = Some((kind.clone(), 1));
+                false
+            }
+        }
+    }
+
+    fn frame(&mut self, f: &ff::Frame, out: &mut Vec<u8>) -> Result<(), MediaError> {
+        let a = f.audio();
+        if a.nb_samples <= 0 {
+            return Ok(());
+        }
+        let kind = f.audio_kind();
+        if !self.resampler_for(f, &kind) {
+            return Ok(());
+        }
+        let ts = if a.best_effort != ff::consts().nopts {
+            a.best_effort
+        } else {
+            a.pts
+        };
+        let silence = self.priming.frame(to_us(ts, self.tb), self.plan.rate);
+        if silence > 0 {
+            out.resize(out.len() + silence as usize * self.frame_bytes(), 0);
+            log!(
+                "the decoder's first samples come after its first packet: {silence} frames of silence first"
+            );
+        }
+        if let Some(r) = self.swr.as_mut() {
+            r.convert(f, out).map_err(merr)?;
+        }
+        Ok(())
+    }
+
+    fn reset(&mut self) {
+        self.dec.flush();
+        self.swr = None;
+        self.refused = None;
+        self.priming.reset();
+    }
+}
+
 pub struct HwSink {
     pcm: alsa::Pcm,
-    spdif: ff::Spdif,
+    packer: Packer,
     params: Arc<ff::Params>,
-    wire: WireFormat,
+    rate: u32,
+    channels: u8,
+    downmix: String,
+    /// The output, for the log.
+    what: String,
+    frame_bytes: usize,
     pending: Vec<u8>,
     pos: usize,
     last_err: Option<alsa::AlsaError>,
     hw_pause: bool,
-    burst_logged: bool,
 }
 
 impl HwSink {
     fn frame_bytes(&self) -> usize {
-        usize::from(self.wire.channels.max(1)) * 2
+        self.frame_bytes
     }
 }
 
@@ -504,31 +744,57 @@ fn sink_err(e: alsa::AlsaError) -> SinkError {
 impl AudioSink for HwSink {
     type Packet = ff::Packet;
 
-    fn wire(&self) -> WireFormat {
-        self.wire
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    fn channels(&self) -> u8 {
+        self.channels
+    }
+
+    fn downmix(&self) -> String {
+        self.downmix.clone()
     }
 
     fn pack(&mut self, mut pkt: ff::Packet, silence: u64) -> Result<(), MediaError> {
-        self.spdif.write(&mut pkt).map_err(merr)?;
-        let mut got = self.spdif.take_output(&mut self.pending);
+        let fb = self.frame_bytes();
+        let HwSink {
+            packer, pending, ..
+        } = self;
+        let start = pending.len();
+        match packer {
+            Packer::Spdif { spdif, .. } => {
+                spdif.write(&mut pkt).map_err(merr)?;
+                spdif.take_output(pending);
+            }
+            Packer::Pcm(d) => {
+                if let Err(e) = d.decode(&pkt, pending) {
+                    pending.truncate(start);
+                    return Err(e);
+                }
+            }
+        }
+        let mut got = start..pending.len();
         if silence > 0 {
-            // before what this packet produced: the burst it completed plays after the zeros
-            let bytes = (silence as usize)
-                .saturating_mul(self.frame_bytes())
-                .min(16 << 20);
-            self.pending
-                .splice(got.start..got.start, std::iter::repeat_n(0u8, bytes));
+            // before what this packet produced: what it completed plays after the zeros
+            let bytes = (silence as usize).saturating_mul(fb).min(16 << 20);
+            pending.splice(got.start..got.start, std::iter::repeat_n(0u8, bytes));
             got = got.start + bytes..got.end + bytes;
         }
-        if !self.burst_logged && got.len() >= iec61937::BURST_HEADER_BYTES {
-            self.burst_logged = true;
-            let n = self.wire.burst_bytes().unwrap_or(got.len()).min(got.len());
-            let first = &self.pending[got.start..got.start + n];
-            match iec61937::check_burst(&self.wire, first) {
+        if let Packer::Spdif {
+            wire, burst_logged, ..
+        } = packer
+            && !*burst_logged
+            && got.len() >= iec61937::BURST_HEADER_BYTES
+        {
+            *burst_logged = true;
+            let n = wire.burst_bytes().unwrap_or(got.len()).min(got.len());
+            let first = &pending[got.start..got.start + n];
+            match iec61937::check_burst(wire, first) {
                 Ok(h) => log!("first IEC 61937 burst: {h:?}, {} bytes out", got.len()),
                 Err(e) => log!(
                     "the first burst doesn't look like {}: {e:?}",
-                    self.wire.codec.name()
+                    wire.codec.name()
                 ),
             }
         }
@@ -603,7 +869,12 @@ impl AudioSink for HwSink {
 
     fn reset(&mut self) -> Result<(), MediaError> {
         self.pcm.drop_and_prepare().map_err(merr)?;
-        self.spdif = ff::Spdif::new(&self.params, self.wire.dtshd_rate).map_err(merr)?;
+        match &mut self.packer {
+            Packer::Spdif { spdif, wire, .. } => {
+                *spdif = ff::Spdif::new(&self.params, wire.dtshd_rate).map_err(merr)?;
+            }
+            Packer::Pcm(d) => d.reset(),
+        }
         self.pending.clear();
         self.pos = 0;
         self.last_err = None;
@@ -633,11 +904,12 @@ impl AudioSink for HwSink {
         let c = &self.pcm.config;
         let rate = u64::from(c.rate.max(1));
         format!(
-            "{} S16_LE {} Hz {} ch ({}), buffer {} frames ({} ms), period {} frames ({} ms), boundary {}, hardware pause {}",
+            "{} {} {} Hz {} ch ({}), buffer {} frames ({} ms), period {} frames ({} ms), boundary {}, hardware pause {}",
             c.device,
+            c.format.name(),
             c.rate,
             c.channels,
-            self.wire,
+            self.what,
             c.buffer_frames,
             c.buffer_frames * 1000 / rate,
             c.period_frames,
@@ -765,6 +1037,7 @@ pub fn probe_report(settings: &Settings) -> String {
             &dev,
             w.rate,
             u32::from(w.channels),
+            alsa::Format::S16,
             settings.audio_buffer,
             settings.audio_periods,
         ) {
@@ -778,6 +1051,39 @@ pub fn probe_report(settings: &Settings) -> String {
             }
             Err(e) => {
                 let _ = writeln!(s, "media: PCM for {w} ({dev}): refused: {e}");
+            }
+        }
+    }
+    // LPCM as decoded audio opens it: the kernel picks the channel allocation from the ELD
+    // (or refuses), and reports its channel map
+    for channels in [2u8, 6, 8] {
+        let dev = format!(
+            "{},AES0=0x04,AES1=0x82,AES2=0x00,AES3=0x02",
+            settings.alsa_device
+        );
+        match alsa::Pcm::open(
+            &dev,
+            48000,
+            u32::from(channels),
+            alsa::Format::S32,
+            settings.audio_buffer,
+            settings.audio_periods,
+        ) {
+            Ok(mut p) => {
+                let map = p.chmap();
+                let _ = writeln!(
+                    s,
+                    "media: PCM for LPCM 48000 Hz x {channels} ch S32_LE: accepted, channel map {}",
+                    map.map_or("not reported".into(), |m| PcmPlan::order_names(
+                        &pcm::order_from_alsa(&m)
+                    ))
+                );
+            }
+            Err(e) => {
+                let _ = writeln!(
+                    s,
+                    "media: PCM for LPCM 48000 Hz x {channels} ch ({dev}): refused: {e}"
+                );
             }
         }
     }

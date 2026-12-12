@@ -43,6 +43,13 @@ struct ElemValue {
     _o: [u8; 0],
 }
 
+/// `snd_pcm_chmap_t`: a count, then that many positions.
+#[repr(C)]
+struct Chmap {
+    channels: c_uint,
+    pos: [c_uint; 0],
+}
+
 #[repr(C)]
 #[derive(Default)]
 struct Timespec {
@@ -56,6 +63,7 @@ type Sframes = c_long;
 const STREAM_PLAYBACK: c_int = 0;
 const ACCESS_RW_INTERLEAVED: c_int = 3;
 const FORMAT_S16_LE: c_int = 2;
+const FORMAT_S32_LE: c_int = 10;
 const PCM_NONBLOCK: c_int = 1;
 const TSTAMP_ENABLE: c_int = 1;
 const TSTAMP_TYPE_MONOTONIC: c_int = 1;
@@ -76,6 +84,7 @@ unsafe extern "C" {
         mode: c_int,
     ) -> c_int;
     fn snd_pcm_close(pcm: *mut SndPcm) -> c_int;
+    fn snd_pcm_get_chmap(pcm: *mut SndPcm) -> *mut Chmap;
     fn snd_pcm_hw_params_malloc(p: *mut *mut HwParams) -> c_int;
     fn snd_pcm_hw_params_free(p: *mut HwParams);
     fn snd_pcm_hw_params_any(pcm: *mut SndPcm, p: *mut HwParams) -> c_int;
@@ -216,19 +225,51 @@ pub struct PcmStatus {
     pub tstamp_us: i64,
 }
 
+/// The samples written: S16_LE for IEC 61937 bursts, S32_LE for decoded audio (the iec958
+/// plugin keeps its top 24 bits in each subframe).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    S16,
+    S32,
+}
+
+impl Format {
+    pub fn bytes(self) -> usize {
+        match self {
+            Format::S16 => 2,
+            Format::S32 => 4,
+        }
+    }
+
+    fn alsa(self) -> c_int {
+        match self {
+            Format::S16 => FORMAT_S16_LE,
+            Format::S32 => FORMAT_S32_LE,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Format::S16 => "S16_LE",
+            Format::S32 => "S32_LE",
+        }
+    }
+}
+
 /// What `open` set, for the log and the status.
 #[derive(Clone, Debug)]
 pub struct PcmConfig {
     pub device: String,
     pub rate: u32,
     pub channels: u32,
+    pub format: Format,
     pub buffer_frames: u64,
     pub period_frames: u64,
     pub boundary: u64,
     pub can_pause: bool,
 }
 
-/// An open playback PCM, non-blocking, S16_LE interleaved, started by hand.
+/// An open playback PCM, non-blocking, interleaved, started by hand.
 pub struct Pcm {
     pcm: *mut SndPcm,
     status: *mut Status,
@@ -266,13 +307,14 @@ fn block<T>(
 }
 
 impl Pcm {
-    /// Opens `device` for `channels` × S16_LE at exactly `rate`, with a buffer of about
+    /// Opens `device` for `channels` × `format` at exactly `rate`, with a buffer of about
     /// `buffer` in `periods` periods, monotonic timestamps, start by hand (`start_threshold` =
     /// boundary) and silence after an underrun (`silence_size` = boundary).
     pub fn open(
         device: &str,
         rate: u32,
         channels: u32,
+        format: Format,
         buffer: Duration,
         periods: u32,
     ) -> Result<Pcm, AlsaError> {
@@ -301,6 +343,7 @@ impl Pcm {
                 device: device.to_string(),
                 rate,
                 channels,
+                format,
                 buffer_frames: 0,
                 period_frames: 0,
                 boundary: 0,
@@ -337,8 +380,11 @@ impl Pcm {
                 snd_pcm_hw_params_set_access(pcm, h, ACCESS_RW_INTERLEAVED),
             )?;
             check(
-                "hw_params format S16_LE",
-                snd_pcm_hw_params_set_format(pcm, h, FORMAT_S16_LE),
+                match self.config.format {
+                    Format::S16 => "hw_params format S16_LE",
+                    Format::S32 => "hw_params format S32_LE",
+                },
+                snd_pcm_hw_params_set_format(pcm, h, self.config.format.alsa()),
             )?;
             check(
                 "hw_params channels",
@@ -423,7 +469,26 @@ impl Pcm {
     }
 
     fn frame_bytes(&self) -> usize {
-        self.config.channels as usize * 2
+        self.config.channels as usize * self.config.format.bytes()
+    }
+
+    /// The channel map the driver reports now (after `hw_params`): one `SND_CHMAP_*` position
+    /// per channel; `None` when it reports none.
+    pub fn chmap(&mut self) -> Option<Vec<u32>> {
+        // SAFETY: a plain call on the open PCM; it returns a malloc'ed map or null.
+        let map = unsafe { snd_pcm_get_chmap(self.pcm) };
+        if map.is_null() {
+            return None;
+        }
+        // SAFETY: alsa-lib's map holds `channels` positions after the count (a flexible
+        // array); it is read, copied, then freed once with free(), as alsa-lib documents.
+        unsafe {
+            let n = ((*map).channels as usize).min(64);
+            let pos = std::ptr::addr_of!((*map).pos).cast::<c_uint>();
+            let v = std::slice::from_raw_parts(pos, n).to_vec();
+            libc::free(map.cast());
+            Some(v)
+        }
     }
 
     /// Writes whole frames from `bytes` without blocking; returns the frames taken (0 when

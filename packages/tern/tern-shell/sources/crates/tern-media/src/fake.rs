@@ -2,9 +2,10 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! A backend without devices, for tests: a synthetic HEVC stream of numbered frames (a key
-//! frame every `gop`), a decoder that hands each packet back as a frame, and optionally a
-//! bitstream audio stream with a sink that plays into a virtual PCM ([`FakePcm`]) on the
-//! clock the test gives it.
+//! frame every `gop`), a decoder that hands each packet back as a frame, and optionally an
+//! audio stream with a sink that plays into a virtual PCM ([`FakePcm`]) on the clock the test
+//! gives it: passed through (a packet's bytes per packet), or decoded (a packet's samples, in
+//! the order the channel map read back gives, routed by tern-core's matrix).
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -14,8 +15,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use tern_core::chapters::Chapter;
-use tern_core::iec61937::{Codec, WireFormat};
+use tern_core::iec61937::Codec;
 use tern_core::mode::FrameRate;
+use tern_core::pcm::{self, Matrix, Speaker};
 use tern_core::settings::Settings;
 use tern_core::status::Dynamic;
 use tern_display::formats;
@@ -38,6 +40,8 @@ pub struct FakeBackend {
     pub bad_end: bool,
     /// The file's chapters.
     pub chapters: Vec<Chapter>,
+    /// The sink's ELD bytes (none: the fake has no sink, as a TV in standby).
+    pub eld: Option<Vec<u8>>,
 }
 
 impl FakeBackend {
@@ -52,6 +56,7 @@ impl FakeBackend {
             bad_frames: Vec::new(),
             bad_end: false,
             chapters: Vec::new(),
+            eld: None,
         }
     }
 }
@@ -60,6 +65,19 @@ impl FakeBackend {
 #[derive(Clone)]
 pub struct FakeAudio {
     pub codec: Codec,
+    /// The stream's codec can be passed through (else it is a decode-only format, as AAC:
+    /// its name is the codec's, lower case).
+    pub bitstream: bool,
+    /// FFmpeg would have a decoder for it.
+    pub decodable: bool,
+    /// The stream's channels (6 for AC3, else 8, by default) and FFmpeg channel mask.
+    pub channels: Option<u8>,
+    pub mask: u64,
+    /// The channel map ALSA reads back after a decoded open (`SND_CHMAP_*`); none: the plan's.
+    pub chmap: Option<Vec<u32>>,
+    /// The most LPCM channels the PCM opens; more are refused, as the kernel refuses a layout
+    /// it can't map (none: any).
+    pub max_pcm_channels: Option<u8>,
     /// The stream's sample rate.
     pub rate: u32,
     /// Each packet's duration: 32 ms for AC3, 1/1200 s for TrueHD.
@@ -90,6 +108,12 @@ impl FakeAudio {
     pub fn ac3(clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
         FakeAudio {
             codec: Codec::Ac3,
+            bitstream: true,
+            decodable: true,
+            channels: None,
+            mask: 0,
+            chmap: None,
+            max_pcm_channels: None,
             rate: 48000,
             packet_us: 32_000,
             start_us: 0,
@@ -110,6 +134,26 @@ impl FakeAudio {
             codec: Codec::TrueHd,
             packet_us: 833,
             ..FakeAudio::ac3(clock)
+        }
+    }
+
+    /// AAC 5.1(side) at 48 kHz, 1024 samples a packet: never passed through, only decoded.
+    pub fn aac(clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        FakeAudio {
+            bitstream: false,
+            packet_us: 21_333,
+            channels: Some(6),
+            mask: 0x60f,
+            ..FakeAudio::ac3(clock)
+        }
+    }
+
+    /// The stream's codec as FFmpeg names it ("ac3", "aac").
+    pub fn name(&self) -> String {
+        if self.bitstream {
+            self.codec.name().to_lowercase()
+        } else {
+            "aac".into()
         }
     }
 
@@ -162,6 +206,20 @@ pub struct FakePcm {
     pub resets: u32,
     pub recovers: u32,
     pub hw_pauses: u32,
+    /// Each open, in order: "pass AC3 48000 Hz 2 ch" or "pcm 48000 Hz 6 ch".
+    pub outputs: Vec<String>,
+    /// Sinks open now, and the most ever open at once (a new file's open comes after the
+    /// last one's close).
+    pub open_now: u32,
+    pub most_open: u32,
+    /// Decoded opens the PCM refused ("pcm 48000 Hz 6 ch").
+    pub refused_outputs: Vec<String>,
+    /// The options the last decoded open gave its decoder ("drc_scale=0"), as the Pi's sink
+    /// passes them to `avcodec_open2`.
+    pub decoder_options: Vec<String>,
+    /// A decoded open's slot order (as read back, else planned) and the matrix to it.
+    pub order: Vec<Option<Speaker>>,
+    pub matrix: Option<Matrix>,
     /// The time of each packet packed.
     pub packed: Vec<i64>,
     /// The silences written (lead-ins and gap fills), in frames.
@@ -206,7 +264,12 @@ impl FakePcm {
 
 pub struct FakeSink {
     audio: FakeAudio,
-    wire: WireFormat,
+    rate: u32,
+    channels: u8,
+    /// Bytes per frame: S16 for passthrough, S32 for decoded.
+    frame_bytes: usize,
+    downmix: String,
+    name: String,
     /// Packed frames not yet written.
     pending: u64,
     refused: u32,
@@ -231,8 +294,14 @@ impl FakeSink {
 
 impl AudioSink for FakeSink {
     type Packet = FakePacket;
-    fn wire(&self) -> WireFormat {
-        self.wire
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+    fn channels(&self) -> u8 {
+        self.channels
+    }
+    fn downmix(&self) -> String {
+        self.downmix.clone()
     }
     fn pack(&mut self, pkt: FakePacket, silence: u64) -> Result<(), MediaError> {
         if self.refused < self.audio.refuse_first {
@@ -240,7 +309,7 @@ impl AudioSink for FakeSink {
             return Err(MediaError::new("no major sync yet"));
         }
         self.pending += silence;
-        self.pending += (self.audio.packet_us as u64) * u64::from(self.wire.rate) / 1_000_000;
+        self.pending += (self.audio.packet_us as u64) * u64::from(self.rate) / 1_000_000;
         let mut p = self.audio.pcm();
         if silence > 0 {
             p.lead_ins.push(silence);
@@ -251,7 +320,7 @@ impl AudioSink for FakeSink {
         Ok(())
     }
     fn pending_bytes(&self) -> usize {
-        self.pending as usize * usize::from(self.wire.channels) * 2
+        self.pending as usize * self.frame_bytes
     }
     fn write(&mut self) -> Result<usize, SinkError> {
         self.gone()?;
@@ -337,17 +406,23 @@ impl AudioSink for FakeSink {
         std::thread::sleep(timeout.min(Duration::from_millis(5)));
     }
     fn period_frames(&self) -> u64 {
-        u64::from(self.wire.rate) / 50
+        u64::from(self.rate) / 50
     }
     fn buffer_frames(&self) -> u64 {
         self.audio.pcm().buffer_frames
     }
     fn describe(&self) -> String {
         format!(
-            "fake PCM, {} at {} Hz",
-            self.wire.codec.name(),
-            self.wire.rate
+            "fake PCM, {} at {} Hz x {} ch",
+            self.name, self.rate, self.channels
         )
+    }
+}
+
+impl Drop for FakeSink {
+    fn drop(&mut self) {
+        let mut p = self.audio.pcm();
+        p.open_now = p.open_now.saturating_sub(1);
     }
 }
 
@@ -584,10 +659,14 @@ impl Backend for FakeBackend {
                     .iter()
                     .map(|a| AudioStream {
                         index: 1,
-                        name: a.codec.name().to_lowercase(),
-                        codec: Some(a.codec),
+                        name: a.name(),
+                        codec: a.bitstream.then_some(a.codec),
+                        decodable: a.decodable,
+                        channel_mask: a.mask,
                         rate: a.rate,
-                        channels: if a.codec == Codec::Ac3 { 6 } else { 8 },
+                        channels: a
+                            .channels
+                            .unwrap_or(if a.codec == Codec::Ac3 { 6 } else { 8 }),
                         atmos: false,
                         default: true,
                         language: "eng".into(),
@@ -631,8 +710,8 @@ impl Backend for FakeBackend {
     fn sink(
         &self,
         _params: &(),
-        wire: &WireFormat,
-        _settings: &Settings,
+        output: &Output,
+        settings: &Settings,
     ) -> Result<FakeSink, MediaError> {
         let Some(audio) = self.audio.clone() else {
             return Err(MediaError::new("the fake file has no audio"));
@@ -640,24 +719,74 @@ impl Backend for FakeBackend {
         if audio.open_fails {
             return Err(MediaError::new("no such device"));
         }
+        // a decoded open goes through the same retry as the Pi's
+        let opened = match output {
+            Output::Pass(w) => Output::Pass(*w),
+            Output::Pcm(plan) => {
+                let ((), plan) = open_pcm(plan, |p| match audio.max_pcm_channels {
+                    Some(max) if p.channels > max => {
+                        let what = format!("pcm {} Hz {} ch", p.rate, p.channels);
+                        audio.pcm().refused_outputs.push(what);
+                        Err(MediaError::new("Not able to map channels to speakers"))
+                    }
+                    _ => Ok(()),
+                })?;
+                Output::Pcm(plan)
+            }
+        };
+        let output = &opened;
+        let (rate, channels, frame_bytes, name, downmix) = match output {
+            Output::Pass(w) => (
+                w.rate,
+                w.channels,
+                usize::from(w.channels) * 2,
+                format!("pass {}", w.codec.name()),
+                String::new(),
+            ),
+            Output::Pcm(p) => (
+                p.rate,
+                p.channels,
+                usize::from(p.channels) * 4,
+                "pcm".to_string(),
+                p.downmix.clone(),
+            ),
+        };
         {
             let mut p = audio.pcm();
             p.opens += 1;
-            p.rate = wire.rate;
-            p.buffer_frames = u64::from(wire.rate) / 2;
+            p.open_now += 1;
+            p.most_open = p.most_open.max(p.open_now);
+            p.outputs.push(format!("{name} {rate} Hz {channels} ch"));
+            if let Output::Pcm(plan) = output {
+                p.decoder_options = pcm::decoder_options(&audio.name(), settings.audio_drc)
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect();
+                let (order, _) = pcm::routing(plan, audio.chmap.as_deref());
+                p.matrix = Some(pcm::matrix(&plan.source, &order));
+                p.order = order;
+            }
+            p.rate = rate;
+            p.buffer_frames = u64::from(rate) / 2;
             p.state = FakePcmState::Prepared;
             p.queued = 0;
             p.run = None;
         }
         Ok(FakeSink {
             audio,
-            wire: *wire,
+            rate,
+            channels,
+            frame_bytes,
+            name,
+            downmix,
             pending: 0,
             refused: 0,
         })
     }
 
     fn eld(&self, _settings: &Settings) -> Result<Vec<u8>, MediaError> {
-        Err(MediaError::new("no ELD in the fake"))
+        self.eld
+            .clone()
+            .ok_or_else(|| MediaError::new("no ELD in the fake"))
     }
 }

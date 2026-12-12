@@ -173,24 +173,49 @@ pub fn fs_code(rate: u32) -> Option<u8> {
 /// The rates the Pi 5's HDMI audio takes (`vc4_hdmi_audio_cpu_dai_drv`).
 pub const PI5_RATES: [u32; 7] = [32000, 44100, 48000, 88200, 96000, 176400, 192000];
 
+/// The rate of a DTS stream's core: the 48 kHz family's cores run at 48 kHz (a 96 kHz
+/// stream is a 48 kHz core with an X96 or XLL extension), the 44.1 kHz family's at 44.1 kHz;
+/// 32 kHz and lower stay as they are.
+pub fn dts_core_rate(stream_rate: u32) -> u32 {
+    if stream_rate > 48000 && stream_rate.is_multiple_of(48000) {
+        48000
+    } else if stream_rate > 44100 && stream_rate.is_multiple_of(44100) {
+        44100
+    } else {
+        stream_rate
+    }
+}
+
 /// How `codec` at `stream_rate` goes over HDMI, or `None` when the Pi can't carry it:
-/// - AC3 and DTS core at the stream's rate, 2 channels;
+/// - AC3 at the stream's rate, DTS at its core's ([`dts_core_rate`]), 2 channels;
 /// - E-AC3 at four times the stream's rate, 2 channels (192 kHz for 48 kHz);
-/// - TrueHD (MAT) and DTS-HD MA at four times 48 or 44.1 kHz on 8 channels (HBR), with the
-///   link's rate (768 or 705.6 kHz) in the channel status;
-/// - DTS-HD High Resolution at 192 kHz, 2 channels.
+/// - TrueHD (MAT) at four times 48 or 44.1 kHz on 8 channels (HBR), with the link's rate
+///   (768 or 705.6 kHz) in the channel status;
+/// - DTS-HD only with a 48 kHz core: Master Audio at 192 kHz on 8 channels (HBR, a 768 kHz
+///   link, `dtshd_rate` 768000), High Resolution at 192 kHz on 2 (`dtshd_rate` 192000).
+///   The `spdif` muxer's repetition period is `dtshd_rate` × 512 / the core's rate and must
+///   be a power of two (spdifenc.c `spdif_header_dts4`): a 44.1 kHz core at those rates gives
+///   8916 or 2229 and the muxer refuses every packet, a 32 kHz core 12288 or 3072. Those
+///   streams go as their DTS core, or decoded (`audio::choose_audio`): the 44.1 kHz family's
+///   link (705.6 kHz) would fit the arithmetic, but no receiver has been seen to lock to it.
 pub fn wire_format(codec: Codec, stream_rate: u32) -> Option<WireFormat> {
     let family_48 = stream_rate.is_multiple_of(48000) || stream_rate == 32000;
     let (rate, channels, link) = match codec {
-        Codec::Ac3 | Codec::Dts => (stream_rate, 2, stream_rate),
+        Codec::Ac3 => (stream_rate, 2, stream_rate),
+        Codec::Dts => {
+            let core = dts_core_rate(stream_rate);
+            (core, 2, core)
+        }
         Codec::Eac3 => (stream_rate.checked_mul(4)?, 2, stream_rate.checked_mul(4)?),
-        Codec::TrueHd | Codec::DtsHd { hd_ma: true } => {
+        Codec::TrueHd => {
             if family_48 {
                 (192000, 8, 768000)
             } else {
                 (176400, 8, 705600)
             }
         }
+        Codec::DtsHd { .. } if dts_core_rate(stream_rate) != 48000 => return None,
+        Codec::DtsHd { hd_ma: true } => (192000, 8, 768000),
         Codec::DtsHd { hd_ma: false } => (192000, 2, 192000),
     };
     if !PI5_RATES.contains(&rate) {
@@ -208,6 +233,17 @@ pub fn wire_format(codec: Codec, stream_rate: u32) -> Option<WireFormat> {
         aes3: fs_code(link)?,
         dtshd_rate,
     })
+}
+
+/// The repetition period, in IEC 60958 frames, that the `spdif` muxer computes for a DTS-HD
+/// burst (spdifenc.c: `dtshd_rate` × samples per frame / the core's rate), and whether it is
+/// one the muxer takes (512 to 16384, a power of two). For tests and the log.
+pub fn dtshd_period(dtshd_rate: u32, core_rate: u32, samples: u32) -> (u64, bool) {
+    let period = u64::from(dtshd_rate) * u64::from(samples) / u64::from(core_rate.max(1));
+    (
+        period,
+        period.is_power_of_two() && (512..=16384).contains(&period),
+    )
 }
 
 /// One burst's preamble.
@@ -374,6 +410,10 @@ pub struct Eld {
     pub version: u8,
     pub monitor_name: String,
     pub sads: Vec<Sad>,
+    /// The speaker-allocation byte (ELD byte 7, CTA-861 bits: 0 FL/FR, 1 LFE, 2 FC, 3 RL/RR,
+    /// 4 RC, 5 FLC/FRC, 6 RLC/RRC): what LPCM channels the kernel can lay out
+    /// (`crate::pcm`).
+    pub speakers: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -435,6 +475,7 @@ impl Eld {
             version,
             monitor_name,
             sads,
+            speakers: data[7] & 0x7f,
         })
     }
 
@@ -457,10 +498,15 @@ impl Eld {
     /// it with 8. A wire format it fails is refused by `snd_pcm_hw_params` (the stream
     /// would play silent), so the choice passes it over.
     pub fn kernel_takes(&self, wire: &WireFormat) -> bool {
-        let Some(bit) = PI5_RATES.iter().position(|&r| r == wire.rate) else {
+        self.kernel_allows(wire.rate, wire.channels)
+    }
+
+    /// The same rule for an ALSA stream of `rate` × `channels`, whatever it carries.
+    pub fn kernel_allows(&self, rate: u32, channels: u8) -> bool {
+        let Some(bit) = PI5_RATES.iter().position(|&r| r == rate) else {
             return false;
         };
-        let channels = u32::from(wire.channels);
+        let channels = u32::from(channels);
         let mut rates: u8 = 0b111;
         for sad in &self.sads {
             if channels <= kernel_max_channels(sad) {
@@ -476,6 +522,20 @@ impl Eld {
             .unwrap_or(0)
             .max(2);
         rates & (1 << bit) != 0 && channels <= most
+    }
+
+    /// Whether the sink lists LPCM at `rate` with at least `channels` (its LPCM short audio
+    /// descriptors; with none, the basic audio every HDMI sink takes: 2 channels at 32,
+    /// 44.1 and 48 kHz).
+    pub fn lists_pcm(&self, rate: u32, channels: u8) -> bool {
+        let Some(bit) = PI5_RATES.iter().position(|&r| r == rate) else {
+            return false;
+        };
+        let mut lpcm = self.sads.iter().filter(|s| s.format_code == 1).peekable();
+        if lpcm.peek().is_none() {
+            return channels <= 2 && bit <= 2;
+        }
+        lpcm.any(|s| s.max_channels >= channels && s.rates & (1 << bit) != 0)
     }
 
     /// Whether the sink says it takes Dolby Atmos in E-AC3 (JOC) or MAT.
@@ -661,6 +721,7 @@ mod tests {
         e[2] = 0x10;
         e[4] = (1 << 5) | 3; // CEA EDID version 1, name length 3
         e[5] = (sads.len() as u8) << 4;
+        e[7] = 0x4f; // FL/FR, LFE, FC, RL/RR, RLC/RRC: 7.1
         e.extend_from_slice(b"AVR");
         for s in sads {
             e.extend_from_slice(s);
@@ -680,6 +741,7 @@ mod tests {
         .unwrap();
         assert_eq!(eld.version, 2);
         assert_eq!(eld.monitor_name, "AVR");
+        assert_eq!(eld.speakers, 0x4f);
         assert_eq!(eld.sads.len(), 3);
         assert!(eld.supports(&wire_format(Codec::Ac3, 48000).unwrap()));
         assert!(eld.supports(&wire_format(Codec::Eac3, 48000).unwrap()));
@@ -727,6 +789,7 @@ mod tests {
             version: 2,
             monitor_name: "TV".into(),
             sads: sads.iter().map(|b| Sad::from_bytes(*b)).collect(),
+            speakers: 0x01,
         };
         let lpcm2 = [0x09, 0x07, 0x07]; // LPCM 2 ch 32/44.1/48
         let ac3 = [0x15, 0x07, 0x50]; // AC-3 6 ch 32/44.1/48
@@ -759,5 +822,73 @@ mod tests {
         // an ELD without SADs: 32 to 48 kHz, 2 channels
         assert!(eld(&[]).kernel_takes(&wire(Codec::Ac3, 48000)));
         assert!(!eld(&[]).kernel_takes(&wire(Codec::Eac3, 48000)));
+    }
+    /// The DTS-HD rates the `spdif` muxer accepts: only a 48 kHz core makes a repetition
+    /// period it takes at 768 or 192 kHz. The old table gave a 44.1 kHz or 32 kHz core the same
+    /// `dtshd_rate`, so the muxer refused every packet ("impossible repetition period").
+    #[test]
+    fn dts_hd_goes_out_only_with_a_48_khz_core() {
+        for rate in [48000, 96000, 192000] {
+            let ma = wire_format(Codec::DtsHd { hd_ma: true }, rate).expect("MA");
+            assert_eq!(
+                (ma.rate, ma.channels, ma.aes3, ma.dtshd_rate),
+                (192000, 8, 0x09, 768000)
+            );
+            assert_eq!(dtshd_period(ma.dtshd_rate, 48000, 512), (8192, true));
+            let hra = wire_format(Codec::DtsHd { hd_ma: false }, rate).expect("HRA");
+            assert_eq!(dtshd_period(hra.dtshd_rate, 48000, 512), (2048, true));
+        }
+        // what the old table sent for these cores, and what the muxer made of it
+        assert_eq!(dtshd_period(768000, 44100, 512), (8916, false));
+        assert_eq!(dtshd_period(192000, 44100, 512), (2229, false));
+        assert_eq!(dtshd_period(768000, 32000, 512), (12288, false));
+        for rate in [44100, 88200, 176400, 32000] {
+            for hd_ma in [true, false] {
+                assert_eq!(
+                    wire_format(Codec::DtsHd { hd_ma }, rate),
+                    None,
+                    "{rate} Hz MA {hd_ma}"
+                );
+            }
+        }
+        // the core instead, at the core's own rate (a 96 kHz stream has a 48 kHz core)
+        let core =
+            |r| wire_format(Codec::Dts, r).map(|w| (w.rate, w.channels, w.aes3, w.dtshd_rate));
+        assert_eq!(core(44100), Some((44100, 2, 0x00, 0)));
+        assert_eq!(core(88200), Some((44100, 2, 0x00, 0)));
+        assert_eq!(core(96000), Some((48000, 2, 0x02, 0)));
+        assert_eq!(core(32000), Some((32000, 2, 0x03, 0)));
+        assert_eq!(dts_core_rate(192000), 48000);
+    }
+
+    /// LPCM as the sink lists it and as the kernel opens it.
+    #[test]
+    fn lpcm_rates_and_channels_from_the_eld() {
+        let eld = Eld {
+            version: 2,
+            monitor_name: "AVR".into(),
+            sads: vec![
+                Sad::from_bytes([0x0f, 0x7f, 0x07]), // LPCM 8 ch 32-192
+                Sad::from_bytes([0x09, 0x07, 0x07]), // LPCM 2 ch 32-48
+            ],
+            speakers: 0x4f,
+        };
+        assert!(eld.lists_pcm(192000, 8) && eld.kernel_allows(192000, 8));
+        assert!(eld.lists_pcm(44100, 6));
+        // a TV with stereo LPCM only, up to 48 kHz
+        let tv = Eld {
+            sads: vec![Sad::from_bytes([0x09, 0x07, 0x07])],
+            ..eld.clone()
+        };
+        assert!(tv.lists_pcm(48000, 2) && !tv.lists_pcm(48000, 6));
+        assert!(!tv.lists_pcm(96000, 2) && !tv.kernel_allows(96000, 2));
+        assert!(!tv.kernel_allows(48000, 6));
+        // no LPCM descriptor at all: basic audio
+        let none = Eld {
+            sads: vec![Sad::from_bytes([0x15, 0x07, 0x50])],
+            ..eld
+        };
+        assert!(none.lists_pcm(48000, 2) && none.lists_pcm(32000, 2));
+        assert!(!none.lists_pcm(96000, 2) && !none.lists_pcm(48000, 6));
     }
 }

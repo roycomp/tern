@@ -4,30 +4,43 @@
 //! Which audio stream of a file goes out, and as what: a pure function of the streams, the
 //! settings and the sink's ELD.
 //!
-//! A stream is playable when its passthrough is on (the settings' Audio group, or
-//! `TERN_PASSTHROUGH`), the Pi 5's HDMI takes an IEC 61937 rate for it, and the sink's ELD
-//! lists it, at a rate and channel count the kernel's HDMI audio driver then opens
-//! (`TERN_ELD_CHECK`); an unplayable stream is never chosen: Tern doesn't decode audio, so a
-//! file with none plays its video silent, saying why. The ELD wins over the settings: a
-//! format switched on for a sink whose ELD doesn't list it is not sent. Among the playable
-//! ones, main tracks come before commentary, audio
-//! description and tracks for the hearing or visually impaired (the file's dispositions, or a
-//! title saying so), which are chosen only when nothing else is playable. Then:
+//! Each stream can go out in up to two ways:
+//! - **passed through** (IEC 61937) when its passthrough is on (the settings' Audio group, or
+//!   `TERN_PASSTHROUGH`), the Pi 5's HDMI takes an IEC 61937 rate for it, and the sink's ELD
+//!   lists it at a rate and channel count the kernel's HDMI audio driver then opens
+//!   (`TERN_ELD_CHECK`); the ELD wins over the settings. A DTS-HD stream that can't go as
+//!   DTS-HD (its switch off, the sink without DTS-HD, a core not at 48 kHz) goes as its DTS
+//!   core when DTS can;
+//! - **decoded** by FFmpeg to LPCM ([`crate::pcm::plan`]: the channels and rate the sink takes,
+//!   downmixed when it has fewer speakers), whenever FFmpeg has a decoder for it (DTS Express
+//!   can only be decoded). The passthrough switches choose passing through over decoding.
+//!
+//! A file whose streams can do neither plays its video silent, saying why. Main tracks come
+//! before commentary, audio description and tracks for the hearing or visually impaired (the
+//! file's dispositions, or a title saying so), which are chosen only when nothing else plays.
+//! Then:
 //! 1. the language: earliest in `TERN_AUDIO_LANG` wins (all match when it is `any`, the
 //!    default: no language is assumed);
-//! 2. the format: TrueHD, DTS-HD MA, E-AC-3, DTS-HD HRA, DTS, AC-3; more channels, then
-//!    Atmos, within one;
-//! 3. the file's default flag (after the format, also with no language preference: a
-//!    file's default is often its compatible AC-3 track, not its best one);
-//! 4. the lowest index.
+//! 2. the quality of what reaches the sink, in tiers ([`Rank`]): lossless passthrough (TrueHD,
+//!    DTS-HD MA), then lossless decoded with more than two channels delivered, then lossy
+//!    passthrough (E-AC3, DTS-HD HRA, DTS, AC3), then everything else decoded. Within a
+//!    passthrough tier the format, then more channels, as before decoding existed; within a
+//!    decoded tier the channels delivered, then lossless over lossy and the codec;
+//! 3. Atmos (passed through only: decoding keeps the bed, not the objects);
+//! 4. the file's default flag (after the quality, also with no language preference: a file's
+//!    default is often its compatible AC-3 track, not its best one);
+//! 5. the lowest index; for one stream, passing through before decoding.
 //!
-//! With no track in a wanted language: the default-flagged one (lowest index), else the
-//! first.
+//! So a DTS-HD MA track decoded to 5.1 or 7.1 LPCM beats a lossy AC-3 one passed through in
+//! the same language, while on a TV that takes only stereo LPCM the AC-3 passthrough wins
+//! (it keeps its channels for the TV or the sound bar behind it). With no track in a wanted
+//! language: the default-flagged one (lowest index), else the first.
 
 use std::fmt;
 
 use crate::iec61937::{self, Codec, Eld, WireFormat};
 use crate::language;
+use crate::pcm::{self, PcmPlan};
 use crate::settings::Settings;
 use crate::status::AudioInfo;
 
@@ -39,8 +52,12 @@ pub struct AudioStream {
     pub name: String,
     /// The codec when it can go out as IEC 61937.
     pub codec: Option<Codec>,
+    /// FFmpeg has a decoder for it (it can go out as LPCM).
+    pub decodable: bool,
     pub rate: u32,
     pub channels: u8,
+    /// The channel layout as FFmpeg's native mask (`AV_CH_*`), 0 when the file doesn't say.
+    pub channel_mask: u64,
     pub atmos: bool,
     /// The file marks it as the default track.
     pub default: bool,
@@ -57,6 +74,23 @@ pub struct AudioStream {
 }
 
 impl AudioStream {
+    /// Whether the codec is lossless (decoded, the samples are the master's).
+    pub fn lossless(&self) -> bool {
+        matches!(
+            self.codec,
+            Some(Codec::TrueHd | Codec::DtsHd { hd_ma: true })
+        ) || matches!(
+            self.name.as_str(),
+            "truehd" | "mlp" | "flac" | "alac" | "tta" | "ape" | "wavpack" | "tak"
+        ) || (self.name.starts_with("pcm_")
+            && !matches!(self.name.as_str(), "pcm_mulaw" | "pcm_alaw" | "pcm_vidc"))
+    }
+
+    /// The channels in FFmpeg's order, as the file declares them.
+    pub fn layout(&self) -> Vec<i32> {
+        pcm::source_layout(self.channel_mask, self.channels)
+    }
+
     /// Why this is not a main track, when it isn't: from the dispositions, else the title.
     pub fn special(&self) -> Option<&'static str> {
         if self.commentary {
@@ -150,25 +184,104 @@ pub fn format_rank(codec: Codec) -> u8 {
     }
 }
 
-/// The audio stream to pass through and its wire format, with the status to show and the
-/// reason for the log.
+/// The audio stream and how it goes out, with the status to show and the reason for the log.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AudioChoice {
     pub stream: Option<usize>,
+    /// Passed through as this.
     pub wire: Option<WireFormat>,
+    /// Decoded to this LPCM.
+    pub pcm: Option<PcmPlan>,
     pub info: AudioInfo,
     /// Why this stream: one line for the log.
     pub reason: String,
 }
 
-/// Whether the stream can go out on this sink, and as what; `Err` says why not.
-fn playable(s: &AudioStream, settings: &Settings, eld: Option<&Eld>) -> Result<WireFormat, String> {
+/// How a stream goes out.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Output {
+    Pass(WireFormat),
+    Pcm(PcmPlan),
+}
+
+/// What an output is worth (module comment, step 2): higher is better, compared in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Rank {
+    /// 4 lossless passthrough, 3 lossless decoded with more than two channels delivered,
+    /// 2 lossy passthrough, 1 any other decoding.
+    pub tier: u8,
+    /// Passthrough: the format ([`format_rank`]); decoded: the channels delivered.
+    pub first: u8,
+    /// Passthrough: the stream's channels; decoded: the codec ([`decode_rank`]).
+    pub second: u8,
+}
+
+/// How good a decoded codec is, higher better: lossless, then the multichannel cinema codecs,
+/// then the others.
+pub fn decode_rank(s: &AudioStream) -> u8 {
+    if s.lossless() {
+        return 7;
+    }
+    match s.codec {
+        Some(c) => format_rank(c),
+        None if matches!(s.name.as_str(), "mp3" | "mp2" | "mp1") => 0,
+        None => 1,
+    }
+}
+
+/// The rank of `out` for `s`.
+pub fn rank(s: &AudioStream, out: &Output) -> Rank {
+    match out {
+        Output::Pass(w) => {
+            let lossless = matches!(w.codec, Codec::TrueHd | Codec::DtsHd { hd_ma: true });
+            Rank {
+                tier: if lossless { 4 } else { 2 },
+                first: format_rank(w.codec),
+                second: s.channels,
+            }
+        }
+        Output::Pcm(p) => {
+            let delivered = s.channels.min(p.channels);
+            Rank {
+                tier: if s.lossless() && delivered > 2 { 3 } else { 1 },
+                first: delivered,
+                second: decode_rank(s),
+            }
+        }
+    }
+}
+
+/// Whether the stream can be passed through on this sink, and as what; `Err` says why not.
+fn passable(s: &AudioStream, settings: &Settings, eld: Option<&Eld>) -> Result<WireFormat, String> {
     let Some(codec) = s.codec else {
-        return Err(format!(
-            "#{} {}: not a bitstream format (Tern doesn't decode audio yet)",
-            s.index, s.name
-        ));
+        return Err(format!("#{} {}: not a bitstream format", s.index, s.name));
     };
+    let hd = match pass_as(s, codec, settings, eld) {
+        Ok(w) => return Ok(w),
+        Err(why) => why,
+    };
+    if !matches!(codec, Codec::DtsHd { .. }) {
+        return Err(hd);
+    }
+    // DTS-HD that can't go as such: its DTS core, when DTS can (the muxer cuts each frame
+    // to its core when `dtshd_rate` is 0)
+    match pass_as(s, Codec::Dts, settings, eld) {
+        Ok(w) => Ok(w),
+        Err(core) => Err(format!("{hd}; as its DTS core: {}", strip_index(&core))),
+    }
+}
+
+/// `"#2 DTS: its passthrough is off"` without the `"#2 DTS: "`.
+fn strip_index(why: &str) -> &str {
+    why.split_once(": ").map_or(why, |(_, rest)| rest)
+}
+
+fn pass_as(
+    s: &AudioStream,
+    codec: Codec,
+    settings: &Settings,
+    eld: Option<&Eld>,
+) -> Result<WireFormat, String> {
     if !settings.passes(setting_name(codec)) {
         let what = if settings.passthrough.is_empty() {
             "passthrough is off"
@@ -215,6 +328,32 @@ fn playable(s: &AudioStream, settings: &Settings, eld: Option<&Eld>) -> Result<W
     Ok(wire)
 }
 
+/// The LPCM the stream decodes to on this sink; `Err` when FFmpeg can't decode it.
+fn decoded(s: &AudioStream, eld: Option<&Eld>) -> Result<PcmPlan, String> {
+    if !s.decodable {
+        return Err(format!(
+            "#{} {}: FFmpeg has no decoder for it",
+            s.index, s.name
+        ));
+    }
+    if s.channels == 0 || s.rate == 0 {
+        return Err(format!(
+            "#{} {}: no channels or rate in the file",
+            s.index, s.name
+        ));
+    }
+    if usize::from(s.channels) > pcm::MAX_SOURCE_CHANNELS {
+        return Err(format!(
+            "#{} {}: {} channels, more than Tern decodes ({})",
+            s.index,
+            s.name,
+            s.channels,
+            pcm::MAX_SOURCE_CHANNELS
+        ));
+    }
+    Ok(pcm::plan(&s.layout(), s.rate, eld))
+}
+
 fn ordinal(n: usize) -> String {
     let suffix = match (n % 10, n % 100) {
         (1, 11) | (2, 12) | (3, 13) => "th",
@@ -226,7 +365,41 @@ fn ordinal(n: usize) -> String {
     format!("{n}{suffix}")
 }
 
-/// Chooses the stream (module comment). With none playable, the file plays silent and
+/// One way a stream can go out, and why it isn't passed through when it is decoded.
+#[derive(Clone)]
+struct Candidate<'a> {
+    s: &'a AudioStream,
+    out: Output,
+    /// Decoded: why it isn't passed through (empty for formats that never are).
+    not_passed: String,
+}
+
+impl Candidate<'_> {
+    /// The sort key, smallest best, after the language.
+    fn key(&self) -> impl Ord + use<> {
+        let r = rank(self.s, &self.out);
+        let atmos = matches!(self.out, Output::Pass(_)) && self.s.atmos;
+        (
+            std::cmp::Reverse(r),
+            std::cmp::Reverse(atmos),
+            !self.s.default,
+            self.s.index,
+            matches!(self.out, Output::Pcm(_)),
+        )
+    }
+
+    fn describe(&self) -> String {
+        match &self.out {
+            Output::Pass(w) if Some(w.codec) != self.s.codec => {
+                format!("passed through as its DTS core ({w})")
+            }
+            Output::Pass(w) => format!("passed through as {w}"),
+            Output::Pcm(p) => format!("decoded to {p}"),
+        }
+    }
+}
+
+/// Chooses the stream and its output (module comment). With none, the file plays silent and
 /// `info.note` says why.
 pub fn choose_audio(
     streams: &[AudioStream],
@@ -234,11 +407,37 @@ pub fn choose_audio(
     eld: Option<&Eld>,
 ) -> AudioChoice {
     let mut notes = Vec::new();
-    let mut candidates: Vec<(&AudioStream, WireFormat)> = Vec::new();
+    let mut candidates: Vec<Candidate> = Vec::new();
     for s in streams {
-        match playable(s, settings, eld) {
-            Ok(wire) => candidates.push((s, wire)),
-            Err(why) => notes.push(why),
+        let pass = passable(s, settings, eld);
+        let dec = decoded(s, eld);
+        let not_passed = match &pass {
+            Ok(_) => String::new(),
+            Err(_) if s.codec.is_none() => String::new(),
+            Err(why) => why.clone(),
+        };
+        if let Ok(w) = pass {
+            candidates.push(Candidate {
+                s,
+                out: Output::Pass(w),
+                not_passed: String::new(),
+            });
+        }
+        match dec {
+            Ok(p) => candidates.push(Candidate {
+                s,
+                out: Output::Pcm(p),
+                not_passed,
+            }),
+            Err(why) if candidates.iter().all(|c| c.s.index != s.index) => {
+                let pass_why = passable(s, settings, eld).err().unwrap_or_default();
+                notes.push(if s.codec.is_some() {
+                    format!("{pass_why}; {}", strip_index(&why))
+                } else {
+                    why
+                });
+            }
+            Err(_) => {}
         }
     }
     if candidates.is_empty() {
@@ -246,45 +445,43 @@ pub fn choose_audio(
         return AudioChoice {
             stream: None,
             wire: None,
+            pcm: None,
             info: AudioInfo {
                 codec: first.map(|s| s.name.clone()).unwrap_or_default(),
                 language: first.map(|s| s.language.clone()).unwrap_or_default(),
-                passthrough: false,
-                atmos: false,
                 stream_rate: first.map_or(0, |s| s.rate),
                 stream_channels: first.map_or(0, |s| s.channels),
-                wire_rate: 0,
-                wire_channels: 0,
-                hbr: false,
                 note: if streams.is_empty() {
                     "no audio stream".into()
                 } else {
                     format!("no sound: {}", notes.join("; "))
                 },
+                ..AudioInfo::default()
             },
             reason: if streams.is_empty() {
                 "the file has no audio stream".into()
             } else {
-                "no stream can go out on this sink".into()
+                "no stream can be passed through or decoded".into()
             },
         };
     }
 
-    // main tracks first; the others only when nothing else is playable
-    let main: Vec<_> = candidates
+    // main tracks first; the others only when nothing else can play
+    let main: Vec<Candidate> = candidates
         .iter()
-        .filter(|(s, _)| s.special().is_none())
-        .copied()
+        .filter(|c| c.s.special().is_none())
+        .cloned()
         .collect();
     let mut why = Vec::new();
     let pool = if main.is_empty() {
         why.push("only commentary or description tracks can play".to_string());
         candidates.clone()
     } else {
-        let skipped: Vec<String> = candidates
+        let mut skipped: Vec<String> = candidates
             .iter()
-            .filter_map(|(s, _)| s.special().map(|w| format!("#{} {w}", s.index)))
+            .filter_map(|c| c.s.special().map(|w| format!("#{} {w}", c.s.index)))
             .collect();
+        skipped.dedup();
         if !skipped.is_empty() {
             why.push(format!("passed over {}", skipped.join(", ")));
         }
@@ -299,51 +496,50 @@ pub fn choose_audio(
         let tag = language::canonical(&s.language)?;
         prefs.iter().position(|p| *p == tag)
     };
-    let matching: Vec<_> = pool
+    let matching: Vec<(usize, &Candidate)> = pool
         .iter()
-        .filter_map(|&(s, w)| lang_rank(s).map(|r| (r, s, w)))
+        .filter_map(|c| lang_rank(c.s).map(|r| (r, c)))
         .collect();
-    // the best is the smallest key
-    let best = matching.iter().min_by_key(|(rank, s, _)| {
-        (
-            *rank,
-            std::cmp::Reverse(s.codec.map_or(0, format_rank)),
-            std::cmp::Reverse(s.channels),
-            std::cmp::Reverse(s.atmos),
-            !s.default,
-            s.index,
-        )
-    });
-    let (chosen, wire) = match best {
-        Some(&(rank, s, w)) => {
-            let rivals = matching.iter().filter(|(r, _, _)| *r == rank).count();
+    let best = matching.iter().min_by_key(|(r, c)| (*r, c.key()));
+    let chosen: &Candidate = match best {
+        Some(&(r, c)) => {
+            let mut rivals: Vec<usize> = matching
+                .iter()
+                .filter(|(q, _)| *q == r)
+                .map(|(_, c)| c.s.index)
+                .collect();
+            rivals.dedup();
             let lang = if prefs.is_empty() {
                 "no language preference (TERN_AUDIO_LANG=any)".to_string()
             } else {
                 format!(
                     "language {} ({} of {} wanted)",
-                    prefs[rank],
-                    ordinal(rank + 1),
+                    prefs[r],
+                    ordinal(r + 1),
                     prefs.len()
                 )
             };
             why.insert(
                 0,
-                if rivals > 1 {
-                    format!("{lang}; the best format of {rivals} such tracks")
+                if rivals.len() > 1 {
+                    format!(
+                        "{lang}; the best of {} such tracks: {}",
+                        rivals.len(),
+                        rank_words(c)
+                    )
                 } else {
                     lang
                 },
             );
-            (s, w)
+            c
         }
         None => {
             let wanted = prefs.join(", ");
-            // a track in the language that can't play (its passthrough off, say) is no help
+            // a track in the language that can't play (no decoder) is no help
             let unplayable: Vec<String> = streams
                 .iter()
                 .filter(|s| lang_rank(s).is_some())
-                .filter(|s| !candidates.iter().any(|(c, _)| c.index == s.index))
+                .filter(|s| !candidates.iter().any(|c| c.s.index == s.index))
                 .map(|s| format!("#{}", s.index))
                 .collect();
             let wanted = if unplayable.is_empty() {
@@ -354,49 +550,98 @@ pub fn choose_audio(
                     unplayable.join(", ")
                 )
             };
-            match pool
-                .iter()
-                .filter(|(s, _)| s.default)
-                .min_by_key(|(s, _)| s.index)
-            {
-                Some(&(s, w)) => {
-                    why.insert(0, format!("{wanted}: the file's default track"));
-                    (s, w)
-                }
-                None => {
-                    let (s, w) = pool
-                        .iter()
-                        .min_by_key(|(s, _)| s.index)
-                        .copied()
-                        .unwrap_or(candidates[0]);
-                    why.insert(
-                        0,
-                        format!("{wanted} and none marked default: the first one"),
-                    );
-                    (s, w)
-                }
-            }
+            let default = pool.iter().filter(|c| c.s.default).map(|c| c.s.index).min();
+            let (index, what) = match default {
+                Some(i) => (i, format!("{wanted}: the file's default track")),
+                None => (
+                    pool.iter()
+                        .map(|c| c.s.index)
+                        .min()
+                        .unwrap_or(candidates[0].s.index),
+                    format!("{wanted} and none marked default: the first one"),
+                ),
+            };
+            why.insert(0, what);
+            // that stream's best output
+            pool.iter()
+                .filter(|c| c.s.index == index)
+                .min_by_key(|c| c.key())
+                .unwrap_or(&candidates[0])
         }
     };
-    let codec = chosen
-        .codec
-        .map_or_else(|| chosen.name.clone(), |c| c.name().to_string());
+    why.push(chosen.describe());
+    let s = chosen.s;
+    let mut note = Vec::new();
+    match &chosen.out {
+        Output::Pass(w) if Some(w.codec) != s.codec => {
+            let hd = s.codec.map_or_else(String::new, |c| {
+                pass_as(s, c, settings, eld)
+                    .err()
+                    .map_or_else(String::new, |e| strip_index(&e).to_string())
+            });
+            note.push(format!("as its DTS core: {hd}"));
+        }
+        Output::Pcm(_) if !chosen.not_passed.is_empty() => {
+            note.push(strip_index(&chosen.not_passed).to_string());
+        }
+        _ => {}
+    }
+    note.extend(notes);
+    let (wire, pcm, info) = match &chosen.out {
+        Output::Pass(w) => (
+            Some(*w),
+            None,
+            AudioInfo {
+                codec: w.codec.name().to_string(),
+                language: s.language.clone(),
+                passthrough: true,
+                atmos: s.atmos,
+                stream_rate: s.rate,
+                stream_channels: s.channels,
+                wire_rate: w.rate,
+                wire_channels: w.channels,
+                hbr: w.hbr(),
+                note: note.join("; "),
+                downmix: String::new(),
+            },
+        ),
+        Output::Pcm(p) => (
+            None,
+            Some(p.clone()),
+            AudioInfo {
+                codec: s
+                    .codec
+                    .map_or_else(|| s.name.clone(), |c| c.name().to_string()),
+                language: s.language.clone(),
+                passthrough: false,
+                atmos: s.atmos,
+                stream_rate: s.rate,
+                stream_channels: s.channels,
+                wire_rate: p.rate,
+                wire_channels: p.channels,
+                hbr: false,
+                note: note.join("; "),
+                downmix: p.downmix.clone(),
+            },
+        ),
+    };
     AudioChoice {
-        stream: Some(chosen.index),
-        wire: Some(wire),
-        info: AudioInfo {
-            codec,
-            language: chosen.language.clone(),
-            passthrough: true,
-            atmos: chosen.atmos,
-            stream_rate: chosen.rate,
-            stream_channels: chosen.channels,
-            wire_rate: wire.rate,
-            wire_channels: wire.channels,
-            hbr: wire.hbr(),
-            note: notes.join("; "),
-        },
+        stream: Some(s.index),
+        wire,
+        pcm,
+        info,
         reason: why.join("; "),
+    }
+}
+
+/// Why a candidate ranks where it does, for the log.
+fn rank_words(c: &Candidate) -> String {
+    let r = rank(c.s, &c.out);
+    match r.tier {
+        4 => "lossless, passed through".into(),
+        3 => format!("lossless, decoded to {} channels", r.first),
+        2 => "passed through".into(),
+        _ => format!("decoded to {} channels", r.first),
     }
 }
 
@@ -430,6 +675,7 @@ mod tests {
                     byte3: 0,
                 })
                 .collect(),
+            speakers: 0x4f,
         }
     }
 
@@ -614,7 +860,11 @@ mod tests {
                 .note
                 .contains("#1 DTS-HD MA: the sink's ELD doesn't list it")
         );
-        assert!(c.info.note.contains("#3 aac: not a bitstream format"));
+        assert!(
+            c.info.note.contains("#3 aac: FFmpeg has no decoder for it"),
+            "{}",
+            c.info.note
+        );
         // a sink without MAT: the AC-3 track instead, with two channels on the wire
         let c = choose_audio(
             &[
@@ -664,7 +914,7 @@ mod tests {
         );
         assert_eq!(c.stream, None);
         assert!(!c.info.passthrough);
-        assert!(c.info.note.contains("not a bitstream format"));
+        assert!(c.info.note.contains("no decoder"), "{}", c.info.note);
         assert!(c.info.note.contains("TERN_PASSTHROUGH"));
         let none = choose_audio(&[], &Settings::default(), None);
         assert_eq!(none.info.note, "no audio stream");
@@ -696,6 +946,13 @@ mod tests {
             "{}",
             c.info.note
         );
+        assert!(
+            c.info
+                .note
+                .contains("as its DTS core: its passthrough is off"),
+            "{}",
+            c.info.note
+        );
         let c = choose_audio(
             &[dts.clone(), stream(2, Codec::Ac3, 6, "ger")],
             &s,
@@ -719,7 +976,10 @@ mod tests {
         assert_eq!(
             c.info.note,
             "no sound: #1 DTS-HD MA: passthrough is off (the settings, or TERN_PASSTHROUGH); \
-             #2 AC3: passthrough is off (the settings, or TERN_PASSTHROUGH)"
+             as its DTS core: passthrough is off (the settings, or TERN_PASSTHROUGH); \
+             FFmpeg has no decoder for it; \
+             #2 AC3: passthrough is off (the settings, or TERN_PASSTHROUGH); \
+             FFmpeg has no decoder for it"
         );
     }
 
@@ -734,6 +994,7 @@ mod tests {
                 Sad::from_bytes([0x15, 0x07, 0x50]),
                 Sad::from_bytes([0x67, 0x54, 0x01]),
             ],
+            speakers: 0x0f,
         };
         let truehd = AudioStream {
             rate: 44100,
@@ -807,5 +1068,223 @@ mod tests {
         assert_eq!(ordinal(2), "2nd");
         assert_eq!(ordinal(11), "11th");
         assert_eq!(ordinal(23), "23rd");
+    }
+    fn decodable(mut s: AudioStream) -> AudioStream {
+        s.decodable = true;
+        s
+    }
+
+    /// A 7.1 receiver: DTS, DTS-HD, AC-3, LPCM 8 ch; speakers 7.1.
+    fn avr() -> Eld {
+        eld(&[(1, 8), (2, 6), (7, 6), (11, 8)])
+    }
+
+    /// A TV: stereo LPCM, AC-3 and E-AC-3 only, two speakers.
+    fn stereo_tv() -> Eld {
+        Eld {
+            speakers: 0x01,
+            ..eld(&[(1, 2), (2, 6), (10, 8)])
+        }
+    }
+
+    /// The user's step: DTS-HD MA decoded beats a lossy AC-3 passed through in the same
+    /// language, when the sink takes its channels as LPCM.
+    #[test]
+    fn lossless_decoded_beats_lossy_passthrough() {
+        let s = Settings {
+            passthrough: vec!["ac3".into(), "eac3".into(), "truehd".into()],
+            ..with_langs(&["eng"])
+        };
+        let ma = decodable(stream(1, Codec::DtsHd { hd_ma: true }, 8, "eng"));
+        let ac3 = AudioStream {
+            default: true,
+            ..decodable(stream(2, Codec::Ac3, 6, "eng"))
+        };
+        let c = choose_audio(&[ma.clone(), ac3.clone()], &s, Some(&avr()));
+        assert_eq!(c.stream, Some(1), "{}", c.reason);
+        let p = c.pcm.as_ref().expect("decoded");
+        assert_eq!((p.channels, p.rate, p.ca), (8, 48000, 0x13));
+        assert!(c.wire.is_none() && !c.info.passthrough);
+        assert_eq!((c.info.wire_rate, c.info.wire_channels), (48000, 8));
+        assert!(c.info.downmix.is_empty());
+        assert!(
+            c.info.note.contains("its passthrough is off"),
+            "{}",
+            c.info.note
+        );
+        assert!(
+            c.reason.contains("lossless, decoded to 8 channels"),
+            "{}",
+            c.reason
+        );
+        // on a TV that takes stereo LPCM only, the AC-3 passthrough keeps its 5.1
+        let c = choose_audio(&[ma.clone(), ac3.clone()], &s, Some(&stereo_tv()));
+        assert_eq!(c.stream, Some(2), "{}", c.reason);
+        assert!(c.info.passthrough);
+        // lossless passthrough stays first: TrueHD passed through over MA decoded
+        let thd = decodable(stream(3, Codec::TrueHd, 8, "eng"));
+        let c = choose_audio(&[ma, ac3, thd], &s, Some(&eld(&[(1, 8), (2, 6), (12, 8)])));
+        assert_eq!(c.stream, Some(3), "{}", c.reason);
+        assert!(c.info.passthrough && c.info.hbr);
+    }
+
+    /// Passthrough off, or formats the sink can't take: decoded, never silent.
+    #[test]
+    fn with_passthrough_off_the_best_track_is_decoded() {
+        let off = Settings {
+            passthrough: Vec::new(),
+            ..Settings::default()
+        };
+        let streams = [
+            decodable(stream(1, Codec::Ac3, 6, "eng")),
+            decodable(stream(2, Codec::TrueHd, 8, "eng")),
+        ];
+        let c = choose_audio(&streams, &off, Some(&avr()));
+        assert_eq!(c.stream, Some(2), "{}", c.reason);
+        assert_eq!(c.pcm.as_ref().map(|p| p.channels), Some(8));
+        assert!(
+            c.info.note.contains("passthrough is off"),
+            "{}",
+            c.info.note
+        );
+        // AAC, the TV in standby (no ELD): stereo PCM, not silence
+        let aac = AudioStream {
+            name: "aac".into(),
+            codec: None,
+            decodable: true,
+            channels: 6,
+            ..stream(1, Codec::Ac3, 6, "eng")
+        };
+        let c = choose_audio(std::slice::from_ref(&aac), &Settings::default(), None);
+        assert_eq!(c.stream, Some(1));
+        let p = c.pcm.expect("decoded");
+        assert_eq!((p.channels, p.rate), (2, 48000));
+        assert_eq!(c.info.downmix, "5.1 to 2.0");
+        assert!(c.info.note.is_empty(), "AAC never passes: {}", c.info.note);
+        // only a stream FFmpeg can't decode gives no sound
+        let odd = AudioStream {
+            decodable: false,
+            name: "cook".into(),
+            ..aac
+        };
+        let c = choose_audio(&[odd], &Settings::default(), None);
+        assert_eq!(c.stream, None);
+        assert!(
+            c.info
+                .note
+                .starts_with("no sound: #1 cook: FFmpeg has no decoder")
+        );
+    }
+
+    /// DTS-HD on a sink that takes DTS but not DTS-HD goes as its core (before, it was
+    /// refused, and the file played silent or another track).
+    #[test]
+    fn dts_hd_falls_back_to_its_core() {
+        let dts_only = eld(&[(2, 6), (7, 6)]);
+        let s = Settings {
+            passthrough: vec!["ac3".into(), "dts".into(), "dtshd".into()],
+            ..Settings::default()
+        };
+        let ma = stream(1, Codec::DtsHd { hd_ma: true }, 8, "eng");
+        let c = choose_audio(std::slice::from_ref(&ma), &s, Some(&dts_only));
+        assert_eq!(c.stream, Some(1), "{}", c.info.note);
+        let w = c.wire.expect("passed through");
+        assert_eq!(
+            (w.codec, w.rate, w.channels, w.dtshd_rate),
+            (Codec::Dts, 48000, 2, 0)
+        );
+        assert_eq!(c.info.codec, "DTS");
+        assert!(
+            c.info
+                .note
+                .contains("as its DTS core: the sink's ELD doesn't list it"),
+            "{}",
+            c.info.note
+        );
+        assert!(c.reason.contains("as its DTS core"), "{}", c.reason);
+        // DTS-HD switched off, DTS on: the core too
+        let core_only = Settings {
+            passthrough: vec!["dts".into()],
+            ..Settings::default()
+        };
+        let c = choose_audio(std::slice::from_ref(&ma), &core_only, Some(&avr()));
+        assert_eq!(c.wire.map(|w| w.codec), Some(Codec::Dts));
+        // a 44.1 kHz DTS-HD stream: its core, at 44.1 kHz (the muxer can't take DTS-HD)
+        let ma44 = AudioStream {
+            rate: 44100,
+            ..ma.clone()
+        };
+        let c = choose_audio(&[ma44], &s, Some(&avr()));
+        let w = c.wire.expect("the core");
+        assert_eq!((w.codec, w.rate, w.dtshd_rate), (Codec::Dts, 44100, 0));
+        // decodable, on the 7.1 receiver: decoded lossless beats the lossy core
+        let c = choose_audio(&[decodable(ma.clone())], &core_only, Some(&avr()));
+        assert!(c.pcm.is_some() && c.wire.is_none(), "{}", c.reason);
+        // DTS Express (no bitstream codec): decoded only
+        let express = AudioStream {
+            codec: None,
+            name: "dts".into(),
+            decodable: true,
+            channels: 2,
+            ..ma
+        };
+        let c = choose_audio(&[express], &s, Some(&avr()));
+        assert!(c.wire.is_none(), "DTS Express is never passed through");
+        assert_eq!(c.pcm.map(|p| p.channels), Some(2));
+    }
+
+    #[test]
+    fn decoded_tracks_rank_by_channels_then_codec() {
+        let s = Settings {
+            passthrough: Vec::new(),
+            ..with_langs(&["eng"])
+        };
+        let aac51 = AudioStream {
+            name: "aac".into(),
+            codec: None,
+            ..decodable(stream(1, Codec::Ac3, 6, "eng"))
+        };
+        let flac20 = AudioStream {
+            name: "flac".into(),
+            codec: None,
+            ..decodable(stream(2, Codec::Ac3, 2, "eng"))
+        };
+        let c = choose_audio(&[aac51.clone(), flac20.clone()], &s, Some(&avr()));
+        assert_eq!(c.stream, Some(1), "5.1 over lossless stereo: {}", c.reason);
+        let flac51 = AudioStream {
+            channels: 6,
+            ..flac20
+        };
+        let c = choose_audio(&[aac51, flac51.clone()], &s, Some(&avr()));
+        assert_eq!(c.stream, Some(2), "{}", c.reason);
+        assert!(
+            c.reason.contains("lossless, decoded to 6 channels"),
+            "{}",
+            c.reason
+        );
+        // lossless or not by the codec's name
+        let lossless = |name: &str| {
+            AudioStream {
+                name: name.into(),
+                ..flac51.clone()
+            }
+            .lossless()
+        };
+        assert!(lossless("pcm_s24le") && lossless("wavpack") && lossless("alac"));
+        assert!(!lossless("pcm_mulaw") && !lossless("pcm_alaw") && !lossless("aac"));
+        // more channels than the binding describes: not decoded, and the file says why
+        let wide = AudioStream {
+            channels: 24,
+            ..flac51
+        };
+        let c = choose_audio(&[wide], &s, Some(&avr()));
+        assert_eq!(c.stream, None);
+        assert!(
+            c.info
+                .note
+                .contains("24 channels, more than Tern decodes (16)"),
+            "{}",
+            c.info.note
+        );
     }
 }

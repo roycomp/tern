@@ -565,10 +565,10 @@ fn the_audio_drives_the_clock_to_the_end() {
     back_in_the_ui_mode(&t.display);
 }
 
-/// Passthrough off in the settings, and no decoder for audio: the film's video plays to the
-/// end, silent, the status saying why (the overlay's audio line).
+/// Passthrough off in the settings: the film's audio is decoded, as stereo LPCM with no ELD
+/// (the fake has no sink: a TV in standby), and drives the clock to the end.
 #[test]
-fn with_passthrough_off_the_video_plays_silent_and_says_why() {
+fn with_passthrough_off_the_audio_is_decoded() {
     let mut t = Test::with_audio(48, 24, FakeAudio::ac3);
     t.p.configure(&Settings {
         passthrough: Vec::new(),
@@ -579,13 +579,12 @@ fn with_passthrough_off_the_video_plays_silent_and_says_why() {
     let st = t.p.status();
     let audio = st.audio.expect("audio info");
     assert!(!audio.passthrough);
-    assert_eq!((audio.wire_rate, audio.wire_channels), (0, 0));
-    assert!(
-        audio.note.starts_with("no sound: ") && audio.note.contains("passthrough is off"),
-        "{}",
-        audio.note
-    );
-    assert_eq!(t.audio().pcm().opens, 0, "no audio device opened");
+    assert_eq!((audio.wire_rate, audio.wire_channels), (48000, 2));
+    assert_eq!(audio.downmix, "5.1 to 2.0");
+    assert!(audio.note.contains("passthrough is off"), "{}", audio.note);
+    let pcm = t.audio().pcm();
+    assert_eq!(pcm.outputs, ["pcm 48000 Hz 2 ch"], "{pcm:?}");
+    assert_eq!(pcm.stream.first(), Some(&Chunk::Packet(0)));
     assert_eq!(
         st.counters.shown + st.counters.dropped,
         47,
@@ -593,6 +592,189 @@ fn with_passthrough_off_the_video_plays_silent_and_says_why() {
         st.counters
     );
     back_in_the_ui_mode(&t.display);
+}
+
+/// Decoded AC-3 opens its decoder without dynamic range compression (the track as mastered);
+/// `TERN_AUDIO_DRC` gives FFmpeg's default back. AAC gets no option.
+#[test]
+fn decoded_ac3_opens_without_drc_unless_asked() {
+    let mut t = Test::with_audio(12, 12, FakeAudio::ac3);
+    for (drc, options) in [(false, vec!["drc_scale=0"]), (true, vec![])] {
+        t.p.configure(&Settings {
+            passthrough: Vec::new(),
+            audio_drc: drc,
+            ..settings()
+        });
+        t.started("film.mkv");
+        t.ended(Duration::from_secs(15));
+        assert_eq!(t.audio().pcm().decoder_options, options, "drc {drc}");
+    }
+    let mut t = Test::with_audio(12, 12, FakeAudio::aac);
+    t.started("film.mkv");
+    t.ended(Duration::from_secs(15));
+    let pcm = t.audio().pcm();
+    assert_eq!(pcm.outputs.len(), 1);
+    assert!(pcm.decoder_options.is_empty(), "{pcm:?}");
+}
+
+/// Only a stream FFmpeg can't decode plays the video silent, saying why.
+#[test]
+fn an_undecodable_stream_plays_the_video_silent_and_says_why() {
+    let mut t = Test::with_audio(48, 24, |c| FakeAudio {
+        bitstream: false,
+        decodable: false,
+        ..FakeAudio::ac3(c)
+    });
+    t.started("film.mkv");
+    t.ended(Duration::from_secs(15));
+    let audio = t.p.status().audio.expect("audio info");
+    assert_eq!((audio.wire_rate, audio.wire_channels), (0, 0));
+    assert!(
+        audio.note.starts_with("no sound: ") && audio.note.contains("no decoder"),
+        "{}",
+        audio.note
+    );
+    assert_eq!(t.audio().pcm().opens, 0, "no audio device opened");
+}
+
+/// An ELD as the HDMI driver gives it: version 2, the speaker allocation, LPCM descriptors.
+fn eld_bytes(speakers: u8, sads: &[[u8; 3]]) -> Vec<u8> {
+    let mut e = vec![0u8; 20];
+    e[0] = 2 << 3;
+    e[4] = 3; // name of 3 bytes
+    e[5] = (sads.len() as u8) << 4;
+    e[7] = speakers;
+    e.extend_from_slice(b"AVR");
+    for s in sads {
+        e.extend_from_slice(s);
+    }
+    e
+}
+
+/// AAC 5.1 on a 5.1 receiver: 6 channels, written in the map ALSA reads back, FFmpeg's FC and
+/// LFE swapped into HDMI's order, nothing mixed.
+#[test]
+fn a_decoded_stream_follows_the_channel_map_read_back() {
+    let mut t = Test::new(48, true, |b, clock| {
+        b.audio = Some(FakeAudio {
+            chmap: Some(vec![3, 4, 8, 7, 5, 6]),
+            ..FakeAudio::aac(clock)
+        });
+        // LPCM 6 ch 32-96 kHz; FL/FR, LFE, FC, RL/RR
+        b.eld = Some(eld_bytes(0x0f, &[[0x0d, 0x1f, 0x07]]));
+    });
+    t.started("film.mkv");
+    t.ended(Duration::from_secs(15));
+    let audio = t.p.status().audio.expect("audio info");
+    assert_eq!(audio.codec, "aac");
+    assert_eq!((audio.wire_rate, audio.wire_channels), (48000, 6));
+    assert!(
+        audio.downmix.is_empty() && audio.note.is_empty(),
+        "{audio:?}"
+    );
+    let pcm = t.audio().pcm();
+    assert_eq!(pcm.outputs, ["pcm 48000 Hz 6 ch"]);
+    let m = pcm.matrix.clone().expect("a matrix");
+    assert!(m.is_reorder(), "{m:?}");
+    // FFmpeg's 5.1(side): FL FR FC LFE SL SR; HDMI's slots: FL FR LFE FC RL RR
+    assert_eq!(
+        m.apply(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]),
+        vec![1.0, 2.0, 4.0, 3.0, 5.0, 6.0]
+    );
+}
+
+/// A PCM that refuses the planned 5.1 (a layout the kernel can't map) is opened once more as
+/// stereo; the overlay shows what opened, downmix included.
+#[test]
+fn a_refused_layout_falls_back_to_stereo() {
+    let mut t = Test::new(24, true, |b, clock| {
+        b.audio = Some(FakeAudio {
+            max_pcm_channels: Some(2),
+            ..FakeAudio::aac(clock)
+        });
+        b.eld = Some(eld_bytes(0x0f, &[[0x0d, 0x1f, 0x07]]));
+    });
+    t.started("film.mkv");
+    t.ended(Duration::from_secs(15));
+    let audio = t.p.status().audio.expect("audio info");
+    assert_eq!((audio.wire_rate, audio.wire_channels), (48000, 2));
+    assert_eq!(audio.downmix, "5.1 to 2.0");
+    let pcm = t.audio().pcm();
+    assert_eq!(pcm.refused_outputs, ["pcm 48000 Hz 6 ch"]);
+    assert_eq!(pcm.outputs, ["pcm 48000 Hz 2 ch"]);
+    assert!(
+        !pcm.matrix.as_ref().is_some_and(|m| m.is_reorder()),
+        "{pcm:?}"
+    );
+}
+
+/// From one file to the next the output changes between decoded and passed through: each
+/// file opens the PCM afresh, after the last one closed it.
+#[test]
+fn pcm_then_passthrough_then_pcm_across_files() {
+    let mut t = Test::with_audio(24, 24, FakeAudio::ac3);
+    let off = Settings {
+        passthrough: Vec::new(),
+        ..settings()
+    };
+    for (s, passthrough) in [(&off, false), (&settings(), true), (&off, false)] {
+        t.p.configure(s);
+        t.started("film.mkv");
+        t.ended(Duration::from_secs(15));
+        let audio = t.p.status().audio.expect("audio info");
+        assert_eq!(audio.passthrough, passthrough, "{audio:?}");
+    }
+    let pcm = t.audio().pcm();
+    assert_eq!(
+        pcm.outputs,
+        [
+            "pcm 48000 Hz 2 ch",
+            "pass AC3 48000 Hz 2 ch",
+            "pcm 48000 Hz 2 ch"
+        ]
+    );
+    assert_eq!((pcm.most_open, pcm.open_now), (1, 0), "{pcm:?}");
+    assert_eq!(pcm.empty_starts, 0, "{pcm:?}");
+}
+
+/// The decoded path keeps the clock across a seek and a pause as passthrough does.
+#[test]
+fn a_decoded_stream_keeps_the_clock_across_a_seek_and_a_pause() {
+    let mut t = Test::new(24 * 8, true, |b, clock| {
+        b.gop = 24;
+        b.audio = Some(FakeAudio::aac(clock));
+    });
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(300)));
+    t.p.seek(4.0, false);
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing
+        && s.position >= Duration::from_millis(4000)));
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    std::thread::sleep(Duration::from_millis(300));
+    let a = t.p.status().position;
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(t.p.status().position, a, "paused");
+    t.p.play();
+    let jump = clock_jump_until_the_end(&t.p, Duration::from_secs(20));
+    t.ended(Duration::from_secs(5));
+    assert!(
+        jump < Duration::from_millis(80),
+        "the clock jumped {jump:?}"
+    );
+    let pcm = t.audio().pcm();
+    assert!(pcm.resets >= 1, "the seek dropped what was queued: {pcm:?}");
+    assert!(pcm.hw_pauses >= 1, "{pcm:?}");
+    // the audio after the seek starts at the target's key frame, not before
+    let after = pcm
+        .stream
+        .iter()
+        .filter_map(|c| match c {
+            Chunk::Packet(p) => Some(*p),
+            Chunk::Silence(_) => None,
+        })
+        .find(|&p| p >= 1_000_000);
+    assert!(after.is_some_and(|p| p >= 3_900_000), "{after:?}");
 }
 
 #[test]

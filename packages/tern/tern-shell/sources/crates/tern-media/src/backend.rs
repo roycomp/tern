@@ -2,21 +2,42 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The devices the player drives, as traits: the demuxer, the video decoder and the audio
-//! sink. The Pi's implementations are in `hw` (FFmpeg and ALSA); `fake` has test doubles, so
-//! the player's threads and their hand-offs run on any machine.
+//! sink (passthrough, or a decoder feeding LPCM). The Pi's implementations are in `hw`
+//! (FFmpeg and ALSA); `fake` has test doubles, so the player's threads and their hand-offs
+//! run on any machine.
 
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use tern_core::audio::Output;
 use tern_core::chapters::Chapter;
 use tern_core::hdr::{ContentLight, MasteringDisplay};
-use tern_core::iec61937::WireFormat;
 use tern_core::mode::FrameRate;
+use tern_core::pcm::{self, PcmPlan};
 use tern_core::settings::Settings;
 use tern_core::status::Dynamic;
 use tern_display::PrimeFrame;
+
+/// Opens the PCM for a decoded `plan` with `open`; when the PCM refuses a multichannel
+/// layout (the kernel's channel allocation, or the driver), once more as stereo
+/// ([`pcm::retry_plan`]). Returns what opened and the plan it opened for.
+pub fn open_pcm<T>(
+    plan: &PcmPlan,
+    mut open: impl FnMut(&PcmPlan) -> Result<T, MediaError>,
+) -> Result<(T, PcmPlan), MediaError> {
+    match open(plan) {
+        Ok(t) => Ok((t, plan.clone())),
+        Err(e) => match pcm::retry_plan(plan) {
+            Some(stereo) => {
+                eprintln!("media: the PCM refused {plan} ({e}); trying {stereo}");
+                open(&stereo).map(|t| (t, stereo))
+            }
+            None => Err(e),
+        },
+    }
+}
 
 /// A failure the player reports and survives (the file is closed, the screen restored).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,13 +174,20 @@ impl fmt::Display for SinkError {
     }
 }
 
-/// The passthrough path: packs packets into IEC 61937 bursts and writes them to the HDMI PCM.
+/// The audio output: packs packets into IEC 61937 bursts (passthrough), or decodes them to
+/// LPCM in the PCM's channel order (decoded), and writes the result to the HDMI PCM. The
+/// player drives both the same way: one clock, one set of states.
 pub trait AudioSink: Send {
     type Packet;
-    fn wire(&self) -> WireFormat;
-    /// Packs one packet; completed bursts wait in the pending bytes. When the packet is
-    /// taken, `silence` zero frames (a lead-in, or a gap's fill) go before the bytes it
-    /// produced, so the burst it completes plays after them; a refused packet adds none.
+    /// The PCM's rate: the clock counts frames at it.
+    fn rate(&self) -> u32;
+    /// The PCM's channels.
+    fn channels(&self) -> u8;
+    /// Decoded to fewer channels than the stream has: "5.1 to 2.0"; else empty.
+    fn downmix(&self) -> String;
+    /// Packs (or decodes) one packet; what it completes waits in the pending bytes. When the
+    /// packet is taken, `silence` zero frames (a lead-in, or a gap's fill) go before the
+    /// bytes it produced, so what it completes plays after them; a refused packet adds none.
     fn pack(&mut self, pkt: Self::Packet, silence: u64) -> Result<(), MediaError>;
     fn pending_bytes(&self) -> usize;
     /// Writes pending bytes without blocking: the frames the PCM took (0 when it is full).
@@ -193,10 +221,12 @@ pub trait Backend: Send + Sync + 'static {
         params: &Self::Params,
         settings: &Settings,
     ) -> Result<Self::Decoder, MediaError>;
+    /// Opens the HDMI PCM for `output`: a fresh open per file, so a passthrough file after a
+    /// decoded one (or the reverse) gets its own channel status, rate and channels.
     fn sink(
         &self,
         params: &Self::Params,
-        wire: &WireFormat,
+        output: &Output,
         settings: &Settings,
     ) -> Result<Self::Sink, MediaError>;
     /// The sink's ELD bytes, read now.
