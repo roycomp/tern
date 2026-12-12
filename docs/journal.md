@@ -352,3 +352,28 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Commits:** "tern-shell: shares as folders under "Network share"", "tern-shell: one
   mount per share", "tern-shell: take the TV's mode when it appears after start", "docs:
   image 2a79401 on the Pi, shares and hot-plug".
+
+## 2026-12-12 — Image `b7be7c6` on the Pi: the shares show their contents
+
+- **Image `b7be7c6`:** built from `32ed8b0090`; the offline check passed every item (one
+  read-only `.mount` and one `.automount` per share with the exact options, the old single
+  mount gone, `CONFIG_I2C_CHARDEV` built in, the key 0 times). Installed with
+  `tools/tern/pi.sh update` after a read-only check found the box idle.
+- **On the Pi (`pi-inspector`, read-only):** no failed units, `tern-shell` up with no
+  restarts.
+  - Listing `/storage/network` shows the two share folders and mounts nothing
+    (`/proc/mounts` unchanged). Entering each mounts it in about 0.1 s; both now show their
+    contents. Both mounts are `ro,nosuid,nodev,noexec,noatime,soft,nolock,timeo=50,
+    retrans=1`, NFSv3. No write was attempted.
+  - The TV was still in standby: no EDID, the UI at 1024x768, CEC's claim queued. The journal
+    has the one line that the look for the EDID started, none per look, and the kernel's ELD
+    message count did not grow. The DDC bus is there (`/dev/i2c-13`).
+  - The shares hold candidates for every test case except `.ts`; they are named in the log.
+- **Checked, no change needed:** the shares hold macOS `._*` companion files with video
+  extensions. The file list already hides every entry whose name starts with a dot (they
+  were seen with `ls`, not on the screen); a test now pins it.
+- **Not tested yet:** playback, and the TV waking (the mode switch and the CEC claim).
+- **Logs:** `docs/logs/2026-12-12-image-b7be7c6.md`,
+  `docs/logs/2026-12-12-pi-first-boot.md` ("Before" and "After the update to b7be7c6").
+- **Commits:** "tern-shell: test that dot entries stay hidden", "docs: image b7be7c6 on
+  the Pi".
