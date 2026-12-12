@@ -73,6 +73,10 @@ test" became milestone 0.
   under the default CEC 1.4: no remote and no wake address; the ways out are `recording` or
   `TERN_CEC_VERSION=2.0`. A TV's Deck Control Stop stops playback. A TV may keep an old OSD name
   until the device is re-detected on the TV; the box answers "Tern".
+- **Seen in the second playback (2026-12-12), not changed:** about 13 "not packed" lines
+  per start, seek or resume (harmless, noisy); one frame dropped about 0.65 s into every
+  start; the output format during playback (`output_bpc`, RGB or YCbCr) and a periodic A/V
+  offset are not logged, so the UI-mode question below still lacks its measurement.
 - **`CAP_SYS_ADMIN`:** dropping it from `tern-shell.service` would mean the program could
   not remount anything, a further layer under the read-only rule. It needs a test on the Pi
   first, because of the rules for becoming DRM master.

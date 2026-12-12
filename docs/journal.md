@@ -449,7 +449,7 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   client is built in, and `modules.builtin` lists `nfs`, `nfsv3` and `nfsv4` but no
   `nfsv2` (read by Claude; the inspector's log calls them modules, which is wrong). The
   journal's limit is 32 MB and it holds the boot from its first line. The program logs
-  `audio_lang=eng` (from the drop-in) and `match_resolution=true` (its default). The TV
+  its audio language (from the drop-in) and `match_resolution=true` (its default). The TV
   was in standby: fallback mode, CEC's claim queued, the file list up. The shares were not
   entered.
 - **Not tested yet:** everything the changes do during playback (the audio choice,
@@ -516,4 +516,32 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   `docs/logs/2026-12-12-cec-playback-type.md` ("On the Pi after the update to 0def7db"),
   `docs/logs/2026-12-12-make-image-0def7db.log`.
 - **Commits:** "docs: image 0def7db on the Pi".
+
+## 2026-12-12 — Second playback on the Pi: milestone 0 holds
+
+- **The user, on image `0def7db`:** "everything looks good". The TV switched to 1080p for
+  the 1080p episode, the TrueHD Atmos track in the wanted language was chosen in the 4K
+  film, and picture and sound reached the TV and the sound system intact.
+- **Read from the Pi (`pi-inspector`, read-only; the journal holds the whole boot):**
+  - The TV waking: EDID read 52 ms after the hot-plug, the 2160p60 UI mode after 103 ms,
+    the CEC claim after 173 ms. Logical address 4 (Playback 1), physical 1.0.0.0.
+  - `tern-cec-wake` wrote `WAKE_CEC_LA=0x4` to the bootloader's flash about half a minute
+    after the claim (verified); it applies from the next reboot.
+  - CEC: the TV sent no Play, Deck Control or Give Deck Status message; no Feature Abort
+    either way; selecting the box started nothing. The remote's keys arrived as User
+    Control Pressed: arrows, Select, Back, Pause, Play and Stop.
+  - Film: 2160p at 23.976 exact, the switch 52 ms plus the 2 s settle; HDR10, BT2020_RGB,
+    max bpc 12; TrueHD Atmos at 192 kHz, 8 channels, HBR. Episode: 2160p UI mode to 1080p at
+    23.976 in about 50 ms plus the settle; E-AC-3. Back to the UI mode in about 50 ms.
+  - Totals: 1494 shown, 1 dropped, 2 repeated (film); 4838 shown, 1 dropped (episode); no
+    late frames, no underruns. Each start drops one frame about 0.65 s in; the repeats
+    followed a seek and a resume. Chapter steps took 117 to 188 ms.
+  - The journal during TrueHD: no dts lines, no "Unusual frame timing", 1.5 MB used.
+  - No warning from `tern-shell`, no restarts, 104 MB RSS, 495 of 512 MB CMA free. The
+    mounted share was on NFSv3.
+- **Small things seen, not changed** (considerations, "`tern-shell` after the first
+  boot"): about 13 "not packed" lines per start, seek or resume; the one dropped frame at
+  each start; the output format during playback and a periodic A/V offset are not logged.
+- **Logs:** `docs/logs/2026-12-12-pi-second-playback.md`.
+- **Commits:** "docs: second playback on the Pi".
 
