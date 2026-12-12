@@ -11,7 +11,7 @@ PKG_URL=""
 PKG_DEPENDS_TARGET="toolchain systemd Python3 e2fsprogs util-linux"
 # rebuilt when LibreELEC's settings package changes, at a new pin
 PKG_NEED_UNPACK="$(get_pkg_directory LibreELEC-settings)"
-PKG_LONGDESC="What the settings add-on brought and the boot needs, and the default hostname."
+PKG_LONGDESC="The boot's parts of the settings add-on, the hostname, the journal size."
 PKG_TOOLCHAIN="manual"
 
 # docs/decisions/0008-tern-shell-no-kodi.md, docs/workflows/build.md
@@ -39,6 +39,11 @@ makeinstall_target() {
                 factory-reset.service factory-reset.target; do
       cp ${settings}/system.d/${unit} ${INSTALL}/usr/lib/systemd/system
     done
+
+  # a bigger journal, in RAM. In /etc: LibreELEC's /usr/lib/systemd/journald.conf.d is a
+  # link to /storage/.cache/journald.conf.d.
+  mkdir -p ${INSTALL}/etc/systemd/journald.conf.d
+    cp ${PKG_DIR}/journald.conf.d/00-tern.conf ${INSTALL}/etc/systemd/journald.conf.d
 }
 
 post_install() {
