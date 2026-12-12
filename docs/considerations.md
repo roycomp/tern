@@ -61,3 +61,6 @@ test" became milestone 0.
   24 and at 60 Hz, then decide whether the UI should idle in 1080p or 4K.
 - **FFmpeg's container formats:** `format_whitelist` is not set. Setting it narrows what a
   crafted file can reach but drops the containers left out.
+- **Stray share folders:** a share taken out of `TERN_MEDIA_MOUNT` leaves its empty folder
+  in `/storage/network`, which the list shows. A safe cleanup would `rmdir` only folders
+  there that are not mount points.

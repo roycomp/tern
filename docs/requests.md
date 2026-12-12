@@ -44,3 +44,12 @@ was interpreted.
   the right export (in `docs/private.md`); it holds two folders, use those.
 - Both are read-only on the server. Even so: "make sure that tern has no ability to write
   to nfs shares, or at the very least, will never try to do so."
+
+## 2026-12-12 — The share's two folders are two exports
+
+- After the update the share mounts read-only, but its two folders are empty:
+  on the server they are separate exports below the one the user named. "Use those": mount
+  each folder's export by itself (Claude's reading), so `TERN_MEDIA_MOUNT` takes a list.
+- Seen in the same check: with the TV in standby at boot the program opens the display at
+  a fallback mode and gets no CEC address. It must take the TV's mode and an address when
+  the TV wakes.

@@ -16,5 +16,7 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | Images without Kodi: builds and offline checks | `journal.md:227` 2026-12-12 — The first image without Kodi: `d8d8d85` | [build.md](workflows/build.md) | `docs/logs/2026-12-12-image-d8d8d85.md` |
 | `tern-shell` on the Pi: first boot, probe of the TV and sound system | `journal.md:255` 2026-12-12 — First boot on the Pi; network shares are read-only by construction | | `docs/logs/2026-12-12-pi-first-boot.md` |
 | Network shares: read-only mounts, automount, no writes by the program | `journal.md:255` 2026-12-12 — First boot on the Pi; network shares are read-only by construction | [build.md](workflows/build.md)<br>[architecture](tern-shell/architecture.md) | `docs/logs/2026-12-12-pinned-libreelec.md`<br>`docs/logs/2026-12-12-m0-media-dev.md` |
+| Network shares: several shares, one mount each; the layout under `/storage/network` | `journal.md:309` 2026-12-12 — Image `2a79401` on the Pi; one mount per share; the TV waking after boot | [build.md](workflows/build.md) | `docs/logs/2026-12-12-pinned-libreelec.md` |
+| Display hot-plug, a TV in standby at boot, EDID re-check | `journal.md:309` 2026-12-12 — Image `2a79401` on the Pi; one mount per share; the TV waking after boot | [architecture](tern-shell/architecture.md) | `docs/logs/2026-12-12-m0-media-dev.md`<br>`docs/logs/2026-12-12-pi-first-boot.md` |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.

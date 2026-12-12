@@ -305,3 +305,50 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   `docs/logs/2026-12-12-m0-media-dev.md` ("Read-only media").
 - **Commits:** "tern-shell: media is opened and listed read-only", "tern-shell: the share
   mounts read-only, on first access", "docs: first boot on the Pi and read-only shares".
+
+## 2026-12-12 — Image `2a79401` on the Pi; one mount per share; the TV waking after boot
+
+- **Image `2a79401`:** built from `1548049e51`; the offline check passed every item (the
+  mount unit read-only with the exact options, the automount enabled, no Samba share over
+  it, the key 0 times). Installed on the Pi with `tools/tern/pi.sh update` after a read-only
+  check found the box idle and nothing pending. The helper's own saved host key had to be
+  cleared first (`pi.sh forget`): the user's fresh flash gave the box a new key.
+- **On the Pi after the update (`pi-inspector`, read-only):** the automount mounted the
+  share on first access in 93 ms, NFSv3, and `/proc/mounts` shows `ro,nosuid,nodev,noexec,
+  noatime,soft,nolock,timeo=50,retrans=1`. No write was attempted to prove it. No warnings.
+- **Still nothing to play:** the share's two folders are empty over NFSv3. On the server
+  they are separate exports below the one mounted, which a v3 client doesn't cross.
+- **One mount per share (`os-dev`):** `TERN_MEDIA_MOUNT` is now a space-separated list.
+  Each URL is mounted at `/storage/network/<last path component>` by its own `.mount` and
+  `.automount` (unit names escaped as systemd does), with the same fixed read-only options
+  and the same build stop for each; a single URL uses the same layout. Every URL is checked
+  before any unit is written. `tests/test-media-mount.sh` has 203 checks. The NFS version
+  stays unpinned: `mount.nfs` tries v4 and falls back to v3 on "No such file", which is
+  also what hid the cause of the first failure (v3 then stopped for lack of `rpc.statd`).
+- **The program (`media-dev`):** "Network share" lists `/storage/network` as a local folder
+  using `d_type` only, so listing it can't trigger or block on an automount; entering a
+  share mounts it, and a failure shows "Not available" for that share alone.
+- **The TV in standby at boot:** the EDID read 0 bytes, so the display opened at
+  1024x768@60 and CEC had no address. The program read the connector once and had no way
+  to learn of a change. Now a kernel uevent socket is in the main loop: idle with a new
+  EDID, the UI switches to the TV's mode in one SDR modeset; with no EDID it keeps its mode;
+  a playing file is left alone unless its mode is gone. While there is no EDID it also
+  re-probes every 5 s (`TERN_EDID_RECHECK_MS`), because this TV keeps the hot-plug line up
+  in standby and may send no event on waking. CEC needed no change: the kernel keeps the
+  claim made without an address and completes it when the address arrives.
+- **Review:** nothing that breaks the Pi. Fixed: test and doc examples that used the same
+  folder names as the user's shares; three build messages cut short by a two-argument
+  `die`; the re-check stopping after a refused mode switch; the shares folder is now listed
+  without asking any entry's kind.
+- **Checked:** 255 tests pass; fmt and clippy for this machine and the Pi clean; the release
+  binary links; pkgcheck and `systemd-analyze verify` clean. shellcheck is not installed.
+- **Only the Pi can confirm:** playback (still untested); the hot-plug and re-check lines
+  when the TV wakes.
+- **Open:** a share taken out of the list leaves an empty folder in `/storage/network`.
+- **Logs:** `docs/logs/2026-12-12-image-2a79401.md`,
+  `docs/logs/2026-12-12-pi-first-boot.md` ("Before" and "After the update to 2a79401"),
+  `docs/logs/2026-12-12-pinned-libreelec.md` ("Several shares"),
+  `docs/logs/2026-12-12-m0-media-dev.md` ("Shares layout and the TV waking").
+- **Commits:** "tern-shell: shares as folders under "Network share"", "tern-shell: one
+  mount per share", "tern-shell: take the TV's mode when it appears after start", "docs:
+  image 2a79401 on the Pi, shares and hot-plug".
