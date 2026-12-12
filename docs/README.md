@@ -88,8 +88,9 @@ or FFmpeg solved something, the main session asks `reference-reader` and passes 
   `tern-shell` (Rust) replaces it on LibreELEC ([ADR-0008](decisions/0008-tern-shell-no-kodi.md)),
   and LibreELEC becomes a pinned base outside this repository
   ([ADR-0009](decisions/0009-libreelec-as-a-pinned-base.md), done 2026-12-12).
-  In progress: milestone 0, the playback test (4K HDR HEVC in hardware, HDR and refresh-rate
-  switching, Dolby passthrough up to TrueHD Atmos, CEC on HDMI0, a barebones UI). The entries
+  Milestone 0, the playback test (4K HDR HEVC in hardware, HDR and refresh-rate switching,
+  Dolby passthrough up to TrueHD Atmos, CEC on HDMI0, a barebones UI), is code-complete and
+  in a checked image (`d8d8d85`); it has not run on a Pi yet. The entries
   below are the Kodi-based work, which continues only on `master`.
 - **Phase 0** (2026-12-07 to 2026-12-08): baseline taken, LibreELEC surveyed, Kodi fork arranged
   and wired into the build ([ADR-0001](decisions/0001-kodi-source.md)).

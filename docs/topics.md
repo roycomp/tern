@@ -13,5 +13,6 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | Repository layout: pinned LibreELEC, patches, `make` and cargo commands | `journal.md:131` 2026-12-12 — LibreELEC as a pinned base; its tree leaves the branch | [ADR-0009](decisions/0009-libreelec-as-a-pinned-base.md)<br>[build.md](workflows/build.md) | `docs/logs/2026-12-12-pinned-libreelec.md` |
 | `tern-shell` playback: decode, KMS, HDR, mode switching, A/V sync, passthrough | `journal.md:172` 2026-12-12 — Milestone 0 in code: playback, input and the test UI | [ADR-0008](decisions/0008-tern-shell-no-kodi.md)<br>[architecture](tern-shell/architecture.md) | `docs/logs/2026-12-12-m0-media-dev.md`<br>`docs/logs/2026-12-12-review-m0-playback.md`<br>`docs/logs/2026-12-12-m0-playback-recipe.md` |
 | `tern-shell` input (keyboard, CEC), test UI, main loop | `journal.md:172` 2026-12-12 — Milestone 0 in code: playback, input and the test UI | [architecture](tern-shell/architecture.md) | `docs/logs/2026-12-12-m0-shell-dev.md` |
+| Images without Kodi: builds and offline checks | `journal.md:227` 2026-12-12 — The first image without Kodi: `d8d8d85` | [build.md](workflows/build.md) | `docs/logs/2026-12-12-image-d8d8d85.md` |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.

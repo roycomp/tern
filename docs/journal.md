@@ -223,3 +223,31 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   both screens in `.work/tern-ui/`.
 - **Commits:** "tern-shell: milestone 0 playback, input and test UI", "tern-shell: the
   hardware path set by the recipe, a settings file for tests", "docs: milestone 0 in code".
+
+## 2026-12-12 — The first image without Kodi: `d8d8d85`
+
+- **Built:** `make image` through the pinned-base entry point, from commit `e71a6d54dc`:
+  `target/Tern-RPi5.aarch64-13.0-devel-20261212043224-d8d8d85.*`. The kernel was rebuilt
+  (the hostname patch is gone); the rest of the build tree was reused.
+- **Offline check (`image-inspector`):** 11 of 11 expectations pass; ready to install.
+  - No Kodi file in SYSTEM; `tern-shell` is an aarch64 binary with the hardware path, every
+    library it needs is in the image, and `tern.target` starts it.
+  - FFmpeg has the V4L2 request HEVC decoder, DRM PRIME and the `spdif` muxer; the kernel has
+    the Pi 5's HEVC decoder, vc4 with CEC and HDMI audio, NFS and CIFS; ALSA's `hdmi:` and
+    vc4 card files are there.
+  - The restore and reset targets exist; SSH is on by default; nothing else takes tty1 or
+    the display; the update guard is in the initramfs and `fs-resize` waits 5 s.
+  - The MDBList key: 0 matches anywhere. The test share: in one file, the generated
+    `storage-network.mount` (NFS, read-only, not required by `tern-shell`).
+- **Size:** SYSTEM 107 MB against 159 MB for the last Kodi image (`4cedab1`), 32% smaller;
+  the update file 123 MB against 175 MB.
+- **Notes, none blocking:** `installer.target` is missing (in the last Kodi image too; only
+  an `installer` kernel argument selects it); a few of LibreELEC's scripts still name
+  `/storage/.kodi` or `kodi.service` (dead references); the kernel's default hostname is
+  `Tern` until the drop-in sets `tern`.
+- **Personal image:** it holds the test share's address (`TERN_MEDIA_MOUNT`, set in the
+  private options for this build) and the build path in 92 files. Not for sharing.
+- **Not checked without a Pi:** everything that runs.
+- **Logs:** `docs/logs/2026-12-12-image-d8d8d85.md`,
+  `docs/logs/2026-12-12-make-image-d8d8d85.log`.
+- **Commits:** "docs: the first image without Kodi".
