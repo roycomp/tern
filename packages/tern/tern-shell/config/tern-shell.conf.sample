@@ -1,0 +1,14 @@
+# Settings for tern-shell's tests on the Pi, read at each start of tern-shell.service.
+#
+# Copy this file to /storage/.config/tern-shell.conf and set the values there, one
+# NAME=value per line, then: systemctl restart tern-shell
+# The program logs every setting it reads at start (journalctl -u tern-shell); a bad value is
+# logged and the default kept. The names and defaults are in Tern's
+# docs/tern-shell/architecture.md, "Settings for the Pi tests". For a run by hand:
+#   set -a; . /storage/.config/tern-shell.conf; set +a; tern-shell --probe
+#
+# This file (tern-shell.conf.sample) is replaced at every boot.
+
+# TERN_HDR=off
+# TERN_AUDIO_OFFSET_MS=0
+# TERN_TRACE_FRAMES=1

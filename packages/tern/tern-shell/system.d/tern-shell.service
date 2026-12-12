@@ -13,6 +13,8 @@ StartLimitBurst=5
 
 [Service]
 # as root, like Kodi: it is DRM master and opens the sound, CEC and input devices
+# test settings (TERN_*=value), read at each start: /storage/.config/tern-shell.conf.sample
+EnvironmentFile=-/storage/.config/tern-shell.conf
 ExecStart=/usr/bin/tern-shell
 Restart=on-failure
 RestartSec=2

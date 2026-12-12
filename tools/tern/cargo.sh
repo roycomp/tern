@@ -14,8 +14,8 @@
 #   tools/tern/cargo.sh target-check|target-build|target-clippy [args]
 #                                     for the Pi: aarch64-libreelec-linux-gnu, the same
 #                                     linker, sysroot, pkg-config and RUSTFLAGS as the
-#                                     tern-shell recipe; links FFmpeg, libdrm and ALSA from
-#                                     the sysroot. Output in
+#                                     tern-shell recipe (TERN_HW=1, TERN_SYSROOT);
+#                                     links FFmpeg, libdrm and ALSA from the sysroot. Output in
 #                                     .work/tern-shell-target/aarch64-libreelec-linux-gnu/
 #   tools/tern/cargo.sh bindgen|target-bindgen <header> [args] [-- clang args]
 #                                     the bindgen command (bindgen-cli:host), for this
@@ -103,6 +103,9 @@ setup_target() {
   [ -x "${TOOLCHAIN}/bin/${TARGET_NAME}-gcc" ] || die "no ${TARGET_NAME}-gcc in the toolchain"
   [ -d "${TOOLCHAIN}/lib/rustlib/${TARGET_NAME}" ] || die "no Rust std for ${TARGET_NAME}"
   export RUSTFLAGS="-C target-cpu=${TARGET_CPU}"
+  # the hardware path (cfg(tern_hw)): the build scripts compile the C files against the sysroot
+  export TERN_HW=1
+  export TERN_SYSROOT="${SYSROOT}"
   export CC="${TOOLCHAIN}/bin/${TARGET_NAME}-gcc"
   export CXX="${TOOLCHAIN}/bin/${TARGET_NAME}-g++"
   export AR="${TOOLCHAIN}/bin/${TARGET_NAME}-ar"

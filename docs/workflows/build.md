@@ -165,6 +165,7 @@ The branch held LibreELEC's whole tree up to commit `212b7d8cae`
 | Recipe | `packages/tern/tern-shell/package.mk` |
 | Cargo workspace | `packages/tern/tern-shell/sources/` (`Cargo.toml`, `Cargo.lock`, `crates/tern-shell/`) |
 | Units | `packages/tern/tern-shell/system.d/` (`tern.target`, `tern-shell.service`, `tern-sshd-defaults.service`) |
+| Test settings sample | `packages/tern/tern-shell/config/tern-shell.conf.sample` (see [How it starts](#how-it-starts)) |
 
 - Build only it: `make package PKG=tern-shell`. The binary is
   `build.Tern-RPi5.aarch64-13.0-devel/build/tern-shell-<version>/.aarch64-libreelec-linux-gnu/target/aarch64-libreelec-linux-gnu/release/tern-shell`,
@@ -187,6 +188,26 @@ The branch held LibreELEC's whole tree up to commit `212b7d8cae`
 - Release profile (`sources/Cargo.toml`): `opt-level = 3`, `lto = "thin"`,
   `panic = "abort"` (a panic ends the process and systemd restarts it clean, with a core at
   the panic), `debug = "limited"`; `RUSTFLAGS="-C target-cpu=cortex-a76"` from the recipe.
+- **The hardware path:** the recipe sets `TERN_HW=1` (`cfg(tern_hw)`: the real DRM, FFmpeg,
+  ALSA, CEC and input code, not the host's fakes) and `TERN_SYSROOT` (the toolchain's
+  sysroot). The build scripts of `tern-media` and `tern-display` compile their C files
+  (`crates/*/csrc/`) with LibreELEC's `CC` and `CFLAGS` against the sysroot's FFmpeg, libdrm
+  and ALSA headers. The binary (2026-12-12): about 1.1 MB stripped in the image (7.5 MB with
+  line tables in the build directory); `NEEDED` libavformat.so.63, libavcodec.so.63,
+  libavutil.so.61, libasound.so.2, libdrm.so.2, libgcc_s.so.1, libm.so.6, libc.so.6; no
+  RPATH. To check a build: `readelf -d` and `readelf --dyn-syms` (FFmpeg's, libdrm's and
+  ALSA's functions among the undefined symbols) on
+  `build.Tern-RPi5.aarch64-13.0-devel/install_pkg/tern-shell-<version>/usr/bin/tern-shell`.
+- **Linker:** gcc's default, bfd. It prints `'comprehension' seems corrupted` and `could
+  not parse subsection` (or `bad subsection length`) for each FFmpeg, ALSA and libdrm library
+  it reads, as a `linker stderr` warning: LibreELEC links those libraries with gold, which
+  leaves their `.ARM.attributes` sections in a form bfd can't parse. Harmless: the link
+  succeeds and the binary is right. Gold for the Rust link (`-C link-arg=-fuse-ld=gold`)
+  silences it but rustc then warns that gold is deprecated and has known bugs with Rust, and
+  the binary gets the same unparsable section (`strip` then complains of it): not used.
+- The image's binary still holds 21 paths into the build machine's
+  `build/rust-<version>/library/` (panic locations in Rust's standard library, which
+  `rust:host` builds there); Tern's own crates appear as `crates/<crate>/src/…`.
 - On the Pi: `journalctl -u tern-shell` (it logs `tern-shell <version> starting`),
   `systemctl status tern-shell`.
 
@@ -210,8 +231,9 @@ none of LibreELEC's scripts.
 | `tools/tern/cargo.sh env` | the build tree, cargo, rustc and directories it uses |
 
 - **For the Pi** (`target-*`): the target `aarch64-libreelec-linux-gnu`, the cross linker from
-  the toolchain's `cargo_home/config.toml`, `RUSTFLAGS="-C target-cpu=cortex-a76"` (as the
-  recipe), the toolchain's `pkg-config` pointed at the sysroot
+  the toolchain's `cargo_home/config.toml`, `RUSTFLAGS="-C target-cpu=cortex-a76"`,
+  `TERN_HW=1` and `TERN_SYSROOT` (as the recipe), the toolchain's `pkg-config` pointed at
+  the sysroot
   (`PKG_CONFIG_LIBDIR`, `PKG_CONFIG_SYSROOT_DIR`, as `setup_pkg_config_target`), and `CC`,
   `CFLAGS` for C code built by a `-sys` crate. FFmpeg (`libavcodec` …), `libdrm` and ALSA
   (`alsa`) are found and linked from the sysroot, so code that uses them is compiled and
@@ -247,6 +269,14 @@ none of LibreELEC's scripts.
   card, the HDMI sound cards, the CEC adapters, the HEVC decoder module) and `sound.target`.
   It doesn't wait for the network, Samba, the test media share or `graphical.target`. It logs
   to the journal and restarts on a failure after 2 s.
+- **Test settings on the box:** the program reads its settings (`TERN_*`, listed in
+  [the architecture](../tern-shell/architecture.md#settings-for-the-pi-tests)) from the
+  environment at start. The unit reads `/storage/.config/tern-shell.conf` if it is there
+  (`EnvironmentFile=-`, one `NAME=value` per line): set a value there over SSH, then
+  `systemctl restart tern-shell`; no rebuild. `/storage/.config/tern-shell.conf.sample`
+  (from `/usr/config/`, renewed at every boot by LibreELEC's `userconfig-setup`) says how.
+  The program logs every value it read. For a run by hand (`systemctl stop tern-shell`
+  first): `set -a; . /storage/.config/tern-shell.conf; set +a; tern-shell --probe`.
 - **A crash loop stops:** a sixth start within 5 minutes is refused
   (`StartLimitIntervalSec=300`, `StartLimitBurst=5` in `[Unit]`), so a program that crashes
   within about a minute of each start runs five times, then the unit stays failed. The box
@@ -265,6 +295,14 @@ none of LibreELEC's scripts.
   left. There is no login prompt. Until `tern-shell` takes the display (DRM master), that is
   what stays on the TV: the splash with the version line. While it holds the display the
   console is hidden; when it exits, the console shows again.
+- **Nothing else holds its devices** (checked 2026-12-12): no getty (`LOCAL_LOGIN="no"`), no
+  Mesa or other DRM client (fbcon is the kernel's, not a master); PulseAudio loads no ALSA
+  module, so the HDMI PCMs are free; no eventlircd (X11 only), and `lircd` runs only with a
+  `/storage/.config/lircd.conf` (`/dev/lirc0`); `tern-cec-wake` only reads the CEC adapters'
+  addresses. The program grabs the keyboards, so keys don't reach tty1. ALSA:
+  `hdmi:CARD=vc4hdmi0,DEV=0` is alsa-lib's `pcm/hdmi.conf` over `cards/vc4-hdmi.conf` (both in
+  the image), on the kernel's card `vc4hdmi0`, whose PCM buffer LibreELEC's udev rule
+  preallocates (1280 KB, enough for 160 ms of 8-channel 192 kHz).
 
 ## SSH, network, time on this branch
 
@@ -302,7 +340,7 @@ Nothing is set up on the Pi by hand. `tern-shell` looks in three places:
   credentials). `make image` then generates `storage-network.mount`: read-only, NFS or CIFS
   (as a guest), mounted once connman reports the network online (it waits up to 30 s),
   wanted by `tern.target` so that `tern-shell` doesn't wait for it. Unset, nothing is
-  generated. The build never prints the value.
+  generated and `/storage/network` doesn't exist (the program shows the error). The build never prints the value.
 - On the Pi: `systemctl status storage-network.mount`; if the share was not reachable at
   boot, `systemctl restart storage-network.mount`.
 - The kernel has the NFS (v3, v4.x) and CIFS clients built in; `mount.nfs` and `mount.cifs`

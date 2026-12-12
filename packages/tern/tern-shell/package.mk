@@ -24,8 +24,18 @@ PKG_TOOLCHAIN="manual"
 # toolchain's CARGO_HOME.
 
 make_target() {
-  # tuned for the Pi 5's Cortex-A76, as the C packages are
+  # Tuned for the Pi 5's Cortex-A76, as the C packages are. Linked by gcc's default, bfd,
+  # not gold as the C packages are (rustc warns gold is deprecated and buggy with Rust).
+  # bfd prints "'comprehension' seems corrupted" or "bad subsection length" for each of
+  # the sysroot's libraries, whose .ARM.attributes gold wrote unparsable: harmless.
   export RUSTFLAGS="-C target-cpu=${TARGET_CPU}"
+
+  # The hardware path (cfg(tern_hw)): the build scripts compile the C files in
+  # crates/tern-media/csrc and crates/tern-display/csrc with CC and CFLAGS against the
+  # sysroot's FFmpeg, libdrm and ALSA headers, and link those libraries.
+  export TERN_HW=1
+  export TERN_SYSROOT="${SYSROOT_PREFIX}"
+
   cargo build \
     --target ${TARGET_NAME} \
     --release \
@@ -36,6 +46,10 @@ makeinstall_target() {
   mkdir -p ${INSTALL}/usr/bin
     cp ${PKG_BUILD}/.${TARGET_NAME}/target/${TARGET_NAME}/release/tern-shell \
        ${INSTALL}/usr/bin
+
+  # copied to /storage/.config/ at each boot by LibreELEC's userconfig-setup
+  mkdir -p ${INSTALL}/usr/config
+    cp ${PKG_DIR}/config/tern-shell.conf.sample ${INSTALL}/usr/config
 
   # copied into /storage/.cache/services by tern-sshd-defaults.service
   mkdir -p ${INSTALL}/usr/share/services
