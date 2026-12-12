@@ -9,9 +9,12 @@
 //   structs below, which src/ff.rs mirrors and checks by size at start (tern_ff_sizes).
 // - Constants: enum values that change between FFmpeg versions (pixel formats, codec ids).
 // - get_format: the decoder's callback, picking AV_PIX_FMT_DRM_PRIME.
+// - The log callback, which hands FFmpeg's lines to the program's rate limit.
 // - _Static_asserts on the ALSA values src/alsa.rs declares by hand (a stable ABI).
 
 #include <errno.h>
+#include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -312,7 +315,21 @@ void tern_ff_packet_info(const AVPacket *p, struct tern_ff_packet *o)
     o->pad = 0;
 }
 
-void tern_ff_packet_set_stream(AVPacket *p, int stream_index) { p->stream_index = stream_index; }
+// Readies a demuxed packet for the spdif muxer: its stream, and timestamps the muxer can't
+// complain about. spdif (AVFMT_NOTIMESTAMPS) packs from the packet's data alone (spdifenc.c
+// reads no pts, dts or duration; TrueHD's MAT padding comes from the access units' own input
+// timing), but libavformat's generic checks still log an error for every dts that doesn't
+// increase (mux.c compute_muxer_pkt_fields), which Matroska's millisecond TrueHD timestamps
+// do every sixth packet: 200 lines a second. `ts` is the caller's counter, strictly
+// increasing per muxer. The player's clock never reads these fields: it keeps the demuxer's
+// timestamps, taken before the packet came here.
+void tern_ff_packet_for_muxer(AVPacket *p, int stream_index, int64_t ts)
+{
+    p->stream_index = stream_index;
+    p->pts = ts;
+    p->dts = ts;
+    p->duration = 0;
+}
 
 // --- frames ---
 
@@ -425,6 +442,43 @@ int tern_ff_hevc_drm_hwaccel(void)
         if (h->device_type == AV_HWDEVICE_TYPE_DRM && h->pix_fmt == AV_PIX_FMT_DRM_PRIME)
             return 1;
     }
+}
+
+// --- FFmpeg's log, through the program's rate limit ---
+//
+// FFmpeg's default callback writes every line to stderr, the journal; one repeated warning
+// can turn the Pi's runtime journal (in RAM) over in seconds. This one formats the line as the
+// default would (the "[class @ 0x...]" prefix, a line's parts joined by the caller) and hands
+// it to `sink` (src/ff.rs), which rate-limits it (src/fflog.rs). Levels above
+// av_log_get_level() are dropped here, as the default callback does (after masking off the
+// colour bits a level may carry, AV_LOG_C).
+
+typedef void (*tern_ff_log_sink)(int level, const char *line);
+
+static _Atomic(tern_ff_log_sink) log_sink;
+
+static void log_callback(void *avcl, int level, const char *fmt, va_list vl)
+{
+    // whether the next part starts a line, per thread as FFmpeg's own callback keeps it
+    static _Thread_local int print_prefix = 1;
+    char line[1024];
+    tern_ff_log_sink sink = atomic_load(&log_sink);
+    if (level >= 0)
+        level &= 0xff;
+    if (!sink || level > av_log_get_level())
+        return;
+    int n = av_log_format_line2(avcl, level, fmt, vl, line, sizeof line, &print_prefix);
+    // a part cut to the buffer keeps its line's end (print_prefix says the whole part ended
+    // one), so the next line isn't joined onto it
+    if (n >= (int)sizeof line && print_prefix)
+        line[sizeof line - 2] = '\n';
+    sink(level, line);
+}
+
+void tern_ff_log_to(tern_ff_log_sink sink)
+{
+    atomic_store(&log_sink, sink);
+    av_log_set_callback(log_callback);
 }
 
 // --- the demuxer's input: a read-only descriptor, never a path ---

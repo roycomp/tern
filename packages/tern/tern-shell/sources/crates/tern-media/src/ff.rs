@@ -9,16 +9,21 @@
 //! the shim's at [`init`]. Function prototypes are FFmpeg's public API (stable within a major
 //! version; enums passed as `c_int`, which is how the C ABI passes them).
 
+use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::fmt;
+use std::io::Write as _;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use tern_core::hdr::{ContentLight, MasteringDisplay, Rational};
 use tern_core::readonly::MediaFile;
+
+use crate::fflog::{self, LineJoiner, LogLimiter};
 
 #[repr(C)]
 struct AVFormatContext {
@@ -203,6 +208,7 @@ pub struct DrmInfo {
 }
 
 type WriteFn = unsafe extern "C" fn(*mut c_void, *const u8, c_int) -> c_int;
+type LogFn = unsafe extern "C" fn(c_int, *const c_char);
 
 unsafe extern "C" {
     // the shim
@@ -216,13 +222,14 @@ unsafe extern "C" {
     fn tern_ff_stream_codecpar(s: *mut AVFormatContext, i: c_int) -> *mut AVCodecParameters;
     fn tern_ff_stream_info(s: *mut AVFormatContext, i: c_int, o: *mut StreamInfo) -> c_int;
     fn tern_ff_stream_set_discard(s: *mut AVFormatContext, i: c_int, discard: c_int);
+    fn tern_ff_log_to(sink: LogFn);
     fn tern_ff_par_mastering(p: *const AVCodecParameters, o: *mut RawMastering) -> c_int;
     fn tern_ff_par_cll(p: *const AVCodecParameters, cll: *mut c_uint, fall: *mut c_uint) -> c_int;
     fn tern_ff_par_dovi(p: *const AVCodecParameters) -> c_int;
     fn tern_ff_frame_mastering(f: *const AVFrame, o: *mut RawMastering) -> c_int;
     fn tern_ff_frame_cll(f: *const AVFrame, cll: *mut c_uint, fall: *mut c_uint) -> c_int;
     fn tern_ff_packet_info(p: *const AVPacket, o: *mut PacketInfo);
-    fn tern_ff_packet_set_stream(p: *mut AVPacket, index: c_int);
+    fn tern_ff_packet_for_muxer(p: *mut AVPacket, index: c_int, ts: i64);
     fn tern_ff_frame_info(f: *const AVFrame, o: *mut FrameInfo);
     fn tern_ff_frame_drm(f: *const AVFrame, o: *mut DrmInfo) -> c_int;
     fn tern_ff_decoder_setup(
@@ -417,6 +424,9 @@ pub fn init(log_level: &str) -> Result<Consts, String> {
             let mut c = Consts::default();
             // SAFETY: `c` has the layout checked above; the shim only writes it.
             unsafe { tern_ff_consts(&mut c) };
+            // SAFETY: `log_line` is a function for the life of the process, safe to call from
+            // any thread at any time (it only locks this module's own state).
+            unsafe { tern_ff_log_to(log_line) };
             Ok(c)
         })
         .clone()?;
@@ -430,7 +440,56 @@ pub fn init(log_level: &str) -> Result<Consts, String> {
     };
     // SAFETY: sets a global int; FFmpeg reads it atomically enough for logging.
     unsafe { av_log_set_level(level) };
+    limit(|now, l| l.set_capped(now, fflog::caps_apply(log_level)));
     Ok(c)
+}
+
+/// The rate limit for FFmpeg's lines (src/fflog.rs), and when this process started.
+static LOG: Mutex<Option<(Instant, LogLimiter)>> = Mutex::new(None);
+
+thread_local! {
+    /// A line FFmpeg logs in parts, on this thread.
+    static PARTS: RefCell<LineJoiner> = RefCell::new(LineJoiner::default());
+}
+
+/// To stderr (the journal), ignoring a failed write: this runs inside FFmpeg's callback,
+/// where a panic (`eprintln!`'s on a broken stderr) would abort.
+fn log_out(lines: Vec<String>) {
+    let mut err = std::io::stderr().lock();
+    for l in lines {
+        let _ = writeln!(err, "ffmpeg: {l}");
+    }
+}
+
+fn limit(f: impl FnOnce(Duration, &mut LogLimiter) -> Vec<String>) {
+    let lines = {
+        let mut g = LOG.lock().unwrap_or_else(|e| e.into_inner());
+        let (start, limiter) = g.get_or_insert_with(|| (Instant::now(), LogLimiter::new()));
+        f(start.elapsed(), limiter)
+    };
+    log_out(lines);
+}
+
+/// FFmpeg's log callback's sink (csrc/ffshim.c `tern_ff_log_to`): one formatted part of a
+/// line, from any of FFmpeg's threads.
+unsafe extern "C" fn log_line(_level: c_int, part: *const c_char) {
+    if part.is_null() {
+        return;
+    }
+    // SAFETY: the shim passes its own NUL-terminated buffer, valid for this call.
+    let part = unsafe { CStr::from_ptr(part) }.to_string_lossy();
+    // a thread's joiner is gone while the thread exits: the part is a line of its own then
+    let line = PARTS
+        .try_with(|j| j.borrow_mut().part(&part))
+        .unwrap_or_else(|_| Some(part.trim_end().to_string()));
+    if let Some(line) = line {
+        limit(|now, l| l.line(now, &line));
+    }
+}
+
+/// Prints the counts of FFmpeg's lines held back so far (at the end of a file).
+pub fn flush_log() {
+    limit(|now, l| l.flush(now));
 }
 
 /// The constants, once [`init`] succeeded.
@@ -659,6 +718,8 @@ impl Drop for Input {
             avformat_close_input(&mut self.ctx);
             tern_ff_avio_close(&mut self.pb);
         }
+        // the file's FFmpeg lines held back, counted, before the next file's
+        flush_log();
     }
 }
 
@@ -913,6 +974,8 @@ pub struct Spdif {
     /// AVIOContext's `opaque`: every access, ours and the write callback's, goes through
     /// this one raw pointer, so none invalidates another.
     out: *mut Vec<u8>,
+    /// The timestamp the next packet gets (csrc/ffshim.c `tern_ff_packet_for_muxer`).
+    next_ts: i64,
 }
 
 // SAFETY: the muxer and its buffer are used by one thread at a time (`&mut self`).
@@ -945,6 +1008,7 @@ impl Spdif {
             oc,
             pb: ptr::null_mut(),
             out: Box::into_raw(Box::new(Vec::with_capacity(65536))),
+            next_ts: 1,
         };
         // SAFETY: the writer keeps `out` as its opaque pointer; `out` outlives it (Drop frees
         // the AVIOContext before the Vec).
@@ -976,10 +1040,14 @@ impl Spdif {
         Ok(s)
     }
 
-    /// Packs one packet; the bursts it completes are appended to the output buffer.
+    /// Packs one packet; the bursts it completes are appended to the output buffer. The
+    /// packet's timestamps are replaced by a count the muxer takes without complaint (it
+    /// packs from the data alone); the caller has read the demuxer's before.
     pub fn write(&mut self, pkt: &mut Packet) -> Result<(), FfError> {
+        let ts = self.next_ts;
+        self.next_ts += 1;
         // SAFETY: the packet is ours; the muxer has one stream, 0.
-        unsafe { tern_ff_packet_set_stream(pkt.ptr, 0) };
+        unsafe { tern_ff_packet_for_muxer(pkt.ptr, 0, ts) };
         // SAFETY: the context is set up; av_write_frame doesn't take the packet's reference.
         check("av_write_frame(spdif)", unsafe {
             av_write_frame(self.oc, pkt.ptr)
