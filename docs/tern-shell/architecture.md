@@ -12,14 +12,15 @@ A Cargo workspace in `packages/tern/tern-shell/` (exact path and build route:
 |---|---|---|---|
 | `tern-core` | shared, by module | plain data and pure logic, tested on the build machine | none |
 | `tern-display` | `media-dev` | the DRM device, planes, modes, HDR properties, the one atomic-commit path | libdrm |
-| `tern-media` | `media-dev` | demuxing, HEVC decoding, audio passthrough, the player and its clock | FFmpeg, alsa-lib |
+| `tern-media` | `media-dev` | demuxing, HEVC decoding, audio passthrough and decoding, the player and its clock | FFmpeg, alsa-lib |
 | `tern-input` | `shell-dev` | USB keyboards (evdev) and the TV remote (kernel CEC on HDMI0) | none (ioctls) |
 | `tern-ui` | `shell-dev` | the UI: screens, focus, drawing into a pixel buffer | none |
 | `tern-shell` | binary; see below | start-up, wiring, the main loop | |
 
 `tern-core` modules: `mode` (choosing a display mode for a frame rate and picture size),
 `hdr` (metadata blobs), `sync` (frame scheduling against a clock trait), `iec61937` (framing
-checks, ELD parsing), `audio` (the audio stream's choice), `language` (ISO 639 codes),
+checks, ELD parsing), `audio` (the audio stream's choice), `pcm` (decoded audio's layout),
+`language` (ISO 639 codes),
 `chapters` (chapter steps), `tag` (a file's text, bounded and cleaned), `status` (below) are
 `media-dev`'s; `key` and `event` (below), `prefs` and `store` ("Settings" below) are
 `shell-dev`'s; `readonly` (the only way to open media or list a media folder: "Read-only
@@ -44,17 +45,18 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   given at start (not a pollable fd: the normal mode forwards them into its wake-up pipe on
   a small thread). The `Display` is shared (`Arc`): the player drives the commits while a
   file plays (`set_driven`); UI changes ride on its next commit.
-- **`tern_core::status::PlayerStatus`**: state (idle, opening, playing, paused, ended,
-  failed), the file's name and `opened` (the count of opens, so the UI tells this file's
-  "failed" from the last one's in the same words), position and duration; the video (codec, size, frame rate, bit depth, SDR, HDR10
-  or HLG); the display as set (mode with exact refresh rate, HDR on or off, `max bpc`,
-  colourspace, output format where the driver tells); the audio (codec, passthrough or not,
-  rate and channels on the wire, HBR, Atmos flagged where the stream says so, the stream's
-  language tag, a note on why it isn't passed through); counters (frames shown, dropped and
-  of those in jumps, repeated, late, corrupt; audio underruns); the A/V offset at the last
-  shown frame; the file's chapters (start on the position's timeline, title), in order, at
-  most 999, a shared `Arc<[Chapter]>` so a status read copies no list
-  (`tern_core::chapters::label` gives "Chapter 3/12 · Title" for a position).
+- **`tern_core::status::PlayerStatus`**: state (idle, opening, playing, paused, ended, failed),
+  the file's name and `opened` (the count of opens, so the UI tells this file's "failed" from
+  the last one's in the same words), position and duration; the video (codec, size, frame rate,
+  bit depth, SDR, HDR10 or HLG); the display as set (mode with exact refresh rate, HDR on or
+  off, `max bpc`, colourspace, output format where the driver tells); the audio (codec,
+  passthrough or decoded, rate and channels on the wire, HBR, Atmos flagged where the stream
+  says so, the stream's language tag, a downmix such as "5.1 to 2.0", a note on why it isn't
+  passed through; the overlay: "decoded, PCM 48 kHz 2 ch, downmix 5.1 to 2.0 (<note>)");
+  counters (frames shown, dropped and of those in jumps, repeated, late, corrupt; audio
+  underruns); the A/V offset at the last shown frame; the file's chapters (start on the
+  position's timeline, title), in order, at most 999, a shared `Arc<[Chapter]>` so a status read
+  copies no list (`tern_core::chapters::label` gives "Chapter 3/12 · Title" for a position).
 - **UI surface** (`tern-display`): `Display::ui_surface()` gives the UI a buffer to draw
   (ARGB8888, premultiplied alpha, with its size and stride) and `Display::submit_ui()` shows
   it on the UI plane with the next commit; `Display::ui_transfer()` says whether the output
@@ -68,29 +70,62 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
 
 ## media-dev's crates
 
-- `tern-core` (media-dev's modules): `mode` (exact refresh from clock/htotal/vtotal; the
-  mode for a frame rate and the content's size; `fit_rect`), `hdr` (`HDR_OUTPUT_METADATA`
-  blob), `sync` (the playback clock, the scheduler, `FlipTracker`), `iec61937` (wire
-  formats, burst checks, ELD), `edid` (the sink's HDR, deep colour and audio blocks),
-  `audio` (`AudioStream`, `choose_audio`: below), `language` (ISO 639-1, 639-2/B and /T to
-  one form), `chapters` (`step`, `current`, `label`; a step to a chapter past the last
-  position a seek reaches, a second before the end, stays), `tag` (a stream's language and
-  title and a chapter's title as read from the file: control characters out, at most 200
-  characters), `settings` (below), `status`.
-- The audio stream (`tern_core::audio::choose_audio`): only a stream the sink can take (its
-  passthrough on in the settings or `TERN_PASSTHROUGH`, an IEC 61937 rate the Pi's HDMI has,
-  listed in the ELD, at a rate and channel count the kernel's HDMI audio driver opens for
-  that ELD: `Eld::kernel_takes`, pcm_drm_eld.c's rule) is ever chosen. Tern doesn't decode
-  audio, so a file with no such stream plays its video silent: the overlay's audio line and
-  the journal say "no sound: <each stream and why>". The ELD wins over the settings: a
-  format switched on that the ELD doesn't list is not sent (`TERN_ELD_CHECK=0` overrides).
+- `tern-core` (media-dev's modules): `mode` (exact refresh from clock/htotal/vtotal; the mode
+  for a frame rate and the content's size; `fit_rect`), `hdr` (`HDR_OUTPUT_METADATA` blob),
+  `sync` (the playback clock, the scheduler, `FlipTracker`), `iec61937` (wire formats, burst
+  checks, ELD), `edid` (the sink's HDR, deep colour and audio blocks), `audio` (`AudioStream`,
+  `choose_audio`: below), `pcm` (decoded audio: below), `language` (ISO 639-1, 639-2/B and /T to
+  one form), `chapters` (`step`, `current`, `label`; a step to a chapter past the last position
+  a seek reaches, a second before the end, stays), `tag` (a stream's language and title and a
+  chapter's title as read from the file: control characters out, at most 200 characters),
+  `settings` (below), `status`.
+- The audio stream (`tern_core::audio::choose_audio`): each stream has up to two outputs.
+  Passed through: its passthrough on in the settings or `TERN_PASSTHROUGH`, an IEC 61937 rate
+  the Pi's HDMI has, listed in the ELD, at a rate and channel count the kernel's HDMI audio
+  driver opens for that ELD (`Eld::kernel_takes`, pcm_drm_eld.c's rule). The ELD wins over
+  the settings: a format switched on that the ELD doesn't list is not sent
+  (`TERN_ELD_CHECK=0` overrides). DTS-HD that can't go out (switched off, not listed, or a
+  core at 44.1 or 32 kHz, whose period the `spdif` muxer refuses) goes as its DTS core where
+  DTS can. DTS Express has no core and is only decoded. Decoded: any stream FFmpeg has a
+  decoder for, sent as LPCM (`pcm` below). The note says why a decoded stream wasn't passed
+  through; "no sound: <each stream and why>" is left only for a file whose streams FFmpeg
+  can't decode. Within a language, tiers: lossless passed through (TrueHD, DTS-HD MA), then
+  lossless decoded to more than two channels (MA, TrueHD, FLAC, PCM), then lossy passed
+  through (E-AC-3, DTS, AC-3), then the other decoded ones (lossy, or lossless to stereo). In
+  a passthrough tier the format (TrueHD, DTS-HD MA, E-AC-3, DTS-HD HRA, DTS, AC-3), then more
+  channels; in a decoded tier more channels delivered first, then lossless before lossy, then
+  the format (MP3 last), so AAC 5.1 beats FLAC 2.0. So DTS-HD MA decoded to 7.1 beats a lossy
+  AC-3 passed through, but on a TV that takes stereo LPCM only the AC-3 passthrough wins.
+  Streams of more than 16 channels are not decoded (the binding describes 16).
   Main tracks before commentary, audio description and tracks for the hearing or visually
   impaired (dispositions; a title with "commentary", "audio description" or "descriptive"),
   which play only when nothing else can; then the earliest language of `TERN_AUDIO_LANG` (none
-  by default: then every track matches); then the format (TrueHD, DTS-HD MA, E-AC-3, DTS-HD HRA,
-  DTS, AC-3), more channels, Atmos; then the default flag; then the lowest index. No stream in a
-  wanted language: the default-flagged one, else the first. The journal lists every stream and
-  one line with the choice and why.
+  by default: then every track matches); then the tiers; then Atmos (passed through); then the
+  default flag; then the lowest index, passthrough before decoding. No stream in a wanted
+  language: the default-flagged one, else the first, with its better output. The journal
+  lists every stream and one line with the choice and why.
+- Decoded audio (`tern_core::pcm::plan`, before the open): the HDMI PCM in LPCM mode (channel
+  status AES0 0x04, AES1 0x82, AES3 the rate's code), S32_LE, an even channel count. The kernel
+  picks the channel allocation at `hw_params` from the count and the ELD's speaker byte
+  (hdmi-codec.c: the first of its table that fits; none fitting refuses the open), so the plan
+  models it: the count of 2, 4, 6 or 8 that puts most of the stream's channels on their own
+  speakers, the fewer on ties, within the ELD's LPCM descriptors. No ELD (a TV in standby, no
+  sink) is stereo at 48, 44.1 or 32 kHz, what the kernel then opens: sound, not silence. The
+  rate is the stream's unless the ELD lacks it (then the same family's nearest). After the open
+  the channel map is read back (`snd_pcm_get_chmap`) and the samples follow it, else the plan's
+  model. `pcm::matrix` routes the stream's channels to those slots: a reorder when they all have
+  one (samples unchanged); otherwise a downmix by ITU-R BS.775 levels (centre and surrounds -3
+  dB, back pairs into the surrounds, LFE dropped when the sink has none, mono to both fronts at
+  -3 dB), scaled down as a whole so no output can clip (5.1 to 2.0 is -7.7 dB). libswresample
+  applies that matrix, converts to S32 and resamples when the rate differs (`tern_ff_swr_new`,
+  float inside). A refused open is retried as stereo. The decoders apply no dynamic range
+  compression (`pcm::decoder_options`: AC-3 and E-AC-3, the only ones that compress by default,
+  open with `drc_scale` 0; DTS skips its core's DRC byte, TrueHD, AAC and Opus apply none;
+  `TERN_AUDIO_DRC=1` for FFmpeg's default). The decoder's priming (AAC, Opus, TrueHD before its
+  first major sync) becomes silence before its first samples, so the clock keeps the stream's
+  time; the player drives this sink exactly as a passthrough one (clock, pause, seek, underruns,
+  end of file), and each file opens the PCM afresh, so passthrough and decoded files alternate
+  cleanly.
 - The mode (`tern_core::mode::choose_mode`): with `TERN_MATCH_RESOLUTION`, the smallest of
   1280x720, 1920x1080, 3840x2160 (4096x2160 for content wider than 3840) that the sink has
   progressively and that covers the picture size (1920x800 is 1080p) is tried first at the
@@ -163,8 +198,9 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   closes; the caps hold at `warning` and quieter, a more verbose `TERN_FFMPEG_LOG` shows
   every line), `queue`
   (bounded queue with timeouts), `fake` (a backend without devices: numbered HEVC frames,
-  damaged packets on demand, and optionally a bitstream audio stream with gaps or late
-  packets, played by a sink into a virtual PCM that runs dry like ALSA's), `hw` (the Pi's
+  damaged packets on demand, and optionally an audio stream with gaps or late
+  packets, passed through or decoded (a channel map to read back, an ELD), played by a sink
+  into a virtual PCM that runs dry like ALSA's), `hw` (the Pi's
   backend); binding modules `ff` (FFmpeg) and `alsa` (alsa-lib), Pi only.
 - FFmpeg's log goes through the shim's callback (`tern_ff_log_to`, the level checked there
   as FFmpeg's default does) to `fflog`, then to stderr as `ffmpeg: ...`. The `spdif` muxer
@@ -288,7 +324,7 @@ takes over in SDR.
 | `player` | commands, open (first frame, modeset, settle), seek, pause, end | commands (50 ms steps) |
 | `demux` | `av_read_frame`, routes packets (drops the audio's when no sink reads them), seeks | room in the packet queues (96 video, 4096 audio; 512 in tests) |
 | `decode` | HEVC to DRM PRIME frames; reopens (or flushes) on a seek | packets; room in the frame queue (`TERN_FRAME_QUEUE`) |
-| `audio` | `spdif` muxer to ALSA, the clock from `snd_pcm_status` | the PCM (`snd_pcm_wait`, at most a period) |
+| `audio` | `spdif` muxer (or the decoder and libswresample) to ALSA, the clock from `snd_pcm_status` | the PCM (`snd_pcm_wait`, at most a period) |
 | `present` | one non-blocking commit per refresh, the frame the clock asks for | DRM flip and vblank events |
 
 Every queue item carries a generation; a seek starts a new one and each thread drops older
@@ -350,8 +386,8 @@ Auto groups (the user's design): Video and Audio each have an **Auto** switch, o
 | Video | HDR10 (PQ), HLG output | on exactly when the EDID lists the EOTF | `Settings::hdr10_output`, `hlg_output` (off: SDR for that video) |
 | Video | Adjust refresh rate to the video | on | `Settings::mode_switch` |
 | Video | Match resolution to the video | on | `Settings::match_resolution` (with the refresh rate not adjusted: at the screen's rate) |
-| Audio | Passthrough | on when the sink takes any of the formats below | `Settings::passthrough` empty when off |
-| Audio | Dolby Digital, Dolby Digital Plus, Dolby TrueHD, DTS, DTS-HD | on exactly for the formats the sink's Short Audio Descriptors list | `Settings::passthrough` |
+| Audio | Passthrough | on when the sink takes any of the formats below | `Settings::passthrough` empty when off: every track decoded to PCM |
+| Audio | Dolby Digital, Dolby Digital Plus, Dolby TrueHD, DTS, DTS-HD | on exactly for the formats the sink's Short Audio Descriptors list | `Settings::passthrough`; off: that format decoded to PCM. DTS-HD off with DTS on: MA is decoded where the sink takes multichannel LPCM (lossless decoded ranks above the lossy core), else its DTS core is passed through, as HRA always is |
 | Audio | Channels | the sink's most channels (information only) | |
 
 The audio formats are read from the EDID's Short Audio Descriptors, the first 15, the ones the
@@ -427,9 +463,10 @@ page.
 | `TERN_ALSA_DEVICE` | `hdmi:CARD=vc4hdmi0,DEV=0` | the PCM (channel status appended) |
 | `TERN_ALSA_CARD` | `vc4hdmi0` | the card the ELD is read from |
 | `TERN_AUDIO_BUFFER_MS` / `TERN_AUDIO_PERIODS` | `160` / `4` | the PCM buffer |
-| `TERN_PASSTHROUGH` | `ac3,eac3,truehd` | codecs passed through (`dts`, `dtshd` also known) |
+| `TERN_PASSTHROUGH` | `ac3,eac3,truehd` | codecs passed through (`dts`, `dtshd` also known); others decoded to PCM |
 | `TERN_AUDIO_LANG` | `any` | audio languages wanted, earliest first, comma-separated: ISO 639-2 (`ger` or `deu`) or 639-1 (`de`), any case; empty or `any`: no preference (the best format wins). The program assumes no language; a build presets one with the build option of the same name, as the image's default `player.audio_language` (docs/workflows/build.md, "Personal images"), which the Settings page changes; set here (a box's own `tern-shell.conf`), it fixes the setting |
-| `TERN_ELD_CHECK` | `1` | `0` sends a codec the ELD doesn't list |
+| `TERN_ELD_CHECK` | `1` | `0` sends a codec the ELD doesn't list (decoded audio follows the ELD regardless) |
+| `TERN_AUDIO_DRC` | `0` | `1` lets decoded AC-3 and E-AC-3 compress their dynamic range (FFmpeg's default, `drc_scale` 1); `0` opens them with `drc_scale` 0, the track as mastered |
 | `TERN_AUDIO_PAUSE` | `auto` | `drop` always drops on pause instead of `snd_pcm_pause` |
 | `TERN_AUDIO_OFFSET_MS` | `0` | positive shows the video later (a receiver's audio delay) |
 | `TERN_SYNC_WINDOW` / `TERN_SYNC_THRESHOLD_PCT` | `30` / `50` | the scheduler's averaging and correction threshold |
@@ -498,7 +535,8 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
 - Bounded queues between threads; nothing blocks the display or audio thread.
 - Milestone 0 choices, open to change after the first tests on the Pi: video on the primary
   plane, the UI on an overlay plane above it; audio is the master clock, video corrects by
-  dropping or repeating a frame; FFmpeg's `spdif` muxer packs the audio; the CEC device type
+  dropping or repeating a frame; FFmpeg's `spdif` muxer packs the audio, FFmpeg's decoders
+  and libswresample make LPCM of what can't pass; the CEC device type
   is "playback" (the user, 2026-12-12; "recording", what the box claimed under Kodi, stays
   selectable). The logical address moves with it (1 to 4, or 8 or 11 with other players on
   the bus), and `tern-cec-wake` writes each new one into the bootloader's wake settings.

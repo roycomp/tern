@@ -74,8 +74,8 @@ under "Inactive", dimmed with their old default. Remote keys only; no text entry
   environment: a variable there would fix the setting and hide it from the page. The audio
   language's build option moves there (`os-dev`).
 - The environment keeps working for tests, and a test's override shows on the page.
-- Passthrough is the only audio path today: switching it off, or a sink with no bitstream
-  format, gives no sound until the player decodes to PCM.
+- A format with passthrough off, or one the sink doesn't take, is decoded and sent as PCM
+  (since 2026-12-12; journal, "Playback gaps, step A").
 - Rows for features Tern doesn't have are visible but inert; each one Tern gains moves from
   "Inactive" to "Active" with a line in the catalogue's mapping.
 - The store is a second file Tern writes; any further writer needs its own entry in the

@@ -73,6 +73,12 @@ test" became milestone 0.
   under the default CEC 1.4: no remote and no wake address; the ways out are `recording` or
   `TERN_CEC_VERSION=2.0`. A TV's Deck Control Stop stops playback. A TV may keep an old OSD name
   until the device is re-detected on the TV; the box answers "Tern".
+- **Decoded audio, choices to reverse if the user wants (2026-12-12):** dynamic range
+  compression off for decoded AC-3 and E-AC-3 (`TERN_AUDIO_DRC=1` restores it); the LFE
+  dropped in a downmix; the downmix scaled so it can't clip (5.1 to stereo is 7.7 dB
+  quieter). Not heard on the Pi yet: the channel order at 5.1 and 7.1. By the ranking, on
+  a sink with multichannel LPCM a TrueHD Atmos track that must be decoded (its bed only)
+  outranks an E-AC-3 Atmos track that could pass through with its objects.
 - **Seen in the second playback (2026-12-12), not changed:** about 13 "not packed" lines
   per start, seek or resume (harmless, noisy); one frame dropped about 0.65 s into every
   start; the output format during playback (`output_bpc`, RGB or YCbCr) and a periodic A/V

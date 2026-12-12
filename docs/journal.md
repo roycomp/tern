@@ -612,3 +612,38 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   `docs/logs/2026-12-12-settings-shell-dev.md` ("On the Pi after the update to 174cf23"),
   `docs/logs/2026-12-12-make-image-174cf23.log`.
 - **Commits:** "docs: image 174cf23 on the Pi".
+
+## 2026-12-12 — Playback gaps, step A: decoded audio and DTS
+
+- **Asked (the user):** the playback gaps: subtitles, codecs other than HEVC, DTS audio,
+  and a decoded-audio path for tracks the sound system can't take. Then a core and a UI
+  apart.
+- **Recipe (`reference-reader`):** `docs/logs/2026-12-12-playback-gaps-recipe.md`. The Pi 5
+  decodes only HEVC in hardware; the other codecs run on the CPU with decoders the image
+  already has, and the planes take their 8- and 10-bit output as is. Every audio decoder
+  and libswresample are built. Subtitles go on a third plane; bitmap formats need no text
+  renderer, text needs one (libass would add six packages). Order: audio, video,
+  subtitles.
+- **Step A, decoded audio (media-dev):** a stream that can't or may not be passed through
+  is decoded by FFmpeg and sent as S32 LPCM on the same `hdmi:` device. The channel
+  layout is planned from the sink's speaker allocation before the open, the channel order
+  is read back from ALSA and followed, and a sink with fewer channels gets an ITU-R
+  BS.775 downmix (centre and surrounds at -3 dB, LFE dropped, scaled so nothing clips);
+  no ELD (a TV in standby) gives stereo, not silence. Dynamic range compression is off.
+- **The stream choice** inside a language: lossless passed through; lossless decoded to
+  more than two channels; lossy passed through; any other decoded track. So DTS-HD MA
+  decoded beats AC-3 passed through, except on a stereo-only sink.
+- **DTS:** a DTS-HD track goes out as its DTS core on a sink that takes DTS but not
+  DTS-HD, and when its core is at 44.1 or 32 kHz; DTS Express is only ever decoded. The
+  three faults the recipe found are fixed with tests.
+- **Settings:** the passthrough switches now mean "pass through" or "decode".
+- **Decided by Claude, for the user to reverse:** compression off, the LFE dropped in a
+  downmix, the downmix scaled against clipping (5.1 to stereo is 7.7 dB quieter).
+- **To check on the Pi:** the channel order at 5.1 and 7.1 (centre against LFE above
+  all), the stereo downmix, sound with the TV in standby, the CPU load of decoding
+  TrueHD. The host has no FFmpeg, so no test decodes real frames.
+- **Logs:** `docs/logs/2026-12-12-gaps-a-decoded-audio.md`,
+  `docs/logs/2026-12-12-review-gaps-a.md`.
+- **Commits:** "tern-shell: decode audio the sink can't take, send it as PCM", "docs:
+  playback gaps, step A".
+
