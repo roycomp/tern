@@ -5,7 +5,9 @@ here.
 
 ## Replacing Kodi entirely
 
-From the 2026-12-11 study (journal, same date). Nothing is decided or built.
+**Decided 2026-12-12 for this branch: Kodi is replaced (ADR-0008).** What follows is the
+2026-12-11 study's weighing, kept as the list of what the decision takes on; its "cheap
+test" became milestone 0.
 
 - **For:** Tern's own frame loop, threads and image handling; nothing of Kodi's to follow or
   work around; a smaller image.

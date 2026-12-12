@@ -60,3 +60,26 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   has 31 tables and 7 views, not the 43 one log gives; FFmpeg's TrueHD packer is untested,
   not known to fail).
 - **Commits:** "docs: pros and cons of replacing Kodi entirely".
+
+## 2026-12-12 — No Kodi: the decision, the language, the team
+
+- **Asked:** on this branch, remove Kodi completely and write its replacement from scratch
+  on LibreELEC; consider the language; start with a playback test (4K HDR HEVC in hardware,
+  HDR and refresh-rate switching, lossless passthrough up to TrueHD Atmos, CEC on HDMI0, a
+  barebones UI); rebuild the subagent team for it.
+- **Decided (ADR-0008):** one program, `tern-shell`, in Rust, in
+  `packages/tern/tern-shell/`; LibreELEC's FFmpeg, KMS through libdrm, ALSA, the kernel's
+  CEC API and evdev underneath; Kodi's source as a reference only; milestone 0 and its six
+  acceptance points. Rust because the compiler catches the data races and lifetime mistakes
+  that C and C++ leave to testing on the Pi, and LibreELEC already has the toolchain.
+  LibreELEC's own Kodi package files stay in the tree, unbuilt, for conflict-free syncing.
+- **The team (`.claude/agents/`):** new `media-dev` and `shell-dev` (Opus `xhigh`), `os-dev`
+  and `reference-reader` (Opus `high`); re-targeted `tern-reviewer` (Fable `high`; now
+  blocks Kodi code and reviews Rust), `package-builder` and `image-inspector` (Sonnet
+  `high`), `pi-inspector` (Opus `high`); `upstream-sync` renamed `libreelec-sync` (Opus
+  `xhigh`); `kodi-settings`, `kodi-skin-dev` and `addon-packager` removed. `media-dev` owns
+  the video plane, modes and HDR, `shell-dev` the UI plane; changes to the shared commit path
+  go through the main session.
+- **Also:** `CLAUDE.md` states the branch's rules ("No Kodi").
+- **Logs:** `docs/logs/2026-12-12-team-reconfigure.md`.
+- **Commits:** "claude: a team and a decision for Tern without Kodi".
