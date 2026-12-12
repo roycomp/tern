@@ -83,3 +83,47 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Also:** `CLAUDE.md` states the branch's rules ("No Kodi").
 - **Logs:** `docs/logs/2026-12-12-team-reconfigure.md`.
 - **Commits:** "claude: a team and a decision for Tern without Kodi".
+
+## 2026-12-12 — Kodi out of the image; the `tern-shell` package; the playback recipe
+
+- **Kodi out:** `distributions/Tern/options` has `MEDIACENTER="no"` and no skin, joystick or
+  settings add-on; the skin, `tern-kodi-config`, the LibreELEC-settings patches, the desktop
+  Kodi tools and the skin's generators are deleted; `packages/mediacenter/kodi/package.mk` is
+  LibreELEC's text again. Kept of Tern's edits to LibreELEC files: the build defaults, the
+  hostname, the update guard, the 5 s resize reboot, no dvb-firmware.
+- **`packages/tern/tern-shell/`:** the recipe, the units and `sources/`, a Cargo workspace
+  (one crate, a stub that logs its version and waits for SIGTERM; `libc` its one
+  dependency). Built by LibreELEC's Rust toolchain; crates come from crates.io with
+  `--locked`, as LibreELEC's other Rust packages do. Depends on `ffmpeg`, `libdrm`,
+  `alsa-lib`, `v4l-utils`, `nss-mdns`; FFmpeg's Pi decoder needs only the RPi5 options.
+- **Boot:** `tern.target` is the default target; `tern-shell.service` runs as root after the
+  devices are ready and restarts on failure. With the stub the TV keeps the splash.
+- **SSH:** a start-up unit turns it on where it was never set either way, so a fresh card is
+  reachable (root, the public password); an updated box keeps its own setting.
+- **Test media:** the build option `TERN_MEDIA_MOUNT` (private, in the gitignored options,
+  never printed) becomes a read-only mount at `/storage/network`. The program looks there,
+  in `/storage/videos` and in `/var/media` (USB drives).
+- **`tern-sleep`:** ordered around `tern-shell.service`, notices to the journal; it works
+  once `tern-shell` claims a CEC address on HDMI0. Its 180 tests pass.
+- **Builds:** `tern-shell` and `tern-sleep` build for the Pi (the Rust toolchain took 55
+  minutes once). No image yet. shellcheck isn't installed here; scripts were checked by hand.
+- **Before the first update of the Tern box:** `/storage/.restore/` must be empty and no
+  `/storage/.cache/reset_*` may exist, or the boot picks a target the settings add-on used
+  to provide and stops with no SSH.
+- **The playback recipe** (`docs/logs/2026-12-12-m0-playback-recipe.md`): what the Pi 5 needs
+  for each milestone-0 point, read from the kernel, FFmpeg and Kodi. Its risks, in order:
+  HDR infoframes change only on a modeset; flushing the Pi's decoder on a seek may not work;
+  FFmpeg's TrueHD packer has one known defect on large gaps; A/V drift with a matched mode is
+  unmeasured and the audio device must be reopened around a mode switch; about 220 MB of
+  decoder buffers at 4K 10-bit. No `config.txt` change is needed for 4K60 on the Pi 5.
+- **Contract for the two developer agents:** `docs/tern-shell/architecture.md` (crates,
+  owners, the player, status, UI surface and input interfaces).
+- **Decided next (ADR-0009):** LibreELEC becomes a pinned base, fetched at build time; its
+  tree leaves this branch. Tern doesn't rebuild what LibreELEC does.
+- **Logs:** `docs/logs/2026-12-12-os-no-kodi.md`, `-m0-playback-recipe.md`.
+- **Review:** nothing blocking. Left for the change that follows (the move to a pinned
+  LibreELEC): ship the restore and reset targets the settings add-on provided, or the boot
+  can stop; `tern-shell` must not wait for the network; a start limit that trips; a route
+  for `cargo fmt` and `clippy`; vendored crates or a recorded choice to fetch; a first test.
+- **Commits:** "tern: Kodi out of the image, tern-shell in", "docs: the tern-shell
+  architecture and LibreELEC as a pinned base".

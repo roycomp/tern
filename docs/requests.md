@@ -25,3 +25,13 @@ was interpreted.
   port (only that port is needed). A barebones UI, just to test these.
 - Reconfigure the subagents for the new aim: rename, re-target, add or remove, for an
   efficient and effective team.
+
+## 2026-12-12 — Tern's own repository, or its own OS?
+
+- Does Tern need to change LibreELEC itself, or can the repository hold only Tern's files
+  and pull a set LibreELEC commit at build time, taking new LibreELEC releases now and then?
+  Or is there a point in doing what LibreELEC does inside the project, for an OS that is
+  Tern's from top to bottom?
+- Either way: prune everything this branch doesn't need, and start on the best course. If
+  that is to drop LibreELEC too, rebuild the subagent team again; if LibreELEC stays, keep
+  the team.

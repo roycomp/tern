@@ -38,9 +38,9 @@ in Rust. Read first:
 - **Keyboards:** evdev on `/dev/input/event*`, keyboards picked by their capabilities, hotplug
   handled, the kernel's repeat events used, devices not grabbed.
 - **CEC on HDMI0:** the kernel's CEC API on the `/dev/cec*` whose adapter belongs to HDMI0
-  (find it from `CEC_ADAP_G_CAPS`, not by number). Claim a playback device's logical address
+  (find it from `CEC_ADAP_G_CAPS`, not by number). Claim a recording device's logical address (as the box did before, so key forwarding and the wake settings stay as tested; `docs/tern-shell/architecture.md`)
   with an OSD name, follow the physical address through `CEC_DQEVENT`, take remote keys from
-  `USER_CONTROL_PRESSED` and `RELEASED`, and answer what a TV asks of a playback device. The
+  `USER_CONTROL_PRESSED` and `RELEASED`, and answer what a TV asks of such a device. The
   kernel's framework answers some core messages itself: check which in
   `Documentation/userspace-api/media/cec/` of the kernel in the build tree.
 - **Power:** logind over D-Bus (`org.freedesktop.login1`): suspend, power off, reboot; a delay

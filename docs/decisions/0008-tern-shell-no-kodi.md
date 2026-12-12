@@ -28,8 +28,8 @@ each part is on the Pi 5; this ADR sets how Tern takes that on.
   LibreELEC's build system. No separate repository.
 - The image has no Kodi: `MEDIACENTER="no"`, and Tern's Kodi pieces (skin, settings overlay,
   LibreELEC-settings patches, desktop Kodi tools) are removed from this branch. LibreELEC's
-  own Kodi package files stay in the tree, untouched and unbuilt, so syncing with LibreELEC
-  stays free of conflicts.
+  own Kodi package files stayed in the tree at first, untouched and unbuilt; ADR-0009
+  replaces that: LibreELEC's whole tree leaves the branch.
 
 ### Language: Rust
 

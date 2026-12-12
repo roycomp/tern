@@ -24,6 +24,7 @@ decided and what was done. Read it before starting work, and keep it current.
 | `private.md` | **Not in git** (`docs/.gitignore`): details of the user's own setup that help development, such as how to reach their Pi. Exists only on the user's machine |
 | [libreelec/overview.md](libreelec/overview.md) | How the LibreELEC build system works and where Tern ties in |
 | [workflows/](workflows/) | How-tos: [building, flashing and updating](workflows/build.md), [working on Kodi and syncing with upstream](workflows/kodi.md), [working on the UI](workflows/ui.md) |
+| [tern-shell/architecture.md](tern-shell/architecture.md) | Tern's own program: crates, owners and the contracts between them (this branch) |
 | [ui/design.md](ui/design.md) | The design of Tern's own UI (skin.tern): look, pages, windows, assets |
 
 ## Repositories
@@ -84,7 +85,9 @@ or FFmpeg solved something, the main session asks `reference-reader` and passes 
 ## Status
 
 - **This branch (`study/replacing-kodi`), since 2026-12-12: no Kodi.** Tern's own program
-  `tern-shell` (Rust) replaces it on LibreELEC ([ADR-0008](decisions/0008-tern-shell-no-kodi.md)).
+  `tern-shell` (Rust) replaces it on LibreELEC ([ADR-0008](decisions/0008-tern-shell-no-kodi.md)),
+  and LibreELEC becomes a pinned base outside this repository
+  ([ADR-0009](decisions/0009-libreelec-as-a-pinned-base.md), the move still to do).
   In progress: milestone 0, the playback test (4K HDR HEVC in hardware, HDR and refresh-rate
   switching, Dolby passthrough up to TrueHD Atmos, CEC on HDMI0, a barebones UI). The entries
   below are the Kodi-based work, which continues only on `master`.

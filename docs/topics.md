@@ -9,5 +9,6 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | **Glass & performance** | | | |
 | Replacing Kodi entirely; what LibreELEC and Kodi each do | `journal.md:5` 2026-12-11 — Pros and cons of replacing Kodi entirely | [considerations: Replacing Kodi entirely](considerations.md#replacing-kodi-entirely)<br>[overview.md](libreelec/overview.md) | `docs/logs/2026-12-11-kodi-replacement-libreelec-anatomy.md`<br>`docs/logs/2026-12-11-kodi-replacement-kodi-duties.md`<br>`docs/logs/2026-12-11-kodi-replacement-other-stacks.md` |
 | No Kodi: `tern-shell`, Rust, milestone 0 | `journal.md:64` 2026-12-12 — No Kodi: the decision, the language, the team | [ADR-0008](decisions/0008-tern-shell-no-kodi.md)<br>[CLAUDE.md](../CLAUDE.md) | `docs/logs/2026-12-12-team-reconfigure.md` |
+| `tern-shell` package, boot, SSH default, test media; playback recipe; pinned LibreELEC | `journal.md:87` 2026-12-12 — Kodi out of the image; the `tern-shell` package; the playback recipe | [ADR-0009](decisions/0009-libreelec-as-a-pinned-base.md)<br>[architecture.md](tern-shell/architecture.md)<br>[build.md](workflows/build.md) | `docs/logs/2026-12-12-os-no-kodi.md`<br>`docs/logs/2026-12-12-m0-playback-recipe.md` |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
