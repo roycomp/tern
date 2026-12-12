@@ -39,8 +39,8 @@ defaults there, and Tern's generated options refuse it.
   `.libreelec/options` at the repository root, never in git or the knowledge base. The build
   reads it in place (see [Options](#options)). An image built with one contains it, so it is
   for its owner only. A change takes effect at the next `make image`.
-  - `TERN_MEDIA_MOUNT="nfs://host/export/path"` or `"smb://host/share/path"`: the test media
-    share (see [Test media](#test-media-milestone-0)).
+  - `TERN_MEDIA_MOUNT="nfs://host/export/path smb://host/share/path …"`: the test media
+    shares, one or more, separated by spaces (see [Test media](#test-media-milestone-0)).
   - `TERN_MDBLIST_KEY` (MDBList ratings) belongs to `master`'s Kodi and has no effect here.
 - Output in `target/`, named `Tern-RPi5.aarch64-<version>`:
   - `….img.gz` (+ `.sha256`): the **SD card image**, for a fresh install.
@@ -333,15 +333,37 @@ Nothing is set up on the Pi by hand. `tern-shell` looks in three places:
 |---|---|---|
 | `/storage/videos` | files on the SD card | `scp`, or the Samba share `Videos` |
 | `/var/media/<label>` (also `/media`) | USB drives | udevil mounts each one as it is plugged in |
-| `/storage/network` | one network share | `TERN_MEDIA_MOUNT` at build time |
+| `/storage/network/<name>` | network shares, one folder each | `TERN_MEDIA_MOUNT` at build time |
 
-- `TERN_MEDIA_MOUNT` in `.libreelec/options`: `nfs://host/export/path` or
-  `smb://host/share/path`, letters, digits and `. _ - /` only (no spaces, commas, ports or
-  credentials; anything else stops the build). `make image` then generates
-  `storage-network.automount` (wanted by `tern.target`) and `storage-network.mount` (started
-  only by it). Unset, nothing is generated and `/storage/network` doesn't exist (the program
-  shows the error). The build never prints the value. Mount the export's root to see all
-  its folders.
+- `TERN_MEDIA_MOUNT` in `.libreelec/options`: one or more URLs separated by spaces, each
+  `nfs://host/export/path` or `smb://host/share/path`, letters, digits and `. _ - /` only
+  (no commas, ports or credentials; the host starts with a letter or digit). Each share is
+  mounted at `/storage/network/<name>`, `<name>` being the URL's last path component; one
+  share works the same way as several. A name must not start with `.` or `-` (so no `.` or
+  `..`, and no trailing `/`), two URLs must not end in the same name, and the unit name must
+  fit systemd's 255 characters. Anything else, in any URL, stops the build and no share is
+  generated. The build never prints the value.
+- **The layout:** `/storage/network` is always a local directory on the data partition
+  (`tmpfiles.d/tern-shell.conf`; empty with no share), holding one automount point per share.
+  The program shows it as "Network share", one folder per share. For example
+  `TERN_MEDIA_MOUNT="nfs://nas.example/srv/films smb://files.example/media/box-sets"`:
+
+  | Folder | Units (`systemd-escape --path` of the folder) | `What=` |
+  |---|---|---|
+  | `/storage/network/films` | `storage-network-films.automount`, `.mount` | `nas.example:/srv/films` |
+  | `/storage/network/box-sets` | `storage-network-box\x2dsets.automount`, `.mount` | `//files.example/media/box-sets` |
+
+  Each `.automount` is wanted by `tern.target`; each `.mount` is started only by its
+  automount. A `-` in a name is `\x2d` in the unit's file name, as systemd requires (quote it
+  in a shell: `systemctl status 'storage-network-box\x2dsets.mount'`).
+- **An NFS server's sub-exports:** an NFSv3 client doesn't cross from one export into
+  another below it: those folders show empty. Name each export as its own URL. `mount.nfs`
+  tries NFSv4 first and falls back to v3 when the server has no such v4 path ("No such file
+  or directory"), one round trip more; the version is not pinned. When the v3 attempt then
+  fails too, `mount.nfs` reports v4's error, so "No such file or directory" in the journal
+  may be v3's failure in disguise.
+- A share taken out of the list leaves its empty folder in `/storage/network` (a local
+  directory, no longer a mount point) until it is removed by hand (`rmdir`).
 - **Tern never writes to a network share** (`CLAUDE.md`). The options are fixed in
   `package.mk`, with no build option, variable or setting that changes them, and the recipe
   stops the build if they ever lack `ro` or hold `rw`:
@@ -372,22 +394,24 @@ Nothing is set up on the Pi by hand. `tern-shell` looks in three places:
 
   | Case | What the program sees |
   |---|---|
-  | not mounted yet (down at boot, or unmounted after 10 minutes unused) | opening `/storage/network` triggers the mount; it fails at once if the host refuses or is unreachable, after at most 10 s (`TimeoutSec`) if it is silent: `ENODEV` ("No such device") |
+  | not mounted yet (down at boot, or unmounted after 10 minutes unused) | opening `/storage/network/<name>` triggers that share's mount (listing `/storage/network` doesn't); it fails at once if the host refuses or is unreachable, after at most 10 s (`TimeoutSec`) if it is silent: `ENODEV` ("No such device") |
   | mounted, server gone | each call that needs the server fails with `EIO` after 10 s (NFSv3, and NFSv4 once the TCP connection drops; CIFS after about 7 s, then up to 10 s more per call while it reconnects) |
   | mounted, NFSv4, host up but its NFS server hung | no timeout: the kernel waits on a live NFSv4 connection; the program's own 10 s listing deadline answers |
 
   A healthy server that is slow (a NAS spinning its disks up) can fail the first access; the
   next one works.
-- No `ReadOnlyPaths=/storage/network` in `tern-shell.service`: setting up the unit's
-  namespace opens that path, which triggers the automount, so a share that is down would
-  hold up and then fail the program's start; and a share mounted after the start would not
-  be covered. The `ro` mount is the guarantee.
+- No `ReadOnlyPaths=` for the shares in `tern-shell.service`: setting up the unit's
+  namespace opens each path it is given, which triggers an automount, so a share that is
+  down would hold up and then fail the program's start; and a share mounted after the start
+  comes in with its own mount's flags, so it would not be covered. The `ro` mount is the
+  guarantee.
 - USB drives (`/var/media`) stay as udevil mounts them: writable, `nosuid,noexec,nodev,
   noatime`. They are not network shares.
 - Test the generator with made-up hosts: `packages/tern/tern-shell/tests/test-media-mount.sh`
-  (needs `libreelec/`; runs `systemd-analyze verify` on the units).
-- On the Pi: `systemctl status storage-network.automount storage-network.mount`,
-  `grep /storage/network /proc/mounts` (shows the options in effect).
+  (needs `libreelec/`; checks the unit names against `systemd-escape` and runs
+  `systemd-analyze verify` on the units, when the host has them).
+- On the Pi: `systemctl list-units 'storage-network*'`, `grep /storage/network /proc/mounts`
+  (shows the options and the NFS version in effect).
 - The kernel has the NFS (v3, v4.x) and CIFS clients built in; `mount.nfs` (nfs-utils) and
   `mount.cifs` are in the image (`NFS_SUPPORT`, `SAMBA_SUPPORT`); systemd calls util-linux's
   `mount`, which runs them.
