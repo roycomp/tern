@@ -100,6 +100,9 @@ translated line by line. Name in the log what you learned from where (`file:line
   `docs/private.md`. No addresses, regions, account names or other personal details in code,
   defaults, tests, comments or logs; defaults carry no one's setup.
 - Stop what you start: no test binary or build left running.
+- Tern never writes to a network share: open media and list folders only through
+  `tern_core::readonly`; `tern-core/tests/no_writes.rs` fails the tests on any other
+  file-system write (docs/tern-shell/architecture.md, "Read-only media").
 
 ## Report back
 

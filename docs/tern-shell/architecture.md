@@ -19,7 +19,9 @@ A Cargo workspace in `packages/tern/tern-shell/` (exact path and build route:
 
 `tern-core` modules: `mode` (choosing a display mode for a frame rate), `hdr` (metadata
 blobs), `sync` (frame scheduling against a clock trait), `iec61937` (framing checks, ELD
-parsing), `status` (below) are `media-dev`'s; `key` and `event` (below) are `shell-dev`'s.
+parsing), `status` (below) are `media-dev`'s; `key` and `event` (below) are `shell-dev`'s;
+`readonly` (the only way to open media or list a media folder: "Read-only media" below) is
+shared.
 A crate may depend on `tern-core` and on nothing of the other owner's, except that the
 binary depends on all.
 
@@ -234,6 +236,35 @@ the default kept. `tern-shell --probe` and `--play` log them all.
 | `TERN_IDLE_VBLANK` | `sequence` | `recommit` re-commits the frame instead of `CRTC_QUEUE_SEQUENCE` |
 | `TERN_FFMPEG_LOG` | `warning` | FFmpeg's log level |
 | `TERN_TRACE_FRAMES` | `0` | `1` logs every frame and commit |
+
+## Read-only media
+
+Tern never writes to a network share (CLAUDE.md, "Working rules"). The OS mounts shares
+read-only; the program, too, opens media and folders for reading only, so it would not write
+even to a share mounted read-write. State that belongs to a file (resume points, watched
+marks, artwork, subtitles) is kept on the box, never next to the media.
+
+- `tern_core::readonly` is the one way to touch media: `MediaFile::open` (`O_RDONLY |
+  O_CLOEXEC | O_NOCTTY | O_NONBLOCK`, regular files only; no `Write`; no `O_NOATIME`, which
+  fails with `EPERM` on files the process doesn't own), `read_dir`, `metadata` and
+  `is_mount_point`. `tern-ui`'s `list_dir` and `tern-media`'s `ff::Input::open` use it.
+- FFmpeg opens nothing by path. The demuxer reads the `MediaFile`'s descriptor through its
+  `fd` protocol (a dup sharing the read-only open file description), as custom I/O, so
+  `avformat_open_input` opens no file (the path is passed only as the name to probe by);
+  the protocol whitelist is `fd`, and the context's `io_open` refuses every other open a
+  demuxer asks for (HLS/DASH segments, MOV external references, image sequences, a crafted
+  playlist's URLs): csrc/ffshim.c, `tern_ff_open_input_fd`. The `spdif` muxer writes to
+  memory through a write callback and refuses `io_open` too.
+- The network share's folder (`/storage/network`) lists as "Not available (the share isn't
+  mounted)" when nothing is mounted there (same device as its parent) or listing it fails
+  (an automount that failed), "Not set up" when it doesn't exist; within the lister's 10 s
+  deadline either way.
+- The guard: `crates/tern-core/tests/no_writes.rs` scans the program's sources (comments,
+  strings and test code left out) for file-system writes and fails `cargo test` on any not
+  on its allow-list, exactly: the DRM, evdev and CEC device nodes (read-write by necessity),
+  the read-only opener, the examples' PNG writer (`tern-ui` `snapshot::write_png`) and the
+  shim's two FFmpeg I/O contexts. A new writer that can't reach a share goes on the list
+  with its reason; its limits are in the file's top comment.
 
 ## Rules
 

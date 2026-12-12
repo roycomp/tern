@@ -11,12 +11,14 @@
 
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::fmt;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
 use std::sync::OnceLock;
 
 use tern_core::hdr::{ContentLight, MasteringDisplay, Rational};
+use tern_core::readonly::MediaFile;
 
 #[repr(C)]
 struct AVFormatContext {
@@ -236,6 +238,14 @@ unsafe extern "C" {
     fn tern_ff_hevc_drm_hwaccel() -> c_int;
     fn tern_ff_avio_writer(opaque: *mut c_void, write: WriteFn, size: c_int) -> *mut AVIOContext;
     fn tern_ff_avio_free(pb: *mut *mut AVIOContext);
+    fn tern_ff_fmt_refuse_io(s: *mut AVFormatContext);
+    fn tern_ff_open_input_fd(
+        ps: *mut *mut AVFormatContext,
+        ppb: *mut *mut AVIOContext,
+        fd: c_int,
+        name: *const c_char,
+    ) -> c_int;
+    fn tern_ff_avio_close(pb: *mut *mut AVIOContext);
     fn tern_ff_spdif_stream(oc: *mut AVFormatContext, par: *const AVCodecParameters) -> c_int;
 
     // FFmpeg's API
@@ -243,12 +253,6 @@ unsafe extern "C" {
     fn av_strerror(errnum: c_int, buf: *mut c_char, size: usize) -> c_int;
     fn av_get_pix_fmt_name(fmt: c_int) -> *const c_char;
     fn avcodec_get_name(id: c_int) -> *const c_char;
-    fn avformat_open_input(
-        ps: *mut *mut AVFormatContext,
-        url: *const c_char,
-        fmt: *const c_void,
-        options: *mut *mut AVDictionary,
-    ) -> c_int;
     fn avformat_find_stream_info(
         ic: *mut AVFormatContext,
         options: *mut *mut AVDictionary,
@@ -508,9 +512,12 @@ impl Drop for Params {
     }
 }
 
-/// An open input file.
+/// An open input file. FFmpeg reads it through a read-only descriptor and opens nothing
+/// itself (csrc/ffshim.c, `tern_ff_open_input_fd`).
 pub struct Input {
     ctx: *mut AVFormatContext,
+    /// The custom I/O on the descriptor, closed after `ctx`.
+    pb: *mut AVIOContext,
 }
 
 // SAFETY: a format context is not tied to a thread; `Input` is used by one thread at a time
@@ -518,16 +525,26 @@ pub struct Input {
 unsafe impl Send for Input {}
 
 impl Input {
+    /// Opens `path` read-only ([`MediaFile`], the program's only way to open media) and the
+    /// demuxer on its descriptor; the path itself goes to FFmpeg only as a name to probe by.
     pub fn open(path: &Path) -> Result<Input, FfError> {
         let c = CString::new(path.as_os_str().as_bytes())
             .map_err(|_| err("the path has a NUL byte", -22))?;
-        let mut ctx = ptr::null_mut();
-        // SAFETY: `ctx` is a null pointer to fill; the path is NUL-terminated; on failure
-        // FFmpeg frees what it allocated and leaves `ctx` null.
-        check("avformat_open_input", unsafe {
-            avformat_open_input(&mut ctx, c.as_ptr(), ptr::null(), ptr::null_mut())
+        let file = MediaFile::open(path).map_err(|e| {
+            err(
+                format!("open: {e}"),
+                -e.raw_os_error().filter(|&n| n > 0).unwrap_or(libc::EINVAL),
+            )
         })?;
-        let input = Input { ctx };
+        let (mut ctx, mut pb) = (ptr::null_mut(), ptr::null_mut());
+        // SAFETY: `ctx` and `pb` are null pointers to fill; the descriptor is open for the
+        // call (FFmpeg keeps a dup of it, not this one); the name is NUL-terminated. On
+        // failure the shim frees what it allocated and leaves both null.
+        check("avformat_open_input", unsafe {
+            tern_ff_open_input_fd(&mut ctx, &mut pb, file.as_raw_fd(), c.as_ptr())
+        })?;
+        drop(file);
+        let input = Input { ctx, pb };
         // SAFETY: `ctx` is open.
         check("avformat_find_stream_info", unsafe {
             avformat_find_stream_info(input.ctx, ptr::null_mut())
@@ -636,8 +653,12 @@ impl Input {
 
 impl Drop for Input {
     fn drop(&mut self) {
-        // SAFETY: opened by avformat_open_input; closes and nulls it once.
-        unsafe { avformat_close_input(&mut self.ctx) };
+        // SAFETY: opened by the shim; the context doesn't own `pb` (custom I/O), so it is
+        // closed first, then `pb` (and with it FFmpeg's dup of the descriptor). Each once.
+        unsafe {
+            avformat_close_input(&mut self.ctx);
+            tern_ff_avio_close(&mut self.pb);
+        }
     }
 }
 
@@ -931,8 +952,12 @@ impl Spdif {
         if s.pb.is_null() {
             return Err(err("avio_alloc_context", -12));
         }
-        // SAFETY: both are valid; the muxer writes through `pb` (which we free).
-        unsafe { tern_ff_fmt_set_pb(s.oc, s.pb) };
+        // SAFETY: both are valid; the muxer writes through `pb` (which we free), to memory
+        // only: it may open nothing (no file target).
+        unsafe {
+            tern_ff_fmt_set_pb(s.oc, s.pb);
+            tern_ff_fmt_refuse_io(s.oc);
+        }
         // SAFETY: adds one stream with a copy of `par`.
         check("spdif stream", unsafe {
             tern_ff_spdif_stream(s.oc, par.ptr)

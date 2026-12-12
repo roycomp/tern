@@ -427,6 +427,67 @@ int tern_ff_hevc_drm_hwaccel(void)
     }
 }
 
+// --- the demuxer's input: a read-only descriptor, never a path ---
+//
+// Tern never writes to a network share, and FFmpeg opens nothing by itself
+// (docs/tern-shell/architecture.md, "Read-only media"). The file is opened by
+// tern_core::readonly::MediaFile (O_RDONLY); FFmpeg's `fd` protocol reads a dup of that
+// descriptor (libavformat/file.c fd_open, F_DUPFD_CLOEXEC), which shares its read-only open
+// file description. The AVIOContext is the format context's custom I/O, so
+// avformat_open_input opens nothing (demux.c init_input) and probes with `name` (the path,
+// for its extension); `io_open` refuses every other open a demuxer asks for (HLS or DASH
+// segments, MOV external references, image sequences: all go through s->io_open).
+
+static int refuse_io_open(AVFormatContext *s, AVIOContext **pb, const char *url, int flags,
+                          AVDictionary **options)
+{
+    (void)pb;
+    (void)options;
+    av_log(s, AV_LOG_ERROR, "tern: not opening '%s' (flags %d): only the file itself is read\n", url,
+           flags);
+    return AVERROR(EPERM);
+}
+
+void tern_ff_fmt_refuse_io(AVFormatContext *s) { s->io_open = refuse_io_open; }
+
+// On success *ps is the open input and *ppb its I/O, which the caller closes after it; on
+// failure both stay NULL.
+int tern_ff_open_input_fd(AVFormatContext **ps, AVIOContext **ppb, int fd, const char *name)
+{
+    char num[16];
+    AVDictionary *o = NULL;
+    AVIOContext *pb = NULL;
+    *ps = NULL;
+    *ppb = NULL;
+    snprintf(num, sizeof num, "%d", fd);
+    av_dict_set(&o, "fd", num, 0);
+    av_dict_set(&o, "protocol_whitelist", "fd", 0);
+    int r = avio_open2(&pb, "fd:", AVIO_FLAG_READ, NULL, &o);
+    av_dict_free(&o);
+    if (r < 0)
+        return r;
+    AVFormatContext *s = avformat_alloc_context();
+    if (!s) {
+        avio_closep(&pb);
+        return AVERROR(ENOMEM);
+    }
+    s->pb = pb;
+    s->io_open = refuse_io_open;
+    av_dict_set(&o, "protocol_whitelist", "fd", 0);
+    r = avformat_open_input(&s, name, NULL, &o);
+    av_dict_free(&o);
+    if (r < 0) {
+        // avformat_open_input freed `s`; custom I/O is the caller's to close
+        avio_closep(&pb);
+        return r;
+    }
+    *ps = s;
+    *ppb = pb;
+    return 0;
+}
+
+void tern_ff_avio_close(AVIOContext **pb) { avio_closep(pb); }
+
 // --- the spdif muxer's output ---
 
 AVIOContext *tern_ff_avio_writer(void *opaque, int (*write)(void *, const uint8_t *, int), int size)

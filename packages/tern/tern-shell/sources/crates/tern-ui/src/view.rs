@@ -342,6 +342,19 @@ mod tests {
                 .as_deref(),
             Some("Not set up")
         );
+        // the share's folder with nothing mounted on it (or an automount that failed)
+        press(&mut app, &mut player, Key::Back, now);
+        let dir = press(&mut app, &mut player, Key::Select, now)
+            .pop()
+            .expect("listing");
+        assert_eq!(dir, std::path::Path::new("/storage/network"));
+        app.listed(&dir, Err(crate::media::SHARE_NOT_MOUNTED.into()));
+        assert_eq!(
+            files(View::build(&app, &player.status(), now))
+                .notice
+                .as_deref(),
+            Some("Not available (the share isn't mounted)")
+        );
     }
 
     #[test]

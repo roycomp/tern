@@ -16,6 +16,8 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use tern_core::readonly;
+
 /// A place to look for media.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Root {
@@ -26,7 +28,7 @@ pub struct Root {
 /// The network share (`TERN_MEDIA_MOUNT`), the SD card's videos, and USB drives.
 pub fn default_roots() -> Vec<Root> {
     [
-        ("Network share", "/storage/network"),
+        ("Network share", NETWORK_SHARE),
         ("Videos", "/storage/videos"),
         ("USB drives", "/var/media"),
     ]
@@ -124,15 +126,49 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 /// view says "Not set up".
 pub const NO_SUCH_FOLDER: &str = "the folder doesn't exist";
 
-/// Lists `dir` from the file system: symbolic links followed (a link to a folder is a
-/// folder), entries that can't be read skipped. The kind comes with the directory entry
-/// (`d_type`), so a share is asked once per folder, not once per file; only links and
-/// entries without a kind cost a `stat`.
+/// The network share's folder: the OS mounts `TERN_MEDIA_MOUNT` there, read-only.
+pub const NETWORK_SHARE: &str = "/storage/network";
+
+/// Why the share's folder isn't listed when nothing is mounted on it: the folder is then an
+/// empty local one, and "No folders or videos here" would hide the failure. An automount
+/// that fails ends here too (its `read_dir` error is not shown raw), as does a folder below
+/// the share's that answers `ENODEV` (the automount failed after an idle unmount).
+pub const SHARE_NOT_MOUNTED: &str = "not available (the share isn't mounted)";
+
+/// Lists `dir` with [`list_place`]; [`NETWORK_SHARE`] is a share's root.
 pub fn list_dir(dir: &Path) -> Listing {
-    let read = std::fs::read_dir(dir).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => NO_SUCH_FOLDER.to_string(),
-        _ => e.to_string(),
-    })?;
+    list_place(dir, dir == Path::new(NETWORK_SHARE))
+}
+
+/// Lists `dir` from the file system, read-only ([`tern_core::readonly`]): symbolic links
+/// followed (a link to a folder is a folder), entries that can't be read skipped. The kind
+/// comes with the directory entry (`d_type`), so a share is asked once per folder, not once
+/// per file; only links and entries without a kind cost a `stat`.
+///
+/// `share_root`: `dir` is where a share is mounted. Missing, it is [`NO_SUCH_FOLDER`] (no
+/// share set up; `stat` doesn't trigger an automount); not listable or not a mount point
+/// once listed (listing triggers an automount), it is [`SHARE_NOT_MOUNTED`].
+pub fn list_place(dir: &Path, share_root: bool) -> Listing {
+    if share_root
+        && let Err(e) = readonly::metadata(dir)
+        && e.kind() == std::io::ErrorKind::NotFound
+    {
+        return Err(NO_SUCH_FOLDER.to_string());
+    }
+    let read = match readonly::read_dir(dir) {
+        Ok(read) => read,
+        Err(_) if share_root => return Err(SHARE_NOT_MOUNTED.to_string()),
+        Err(e) if readonly::is_no_device(&e) && dir.starts_with(NETWORK_SHARE) => {
+            return Err(SHARE_NOT_MOUNTED.to_string());
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(NO_SUCH_FOLDER.to_string());
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    if share_root && !readonly::is_mount_point(dir).unwrap_or(false) {
+        return Err(SHARE_NOT_MOUNTED.to_string());
+    }
     let mut entries = Vec::new();
     for item in read.flatten() {
         let name = item.file_name().to_string_lossy().into_owned();
@@ -140,7 +176,7 @@ pub fn list_dir(dir: &Path) -> Listing {
             Ok(t) if t.is_dir() => true,
             Ok(t) if t.is_file() => false,
             // a link, or a kind the entry doesn't tell: follow it
-            _ => match std::fs::metadata(item.path()) {
+            _ => match readonly::metadata(&item.path()) {
                 Ok(meta) => meta.is_dir(),
                 Err(_) => continue,
             },
@@ -446,6 +482,90 @@ mod tests {
         assert_eq!(
             list_dir(Path::new("/nonexistent/tern")),
             Err(NO_SUCH_FOLDER.to_string())
+        );
+    }
+
+    /// The mode, size and mtime of every path under `dir` (and `dir`).
+    fn snapshot(dir: &Path) -> Vec<(PathBuf, u32, u64, std::time::SystemTime)> {
+        use std::os::unix::fs::MetadataExt;
+        let mut out = Vec::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(p) = todo.pop() {
+            let m = std::fs::symlink_metadata(&p).expect("stat");
+            if m.is_dir() {
+                for e in std::fs::read_dir(&p).expect("walk") {
+                    todo.push(e.expect("entry").path());
+                }
+            }
+            out.push((p, m.mode(), m.len(), m.modified().expect("mtime")));
+        }
+        out.sort();
+        out
+    }
+
+    fn chmod(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    }
+
+    #[test]
+    fn a_read_only_tree_is_listed_and_left_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("tern-ui-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Film")).expect("scratch");
+        std::fs::write(dir.join("Film/film.mkv"), b"x").expect("scratch");
+        std::fs::write(dir.join("e01.mkv"), b"y").expect("scratch");
+        for (p, mode) in [
+            (dir.join("Film/film.mkv"), 0o444),
+            (dir.join("e01.mkv"), 0o444),
+            (dir.join("Film"), 0o555),
+            (dir.clone(), 0o555),
+        ] {
+            chmod(&p, mode);
+        }
+        let before = snapshot(&dir);
+        let top = list_place(&dir, false);
+        // a file whose folder can't be written: listed, and opened as the player opens it
+        let inner = list_place(&dir.join("Film"), false);
+        let opened = readonly::MediaFile::open(&dir.join("Film/film.mkv")).map(|f| f.len());
+        let after = snapshot(&dir);
+        chmod(&dir, 0o755);
+        chmod(&dir.join("Film"), 0o755);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(top, Ok(vec![e("Film", true), e("e01.mkv", false)]));
+        assert_eq!(inner, Ok(vec![e("film.mkv", false)]));
+        assert_eq!(opened.ok().and_then(|l| l.ok()), Some(1));
+        assert_eq!(after, before, "the tree changed");
+    }
+
+    #[test]
+    fn a_share_root_that_is_not_mounted_is_not_available() {
+        let dir = std::env::temp_dir().join(format!("tern-ui-share-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        std::fs::write(dir.join("stray.mkv"), b"").expect("scratch");
+        // an empty (or stray) local folder where the share should be mounted
+        let unmounted = list_place(&dir, true);
+        // a folder that can't be listed, as an automount that failed: no raw OS error (as
+        // root the listing succeeds and the mount check answers the same)
+        chmod(&dir, 0o000);
+        let failed = list_place(&dir, true);
+        chmod(&dir, 0o755);
+        // the same folder as an ordinary place lists
+        let plain = list_place(&dir, false);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(unmounted, Err(SHARE_NOT_MOUNTED.to_string()));
+        assert_eq!(failed, Err(SHARE_NOT_MOUNTED.to_string()));
+        assert_eq!(plain, Ok(vec![e("stray.mkv", false)]));
+        // a share that isn't set up (no folder) stays "Not set up"; a mount point lists
+        assert_eq!(
+            list_place(&dir, true),
+            Err(NO_SUCH_FOLDER.to_string()),
+            "no folder"
+        );
+        assert!(
+            list_place(Path::new("/proc"), true).is_ok(),
+            "a mount point"
         );
     }
 

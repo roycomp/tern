@@ -106,6 +106,9 @@ it for a reason of its own. Name in the log what you learned from where (`file:l
   `docs/private.md`; nothing you write needs them. No addresses, share paths or other personal
   details in code, tests, comments or logs.
 - Stop what you start: no test binary, build or player left running.
+- Tern never writes to a network share: open media and list folders only through
+  `tern_core::readonly`; `tern-core/tests/no_writes.rs` fails the tests on any other
+  file-system write (docs/tern-shell/architecture.md, "Read-only media").
 
 ## Report back
 

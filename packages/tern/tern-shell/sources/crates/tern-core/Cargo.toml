@@ -7,3 +7,5 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# constants only (open flags); no unsafe code in this crate
+libc.workspace = true
