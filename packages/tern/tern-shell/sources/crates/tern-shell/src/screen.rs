@@ -14,6 +14,13 @@
 //!
 //! The main loop talks to it through a mailbox that keeps only the latest view (a newer one
 //! replaces one not drawn yet), so the loop never waits for a frame.
+//!
+//! Hot-plug (the TV coming on or going to standby, a new EDID): the main loop passes the
+//! kernel's events on; before the display is open they are a reason to try at once, after it
+//! the display probes its connector and follows the TV ([`Display::hotplug`]). When the TV
+//! no longer takes the mode a file plays in, the loop hears of it and stops the file. While
+//! the connector has no EDID and no file plays, the thread also looks for the TV every
+//! `TERN_EDID_RECHECK_MS` (a TV may wake without a hot-plug event).
 
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -21,7 +28,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use tern_core::status::PlayerControl;
-use tern_display::{Display, DisplayError, UiTransfer};
+use tern_display::{Display, DisplayError, DrmHotplug, Hotplug, UiTransfer};
 use tern_ui::draw::{Renderer, Shadow};
 use tern_ui::transfer::Transfer;
 use tern_ui::view::View;
@@ -75,6 +82,11 @@ pub struct ScreenReport {
     pub frames: u64,
     /// Times the UI plane was taken off (playback with the overlay hidden).
     pub hides: u64,
+    /// Hot-plugs the display probed for, and what the last one (or look) did.
+    pub hotplugs: u64,
+    /// Looks for the TV while the connector had no EDID.
+    pub rechecks: u64,
+    pub last_hotplug: Option<Hotplug>,
     /// Refused commits, failed draws.
     pub failures: u64,
     /// Rounds a frame waited for a free buffer.
@@ -84,18 +96,27 @@ pub struct ScreenReport {
     pub transfer: Option<Transfer>,
 }
 
+/// Hot-plug events kept for the thread at most; more add nothing (one probe sees it all).
+const HOTPLUGS_KEPT: usize = 8;
+
 #[derive(Default)]
 struct Mail {
     view: Option<View>,
     redraw: bool,
     retry: bool,
+    hotplug: Vec<DrmHotplug>,
     quit: bool,
     reports: Vec<SyncSender<ScreenReport>>,
 }
 
 impl Mail {
     fn is_empty(&self) -> bool {
-        self.view.is_none() && !self.redraw && !self.retry && !self.quit && self.reports.is_empty()
+        self.view.is_none()
+            && !self.redraw
+            && !self.retry
+            && self.hotplug.is_empty()
+            && !self.quit
+            && self.reports.is_empty()
     }
 }
 
@@ -175,6 +196,18 @@ impl Screen {
     /// Tries to open the display now, if it isn't open (the TV came on).
     pub fn retry_display(&self) {
         self.mailbox.put(|m| m.retry = true);
+    }
+
+    /// The kernel reported hot-plugs: the display follows the TV (or, not open yet, is
+    /// tried at once).
+    pub fn hotplug(&self, events: Vec<DrmHotplug>) {
+        self.mailbox.put(|m| {
+            for ev in events {
+                if m.hotplug.len() < HOTPLUGS_KEPT && !m.hotplug.contains(&ev) {
+                    m.hotplug.push(ev);
+                }
+            }
+        });
     }
 
     /// What the thread has done, once it has handled everything sent before; None when it
@@ -366,6 +399,90 @@ impl Painter {
     }
 }
 
+/// A hot-plug while the display is open: when it may concern the display's connector, the
+/// display probes it and follows the TV; a file whose mode the TV no longer takes is the
+/// main loop's to stop. The UI's buffers keep their size (`TERN_UI_SIZE`, scaled by the
+/// plane): a new mode refits the plane in the same modeset, so nothing is drawn again.
+fn follow_the_tv(
+    display: &Display,
+    events: &[DrmHotplug],
+    notes: &Notifier,
+    report: &mut ScreenReport,
+) {
+    let id = display.connector_id();
+    if !events.iter().any(|e| e.concerns(id)) {
+        log!(
+            "hot-plug on another connector ({}); the display's is {id}",
+            events
+                .iter()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+        return;
+    }
+    report.hotplugs += 1;
+    match display.hotplug() {
+        Ok(outcome) => {
+            if let Hotplug::PlayingModeGone { .. } = &outcome {
+                notes.send(Note::Display(outcome.clone()));
+            }
+            report.last_hotplug = Some(outcome);
+        }
+        // logged by the display; the next hot-plug tries again
+        Err(e) => log!("following the TV failed: {e}"),
+    }
+}
+
+/// Looking for the TV while the connector has no EDID ([`Display::edid_recheck`]): the TV
+/// may wake without a hot-plug event. One line when the looking starts, one (the display's)
+/// when it finds the TV; none per look.
+#[derive(Default)]
+struct Looking {
+    /// The next look, while looking.
+    next: Option<Instant>,
+    /// The last look's error, said once.
+    error: Option<String>,
+}
+
+impl Looking {
+    fn schedule(&mut self, display: &Display) {
+        match (display.edid_recheck(), self.next) {
+            (Some(every), None) => {
+                log!(
+                    "no EDID on the display's connector (the TV is off or in standby): looking for it every {:.1} s",
+                    every.as_secs_f64()
+                );
+                self.next = Some(Instant::now() + every);
+            }
+            (Some(_), Some(_)) => {}
+            (None, _) => self.next = None,
+        }
+    }
+
+    fn look(&mut self, display: &Display, notes: &Notifier, report: &mut ScreenReport) {
+        report.rechecks += 1;
+        match display.recheck() {
+            Ok(None) => self.error = None,
+            Ok(Some(outcome)) => {
+                self.error = None;
+                if let Hotplug::PlayingModeGone { .. } = &outcome {
+                    notes.send(Note::Display(outcome.clone()));
+                }
+                report.last_hotplug = Some(outcome);
+            }
+            Err(e) => {
+                let text = e.to_string();
+                if self.error.as_ref() != Some(&text) {
+                    log!("looking for the TV failed: {text}; looking on");
+                    self.error = Some(text);
+                }
+            }
+        }
+        self.next = display.edid_recheck().map(|every| Instant::now() + every);
+    }
+}
+
 fn retry_delay(cfg: &ScreenConfig, attempt: u32) -> Duration {
     let i = (attempt.max(1) - 1) as usize;
     cfg.retry
@@ -383,6 +500,9 @@ fn run(
     cfg: ScreenConfig,
 ) {
     let mut painter = Painter::new();
+    // reports asked for with a reason to try at once are answered after that attempt, so
+    // they count it
+    let mut waiting = Vec::new();
     let display = loop {
         painter.report.display_attempts += 1;
         let attempt = painter.report.display_attempts;
@@ -391,6 +511,7 @@ fn run(
         match open() {
             Ok(d) => break Arc::new(d),
             Err(e) => {
+                painter.answer(std::mem::take(&mut waiting));
                 let delay = retry_delay(&cfg, attempt);
                 log!(
                     "no display: {e}; next attempt in {:.1} s, or sooner when the TV comes on",
@@ -404,15 +525,21 @@ fn run(
                     }
                     let mut mail = mailbox.take(Some(left));
                     painter.absorb(&mut mail);
-                    painter.answer(std::mem::take(&mut mail.reports));
                     if mail.quit {
+                        painter.answer(std::mem::take(&mut mail.reports));
                         log!("stopping before the display opened");
                         return;
                     }
-                    if mail.retry && tried.elapsed() >= cfg.min_gap {
-                        log!("the TV may be there now: trying at once");
+                    let plugged = !mail.hotplug.is_empty();
+                    if (mail.retry || plugged) && tried.elapsed() >= cfg.min_gap {
+                        log!(
+                            "the TV may be there now{}: trying at once",
+                            if plugged { " (a hot-plug)" } else { "" }
+                        );
+                        waiting = std::mem::take(&mut mail.reports);
                         break;
                     }
+                    painter.answer(std::mem::take(&mut mail.reports));
                 }
             }
         }
@@ -434,17 +561,28 @@ fn run(
         display: display.clone(),
         player,
     });
+    let mut looking = Looking::default();
     loop {
         painter.present(&display);
-        let mut mail = mailbox.take(
-            painter
-                .again
-                .map(|t| t.saturating_duration_since(Instant::now())),
-        );
+        painter.answer(std::mem::take(&mut waiting));
+        looking.schedule(&display);
+        let now = Instant::now();
+        let wait = [painter.again, looking.next]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|t| t.saturating_duration_since(now));
+        let mut mail = mailbox.take(wait);
         painter.absorb(&mut mail);
         if mail.quit {
             painter.answer(std::mem::take(&mut mail.reports));
             break;
+        }
+        if !mail.hotplug.is_empty() {
+            follow_the_tv(&display, &mail.hotplug, &notes, &mut painter.report);
+        }
+        if looking.next.is_some_and(|t| Instant::now() >= t) {
+            looking.look(&display, &notes, &mut painter.report);
         }
         if !mail.reports.is_empty() {
             painter.present(&display);

@@ -18,6 +18,7 @@ use std::sync::Arc;
 use tern_core::mode::ModeTiming;
 use tern_core::settings::Settings;
 
+use crate::ddc::Ddc;
 use crate::device::*;
 use crate::display::DisplayError;
 use crate::formats::{self, FormatModifiers};
@@ -599,12 +600,18 @@ impl DrmDevice {
     }
 
     fn connector(&self, id: u32) -> Option<ConnectorInfo> {
-        // SAFETY: returns null or a connector freed by drmModeFreeConnector. This probes the
-        // connector (reads the EDID) as the kernel does for GETCONNECTOR.
+        self.read_connector(id).ok()
+    }
+
+    /// Reads connector `id`. This probes it (the kernel reads the EDID and lists the modes
+    /// again) when the fd is DRM master; otherwise the kernel answers what it last probed.
+    fn read_connector(&self, id: u32) -> io::Result<ConnectorInfo> {
+        // SAFETY: returns null (errno set) or a connector freed by drmModeFreeConnector.
         let c = Owned::new(
             unsafe { drmModeGetConnector(self.fd(), id) },
             drmModeFreeConnector,
-        )?;
+        )
+        .ok_or_else(io::Error::last_os_error)?;
         let c = c.get();
         // SAFETY: the arrays hold their counts of elements while `c` lives.
         let modes = unsafe { slice(c.modes, i64::from(c.count_modes)) };
@@ -623,7 +630,7 @@ impl DrmDevice {
             .flatten()
             .map(|(crtc, _)| crtc)
             .filter(|&c| c != 0);
-        Some(ConnectorInfo {
+        Ok(ConnectorInfo {
             id: c.connector_id,
             name: format!(
                 "{}-{}",
@@ -661,9 +668,72 @@ impl DrmDevice {
     }
 }
 
+/// The display's connector probe: a forced probe through the master's descriptor, and the
+/// DDC bus asked directly.
+struct DrmProbe {
+    dev: DrmDevice,
+    /// Looked up on first use: `None` inside when sysfs names no bus.
+    ddc: Option<Option<Ddc>>,
+    /// The bus couldn't be asked (said once).
+    ddc_failed: bool,
+}
+
+impl ConnectorProbe for DrmProbe {
+    fn probe_connector(&mut self, id: u32) -> io::Result<ConnectorInfo> {
+        self.dev.read_connector(id)
+    }
+
+    fn edid_answers(&mut self, name: &str) -> Option<bool> {
+        if self.ddc_failed {
+            return None;
+        }
+        if self.ddc.is_none() {
+            let card = self
+                .dev
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let found = Ddc::for_connector(&card, name);
+            if found.is_none() {
+                log!(
+                    "no DDC bus for {card}-{name} in sysfs: looking for the TV with the kernel's probe (a kernel log line each)"
+                );
+            }
+            self.ddc = Some(found);
+        }
+        let ddc = self.ddc.as_mut()?.as_mut()?;
+        match ddc.edid_answers() {
+            Ok(answers) => Some(answers),
+            Err(e) => {
+                log!(
+                    "can't ask the DDC bus {} ({e}): looking for the TV with the kernel's probe (a kernel log line each)",
+                    ddc.node().display()
+                );
+                self.ddc_failed = true;
+                None
+            }
+        }
+    }
+}
+
 impl Device for DrmDevice {
     fn name(&self) -> String {
         format!("{} ({})", self.path.display(), self.driver)
+    }
+
+    fn connector_probe(&self) -> Box<dyn ConnectorProbe> {
+        // the same open file: GETCONNECTOR from it is the master's (a forced probe); libdrm's
+        // calls are plain ioctls, safe beside the commits made on the other thread
+        Box::new(DrmProbe {
+            dev: DrmDevice {
+                file: self.file.clone(),
+                path: self.path.clone(),
+                driver: self.driver.clone(),
+            },
+            ddc: None,
+            ddc_failed: false,
+        })
     }
 
     fn topology(&mut self) -> io::Result<Topology> {

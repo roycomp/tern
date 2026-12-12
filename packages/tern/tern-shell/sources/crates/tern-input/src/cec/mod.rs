@@ -3,9 +3,10 @@
 
 //! The TV remote and the TV's state over CEC on HDMI0, through the kernel's CEC API (no
 //! libcec). `adapter` drives the device; `follower`, `keys` and `msg` are pure and tested
-//! with recorded message bytes.
+//! with recorded message bytes; `fake` is an adapter that behaves as the kernel's, for tests.
 
 pub mod adapter;
+pub mod fake;
 pub mod follower;
 pub mod keys;
 pub mod msg;

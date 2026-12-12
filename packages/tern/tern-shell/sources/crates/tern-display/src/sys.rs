@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! Binding module: the system calls the display needs (poll, the monotonic clock, fstat, mmap),
-//! behind safe functions. Built for every target; the libdrm bindings are in `drm`.
+//! Binding module: the system calls the display needs (poll, the monotonic clock, fstat, mmap,
+//! the kernel's uevent socket), behind safe functions. Built for every target; the libdrm
+//! bindings are in `drm`.
 
 use std::io;
-use std::os::fd::RawFd;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::ptr::NonNull;
 use std::time::Duration;
 
@@ -109,10 +110,161 @@ impl Drop for Mapping {
     }
 }
 
+/// A netlink socket on the kernel's uevents (`NETLINK_KOBJECT_UEVENT`), bound to the
+/// kernel's group (1: its own messages, as udev hears them before it adds its own), non-blocking
+/// and close-on-exec. Closed on drop.
+pub struct UeventSocket(OwnedFd);
+
+/// The kernel's uevent multicast group.
+const UEVENT_KERNEL_GROUP: u32 = 1;
+
+fn sockaddr_nl() -> libc::sockaddr_nl {
+    // SAFETY: sockaddr_nl is plain integers (family, padding, pid, groups), for which all
+    // zeroes is a valid value; it has a private padding field, so it can't be built by name.
+    unsafe { std::mem::zeroed() }
+}
+
+impl UeventSocket {
+    pub fn open() -> io::Result<UeventSocket> {
+        // SAFETY: socket(2) with constant arguments; the result is checked before use.
+        let fd = unsafe {
+            libc::socket(
+                libc::AF_NETLINK,
+                libc::SOCK_DGRAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+                libc::NETLINK_KOBJECT_UEVENT,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `fd` was just returned by socket(2) and nothing else owns it.
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let mut addr = sockaddr_nl();
+        addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+        addr.nl_groups = UEVENT_KERNEL_GROUP;
+        // SAFETY: `addr` is a valid sockaddr_nl, alive for the call, and the length is its
+        // size; bind only reads it.
+        let r = unsafe {
+            libc::bind(
+                fd.as_raw_fd(),
+                (&raw const addr).cast::<libc::sockaddr>(),
+                std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
+            )
+        };
+        if r != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(UeventSocket(fd))
+    }
+
+    /// One message from the kernel into `buf`: its length, or `None` when nothing waits.
+    /// Messages a process sent (a sender other than the kernel, port id 0) are read and
+    /// dropped. `ENOBUFS` (the socket's buffer overflowed: messages were lost) is returned
+    /// as the error it is.
+    pub fn recv(&self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+        loop {
+            let mut from = sockaddr_nl();
+            let mut len = std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t;
+            // SAFETY: `buf` is writable for `buf.len()` bytes and `from`/`len` are a
+            // sockaddr_nl and its size, all alive for the call; recvfrom writes no more.
+            let n = unsafe {
+                libc::recvfrom(
+                    self.0.as_raw_fd(),
+                    buf.as_mut_ptr().cast(),
+                    buf.len(),
+                    0,
+                    (&raw mut from).cast::<libc::sockaddr>(),
+                    &mut len,
+                )
+            };
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                match e.kind() {
+                    io::ErrorKind::WouldBlock => return Ok(None),
+                    io::ErrorKind::Interrupted => continue,
+                    _ => return Err(e),
+                }
+            }
+            if from.nl_pid != 0 {
+                continue;
+            }
+            return Ok(Some(n as usize));
+        }
+    }
+}
+
+impl AsFd for UeventSocket {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+// --- i2c-dev (linux/i2c.h, linux/i2c-dev.h): a read on a DDC bus ---
+
+/// `struct i2c_msg`.
+#[repr(C)]
+struct I2cMsg {
+    addr: u16,
+    flags: u16,
+    len: u16,
+    buf: *mut u8,
+}
+
+/// `struct i2c_rdwr_ioctl_data`.
+#[repr(C)]
+struct I2cRdwrData {
+    msgs: *mut I2cMsg,
+    nmsgs: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<I2cMsg>() == 16);
+const _: () = assert!(std::mem::offset_of!(I2cMsg, buf) == 8);
+const _: () = assert!(std::mem::size_of::<I2cRdwrData>() == 16);
+
+/// `I2C_RDWR` (`_IO`-style number, no size encoded).
+const I2C_RDWR: u32 = 0x0707;
+const I2C_M_RD: u16 = 0x0001;
+
+/// Reads `buf.len()` bytes from offset `offset` of the device at `addr` on the bus of `fd`
+/// (an i2c-dev node; read-only is enough): one combined transfer, the offset written and the
+/// bytes read after a repeated start, as the kernel reads an EDID (drm_edid.c,
+/// `drm_do_probe_ddc_edid`). An absent or silent device fails (`EREMOTEIO`, `ENXIO`,
+/// `ETIMEDOUT`, as the bus driver says).
+pub fn i2c_read_at(fd: BorrowedFd<'_>, addr: u16, offset: u8, buf: &mut [u8]) -> io::Result<()> {
+    let len = u16::try_from(buf.len()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let mut offset = offset;
+    let mut msgs = [
+        I2cMsg {
+            addr,
+            flags: 0,
+            len: 1,
+            buf: &raw mut offset,
+        },
+        I2cMsg {
+            addr,
+            flags: I2C_M_RD,
+            len,
+            buf: buf.as_mut_ptr(),
+        },
+    ];
+    let mut data = I2cRdwrData {
+        msgs: msgs.as_mut_ptr(),
+        nmsgs: msgs.len() as u32,
+    };
+    // SAFETY: `fd` is open for the borrow. `data` points at two `i2c_msg`s, laid out as the
+    // kernel's (asserted above), whose buffers are `offset` (1 byte, read by the kernel) and
+    // `buf` (`len` bytes, written by it); all of them live on this frame for the whole call,
+    // and i2c-dev copies them in and out before it returns, keeping no pointer.
+    let r = unsafe { libc::ioctl(fd.as_raw_fd(), I2C_RDWR as libc::Ioctl, &raw mut data) };
+    if r < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::fd::AsRawFd;
 
     #[test]
     fn clock_moves_forward() {
@@ -127,6 +279,34 @@ mod tests {
         assert!(inode(f.as_raw_fd()).unwrap() > 0);
         assert!(inode(-1).is_err());
         assert!(poll_readable(f.as_raw_fd(), Duration::from_millis(1)).unwrap());
+    }
+
+    #[test]
+    fn an_i2c_read_on_something_else_fails_cleanly() {
+        // not an i2c-dev node: the ioctl is refused, nothing is read
+        let null = std::fs::File::open("/dev/null").unwrap();
+        let mut buf = [0xaau8; 8];
+        let e = i2c_read_at(null.as_fd(), 0x50, 0, &mut buf).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::ENOTTY));
+        assert_eq!(buf, [0xaa; 8]);
+        let mut big = vec![0u8; 70_000];
+        assert_eq!(
+            i2c_read_at(null.as_fd(), 0x50, 0, &mut big)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn a_uevent_socket_opens_and_has_nothing_to_read_at_once() {
+        // the kernel's group is open to every user; on a quiet machine nothing waits, and a
+        // read doesn't block
+        let s = UeventSocket::open().unwrap();
+        let mut buf = [0u8; 8192];
+        let t0 = std::time::Instant::now();
+        while s.recv(&mut buf).unwrap().is_some() {}
+        assert!(t0.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

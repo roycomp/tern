@@ -6,12 +6,16 @@
 //!
 //! Binding modules (the only ones with `unsafe`): `sys` (system calls, every target) and `drm`
 //! (libdrm, built for the Pi only: `cfg(tern_hw)`, set by build.rs for aarch64 Linux).
+//! `uevent` hears the kernel's hot-plug events (its socket is in `sys`); `ddc` asks a sink's
+//! EDID on the DDC bus without the kernel's probe (its i2c-dev read is in `sys`).
 
+pub mod ddc;
 mod device;
 mod display;
 pub mod fake;
 pub mod formats;
 pub mod sys;
+pub mod uevent;
 
 #[cfg(tern_hw)]
 mod drm;
@@ -20,14 +24,15 @@ mod drm;
 mod tests;
 
 pub use device::{
-    ColorEncoding, ColorRange, Connection, ConnectorInfo, CrtcInfo, Device, DrmEvent, DumbBuffer,
-    PlaneInfo, PlaneType, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane, Prop, PropKind, Props,
-    Topology, parse_events,
+    ColorEncoding, ColorRange, Connection, ConnectorInfo, ConnectorProbe, CrtcInfo, Device,
+    DrmEvent, DumbBuffer, PlaneInfo, PlaneType, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane,
+    Prop, PropKind, Props, Topology, parse_events,
 };
 pub use display::{
-    Display, DisplayConfig, DisplayError, FlipInfo, OutputRequest, OutputState, UiSurface,
-    UiTransfer, modeinfo_bytes,
+    Display, DisplayConfig, DisplayError, FlipInfo, Hotplug, HotplugPlan, OutputRequest,
+    OutputState, UiSurface, UiTransfer, modeinfo_bytes, plan_hotplug,
 };
+pub use uevent::{DrmHotplug, HotplugMonitor};
 
 use tern_core::settings::Settings;
 

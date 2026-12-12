@@ -20,9 +20,41 @@ use crate::formats::{self, FormatModifiers};
 /// One commit as the fake saw it: (object, property, value) triples and the flags.
 pub type Commit = (Vec<(u32, u32, u64)>, u32);
 
+/// What the TV gives the connector now: what the next probe reads (a test changes it, then
+/// sends a hot-plug, as the TV coming on or going to standby would).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FakeSink {
+    pub connection: Connection,
+    pub modes: Vec<ModeTiming>,
+    pub edid: Option<Vec<u8>>,
+}
+
+impl Default for FakeSink {
+    fn default() -> Self {
+        FakeSink {
+            connection: Connection::Connected,
+            modes: Vec::new(),
+            edid: None,
+        }
+    }
+}
+
 /// What the fake saw; shared with the test through [`FakeDevice::state`].
 #[derive(Default, Debug)]
 pub struct FakeState {
+    /// The sink the next connector probe finds.
+    pub sink: FakeSink,
+    /// Connector probes made.
+    pub probes: u32,
+    /// Fail the next probes with EIO.
+    pub fail_probes: usize,
+    /// The DDC bus can't be asked (the display then looks with probes).
+    pub no_ddc: bool,
+    /// Looks on the DDC bus for the sink's EDID.
+    pub ddc_checks: u32,
+    /// What the DDC bus answers, if not what the sink's EDID says (a sink whose bus
+    /// answers while the kernel's probe finds no EDID).
+    pub ddc_override: Option<bool>,
     /// Every commit: its triples and flags.
     pub commits: Vec<Commit>,
     pub blobs: HashMap<u32, Vec<u8>>,
@@ -276,7 +308,7 @@ impl FakeDevice {
                     0,
                 ),
             ]),
-            edid,
+            edid: edid.clone(),
             possible_crtcs: 1,
             current_crtc: Some(CRTC),
         };
@@ -316,6 +348,11 @@ impl FakeDevice {
             },
         ];
         let state = Arc::new(Mutex::new(FakeState {
+            sink: FakeSink {
+                connection: Connection::Connected,
+                modes: modes.clone(),
+                edid,
+            },
             sequence: 1000,
             time_us: 1_000_000,
             clock_us: 1_000_000,
@@ -369,6 +406,46 @@ impl DumbBuffer for FakeDumb {
     }
 }
 
+/// The fake's [`ConnectorProbe`]: the connector as at start, with the sink of the shared
+/// state.
+struct FakeProbe {
+    base: Vec<ConnectorInfo>,
+    state: Arc<Mutex<FakeState>>,
+}
+
+impl ConnectorProbe for FakeProbe {
+    fn probe_connector(&mut self, id: u32) -> io::Result<ConnectorInfo> {
+        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        s.probes += 1;
+        if s.fail_probes > 0 {
+            s.fail_probes -= 1;
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        let mut c = self
+            .base
+            .iter()
+            .find(|c| c.id == id)
+            .cloned()
+            .ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT))?;
+        c.connection = s.sink.connection;
+        c.modes = s.sink.modes.clone();
+        c.edid = s.sink.edid.clone();
+        Ok(c)
+    }
+
+    fn edid_answers(&mut self, _name: &str) -> Option<bool> {
+        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if s.no_ddc {
+            return None;
+        }
+        s.ddc_checks += 1;
+        Some(
+            s.ddc_override
+                .unwrap_or_else(|| s.sink.edid.as_ref().is_some_and(|e| !e.is_empty())),
+        )
+    }
+}
+
 impl Device for FakeDevice {
     fn name(&self) -> String {
         "fake".into()
@@ -376,6 +453,13 @@ impl Device for FakeDevice {
 
     fn topology(&mut self) -> io::Result<Topology> {
         Ok(self.topology.clone())
+    }
+
+    fn connector_probe(&self) -> Box<dyn ConnectorProbe> {
+        Box::new(FakeProbe {
+            base: self.topology.connectors.clone(),
+            state: self.state.clone(),
+        })
     }
 
     fn commit(&mut self, props: &[(u32, u32, u64)], flags: u32, tag: u64) -> io::Result<()> {

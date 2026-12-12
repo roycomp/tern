@@ -20,8 +20,12 @@ use tern_core::key::{Key, KeyState};
 use tern_core::mode::{FrameRate, ModeTiming, TYPE_PREFERRED};
 use tern_core::settings::Settings;
 use tern_core::status::Dynamic;
-use tern_display::fake::{CONNECTOR, FakeDevice, FakeState, OVERLAY, PRIMARY, prop};
-use tern_display::{DisplayConfig, DisplayError, modeinfo_bytes};
+use tern_display::fake::{CONNECTOR, FakeDevice, FakeSink, FakeState, OVERLAY, PRIMARY, prop};
+use tern_display::{Connection, DisplayConfig, DisplayError, modeinfo_bytes};
+use tern_input::CecConfig;
+use tern_input::cec::adapter::CecPort;
+use tern_input::cec::fake::{FakeAdapter, FakeKernel};
+use tern_input::cec::msg;
 use tern_media::Player;
 use tern_media::fake::FakeBackend;
 use tern_ui::media::{Entry, Listing};
@@ -104,8 +108,73 @@ impl Script {
     }
 }
 
+/// A commit's flag: only tested, not made (drm_mode.h).
+const DRM_MODE_ATOMIC_TEST_ONLY: u32 = 0x0100;
+
+/// The modes the kernel lists for HDMI with no EDID (`drm_add_modes_noedid` up to 1024x768,
+/// none preferred): what the Pi had after a boot with the TV in standby.
+fn no_edid_modes() -> Vec<ModeTiming> {
+    vec![
+        mode(1024, 768, 65000, 1344, 806, false),
+        mode(800, 600, 40000, 1056, 628, false),
+        mode(640, 480, 25175, 800, 525, false),
+    ]
+}
+
+/// A 4K TV's EDID block 0: the header, a maker, and a byte telling one sink from another.
+fn edid(which: u8) -> Vec<u8> {
+    let mut e = vec![0u8; 128];
+    e[..8].copy_from_slice(&[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
+    e[8..10].copy_from_slice(&[0x4c, 0x2d]);
+    e[12] = which;
+    e
+}
+
+/// A 4K TV whose preferred mode is 2160p60, last in its list.
+fn tv_4k() -> Vec<ModeTiming> {
+    let mut m = modes();
+    for x in &mut m {
+        x.type_ = 0x40;
+    }
+    m.push(mode(3840, 2160, 594000, 4400, 2250, true));
+    m
+}
+
+/// The kernel's display hot-plug events, scripted.
+#[derive(Clone, Default)]
+struct Hotplugs(Arc<Mutex<Vec<DrmHotplug>>>);
+
+impl Hotplugs {
+    fn push(&self, connector: Option<u32>) {
+        self.0.lock().expect("hotplugs").push(DrmHotplug {
+            devname: Some("dri/card1".into()),
+            connector,
+        });
+    }
+}
+
+struct FakeHotplug {
+    events: Hotplugs,
+    idle: PipeReader,
+    _idle_w: PipeWriter,
+}
+
+impl HotplugSource for FakeHotplug {
+    fn fd(&self) -> BorrowedFd<'_> {
+        self.idle.as_fd()
+    }
+    fn take(&mut self) -> std::io::Result<Vec<DrmHotplug>> {
+        Ok(std::mem::take(
+            &mut *self.events.0.lock().expect("hotplugs"),
+        ))
+    }
+}
+
 struct FakeInput {
     script: Script,
+    /// The CEC port over a fake adapter, read on every pass (the real one is polled).
+    cec: Option<CecPort>,
+    cec_events: VecDeque<Event>,
     /// Never written: the scripted events are taken on every pass anyway.
     idle: PipeReader,
     _idle_w: PipeWriter,
@@ -116,7 +185,13 @@ impl EventSource for FakeInput {
         self.idle.as_fd()
     }
     fn next_event(&mut self) -> Option<Event> {
-        self.script.events.lock().expect("script").pop_front()
+        if let Some(e) = self.script.events.lock().expect("script").pop_front() {
+            return Some(e);
+        }
+        if let Some(port) = self.cec.as_mut() {
+            port.handle_all(tern_input::monotonic_now(), &mut self.cec_events);
+        }
+        self.cec_events.pop_front()
     }
     fn set_player_state(&mut self, state: &PlayerState) {
         let mut decks = self.script.decks.lock().expect("script");
@@ -137,6 +212,14 @@ struct Options {
     /// Attempts to open the display that fail ("no TV") before one succeeds.
     open_failures: Arc<AtomicU32>,
     retry: Vec<Duration>,
+    /// The connector at start: its modes, the mode running, its EDID.
+    start: (Vec<ModeTiming>, usize, Option<Vec<u8>>),
+    /// The display's hot-plug events (none: the loop has no source).
+    hotplug: Option<Hotplugs>,
+    /// A CEC adapter with this physical address at start.
+    cec: Option<u16>,
+    /// How often the display looks for a TV while there is no EDID (zero: never).
+    edid_recheck: Duration,
 }
 
 impl Default for Options {
@@ -145,6 +228,10 @@ impl Default for Options {
             dynamic: Dynamic::Sdr,
             open_failures: Arc::new(AtomicU32::new(0)),
             retry: vec![Duration::from_millis(20)],
+            start: (modes(), 0, None),
+            hotplug: None,
+            cec: None,
+            edid_recheck: Duration::ZERO,
         }
     }
 }
@@ -153,6 +240,8 @@ struct Rig {
     shell: Shell<FakeInput>,
     script: Script,
     fake: Arc<Mutex<FakeState>>,
+    hotplugs: Hotplugs,
+    cec: Option<Arc<Mutex<FakeKernel>>>,
     decoders: Arc<AtomicU32>,
     now: Duration,
     /// Holds the dead share's listings until the rig goes.
@@ -163,9 +252,11 @@ impl Rig {
     fn new(o: Options) -> Rig {
         let settings = Settings {
             settle: Duration::ZERO,
+            edid_recheck: o.edid_recheck,
             ..Settings::default()
         };
-        let (dev, fake) = FakeDevice::pi5(modes(), 0, None);
+        let (start_modes, running, start_edid) = o.start.clone();
+        let (dev, fake) = FakeDevice::pi5(start_modes, running, start_edid);
         let mut dev = Some(dev);
         let failures = o.open_failures.clone();
         let cfg = DisplayConfig::from_settings(&settings);
@@ -204,11 +295,35 @@ impl Rig {
         });
         let script = Script::default();
         let (idle, idle_w) = std::io::pipe().expect("pipe");
+        let (port, cec) = match o.cec {
+            Some(pa) => {
+                let (adapter, kernel) = FakeAdapter::new(pa);
+                let port = CecPort::with_device(
+                    CecConfig::default(),
+                    Path::new("/dev/cec0"),
+                    Box::new(adapter),
+                    tern_input::monotonic_now(),
+                );
+                (Some(port), Some(kernel))
+            }
+            None => (None, None),
+        };
         let input = FakeInput {
             script: script.clone(),
+            cec: port,
+            cec_events: VecDeque::new(),
             idle,
             _idle_w: idle_w,
         };
+        let hotplugs = o.hotplug.clone().unwrap_or_default();
+        let hotplug = o.hotplug.as_ref().map(|events| {
+            let (idle, idle_w) = std::io::pipe().expect("pipe");
+            Box::new(FakeHotplug {
+                events: events.clone(),
+                idle,
+                _idle_w: idle_w,
+            }) as Box<dyn HotplugSource>
+        });
         let cfg = ShellConfig {
             roots: vec![
                 Root {
@@ -224,12 +339,15 @@ impl Rig {
             display_min_gap: Duration::ZERO,
             on_display: None,
             list: Some((list, Duration::from_secs(10))),
+            hotplug,
         };
         let shell = Shell::start(input, open, make, cfg).expect("the shell starts");
         Rig {
             shell,
             script,
             fake,
+            hotplugs,
+            cec,
             decoders,
             now: Duration::from_secs(1000),
             _share_gate: gate_tx,
@@ -335,6 +453,40 @@ impl Rig {
             .position(|m| modeinfo_bytes(m).as_slice() == bytes.as_slice())
     }
 
+    /// The mode the screen runs in, as the display has it.
+    fn output_mode(&self) -> Option<ModeTiming> {
+        self.shell.display.as_ref().map(|d| d.output().mode)
+    }
+
+    /// Modesets committed (not tests), and the last one's mode.
+    fn modesets(&self) -> (usize, Option<Vec<u8>>) {
+        let fake = self.fake.lock().expect("fake");
+        let mode_id = |c: &Vec<(u32, u32, u64)>| {
+            c.iter()
+                .rev()
+                .find(|(o, p, _)| *o == tern_display::fake::CRTC && *p == prop::MODE_ID)
+                .map(|(_, _, v)| *v)
+        };
+        let sets: Vec<u64> = fake
+            .commits
+            .iter()
+            .filter(|(_, flags)| *flags & DRM_MODE_ATOMIC_TEST_ONLY == 0)
+            .filter_map(|(c, _)| mode_id(c))
+            .collect();
+        let last = sets
+            .last()
+            .and_then(|b| fake.blobs.get(&(*b as u32)).cloned());
+        (sets.len(), last)
+    }
+
+    fn cec(&self) -> std::sync::MutexGuard<'_, FakeKernel> {
+        self.cec
+            .as_ref()
+            .expect("a CEC adapter")
+            .lock()
+            .expect("cec")
+    }
+
     /// Up to the folder of films, from the top.
     fn open_films(&mut self) {
         self.until("the display", |r| r.shell.display_ready());
@@ -414,7 +566,10 @@ fn from_the_list_to_playback_and_back_at_the_same_entry() {
         "Deck Status"
     );
 
-    // redrawn by the second, not by the frame: real time passes, the loop's clock doesn't
+    // redrawn by the second, not by the frame: real time passes, the loop's clock doesn't.
+    // The player's mode change (sent before it plays, through the events' forwarder) may
+    // reach the loop after the state does; its redraw comes first.
+    r.until("the mode change heard", |r| r.shell.mode_changes() >= 1);
     let frames = r.shown().frames;
     for _ in 0..40 {
         r.turn();
@@ -650,4 +805,258 @@ fn the_stand_in_player_counts_on_into_the_real_one() {
     fake.open(Path::new("/x/b.mkv"));
     slot.replace(Box::new(fake), true);
     assert_eq!(slot.status().opened, 3, "the count goes on");
+}
+
+// --- the TV in standby at start, then waking (the Pi's second boot) ---
+
+#[test]
+fn the_tv_waking_after_a_boot_in_standby_brings_its_mode_and_the_remote() {
+    // the boot: the TV in standby, its EDID unread (0 bytes), the kernel's 1024x768 running;
+    // CEC with no physical address
+    let mut r = Rig::new(Options {
+        start: (no_edid_modes(), 0, None),
+        hotplug: Some(Hotplugs::default()),
+        cec: Some(msg::PHYS_ADDR_INVALID),
+        ..Options::default()
+    });
+    r.until("the display", |r| r.shell.display_ready());
+    assert_eq!(r.output_mode(), Some(no_edid_modes()[0].clone()));
+    assert_eq!(r.files().title, "Tern");
+    // the UI's 1920x1080 buffers fitted into 1024x768
+    assert_eq!(
+        r.last(OVERLAY, prop::OVERLAY_BASE + prop::CRTC_W),
+        Some(1024)
+    );
+    {
+        let k = r.cec();
+        assert_eq!(k.las.num_log_addrs, 1, "the claim is stored");
+        assert_eq!(k.logical_address(), None);
+    }
+    let (sets, _) = r.modesets();
+
+    // the TV wakes: the kernel reads its EDID (and gives CEC its physical address), and the
+    // hot-plug interrupt sends a uevent for the connector
+    {
+        let mut f = r.fake.lock().expect("fake");
+        f.sink = FakeSink {
+            connection: Connection::Connected,
+            modes: tv_4k(),
+            edid: Some(edid(1)),
+        };
+    }
+    r.cec().set_phys_addr(0x1000);
+    r.hotplugs.push(Some(CONNECTOR));
+    let preferred = tv_4k()[6].clone();
+    r.until("the TV's mode", |r| {
+        r.shown().hotplugs == 1 && r.output_mode().as_ref() == Some(&preferred)
+    });
+    assert_eq!(
+        r.modesets(),
+        (sets + 1, Some(modeinfo_bytes(&preferred).to_vec()))
+    );
+    assert!(matches!(
+        r.shown().last_hotplug,
+        Some(Hotplug::NewSink { switched: true, .. })
+    ));
+    // the same buffers, the plane fitted to the new mode, the list on it
+    assert_eq!(
+        r.last(OVERLAY, prop::OVERLAY_BASE + prop::CRTC_W),
+        Some(3840)
+    );
+    assert!(r.ui_plane().unwrap_or(0) > 0);
+    // CEC: the kernel claimed the stored address, the loop heard it
+    r.until("a logical address", |r| {
+        r.shell
+            .input
+            .as_ref()
+            .and_then(|i| i.cec.as_ref())
+            .is_some_and(|p| p.state().logical_address == Some(1))
+    });
+    assert_eq!(r.cec().logical_address(), Some(1));
+    // the TV's remote works now
+    r.cec().bus(&[0x01, 0x44, 0x02]); // Down pressed
+    r.cec().bus(&[0x01, 0x45]);
+    r.until("Down from the TV", |r| {
+        r.files().rows.iter().position(|x| x.focused) == Some(1)
+    });
+    // a file picks its mode from the TV's list
+    r.key(Key::Up);
+    r.play(0);
+    r.key(Key::Back);
+    r.until("back on the list", |r| {
+        r.shell.app().screen() == Page::Files
+    });
+    r.until("stopped", |r| r.state() != PlayerState::Playing);
+    r.until("the UI mode again", |r| {
+        r.output_mode().as_ref() == Some(&preferred)
+    });
+
+    // standby: the EDID and the physical address go; another uevent
+    let (sets, last) = r.modesets();
+    {
+        let mut f = r.fake.lock().expect("fake");
+        f.sink = FakeSink {
+            connection: Connection::Connected,
+            modes: no_edid_modes(),
+            edid: None,
+        };
+    }
+    r.cec().set_phys_addr(msg::PHYS_ADDR_INVALID);
+    r.hotplugs.push(Some(CONNECTOR));
+    r.until("the hot-plug handled", |r| r.shown().hotplugs == 2);
+    assert!(matches!(
+        r.shown().last_hotplug,
+        Some(Hotplug::NoSink { .. })
+    ));
+    // the mode is kept, nothing committed for it, the list still works
+    assert_eq!(r.output_mode(), Some(preferred.clone()));
+    assert_eq!(r.modesets(), (sets, last));
+    r.key(Key::Select);
+    r.until("Films listed", |r| r.listed(3));
+    assert_eq!(r.cec().logical_address(), None);
+    // a hot-plug for another connector is not probed
+    r.hotplugs.push(Some(CONNECTOR + 100));
+    r.turn();
+    assert_eq!(r.shown().hotplugs, 2);
+
+    // the box followed the TV and never woke it or took its input
+    let k = r.cec();
+    for op in [msg::IMAGE_VIEW_ON, msg::TEXT_VIEW_ON, msg::ACTIVE_SOURCE] {
+        assert!(!k.sent_opcode(op), "sent 0x{op:02x}: {:?}", k.sent);
+    }
+}
+
+#[test]
+fn a_hotplug_before_the_display_opens_tries_at_once() {
+    let failures = Arc::new(AtomicU32::new(1));
+    let mut r = Rig::new(Options {
+        open_failures: failures.clone(),
+        // only the hot-plug makes it try again within the test
+        retry: vec![Duration::from_secs(600)],
+        hotplug: Some(Hotplugs::default()),
+        ..Options::default()
+    });
+    r.until("a first attempt", |r| r.shown().display_attempts == 1);
+    r.hotplugs.push(Some(CONNECTOR));
+    r.until("the display", |r| r.shell.display_ready());
+    assert_eq!(r.shown().display_attempts, 2);
+    assert_eq!(
+        r.shown().hotplugs,
+        0,
+        "nothing to follow: it opened on what is there"
+    );
+}
+
+#[test]
+fn a_file_whose_mode_the_tv_no_longer_takes_stops() {
+    let mut r = Rig::new(Options {
+        start: (modes(), 0, Some(edid(1))),
+        hotplug: Some(Hotplugs::default()),
+        ..Options::default()
+    });
+    // b.mkv plays at 23.976 Hz in 1080p
+    r.play(1);
+    let film = r.output_mode().expect("a mode");
+    assert_eq!(film.refresh_millihertz(), 23976);
+    // a receiver comes in between: a new EDID with 1080p60 only. The kernel still runs the
+    // old mode; the file can't stay in it.
+    let only60 = vec![modes()[0].clone()];
+    {
+        let mut f = r.fake.lock().expect("fake");
+        f.sink = FakeSink {
+            connection: Connection::Connected,
+            modes: only60.clone(),
+            edid: Some(edid(2)),
+        };
+    }
+    r.hotplugs.push(None);
+    r.until("back on the list", |r| {
+        r.shell.app().screen() == Page::Files
+    });
+    r.until("stopped", |r| r.state() != PlayerState::Playing);
+    r.until("the receiver's UI mode", |r| {
+        r.output_mode().as_ref() == Some(&only60[0])
+    });
+    let message = match r.shell.view() {
+        Some(View::Files(f)) => f.message.clone().unwrap_or_default(),
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        message.contains("the TV no longer takes its mode"),
+        "{message}"
+    );
+    assert_eq!(r.focused(), "b.mkv", "at the same entry");
+    assert!(matches!(
+        r.shown().last_hotplug,
+        Some(Hotplug::PlayingModeGone { .. })
+    ));
+}
+
+#[test]
+fn a_tv_that_wakes_without_a_hotplug_is_found_within_one_look() {
+    // the standby boot, and a TV that won't pulse hot plug when it wakes: no event at all
+    let every = Duration::from_millis(250);
+    let mut r = Rig::new(Options {
+        start: (no_edid_modes(), 0, None),
+        cec: Some(msg::PHYS_ADDR_INVALID),
+        edid_recheck: every,
+        ..Options::default()
+    });
+    r.until("the display", |r| r.shell.display_ready());
+    r.until("two looks", |r| r.shown().rechecks >= 2);
+    {
+        let f = r.fake.lock().expect("fake");
+        assert!(f.ddc_checks >= 2);
+        assert_eq!(f.probes, 0, "looks on the DDC bus only: no kernel log line");
+    }
+    assert_eq!(r.output_mode(), Some(no_edid_modes()[0].clone()));
+
+    // the TV wakes. The kernel's probe that reads the EDID also gives CEC its physical
+    // address (drm_atomic_helper_connector_hdmi_update → cec_s_phys_addr); the fakes are
+    // apart, so the test does both.
+    {
+        let mut f = r.fake.lock().expect("fake");
+        f.sink = FakeSink {
+            connection: Connection::Connected,
+            modes: tv_4k(),
+            edid: Some(edid(1)),
+        };
+    }
+    r.cec().set_phys_addr(0x1000);
+    let woke = Instant::now();
+    let looks = r.shown().rechecks;
+    let preferred = tv_4k()[6].clone();
+    r.until("the TV's mode", |r| {
+        r.output_mode().as_ref() == Some(&preferred)
+    });
+    let took = woke.elapsed();
+    let after = r.shown();
+    assert!(
+        after.rechecks - looks <= 1,
+        "{} looks",
+        after.rechecks - looks
+    );
+    assert!(took < every + Duration::from_secs(2), "{took:?}");
+    assert!(matches!(
+        after.last_hotplug,
+        Some(Hotplug::NewSink { switched: true, .. })
+    ));
+    assert_eq!(after.hotplugs, 0, "no hot-plug event came");
+    assert_eq!(
+        r.fake.lock().expect("fake").probes,
+        1,
+        "one probe: the one that found it"
+    );
+    r.until("a logical address", |r| {
+        r.cec().logical_address() == Some(1)
+    });
+    // found: no more looks
+    let done = r.shown().rechecks;
+    std::thread::sleep(every * 3);
+    r.turn();
+    assert_eq!(r.shown().rechecks, done);
+    let k = r.cec();
+    for op in [msg::IMAGE_VIEW_ON, msg::TEXT_VIEW_ON, msg::ACTIVE_SOURCE] {
+        assert!(!k.sent_opcode(op), "sent 0x{op:02x}");
+    }
 }

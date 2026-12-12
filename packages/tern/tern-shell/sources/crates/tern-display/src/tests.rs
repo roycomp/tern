@@ -53,6 +53,7 @@ fn config() -> DisplayConfig {
         sdr_max_bpc: 8,
         idle_vblank: IdleVblank::Sequence,
         trace: false,
+        edid_recheck: Duration::from_millis(5000),
     }
 }
 
@@ -431,4 +432,468 @@ fn a_late_event_of_a_request_given_up_on_completes_nothing() {
         "the new request's own vblank"
     );
     assert_eq!(released.load(Ordering::SeqCst), 0, "the frame stays up");
+}
+
+// --- hot-plug: the TV coming on, going to standby, another sink ---
+
+/// What the kernel lists without an EDID (drm_add_modes_noedid up to 1024x768), the first
+/// running, as on the Pi after a boot with the TV in standby.
+fn no_edid_modes() -> Vec<ModeTiming> {
+    let m = |w, h, clock, htotal, vtotal| ModeTiming {
+        type_: 0x40,
+        ..cea(w, h, clock, htotal, vtotal)
+    };
+    vec![
+        m(1024, 768, 65000, 1344, 806),
+        m(800, 600, 40000, 1056, 628),
+        m(848, 480, 33750, 1088, 517),
+        m(640, 480, 25175, 800, 525),
+    ]
+}
+
+/// A 4K TV's modes, its preferred 2160p60 not first (as the kernel may sort them).
+fn tv_modes() -> Vec<ModeTiming> {
+    let plain = |m: ModeTiming| ModeTiming { type_: 0x40, ..m };
+    vec![
+        plain(cea(1920, 1080, 148500, 2200, 1125)),
+        cea(3840, 2160, 594000, 4400, 2250),
+        plain(cea(3840, 2160, 296703, 5500, 2250)),
+        plain(cea(1920, 1080, 74176, 2750, 1125)),
+    ]
+}
+
+/// An EDID's first block: the header and a byte telling one sink from another.
+fn edid(which: u8) -> Vec<u8> {
+    let mut e = vec![0u8; 128];
+    e[..8].copy_from_slice(&[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
+    e[12] = which;
+    e
+}
+
+fn sink(
+    connection: Connection,
+    modes: Vec<ModeTiming>,
+    edid: Option<Vec<u8>>,
+) -> crate::fake::FakeSink {
+    crate::fake::FakeSink {
+        connection,
+        modes,
+        edid,
+    }
+}
+
+/// Looks on the DDC bus and connector probes made.
+fn looks(s: &Arc<Mutex<FakeState>>) -> (u32, u32) {
+    let state = st(s);
+    (state.ddc_checks, state.probes)
+}
+
+/// The mode the last modeset set, and how many modesets there were.
+fn modesets(s: &Arc<Mutex<FakeState>>) -> (Option<Vec<u8>>, usize) {
+    let state = st(s);
+    let sets: Vec<u64> = state
+        .commits
+        .iter()
+        .filter(|(_, f)| *f & ATOMIC_TEST_ONLY == 0)
+        .filter_map(|(c, _)| value(c, CRTC, prop::MODE_ID))
+        .collect();
+    let last = sets
+        .last()
+        .and_then(|b| state.blobs.get(&(*b as u32)).cloned());
+    (last, sets.len())
+}
+
+#[test]
+fn the_tv_waking_brings_its_modes_and_the_list_goes_to_its_preferred_mode() {
+    // a boot with the TV in standby: no EDID, the kernel's 1024x768 running
+    let (dev, s) = FakeDevice::pi5(no_edid_modes(), 0, None);
+    let d = Display::with_device(Box::new(dev), config()).unwrap();
+    assert_eq!(d.output().mode, no_edid_modes()[0]);
+    // the list on the UI plane, scaled into 1024x768
+    let ui = d.ui_surface().unwrap();
+    d.submit_ui(ui).unwrap();
+    let ob = prop::OVERLAY_BASE;
+    let fitted = |s: &Arc<Mutex<FakeState>>| {
+        let state = st(s);
+        let w = state.last_value(OVERLAY, ob + prop::CRTC_W);
+        let h = state.last_value(OVERLAY, ob + prop::CRTC_H);
+        (w, h)
+    };
+    assert_eq!(fitted(&s), (Some(1024), Some(576)));
+    // a hot-plug with the TV still asleep: nothing changes
+    assert_eq!(
+        d.hotplug().unwrap(),
+        Hotplug::NoSink {
+            connection: Connection::Connected
+        }
+    );
+    assert_eq!(modesets(&s).1, 0);
+
+    // the TV wakes: its EDID and modes; the screen goes to its preferred 2160p60 at once,
+    // the UI plane refitted in the same commit
+    st(&s).sink = sink(Connection::Connected, tv_modes(), Some(edid(1)));
+    assert_eq!(
+        d.hotplug().unwrap(),
+        Hotplug::NewSink {
+            ui: tv_modes()[1].clone(),
+            switched: true
+        }
+    );
+    let (mode, n) = modesets(&s);
+    assert_eq!(n, 1);
+    assert_eq!(mode, Some(modeinfo_bytes(&tv_modes()[1]).to_vec()));
+    assert_eq!(d.output().mode, tv_modes()[1]);
+    assert_eq!(d.output().dynamic, Dynamic::Sdr);
+    assert_eq!(d.mode_list(), (tv_modes(), 1));
+    assert_eq!(d.sink_edid().map(|e| e.manufacturer.len()), Some(3));
+    assert_eq!(fitted(&s), (Some(3840), Some(2160)));
+    {
+        let state = st(&s);
+        let (c, _) = state.commits.last().unwrap();
+        assert!(
+            value(c, OVERLAY, ob + prop::FB_ID).unwrap() > 0,
+            "the UI stays up"
+        );
+    }
+
+    // standby again: hot plug up but no EDID, the kernel back to its fallback list; and then
+    // unplugged. The mode, the modes and the EDID stay; nothing is committed.
+    let commits = st(&s).commits.len();
+    for gone in [
+        sink(Connection::Connected, no_edid_modes(), None),
+        sink(Connection::Disconnected, Vec::new(), None),
+        sink(Connection::Connected, no_edid_modes(), Some(Vec::new())),
+    ] {
+        let connection = gone.connection;
+        st(&s).sink = gone;
+        assert_eq!(d.hotplug().unwrap(), Hotplug::NoSink { connection });
+    }
+    assert_eq!(st(&s).commits.len(), commits);
+    assert_eq!(d.output().mode, tv_modes()[1]);
+    assert_eq!(d.mode_list(), (tv_modes(), 1));
+    assert!(d.sink_edid().is_some(), "the last TV's EDID kept");
+
+    // awake again, the same TV: nothing to do
+    st(&s).sink = sink(Connection::Connected, tv_modes(), Some(edid(1)));
+    assert_eq!(d.hotplug().unwrap(), Hotplug::Unchanged);
+    assert_eq!(st(&s).commits.len(), commits);
+    assert_eq!(st(&s).probes, 6);
+}
+
+#[test]
+fn a_file_playing_is_left_alone_unless_its_mode_is_gone() {
+    let (dev, s) = FakeDevice::pi5(tv_modes(), 1, Some(edid(1)));
+    let d = Display::with_device(Box::new(dev), config()).unwrap();
+    let released = Arc::new(AtomicUsize::new(0));
+    let film = OutputRequest {
+        mode: tv_modes()[2].clone(),
+        dynamic: Dynamic::Sdr,
+        hdr: None,
+        max_bpc: 8,
+        colorspace: "Default".into(),
+    };
+    d.set_output(&film, Some(frame(1, &released, false)))
+        .unwrap();
+    d.set_driven(true);
+    let (_, sets) = modesets(&s);
+    // a receiver switched on in between: a new EDID, its preferred mode 1080p60, the film's
+    // 2160p23.976 still there. The film stays; the UI mode changes for its end.
+    let mut receiver = tv_modes();
+    receiver[1].type_ = 0x40;
+    receiver[0].type_ = 0x48;
+    st(&s).sink = sink(Connection::Connected, receiver.clone(), Some(edid(2)));
+    assert_eq!(
+        d.hotplug().unwrap(),
+        Hotplug::NewSink {
+            ui: receiver[0].clone(),
+            switched: false
+        }
+    );
+    assert_eq!(modesets(&s).1, sets, "no modeset during the file");
+    assert_eq!(d.output().mode, tv_modes()[2]);
+    // the TV goes to standby during the film: nothing either
+    st(&s).sink = sink(Connection::Connected, no_edid_modes(), None);
+    assert!(matches!(d.hotplug().unwrap(), Hotplug::NoSink { .. }));
+    assert_eq!(modesets(&s).1, sets);
+    // the file ends: the new UI mode
+    d.set_driven(false);
+    d.restore_ui().unwrap();
+    assert_eq!(modesets(&s).0, Some(modeinfo_bytes(&receiver[0]).to_vec()));
+    assert_eq!(released.load(Ordering::SeqCst), 1);
+
+    // the next film, then a sink without its mode: the file has to stop; nothing committed
+    d.set_output(&film, Some(frame(2, &released, false)))
+        .unwrap();
+    let commits = st(&s).commits.len();
+    let hd_only: Vec<ModeTiming> = vec![receiver[0].clone(), receiver[3].clone()];
+    st(&s).sink = sink(Connection::Connected, hd_only.clone(), Some(edid(3)));
+    assert_eq!(
+        d.hotplug().unwrap(),
+        Hotplug::PlayingModeGone {
+            playing: tv_modes()[2].clone(),
+            ui: receiver[0].clone()
+        }
+    );
+    assert_eq!(st(&s).commits.len(), commits);
+    assert_eq!(d.mode_list(), (hd_only.clone(), 0));
+    // its teardown goes to the new sink's UI mode
+    d.restore_ui().unwrap();
+    assert_eq!(d.output().mode, hd_only[0]);
+}
+
+#[test]
+fn a_probe_that_fails_or_a_switch_refused_changes_nothing() {
+    let (dev, s) = FakeDevice::pi5(no_edid_modes(), 0, None);
+    let d = Display::with_device(Box::new(dev), config()).unwrap();
+    st(&s).sink = sink(Connection::Connected, tv_modes(), Some(edid(1)));
+    st(&s).fail_probes = 1;
+    assert!(matches!(
+        d.hotplug(),
+        Err(DisplayError::Io("probing the connector", _))
+    ));
+    assert_eq!(d.mode_list(), (no_edid_modes(), 0));
+    // the kernel refuses the switch: the screen and the modes as they were
+    st(&s).fail_commits = 1;
+    assert!(matches!(d.hotplug(), Err(DisplayError::Rejected(..))));
+    assert_eq!(d.mode_list(), (no_edid_modes(), 0));
+    assert_eq!(d.output().mode, no_edid_modes()[0]);
+    assert!(d.sink_edid().is_none());
+    // the next hot-plug tries again
+    assert!(matches!(
+        d.hotplug().unwrap(),
+        Hotplug::NewSink { switched: true, .. }
+    ));
+    assert_eq!(d.output().mode, tv_modes()[1]);
+}
+
+#[test]
+fn the_hotplug_plan() {
+    let conn = |connection, modes: Vec<ModeTiming>, edid: Option<Vec<u8>>| ConnectorInfo {
+        id: CONNECTOR,
+        name: "HDMI-A-1".into(),
+        connection,
+        modes,
+        props: Props::default(),
+        edid,
+        possible_crtcs: 1,
+        current_crtc: Some(CRTC),
+    };
+    let asleep = conn(Connection::Connected, no_edid_modes(), None);
+    let tv = conn(Connection::Connected, tv_modes(), Some(edid(1)));
+    let lowres = &no_edid_modes()[0];
+    // asleep at start, the TV wakes
+    assert_eq!(
+        plan_hotplug(&asleep, &tv, lowres, false),
+        HotplugPlan::Adopt {
+            ui: 1,
+            switch: true
+        }
+    );
+    assert_eq!(
+        plan_hotplug(&asleep, &tv, lowres, true),
+        HotplugPlan::PlayingModeGone { ui: 1 }
+    );
+    // already in its preferred mode
+    assert_eq!(
+        plan_hotplug(&asleep, &tv, &tv_modes()[1], false),
+        HotplugPlan::Adopt {
+            ui: 1,
+            switch: false
+        }
+    );
+    // the same TV, the TV asleep, unplugged, unknown
+    assert_eq!(
+        plan_hotplug(&tv, &tv, lowres, false),
+        HotplugPlan::Unchanged
+    );
+    assert_eq!(
+        plan_hotplug(&tv, &asleep, &tv_modes()[1], false),
+        HotplugPlan::NoSink
+    );
+    for c in [Connection::Disconnected, Connection::Unknown] {
+        let found = conn(c, tv_modes(), Some(edid(1)));
+        assert_eq!(
+            plan_hotplug(&tv, &found, lowres, false),
+            HotplugPlan::NoSink
+        );
+    }
+    let no_modes = conn(Connection::Connected, Vec::new(), Some(edid(1)));
+    assert_eq!(
+        plan_hotplug(&tv, &no_modes, lowres, false),
+        HotplugPlan::NoSink
+    );
+    // no preferred mode: the first
+    let mut plain = tv_modes();
+    plain[1].type_ = 0x40;
+    let unsure = conn(Connection::Connected, plain, Some(edid(2)));
+    assert_eq!(
+        plan_hotplug(&tv, &unsure, &tv_modes()[0], false),
+        HotplugPlan::Adopt {
+            ui: 0,
+            switch: false
+        }
+    );
+}
+
+#[test]
+fn without_a_hotplug_the_tv_is_found_by_looking_for_its_edid() {
+    // the standby boot; the TV will wake without pulsing hot plug
+    let (dev, s) = FakeDevice::pi5(no_edid_modes(), 0, None);
+    let d = Display::with_device(Box::new(dev), config()).unwrap();
+    assert_eq!(d.edid_recheck(), Some(Duration::from_millis(5000)));
+    // looks while it sleeps: the DDC bus only, no probe (no kernel log line), nothing done
+    for _ in 0..3 {
+        assert_eq!(d.recheck().unwrap(), None);
+    }
+    assert_eq!(looks(&s), (3, 0));
+    assert_eq!(modesets(&s).1, 0);
+    // the TV wakes: the next look probes once and switches to its preferred mode
+    st(&s).sink = sink(Connection::Connected, tv_modes(), Some(edid(1)));
+    assert_eq!(
+        d.recheck().unwrap(),
+        Some(Hotplug::NewSink {
+            ui: tv_modes()[1].clone(),
+            switched: true
+        })
+    );
+    assert_eq!(looks(&s), (4, 1));
+    assert_eq!(d.output().mode, tv_modes()[1]);
+    // an EDID: no more looking
+    assert_eq!(d.edid_recheck(), None);
+    assert_eq!(d.recheck().unwrap(), None);
+    assert_eq!(st(&s).ddc_checks, 4);
+
+    // standby with a hot-plug: the mode stays, and the looking starts again
+    st(&s).sink = sink(Connection::Connected, no_edid_modes(), None);
+    assert!(matches!(d.hotplug().unwrap(), Hotplug::NoSink { .. }));
+    assert_eq!(d.edid_recheck(), Some(Duration::from_millis(5000)));
+    assert_eq!(d.output().mode, tv_modes()[1]);
+    // the same TV back: its EDID and modes are the known ones; looking stops
+    st(&s).sink = sink(Connection::Connected, tv_modes(), Some(edid(1)));
+    assert_eq!(d.recheck().unwrap(), Some(Hotplug::Unchanged));
+    assert_eq!(d.edid_recheck(), None);
+}
+
+#[test]
+fn no_looking_during_playback_when_off_or_without_a_ddc_bus() {
+    // during playback: none
+    let (dev, s) = FakeDevice::pi5(no_edid_modes(), 0, None);
+    let d = Display::with_device(Box::new(dev), config()).unwrap();
+    let released = Arc::new(AtomicUsize::new(0));
+    let film = OutputRequest {
+        mode: no_edid_modes()[1].clone(),
+        dynamic: Dynamic::Sdr,
+        hdr: None,
+        max_bpc: 8,
+        colorspace: "Default".into(),
+    };
+    d.set_output(&film, Some(frame(1, &released, false)))
+        .unwrap();
+    assert_eq!(d.edid_recheck(), None);
+    st(&s).sink = sink(Connection::Connected, tv_modes(), Some(edid(1)));
+    assert_eq!(d.recheck().unwrap(), None);
+    assert_eq!(looks(&s), (0, 0));
+    d.restore_ui().unwrap();
+    assert!(d.edid_recheck().is_some(), "after the file, again");
+
+    // the setting at zero: never
+    let (dev, _) = FakeDevice::pi5(no_edid_modes(), 0, None);
+    let off = DisplayConfig {
+        edid_recheck: Duration::ZERO,
+        ..config()
+    };
+    let d = Display::with_device(Box::new(dev), off).unwrap();
+    assert_eq!(d.edid_recheck(), None);
+
+    // no DDC bus to ask: each look is a probe, and still says nothing until the TV is there
+    let (dev, s) = FakeDevice::pi5(no_edid_modes(), 0, None);
+    st(&s).no_ddc = true;
+    let d = Display::with_device(Box::new(dev), config()).unwrap();
+    assert_eq!(d.recheck().unwrap(), None);
+    assert_eq!(d.recheck().unwrap(), None);
+    assert_eq!(looks(&s), (0, 2));
+    st(&s).sink = sink(Connection::Connected, tv_modes(), Some(edid(1)));
+    assert!(matches!(
+        d.recheck().unwrap(),
+        Some(Hotplug::NewSink { switched: true, .. })
+    ));
+    // and a TV found at open: no looking
+    let (dev, _) = FakeDevice::pi5(tv_modes(), 1, Some(edid(1)));
+    let d = Display::with_device(Box::new(dev), config()).unwrap();
+    assert_eq!(d.edid_recheck(), None);
+}
+
+#[test]
+fn a_refused_switch_is_tried_again_at_the_next_look() {
+    let (dev, s) = FakeDevice::pi5(no_edid_modes(), 0, None);
+    let d = Display::with_device(Box::new(dev), config()).unwrap();
+    st(&s).sink = sink(Connection::Connected, tv_modes(), Some(edid(1)));
+    // the kernel refuses the first switch: everything as it was, the looking goes on
+    st(&s).fail_commits = 1;
+    assert!(matches!(d.recheck(), Err(DisplayError::Rejected(..))));
+    assert_eq!(d.output().mode, no_edid_modes()[0]);
+    assert_eq!(d.mode_list(), (no_edid_modes(), 0));
+    assert_eq!(d.edid_recheck(), Some(Duration::from_millis(5000)));
+    // the next look switches
+    assert!(matches!(
+        d.recheck().unwrap(),
+        Some(Hotplug::NewSink { switched: true, .. })
+    ));
+    assert_eq!(d.output().mode, tv_modes()[1]);
+    assert_eq!(d.edid_recheck(), None);
+    // the same after a refused switch on a hot-plug
+    let (dev, s) = FakeDevice::pi5(no_edid_modes(), 0, None);
+    let d = Display::with_device(Box::new(dev), config()).unwrap();
+    st(&s).sink = sink(Connection::Connected, tv_modes(), Some(edid(1)));
+    st(&s).fail_commits = 1;
+    assert!(d.hotplug().is_err());
+    assert!(
+        d.edid_recheck().is_some(),
+        "looking after a refused hot-plug switch"
+    );
+    assert!(matches!(
+        d.recheck().unwrap(),
+        Some(Hotplug::NewSink { switched: true, .. })
+    ));
+}
+
+#[test]
+fn a_bus_that_answers_without_an_edid_is_probed_less_and_less() {
+    // the DDC answers, the kernel's probe finds no EDID (hot plug down, or an EDID it
+    // rejects): one probe, then the next after twice the interval, then four times…; a
+    // quiet bus starts over
+    let every = Duration::from_millis(30);
+    let (dev, s) = FakeDevice::pi5(no_edid_modes(), 0, None);
+    let cfg = DisplayConfig {
+        edid_recheck: every,
+        ..config()
+    };
+    let d = Display::with_device(Box::new(dev), cfg).unwrap();
+    st(&s).ddc_override = Some(true);
+    for _ in 0..3 {
+        assert_eq!(d.recheck().unwrap(), None);
+    }
+    assert_eq!(looks(&s), (3, 1));
+    std::thread::sleep(every * 2 + Duration::from_millis(10));
+    assert_eq!(d.recheck().unwrap(), None);
+    assert_eq!(d.recheck().unwrap(), None);
+    assert_eq!(
+        looks(&s),
+        (5, 2),
+        "the second probe after 2x, then waiting 4x"
+    );
+    st(&s).ddc_override = Some(false);
+    assert_eq!(d.recheck().unwrap(), None);
+    st(&s).ddc_override = Some(true);
+    assert_eq!(d.recheck().unwrap(), None);
+    assert_eq!(looks(&s), (7, 3), "a quiet bus starts over");
+    // the TV, once readable, is found by the next probe the wait allows
+    st(&s).ddc_override = None;
+    st(&s).sink = sink(Connection::Connected, tv_modes(), Some(edid(1)));
+    assert_eq!(d.recheck().unwrap(), None, "still waiting");
+    std::thread::sleep(every * 2 + Duration::from_millis(10));
+    assert!(matches!(
+        d.recheck().unwrap(),
+        Some(Hotplug::NewSink { switched: true, .. })
+    ));
 }

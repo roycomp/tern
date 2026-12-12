@@ -4,9 +4,11 @@
 //! The normal mode: the file list, the remote and the keyboard, the player and the overlay,
 //! driven by one main loop on the program's first thread.
 //!
-//! The loop waits (poll) on three descriptors and a deadline:
+//! The loop waits (poll) on four descriptors and a deadline:
 //! - the input (`tern_input::Input`'s epoll: keyboards, CEC, device hot-plug, key timers);
 //! - the stop signals (a signalfd);
+//! - the kernel's display hot-plug events (a uevent socket: the TV coming on or going to
+//!   standby, a new EDID), passed to the screen thread, which follows the TV;
 //! - a wake-up pipe the other threads write after putting news on a bounded channel: the
 //!   screen thread (the display is open, the player made), the player's events (a small
 //!   forwarding thread, as the player reports on an mpsc channel), a listing that is done;
@@ -29,7 +31,7 @@ use std::time::Duration;
 
 use tern_core::event::Event;
 use tern_core::status::{PlayerControl, PlayerEvent, PlayerState, PlayerStatus};
-use tern_display::Display;
+use tern_display::{Display, DrmHotplug, Hotplug, HotplugMonitor};
 use tern_input::{Input, monotonic_now, wait_readable};
 use tern_ui::app::{App, Command, Screen as Page};
 use tern_ui::media::{ListFn, Lister, Root};
@@ -73,6 +75,23 @@ impl EventSource for Input {
     }
 }
 
+/// Where the display's hot-plug events come from: the kernel's uevents, or a script in tests.
+pub trait HotplugSource: Send {
+    /// Readable when `take` has something.
+    fn fd(&self) -> BorrowedFd<'_>;
+    /// The events waiting; never blocks.
+    fn take(&mut self) -> std::io::Result<Vec<DrmHotplug>>;
+}
+
+impl HotplugSource for HotplugMonitor {
+    fn fd(&self) -> BorrowedFd<'_> {
+        self.as_fd()
+    }
+    fn take(&mut self) -> std::io::Result<Vec<DrmHotplug>> {
+        self.read()
+    }
+}
+
 /// Makes the player once the display is open: `tern_media::hw_player` on the Pi.
 pub type PlayerMaker = Box<
     dyn FnOnce(Arc<Display>, Sender<PlayerEvent>) -> Result<Box<dyn PlayerControl + Send>, String>
@@ -86,6 +105,9 @@ pub enum Note {
         player: Result<Box<dyn PlayerControl + Send>, String>,
     },
     Player(PlayerEvent),
+    /// The screen thread followed the TV and the file playing can't stay
+    /// ([`Hotplug::PlayingModeGone`]).
+    Display(Hotplug),
 }
 
 /// What other threads use to give the loop news: the channel, then a wake-up.
@@ -112,6 +134,8 @@ pub struct ShellConfig {
     pub on_display: Option<OnDisplay>,
     /// How folders are listed and how long they may take (`list_dir` and 10 s by default).
     pub list: Option<(ListFn, Duration)>,
+    /// The display's hot-plug events; without them the display keeps what it found at open.
+    pub hotplug: Option<Box<dyn HotplugSource>>,
 }
 
 /// Stands in for the player while there is none: before the display is open, or when the
@@ -238,6 +262,7 @@ pub struct Shell<S: EventSource> {
     lister: Option<Lister>,
     screen: Option<Screen>,
     display: Option<Arc<Display>>,
+    hotplug: Option<Box<dyn HotplugSource>>,
     notes: Option<Receiver<Note>>,
     wake: WakeReader,
     forwarder: Option<JoinHandle<()>>,
@@ -245,6 +270,8 @@ pub struct Shell<S: EventSource> {
     sent_view: Option<View>,
     seen_state: PlayerState,
     seen_page: Page,
+    /// The player's mode changes heard (each redraws the screen).
+    mode_changes: u64,
     look_until: Option<Duration>,
     stopped: bool,
 }
@@ -292,6 +319,9 @@ impl<S: EventSource> Shell<S> {
             Some((list, timeout)) => Lister::with(list, timeout, notify),
             None => Lister::new(notify),
         };
+        if cfg.hotplug.is_none() {
+            log!("no hot-plug events: the display keeps the TV it finds at open");
+        }
         log!(
             "normal mode: places {}",
             cfg.roots
@@ -309,12 +339,14 @@ impl<S: EventSource> Shell<S> {
             lister: Some(lister),
             screen: Some(screen),
             display: None,
+            hotplug: cfg.hotplug,
             notes: Some(notes),
             wake,
             forwarder: Some(forwarder),
             sent_view: None,
             seen_state: PlayerState::Idle,
             seen_page: Page::Files,
+            mode_changes: 0,
             look_until: None,
             stopped: false,
         })
@@ -328,7 +360,10 @@ impl<S: EventSource> Shell<S> {
             let Some(input) = self.input.as_ref() else {
                 break ExitCode::FAILURE;
             };
-            let fds = [input.fd(), stop.as_fd(), self.wake.as_fd()];
+            let mut fds = vec![input.fd(), stop.as_fd(), self.wake.as_fd()];
+            if let Some(h) = self.hotplug.as_ref() {
+                fds.push(h.fd());
+            }
             match wait_readable(&fds, timeout) {
                 Ok(ready) => {
                     if ready.get(1).copied().unwrap_or(false) {
@@ -364,8 +399,9 @@ impl<S: EventSource> Shell<S> {
             None => Vec::new(),
         };
         for note in notes {
-            self.note(note);
+            self.note(note, now);
         }
+        self.hotplugs();
         let mut status = self.status();
         while let Some(event) = self.input.as_mut().and_then(|i| i.next_event()) {
             if self.display.is_none()
@@ -439,8 +475,42 @@ impl<S: EventSource> Shell<S> {
         next.map(|t| t.saturating_sub(now))
     }
 
-    fn note(&mut self, note: Note) {
+    /// Passes the display's hot-plug events to the screen thread (which probes the
+    /// connector: the loop never calls the display). A source that fails is dropped, so it
+    /// can't keep the loop busy.
+    fn hotplugs(&mut self) {
+        let Some(source) = self.hotplug.as_mut() else {
+            return;
+        };
+        match source.take() {
+            Ok(events) if events.is_empty() => {}
+            Ok(events) => {
+                for e in &events {
+                    log!("hot-plug: {e}");
+                }
+                if let Some(s) = &self.screen {
+                    s.hotplug(events);
+                }
+            }
+            Err(e) => {
+                log!("reading hot-plug events failed: {e}; the display keeps its TV as it is");
+                self.hotplug = None;
+            }
+        }
+    }
+
+    fn note(&mut self, note: Note, now: Duration) {
         match note {
+            Note::Display(Hotplug::PlayingModeGone { playing, ui }) => {
+                log!(
+                    "the TV no longer takes {playing}: stopping the file; the list comes back in {ui}"
+                );
+                let commands = self
+                    .app
+                    .stop_playback("the TV no longer takes its mode", now);
+                self.send(commands, now);
+            }
+            Note::Display(_) => {}
             Note::Ready { display, player } => {
                 // kept only to close it last; the loop itself never calls the display (its
                 // lock can be held through a modeset)
@@ -466,11 +536,12 @@ impl<S: EventSource> Shell<S> {
             }
             Note::Player(ev) => {
                 log!("player event: {ev:?}");
-                if ev == PlayerEvent::ModeChanged
-                    && let Some(s) = &self.screen
-                {
-                    // the overlay's curve may have changed with the output
-                    s.redraw();
+                if ev == PlayerEvent::ModeChanged {
+                    self.mode_changes += 1;
+                    if let Some(s) = &self.screen {
+                        // the overlay's curve may have changed with the output
+                        s.redraw();
+                    }
                 }
             }
         }
@@ -506,6 +577,12 @@ impl<S: EventSource> Shell<S> {
     #[cfg(test)]
     pub fn screen_report(&self, timeout: Duration) -> Option<crate::screen::ScreenReport> {
         self.screen.as_ref()?.report(timeout)
+    }
+
+    /// The player's mode changes the loop has heard.
+    #[cfg(test)]
+    pub fn mode_changes(&self) -> u64 {
+        self.mode_changes
     }
 
     #[cfg(test)]

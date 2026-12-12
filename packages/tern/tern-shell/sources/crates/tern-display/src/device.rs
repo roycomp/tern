@@ -368,12 +368,25 @@ pub fn parse_events(buf: &[u8]) -> Vec<DrmEvent> {
     out
 }
 
+/// Reads one connector again after a hot-plug: the kernel probes it (as DRM master, a forced
+/// probe: it reads the sink's EDID over DDC, which takes tens of milliseconds, and lists its
+/// modes anew). A handle of its own, used without the display's lock, so a probe during
+/// playback doesn't hold up the presenter.
+pub trait ConnectorProbe: Send {
+    fn probe_connector(&mut self, id: u32) -> io::Result<ConnectorInfo>;
+    /// Whether the sink's EDID answers on connector `name`'s DDC bus, asked without the
+    /// kernel's probe ([`crate::ddc`]); `None` when the bus can't be asked (probe instead).
+    fn edid_answers(&mut self, name: &str) -> Option<bool>;
+}
+
 /// A DRM device as the display logic uses it.
 pub trait Device: Send {
     /// The device path and driver, for the log.
     fn name(&self) -> String;
     /// Connectors, CRTCs, planes, their properties and the connector modes.
     fn topology(&mut self) -> io::Result<Topology>;
+    /// A [`ConnectorProbe`] on the same device (the same open file: it is DRM master too).
+    fn connector_probe(&self) -> Box<dyn ConnectorProbe>;
     /// An atomic commit of `(object, property, value)` triples; its event (with
     /// `PAGE_FLIP_EVENT`) carries `tag`.
     fn commit(&mut self, props: &[(u32, u32, u64)], flags: u32, tag: u64) -> io::Result<()>;

@@ -582,9 +582,10 @@ impl<B: Backend> Session<B> {
                 }
             );
         }
-        let modes = ctx.display.modes();
+        // the modes and the UI mode as one hot-plug left them
+        let (modes, ui) = ctx.display.mode_list();
         let before = ctx.display.output();
-        let (mode, kind) = pick_mode(&modes, ctx.display.ui_mode_index(), &before, &video, s);
+        let (mode, kind) = pick_mode(&modes, ui, &before, &video, s);
         let hdr_out = dynamic != Dynamic::Sdr;
         let req = OutputRequest {
             mode: mode.clone(),
@@ -601,7 +602,7 @@ impl<B: Backend> Session<B> {
                 s.sdr_colorspace.clone()
             },
         };
-        let out = set_output(ctx, req, first.frame, &modes)?;
+        let out = set_output(ctx, req, first.frame)?;
         self.sh.update(|t| t.start_us = Some(first_pts));
         let changed = !same_output(&before, &out);
         let mut dinfo: DisplayInfo = ctx.display.info();
@@ -906,12 +907,13 @@ fn same_output(a: &OutputState, b: &OutputState) -> bool {
         && a.max_bpc == b.max_bpc
 }
 
-/// The modeset, with fallbacks: the same mode in SDR, then the UI mode in SDR.
+/// The modeset, with fallbacks: the same mode in SDR, then the UI mode in SDR (the
+/// display's as it is now: a hot-plug may have brought another sink since the mode was
+/// chosen).
 fn set_output<B: Backend>(
     ctx: &Ctx<B>,
     req: OutputRequest,
     first: Box<dyn tern_display::PrimeFrame>,
-    modes: &[ModeTiming],
 ) -> Result<OutputState, MediaError> {
     let err = match ctx.display.set_output(&req, Some(first)) {
         Ok(o) => return Ok(o),
@@ -929,7 +931,8 @@ fn set_output<B: Backend>(
             ..req.clone()
         });
     }
-    if let Some(ui) = modes.get(ctx.display.ui_mode_index()) {
+    let (modes, ui) = ctx.display.mode_list();
+    if let Some(ui) = modes.get(ui) {
         tries.push(OutputRequest {
             mode: ui.clone(),
             dynamic: Dynamic::Sdr,

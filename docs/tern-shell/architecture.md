@@ -68,10 +68,40 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   `Display`: one commit path for both planes, modesets, the decoder buffers' framebuffers
   (`ImportedFrames`, one per dma-buf, keyed by inode), the UI surface; every request with
   an event carries a tag, so a late event of a request given up on completes nothing),
-  `formats` (fourccs, SAND modifiers, `IN_FORMATS`), `fake` (a Pi 5-shaped fake device whose
-  clock jumps from event to event, or follows the system clock for tests with audio; it can
-  refuse commits with `EBUSY` or `EINVAL`); binding modules `sys` (poll, mmap, fstat, clock)
-  and `drm` (libdrm, Pi only), checked by `csrc/drm_layout.c`.
+  `formats` (fourccs, SAND modifiers, `IN_FORMATS`), `uevent` (the kernel's DRM hot-plug
+  events: `HotplugMonitor`, a netlink socket on the kernel's uevent group, and the parser),
+  `ddc` (whether a sink's EDID answers on the connector's DDC bus: its header read at 0x50
+  through `/dev/i2c-N`, found from sysfs `card1-HDMI-A-1/ddc`, opened read-only),
+  `fake` (a Pi 5-shaped fake device whose clock jumps from event to event, or follows the
+  system clock for tests with audio; it can refuse commits with `EBUSY` or `EINVAL`; its
+  `sink` is what a probe of the connector finds, for hot-plug tests; `no_ddc` takes the DDC
+  bus away); binding modules `sys` (poll, mmap, fstat, clock, the uevent socket, the
+  i2c-dev read) and `drm` (libdrm, Pi only), checked by `csrc/drm_layout.c`.
+- Following the TV (`Display::hotplug`): the display reads the connector once at open; a
+  hot-plug event for it (`HOTPLUG=1`, `CONNECTOR=<id>` or none) makes it probe the connector
+  again (`ConnectorProbe`, a `drmModeGetConnector` on the master's descriptor, which runs the
+  kernel's probe: EDID and mode list) and `plan_hotplug` decide: no EDID, not connected or
+  no modes (the TV in standby or unplugged) keeps everything (mode, mode list, EDID: the box
+  never falls back to the kernel's no-EDID modes once it had a TV's); the same EDID and modes
+  change nothing; a new sink's list is adopted with its preferred mode (else its first) as
+  the UI mode, switched to at once when idle (one tested SDR modeset that refits the UI
+  plane: its 1920x1080 buffers are scaled, so nothing is re-created; a refused switch leaves
+  everything as it was), left alone while a file plays if its mode is still listed
+  (the file's end restores to the new UI mode), and reported as `PlayingModeGone` if not,
+  for the main loop to stop the file.
+- Looking for the TV (`Display::edid_recheck`, `Display::recheck`): a TV may keep hot plug
+  up in standby with no readable EDID (the user's did) and wake without a pulse, so no
+  event comes. While the connector's last reading had no EDID and no file plays, the screen
+  thread looks every `TERN_EDID_RECHECK_MS` (5 s; 0: off): it asks the DDC bus for the
+  EDID header (silent: a forced probe on a connected HDMI port makes the sound driver log
+  "HDMI: Unknown ELD version 0" each time), and only when it answers probes the connector
+  (that one probe also sets the CEC physical address: vc4's detect →
+  `drm_atomic_helper_connector_hdmi_update` → `cec_s_phys_addr`) and follows it as a
+  hot-plug. Without a usable DDC bus each look is a probe (one kernel log line each; said
+  once in the journal). The journal has one line when looking starts and the display's
+  lines when it finds the TV; none per look. The player reads the mode list and UI mode in one call
+  (`mode_list`). The UI mode with a TV's preferred 2160p60 stays that mode
+  (docs/considerations.md).
 - `tern-media`: `backend` (traits: `Demuxer`, `VideoDecoder`, `AudioSink`, `Backend`),
   `player` (the threads below), `choose` (audio stream and HDR decisions), `queue`
   (bounded queue with timeouts), `fake` (a backend without devices: numbered HEVC frames,
@@ -104,9 +134,16 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   it is asked (power status, deck status, menu status, Active Source on Set Stream Path to
   its address, Feature Abort for the rest) and never sends Image/Text View On or an
   unprompted Active Source. `set_player_state` feeds Deck Status. The policy
-  (`cec::follower`) and the decoders are pure and tested with message bytes; `sys` is the
-  crate's binding module. The claim stays on the adapter after the program ends
-  (`tern-sleep`'s wake reads it); a keyboard's grab ends with its descriptor.
+  (`cec::follower`) and the decoders are pure and tested with message bytes; the adapter's
+  calls go through `cec::adapter::CecDevice` (the node, or `cec::fake`, which keeps and
+  makes claims as the kernel does); `sys` is the crate's binding module. The claim is made
+  at start whether or not the TV is on: with no physical address (the TV in standby, no
+  EDID) the kernel stores it and claims by itself when the address arrives
+  (`__cec_s_phys_addr`), loses the address when it goes, and claims again on its return;
+  each change is a state event, which `Input`'s epoll hears from the start (`EPOLLPRI`) and
+  the journal shows ("logical address 1 (Recording 1) claimed at 1.0.0.0"). The claim stays
+  on the adapter after the program ends (`tern-sleep`'s wake reads it, and waits for it);
+  a keyboard's grab ends with its descriptor.
 - `tern-ui`: the barebones UI, drawn by the CPU, depending only on `tern-core`. Model
   (`App`: the pages Files and Playback, focus, keys to `Command`s for the player and the
   lister), view (`View`: a frame's content, compared to redraw only on change; the overlay
@@ -123,11 +160,14 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
 
 ## The normal mode
 
-One main loop on the program's first thread (`shell::Shell::run`). It polls three
+One main loop on the program's first thread (`shell::Shell::run`). It polls four
 descriptors with a deadline:
 
-- `Input`'s epoll fd (keyboards, CEC, hot-plug, key-release timers);
+- `Input`'s epoll fd (keyboards, CEC, input devices coming and going, key-release timers);
 - a signalfd for SIGTERM and SIGINT (blocked in every thread from the start);
+- the display's hot-plug events (`tern_display::HotplugMonitor`, behind the `HotplugSource`
+  trait): each is logged and handed to the screen thread; a source that fails is dropped
+  (the display then keeps what it has);
 - a wake-up pipe: other threads put news on one bounded channel (32), then write a byte: the
   screen thread (display open, player made), the player events' forwarder, a finished
   listing;
@@ -144,10 +184,10 @@ display (its lock is held through the player's modesets). A still list wakes not
 
 | Thread | Does | Waits on |
 |---|---|---|
-| main | the loop above; CEC answers (in `Input`) | poll: input, signalfd, wake pipe, deadline |
-| `screen` | opens the display (retries: 1, 2, 3, 5, 10, then every 30 s; at once on a key or the TV coming on, at most once a second), makes the player, then draws: `ui_transfer`, `ui_surface` (none free: again in 20 ms), draw into a `Shadow`, copy, `submit_ui`; an empty view is `hide_ui` | a mailbox holding only the latest view (and redraw, retry, quit) |
+| main | the loop above; CEC answers (in `Input`) | poll: input, signalfd, hot-plug, wake pipe, deadline |
+| `screen` | opens the display (retries: 1, 2, 3, 5, 10, then every 30 s; at once on a key, the TV coming on or a hot-plug, at most once a second), makes the player, then draws: `ui_transfer`, `ui_surface` (none free: again in 20 ms), draw into a `Shadow`, copy, `submit_ui`; an empty view is `hide_ui`; on a hot-plug for its connector, `Display::hotplug` (a file whose mode is gone goes to the loop as `Note::Display`, which stops it with "Stopped <name>: the TV no longer takes its mode"); while the connector has no EDID and no file plays, `Display::recheck` every `TERN_EDID_RECHECK_MS` | a mailbox holding only the latest view (and redraw, retry, hot-plugs, quit), or the next look |
 | `player-events` | forwards each `PlayerEvent` as news plus a wake-up; ends with the player | the player's `mpsc` channel |
-| `tern-ui-lister` (one per listing) | `list_dir` (`d_type`, a `stat` only for links) | the file system |
+| `tern-ui-lister` (one per listing) | `list_dir` (`d_type`; a `stat` for links and kinds the file system doesn't give; in the shares folder no kind is asked at all) | the file system |
 | player threads | as below | |
 
 Behaviour: the list redrawn only when it changes; during playback the UI plane is off unless
@@ -216,6 +256,7 @@ the default kept. `tern-shell --probe` and `--play` log them all.
 | `TERN_MODE_OTHER_SIZE` | `1` | a mode of another size may be taken for an exact rate |
 | `TERN_MODE_TOLERANCE_PPM` | `500` | how close a refresh must be (23.976 and 24 differ by 1000) |
 | `TERN_SETTLE_MS` | `2000` | wait after a modeset before the clock starts |
+| `TERN_EDID_RECHECK_MS` | `5000` | while the connector has no EDID (and no file plays), how often to look for the TV; `0` relies on hot-plug events only |
 | `TERN_HDR` | `auto` | `force` ignores the EDID, `off` keeps SDR |
 | `TERN_HDR_COLORSPACE` / `TERN_SDR_COLORSPACE` | `BT2020_RGB` / `Default` | the connector's `Colorspace` |
 | `TERN_HDR_MAX_BPC` / `TERN_SDR_MAX_BPC` | `12` / `8` | `max bpc` (HDR, or video above 8 bits / SDR) |
@@ -248,6 +289,10 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
   O_CLOEXEC | O_NOCTTY | O_NONBLOCK`, regular files only; no `Write`; no `O_NOATIME`, which
   fails with `EPERM` on files the process doesn't own), `read_dir`, `metadata` and
   `is_mount_point`. `tern-ui`'s `list_dir` and `tern-media`'s `ff::Input::open` use it.
+  Rust's `metadata`/`symlink_metadata` (`statx` without `AT_NO_AUTOMOUNT`) mount an autofs
+  mount point they look at; `getdents` touches nothing. `DirEntry::file_type` answers from
+  `d_type`, but `stat`s (so mounts) an entry whose kind the file system doesn't give
+  (`DT_UNKNOWN`).
 - FFmpeg opens nothing by path. The demuxer reads the `MediaFile`'s descriptor through its
   `fd` protocol (a dup sharing the read-only open file description), as custom I/O, so
   `avformat_open_input` opens no file (the path is passed only as the name to probe by);
@@ -255,10 +300,21 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
   demuxer asks for (HLS/DASH segments, MOV external references, image sequences, a crafted
   playlist's URLs): csrc/ffshim.c, `tern_ff_open_input_fd`. The `spdif` muxer writes to
   memory through a write callback and refuses `io_open` too.
-- The network share's folder (`/storage/network`) lists as "Not available (the share isn't
-  mounted)" when nothing is mounted there (same device as its parent) or listing it fails
-  (an automount that failed), "Not set up" when it doesn't exist; within the lister's 10 s
-  deadline either way.
+- Network shares: `/storage/network` is a local folder holding one automount point per share
+  (`/storage/network/<name>`, also with one share), each mounted read-only by itself on
+  first access (os-dev's units). Its listing (the "Network share" place) reads only the
+  names (`getdents`) and lists every visible entry as a share without asking its kind (not
+  even `file_type`, see above), so on any file system it mounts nothing and can't wait on a
+  dead server; a stray file there would show as a share ("Not a directory" when entered);
+  missing or empty, it is "Not set up". Entering a share
+  mounts it: an open or `read_dir` that fails with `ENODEV` (systemd's answer to the kernel
+  for a failed mount) or `EHOSTDOWN` (the automount unit stopped), `ENOENT` on the share
+  itself (a catatonic autofs), or a listing that isn't mounted after all (same device as its
+  parent), is "Not available (the share isn't mounted)"; other errors (`EIO`, `ETIMEDOUT`,
+  `EHOSTUNREACH`) are "Not available: <the error>"; the lister's 10 s deadline is "Not
+  available (no answer within 10 s)".
+  The list stays usable, and the next entry tries again (`tern_ui::media::Place`,
+  `list_in`, `listing_error`).
 - The guard: `crates/tern-core/tests/no_writes.rs` scans the program's sources (comments,
   strings and test code left out) for file-system writes and fails `cargo test` on any not
   on its allow-list, exactly: the DRM, evdev and CEC device nodes (read-write by necessity),

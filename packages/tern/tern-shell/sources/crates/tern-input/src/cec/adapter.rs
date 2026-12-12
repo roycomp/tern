@@ -26,7 +26,7 @@ use tern_core::event::Event;
 use super::CecConfig;
 use super::follower::{Follower, FollowerState, Output};
 use super::msg::{self, Frame};
-use crate::sys::{self, CecLogAddrs, CecMsg};
+use crate::sys::{self, CecEvent, CecLogAddrs, CecMsg};
 use crate::{log, push_event};
 
 const MODE_INITIATOR: u32 = 0x01;
@@ -47,9 +47,52 @@ const RETRY: Duration = Duration::from_secs(10);
 /// At most this many messages or events are read per wake-up, so the loop stays responsive.
 const BATCH: usize = 64;
 
+/// What the port does with an adapter: the kernel's CEC API (`linux/cec.h`) on its node, or
+/// a fake in tests ([`super::fake`]).
+pub trait CecDevice: Send {
+    /// The descriptor to poll (messages on read, events on the exceptional condition);
+    /// `None` for a fake, which the test drives through [`CecPort::handle`].
+    fn fd(&self) -> Option<BorrowedFd<'_>>;
+    fn set_mode(&self, mode: u32) -> io::Result<()>;
+    fn phys_addr(&self) -> io::Result<u16>;
+    fn log_addrs(&self) -> io::Result<CecLogAddrs>;
+    /// Non-blocking: the claim goes on, and a state change event tells the result.
+    fn set_log_addrs(&self, las: &mut CecLogAddrs) -> io::Result<()>;
+    fn dequeue_event(&self) -> io::Result<CecEvent>;
+    fn receive(&self) -> io::Result<CecMsg>;
+    fn transmit(&self, msg: &mut CecMsg) -> io::Result<()>;
+}
+
+impl CecDevice for File {
+    fn fd(&self) -> Option<BorrowedFd<'_>> {
+        Some(self.as_fd())
+    }
+    fn set_mode(&self, mode: u32) -> io::Result<()> {
+        sys::cec_set_mode(self.as_fd(), mode)
+    }
+    fn phys_addr(&self) -> io::Result<u16> {
+        sys::cec_phys_addr(self.as_fd())
+    }
+    fn log_addrs(&self) -> io::Result<CecLogAddrs> {
+        sys::cec_log_addrs(self.as_fd())
+    }
+    fn set_log_addrs(&self, las: &mut CecLogAddrs) -> io::Result<()> {
+        sys::cec_set_log_addrs(self.as_fd(), las)
+    }
+    fn dequeue_event(&self) -> io::Result<CecEvent> {
+        sys::cec_dequeue_event(self.as_fd())
+    }
+    fn receive(&self) -> io::Result<CecMsg> {
+        sys::cec_receive(self.as_fd())
+    }
+    fn transmit(&self, msg: &mut CecMsg) -> io::Result<()> {
+        sys::cec_transmit(self.as_fd(), msg)
+    }
+}
+
 struct Device {
     path: PathBuf,
-    file: File,
+    dev: Box<dyn CecDevice>,
 }
 
 /// Whether the adapter is still there after handling its readiness.
@@ -77,8 +120,25 @@ impl CecPort {
         }
     }
 
+    /// An adapter already open (a fake one in tests): set up as [`CecPort::open`] does.
+    pub fn with_device(
+        config: CecConfig,
+        path: &Path,
+        dev: Box<dyn CecDevice>,
+        now: Duration,
+    ) -> CecPort {
+        let mut port = CecPort::new(config);
+        log!("cec: using {} for HDMI0", path.display());
+        port.device = Some(Device {
+            path: path.to_path_buf(),
+            dev,
+        });
+        port.configure(now);
+        port
+    }
+
     pub fn fd(&self) -> Option<BorrowedFd<'_>> {
-        self.device.as_ref().map(|d| d.file.as_fd())
+        self.device.as_ref().and_then(|d| d.dev.fd())
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -156,7 +216,10 @@ impl CecPort {
                 continue;
             }
             log!("cec: using {} ({name}) for HDMI0", path.display());
-            self.device = Some(Device { path, file });
+            self.device = Some(Device {
+                path,
+                dev: Box::new(file),
+            });
             self.configure(now);
             return true;
         }
@@ -213,6 +276,12 @@ impl CecPort {
         self.emit(out, events);
     }
 
+    /// Handles whatever the adapter has, events and messages (a fake adapter, which has no
+    /// descriptor to poll).
+    pub fn handle_all(&mut self, now: Duration, events: &mut VecDeque<Event>) -> Readiness {
+        self.handle(sys::EPOLLIN | sys::EPOLLPRI, now, events)
+    }
+
     /// Handles the adapter's readiness: events on the exceptional condition, messages
     /// (and the results of transmits) on read.
     pub fn handle(&mut self, bits: u32, now: Duration, events: &mut VecDeque<Event>) -> Readiness {
@@ -233,10 +302,10 @@ impl CecPort {
 
     fn read_events(&mut self, now: Duration, events: &mut VecDeque<Event>) -> Readiness {
         for _ in 0..BATCH {
-            let Some(fd) = self.fd() else {
+            let Some(dev) = self.device.as_ref() else {
                 return Readiness::Gone;
             };
-            let ev = match sys::cec_dequeue_event(fd) {
+            let ev = match dev.dev.dequeue_event() {
                 Ok(ev) => ev,
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
                 Err(err) if err.raw_os_error() == Some(libc::ENODEV) => return Readiness::Gone,
@@ -259,8 +328,21 @@ impl CecPort {
                         msg::pa_text(pa),
                         mask_text(mask)
                     );
+                    let before = self.follower.state().logical_address;
                     let out = self.follower.set_addresses(pa, mask);
                     self.emit(out, events);
+                    match (before, self.follower.state().logical_address) {
+                        (None, Some(la)) => log!(
+                            "cec: logical address {la} ({}) claimed at {}: the TV can send keys",
+                            msg::la_name(la),
+                            msg::pa_text(pa)
+                        ),
+                        (Some(la), None) if pa == msg::PHYS_ADDR_INVALID => log!(
+                            "cec: logical address {la} lost: no physical address (the TV is off, in standby or unplugged); the kernel claims again when it returns"
+                        ),
+                        (Some(la), None) => log!("cec: logical address {la} lost"),
+                        _ => {}
+                    }
                     if pa != msg::PHYS_ADDR_INVALID && mask == 0 {
                         self.check_claim(now);
                     }
@@ -287,10 +369,10 @@ impl CecPort {
 
     fn read_messages(&mut self, now: Duration, events: &mut VecDeque<Event>) -> Readiness {
         for _ in 0..BATCH {
-            let Some(fd) = self.fd() else {
+            let Some(dev) = self.device.as_ref() else {
                 return Readiness::Gone;
             };
-            let m = match sys::cec_receive(fd) {
+            let m = match dev.dev.receive() {
                 Ok(m) => m,
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
                 Err(err) if err.raw_os_error() == Some(libc::ENODEV) => return Readiness::Gone,
@@ -353,7 +435,7 @@ impl CecPort {
         let mut m = CecMsg::zeroed();
         m.len = bytes.len() as u32;
         m.msg[..bytes.len()].copy_from_slice(bytes);
-        match sys::cec_transmit(dev.file.as_fd(), &mut m) {
+        match dev.dev.transmit(&mut m) {
             Ok(()) => log!(
                 "cec: tx {}  {} (seq {})",
                 msg::hex(bytes),
@@ -374,9 +456,9 @@ impl CecPort {
         let Some(dev) = self.device.as_ref() else {
             return;
         };
-        let fd = dev.file.as_fd();
+        let cec = dev.dev.as_ref();
         let path = dev.path.display().to_string();
-        if let Err(err) = sys::cec_set_mode(fd, MODE_INITIATOR | MODE_EXCL_FOLLOWER) {
+        if let Err(err) = cec.set_mode(MODE_INITIATOR | MODE_EXCL_FOLLOWER) {
             if err.raw_os_error() == Some(libc::EBUSY) {
                 log!(
                     "cec: {path}: another program is the exclusive follower ({err}); trying again in {}s",
@@ -392,12 +474,12 @@ impl CecPort {
             return;
         }
         log!("cec: {path}: initiator and exclusive follower; the kernel answers the core messages");
-        match sys::cec_phys_addr(fd) {
+        match cec.phys_addr() {
             Ok(pa) => log!("cec: {path}: physical address {}", msg::pa_text(pa)),
             Err(err) => log!("cec: {path}: reading the physical address failed ({err})"),
         }
         let desired = desired_log_addrs(&self.config);
-        let current = match sys::cec_log_addrs(fd) {
+        let current = match cec.log_addrs() {
             Ok(c) => c,
             Err(err) => {
                 log!(
@@ -420,7 +502,7 @@ impl CecPort {
                     claim_text(&current)
                 );
                 let mut none = CecLogAddrs::zeroed();
-                if let Err(err) = sys::cec_set_log_addrs(fd, &mut none) {
+                if let Err(err) = cec.set_log_addrs(&mut none) {
                     log!("cec: {path}: clearing failed ({err})");
                 }
             }
@@ -438,7 +520,7 @@ impl CecPort {
             dev.path.display(),
             claim_text(&las)
         );
-        match sys::cec_set_log_addrs(dev.file.as_fd(), &mut las) {
+        match dev.dev.set_log_addrs(&mut las) {
             // non-blocking: the claim goes on, and a state change event tells the result
             Ok(()) => {}
             Err(err) => {
@@ -458,7 +540,7 @@ impl CecPort {
         let Some(dev) = self.device.as_ref() else {
             return;
         };
-        match sys::cec_log_addrs(dev.file.as_fd()) {
+        match dev.dev.log_addrs() {
             Ok(las) if las.num_log_addrs == 0 => {
                 log!("cec: the claim was cleared (another program?); claiming again");
                 self.claim(now);

@@ -68,6 +68,9 @@ pub struct Settings {
     pub mode_other_size: bool,
     pub mode_tolerance_ppm: u32,
     pub settle: Duration,
+    /// While the connector has no EDID (the TV off or in standby, keeping its hot-plug line
+    /// up), how often to look for one; zero: never (only hot-plug events).
+    pub edid_recheck: Duration,
     pub hdr: HdrPolicy,
     pub hdr_colorspace: String,
     pub sdr_colorspace: String,
@@ -106,6 +109,7 @@ impl Default for Settings {
             mode_other_size: true,
             mode_tolerance_ppm: 500,
             settle: Duration::from_millis(2000),
+            edid_recheck: Duration::from_millis(5000),
             hdr: HdrPolicy::Auto,
             hdr_colorspace: "BT2020_RGB".into(),
             sdr_colorspace: "Default".into(),
@@ -135,7 +139,7 @@ impl Default for Settings {
 }
 
 /// Every variable [`Settings::from_lookup`] reads, for the log and the docs.
-pub const VARIABLES: [&str; 33] = [
+pub const VARIABLES: [&str; 34] = [
     "TERN_DRM_DEVICE",
     "TERN_CONNECTOR",
     "TERN_VIDEO_PLANE",
@@ -145,6 +149,7 @@ pub const VARIABLES: [&str; 33] = [
     "TERN_MODE_OTHER_SIZE",
     "TERN_MODE_TOLERANCE_PPM",
     "TERN_SETTLE_MS",
+    "TERN_EDID_RECHECK_MS",
     "TERN_HDR",
     "TERN_HDR_COLORSPACE",
     "TERN_SDR_COLORSPACE",
@@ -285,6 +290,9 @@ impl Settings {
         let mut settle_ms = s.settle.as_millis() as u64;
         r.number("TERN_SETTLE_MS", &mut settle_ms, 0, 30_000);
         s.settle = Duration::from_millis(settle_ms);
+        let mut recheck_ms = s.edid_recheck.as_millis() as u64;
+        r.number("TERN_EDID_RECHECK_MS", &mut recheck_ms, 0, 600_000);
+        s.edid_recheck = Duration::from_millis(recheck_ms);
         r.choice(
             "TERN_HDR",
             &mut s.hdr,
@@ -380,7 +388,7 @@ impl Settings {
     pub fn describe(&self) -> String {
         format!(
             "drm_device={} connector={} video_plane={:?} ui_size={}x{} mode_switch={} \
-             mode_max_multiple={} mode_other_size={} mode_tolerance_ppm={} settle_ms={} hdr={:?} \
+             mode_max_multiple={} mode_other_size={} mode_tolerance_ppm={} settle_ms={} edid_recheck_ms={} hdr={:?} \
              hdr_colorspace={} sdr_colorspace={} hdr_max_bpc={} sdr_max_bpc={} decode_threads={} \
              frame_queue={} extra_hw_frames={} hw_device={} seek={:?} show_corrupt={} \
              alsa_device={} alsa_card={} audio_buffer_ms={} audio_periods={} passthrough={} \
@@ -399,6 +407,7 @@ impl Settings {
             self.mode_other_size,
             self.mode_tolerance_ppm,
             self.settle.as_millis(),
+            self.edid_recheck.as_millis(),
             self.hdr,
             self.hdr_colorspace,
             self.sdr_colorspace,
@@ -457,6 +466,7 @@ mod tests {
         assert_eq!(s.extra_hw_frames, s.frame_queue as u32 + 2);
         assert!(s.passes("truehd") && !s.passes("dts"));
         assert!(s.describe().contains("settle_ms=2000"));
+        assert!(s.describe().contains("edid_recheck_ms=5000"));
     }
 
     #[test]
@@ -472,8 +482,10 @@ mod tests {
             ("TERN_AUDIO_OFFSET_MS", "-40"),
             ("TERN_MODE_SWITCH", "off"),
             ("TERN_FFMPEG_LOG", "INFO"),
+            ("TERN_EDID_RECHECK_MS", "0"),
         ]);
         assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.edid_recheck, Duration::ZERO, "off");
         assert_eq!(s.settle, Duration::from_millis(4500));
         assert_eq!(s.video_plane, VideoPlane::Overlay);
         assert_eq!(s.ui_size, (3840, 2160));
@@ -495,8 +507,9 @@ mod tests {
             ("TERN_HDR", "maybe"),
             ("TERN_PASSTHROUGH", "ac3,mp3"),
             ("TERN_ELD_CHECK", "2"),
+            ("TERN_EDID_RECHECK_MS", "-1"),
         ]);
-        assert_eq!(w.len(), 6, "{w:?}");
+        assert_eq!(w.len(), 7, "{w:?}");
         assert_eq!(s, Settings::default());
         let (s, _) = read(&[("TERN_PASSTHROUGH", "none")]);
         assert!(s.passthrough.is_empty());

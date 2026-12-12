@@ -14,6 +14,10 @@
 //! off) does, for up to a refresh or two, and so does the wait for an outstanding flip before
 //! one (at most 200 ms). [`Display::now_us`] reads the clock without it, so the audio thread
 //! is never held up by the display.
+//!
+//! Hot-plug: the screen's thread calls [`Display::hotplug`] when the kernel reports one (a
+//! TV coming on or going to standby, a new EDID). The connector is probed on a handle of its
+//! own, without the lock; what follows is decided by [`plan_hotplug`].
 
 use std::collections::HashMap;
 use std::fmt;
@@ -46,6 +50,8 @@ pub struct DisplayConfig {
     pub sdr_max_bpc: u8,
     pub idle_vblank: IdleVblank,
     pub trace: bool,
+    /// While the connector has no EDID, how often [`Display::recheck`] looks; zero: never.
+    pub edid_recheck: Duration,
 }
 
 impl DisplayConfig {
@@ -58,6 +64,7 @@ impl DisplayConfig {
             sdr_max_bpc: s.sdr_max_bpc,
             idle_vblank: s.idle_vblank,
             trace: s.trace_frames,
+            edid_recheck: s.edid_recheck,
         }
     }
 }
@@ -140,6 +147,111 @@ pub enum UiTransfer {
     Sdr,
     Pq,
     Hlg,
+}
+
+/// What a hot-plug found and what the display did about it ([`Display::hotplug`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hotplug {
+    /// The same sink as before (the same EDID and modes): nothing to do.
+    Unchanged,
+    /// No EDID (the TV is off, in standby, or unplugged): the mode, the modes and the last
+    /// EDID are kept; the screen doesn't fall back to the kernel's no-EDID modes.
+    NoSink { connection: Connection },
+    /// A new sink, or a new EDID: its modes are the display's now, and `ui` the UI mode (its
+    /// preferred mode). `switched`: the screen went to it at once (the file list); else a
+    /// file plays and the UI mode comes with its end.
+    NewSink { ui: ModeTiming, switched: bool },
+    /// A new sink whose modes lack the mode the playing file is shown in: the file should
+    /// stop (its teardown puts the screen in the new UI mode, `ui`).
+    PlayingModeGone { playing: ModeTiming, ui: ModeTiming },
+}
+
+/// What to do about a probed connector ([`plan_hotplug`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotplugPlan {
+    Unchanged,
+    NoSink,
+    /// Take the new modes, with `ui` (an index into them) as the UI mode; `switch`: go to it
+    /// now.
+    Adopt {
+        ui: usize,
+        switch: bool,
+    },
+    /// Take the new modes; the playing file's mode is not among them.
+    PlayingModeGone {
+        ui: usize,
+    },
+}
+
+/// What a hot-plug changes. `known`: the connector as last taken; `found`: as probed now;
+/// `output`: the mode on screen; `playing`: a file's output is set (its mode is the file's).
+///
+/// - No EDID (or not connected, or no modes): nothing changes. A TV in standby or switched
+///   off often keeps hot plug up but answers no EDID, and the kernel then lists its
+///   fallback modes (1024x768 and below); taking those would drop the screen to 1024x768
+///   each time the TV sleeps.
+/// - The same EDID and modes: nothing changes.
+/// - A new EDID: its modes are taken, and its preferred mode (else the first) is the UI
+///   mode, as at start (docs/considerations.md, "UI mode", is open on that choice). On the
+///   file list the screen goes there if it isn't already; while a file plays it stays in the
+///   file's mode as long as the new modes have it, and the UI mode comes with the file's
+///   end.
+pub fn plan_hotplug(
+    known: &ConnectorInfo,
+    found: &ConnectorInfo,
+    output: &ModeTiming,
+    playing: bool,
+) -> HotplugPlan {
+    if !has_edid(found) || found.modes.is_empty() {
+        return HotplugPlan::NoSink;
+    }
+    if found.edid == known.edid && found.modes == known.modes {
+        return HotplugPlan::Unchanged;
+    }
+    let ui = found.modes.iter().position(|m| m.preferred()).unwrap_or(0);
+    if playing {
+        if found.modes.iter().any(|m| same_timing(m, output)) {
+            HotplugPlan::Adopt { ui, switch: false }
+        } else {
+            HotplugPlan::PlayingModeGone { ui }
+        }
+    } else {
+        HotplugPlan::Adopt {
+            ui,
+            switch: found.modes.get(ui).is_none_or(|m| !same_timing(m, output)),
+        }
+    }
+}
+
+/// Whether a connector shows a sink: connected, with an EDID.
+fn has_edid(c: &ConnectorInfo) -> bool {
+    c.connection == Connection::Connected && c.edid.as_ref().is_some_and(|e| !e.is_empty())
+}
+
+/// The sink in a line: connection, EDID (maker and name), modes.
+fn describe_sink(c: &ConnectorInfo) -> String {
+    let edid = match c.edid.as_deref() {
+        None | Some([]) => "no EDID".to_string(),
+        Some(bytes) => match edid::parse(bytes) {
+            Ok(e) => format!(
+                "EDID {} bytes ({} {})",
+                bytes.len(),
+                e.manufacturer,
+                e.monitor_name.as_deref().unwrap_or("?")
+            ),
+            Err(err) => format!("EDID {} bytes ({err})", bytes.len()),
+        },
+    };
+    let preferred = c
+        .modes
+        .iter()
+        .find(|m| m.preferred())
+        .map_or("none".to_string(), |m| m.to_string());
+    format!(
+        "{:?}, {edid}, {} modes, preferred {preferred}",
+        c.connection,
+        c.modes.len()
+    )
 }
 
 /// A UI buffer lent to the UI to draw into: ARGB8888, premultiplied alpha, linear. Give it
@@ -355,6 +467,13 @@ struct Inner {
     modes: Vec<ModeTiming>,
     ui_mode: usize,
     output: OutputState,
+    /// A file's output is set (`set_output` until `restore_ui`).
+    file_output: bool,
+    /// The connector had an EDID at its last reading (open, a hot-plug, a re-check).
+    has_edid: bool,
+    /// The EDID of a sink the switch to whose mode the kernel refused: the next tries
+    /// (each look) are made without saying it all again.
+    refused: Option<Vec<u8>>,
     mode_blob: Option<u32>,
     hdr_blob: Option<u32>,
     imported: ImportedFrames,
@@ -376,7 +495,17 @@ struct Inner {
 pub struct Display {
     inner: Mutex<Inner>,
     event_fd: Option<RawFd>,
+    conn_id: u32,
+    /// Probes the connector after a hot-plug, without `inner`'s lock.
+    probe: Mutex<Box<dyn ConnectorProbe>>,
+    /// When a look found the DDC bus answering but the probe no EDID (hot plug down, an
+    /// EDID the kernel doesn't take), and the wait before the next probe: twice the look's
+    /// interval, doubling to [`FUTILE_PROBE_MAX_GAP`] (each probe costs a kernel log line).
+    futile_probe: Mutex<Option<(Instant, Duration)>>,
 }
+
+/// See [`Display::recheck`].
+const FUTILE_PROBE_MAX_GAP: Duration = Duration::from_secs(60);
 
 fn same_timing(a: &ModeTiming, b: &ModeTiming) -> bool {
     a.clock_khz == b.clock_khz
@@ -451,6 +580,7 @@ impl Display {
             .topology()
             .map_err(|e| DisplayError::Io("reading the DRM topology", e))?;
         let event_fd = dev.raw_fd();
+        let probe = dev.connector_probe();
         let Some(conn) = topo
             .connectors
             .iter()
@@ -594,6 +724,8 @@ impl Display {
         ) {
             log!("warning: the video plane doesn't list P030 SAND128 (10-bit HEVC frames)");
         }
+        let conn_id = conn.id;
+        let has_edid = has_edid(&conn);
         Ok(Display {
             inner: Mutex::new(Inner {
                 dev,
@@ -607,6 +739,9 @@ impl Display {
                 modes,
                 ui_mode,
                 output,
+                file_output: false,
+                has_edid,
+                refused: None,
                 mode_blob: None,
                 hdr_blob: None,
                 imported: ImportedFrames::default(),
@@ -623,6 +758,9 @@ impl Display {
                 failed_commits: 0,
             }),
             event_fd,
+            conn_id,
+            probe: Mutex::new(probe),
+            futile_probe: Mutex::new(None),
         })
     }
 
@@ -658,9 +796,193 @@ impl Display {
         self.lock().modes.clone()
     }
 
-    /// The index in [`Display::modes`] of the mode the UI uses (the one found at start).
+    /// The index in [`Display::modes`] of the mode the UI uses (the one found at start, or
+    /// the preferred mode of a sink a hot-plug brought).
     pub fn ui_mode_index(&self) -> usize {
         self.lock().ui_mode
+    }
+
+    /// [`Display::modes`] and [`Display::ui_mode_index`] together, as one hot-plug left
+    /// them.
+    pub fn mode_list(&self) -> (Vec<ModeTiming>, usize) {
+        let g = self.lock();
+        (g.modes.clone(), g.ui_mode)
+    }
+
+    /// The connector's object id (a hot-plug event names the connector it is for).
+    pub fn connector_id(&self) -> u32 {
+        self.conn_id
+    }
+
+    /// After a hot-plug on the connector: probes it (the kernel reads the EDID again) and
+    /// acts on what it finds, as [`plan_hotplug`] says. Each finding and decision is logged.
+    /// A probe that fails, or a switch the kernel refuses, changes nothing.
+    pub fn hotplug(&self) -> Result<Hotplug, DisplayError> {
+        let started = Instant::now();
+        let found = self.probe().probe_connector(self.conn_id);
+        let found = match found {
+            Ok(c) => c,
+            Err(e) => {
+                log!("hot-plug: probing the connector failed: {e}; nothing changed");
+                return Err(DisplayError::Io("probing the connector", e));
+            }
+        };
+        self.follow(found, started.elapsed().as_millis())
+    }
+
+    fn probe(&self) -> MutexGuard<'_, Box<dyn ConnectorProbe>> {
+        self.probe.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// How often to look for the TV now: while the connector has no EDID (the TV off or in
+    /// standby: it may wake without a hot-plug event) and no file plays, and the setting
+    /// isn't zero.
+    pub fn edid_recheck(&self) -> Option<Duration> {
+        let g = self.lock();
+        let every = g.cfg.edid_recheck;
+        (!g.has_edid && !every.is_zero() && !g.file_output && !g.driven).then_some(every)
+    }
+
+    /// One look for the TV while [`Display::edid_recheck`] says so: the EDID asked on the
+    /// DDC bus (silent), and only when it answers (or the bus can't be asked) a probe of
+    /// the connector; an EDID found is followed as a hot-plug's would be. `Ok(None)`: no
+    /// TV yet, nothing logged (a look is made every few seconds). When the bus answers but
+    /// the probe finds no EDID, the next probes wait longer each time, up to
+    /// [`FUTILE_PROBE_MAX_GAP`] (until the bus goes quiet again).
+    pub fn recheck(&self) -> Result<Option<Hotplug>, DisplayError> {
+        let Some(every) = self.edid_recheck() else {
+            return Ok(None);
+        };
+        let name = self.lock().conn.name.clone();
+        let started = Instant::now();
+        let mut futile = self.futile_probe.lock().unwrap_or_else(|p| p.into_inner());
+        let found = {
+            let mut probe = self.probe();
+            let answers = probe.edid_answers(&name);
+            match answers {
+                Some(false) => {
+                    *futile = None;
+                    return Ok(None);
+                }
+                Some(true) if futile.is_some_and(|(t, gap)| t.elapsed() < gap) => {
+                    return Ok(None);
+                }
+                _ => {}
+            }
+            let found = probe
+                .probe_connector(self.conn_id)
+                .map_err(|e| DisplayError::Io("probing the connector", e))?;
+            if answers == Some(true) && !has_edid(&found) {
+                let gap = futile.map_or(every * 2, |(_, gap)| gap * 2);
+                *futile = Some((Instant::now(), gap.min(FUTILE_PROBE_MAX_GAP)));
+            } else {
+                *futile = None;
+            }
+            found
+        };
+        drop(futile);
+        if !has_edid(&found) {
+            return Ok(None);
+        }
+        if self.lock().refused != found.edid {
+            log!("re-check: an EDID on {name}: the TV is there");
+        }
+        self.follow(found, started.elapsed().as_millis()).map(Some)
+    }
+
+    /// Acts on a probed connector, as [`plan_hotplug`] says. A sink whose switch was
+    /// refused before is tried again without the lines said then.
+    fn follow(&self, found: ConnectorInfo, probe_ms: u128) -> Result<Hotplug, DisplayError> {
+        let mut g = self.lock();
+        let before = (g.conn.clone(), g.modes.clone(), g.ui_mode, g.has_edid);
+        let again = has_edid(&found) && g.refused.is_some() && g.refused == found.edid;
+        let edid = found.edid.clone();
+        g.has_edid = has_edid(&found);
+        let playing = g.file_output || g.driven;
+        let plan = plan_hotplug(&g.conn, &found, &g.output.mode, playing);
+        if !again {
+            log!(
+                "hot-plug on {}: {} (probed in {probe_ms} ms); on screen {}{}",
+                g.conn.name,
+                describe_sink(&found),
+                g.output.mode,
+                if playing { ", a file playing" } else { "" }
+            );
+        }
+        match plan {
+            HotplugPlan::Unchanged => {
+                log!("hot-plug: the same sink as before; nothing to do");
+                Ok(Hotplug::Unchanged)
+            }
+            HotplugPlan::NoSink => {
+                log!(
+                    "hot-plug: no EDID (the TV is off, in standby or unplugged): keeping {} and the last sink's {} modes",
+                    g.output.mode,
+                    g.modes.len()
+                );
+                Ok(Hotplug::NoSink {
+                    connection: found.connection,
+                })
+            }
+            HotplugPlan::Adopt { ui, switch } => {
+                g.take_sink(found, ui);
+                let ui_mode = g.ui_timing();
+                if !switch {
+                    if playing {
+                        log!(
+                            "hot-plug: a new sink; the file stays in {} (the new sink has it), the UI mode becomes {ui_mode} at its end",
+                            g.output.mode
+                        );
+                    } else {
+                        log!("hot-plug: a new sink; already in its UI mode {ui_mode}");
+                    }
+                    return Ok(Hotplug::NewSink {
+                        ui: ui_mode,
+                        switched: false,
+                    });
+                }
+                if !again {
+                    log!(
+                        "hot-plug: a new sink; the UI mode becomes {ui_mode} (was {})",
+                        g.output.mode
+                    );
+                }
+                g.settle_pending(self.event_fd);
+                let req = g.ui_request();
+                if let Err(e) = g.modeset(&req, None) {
+                    if !again {
+                        log!(
+                            "hot-plug: switching to {ui_mode} failed ({e}); keeping the screen as it was (tried again at the next hot-plug or look, without these lines)"
+                        );
+                    }
+                    // everything as it was, the EDID unread included: the looking goes on
+                    (g.conn, g.modes, g.ui_mode, g.has_edid) = before;
+                    g.refused = edid;
+                    return Err(e);
+                }
+                if again {
+                    log!("hot-plug: switching to {ui_mode} worked this time");
+                }
+                g.refused = None;
+                g.settle_pending(self.event_fd);
+                Ok(Hotplug::NewSink {
+                    ui: ui_mode,
+                    switched: true,
+                })
+            }
+            HotplugPlan::PlayingModeGone { ui } => {
+                let playing_mode = g.output.mode.clone();
+                g.take_sink(found, ui);
+                let ui_mode = g.ui_timing();
+                log!(
+                    "hot-plug: a new sink without {playing_mode}, the mode the file plays in: the file should stop (the UI mode becomes {ui_mode})"
+                );
+                Ok(Hotplug::PlayingModeGone {
+                    playing: playing_mode,
+                    ui: ui_mode,
+                })
+            }
+        }
     }
 
     pub fn output(&self) -> OutputState {
@@ -738,7 +1060,9 @@ impl Display {
     ) -> Result<OutputState, DisplayError> {
         let mut g = self.lock();
         g.settle_pending(self.event_fd);
-        g.modeset(req, first)
+        let out = g.modeset(req, first)?;
+        g.file_output = true;
+        Ok(out)
     }
 
     /// Back to the UI mode in SDR with the video plane off, the way the screen was before the
@@ -746,7 +1070,7 @@ impl Display {
     pub fn restore_ui(&self) -> Result<(), DisplayError> {
         let mut g = self.lock();
         g.settle_pending(self.event_fd);
-        let ui = g.modes[g.ui_mode].clone();
+        let ui = g.ui_timing();
         let differs = !same_timing(&g.output.mode, &ui)
             || g.output.dynamic != Dynamic::Sdr
             || g.output
@@ -761,6 +1085,7 @@ impl Display {
         } else {
             g.video_off()?;
         }
+        g.file_output = false;
         g.release_video();
         Ok(())
     }
@@ -770,6 +1095,7 @@ impl Display {
         let req = g.ui_request();
         g.modeset(&req, None)?;
         g.settle_pending(self.event_fd);
+        g.file_output = false;
         g.release_video();
         Ok(())
     }
@@ -1048,9 +1374,26 @@ impl Display {
 }
 
 impl Inner {
+    /// The UI mode (the mode on screen, should the index ever be out of the list).
+    fn ui_timing(&self) -> ModeTiming {
+        self.modes
+            .get(self.ui_mode)
+            .cloned()
+            .unwrap_or_else(|| self.output.mode.clone())
+    }
+
+    /// Takes a probed sink's EDID and modes, with `ui` (an index into them) as the UI mode.
+    fn take_sink(&mut self, found: ConnectorInfo, ui: usize) {
+        self.conn.connection = found.connection;
+        self.conn.edid = found.edid;
+        self.conn.modes = found.modes.clone();
+        self.modes = found.modes;
+        self.ui_mode = ui.min(self.modes.len().saturating_sub(1));
+    }
+
     fn ui_request(&self) -> OutputRequest {
         OutputRequest {
-            mode: self.modes[self.ui_mode].clone(),
+            mode: self.ui_timing(),
             dynamic: Dynamic::Sdr,
             hdr: None,
             max_bpc: self.cfg.sdr_max_bpc,
@@ -1603,7 +1946,7 @@ impl Drop for Display {
         let mut g = self.lock();
         g.settle_pending(fd);
         // never leave the TV in HDR (the console doesn't reset these properties)
-        let ui = g.modes[g.ui_mode].clone();
+        let ui = g.ui_timing();
         let differs = !same_timing(&g.output.mode, &ui)
             || g.output.dynamic != Dynamic::Sdr
             || g.output

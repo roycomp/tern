@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use tern_core::settings::Settings;
 use tern_core::status::PlayerControl;
-use tern_display::Display;
+use tern_display::{Display, HotplugMonitor};
 use tern_input::{CecConfig, Input, InputConfig};
 
 const USAGE: &str = "usage: tern-shell [--play <file> [--exercise <seconds>] | --probe]";
@@ -132,12 +132,23 @@ fn normal(stop: &signals::StopSignals) -> ExitCode {
             .map(|p| Box::new(p) as Box<dyn PlayerControl + Send>)
             .map_err(|e| e.to_string())
     });
+    // the TV coming on, going to standby, a new EDID: the display follows it
+    let hotplug = match HotplugMonitor::open() {
+        Ok(m) => Some(Box::new(m) as Box<dyn shell::HotplugSource>),
+        Err(e) => {
+            eprintln!(
+                "tern-shell: no hot-plug events ({e}): the display keeps the TV it finds at open"
+            );
+            None
+        }
+    };
     let cfg = shell::ShellConfig {
         roots: tern_ui::media::default_roots(),
         display_retry: DISPLAY_RETRY.to_vec(),
         display_min_gap: Duration::from_secs(1),
         on_display: Some(Box::new(|d: &Arc<Display>| panic_guard::watch(d))),
         list: None,
+        hotplug,
     };
     match shell::Shell::start(input, open, make, cfg) {
         Ok(shell) => shell.run(&signals),
