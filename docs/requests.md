@@ -101,3 +101,17 @@ confirmed by the sound system, the remote's controls working. Changes asked for:
   will. Each settings view is split: active settings (they apply to Tern) at the top,
   inactive ones (no endpoint yet, or maybe never) at the bottom. The UI is temporary;
   "keep things simple".
+
+## 2026-12-12 — Next: the playback gaps, then a core and a UI apart
+
+- "The next steps are: playback gaps: subtitles, codecs other than HEVC (H.264, VC-1,
+  AV1), DTS audio, and a decoded-audio path for tracks your sound system can't take."
+- "Once that is done, prepare for work on the UI. The architecture that I want is one that
+  decouples all UI from the core. These are the two parts of Tern I want."
+  - Changing the UI must not require any edit to the core.
+  - The core is fully functional but ugly, "as it is now, just a text interface".
+  - Not customisable at run time: "everything will be baked in at build time".
+  - "The repo should reflect this structure, and the core should expose as much as
+    possible such that it must not be edited to make changes to the UI."
+  - "Anything that is not controlled by the user through the UI, or by the UI itself,
+    should be tied off or handled in the UI side."
