@@ -21,5 +21,6 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | `tern-shell` on the Pi: first playback, the journal flood, journal size | `journal.md:381` 2026-12-12 — First playback on the Pi; audio by language, chapters, resolution match | — | `docs/logs/2026-12-12-pi-first-playback.md` |
 | `tern-shell` audio track by language, chapter steps, display resolution follows content | `journal.md:381` 2026-12-12 — First playback on the Pi; audio by language, chapters, resolution match | [architecture.md](tern-shell/architecture.md) | `docs/logs/2026-12-12-m0-audio-chapters-resolution.md` |
 | Network shares: NFS never below v3 (kernel without NFSv2) | `journal.md:381` 2026-12-12 — First playback on the Pi; audio by language, chapters, resolution match | [considerations.md](considerations.md) | `docs/logs/2026-12-12-nfs-min-version.md` |
+| Sleep with the TV on the no-Kodi branch: off, the Pi stays awake | `journal.md:462` 2026-12-12 — The Pi stays awake with the TV off | [considerations.md](considerations.md)<br>[ADR-0007](decisions/0007-sleep-with-the-tv.md) | — |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.

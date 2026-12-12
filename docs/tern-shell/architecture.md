@@ -237,6 +237,8 @@ drawn through `ui_transfer` (PQ or HLG over HDR video). Every player state chang
 redraws (the curve may have changed; a UI change the stopped presenter didn't commit goes
 out). The end of a file, a stop or a failure returns to the list at the same entry; a
 failure says "Could not play <name>: <reason>" over it. The TV's Standby pauses.
+It does not suspend the Pi: the box stays awake with the TV off, by the user's word
+(2026-12-12), until they ask for sleep with the TV again.
 
 Start-up and failure: the display is opened on the screen thread and retried while it can't
 be (no TV, HDMI not up), each attempt logged; the program stays up meanwhile, answering CEC,

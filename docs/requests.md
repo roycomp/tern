@@ -66,3 +66,9 @@ confirmed by the sound system, the remote's controls working. Changes asked for:
   "Enable automatic audio track selection based on language."
 - "Up and down should jump through chapters, not a blanket 60s."
 - "NFS should be at least v3 or above."
+
+## 2026-12-12 — No suspend with the TV for now
+
+- "For now disable the cec suspend feature if its there": the Pi's light stays on when the
+  TV goes off, so it doesn't seem to suspend anyway. "For now we want the pi to stay awake
+  so you can talk to it with the tv off."

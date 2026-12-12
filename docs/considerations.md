@@ -59,6 +59,12 @@ test" became milestone 0.
 - **Default audio language:** the program has none (the best format decides); a build can
   set one with `TERN_AUDIO_LANG` in its options, as the user's does. Whether Tern should
   ship a default, or take it from a language setting of its UI, waits for the settings UI.
+- **Sleep with the TV (off for now, the user 2026-12-12):** nothing on this branch
+  suspends the Pi when the TV goes off: that was Kodi's doing on `master`, and `tern-shell`
+  only pauses. The user wants the box awake with the TV off so it stays reachable. Don't
+  wire `TvStandby` to a suspend until they ask. `tern-sleep` still keeps the bootloader's
+  wake settings right; it never suspends, and rewrites the bootloader's settings only
+  when the CEC address changes.
 - **CEC device type:** the box claims a Recording address (1), so a TV may show a recorder
   icon. Playback (4, 8 or 11) describes it better. Changing it moves the logical address,
   which `tern-cec-wake` then rewrites into the bootloader with its one-off restart, so it

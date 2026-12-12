@@ -459,3 +459,16 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   `docs/logs/2026-12-12-make-image-d589b53.log`.
 - **Commits:** "docs: image d589b53 on the Pi".
 
+## 2026-12-12 — The Pi stays awake with the TV off
+
+- **Asked (the user):** disable the suspend on the TV's standby "if it's there"; the box
+  should stay awake with the TV off so it can be reached.
+- **Found:** it isn't there. On `master` Kodi suspended the Pi on the TV's Standby
+  message; `tern-shell` has no suspend or logind code, and a Standby only pauses playback.
+  Read on the Pi (Claude, read-only): up for over two hours across the TV's standby, no
+  suspend entry in the kernel log, no sleep job; `tern-cec-wake` runs and only keeps the
+  bootloader's wake settings.
+- **Done:** nothing in code. Recorded as a rule for now in the architecture ("The TV's
+  Standby pauses") and in considerations ("Sleep with the TV").
+- **Commits:** "docs: the Pi stays awake with the TV off".
+
