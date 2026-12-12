@@ -72,3 +72,10 @@ confirmed by the sound system, the remote's controls working. Changes asked for:
 - "For now disable the cec suspend feature if its there": the Pi's light stays on when the
   TV goes off, so it doesn't seem to suspend anyway. "For now we want the pi to stay awake
   so you can talk to it with the tv off."
+
+## 2026-12-12 — CEC device type: Playback
+
+- Asked whether a more suitable CEC device type exists than Recording (the TV shows a
+  recorder icon); Claude recommended Playback. "Do it": switch Tern to Playback and install
+  it on the Pi, with the one-time write of the new wake address to the bootloader's
+  settings.

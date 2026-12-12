@@ -472,3 +472,26 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   Standby pauses") and in considerations ("Sleep with the TV").
 - **Commits:** "docs: the Pi stays awake with the TV off".
 
+## 2026-12-12 — CEC: a Playback device
+
+- **Asked (the user):** a more suitable device type than Recording, whose recorder icon
+  the TV showed; "do it" on Claude's recommendation of Playback.
+- **Changed:** `tern-shell` claims a Playback device by default (logical address 4, 8 or
+  11; primary type 4; all-device-types 0x10). `TERN_CEC_DEVICE_TYPE=recording` still gives
+  the old claim. Recording was what the box claimed under Kodi, kept so the bootloader's
+  wake address stayed valid.
+- **Checked, no change needed:** the follower already answers Give Deck Status and maps
+  Play and Deck Control onto its play, pause, stop and skip keys; record, timer and tuner
+  messages get Feature Abort. Remote keys arrive through User Control Pressed at either
+  type. New tests pin this for a Playback address.
+- **`tern-cec-wake`:** reads the address from the adapter and accepts 4, 8 and 11. On the
+  first boot with the new address it writes the bootloader's settings
+  (`WAKE_CEC_LA=0x4`), as at every change of address; nothing restarts or suspends by
+  itself. The value applies from the next reboot, and a suspend asked for before that
+  becomes a restart first.
+- **Checks:** fmt, clippy for host and target, 301 tests, the release build.
+- **To check on the Pi:** the claim line and address in the journal, every remote key
+  once, whether the TV sends Play on selecting the box, the TV's banner.
+- **Logs:** `docs/logs/2026-12-12-cec-playback-type.md`.
+- **Commits:** "tern-shell: claim a CEC Playback device", "docs: CEC Playback device".
+

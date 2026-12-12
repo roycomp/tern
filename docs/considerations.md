@@ -65,11 +65,15 @@ test" became milestone 0.
   wire `TvStandby` to a suspend until they ask. `tern-sleep` still keeps the bootloader's
   wake settings right; it never suspends, and rewrites the bootloader's settings only
   when the CEC address changes.
-- **CEC device type:** the box claims a Recording address (1), so a TV may show a recorder
-  icon. Playback (4, 8 or 11) describes it better. Changing it moves the logical address,
-  which `tern-cec-wake` then rewrites into the bootloader with its one-off restart, so it
-  waits for the user's word. A TV may also keep an old OSD name (seen: the name of the
-  Kodi install) until the device is re-detected on the TV; the box answers "Tern".
+- **CEC device type (Playback, the user 2026-12-12; open points):** Playback (address 4, 8 or 11), the
+  usual type of a player; `TERN_CEC_DEVICE_TYPE=recording` gives the earlier claim. Open
+  after it: a TV that sends Play when it selects the box would start the focused file on
+  the file list; if another player holds address 4 the box gets 8 or 11, and each change
+  of address is one more write of the bootloader's settings by `tern-cec-wake`. With 4, 8
+  and 11 all held the box is Unregistered under the default CEC 1.4: no remote and no wake
+  address; the ways out are `recording` or `TERN_CEC_VERSION=2.0`. A TV's Deck Control Stop
+  stops playback. A TV may keep an old OSD name until the device is re-detected on the TV;
+  the box answers "Tern".
 - **`CAP_SYS_ADMIN`:** dropping it from `tern-shell.service` would mean the program could
   not remount anything, a further layer under the read-only rule. It needs a test on the Pi
   first, because of the rules for becoming DRM master.

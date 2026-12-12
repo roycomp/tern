@@ -168,22 +168,25 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   and the CEC adapter whose `CEC_ADAP_G_CAPS` name is HDMI0's (`vc4-hdmi-0`), and watches
   `/dev` and `/dev/input` with inotify for devices coming and going. `Input` is `AsFd` (one
   epoll fd); `next_event()` never blocks. CEC: initiator and exclusive follower (the kernel
-  answers the core messages), a Recording device's logical address with OSD name "Tern"
-  (settings `TERN_CEC_DEVICE_TYPE`, `TERN_CEC_ADAPTER`, `TERN_CEC_VERSION`), remote keys
-  decoded by the program (`CONFIG_MEDIA_CEC_RC` is off). It follows the TV: it answers what
-  it is asked (power status, deck status, menu status, Active Source on Set Stream Path to
-  its address, Feature Abort for the rest) and never sends Image/Text View On or an
-  unprompted Active Source. `set_player_state` feeds Deck Status. The policy
-  (`cec::follower`) and the decoders are pure and tested with message bytes; the adapter's
-  calls go through `cec::adapter::CecDevice` (the node, or `cec::fake`, which keeps and
-  makes claims as the kernel does); `sys` is the crate's binding module. The claim is made
-  at start whether or not the TV is on: with no physical address (the TV in standby, no
-  EDID) the kernel stores it and claims by itself when the address arrives
-  (`__cec_s_phys_addr`), loses the address when it goes, and claims again on its return;
-  each change is a state event, which `Input`'s epoll hears from the start (`EPOLLPRI`) and
-  the journal shows ("logical address 1 (Recording 1) claimed at 1.0.0.0"). The claim stays
-  on the adapter after the program ends (`tern-sleep`'s wake reads it, and waits for it);
-  a keyboard's grab ends with its descriptor.
+  answers the core messages), a Playback device's logical address (4, 8 or 11, the first
+  free one) with OSD name "Tern" (settings `TERN_CEC_DEVICE_TYPE`, `TERN_CEC_ADAPTER`,
+  `TERN_CEC_VERSION`), remote keys decoded by the program (`CONFIG_MEDIA_CEC_RC` is off). It
+  follows the TV: it answers what it is asked (power status, deck status, menu status,
+  Active Source on Set Stream Path to its address, Feature Abort for the rest, a
+  recorder's messages included) and never sends Image/Text View On or an unprompted Active
+  Source. Play and Deck Control become a key's press and release (play, pause, stop, skip,
+  fast forward and rewind); `set_player_state` feeds Deck Status. The follower doesn't
+  depend on the type: `recording` (what the box claimed under Kodi) behaves the same at
+  address 1. The policy (`cec::follower`) and the decoders are pure and tested with
+  message bytes; the adapter's calls go through `cec::adapter::CecDevice` (the node, or
+  `cec::fake`, which keeps and makes claims as the kernel does); `sys` is the crate's
+  binding module. The claim is made at start whether or not the TV is on: with no physical
+  address (the TV in standby, no EDID) the kernel stores it and claims by itself when the
+  address arrives (`__cec_s_phys_addr`), loses the address when it goes, and claims again
+  on its return; each change is a state event, which `Input`'s epoll hears from the start
+  (`EPOLLPRI`) and the journal shows ("logical address 4 (Playback 1) claimed at
+  1.0.0.0"). The claim stays on the adapter after the program ends (`tern-sleep`'s wake
+  reads it, and waits for it); a keyboard's grab ends with its descriptor.
 - `tern-ui`: the barebones UI, drawn by the CPU, depending only on `tern-core`. Model
   (`App`: the pages Files and Playback, focus, keys to `Command`s for the player and the
   lister), view (`View`: a frame's content, compared to redraw only on change; the overlay
@@ -321,6 +324,9 @@ the default kept. `tern-shell --probe` and `--play` log them all.
 | `TERN_IDLE_VBLANK` | `sequence` | `recommit` re-commits the frame instead of `CRTC_QUEUE_SEQUENCE` |
 | `TERN_FFMPEG_LOG` | `warning` | FFmpeg's log level (`quiet`, `error`, `warning`, `info`, `verbose`, `debug`); up to `warning` its lines are rate-limited (`fflog`), above it every line reaches the journal |
 | `TERN_TRACE_FRAMES` | `0` | `1` logs every frame and commit |
+| `TERN_CEC_DEVICE_TYPE` | `playback` | the CEC device type claimed: `playback` (logical address 4, 8 or 11) or `recording` (1, 2 or 9, as under Kodi); read by `tern-input`, logged in the "claiming a logical address" line |
+| `TERN_CEC_ADAPTER` | `vc4-hdmi-0` | the CEC adapter, by its `CEC_ADAP_G_CAPS` name (HDMI0) |
+| `TERN_CEC_VERSION` | `1.4` | the CEC version claimed (`2.0` also) |
 
 ## Read-only media
 
@@ -379,7 +385,8 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
 - Milestone 0 choices, open to change after the first tests on the Pi: video on the primary
   plane, the UI on an overlay plane above it; audio is the master clock, video corrects by
   dropping or repeating a frame; FFmpeg's `spdif` muxer packs the audio; the CEC device type
-  is "recording", as the box claimed before, so the TV's key forwarding and the wake settings
-  stay as tested (a "playback" type is a later experiment).
+  is "playback" (the user, 2026-12-12; "recording", what the box claimed under Kodi, stays
+  selectable). The logical address moves with it (1 to 4, or 8 or 11 with other players on
+  the bus), and `tern-cec-wake` writes each new one into the bootloader's wake settings.
 - Private values (share addresses) never appear in the source; test media comes from the
   three directories [build.md](../workflows/build.md) names.
