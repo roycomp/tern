@@ -49,9 +49,21 @@ test" became milestone 0.
 
 ## `tern-shell` after the first boot (2026-12-12)
 
-- **NFS version:** with NFSv4 a server whose connection stays up while its NFS service
-  hangs has no timeout, so a read could block until it recovers. Pinning `vers=3` bounds
-  every call at 10 s, but the server then needs rpcbind and mountd. Unpinned now.
+- **NFS version (settled, the user):** negotiated, never below v3; the kernel has no NFSv2
+  client (docs/workflows/build.md, "Test media"). Not pinning `vers=3` keeps the NFSv4 case
+  where a server's connection stays up while its NFS service hangs, with no timeout; the
+  program's 10 s listing deadline answers it.
+- **Resolution follows the content:** built on Claude's reading of the user's "the display
+  stayed at 4k". It hands the upscaling of 720p and 1080p files to the TV.
+  `TERN_MATCH_RESOLUTION=0` gives the earlier behaviour if the user meant otherwise.
+- **Default audio language:** the program has none (the best format decides); a build can
+  set one with `TERN_AUDIO_LANG` in its options, as the user's does. Whether Tern should
+  ship a default, or take it from a language setting of its UI, waits for the settings UI.
+- **CEC device type:** the box claims a Recording address (1), so a TV may show a recorder
+  icon. Playback (4, 8 or 11) describes it better. Changing it moves the logical address,
+  which `tern-cec-wake` then rewrites into the bootloader with its one-off restart, so it
+  waits for the user's word. A TV may also keep an old OSD name (seen: the name of the
+  Kodi install) until the device is re-detected on the TV; the box answers "Tern".
 - **`CAP_SYS_ADMIN`:** dropping it from `tern-shell.service` would mean the program could
   not remount anything, a further layer under the read-only rule. It needs a test on the Pi
   first, because of the rules for becoming DRM master.

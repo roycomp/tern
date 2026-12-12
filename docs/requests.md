@@ -53,3 +53,16 @@ was interpreted.
 - Seen in the same check: with the TV in standby at boot the program opens the display at
   a fallback mode and gets no CEC address. It must take the TV's mode and an address when
   the TV wakes.
+
+## 2026-12-12 — First playback on the Pi: what to change
+
+The user played the three test files on image `b7be7c6`. All three played: hardware HEVC,
+exact 23.976 Hz, HDR10 signalled and shown by the TV, Dolby Digital Plus and TrueHD Atmos
+confirmed by the sound system, the remote's controls working. Changes asked for:
+
+- The 1080p file "played great but the display stayed at 4k": switch the display to the
+  content's resolution as well as its refresh rate (Claude's reading of the remark).
+- The 4K HDR10 file played its Dolby Digital track, not the TrueHD Atmos one in the wanted language:
+  "Enable automatic audio track selection based on language."
+- "Up and down should jump through chapters, not a blanket 60s."
+- "NFS should be at least v3 or above."

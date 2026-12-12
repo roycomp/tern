@@ -41,6 +41,15 @@ defaults there, and Tern's generated options refuse it.
   for its owner only. A change takes effect at the next `make image`.
   - `TERN_MEDIA_MOUNT="nfs://host/export/path smb://host/share/path …"`: the test media
     shares, one or more, separated by spaces (see [Test media](#test-media-milestone-0)).
+  - `TERN_AUDIO_LANG="ger,eng"`: the audio languages wanted, earliest first, as the
+    program reads them ([settings](../tern-shell/architecture.md#settings-for-the-pi-tests)):
+    codes of 2 or 3 letters (or `any`) separated by commas, at most 64 characters; anything
+    else stops the build, without printing the value. Set, `tern-shell`'s recipe writes
+    `/usr/lib/systemd/system/tern-shell.service.d/tern-audio-lang.conf`
+    (`Environment=TERN_AUDIO_LANG=…`); unset, nothing, and the program has no preference.
+    A box's own `/storage/.config/tern-shell.conf` still wins: systemd lets
+    `EnvironmentFile=` override `Environment=` (`systemd.exec(5)`). Like the shares, it is
+    written at install (`post_install`), so it shows in an image, not in `install_pkg/`.
   - `TERN_MDBLIST_KEY` (MDBList ratings) belongs to `master`'s Kodi and has no effect here.
 - Output in `target/`, named `Tern-RPi5.aarch64-<version>`:
   - `….img.gz` (+ `.sha256`): the **SD card image**, for a fresh install.
@@ -105,6 +114,7 @@ LibreELEC's distro options), `projects/RPi/options`, `projects/RPi/devices/RPi5/
 |---|---|
 | `0001-busybox-init-refuse-another-distributions-update.patch` | The update check runs in the initramfs, whose `/init` is this script: no option or package can change it (ADR-0002). |
 | `0002-busybox-fs-resize-reboot-after-5s.patch` | The 15 s is a literal in LibreELEC's script; replacing the whole script from a Tern package would keep a copy that drifts unseen. |
+| `0003-linux-no-nfsv2-client.patch` | No NFSv2 in the kernel (`scripts/config --disable CONFIG_NFS_V2` before `oldconfig`), and the kernel build stops if `CONFIG_NFS_V2` is still set after it ([Test media](#test-media-milestone-0)). The kernel config is LibreELEC's, found only in its project and device directories; `distributions/Tern/kernel_options` is LibreELEC's check, which only warns. |
 
 Each patch starts with a few lines saying what and why (text before the first `diff --git`,
 which `git apply` skips). What needs no patch: the defaults `DISTRO`, `PROJECT`, `DEVICE` and
@@ -145,8 +155,9 @@ The branch held LibreELEC's whole tree up to commit `212b7d8cae`
   (`DISTRO_PKG_SETTINGS=""`). LibreELEC's Kodi recipes stay in its checkout, unbuilt.
 - Tern's packages: `tern-shell` (the program, its boot target, SSH on by default, the test
   media mount), `tern-sleep` (the bootloader's CEC wake) and `tern-system` (what the settings
-  add-on brought and the boot still needs: the backup-restore and factory-reset targets; and
-  the default hostname). `tern-shell` depends on what Kodi
+  add-on brought and the boot still needs: the backup-restore and factory-reset targets; the
+  default hostname; and a 32 MB journal in RAM, see
+  [the overview](../libreelec/overview.md#the-journal)). `tern-shell` depends on what Kodi
   used to bring in and the program needs: `ffmpeg`, `libdrm`, `alsa-lib`, plus `v4l-utils`
   (`cec-ctl`, `v4l2-ctl`, `edid-decode`) and `nss-mdns` (`.local` names).
 - FFmpeg is built as for Kodi: its recipe keys on the project, not on Kodi. `PROJECT=RPi` adds
@@ -362,6 +373,16 @@ Nothing is set up on the Pi by hand. `tern-shell` looks in three places:
   or directory"), one round trip more; the version is not pinned. When the v3 attempt then
   fails too, `mount.nfs` reports v4's error, so "No such file or directory" in the journal
   may be v3's failure in disguise.
+- **NFS: never below v3** (the user, 2026-12-12). The version is negotiated, so a server
+  that offers v4 gets v4; the units carry no `vers=` (pinning one would rule out the other).
+  `mount.nfs` (nfs-utils) falls back to v3 only, never to v2; and the kernel is built
+  without its NFSv2 client, neither built in nor as a module
+  (`patches/libreelec/0003-linux-no-nfsv2-client.patch`), so no
+  option, `/etc/nfsmount.conf` or NFS boot can mount v2 either: a v2-only server fails to
+  mount. The kernel build stops if `CONFIG_NFS_V2` is ever set;
+  `packages/tern/tern-shell/tests/test-media-mount.sh` checks that the NFS units have no
+  version option and that the linux recipe carries the patch. On the Pi: `nfsstat -m` or
+  `grep nfs /proc/mounts` shows `vers=4.x` or `vers=3`.
 - A share taken out of the list leaves its empty folder in `/storage/network` (a local
   directory, no longer a mount point) until it is removed by hand (`rmdir`).
 - **Tern never writes to a network share** (`CLAUDE.md`). The options are fixed in

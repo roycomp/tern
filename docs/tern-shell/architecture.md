@@ -17,11 +17,12 @@ A Cargo workspace in `packages/tern/tern-shell/` (exact path and build route:
 | `tern-ui` | `shell-dev` | the UI: screens, focus, drawing into a pixel buffer | none |
 | `tern-shell` | binary; see below | start-up, wiring, the main loop | |
 
-`tern-core` modules: `mode` (choosing a display mode for a frame rate), `hdr` (metadata
-blobs), `sync` (frame scheduling against a clock trait), `iec61937` (framing checks, ELD
-parsing), `status` (below) are `media-dev`'s; `key` and `event` (below) are `shell-dev`'s;
-`readonly` (the only way to open media or list a media folder: "Read-only media" below) is
-shared.
+`tern-core` modules: `mode` (choosing a display mode for a frame rate and picture size),
+`hdr` (metadata blobs), `sync` (frame scheduling against a clock trait), `iec61937` (framing
+checks, ELD parsing), `audio` (the audio stream's choice), `language` (ISO 639 codes),
+`chapters` (chapter steps), `tag` (a file's text, bounded and cleaned), `status` (below) are
+`media-dev`'s; `key` and `event` (below) are `shell-dev`'s; `readonly` (the only way to open
+media or list a media folder: "Read-only media" below) is shared.
 A crate may depend on `tern-core` and on nothing of the other owner's, except that the
 binary depends on all.
 
@@ -34,7 +35,10 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
 - **Player** (`tern-media`): `tern_media::hw_player(display: Arc<Display>, settings,
   events: Sender<PlayerEvent>) -> Result<Player, MediaError>` on the Pi (`Player::new` with
   any `Backend` in tests); `Player` implements `tern_core::status::PlayerControl`: `open(path)`,
-  `play`, `pause`, `seek(seconds, relative)`, `stop`, `status()`. No call blocks the caller.
+  `play`, `pause`, `seek(seconds, relative)`, `chapter(ChapterStep::Next | Previous)` (the
+  next chapter's start; the current one's, or the previous one's in the first 5 s of a
+  chapter; ±60 s in a file with fewer than two chapters), `stop`, `status()`. No call blocks
+  the caller.
   Events (`Started`, `Ended`, `Failed(reason)`, `ModeChanged`) come over the `mpsc` channel
   given at start (not a pollable fd: the normal mode forwards them into its wake-up pipe on
   a small thread). The `Display` is shared (`Arc`): the player drives the commits while a
@@ -44,9 +48,12 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   "failed" from the last one's in the same words), position and duration; the video (codec, size, frame rate, bit depth, SDR, HDR10
   or HLG); the display as set (mode with exact refresh rate, HDR on or off, `max bpc`,
   colourspace, output format where the driver tells); the audio (codec, passthrough or not,
-  rate and channels on the wire, HBR, Atmos flagged where the stream says so, a note on why
-  it isn't passed through); counters (frames shown, dropped and of those in jumps, repeated,
-  late, corrupt; audio underruns); the A/V offset at the last shown frame.
+  rate and channels on the wire, HBR, Atmos flagged where the stream says so, the stream's
+  language tag, a note on why it isn't passed through); counters (frames shown, dropped and
+  of those in jumps, repeated, late, corrupt; audio underruns); the A/V offset at the last
+  shown frame; the file's chapters (start on the position's timeline, title), in order, at
+  most 999, a shared `Arc<[Chapter]>` so a status read copies no list
+  (`tern_core::chapters::label` gives "Chapter 3/12 · Title" for a position).
 - **UI surface** (`tern-display`): `Display::ui_surface()` gives the UI a buffer to draw
   (ARGB8888, premultiplied alpha, with its size and stride) and `Display::submit_ui()` shows
   it on the UI plane with the next commit; `Display::ui_transfer()` says whether the output
@@ -61,9 +68,32 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
 ## media-dev's crates
 
 - `tern-core` (media-dev's modules): `mode` (exact refresh from clock/htotal/vtotal; the
-  mode for a frame rate; `fit_rect`), `hdr` (`HDR_OUTPUT_METADATA` blob), `sync` (the
-  playback clock, the scheduler, `FlipTracker`), `iec61937` (wire formats, burst checks,
-  ELD), `edid` (the sink's HDR, deep colour and audio blocks), `settings` (below), `status`.
+  mode for a frame rate and the content's size; `fit_rect`), `hdr` (`HDR_OUTPUT_METADATA`
+  blob), `sync` (the playback clock, the scheduler, `FlipTracker`), `iec61937` (wire
+  formats, burst checks, ELD), `edid` (the sink's HDR, deep colour and audio blocks),
+  `audio` (`AudioStream`, `choose_audio`: below), `language` (ISO 639-1, 639-2/B and /T to
+  one form), `chapters` (`step`, `current`, `label`; a step to a chapter past the last
+  position a seek reaches, a second before the end, stays), `tag` (a stream's language and
+  title and a chapter's title as read from the file: control characters out, at most 200
+  characters), `settings` (below), `status`.
+- The audio stream (`tern_core::audio::choose_audio`): only a stream the sink can take (codec in
+  `TERN_PASSTHROUGH`, an IEC 61937 rate the Pi's HDMI has, listed in the ELD) is ever chosen.
+  Main tracks before commentary, audio description and tracks for the hearing or visually
+  impaired (dispositions; a title with "commentary", "audio description" or "descriptive"),
+  which play only when nothing else can; then the earliest language of `TERN_AUDIO_LANG` (none
+  by default: then every track matches); then the format (TrueHD, DTS-HD MA, E-AC-3, DTS-HD HRA,
+  DTS, AC-3), more channels, Atmos; then the default flag; then the lowest index. No stream in a
+  wanted language: the default-flagged one, else the first. The journal lists every stream and
+  one line with the choice and why.
+- The mode (`tern_core::mode::choose_mode`): with `TERN_MATCH_RESOLUTION`, the smallest of
+  1280x720, 1920x1080, 3840x2160 (4096x2160 for content wider than 3840) that the sink has
+  progressively and that covers the picture size (1920x800 is 1080p) is tried first at the
+  exact rate; an exact rate in another size (the old order) beats it at a multiple; it at a
+  multiple beats the old order's multiples (any whole multiple shows each frame equally
+  often, so its 3x beats the UI size's 2x); with no mode of that size at the rate, the old
+  order: the UI size at the exact rate, then multiples, then other sizes. The planes follow
+  the mode at each modeset (`fit_rect`: the video letterboxed, the 1080p UI buffer scaled),
+  and the file's end puts the UI mode back.
 - `tern-display`: `device` (the `Device` trait, topology and frame types), `display` (the
   `Display`: one commit path for both planes, modesets, the decoder buffers' framebuffers
   (`ImportedFrames`, one per dma-buf, keyed by inode), the UI surface; every request with
@@ -103,11 +133,21 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   (`mode_list`). The UI mode with a TV's preferred 2160p60 stays that mode
   (docs/considerations.md).
 - `tern-media`: `backend` (traits: `Demuxer`, `VideoDecoder`, `AudioSink`, `Backend`),
-  `player` (the threads below), `choose` (audio stream and HDR decisions), `queue`
+  `player` (the threads below), `choose` (the HDR decision), `fflog` (FFmpeg's log lines
+  rate-limited: each kind, its text with the numbers masked, at most 3 times a minute, then
+  one count per minute; 50 lines a minute in all; the counts are flushed when a file
+  closes; the caps hold at `warning` and quieter, a more verbose `TERN_FFMPEG_LOG` shows
+  every line), `queue`
   (bounded queue with timeouts), `fake` (a backend without devices: numbered HEVC frames,
   damaged packets on demand, and optionally a bitstream audio stream with gaps or late
   packets, played by a sink into a virtual PCM that runs dry like ALSA's), `hw` (the Pi's
   backend); binding modules `ff` (FFmpeg) and `alsa` (alsa-lib), Pi only.
+- FFmpeg's log goes through the shim's callback (`tern_ff_log_to`, the level checked there
+  as FFmpeg's default does) to `fflog`, then to stderr as `ffmpeg: ...`. The `spdif` muxer
+  gets each packet with a counter for pts and dts (`tern_ff_packet_for_muxer`): it packs
+  from the data alone, and Matroska's millisecond TrueHD timestamps repeat every sixth
+  packet, which libavformat logged as an error 200 times a second; the player's clock keeps
+  the demuxer's timestamps, read before.
 - Bindings: FFmpeg's structs are touched only in `tern-media/csrc/ffshim.c`, compiled by
   build.rs with the target's compiler against the sysroot's headers (no Rust declaration of
   an FFmpeg struct exists); libdrm and alsa-lib are declared by hand, their layouts, values
@@ -255,6 +295,7 @@ the default kept. `tern-shell --probe` and `--play` log them all.
 | `TERN_MODE_MAX_MULTIPLE` | `4` | the highest refresh multiple of the frame rate accepted |
 | `TERN_MODE_OTHER_SIZE` | `1` | a mode of another size may be taken for an exact rate |
 | `TERN_MODE_TOLERANCE_PPM` | `500` | how close a refresh must be (23.976 and 24 differ by 1000) |
+| `TERN_MATCH_RESOLUTION` | `1` | the mode takes the content's resolution (720p, 1080p, 2160p; 4096x2160 for content wider than 3840) when the sink has it at the rate; `0` keeps the UI mode's size (the TV's preferred) |
 | `TERN_SETTLE_MS` | `2000` | wait after a modeset before the clock starts |
 | `TERN_EDID_RECHECK_MS` | `5000` | while the connector has no EDID (and no file plays), how often to look for the TV; `0` relies on hot-plug events only |
 | `TERN_HDR` | `auto` | `force` ignores the EDID, `off` keeps SDR |
@@ -270,12 +311,13 @@ the default kept. `tern-shell --probe` and `--play` log them all.
 | `TERN_ALSA_CARD` | `vc4hdmi0` | the card the ELD is read from |
 | `TERN_AUDIO_BUFFER_MS` / `TERN_AUDIO_PERIODS` | `160` / `4` | the PCM buffer |
 | `TERN_PASSTHROUGH` | `ac3,eac3,truehd` | codecs passed through (`dts`, `dtshd` also known) |
+| `TERN_AUDIO_LANG` | `any` | audio languages wanted, earliest first, comma-separated: ISO 639-2 (`ger` or `deu`) or 639-1 (`de`), any case; empty or `any`: no preference (the best format wins). The program assumes no language; a box's own `tern-shell.conf` sets one, or a build presets one with the build option of the same name (docs/workflows/build.md, "Personal images"), which `tern-shell.conf` still overrides |
 | `TERN_ELD_CHECK` | `1` | `0` sends a codec the ELD doesn't list |
 | `TERN_AUDIO_PAUSE` | `auto` | `drop` always drops on pause instead of `snd_pcm_pause` |
 | `TERN_AUDIO_OFFSET_MS` | `0` | positive shows the video later (a receiver's audio delay) |
 | `TERN_SYNC_WINDOW` / `TERN_SYNC_THRESHOLD_PCT` | `30` / `50` | the scheduler's averaging and correction threshold |
 | `TERN_IDLE_VBLANK` | `sequence` | `recommit` re-commits the frame instead of `CRTC_QUEUE_SEQUENCE` |
-| `TERN_FFMPEG_LOG` | `warning` | FFmpeg's log level |
+| `TERN_FFMPEG_LOG` | `warning` | FFmpeg's log level (`quiet`, `error`, `warning`, `info`, `verbose`, `debug`); up to `warning` its lines are rate-limited (`fflog`), above it every line reaches the journal |
 | `TERN_TRACE_FRAMES` | `0` | `1` logs every frame and commit |
 
 ## Read-only media
@@ -315,6 +357,10 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
   available (no answer within 10 s)".
   The list stays usable, and the next entry tries again (`tern_ui::media::Place`,
   `list_in`, `listing_error`).
+- NFS shares mount with the version the server offers, v4 or v3, never below v3 (the user,
+  2026-12-12): the units carry no `vers=`, `mount.nfs` falls back from v4 to v3 only, and
+  the kernel has no NFSv2 client (docs/workflows/build.md, "Test media"). Nothing in the
+  program asks for a version.
 - The guard: `crates/tern-core/tests/no_writes.rs` scans the program's sources (comments,
   strings and test code left out) for file-system writes and fails `cargo test` on any not
   on its allow-list, exactly: the DRM, evdev and CEC device nodes (read-write by necessity),

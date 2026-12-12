@@ -377,3 +377,59 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   `docs/logs/2026-12-12-pi-first-boot.md` ("Before" and "After the update to b7be7c6").
 - **Commits:** "tern-shell: test that dot entries stay hidden", "docs: image b7be7c6 on
   the Pi".
+
+## 2026-12-12 — First playback on the Pi; audio by language, chapters, resolution match
+
+- **Played on the Pi (image `b7be7c6`, the user):** three files, all hardware HEVC at an
+  exact 23.976 Hz. 1080p SDR with E-AC-3; 4K HDR10 (the TV showed HDR) with AC-3; 4K HDR10
+  with TrueHD Atmos, which the sound system reported as such. A/V offsets were -13 to
+  +9 ms, one or two frames dropped or repeated per file, no audio underruns. The remote's
+  controls worked.
+- **Read from the Pi (`pi-inspector`, read-only):**
+  - Bug: during TrueHD passthrough FFmpeg's `spdif` muxer logged "non monotonically
+    increasing dts" about 200 times a second (every sixth packet repeats a millisecond
+    timestamp). The journal, 2 MB in RAM, turned over in about 20 s, so the first two
+    playbacks and the TV waking are not in it.
+  - The last 21 s of the third file survive: 4724 frames shown, 3 dropped, 2 repeated,
+    0 late, 0 underruns; back to the UI's 4K60 SDR mode in 51 ms, HDR metadata cleared.
+  - CEC: Recording 1, OSD name "Tern"; the kernel answers the name itself. Both shares on
+    NFSv3; the kernel had the NFSv2 client.
+- **Audio track by language (the user):** `TERN_AUDIO_LANG`, a preference list (ISO 639-1
+  or 639-2, either form). The program's default is no preference; a build sets one in its
+  options, as the user's does (the reviewer: a language is personal setup). Among the
+  streams the sink accepts: main tracks before commentary and description tracks (so a
+  commentary in the wanted language doesn't beat a main track in another), then the wanted
+  language, then TrueHD over E-AC-3 over AC-3, more channels, the default flag, the lowest
+  index. No match: the default-flagged stream, else the first. The stream list and the
+  reason are logged; the overlay shows the language. The day's case (AC-3 default first,
+  wanted-language TrueHD later) is a test. Chapter titles and stream tags are cleaned and cut to
+  200 characters, chapters to 999.
+- **Chapters (the user):** Up goes to the next chapter, Down to the current one's start,
+  or to the previous one within 5 s of it; a file with no chapters, or only one, keeps
+  +-60 s. The overlay shows "Chapter n/m" and the title.
+- **Resolution follows the content (Claude's reading of "the display stayed at 4k"):** the
+  display takes the smallest of the sink's 720p, 1080p and 2160p modes that covers the
+  content, at the content's rate; an exact rate outranks the resolution.
+  `TERN_MATCH_RESOLUTION=0` keeps the TV's preferred resolution.
+- **Log flood fixed twice over:** the `spdif` muxer gets a packet counter for pts and dts
+  (the player's clock keeps the demuxer's timestamps), and FFmpeg's lines pass a rate
+  limiter. The journal in RAM is 32 MB (a drop-in from `tern-system`).
+- **NFS never below v3 (the user):** the kernel is built without the NFSv2 client
+  (`patches/libreelec/0003-linux-no-nfsv2-client.patch`; the build stops if it comes back).
+  The units carry no version option, so `mount.nfs` takes v4 where offered, else v3.
+- **Checks:** fmt, clippy for host and target with `-D warnings`, 298 tests, the release
+  build for the target; the package test's 294 checks; linux, `tern-system` and
+  `tern-shell` build, pkgcheck clean. The reviewer's one blocking point was the built-in
+  `eng` default, now a build option.
+- **To check on the Pi:** TrueHD at a 1080p mode without dropouts, the 2160p to 1080p
+  switch inside the settle time, no dts lines during TrueHD, the audio choice on a file
+  with several tracks, chapter steps.
+- **Open:** the CEC device type (considerations, "`tern-shell` after the first boot").
+- **Logs:** `docs/logs/2026-12-12-pi-first-playback.md`,
+  `docs/logs/2026-12-12-m0-audio-chapters-resolution.md`,
+  `docs/logs/2026-12-12-nfs-min-version.md`,
+  `docs/logs/2026-12-12-review-first-playback-fixes.md`.
+- **Commits:** "tern-shell: FFmpeg's log can't flood the journal", "tern-shell: audio by
+  language, chapter steps, resolution follows the content", "linux: no NFSv2 client",
+  "tern-system: a 32 MB journal in RAM", "tern-shell: a build can preset the audio
+  language; test NFS's version rule", "docs: first playback on the Pi".

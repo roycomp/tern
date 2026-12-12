@@ -104,6 +104,7 @@ WireGuard/OpenVPN, joystick, remote support. SSH is off by default.
 | Identity | `distributions/Tern/` (`version` and `options` required; selected with `DISTRO`) | none, but distro options can't beat project or device values |
 | New packages | `packages/<anything>/<pkg>/` (Tern uses `packages/tern/`); add to the image with `ADDITIONAL_PACKAGES` | none (new files) |
 | Values the project or device sets | `distributions/Tern/late-options` (read after them, see above) | none |
+| Kernel options | none outside LibreELEC: the config is found only in the project's and device's `linux/` directories, and `distributions/<distro>/kernel_options` is a check that warns; so a patch to `packages/linux/package.mk` (Tern's `0003`, no NFSv2) | the patch may stop applying at a new pin |
 | LibreELEC's own files | a patch in `patches/libreelec/`, one per reason, saying why | the patch may stop applying at a new pin |
 
 `find_file_path` search order: device package → device → project package → project → distro
@@ -195,6 +196,28 @@ only in the package's `patches/` and the project/device `patches/<pkg>/` directo
   - To ship a service off but available: add `/usr/cache/services/<svc>.disabled`.
   - Build-time removal: the feature flags (`SAMBA_SERVER`, `BLUETOOTH_SUPPORT`, `AVAHI_DAEMON`,
     `REMOTE_SUPPORT`, …).
+
+### The journal
+
+- LibreELEC's `journald.conf` (`packages/sysutils/systemd/package.mk`,
+  `post_makeinstall_target`): `RuntimeMaxUse=2M`, `RuntimeMaxFileSize=128K`,
+  `SystemMaxUse=10M`, `Compress=no`, `SplitMode=none`. `Storage` is left at `auto`, so the
+  journal is in RAM
+  (`/run/log/journal`, on the `/run` tmpfs of 20 % of RAM) unless `var-log.mount` binds
+  `/storage/.cache/log` to `/var/log` (`debugging` on the command line,
+  `/storage/.cache/debug.libreelec`, or the settings add-on's
+  `/storage/.cache/journald.conf.d/00_settings.conf`): then it is on the SD card.
+- `/usr/lib/systemd/journald.conf.d` is a link to `/storage/.cache/journald.conf.d`; drop-ins
+  from all directories are read in file-name order, the later winning.
+- **Tern** (`tern-system`, `/etc/systemd/journald.conf.d/00-tern.conf`): `RuntimeMaxUse=32M`,
+  still in RAM. 2 MB lasted about 20 s of a noisy playback (200 lines/s, about 500 bytes an
+  entry) and lost the whole boot's log. 32 MB holds a boot (1 to 2 MB) and many hours at a
+  normal rate (about 1.8 MB an hour at one line a second), or about 5 minutes of that noise;
+  it is about 3 % of the 1 GB Pi 5's RAM and 16 % of its `/run`, taken only as the journal
+  fills. The files keep LibreELEC's size: its 128K is below journald's minimum, so they are
+  512 KB, 64 of them (journald keeps at most 100, `RuntimeMaxFiles`). The name sorts before
+  `00_settings.conf`, so a box's own settings there still win.
+  On the Pi: `journalctl --disk-usage`, `systemd-analyze cat-config systemd/journald.conf`.
 
 ## RPi5 specifics
 
