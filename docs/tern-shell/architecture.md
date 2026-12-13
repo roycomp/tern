@@ -8,8 +8,10 @@ Tern's own program (ADR-0008). This page is the contract between the agents that
 A Cargo workspace in `packages/tern/tern-shell/sources/` (build route:
 [build.md](../workflows/build.md)), laid out as a core and a UI apart
 ([ADR-0011](../decisions/0011-core-and-ui-apart.md)): `core/` holds the core's crates and its
-text UI, `ui/` the UIs (none yet; `ui/README.md` states the rule), `tern-shell/` the binary,
-which reads its arguments and calls the core's runtime, `core/tern-host`.
+text UI, `ui/` the UIs (none yet; `ui/README.md` is where a UI's author starts: the rule, a
+front end crate's layout, the one front end per build, testing against the fake core, what the
+core does without a UI's say, the contract's limits, the GPU path to come), `tern-shell/` the
+binary, which reads its arguments and calls the core's runtime, `core/tern-host`.
 `core/tern-core/tests/layering.rs` reads the manifests and fails the tests when a UI depends on
 a Tern crate other than `tern-api`, the core on a UI, `tern-api` on any Tern crate, the binary
 on anything of Tern's but `tern-host`, `tern-api` and front ends, or a crate sits outside that

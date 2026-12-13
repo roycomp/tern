@@ -1,10 +1,132 @@
 # ui/: Tern's UIs
 
-Each directory here is a UI crate, a front end for the core in `../core/`
-([ADR-0011](../../../../../docs/decisions/0011-core-and-ui-apart.md)). The rule:
+Where a UI author starts. Each directory here is a UI crate, a front end for the core in
+`../core/` ([ADR-0011](../../../../../docs/decisions/0011-core-and-ui-apart.md)). None is here
+yet; the core's own text UI, `core/tern-text-ui`, follows the same rules and is the reference
+to read. The whole contract is in
+[the architecture](../../../../../docs/tern-shell/architecture.md), "The API (`tern-api`)" and
+"The front end"; this page is the short way in.
 
-- A UI crate depends on `tern-api` and on no other Tern crate: never on a core crate, never on
-  another UI. `core/tern-core/tests/layering.rs` fails the tests otherwise.
-- A commit edits `ui/` or `core/`, never both: a change to the API goes first, alone.
-- The front end is chosen when the image is built (`TERN_UI`, default `text`, the core's own
-  text UI in `core/tern-text-ui`); nothing is loaded or swapped at run time.
+## The rule
+
+- A UI depends on `tern-api` and on no other Tern crate: never on a core crate, never on
+  another UI, in any kind of dependency (a dev-dependency too: its tests and examples are held
+  to it as well). `core/tern-core/tests/layering.rs` fails the tests otherwise, and has no
+  exceptions.
+- Changing a UI needs no edit to the core. What a UI needs of the core that the API lacks is
+  an addition to `tern-api`, made first, as a commit of its own, by the API's keeper; a
+  commit edits `ui/` or `core/`, never both.
+- The UI words everything. The core sends plain data (no sentence, no label); the UI owns its
+  wording, layout, focus and what each key means to it.
+
+## A front end crate
+
+- `ui/<name>/`, a library crate named `tern-<name>-ui`, with a type implementing
+  `tern_api::ui::Ui`: `name()` returns `<name>`, `run(start, core, plane)` is its loop.
+- Its manifest takes the workspace's package fields and:
+
+  ```toml
+  [dependencies]
+  tern-api = { path = "../../core/tern-api" }
+
+  [dev-dependencies]
+  # the fake core, for its tests and examples only
+  tern-api = { path = "../../core/tern-api", features = ["fake"] }
+
+  [lints.clippy]
+  wildcard_enum_match_arm = "forbid"
+  ```
+
+  The layering test fails a UI whose manifest doesn't forbid that lint (`forbid`, so no
+  `allow` in the sources can undo it), and any normal dependency or feature that enables
+  tern-api's `fake`.
+- Match every enum of the API variant by variant, with no catch-all arm (the lint holds a
+  `match`; a `_` inside a pattern, `if let` and `matches!` are yours to keep honest): a
+  variant the API adds then stops your build until you handle it or name it as ignored.
+- Its journal lines start with its own name (`<name>-ui: …`, as the text UI's `text-ui: …`);
+  the core's are `tern-shell: …`.
+- Other crates (crates.io) only where writing the thing would be worse, each with its reason
+  and a licence that fits GPL-3.0-or-later (ADR-0008); `unsafe` only in a small binding
+  module behind a safe wrapper.
+
+## One front end per build
+
+The binary (`tern-shell/`) names its front ends in one list, `front_ends!` in
+`tern-shell/src/main.rs`, each with a Cargo feature of the binary (`text` is the default):
+`<name> = ["dep:tern-<name>-ui"]` in `tern-shell/Cargo.toml`, the crate an optional
+dependency. A build has exactly one: none, or two, stops it with a compile error that says
+so. The image's build will name it with the package's `TERN_UI` (`--no-default-features
+--features <name>`; `os-dev`'s), which package.mk doesn't have yet: until then the image is
+built with the default, `text`. Nothing is loaded or swapped at run time. Adding a front end
+is a line in that list and its feature, in the binary's crate (`shell-dev`'s).
+
+## Testing against the fake core
+
+`tern_api::fake::FakeCore` stands in for the core: listings (answered, failed or timed out
+by the core's contract), playback sessions with a player model and its clock
+(`FakeSessions`: a file opens, plays, ends or fails by its name; its media, decoding,
+output, audio, subtitles and progress told as the core tells them), the settings with a TV
+that connects and goes (`FakeSettings`, `FakeTv`). `tern-host`'s tests hold these fakes to
+the real core. To run a front end as the core runs it, make a link with
+`tern_api::ui::channel` (your clock, a waker), play the core's part on the `Link` (send
+events, take requests, carry them out on the fake, `answered()`), and give `run` a plane in
+memory (a `tern_api::plane::Plane` of your own). The text UI does it in
+`core/tern-text-ui/src/front/tests.rs`, and as a program in
+`core/tern-text-ui/examples/ui_demo.rs` (keys from stdin or a script, a PNG of the last
+frame):
+
+```text
+tools/tern/cargo.sh run -p tern-text-ui --example ui_demo -- --seconds 5 --script down,ok,down,ok --png /tmp/frame.png
+```
+
+Screens can be compared with small reference images as `core/tern-text-ui/tests/screens.rs`
+does (`TERN_BLESS_SCREENS=1` writes new ones).
+
+## What the core does without a UI's say
+
+The core has a default for every policy, so it is complete with no UI decision (ADR-0011,
+point 6); a UI that wants another pins it through the API, once the API carries it.
+
+- The TV going to standby pauses a playing file; another source selected does nothing; the
+  core never turns the TV on (ADR-0007). It says so as the session's events (`Paused`,
+  `Ended { TvStandby | SourceLost }` when a policy stops).
+- A file's end ends its session (`Ended { Finished }`); what shows next is the UI's.
+- A file whose mode the TV no longer takes is stopped (`Ended { ModeGone }`).
+- The settings are the core's: it keeps, saves and applies them, detects the TV, and tells
+  the UI every change; a UI changes them by request only.
+- Keys: the core's map for keyboards and the TV's remote (`tern_core::key`) is the only one
+  now; a UI replacing it is a later API addition (ADR-0011, open point 6).
+- The display: opened and retried by the core, the UI mode set from the settings, HDR and
+  modes for each file, the plane refitted to every mode.
+- A UI that returns early (`run` ends before the core stopped it) ends the program: exit 3.
+  A UI that hangs (an event left unread for 10 s, its queue full, or no return within 2 s of
+  the stop) ends it: exit 4. A UI that panics aborts the whole process (the build's
+  `panic = "abort"`), with no exit code of Tern's. In each case systemd starts the program
+  again 2 s later, with playback stopped.
+
+## The contract's limits
+
+- Events wait in a queue of 256 (`ui::EVENTS`); a plane's news, a session's progress and a
+  held key's repeats merge with the same one waiting, nothing else does. A queue still full
+  means the UI stopped reading: the program ends (exit 4).
+- An event left unread for 10 s (`ui::HANG_AFTER`) is a hang (exit 4): read the link on a
+  thread that never waits on anything else for that long.
+- Requests wait in a queue of 64 (`ui::REQUESTS`); one more is refused at once, `Backlog` in
+  its area, without the core seeing it. A `Stop` is never refused so (taken past the bound,
+  one per session, `ui::STOPS_BEYOND` more): a `Stop` for the current session always ends it.
+- After `Next::Stop`, return from `run` within 2 s (`ui::STOP_WITHIN`), or the program
+  ends as hung.
+- Draw only once the plane says `Ready`, and again at `Redraw` (a mode set, HDR on or off,
+  the player's state). `present` and `hide` may wait on the display: its lock is held through
+  a modeset (a few hundred milliseconds), and a frame given while nothing plays waits for its
+  own commit. A UI never draws during a modeset: its call waits, on its own thread, and the
+  core's loop never does. Pace frames on `present`'s answer (`Presented`), never on events.
+
+## The GPU path (step 11, not yet)
+
+Today the plane lends CPU buffers only (`Plane::present` with an ARGB8888 frame). A GPU UI
+needs ADR-0011's step 11, its own decision: GPU buffers handed over as a dma-buf with a
+fence, imported once, beside `present`; `Presented` gaining the frame's flip time and a fence
+for its buffer's release, as fields; a tap on the video frame for effects over it; Mesa in
+the image; and a minimal GLES front end measured on the Pi. `present`, `hide`, `info` and the
+two plane events stay. Until then a UI here draws with the CPU, as the text UI does.
