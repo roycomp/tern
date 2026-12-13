@@ -937,7 +937,7 @@ fn the_tv_waking_after_a_boot_in_standby_brings_its_mode_and_the_remote() {
     // the settings show the last detection as such
     r.until("the TV gone from the settings", |r| {
         matches!(
-            r.shell.app().prefs().detection(),
+            r.shell.prefs().detection(),
             tern_core::prefs::Detection::Cached(_)
         )
     });
@@ -1103,7 +1103,7 @@ fn the_tv_is_detected_and_a_setting_changed_on_screen_reaches_the_next_file() {
     r.until("the display", |r| r.shell.display_ready());
     r.until("the TV detected", |r| {
         matches!(
-            r.shell.app().prefs().detection(),
+            r.shell.prefs().detection(),
             tern_core::prefs::Detection::Live(_)
         )
     });
@@ -1178,7 +1178,7 @@ fn key_of(m: &ModeTiming) -> tern_core::mode::ModeKey {
 
 impl Rig {
     fn ui_outcome(&self) -> Option<tern_core::mode::UiModeOutcome> {
-        self.shell.app().prefs().ui_mode_outcome()
+        self.shell.prefs().ui_mode_outcome()
     }
 
     /// Commits the kernel refused.
@@ -1300,7 +1300,7 @@ fn a_ui_mode_changed_on_screen_applies_at_once_and_a_refusal_shows_on_the_page()
     r.until("the display", |r| r.shell.display_ready());
     r.until("the TV detected", |r| {
         matches!(
-            r.shell.app().prefs().detection(),
+            r.shell.prefs().detection(),
             tern_core::prefs::Detection::Live(_)
         )
     });

@@ -8,13 +8,12 @@
 use std::time::Duration;
 
 use tern_api::browse::EntryKind;
-use tern_api::fake::FakeCore;
+use tern_api::display::Mode;
+use tern_api::fake::{FakeCore, FakeTv};
 use tern_api::input::{InputEvent, Key, KeyState};
-use tern_core::mode::ModeKey;
-use tern_core::prefs::{Detected, Formats};
 use tern_core::status::{PlayerControl, PlayerStatus};
 
-use crate::app::{App, SettingsCommand};
+use crate::app::App;
 use crate::fake::{FakePlayer, OPEN_TIME};
 use crate::view::View;
 
@@ -48,21 +47,18 @@ impl Fakes {
     }
 }
 
-/// A key pressed; as the host does, the settings' commands are carried out first (a file's
-/// settings to the player; the store and the UI mode have no part in a scene), then the
-/// requests.
+/// A key pressed; as the host does, its requests are carried out, and the core's answers
+/// (a setting's change) given back to the model.
 fn press(app: &mut App, fakes: &mut Fakes, key: Key, now: Duration) {
     let status = fakes.player.status();
     let event = InputEvent::key(key, KeyState::Pressed).into();
     let requests = app.handle_event(event, &status, now);
-    for c in app.take_settings() {
-        if let SettingsCommand::Configure(s) = c {
-            fakes.player.configure(&s);
-        }
-    }
     for r in requests {
         fakes.player.request(&r);
         fakes.core.send(r);
+    }
+    for answer in fakes.core.take_ready() {
+        app.handle_event(answer, &fakes.player.status(), now);
     }
     app.update(&fakes.player.status(), now);
 }
@@ -78,7 +74,7 @@ const DIR: EntryKind = EntryKind::Folder;
 const VIDEO: EntryKind = EntryKind::Video;
 
 /// A 4K HDR TV with a Dolby-only sound system, as a connection finds it.
-pub fn sample_tv() -> Detected {
+pub fn sample_tv() -> FakeTv {
     let modes = [
         "3840x2160@60",
         "3840x2160@59.94",
@@ -91,20 +87,14 @@ pub fn sample_tv() -> Detected {
         "1920x1080@23.976",
         "1280x720@60",
     ];
-    let modes: Vec<ModeKey> = modes.iter().filter_map(|m| ModeKey::parse(m)).collect();
-    Detected {
+    let modes: Vec<Mode> = modes.iter().filter_map(|m| Mode::parse(m)).collect();
+    FakeTv {
         sink: "Example TV".into(),
         preferred: modes.first().copied(),
         modes,
         pq: true,
         hlg: true,
-        formats: Formats {
-            ac3: true,
-            eac3: true,
-            truehd: true,
-            dts: false,
-            dtshd: false,
-        },
+        formats: vec!["ac3".into(), "eac3".into(), "truehd".into()],
         channels: 8,
     }
 }
@@ -126,10 +116,12 @@ fn settings_to(app: &mut App, fakes: &mut Fakes, label: &str, now: Duration) {
 /// Audio with Auto on (DTS greyed, as the TV says) and off (DTS switched on by hand).
 pub fn settings_scenes() -> Vec<Scene> {
     let now = Duration::from_secs(1000);
-    let mut app = App::new(FakeCore::roots());
     let mut fakes = Fakes::new();
+    let mut app = App::new(FakeCore::roots(), fakes.core.settings());
     let mut out = Vec::new();
-    app.sink_detected(sample_tv());
+    for connected in fakes.core.connect(sample_tv()) {
+        app.handle_event(connected, &fakes.player.status(), now);
+    }
     for _ in 0..3 {
         press(&mut app, &mut fakes, Key::Down, now);
     }
@@ -172,8 +164,8 @@ pub fn settings_scenes() -> Vec<Scene> {
 /// playback with the overlay (last).
 pub fn scenes() -> Vec<Scene> {
     let now = Duration::from_secs(1000);
-    let mut app = App::new(FakeCore::roots());
     let mut fakes = Fakes::new();
+    let mut app = App::new(FakeCore::roots(), fakes.core.settings());
     let mut out = Vec::new();
 
     press(&mut app, &mut fakes, Key::Down, now);

@@ -13,11 +13,12 @@
 //!   for an SDR, PQ or HLG output.
 //!
 //! It speaks the core's API (`tern_api`): the core's events (keys, the TV, listings, the
-//! display) go to `app.handle_event`, which answers with the requests for the core to carry
-//! out (the player, the lister); the listings come back as events, and the words for places
-//! and failures are [`media`]'s. Until ADR-0011's step 6 the model also holds the settings,
-//! whose commands the host takes apart (`app.take_settings`), and the player's status comes
-//! from the core as it is (`tern_core::status`) until step 9.
+//! display, the settings) go to `app.handle_event`, which answers with the requests for the
+//! core to carry out (the player, the lister, a setting's change); the listings and the
+//! settings' changes come back as events. The words for places and failures are [`media`]'s,
+//! the settings' words and the catalogue of Kodi's and LibreELEC's old rows
+//! [`settings`]'s (`settings::page`, `settings::catalogue`). The player's status still comes
+//! from the core as it is (`tern_core::status`) until ADR-0011's step 9.
 //!
 //! One frame in the main loop: `app.update(&status, now)`, `View::build(&app, &status, now)`,
 //! and only if `renderer.needs_frame(...)`: draw into a [`Shadow`] (`renderer.draw(&view,
@@ -38,7 +39,7 @@ pub mod snapshot;
 pub mod transfer;
 pub mod view;
 
-pub use app::{App, Screen, SettingsCommand};
+pub use app::{App, Screen};
 pub use canvas::{Canvas, Paint, Rect, SurfaceError};
 pub use draw::{Renderer, Shadow};
 pub use transfer::Transfer;

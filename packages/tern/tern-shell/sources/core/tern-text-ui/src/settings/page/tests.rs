@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The page's words for the core's settings, as the fake core's settings give them. The
+//! values and their rules are the core's tests (`tern_core::prefs`, some under the same
+//! names as these).
+
+use super::*;
+use crate::settings::Catalogue;
+use tern_api::fake::{FakeSettings, FakeTv};
+use tern_api::settings::{SettingsId, SettingsRequest};
+
+fn mode(text: &str) -> Mode {
+    Mode::parse(text).expect("a mode")
+}
+
+/// A 4K HDR TV with a Dolby-only sound system.
+fn test_tv() -> FakeTv {
+    FakeTv {
+        sink: "Test TV".into(),
+        modes: [
+            "3840x2160@60.000",
+            "3840x2160@23.976",
+            "1920x1080@60.000",
+            "1920x1080@50.000",
+            "1920x1080@23.976",
+        ]
+        .iter()
+        .map(|m| mode(m))
+        .collect(),
+        preferred: Some(mode("3840x2160@60.000")),
+        pq: true,
+        hlg: true,
+        formats: vec!["ac3".into(), "eac3".into(), "truehd".into()],
+        channels: 8,
+    }
+}
+
+fn connected() -> FakeSettings {
+    let mut s = FakeSettings::new();
+    s.connect(test_tv());
+    s
+}
+
+fn ask(s: &mut FakeSettings, request: SettingsRequest) {
+    let id = request.id();
+    let answer = s.request(&request);
+    assert!(
+        !matches!(answer, tern_api::settings::SettingsEvent::Refused { .. }),
+        "{id:?}: {answer:?}"
+    );
+}
+
+fn auto(s: &mut FakeSettings, group: AutoGroup, on: bool) {
+    ask(
+        s,
+        SettingsRequest::Auto {
+            id: SettingsId(1),
+            group,
+            on,
+        },
+    );
+}
+
+fn set(s: &mut FakeSettings, key: &str, value: Value) {
+    ask(
+        s,
+        SettingsRequest::Set {
+            id: SettingsId(1),
+            key: key.into(),
+            value,
+        },
+    );
+}
+
+/// A setting's value and note as its row shows them.
+fn words(snap: &Snapshot, key: &str) -> (String, String) {
+    let s = snap.get(key).expect("a setting");
+    (value(s, snap), note(s, snap))
+}
+
+fn note_of(snap: &Snapshot, key: &str) -> String {
+    words(snap, key).1
+}
+
+fn value_of(snap: &Snapshot, key: &str) -> String {
+    words(snap, key).0
+}
+
+#[test]
+fn the_ui_mode_goes_to_the_display_and_its_outcome_to_the_page() {
+    let mut s = connected();
+    auto(&mut s, AutoGroup::Video, false);
+    let uhd = mode("3840x2160@60.000");
+    let hd = mode("1920x1080@60.000");
+    assert_eq!(
+        note_of(&s.snapshot(), "video.resolution"),
+        "Applies at once"
+    );
+    // the display: shown as chosen
+    s.ui_mode_applied(UiModeOutcome::Applied(uhd));
+    assert_eq!(
+        note_of(&s.snapshot(), "video.refresh_rate"),
+        "Applies at once"
+    );
+    // a TV without it: the page says what the screen uses
+    s.ui_mode_applied(UiModeOutcome::NotOffered {
+        wanted: uhd,
+        used: Some(hd),
+    });
+    let note = note_of(&s.snapshot(), "video.resolution");
+    assert_eq!(
+        note,
+        "This TV doesn't offer 3840×2160 @ 60 Hz: the screen uses its preferred mode, 1920×1080 @ 60 Hz"
+    );
+    s.ui_mode_applied(UiModeOutcome::NotOffered {
+        wanted: uhd,
+        used: None,
+    });
+    assert!(note_of(&s.snapshot(), "video.resolution").ends_with("uses its preferred mode"));
+    // a refusal: the same
+    s.ui_mode_applied(UiModeOutcome::Refused {
+        wanted: uhd,
+        kept: Some(hd),
+    });
+    let note = note_of(&s.snapshot(), "video.refresh_rate");
+    assert_eq!(
+        note,
+        "The switch to 3840×2160 @ 60 Hz failed: the screen stays in 1920×1080 @ 60 Hz"
+    );
+    // a new choice: the old outcome no longer speaks for it
+    set(
+        &mut s,
+        "video.resolution",
+        Value::Choice("1920x1080".into()),
+    );
+    assert_eq!(
+        note_of(&s.snapshot(), "video.resolution"),
+        "Applies at once"
+    );
+    // with the refresh rate not adjusted, resolution matching says what it still does
+    assert_eq!(
+        note_of(&s.snapshot(), "video.match_resolution"),
+        "Applies from the next video"
+    );
+    set(&mut s, "video.adjust_refresh_rate", Value::Switch(false));
+    let note = note_of(&s.snapshot(), "video.match_resolution");
+    assert_eq!(
+        note,
+        "Applies from the next video; with the refresh rate not adjusted, at the screen's rate"
+    );
+}
+
+#[test]
+fn with_nothing_detected_the_defaults_are_todays() {
+    let snap = FakeSettings::new().snapshot();
+    assert_eq!(
+        note_of(&snap, "video.hdr10"),
+        "Set by Auto: no TV detected yet, so Tern's default"
+    );
+    assert_eq!(value_of(&snap, "video.modes"), "Not detected yet");
+    assert_eq!(value_of(&snap, "video.resolution"), "The TV's preferred");
+    assert_eq!(value_of(&snap, "video.refresh_rate"), "The TV's preferred");
+    assert_eq!(value_of(&snap, "audio.channels"), "Not detected yet");
+    assert_eq!(note_of(&snap, "audio.channels"), "No TV detected yet");
+    assert_eq!(value_of(&snap, "video.refresh_change_delay_ms"), "2.0 s");
+    assert_eq!(value_of(&snap, "audio.offset_ms"), "0 ms");
+    assert_eq!(value_of(&snap, "cec.device_type"), "Playback device");
+    assert_eq!(value_of(&snap, "player.audio_language"), "Any");
+    assert_eq!(value_of(&snap, "player.subtitles"), "Forced only");
+    assert_eq!(
+        value_of(&snap, "player.subtitle_language"),
+        "None (the audio's)"
+    );
+    assert_eq!(heading_detail(&snap.detection), "no TV detected yet");
+}
+
+#[test]
+fn auto_off_keeps_the_values_and_makes_them_editable() {
+    let mut s = connected();
+    assert_eq!(value_of(&s.snapshot(), "audio.dts"), "Off");
+    auto(&mut s, AutoGroup::Audio, false);
+    let snap = s.snapshot();
+    assert_eq!(value_of(&snap, "audio.dts"), "Off", "the same value");
+    assert_eq!(
+        note_of(&snap, "audio.dts"),
+        "Applies from the next video; off: decoded and sent as PCM"
+    );
+    assert_eq!(
+        note_of(&snap, "audio.dtshd"),
+        "Applies from the next video; off: decoded to PCM, or its DTS core when PCM would lose more"
+    );
+    assert_eq!(
+        note_of(&snap, "audio.passthrough"),
+        "Applies from the next video; off: every track is decoded and sent as PCM"
+    );
+    assert_eq!(note_of(&snap, "audio.channels"), "Read from Test TV");
+    assert_eq!(value_of(&snap, "audio.channels"), "8");
+}
+
+#[test]
+fn video_auto_off_copies_the_mode_and_the_switches() {
+    let mut s = connected();
+    auto(&mut s, AutoGroup::Video, false);
+    set(
+        &mut s,
+        "video.resolution",
+        Value::Choice("1920x1080".into()),
+    );
+    let snap = s.snapshot();
+    let refresh = snap.get("video.refresh_rate").expect("a setting");
+    let Kind::Choice { options } = &refresh.kind else {
+        panic!("a choice")
+    };
+    let labels: Vec<String> = options
+        .iter()
+        .map(|o| option_label("video.refresh_rate", o))
+        .collect();
+    assert_eq!(labels, ["60 Hz", "50 Hz", "23.976 Hz"]);
+    assert_eq!(value_of(&snap, "video.resolution"), "1920×1080");
+    assert_eq!(value_of(&snap, "video.refresh_rate"), "60 Hz");
+    assert_eq!(value_of(&snap, "video.modes"), "All 5");
+    set(
+        &mut s,
+        "video.modes",
+        Value::List(vec![tern_api::settings::ListItem {
+            item: "1920x1080@23.976".into(),
+            on: false,
+        }]),
+    );
+    assert_eq!(value_of(&s.snapshot(), "video.modes"), "4 of 5");
+    assert_eq!(mode_item_label("1920x1080@23.976"), "1920×1080 @ 23.976 Hz");
+    assert_eq!(rate_label(59_940), "59.94 Hz");
+    assert_eq!(rate_label(100_000), "100 Hz");
+}
+
+/// What the core sends for a setting a variable fixes (the fake core has no environment, so
+/// the lock is put on its setting here).
+#[test]
+fn an_environment_variable_wins_and_shows_as_fixed() {
+    let mut snap = connected().snapshot();
+    let fix = |snap: &mut Snapshot, key: &str, variable: &str, value: &str, v: Value| {
+        let s = snap
+            .settings
+            .iter_mut()
+            .find(|s| s.key.as_str() == key)
+            .expect("a setting");
+        s.lock = Lock::Fixed {
+            variable: variable.into(),
+            value: value.into(),
+        };
+        s.value = v;
+    };
+    fix(
+        &mut snap,
+        "audio.dts",
+        "TERN_PASSTHROUGH",
+        "ac3,dts",
+        Value::Switch(true),
+    );
+    fix(
+        &mut snap,
+        "video.hdr10",
+        "TERN_HDR",
+        "off",
+        Value::Switch(false),
+    );
+    fix(
+        &mut snap,
+        "player.audio_language",
+        "TERN_AUDIO_LANG",
+        "spa,eng",
+        Value::Text("spa,eng".into()),
+    );
+    fix(
+        &mut snap,
+        "cec.device_type",
+        "TERN_CEC_DEVICE_TYPE",
+        "Recording",
+        Value::Choice("recording".into()),
+    );
+    fix(
+        &mut snap,
+        "video.hlg",
+        "TERN_HDR",
+        "Force",
+        Value::Switch(true),
+    );
+    assert_eq!(
+        words(&snap, "audio.dts"),
+        (
+            "On".into(),
+            "Fixed by configuration: TERN_PASSTHROUGH".into()
+        )
+    );
+    assert_eq!(value_of(&snap, "video.hdr10"), "Off");
+    assert_eq!(value_of(&snap, "player.audio_language"), "Spanish, English");
+    assert_eq!(value_of(&snap, "cec.device_type"), "Recording device");
+    // forced HDR says so
+    assert_eq!(value_of(&snap, "video.hlg"), "On (forced)");
+    // and the row can't be changed: greyed
+    let rows = crate::settings::rows(
+        &crate::settings::Place::View {
+            section: "System".into(),
+            category: "Audio".into(),
+        },
+        &snap,
+        Catalogue::builtin(),
+    );
+    let dts = rows.iter().find(|r| r.label == "DTS").expect("DTS");
+    assert_eq!(dts.style, crate::settings::Style::Greyed);
+}
+
+#[test]
+fn the_last_detection_stands_in_marked_until_a_tv_comes() {
+    let mut s = connected();
+    assert_eq!(
+        note_of(&s.snapshot(), "audio.dts"),
+        "Set by Auto from Test TV"
+    );
+    assert_eq!(heading_detail(&s.snapshot().detection), "from Test TV");
+    s.disconnect();
+    let snap = s.snapshot();
+    assert_eq!(
+        note_of(&snap, "audio.dts"),
+        "Set by Auto: last detected from Test TV (no TV now)"
+    );
+    assert_eq!(
+        heading_detail(&snap.detection),
+        "last detected from Test TV · no TV now"
+    );
+    assert_eq!(
+        note_of(&snap, "audio.channels"),
+        "Last read from Test TV (no TV now)"
+    );
+    // a TV with no name
+    let mut s = FakeSettings::new();
+    s.connect(FakeTv {
+        sink: String::new(),
+        ..test_tv()
+    });
+    assert_eq!(
+        note_of(&s.snapshot(), "audio.dts"),
+        "Set by Auto from the TV"
+    );
+}
+
+#[test]
+fn every_setting_has_a_place_the_catalogue_has() {
+    let c = Catalogue::builtin();
+    let snap = connected().snapshot();
+    // every setting the core sends has its place and label here
+    assert_eq!(snap.settings.len(), PAGE.len());
+    for s in &snap.settings {
+        let e = find(s.key.as_str()).unwrap_or_else(|| panic!("{} has no place", s.key.as_str()));
+        assert!(
+            c.categories(e.section).contains(&e.category),
+            "{} › {}",
+            e.section,
+            e.category
+        );
+    }
+    // every row the catalogue gives to Tern names one of its settings or an Auto switch
+    for r in &c.rows {
+        if let Some(key) = &r.tern {
+            let auto = key == "video.auto" || key == "audio.auto";
+            assert!(auto || snap.get(key).is_some(), "{key}");
+        }
+    }
+    // in the order the core sends them, the Video group first under its heading
+    let rows = crate::settings::rows(
+        &crate::settings::Place::View {
+            section: "System".into(),
+            category: "Display".into(),
+        },
+        &snap,
+        c,
+    );
+    assert_eq!(rows[1].label, "Video");
+    assert_eq!(rows[2].label, "Auto (from the TV)");
+    assert_eq!(rows[3].label, "Resolution");
+    let tern: Vec<&str> = rows
+        .iter()
+        .take_while(|r| r.label != "Inactive")
+        .map(|r| r.label.as_str())
+        .collect();
+    assert_eq!(tern.last(), Some(&"Delay after a refresh rate change"));
+    // a setting this page doesn't know still shows, under its key
+    assert_eq!(place("cache.example"), OTHER);
+    assert_eq!(label("cache.example"), "cache.example");
+}

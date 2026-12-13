@@ -13,13 +13,17 @@ use std::path::{Path, PathBuf};
 
 use tern_api::CoreEvent;
 use tern_api::browse::{self as api_browse, BrowseEvent, EntryKind, ListId};
+use tern_api::display as api_display;
 use tern_api::input::{InputEvent, Key as ApiKey, KeyState as ApiKeyState};
 use tern_api::playback::ChapterStep as ApiChapterStep;
+use tern_api::settings as api_settings;
 use tern_api::tv::TvEvent;
 use tern_core::browse;
 use tern_core::chapters::ChapterStep;
 use tern_core::event::Event;
 use tern_core::key::{Key, KeyState};
+use tern_core::mode::{ModeKey, UiModeOutcome};
+use tern_core::prefs;
 
 /// An input event: a key, or what the TV did; none for a digit key above 9, which the input
 /// never sends and the API can't hold.
@@ -164,6 +168,184 @@ pub(crate) fn list_error(e: browse::ListError) -> api_browse::ListError {
         Core::NoThread { errno } => Api::NoThread { errno },
     };
     api_browse::ListError { place, kind }
+}
+
+// --- the settings ---
+
+pub(crate) fn mode(k: ModeKey) -> api_display::Mode {
+    api_display::Mode {
+        width: k.width,
+        height: k.height,
+        millihertz: k.millihertz,
+    }
+}
+
+pub(crate) fn ui_mode_outcome(o: UiModeOutcome) -> api_display::UiModeOutcome {
+    use api_display::UiModeOutcome as Api;
+    match o {
+        UiModeOutcome::Auto => Api::Auto,
+        UiModeOutcome::Applied(k) => Api::Applied(mode(k)),
+        UiModeOutcome::NotOffered { wanted, used } => Api::NotOffered {
+            wanted: mode(wanted),
+            used: used.map(mode),
+        },
+        UiModeOutcome::Refused { wanted, kept } => Api::Refused {
+            wanted: mode(wanted),
+            kept: kept.map(mode),
+        },
+    }
+}
+
+pub(crate) fn auto_group(g: prefs::Group) -> api_settings::AutoGroup {
+    match g {
+        prefs::Group::Video => api_settings::AutoGroup::Video,
+        prefs::Group::Audio => api_settings::AutoGroup::Audio,
+    }
+}
+
+pub(crate) fn group(g: api_settings::AutoGroup) -> prefs::Group {
+    match g {
+        api_settings::AutoGroup::Video => prefs::Group::Video,
+        api_settings::AutoGroup::Audio => prefs::Group::Audio,
+    }
+}
+
+fn kind(k: prefs::Kind) -> api_settings::Kind {
+    use api_settings::Kind as Api;
+    match k {
+        prefs::Kind::Switch => Api::Switch,
+        prefs::Kind::Choice { options } => Api::Choice { options },
+        prefs::Kind::Number {
+            min,
+            max,
+            step,
+            unit,
+        } => Api::Number {
+            min,
+            max,
+            step,
+            unit: match unit {
+                prefs::Unit::Milliseconds => api_settings::Unit::Milliseconds,
+            },
+        },
+        prefs::Kind::Text { rule, suggestions } => Api::Text {
+            rule: match rule {
+                prefs::TextRule::Languages => api_settings::TextRule::Languages,
+            },
+            suggestions,
+        },
+        prefs::Kind::List { items } => Api::List { items },
+        prefs::Kind::Info => Api::Info,
+    }
+}
+
+pub(crate) fn value(v: prefs::Value) -> api_settings::Value {
+    use api_settings::Value as Api;
+    match v {
+        prefs::Value::Switch(on) => Api::Switch(on),
+        prefs::Value::Choice(c) => Api::Choice(c),
+        prefs::Value::Number(n) => Api::Number(n),
+        prefs::Value::Text(t) => Api::Text(t),
+        prefs::Value::List(items) => Api::List(
+            items
+                .into_iter()
+                .map(|(item, on)| api_settings::ListItem { item, on })
+                .collect(),
+        ),
+        prefs::Value::Info(n) => Api::Info(n),
+    }
+}
+
+/// A value a UI gives, in the core's terms.
+pub(crate) fn core_value(v: &api_settings::Value) -> prefs::Value {
+    use api_settings::Value as Api;
+    match v {
+        Api::Switch(on) => prefs::Value::Switch(*on),
+        Api::Choice(c) => prefs::Value::Choice(c.clone()),
+        Api::Number(n) => prefs::Value::Number(*n),
+        Api::Text(t) => prefs::Value::Text(t.clone()),
+        Api::List(items) => {
+            prefs::Value::List(items.iter().map(|i| (i.item.clone(), i.on)).collect())
+        }
+        Api::Info(n) => prefs::Value::Info(*n),
+    }
+}
+
+fn lock(l: prefs::Lock) -> api_settings::Lock {
+    use api_settings::Lock as Api;
+    match l {
+        prefs::Lock::Open => Api::Open,
+        prefs::Lock::Auto => Api::Auto,
+        prefs::Lock::Fixed { variable, value } => Api::Fixed {
+            variable: variable.to_string(),
+            value,
+        },
+        prefs::Lock::Info => Api::ReadOnly,
+    }
+}
+
+fn applies(a: prefs::Applies) -> api_settings::Applies {
+    match a {
+        prefs::Applies::Now => api_settings::Applies::Now,
+        prefs::Applies::NextPlayback => api_settings::Applies::NextFile,
+        prefs::Applies::NextStart => api_settings::Applies::NextStart,
+    }
+}
+
+pub(crate) fn setting(s: prefs::Setting) -> api_settings::Setting {
+    api_settings::Setting {
+        key: api_settings::SettingKey::new(s.key),
+        kind: kind(s.kind),
+        group: s.group.map(auto_group),
+        value: value(s.value),
+        auto: s.auto.map(value),
+        lock: lock(s.lock),
+        applies: s.applies.map(applies),
+    }
+}
+
+fn detection(d: prefs::Detection) -> api_settings::Detection {
+    use api_settings::Detection as Api;
+    match d {
+        prefs::Detection::Live(sink) => Api::Live { sink },
+        prefs::Detection::Cached(sink) => Api::Cached { sink },
+        prefs::Detection::None => Api::Nothing,
+    }
+}
+
+/// The settings as a UI sees them.
+pub(crate) fn snapshot(p: &prefs::Prefs) -> api_settings::Snapshot {
+    api_settings::Snapshot {
+        settings: p.all().into_iter().map(setting).collect(),
+        groups: prefs::Group::ALL
+            .iter()
+            .map(|&g| api_settings::GroupState {
+                group: auto_group(g),
+                auto: p.auto(g),
+            })
+            .collect(),
+        detection: detection(p.detection()),
+        ui_mode: p.ui_mode().map(mode),
+        ui_mode_outcome: p.ui_mode_outcome().map(ui_mode_outcome),
+    }
+}
+
+pub(crate) fn refusal(r: prefs::Refusal) -> api_settings::Refusal {
+    use api_settings::Refusal as Api;
+    match r {
+        prefs::Refusal::UnknownKey => Api::UnknownKey,
+        prefs::Refusal::WrongKind => Api::WrongKind,
+        prefs::Refusal::OutOfRange { min, max } => Api::OutOfRange { min, max },
+        prefs::Refusal::NotAnOption => Api::NotAnOption,
+        prefs::Refusal::Invalid => Api::Invalid,
+        prefs::Refusal::Fixed(variable) => Api::Fixed {
+            variable: variable.to_string(),
+        },
+        prefs::Refusal::Auto(g) => Api::Auto {
+            group: auto_group(g),
+        },
+        prefs::Refusal::ReadOnly => Api::ReadOnly,
+    }
 }
 
 #[cfg(test)]
@@ -386,6 +568,192 @@ mod tests {
 
         // and the listing's bound, the same on both sides
         assert_eq!(browse::MAX_ENTRIES, api_browse::MAX_ENTRIES);
+    }
+
+    /// `convert` takes every value of `values`, and no two to the same (for owned values).
+    fn each_crosses<T: Clone + Debug, U: PartialEq + Debug>(
+        values: &[T],
+        convert: impl Fn(T) -> U,
+    ) -> Vec<U> {
+        let mut out: Vec<U> = Vec::new();
+        for v in values {
+            let crossed = convert(v.clone());
+            assert!(!out.contains(&crossed), "{v:?} crosses as another");
+            out.push(crossed);
+        }
+        out
+    }
+
+    fn groups() -> Vec<prefs::Group> {
+        use prefs::Group as G;
+        every!(G {
+            G::Video => [G::Video],
+            G::Audio => [G::Audio],
+        })
+    }
+
+    fn setting_kinds() -> Vec<prefs::Kind> {
+        use prefs::Kind as K;
+        every!(K {
+            K::Switch => [K::Switch],
+            K::Choice { .. } => [K::Choice {
+                options: vec!["on".into()]
+            }],
+            K::Number { .. } => [K::Number {
+                min: -1,
+                max: 1,
+                step: 1,
+                unit: prefs::Unit::Milliseconds
+            }],
+            K::Text { .. } => [K::Text {
+                rule: prefs::TextRule::Languages,
+                suggestions: vec!["any".into()]
+            }],
+            K::List { .. } => [K::List {
+                items: vec!["1920x1080@60.000".into()]
+            }],
+            K::Info => [K::Info],
+        })
+    }
+
+    fn setting_values() -> Vec<prefs::Value> {
+        use prefs::Value as V;
+        every!(V {
+            V::Switch(_) => [V::Switch(true), V::Switch(false)],
+            V::Choice(_) => [V::Choice("forced".into())],
+            V::Number(_) => [V::Number(-25)],
+            V::Text(_) => [V::Text("spa,eng".into())],
+            V::List(_) => [V::List(vec![("1920x1080@60.000".into(), false)])],
+            V::Info(_) => [V::Info(Some(8)), V::Info(None)],
+        })
+    }
+
+    fn locks() -> Vec<prefs::Lock> {
+        use prefs::Lock as L;
+        every!(L {
+            L::Open => [L::Open],
+            L::Auto => [L::Auto],
+            L::Fixed { .. } => [L::Fixed {
+                variable: "TERN_HDR",
+                value: "force".into()
+            }],
+            L::Info => [L::Info],
+        })
+    }
+
+    fn applies_all() -> Vec<prefs::Applies> {
+        use prefs::Applies as A;
+        every!(A {
+            A::Now => [A::Now],
+            A::NextPlayback => [A::NextPlayback],
+            A::NextStart => [A::NextStart],
+        })
+    }
+
+    fn refusals() -> Vec<prefs::Refusal> {
+        use prefs::Refusal as R;
+        every!(R {
+            R::UnknownKey => [R::UnknownKey],
+            R::WrongKind => [R::WrongKind],
+            R::OutOfRange { .. } => [R::OutOfRange { min: 0, max: 10 }],
+            R::NotAnOption => [R::NotAnOption],
+            R::Invalid => [R::Invalid],
+            R::Fixed(_) => [R::Fixed("TERN_SUBTITLES")],
+            R::Auto(_) => [R::Auto(prefs::Group::Video), R::Auto(prefs::Group::Audio)],
+            R::ReadOnly => [R::ReadOnly],
+        })
+    }
+
+    fn detections() -> Vec<prefs::Detection> {
+        use prefs::Detection as D;
+        every!(D {
+            D::Live(_) => [D::Live("A TV".into()), D::Live(String::new())],
+            D::Cached(_) => [D::Cached("A TV".into())],
+            D::None => [D::None],
+        })
+    }
+
+    fn outcomes() -> Vec<UiModeOutcome> {
+        use UiModeOutcome as O;
+        let uhd = ModeKey::parse("3840x2160@23.976").expect("a mode");
+        let hd = ModeKey::parse("1920x1080@60").expect("a mode");
+        every!(O {
+            O::Auto => [O::Auto],
+            O::Applied(_) => [O::Applied(uhd)],
+            O::NotOffered { .. } => [
+                O::NotOffered {
+                    wanted: uhd,
+                    used: Some(hd)
+                },
+                O::NotOffered {
+                    wanted: uhd,
+                    used: None
+                },
+            ],
+            O::Refused { .. } => [
+                O::Refused {
+                    wanted: uhd,
+                    kept: Some(hd)
+                },
+                O::Refused {
+                    wanted: uhd,
+                    kept: None
+                },
+            ],
+        })
+    }
+
+    /// Every settings value of the core's crosses as itself, a value a UI gives comes back
+    /// as the core's, and a snapshot carries every setting with its state.
+    #[test]
+    fn every_settings_value_converts() {
+        let crossed = each_crosses(&groups(), auto_group);
+        assert_eq!(crossed, api_settings::AutoGroup::ALL);
+        for g in groups() {
+            assert_eq!(group(auto_group(g)), g);
+        }
+        each_crosses(&setting_kinds(), kind);
+        for v in setting_values() {
+            assert_eq!(core_value(&value(v.clone())), v, "{v:?}");
+        }
+        each_crosses(&setting_values(), value);
+        each_crosses(&locks(), lock);
+        assert_eq!(
+            lock(prefs::Lock::Fixed {
+                variable: "TERN_HDR",
+                value: "force".into()
+            }),
+            api_settings::Lock::Fixed {
+                variable: "TERN_HDR".into(),
+                value: "force".into()
+            }
+        );
+        each_crosses(&applies_all(), applies);
+        each_crosses(&refusals(), refusal);
+        each_crosses(&detections(), detection);
+        let crossed = each_crosses(&outcomes(), ui_mode_outcome);
+        assert_eq!(
+            crossed[1],
+            api_display::UiModeOutcome::Applied(api_display::Mode {
+                width: 3840,
+                height: 2160,
+                millihertz: 23_976
+            })
+        );
+        // a mode's text the same on both sides
+        for o in outcomes() {
+            if let UiModeOutcome::Applied(k) = o {
+                assert_eq!(mode(k).text(), k.to_string());
+            }
+        }
+        // a snapshot: every setting of the core, in order, with its group's Auto
+        let p = prefs::Prefs::defaults();
+        let snap = snapshot(&p);
+        let keys: Vec<&str> = snap.settings.iter().map(|s| s.key.as_str()).collect();
+        let core: Vec<&str> = p.all().iter().map(|s| s.key).collect();
+        assert_eq!(keys, core);
+        assert!(snap.groups.iter().all(|g| g.auto));
+        assert_eq!(snap.detection, api_settings::Detection::Nothing);
     }
 
     #[test]

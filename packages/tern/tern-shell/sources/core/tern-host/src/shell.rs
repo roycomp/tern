@@ -20,10 +20,12 @@
 //! (`tern_text_ui::App`), as the API's events (`tern_api::CoreEvent`, turned from the core's
 //! own types in `api`), carries out what it asks (`tern_api::Request`): the player its
 //! commands (none blocks: they go on the player's queue), the lister its folders (each on a
-//! thread of its own); until ADR-0011's step 6 also the settings' commands, the store's new
-//! text to the saver (a thread of its own) among them. Then it hands a changed view to the
-//! screen thread. The loop never waits on the display, a share, the SD card or the player, so
-//! the TV's CEC messages are answered at once whatever else happens.
+//! thread of its own), the settings' keeper its changes (`settings`: the store's new text then
+//! goes to the saver, a thread of its own, and the UI mode to the screen thread). The settings
+//! are the core's: the loop gives the player a file's settings before its open, follows the
+//! TV's detection, and tells the UI of every change as the API's events. Then it hands a
+//! changed view to the screen thread. The loop never waits on the display, a share, the SD
+//! card or the player, so the TV's CEC messages are answered at once whatever else happens.
 
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
@@ -36,6 +38,7 @@ use std::time::Duration;
 use tern_api::browse::BrowseRequest;
 use tern_api::display::DisplayEvent;
 use tern_api::playback::{ChapterStep as ApiChapterStep, PlaybackRequest};
+use tern_api::settings::{SettingsEvent, SettingsRequest};
 use tern_api::{CoreEvent, Request};
 use tern_core::browse::{ListError, NETWORK_SHARE, Root, RootKind};
 use tern_core::chapters::ChapterStep;
@@ -46,13 +49,14 @@ use tern_core::settings::Settings;
 use tern_core::status::{PlayerControl, PlayerEvent, PlayerState, PlayerStatus};
 use tern_display::{Display, DrmHotplug, Hotplug, HotplugMonitor};
 use tern_input::{Input, monotonic_now, wait_readable};
-use tern_text_ui::app::{App, Screen as Page, SettingsCommand};
+use tern_text_ui::app::{App, Screen as Page};
 use tern_text_ui::view::View;
 
 use crate::api;
 use crate::lister::{ListFn, Lister, Notify};
 use crate::persist::{SaveFn, Saver};
 use crate::screen::{MakePlayer, OnDisplay, OpenDisplay, Screen, ScreenConfig};
+use crate::settings::{Keeper, Outcome};
 use crate::signals::SignalFd;
 use crate::wake::{self, WakeReader, Waker};
 
@@ -130,7 +134,7 @@ pub(crate) enum Note {
     /// detection, marked as such.
     SinkGone,
     /// What the display made of the settings' UI mode (at open, a connection, a change, a
-    /// file's end): the settings screen shows a refusal.
+    /// file's end): the UI is told (the settings screen shows a refusal).
     UiMode(UiModeOutcome),
 }
 
@@ -317,6 +321,8 @@ fn wakes_the_display(e: &Event) -> bool {
 
 pub(crate) struct Shell<S: EventSource> {
     app: App,
+    /// The settings, the core's: the UI asks for changes and is told of them.
+    settings: Keeper,
     input: Option<S>,
     player: Option<PlayerSlot>,
     lister: Option<Lister>,
@@ -395,8 +401,12 @@ impl<S: EventSource> Shell<S> {
             .join(", ");
         // the UI mode the settings ask for: the display takes it once open (on the Pi it
         // already has it from the settings it opened with)
-        let app = App::with_prefs(cfg.roots.iter().map(api::root).collect(), cfg.prefs);
-        screen.set_ui_mode(app.ui_mode());
+        let settings = Keeper::new(cfg.prefs);
+        screen.set_ui_mode(settings.ui_mode());
+        let app = App::new(
+            cfg.roots.iter().map(api::root).collect(),
+            settings.snapshot(),
+        );
         let saver = match cfg.save {
             Some(save) => Some(Saver::start(save)?),
             None => {
@@ -407,6 +417,7 @@ impl<S: EventSource> Shell<S> {
         log!("normal mode: places {places}");
         Ok(Shell {
             app,
+            settings,
             input: Some(input),
             player: Some(PlayerSlot::none(
                 "no display yet (is the TV on and connected to HDMI0?)",
@@ -597,17 +608,19 @@ impl<S: EventSource> Shell<S> {
             }
             Note::Display(_) => {}
             Note::SinkGone => {
-                self.app.sink_lost();
+                let out = self.settings.sink_lost();
                 log!("settings: no TV now; the last detection stands in");
+                self.settings_outcome(out, now);
             }
             Note::Sink(d) => {
-                let commands = self.app.sink_detected(d);
-                log!("settings: {}", self.app.prefs().describe());
-                self.settings(commands, now);
+                let out = self.settings.sink_detected(d);
+                log!("settings: {}", self.settings.prefs().describe());
+                self.settings_outcome(out, now);
             }
             Note::UiMode(outcome) => {
                 log!("UI mode: {outcome}");
-                self.app.ui_mode_applied(outcome);
+                let out = self.settings.ui_mode_applied(outcome);
+                self.settings_outcome(out, now);
             }
             Note::Ready { display, player } => {
                 // kept only to close it last; the loop itself never calls the display (its
@@ -619,11 +632,7 @@ impl<S: EventSource> Shell<S> {
                             log!("player ready");
                             slot.replace(p, true);
                             // made with the settings at start: what they are now
-                            for c in self.app.reconfigure() {
-                                if let SettingsCommand::Configure(s) = c {
-                                    slot.configure(&s);
-                                }
-                            }
+                            slot.configure(&self.settings.reconfigure());
                         }
                         Err(e) => {
                             log!("no player: {e}; files can't be played");
@@ -651,62 +660,49 @@ impl<S: EventSource> Shell<S> {
         }
     }
 
-    /// An event to the front end, and what it asks carried out: its settings' commands
-    /// first (a file's settings reach the player before its open), then its requests.
+    /// An event to the front end, and what it asks carried out, in order.
     fn deliver(&mut self, event: CoreEvent, status: &PlayerStatus, now: Duration) {
-        let requests = self.app.handle_event(event, status, now);
-        let settings = self.app.take_settings();
-        self.settings(settings, now);
-        for request in requests {
+        for request in self.app.handle_event(event, status, now) {
             self.request(request, now);
         }
     }
 
-    /// The settings' commands, while the text UI holds the settings (until ADR-0011's step
-    /// 6): the store's last text to the saver, the UI mode to the screen thread (the loop
-    /// never calls the display), a file's settings to the player.
-    fn settings(&mut self, commands: Vec<SettingsCommand>, now: Duration) {
-        if commands.is_empty() {
-            return;
+    /// A settings request: the keeper's answer carried out, then given to the front end.
+    fn settings_request(&mut self, r: &SettingsRequest, now: Duration) {
+        let out = self.settings.request(r);
+        if let Some(SettingsEvent::Refused { refusal, .. }) = &out.event {
+            log!("settings: {r:?} refused: {refusal:?}");
         }
-        let save = commands.iter().rev().find_map(|c| match c {
-            SettingsCommand::Save(text) => Some(text.clone()),
-            _ => None,
-        });
-        if let Some(text) = save {
+        self.settings_outcome(out, now);
+    }
+
+    /// What follows from a change of the settings: the store's text to the saver, the UI
+    /// mode to the screen thread (the loop never calls the display), the event to the front
+    /// end.
+    fn settings_outcome(&mut self, out: Outcome, now: Duration) {
+        if let Some(text) = out.save {
             match &self.saver {
                 Some(saver) => saver.save(text),
                 None => log!("settings changed; no store to save them in"),
             }
         }
-        for c in commands {
-            match c {
-                SettingsCommand::Save(_) => {}
-                SettingsCommand::UiMode(wish) => {
-                    match wish {
-                        None => log!("command: UI mode: the TV's preferred"),
-                        Some(k) => log!("command: UI mode: {}", k.label()),
-                    }
-                    if let Some(s) = &self.screen {
-                        s.set_ui_mode(wish);
-                    }
-                }
-                SettingsCommand::Configure(settings) => {
-                    let Some(player) = self.player.as_mut() else {
-                        continue;
-                    };
-                    log!(
-                        "command: settings for the next file{}",
-                        if player.real { "" } else { " (no player)" }
-                    );
-                    self.look_until = Some(now + LOOK_FOR);
-                    player.configure(&settings);
-                }
+        if let Some(wish) = out.ui_mode {
+            match wish {
+                None => log!("command: UI mode: the TV's preferred"),
+                Some(k) => log!("command: UI mode: {}", k.label()),
             }
+            if let Some(s) = &self.screen {
+                s.set_ui_mode(wish);
+            }
+        }
+        if let Some(event) = out.event {
+            let status = self.status();
+            self.deliver(event.into(), &status, now);
         }
     }
 
-    /// One request from the front end: a folder to the lister, the player's to the player.
+    /// One request from the front end: a folder to the lister, the player's to the player
+    /// (a file's settings before its open), the settings' to the keeper.
     fn request(&mut self, request: Request, now: Duration) {
         match request {
             Request::Browse(BrowseRequest::List { id, dir }) => {
@@ -715,10 +711,21 @@ impl<S: EventSource> Shell<S> {
                     lister.request(id, &dir, now);
                 }
             }
+            Request::Settings(r) => self.settings_request(&r, now),
             Request::Playback(r) => {
                 let Some(player) = self.player.as_mut() else {
                     return;
                 };
+                // the settings changed since the player was last given them: before the open
+                if matches!(r, PlaybackRequest::Open { .. })
+                    && let Some(settings) = self.settings.for_open()
+                {
+                    log!(
+                        "command: settings for the next file{}",
+                        if player.real { "" } else { " (no player)" }
+                    );
+                    player.configure(&settings);
+                }
                 log!(
                     "command: {}{}",
                     playback_text(&r),
@@ -736,8 +743,6 @@ impl<S: EventSource> Shell<S> {
                     PlaybackRequest::CycleAudio => player.cycle_audio(),
                 }
             }
-            // no UI asks yet: the text UI holds the settings until the core does (step 6)
-            Request::Settings(_) => {}
         }
     }
 
@@ -756,6 +761,12 @@ impl<S: EventSource> Shell<S> {
     #[cfg(test)]
     pub(crate) fn app(&self) -> &App {
         &self.app
+    }
+
+    /// The settings as the core holds them.
+    #[cfg(test)]
+    pub(crate) fn prefs(&self) -> &Prefs {
+        self.settings.prefs()
     }
 
     /// The view last handed to the screen.

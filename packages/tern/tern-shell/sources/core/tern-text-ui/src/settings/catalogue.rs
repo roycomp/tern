@@ -4,7 +4,8 @@
 //! The catalogue of the settings Kodi and LibreELEC showed (`data/settings-catalogue.txt`,
 //! embedded): the settings screen shows them under their old sections and categories, as
 //! inactive rows, beside Tern's own settings ([`super`]). Its `[tern]` part names the rows
-//! Tern's settings stand for; those show once, as Tern's.
+//! Tern's settings stand for (by the core's keys); those show once, as Tern's. The rows are
+//! the text UI's own content (ADR-0011): the core knows nothing of them.
 //!
 //! The parser is this file's own: a line a row, fields split at `|`. A line it can't read is
 //! reported by [`Catalogue::parse`] and skipped; the tests read the embedded file whole.

@@ -15,10 +15,11 @@
 //! loop; `api` the core's side of the boundary (`tern_api`: the core's types turned into the
 //! API's and back); `screen` the thread that opens the display and draws; `wake` the loop's
 //! wake-up pipe; `lister` the threads that list folders (`tern_core::browse`) with a deadline;
-//! `persist` the settings store's writer thread; `panic_guard` what a panic does to the
-//! display. The loop gives the text UI the API's events and carries out its requests; it and
-//! the screen thread still build and paint the text UI's views (`tern_text_ui`) until
-//! ADR-0011's step 8.
+//! `settings` the settings' keeper (the core holds the settings: a UI asks for changes and is
+//! told of them); `persist` the settings store's writer thread; `panic_guard` what a panic
+//! does to the display. The loop gives the text UI the API's events and carries out its
+//! requests; it and the screen thread still build and paint the text UI's views
+//! (`tern_text_ui`) until ADR-0011's step 8.
 
 mod api;
 mod lister;
@@ -26,6 +27,7 @@ mod panic_guard;
 mod persist;
 mod play;
 mod screen;
+mod settings;
 mod shell;
 mod signals;
 mod wake;

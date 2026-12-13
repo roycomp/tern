@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The settings in the journal: one line with each setting, its value as a person reads it
+//! and where it comes from (`tern-shell: settings: …`, at start and at each TV connection).
+//! The core's own log words, as every crate has its log's; nothing here reaches a UI (the API
+//! carries no words, and a UI words the settings its own way).
+
+use super::{
+    AUDIO_OFFSET, CEC_DEVICE_TYPE, DEFS, Def, Detected, Detection, Lock, PLAYER_SUBTITLE_LANGUAGE,
+    Prefs, Shape, VIDEO_HDR10, VIDEO_HLG, VIDEO_REFRESH, VIDEO_RESOLUTION, VIDEO_SETTLE,
+};
+use crate::language;
+use crate::mode::{ModeKey, parse_rate};
+use crate::settings::HdrPolicy;
+use crate::subtitle::SubtitleMode;
+
+/// The languages' names, for the journal.
+const NAMES: [(&str, &str); 37] = [
+    ("any", "Any"),
+    ("ara", "Arabic"),
+    ("bul", "Bulgarian"),
+    ("zho", "Chinese"),
+    ("hrv", "Croatian"),
+    ("ces", "Czech"),
+    ("dan", "Danish"),
+    ("nld", "Dutch"),
+    ("eng", "English"),
+    ("fin", "Finnish"),
+    ("fra", "French"),
+    ("deu", "German"),
+    ("ell", "Greek"),
+    ("heb", "Hebrew"),
+    ("hin", "Hindi"),
+    ("hun", "Hungarian"),
+    ("isl", "Icelandic"),
+    ("ind", "Indonesian"),
+    ("ita", "Italian"),
+    ("jpn", "Japanese"),
+    ("kor", "Korean"),
+    ("msa", "Malay"),
+    ("nor", "Norwegian"),
+    ("fas", "Persian"),
+    ("pol", "Polish"),
+    ("por", "Portuguese"),
+    ("ron", "Romanian"),
+    ("rus", "Russian"),
+    ("srp", "Serbian"),
+    ("slk", "Slovak"),
+    ("slv", "Slovenian"),
+    ("spa", "Spanish"),
+    ("swe", "Swedish"),
+    ("tha", "Thai"),
+    ("tur", "Turkish"),
+    ("ukr", "Ukrainian"),
+    ("vie", "Vietnamese"),
+];
+
+/// The line: where the detection comes from, then `key=value (source)` for each setting.
+pub(super) fn describe(p: &Prefs) -> String {
+    let detected = p.detected();
+    let mut parts = Vec::new();
+    for d in &DEFS {
+        let from = match p.lock_of(d) {
+            Lock::Fixed { variable, .. } => variable.to_string(),
+            Lock::Auto => "auto".into(),
+            Lock::Info => "detected".into(),
+            Lock::Open if p.store.get(d.key).is_some() => "store".into(),
+            Lock::Open if p.image.get(d.key).is_some() => "image".into(),
+            Lock::Open => "default".into(),
+        };
+        parts.push(format!(
+            "{}={} ({from})",
+            d.key,
+            shown(p, d, detected.as_ref())
+        ));
+    }
+    let detection = match p.detection() {
+        Detection::Live(n) => format!("detected from {}", sink(&n)),
+        Detection::Cached(n) => format!("last detected from {} (cached)", sink(&n)),
+        Detection::None => "nothing detected yet".into(),
+    };
+    format!("{detection}; {}", parts.join(", "))
+}
+
+fn sink(name: &str) -> &str {
+    if name.is_empty() { "the TV" } else { name }
+}
+
+fn on_off(v: bool) -> String {
+    if v { "On".into() } else { "Off".into() }
+}
+
+fn rate(millihertz: u32) -> String {
+    ModeKey {
+        width: 0,
+        height: 0,
+        millihertz,
+    }
+    .rate_label()
+}
+
+fn name(code: &str) -> String {
+    NAMES
+        .iter()
+        .find(|(c, _)| *c == code)
+        .map_or(code.to_string(), |(_, n)| n.to_string())
+}
+
+fn languages(value: &str) -> String {
+    match language::parse_preferences(value) {
+        Ok(list) if list.is_empty() => "Any".into(),
+        Ok(list) => list.iter().map(|c| name(c)).collect::<Vec<_>>().join(", "),
+        Err(_) => value.to_string(),
+    }
+}
+
+/// A setting's value as the journal reads it.
+fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
+    match (d.shape, d.key) {
+        (Shape::Switch, key) => {
+            if (key == VIDEO_HDR10 || key == VIDEO_HLG)
+                && p.fixed_by(key).is_some()
+                && p.base.hdr == HdrPolicy::Force
+            {
+                "On (forced)".into()
+            } else {
+                on_off(p.bool_value(key))
+            }
+        }
+        (Shape::Number(..), key) => {
+            let v = p.number_value(key);
+            match key {
+                VIDEO_SETTLE if v == 0 => "Off".into(),
+                VIDEO_SETTLE => format!("{}.{} s", v / 1000, (v % 1000) / 100),
+                AUDIO_OFFSET if v > 0 => format!("+{v} ms"),
+                _ => format!("{v} ms"),
+            }
+        }
+        (Shape::Info, _) => match detected {
+            Some(d) if d.channels > 0 => d.channels.to_string(),
+            Some(_) => "None listed".into(),
+            None => "Not detected yet".into(),
+        },
+        (Shape::List, _) => {
+            let modes = p.modes();
+            let on = modes.iter().filter(|(_, a)| *a).count();
+            if modes.is_empty() {
+                "Not detected yet".into()
+            } else if on == modes.len() {
+                format!("All {on}")
+            } else {
+                format!("{on} of {}", modes.len())
+            }
+        }
+        (Shape::Text(_), PLAYER_SUBTITLE_LANGUAGE) => {
+            let value = p.subtitle_language_value();
+            match super::canonical_languages(&value).as_str() {
+                "any" => "None (the audio's)".into(),
+                code if super::LANGUAGES.contains(&code) => name(code),
+                _ => languages(&value),
+            }
+        }
+        (Shape::Text(_), _) => languages(&p.language_value()),
+        (Shape::Choice, VIDEO_RESOLUTION | VIDEO_REFRESH) if detected.is_none() => {
+            "The TV's preferred".into()
+        }
+        (Shape::Choice, key) => {
+            let (options, current) = p.choice(key, detected);
+            let listed = options.contains(&current);
+            match key {
+                VIDEO_RESOLUTION if listed => current.replace('x', "×"),
+                VIDEO_RESOLUTION => current,
+                VIDEO_REFRESH => parse_rate(&current).map_or(current, rate),
+                CEC_DEVICE_TYPE => match current.as_str() {
+                    "playback" => "Playback device".into(),
+                    "recording" => "Recording device".into(),
+                    _ => current,
+                },
+                _ => SubtitleMode::parse(&current).map_or(current, |m| m.label().to_string()),
+            }
+        }
+    }
+}

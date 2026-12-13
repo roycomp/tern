@@ -185,8 +185,8 @@ impl FakePlayer {
         self.configured.as_deref()
     }
 
-    /// Carries out a playback request, as the core does with its player; a browsing request
-    /// isn't the player's.
+    /// Carries out a playback request, as the core does with its player; a browsing or
+    /// settings request isn't the player's.
     pub fn request(&mut self, request: &Request) {
         let r = match request {
             Request::Playback(r) => r,

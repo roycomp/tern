@@ -166,16 +166,17 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   (`choose_size_only`: the content's size at the UI mode's refresh, if the TV has it); with
   both off, the UI mode. A filter (`ModePolicy::excluded`) that leaves no suitable mode
   gives the UI mode, never a failure.
-- The UI mode (`Display::set_ui_mode`, `tern_core::mode::ui_mode_for`): the settings'
-  Resolution and Refresh rate while the Video group's Auto is off (`Settings::ui_mode`,
-  taken at open; `SettingsCommand::UiMode` at each change, through the screen thread), else the
-  TV's preferred mode. Taken at the take-over, at every new sink (hot-plug or look), at once
-  when it changes and no file plays (one SDR modeset, the UI plane refitted), and at a
-  file's end. A mode the connected TV doesn't list gives its preferred mode; a switch the
-  kernel refuses keeps the mode on screen (at a hot-plug or a file's end: the preferred
-  mode) and isn't tried again until the choice or the TV changes. What became of it
-  (`UiModeOutcome`) goes back to the settings page (`Note::UiMode`), where the Resolution
-  and Refresh rate rows say it; the stored choice is never changed by it.
+- The UI mode (`Display::set_ui_mode`, `tern_core::mode::ui_mode_for`): the settings' Resolution
+  and Refresh rate while the Video group's Auto is off (`Settings::ui_mode`, taken at open; at
+  each change, from the core's settings keeper, `tern_host`'s `settings`, through the screen
+  thread), else the TV's preferred mode. Taken at the take-over, at every new sink (hot-plug or
+  look), at once when it changes and no file plays (one SDR modeset, the UI plane refitted), and
+  at a file's end. A mode the connected TV doesn't list gives its preferred mode; a switch the
+  kernel refuses keeps the mode on screen (at a hot-plug or a file's end: the preferred mode)
+  and isn't tried again until the choice or the TV changes. What became of it (`UiModeOutcome`)
+  goes back to the core's settings (`Note::UiMode`), which tell the UI
+  (`Snapshot::ui_mode_outcome`), where the Resolution and Refresh rate rows say it; the stored
+  choice is never changed by it.
 - Software video (`tern-media` `hw` and `soft`, `tern-display` `scanout`): every codec but HEVC,
   and HEVC the Pi's block can't decode (not 4:2:0 8 or 10-bit, no hardware path, or
   `TERN_VIDEO_DECODER=software`; get_format's own fallback too, which switches the overlay to
@@ -476,9 +477,9 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   (`tern_text_ui::App`), for TVs that don't pass Sub Picture over CEC; the overlay opens to show
   the Subtitles row.
 - `tern-text-ui`: the barebones UI, drawn by the CPU, on `tern-api` (and `tern-core` until
-  ADR-0011's step 10). Model (`App`: the pages Files and Playback, focus; the API's events in,
-  its requests out, `App::handle_event`; the settings' commands, `SettingsCommand`, through
-  `App::take_settings` until step 6), view (`View`: a frame's content, compared to redraw
+  ADR-0011's step 10). Model (`App`: the pages Files, Playback and Settings, focus; the API's
+  events in, its requests out, `App::handle_event`; the settings as the core's last snapshot,
+  changed by requests only), view (`View`: a frame's content, compared to redraw
   only on change; the overlay samples the status once a second), drawing (`Canvas` over an
   ARGB8888 premultiplied buffer of any size and stride; grey only, mapped by `Transfer` so
   white sits at 203 cd/m² on PQ and 75 % on HLG; a public-domain 8×18 bitmap font at ×2 for
@@ -494,6 +495,8 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   the build until the API has it), `screen` (the screen thread), `wake` (the
   loop's wake-up pipe), `lister` (folders listed on a thread each, with a 10 s deadline, at
   most 4 at once; past them a folder is not available, and why, as a typed failure),
+  `settings` (the settings' keeper: it owns `Prefs`, carries out a UI's requests and the
+  TV's detection, and says what each change saves, gives the display and tells the UI),
   `persist` (the settings store's writer thread), `panic_guard`;
   `signals` is its binding module (signalfd, sigtimedwait), and the binary has no `unsafe`.
   Its public surface is what the binary calls: `StopSignals::block`, `normal`, `play`,
@@ -546,21 +549,51 @@ UI needs is made first, as its own commit. Its rules:
   shown".
 - No transport yet: until the UI has a thread of its own (step 8), the host calls
   `App::handle_event(CoreEvent, &PlayerStatus, now)` and carries out the `Request`s it
-  returns. `fake::FakeCore` stands in for the core in a UI's tests (requests kept, listings
-  answered, failed or timed out by the core's contract, capped; the box's places). It is
-  compiled always, not behind a feature (the text UI's reference screens use it outside its
-  tests): the tightening step (10) gates it.
+  returns; a UI starts with the settings' snapshot (`App::new(roots, snapshot)`; the start
+  snapshot is step 8's). `fake::FakeCore` stands in for the core in a UI's tests (requests
+  kept, listings answered, failed or timed out by the core's contract, capped; the box's
+  places; settings requests answered at once by `FakeSettings`, which follows the core's
+  rules and a test TV, `FakeTv`, and which `tern-host`'s tests hold to the core: the same
+  requests give the same snapshots and answers). It is compiled always, not behind a
+  feature (the text UI's reference screens use it outside its tests): the tightening step
+  (10) gates it.
 
-| Area | Now (step 5) | Added later |
+| Area | Now (step 6) | Added later |
 |---|---|---|
 | Input | `CoreEvent::Input(InputEvent::Key(KeyEvent { key, state }))`; `Key` (remote first; `Number(Digit)`), `KeyState` | the raw key and a key-map request (ADR-0011's open point 6) |
 | TV (CEC) | `CoreEvent::Tv(TvEvent::Standby, On, SourceSelected, SourceLost)` | the standby policy (pausing) moved into the core: step 7 |
 | Browse | `Request::Browse(BrowseRequest::List { id, dir })`; `CoreEvent::Browse(BrowseEvent::Listed { id, dir, listing })`, `id` a `ListId` the UI minted; the listing a `Listing` (`Entry { name, path, kind }`, `truncated`) or a `ListError { place, kind }`; `Root`, `RootKind` | the places in the start snapshot: step 8; cancelling a listing: when needed |
 | Playback | `Request::Playback(PlaybackRequest::Open { path }, Play, Pause, SeekBy { millis }, Chapter(ChapterStep), Stop, CycleSubtitles, CycleAudio)` | sessions and the player's events (opened, ended, failed, a stand-in's reason), with the session id minted by the UI (below): step 7; the status as data, track lists, choosing a track, a typed playback failure: step 9 |
-| Display | `CoreEvent::Display(DisplayEvent::PlayingModeGone)` | the stop itself in the core: step 7; the sink, the UI mode's outcome: step 6; mode and HDR facts: step 9; the plane's handles: steps 8 and 11 |
-| Settings | none: the text UI holds them (`SettingsCommand`: a file's settings, the store's text, the UI mode) | the schema, values, set, Auto groups on and off, fixed by configuration, detection: step 6 |
+| Display | `CoreEvent::Display(DisplayEvent::PlayingModeGone)`; `Mode` (its settings text, `3840x2160@23.976`), `UiModeOutcome` (in the settings' snapshot) | the stop itself in the core: step 7; mode and HDR facts: step 9; the plane's handles: steps 8 and 11 |
+| Settings | `Request::Settings(SettingsRequest::Set { id, key, value }, Auto { id, group, on }, Reset { id, key })`; `CoreEvent::Settings(SettingsEvent::Changed { by, changes, settings }, Unchanged { id }, Refused { id, refusal })`, `id` a `SettingsId` the UI minted; the `Snapshot` (below) | the policies' settings (standby, a file's end): with their steps; a key map: ADR-0011's open point 6 |
 | Power | none | logind's suspend, power off, reboot and sleep's events: not yet planned (ADR-0007) |
 | Lifecycle | none | the `Ui` trait, its thread and channels, the start snapshot, quit: step 8 |
+
+The settings' surface (`tern_api::settings`, step 6). The core sends what a UI needs to show
+and change every setting without knowing a key in advance, and no word:
+
+| Type | Holds |
+|---|---|
+| `Snapshot` | `settings: Vec<Setting>` in the core's order (each Auto group's members together); `groups: Vec<GroupState { group, auto }>`; `detection` (`Detection::Live { sink }`, `Cached { sink }`: the last one, no TV now, `Nothing`; the sink's name may be empty); `ui_mode: Option<Mode>` (the mode the settings ask for; none: the TV's preferred); `ui_mode_outcome: Option<UiModeOutcome>` (what the display made of it) |
+| `Setting` | `key: SettingKey` (the store's key, stable: `audio.dts`); `kind`; `group: Option<AutoGroup>` (`Video`, `Audio`); `value: Value`, as stored; `auto: Option<Value>` (a member's value as Auto has it: the detection's, else Tern's default; kept while Auto is off, so a UI can show both); `lock`; `applies: Option<Applies>` (`Now`, `NextFile`, `NextStart`; none for information). Every setting in it is one Tern acts on: the inactive rows of what Tern lacks are a UI's own content, not the core's |
+| `Kind` | `Switch`; `Choice { options }` (values as stored; the resolution's and rate's from the TV, empty with none detected); `Number { min, max, step, unit }` (`Unit::Milliseconds`); `Text { rule, suggestions }` (`TextRule::Languages`: ISO 639 codes, comma-separated, kept in their ISO 639-2/T form, `any` for none; the codes offered); `List { items }` (the allowed modes, as `Mode` text); `Info` (read from the TV) |
+| `Value` | `Switch(bool)`, `Choice(String)`, `Number(i64)`, `Text(String)`, `List(Vec<ListItem { item, on }>)`, `Info(Option<i64>)` (none: nothing ever detected) |
+| `Lock` | `Open`; `Auto` (the group's Auto governs it); `Fixed { variable, value }` (a `TERN_*` variable and its value); `ReadOnly` (information) |
+| `SettingsRequest` | `Set { id, key, value }` (a List's value names the items to switch; the others keep their state); `Auto { id, group, on }` (off copies the values shown into the store, on removes them); `Reset { id, key }` (the user's value removed: the image's, else the default or Auto's, governs) |
+| `SettingsEvent` | `Changed { by: Option<SettingsId>, changes, settings }` (by a request, or by the core: a TV, the display); `Unchanged { id }`; `Refused { id, refusal }` |
+| `Change` | `Value(key)`, `Lock(key)`, `Options(key)` (kind, group, when it applies, a setting added or gone), `Auto(group)`, `Detection` (where values come from, or any Auto value), `UiMode` (the mode asked for or its outcome); in that order (`tern_api::settings::changes`) |
+| `Refusal` | `UnknownKey` (an Auto switch's key included: those are `Auto` requests), `WrongKind`, `OutOfRange { min, max }`, `NotAnOption` (a choice's option or a list's item), `Invalid` (a text its rule doesn't take), `Fixed { variable }`, `Auto { group }`, `ReadOnly` |
+
+Every request gets one answer under its id: `Changed` when anything a UI sees changed,
+`Unchanged` when it held already (a store written with the same value is no change),
+`Refused` with the reason when nothing was done. The core's own changes (a TV connecting or
+going, the display's answer) come as `Changed { by: None }`. An Auto group shows as
+ADR-0010 says from the snapshot alone: while `auto` is on, its members' `lock` is `Auto`,
+`value` equals `auto` (greyed with the detected values, `detection` saying from where); off,
+`lock` is `Open` and `value` the same values, now the user's, editable, with `auto` still
+beside them. A member fixed by configuration is the exception, Auto on or off: `lock` is
+`Fixed` (it wins over `Auto`), `value` the variable's, `auto` still what Auto would give
+(it may differ), and the group's switch changes neither.
 
 Decided, for later steps:
 
@@ -599,7 +632,8 @@ descriptors with a deadline:
 
 Each pass takes the news, the input events and the finished listings (to
 `App::handle_event` as the API's `CoreEvent`s; its `Request`s carried out, the player's to the
-player, folders to the lister, its settings' commands first), the player's status (to
+player, a file's settings first when they changed, folders to the lister, the settings' to
+the keeper, whose answer goes back to the UI as an event), the player's status (to
 `App::update`, and its state to `Input::set_player_state` for Deck Status), builds the `View`
 and hands it to the screen thread if it changed. Nothing in a pass waits: player commands go
 on the player's queue (`try_send`), listings run on their own threads, and the loop never
@@ -670,8 +704,17 @@ modeset).
 ## Settings
 
 A person's settings are kept on the box and changed on the Settings page; the environment's
-`TERN_*` variables (the table below) stay as test overrides (ADR-0010). Layers, lowest
-first (`tern_core::prefs::Prefs`):
+`TERN_*` variables (the table below) stay as test overrides (ADR-0010). They are the core's
+(ADR-0011, step 6): `tern-host` loads them, owns them (`settings::Keeper`, holding
+`tern_core::prefs::Prefs`), saves them, gives the player its settings before each file,
+detects again at each TV connection and gives the display a changed UI mode at once. A UI
+learns of them from the API's snapshots and events and changes them only by requests
+(`tern_api::settings`, "The API" above). The core keeps keys, kinds, ranges, stored values,
+groups, locks, detection and when a change applies; every label, place, note and value's
+wording, and the catalogue of Kodi's and LibreELEC's rows, are the text UI's
+(`tern_text_ui::settings::page`, `settings::catalogue`). The one sentence the core keeps is
+its journal line at start and at each TV (`Prefs::describe`, `prefs/journal.rs`: each key,
+its value and where it comes from). Layers, lowest first (`tern_core::prefs::Prefs`):
 
 1. Tern's defaults (`Settings::default()`) and what the TV and the sound system say
    (below).
@@ -680,8 +723,8 @@ first (`tern_core::prefs::Prefs`):
    docs/workflows/build.md, "Personal images"), else the image has none.
 3. The user's store, `/storage/.config/tern-shell/settings.conf` (`tern_core::store`): the
    box's own card, a fixed path, never under `/storage/network`.
-4. A `TERN_*` variable that is set and valid: it wins, and the page shows the setting as
-   "Fixed by configuration: <variable>", not changeable.
+4. A `TERN_*` variable that is set and valid: it wins (`Lock::Fixed`), and the page shows
+   the setting as "Fixed by configuration: <variable>", not changeable.
 
 The store and the image's file are `key=value` text, one a line, `#` comments; unknown keys and
 comments are kept, bad lines (not `key=value`, not UTF-8, a key or value out of bounds) are
@@ -732,24 +775,32 @@ under Player › Language where Kodi had its subtitle language, CEC device type
 (`TERN_CEC_DEVICE_TYPE`, used at the next start).
 
 When they apply: the player's settings at the next file. `PlayerControl::configure`
-(default: nothing) takes the effective `Settings`; `tern_text_ui::App` gives them before an
-`Open` when they changed, and again to a player that replaces the stand-in; `tern-media`'s
-control thread keeps them for the next `open`. The UI mode (Resolution, Refresh rate)
-applies at once: `Prefs::ui_mode()` (none while Auto is on) goes to the display through
-`SettingsCommand::UiMode` and the screen thread; the display's answer (`Note::UiMode`) comes
-back to `Prefs::ui_mode_applied`, and the rows' line says when the TV doesn't offer the mode
-or the switch failed (media-dev's crates, "The UI mode").
+(default: nothing) takes the effective `Settings`; the host's main loop gives them before an
+`Open` request when they changed since the player last had them (`Keeper::for_open`), and
+again to a player that replaces the stand-in; `tern-media`'s control thread keeps them for
+the next `open`. A change is saved once, when the store changed (`Keeper`'s outcome carries
+the store's text to `persist::Saver`). The UI mode (Resolution, Refresh rate) applies at
+once: `Prefs::ui_mode()` (none while Auto is on) goes to the display through the screen
+thread when it changes; the display's answer (`Note::UiMode`) comes back to
+`Prefs::ui_mode_applied`, the UI is told (`Snapshot::ui_mode_outcome`), and the rows' line
+says when the TV doesn't offer the mode or the switch failed (media-dev's crates, "The UI
+mode").
 
 The page (`tern_text_ui::settings`, from the top list's last row, "Settings"): sections, then
 categories, then one view per category, as Kodi's and LibreELEC's settings had them (the
-catalogue `tern-core/data/settings-catalogue.txt`: 430 rows, labels and places only, the
-user's exception to ADR-0008's rule on Kodi's concepts). A view lists Tern's settings under
+catalogue `tern-text-ui/data/settings-catalogue.txt`: 430 rows, labels and places only, the
+user's exception to ADR-0008's rule on Kodi's concepts; the text UI's own content, of which
+the core knows nothing). The core's settings are placed and worded by `settings::page`; one
+it doesn't name shows under its key in "Tern › Other". Each Auto group's switch heads its
+members (the group's state in the snapshot, not a setting). A view lists Tern's settings under
 "Active", then the catalogue's other rows under "Inactive" (dimmed, their old default, not
 changeable); a row Tern covers is shown once, among the active. Up and Down move, OK
-toggles a switch or opens a choice (or the allowed modes), Left and Right step a choice or a
-number, Back goes up a level and, at the top, back to the file list. A greyed row (Auto,
-fixed, information, inactive) can be focused; the line above the keys says why it can't be
-changed, or when a change applies.
+toggles a switch or opens a choice (or the allowed modes), Left and Right step a choice, a
+language among the core's suggestions or a number, Back goes up a level and, at the top,
+back to the file list. Each change is a request to the core; the page shows the snapshot
+the core answers with. A greyed row (Auto, fixed, information, inactive) can be focused, and
+asks nothing of the core; the line above the keys says why it can't be changed, or when a
+change applies.
 
 ## Settings for the Pi tests
 

@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The settings' lifecycle in the core: what each change saves, gives the display and tells a
+//! UI, and the API's fake settings held to the core's (a UI's tests run against the fake).
+
+use super::*;
+use tern_api::display::Mode;
+use tern_api::fake::{FakeSettings, FakeTv};
+use tern_api::settings::{AutoGroup, Change, ListItem, Refusal, SettingKey, Value};
+use tern_core::prefs::Formats;
+use tern_core::store::Store;
+
+/// A 4K HDR TV with a Dolby-only sound system, for the core and for the fake.
+const MODES: [&str; 6] = [
+    "3840x2160@60.000",
+    "3840x2160@23.976",
+    "1920x1080@60.000",
+    "1920x1080@50.000",
+    "1920x1080@23.976",
+    "1280x720@60.000",
+];
+
+fn detected() -> Detected {
+    let modes: Vec<ModeKey> = MODES.iter().filter_map(|m| ModeKey::parse(m)).collect();
+    Detected {
+        sink: "Test TV".into(),
+        preferred: modes.first().copied(),
+        modes,
+        pq: true,
+        hlg: true,
+        formats: Formats {
+            ac3: true,
+            eac3: true,
+            truehd: true,
+            ..Formats::default()
+        },
+        channels: 8,
+    }
+}
+
+fn fake_tv() -> FakeTv {
+    let modes: Vec<Mode> = MODES.iter().filter_map(|m| Mode::parse(m)).collect();
+    FakeTv {
+        sink: "Test TV".into(),
+        preferred: modes.first().copied(),
+        modes,
+        pq: true,
+        hlg: true,
+        formats: vec!["ac3".into(), "eac3".into(), "truehd".into()],
+        channels: 8,
+    }
+}
+
+fn keeper() -> Keeper {
+    Keeper::new(Prefs::defaults())
+}
+
+fn set(id: u64, key: &str, value: Value) -> SettingsRequest {
+    SettingsRequest::Set {
+        id: SettingsId(id),
+        key: SettingKey::new(key),
+        value,
+    }
+}
+
+fn auto(id: u64, group: AutoGroup, on: bool) -> SettingsRequest {
+    SettingsRequest::Auto {
+        id: SettingsId(id),
+        group,
+        on,
+    }
+}
+
+fn reset(id: u64, key: &str) -> SettingsRequest {
+    SettingsRequest::Reset {
+        id: SettingsId(id),
+        key: SettingKey::new(key),
+    }
+}
+
+fn mode(text: &str) -> ModeKey {
+    ModeKey::parse(text).expect("a mode")
+}
+
+/// Each change saves the store once, with its new text; a request that changes nothing
+/// saves nothing and is answered all the same, once, under its id.
+#[test]
+fn a_change_is_saved_once_and_answered_once() {
+    let mut k = keeper();
+    k.sink_detected(detected());
+    let out = k.request(&auto(1, AutoGroup::Audio, false));
+    let text = out.save.expect("saved");
+    assert!(text.contains("audio.auto=off") && text.contains("audio.dts=off"));
+    let Some(SettingsEvent::Changed { by, changes, .. }) = out.event else {
+        panic!("a change")
+    };
+    assert_eq!(by, Some(SettingsId(1)));
+    assert!(changes.contains(&Change::Auto(AutoGroup::Audio)));
+    assert!(changes.contains(&Change::Lock("audio.dts".into())));
+    // the same again: nothing saved, answered as unchanged
+    let out = k.request(&auto(2, AutoGroup::Audio, false));
+    assert_eq!(
+        out,
+        Outcome {
+            event: Some(SettingsEvent::Unchanged { id: SettingsId(2) }),
+            ..Outcome::default()
+        }
+    );
+    // one setting: one save, the value's change only
+    let out = k.request(&set(3, "audio.dts", Value::Switch(true)));
+    assert!(out.save.is_some_and(|t| t.contains("audio.dts=on")));
+    let Some(SettingsEvent::Changed { by, changes, .. }) = out.event else {
+        panic!("a change")
+    };
+    assert_eq!(
+        (by, changes),
+        (Some(SettingsId(3)), vec![Change::Value("audio.dts".into())])
+    );
+    assert_eq!(
+        k.request(&set(4, "audio.dts", Value::Switch(true))),
+        Outcome {
+            event: Some(SettingsEvent::Unchanged { id: SettingsId(4) }),
+            ..Outcome::default()
+        }
+    );
+    // a reset: back to the value Auto had, saved
+    let out = k.request(&reset(5, "audio.dts"));
+    assert!(
+        out.save
+            .is_some_and(|t| !t.lines().any(|l| l.starts_with("audio.dts=")))
+    );
+    assert_eq!(
+        k.snapshot().get("audio.dts").map(|s| &s.value),
+        Some(&Value::Switch(false))
+    );
+}
+
+/// A refusal says why, saves nothing and changes nothing.
+#[test]
+fn a_refusal_is_answered_and_changes_nothing() {
+    let mut k = keeper();
+    let before = k.snapshot();
+    let cases = [
+        (set(1, "no.such", Value::Switch(true)), Refusal::UnknownKey),
+        (
+            set(2, "video.auto", Value::Switch(false)),
+            Refusal::UnknownKey,
+        ),
+        (
+            set(3, "audio.offset_ms", Value::Text("5".into())),
+            Refusal::WrongKind,
+        ),
+        (
+            set(4, "audio.offset_ms", Value::Number(-1001)),
+            Refusal::OutOfRange {
+                min: -1000,
+                max: 1000,
+            },
+        ),
+        (
+            set(5, "player.subtitles", Value::Choice("always".into())),
+            Refusal::NotAnOption,
+        ),
+        (
+            set(6, "player.audio_language", Value::Text("español".into())),
+            Refusal::Invalid,
+        ),
+        (
+            set(7, "audio.dts", Value::Switch(true)),
+            Refusal::Auto {
+                group: AutoGroup::Audio,
+            },
+        ),
+        (
+            set(8, "audio.channels", Value::Info(Some(2))),
+            Refusal::ReadOnly,
+        ),
+        (
+            reset(9, "video.hdr10"),
+            Refusal::Auto {
+                group: AutoGroup::Video,
+            },
+        ),
+    ];
+    for (request, refusal) in cases {
+        let id = request.id();
+        assert_eq!(
+            k.request(&request),
+            Outcome {
+                event: Some(SettingsEvent::Refused { id, refusal }),
+                ..Outcome::default()
+            }
+        );
+    }
+    assert_eq!(k.snapshot(), before);
+    // fixed by configuration
+    let lookup = |n: &str| (n == "TERN_SUBTITLES").then(|| "on".to_string());
+    let (base, _) = Settings::from_lookup(lookup);
+    let (prefs, _) = Prefs::new(base, &lookup, Store::new(), Store::new());
+    let mut k = Keeper::new(prefs);
+    let out = k.request(&set(1, "player.subtitles", Value::Choice("off".into())));
+    assert_eq!(
+        out.event,
+        Some(SettingsEvent::Refused {
+            id: SettingsId(1),
+            refusal: Refusal::Fixed {
+                variable: "TERN_SUBTITLES".into()
+            }
+        })
+    );
+}
+
+/// The player gets a file's settings before its open only when they changed since it was
+/// last given them; a new player gets the current ones.
+#[test]
+fn a_file_s_settings_are_given_before_its_open_when_they_changed() {
+    let mut k = keeper();
+    assert_eq!(k.for_open(), None, "the player was made with these");
+    k.sink_detected(detected());
+    assert_eq!(k.for_open(), None, "the TV agrees with the defaults");
+    k.request(&auto(1, AutoGroup::Audio, false));
+    k.request(&set(2, "audio.passthrough", Value::Switch(false)));
+    let s = k.for_open().expect("changed");
+    assert!(s.passthrough.is_empty());
+    assert_eq!(k.for_open(), None, "given: not again");
+    k.request(&set(3, "audio.offset_ms", Value::Number(50)));
+    assert_eq!(k.for_open().map(|s| s.audio_offset_us), Some(50_000));
+    // a new player: the settings as they are now
+    assert_eq!(k.reconfigure(), k.prefs().settings());
+    assert_eq!(k.for_open(), None);
+}
+
+/// Each connection detects again: the Auto groups follow the TV, its cache is saved when
+/// it changed, a UI is told; the same TV again changes nothing. The TV going leaves the last
+/// detection, marked as such.
+#[test]
+fn each_connection_detects_again() {
+    let mut k = keeper();
+    let out = k.sink_detected(detected());
+    assert!(out.save.is_some_and(|t| t.contains("cache.sink=Test TV")));
+    let Some(SettingsEvent::Changed {
+        by: None,
+        changes,
+        settings,
+    }) = out.event
+    else {
+        panic!("a change by the core")
+    };
+    assert!(changes.contains(&Change::Detection));
+    assert!(changes.contains(&Change::Options("video.resolution".into())));
+    assert_eq!(
+        settings.detection,
+        tern_api::settings::Detection::Live {
+            sink: "Test TV".into()
+        }
+    );
+    assert_eq!(out.ui_mode, None, "Auto: no mode to give");
+    assert_eq!(
+        k.sink_detected(detected()),
+        Outcome::default(),
+        "the same TV"
+    );
+    // another TV, without HDR or Dolby: the groups follow it
+    let mut other = detected();
+    other.sink = "Other TV".into();
+    other.pq = false;
+    other.hlg = false;
+    other.formats = Formats::default();
+    let out = k.sink_detected(other);
+    assert!(out.save.is_some());
+    assert_eq!(
+        k.snapshot().get("video.hdr10").map(|s| &s.value),
+        Some(&Value::Switch(false))
+    );
+    assert!(k.prefs().settings().passthrough.is_empty());
+    // gone: no save, the detection marked as the last
+    let out = k.sink_lost();
+    assert_eq!(out.save, None);
+    let Some(SettingsEvent::Changed { changes, .. }) = out.event else {
+        panic!("a change")
+    };
+    assert!(changes.contains(&Change::Detection));
+    assert_eq!(k.sink_lost(), Outcome::default());
+}
+
+/// The TV going gives the display no mode, even when the settings' choice now reads
+/// differently (as before step 6): with no TV there is none to set.
+#[test]
+fn the_tv_going_gives_the_display_no_mode() {
+    // Auto off with no size of the user's: the mode is the TV's preferred while it is there
+    let (prefs, _) = Prefs::new(
+        Settings::default(),
+        &|_: &str| None,
+        Store::new(),
+        Store::parse(b"video.auto=off\n").0,
+    );
+    let mut k = Keeper::new(prefs);
+    // a TV whose detection the store can't cache (a name it can't hold): nothing stands in
+    let mut tv = detected();
+    tv.sink = "Test\u{7}TV".into();
+    let out = k.sink_detected(tv);
+    assert_eq!(out.save, None, "no cache");
+    assert_eq!(out.ui_mode, Some(Some(mode("3840x2160@60.000"))));
+    let out = k.sink_lost();
+    assert_eq!(k.prefs().ui_mode(), None, "it reads differently now");
+    assert_eq!(out.ui_mode, None, "but the display isn't told");
+    assert!(out.event.is_some(), "the UI is");
+    assert_eq!(k.ui_mode(), Some(mode("3840x2160@60.000")));
+    // the display's answer gives no mode either
+    let out = k.ui_mode_applied(UiModeOutcome::Applied(mode("3840x2160@60.000")));
+    assert_eq!(out.ui_mode, None);
+    // the next detection gives it again only if it differs from the one given
+    assert_eq!(k.sink_detected(detected()).ui_mode, None);
+}
+
+/// The UI mode goes to the display when the settings' choice changes, and only then.
+#[test]
+fn the_ui_mode_is_given_when_the_choice_changes() {
+    let mut k = keeper();
+    assert_eq!(k.ui_mode(), None);
+    assert_eq!(k.sink_detected(detected()).ui_mode, None, "Auto: no wish");
+    let uhd = mode("3840x2160@60");
+    let out = k.request(&auto(1, AutoGroup::Video, false));
+    assert!(out.save.is_some());
+    assert_eq!(out.ui_mode, Some(Some(uhd)));
+    let hd = mode("1920x1080@60");
+    let out = k.request(&set(
+        2,
+        "video.resolution",
+        Value::Choice("1920x1080".into()),
+    ));
+    assert!(out.save.is_some());
+    assert_eq!(out.ui_mode, Some(Some(hd)));
+    // the display's refusal changes nothing to give; a UI is told of it
+    let out = k.ui_mode_applied(UiModeOutcome::Refused {
+        wanted: hd,
+        kept: Some(uhd),
+    });
+    assert_eq!(out.ui_mode, None);
+    let Some(SettingsEvent::Changed {
+        changes, settings, ..
+    }) = out.event
+    else {
+        panic!("a change")
+    };
+    assert_eq!(changes, [Change::UiMode]);
+    assert!(matches!(
+        settings.ui_mode_outcome,
+        Some(tern_api::display::UiModeOutcome::Refused { .. })
+    ));
+    // the same TV again: nothing new
+    assert_eq!(k.sink_detected(detected()).ui_mode, None);
+    assert_eq!(k.ui_mode(), Some(hd));
+    // Auto on: the TV's preferred
+    let out = k.request(&auto(3, AutoGroup::Video, true));
+    assert_eq!(out.ui_mode, Some(None));
+}
+
+/// The API's fake settings, which a UI's tests run against, give what the core gives: the
+/// same snapshots and the same answers, from nothing detected through a TV, every kind of
+/// change, refusals, the TV going and the display's answer.
+#[test]
+fn the_fake_core_s_settings_are_the_core_s() {
+    let mut k = keeper();
+    let mut fake = FakeSettings::new();
+    assert_eq!(k.snapshot(), fake.snapshot(), "nothing detected");
+    assert_eq!(k.sink_detected(detected()).event, fake.connect(fake_tv()));
+    assert_eq!(k.snapshot(), fake.snapshot(), "a TV");
+    let item = |item: &str, on| {
+        Value::List(vec![ListItem {
+            item: item.into(),
+            on,
+        }])
+    };
+    let requests = [
+        set(1, "audio.dts", Value::Switch(true)),
+        auto(2, AutoGroup::Audio, false),
+        set(3, "audio.dts", Value::Switch(true)),
+        set(4, "audio.passthrough", Value::Switch(false)),
+        set(5, "video.modes", item("1920x1080@23.976", false)),
+        auto(6, AutoGroup::Video, false),
+        set(7, "video.resolution", Value::Choice("1920x1080".into())),
+        set(8, "video.refresh_rate", Value::Choice("50.000".into())),
+        set(9, "video.refresh_rate", Value::Choice("75.000".into())),
+        set(10, "video.resolution", Value::Choice("3840x2160".into())),
+        set(11, "video.modes", item("1920x1080@23.976", false)),
+        set(12, "video.modes", item("640x480@60.000", false)),
+        set(13, "video.hlg", Value::Switch(false)),
+        set(14, "audio.offset_ms", Value::Number(50)),
+        set(15, "audio.offset_ms", Value::Number(5000)),
+        set(16, "video.refresh_change_delay_ms", Value::Number(1500)),
+        set(17, "player.subtitles", Value::Choice("on".into())),
+        set(18, "player.subtitle_language", Value::Text("deu".into())),
+        set(19, "player.audio_language", Value::Text("jpn,eng".into())),
+        set(20, "player.audio_language", Value::Text("español".into())),
+        set(21, "cec.device_type", Value::Choice("recording".into())),
+        set(22, "audio.channels", Value::Info(Some(2))),
+        set(23, "no.such", Value::Switch(true)),
+        set(24, "audio.offset_ms", Value::Switch(true)),
+        reset(25, "audio.offset_ms"),
+        reset(26, "video.modes"),
+        auto(27, AutoGroup::Audio, true),
+        reset(28, "audio.dts"),
+    ];
+    for r in &requests {
+        assert_eq!(k.request(r).event, Some(fake.request(r)), "{r:?}");
+        assert_eq!(k.snapshot(), fake.snapshot(), "{r:?}");
+    }
+    assert_eq!(k.sink_lost().event, fake.disconnect());
+    assert_eq!(k.snapshot(), fake.snapshot(), "the TV gone");
+    let outcome = UiModeOutcome::NotOffered {
+        wanted: mode("3840x2160@60"),
+        used: Some(mode("1920x1080@60")),
+    };
+    assert_eq!(
+        k.ui_mode_applied(outcome).event,
+        fake.ui_mode_applied(api::ui_mode_outcome(outcome))
+    );
+    assert_eq!(k.sink_detected(detected()).event, fake.connect(fake_tv()));
+    assert_eq!(k.snapshot(), fake.snapshot(), "the TV back");
+}

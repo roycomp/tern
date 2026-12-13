@@ -19,12 +19,19 @@
 //! this run, the last detection (kept in the store as `cache.*`) stands in, marked as such;
 //! with none at all, the built-in defaults.
 //!
-//! Pure: no file is read or written here. The caller loads the files (`store::load`), hands
-//! the TV's detection over as it comes, saves [`Prefs::store_text`] when an edit says so, and
-//! gives the player [`Prefs::settings`] before each file.
+//! The core's side only: each setting's key, kind (with its range or options), Auto group,
+//! value as stored, what Auto gives it, lock and when a change applies ([`Setting`],
+//! [`Prefs::all`]), changed by [`Prefs::set`], [`Prefs::set_auto`] and [`Prefs::reset`],
+//! which refuse with a reason ([`Refusal`]). No words: labels, places, notes and how a value
+//! reads are a UI's (`tern_api::settings` carries this to it). The one sentence here is the
+//! journal's ([`Prefs::describe`], in `journal`).
+//!
+//! Pure: no file is read or written here. The caller (`tern-host`) loads the files
+//! (`store::load`), hands the TV's detection over as it comes, saves [`Prefs::store_text`]
+//! when a change says so, and gives the player [`Prefs::settings`] before each file.
 
-pub mod catalogue;
 pub mod detect;
+mod journal;
 
 pub use detect::{Detected, FORMATS, Formats, detect};
 
@@ -39,11 +46,9 @@ use crate::subtitle::SubtitleMode;
 pub const VIDEO_AUTO: &str = "video.auto";
 pub const VIDEO_RESOLUTION: &str = "video.resolution";
 pub const VIDEO_REFRESH: &str = "video.refresh_rate";
-/// The row that opens the allowed modes; the store keeps the modes switched off.
+/// The allowed modes, a list; the store keeps the modes switched off ([`VIDEO_MODES_OFF`]).
 pub const VIDEO_MODES: &str = "video.modes";
 pub const VIDEO_MODES_OFF: &str = "video.modes_off";
-/// A mode's switch in the allowed modes' list: this prefix and the mode (`3840x2160@23.976`).
-pub const VIDEO_MODE_PREFIX: &str = "video.mode.";
 pub const VIDEO_HDR10: &str = "video.hdr10";
 pub const VIDEO_HLG: &str = "video.hlg";
 pub const VIDEO_ADJUST_REFRESH: &str = "video.adjust_refresh_rate";
@@ -58,51 +63,16 @@ pub const PLAYER_SUBTITLES: &str = "player.subtitles";
 pub const PLAYER_SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
 pub const CEC_DEVICE_TYPE: &str = "cec.device_type";
 
-/// The audio languages offered, as ISO 639-2/T codes: "any" first, then by English name.
-pub const LANGUAGES: &[(&str, &str)] = &[
-    ("any", "Any"),
-    ("ara", "Arabic"),
-    ("bul", "Bulgarian"),
-    ("zho", "Chinese"),
-    ("hrv", "Croatian"),
-    ("ces", "Czech"),
-    ("dan", "Danish"),
-    ("nld", "Dutch"),
-    ("eng", "English"),
-    ("fin", "Finnish"),
-    ("fra", "French"),
-    ("deu", "German"),
-    ("ell", "Greek"),
-    ("heb", "Hebrew"),
-    ("hin", "Hindi"),
-    ("hun", "Hungarian"),
-    ("isl", "Icelandic"),
-    ("ind", "Indonesian"),
-    ("ita", "Italian"),
-    ("jpn", "Japanese"),
-    ("kor", "Korean"),
-    ("msa", "Malay"),
-    ("nor", "Norwegian"),
-    ("fas", "Persian"),
-    ("pol", "Polish"),
-    ("por", "Portuguese"),
-    ("ron", "Romanian"),
-    ("rus", "Russian"),
-    ("srp", "Serbian"),
-    ("slk", "Slovak"),
-    ("slv", "Slovenian"),
-    ("spa", "Spanish"),
-    ("swe", "Swedish"),
-    ("tha", "Thai"),
-    ("tur", "Turkish"),
-    ("ukr", "Ukrainian"),
-    ("vie", "Vietnamese"),
+/// The languages offered for the language settings, as ISO 639-2/T codes: `any` first, then
+/// the rest in the order to offer them.
+pub const LANGUAGES: [&str; 37] = [
+    "any", "ara", "bul", "zho", "hrv", "ces", "dan", "nld", "eng", "fin", "fra", "deu", "ell",
+    "heb", "hin", "hun", "isl", "ind", "ita", "jpn", "kor", "msa", "nor", "fas", "pol", "por",
+    "ron", "rus", "srp", "slk", "slv", "spa", "swe", "tha", "tur", "ukr", "vie",
 ];
 
-const CEC_TYPES: &[(&str, &str)] = &[
-    ("playback", "Playback device"),
-    ("recording", "Recording device"),
-];
+/// The CEC device types, as the store writes them.
+pub const CEC_TYPES: [&str; 2] = ["playback", "recording"];
 
 /// An Auto group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,17 +82,12 @@ pub enum Group {
 }
 
 impl Group {
+    pub const ALL: [Group; 2] = [Group::Video, Group::Audio];
+
     pub fn auto_key(self) -> &'static str {
         match self {
             Group::Video => VIDEO_AUTO,
             Group::Audio => AUDIO_AUTO,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Group::Video => "Video",
-            Group::Audio => "Audio",
         }
     }
 }
@@ -136,314 +101,77 @@ pub enum Applies {
     NextPlayback,
     /// When the program starts again.
     NextStart,
-    /// Nothing acts on it yet; why.
-    NotYet(&'static str),
-    /// Information, nothing to set.
-    Never,
 }
 
+/// A number's unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    Switch,
-    Choice,
-    /// A whole number: min, max, step, unit.
-    Number(i64, i64, i64, Unit),
-    Info,
-    /// The allowed modes' list.
-    Modes,
+pub enum Unit {
+    Milliseconds,
 }
 
+/// What a text setting takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Unit {
-    Ms,
-    Seconds,
+pub enum TextRule {
+    /// A language preference (`language::parse_preferences`), kept in its canonical form.
+    Languages,
 }
 
-/// One of Tern's settings: its key, where the screen shows it, what it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Def {
-    pub key: &'static str,
-    pub label: &'static str,
-    pub section: &'static str,
-    pub category: &'static str,
-    /// The Auto group it belongs to; the group's switch itself has its group too.
-    pub group: Option<Group>,
-    kind: Kind,
-    /// The variable that fixes it when set.
-    pub env: Option<&'static str>,
-    pub applies: Applies,
-}
-
-const SYSTEM: &str = "System";
-
-/// Tern's settings, in the order the screen shows them in each category.
-pub const DEFS: &[Def] = &[
-    Def {
-        key: VIDEO_AUTO,
-        label: "Auto (from the TV)",
-        section: SYSTEM,
-        category: "Display",
-        group: Some(Group::Video),
-        kind: Kind::Switch,
-        env: None,
-        applies: Applies::NextPlayback,
-    },
-    Def {
-        key: VIDEO_RESOLUTION,
-        label: "Resolution",
-        section: SYSTEM,
-        category: "Display",
-        group: Some(Group::Video),
-        kind: Kind::Choice,
-        env: None,
-        applies: Applies::Now,
-    },
-    Def {
-        key: VIDEO_REFRESH,
-        label: "Refresh rate",
-        section: SYSTEM,
-        category: "Display",
-        group: Some(Group::Video),
-        kind: Kind::Choice,
-        env: None,
-        applies: Applies::Now,
-    },
-    Def {
-        key: VIDEO_MODES,
-        label: "Allowed modes",
-        section: SYSTEM,
-        category: "Display",
-        group: Some(Group::Video),
-        kind: Kind::Modes,
-        env: None,
-        applies: Applies::NextPlayback,
-    },
-    Def {
-        key: VIDEO_HDR10,
-        label: "HDR10 output",
-        section: SYSTEM,
-        category: "Display",
-        group: Some(Group::Video),
-        kind: Kind::Switch,
-        env: Some("TERN_HDR"),
-        applies: Applies::NextPlayback,
-    },
-    Def {
-        key: VIDEO_HLG,
-        label: "HLG output",
-        section: SYSTEM,
-        category: "Display",
-        group: Some(Group::Video),
-        kind: Kind::Switch,
-        env: Some("TERN_HDR"),
-        applies: Applies::NextPlayback,
-    },
-    Def {
-        key: VIDEO_ADJUST_REFRESH,
-        label: "Adjust refresh rate to the video",
-        section: SYSTEM,
-        category: "Display",
-        group: Some(Group::Video),
-        kind: Kind::Switch,
-        env: Some("TERN_MODE_SWITCH"),
-        applies: Applies::NextPlayback,
-    },
-    Def {
-        key: VIDEO_MATCH_RESOLUTION,
-        label: "Match resolution to the video",
-        section: SYSTEM,
-        category: "Display",
-        group: Some(Group::Video),
-        kind: Kind::Switch,
-        env: Some("TERN_MATCH_RESOLUTION"),
-        applies: Applies::NextPlayback,
-    },
-    Def {
-        key: VIDEO_SETTLE,
-        label: "Delay after a refresh rate change",
-        section: SYSTEM,
-        category: "Display",
-        group: None,
-        kind: Kind::Number(0, 10_000, 500, Unit::Seconds),
-        env: Some("TERN_SETTLE_MS"),
-        applies: Applies::NextPlayback,
-    },
-    Def {
-        key: AUDIO_AUTO,
-        label: "Auto (from the TV or sound system)",
-        section: SYSTEM,
-        category: "Audio",
-        group: Some(Group::Audio),
-        kind: Kind::Switch,
-        env: None,
-        applies: Applies::NextPlayback,
-    },
-    Def {
-        key: AUDIO_PASSTHROUGH,
-        label: "Passthrough",
-        section: SYSTEM,
-        category: "Audio",
-        group: Some(Group::Audio),
-        kind: Kind::Switch,
-        env: Some("TERN_PASSTHROUGH"),
-        applies: Applies::NextPlayback,
-    },
-    Def {
-        key: "audio.ac3",
-        label: "Dolby Digital",
-        section: SYSTEM,
-        category: "Audio",
-        group: Some(Group::Audio),
-        kind: Kind::Switch,
-        env: Some("TERN_PASSTHROUGH"),
-        applies: Applies::NextPlayback,
-    },
-    Def {
-        key: "audio.eac3",
-        label: "Dolby Digital Plus",
-        section: SYSTEM,
-        category: "Audio",
-        group: Some(Group::Audio),
-        kind: Kind::Switch,
-        env: Some("TERN_PASSTHROUGH"),
-        applies: Applies::NextPlayback,
-    },
-    Def {
-        key: "audio.truehd",
-        label: "Dolby TrueHD",
-        section: SYSTEM,
-        category: "Audio",
-        group: Some(Group::Audio),
-        kind: Kind::Switch,
-        env: Some("TERN_PASSTHROUGH"),
-        applies: Applies::NextPlayback,
-    },
-    Def {
-        key: "audio.dts",
-        label: "DTS",
-        section: SYSTEM,
-        category: "Audio",
-        group: Some(Group::Audio),
-        kind: Kind::Switch,
-        env: Some("TERN_PASSTHROUGH"),
-        applies: Applies::NextPlayback,
-    },
-    Def {
-        key: "audio.dtshd",
-        label: "DTS-HD",
-        section: SYSTEM,
-        category: "Audio",
-        group: Some(Group::Audio),
-        kind: Kind::Switch,
-        env: Some("TERN_PASSTHROUGH"),
-        applies: Applies::NextPlayback,
-    },
-    Def {
-        key: AUDIO_CHANNELS,
-        label: "Channels",
-        section: SYSTEM,
-        category: "Audio",
-        group: Some(Group::Audio),
-        kind: Kind::Info,
-        env: None,
-        applies: Applies::Never,
-    },
-    Def {
-        key: AUDIO_OFFSET,
-        label: "Audio offset (positive: the picture later)",
-        section: SYSTEM,
-        category: "Audio",
-        group: None,
-        kind: Kind::Number(-1000, 1000, 25, Unit::Ms),
-        env: Some("TERN_AUDIO_OFFSET_MS"),
-        applies: Applies::NextPlayback,
-    },
-    Def {
-        key: CEC_DEVICE_TYPE,
-        label: "CEC device type",
-        section: SYSTEM,
-        category: "Input",
-        group: None,
-        kind: Kind::Choice,
-        env: Some("TERN_CEC_DEVICE_TYPE"),
-        applies: Applies::NextStart,
-    },
-    Def {
-        key: PLAYER_LANGUAGE,
-        label: "Preferred audio language",
-        section: "Player",
-        category: "Language",
-        group: None,
-        kind: Kind::Choice,
-        env: Some("TERN_AUDIO_LANG"),
-        applies: Applies::NextPlayback,
-    },
-    Def {
-        key: PLAYER_SUBTITLES,
-        label: "Subtitles",
-        section: "Player",
-        category: "Language",
-        group: None,
-        kind: Kind::Choice,
-        env: Some("TERN_SUBTITLES"),
-        applies: Applies::NextPlayback,
-    },
-    Def {
-        key: PLAYER_SUBTITLE_LANGUAGE,
-        label: "Preferred subtitle language",
-        section: "Player",
-        category: "Language",
-        group: None,
-        kind: Kind::Choice,
-        env: Some("TERN_SUB_LANG"),
-        applies: Applies::NextPlayback,
-    },
-];
-
-/// Tern's setting by key (a mode's switch is the allowed modes' row).
-pub fn def(key: &str) -> Option<&'static Def> {
-    let key = if key.starts_with(VIDEO_MODE_PREFIX) {
-        VIDEO_MODES
-    } else {
-        key
-    };
-    DEFS.iter().find(|d| d.key == key)
-}
-
-/// The control a row has, with its current state.
+/// What a setting is and what it can take now (stored values).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Control {
-    Switch(bool),
-    /// (stored value, label) options; `current` is `None` when the value is none of them
-    /// (several languages from a file, say).
+pub enum Kind {
+    Switch,
+    /// One of `options`; the value may be none of them (empty: none).
     Choice {
-        options: Vec<(String, String)>,
-        current: Option<usize>,
+        options: Vec<String>,
     },
     Number {
-        value: i64,
         min: i64,
         max: i64,
         step: i64,
+        unit: Unit,
     },
+    /// Text by its rule; `suggestions` the values offered.
+    Text {
+        rule: TextRule,
+        suggestions: Vec<String>,
+    },
+    /// A switch for each item: the allowed modes.
+    List {
+        items: Vec<String>,
+    },
+    /// Read from the TV.
     Info,
-    /// Opens the allowed modes ([`Prefs::mode_items`]).
-    Modes,
 }
 
-/// Whether a row can be changed, and if not why.
+/// A setting's value, as stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Value {
+    Switch(bool),
+    Choice(String),
+    Number(i64),
+    Text(String),
+    /// Each item and whether it is on, in the list's order.
+    List(Vec<(String, bool)>),
+    /// The channels the TV's audio lists; none when nothing was ever detected.
+    Info(Option<i64>),
+}
+
+/// Whether a setting can be changed, and if not why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lock {
     Open,
     /// Its group's Auto is on.
     Auto,
-    /// A `TERN_*` variable sets it.
-    Fixed(&'static str),
+    /// A `TERN_*` variable sets it, to this value.
+    Fixed {
+        variable: &'static str,
+        value: String,
+    },
     /// Information only.
     Info,
 }
 
-/// Where the values shown for an Auto group come from.
+/// Where the values shown for an Auto group come from (the sink's name, possibly empty).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Detection {
     /// A TV this run.
@@ -454,41 +182,214 @@ pub enum Detection {
     None,
 }
 
-/// One of Tern's settings as the screen shows it.
+/// One of Tern's settings as it is now.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Item {
-    pub key: String,
-    pub label: String,
-    /// The value in words ("On", "3840×2160", "+25 ms", "8").
-    pub value: String,
-    pub control: Control,
+pub struct Setting {
+    pub key: &'static str,
+    pub kind: Kind,
+    pub group: Option<Group>,
+    pub value: Value,
+    /// A member's value as Auto has it (the detection's, else the default); none outside
+    /// the groups.
+    pub auto: Option<Value>,
     pub lock: Lock,
-    /// A member of an Auto group (shown under its Auto switch).
-    pub member: bool,
-    /// One line for when it has the focus: why it can't be changed, or when a change applies.
-    pub note: String,
+    /// None for information.
+    pub applies: Option<Applies>,
 }
 
-/// A line of a category's active part.
+/// Why a change was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Line {
-    /// An Auto group's heading, with where its values come from.
-    Heading {
-        label: String,
-        detail: String,
+pub enum Refusal {
+    /// Not one of the settings (an Auto group's switch is [`Prefs::set_auto`]'s).
+    UnknownKey,
+    /// A value of another kind.
+    WrongKind,
+    OutOfRange {
+        min: i64,
+        max: i64,
     },
-    Item(Item),
+    /// Not one of a choice's options, or of a list's items.
+    NotAnOption,
+    /// A text its rule doesn't take.
+    Invalid,
+    Fixed(&'static str),
+    Auto(Group),
+    ReadOnly,
 }
 
-/// What an edit does.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Edit {
-    /// OK on a switch.
-    Toggle,
-    /// Left (-1) or Right (+1): a switch toggles, a choice or number steps.
-    Step(i32),
-    /// A choice's option, by its stored value.
-    Pick(String),
+/// The shape of a setting, fixed: what [`Kind`] it has and how its value is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    Switch,
+    Choice,
+    /// min, max, step.
+    Number(i64, i64, i64),
+    Text(TextRule),
+    List,
+    Info,
+}
+
+/// One of Tern's settings: its key, what it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Def {
+    key: &'static str,
+    /// The Auto group it belongs to; the group's switch itself has its group too.
+    group: Option<Group>,
+    shape: Shape,
+    /// The variable that fixes it when set.
+    env: Option<&'static str>,
+    applies: Option<Applies>,
+}
+
+const fn def(
+    key: &'static str,
+    group: Option<Group>,
+    shape: Shape,
+    env: Option<&'static str>,
+    applies: Option<Applies>,
+) -> Def {
+    Def {
+        key,
+        group,
+        shape,
+        env,
+        applies,
+    }
+}
+
+const VIDEO: Option<Group> = Some(Group::Video);
+const AUDIO: Option<Group> = Some(Group::Audio);
+const NEXT: Option<Applies> = Some(Applies::NextPlayback);
+
+/// Tern's settings, the Auto groups' switches among them, in their order.
+const DEFS: [Def; 22] = [
+    def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
+    def(
+        VIDEO_RESOLUTION,
+        VIDEO,
+        Shape::Choice,
+        None,
+        Some(Applies::Now),
+    ),
+    def(
+        VIDEO_REFRESH,
+        VIDEO,
+        Shape::Choice,
+        None,
+        Some(Applies::Now),
+    ),
+    def(VIDEO_MODES, VIDEO, Shape::List, None, NEXT),
+    def(VIDEO_HDR10, VIDEO, Shape::Switch, Some("TERN_HDR"), NEXT),
+    def(VIDEO_HLG, VIDEO, Shape::Switch, Some("TERN_HDR"), NEXT),
+    def(
+        VIDEO_ADJUST_REFRESH,
+        VIDEO,
+        Shape::Switch,
+        Some("TERN_MODE_SWITCH"),
+        NEXT,
+    ),
+    def(
+        VIDEO_MATCH_RESOLUTION,
+        VIDEO,
+        Shape::Switch,
+        Some("TERN_MATCH_RESOLUTION"),
+        NEXT,
+    ),
+    def(
+        VIDEO_SETTLE,
+        None,
+        Shape::Number(0, 10_000, 500),
+        Some("TERN_SETTLE_MS"),
+        NEXT,
+    ),
+    def(AUDIO_AUTO, AUDIO, Shape::Switch, None, NEXT),
+    def(
+        AUDIO_PASSTHROUGH,
+        AUDIO,
+        Shape::Switch,
+        Some("TERN_PASSTHROUGH"),
+        NEXT,
+    ),
+    def(
+        "audio.ac3",
+        AUDIO,
+        Shape::Switch,
+        Some("TERN_PASSTHROUGH"),
+        NEXT,
+    ),
+    def(
+        "audio.eac3",
+        AUDIO,
+        Shape::Switch,
+        Some("TERN_PASSTHROUGH"),
+        NEXT,
+    ),
+    def(
+        "audio.truehd",
+        AUDIO,
+        Shape::Switch,
+        Some("TERN_PASSTHROUGH"),
+        NEXT,
+    ),
+    def(
+        "audio.dts",
+        AUDIO,
+        Shape::Switch,
+        Some("TERN_PASSTHROUGH"),
+        NEXT,
+    ),
+    def(
+        "audio.dtshd",
+        AUDIO,
+        Shape::Switch,
+        Some("TERN_PASSTHROUGH"),
+        NEXT,
+    ),
+    def(AUDIO_CHANNELS, AUDIO, Shape::Info, None, None),
+    def(
+        AUDIO_OFFSET,
+        None,
+        Shape::Number(-1000, 1000, 25),
+        Some("TERN_AUDIO_OFFSET_MS"),
+        NEXT,
+    ),
+    def(
+        CEC_DEVICE_TYPE,
+        None,
+        Shape::Choice,
+        Some("TERN_CEC_DEVICE_TYPE"),
+        Some(Applies::NextStart),
+    ),
+    def(
+        PLAYER_LANGUAGE,
+        None,
+        Shape::Text(TextRule::Languages),
+        Some("TERN_AUDIO_LANG"),
+        NEXT,
+    ),
+    def(
+        PLAYER_SUBTITLES,
+        None,
+        Shape::Choice,
+        Some("TERN_SUBTITLES"),
+        NEXT,
+    ),
+    def(
+        PLAYER_SUBTITLE_LANGUAGE,
+        None,
+        Shape::Text(TextRule::Languages),
+        Some("TERN_SUB_LANG"),
+        NEXT,
+    ),
+];
+
+fn def_of(key: &str) -> Option<&'static Def> {
+    DEFS.iter().find(|d| d.key == key)
+}
+
+/// Whether the def is an Auto group's own switch.
+fn is_auto_switch(d: &Def) -> bool {
+    d.group.is_some_and(|g| g.auto_key() == d.key)
 }
 
 /// The settings: the layers, the detection, and what follows from them.
@@ -517,10 +418,6 @@ fn on_off(v: bool) -> &'static str {
     if v { "on" } else { "off" }
 }
 
-fn on_off_label(v: bool) -> String {
-    if v { "On".into() } else { "Off".into() }
-}
-
 fn parse_bool(v: &str) -> Option<bool> {
     match v.trim().to_ascii_lowercase().as_str() {
         "on" | "1" | "yes" | "true" => Some(true),
@@ -538,35 +435,19 @@ fn env_takes(var: &str, value: &str) -> bool {
     if var == "TERN_CEC_DEVICE_TYPE" {
         return CEC_TYPES
             .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case(value.trim()));
+            .any(|k| k.eq_ignore_ascii_case(value.trim()));
     }
     let (_, warnings) = Settings::from_lookup(|n| (n == var).then(|| value.to_string()));
     warnings.is_empty()
 }
 
-fn language_label(value: &str) -> String {
+/// A language preference's canonical form: `spa,eng`, or `any` for none; the value as it is
+/// when it isn't one.
+fn canonical_languages(value: &str) -> String {
     match language::parse_preferences(value) {
-        Ok(list) if list.is_empty() => "Any".into(),
-        Ok(list) => list
-            .iter()
-            .map(|code| {
-                LANGUAGES
-                    .iter()
-                    .find(|(c, _)| c == code)
-                    .map_or(code.clone(), |(_, name)| name.to_string())
-            })
-            .collect::<Vec<_>>()
-            .join(", "),
+        Ok(list) if list.is_empty() => "any".into(),
+        Ok(list) => list.join(","),
         Err(_) => value.to_string(),
-    }
-}
-
-fn number_label(v: i64, unit: Unit) -> String {
-    match unit {
-        Unit::Ms if v > 0 => format!("+{v} ms"),
-        Unit::Ms => format!("{v} ms"),
-        Unit::Seconds if v == 0 => "Off".into(),
-        Unit::Seconds => format!("{}.{} s", v / 1000, (v % 1000) / 100),
     }
 }
 
@@ -599,12 +480,9 @@ impl Prefs {
         let mut warnings = Vec::new();
         for (name, file) in [("image defaults", &prefs.image), ("store", &prefs.store)] {
             for (key, value) in file.entries() {
-                // a mode's switch is the page's row, never a stored key (the store keeps
-                // video.modes_off): such a key is an unknown one, kept and not used
-                if def(key).is_some()
-                    && !key.starts_with(VIDEO_MODE_PREFIX)
-                    && !prefs.value_ok(key, value)
-                {
+                // a key of no setting (a mode's switch written by hand, `video.mode.…`, among
+                // them) is an unknown one, kept and not used
+                if def_of(key).is_some() && !prefs.value_ok(key, value) {
                     warnings.push(format!(
                         "settings {name}: {key}={value} is not a value it takes; ignored"
                     ));
@@ -620,12 +498,12 @@ impl Prefs {
     }
 
     fn value_ok(&self, key: &str, value: &str) -> bool {
-        let Some(d) = def(key) else {
+        let Some(d) = def_of(key) else {
             return true;
         };
-        match (d.kind, key) {
-            (Kind::Switch, _) => parse_bool(value).is_some(),
-            (Kind::Number(min, max, _, _), _) => value
+        match (d.shape, key) {
+            (Shape::Switch, _) => parse_bool(value).is_some(),
+            (Shape::Number(min, max, _), _) => value
                 .trim()
                 .parse::<i64>()
                 .is_ok_and(|v| (min..=max).contains(&v)),
@@ -636,7 +514,7 @@ impl Prefs {
                 language::parse_preferences(value).is_ok()
             }
             (_, PLAYER_SUBTITLES) => SubtitleMode::parse(value).is_some(),
-            (_, CEC_DEVICE_TYPE) => CEC_TYPES.iter().any(|(k, _)| *k == value.trim()),
+            (_, CEC_DEVICE_TYPE) => CEC_TYPES.contains(&value.trim()),
             _ => false,
         }
     }
@@ -651,7 +529,7 @@ impl Prefs {
 
     /// The variable fixing `key`, if one does.
     pub fn fixed_by(&self, key: &str) -> Option<&'static str> {
-        let var = def(key)?.env?;
+        let var = def_of(key)?.env?;
         self.fixed.iter().any(|(v, _)| *v == var).then_some(var)
     }
 
@@ -676,17 +554,11 @@ impl Prefs {
             .or_else(|| Detected::from_store(&self.store))
     }
 
+    /// Where the detection comes from, with the sink's name (empty when it has none).
     pub fn detection(&self) -> Detection {
-        let name = |d: &Detected| {
-            if d.sink.is_empty() {
-                "the TV".to_string()
-            } else {
-                d.sink.clone()
-            }
-        };
         match (&self.live, Detected::from_store(&self.store)) {
-            (Some(d), _) => Detection::Live(name(d)),
-            (None, Some(d)) => Detection::Cached(name(&d)),
+            (Some(d), _) => Detection::Live(d.sink.clone()),
+            (None, Some(d)) => Detection::Cached(d.sink),
             (None, None) => Detection::None,
         }
     }
@@ -745,7 +617,7 @@ impl Prefs {
 
     /// A switch's value.
     pub fn bool_value(&self, key: &str) -> bool {
-        let Some(d) = def(key) else {
+        let Some(d) = def_of(key) else {
             return false;
         };
         if key == VIDEO_AUTO || key == AUDIO_AUTO {
@@ -822,10 +694,15 @@ impl Prefs {
         self.ui_outcome
     }
 
+    /// The preferred mode's resolution and rate: Auto's.
+    fn preferred(d: Option<&Detected>) -> Option<((u16, u16), u32)> {
+        let preferred = d.and_then(|d| d.preferred.or_else(|| d.modes.first().copied()));
+        preferred.map(|p| ((p.width, p.height), p.millihertz))
+    }
+
     /// The resolution and rate shown: Auto's (the preferred mode's) or the files'.
     fn ui_choice(&self, d: Option<&Detected>) -> Option<((u16, u16), u32)> {
-        let preferred = d.and_then(|d| d.preferred.or_else(|| d.modes.first().copied()));
-        let auto = preferred.map(|p| ((p.width, p.height), p.millihertz));
+        let auto = Self::preferred(d);
         if self.auto(Group::Video) {
             return auto;
         }
@@ -940,98 +817,38 @@ impl Prefs {
         s
     }
 
-    /// One line for the log: each of Tern's settings and where its value comes from.
+    /// One line for the journal: each of Tern's settings, its value and where it comes from.
     pub fn describe(&self) -> String {
-        let mut parts = Vec::new();
-        for d in DEFS {
-            let item = self.item(d);
-            let from = match &item.lock {
-                Lock::Fixed(var) => var.to_string(),
-                Lock::Auto => "auto".into(),
-                Lock::Info => "detected".into(),
-                Lock::Open if self.store.get(d.key).is_some() => "store".into(),
-                Lock::Open if self.image.get(d.key).is_some() => "image".into(),
-                Lock::Open => "default".into(),
-            };
-            parts.push(format!("{}={} ({from})", d.key, item.value));
-        }
-        let detection = match self.detection() {
-            Detection::Live(n) => format!("detected from {n}"),
-            Detection::Cached(n) => format!("last detected from {n} (cached)"),
-            Detection::None => "nothing detected yet".into(),
-        };
-        format!("{detection}; {}", parts.join(", "))
+        journal::describe(self)
     }
 
-    // --- what the screen shows ---
+    // --- the settings as a UI sees them ---
 
-    /// Tern's settings for a section and category, with the Auto groups' headings.
-    pub fn lines(&self, section: &str, category: &str) -> Vec<Line> {
-        let mut out = Vec::new();
-        let mut group: Option<Group> = None;
-        for d in DEFS
-            .iter()
-            .filter(|d| d.section == section && d.category == category)
-        {
-            if d.group != group {
-                if let Some(g) = d.group {
-                    out.push(Line::Heading {
-                        label: g.label().to_string(),
-                        detail: self.heading_detail(),
-                    });
-                }
-                group = d.group;
-            }
-            out.push(Line::Item(self.item(d)));
-        }
-        out
+    /// Every setting, in order (each Auto group's members together; the groups' own switches
+    /// are [`Prefs::auto`]'s).
+    pub fn all(&self) -> Vec<Setting> {
+        let detected = self.detected();
+        DEFS.iter()
+            .filter(|d| !is_auto_switch(d))
+            .map(|d| self.setting_of(d, detected.as_ref()))
+            .collect()
     }
 
-    /// The sections and categories Tern's settings sit in.
-    pub fn places() -> Vec<(&'static str, &'static str)> {
-        let mut out: Vec<(&'static str, &'static str)> = Vec::new();
-        for d in DEFS {
-            if !out.contains(&(d.section, d.category)) {
-                out.push((d.section, d.category));
-            }
-        }
-        out
-    }
-
-    fn heading_detail(&self) -> String {
-        match self.detection() {
-            Detection::Live(n) => format!("from {n}"),
-            Detection::Cached(n) => format!("last detected from {n} · no TV now"),
-            Detection::None => "no TV detected yet".into(),
-        }
-    }
-
-    fn auto_note(&self) -> String {
-        match self.detection() {
-            Detection::Live(n) => format!("Set by Auto from {n}"),
-            Detection::Cached(n) => {
-                format!("Set by Auto: last detected from {n} (no TV now)")
-            }
-            Detection::None => "Set by Auto: no TV detected yet, so Tern's default".into(),
-        }
-    }
-
-    fn open_note(d: &Def) -> String {
-        match d.applies {
-            Applies::Now => "Applies at once".into(),
-            Applies::NextPlayback => "Applies from the next video".into(),
-            Applies::NextStart => "Applies when Tern starts again".into(),
-            Applies::NotYet(why) => format!("Not applied yet: {why}"),
-            Applies::Never => String::new(),
-        }
+    /// The setting under `key`; none for an unknown key or an Auto group's switch.
+    pub fn setting(&self, key: &str) -> Option<Setting> {
+        let d = def_of(key).filter(|d| !is_auto_switch(d))?;
+        Some(self.setting_of(d, self.detected().as_ref()))
     }
 
     fn lock_of(&self, d: &Def) -> Lock {
-        if d.kind == Kind::Info {
+        if d.shape == Shape::Info {
             return Lock::Info;
         }
-        if let Some(var) = self.fixed_by(d.key) {
-            return Lock::Fixed(var);
+        if let Some(variable) = self.fixed_by(d.key) {
+            return Lock::Fixed {
+                variable,
+                value: self.fixed_value(variable).unwrap_or_default().to_string(),
+            };
         }
         match d.group {
             Some(g) if d.key != g.auto_key() && self.auto(g) => Lock::Auto,
@@ -1039,174 +856,130 @@ impl Prefs {
         }
     }
 
-    fn note_of(&self, d: &Def, lock: &Lock) -> String {
-        match lock {
-            Lock::Fixed(var) => format!("Fixed by configuration: {var}"),
-            Lock::Auto => self.auto_note(),
-            Lock::Info => match self.detection() {
-                Detection::Live(n) => format!("Read from {n}"),
-                Detection::Cached(n) => format!("Last read from {n} (no TV now)"),
-                Detection::None => "No TV detected yet".into(),
-            },
-            Lock::Open if d.group.is_some_and(|g| g.auto_key() == d.key) => {
-                if self.auto(d.group.unwrap_or(Group::Video)) {
-                    "On: the settings below follow what is detected".into()
-                } else {
-                    "Off: the settings below are yours; On returns to detection".into()
-                }
-            }
-            Lock::Open if d.key == VIDEO_RESOLUTION || d.key == VIDEO_REFRESH => {
-                self.ui_mode_note(d)
-            }
-            // what Off means: the track is decoded and sent as PCM, not dropped
-            Lock::Open if d.key == AUDIO_PASSTHROUGH => format!(
-                "{}; off: every track is decoded and sent as PCM",
-                Self::open_note(d)
-            ),
-            // DTS-HD off: MA decoded where the sink takes multichannel PCM (it ranks above the
-            // lossy core), else the DTS core if DTS is on
-            Lock::Open if d.key == "audio.dtshd" => format!(
-                "{}; off: decoded to PCM, or its DTS core when PCM would lose more",
-                Self::open_note(d)
-            ),
-            Lock::Open
-                if ["audio.ac3", "audio.eac3", "audio.truehd", "audio.dts"].contains(&d.key) =>
-            {
-                format!("{}; off: decoded and sent as PCM", Self::open_note(d))
-            }
-            Lock::Open
-                if d.key == VIDEO_MATCH_RESOLUTION && !self.bool_value(VIDEO_ADJUST_REFRESH) =>
-            {
-                format!(
-                    "{}; with the refresh rate not adjusted, at the screen's rate",
-                    Self::open_note(d)
-                )
-            }
-            Lock::Open => Self::open_note(d),
-        }
-    }
-
-    /// Resolution and Refresh rate: applied at once, or why the screen isn't in that mode.
-    fn ui_mode_note(&self, d: &Def) -> String {
-        let wanted = self.ui_mode();
-        match self.ui_outcome {
-            Some(UiModeOutcome::NotOffered { wanted: w, used }) if Some(w) == wanted => format!(
-                "This TV doesn't offer {}: the screen uses {}",
-                w.label(),
-                used.map_or("its preferred mode".into(), |k| format!(
-                    "its preferred mode, {}",
-                    k.label()
-                ))
-            ),
-            Some(UiModeOutcome::Refused { wanted: w, kept }) if Some(w) == wanted => format!(
-                "The switch to {} failed: the screen stays in {}",
-                w.label(),
-                kept.map_or("the mode it had".into(), |k| k.label())
-            ),
-            _ => Self::open_note(d),
-        }
-    }
-
-    fn item(&self, d: &Def) -> Item {
-        let lock = self.lock_of(d);
-        let note = self.note_of(d, &lock);
-        let (value, control) = self.value_and_control(d);
-        Item {
-            key: d.key.to_string(),
-            label: d.label.to_string(),
+    fn setting_of(&self, d: &Def, detected: Option<&Detected>) -> Setting {
+        let (kind, value) = self.kind_and_value(d, detected);
+        let member = d.group.is_some() && !is_auto_switch(d);
+        Setting {
+            key: d.key,
+            kind,
+            group: d.group,
             value,
-            control,
-            member: d.group.is_some_and(|g| g.auto_key() != d.key),
-            note,
-            lock,
+            auto: member.then(|| self.auto_value(d, detected)),
+            lock: self.lock_of(d),
+            applies: d.applies,
         }
     }
 
-    fn value_and_control(&self, d: &Def) -> (String, Control) {
-        match (d.kind, d.key) {
-            (Kind::Switch, key) => {
-                let v = self.bool_value(key);
-                let mut label = on_off_label(v);
-                if (key == VIDEO_HDR10 || key == VIDEO_HLG)
-                    && self.fixed_by(key).is_some()
-                    && self.base.hdr == HdrPolicy::Force
-                {
-                    label = "On (forced)".into();
-                }
-                (label, Control::Switch(v))
+    /// What Auto gives a member: the detection's value, else the default.
+    fn auto_value(&self, d: &Def, detected: Option<&Detected>) -> Value {
+        let preferred = Self::preferred(detected);
+        match (d.shape, d.key) {
+            (Shape::Switch, key) => Value::Switch(self.auto_bool(key, detected)),
+            (_, VIDEO_RESOLUTION) => {
+                Value::Choice(preferred.map_or(String::new(), |((w, h), _)| format!("{w}x{h}")))
             }
-            (Kind::Number(min, max, step, unit), key) => {
-                let v = self.number_value(key);
+            (_, VIDEO_REFRESH) => Value::Choice(preferred.map_or(String::new(), |(_, r)| {
+                ModeKey {
+                    width: 0,
+                    height: 0,
+                    millihertz: r,
+                }
+                .rate_text()
+            })),
+            (Shape::List, _) => Value::List(
+                detected
+                    .map(|d| d.modes.iter().map(|k| (k.to_string(), true)).collect())
+                    .unwrap_or_default(),
+            ),
+            (Shape::Info, _) => Value::Info(detected.map(|d| i64::from(d.channels))),
+            _ => self.kind_and_value(d, detected).1,
+        }
+    }
+
+    fn kind_and_value(&self, d: &Def, detected: Option<&Detected>) -> (Kind, Value) {
+        match d.shape {
+            Shape::Switch => (Kind::Switch, Value::Switch(self.bool_value(d.key))),
+            Shape::Number(min, max, step) => (
+                Kind::Number {
+                    min,
+                    max,
+                    step,
+                    unit: Unit::Milliseconds,
+                },
+                Value::Number(self.number_value(d.key)),
+            ),
+            Shape::Info => (
+                Kind::Info,
+                Value::Info(detected.map(|d| i64::from(d.channels))),
+            ),
+            Shape::List => {
+                let modes = self.modes();
                 (
-                    number_label(v, unit),
-                    Control::Number {
-                        value: v,
-                        min,
-                        max,
-                        step,
+                    Kind::List {
+                        items: modes.iter().map(|(k, _)| k.to_string()).collect(),
                     },
+                    Value::List(modes.iter().map(|(k, on)| (k.to_string(), *on)).collect()),
                 )
             }
-            (Kind::Info, _) => {
-                let text = match self.detected() {
-                    Some(d) if d.channels > 0 => d.channels.to_string(),
-                    Some(_) => "None listed".into(),
-                    None => "Not detected yet".into(),
+            Shape::Text(rule) => {
+                let value = match d.key {
+                    PLAYER_SUBTITLE_LANGUAGE => self.subtitle_language_value(),
+                    _ => self.language_value(),
                 };
-                (text, Control::Info)
+                (
+                    Kind::Text {
+                        rule,
+                        suggestions: LANGUAGES.iter().map(|l| l.to_string()).collect(),
+                    },
+                    Value::Text(canonical_languages(&value)),
+                )
             }
-            (Kind::Modes, _) => {
-                let modes = self.modes();
-                let on = modes.iter().filter(|(_, a)| *a).count();
-                let text = if modes.is_empty() {
-                    "Not detected yet".into()
-                } else if on == modes.len() {
-                    format!("All {on}")
-                } else {
-                    format!("{on} of {}", modes.len())
-                };
-                (text, Control::Modes)
+            Shape::Choice => {
+                let (options, value) = self.choice(d.key, detected);
+                (Kind::Choice { options }, Value::Choice(value))
             }
-            (Kind::Choice, key) => self.choice(key),
         }
     }
 
-    fn choice(&self, key: &str) -> (String, Control) {
-        let options: Vec<(String, String)>;
-        let current: String;
+    /// A choice's options and its value, as stored.
+    fn choice(&self, key: &str, detected: Option<&Detected>) -> (Vec<String>, String) {
         match key {
             VIDEO_RESOLUTION | VIDEO_REFRESH => {
-                let Some(d) = self.detected() else {
-                    return (
-                        "The TV's preferred".into(),
-                        Control::Choice {
-                            options: Vec::new(),
-                            current: None,
-                        },
-                    );
+                let chosen = self.ui_choice(detected);
+                let Some(d) = detected else {
+                    let value = chosen.map_or(String::new(), |((w, h), r)| {
+                        if key == VIDEO_RESOLUTION {
+                            format!("{w}x{h}")
+                        } else {
+                            ModeKey {
+                                width: w,
+                                height: h,
+                                millihertz: r,
+                            }
+                            .rate_text()
+                        }
+                    });
+                    return (Vec::new(), value);
                 };
-                let chosen = self.ui_choice(Some(&d));
                 if key == VIDEO_RESOLUTION {
-                    let mut sizes: Vec<(u16, u16)> = Vec::new();
+                    let mut sizes: Vec<String> = Vec::new();
                     for k in &d.modes {
-                        if !sizes.contains(&(k.width, k.height)) {
-                            sizes.push((k.width, k.height));
+                        let size = k.size_text();
+                        if !sizes.contains(&size) {
+                            sizes.push(size);
                         }
                     }
-                    options = sizes
-                        .iter()
-                        .map(|(w, h)| (format!("{w}x{h}"), format!("{w}×{h}")))
-                        .collect();
-                    current = chosen.map_or(String::new(), |((w, h), _)| format!("{w}x{h}"));
+                    let current = chosen.map_or(String::new(), |((w, h), _)| format!("{w}x{h}"));
+                    (sizes, current)
                 } else {
                     let size = chosen.map(|c| c.0);
-                    options = d
+                    let options = d
                         .modes
                         .iter()
                         .filter(|k| Some((k.width, k.height)) == size)
-                        .map(|k| (k.rate_text(), k.rate_label()))
+                        .map(|k| k.rate_text())
                         .collect();
-                    current = self
+                    let current = self
                         .ui_mode()
                         .or_else(|| {
                             chosen.map(|((w, h), r)| ModeKey {
@@ -1216,185 +989,101 @@ impl Prefs {
                             })
                         })
                         .map_or(String::new(), |k| k.rate_text());
+                    (options, current)
                 }
             }
-            PLAYER_LANGUAGE => {
-                options = LANGUAGES
+            PLAYER_SUBTITLES => (
+                SubtitleMode::ALL
                     .iter()
-                    .map(|(c, n)| (c.to_string(), n.to_string()))
-                    .collect();
-                current = match language::parse_preferences(&self.language_value()) {
-                    Ok(list) if list.is_empty() => "any".into(),
-                    Ok(list) => list.join(","),
-                    Err(_) => self.language_value(),
-                };
-                let at = options.iter().position(|(k, _)| *k == current);
-                let label = language_label(&self.language_value());
-                return (
-                    label,
-                    Control::Choice {
-                        options,
-                        current: at,
-                    },
-                );
+                    .map(|m| m.name().to_string())
+                    .collect(),
+                self.subtitle_mode().name().to_string(),
+            ),
+            CEC_DEVICE_TYPE => (
+                CEC_TYPES.iter().map(|k| k.to_string()).collect(),
+                self.cec_device_type(),
+            ),
+            _ => (Vec::new(), String::new()),
+        }
+    }
+
+    // --- changes ---
+
+    /// The setting under `key`, if it can be changed now; else why not.
+    fn open(&self, key: &str) -> Result<(&'static Def, Setting), Refusal> {
+        let setting = self.setting(key).ok_or(Refusal::UnknownKey)?;
+        let d = def_of(key).ok_or(Refusal::UnknownKey)?;
+        match setting.lock {
+            Lock::Open => Ok((d, setting)),
+            Lock::Auto => Err(Refusal::Auto(d.group.unwrap_or(Group::Video))),
+            Lock::Fixed { variable, .. } => Err(Refusal::Fixed(variable)),
+            Lock::Info => Err(Refusal::ReadOnly),
+        }
+    }
+
+    /// Gives a setting a value. `Ok(true)`: the store changed (save it); `Ok(false)`: it
+    /// already held it.
+    pub fn set(&mut self, key: &str, value: &Value) -> Result<bool, Refusal> {
+        let (d, setting) = self.open(key)?;
+        match (&setting.kind, value) {
+            (Kind::Switch, Value::Switch(on)) => Ok(self.store.set(d.key, on_off(*on))),
+            (Kind::Choice { options }, Value::Choice(v)) => {
+                if options.contains(v) {
+                    Ok(self.pick(d.key, v))
+                } else {
+                    Err(Refusal::NotAnOption)
+                }
             }
-            PLAYER_SUBTITLE_LANGUAGE => {
-                options = LANGUAGES
-                    .iter()
-                    .map(|(c, n)| {
-                        let label = if *c == "any" { "None (the audio's)" } else { n };
-                        (c.to_string(), label.to_string())
+            (Kind::Number { min, max, .. }, Value::Number(n)) => {
+                if (*min..=*max).contains(n) {
+                    Ok(self.store.set(d.key, &n.to_string()))
+                } else {
+                    Err(Refusal::OutOfRange {
+                        min: *min,
+                        max: *max,
                     })
-                    .collect();
-                let value = self.subtitle_language_value();
-                current = match language::parse_preferences(&value) {
-                    Ok(list) if list.is_empty() => "any".into(),
-                    Ok(list) => list.join(","),
-                    Err(_) => value.clone(),
-                };
-                let at = options.iter().position(|(k, _)| *k == current);
-                let label = match at.and_then(|i| options.get(i)) {
-                    Some((_, l)) => l.clone(),
-                    None => language_label(&value),
-                };
-                return (
-                    label,
-                    Control::Choice {
-                        options,
-                        current: at,
-                    },
-                );
-            }
-            PLAYER_SUBTITLES => {
-                options = SubtitleMode::ALL
-                    .iter()
-                    .map(|m| (m.name().to_string(), m.label().to_string()))
-                    .collect();
-                current = self.subtitle_mode().name().to_string();
-            }
-            CEC_DEVICE_TYPE => {
-                options = CEC_TYPES
-                    .iter()
-                    .map(|(k, l)| (k.to_string(), l.to_string()))
-                    .collect();
-                current = self.cec_device_type();
-            }
-            _ => {
-                options = Vec::new();
-                current = String::new();
-            }
-        }
-        let at = options.iter().position(|(k, _)| *k == current);
-        let label = match at.and_then(|i| options.get(i)) {
-            Some((_, l)) => l.clone(),
-            // a rate this TV doesn't list (set for another): in words all the same
-            None if key == VIDEO_REFRESH => parse_rate(&current).map_or(current.clone(), |r| {
-                ModeKey {
-                    width: 0,
-                    height: 0,
-                    millihertz: r,
                 }
-                .rate_label()
-            }),
-            None => current.clone(),
-        };
-        (
-            label,
-            Control::Choice {
-                options,
-                current: at,
-            },
-        )
-    }
-
-    /// The allowed modes' list: one switch a mode, under the Video group's lock.
-    pub fn mode_items(&self) -> Vec<Item> {
-        let d = def(VIDEO_MODES).copied();
-        let lock = d.map_or(Lock::Open, |d| self.lock_of(&d));
-        let note = d.map_or(String::new(), |d| self.note_of(&d, &lock));
-        self.modes()
-            .into_iter()
-            .map(|(k, on)| Item {
-                key: format!("{VIDEO_MODE_PREFIX}{k}"),
-                label: k.label(),
-                value: on_off_label(on),
-                control: Control::Switch(on),
-                lock: lock.clone(),
-                member: true,
-                note: note.clone(),
-            })
-            .collect()
-    }
-
-    /// The item for `key` (one of Tern's settings, or a mode's switch).
-    pub fn item_for(&self, key: &str) -> Option<Item> {
-        if key.starts_with(VIDEO_MODE_PREFIX) {
-            return self.mode_items().into_iter().find(|i| i.key == key);
-        }
-        def(key).map(|d| self.item(d))
-    }
-
-    // --- edits ---
-
-    /// Changes a setting. `Ok(true)`: the store changed (save it); `Ok(false)`: nothing to
-    /// do; `Err(why)`: it can't be changed (the row's note says why).
-    pub fn edit(&mut self, key: &str, edit: Edit) -> Result<bool, String> {
-        let item = self
-            .item_for(key)
-            .ok_or_else(|| format!("{key} is not a setting"))?;
-        if item.lock != Lock::Open {
-            return Err(item.note);
-        }
-        if let Some(mode) = key.strip_prefix(VIDEO_MODE_PREFIX) {
-            let mode = ModeKey::parse(mode).ok_or_else(|| format!("{key}: not a mode"))?;
-            let on = matches!(item.control, Control::Switch(true));
-            return Ok(self.set_mode_allowed(mode, !on));
-        }
-        match (&item.control, edit) {
-            (Control::Switch(v), Edit::Toggle | Edit::Step(_)) => {
-                if key == VIDEO_AUTO || key == AUDIO_AUTO {
-                    let group = if key == VIDEO_AUTO {
-                        Group::Video
-                    } else {
-                        Group::Audio
-                    };
-                    Ok(self.set_auto(group, !v))
+            }
+            (Kind::Text { .. }, Value::Text(t)) => {
+                let text = canonical_languages(t);
+                if self.value_ok(d.key, &text) && crate::store::valid_value(&text) {
+                    Ok(self.store.set(d.key, &text))
                 } else {
-                    Ok(self.store.set(key, on_off(!v)))
+                    Err(Refusal::Invalid)
                 }
             }
-            (Control::Choice { options, current }, Edit::Step(by)) => {
-                if options.is_empty() {
-                    return Ok(false);
+            (Kind::List { items }, Value::List(given)) => {
+                let mut modes = Vec::new();
+                for (item, on) in given {
+                    let mode = ModeKey::parse(item)
+                        .filter(|_| items.contains(item))
+                        .ok_or(Refusal::NotAnOption)?;
+                    modes.push((mode, *on));
                 }
-                let at = match current {
-                    Some(i) => (*i as i64 + i64::from(by)).clamp(0, options.len() as i64 - 1),
-                    None => 0,
-                } as usize;
-                let value = options[at].0.clone();
-                Ok(self.pick(key, &value))
-            }
-            (Control::Choice { options, .. }, Edit::Pick(value)) => {
-                if options.iter().any(|(k, _)| *k == value) {
-                    Ok(self.pick(key, &value))
-                } else {
-                    Err(format!("{value} is not one of the choices"))
-                }
+                Ok(self.set_modes(&modes))
             }
             (
-                Control::Number {
-                    value,
-                    min,
-                    max,
-                    step,
-                },
-                Edit::Step(by),
-            ) => {
-                let v = (value + i64::from(by) * step).clamp(*min, *max);
-                Ok(self.store.set(key, &v.to_string()))
-            }
-            _ => Ok(false),
+                Kind::Switch
+                | Kind::Choice { .. }
+                | Kind::Number { .. }
+                | Kind::Text { .. }
+                | Kind::List { .. }
+                | Kind::Info,
+                _,
+            ) => Err(Refusal::WrongKind),
         }
+    }
+
+    /// Back to the default: the user's value removed from the store (the image's, else the
+    /// built-in or detected one governs). `Ok(true)`: the store changed.
+    pub fn reset(&mut self, key: &str) -> Result<bool, Refusal> {
+        let (d, _) = self.open(key)?;
+        let stored = if d.key == VIDEO_MODES {
+            VIDEO_MODES_OFF
+        } else {
+            d.key
+        };
+        Ok(self.store.remove(stored))
     }
 
     fn pick(&mut self, key: &str, value: &str) -> bool {
@@ -1431,12 +1120,15 @@ impl Prefs {
         changed
     }
 
-    fn set_mode_allowed(&mut self, mode: ModeKey, allowed: bool) -> bool {
+    /// Modes allowed or not; the others keep their state (another TV's among them).
+    fn set_modes(&mut self, modes: &[(ModeKey, bool)]) -> bool {
         let mut off = self.modes_off();
         let before = off.clone();
-        off.retain(|k| *k != mode);
-        if !allowed {
-            off.push(mode);
+        for (mode, allowed) in modes {
+            off.retain(|k| k != mode);
+            if !allowed {
+                off.push(*mode);
+            }
         }
         off.sort();
         if off == before && self.store.get(VIDEO_MODES_OFF).is_some() {
@@ -1447,8 +1139,12 @@ impl Prefs {
     }
 
     /// Auto on or off. Off writes the values shown into the store, as the members' own;
-    /// on removes them (and detection governs again).
-    fn set_auto(&mut self, group: Group, on: bool) -> bool {
+    /// on removes them (and detection governs again). Returns whether the store changed;
+    /// nothing changes when the group already is so.
+    pub fn set_auto(&mut self, group: Group, on: bool) -> bool {
+        if self.auto(group) == on {
+            return false;
+        }
         let members: Vec<&Def> = DEFS
             .iter()
             .filter(|d| d.group == Some(group) && d.key != group.auto_key())
@@ -1470,9 +1166,9 @@ impl Prefs {
             if self.fixed_by(d.key).is_some() {
                 continue;
             }
-            match d.kind {
-                Kind::Switch => values.push((d.key, on_off(self.bool_value(d.key)).into())),
-                Kind::Choice => {
+            match d.shape {
+                Shape::Switch => values.push((d.key, on_off(self.bool_value(d.key)).into())),
+                Shape::Choice => {
                     if let Some(det) = self.detected()
                         && let Some(((w, h), rate)) = self.ui_choice(Some(&det))
                     {
@@ -1489,8 +1185,8 @@ impl Prefs {
                         values.push((d.key, value));
                     }
                 }
-                Kind::Modes => values.push((VIDEO_MODES_OFF, String::new())),
-                Kind::Number(..) | Kind::Info => {}
+                Shape::List => values.push((VIDEO_MODES_OFF, String::new())),
+                Shape::Number(..) | Shape::Text(_) | Shape::Info => {}
             }
         }
         for (key, value) in values {

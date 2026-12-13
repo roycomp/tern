@@ -8,7 +8,8 @@
 //!
 //! It stands in for the core's runtime (tern-host), which a UI can't reach: it turns the
 //! input's events and its own listings into the API's (`tern_api`), as the host does, and
-//! carries out the model's requests on the fake player and its own listing.
+//! carries out the model's requests on the fake player, its own listing and the API's fake
+//! settings (the box's, nothing detected; changes last until it stops).
 //!
 //! ```text
 //! tools/tern/cargo.sh run -p tern-text-ui --example ui_demo -- [options]
@@ -33,7 +34,7 @@ use tern_api::browse::{
     BrowseEvent, BrowseRequest, Entry, EntryKind, ListError, ListErrorKind, ListId, Listing, Place,
     Root, RootKind,
 };
-use tern_api::fake::FakeCore;
+use tern_api::fake::{FakeCore, FakeSettings};
 use tern_api::input::{InputEvent, Key, KeyState};
 use tern_api::tv::TvEvent;
 use tern_api::{CoreEvent, Request};
@@ -43,7 +44,7 @@ use tern_core::key::Key as InputKey;
 use tern_core::key::KeyState as InputKeyState;
 use tern_core::status::PlayerControl;
 use tern_input::{CecConfig, Input, InputConfig, monotonic_now, wait_readable};
-use tern_text_ui::app::{App, SettingsCommand};
+use tern_text_ui::app::App;
 use tern_text_ui::draw::{Renderer, Shadow};
 use tern_text_ui::fake::FakePlayer;
 use tern_text_ui::snapshot::{Frame, video_backdrop, write_png};
@@ -316,27 +317,27 @@ fn api_key(k: InputKey) -> Option<Key> {
     })
 }
 
-/// An event to the model, and what it asks carried out as the host would: its settings'
-/// commands first (a file's settings to the player), then its requests (the player's to the
-/// fake player, folders listed here, each listing back to the model).
-fn deliver(app: &mut App, player: &mut FakePlayer, event: CoreEvent, now: Duration) {
+/// The demo's stand-ins for the core: the fake player and the fake settings.
+struct Core {
+    player: FakePlayer,
+    settings: FakeSettings,
+}
+
+/// An event to the model, and what it asks carried out as the host would: the player's to
+/// the fake player, folders listed here, a setting's change to the fake settings, each
+/// answer back to the model.
+fn deliver(app: &mut App, core: &mut Core, event: CoreEvent, now: Duration) {
     let mut events = vec![event];
     while let Some(event) = events.pop() {
-        let requests = app.handle_event(event, &player.status(), now);
-        for c in app.take_settings() {
-            if let SettingsCommand::Configure(s) = &c {
-                player.configure(s);
-            }
-        }
+        let requests = app.handle_event(event, &core.player.status(), now);
         if !requests.is_empty() {
             eprintln!("ui_demo: requests: {requests:?}");
         }
         for r in requests {
             match &r {
                 Request::Browse(BrowseRequest::List { id, dir }) => events.push(list(*id, dir)),
-                Request::Playback(_) => player.request(&r),
-                // the text UI asks none yet: its settings are its own until step 6
-                Request::Settings(_) => {}
+                Request::Playback(_) => core.player.request(&r),
+                Request::Settings(s) => events.push(core.settings.request(s).into()),
             }
         }
     }
@@ -351,8 +352,11 @@ fn run(o: Options) -> Result<(), String> {
         }],
         None => FakeCore::roots(),
     };
-    let mut app = App::new(roots);
-    let mut player = FakePlayer::new();
+    let mut core = Core {
+        player: FakePlayer::new(),
+        settings: FakeSettings::new(),
+    };
+    let mut app = App::new(roots, core.settings.snapshot());
     let (cec, warnings) = if o.cec {
         CecConfig::from_env()
     } else {
@@ -395,7 +399,7 @@ fn run(o: Options) -> Result<(), String> {
 
     while !quit {
         let now = monotonic_now();
-        player.advance(now.saturating_sub(last_tick));
+        core.player.advance(now.saturating_sub(last_tick));
         last_tick = now;
         let mut events: Vec<Event> = Vec::new();
         while let Some(event) = input.next_event() {
@@ -420,10 +424,10 @@ fn run(o: Options) -> Result<(), String> {
         for event in events {
             eprintln!("ui_demo: event: {event}");
             if let Some(event) = core_event(&event) {
-                deliver(&mut app, &mut player, event, now);
+                deliver(&mut app, &mut core, event, now);
             }
         }
-        let status = player.status();
+        let status = core.player.status();
         app.update(&status, now);
         input.set_player_state(&status.state);
 
@@ -511,7 +515,7 @@ fn run(o: Options) -> Result<(), String> {
                         };
                         eprintln!("ui_demo: event (stdin): {event}");
                         if let Some(event) = core_event(&event) {
-                            deliver(&mut app, &mut player, event, now);
+                            deliver(&mut app, &mut core, event, now);
                         }
                     }
                 }
@@ -525,7 +529,7 @@ fn run(o: Options) -> Result<(), String> {
     eprintln!(
         "ui_demo: {frames} frames drawn in {:.1} s; player calls: {:?}",
         started.elapsed().as_secs_f64(),
-        player.calls
+        core.player.calls
     );
     if let (Some(path), Some(f)) = (&o.png, front) {
         let frame = Frame {

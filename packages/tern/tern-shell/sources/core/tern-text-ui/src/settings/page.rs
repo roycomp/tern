@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The settings page's words: where each of the core's settings shows (a section and category
+//! of the catalogue's, so it is found where Kodi had it), its label, how its value and its
+//! options read, and the note under the list (when a change applies, why a row can't be
+//! changed, what Off means). The core sends keys, kinds, values and locks only
+//! (`tern_api::settings`); every sentence is here. A setting this table doesn't name still
+//! shows, under its key, in "Tern › Other".
+
+use tern_api::display::{Mode, UiModeOutcome};
+use tern_api::settings::{Applies, AutoGroup, Detection, Kind, Lock, Setting, Snapshot, Value};
+
+/// How a number reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// `+25 ms`, `0 ms`.
+    Ms,
+    /// `2.0 s`; 0 is `Off`.
+    Seconds,
+}
+
+/// Where a setting shows and what it is called.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub key: &'static str,
+    pub section: &'static str,
+    pub category: &'static str,
+    pub label: &'static str,
+    pub shown: Shown,
+}
+
+const fn entry(
+    key: &'static str,
+    section: &'static str,
+    category: &'static str,
+    label: &'static str,
+) -> Entry {
+    Entry {
+        key,
+        section,
+        category,
+        label,
+        shown: Shown::Ms,
+    }
+}
+
+/// The core's settings by key, in its order.
+pub const PAGE: [Entry; 20] = [
+    entry("video.resolution", "System", "Display", "Resolution"),
+    entry("video.refresh_rate", "System", "Display", "Refresh rate"),
+    entry("video.modes", "System", "Display", "Allowed modes"),
+    entry("video.hdr10", "System", "Display", "HDR10 output"),
+    entry("video.hlg", "System", "Display", "HLG output"),
+    entry(
+        "video.adjust_refresh_rate",
+        "System",
+        "Display",
+        "Adjust refresh rate to the video",
+    ),
+    entry(
+        "video.match_resolution",
+        "System",
+        "Display",
+        "Match resolution to the video",
+    ),
+    Entry {
+        shown: Shown::Seconds,
+        ..entry(
+            "video.refresh_change_delay_ms",
+            "System",
+            "Display",
+            "Delay after a refresh rate change",
+        )
+    },
+    entry("audio.passthrough", "System", "Audio", "Passthrough"),
+    entry("audio.ac3", "System", "Audio", "Dolby Digital"),
+    entry("audio.eac3", "System", "Audio", "Dolby Digital Plus"),
+    entry("audio.truehd", "System", "Audio", "Dolby TrueHD"),
+    entry("audio.dts", "System", "Audio", "DTS"),
+    entry("audio.dtshd", "System", "Audio", "DTS-HD"),
+    entry("audio.channels", "System", "Audio", "Channels"),
+    entry(
+        "audio.offset_ms",
+        "System",
+        "Audio",
+        "Audio offset (positive: the picture later)",
+    ),
+    entry("cec.device_type", "System", "Input", "CEC device type"),
+    entry(
+        "player.audio_language",
+        "Player",
+        "Language",
+        "Preferred audio language",
+    ),
+    entry("player.subtitles", "Player", "Language", "Subtitles"),
+    entry(
+        "player.subtitle_language",
+        "Player",
+        "Language",
+        "Preferred subtitle language",
+    ),
+];
+
+/// Where a setting the table doesn't name shows.
+pub const OTHER: (&str, &str) = ("Tern", "Other");
+
+/// The languages' names, by their codes (the core offers these).
+pub const LANGUAGES: [(&str, &str); 37] = [
+    ("any", "Any"),
+    ("ara", "Arabic"),
+    ("bul", "Bulgarian"),
+    ("zho", "Chinese"),
+    ("hrv", "Croatian"),
+    ("ces", "Czech"),
+    ("dan", "Danish"),
+    ("nld", "Dutch"),
+    ("eng", "English"),
+    ("fin", "Finnish"),
+    ("fra", "French"),
+    ("deu", "German"),
+    ("ell", "Greek"),
+    ("heb", "Hebrew"),
+    ("hin", "Hindi"),
+    ("hun", "Hungarian"),
+    ("isl", "Icelandic"),
+    ("ind", "Indonesian"),
+    ("ita", "Italian"),
+    ("jpn", "Japanese"),
+    ("kor", "Korean"),
+    ("msa", "Malay"),
+    ("nor", "Norwegian"),
+    ("fas", "Persian"),
+    ("pol", "Polish"),
+    ("por", "Portuguese"),
+    ("ron", "Romanian"),
+    ("rus", "Russian"),
+    ("srp", "Serbian"),
+    ("slk", "Slovak"),
+    ("slv", "Slovenian"),
+    ("spa", "Spanish"),
+    ("swe", "Swedish"),
+    ("tha", "Thai"),
+    ("tur", "Turkish"),
+    ("ukr", "Ukrainian"),
+    ("vie", "Vietnamese"),
+];
+
+pub fn find(key: &str) -> Option<&'static Entry> {
+    PAGE.iter().find(|e| e.key == key)
+}
+
+/// A setting's section and category.
+pub fn place(key: &str) -> (&'static str, &'static str) {
+    find(key).map_or(OTHER, |e| (e.section, e.category))
+}
+
+pub fn label(key: &str) -> String {
+    find(key).map_or(key.to_string(), |e| e.label.to_string())
+}
+
+/// An Auto group's heading.
+pub fn group_label(g: AutoGroup) -> &'static str {
+    match g {
+        AutoGroup::Video => "Video",
+        AutoGroup::Audio => "Audio",
+    }
+}
+
+/// An Auto group's switch.
+pub fn auto_label(g: AutoGroup) -> &'static str {
+    match g {
+        AutoGroup::Video => "Auto (from the TV)",
+        AutoGroup::Audio => "Auto (from the TV or sound system)",
+    }
+}
+
+pub fn auto_note(on: bool) -> &'static str {
+    if on {
+        "On: the settings below follow what is detected"
+    } else {
+        "Off: the settings below are yours; On returns to detection"
+    }
+}
+
+pub fn on_off(on: bool) -> String {
+    if on { "On".into() } else { "Off".into() }
+}
+
+/// The TV by its name.
+fn sink(name: &str) -> &str {
+    if name.is_empty() { "the TV" } else { name }
+}
+
+/// Beside an Auto group's heading: where its values come from.
+pub fn heading_detail(d: &Detection) -> String {
+    match d {
+        Detection::Live { sink: n } => format!("from {}", sink(n)),
+        Detection::Cached { sink: n } => format!("last detected from {} · no TV now", sink(n)),
+        Detection::Nothing => "no TV detected yet".into(),
+    }
+}
+
+/// `23.976 Hz`, `59.94 Hz`, `60 Hz`.
+pub fn rate_label(millihertz: u32) -> String {
+    let m = Mode {
+        width: 0,
+        height: 0,
+        millihertz,
+    };
+    let text = m.rate_text();
+    format!("{} Hz", text.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// `3840×2160 @ 23.976 Hz`.
+pub fn mode_label(m: &Mode) -> String {
+    format!("{}×{} @ {}", m.width, m.height, rate_label(m.millihertz))
+}
+
+/// An allowed mode's row (the item as the core writes it).
+pub fn mode_item_label(item: &str) -> String {
+    Mode::parse(item).map_or(item.to_string(), |m| mode_label(&m))
+}
+
+fn language_name(code: &str) -> Option<&'static str> {
+    LANGUAGES.iter().find(|(c, _)| *c == code).map(|(_, n)| *n)
+}
+
+/// A language preference (`spa,eng`, `any`) by its languages' names.
+fn languages(value: &str) -> String {
+    if value == "any" || value.is_empty() {
+        return "Any".into();
+    }
+    value
+        .split(',')
+        .map(|code| language_name(code).map_or(code.to_string(), str::to_string))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+const SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
+
+/// One of a choice's options (or a text's suggestions) as the options list shows it.
+pub fn option_label(key: &str, option: &str) -> String {
+    match (key, option) {
+        ("video.resolution", o) => o.replace('x', "×"),
+        ("video.refresh_rate", o) => Mode::parse_rate(o).map_or(o.to_string(), rate_label),
+        (SUBTITLE_LANGUAGE, "any") => "None (the audio's)".into(),
+        ("player.audio_language" | SUBTITLE_LANGUAGE, o) => languages(o),
+        ("player.subtitles", "off") => "Off".into(),
+        ("player.subtitles", "forced") => "Forced only".into(),
+        ("player.subtitles", "on") => "On".into(),
+        ("cec.device_type", "playback") => "Playback device".into(),
+        ("cec.device_type", "recording") => "Recording device".into(),
+        (_, o) => o.to_string(),
+    }
+}
+
+/// A setting's value as its row shows it.
+pub fn value(s: &Setting, snap: &Snapshot) -> String {
+    let key = s.key.as_str();
+    match &s.value {
+        Value::Switch(on) => {
+            // HDR forced by configuration: on whatever the TV says
+            let forced = matches!(&s.lock, Lock::Fixed { variable, value }
+                if variable == "TERN_HDR" && value.trim().eq_ignore_ascii_case("force"));
+            if forced {
+                "On (forced)".into()
+            } else {
+                on_off(*on)
+            }
+        }
+        Value::Number(n) => match find(key).map_or(Shown::Ms, |e| e.shown) {
+            Shown::Seconds if *n == 0 => "Off".into(),
+            Shown::Seconds => format!("{}.{} s", n / 1000, (n % 1000) / 100),
+            Shown::Ms if *n > 0 => format!("+{n} ms"),
+            Shown::Ms => format!("{n} ms"),
+        },
+        Value::Info(Some(n)) if *n > 0 => n.to_string(),
+        Value::Info(Some(_)) => "None listed".into(),
+        Value::Info(None) => "Not detected yet".into(),
+        Value::List(items) => {
+            let on = items.iter().filter(|i| i.on).count();
+            if items.is_empty() {
+                "Not detected yet".into()
+            } else if on == items.len() {
+                format!("All {on}")
+            } else {
+                format!("{on} of {}", items.len())
+            }
+        }
+        Value::Text(t) if key == SUBTITLE_LANGUAGE && t == "any" => option_label(key, t),
+        Value::Text(t) => languages(t),
+        Value::Choice(_) if is_mode_part(key) && snap.detection == Detection::Nothing => {
+            "The TV's preferred".into()
+        }
+        Value::Choice(c) => match &s.kind {
+            // a resolution this TV doesn't list (set for another): as it is stored
+            Kind::Choice { options } if key == "video.resolution" && !options.contains(c) => {
+                c.clone()
+            }
+            _ => option_label(key, c),
+        },
+    }
+}
+
+fn is_mode_part(key: &str) -> bool {
+    key == "video.resolution" || key == "video.refresh_rate"
+}
+
+/// When a change applies.
+fn applies_note(a: Option<Applies>) -> String {
+    match a {
+        Some(Applies::Now) => "Applies at once".into(),
+        Some(Applies::NextFile) => "Applies from the next video".into(),
+        Some(Applies::NextStart) => "Applies when Tern starts again".into(),
+        None => String::new(),
+    }
+}
+
+/// The line under the list while the setting has the focus.
+pub fn note(s: &Setting, snap: &Snapshot) -> String {
+    let key = s.key.as_str();
+    match &s.lock {
+        Lock::Fixed { variable, .. } => format!("Fixed by configuration: {variable}"),
+        Lock::Auto => match &snap.detection {
+            Detection::Live { sink: n } => format!("Set by Auto from {}", sink(n)),
+            Detection::Cached { sink: n } => {
+                format!("Set by Auto: last detected from {} (no TV now)", sink(n))
+            }
+            Detection::Nothing => "Set by Auto: no TV detected yet, so Tern's default".into(),
+        },
+        Lock::ReadOnly => match &snap.detection {
+            Detection::Live { sink: n } => format!("Read from {}", sink(n)),
+            Detection::Cached { sink: n } => format!("Last read from {} (no TV now)", sink(n)),
+            Detection::Nothing => "No TV detected yet".into(),
+        },
+        Lock::Open if is_mode_part(key) => ui_mode_note(s, snap),
+        // what Off means: the track is decoded and sent as PCM, not dropped
+        Lock::Open if key == "audio.passthrough" => format!(
+            "{}; off: every track is decoded and sent as PCM",
+            applies_note(s.applies)
+        ),
+        // DTS-HD off: MA decoded where the sink takes multichannel PCM (it ranks above the
+        // lossy core), else the DTS core if DTS is on
+        Lock::Open if key == "audio.dtshd" => format!(
+            "{}; off: decoded to PCM, or its DTS core when PCM would lose more",
+            applies_note(s.applies)
+        ),
+        Lock::Open if ["audio.ac3", "audio.eac3", "audio.truehd", "audio.dts"].contains(&key) => {
+            format!("{}; off: decoded and sent as PCM", applies_note(s.applies))
+        }
+        Lock::Open
+            if key == "video.match_resolution"
+                && snap
+                    .get("video.adjust_refresh_rate")
+                    .is_some_and(|a| a.value == Value::Switch(false)) =>
+        {
+            format!(
+                "{}; with the refresh rate not adjusted, at the screen's rate",
+                applies_note(s.applies)
+            )
+        }
+        Lock::Open => applies_note(s.applies),
+    }
+}
+
+/// Resolution and Refresh rate: applied at once, or why the screen isn't in that mode.
+fn ui_mode_note(s: &Setting, snap: &Snapshot) -> String {
+    let wanted = snap.ui_mode;
+    match snap.ui_mode_outcome {
+        Some(UiModeOutcome::NotOffered { wanted: w, used }) if Some(w) == wanted => format!(
+            "This TV doesn't offer {}: the screen uses {}",
+            mode_label(&w),
+            used.map_or("its preferred mode".into(), |k| format!(
+                "its preferred mode, {}",
+                mode_label(&k)
+            ))
+        ),
+        Some(UiModeOutcome::Refused { wanted: w, kept }) if Some(w) == wanted => format!(
+            "The switch to {} failed: the screen stays in {}",
+            mode_label(&w),
+            kept.map_or("the mode it had".into(), |k| mode_label(&k))
+        ),
+        Some(UiModeOutcome::Auto | UiModeOutcome::Applied(_))
+        | Some(UiModeOutcome::NotOffered { .. } | UiModeOutcome::Refused { .. })
+        | None => applies_note(s.applies),
+    }
+}
+
+#[cfg(test)]
+mod tests;

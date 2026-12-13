@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
+//! The settings' values, layers, locks and changes. How a page words them is the text UI's
+//! (its `settings::page` tests, some under the same names as these).
+
 use std::collections::HashMap;
 
 use super::*;
 use crate::edid::{Edid, SinkHdr};
 use crate::iec61937::Sad;
 use crate::mode::{ModeTiming, TYPE_PREFERRED};
+use crate::subtitle::SubtitleMode;
 
 fn mode(w: u16, h: u16, clock_khz: u32, htotal: u16, vtotal: u16, preferred: bool) -> ModeTiming {
     ModeTiming {
@@ -60,13 +64,17 @@ fn hdr_dolby() -> Detected {
     detect(&tv_modes(), &edid(true, sads_dolby()))
 }
 
-fn prefs_with(env: &[(&str, &str)], image: &str, store: &str) -> (Prefs, Vec<String>) {
+fn lookup(env: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
     let map: HashMap<String, String> = env
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-    let lookup = |n: &str| map.get(n).cloned();
-    let (base, _) = Settings::from_lookup(lookup);
+    move |n: &str| map.get(n).cloned()
+}
+
+fn prefs_with(env: &[(&str, &str)], image: &str, store: &str) -> (Prefs, Vec<String>) {
+    let lookup = lookup(env);
+    let (base, _) = Settings::from_lookup(&lookup);
     Prefs::new(
         base,
         &lookup,
@@ -79,8 +87,28 @@ fn prefs() -> Prefs {
     prefs_with(&[], "", "").0
 }
 
-fn item(p: &Prefs, key: &str) -> Item {
-    p.item_for(key).expect("a setting")
+fn setting(p: &Prefs, key: &str) -> Setting {
+    p.setting(key).expect("a setting")
+}
+
+fn value(p: &Prefs, key: &str) -> Value {
+    setting(p, key).value
+}
+
+fn lock(p: &Prefs, key: &str) -> Lock {
+    setting(p, key).lock
+}
+
+fn on(v: bool) -> Value {
+    Value::Switch(v)
+}
+
+fn choice(v: &str) -> Value {
+    Value::Choice(v.into())
+}
+
+fn key(text: &str) -> ModeKey {
+    ModeKey::parse(text).expect("a mode")
 }
 
 #[test]
@@ -90,11 +118,11 @@ fn a_dolby_only_sink_gets_dolby_passed_through_and_no_dts() {
     let s = p.settings();
     assert_eq!(s.passthrough, ["ac3", "eac3", "truehd"]);
     assert!(!s.passes("dts") && !s.passes("dtshd"));
-    assert_eq!(item(&p, "audio.dts").value, "Off");
-    assert_eq!(item(&p, "audio.dts").lock, Lock::Auto);
-    assert_eq!(item(&p, AUDIO_PASSTHROUGH).value, "On");
-    assert_eq!(item(&p, AUDIO_CHANNELS).value, "8");
-    assert_eq!(item(&p, AUDIO_CHANNELS).lock, Lock::Info);
+    assert_eq!(value(&p, "audio.dts"), on(false));
+    assert_eq!(lock(&p, "audio.dts"), Lock::Auto);
+    assert_eq!(value(&p, AUDIO_PASSTHROUGH), on(true));
+    assert_eq!(value(&p, AUDIO_CHANNELS), Value::Info(Some(8)));
+    assert_eq!(lock(&p, AUDIO_CHANNELS), Lock::Info);
     // a sink with DTS-HD too
     let mut sads = sads_dolby();
     sads.push(Sad::from_bytes([0x3d, 0x07, 0xc0]));
@@ -107,7 +135,7 @@ fn a_dolby_only_sink_gets_dolby_passed_through_and_no_dts() {
     // a sink with no bitstream format: passthrough off
     p.sink_detected(detect(&tv_modes(), &edid(true, Vec::new())));
     assert!(p.settings().passthrough.is_empty());
-    assert_eq!(item(&p, AUDIO_PASSTHROUGH).value, "Off");
+    assert_eq!(value(&p, AUDIO_PASSTHROUGH), on(false));
 }
 
 #[test]
@@ -116,7 +144,7 @@ fn a_tv_without_pq_gets_hdr_off() {
     p.sink_detected(detect(&tv_modes(), &edid(false, sads_dolby())));
     let s = p.settings();
     assert!(!s.hdr10_output && !s.hlg_output);
-    assert_eq!(item(&p, VIDEO_HDR10).value, "Off");
+    assert_eq!(value(&p, VIDEO_HDR10), on(false));
     p.sink_detected(hdr_dolby());
     let s = p.settings();
     assert!(s.hdr10_output && s.hlg_output);
@@ -129,54 +157,42 @@ fn a_tv_without_pq_gets_hdr_off() {
     );
 }
 
-/// The UI mode as stored goes to the display, which says what became of it; the page's
-/// Resolution and Refresh rate rows show a fallback or a refusal.
+/// The UI mode as stored goes to the display, which says what became of it; the outcome is
+/// kept for the page (whose words are the text UI's test of the same name).
 #[test]
 fn the_ui_mode_goes_to_the_display_and_its_outcome_to_the_page() {
-    use crate::mode::UiModeOutcome;
     let mut p = prefs();
     p.sink_detected(hdr_dolby());
     assert_eq!(p.settings().ui_mode, None, "Auto: the TV's preferred mode");
-    assert_eq!(p.edit(VIDEO_AUTO, Edit::Toggle), Ok(true));
-    let uhd = ModeKey::parse("3840x2160@60.000").expect("a key");
+    assert!(p.set_auto(Group::Video, false));
+    let uhd = key("3840x2160@60.000");
     assert_eq!(p.ui_mode(), Some(uhd));
     assert_eq!(p.settings().ui_mode, Some(uhd));
-    assert_eq!(item(&p, VIDEO_RESOLUTION).note, "Applies at once");
-    // the display: shown as chosen
+    assert_eq!(setting(&p, VIDEO_RESOLUTION).applies, Some(Applies::Now));
+    assert_eq!(setting(&p, VIDEO_REFRESH).applies, Some(Applies::Now));
     p.ui_mode_applied(UiModeOutcome::Applied(uhd));
-    assert_eq!(item(&p, VIDEO_REFRESH).note, "Applies at once");
-    // a TV without it: the stored choice stays, the page says what the screen uses
-    let hd = ModeKey::parse("1920x1080@60.000").expect("a key");
-    p.ui_mode_applied(UiModeOutcome::NotOffered {
+    assert_eq!(p.ui_mode_outcome(), Some(UiModeOutcome::Applied(uhd)));
+    // a TV without it: the stored choice stays
+    let hd = key("1920x1080@60.000");
+    let not_offered = UiModeOutcome::NotOffered {
         wanted: uhd,
         used: Some(hd),
-    });
+    };
+    p.ui_mode_applied(not_offered);
     assert_eq!(p.store().get(VIDEO_RESOLUTION), Some("3840x2160"));
     assert_eq!(p.ui_mode(), Some(uhd));
-    let note = item(&p, VIDEO_RESOLUTION).note;
-    assert!(
-        note.starts_with("This TV doesn't offer 3840×2160") && note.contains("1920×1080"),
-        "{note}"
-    );
-    // a refusal: the same
+    assert_eq!(p.ui_mode_outcome(), Some(not_offered));
     p.ui_mode_applied(UiModeOutcome::Refused {
         wanted: uhd,
         kept: Some(hd),
     });
-    let note = item(&p, VIDEO_REFRESH).note;
-    assert!(
-        note.starts_with("The switch to 3840×2160") && note.contains("failed"),
-        "{note}"
-    );
     assert_eq!(p.store().get(VIDEO_REFRESH), Some("60.000"));
-    // a new choice: the old outcome no longer speaks for it
-    assert_eq!(p.edit(VIDEO_RESOLUTION, Edit::Step(1)), Ok(true));
-    assert_eq!(item(&p, VIDEO_RESOLUTION).note, "Applies at once");
-    // with the refresh rate not adjusted, resolution matching says what it still does
-    assert_eq!(p.edit(VIDEO_ADJUST_REFRESH, Edit::Toggle), Ok(true));
+    // a new choice: the mode asked for is another
+    assert_eq!(p.set(VIDEO_RESOLUTION, &choice("1920x1080")), Ok(true));
+    assert_eq!(p.ui_mode(), Some(hd));
+    // with the refresh rate not adjusted, resolution matching stays on
+    assert_eq!(p.set(VIDEO_ADJUST_REFRESH, &on(false)), Ok(true));
     assert!(!p.settings().mode_switch && p.settings().match_resolution);
-    let note = item(&p, VIDEO_MATCH_RESOLUTION).note;
-    assert!(note.contains("at the screen's rate"), "{note}");
 }
 
 #[test]
@@ -186,9 +202,11 @@ fn with_nothing_detected_the_defaults_are_todays() {
     let d = Settings::default();
     assert_eq!(s, d, "no TV, no files, no environment: the old defaults");
     assert_eq!(p.detection(), Detection::None);
-    assert!(item(&p, VIDEO_HDR10).note.contains("no TV detected yet"));
-    assert_eq!(item(&p, VIDEO_MODES).value, "Not detected yet");
-    assert_eq!(item(&p, VIDEO_RESOLUTION).value, "The TV's preferred");
+    assert_eq!(lock(&p, VIDEO_HDR10), Lock::Auto);
+    assert_eq!(value(&p, VIDEO_MODES), Value::List(Vec::new()));
+    assert_eq!(value(&p, VIDEO_RESOLUTION), choice(""));
+    assert_eq!(value(&p, AUDIO_CHANNELS), Value::Info(None));
+    assert_eq!(p.describe(), DEFAULTS_LINE);
 }
 
 #[test]
@@ -197,39 +215,36 @@ fn auto_off_keeps_the_values_and_makes_them_editable() {
     p.sink_detected(hdr_dolby());
     let before = p.settings();
     assert_eq!(
-        p.edit("audio.dts", Edit::Toggle),
-        Err(item(&p, "audio.dts").note),
+        p.set("audio.dts", &on(true)),
+        Err(Refusal::Auto(Group::Audio)),
         "greyed while Auto is on"
     );
-    assert_eq!(p.edit(AUDIO_AUTO, Edit::Toggle), Ok(true));
+    assert!(p.set_auto(Group::Audio, false));
     assert!(!p.auto(Group::Audio));
+    assert!(!p.set_auto(Group::Audio, false), "already off");
     assert_eq!(p.settings(), before, "the same values, now the user's");
     assert_eq!(p.store().get("audio.dts"), Some("off"));
     assert_eq!(p.store().get("audio.truehd"), Some("on"));
     assert_eq!(p.store().get(AUDIO_PASSTHROUGH), Some("on"));
-    assert_eq!(item(&p, "audio.dts").lock, Lock::Open);
-    assert_eq!(
-        item(&p, "audio.dts").note,
-        "Applies from the next video; off: decoded and sent as PCM"
-    );
-    assert_eq!(
-        item(&p, "audio.dtshd").note,
-        "Applies from the next video; off: decoded to PCM, or its DTS core when PCM would lose more"
-    );
-    assert_eq!(item(&p, AUDIO_CHANNELS).lock, Lock::Info);
+    assert_eq!(lock(&p, "audio.dts"), Lock::Open);
+    assert_eq!(lock(&p, AUDIO_CHANNELS), Lock::Info);
+    // what Auto detected stays in sight, beside the user's values
+    assert_eq!(setting(&p, "audio.truehd").auto, Some(on(true)));
     // one by one
-    assert_eq!(p.edit("audio.dts", Edit::Toggle), Ok(true));
+    assert_eq!(p.set("audio.dts", &on(true)), Ok(true));
+    assert_eq!(p.set("audio.dts", &on(true)), Ok(false), "already so");
     assert!(p.settings().passes("dts"));
     // a new TV doesn't change them while Auto is off
     p.sink_detected(detect(&tv_modes(), &edid(true, Vec::new())));
     assert!(p.settings().passes("dts") && p.settings().passes("truehd"));
+    assert_eq!(setting(&p, "audio.truehd").auto, Some(on(false)));
     // Auto on: detection again, the manual values gone from the store
-    assert_eq!(p.edit(AUDIO_AUTO, Edit::Toggle), Ok(true));
+    assert!(p.set_auto(Group::Audio, true));
     assert!(p.settings().passthrough.is_empty());
     assert_eq!(p.store().get("audio.dts"), None);
     // off again copies afresh: the edit to DTS is not back
     p.sink_detected(hdr_dolby());
-    assert_eq!(p.edit(AUDIO_AUTO, Edit::Toggle), Ok(true));
+    assert!(p.set_auto(Group::Audio, false));
     assert!(!p.settings().passes("dts"));
 }
 
@@ -237,7 +252,7 @@ fn auto_off_keeps_the_values_and_makes_them_editable() {
 fn video_auto_off_copies_the_mode_and_the_switches() {
     let mut p = prefs();
     p.sink_detected(hdr_dolby());
-    assert_eq!(p.edit(VIDEO_AUTO, Edit::Toggle), Ok(true));
+    assert!(p.set_auto(Group::Video, false));
     assert_eq!(p.store().get(VIDEO_RESOLUTION), Some("3840x2160"));
     assert_eq!(p.store().get(VIDEO_REFRESH), Some("60.000"));
     assert_eq!(p.store().get(VIDEO_HDR10), Some("on"));
@@ -246,65 +261,78 @@ fn video_auto_off_copies_the_mode_and_the_switches() {
         p.ui_mode().map(|k| k.to_string()).as_deref(),
         Some("3840x2160@60.000")
     );
-    // the resolution steps to 1080p, whose rates are offered; 60 stays
-    assert_eq!(p.edit(VIDEO_RESOLUTION, Edit::Step(1)), Ok(true));
+    let Kind::Choice { options } = setting(&p, VIDEO_RESOLUTION).kind else {
+        panic!("a choice")
+    };
+    assert_eq!(options, ["3840x2160", "1920x1080"]);
+    // the resolution goes to 1080p, whose rates are offered; 60 stays
+    assert_eq!(p.set(VIDEO_RESOLUTION, &choice("1920x1080")), Ok(true));
     assert_eq!(
         p.ui_mode().map(|k| k.to_string()).as_deref(),
         Some("1920x1080@60.000")
     );
-    let Control::Choice { options, current } = item(&p, VIDEO_REFRESH).control else {
+    let refresh = setting(&p, VIDEO_REFRESH);
+    let Kind::Choice { options } = refresh.kind else {
         panic!("a choice")
     };
-    let labels: Vec<&str> = options.iter().map(|(_, l)| l.as_str()).collect();
-    assert_eq!(labels, ["60 Hz", "50 Hz", "23.976 Hz"]);
-    assert_eq!(current, Some(0));
-    assert_eq!(p.edit(VIDEO_REFRESH, Edit::Pick("50.000".into())), Ok(true));
+    assert_eq!(options, ["60.000", "50.000", "23.976"]);
+    assert_eq!(refresh.value, choice("60.000"));
+    assert_eq!(p.set(VIDEO_REFRESH, &choice("50.000")), Ok(true));
     assert_eq!(
         p.ui_mode().map(|k| k.to_string()).as_deref(),
         Some("1920x1080@50.000")
     );
-    assert!(p.edit(VIDEO_REFRESH, Edit::Pick("75.000".into())).is_err());
-    // back to 2160p: 50 Hz isn't there, so its preferred rate
     assert_eq!(
-        p.edit(VIDEO_RESOLUTION, Edit::Pick("3840x2160".into())),
-        Ok(true)
+        p.set(VIDEO_REFRESH, &choice("75.000")),
+        Err(Refusal::NotAnOption)
     );
+    // back to 2160p: 50 Hz isn't there, so its preferred rate
+    assert_eq!(p.set(VIDEO_RESOLUTION, &choice("3840x2160")), Ok(true));
     assert_eq!(
         p.ui_mode().map(|k| k.to_string()).as_deref(),
         Some("3840x2160@60.000")
     );
     // a mode switched off reaches the mode choice
-    let key = format!("{VIDEO_MODE_PREFIX}1920x1080@23.976");
-    assert_eq!(item(&p, &key).value, "On");
-    assert_eq!(p.edit(&key, Edit::Toggle), Ok(true));
-    assert_eq!(item(&p, &key).value, "Off");
-    assert_eq!(
-        p.settings().modes_off,
-        [ModeKey::parse("1920x1080@23.976").expect("a key")]
-    );
-    assert_eq!(item(&p, VIDEO_MODES).value, "4 of 5");
+    let item = |on| Value::List(vec![("1920x1080@23.976".to_string(), on)]);
+    let Value::List(modes) = value(&p, VIDEO_MODES) else {
+        panic!("a list")
+    };
+    assert_eq!(modes.len(), 5);
+    assert!(modes.contains(&("1920x1080@23.976".into(), true)));
+    assert_eq!(p.set(VIDEO_MODES, &item(false)), Ok(true));
+    let Value::List(modes) = value(&p, VIDEO_MODES) else {
+        panic!("a list")
+    };
+    assert!(modes.contains(&("1920x1080@23.976".into(), false)));
+    assert_eq!(p.settings().modes_off, [key("1920x1080@23.976")]);
+    assert_eq!(modes.iter().filter(|(_, on)| *on).count(), 4);
     assert_eq!(p.store().get(VIDEO_MODES_OFF), Some("1920x1080@23.976"));
+    assert_eq!(p.set(VIDEO_MODES, &item(false)), Ok(false), "already off");
     // the switches
-    assert_eq!(p.edit(VIDEO_MATCH_RESOLUTION, Edit::Step(-1)), Ok(true));
+    assert_eq!(p.set(VIDEO_MATCH_RESOLUTION, &on(false)), Ok(true));
     assert!(!p.settings().match_resolution);
     // Auto on: everything detected again, the modes all allowed
-    assert_eq!(p.edit(VIDEO_AUTO, Edit::Toggle), Ok(true));
+    assert!(p.set_auto(Group::Video, true));
     let s = p.settings();
     assert!(s.modes_off.is_empty() && s.match_resolution);
-    assert_eq!(item(&p, &key).lock, Lock::Auto);
-    assert!(p.edit(&key, Edit::Toggle).is_err());
+    assert_eq!(lock(&p, VIDEO_MODES), Lock::Auto);
+    assert_eq!(
+        p.set(VIDEO_MODES, &item(true)),
+        Err(Refusal::Auto(Group::Video))
+    );
 }
 
 #[test]
 fn an_environment_variable_wins_and_shows_as_fixed() {
+    let env = [
+        ("TERN_PASSTHROUGH", "ac3,dts"),
+        ("TERN_HDR", "off"),
+        ("TERN_AUDIO_LANG", "spa,eng"),
+        ("TERN_CEC_DEVICE_TYPE", "Recording"),
+        ("TERN_MODE_SWITCH", "maybe"), // not a value it takes: not fixed
+    ];
     let (mut p, w) = prefs_with(
-        &[
-            ("TERN_PASSTHROUGH", "ac3,dts"),
-            ("TERN_HDR", "off"),
-            ("TERN_AUDIO_LANG", "spa,eng"),
-            ("TERN_CEC_DEVICE_TYPE", "Recording"),
-            ("TERN_MODE_SWITCH", "maybe"), // not a value it takes: not fixed
-        ],
+        &env,
         "",
         "audio.dts=off\nvideo.hdr10=on\nplayer.audio_language=fra\nvideo.auto=off\nvideo.adjust_refresh_rate=off\n",
     );
@@ -320,22 +348,89 @@ fn an_environment_variable_wins_and_shows_as_fixed() {
     );
     assert_eq!(p.cec_device_type(), "recording");
     for key in ["audio.dts", AUDIO_PASSTHROUGH, VIDEO_HDR10, VIDEO_HLG] {
-        assert!(matches!(item(&p, key).lock, Lock::Fixed(_)), "{key}");
+        assert!(matches!(lock(&p, key), Lock::Fixed { .. }), "{key}");
     }
-    let dts = item(&p, "audio.dts");
-    assert_eq!(dts.lock, Lock::Fixed("TERN_PASSTHROUGH"));
-    assert_eq!(dts.value, "On");
-    assert_eq!(dts.note, "Fixed by configuration: TERN_PASSTHROUGH");
-    assert_eq!(item(&p, VIDEO_HDR10).value, "Off");
-    assert_eq!(item(&p, PLAYER_LANGUAGE).value, "Spanish, English");
-    assert_eq!(item(&p, CEC_DEVICE_TYPE).value, "Recording device");
-    assert!(p.edit("audio.dts", Edit::Toggle).is_err());
-    assert!(p.edit(PLAYER_LANGUAGE, Edit::Step(1)).is_err());
-    assert_eq!(item(&p, VIDEO_ADJUST_REFRESH).lock, Lock::Open);
-    // forced HDR says so
+    let dts = setting(&p, "audio.dts");
+    assert_eq!(
+        dts.lock,
+        Lock::Fixed {
+            variable: "TERN_PASSTHROUGH",
+            value: "ac3,dts".into()
+        }
+    );
+    assert_eq!(dts.value, on(true));
+    assert_eq!(value(&p, VIDEO_HDR10), on(false));
+    assert_eq!(value(&p, PLAYER_LANGUAGE), Value::Text("spa,eng".into()));
+    assert_eq!(value(&p, CEC_DEVICE_TYPE), choice("recording"));
+    assert_eq!(
+        p.set("audio.dts", &on(false)),
+        Err(Refusal::Fixed("TERN_PASSTHROUGH"))
+    );
+    assert_eq!(
+        p.set(PLAYER_LANGUAGE, &Value::Text("eng".into())),
+        Err(Refusal::Fixed("TERN_AUDIO_LANG"))
+    );
+    assert_eq!(lock(&p, VIDEO_ADJUST_REFRESH), Lock::Open);
+    assert_eq!(p.describe(), ENV_LINE);
+    let (base, _) = Settings::from_lookup(lookup(&env));
+    let expected = Settings {
+        ui_mode: Some(key("3840x2160@60.000")),
+        mode_switch: false,
+        ..base
+    };
+    assert_eq!(s, expected);
+    // forced HDR says so: the variable's value goes with the lock
     let (p, _) = prefs_with(&[("TERN_HDR", "force")], "", "");
-    assert_eq!(item(&p, VIDEO_HDR10).value, "On (forced)");
+    assert_eq!(
+        lock(&p, VIDEO_HDR10),
+        Lock::Fixed {
+            variable: "TERN_HDR",
+            value: "force".into()
+        }
+    );
     assert_eq!(p.settings().hdr, HdrPolicy::Force);
+    assert_eq!(p.describe(), FORCE_LINE);
+}
+
+/// A member fixed by a variable while its group's Auto is on: `Fixed` wins over `Auto`, the
+/// value is the variable's, and `auto` still says what Auto would give, which differs here.
+/// The group's switch changes neither.
+#[test]
+fn a_fixed_member_of_an_auto_group_shows_the_variable_s_value() {
+    let env = [("TERN_PASSTHROUGH", "ac3,dts"), ("TERN_HDR", "off")];
+    let (mut p, w) = prefs_with(&env, "", "");
+    assert!(w.is_empty(), "{w:?}");
+    p.sink_detected(hdr_dolby());
+    assert!(p.auto(Group::Audio) && p.auto(Group::Video));
+    let fixed = |variable: &'static str, value: &str| Lock::Fixed {
+        variable,
+        value: value.into(),
+    };
+    let check = |p: &Prefs| {
+        // the TV takes no DTS: Auto would say off, the variable says on
+        let dts = setting(p, "audio.dts");
+        assert_eq!(dts.lock, fixed("TERN_PASSTHROUGH", "ac3,dts"));
+        assert_eq!(dts.value, on(true));
+        assert_eq!(dts.auto, Some(on(false)));
+        // the TV takes PQ: Auto would say on, the variable says off
+        let hdr = setting(p, VIDEO_HDR10);
+        assert_eq!(hdr.lock, fixed("TERN_HDR", "off"));
+        assert_eq!(hdr.value, on(false));
+        assert_eq!(hdr.auto, Some(on(true)));
+        // where both agree the lock still says why it can't be changed
+        let ac3 = setting(p, "audio.ac3");
+        assert_eq!(ac3.lock, fixed("TERN_PASSTHROUGH", "ac3,dts"));
+        assert_eq!((ac3.value, ac3.auto), (on(true), Some(on(true))));
+    };
+    check(&p);
+    // the members not fixed follow the group's switch as usual
+    assert_eq!(lock(&p, VIDEO_ADJUST_REFRESH), Lock::Auto);
+    assert!(p.set_auto(Group::Audio, false));
+    assert!(p.set_auto(Group::Video, false));
+    check(&p);
+    assert_eq!(lock(&p, VIDEO_ADJUST_REFRESH), Lock::Open);
+    assert!(p.set_auto(Group::Audio, true));
+    check(&p);
 }
 
 #[test]
@@ -373,36 +468,35 @@ fn the_last_detection_stands_in_marked_until_a_tv_comes() {
     assert!(w.is_empty(), "{w:?}");
     assert_eq!(p.detection(), Detection::Cached("Test TV".into()));
     assert_eq!(p.settings().passthrough, ["ac3", "eac3", "truehd"]);
-    assert!(
-        item(&p, "audio.dts")
-            .note
-            .contains("last detected from Test TV")
-    );
-    let Line::Heading { detail, .. } = &p.lines("System", "Audio")[0] else {
-        panic!("the group's heading first")
-    };
-    assert_eq!(detail, "last detected from Test TV · no TV now");
+    assert_eq!(lock(&p, "audio.dts"), Lock::Auto);
+    assert_eq!(setting(&p, "audio.dts").auto, Some(on(false)));
     // the TV comes: live again
     p.sink_detected(hdr_dolby());
     assert_eq!(p.detection(), Detection::Live("Test TV".into()));
-    assert_eq!(item(&p, "audio.dts").note, "Set by Auto from Test TV");
     // and goes: the same values, marked as the last detection
     assert!(p.sink_lost());
     assert!(!p.sink_lost());
     assert_eq!(p.detection(), Detection::Cached("Test TV".into()));
     assert_eq!(p.settings().passthrough, ["ac3", "eac3", "truehd"]);
+    // a TV with no name: none given (the words for it are a UI's)
+    let mut nameless = hdr_dolby();
+    nameless.sink.clear();
+    p.sink_detected(nameless);
+    assert_eq!(p.detection(), Detection::Live(String::new()));
+    assert!(p.describe().starts_with("detected from the TV; "));
 }
 
 #[test]
 fn a_mode_switch_written_by_hand_is_an_unknown_key() {
-    let key = format!("{VIDEO_MODE_PREFIX}1920x1080@23.976");
+    let key = "video.mode.1920x1080@23.976";
     let (p, w) = prefs_with(&[], "", &format!("{key}=off\n"));
     assert!(w.is_empty(), "{w:?}");
     assert!(
         p.settings().modes_off.is_empty(),
         "the store keeps video.modes_off"
     );
-    assert!(p.store_text().contains(&key), "kept");
+    assert!(p.store_text().contains(key), "kept");
+    assert!(p.setting(key).is_none());
 }
 
 #[test]
@@ -424,97 +518,80 @@ fn image_defaults_sit_under_the_store() {
     );
     assert_eq!(s.audio_languages, ["eng"]);
     assert_eq!(s.audio_offset_us, -25_000, "the store over the image");
-    assert_eq!(item(&p, AUDIO_OFFSET).value, "-25 ms");
+    assert_eq!(value(&p, AUDIO_OFFSET), Value::Number(-25));
     // Auto on by the user: the image's member values no longer count
-    assert_eq!(p.edit(AUDIO_AUTO, Edit::Toggle), Ok(true));
+    assert!(p.set_auto(Group::Audio, true));
     assert!(p.settings().passes("dts"));
+    // a reset: the store's value gone, the image's again
+    assert_eq!(p.reset(AUDIO_OFFSET), Ok(true));
+    assert_eq!(value(&p, AUDIO_OFFSET), Value::Number(50));
+    assert_eq!(
+        p.reset(AUDIO_OFFSET),
+        Ok(false),
+        "nothing of the user's left"
+    );
 }
 
+/// Numbers and choices take values within their range and options; stepping through them
+/// is a UI's (the text UI's test of the same name).
 #[test]
 fn choices_and_numbers_step_within_their_range() {
     let mut p = prefs();
-    assert_eq!(item(&p, PLAYER_LANGUAGE).value, "Any");
-    assert_eq!(p.edit(PLAYER_LANGUAGE, Edit::Step(1)), Ok(true));
+    assert_eq!(value(&p, PLAYER_LANGUAGE), Value::Text("any".into()));
+    assert_eq!(p.set(PLAYER_LANGUAGE, &Value::Text("ara".into())), Ok(true));
     assert_eq!(p.settings().audio_languages, ["ara"]);
-    assert_eq!(p.edit(PLAYER_LANGUAGE, Edit::Step(-1)), Ok(true));
+    assert_eq!(p.set(PLAYER_LANGUAGE, &Value::Text("any".into())), Ok(true));
     assert_eq!(
-        p.edit(PLAYER_LANGUAGE, Edit::Step(-1)),
+        p.set(PLAYER_LANGUAGE, &Value::Text("any".into())),
         Ok(false),
-        "at the first"
+        "already so"
     );
     assert!(p.settings().audio_languages.is_empty());
-    assert_eq!(p.edit(AUDIO_OFFSET, Edit::Step(1)), Ok(true));
-    assert_eq!(item(&p, AUDIO_OFFSET).value, "+25 ms");
+    assert_eq!(p.set(AUDIO_OFFSET, &Value::Number(25)), Ok(true));
     assert_eq!(p.settings().audio_offset_us, 25_000);
-    for _ in 0..100 {
-        let _ = p.edit(AUDIO_OFFSET, Edit::Step(1));
-    }
-    assert_eq!(p.settings().audio_offset_us, 1_000_000, "clamped");
-    assert_eq!(item(&p, VIDEO_SETTLE).value, "2.0 s");
-    assert_eq!(p.edit(VIDEO_SETTLE, Edit::Step(-1)), Ok(true));
+    assert_eq!(
+        p.set(AUDIO_OFFSET, &Value::Number(1025)),
+        Err(Refusal::OutOfRange {
+            min: -1000,
+            max: 1000
+        })
+    );
+    assert_eq!(p.set(AUDIO_OFFSET, &Value::Number(1000)), Ok(true));
+    assert_eq!(p.settings().audio_offset_us, 1_000_000);
+    assert_eq!(value(&p, VIDEO_SETTLE), Value::Number(2000));
+    assert_eq!(p.set(VIDEO_SETTLE, &Value::Number(1500)), Ok(true));
     assert_eq!(p.settings().settle, Duration::from_millis(1500));
-    assert_eq!(p.edit(CEC_DEVICE_TYPE, Edit::Step(1)), Ok(true));
+    assert_eq!(p.set(CEC_DEVICE_TYPE, &choice("recording")), Ok(true));
     assert_eq!(p.cec_device_type(), "recording");
     assert_eq!(
-        item(&p, CEC_DEVICE_TYPE).note,
-        "Applies when Tern starts again"
+        setting(&p, CEC_DEVICE_TYPE).applies,
+        Some(Applies::NextStart)
     );
-    assert!(p.edit(AUDIO_CHANNELS, Edit::Toggle).is_err(), "information");
-    assert!(p.edit("no.such", Edit::Toggle).is_err());
-}
-
-#[test]
-fn every_setting_has_a_place_the_catalogue_has() {
-    let c = catalogue::Catalogue::builtin();
-    for (section, category) in Prefs::places() {
-        assert!(
-            c.categories(section).contains(&category),
-            "{section} › {category}"
-        );
-    }
-    // every row the catalogue gives to Tern names one of its settings
-    for r in &c.rows {
-        if let Some(key) = &r.tern {
-            assert!(def(key).is_some(), "{key}");
-        }
-    }
-    let p = prefs();
-    let lines = p.lines("System", "Display");
-    assert!(matches!(&lines[0], Line::Heading { label, .. } if label == "Video"));
-    let keys: Vec<&str> = lines
-        .iter()
-        .filter_map(|l| match l {
-            Line::Item(i) => Some(i.key.as_str()),
-            Line::Heading { .. } => None,
-        })
-        .collect();
-    assert_eq!(keys[0], VIDEO_AUTO);
-    assert_eq!(keys.last(), Some(&VIDEO_SETTLE));
-    assert!(p.describe().contains("audio.dts=Off (auto)"));
+    assert_eq!(
+        p.set(AUDIO_CHANNELS, &Value::Info(Some(2))),
+        Err(Refusal::ReadOnly),
+        "information"
+    );
+    assert_eq!(p.set("no.such", &on(true)), Err(Refusal::UnknownKey));
 }
 
 #[test]
 fn subtitle_settings_from_the_store_the_page_and_the_environment() {
-    use crate::subtitle::SubtitleMode;
     // defaults: forced only, no language of their own
     let mut p = prefs();
-    assert_eq!(item(&p, PLAYER_SUBTITLES).value, "Forced only");
+    assert_eq!(value(&p, PLAYER_SUBTITLES), choice("forced"));
     assert_eq!(
-        item(&p, PLAYER_SUBTITLE_LANGUAGE).value,
-        "None (the audio's)"
+        value(&p, PLAYER_SUBTITLE_LANGUAGE),
+        Value::Text("any".into())
     );
     assert_eq!(p.settings().subtitle_mode, SubtitleMode::ForcedOnly);
     assert!(p.settings().subtitle_languages.is_empty());
-    // stepped on the page: into the store
-    assert_eq!(p.edit(PLAYER_SUBTITLES, Edit::Step(1)), Ok(true));
+    // set on the page: into the store
+    assert_eq!(p.set(PLAYER_SUBTITLES, &choice("on")), Ok(true));
     assert_eq!(p.settings().subtitle_mode, SubtitleMode::On);
+    assert_eq!(p.set(PLAYER_SUBTITLES, &choice("on")), Ok(false));
     assert_eq!(
-        p.edit(PLAYER_SUBTITLES, Edit::Step(1)),
-        Ok(false),
-        "the last"
-    );
-    assert_eq!(
-        p.edit(PLAYER_SUBTITLE_LANGUAGE, Edit::Pick("deu".into())),
+        p.set(PLAYER_SUBTITLE_LANGUAGE, &Value::Text("deu".into())),
         Ok(true)
     );
     assert_eq!(p.settings().subtitle_languages, ["deu"]);
@@ -528,6 +605,11 @@ fn subtitle_settings_from_the_store_the_page_and_the_environment() {
     );
     assert_eq!(p.settings().subtitle_mode, SubtitleMode::Off);
     assert_eq!(p.settings().subtitle_languages, ["fra", "eng"]);
+    assert_eq!(
+        value(&p, PLAYER_SUBTITLE_LANGUAGE),
+        Value::Text("fra,eng".into()),
+        "in its canonical form"
+    );
     let (p, _) = prefs_with(
         &[],
         "",
@@ -545,11 +627,294 @@ fn subtitle_settings_from_the_store_the_page_and_the_environment() {
     assert_eq!(p.settings().subtitle_mode, SubtitleMode::On);
     assert_eq!(p.settings().subtitle_languages, ["jpn"]);
     assert_eq!(
-        item(&p, PLAYER_SUBTITLES).lock,
-        Lock::Fixed("TERN_SUBTITLES")
+        lock(&p, PLAYER_SUBTITLES),
+        Lock::Fixed {
+            variable: "TERN_SUBTITLES",
+            value: "on".into()
+        }
     );
     assert_eq!(
-        item(&p, PLAYER_SUBTITLE_LANGUAGE).lock,
-        Lock::Fixed("TERN_SUB_LANG")
+        lock(&p, PLAYER_SUBTITLE_LANGUAGE),
+        Lock::Fixed {
+            variable: "TERN_SUB_LANG",
+            value: "jpn".into()
+        }
     );
 }
+
+// --- new with the core's settings surface (ADR-0011, step 6) ---
+
+/// Every setting is listed once, in order, with a kind its value fits, a group, a lock and
+/// when a change applies; the Auto groups' switches are no settings.
+#[test]
+fn the_schema_names_every_setting_with_its_kind_and_group() {
+    let mut p = prefs();
+    p.sink_detected(hdr_dolby());
+    let all = p.all();
+    let keys: Vec<&str> = all.iter().map(|s| s.key).collect();
+    assert_eq!(
+        keys,
+        [
+            VIDEO_RESOLUTION,
+            VIDEO_REFRESH,
+            VIDEO_MODES,
+            VIDEO_HDR10,
+            VIDEO_HLG,
+            VIDEO_ADJUST_REFRESH,
+            VIDEO_MATCH_RESOLUTION,
+            VIDEO_SETTLE,
+            AUDIO_PASSTHROUGH,
+            "audio.ac3",
+            "audio.eac3",
+            "audio.truehd",
+            "audio.dts",
+            "audio.dtshd",
+            AUDIO_CHANNELS,
+            AUDIO_OFFSET,
+            CEC_DEVICE_TYPE,
+            PLAYER_LANGUAGE,
+            PLAYER_SUBTITLES,
+            PLAYER_SUBTITLE_LANGUAGE,
+        ]
+    );
+    assert!(p.setting(VIDEO_AUTO).is_none() && p.setting(AUDIO_AUTO).is_none());
+    for s in &all {
+        let fits = matches!(
+            (&s.kind, &s.value),
+            (Kind::Switch, Value::Switch(_))
+                | (Kind::Choice { .. }, Value::Choice(_))
+                | (Kind::Number { .. }, Value::Number(_))
+                | (Kind::Text { .. }, Value::Text(_))
+                | (Kind::List { .. }, Value::List(_))
+                | (Kind::Info, Value::Info(_))
+        );
+        assert!(fits, "{}: {:?} {:?}", s.key, s.kind, s.value);
+        // the members carry what Auto gives them; the others nothing
+        assert_eq!(s.auto.is_some(), s.group.is_some(), "{}", s.key);
+        assert_eq!(s.applies.is_none(), s.kind == Kind::Info, "{}", s.key);
+        assert_eq!(p.setting(s.key).as_ref(), Some(s));
+    }
+    assert_eq!(
+        setting(&p, AUDIO_OFFSET).kind,
+        Kind::Number {
+            min: -1000,
+            max: 1000,
+            step: 25,
+            unit: Unit::Milliseconds
+        }
+    );
+    assert_eq!(
+        setting(&p, VIDEO_SETTLE).kind,
+        Kind::Number {
+            min: 0,
+            max: 10_000,
+            step: 500,
+            unit: Unit::Milliseconds
+        }
+    );
+    let Kind::Text { rule, suggestions } = setting(&p, PLAYER_LANGUAGE).kind else {
+        panic!("a text")
+    };
+    assert_eq!(rule, TextRule::Languages);
+    assert_eq!(suggestions.len(), LANGUAGES.len());
+    assert_eq!(suggestions[0], "any");
+    assert_eq!(
+        setting(&p, PLAYER_SUBTITLES).kind,
+        Kind::Choice {
+            options: vec!["off".into(), "forced".into(), "on".into()]
+        }
+    );
+    let Kind::List { items } = setting(&p, VIDEO_MODES).kind else {
+        panic!("a list")
+    };
+    assert_eq!(items[0], "3840x2160@60.000");
+    // while Auto is on a member shows Auto's value; off, the same value is the user's
+    let before = setting(&p, VIDEO_RESOLUTION);
+    assert_eq!(before.value, choice("3840x2160"));
+    assert_eq!(before.auto, Some(choice("3840x2160")));
+    p.set_auto(Group::Video, false);
+    let after = setting(&p, VIDEO_RESOLUTION);
+    assert_eq!((after.value, after.lock), (before.value, Lock::Open));
+    // every variable a setting is fixed by is one the program reads
+    for var in variables() {
+        assert!(var.starts_with("TERN_"), "{var}");
+    }
+}
+
+/// Each refusal names its reason, and a refused change changes nothing.
+#[test]
+fn every_refusal_says_why() {
+    let (mut p, _) = prefs_with(&[("TERN_SUBTITLES", "on")], "", "");
+    p.sink_detected(hdr_dolby());
+    let store = p.store_text();
+    let cases: [(&str, Value, Refusal); 9] = [
+        ("no.such", on(true), Refusal::UnknownKey),
+        (VIDEO_AUTO, on(false), Refusal::UnknownKey),
+        (AUDIO_OFFSET, on(true), Refusal::WrongKind),
+        (
+            VIDEO_SETTLE,
+            Value::Number(-500),
+            Refusal::OutOfRange {
+                min: 0,
+                max: 10_000,
+            },
+        ),
+        (CEC_DEVICE_TYPE, choice("tuner"), Refusal::NotAnOption),
+        (
+            PLAYER_LANGUAGE,
+            Value::Text("not a language".into()),
+            Refusal::Invalid,
+        ),
+        (
+            PLAYER_SUBTITLES,
+            choice("off"),
+            Refusal::Fixed("TERN_SUBTITLES"),
+        ),
+        (VIDEO_HDR10, on(false), Refusal::Auto(Group::Video)),
+        (AUDIO_CHANNELS, Value::Info(None), Refusal::ReadOnly),
+    ];
+    for (key, value, refusal) in cases {
+        assert_eq!(p.set(key, &value), Err(refusal.clone()), "{key}");
+    }
+    assert_eq!(p.reset("no.such"), Err(Refusal::UnknownKey));
+    assert_eq!(p.reset(VIDEO_HDR10), Err(Refusal::Auto(Group::Video)));
+    // a list's item that isn't listed, with the group's Auto off
+    p.set_auto(Group::Video, false);
+    let store_off = p.store_text();
+    assert_eq!(
+        p.set(
+            VIDEO_MODES,
+            &Value::List(vec![("1280x720@60.000".into(), false)])
+        ),
+        Err(Refusal::NotAnOption)
+    );
+    assert_eq!(p.store_text(), store_off);
+    assert_ne!(store, store_off, "Auto off was a change");
+}
+
+/// The journal's line at start and at each TV, as before the settings left the page:
+/// word for word.
+#[test]
+fn the_journal_line_is_unchanged() {
+    let mut p = prefs();
+    p.sink_detected(hdr_dolby());
+    assert_eq!(p.describe(), TV_LINE);
+    assert_eq!(p.settings(), Settings::default());
+    let (p, w) = prefs_with(
+        &[],
+        "player.audio_language=fra,deu\nplayer.subtitle_language=fra,deu\n",
+        "",
+    );
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(p.describe(), IMAGE_LINE);
+    let languages = vec!["fra".to_string(), "deu".to_string()];
+    assert_eq!(
+        p.settings(),
+        Settings {
+            audio_languages: languages.clone(),
+            subtitle_languages: languages,
+            ..Settings::default()
+        }
+    );
+}
+
+/// A box updated from a build before ADR-0011's step 6 keeps every value: the store as that
+/// code wrote it after these very changes loads into the same settings, line and mode, and
+/// the same changes made now write the same file.
+#[test]
+fn a_store_written_by_today_s_code_keeps_every_value() {
+    let edited = Settings {
+        ui_mode: Some(key("1920x1080@50.000")),
+        hlg_output: false,
+        modes_off: vec![key("1920x1080@23.976")],
+        passthrough: Vec::new(),
+        audio_languages: vec!["jpn".into()],
+        subtitle_mode: SubtitleMode::On,
+        subtitle_languages: vec!["deu".into()],
+        audio_offset_us: 50_000,
+        settle: Duration::from_millis(1500),
+        ..Settings::default()
+    };
+    // loaded at start, no TV yet
+    let (p, w) = prefs_with(&[], "", STORE_OF_TODAY);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(p.describe(), RELOADED_LINE);
+    assert_eq!(p.settings(), edited);
+    assert_eq!(p.ui_mode(), Some(key("1920x1080@50.000")));
+    assert_eq!(p.store_text(), STORE_OF_TODAY, "saved again unchanged");
+    // the same changes, made through the core's requests
+    let mut p = prefs();
+    p.sink_detected(hdr_dolby());
+    assert!(p.set_auto(Group::Audio, false));
+    let changes: [(&str, Value); 4] = [
+        ("audio.dts", on(true)),
+        (AUDIO_PASSTHROUGH, on(false)),
+        (VIDEO_RESOLUTION, choice("1920x1080")),
+        (VIDEO_REFRESH, choice("50.000")),
+    ];
+    for (i, (key, value)) in changes.iter().enumerate() {
+        if i == 2 {
+            assert!(p.set_auto(Group::Video, false));
+        }
+        assert_eq!(p.set(key, value), Ok(true), "{key}");
+    }
+    let mode_off = Value::List(vec![("1920x1080@23.976".into(), false)]);
+    let more: [(&str, Value); 9] = [
+        (VIDEO_MODES, mode_off),
+        (VIDEO_HLG, on(false)),
+        (AUDIO_OFFSET, Value::Number(25)),
+        (AUDIO_OFFSET, Value::Number(50)),
+        (VIDEO_SETTLE, Value::Number(1500)),
+        (PLAYER_SUBTITLES, choice("on")),
+        (PLAYER_SUBTITLE_LANGUAGE, Value::Text("deu".into())),
+        (PLAYER_LANGUAGE, Value::Text("jpn".into())),
+        (CEC_DEVICE_TYPE, choice("recording")),
+    ];
+    for (key, value) in &more {
+        assert_eq!(p.set(key, value), Ok(true), "{key}");
+    }
+    assert_eq!(p.store_text(), STORE_OF_TODAY);
+    assert_eq!(p.describe(), EDITED_LINE);
+    assert_eq!(p.settings(), edited);
+}
+
+// --- what today's code (before ADR-0011's step 6) wrote and logged ---
+
+const DEFAULTS_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=The TV's preferred (auto), video.refresh_rate=The TV's preferred (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default)"#;
+const TV_LINE: &str = r#"detected from Test TV; video.auto=On (default), video.resolution=3840×2160 (auto), video.refresh_rate=60 Hz (auto), video.modes=All 5 (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=8 (detected), audio.offset_ms=0 ms (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default)"#;
+const ENV_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=3840×2160 (default), video.refresh_rate=60 Hz (default), video.modes=All 5 (default), video.hdr10=Off (TERN_HDR), video.hlg=Off (TERN_HDR), video.adjust_refresh_rate=Off (store), video.match_resolution=On (default), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (TERN_PASSTHROUGH), audio.ac3=On (TERN_PASSTHROUGH), audio.eac3=Off (TERN_PASSTHROUGH), audio.truehd=Off (TERN_PASSTHROUGH), audio.dts=On (TERN_PASSTHROUGH), audio.dtshd=Off (TERN_PASSTHROUGH), audio.channels=8 (detected), audio.offset_ms=0 ms (default), cec.device_type=Recording device (TERN_CEC_DEVICE_TYPE), player.audio_language=Spanish, English (TERN_AUDIO_LANG), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default)"#;
+const FORCE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=The TV's preferred (auto), video.refresh_rate=The TV's preferred (auto), video.modes=Not detected yet (auto), video.hdr10=On (forced) (TERN_HDR), video.hlg=On (forced) (TERN_HDR), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default)"#;
+const IMAGE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=The TV's preferred (auto), video.refresh_rate=The TV's preferred (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), cec.device_type=Playback device (default), player.audio_language=French, German (image), player.subtitles=Forced only (default), player.subtitle_language=French, German (image)"#;
+const EDITED_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store)"#;
+const RELOADED_LINE: &str = r#"last detected from Test TV (cached); video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store)"#;
+/// The store as today's code (before ADR-0011's step 6) wrote it after the edits in
+/// `a_store_written_by_today_s_code_keeps_every_value`.
+const STORE_OF_TODAY: &str = r#"# Tern's settings, written by tern-shell's settings screen: key=value, one a line.
+cache.sink=Test TV
+cache.modes=3840x2160@60.000,3840x2160@23.976,1920x1080@60.000,1920x1080@50.000,1920x1080@23.976
+cache.preferred=3840x2160@60.000
+cache.hdr=pq,hlg
+cache.audio=ac3,eac3,truehd
+cache.channels=8
+audio.passthrough=off
+audio.ac3=on
+audio.eac3=on
+audio.truehd=on
+audio.dts=on
+audio.dtshd=off
+audio.auto=off
+video.resolution=1920x1080
+video.refresh_rate=50.000
+video.modes_off=1920x1080@23.976
+video.hdr10=on
+video.hlg=off
+video.adjust_refresh_rate=on
+video.match_resolution=on
+video.auto=off
+audio.offset_ms=50
+video.refresh_change_delay_ms=1500
+player.subtitles=on
+player.subtitle_language=deu
+player.audio_language=jpn
+cec.device_type=recording
+"#;

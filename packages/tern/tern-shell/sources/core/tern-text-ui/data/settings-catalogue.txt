@@ -12,9 +12,11 @@
 #   KIND: switch, choice, number, text, action, list, info. GROUP "#N": a group without a
 #   heading; "-": none. A LABEL starting with "- " belongs to the row above it.
 # [tern]: SECTION | CATEGORY | LABEL -> key: the rows Tern's own settings stand for. Those
-#   rows show once, as Tern's settings (tern_core::prefs), not among the inactive ones.
+#   rows show once, as Tern's settings (the core's, through tern-api), not among the inactive
+#   ones.
 #
-# Parsed by tern_core::prefs::catalogue; its tests check that every line parses and the counts.
+# Parsed by tern_text_ui::settings::catalogue; its tests check that every line parses and the
+# counts. The text UI's own content (ADR-0011): the core knows nothing of these rows.
 
 [rows]
 Player | Videos | Actions | Play next video automatically | list | (none) | Music videos, TV shows, Episodes, Movies, Uncategorized

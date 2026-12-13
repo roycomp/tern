@@ -14,8 +14,7 @@ use tern_core::status::{PlayerState, PlayerStatus};
 use crate::app::{App, BUTTONS, Button, Loading, ROWS_VISIBLE, SETTINGS_LABEL, Screen};
 use crate::format;
 use crate::media;
-use crate::settings::{self, SETTINGS_ROWS, Style};
-use tern_core::prefs::catalogue::Catalogue;
+use crate::settings::{self, Catalogue, SETTINGS_ROWS, Style};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum View {
@@ -192,7 +191,7 @@ fn settings_view(app: &App) -> SettingsView {
     // the model's place made valid for the rows as they are now (a detection may have
     // changed them since the last key)
     let mut nav = app.settings.clone();
-    let rows = nav.shown(&app.prefs, Catalogue::builtin());
+    let rows = nav.shown(app.settings(), Catalogue::builtin());
     let note = nav.note(&rows);
     let (title, focus, top, place) = match nav.levels.last() {
         Some(l) => (
@@ -330,9 +329,10 @@ mod tests {
 
     impl Rig {
         fn new() -> Rig {
+            let core = FakeCore::new();
             Rig {
-                app: App::new(FakeCore::roots()),
-                core: FakeCore::new(),
+                app: App::new(FakeCore::roots(), core.settings()),
+                core,
                 player: FakePlayer::new(),
             }
         }
@@ -340,11 +340,13 @@ mod tests {
         fn press(&mut self, key: Key, now: Duration) -> Vec<Request> {
             let event = InputEvent::key(key, KeyState::Pressed).into();
             let requests = self.app.handle_event(event, &self.player.status(), now);
-            // the settings' commands (a file's settings) don't change what is drawn
-            let _ = self.app.take_settings();
             for r in &requests {
                 self.player.request(r);
                 self.core.send(r.clone());
+            }
+            // the core's answers (a setting's change) go back to the model
+            for answer in self.core.take_ready() {
+                self.app.handle_event(answer, &self.player.status(), now);
             }
             self.app.update(&self.player.status(), now);
             requests

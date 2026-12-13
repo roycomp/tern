@@ -3,24 +3,37 @@
 
 //! The settings screen's model: where it is (sections, a section's categories, a category's
 //! view, a choice's options, the allowed modes), its focus, and what keys do there. The
-//! values and their rules are `tern_core::prefs`'; the old settings' sections and categories
-//! are its catalogue's.
+//! settings are the core's (`tern_api::settings`: keys, kinds, values, locks, the Auto
+//! groups); the screen learns of them from the core's snapshots and changes them by requests
+//! only. Their words are [`page`]'s, the old settings' sections, categories and inactive rows
+//! the [`catalogue`]'s: both are this UI's own.
 //!
 //! A category's view lists Tern's settings first under "Active" (an Auto group under its
-//! heading, its members indented), then the catalogue's other rows under "Inactive", dimmed,
-//! showing their default. Rows that can't be changed (Auto on, fixed by configuration,
-//! information, inactive) take the focus all the same; the line under the list says why.
+//! heading, its switch first and its members indented), then the catalogue's other rows under
+//! "Inactive", dimmed, showing their default. Rows that can't be changed (Auto on, fixed by
+//! configuration, information, inactive) take the focus all the same; the line under the list
+//! says why, and no request is made for them.
 //!
 //! Keys: Up and Down move; OK opens, toggles a switch or opens a choice's options; Left and
 //! Right step a switch, choice or number (on the lists of sections and categories, Left goes
 //! back and Right opens); Back goes up a level, and from the sections back to the file list.
 
+pub mod catalogue;
+pub mod page;
+
 use tern_api::input::Key;
-use tern_core::prefs::catalogue::Catalogue;
-use tern_core::prefs::{self, Control, Edit, Item, Lock, Prefs};
+use tern_api::settings::{
+    AutoGroup, Kind, ListItem, Lock, Setting, SettingKey, SettingsId, SettingsRequest, Snapshot,
+    Value,
+};
+
+pub use catalogue::Catalogue;
 
 /// Rows the settings show at once (at 1080p, 56 px each), leaving a line for the note.
 pub const SETTINGS_ROWS: usize = 13;
+
+/// The allowed modes' key: its list opens on a place of its own.
+const MODES: &str = "video.modes";
 
 /// A place in the settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,13 +82,17 @@ pub enum Style {
 enum Action {
     None,
     Open(Place),
-    /// One of Tern's settings.
-    Setting(Item),
+    /// One of the core's settings, by key.
+    Setting(String),
+    /// An Auto group's switch.
+    Auto(AutoGroup),
     /// A choice's option.
     Pick {
         key: String,
         value: String,
     },
+    /// One of the allowed modes.
+    Mode(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,36 +123,55 @@ impl Row {
     }
 }
 
-/// The sections: the catalogue's, in its order, and any of Tern's it lacks.
-fn sections(c: &Catalogue) -> Vec<String> {
-    let mut out: Vec<String> = c.sections().iter().map(|s| s.to_string()).collect();
-    for (s, _) in Prefs::places() {
-        if !out.iter().any(|x| x == s) {
-            out.push(s.to_string());
+/// The places Tern's settings show in, in their order.
+fn places(s: &Snapshot) -> Vec<(&'static str, &'static str)> {
+    let mut out = Vec::new();
+    for setting in &s.settings {
+        let place = page::place(setting.key.as_str());
+        if !out.contains(&place) {
+            out.push(place);
         }
     }
     out
 }
 
-fn categories(c: &Catalogue, section: &str) -> Vec<String> {
+/// The sections: the catalogue's, in its order, and any of Tern's it lacks.
+fn sections(c: &Catalogue, s: &Snapshot) -> Vec<String> {
+    let mut out: Vec<String> = c.sections().iter().map(|s| s.to_string()).collect();
+    for (section, _) in places(s) {
+        if !out.iter().any(|x| x == section) {
+            out.push(section.to_string());
+        }
+    }
+    out
+}
+
+fn categories(c: &Catalogue, s: &Snapshot, section: &str) -> Vec<String> {
     let mut out: Vec<String> = c
         .categories(section)
         .iter()
         .map(|s| s.to_string())
         .collect();
-    for (s, cat) in Prefs::places() {
-        if s == section && !out.iter().any(|x| x == cat) {
+    for (sec, cat) in places(s) {
+        if sec == section && !out.iter().any(|x| x == cat) {
             out.push(cat.to_string());
         }
     }
     out
 }
 
-fn tern_count(section: &str, category: Option<&str>) -> usize {
-    prefs::DEFS
-        .iter()
-        .filter(|d| d.section == section && category.is_none_or(|c| d.category == c))
-        .count()
+/// Tern's rows in a place (an Auto group's switch among them).
+fn tern_count(s: &Snapshot, section: &str, category: Option<&str>) -> usize {
+    places(s)
+        .into_iter()
+        .filter(|(sec, cat)| *sec == section && category.is_none_or(|c| c == *cat))
+        .map(|(sec, cat)| {
+            tern_rows(s, sec, cat)
+                .iter()
+                .filter(|r| r.focusable())
+                .count()
+        })
+        .sum()
 }
 
 fn counts(active: usize, inactive: usize) -> String {
@@ -146,31 +182,78 @@ fn counts(active: usize, inactive: usize) -> String {
     }
 }
 
-fn setting_row(item: Item) -> Row {
-    let style = match item.lock {
+/// The style of a row that can or can't be changed now.
+fn style_of(lock: &Lock) -> Style {
+    match lock {
         Lock::Open => Style::Normal,
-        Lock::Auto | Lock::Fixed(_) | Lock::Info => Style::Greyed,
-    };
-    // the allowed modes open even while Auto governs them, to be seen
-    let style = if matches!(item.control, Control::Modes) {
-        Style::Normal
-    } else {
-        style
-    };
-    Row {
-        label: item.label.clone(),
-        value: item.value.clone(),
-        style,
-        indent: item.member,
-        note: item.note.clone(),
-        action: Action::Setting(item),
+        Lock::Auto | Lock::Fixed { .. } | Lock::ReadOnly => Style::Greyed,
     }
 }
 
+fn setting_row(s: &Setting, snap: &Snapshot) -> Row {
+    let style = match &s.kind {
+        // the allowed modes open even while Auto governs them, to be seen
+        Kind::List { .. } => Style::Normal,
+        _ => style_of(&s.lock),
+    };
+    Row {
+        label: page::label(s.key.as_str()),
+        value: page::value(s, snap),
+        style,
+        indent: s.group.is_some(),
+        note: page::note(s, snap),
+        action: Action::Setting(s.key.as_str().to_string()),
+    }
+}
+
+/// Tern's settings in a place: each Auto group under its heading, its switch first.
+fn tern_rows(snap: &Snapshot, section: &str, category: &str) -> Vec<Row> {
+    let mut out = Vec::new();
+    let mut group = None;
+    for s in snap
+        .settings
+        .iter()
+        .filter(|s| page::place(s.key.as_str()) == (section, category))
+    {
+        if s.group != group {
+            if let Some(g) = s.group {
+                out.push(Row::heading(
+                    page::group_label(g),
+                    &page::heading_detail(&snap.detection),
+                    Style::Group,
+                ));
+                let on = snap.auto(g);
+                out.push(Row {
+                    label: page::auto_label(g).to_string(),
+                    value: page::on_off(on),
+                    style: Style::Normal,
+                    indent: false,
+                    note: page::auto_note(on).to_string(),
+                    action: Action::Auto(g),
+                });
+            }
+            group = s.group;
+        }
+        out.push(setting_row(s, snap));
+    }
+    out
+}
+
+/// A choice's options, or a text's suggestions, with the one it holds.
+fn options(s: &Setting) -> Option<(Vec<String>, Option<usize>)> {
+    let (options, value) = match (&s.kind, &s.value) {
+        (Kind::Choice { options }, Value::Choice(v)) => (options, v),
+        (Kind::Text { suggestions, .. }, Value::Text(v)) => (suggestions, v),
+        _ => return None,
+    };
+    let at = options.iter().position(|o| o == value);
+    Some((options.clone(), at))
+}
+
 /// The rows of a place.
-pub fn rows(place: &Place, p: &Prefs, c: &Catalogue) -> Vec<Row> {
+pub fn rows(place: &Place, snap: &Snapshot, c: &Catalogue) -> Vec<Row> {
     match place {
-        Place::Sections => sections(c)
+        Place::Sections => sections(c, snap)
             .into_iter()
             .map(|s| {
                 let inactive: usize = c
@@ -179,7 +262,7 @@ pub fn rows(place: &Place, p: &Prefs, c: &Catalogue) -> Vec<Row> {
                     .map(|cat| c.inactive(&s, cat).count())
                     .sum();
                 Row {
-                    value: counts(tern_count(&s, None), inactive),
+                    value: counts(tern_count(snap, &s, None), inactive),
                     label: s.clone(),
                     style: Style::Normal,
                     indent: false,
@@ -188,11 +271,11 @@ pub fn rows(place: &Place, p: &Prefs, c: &Catalogue) -> Vec<Row> {
                 }
             })
             .collect(),
-        Place::Categories { section } => categories(c, section)
+        Place::Categories { section } => categories(c, snap, section)
             .into_iter()
             .map(|cat| Row {
                 value: counts(
-                    tern_count(section, Some(&cat)),
+                    tern_count(snap, section, Some(&cat)),
                     c.inactive(section, &cat).count(),
                 ),
                 label: cat.clone(),
@@ -207,17 +290,10 @@ pub fn rows(place: &Place, p: &Prefs, c: &Catalogue) -> Vec<Row> {
             .collect(),
         Place::View { section, category } => {
             let mut out = Vec::new();
-            let lines = p.lines(section, category);
-            if !lines.is_empty() {
+            let tern = tern_rows(snap, section, category);
+            if !tern.is_empty() {
                 out.push(Row::heading("Active", "", Style::Heading));
-                for line in lines {
-                    match line {
-                        prefs::Line::Heading { label, detail } => {
-                            out.push(Row::heading(&label, &detail, Style::Group));
-                        }
-                        prefs::Line::Item(item) => out.push(setting_row(item)),
-                    }
-                }
+                out.extend(tern);
             }
             let whose = if section.starts_with("LibreELEC") {
                 "LibreELEC's"
@@ -244,12 +320,12 @@ pub fn rows(place: &Place, p: &Prefs, c: &Catalogue) -> Vec<Row> {
             }
             out
         }
-        Place::Choice { key, .. } => match p.item_for(key).map(|i| i.control) {
-            Some(Control::Choice { options, current }) => options
+        Place::Choice { key, .. } => match snap.get(key).and_then(options) {
+            Some((options, current)) => options
                 .into_iter()
                 .enumerate()
-                .map(|(i, (value, label))| Row {
-                    label,
+                .map(|(i, value)| Row {
+                    label: page::option_label(key, &value),
                     value: if current == Some(i) {
                         "Current".into()
                     } else {
@@ -264,9 +340,27 @@ pub fn rows(place: &Place, p: &Prefs, c: &Catalogue) -> Vec<Row> {
                     },
                 })
                 .collect(),
-            _ => Vec::new(),
+            None => Vec::new(),
         },
-        Place::Modes => p.mode_items().into_iter().map(setting_row).collect(),
+        Place::Modes => match snap.get(MODES) {
+            Some(
+                s @ Setting {
+                    value: Value::List(items),
+                    ..
+                },
+            ) => items
+                .iter()
+                .map(|i| Row {
+                    label: page::mode_item_label(&i.item),
+                    value: page::on_off(i.on),
+                    style: style_of(&s.lock),
+                    indent: true,
+                    note: page::note(s, snap),
+                    action: Action::Mode(i.item.clone()),
+                })
+                .collect(),
+            Some(_) | None => Vec::new(),
+        },
     }
 }
 
@@ -288,7 +382,10 @@ pub fn title(levels: &[Level]) -> String {
                 t.push_str(" › ");
                 t.push_str(label);
             }
-            Place::Modes => t.push_str(" › Allowed modes"),
+            Place::Modes => {
+                t.push_str(" › ");
+                t.push_str(&page::label(MODES));
+            }
         }
     }
     t
@@ -305,8 +402,61 @@ pub struct Nav {
 pub struct Outcome {
     /// Back from the sections: to the file list.
     pub leave: bool,
-    /// The store changed: save it.
-    pub save: bool,
+    /// A change to ask of the core (under the id the key was given).
+    pub request: Option<SettingsRequest>,
+}
+
+/// A change asked for the setting under `key`.
+fn set(id: SettingsId, key: &str, value: Value) -> Option<SettingsRequest> {
+    Some(SettingsRequest::Set {
+        id,
+        key: SettingKey::new(key),
+        value,
+    })
+}
+
+/// Left or Right (`by`) on a setting that can be changed: a switch toggles, a choice or a
+/// text's suggestions step (from the first when it holds none of them), a number steps
+/// within its range. None for the rest, or a choice with nothing to choose.
+fn step(s: &Setting, by: i64, id: SettingsId) -> Option<SettingsRequest> {
+    if s.lock != Lock::Open {
+        return None;
+    }
+    let key = s.key.as_str();
+    match (&s.kind, &s.value) {
+        (Kind::Switch, Value::Switch(on)) => set(id, key, Value::Switch(!on)),
+        (Kind::Number { min, max, step, .. }, Value::Number(v)) => {
+            set(id, key, Value::Number((v + by * step).clamp(*min, *max)))
+        }
+        (Kind::Choice { .. } | Kind::Text { .. }, _) => {
+            let (options, at) = options(s)?;
+            let last = options.len().checked_sub(1)?;
+            let at = at.map_or(0, |i| (i as i64 + by).clamp(0, last as i64) as usize);
+            let option = options.get(at)?.clone();
+            match s.kind {
+                Kind::Text { .. } => set(id, key, Value::Text(option)),
+                _ => set(id, key, Value::Choice(option)),
+            }
+        }
+        (Kind::List { .. } | Kind::Info | Kind::Switch | Kind::Number { .. }, _) => None,
+    }
+}
+
+/// One of the allowed modes switched (when the list can be changed).
+fn toggle_mode(snap: &Snapshot, item: &str, id: SettingsId) -> Option<SettingsRequest> {
+    let s = snap.get(MODES).filter(|s| s.lock == Lock::Open)?;
+    let Value::List(items) = &s.value else {
+        return None;
+    };
+    let on = items.iter().find(|i| i.item == item)?.on;
+    set(
+        id,
+        MODES,
+        Value::List(vec![ListItem {
+            item: item.to_string(),
+            on: !on,
+        }]),
+    )
 }
 
 impl Nav {
@@ -325,25 +475,27 @@ impl Nav {
     }
 
     /// The rows where it is, with the focus and the first row shown made valid for them.
-    pub fn shown(&mut self, p: &Prefs, c: &Catalogue) -> Vec<Row> {
+    pub fn shown(&mut self, snap: &Snapshot, c: &Catalogue) -> Vec<Row> {
         let Some(level) = self.levels.last_mut() else {
             return Vec::new();
         };
-        let rows = rows(&level.place, p, c);
+        let rows = rows(&level.place, snap, c);
         fit(level, &rows);
         rows
     }
 
-    pub fn key(&mut self, key: Key, p: &mut Prefs, c: &Catalogue) -> Outcome {
+    /// A key; a change it asks for carries `id`.
+    pub fn key(&mut self, key: Key, snap: &Snapshot, c: &Catalogue, id: SettingsId) -> Outcome {
         let mut out = Outcome::default();
-        let rows = self.shown(p, c);
+        let rows = self.shown(snap, c);
         let Some(level) = self.levels.last() else {
             out.leave = true;
             return out;
         };
-        let focused = rows.get(level.focus).cloned();
+        let focused = rows.get(level.focus).map(|r| r.action.clone());
         let is_list = matches!(level.place, Place::Sections | Place::Categories { .. });
         let page = SETTINGS_ROWS as isize - 1;
+        let setting = |k: &str| snap.get(k);
         match key {
             Key::Up => self.move_by(&rows, -1),
             Key::Down => self.move_by(&rows, 1),
@@ -352,44 +504,70 @@ impl Nav {
             Key::Back | Key::Exit => out.leave = self.up(),
             Key::Left if is_list => out.leave = self.up(),
             Key::Select | Key::Right if is_list => {
-                if let Some(Row {
-                    action: Action::Open(place),
-                    ..
-                }) = focused
-                {
+                if let Some(Action::Open(place)) = focused {
                     self.open(place, 0);
                 }
             }
-            Key::Select => match focused.map(|r| r.action) {
-                Some(Action::Setting(item)) => match &item.control {
-                    Control::Switch(_) => out.save = edit(p, &item.key, Edit::Toggle),
-                    Control::Choice { options, current }
-                        if item.lock == Lock::Open && !options.is_empty() =>
-                    {
-                        self.open(
-                            Place::Choice {
-                                key: item.key.clone(),
-                                label: item.label.clone(),
-                            },
-                            current.unwrap_or(0),
-                        );
+            Key::Select => match focused {
+                Some(Action::Setting(k)) => match setting(&k) {
+                    Some(s) if s.kind == Kind::Switch => out.request = step(s, 1, id),
+                    Some(
+                        s @ Setting {
+                            kind: Kind::Choice { .. } | Kind::Text { .. },
+                            lock: Lock::Open,
+                            ..
+                        },
+                    ) => {
+                        if let Some((options, at)) = options(s)
+                            && !options.is_empty()
+                        {
+                            self.open(
+                                Place::Choice {
+                                    key: k.clone(),
+                                    label: page::label(&k),
+                                },
+                                at.unwrap_or(0),
+                            );
+                        }
                     }
-                    Control::Modes => self.open(Place::Modes, 0),
-                    _ => {}
+                    Some(Setting {
+                        kind: Kind::List { .. },
+                        ..
+                    }) => self.open(Place::Modes, 0),
+                    Some(_) | None => {}
                 },
+                Some(Action::Auto(g)) => {
+                    out.request = Some(SettingsRequest::Auto {
+                        id,
+                        group: g,
+                        on: !snap.auto(g),
+                    });
+                }
                 Some(Action::Pick { key, value }) => {
-                    out.save = edit(p, &key, Edit::Pick(value));
+                    out.request = match setting(&key) {
+                        Some(s) if s.lock == Lock::Open => match s.kind {
+                            Kind::Text { .. } => set(id, &key, Value::Text(value)),
+                            _ => set(id, &key, Value::Choice(value)),
+                        },
+                        Some(_) | None => None,
+                    };
                     self.up();
                 }
-                _ => {}
+                Some(Action::Mode(item)) => out.request = toggle_mode(snap, &item, id),
+                Some(Action::None | Action::Open(_)) | None => {}
             },
             Key::Left | Key::Right => {
                 let by = if key == Key::Left { -1 } else { 1 };
-                if let Some(Action::Setting(item)) = focused.map(|r| r.action)
-                    && !matches!(item.control, Control::Modes | Control::Info)
-                {
-                    out.save = edit(p, &item.key, Edit::Step(by));
-                }
+                out.request = match focused {
+                    Some(Action::Setting(k)) => setting(&k).and_then(|s| step(s, by, id)),
+                    Some(Action::Auto(g)) => Some(SettingsRequest::Auto {
+                        id,
+                        group: g,
+                        on: !snap.auto(g),
+                    }),
+                    Some(Action::Mode(item)) => toggle_mode(snap, &item, id),
+                    Some(Action::None | Action::Open(_) | Action::Pick { .. }) | None => None,
+                };
             }
             // the play keys and the rest do nothing in the settings
             Key::Play
@@ -452,11 +630,6 @@ impl Default for Nav {
     }
 }
 
-fn edit(p: &mut Prefs, key: &str, edit: Edit) -> bool {
-    // a refusal is what the row's note already says
-    p.edit(key, edit).unwrap_or(false)
-}
-
 /// Keeps the focus on a focusable row and in view, the headings above the first row shown.
 fn fit(level: &mut Level, rows: &[Row]) {
     if rows.is_empty() {
@@ -516,192 +689,4 @@ fn move_focus(level: &mut Level, rows: &[Row], by: isize) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tern_core::prefs::{AUDIO_AUTO, Detected, VIDEO_AUTO};
-
-    fn press(nav: &mut Nav, p: &mut Prefs, keys: &[Key]) -> Outcome {
-        let c = Catalogue::builtin();
-        let mut last = Outcome::default();
-        for k in keys {
-            last = nav.key(*k, p, c);
-        }
-        last
-    }
-
-    fn focused(nav: &mut Nav, p: &Prefs) -> Row {
-        let rows = nav.shown(p, Catalogue::builtin());
-        let l = nav.levels.last().expect("a level");
-        rows[l.focus].clone()
-    }
-
-    /// Down to the row labelled `label` in the current list.
-    fn go_to(nav: &mut Nav, p: &mut Prefs, label: &str) {
-        nav.levels.last_mut().expect("a level").focus = 0;
-        for _ in 0..600 {
-            if focused(nav, p).label == label {
-                return;
-            }
-            press(nav, p, &[Key::Down]);
-        }
-        panic!("no row {label}");
-    }
-
-    #[test]
-    fn every_place_is_reached_and_left_by_back() {
-        let c = Catalogue::builtin();
-        let mut p = Prefs::defaults();
-        let mut nav = Nav::new();
-        let sections = sections(c);
-        assert_eq!(sections.len(), 12);
-        for (si, s) in sections.iter().enumerate() {
-            nav.levels[0].focus = si;
-            press(&mut nav, &mut p, &[Key::Select]);
-            assert_eq!(title(&nav.levels), format!("Settings › {s}"));
-            let cats = categories(c, s);
-            for (ci, cat) in cats.iter().enumerate() {
-                nav.levels.last_mut().expect("level").focus = ci;
-                press(&mut nav, &mut p, &[Key::Right]);
-                let rows = nav.shown(&p, c);
-                assert!(!rows.is_empty(), "{s} › {cat}");
-                assert!(rows.iter().any(Row::focusable));
-                // every row can be reached with Down, and the view scrolls to it
-                for _ in 0..rows.len() {
-                    press(&mut nav, &mut p, &[Key::Down]);
-                    let l = nav.levels.last().expect("level");
-                    assert!(l.focus >= l.top && l.focus < l.top + SETTINGS_ROWS);
-                }
-                let last = rows.iter().rposition(Row::focusable).expect("a row");
-                assert_eq!(nav.levels.last().expect("level").focus, last);
-                assert!(!press(&mut nav, &mut p, &[Key::Back]).leave);
-            }
-            assert!(!press(&mut nav, &mut p, &[Key::Back]).leave);
-        }
-        assert!(
-            press(&mut nav, &mut p, &[Key::Back]).leave,
-            "out to the list"
-        );
-    }
-
-    #[test]
-    fn a_view_lists_active_then_inactive() {
-        let c = Catalogue::builtin();
-        let p = Prefs::defaults();
-        let rows = rows(
-            &Place::View {
-                section: "System".into(),
-                category: "Audio".into(),
-            },
-            &p,
-            c,
-        );
-        assert_eq!(rows[0].label, "Active");
-        assert_eq!(rows[1].label, "Audio");
-        assert_eq!(rows[1].style, Style::Group);
-        let inactive_at = rows
-            .iter()
-            .position(|r| r.label == "Inactive")
-            .expect("an inactive part");
-        assert!(
-            rows[..inactive_at]
-                .iter()
-                .all(|r| r.style != Style::Inactive)
-        );
-        assert!(
-            rows[inactive_at + 1..]
-                .iter()
-                .all(|r| matches!(r.style, Style::Inactive | Style::Group))
-        );
-        // Tern's settings once: Kodi's passthrough rows aren't among the inactive
-        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
-        assert!(!labels.contains(&"Allow passthrough"));
-        assert!(!labels.contains(&"DTS capable receiver"));
-        assert!(labels.contains(&"Use DTS Core"));
-        assert!(labels.contains(&"Passthrough"));
-        let dts = rows.iter().find(|r| r.label == "DTS").expect("DTS");
-        assert_eq!(dts.style, Style::Greyed, "Auto is on");
-        assert!(dts.indent);
-    }
-
-    #[test]
-    fn switches_choices_and_the_auto_switch() {
-        let mut p = Prefs::defaults();
-        p.sink_detected(Detected {
-            sink: "Test TV".into(),
-            modes: vec![tern_core::mode::ModeKey::parse("1920x1080@60").expect("key")],
-            preferred: None,
-            pq: true,
-            hlg: false,
-            formats: tern_core::prefs::Formats {
-                ac3: true,
-                ..Default::default()
-            },
-            channels: 6,
-        });
-        let mut nav = Nav::new();
-        go_to(&mut nav, &mut p, "System");
-        press(&mut nav, &mut p, &[Key::Select]);
-        go_to(&mut nav, &mut p, "Audio");
-        press(&mut nav, &mut p, &[Key::Select]);
-        // the Auto switch is the first row the focus takes
-        assert_eq!(
-            focused(&mut nav, &p).label,
-            "Auto (from the TV or sound system)"
-        );
-        go_to(&mut nav, &mut p, "DTS");
-        assert_eq!(focused(&mut nav, &p).value, "Off");
-        assert!(!press(&mut nav, &mut p, &[Key::Select]).save, "greyed");
-        assert_eq!(focused(&mut nav, &p).note, "Set by Auto from Test TV");
-        go_to(&mut nav, &mut p, "Auto (from the TV or sound system)");
-        assert!(press(&mut nav, &mut p, &[Key::Select]).save);
-        assert!(!p.auto(tern_core::prefs::Group::Audio));
-        go_to(&mut nav, &mut p, "DTS");
-        assert!(press(&mut nav, &mut p, &[Key::Right]).save);
-        assert_eq!(focused(&mut nav, &p).value, "On");
-        assert_eq!(p.store().get(AUDIO_AUTO), Some("off"));
-        // a choice opens its options; OK picks one and comes back
-        press(&mut nav, &mut p, &[Key::Back, Key::Back]);
-        go_to(&mut nav, &mut p, "Player");
-        press(&mut nav, &mut p, &[Key::Select]);
-        go_to(&mut nav, &mut p, "Language");
-        press(&mut nav, &mut p, &[Key::Select]);
-        go_to(&mut nav, &mut p, "Preferred audio language");
-        press(&mut nav, &mut p, &[Key::Select]);
-        assert_eq!(
-            title(&nav.levels),
-            "Settings › Player › Language › Preferred audio language"
-        );
-        assert_eq!(focused(&mut nav, &p).value, "Current");
-        assert!(press(&mut nav, &mut p, &[Key::Down, Key::Down, Key::Select]).save);
-        assert_eq!(title(&nav.levels), "Settings › Player › Language");
-        assert_eq!(focused(&mut nav, &p).value, "Bulgarian");
-        assert_eq!(p.settings().audio_languages, ["bul"]);
-        // the allowed modes open from the Video group, greyed while Auto is on
-        press(&mut nav, &mut p, &[Key::Back, Key::Back]);
-        go_to(&mut nav, &mut p, "System");
-        press(&mut nav, &mut p, &[Key::Select]);
-        go_to(&mut nav, &mut p, "Display");
-        press(&mut nav, &mut p, &[Key::Select]);
-        go_to(&mut nav, &mut p, "Allowed modes");
-        press(&mut nav, &mut p, &[Key::Select]);
-        assert_eq!(
-            title(&nav.levels),
-            "Settings › System › Display › Allowed modes"
-        );
-        let row = focused(&mut nav, &p);
-        assert_eq!(
-            (row.label.as_str(), row.style),
-            ("1920×1080 @ 60 Hz", Style::Greyed)
-        );
-        assert!(!press(&mut nav, &mut p, &[Key::Select]).save);
-        press(&mut nav, &mut p, &[Key::Back]);
-        go_to(&mut nav, &mut p, "Auto (from the TV)");
-        assert!(press(&mut nav, &mut p, &[Key::Select]).save);
-        assert_eq!(p.store().get(VIDEO_AUTO), Some("off"));
-        go_to(&mut nav, &mut p, "Allowed modes");
-        press(&mut nav, &mut p, &[Key::Select]);
-        assert!(press(&mut nav, &mut p, &[Key::Select]).save);
-        assert_eq!(focused(&mut nav, &p).value, "Off");
-        assert_eq!(p.settings().modes_off.len(), 1);
-    }
-}
+mod tests;

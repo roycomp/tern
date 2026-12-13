@@ -2,12 +2,12 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The barebones UI's model and update: three screens, the file list, playback and the
-//! settings (their model is [`crate::settings`]), and their focus. The core's events (keys,
-//! the TV, listings, the display: `tern_api::CoreEvent`) and the player's status go in;
-//! requests to the core (`tern_api::Request`: the player, listings) come out. The settings,
-//! which the model holds until ADR-0011's step 6, give their commands to the host apart
-//! ([`SettingsCommand`], [`App::take_settings`]). No pixels, no devices, no clock of its own
-//! (the caller passes `now`), so all of it is tested without a buffer.
+//! settings (their screen's model is [`crate::settings`]), and their focus. The core's events
+//! (keys, the TV, listings, the display, the settings: `tern_api::CoreEvent`) and the player's
+//! status go in; requests to the core (`tern_api::Request`: the player, listings, a setting's
+//! change) come out. The settings are the core's: the model keeps the last snapshot the core
+//! sent and asks for every change. No pixels, no devices, no clock of its own (the caller
+//! passes `now`), so all of it is tested without a buffer.
 //!
 //! Keys, remote first (docs/ui/design.md, "Playback", the keymap Tern had on `master`):
 //! - File list: Up and Down move (Page and Channel keys by a page), OK or Right opens a folder
@@ -34,16 +34,13 @@ use tern_api::browse::{
 use tern_api::display::DisplayEvent;
 use tern_api::input::{InputEvent, Key, KeyState};
 use tern_api::playback::{ChapterStep, PlaybackRequest};
+use tern_api::settings::{SettingsEvent, SettingsId, Snapshot};
 use tern_api::tv::TvEvent;
 use tern_api::{CoreEvent, Request};
-use tern_core::mode::{ModeKey, UiModeOutcome};
-use tern_core::prefs::catalogue::Catalogue;
-use tern_core::prefs::{Detected, Prefs};
-use tern_core::settings::Settings;
 use tern_core::status::{PlayerState, PlayerStatus};
 
 use crate::media;
-use crate::settings::Nav;
+use crate::settings::{Catalogue, Nav};
 
 /// The top list's last row, below the places.
 pub const SETTINGS_LABEL: &str = "Settings";
@@ -65,21 +62,6 @@ pub const LIVE_REFRESH: Duration = Duration::from_millis(250);
 
 /// The state shown for a file the player hasn't taken yet.
 const OPENING: PlayerState = PlayerState::Opening;
-
-/// What the settings ask of the host while the text UI holds them: until ADR-0011's step 6,
-/// which gives the settings to the core (and these become requests, or the core's own doing).
-/// Not part of the API: the host takes them with [`App::take_settings`], before the requests
-/// that came with them, so a file's settings reach the player before its open.
-#[derive(Clone, Debug, PartialEq)]
-pub enum SettingsCommand {
-    /// The settings for the next file (given to the player before its open).
-    Configure(Box<Settings>),
-    /// The settings store changed: write this text to it (the host's writer does).
-    Save(String),
-    /// The UI mode the settings ask for changed (none: the TV's preferred): the display
-    /// takes it at once (the host hands it to the screen's thread).
-    UiMode(Option<ModeKey>),
-}
 
 /// The words for a file stopped because the TV no longer takes its mode.
 const MODE_GONE: &str = "the TV no longer takes its mode";
@@ -160,27 +142,19 @@ pub struct App {
     /// The status the overlay shows, and when it was taken.
     sampled: Option<(PlayerStatus, Duration)>,
     resample: bool,
-    /// The settings and the settings screen's place.
-    pub(crate) prefs: Prefs,
+    /// The settings as the core last sent them, and the settings screen's place.
+    pub(crate) values: Snapshot,
     pub(crate) settings: Nav,
-    /// The settings the player was last given (it was made with the first).
-    configured: Settings,
-    /// The UI mode last asked of the display (at start, the settings' as loaded).
-    ui_mode_given: Option<ModeKey>,
-    /// The settings' commands not yet taken by the host ([`App::take_settings`]).
-    settings_out: Vec<SettingsCommand>,
     /// The last listing id minted ([`ListId`]: a new one for each request).
     last_list: u64,
+    /// The last settings request id minted ([`SettingsId`]).
+    last_settings: u64,
 }
 
 impl App {
-    /// With the built-in settings and nothing detected (tests, the demo).
-    pub fn new(roots: Vec<Root>) -> App {
-        App::with_prefs(roots, Prefs::defaults())
-    }
-
-    /// With the settings as loaded; the player is made with `prefs.settings()`.
-    pub fn with_prefs(roots: Vec<Root>, prefs: Prefs) -> App {
+    /// The three places (or whatever the core offers) and the settings as the core has them
+    /// at start; from then on the core's events keep them current.
+    pub fn new(roots: Vec<Root>, settings: Snapshot) -> App {
         App {
             screen: Screen::Files,
             roots,
@@ -197,70 +171,16 @@ impl App {
             last_state: PlayerState::Idle,
             sampled: None,
             resample: false,
-            configured: prefs.settings(),
-            ui_mode_given: prefs.ui_mode(),
-            prefs,
+            values: settings,
             settings: Nav::new(),
-            settings_out: Vec::new(),
             last_list: 0,
+            last_settings: 0,
         }
     }
 
-    pub fn prefs(&self) -> &Prefs {
-        &self.prefs
-    }
-
-    /// A TV was found (at each connection): the Auto groups follow it. A save when the
-    /// store's cache of it changed.
-    pub fn sink_detected(&mut self, d: Detected) -> Vec<SettingsCommand> {
-        let mut commands = if self.prefs.sink_detected(d) {
-            vec![SettingsCommand::Save(self.prefs.store_text())]
-        } else {
-            Vec::new()
-        };
-        commands.extend(self.ui_mode_changed());
-        commands
-    }
-
-    /// The UI mode as the settings ask for it now, for the display at start.
-    pub fn ui_mode(&self) -> Option<ModeKey> {
-        self.ui_mode_given
-    }
-
-    /// The display's answer about the UI mode: the settings screen shows it.
-    pub fn ui_mode_applied(&mut self, outcome: UiModeOutcome) {
-        self.prefs.ui_mode_applied(outcome);
-    }
-
-    /// A [`SettingsCommand::UiMode`] when the settings' UI mode differs from the one last
-    /// given.
-    fn ui_mode_changed(&mut self) -> Option<SettingsCommand> {
-        let now = self.prefs.ui_mode();
-        (now != self.ui_mode_given).then(|| {
-            self.ui_mode_given = now;
-            SettingsCommand::UiMode(now)
-        })
-    }
-
-    /// The TV went: the settings show the last detection as such.
-    pub fn sink_lost(&mut self) {
-        self.prefs.sink_lost();
-    }
-
-    /// The settings for a new player (it replaced the stand-in): the current ones.
-    pub fn reconfigure(&mut self) -> Vec<SettingsCommand> {
-        self.configured = self.prefs.settings();
-        vec![SettingsCommand::Configure(Box::new(
-            self.configured.clone(),
-        ))]
-    }
-
-    /// The settings' commands since the last call, in order: the host carries them out before
-    /// the requests that came with them (see [`SettingsCommand`]). Taken after every
-    /// [`App::handle_event`], or a save is lost (in a debug build the next event says so).
-    #[must_use]
-    pub fn take_settings(&mut self) -> Vec<SettingsCommand> {
-        std::mem::take(&mut self.settings_out)
+    /// The settings as the core last sent them.
+    pub fn settings(&self) -> &Snapshot {
+        &self.values
     }
 
     /// The top list's rows: the places, then the settings.
@@ -304,19 +224,14 @@ impl App {
 
     /// An event from the core: keys drive the screens; the TV's Standby pauses playback at
     /// once (ADR-0007; the sleep that follows is the power side's); a listing fills its
-    /// folder; a file whose mode the TV no longer takes stops. Returns what to ask of the
-    /// core, in order.
+    /// folder; a file whose mode the TV no longer takes stops; the settings' changes replace
+    /// the snapshot shown. Returns what to ask of the core, in order.
     pub fn handle_event(
         &mut self,
         event: CoreEvent,
         status: &PlayerStatus,
         now: Duration,
     ) -> Vec<Request> {
-        debug_assert!(
-            self.settings_out.is_empty(),
-            "the settings' commands of the last event weren't taken: {:?}",
-            self.settings_out
-        );
         match event {
             CoreEvent::Input(InputEvent::Key(k)) => self.handle_key(k.key, k.state, status, now),
             CoreEvent::Tv(TvEvent::Standby) => {
@@ -331,12 +246,19 @@ impl App {
                 Vec::new()
             }
             CoreEvent::Display(DisplayEvent::PlayingModeGone) => self.stop_playback(MODE_GONE, now),
+            CoreEvent::Settings(SettingsEvent::Changed { settings, .. }) => {
+                self.values = settings;
+                Vec::new()
+            }
+            // nothing new; a refusal is what the row's note already says (the screen asks
+            // nothing of a row that can't be changed)
+            CoreEvent::Settings(
+                SettingsEvent::Unchanged { .. } | SettingsEvent::Refused { .. },
+            ) => Vec::new(),
             // the TV coming on or its source changing asks nothing of the screens
             CoreEvent::Tv(TvEvent::On | TvEvent::SourceSelected | TvEvent::SourceLost) => {
                 Vec::new()
             }
-            // the settings are the text UI's own until the core holds them (ADR-0011, step 6)
-            CoreEvent::Settings(_) => Vec::new(),
         }
     }
 
@@ -414,23 +336,24 @@ impl App {
 
     // --- the settings ---
 
-    /// The settings page asks nothing of the core yet: its commands wait for the host.
+    /// A key on the settings page: a change it asks for goes to the core, under an id of its
+    /// own; the core's answer comes as an event.
     fn settings_key(&mut self, key: Key) -> Vec<Request> {
+        let id = SettingsId(self.last_settings + 1);
         let outcome = self
             .settings
-            .key(key, &mut self.prefs, Catalogue::builtin());
+            .key(key, &self.values, Catalogue::builtin(), id);
         if outcome.leave {
             self.screen = Screen::Files;
             self.settings = Nav::new();
         }
-        if outcome.save {
-            let text = self.prefs.store_text();
-            self.settings_out.push(SettingsCommand::Save(text));
+        match outcome.request {
+            Some(r) => {
+                self.last_settings = id.0;
+                vec![r.into()]
+            }
+            None => Vec::new(),
         }
-        if let Some(c) = self.ui_mode_changed() {
-            self.settings_out.push(c);
-        }
-        Vec::new()
     }
 
     fn move_focus(&mut self, by: isize) {
@@ -563,12 +486,7 @@ impl App {
         self.overlay_focus = 2;
         self.last_key = now;
         self.sampled = None;
-        let settings = self.prefs.settings();
-        if settings != self.configured {
-            self.configured = settings.clone();
-            self.settings_out
-                .push(SettingsCommand::Configure(Box::new(settings)));
-        }
+        // the core gives the player the settings before it opens the file
         vec![
             PlaybackRequest::Open { path }.into(),
             PlaybackRequest::Play.into(),
@@ -875,6 +793,7 @@ mod tests {
     use std::ffi::OsStr;
     use tern_api::browse::{ListErrorKind, Place};
     use tern_api::fake::FakeCore;
+    use tern_api::settings::{AutoGroup, SettingsRequest, Value};
     use tern_core::status::PlayerControl;
 
     const DIR: EntryKind = EntryKind::Folder;
@@ -929,36 +848,39 @@ mod tests {
         core: FakeCore,
         player: FakePlayer,
         now: Duration,
-        /// The settings' commands the model gave, in order (a file's settings also went to
-        /// the player).
-        settings: Vec<SettingsCommand>,
+        /// The settings requests the model made, in order.
+        asked: Vec<SettingsRequest>,
     }
 
     impl Rig {
         fn new() -> Rig {
+            let core = FakeCore::new();
             Rig {
-                app: App::new(FakeCore::roots()),
-                core: FakeCore::new(),
+                app: App::new(FakeCore::roots(), core.settings()),
+                core,
                 player: FakePlayer::new(),
                 now: Duration::from_secs(100),
-                settings: Vec::new(),
+                asked: Vec::new(),
             }
         }
 
-        /// An event to the model; as the host does, its settings' commands are carried out
-        /// first, then its requests.
+        /// An event to the model; as the host does, its requests are carried out in order,
+        /// and the core's answers given to it (a setting's change, at once).
         fn event(&mut self, event: CoreEvent) -> Vec<Request> {
             let status = self.player.status();
             let requests = self.app.handle_event(event, &status, self.now);
-            for c in self.app.take_settings() {
-                if let SettingsCommand::Configure(s) = &c {
-                    self.player.configure(s);
-                }
-                self.settings.push(c);
-            }
             for r in &requests {
+                if let Request::Settings(s) = r {
+                    self.asked.push(s.clone());
+                }
                 self.player.request(r);
                 self.core.send(r.clone());
+            }
+            for answer in self.core.take_ready() {
+                let asked = self
+                    .app
+                    .handle_event(answer, &self.player.status(), self.now);
+                assert!(asked.is_empty(), "an answer asks nothing: {asked:?}");
             }
             self.app.update(&self.player.status(), self.now);
             requests
@@ -1002,8 +924,8 @@ mod tests {
             assert!(asked.is_empty(), "a listing asks nothing: {asked:?}");
         }
 
-        fn take_settings(&mut self) -> Vec<SettingsCommand> {
-            std::mem::take(&mut self.settings)
+        fn take_asked(&mut self) -> Vec<SettingsRequest> {
+            std::mem::take(&mut self.asked)
         }
 
         fn status(&self) -> PlayerStatus {
@@ -1073,7 +995,7 @@ mod tests {
         }
         assert_eq!(rig.key(Key::Select), Vec::new());
         assert_eq!(rig.app.screen(), Screen::Settings);
-        // into System › Audio, the Auto switch off: a save, and the next file gets them
+        // into System › Audio, the Auto switch off: one request, under a new id
         rig.key(Key::Down);
         rig.key(Key::Down);
         rig.key(Key::Down);
@@ -1081,18 +1003,40 @@ mod tests {
         rig.key(Key::Select);
         rig.key(Key::Down); // Audio
         rig.key(Key::Select);
-        assert!(rig.take_settings().is_empty());
-        // the settings ask nothing of the core: their commands go to the host apart
-        assert!(rig.key(Key::Select).is_empty()); // Auto off
-        let saved = rig.take_settings();
+        assert!(rig.take_asked().is_empty(), "moving asks nothing");
+        let off = rig.key(Key::Select); // Auto off
         assert!(
-            matches!(saved.as_slice(), [SettingsCommand::Save(t)] if t.contains("audio.auto=off"))
+            matches!(
+                off.as_slice(),
+                [Request::Settings(SettingsRequest::Auto {
+                    group: AutoGroup::Audio,
+                    on: false,
+                    ..
+                })]
+            ),
+            "{off:?}"
         );
+        // the core's answer is what the page shows
+        assert!(!rig.app.settings().auto(AutoGroup::Audio));
         rig.key(Key::Down); // Passthrough
-        assert!(rig.key(Key::Select).is_empty()); // off
-        let saved = rig.take_settings();
+        rig.key(Key::Select); // off
+        let asked = rig.take_asked();
         assert!(
-            matches!(saved.as_slice(), [SettingsCommand::Save(t)] if t.contains("audio.passthrough=off"))
+            matches!(
+                asked.as_slice(),
+                [
+                    SettingsRequest::Auto { id: first, .. },
+                    SettingsRequest::Set { id: second, key, value: Value::Switch(false) }
+                ] if key.as_str() == "audio.passthrough" && first.0 < second.0
+            ),
+            "{asked:?}"
+        );
+        assert_eq!(
+            rig.app
+                .settings()
+                .get("audio.passthrough")
+                .map(|s| &s.value),
+            Some(&Value::Switch(false))
         );
         rig.key(Key::Back);
         rig.key(Key::Back);
@@ -1100,92 +1044,14 @@ mod tests {
         rig.key(Key::Back);
         assert_eq!(rig.app.screen(), Screen::Files);
         assert_eq!(rig.focus(), 3, "on Settings again");
-        // a file: the new settings go to the player before it opens
+        // a file: the UI only opens it (the core gives the player its settings first)
         rig.key(Key::Up);
         rig.key(Key::Up);
         rig.key(Key::Select);
         rig.answer(&[("clip.mkv", VIDEO)]);
         let requests = rig.key(Key::Select);
-        let settings = rig.take_settings();
-        assert!(
-            matches!(settings.as_slice(), [SettingsCommand::Configure(s)] if s.passthrough.is_empty()),
-            "{settings:?}"
-        );
         assert_eq!(requests, vec![open("/storage/videos/clip.mkv"), play()]);
-        assert!(
-            rig.player
-                .configured()
-                .is_some_and(|s| s.passthrough.is_empty())
-        );
-        // the same settings for the next file: not given again
-        rig.key(Key::Stop);
-        assert_eq!(rig.app.screen(), Screen::Files);
-        let again = rig.key(Key::Select);
-        assert!(
-            matches!(
-                again.as_slice(),
-                [
-                    Request::Playback(PlaybackRequest::Open { .. }),
-                    Request::Playback(PlaybackRequest::Play)
-                ]
-            ),
-            "{again:?}"
-        );
-        assert!(rig.take_settings().is_empty());
-    }
-
-    /// The UI mode goes to the display when the settings' choice changes, and only then.
-    #[test]
-    fn the_ui_mode_is_given_when_the_choice_changes() {
-        use tern_core::mode::{ModeKey, UiModeOutcome};
-        let mut rig = Rig::new();
-        assert_eq!(rig.app.ui_mode(), None);
-        assert!(
-            rig.app
-                .sink_detected(crate::samples::sample_tv())
-                .iter()
-                .all(|c| !matches!(c, SettingsCommand::UiMode(_))),
-            "Auto: no wish"
-        );
-        for _ in 0..3 {
-            rig.key(Key::Down);
-        }
-        rig.key(Key::Select); // Settings
-        for _ in 0..4 {
-            rig.key(Key::Down); // System
-        }
-        rig.key(Key::Select);
-        rig.key(Key::Select); // Display
-        let uhd = ModeKey::parse("3840x2160@60").expect("a key");
-        rig.key(Key::Select); // the Video group's Auto off
-        let off = rig.take_settings();
-        assert!(
-            matches!(off.as_slice(), [SettingsCommand::Save(_), SettingsCommand::UiMode(Some(k))] if *k == uhd),
-            "{off:?}"
-        );
-        rig.key(Key::Down); // Resolution
-        let hd = ModeKey::parse("1920x1080@60").expect("a key");
-        rig.key(Key::Right);
-        let step = rig.take_settings();
-        assert!(
-            matches!(step.as_slice(), [SettingsCommand::Save(_), SettingsCommand::UiMode(Some(k))] if *k == hd),
-            "{step:?}"
-        );
-        // the display's refusal changes nothing to give
-        rig.app.ui_mode_applied(UiModeOutcome::Refused {
-            wanted: hd,
-            kept: Some(uhd),
-        });
-        assert!(rig.key(Key::Down).is_empty());
-        assert!(rig.take_settings().is_empty());
-        // the same TV again: nothing new
-        assert!(
-            rig.app
-                .sink_detected(crate::samples::sample_tv())
-                .iter()
-                .all(|c| !matches!(c, SettingsCommand::UiMode(_)))
-        );
-        assert_eq!(rig.app.ui_mode(), Some(hd));
+        assert!(rig.take_asked().is_empty());
     }
 
     #[test]
@@ -1520,7 +1386,7 @@ mod tests {
 
     #[test]
     fn an_old_end_is_not_taken_for_the_new_file() {
-        let mut app = App::new(FakeCore::roots());
+        let mut app = App::new(FakeCore::roots(), FakeCore::new().settings());
         let dir = PathBuf::from("/storage/videos");
         app.levels.push(Level {
             entries: vec![Entry::new(&dir, OsStr::new("a.mkv"), VIDEO)],
