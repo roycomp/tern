@@ -726,3 +726,48 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   `docs/logs/2026-12-12-gaps-b-software-video.md` ("On the Pi after the update to
   b49bf8f"), `docs/logs/2026-12-12-make-image-b49bf8f.log`.
 - **Commits:** "docs: image b49bf8f on the Pi".
+
+## 2026-12-13 — Playback gaps, step C1: subtitles from picture formats
+
+- **Subtitle streams (media-dev):** listed with their language, title and flags; a pure
+  choice in `tern-core` (`choose_subtitle`) by a mode with three values: off, forced only
+  (the default: a forced track, or a track's forced cues, in the audio's language), on
+  (the preferred subtitle language, else the audio's). No language is built in.
+- **Decoding:** PGS, VobSub, DVB and XSUB, on the demux thread; a cue with no end lasts
+  until the next or a clear event; palettes become premultiplied ARGB.
+- **The plane:** a third plane between video and UI (zpos video 0, subtitles 1, UI 2),
+  holding only the cue's bounding box, scaled from the subtitle's own canvas to the mode
+  and the video's rectangle, and changed in the same commit as the frame whose time
+  enters or leaves the cue. Cleared on seek, stop and end of file. The Pi 5 has 16
+  overlay planes, so there is no fallback into the UI plane. A picture the kernel
+  refuses (it won't shrink by 32 times or more) is left out and the frame shown without
+  it; a picture over 3840x2160, or past a 64 MB budget of queued pictures, is dropped.
+- **HDR:** on HDR10 and HLG outputs the colours are mapped so white sits at 203 cd/m²
+  (PQ) or 75 % (HLG); SDR passes unchanged.
+- **Controls (temporary UI):** the remote's Sub Picture key, a keyboard's subtitle key,
+  `T` and Yellow cycle off, forced only and each track; the overlay shows the track and
+  mode. The keys for audio tracks are mapped but switching audio during playback is not
+  written yet.
+- **Text formats** (SRT, ASS, WebVTT, mov_text) reach a seam (`TextRenderer`) with a stub
+  that shows nothing: the renderer is the next sub-step.
+- **libass for that step (os-dev):** libass, freetype, fontconfig and harfbuzz (with
+  cairo and pixman, which only harfbuzz's unused extras need) are dependencies of
+  `tern-shell` through LibreELEC's recipes, unchanged; nothing links them yet. 9.4 MB
+  unpacked, about 3.2 MB in the compressed image. The font is Liberation Sans, already in
+  the image (Latin, Greek, Cyrillic, Hebrew). libass can be given the font file directly,
+  which skips fontconfig's scan at start.
+- **Decided by Claude:** libass for text (the user was offered a minimal own renderer and
+  hasn't objected); harfbuzz's unused extras stay, since removing them needs a patch to
+  LibreELEC's recipe; a track switch will seek to the current position so the new track
+  shows at once (next sub-step); Yellow and Green stay as cycle keys in the temporary UI.
+- **Checks:** fmt, clippy for host and target, 446 tests, the release build; the package
+  test (296) and pkgcheck.
+- **To check on the Pi:** placement and scaling in a real mode, cue timing, forced flags
+  on real discs, white on HDR10 and HLG, whether the TV sends Sub Picture.
+- **Logs:** `docs/logs/2026-12-12-gaps-c-subtitles.md`,
+  `docs/logs/2026-12-12-gaps-c-libass-packages.md`,
+  `docs/logs/2026-12-13-review-gaps-c1.md`.
+- **Commits:** "tern-shell: show picture subtitles on a plane of their own",
+  "tern-shell: add libass and its libraries to the image", "docs: playback gaps, step
+  C1".
+

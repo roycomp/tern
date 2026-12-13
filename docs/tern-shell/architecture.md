@@ -11,7 +11,7 @@ A Cargo workspace in `packages/tern/tern-shell/` (exact path and build route:
 | Crate | Owner | Holds | C libraries |
 |---|---|---|---|
 | `tern-core` | shared, by module | plain data and pure logic, tested on the build machine | none |
-| `tern-display` | `media-dev` | the DRM device, planes, modes, HDR properties, the one atomic-commit path | libdrm |
+| `tern-display` | `media-dev` | the DRM device, planes (video, subtitles, UI), modes, HDR properties, the one atomic-commit path | libdrm |
 | `tern-media` | `media-dev` | demuxing, HEVC decoding, audio passthrough and decoding, the player and its clock | FFmpeg, alsa-lib |
 | `tern-input` | `shell-dev` | USB keyboards (evdev) and the TV remote (kernel CEC on HDMI0) | none (ioctls) |
 | `tern-ui` | `shell-dev` | the UI: screens, focus, drawing into a pixel buffer | none |
@@ -20,6 +20,7 @@ A Cargo workspace in `packages/tern/tern-shell/` (exact path and build route:
 `tern-core` modules: `mode` (choosing a display mode for a frame rate and picture size),
 `hdr` (metadata blobs), `sync` (frame scheduling against a clock trait), `iec61937` (framing
 checks, ELD parsing), `audio` (the audio stream's choice), `pcm` (decoded audio's layout),
+`subtitle` (the subtitle choice, cues, pictures, placement, HDR colours, the text seam),
 `language` (ISO 639 codes),
 `chapters` (chapter steps), `tag` (a file's text, bounded and cleaned), `status` (below) are
 `media-dev`'s; `key` and `event` (below), `prefs` and `store` ("Settings" below) are
@@ -41,6 +42,8 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   next chapter's start; the current one's, or the previous one's in the first 5 s of a
   chapter; ±60 s in a file with fewer than two chapters), `stop`, `status()`. No call blocks
   the caller.
+  `cycle_subtitles` (off, forced only, each subtitle stream) and `cycle_audio` (not done
+  yet: logged) answer the subtitle and audio keys.
   Events (`Started`, `Ended`, `Failed(reason)`, `ModeChanged`) come over the `mpsc` channel
   given at start (not a pollable fd: the normal mode forwards them into its wake-up pipe on
   a small thread). The `Display` is shared (`Arc`): the player drives the commits while a
@@ -54,9 +57,11 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   driver tells); the audio (codec, passthrough or decoded, rate and channels on the wire, HBR,
   Atmos flagged where the stream says so, the stream's language tag, a downmix such as "5.1 to
   2.0", a note on why it isn't passed through; the overlay: "decoded, PCM 48 kHz 2 ch, downmix
-  5.1 to 2.0 (<note>)"); counters (frames shown, dropped and of those in jumps and those a
-  software decoder delivered too late, `dropped_decoding`, repeated, late, corrupt; audio
-  underruns); the A/V offset at the last shown frame; the file's chapters (start on the
+  5.1 to 2.0 (<note>)"); `subtitles` ("Off", "Forced only: #3 eng PGS", "Forced only: none", "#4
+  eng SRT"; empty for a file without subtitle streams, and the overlay then has no Subtitles
+  row) and `audio_tracks` (the count); counters (frames shown, dropped and of those in jumps and
+  those a software decoder delivered too late, `dropped_decoding`, repeated, late, corrupt;
+  audio underruns); the A/V offset at the last shown frame; the file's chapters (start on the
   position's timeline, title), in order, at most 999, a shared `Arc<[Chapter]>` so a status read
   copies no list (`tern_core::chapters::label` gives "Chapter 3/12 · Title" for a position).
 - **UI surface** (`tern-display`): `Display::ui_surface()` gives the UI a buffer to draw
@@ -66,7 +71,8 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   sRGB UI on a PQ output glares; reference white 203 cd/m²).
 - **Input** (`tern-input`): one stream of `tern_core::event::Event`: `Key { key, state }`
   with `tern_core::key::Key` (up, down, left, right, select, back, play, pause, play/pause,
-  stop, fast forward, rewind, and what the remote sends beyond that) and state (pressed,
+  stop, fast forward, rewind, subtitle, audio, and what the remote sends beyond that) and
+  state (pressed,
   repeated, released); from CEC also `TvStandby`, `TvOn`, `SourceSelected`, `SourceLost`.
   A pollable fd, so the main loop waits on input and player events together.
 
@@ -206,8 +212,78 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   skipped, the levers reached, copy time and pool, and the CPU's temperature. Not yet: decoding
   straight into scanout buffers (`get_buffer2`, no copy), left for a later step until the copy
   is measured on the Pi.
+- Subtitles (`tern_core::subtitle`, `tern-media` `subs`, `tern-display`'s subtitle plane):
+  - Streams: every subtitle stream is listed beside the audio (codec, language, title,
+    default, forced, hearing-impaired) and logged. The choice (`choose_subtitle`) by the mode
+    (`TERN_SUBTITLES` / the settings' "Subtitles": `off`, `forced` (default), `on`) and the
+    preferred subtitle languages (`TERN_SUB_LANG`, none by default): forced only takes a
+    stream flagged forced in the chosen audio's language (any language when the audio has
+    none), else a PGS or VobSub stream in that language with only its pictures marked forced
+    (`AV_SUBTITLE_FLAG_FORCED`; filtered by Tern, not by the decoders' `forced_subs_only`);
+    on takes the earliest wanted language that has a stream, else the audio's: not forced
+    tracks, not SDH, pictures before text while no text renderer exists, the default flag,
+    the lowest index. The subtitle key steps off → forced only → each decodable stream → off
+    (`subtitle::cycle`); a new track shows from the demuxer's read position on (up to its 96
+    packets, about 4 s, after the frame on screen: cues read ahead of the switch aren't
+    decoded), no seek.
+  - Decoding (`subs::Stage`, on the demux thread): FFmpeg's decoder with `pkt_timebase` the
+    stream's (`ff::SubDecoder`, `avcodec_decode_subtitle2`): shown from `pts + start` to
+    `pts + end`; PGS's end (`UINT32_MAX`) or none known lasts until the next event, an event
+    without pictures (or with none forced in forced-only) clears. Bitmaps (PGS, VobSub, DVB,
+    XSUB; the decoders in the image) are expanded through their palettes, mapped
+    (`ColourMap`) and premultiplied into one ARGB picture of their bounding box on the
+    decoder's canvas (PGS's presentation size; 720×576 when a DVB or VobSub decoder gives
+    none, 720×480 for VobSub over 480-line video), the canvas at most 4096 a side, the
+    picture at most 3840×2160 (a larger one isn't made: its cue clears the screen, logged
+    once); text decoders give ASS events (below). An event with no time at all is skipped.
+    Packets read before the file's output is set wait (32 at most) so their colours fit that
+    output; the player waits up to 500 ms for them before the presenter starts. Each picture
+    goes into a dumb buffer of its own (`Display::subtitle_buffer`, on the demux thread,
+    made through a `DumbMaker` on the display's open file, without the display's lock) and
+    into the cue list (`subs::Cues`: 64 cues and 64 MB of pictures at most, sorted by
+    start; one with the same start replaces; a picture past the budget isn't made, its cue
+    clears, logged once: the buffers are CMA, which the video decoder's frames share). A
+    picture event ends the pictures before it (PGS, DVB and VobSub events are the screen's
+    whole subtitles); text events overlap, each to its own end. A seek or a change of track
+    empties the list (cues before the target are not read again: the next one shows); a
+    change of track is taken while the demux thread waits for queue room too (paused).
+  - Showing: the presenter, before each frame's commit, looks the list up at the frame's pts
+    (`Cues::for_frame`: the latest-starting cue whose span holds it) and, when the cue
+    differs, hands the picture (or none) to `Display::show_subtitle`, which goes out in that
+    same commit. So subtitles follow the video clock, `TERN_AUDIO_OFFSET_MS` included. Pause
+    keeps the picture; stop, end of file and a failure take the plane off (`restore_ui`,
+    `clear_video`).
+  - The plane (`tern-display`): a third plane, an overlay taking ARGB8888 LINEAR, between the
+    video and the UI, zpos given explicitly: video 0 (primary; 1 as an overlay), subtitles 1
+    (2), UI 2 (3); "Pre-multiplied", alpha 0xffff. Its buffer is the picture's bounding box,
+    `SRC` the whole buffer, `CRTC` the picture placed by `subtitle::place` for the mode and
+    the video on screen: a canvas of the video's own aspect (or 720×576/480) onto the
+    letterboxed video rectangle, any other (a 1920×1080 PGS over a 1920×800 encode) fitted
+    into the screen keeping its aspect. The plane scales: vc4 scales up by any factor, down
+    by less than 32 (its TPZ ratio field, vc4_plane.c), and `place` gives no destination
+    past that (the cue doesn't show). A picture the kernel refuses all the same (a scaler
+    memory it lacks) is left out: the plane goes off and the frame's commit (or the
+    refresh, the paused picture's own commit, the modeset's test) is made again at once
+    without it, logged once a file, so a subtitle never costs a frame or the mode. A modeset
+    places the picture again for the new mode in its own commit. A picture stays referenced
+    until the flip that replaced it. The Pi 5 has 16 overlays per
+    CRTC (vc4_plane.c), so the plane is always there; with no third plane subtitles are off
+    (logged once at open), not drawn into the UI plane.
+  - HDR (`ColourMap`): on a PQ or HLG output, an SDR palette is mapped so its white is the
+    BT.2408 graphics white (203 cd/m²: PQ code 148/255; HLG 75 %, 191/255), BT.709 primaries
+    carried into BT.2020; a 3840×2160 PGS canvas over PQ video is taken as PQ (FFmpeg's
+    BT.709 YCbCr matrix undone, BT.2020's applied), capped at 203 cd/m², and on SDR output
+    brought down to sRGB. SDR palettes on SDR output pass unchanged.
+  - The text seam (`subtitle::TextRenderer`): events (`TextEvent`: start, end, the ASS
+    Dialogue fields after the timing) and the stream's ASS header in; premultiplied sRGB
+    boxes in screen pixels out (`Canvas::Screen`), merged into one picture and mapped for
+    HDR output by the player. Until the renderer exists, `subs::NoTextRenderer` draws
+    nothing and logs once "text subtitles need the renderer", and the forced-only choice
+    takes a picture track's forced pictures before a forced text track.
+  - Not yet: external subtitle files (`.srt`, `.ass`, `.sup`, `.idx/.sub`), character sets,
+    the text renderer, EIA-608 captions (decoded as text: they wait for the renderer).
 - `tern-display`: `device` (the `Device` trait, topology and frame types), `display` (the
-  `Display`: one commit path for both planes, modesets, the decoder buffers' framebuffers
+  `Display`: one commit path for the three planes, modesets, the decoder buffers' framebuffers
   (`ImportedFrames`, one per dma-buf, keyed by inode), the UI surface; every request with an
   event carries a tag, so a late event of a request given up on completes nothing), `formats`
   (fourccs, SAND modifiers, `IN_FORMATS`, the software frames' buffer layouts), `scanout` (the
@@ -216,10 +292,15 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   `ddc` (whether a sink's EDID answers on the connector's DDC bus: its header read at 0x50
   through `/dev/i2c-N`, found from sysfs `card1-HDMI-A-1/ddc`, opened read-only), `fake` (a Pi
   5-shaped fake device whose clock jumps from event to event, or follows the system clock for
-  tests with audio; it can refuse commits with `EBUSY` or `EINVAL`; its `sink` is what a probe
-  of the connector finds, for hot-plug tests; `no_ddc` takes the DDC bus away); binding modules
-  `sys` (poll, mmap, fstat, clock, the uevent socket, the i2c-dev read, DMA heap allocation and
-  dma-buf cache sync) and `drm` (libdrm, Pi only), checked by `csrc/drm_layout.c`.
+  tests with audio; it can refuse commits with `EBUSY` or `EINVAL`; two overlays (UI, subtitles;
+  `remove_plane` takes one away), and a plane refused as the kernel would: a source outside its
+  dumb buffer (`ENOSPC`), an empty destination, a zpos out of range or a source shrunk 32
+  times or more (`EINVAL`; vc4 scales up by any factor); `refuse_plane` refuses any picture
+  on one plane (a test of the fallback); its `sink` is
+  what a probe of the connector finds, for hot-plug tests; `no_ddc` takes the DDC bus away);
+  binding modules `sys` (poll, mmap, fstat, clock, the uevent socket, the i2c-dev read, DMA heap
+  allocation and dma-buf cache sync) and `drm` (libdrm, Pi only), checked by
+  `csrc/drm_layout.c`.
 - Following the TV (`Display::hotplug`): the display reads the connector once at open; a
   hot-plug event for it (`HOTPLUG=1`, `CONNECTOR=<id>` or none) makes it probe the connector
   again (`ConnectorProbe`, a `drmModeGetConnector` on the master's descriptor, which runs the
@@ -245,7 +326,8 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   lines when it finds the TV; none per look. The player reads the mode list and UI mode in one call
   (`mode_list`). The UI mode with a TV's preferred 2160p60 stays that mode
   (docs/considerations.md).
-- `tern-media`: `backend` (traits: `Demuxer`, `VideoDecoder`, `AudioSink`, `Backend`),
+- `tern-media`: `backend` (traits: `Demuxer`, `VideoDecoder`, `AudioSink`,
+  `SubtitleDecoder`, `Backend`), `subs` (subtitles: above),
   `player` (the threads below), `choose` (the HDR decision), `soft` (software video's
   logic: pixel format to plane format, the copy, colour, field rate, the catch-up governor,
   decode times), `fflog` (FFmpeg's log lines
@@ -256,7 +338,8 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   (bounded queue with timeouts), `fake` (a backend without devices: numbered frames, HEVC
   in hardware or any codec in software into a `scanout` pool, a decode cost per frame, the
   catch-up levers, interlaced frames deinterlaced two for one, HEVC the hardware refuses,
-  damaged packets on demand, and optionally an audio stream with gaps or late
+  damaged packets on demand, subtitle streams of timed cues (pictures through tern-core's
+  palette path, clears, text events), and optionally an audio stream with gaps or late
   packets, passed through or decoded (a channel map to read back, an ELD), played by a sink
   into a virtual PCM that runs dry like ALSA's), `hw` (the Pi's
   backend); binding modules `ff` (FFmpeg) and `alsa` (alsa-lib), Pi only.
@@ -305,6 +388,11 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   (`EPOLLPRI`) and the journal shows ("logical address 4 (Playback 1) claimed at
   1.0.0.0"). The claim stays on the adapter after the program ends (`tern-sleep`'s wake
   reads it, and waits for it); a keyboard's grab ends with its descriptor.
+  The subtitle key is the remote's subtitle key (CEC "Sub Picture" 0x51; evdev
+  `KEY_SUBTITLE`) or `T`; the audio key the evdev `KEY_LANGUAGE` or `A` (CEC has no audio-track
+  command). During playback yellow also steps the subtitles and green the audio tracks
+  (`tern_ui::App`), for TVs that don't pass Sub Picture over CEC; the overlay opens to show
+  the Subtitles row.
 - `tern-ui`: the barebones UI, drawn by the CPU, depending only on `tern-core`. Model
   (`App`: the pages Files and Playback, focus, keys to `Command`s for the player and the
   lister), view (`View`: a frame's content, compared to redraw only on change; the overlay
@@ -380,10 +468,10 @@ takes over in SDR.
 | Thread | Does | Waits on |
 |---|---|---|
 | `player` | commands, open (first frame, modeset, settle), seek, pause, end | commands (50 ms steps) |
-| `demux` | `av_read_frame`, routes packets (drops the audio's when no sink reads them), seeks | room in the packet queues (96 video, 4096 audio; 512 in tests) |
+| `demux` | `av_read_frame`, routes packets (drops the audio's when no sink reads them), seeks; decodes the subtitle stream's packets and makes their buffers | room in the packet queues (96 video, 4096 audio; 512 in tests) |
 | `decode` | HEVC to DRM PRIME frames, or software decoding into scanout buffers (with bwdif, and dropping late frames); reopens the HEVC decoder (or flushes) on a seek, flushes a software one | packets; room in the frame queue (`TERN_FRAME_QUEUE`); a free scanout buffer (2 s) |
 | `audio` | `spdif` muxer (or the decoder and libswresample) to ALSA, the clock from `snd_pcm_status` | the PCM (`snd_pcm_wait`, at most a period) |
-| `present` | one non-blocking commit per refresh, the frame the clock asks for | DRM flip and vblank events |
+| `present` | one non-blocking commit per refresh, the frame the clock asks for, with the subtitle picture for its pts | DRM flip and vblank events |
 
 Every queue item carries a generation; a seek starts a new one and each thread drops older
 items. While a seek primes, the audio thread drops the packets before the target, so the
@@ -463,7 +551,10 @@ turning it on removes them (the next off copies afresh). The last detection is c
 store (`cache.*` keys); with no TV, the page shows it marked "last detected from <TV> · no TV
 now". Not in a group but used: Delay after change of refresh rate (`TERN_SETTLE_MS`), Audio
 offset (`TERN_AUDIO_OFFSET_MS`), Preferred audio language (`TERN_AUDIO_LANG`; one of 36
-languages or Any, a list from the image's file shown as is), CEC device type
+languages or Any, a list from the image's file shown as is), Subtitles (`player.subtitles`:
+Off, Forced only, On; `TERN_SUBTITLES`) and Preferred subtitle language
+(`player.subtitle_language`, the same 36 or "None (the audio's)"; `TERN_SUB_LANG`), both
+under Player › Language where Kodi had its subtitle language, CEC device type
 (`TERN_CEC_DEVICE_TYPE`, used at the next start).
 
 When they apply: the player's settings at the next file. `PlayerControl::configure`
@@ -488,13 +579,12 @@ changed, or when a change applies.
 
 ## Settings for the Pi tests
 
-Read once at start from the environment (`tern_core::settings`); bad values are logged and
-the default kept. `tern-shell --probe` and `--play` log them all. A variable set here fixes
-the matching setting of the Settings page (above): `TERN_MODE_SWITCH`,
-`TERN_MATCH_RESOLUTION`, `TERN_SETTLE_MS`, `TERN_HDR` (both HDR10 and HLG),
-`TERN_PASSTHROUGH` (passthrough and the five formats), `TERN_AUDIO_OFFSET_MS`,
-`TERN_AUDIO_LANG`, `TERN_CEC_DEVICE_TYPE`; the others are test knobs with no place on the
-page.
+Read once at start from the environment (`tern_core::settings`); bad values are logged and the
+default kept. `tern-shell --probe` and `--play` log them all. A variable set here fixes the
+matching setting of the Settings page (above): `TERN_MODE_SWITCH`, `TERN_MATCH_RESOLUTION`,
+`TERN_SETTLE_MS`, `TERN_HDR` (both HDR10 and HLG), `TERN_PASSTHROUGH` (passthrough and the five
+formats), `TERN_AUDIO_OFFSET_MS`, `TERN_AUDIO_LANG`, `TERN_SUBTITLES`, `TERN_SUB_LANG`,
+`TERN_CEC_DEVICE_TYPE`; the others are test knobs with no place on the page.
 
 | Variable | Default | What it changes |
 |---|---|---|
@@ -528,6 +618,8 @@ page.
 | `TERN_AUDIO_BUFFER_MS` / `TERN_AUDIO_PERIODS` | `160` / `4` | the PCM buffer |
 | `TERN_PASSTHROUGH` | `ac3,eac3,truehd` | codecs passed through (`dts`, `dtshd` also known); others decoded to PCM |
 | `TERN_AUDIO_LANG` | `any` | audio languages wanted, earliest first, comma-separated: ISO 639-2 (`ger` or `deu`) or 639-1 (`de`), any case; empty or `any`: no preference (the best format wins). The program assumes no language; a build presets one with the build option of the same name, as the image's default `player.audio_language` (docs/workflows/build.md, "Personal images"), which the Settings page changes; set here (a box's own `tern-shell.conf`), it fixes the setting |
+| `TERN_SUBTITLES` | `forced` | `off`; `forced`: only forced subtitles in the audio's language (a forced track, else a PGS or VobSub track's forced pictures); `on`: a full track in the earliest `TERN_SUB_LANG` language that has one, else the audio's |
+| `TERN_SUB_LANG` | `any` | subtitle languages wanted with `on`, as `TERN_AUDIO_LANG`; empty or `any`: the audio's language |
 | `TERN_ELD_CHECK` | `1` | `0` sends a codec the ELD doesn't list (decoded audio follows the ELD regardless) |
 | `TERN_AUDIO_DRC` | `0` | `1` lets decoded AC-3 and E-AC-3 compress their dynamic range (FFmpeg's default, `drc_scale` 1); `0` opens them with `drc_scale` 0, the track as mastered |
 | `TERN_AUDIO_PAUSE` | `auto` | `drop` always drops on pause instead of `snd_pcm_pause` |

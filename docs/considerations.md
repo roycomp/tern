@@ -87,6 +87,13 @@ test" became milestone 0.
   every decoder is to discard packets up to the next key frame when far behind and the levers
   change nothing. The untagged-colour defaults changed for the hardware path too: 10-bit UHD
   without tags is now BT.2020 (was BT.709); tagged streams are unchanged.
+- **Subtitles, open after step C1 (2026-12-13):** libass (with FreeType, fontconfig,
+  HarfBuzz, cairo and pixman) for text subtitles is Claude's choice, the user's to
+  reverse for a small renderer of Tern's own; the renderer and external subtitle files
+  are not written; switching the audio track during playback is
+  not written; fonts cover Latin, Greek, Cyrillic and Hebrew only (no Arabic, CJK, Thai,
+  Indic); harfbuzz's unused extras (about 2 MB compressed) could be left out with a patch
+  to LibreELEC's recipe; a subtitle brightness setting for HDR is a possible later row.
 - **Seen in the second playback (2026-12-12), not changed:** about 13 "not packed" lines
   per start, seek or resume (harmless, noisy); one frame dropped about 0.65 s into every
   start; the output format during playback (`output_bpc`, RGB or YCbCr) and a periodic A/V
