@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The display: what it did that a UI has to answer.
-
-/// What the display did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DisplayEvent {
-    /// The TV changed (a new EDID after a hot-plug) and no longer takes the mode the playing
-    /// file is shown in: the file can't stay. The screen goes back to the new TV's UI mode
-    /// once the file stops.
-    PlayingModeGone,
-}
+//! The display: its modes, as the settings name them, and what became of the UI's. (A file
+//! whose mode the TV no longer takes is stopped by the core: its session's end says so,
+//! `playback::End::ModeGone`.)
 
 /// A display mode: its size and exact refresh rate. The settings write it as `3840x2160` (its
 /// size) and `23.976` (its rate, three decimals), together `3840x2160@23.976`.

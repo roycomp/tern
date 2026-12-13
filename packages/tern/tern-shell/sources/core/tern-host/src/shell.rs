@@ -13,8 +13,7 @@
 //!   screen thread (the display is open, the player made, the TV found at a connection),
 //!   the player's events (a small forwarding thread, as the player reports on an mpsc
 //!   channel), a listing that is done;
-//! - the deadline: the overlay's timeout and its once-a-second clock, a listing's deadline,
-//!   and a look at the player's state every 50 ms for a second after each command.
+//! - the deadline: the overlay's timeout and its once-a-second clock, a listing's deadline.
 //!
 //! Each pass ([`Shell::turn`]) takes what is there, gives it to the front end, the text UI
 //! (`tern_text_ui::App`), as the API's events (`tern_api::CoreEvent`, turned from the core's
@@ -23,8 +22,11 @@
 //! thread of its own), the settings' keeper its changes (`settings`: the store's new text then
 //! goes to the saver, a thread of its own, and the UI mode to the screen thread). The settings
 //! are the core's: the loop gives the player a file's settings before its open, follows the
-//! TV's detection, and tells the UI of every change as the API's events. Then it hands a
-//! changed view to the screen thread. The loop never waits on the display, a share, the SD
+//! TV's detection, and tells the UI of every change as the API's events. Playback is in
+//! sessions the UI opens (`session`): the loop refuses a request for any session but the
+//! current one, turns the player's events into the session's, and applies the core's policies
+//! (the TV's standby pauses a playing file; a file whose mode the TV no longer takes stops).
+//! Then it hands a changed view to the screen thread. The loop never waits on the display, a share, the SD
 //! card or the player, so the TV's CEC messages are answered at once whatever else happens.
 
 use std::os::fd::{AsFd, BorrowedFd};
@@ -36,8 +38,9 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use tern_api::browse::BrowseRequest;
-use tern_api::display::DisplayEvent;
-use tern_api::playback::{ChapterStep as ApiChapterStep, PlaybackRequest};
+use tern_api::playback::{
+    ChapterStep as ApiChapterStep, End, PlaybackEvent, PlaybackRequest, Refusal,
+};
 use tern_api::settings::{SettingsEvent, SettingsRequest};
 use tern_api::{CoreEvent, Request};
 use tern_core::browse::{ListError, NETWORK_SHARE, Root, RootKind};
@@ -46,7 +49,9 @@ use tern_core::event::Event;
 use tern_core::mode::UiModeOutcome;
 use tern_core::prefs::{Detected, Prefs};
 use tern_core::settings::Settings;
-use tern_core::status::{PlayerControl, PlayerEvent, PlayerState, PlayerStatus};
+use tern_core::status::{
+    Dropped, Failure, FailureKind, PlayerControl, PlayerEvent, PlayerState, PlayerStatus,
+};
 use tern_display::{Display, DrmHotplug, Hotplug, HotplugMonitor};
 use tern_input::{Input, monotonic_now, wait_readable};
 use tern_text_ui::app::{App, Screen as Page};
@@ -56,6 +61,7 @@ use crate::api;
 use crate::lister::{ListFn, Lister, Notify};
 use crate::persist::{SaveFn, Saver};
 use crate::screen::{MakePlayer, OnDisplay, OpenDisplay, Screen, ScreenConfig};
+use crate::session::{OnTv, Sessions, TvPolicy};
 use crate::settings::{Keeper, Outcome};
 use crate::signals::SignalFd;
 use crate::wake::{self, WakeReader, Waker};
@@ -64,11 +70,6 @@ macro_rules! log {
     ($($arg:tt)*) => { eprintln!("tern-shell: {}", format!($($arg)*)) };
 }
 
-/// After a command, the loop looks at the player's state this often for [`LOOK_FOR`], so a
-/// pause or a stop shows (and reaches the TV's Deck Status) at once though the player sends
-/// no event for it.
-const LOOK_EVERY: Duration = Duration::from_millis(50);
-const LOOK_FOR: Duration = Duration::from_secs(1);
 /// News waiting for the loop at most (the senders are other threads; they wait if it's full).
 const NOTES: usize = 32;
 
@@ -169,10 +170,42 @@ pub(crate) struct ShellConfig {
     pub(crate) prefs: Prefs,
     /// Where the settings store goes; none: changes last until the program stops.
     pub(crate) save: Option<SaveFn>,
+    /// What a playing file does when the TV goes to standby or to another source.
+    pub(crate) tv: TvPolicy,
+}
+
+/// How often the loop tries again what the core does on the user's or the TV's behalf and
+/// the player's queue couldn't take yet ([`Pending`]).
+const PENDING_RETRY: Duration = Duration::from_millis(50);
+
+/// A pause or stop the player's queue couldn't take yet, which must not be lost: tried again
+/// on the loop until the player takes it or its session ends. The core's own (the TV's
+/// standby, a policy's stop, a mode the TV no longer takes) and a UI's `Stop`; any other
+/// request of a UI's that the queue drops is refused instead. Keyed by the session's open
+/// ([`Sessions::current_open`]), not by the UI's id, which a UI may mint again once the
+/// session has ended; cleared when that session ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pending {
+    /// The TV's standby (by the policy): the session's file pauses. Given up once the file
+    /// doesn't play, the TV is on again, or a UI's play, pause or stop for it was taken.
+    Pause(u64),
+    /// A UI's `Stop` (`End::Stopped`), a TV policy's stop, or a mode the TV no longer takes:
+    /// the file stops and the session ends so, once the player has taken it.
+    Stop(u64, End),
+}
+
+impl Pending {
+    /// The open it is for.
+    fn open(self) -> u64 {
+        match self {
+            Pending::Pause(open) | Pending::Stop(open, _) => open,
+        }
+    }
 }
 
 /// Stands in for the player while there is none: before the display is open, or when the
-/// player couldn't be made. Every file it is given fails with the reason.
+/// player couldn't be made. Every file it is given fails with the reason (its session ends at
+/// once: [`PlayerSlot::stand_in`]).
 struct NoPlayer {
     reason: String,
     status: PlayerStatus,
@@ -206,6 +239,8 @@ struct PlayerSlot {
     player: Box<dyn PlayerControl + Send>,
     base: u64,
     real: bool,
+    /// What a stand-in's failure is (no display yet, or no player).
+    stand_in: FailureKind,
 }
 
 impl PlayerSlot {
@@ -217,6 +252,7 @@ impl PlayerSlot {
             }),
             base: 0,
             real: false,
+            stand_in: FailureKind::NoDisplay,
         }
     }
 
@@ -224,6 +260,11 @@ impl PlayerSlot {
         self.base += self.player.status().opened;
         self.player = player;
         self.real = real;
+    }
+
+    /// The failure a stand-in gives every file; none from the real player.
+    fn stand_in(&self) -> Option<Failure> {
+        (!self.real).then(|| Failure::new(self.stand_in, None, "no player"))
     }
 }
 
@@ -260,6 +301,9 @@ impl PlayerControl for PlayerSlot {
     fn cycle_audio(&mut self) {
         self.player.cycle_audio()
     }
+    fn dropped(&mut self) -> Option<Dropped> {
+        self.player.dropped()
+    }
 }
 
 fn state_name(s: &PlayerState) -> String {
@@ -285,6 +329,21 @@ fn failure(e: &ListError) -> String {
 /// A seek's milliseconds as the player takes them.
 fn seconds(millis: i64) -> f64 {
     millis as f64 / 1000.0
+}
+
+/// Whether a UI's request, once taken, replaces the core's pending standby pause of its
+/// session (the person asked for something about play and pause themselves).
+fn overrides_the_tv(r: &PlaybackRequest) -> bool {
+    match r {
+        PlaybackRequest::Play { .. }
+        | PlaybackRequest::Pause { .. }
+        | PlaybackRequest::Stop { .. } => true,
+        PlaybackRequest::Open { .. }
+        | PlaybackRequest::SeekBy { .. }
+        | PlaybackRequest::Chapter { .. }
+        | PlaybackRequest::CycleSubtitles { .. }
+        | PlaybackRequest::CycleAudio { .. } => false,
+    }
 }
 
 /// A playback request, for the journal.
@@ -329,6 +388,13 @@ pub(crate) struct Shell<S: EventSource> {
     app: App,
     /// The settings, the core's: the UI asks for changes and is told of them.
     settings: Keeper,
+    /// The playback sessions: which is current, which the player's events are about.
+    sessions: Sessions,
+    tv: TvPolicy,
+    /// A pause or stop waiting for room in the player's queue.
+    pending: Option<Pending>,
+    /// The loop's clock at its last pass (the core's end tells the UI with it).
+    last_now: Duration,
     input: Option<S>,
     player: Option<PlayerSlot>,
     lister: Option<Lister>,
@@ -345,7 +411,9 @@ pub(crate) struct Shell<S: EventSource> {
     seen_page: Page,
     /// The player's mode changes heard (each redraws the screen).
     mode_changes: u64,
-    look_until: Option<Duration>,
+    /// The sessions' events told to the front end, in order.
+    #[cfg(test)]
+    told: Vec<PlaybackEvent>,
     stopped: bool,
 }
 
@@ -424,6 +492,10 @@ impl<S: EventSource> Shell<S> {
         Ok(Shell {
             app,
             settings,
+            sessions: Sessions::new(),
+            tv: cfg.tv,
+            pending: None,
+            last_now: Duration::ZERO,
             input: Some(input),
             player: Some(PlayerSlot::none(
                 "no display yet (is the TV on and connected to HDMI0?)",
@@ -440,7 +512,8 @@ impl<S: EventSource> Shell<S> {
             seen_state: PlayerState::Idle,
             seen_page: Page::Files,
             mode_changes: 0,
-            look_until: None,
+            #[cfg(test)]
+            told: Vec::new(),
             stopped: false,
         })
     }
@@ -486,6 +559,7 @@ impl<S: EventSource> Shell<S> {
     /// One pass of the loop at `now` (the monotonic clock): takes what is there and hands on
     /// what changed. Returns how long the loop may sleep without input.
     pub(crate) fn turn(&mut self, now: Duration) -> Option<Duration> {
+        self.last_now = now;
         self.wake.drain();
         let notes: Vec<Note> = match &self.notes {
             Some(rx) => rx.try_iter().collect(),
@@ -507,6 +581,19 @@ impl<S: EventSource> Shell<S> {
                 Some(e) => self.deliver(e, &status, now),
                 None => log!("{event}: not a key the UI can take"),
             }
+            // the core's policies, once the UI knows what the TV did
+            match event {
+                Event::TvStandby => self.on_tv(self.tv.standby, End::TvStandby, now),
+                Event::SourceLost => self.on_tv(self.tv.source_lost, End::SourceLost, now),
+                Event::TvOn => {
+                    // the standby is over: a pause still waiting for the player goes
+                    if let Some(Pending::Pause(_)) = self.pending {
+                        log!("the TV is on again: the standby's pause is given up");
+                        self.pending = None;
+                    }
+                }
+                Event::SourceSelected | Event::Key { .. } => {}
+            }
             status = self.player.as_ref().map(|p| p.status()).unwrap_or_default();
         }
         let done = match self.lister.as_mut() {
@@ -527,6 +614,7 @@ impl<S: EventSource> Shell<S> {
                 self.deliver(event, &status, now);
             }
         }
+        self.retry_pending(now);
         let status = self.player.as_ref().map(|p| p.status()).unwrap_or_default();
         if status.state != self.seen_state {
             log!(
@@ -571,10 +659,8 @@ impl<S: EventSource> Shell<S> {
         if let Some(t) = self.lister.as_ref().and_then(|l| l.next_deadline()) {
             consider(t);
         }
-        match self.look_until {
-            Some(until) if now < until => consider(now + LOOK_EVERY),
-            Some(_) => self.look_until = None,
-            None => {}
+        if self.pending.is_some() {
+            consider(now + PENDING_RETRY);
         }
         next.map(|t| t.saturating_sub(now))
     }
@@ -609,8 +695,7 @@ impl<S: EventSource> Shell<S> {
                 log!(
                     "the TV no longer takes {playing}: stopping the file; the list comes back in {ui}"
                 );
-                let status = self.status();
-                self.deliver(DisplayEvent::PlayingModeGone.into(), &status, now);
+                self.stop_for(End::ModeGone, now);
             }
             Note::Display(_) => {}
             Note::SinkGone => {
@@ -639,6 +724,16 @@ impl<S: EventSource> Shell<S> {
                             slot.replace(p, true);
                             // made with the settings at start: what they are now
                             slot.configure(&self.settings.reconfigure());
+                            match slot.dropped() {
+                                None => {}
+                                Some(Dropped::Busy) => {
+                                    log!(
+                                        "the new player didn't take the settings: again with the next file"
+                                    );
+                                    self.settings.not_given();
+                                }
+                                Some(Dropped::Stopped) => self.player_gone(now),
+                            }
                         }
                         Err(e) => {
                             log!("no player: {e}; files can't be played");
@@ -649,6 +744,7 @@ impl<S: EventSource> Shell<S> {
                                 }),
                                 false,
                             );
+                            slot.stand_in = FailureKind::NoPlayer;
                         }
                     }
                 }
@@ -662,7 +758,293 @@ impl<S: EventSource> Shell<S> {
                         s.redraw();
                     }
                 }
+                for e in self.sessions.player(&ev) {
+                    self.tell(e, now);
+                }
             }
+        }
+    }
+
+    /// A session's event to the front end, with the player's status as it is now.
+    fn tell(&mut self, e: PlaybackEvent, now: Duration) {
+        // a session's end takes its pending command with it, before the UI answers (it may
+        // open a file under the same id at once)
+        if let PlaybackEvent::Ended { .. } = e
+            && let Some(p) = self.pending
+            && Some(p.open()) != self.sessions.current_open()
+        {
+            log!("{p:?} given up: its session ended");
+            self.pending = None;
+        }
+        #[cfg(test)]
+        self.told.push(e.clone());
+        let status = self.status();
+        self.deliver(e.into(), &status, now);
+    }
+
+    /// What the TV did, by the core's policy: a playing file pauses, or the current one
+    /// stops (its session ends for `end`), or nothing.
+    fn on_tv(&mut self, policy: OnTv, end: End, now: Duration) {
+        match policy {
+            OnTv::Nothing => {}
+            OnTv::Pause => {
+                if let Some(open) = self.sessions.current_open()
+                    && self.sessions.playing()
+                {
+                    self.act(Pending::Pause(open), now);
+                }
+            }
+            OnTv::Stop => self.stop_for(end, now),
+        }
+    }
+
+    /// The core stops the current file for `end` (a policy, a mode the TV no longer takes).
+    fn stop_for(&mut self, end: End, now: Duration) {
+        if let Some(open) = self.sessions.current_open() {
+            self.act(Pending::Stop(open, end), now);
+        }
+    }
+
+    /// The core's own pause or stop: given to the player now, or kept until its queue has
+    /// room (a stop wins over a pause).
+    fn act(&mut self, action: Pending, now: Duration) {
+        if let (Some(Pending::Stop(..)), Pending::Pause(_)) = (self.pending, action) {
+            return;
+        }
+        match action {
+            Pending::Pause(_) => log!("command: pause (the TV's standby)"),
+            Pending::Stop(_, End::Stopped) => log!("command: stop"),
+            Pending::Stop(_, end) => log!("command: stop ({end:?})"),
+        }
+        self.pending = Some(action);
+        self.try_pending(true, now);
+    }
+
+    /// The player has stopped (its queue is gone): the stand-in takes its place and fails
+    /// every file from now on, and the current session ends `Failed(NoPlayer)`.
+    fn player_gone(&mut self, now: Duration) {
+        log!("the player has stopped: files can't be played");
+        if let Some(slot) = self.player.as_mut() {
+            slot.replace(
+                Box::new(NoPlayer {
+                    reason: "no player (it stopped)".to_string(),
+                    status: PlayerStatus::default(),
+                }),
+                false,
+            );
+            slot.stand_in = FailureKind::NoPlayer;
+        }
+        self.pending = None;
+        let gone = Failure::new(FailureKind::NoPlayer, None, "the player stopped");
+        for e in self.sessions.end(End::Failed(api::failure(&gone))) {
+            self.tell(e, now);
+        }
+    }
+
+    /// The loop's retry of the core's pending pause or stop.
+    fn retry_pending(&mut self, now: Duration) {
+        self.try_pending(false, now);
+    }
+
+    /// Tries the core's pending pause or stop: given up when its session ended (or, a pause,
+    /// when the file no longer plays), done when the player's queue takes it, else kept for
+    /// the loop's next pass. The journal has a line when it first waits and when it is
+    /// taken after waiting.
+    fn try_pending(&mut self, first: bool, now: Duration) {
+        let Some(action) = self.pending else {
+            return;
+        };
+        let (open, end) = match action {
+            Pending::Pause(open) => (open, None),
+            Pending::Stop(open, end) => (open, Some(end)),
+        };
+        let gone = self.sessions.current_open() != Some(open)
+            || (end.is_none() && !self.sessions.playing());
+        let Some(player) = self.player.as_mut().filter(|_| !gone) else {
+            if !first {
+                log!("{action:?} given up: the session ended, or the file doesn't play");
+            }
+            self.pending = None;
+            return;
+        };
+        match end {
+            None => player.pause(),
+            Some(_) => player.stop(),
+        }
+        match player.dropped() {
+            None => {}
+            Some(Dropped::Busy) => {
+                if first {
+                    log!("the player is busy: tried again every {PENDING_RETRY:?}");
+                }
+                return;
+            }
+            Some(Dropped::Stopped) => return self.player_gone(now),
+        }
+        if !first {
+            log!("{action:?} taken by the player");
+        }
+        self.pending = None;
+        if let Some(end) = end {
+            for e in self.sessions.end(end) {
+                self.tell(e, now);
+            }
+        }
+    }
+
+    /// A playback request: refused unless it names the current session (an `Open`, a new
+    /// one); else given to the player (a file's settings before its open), and what follows
+    /// at once told: the session opening and the one it replaced ending, a stop's end, or the
+    /// player's refusal. The rest of the answer comes as the player's events.
+    fn playback(&mut self, r: PlaybackRequest, now: Duration) {
+        // the program is ending: its last session has ended, and no other begins
+        if self.stopped {
+            let refusal = Refusal::NoPlayer;
+            log!(
+                "command: {} refused: {refusal:?} (quitting)",
+                playback_text(&r)
+            );
+            return self.tell(
+                PlaybackEvent::Refused {
+                    request: r,
+                    refusal,
+                },
+                now,
+            );
+        }
+        if let Err(refusal) = self.sessions.admit(&r) {
+            log!("command: {} refused: {refusal:?}", playback_text(&r));
+            return self.tell(
+                PlaybackEvent::Refused {
+                    request: r,
+                    refusal,
+                },
+                now,
+            );
+        }
+        if let PlaybackRequest::Stop { .. } = r
+            && let Some(open) = self.sessions.current_open()
+        {
+            // never lost: kept until the player takes it, the session's end then
+            return self.act(Pending::Stop(open, End::Stopped), now);
+        }
+        let Some(player) = self.player.as_mut() else {
+            let refusal = Refusal::NoPlayer;
+            log!("command: {} refused: {refusal:?}", playback_text(&r));
+            return self.tell(
+                PlaybackEvent::Refused {
+                    request: r,
+                    refusal,
+                },
+                now,
+            );
+        };
+        // the settings changed since the player was last given them: before the open, and
+        // the open only when the player took them (not a file with stale settings)
+        if matches!(r, PlaybackRequest::Open { .. })
+            && let Some(settings) = self.settings.for_open()
+        {
+            log!(
+                "command: settings for the next file{}",
+                if player.real { "" } else { " (no player)" }
+            );
+            player.configure(&settings);
+            if let Some(d) = player.dropped() {
+                self.settings.not_given();
+                let refusal = api::dropped(d);
+                log!(
+                    "command: {} refused: {refusal:?} (the settings before it weren't taken)",
+                    playback_text(&r)
+                );
+                self.tell(
+                    PlaybackEvent::Refused {
+                        request: r,
+                        refusal,
+                    },
+                    now,
+                );
+                if d == Dropped::Stopped {
+                    self.player_gone(now);
+                }
+                return;
+            }
+        }
+        log!(
+            "command: {}{}",
+            playback_text(&r),
+            if player.real { "" } else { " (no player)" }
+        );
+        match &r {
+            PlaybackRequest::Open { path, .. } => player.open(path),
+            PlaybackRequest::Play { .. } => player.play(),
+            PlaybackRequest::Pause { .. } => player.pause(),
+            PlaybackRequest::SeekBy { millis, .. } => player.seek(seconds(*millis), true),
+            PlaybackRequest::Chapter { step, .. } => player.chapter(api::chapter_step(*step)),
+            // carried out above, as a pending stop
+            PlaybackRequest::Stop { .. } => {}
+            PlaybackRequest::CycleSubtitles { .. } => player.cycle_subtitles(),
+            PlaybackRequest::CycleAudio { .. } => player.cycle_audio(),
+        }
+        let stand_in = player.stand_in();
+        let dropped = player.dropped();
+        // the person's own play, pause or stop comes after the TV's standby: its pending
+        // pause goes
+        if dropped.is_none()
+            && overrides_the_tv(&r)
+            && self.pending.is_some_and(|p| {
+                matches!(p, Pending::Pause(_)) && Some(p.open()) == self.sessions.current_open()
+            })
+        {
+            self.pending = None;
+        }
+        let events = match dropped {
+            Some(d) => {
+                let refusal = api::dropped(d);
+                log!("command: {} refused: {refusal:?}", playback_text(&r));
+                self.tell(
+                    PlaybackEvent::Refused {
+                        request: r,
+                        refusal,
+                    },
+                    now,
+                );
+                if d == Dropped::Stopped {
+                    self.player_gone(now);
+                }
+                return;
+            }
+            None => match &r {
+                PlaybackRequest::Open { session, .. } => {
+                    let mut out = Vec::new();
+                    // a stop still waiting for the player: the session it was for ends as
+                    // asked (the open finishes the old file in the player anyway)
+                    if let Some(Pending::Stop(stopped, end)) = self.pending
+                        && self.sessions.current_open() == Some(stopped)
+                    {
+                        self.pending = None;
+                        out.extend(self.sessions.end(end));
+                    }
+                    match stand_in {
+                        // the stand-in fails the file at once and says nothing more
+                        Some(f) => {
+                            out.extend(self.sessions.opened(*session, false));
+                            out.extend(self.sessions.end(End::Failed(api::failure(&f))));
+                        }
+                        None => out.extend(self.sessions.opened(*session, true)),
+                    }
+                    out
+                }
+                PlaybackRequest::Stop { .. }
+                | PlaybackRequest::Play { .. }
+                | PlaybackRequest::Pause { .. }
+                | PlaybackRequest::SeekBy { .. }
+                | PlaybackRequest::Chapter { .. }
+                | PlaybackRequest::CycleSubtitles { .. }
+                | PlaybackRequest::CycleAudio { .. } => Vec::new(),
+            },
+        };
+        for e in events {
+            self.tell(e, now);
         }
     }
 
@@ -708,7 +1090,7 @@ impl<S: EventSource> Shell<S> {
     }
 
     /// One request from the front end: a folder to the lister, the player's to the player
-    /// (a file's settings before its open), the settings' to the keeper.
+    /// (by its session: [`Shell::playback`]), the settings' to the keeper.
     fn request(&mut self, request: Request, now: Duration) {
         match request {
             Request::Browse(BrowseRequest::List { id, dir }) => {
@@ -718,41 +1100,7 @@ impl<S: EventSource> Shell<S> {
                 }
             }
             Request::Settings(r) => self.settings_request(&r, now),
-            Request::Playback(r) => {
-                let Some(player) = self.player.as_mut() else {
-                    return;
-                };
-                // the sessions aren't kept yet: every request goes to the player (step 7's next
-                // commit)
-                // the settings changed since the player was last given them: before the open
-                if matches!(r, PlaybackRequest::Open { .. })
-                    && let Some(settings) = self.settings.for_open()
-                {
-                    log!(
-                        "command: settings for the next file{}",
-                        if player.real { "" } else { " (no player)" }
-                    );
-                    player.configure(&settings);
-                }
-                log!(
-                    "command: {}{}",
-                    playback_text(&r),
-                    if player.real { "" } else { " (no player)" }
-                );
-                self.look_until = Some(now + LOOK_FOR);
-                match r {
-                    PlaybackRequest::Open { path, .. } => player.open(&path),
-                    PlaybackRequest::Play { .. } => player.play(),
-                    PlaybackRequest::Pause { .. } => player.pause(),
-                    PlaybackRequest::SeekBy { millis, .. } => player.seek(seconds(millis), true),
-                    PlaybackRequest::Chapter { step, .. } => {
-                        player.chapter(api::chapter_step(step))
-                    }
-                    PlaybackRequest::Stop { .. } => player.stop(),
-                    PlaybackRequest::CycleSubtitles { .. } => player.cycle_subtitles(),
-                    PlaybackRequest::CycleAudio { .. } => player.cycle_audio(),
-                }
-            }
+            Request::Playback(r) => self.playback(r, now),
         }
     }
 
@@ -794,6 +1142,24 @@ impl<S: EventSource> Shell<S> {
         self.display.is_some()
     }
 
+    /// Whether the real player has taken the stand-in's place.
+    #[cfg(test)]
+    pub(crate) fn player_ready(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.real)
+    }
+
+    /// The sessions' events told to the front end so far.
+    #[cfg(test)]
+    pub(crate) fn told(&self) -> &[PlaybackEvent] {
+        &self.told
+    }
+
+    /// A request as a front end asks it.
+    #[cfg(test)]
+    pub(crate) fn ask(&mut self, r: Request, now: Duration) {
+        self.request(r, now)
+    }
+
     /// In this order: playback stopped and its threads joined (the player puts the display
     /// back in the UI mode in SDR), the screen thread stopped, the player events' forwarder
     /// joined, the display closed (SDR once more if anything left it otherwise), listings
@@ -803,6 +1169,12 @@ impl<S: EventSource> Shell<S> {
             return;
         }
         self.stopped = true;
+        // the core's end ends the current session before the UI goes
+        let now = self.last_now;
+        for e in self.sessions.end(End::Stopped) {
+            log!("the session ends with the program");
+            self.tell(e, now);
+        }
         if let Some(slot) = self.player.take() {
             if slot.real {
                 log!(

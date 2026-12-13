@@ -15,7 +15,7 @@ use tern_api::CoreEvent;
 use tern_api::browse::{self as api_browse, BrowseEvent, EntryKind, ListId};
 use tern_api::display as api_display;
 use tern_api::input::{InputEvent, Key as ApiKey, KeyState as ApiKeyState};
-use tern_api::playback::ChapterStep as ApiChapterStep;
+use tern_api::playback::{self as api_playback, ChapterStep as ApiChapterStep};
 use tern_api::settings as api_settings;
 use tern_api::tv::TvEvent;
 use tern_core::browse;
@@ -24,6 +24,7 @@ use tern_core::event::Event;
 use tern_core::key::{Key, KeyState};
 use tern_core::mode::{ModeKey, UiModeOutcome};
 use tern_core::prefs;
+use tern_core::status;
 
 /// An input event: a key, or what the TV did; none for a digit key above 9, which the input
 /// never sends and the API can't hold.
@@ -345,6 +346,52 @@ pub(crate) fn refusal(r: prefs::Refusal) -> api_settings::Refusal {
             group: auto_group(g),
         },
         prefs::Refusal::ReadOnly => Api::ReadOnly,
+    }
+}
+
+/// A failure of the player's (or the stand-in's), without its words: what failed and the
+/// system's error number.
+pub(crate) fn failure(f: &status::Failure) -> api_playback::Failure {
+    api_playback::Failure {
+        kind: failure_kind(f.kind),
+        errno: f.errno,
+    }
+}
+
+fn failure_kind(k: status::FailureKind) -> api_playback::FailureKind {
+    use api_playback::FailureKind as Api;
+    use status::FailureKind as K;
+    match k {
+        K::NotFound => Api::NotFound,
+        K::Unreadable => Api::Unreadable,
+        K::NotMedia => Api::NotMedia,
+        K::NoVideo => Api::NoVideo,
+        K::VideoUnsupported => Api::VideoUnsupported,
+        K::ModeRefused => Api::ModeRefused,
+        K::AudioSink => Api::AudioSink,
+        K::Decoder => Api::Decoder,
+        K::Display => Api::Display,
+        K::Stalled => Api::Stalled,
+        K::NoDisplay => Api::NoDisplay,
+        K::NoPlayer => Api::NoPlayer,
+        K::Internal => Api::Internal,
+    }
+}
+
+pub(crate) fn fallback(f: status::Fallback) -> api_playback::Fallback {
+    use api_playback::Fallback as Api;
+    match f {
+        status::Fallback::Silent => Api::Silent,
+        status::Fallback::Sdr => Api::Sdr,
+        status::Fallback::UiMode => Api::UiMode,
+    }
+}
+
+/// Why the player didn't take a command, as a refusal of the request.
+pub(crate) fn dropped(d: status::Dropped) -> api_playback::Refusal {
+    match d {
+        status::Dropped::Busy => api_playback::Refusal::Busy,
+        status::Dropped::Stopped => api_playback::Refusal::NoPlayer,
     }
 }
 
@@ -911,10 +958,64 @@ mod tests {
             }
             CoreEvent::Input(_)
             | CoreEvent::Tv(_)
-            | CoreEvent::Display(_)
             | CoreEvent::Settings(_)
             | CoreEvent::Playback(_) => None,
         };
         assert_eq!(strip(first), strip(second));
+    }
+
+    fn failure_kinds() -> Vec<status::FailureKind> {
+        use status::FailureKind as K;
+        every!(K {
+            K::NotFound => [K::NotFound],
+            K::Unreadable => [K::Unreadable],
+            K::NotMedia => [K::NotMedia],
+            K::NoVideo => [K::NoVideo],
+            K::VideoUnsupported => [K::VideoUnsupported],
+            K::ModeRefused => [K::ModeRefused],
+            K::AudioSink => [K::AudioSink],
+            K::Decoder => [K::Decoder],
+            K::Display => [K::Display],
+            K::Stalled => [K::Stalled],
+            K::NoDisplay => [K::NoDisplay],
+            K::NoPlayer => [K::NoPlayer],
+            K::Internal => [K::Internal],
+        })
+    }
+
+    fn fallbacks() -> Vec<status::Fallback> {
+        use status::Fallback as F;
+        every!(F {
+            F::Silent => [F::Silent],
+            F::Sdr => [F::Sdr],
+            F::UiMode => [F::UiMode],
+        })
+    }
+
+    fn drops() -> Vec<status::Dropped> {
+        use status::Dropped as D;
+        every!(D {
+            D::Busy => [D::Busy],
+            D::Stopped => [D::Stopped],
+        })
+    }
+
+    /// Every failure kind, fallback and drop of the core's crosses as one of the API's, each
+    /// its own; a failure keeps its number and leaves its words behind.
+    #[test]
+    fn every_playback_value_converts() {
+        each_distinct(&failure_kinds(), |k| Some(failure_kind(k)));
+        each_distinct(&fallbacks(), |f| Some(fallback(f)));
+        each_distinct(&drops(), |d| Some(dropped(d)));
+        for kind in failure_kinds() {
+            let f = status::Failure::new(kind, Some(libc::EIO), "words");
+            assert_eq!(
+                failure(&f),
+                api_playback::Failure {
+                    kind: failure_kind(kind),
+                    errno: Some(libc::EIO)
+                }
+            );
+        }
     }
 }

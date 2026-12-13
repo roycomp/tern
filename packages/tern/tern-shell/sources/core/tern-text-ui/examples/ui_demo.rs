@@ -34,15 +34,16 @@ use tern_api::browse::{
     BrowseEvent, BrowseRequest, Entry, EntryKind, ListError, ListErrorKind, ListId, Listing, Place,
     Root, RootKind,
 };
-use tern_api::fake::{FakeCore, FakeSettings};
+use tern_api::fake::{FakeCore, FakeSessions, FakeSettings};
 use tern_api::input::{InputEvent, Key, KeyState};
+use tern_api::playback::{Failure, FailureKind, PlaybackEvent};
 use tern_api::tv::TvEvent;
 use tern_api::{CoreEvent, Request};
 use tern_core::browse;
 use tern_core::event::Event;
 use tern_core::key::Key as InputKey;
 use tern_core::key::KeyState as InputKeyState;
-use tern_core::status::PlayerControl;
+use tern_core::status::{PlayerControl, PlayerState};
 use tern_input::{CecConfig, Input, InputConfig, monotonic_now, wait_readable};
 use tern_text_ui::app::App;
 use tern_text_ui::draw::{Renderer, Shadow};
@@ -317,30 +318,64 @@ fn api_key(k: InputKey) -> Option<Key> {
     })
 }
 
-/// The demo's stand-ins for the core: the fake player and the fake settings.
+/// The demo's stand-ins for the core: the fake player, the fake settings and the fake
+/// sessions.
 struct Core {
     player: FakePlayer,
     settings: FakeSettings,
+    sessions: FakeSessions,
 }
 
 /// An event to the model, and what it asks carried out as the host would: the player's to
-/// the fake player, folders listed here, a setting's change to the fake settings, each
-/// answer back to the model.
+/// the fake player and the sessions, folders listed here, a setting's change to the fake
+/// settings, each answer back to the model, in order.
 fn deliver(app: &mut App, core: &mut Core, event: CoreEvent, now: Duration) {
-    let mut events = vec![event];
-    while let Some(event) = events.pop() {
+    let mut events = std::collections::VecDeque::from([event]);
+    while let Some(event) = events.pop_front() {
         let requests = app.handle_event(event, &core.player.status(), now);
         if !requests.is_empty() {
             eprintln!("ui_demo: requests: {requests:?}");
         }
         for r in requests {
             match &r {
-                Request::Browse(BrowseRequest::List { id, dir }) => events.push(list(*id, dir)),
-                Request::Playback(_) => core.player.request(&r),
-                Request::Settings(s) => events.push(core.settings.request(s).into()),
+                Request::Browse(BrowseRequest::List { id, dir }) => {
+                    events.push_back(list(*id, dir))
+                }
+                Request::Playback(p) => {
+                    core.player.request(&r);
+                    events.extend(core.sessions.request(p).into_iter().map(CoreEvent::from));
+                }
+                Request::Settings(s) => events.push_back(core.settings.request(s).into()),
             }
         }
     }
+}
+
+/// What the core says when the fake player moved from `before` (the file opened, ended or
+/// failed), and the core's policy at the TV's standby (a playing file pauses).
+fn player_news(core: &mut Core, before: &PlayerState, event: Option<&Event>) -> Vec<CoreEvent> {
+    let now = core.player.status().state;
+    let mut said: Vec<PlaybackEvent> = match (before, &now) {
+        (PlayerState::Opening, PlayerState::Playing | PlayerState::Paused) => {
+            core.sessions.started()
+        }
+        (PlayerState::Opening, PlayerState::Failed(_)) => core.sessions.failed(Failure {
+            kind: FailureKind::VideoUnsupported,
+            errno: None,
+        }),
+        (PlayerState::Playing | PlayerState::Paused, PlayerState::Ended) => {
+            core.sessions.finished()
+        }
+        _ => Vec::new(),
+    };
+    if let Some(Event::TvStandby) = event {
+        let paused = core.sessions.tv_standby();
+        if !paused.is_empty() {
+            core.player.pause();
+        }
+        said.extend(paused);
+    }
+    said.into_iter().map(CoreEvent::from).collect()
 }
 
 fn run(o: Options) -> Result<(), String> {
@@ -355,6 +390,7 @@ fn run(o: Options) -> Result<(), String> {
     let mut core = Core {
         player: FakePlayer::new(),
         settings: FakeSettings::new(),
+        sessions: FakeSessions::new(),
     };
     let mut app = App::new(roots, core.settings.snapshot());
     let (cec, warnings) = if o.cec {
@@ -399,8 +435,12 @@ fn run(o: Options) -> Result<(), String> {
 
     while !quit {
         let now = monotonic_now();
+        let before = core.player.status().state;
         core.player.advance(now.saturating_sub(last_tick));
         last_tick = now;
+        for news in player_news(&mut core, &before, None) {
+            deliver(&mut app, &mut core, news, now);
+        }
         let mut events: Vec<Event> = Vec::new();
         while let Some(event) = input.next_event() {
             events.push(event);
@@ -423,8 +463,12 @@ fn run(o: Options) -> Result<(), String> {
         }
         for event in events {
             eprintln!("ui_demo: event: {event}");
-            if let Some(event) = core_event(&event) {
-                deliver(&mut app, &mut core, event, now);
+            if let Some(e) = core_event(&event) {
+                deliver(&mut app, &mut core, e, now);
+            }
+            let before = core.player.status().state;
+            for news in player_news(&mut core, &before, Some(&event)) {
+                deliver(&mut app, &mut core, news, now);
             }
         }
         let status = core.player.status();
@@ -514,8 +558,12 @@ fn run(o: Options) -> Result<(), String> {
                             },
                         };
                         eprintln!("ui_demo: event (stdin): {event}");
-                        if let Some(event) = core_event(&event) {
-                            deliver(&mut app, &mut core, event, now);
+                        if let Some(e) = core_event(&event) {
+                            deliver(&mut app, &mut core, e, now);
+                        }
+                        let before = core.player.status().state;
+                        for news in player_news(&mut core, &before, Some(&event)) {
+                            deliver(&mut app, &mut core, news, now);
                         }
                     }
                 }

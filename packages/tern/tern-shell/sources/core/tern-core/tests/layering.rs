@@ -90,9 +90,10 @@ impl Kind {
 /// deleted by the step named above it (ADR-0011, "Order of work"). Only ever delete lines.
 const EXCEPTIONS: &[(&str, &str, Kind)] = &[
     // the text UI speaks tern-api for keys, the TV's events, listings and the player's
-    // requests since step 5, and for the settings since step 6, but still reads tern-core for
-    // the player's status and its fake player (`status`, `chapters`, and `settings::Settings`,
-    // which the fake player's `PlayerControl::configure` takes: steps 7 and 9), and its demo
+    // requests since step 5, for the settings since step 6 and for the playback sessions and
+    // their events since step 7, but still reads tern-core for the player's status and its
+    // fake player (`status`, `chapters`, and `settings::Settings`, which the fake player's
+    // `PlayerControl::configure` takes: step 9), and its demo
     // stands in for the host (`event`, `key`, `browse`); step 10, the tightening, puts it on
     // tern-api alone
     (TEXT_UI, "tern-core", Kind::Normal),

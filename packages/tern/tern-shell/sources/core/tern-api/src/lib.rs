@@ -36,7 +36,6 @@ pub mod settings;
 pub mod tv;
 
 pub use browse::{BrowseEvent, BrowseRequest};
-pub use display::DisplayEvent;
 pub use input::InputEvent;
 pub use playback::{PlaybackEvent, PlaybackRequest};
 pub use settings::{SettingsEvent, SettingsRequest};
@@ -82,8 +81,6 @@ pub enum CoreEvent {
     Tv(TvEvent),
     /// A folder's listing, or why there is none.
     Browse(BrowseEvent),
-    /// What the display did that a UI has to answer.
-    Display(DisplayEvent),
     /// The settings changed (by a request or by the core), or a request's answer.
     Settings(SettingsEvent),
     /// What a playback session did, or why a request for it was refused.
@@ -105,12 +102,6 @@ impl From<TvEvent> for CoreEvent {
 impl From<BrowseEvent> for CoreEvent {
     fn from(e: BrowseEvent) -> CoreEvent {
         CoreEvent::Browse(e)
-    }
-}
-
-impl From<DisplayEvent> for CoreEvent {
-    fn from(e: DisplayEvent) -> CoreEvent {
-        CoreEvent::Display(e)
     }
 }
 
@@ -166,8 +157,6 @@ mod tests {
         assert_eq!(seeks.len(), 2);
         let e: CoreEvent = TvEvent::Standby.into();
         assert_eq!(e, CoreEvent::Tv(TvEvent::Standby));
-        let e: CoreEvent = DisplayEvent::PlayingModeGone.into();
-        assert_eq!(e, CoreEvent::Display(DisplayEvent::PlayingModeGone));
         let id = settings::SettingsId(3);
         let r: Request = SettingsRequest::Reset {
             id,

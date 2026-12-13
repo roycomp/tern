@@ -231,6 +231,25 @@ fn a_file_s_settings_are_given_before_its_open_when_they_changed() {
     assert_eq!(k.for_open(), None);
 }
 
+/// Settings the player's queue didn't take are given again with the next open, even
+/// unchanged; once taken, not again.
+#[test]
+fn settings_the_player_did_not_take_are_given_again() {
+    let mut k = keeper();
+    k.request(&set(1, "audio.offset_ms", Value::Number(50)));
+    let s = k.for_open().expect("changed");
+    k.not_given();
+    assert_eq!(k.for_open(), Some(s), "again");
+    assert_eq!(k.for_open(), None, "taken");
+    k.reconfigure();
+    k.not_given();
+    assert_eq!(
+        k.for_open(),
+        Some(k.prefs().settings()),
+        "a new player's too"
+    );
+}
+
 /// Each connection detects again: the Auto groups follow the TV, its cache is saved when
 /// it changed, a UI is told; the same TV again changes nothing. The TV going leaves the last
 /// detection, marked as such.

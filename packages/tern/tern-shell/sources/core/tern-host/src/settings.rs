@@ -33,8 +33,9 @@ pub(crate) struct Outcome {
 
 pub(crate) struct Keeper {
     prefs: Prefs,
-    /// The settings the player was last given (it is made with the first).
-    configured: Settings,
+    /// The settings the player was last given (it is made with the first); none: it didn't
+    /// take the last ones, so the next file's open gives them again.
+    configured: Option<Settings>,
     /// The UI mode last asked of the display (at start, the settings' as loaded).
     ui_mode_given: Option<ModeKey>,
     /// The settings as a UI was last told them.
@@ -44,7 +45,7 @@ pub(crate) struct Keeper {
 impl Keeper {
     pub(crate) fn new(prefs: Prefs) -> Keeper {
         Keeper {
-            configured: prefs.settings(),
+            configured: Some(prefs.settings()),
             ui_mode_given: prefs.ui_mode(),
             sent: api::snapshot(&prefs),
             prefs,
@@ -121,16 +122,23 @@ impl Keeper {
     /// given them.
     pub(crate) fn for_open(&mut self) -> Option<Settings> {
         let settings = self.prefs.settings();
-        (settings != self.configured).then(|| {
-            self.configured = settings.clone();
+        (self.configured.as_ref() != Some(&settings)).then(|| {
+            self.configured = Some(settings.clone());
             settings
         })
     }
 
     /// The settings for a new player (it replaced the stand-in): the current ones.
     pub(crate) fn reconfigure(&mut self) -> Settings {
-        self.configured = self.prefs.settings();
-        self.configured.clone()
+        let settings = self.prefs.settings();
+        self.configured = Some(settings.clone());
+        settings
+    }
+
+    /// The player's queue didn't take the settings last returned: the next open gives them
+    /// again.
+    pub(crate) fn not_given(&mut self) {
+        self.configured = None;
     }
 
     /// The UI mode the settings ask for, when it differs from the one last given (none: it

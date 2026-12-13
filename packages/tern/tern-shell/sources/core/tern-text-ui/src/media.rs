@@ -6,6 +6,7 @@
 //! (`tern_api::browse`, listed on tern-host's lister threads), as data: the words are here.
 
 use tern_api::browse::{ListError, ListErrorKind, RootKind};
+use tern_api::playback::{Failure, FailureKind, Refusal};
 
 /// A place's name, in the top list and at the head of a folder's title ("Network share ›
 /// Films").
@@ -45,6 +46,41 @@ pub fn failure_notice(e: &ListError, own_folder: bool) -> String {
         },
     };
     format!("Not available{why}")
+}
+
+/// Why the core didn't open a file, in words (the overlay says "Could not play <name>:
+/// <this>").
+pub fn playback_refusal(r: Refusal) -> &'static str {
+    match r {
+        Refusal::Busy => "the player is busy; try again",
+        Refusal::NoPlayer => "no player",
+        Refusal::InUse => "it is open already",
+        Refusal::NotCurrent => "it was asked for too late",
+    }
+}
+
+/// Why a file couldn't be played, in words, for a failure the player's status doesn't word
+/// (the overlay says "Could not play <name>: <this>").
+pub fn playback_failure(f: Failure) -> String {
+    let what = match f.kind {
+        FailureKind::NotFound => "the file isn't there",
+        FailureKind::Unreadable => "the file can't be read",
+        FailureKind::NotMedia => "not a video file Tern can read",
+        FailureKind::NoVideo => "the file has no video",
+        FailureKind::VideoUnsupported => "its video format isn't one Tern can play",
+        FailureKind::ModeRefused => "the TV refused its mode",
+        FailureKind::AudioSink => "the audio output failed",
+        FailureKind::Decoder => "the video decoder failed",
+        FailureKind::Display => "the display failed",
+        FailureKind::Stalled => "no picture came",
+        FailureKind::NoDisplay => "no display yet (is the TV on and connected to HDMI0?)",
+        FailureKind::NoPlayer => "no player",
+        FailureKind::Internal => "Tern failed",
+    };
+    match f.errno {
+        Some(errno) => format!("{what} ({})", std::io::Error::from_raw_os_error(errno)),
+        None => what.to_string(),
+    }
 }
 
 /// What the list says, after its keys, of a folder the core cut at its cap, `shown` being
@@ -152,5 +188,15 @@ mod tests {
         assert_eq!(place_label(RootKind::Shares), "Network share");
         assert_eq!(place_label(RootKind::Videos), "Videos");
         assert_eq!(place_label(RootKind::Usb), "USB drives");
+    }
+
+    #[test]
+    fn a_playback_failure_is_worded_with_the_system_s_number() {
+        let f = |kind, errno| playback_failure(Failure { kind, errno });
+        assert_eq!(
+            f(FailureKind::NotMedia, None),
+            "not a video file Tern can read"
+        );
+        assert!(f(FailureKind::NotFound, Some(2)).starts_with("the file isn't there ("));
     }
 }

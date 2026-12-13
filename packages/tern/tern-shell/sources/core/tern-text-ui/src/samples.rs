@@ -217,6 +217,9 @@ pub fn scenes() -> Vec<Scene> {
     );
     press(&mut app, &mut fakes, Key::Select, now);
     fakes.player.advance(OPEN_TIME);
+    for started in fakes.core.started() {
+        app.handle_event(started, &fakes.player.status(), now);
+    }
     fakes.player.advance(Duration::from_secs(3723));
     let mut status: PlayerStatus = fakes.player.status();
     status.counters.dropped = 3;

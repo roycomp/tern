@@ -6,15 +6,19 @@
 //! 1080p SDR one otherwise; "fail" in the name fails), and moves its clock when told. For
 //! the tests, the screens' snapshots and the demo; the real player is `tern-media`'s.
 //!
-//! It takes the API's playback requests as the core's player does ([`FakePlayer::request`]),
-//! beside `tern_api::fake::FakeCore`, which takes the rest: the player's state isn't in the
-//! API until ADR-0011's step 9, and this fake's model moves into the fake core with it.
+//! It takes the API's playback requests as the core's player does ([`FakePlayer::request`]):
+//! those for the session it opened last only, as the core passes on only those. Beside it,
+//! `tern_api::fake::FakeCore` takes every request and answers as the core does, sessions
+//! included; [`player_moved`] tells it what this player did (opened the file, ended, failed),
+//! as the core's player tells the core. The player's state isn't in the API until ADR-0011's
+//! step 9, and this fake's model moves into the fake core with it.
 
 use std::path::Path;
 use std::time::Duration;
 
-use tern_api::Request;
-use tern_api::playback::{self, PlaybackRequest};
+use tern_api::fake::FakeCore;
+use tern_api::playback::{self, Failure, FailureKind, PlaybackRequest, SessionId};
+use tern_api::{CoreEvent, Request};
 use tern_core::chapters::{self, Chapter, ChapterJump, ChapterStep};
 use tern_core::settings::Settings;
 use tern_core::status::{
@@ -36,6 +40,8 @@ pub struct FakePlayer {
     pub calls: Vec<String>,
     /// The settings last given.
     configured: Option<Box<Settings>>,
+    /// The session of the file opened last: requests for others aren't this player's.
+    session: Option<SessionId>,
 }
 
 impl FakePlayer {
@@ -185,15 +191,21 @@ impl FakePlayer {
         self.configured.as_deref()
     }
 
-    /// Carries out a playback request, as the core does with its player; a browsing or
-    /// settings request isn't the player's.
+    /// Carries out a playback request, as the core does with its player: an `Open`, and
+    /// what names the session opened last; a browsing or settings request isn't the player's.
     pub fn request(&mut self, request: &Request) {
         let r = match request {
             Request::Playback(r) => r,
             Request::Browse(_) | Request::Settings(_) => return,
         };
+        if let PlaybackRequest::Open { session, path } = r {
+            self.session = Some(*session);
+            return self.open(path);
+        }
+        if self.session != Some(r.session()) {
+            return;
+        }
         match r {
-            PlaybackRequest::Open { path, .. } => self.open(path),
             PlaybackRequest::Play { .. } => self.play(),
             PlaybackRequest::Pause { .. } => self.pause(),
             PlaybackRequest::SeekBy { millis, .. } => self.seek(*millis as f64 / 1000.0, true),
@@ -205,10 +217,63 @@ impl FakePlayer {
                 step: playback::ChapterStep::Previous,
                 ..
             } => self.chapter(ChapterStep::Previous),
-            PlaybackRequest::Stop { .. } => self.stop(),
+            PlaybackRequest::Stop { .. } => {
+                self.session = None;
+                self.stop();
+            }
             PlaybackRequest::CycleSubtitles { .. } => self.cycle_subtitles(),
             PlaybackRequest::CycleAudio { .. } => self.cycle_audio(),
+            PlaybackRequest::Open { .. } => {}
         }
+    }
+
+    /// The core's policies acting on this player, as the core's player takes them: the TV's
+    /// standby pauses (`paused`), a mode the TV no longer takes stops (`stopped`). Gives what
+    /// the fake core said back, after doing it.
+    pub fn follow(&mut self, said: Vec<CoreEvent>) -> Vec<CoreEvent> {
+        use tern_api::playback::PlaybackEvent as E;
+        for e in &said {
+            match e {
+                CoreEvent::Playback(E::Paused { .. }) => self.pause(),
+                CoreEvent::Playback(E::Ended { .. }) => {
+                    self.session = None;
+                    self.stop();
+                }
+                CoreEvent::Playback(
+                    E::Opening { .. }
+                    | E::Started { .. }
+                    | E::Resumed { .. }
+                    | E::Seeking { .. }
+                    | E::Seeked { .. }
+                    | E::Fallback { .. }
+                    | E::Refused { .. },
+                )
+                | CoreEvent::Input(_)
+                | CoreEvent::Tv(_)
+                | CoreEvent::Browse(_)
+                | CoreEvent::Settings(_) => {}
+            }
+        }
+        said
+    }
+}
+
+/// What the core says when this fake player went from `before` to `now`, as the core's player
+/// tells the core: the file opened (it plays, or waits paused), played to its end, or failed
+/// opening (its fake reason is a decoder it lacks: a video format it can't play).
+pub fn player_moved(
+    core: &mut FakeCore,
+    before: &PlayerState,
+    now: &PlayerState,
+) -> Vec<CoreEvent> {
+    match (before, now) {
+        (PlayerState::Opening, PlayerState::Playing | PlayerState::Paused) => core.started(),
+        (PlayerState::Opening, PlayerState::Failed(_)) => core.failed(Failure {
+            kind: FailureKind::VideoUnsupported,
+            errno: None,
+        }),
+        (PlayerState::Playing | PlayerState::Paused, PlayerState::Ended) => core.finished(),
+        _ => Vec::new(),
     }
 }
 

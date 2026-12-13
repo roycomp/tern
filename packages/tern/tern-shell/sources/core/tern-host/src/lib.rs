@@ -27,6 +27,7 @@ mod panic_guard;
 mod persist;
 mod play;
 mod screen;
+mod session;
 mod settings;
 mod shell;
 mod signals;
@@ -149,6 +150,7 @@ pub fn normal(stop: &StopSignals) -> ExitCode {
         save: Some(Box::new(|text: &str| {
             store::save(std::path::Path::new(store::STORE_PATH), text)
         })),
+        tv: session::TvPolicy::default(),
     };
     match shell::Shell::start(input, open, make, cfg) {
         Ok(shell) => shell.run(&signals),

@@ -380,6 +380,13 @@ mod tests {
         fn view(&self, now: Duration) -> View {
             View::build(&self.app, &self.player.status(), now)
         }
+
+        /// The player opened the file: the core says so.
+        fn started(&mut self, now: Duration) {
+            for e in self.core.started() {
+                self.app.handle_event(e, &self.player.status(), now);
+            }
+        }
     }
 
     fn files(view: View) -> FilesView {
@@ -512,6 +519,7 @@ mod tests {
         rig.press(Key::Select, now);
         rig.player.advance(OPEN_TIME);
         now += OPEN_TIME;
+        rig.started(now);
         rig.app.update(&rig.player.status(), now);
         let View::Playback(Some(o)) = rig.view(now) else {
             panic!("the overlay shows")

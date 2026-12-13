@@ -3,10 +3,13 @@
 
 //! The barebones UI's model and update: three screens, the file list, playback and the
 //! settings (their screen's model is [`crate::settings`]), and their focus. The core's events
-//! (keys, the TV, listings, the display, the settings: `tern_api::CoreEvent`) and the player's
-//! status go in; requests to the core (`tern_api::Request`: the player, listings, a setting's
-//! change) come out. The settings are the core's: the model keeps the last snapshot the core
-//! sent and asks for every change. No pixels, no devices, no clock of its own (the caller
+//! (keys, the TV, listings, the display, the settings, a playback session's:
+//! `tern_api::CoreEvent`) and the player's status go in; requests to the core
+//! (`tern_api::Request`: the player, listings, a setting's change) come out. The settings are
+//! the core's: the model keeps the last snapshot the core sent and asks for every change.
+//! Playback is a session the model opens under an id of its own: it holds that id and what the
+//! session's events said (opening, started, paused, ended and why), and shows the player's
+//! status once the file has started. No pixels, no devices, no clock of its own (the caller
 //! passes `now`), so all of it is tested without a buffer.
 //!
 //! Keys, remote first (docs/ui/design.md, "Playback", the keymap Tern had on `master`):
@@ -31,9 +34,8 @@ use std::time::Duration;
 use tern_api::browse::{
     BrowseEvent, BrowseRequest, Entry, EntryKind, ListError, ListId, Listing, Root,
 };
-use tern_api::display::DisplayEvent;
 use tern_api::input::{InputEvent, Key, KeyState};
-use tern_api::playback::{ChapterStep, PlaybackRequest, SessionId};
+use tern_api::playback::{ChapterStep, End, PlaybackEvent, PlaybackRequest, SessionId};
 use tern_api::settings::{SettingsEvent, SettingsId, Snapshot};
 use tern_api::tv::TvEvent;
 use tern_api::{CoreEvent, Request};
@@ -53,18 +55,26 @@ pub const SEEK_SMALL: f64 = 10.0;
 pub const SEEK_BIG: f64 = 60.0;
 /// A held seek key seeks at most this often, so the player isn't flooded.
 pub const SEEK_REPEAT_INTERVAL: Duration = Duration::from_millis(300);
-/// The overlay shows the status as sampled this often (and at once after a key or a change of
-/// state): its clock moves by seconds, and the frame counters, which change with every
-/// video frame, don't cause a redraw per frame.
+/// The overlay shows the status as sampled this often (and at once after a key, a session's
+/// event or a change of state): its clock moves by seconds, and the frame counters, which
+/// change with every video frame, don't cause a redraw per frame.
 pub const STATUS_SAMPLE: Duration = Duration::from_secs(1);
-/// While waiting for the player to take a file, the loop looks again this often.
-pub const LIVE_REFRESH: Duration = Duration::from_millis(250);
 
-/// The state shown for a file the player hasn't taken yet.
-const OPENING: PlayerState = PlayerState::Opening;
-
-/// The words for a file stopped because the TV no longer takes its mode.
+/// The words for a file the core stopped because the TV no longer takes its mode.
 const MODE_GONE: &str = "the TV no longer takes its mode";
+/// The words for a file the core stopped by its TV policies (not their defaults: the TV's
+/// standby pauses, another source goes on).
+const TV_STANDBY: &str = "the TV went to standby";
+const SOURCE_LOST: &str = "the TV switched to another input";
+
+/// Where the session the playback screen shows stands, as its events said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// Asked for, not started yet: the overlay shows it opening, not the player's last file.
+    Opening,
+    Playing,
+    Paused,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -132,15 +142,15 @@ pub struct App {
     pub(crate) last_seek: Option<Duration>,
     /// The file being played (the overlay's title).
     pub(crate) playing: Option<PathBuf>,
-    /// The player's count of opens before this file's, and whether the player has since been
-    /// seen with this file (a higher count, this name): until then an old "ended" or
-    /// "failed", even one in the same words, isn't this file's.
+    /// The session the model opened last, until its end: only its events are taken.
+    session: Option<SessionId>,
+    /// What its events said.
+    phase: Phase,
+    /// The player's count of opens before this file's: while the file opens, the overlay
+    /// shows the player's status once it is about this file (a higher count, this name).
     opened_before: u64,
-    seen_this_file: bool,
-    /// The session of the file opened last (a new one at each open).
-    session: SessionId,
-    /// The state last seen for this file: pausing opens the overlay.
-    last_state: PlayerState,
+    /// The last session id minted ([`SessionId`]: a new one at each open).
+    last_session: u64,
     /// The status the overlay shows, and when it was taken.
     sampled: Option<(PlayerStatus, Duration)>,
     resample: bool,
@@ -168,10 +178,10 @@ impl App {
             message: None,
             last_seek: None,
             playing: None,
+            session: None,
+            phase: Phase::Opening,
             opened_before: 0,
-            session: SessionId(0),
-            seen_this_file: false,
-            last_state: PlayerState::Idle,
+            last_session: 0,
             sampled: None,
             resample: false,
             values: settings,
@@ -202,33 +212,19 @@ impl App {
 
     /// Whether the overlay shows at `now`: opened by a key in the last 5 s, or by pausing
     /// (it stays while paused).
-    pub fn overlay_visible(&self, status: &PlayerStatus, now: Duration) -> bool {
+    pub fn overlay_visible(&self, _status: &PlayerStatus, now: Duration) -> bool {
         self.screen == Screen::Playback
             && self.overlay_open
-            && (*self.state_of(status) == PlayerState::Paused
+            && (self.phase == Phase::Paused
                 || now.saturating_sub(self.last_key) < OVERLAY_TIMEOUT_PLAYING)
     }
 
-    /// Whether `status` is about the file this screen plays (and not the one before).
-    fn is_this_file(&self, status: &PlayerStatus) -> bool {
-        self.seen_this_file
-            || (status.opened > self.opened_before
-                && (status.name.is_empty() || status.name == self.playing_name()))
-    }
-
-    /// The state of this file: "opening" until the player has taken it.
-    fn state_of<'a>(&self, status: &'a PlayerStatus) -> &'a PlayerState {
-        if self.is_this_file(status) {
-            &status.state
-        } else {
-            &OPENING
-        }
-    }
-
-    /// An event from the core: keys drive the screens; the TV's Standby pauses playback at
-    /// once (ADR-0007; the sleep that follows is the power side's); a listing fills its
-    /// folder; a file whose mode the TV no longer takes stops; the settings' changes replace
-    /// the snapshot shown. Returns what to ask of the core, in order.
+    /// An event from the core: keys drive the screens; a listing fills its folder; the
+    /// settings' changes replace the snapshot shown; the playback session's events move the
+    /// playback screen (pausing opens the overlay; the end returns to the list, saying why
+    /// when it wasn't asked for). The core applies its own policies: the TV's standby pauses a
+    /// playing file (ADR-0007), a file whose mode the TV no longer takes stops; the model
+    /// learns of both from the session's events. Returns what to ask of the core, in order.
     pub fn handle_event(
         &mut self,
         event: CoreEvent,
@@ -237,26 +233,14 @@ impl App {
     ) -> Vec<Request> {
         match event {
             CoreEvent::Input(InputEvent::Key(k)) => self.handle_key(k.key, k.state, status, now),
-            CoreEvent::Tv(TvEvent::Standby) => {
-                if status.state == PlayerState::Playing {
-                    vec![
-                        PlaybackRequest::Pause {
-                            session: self.session,
-                        }
-                        .into(),
-                    ]
-                } else {
-                    Vec::new()
-                }
+            CoreEvent::Playback(e) => {
+                self.session_event(e, status, now);
+                Vec::new()
             }
             CoreEvent::Browse(BrowseEvent::Listed { id, listing, .. }) => {
                 self.listed(id, listing);
                 Vec::new()
             }
-            CoreEvent::Display(DisplayEvent::PlayingModeGone) => self.stop_playback(MODE_GONE, now),
-            // the sessions' events: the playback screen still follows the player's status
-            // (step 7's next commit takes them)
-            CoreEvent::Playback(_) => Vec::new(),
             CoreEvent::Settings(SettingsEvent::Changed { settings, .. }) => {
                 self.values = settings;
                 Vec::new()
@@ -266,11 +250,101 @@ impl App {
             CoreEvent::Settings(
                 SettingsEvent::Unchanged { .. } | SettingsEvent::Refused { .. },
             ) => Vec::new(),
-            // the TV coming on or its source changing asks nothing of the screens
-            CoreEvent::Tv(TvEvent::On | TvEvent::SourceSelected | TvEvent::SourceLost) => {
-                Vec::new()
-            }
+            // what the TV does asks nothing of the screens: the core's policies act on a
+            // playing file, and its session's events say what they did
+            CoreEvent::Tv(
+                TvEvent::Standby | TvEvent::On | TvEvent::SourceSelected | TvEvent::SourceLost,
+            ) => Vec::new(),
         }
+    }
+
+    /// An event of a playback session: only the one the playback screen opened is taken (an
+    /// old session's end, a refusal for it, are its own business).
+    fn session_event(&mut self, e: PlaybackEvent, status: &PlayerStatus, now: Duration) {
+        if self.session.is_none() || Some(e.session()) != self.session {
+            return;
+        }
+        match e {
+            PlaybackEvent::Started { .. } | PlaybackEvent::Resumed { .. } => {
+                self.phase = Phase::Playing;
+                self.resample = true;
+            }
+            PlaybackEvent::Paused { .. } => {
+                // pausing (a key, the TV's standby) opens the overlay
+                self.phase = Phase::Paused;
+                self.overlay_open = true;
+                self.resample = true;
+            }
+            PlaybackEvent::Seeked { .. } => self.resample = true,
+            PlaybackEvent::Ended { end, .. } => self.ended(end, status, now),
+            PlaybackEvent::Refused { request, refusal } => match request {
+                // the file never opened: back to the list, saying why
+                PlaybackRequest::Open { .. } => {
+                    let name = self.playing_name();
+                    let why = media::playback_refusal(refusal);
+                    self.session = None;
+                    self.leave_with(format!("Could not play {name}: {why}"), now);
+                }
+                // a refused transport request changes nothing (as before, when the player
+                // dropped it without a word)
+                PlaybackRequest::Play { .. }
+                | PlaybackRequest::Pause { .. }
+                | PlaybackRequest::SeekBy { .. }
+                | PlaybackRequest::Chapter { .. }
+                | PlaybackRequest::Stop { .. }
+                | PlaybackRequest::CycleSubtitles { .. }
+                | PlaybackRequest::CycleAudio { .. } => {}
+            },
+            // the open was taken; the seek is on its way; a fallback shows in the status (the
+            // audio row's note)
+            PlaybackEvent::Opening { .. }
+            | PlaybackEvent::Seeking { .. }
+            | PlaybackEvent::Fallback { .. } => {}
+        }
+    }
+
+    /// Back to the list at the same entry with `message`, if the playback screen shows.
+    fn leave_with(&mut self, message: String, now: Duration) {
+        if self.screen != Screen::Playback {
+            return;
+        }
+        self.message = Some((message, now + MESSAGE_TIMEOUT));
+        self.screen = Screen::Files;
+        self.overlay_open = false;
+    }
+
+    /// The session ended: back to the list at the same entry (if the playback screen still
+    /// shows), saying why when the person didn't ask for it.
+    fn ended(&mut self, end: End, status: &PlayerStatus, now: Duration) {
+        self.session = None;
+        let name = self.playing_name();
+        let message = match end {
+            End::Finished | End::Stopped | End::Replaced => None,
+            End::ModeGone => Some(format!("Stopped {name}: {MODE_GONE}")),
+            End::TvStandby => Some(format!("Stopped {name}: {TV_STANDBY}")),
+            End::SourceLost => Some(format!("Stopped {name}: {SOURCE_LOST}")),
+            End::Failed(failure) => {
+                // the player's own words while the status carries them (step 9 gives the
+                // status as data); the failure's kind else
+                let reason = match &status.state {
+                    PlayerState::Failed(reason) => reason.clone(),
+                    PlayerState::Idle
+                    | PlayerState::Opening
+                    | PlayerState::Playing
+                    | PlayerState::Paused
+                    | PlayerState::Ended => media::playback_failure(failure),
+                };
+                Some(format!("Could not play {name}: {reason}"))
+            }
+        };
+        if self.screen != Screen::Playback {
+            return;
+        }
+        if let Some(m) = message {
+            self.message = Some((m, now + MESSAGE_TIMEOUT));
+        }
+        self.screen = Screen::Files;
+        self.overlay_open = false;
     }
 
     fn handle_key(
@@ -314,13 +388,10 @@ impl App {
             Key::Back | Key::Left | Key::Exit if pressed => {
                 self.levels.pop();
             }
-            Key::Stop if pressed && !is_stopped(&status.state) => {
-                return vec![
-                    PlaybackRequest::Stop {
-                        session: self.session,
-                    }
-                    .into(),
-                ];
+            Key::Stop if pressed && self.session.is_some() => {
+                return self.session.map_or_else(Vec::new, |session| {
+                    vec![PlaybackRequest::Stop { session }.into()]
+                });
             }
             // the rest do nothing in the list, nor the keys above when held or released
             Key::Select
@@ -493,13 +564,13 @@ impl App {
     // --- playback ---
 
     fn play(&mut self, path: PathBuf, status: &PlayerStatus, now: Duration) -> Vec<Request> {
-        let session = SessionId(self.session.0 + 1);
-        self.session = session;
+        self.last_session += 1;
+        let session = SessionId(self.last_session);
         self.screen = Screen::Playback;
         self.playing = Some(path.clone());
+        self.session = Some(session);
+        self.phase = Phase::Opening;
         self.opened_before = status.opened;
-        self.seen_this_file = false;
-        self.last_state = PlayerState::Opening;
         self.overlay_open = true;
         self.overlay_focus = 2;
         self.last_key = now;
@@ -509,6 +580,20 @@ impl App {
             PlaybackRequest::Open { session, path }.into(),
             PlaybackRequest::Play { session }.into(),
         ]
+    }
+
+    /// A request for the session the playback screen plays; none when it has ended.
+    fn ask(&self, r: impl FnOnce(SessionId) -> PlaybackRequest) -> Vec<Request> {
+        self.session.map_or_else(Vec::new, |s| vec![r(s).into()])
+    }
+
+    /// Play or pause, by what the session's events said.
+    fn toggle(&self) -> Vec<Request> {
+        if self.phase == Phase::Playing {
+            self.ask(|session| PlaybackRequest::Pause { session })
+        } else {
+            self.ask(|session| PlaybackRequest::Play { session })
+        }
     }
 
     fn playback_key(
@@ -524,19 +609,9 @@ impl App {
         let visible = self.overlay_visible(status, now);
         let mut show = true;
         let commands = match key {
-            Key::Play => vec![
-                PlaybackRequest::Play {
-                    session: self.session,
-                }
-                .into(),
-            ],
-            Key::Pause => vec![
-                PlaybackRequest::Pause {
-                    session: self.session,
-                }
-                .into(),
-            ],
-            Key::PlayPause => vec![toggle(self.state_of(status), self.session)],
+            Key::Play => self.ask(|session| PlaybackRequest::Play { session }),
+            Key::Pause => self.ask(|session| PlaybackRequest::Pause { session }),
+            Key::PlayPause => self.toggle(),
             Key::Stop if pressed => return self.leave_playback(),
             Key::FastForward => self.seek(SEEK_SMALL, state, now),
             Key::Rewind => self.seek(-SEEK_SMALL, state, now),
@@ -558,14 +633,14 @@ impl App {
                     match self.overlay_button() {
                         Button::Back60 => self.seek(-SEEK_BIG, state, now),
                         Button::Back10 => self.seek(-SEEK_SMALL, state, now),
-                        Button::PlayPause => vec![toggle(self.state_of(status), self.session)],
+                        Button::PlayPause => self.toggle(),
                         Button::Forward10 => self.seek(SEEK_SMALL, state, now),
                         Button::Forward60 => self.seek(SEEK_BIG, state, now),
                         Button::Stop => return self.leave_playback(),
                     }
                 } else {
                     self.overlay_focus = 2;
-                    vec![toggle(self.state_of(status), self.session)]
+                    self.toggle()
                 }
             }
             Key::Back | Key::Exit if pressed => {
@@ -579,18 +654,12 @@ impl App {
             }
             // the remote's subtitle key or yellow, its language key or green; the overlay
             // opens to show what was chosen
-            Key::Subtitle | Key::Yellow if pressed => vec![
-                PlaybackRequest::CycleSubtitles {
-                    session: self.session,
-                }
-                .into(),
-            ],
-            Key::Audio | Key::Green if pressed => vec![
-                PlaybackRequest::CycleAudio {
-                    session: self.session,
-                }
-                .into(),
-            ],
+            Key::Subtitle | Key::Yellow if pressed => {
+                self.ask(|session| PlaybackRequest::CycleSubtitles { session })
+            }
+            Key::Audio | Key::Green if pressed => {
+                self.ask(|session| PlaybackRequest::CycleAudio { session })
+            }
             Key::Info | Key::Menu if pressed && visible => {
                 self.overlay_open = false;
                 show = false;
@@ -634,26 +703,14 @@ impl App {
             return Vec::new();
         }
         let millis = (seconds * 1000.0).round() as i64;
-        vec![
-            PlaybackRequest::SeekBy {
-                session: self.session,
-                millis,
-            }
-            .into(),
-        ]
+        self.ask(|session| PlaybackRequest::SeekBy { session, millis })
     }
 
     fn chapter(&mut self, step: ChapterStep, state: KeyState, now: Duration) -> Vec<Request> {
         if !self.seek_allowed(state, now) {
             return Vec::new();
         }
-        vec![
-            PlaybackRequest::Chapter {
-                session: self.session,
-                step,
-            }
-            .into(),
-        ]
+        self.ask(|session| PlaybackRequest::Chapter { session, step })
     }
 
     /// A held key seeks at most every [`SEEK_REPEAT_INTERVAL`].
@@ -672,28 +729,11 @@ impl App {
     fn leave_playback(&mut self) -> Vec<Request> {
         self.screen = Screen::Files;
         self.overlay_open = false;
-        vec![
-            PlaybackRequest::Stop {
-                session: self.session,
-            }
-            .into(),
-        ]
+        self.ask(|session| PlaybackRequest::Stop { session })
     }
 
-    /// Playback has to stop for a reason of the box's (the TV no longer takes the file's
-    /// mode): back to the list at the same entry, saying `why` there. Nothing when no file
-    /// plays.
-    fn stop_playback(&mut self, why: &str, now: Duration) -> Vec<Request> {
-        if self.screen != Screen::Playback {
-            return Vec::new();
-        }
-        let name = self.playing_name();
-        self.message = Some((format!("Stopped {name}: {why}"), now + MESSAGE_TIMEOUT));
-        self.leave_playback()
-    }
-
-    /// The player's status and the time: the overlay and messages time out, and playback
-    /// that ended or failed returns to the list.
+    /// The player's status and the time: the overlay and messages time out, and the overlay
+    /// samples the status (the session's events move the screens).
     pub fn update(&mut self, status: &PlayerStatus, now: Duration) {
         if self
             .message
@@ -706,63 +746,50 @@ impl App {
             self.sampled = None;
             return;
         }
-        if !self.seen_this_file && self.is_this_file(status) {
-            self.seen_this_file = true;
-        }
-        // until the player has the file, the overlay shows it opening (not the last file)
-        let placeholder;
-        let current = if self.seen_this_file {
-            status
+        // until the player has the file, the overlay shows it opening (not the player's last
+        // file)
+        let opening = PlayerStatus {
+            state: PlayerState::Opening,
+            name: self.playing_name(),
+            ..PlayerStatus::default()
+        };
+        let theirs = self.phase != Phase::Opening || self.player_has_it(status);
+        let over = theirs
+            && matches!(
+                status.state,
+                PlayerState::Ended | PlayerState::Idle | PlayerState::Failed(_)
+            );
+        if over {
+            // the file's end shows as the screen's, when its session's `Ended` comes: the
+            // overlay keeps what it showed
+            if self.sampled.is_none() {
+                self.sampled = Some((opening, now));
+            }
         } else {
-            placeholder = PlayerStatus {
-                state: PlayerState::Opening,
-                name: self.playing_name(),
-                ..PlayerStatus::default()
+            let current = if theirs { status } else { &opening };
+            let stale = match &self.sampled {
+                Some((shown, at)) => {
+                    self.resample
+                        || shown.state != current.state
+                        || now >= *at + STATUS_SAMPLE
+                        || now < *at
+                }
+                None => true,
             };
-            &placeholder
-        };
-        let stale = match &self.sampled {
-            Some((shown, at)) => {
-                self.resample
-                    || shown.state != current.state
-                    || now >= *at + STATUS_SAMPLE
-                    || now < *at
+            if stale {
+                self.sampled = Some((current.clone(), now));
+                self.resample = false;
             }
-            None => true,
-        };
-        if stale {
-            self.sampled = Some((current.clone(), now));
-            self.resample = false;
-        }
-        if current.state != self.last_state {
-            if current.state == PlayerState::Paused {
-                // pausing (a key, the TV's standby) opens the overlay
-                self.overlay_open = true;
-            }
-            self.last_state = current.state.clone();
         }
         if self.overlay_open && !self.overlay_visible(status, now) {
             self.overlay_open = false;
         }
-        if !self.seen_this_file {
-            return;
-        }
-        match &status.state {
-            PlayerState::Failed(reason) => {
-                let name = self.playing_name();
-                self.message = Some((
-                    format!("Could not play {name}: {reason}"),
-                    now + MESSAGE_TIMEOUT,
-                ));
-                self.screen = Screen::Files;
-                self.overlay_open = false;
-            }
-            PlayerState::Ended | PlayerState::Idle => {
-                self.screen = Screen::Files;
-                self.overlay_open = false;
-            }
-            PlayerState::Opening | PlayerState::Playing | PlayerState::Paused => {}
-        }
+    }
+
+    /// Whether the player's status is about the file this screen opened (it has taken it).
+    fn player_has_it(&self, status: &PlayerStatus) -> bool {
+        status.opened > self.opened_before
+            && (status.name.is_empty() || status.name == self.playing_name())
     }
 
     /// The status as the overlay shows it: sampled once a second, after keys and on changes
@@ -781,51 +808,28 @@ impl App {
     }
 
     /// When the caller should look again (call `update` and redraw if the view changed),
-    /// though no input comes: an overlay or message timing out, the overlay's clock, a
-    /// listing on its way.
+    /// though no input comes: an overlay or message timing out, the overlay's clock. A
+    /// listing on its way and the session's events wake the loop themselves.
     pub fn next_deadline(&self, status: &PlayerStatus, now: Duration) -> Option<Duration> {
         let mut next: Option<Duration> = None;
         let mut consider = |t: Duration| next = Some(next.map_or(t, |n: Duration| n.min(t)));
         if let Some((_, until)) = &self.message {
             consider(*until);
         }
-        if self.screen == Screen::Playback {
-            let state = self.state_of(status);
-            if self.overlay_visible(status, now) {
-                if *state != PlayerState::Paused {
-                    consider(self.last_key + OVERLAY_TIMEOUT_PLAYING);
-                }
-                if matches!(state, PlayerState::Playing | PlayerState::Opening) {
-                    let at = self
-                        .sampled
-                        .as_ref()
-                        .map_or(now, |(_, at)| *at + STATUS_SAMPLE);
-                    consider(at.max(now));
-                }
-            }
-            if !self.is_this_file(status) {
-                // waiting for the player to take the file
-                consider(now + LIVE_REFRESH);
-            }
+        // a paused overlay stays, and its status doesn't move
+        if self.screen == Screen::Playback
+            && self.overlay_visible(status, now)
+            && self.phase != Phase::Paused
+        {
+            consider(self.last_key + OVERLAY_TIMEOUT_PLAYING);
+            let at = self
+                .sampled
+                .as_ref()
+                .map_or(now, |(_, at)| *at + STATUS_SAMPLE);
+            consider(at.max(now));
         }
-        // a listing on its way wakes the loop itself (the core's lister)
         next
     }
-}
-
-fn toggle(state: &PlayerState, session: SessionId) -> Request {
-    if *state == PlayerState::Playing {
-        PlaybackRequest::Pause { session }.into()
-    } else {
-        PlaybackRequest::Play { session }.into()
-    }
-}
-
-fn is_stopped(state: &PlayerState) -> bool {
-    matches!(
-        state,
-        PlayerState::Idle | PlayerState::Ended | PlayerState::Failed(_)
-    )
 }
 
 /// The first visible row, moved only as far as needed to keep `focus` in view.
@@ -844,10 +848,11 @@ pub fn scroll_top(top: usize, focus: usize, count: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::{FakePlayer, OPEN_TIME};
+    use crate::fake::{FakePlayer, OPEN_TIME, player_moved};
     use std::ffi::OsStr;
     use tern_api::browse::{ListErrorKind, Place};
     use tern_api::fake::FakeCore;
+    use tern_api::playback::{Failure, FailureKind};
     use tern_api::settings::{AutoGroup, SettingsRequest, Value};
     use tern_core::status::PlayerControl;
 
@@ -941,14 +946,34 @@ mod tests {
                 self.player.request(r);
                 self.core.send(r.clone());
             }
-            for answer in self.core.take_ready() {
-                let asked = self
-                    .app
-                    .handle_event(answer, &self.player.status(), self.now);
-                assert!(asked.is_empty(), "an answer asks nothing: {asked:?}");
-            }
+            let answers = self.core.take_ready();
+            self.deliver(answers);
             self.app.update(&self.player.status(), self.now);
             requests
+        }
+
+        /// The core's events to the model, which asks nothing for any of them.
+        fn deliver(&mut self, events: Vec<CoreEvent>) {
+            for e in events {
+                let asked = self.app.handle_event(e, &self.player.status(), self.now);
+                assert!(asked.is_empty(), "an answer asks nothing: {asked:?}");
+            }
+        }
+
+        /// The TV goes to standby: the core's policy pauses a playing file.
+        fn tv_standby(&mut self) {
+            let said = self.core.tv_standby();
+            let said = self.player.follow(said);
+            self.deliver(said);
+            self.app.update(&self.player.status(), self.now);
+        }
+
+        /// The TV no longer takes the playing file's mode: the core stops it.
+        fn mode_gone(&mut self) {
+            let said = self.core.mode_gone();
+            let said = self.player.follow(said);
+            self.deliver(said);
+            self.app.update(&self.player.status(), self.now);
         }
 
         fn key(&mut self, key: Key) -> Vec<Request> {
@@ -959,9 +984,13 @@ mod tests {
             self.event(key_event(key, KeyState::Repeated))
         }
 
+        /// Time passes: the player moves on, and the core says what it did.
         fn wait(&mut self, dt: Duration) {
             self.now += dt;
+            let before = self.player.status().state;
             self.player.advance(dt);
+            let said = player_moved(&mut self.core, &before, &self.player.status().state);
+            self.deliver(said);
             self.app.update(&self.player.status(), self.now);
         }
 
@@ -1431,24 +1460,32 @@ mod tests {
         assert!(rig.app.message.is_some(), "failed again, said again");
     }
 
-    /// The display can't keep the file's mode (a new TV): the file stops, the list says why,
-    /// and the same news on the list asks nothing.
+    /// The display can't keep the file's mode (a new TV): the core stops the file and the
+    /// list says why.
     #[test]
     fn a_mode_the_tv_no_longer_takes_stops_the_file() {
         let mut rig = Rig::new();
         into_a_film(&mut rig);
         rig.wait(OPEN_TIME);
-        let gone: CoreEvent = DisplayEvent::PlayingModeGone.into();
-        assert_eq!(rig.event(gone.clone()), vec![stop()]);
+        rig.mode_gone();
         assert_eq!(rig.app.screen(), Screen::Files);
+        assert_eq!(rig.status().state, PlayerState::Idle);
         let message = rig.app.message.as_ref().map(|(m, _)| m.clone());
         assert_eq!(
             message.as_deref(),
             Some("Stopped Film 2160p HDR.mkv: the TV no longer takes its mode")
         );
-        assert!(rig.event(gone).is_empty(), "nothing plays");
+        assert_eq!(rig.core.session(), None, "the core ended the session");
+        rig.mode_gone();
+        assert_eq!(
+            rig.app.screen(),
+            Screen::Files,
+            "nothing plays: nothing more"
+        );
     }
 
+    /// An old session's news (its end, a late start, a refusal for it) isn't taken for the
+    /// file opened since, even the same file: the model takes only its current session's.
     #[test]
     fn an_old_end_is_not_taken_for_the_new_file() {
         let mut app = App::new(FakeCore::roots(), FakeCore::new().settings());
@@ -1463,7 +1500,7 @@ mod tests {
             focus: 0,
             top: 0,
         });
-        // the last file, a.mkv too, ended
+        // the last file, a.mkv too, ended; the player still says so
         let ended = PlayerStatus {
             state: PlayerState::Ended,
             name: "a.mkv".into(),
@@ -1471,23 +1508,47 @@ mod tests {
             ..Default::default()
         };
         let now = Duration::from_secs(1);
-        app.handle_event(key_event(Key::Select, KeyState::Pressed), &ended, now);
-        // a player that hasn't taken the file yet still says Ended
-        app.update(&ended, now);
+        let asked = app.handle_event(key_event(Key::Select, KeyState::Pressed), &ended, now);
+        let Some(Request::Playback(PlaybackRequest::Open { session, .. })) = asked.first() else {
+            panic!("a.mkv opens: {asked:?}")
+        };
+        let (new, old) = (*session, SessionId(session.0 + 7));
+        let tell = |app: &mut App, e: PlaybackEvent| {
+            assert!(app.handle_event(e.into(), &ended, now).is_empty());
+            app.update(&ended, now);
+        };
+        tell(&mut app, PlaybackEvent::Opening { session: new });
+        for e in [
+            PlaybackEvent::Started { session: old },
+            PlaybackEvent::Ended {
+                session: old,
+                end: End::Finished,
+            },
+            PlaybackEvent::Refused {
+                request: PlaybackRequest::Play { session: old },
+                refusal: tern_api::playback::Refusal::NotCurrent,
+            },
+        ] {
+            tell(&mut app, e);
+        }
         assert_eq!(app.screen(), Screen::Playback);
-        assert!(app.next_deadline(&ended, now).is_some(), "keeps looking");
         let shown = app.shown_status().expect("the overlay's status");
         assert_eq!(shown.state, PlayerState::Opening, "not the old end");
         assert_eq!(shown.name, "a.mkv");
-        // it took the file and ended at once (the loop missed the opening)
-        let ended_now = PlayerStatus {
-            opened: 5,
-            ..ended.clone()
-        };
-        app.update(&ended_now, now);
+        // its own end is taken, even with no start seen
+        tell(
+            &mut app,
+            PlaybackEvent::Ended {
+                session: new,
+                end: End::Finished,
+            },
+        );
         assert_eq!(app.screen(), Screen::Files, "now the end is this file's");
+        assert!(app.message.is_none());
     }
 
+    /// The core's policy pauses a playing file at the TV's standby; the model asks nothing
+    /// and shows the pause as any other.
     #[test]
     fn the_tv_going_to_standby_pauses() {
         let mut rig = Rig::new();
@@ -1495,17 +1556,147 @@ mod tests {
         rig.wait(OPEN_TIME);
         rig.wait(Duration::from_secs(30));
         assert!(!rig.overlay(), "closed while playing");
-        assert_eq!(rig.event(TvEvent::Standby.into()), vec![pause()]);
+        assert!(
+            rig.event(TvEvent::Standby.into()).is_empty(),
+            "the core pauses, not the UI"
+        );
+        rig.tv_standby();
         assert_eq!(rig.status().state, PlayerState::Paused);
         assert!(rig.overlay(), "pausing opens the overlay");
         rig.wait(Duration::from_secs(600));
         assert!(rig.overlay(), "and it stays while paused");
-        assert!(
-            rig.event(TvEvent::Standby.into()).is_empty(),
-            "already paused"
-        );
+        rig.tv_standby();
+        assert_eq!(rig.status().state, PlayerState::Paused, "already paused");
         assert!(rig.event(TvEvent::On.into()).is_empty());
         assert!(rig.event(TvEvent::SourceLost.into()).is_empty());
+        assert_eq!(rig.status().state, PlayerState::Paused);
+    }
+
+    /// Each way a session ends takes the screen back to the list, and says why when the
+    /// person didn't ask: a failure in the player's words while its status has them, else in
+    /// the failure's; the core's stops in theirs.
+    #[test]
+    fn each_end_returns_to_the_list_with_its_reason() {
+        let failure = Failure {
+            kind: FailureKind::Unreadable,
+            errno: None,
+        };
+        let cases = [
+            (End::Finished, None),
+            (End::Stopped, None),
+            (End::Replaced, None),
+            (
+                End::TvStandby,
+                Some("Stopped clip.mkv: the TV went to standby"),
+            ),
+            (
+                End::SourceLost,
+                Some("Stopped clip.mkv: the TV switched to another input"),
+            ),
+            (
+                End::ModeGone,
+                Some("Stopped clip.mkv: the TV no longer takes its mode"),
+            ),
+            (
+                End::Failed(failure),
+                Some("Could not play clip.mkv: the file can't be read"),
+            ),
+        ];
+        for (end, said) in cases {
+            let mut rig = Rig::new();
+            rig.key(Key::Down); // Videos
+            rig.key(Key::Select);
+            rig.answer(&[("clip.mkv", VIDEO)]);
+            rig.key(Key::Select);
+            rig.wait(OPEN_TIME);
+            assert_eq!(rig.app.screen(), Screen::Playback);
+            let ended = PlaybackEvent::Ended { session: S1, end };
+            rig.deliver(vec![ended.into()]);
+            assert_eq!(rig.app.screen(), Screen::Files, "{end:?}");
+            assert_eq!(
+                rig.app.message.as_ref().map(|(m, _)| m.as_str()),
+                said,
+                "{end:?}"
+            );
+            assert_eq!(rig.focus(), 0, "at the same entry");
+            // nothing is asked for it after its end
+            assert!(rig.key(Key::Stop).is_empty(), "{end:?}");
+        }
+    }
+
+    /// The player's status says the file is over before the core has told its session's end:
+    /// the overlay keeps what it showed, and the screen changes with the end.
+    #[test]
+    fn the_overlay_shows_no_end_before_the_session_s() {
+        let mut rig = Rig::new();
+        into_a_film(&mut rig);
+        rig.wait(OPEN_TIME);
+        rig.now += Duration::from_secs(4 * 3600);
+        rig.player.advance(Duration::from_secs(4 * 3600));
+        assert_eq!(rig.status().state, PlayerState::Ended);
+        rig.app.update(&rig.player.status(), rig.now);
+        assert_eq!(rig.app.screen(), Screen::Playback);
+        let shown = rig.app.shown_status().map(|s| s.state.clone());
+        assert_eq!(shown, Some(PlayerState::Playing), "not the end");
+        let said = rig.core.finished();
+        rig.deliver(said);
+        assert_eq!(rig.app.screen(), Screen::Files);
+    }
+
+    /// A refused request changes nothing; a refused open (the player's queue was full) takes
+    /// the screen back to the list, saying so: that session never was.
+    #[test]
+    fn a_refused_open_returns_to_the_list() {
+        let mut rig = Rig::new();
+        into_a_film(&mut rig);
+        let refused = |request: Request, refusal| match request {
+            Request::Playback(request) => PlaybackEvent::Refused { request, refusal }.into(),
+            Request::Browse(_) | Request::Settings(_) => panic!("not a playback request"),
+        };
+        use tern_api::playback::Refusal;
+        rig.deliver(vec![refused(play(), Refusal::Busy)]);
+        assert_eq!(rig.app.screen(), Screen::Playback);
+        rig.deliver(vec![refused(
+            open("/storage/videos/Films/Film 2160p HDR.mkv"),
+            Refusal::Busy,
+        )]);
+        assert_eq!(rig.app.screen(), Screen::Files);
+        assert_eq!(
+            rig.app.message.as_ref().map(|(m, _)| m.as_str()),
+            Some("Could not play Film 2160p HDR.mkv: the player is busy; try again")
+        );
+        assert!(rig.key(Key::Stop).is_empty(), "no session to stop");
+    }
+
+    /// Requests go for the session opened last, under the id the model minted at its open:
+    /// each open a new one.
+    #[test]
+    fn each_file_is_a_session_of_its_own() {
+        let mut rig = Rig::new();
+        into_a_film(&mut rig);
+        rig.wait(OPEN_TIME);
+        assert_eq!(rig.key(Key::Stop), vec![stop()]);
+        assert_eq!(rig.core.session(), None);
+        let asked = rig.key(Key::Select);
+        let second = SessionId(2);
+        assert_eq!(
+            asked,
+            vec![
+                PlaybackRequest::Open {
+                    session: second,
+                    path: PathBuf::from("/storage/videos/Films/Film 2160p HDR.mkv"),
+                }
+                .into(),
+                PlaybackRequest::Play { session: second }.into(),
+            ]
+        );
+        assert_eq!(rig.core.session(), Some(second));
+        rig.wait(OPEN_TIME);
+        assert_eq!(
+            rig.key(Key::Pause),
+            vec![PlaybackRequest::Pause { session: second }.into()]
+        );
+        assert!(rig.overlay(), "the core's answer paused it");
     }
 
     #[test]

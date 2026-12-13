@@ -33,7 +33,7 @@ use crate::browse::{
     BrowseEvent, BrowseRequest, Entry, EntryKind, ListError, ListErrorKind, ListId, Listing, Place,
     Root, RootKind,
 };
-use crate::display::{DisplayEvent, UiModeOutcome};
+use crate::display::UiModeOutcome;
 pub use crate::playback::fake::FakeSessions;
 use crate::playback::{Failure, Fallback, PlaybackEvent, SessionId};
 use crate::settings::Snapshot;
@@ -186,15 +186,10 @@ impl FakeCore {
         out
     }
 
-    /// The TV changed and no longer takes the playing file's mode: the core says so and
-    /// stops the file. Nothing when no file is current.
+    /// The TV changed and no longer takes the playing file's mode: the core stops the file
+    /// and its session ends so. Nothing when no file is current.
     pub fn mode_gone(&mut self) -> Vec<CoreEvent> {
-        if self.sessions.current().is_none() {
-            return Vec::new();
-        }
-        let mut out = vec![CoreEvent::Display(DisplayEvent::PlayingModeGone)];
-        out.extend(playback(self.sessions.mode_gone()));
-        out
+        playback(self.sessions.mode_gone())
     }
 
     /// Every request taken, oldest first.
@@ -292,7 +287,6 @@ pub fn listed_dir(event: &CoreEvent) -> Option<&Path> {
         CoreEvent::Browse(BrowseEvent::Listed { dir, .. }) => Some(dir),
         CoreEvent::Input(_)
         | CoreEvent::Tv(_)
-        | CoreEvent::Display(_)
         | CoreEvent::Settings(_)
         | CoreEvent::Playback(_) => None,
     }
@@ -304,7 +298,6 @@ pub fn listed_id(event: &CoreEvent) -> Option<ListId> {
         CoreEvent::Browse(BrowseEvent::Listed { id, .. }) => Some(*id),
         CoreEvent::Input(_)
         | CoreEvent::Tv(_)
-        | CoreEvent::Display(_)
         | CoreEvent::Settings(_)
         | CoreEvent::Playback(_) => None,
     }
@@ -338,7 +331,6 @@ mod tests {
                 ),
                 CoreEvent::Input(_)
                 | CoreEvent::Tv(_)
-                | CoreEvent::Display(_)
                 | CoreEvent::Settings(_)
                 | CoreEvent::Playback(_) => panic!("not a listing: {e:?}"),
             })
@@ -597,13 +589,10 @@ mod tests {
         );
         assert_eq!(
             core.mode_gone(),
-            [
-                CoreEvent::Display(DisplayEvent::PlayingModeGone),
-                CoreEvent::Playback(PlaybackEvent::Ended {
-                    session,
-                    end: End::ModeGone
-                })
-            ]
+            [CoreEvent::Playback(PlaybackEvent::Ended {
+                session,
+                end: End::ModeGone
+            })]
         );
         assert!(core.mode_gone().is_empty(), "nothing plays");
         assert!(core.finished().is_empty());

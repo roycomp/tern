@@ -49,20 +49,31 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
 
 ## Contracts between the two halves
 
-- **Player** (`tern-media`): `tern_media::hw_player(display: Arc<Display>, settings,
-  events: Sender<PlayerEvent>) -> Result<Player, MediaError>` on the Pi (`Player::new` with
-  any `Backend` in tests); `Player` implements `tern_core::status::PlayerControl`: `open(path)`,
-  `play`, `pause`, `seek(seconds, relative)`, `chapter(ChapterStep::Next | Previous)` (the
-  next chapter's start; the current one's, or the previous one's in the first 5 s of a
-  chapter; ±60 s in a file with fewer than two chapters), `stop`, `status()`. No call blocks
-  the caller.
+- **Player** (`tern-media`): `tern_media::hw_player(display: Arc<Display>, settings, events:
+  Sender<PlayerEvent>) -> Result<Player, MediaError>` on the Pi (`Player::new` with any
+  `Backend` in tests); `Player` implements `tern_core::status::PlayerControl`: `open(path)`,
+  `play`, `pause`, `seek(seconds, relative)`, `chapter(ChapterStep::Next | Previous)` (the next
+  chapter's start; the current one's, or the previous one's in the first 5 s of a chapter; ±60 s
+  in a file with fewer than two chapters), `stop`, `status()`. No call blocks the caller.
   `cycle_subtitles` (off, forced only, each subtitle stream) and `cycle_audio` (the next
-  playable audio stream) answer the subtitle and audio keys; a switch holds for that file
-  only.
-  Events (`Started`, `Ended`, `Failed(reason)`, `ModeChanged`) come over the `mpsc` channel
-  given at start (not a pollable fd: the normal mode forwards them into its wake-up pipe on
-  a small thread). The `Display` is shared (`Arc`): the player drives the commits while a
-  file plays (`set_driven`); UI changes ride on its next commit.
+  playable audio stream) answer the subtitle and audio keys; a switch holds for that file only.
+  Events come over the `mpsc` channel given at start (not a pollable fd: the normal mode
+  forwards them into its wake-up pipe on a small thread), in the order the player does things:
+  `Opening` for every `open` it takes, once its status names the file and before any other
+  event about it (the core's sessions count on it), then `ModeChanged`, `Started`, `Paused`/`Resumed` (each pause or play
+  carried out), `Seeking`/`Seeked` (each seek or chapter step; no `Seeked` when the seek failed
+  the file), `Fallback(failure, fallback)` (something failed and the file goes on without it:
+  `Silent` for the audio sink, `Sdr` or `UiMode` for a refused mode), `Stopped`, and the end:
+  `Ended`, or `Failed(Failure { kind, errno, text })` (`kind` a `FailureKind`: `NotFound`,
+  `Unreadable`, `NotMedia`, `NoVideo` (no video stream), `VideoUnsupported` (no decoder for
+  its format: FFmpeg's "no decoder" codes only; any other failure to open the decoder, such
+  as the HEVC block busy, is `Decoder` with its number), `ModeRefused`, `AudioSink`, `Decoder`, `Display`, `Stalled`, `NoDisplay`,
+  `NoPlayer`, `Internal`; `errno` the system's number where there is one; `text` the
+  journal's words, also in the status's `Failed`). A command the player's queue can't take is
+  not silent: `PlayerControl::dropped` says why (`Busy`, `Stopped`) right after the call, and
+  the caller reports it (the player writes no line of its own, so a retry doesn't fill the
+  journal). The `Display` is shared (`Arc`): the player drives the commits while a file plays
+  (`set_driven`); UI changes ride on its next commit.
 - **`tern_core::status::PlayerStatus`**: state (idle, opening, playing, paused, ended, failed),
   the file's name and `opened` (the count of opens, so the UI tells this file's "failed" from
   the last one's in the same words), position and duration; the video (codec, size, frame rate,
@@ -547,6 +558,51 @@ UI needs is made first, as its own commit. Its rules:
   deadline bounds what a UI waits. A folder is read in the file system's order, so a cut
   listing is an arbitrary subset of it, then put in order; the text UI says "only 10000
   shown".
+- Playback is in sessions (step 7). The UI mints a `SessionId` with each `Open`; every
+  other playback request names one, and every playback event names the session it is about.
+  The core (`tern-host`'s `session::Sessions`) keeps which session is current and answers:
+
+  | Request | Current session | Answer, in order |
+  |---|---|---|
+  | `Open { session, path }` | none, or another | the other's `Ended { Replaced }`, then `Opening`; later `Started` (or the end) |
+  | `Open` | this one | `Refused { InUse }` |
+  | `Play`, `Pause` | this one (opening or started) | `Resumed` / `Paused` once the player does it (each time asked; asked while opening: after `Started`) |
+  | `SeekBy`, `Chapter` | this one | `Seeking`, then `Seeked` (or the end, `Failed`, if the seek fails the file) |
+  | `Stop` | this one | `Ended { Stopped }` once the player has taken it: at once, or, with its queue full, when the core's retry gets it in (never refused `Busy`, never lost); an `Open` that comes first ends it `Stopped`, not `Replaced`; nothing more about it |
+  | `CycleSubtitles`, `CycleAudio` | this one | nothing yet (the choice shows in the status: step 9) |
+  | any but `Open` | not this one (ended, replaced, never opened) | `Refused { NotCurrent }` |
+  | any but `Stop` | the player's queue full | `Refused { Busy }`, and nothing done |
+  | any | the player gone | `Refused { NoPlayer }`, then the current session's `Ended { Failed(NoPlayer) }`; the stand-in fails every file after |
+  | `Open`, with changed settings | the player's queue takes the settings but not the open, or neither | `Refused { Busy }` (or `NoPlayer`) and no session: a file never opens with stale settings; settings not taken go with the next open |
+
+  The core's own events about the current session: `Started`, `Paused` (the TV's standby,
+  by the core's policy), `Fallback { fallback, errno }` (the fallback says what failed:
+  `Silent` the audio sink, `Sdr` and `UiMode` the mode), and `Ended { end }` with `End`
+  `Finished`, `Stopped`, `Replaced`, `TvStandby`, `SourceLost` (the TV policies, when set to
+  stop), `ModeGone` (a hot-plug took the file's mode) or `Failed(Failure { kind, errno })`.
+  Before the player exists, the stand-in answers an `Open` with `Opening` and
+  `Ended { Failed(NoDisplay) }` (or `NoPlayer`) at once. Every session ends exactly once,
+  on every path: the player gone ends it `Failed(NoPlayer)`, and the program quitting ends
+  the current one `Stopped` before the UI goes (every playback request after that is
+  refused `NoPlayer`, so none begins). After a session's `Ended`, nothing names it but the
+  refusal of a request that does, and a UI may mint its id again: the core matches the
+  player's reports to sessions by its own count of opens, not by the UI's ids.
+  The TV's policies are the core's (`session::TvPolicy`): standby pauses a playing
+  file, another source does nothing (ADR-0007). They are core defaults with no setting; a
+  UI may later pin one through the API (ADR-0011, points 2 and 6), which `OnTv::Stop`
+  (`TvStandby`, `SourceLost`) is there for.
+  What the core does on the person's or the TV's behalf without a UI's request (the
+  standby's pause, a policy's stop, the stop of a file whose mode is gone), and a UI's
+  `Stop`, are never lost to a full queue: kept pending and tried again on every pass of the
+  loop (every 50 ms) until the player takes them or the session ends (they are kept by the
+  session's open, not its id, and go with its `Ended`, before the UI can answer it with a
+  file under the same id); a pending pause also
+  gives way to the UI's own play, pause or stop of that file once taken, and to the TV
+  coming on again. The settings a new player didn't take go with the next open. Any other
+  request of a UI's that the queue drops is refused, not retried.
+  The text UI holds only the id it minted and what the events said (opening, started,
+  paused); a refused `Open` takes it back to the list ("Could not play <name>: the player
+  is busy; try again").
 - No transport yet: until the UI has a thread of its own (step 8), the host calls
   `App::handle_event(CoreEvent, &PlayerStatus, now)` and carries out the `Request`s it
   returns; a UI starts with the settings' snapshot (`App::new(roots, snapshot)`; the start
@@ -554,20 +610,23 @@ UI needs is made first, as its own commit. Its rules:
   kept, listings answered, failed or timed out by the core's contract, capped; the box's
   places; settings requests answered at once by `FakeSettings`, which follows the core's
   rules and a test TV, `FakeTv`, and which `tern-host`'s tests hold to the core: the same
-  requests give the same snapshots and answers). It is compiled always, not behind a
-  feature (the text UI's reference screens use it outside its tests): the tightening step
-  (10) gates it.
+  requests give the same snapshots and answers; playback requests answered by
+  `FakeSessions`, by the session rules above, the test playing the player (`started`,
+  `finished`, `failed`, `fallback`) and the TV (`tv_standby`, `mode_gone`), which
+  `tern-host`'s tests hold to the core with the real player on its fake backend). It is compiled
+  always, not behind a feature (the text UI's reference screens use it outside its tests): the
+  tightening step (10) gates it.
 
-| Area | Now (step 6) | Added later |
+| Area | Now (step 7) | Added later |
 |---|---|---|
 | Input | `CoreEvent::Input(InputEvent::Key(KeyEvent { key, state }))`; `Key` (remote first; `Number(Digit)`), `KeyState` | the raw key and a key-map request (ADR-0011's open point 6) |
-| TV (CEC) | `CoreEvent::Tv(TvEvent::Standby, On, SourceSelected, SourceLost)` | the standby policy (pausing) moved into the core: step 7 |
+| TV (CEC) | `CoreEvent::Tv(TvEvent::Standby, On, SourceSelected, SourceLost)`; the policies (standby pauses, another source nothing) are the core's defaults, their effect told as the session's events | a UI pinning a policy through the API (ADR-0011, points 2 and 6): when a UI needs it |
 | Browse | `Request::Browse(BrowseRequest::List { id, dir })`; `CoreEvent::Browse(BrowseEvent::Listed { id, dir, listing })`, `id` a `ListId` the UI minted; the listing a `Listing` (`Entry { name, path, kind }`, `truncated`) or a `ListError { place, kind }`; `Root`, `RootKind` | the places in the start snapshot: step 8; cancelling a listing: when needed |
-| Playback | `Request::Playback(PlaybackRequest::Open { path }, Play, Pause, SeekBy { millis }, Chapter(ChapterStep), Stop, CycleSubtitles, CycleAudio)` | sessions and the player's events (opened, ended, failed, a stand-in's reason), with the session id minted by the UI (below): step 7; the status as data, track lists, choosing a track, a typed playback failure: step 9 |
-| Display | `CoreEvent::Display(DisplayEvent::PlayingModeGone)`; `Mode` (its settings text, `3840x2160@23.976`), `UiModeOutcome` (in the settings' snapshot) | the stop itself in the core: step 7; mode and HDR facts: step 9; the plane's handles: steps 8 and 11 |
+| Playback | `Request::Playback(PlaybackRequest::Open { session, path }, Play { session }, Pause { session }, SeekBy { session, millis }, Chapter { session, step }, Stop { session }, CycleSubtitles { session }, CycleAudio { session })`; `CoreEvent::Playback(PlaybackEvent::Opening, Started, Paused, Resumed, Seeking, Seeked, Fallback { fallback, errno }, Ended { end }, each with its session; Refused { request, refusal })`; `End`, `Failure { kind: FailureKind, errno }`, `Fallback`, `Refusal` (above) | the status as data (state, position, duration, video, audio, display, counters, chapters), track lists and what a cycle chose, the output's facts (a mode change), a seek's target, a file's-end policy: step 9 |
+| Display | `Mode` (its settings text, `3840x2160@23.976`), `UiModeOutcome` (in the settings' snapshot); no event of its own: a file whose mode the TV no longer takes ends its session, `End::ModeGone` | mode and HDR facts: step 9; the plane's handles: steps 8 and 11 |
 | Settings | `Request::Settings(SettingsRequest::Set { id, key, value }, Auto { id, group, on }, Reset { id, key })`; `CoreEvent::Settings(SettingsEvent::Changed { by, changes, settings }, Unchanged { id }, Refused { id, refusal })`, `id` a `SettingsId` the UI minted; the `Snapshot` (below) | the policies' settings (standby, a file's end): with their steps; a key map: ADR-0011's open point 6 |
 | Power | none | logind's suspend, power off, reboot and sleep's events: not yet planned (ADR-0007) |
-| Lifecycle | none | the `Ui` trait, its thread and channels, the start snapshot, quit: step 8 |
+| Lifecycle | none | the `Ui` trait, its thread and channels, the start snapshot, quit: step 8 (after step 9) |
 
 The settings' surface (`tern_api::settings`, step 6). The core sends what a UI needs to show
 and change every setting without knowing a key in advance, and no word:
@@ -597,21 +656,15 @@ beside them. A member fixed by configuration is the exception, Auto on or off: `
 
 Decided, for later steps:
 
-- **Sessions (step 7): the UI mints their ids too.** `Open` carries a session id the UI
-  chose; every later playback request names it, and every playback event names the session
-  it is about. So `Open` followed at once by `Play` stays valid over a channel (the UI knows
-  the id before the core has answered), a request for a session that is over can be told
-  apart and ignored, and a UI ties `Opened` to its `Open` without comparing paths.
-- **The status's shape before the transport.** Step 8 (the UI's thread and channels) comes
-  before step 9 (the status as data), and the text UI reads `tern_core::status::PlayerStatus`
-  beside each event. Done in that order, step 8 would carry the core's own status, sentences
-  and all, over the channel. The status's API shape (at least session, state, position,
-  duration) must exist before the transport carries it: in step 7 with the sessions, or
-  step 9 before step 8.
-- **A request the core drops is answered.** Today a full player queue or a missing player
-  or lister drops a request without a word. Once requests carry ids (listings now, sessions
-  at step 7), a request the core won't carry out gets a typed refusal under its id, never
-  silence.
+- **Step 9 before step 8** (decided 2026-12-13). The status's API shape must exist before a
+  transport carries it, else step 8 (the UI's thread and channels) would carry the core's
+  own status, sentences and all; step 7 (the sessions) left the status as it was. So what
+  is left goes: step 9 (the status as data, track lists, what a cycle chose, the output's
+  facts, a seek's target), then step 8 (the `Ui` trait, its thread and channels, the start
+  snapshot), then steps 10 and 11.
+- **A request the core drops is answered.** Done for listings (step 5), the settings (step 6)
+  and playback (step 7: `Refused` under the session, `Busy` or `NoPlayer` when the player's
+  queue couldn't take it, and an `Open` whose settings couldn't go first).
 
 ## The normal mode
 
@@ -627,13 +680,16 @@ descriptors with a deadline:
   screen thread (display open, player made), the player events' forwarder, a finished
   listing;
 - the deadline: the overlay's 5 s timeout and once-a-second clock, a listing's deadline,
-  a look at the player's state every 50 ms for 1 s after each command (the player sends no
-  event for pause, play or stop), 250 ms while the player hasn't taken a new file yet.
+  and 50 ms while the core's own pause or stop waits for room in the player's queue. The
+  player's events (pause, play, seek, stop, the end) wake the loop; it doesn't look at the
+  player's state on a timer.
 
 Each pass takes the news, the input events and the finished listings (to
-`App::handle_event` as the API's `CoreEvent`s; its `Request`s carried out, the player's to the
-player, a file's settings first when they changed, folders to the lister, the settings' to
-the keeper, whose answer goes back to the UI as an event), the player's status (to
+`App::handle_event` as the API's `CoreEvent`s; its `Request`s carried out, the player's
+through the sessions to the player, a file's settings first when they changed, folders to
+the lister, the settings' to the keeper, whose answer goes back to the UI as an event; the
+player's events as the session's; the core's TV policy after the UI has heard the TV's
+event), the player's status (to
 `App::update`, and its state to `Input::set_player_state` for Deck Status), builds the `View`
 and hands it to the screen thread if it changed. Nothing in a pass waits: player commands go
 on the player's queue (`try_send`), listings run on their own threads, and the loop never
@@ -643,7 +699,7 @@ nothing.
 | Thread | Does | Waits on |
 |---|---|---|
 | main | the loop above; CEC answers (in `Input`) | poll: input, signalfd, hot-plug, wake pipe, deadline |
-| `screen` | opens the display (retries: 1, 2, 3, 5, 10, then every 30 s; at once on a key, the TV coming on or a hot-plug, at most once a second), makes the player, then draws: `ui_transfer`, `ui_surface` (none free: again in 20 ms), draw into a `Shadow`, copy, `submit_ui`; an empty view is `hide_ui`; on a hot-plug for its connector, `Display::hotplug` (a file whose mode is gone goes to the loop as `Note::Display`, which tells the UI (`DisplayEvent::PlayingModeGone`); the text UI stops it with "Stopped <name>: the TV no longer takes its mode"); while the connector has no EDID and no file plays, `Display::recheck` every `TERN_EDID_RECHECK_MS`; the settings' UI mode to `Display::set_ui_mode` (kept until the display opens), and `Note::UiMode` when its outcome changes | a mailbox holding only the latest view (and redraw, retry, hot-plugs, the UI mode, quit), or the next look |
+| `screen` | opens the display (retries: 1, 2, 3, 5, 10, then every 30 s; at once on a key, the TV coming on or a hot-plug, at most once a second), makes the player, then draws: `ui_transfer`, `ui_surface` (none free: again in 20 ms), draw into a `Shadow`, copy, `submit_ui`; an empty view is `hide_ui`; on a hot-plug for its connector, `Display::hotplug` (a file whose mode is gone goes to the loop as `Note::Display`, which stops the file and ends its session with `End::ModeGone`; the text UI says "Stopped <name>: the TV no longer takes its mode"); while the connector has no EDID and no file plays, `Display::recheck` every `TERN_EDID_RECHECK_MS`; the settings' UI mode to `Display::set_ui_mode` (kept until the display opens), and `Note::UiMode` when its outcome changes | a mailbox holding only the latest view (and redraw, retry, hot-plugs, the UI mode, quit), or the next look |
 | `player-events` | forwards each `PlayerEvent` as news plus a wake-up; ends with the player | the player's `mpsc` channel |
 | `lister` (one per listing) | `tern_core::browse::list_dir` (`d_type`; a `stat` for links and kinds the file system doesn't give; in the shares folder no kind is asked at all; reading stops past 10 000 folders and videos) | the file system |
 | player threads | as below | |
@@ -653,8 +709,11 @@ a key was pressed in the last 5 s or playback is paused (pausing opens the overl
 stays until Back; milestone 0 has no pause screen); the overlay is redrawn once a second,
 drawn through `ui_transfer` (PQ or HLG over HDR video). Every player state change also
 redraws (the curve may have changed; a UI change the stopped presenter didn't commit goes
-out). The end of a file, a stop or a failure returns to the list at the same entry; a
-failure says "Could not play <name>: <reason>" over it. The TV's Standby pauses.
+out). The end of a file's session (its end, a stop, a failure, the core's stop) returns to
+the list at the same entry; a failure says "Could not play <name>: <reason>" over it (the
+player's words from its status; the failure's kind in the text UI's words when the status
+has none), a core's stop "Stopped <name>: <why>". The TV's Standby pauses (the core's
+policy).
 It does not suspend the Pi: the box stays awake with the TV off, by the user's word
 (2026-12-12), until they ask for sleep with the TV again.
 
