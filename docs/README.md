@@ -106,8 +106,9 @@ or FFmpeg solved something, the main session asks `reference-reader` and passes 
   a library, `core/tern-host`, with a thin binary, browsing is the core's, `core/tern-api` holds
   the boundary's types, the settings are the core's, with their wording in the text UI, playback
   runs in sessions reported as events, the player's status and tracks are typed data the text UI
-  words, and the front end runs on its own thread, named by the binary; one step remains, the
-  tightening. The entries below are the Kodi-based work, which continues only on `master`.
+  words, and the front end runs on its own thread, named by the binary. The ten steps are done
+  and the layering test has no exceptions; the GPU prerequisites come next, as their own
+  decision. The entries below are the Kodi-based work, which continues only on `master`.
 - **Phase 0** (2026-12-07 to 2026-12-08): baseline taken, LibreELEC surveyed, Kodi fork arranged
   and wired into the build ([ADR-0001](decisions/0001-kodi-source.md)).
 - **Identity and settings** (2026-12-08): Tern distro, splash, hostname `tern`, update

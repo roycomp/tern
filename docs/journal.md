@@ -1251,3 +1251,36 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   front end on its own thread, named by the binary", "docs: image a5e1344 on the Pi",
   "docs: core and UI, step 8".
 
+## 2026-12-13 — Core and UI, step 10: the tightening; the split is done
+
+- **The layering test has no exceptions (shell-dev).** The text UI's demo runs on
+  `tern-api`'s fake core with a made-up file tree, and its copy of the host's converter
+  is gone; an entry added to the exception list fails the test.
+- **Fakes out of the release build:** `tern-api`'s fakes sit behind its `fake` feature,
+  which only dev dependencies may enable (the layering test checks it).
+- **No wildcard arms over the API's enums** in the text UI and the host's converter:
+  clippy's `wildcard_enum_match_arm` is forbidden there, with a fixture test that the lint
+  fails on a planted one. It can't see `matches!`, a nested `_`, `if let` or `let else`.
+  Seven matches were fixed.
+- **A failed start unwinds:** when one of the four threads can't start, what had started
+  is stopped and released, and the error carries its error number.
+- **Names:** the text UI's journal lines start with `text-ui:` (they were the core's
+  `page:` and `screen:` lines); its work directory is `.work/text-ui/`; the variable
+  that re-blesses the reference screens is `TERN_BLESS_SCREENS` (was `TERN_UI_BLESS`), now
+  that `TERN_UI` names the front end. `tern-input:` stays, a core crate's own prefix.
+- **`sources/ui/README.md`** is the page a UI author starts from: the rule, a front end
+  crate's layout and name, the one feature per build, what it may depend on, testing
+  against the fake core, what the core does without it, the contract's limits, and where
+  the GPU path will come.
+- **With this ADR-0011's ten steps are done:** a UI is a crate on `tern-api` alone, the
+  build and the tests enforce it, and changing a UI needs no edit to the core. Left, each
+  with its owner: `TERN_UI` in `package.mk` (os-dev); the `--play` status strings, the
+  player thread's 50 ms idle wake, the 200 ms position grain and the stall flag
+  (media-dev); the GPU prerequisites, as their own decision (step 11).
+- **Checks:** fmt, clippy for host and target, 642 tests (638 before, none lost), the
+  release build (the stripped binary is 1,971,544 B, as before, with no fake symbol), the
+  package test.
+- **Logs:** `docs/logs/2026-12-13-core-ui-step10.md`.
+- **Commits:** six for the step (the demo on the fake core; the fakes behind a feature;
+  wildcard arms denied; a failed start unwinds; the names; the README) and "docs: core
+  and UI, step 10".
