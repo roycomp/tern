@@ -99,10 +99,6 @@ const EXCEPTIONS: &[(&str, &str, Kind)] = &[
     // examples/ui_demo.rs drives the text UI with the real keyboards and remote; goes when the
     // demo runs on tern-api's fake core (step 10)
     (TEXT_UI, "tern-input", Kind::Dev),
-    // not a new need: the binary's dependency, moved with the runtime at step 3. The main loop
-    // builds the text UI's views and the screen thread paints them; step 8 (the Ui trait and
-    // the UI's thread) takes both out and deletes this line
-    (HOST, TEXT_UI, Kind::Normal),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

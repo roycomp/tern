@@ -6,6 +6,17 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The front end the program runs, one feature each (ADR-0011, point 5), exactly one per build
+# (src/main.rs stops a build with none or two): the package's TERN_UI names it
+# (`--no-default-features --features <name>`); the text UI by default.
+default = ["text"]
+text = ["dep:tern-text-ui"]
+
 [dependencies]
 # the core's runtime; the binary reads its arguments and calls it (ADR-0011, docs/decisions/)
 tern-host = { path = "../core/tern-host" }
+# the boundary: the front end's trait, which the binary hands to the runtime
+tern-api = { path = "../core/tern-api" }
+# the front ends
+tern-text-ui = { path = "../core/tern-text-ui", optional = true }

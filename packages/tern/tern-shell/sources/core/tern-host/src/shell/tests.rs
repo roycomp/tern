@@ -3,21 +3,31 @@
 
 //! The whole loop on this machine: media-dev's fake display device (the Pi 5's planes and
 //! properties, a virtual clock), the real player on its fake backend (numbered HEVC frames,
-//! no audio), scripted input, and a stand-in file tree. The loop's clock (`now`) is the
-//! test's, so the overlay's timing is exact; the player and the screen run on their threads
-//! in real time, so the tests turn the loop until what they wait for holds.
+//! no audio), scripted input, a stand-in file tree, and a front end of the test's on the UI's
+//! thread ([`TestUi`]: it reads and keeps what the core sends; the test asks and draws through
+//! it, as a UI would). The loop's clock (`now`) is the test's, so the deadlines are exact; the
+//! player, the screen and the UI run on their threads in real time, so the tests turn the loop
+//! until what they wait for holds.
 
 use super::*;
 
 use std::collections::VecDeque;
 use std::io::{PipeReader, PipeWriter};
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
+use tern_api::browse::{BrowseEvent, ListId, Listing as ApiListing};
 use tern_api::fake::FakeSessions;
+use tern_api::input::{InputEvent, Key as ApiKey, KeyEvent, KeyState as ApiKeyState};
+use tern_api::plane::{Frame, Plane, PlaneError, PlaneEvent, PlaneInfo, Presented, Transfer};
 use tern_api::playback::{Failure as ApiFailure, FailureKind as ApiKind, SessionId};
+use tern_api::settings::{
+    AutoGroup, SettingKey, SettingsId, SettingsRequest as ApiSettingsRequest, Snapshot, Value,
+};
+use tern_api::tv::TvEvent;
+use tern_api::ui::{Core as UiCore, Next};
 use tern_core::browse::{Entry, ListErrorKind, Listing, Place};
 use tern_core::key::{Key, KeyState};
 use tern_core::mode::{FrameRate, ModeTiming, TYPE_PREFERRED};
@@ -31,9 +41,8 @@ use tern_input::cec::fake::{FakeAdapter, FakeKernel};
 use tern_input::cec::msg;
 use tern_media::Player;
 use tern_media::fake::FakeBackend;
-use tern_text_ui::transfer::Transfer;
-use tern_text_ui::view::FilesView;
 
+use crate::front::{UI_ENDED, UI_HUNG};
 use crate::screen::ScreenReport;
 use crate::signals::{StopSignals, raise_here};
 
@@ -210,6 +219,129 @@ impl Drop for FakeInput {
     }
 }
 
+/// What the test's front end does on its thread.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Behave {
+    /// Reads and keeps everything, and returns at the stop.
+    #[default]
+    Read,
+    /// Reads nothing until told otherwise.
+    Freeze,
+    /// Returns at once, as a front end that gave up.
+    Return,
+    /// Panics.
+    Panic,
+    /// Reads, but stays a while after the stop.
+    IgnoreStop,
+}
+
+#[derive(Default)]
+struct UiSide {
+    start: Option<Start>,
+    core: Option<Arc<UiCore>>,
+    plane: Option<Box<dyn Plane>>,
+    seen: Vec<Next>,
+    behave: Behave,
+    /// Its thread has left `run`.
+    gone: bool,
+}
+
+/// The test's front end: on the UI's thread it reads what the core sends and keeps it; the
+/// test asks the core and draws on the plane through it, from its own thread, as a UI's logic
+/// would.
+#[derive(Clone, Default)]
+struct TestUi(Arc<Mutex<UiSide>>);
+
+/// Its drawing: a frame of one grey, shown.
+const GREY: u8 = 0x80;
+
+impl TestUi {
+    fn lock(&self) -> MutexGuard<'_, UiSide> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn behave(&self, b: Behave) {
+        self.lock().behave = b;
+    }
+
+    fn core(&self) -> Arc<UiCore> {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(c) = self.lock().core.clone() {
+                return c;
+            }
+            assert!(Instant::now() < end, "the UI never started");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn start(&self) -> Start {
+        self.core();
+        self.lock().start.clone().expect("the start")
+    }
+
+    fn with_plane<T>(&self, f: impl FnOnce(&mut dyn Plane) -> T) -> T {
+        self.core();
+        let mut side = self.lock();
+        let plane = side.plane.as_mut().expect("the plane");
+        f(plane.as_mut())
+    }
+
+    fn gone(&self) -> bool {
+        self.lock().gone
+    }
+}
+
+/// Says the UI's thread has left `run`, however it left.
+struct Leaving(TestUi);
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        self.0.lock().gone = true;
+    }
+}
+
+impl Ui for TestUi {
+    fn name(&self) -> &'static str {
+        "test"
+    }
+
+    fn run(self: Box<Self>, start: Start, core: UiCore, plane: Box<dyn Plane>) {
+        let _leaving = Leaving((*self).clone());
+        let core = Arc::new(core);
+        {
+            let mut side = self.lock();
+            side.start = Some(start);
+            side.core = Some(core.clone());
+            side.plane = Some(plane);
+        }
+        loop {
+            let behave = self.lock().behave;
+            match behave {
+                Behave::Return => return,
+                Behave::Panic => panic!("the test's front end panics (as asked)"),
+                Behave::Freeze => {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
+                Behave::Read | Behave::IgnoreStop => {}
+            }
+            let Some(next) = core.next(Some(Duration::from_millis(2))) else {
+                continue;
+            };
+            let stop = next == Next::Stop;
+            self.lock().seen.push(next);
+            if stop {
+                // as it is now: the test may have changed it while this waited
+                if self.lock().behave == Behave::IgnoreStop {
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+                return;
+            }
+        }
+    }
+}
+
 struct Options {
     dynamic: Dynamic,
     /// Attempts to open the display that fail ("no TV") before one succeeds.
@@ -227,6 +359,8 @@ struct Options {
     store: tern_core::store::Store,
     /// What a playing file does when the TV goes to standby or to another source.
     tv: TvPolicy,
+    /// The bounds the UI is held to.
+    front: FrontConfig,
 }
 
 impl Default for Options {
@@ -241,6 +375,12 @@ impl Default for Options {
             edid_recheck: Duration::ZERO,
             store: tern_core::store::Store::new(),
             tv: TvPolicy::default(),
+            // the test's UI reads as the test turns the loop; only the tests of a hanging UI
+            // hold it to the real bound, or a shorter one
+            front: FrontConfig {
+                hang_after: Duration::from_secs(3600),
+                stop_within: tern_api::ui::STOP_WITHIN,
+            },
         }
     }
 }
@@ -248,6 +388,7 @@ impl Default for Options {
 struct Rig {
     shell: Shell<FakeInput>,
     script: Script,
+    ui: TestUi,
     fake: Arc<Mutex<FakeState>>,
     hotplugs: Hotplugs,
     cec: Option<Arc<Mutex<FakeKernel>>>,
@@ -255,6 +396,10 @@ struct Rig {
     /// The settings store's texts, as the saver wrote them.
     saved: Arc<Mutex<Vec<String>>>,
     now: Duration,
+    /// The last session and settings request ids the test minted.
+    sessions: u64,
+    settings_ids: u64,
+    lists: u64,
     /// Holds the dead share's listings until the rig goes.
     _share_gate: mpsc::Sender<()>,
 }
@@ -371,22 +516,47 @@ impl Rig {
                 Ok(())
             })),
             tv: o.tv,
+            front: o.front,
         };
-        let shell = Shell::start(input, open, make, cfg).expect("the shell starts");
+        let ui = TestUi::default();
+        let shell =
+            Shell::start(input, open, make, Box::new(ui.clone()), cfg).expect("the shell starts");
         Rig {
             shell,
             script,
+            ui,
             fake,
             hotplugs,
             cec,
             decoders,
             saved,
             now: Duration::from_secs(1000),
+            sessions: 0,
+            settings_ids: 0,
+            lists: 0,
             _share_gate: gate_tx,
         }
     }
 
+    /// Waits until the UI has read and kept all the core sent (not while it reads nothing).
+    fn sync(&self) {
+        if self.ui.lock().behave != Behave::Read {
+            return;
+        }
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let read = self.shell.link().map_or(0, |l| l.read());
+            let waiting = self.shell.link().map_or(0, |l| l.waiting());
+            if waiting == 0 && read == self.ui.lock().seen.len() as u64 {
+                return;
+            }
+            assert!(Instant::now() < end, "the UI didn't read what waits");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn turn(&mut self) -> Option<Duration> {
+        self.sync();
         self.shell.turn(self.now)
     }
 
@@ -395,14 +565,15 @@ impl Rig {
         let end = Instant::now() + Duration::from_secs(10);
         loop {
             self.turn();
+            self.sync();
             if what(self) {
                 return;
             }
             assert!(
                 Instant::now() < end,
-                "timed out waiting for {why}: player {:?}, view {:?}",
+                "timed out waiting for {why}: player {:?}, last events {:?}",
                 self.shell.status().state,
-                self.shell.view()
+                self.events().iter().rev().take(3).collect::<Vec<_>>()
             );
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -431,31 +602,146 @@ impl Rig {
         self.turn();
     }
 
-    /// What the screen shows once it has handled every view sent so far.
+    /// What the screen thread has done, once it has handled what was sent so far.
     fn shown(&self) -> ScreenReport {
         self.shell
             .screen_report(Duration::from_secs(10))
             .expect("the screen thread answers")
     }
 
-    fn files(&self) -> FilesView {
-        match self.shown().last {
-            Some(View::Files(f)) => f,
-            other => panic!("not the file list: {other:?}"),
+    /// Everything the UI has read, in order.
+    fn events(&self) -> Vec<Next> {
+        self.sync();
+        self.ui.lock().seen.clone()
+    }
+
+    /// The core's events the UI has read.
+    fn core_events(&self) -> Vec<CoreEvent> {
+        self.events()
+            .into_iter()
+            .filter_map(|n| match n {
+                Next::Event(e) => Some(e),
+                Next::Plane(_) | Next::Stop => None,
+            })
+            .collect()
+    }
+
+    /// The plane's news the UI has read.
+    fn plane_news(&self) -> Vec<PlaneEvent> {
+        self.events()
+            .into_iter()
+            .filter_map(|n| match n {
+                Next::Plane(p) => Some(p),
+                Next::Event(_) | Next::Stop => None,
+            })
+            .collect()
+    }
+
+    /// The keys the UI has read.
+    fn keys(&self) -> Vec<KeyEvent> {
+        self.core_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                CoreEvent::Input(InputEvent::Key(k)) => Some(k),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The settings as the UI was last told them (the start's, or the last change's).
+    fn ui_settings(&self) -> Snapshot {
+        let mut snap = self.ui.start().settings;
+        for e in self.core_events() {
+            if let CoreEvent::Settings(SettingsEvent::Changed { settings, .. }) = e {
+                snap = settings;
+            }
         }
+        snap
     }
 
-    fn focused(&self) -> String {
-        self.files()
-            .rows
-            .iter()
-            .find(|r| r.focused)
-            .map(|r| r.label.clone())
-            .unwrap_or_default()
+    /// Asks the core through the UI's link, as the UI does, and turns the loop once.
+    fn ask(&mut self, r: impl Into<Request>) {
+        self.ui.core().ask(r.into());
+        self.turn();
     }
 
-    fn listed(&self, rows: usize) -> bool {
-        matches!(self.shell.view(), Some(View::Files(f)) if f.notice.is_none() && f.rows.len() == rows)
+    /// Lists `dir` through the UI's link; the id it asked with.
+    fn list(&mut self, dir: &str) -> ListId {
+        self.lists += 1;
+        let id = ListId(self.lists);
+        self.ask(BrowseRequest::List {
+            id,
+            dir: PathBuf::from(dir),
+        });
+        id
+    }
+
+    /// The answer to the listing `id`, once it came.
+    fn listing(&self, id: ListId) -> Option<Result<ApiListing, tern_api::browse::ListError>> {
+        self.core_events().into_iter().rev().find_map(|e| match e {
+            CoreEvent::Browse(BrowseEvent::Listed { id: i, listing, .. }) if i == id => {
+                Some(listing)
+            }
+            _ => None,
+        })
+    }
+
+    /// Lists `dir` and waits for its `rows` entries.
+    fn listed(&mut self, dir: &str, rows: usize) -> ApiListing {
+        let id = self.list(dir);
+        self.until(&format!("{dir} listed"), |r| r.listing(id).is_some());
+        let listing = self.listing(id).expect("an answer").expect("a listing");
+        assert_eq!(listing.len(), rows, "{dir}: {listing:?}");
+        listing
+    }
+
+    /// Asks a settings change through the UI's link; the id it asked with.
+    fn set(&mut self, make: impl FnOnce(SettingsId) -> ApiSettingsRequest) -> SettingsId {
+        self.settings_ids += 1;
+        let id = SettingsId(self.settings_ids);
+        self.ask(make(id));
+        id
+    }
+
+    /// Opens `path` and plays it, as the text UI does (one session, `Open` then `Play`).
+    fn open(&mut self, path: PathBuf) -> SessionId {
+        self.sessions += 1;
+        let session = SessionId(self.sessions);
+        let core = self.ui.core();
+        core.ask(PlaybackRequest::Open { session, path }.into());
+        core.ask(PlaybackRequest::Play { session }.into());
+        self.turn();
+        session
+    }
+
+    /// The current session's request, through the UI's link.
+    fn command(&mut self, make: impl FnOnce(SessionId) -> PlaybackRequest) {
+        let session = SessionId(self.sessions);
+        self.ask(make(session));
+    }
+
+    /// Draws a frame on the plane, as the UI does.
+    fn show(&self) -> Result<Presented, PlaneError> {
+        self.ui.with_plane(|plane| {
+            plane.present(&mut |frame: &mut Frame<'_>| {
+                frame.pixels().fill(GREY);
+                true
+            })
+        })
+    }
+
+    /// Takes the plane off, as the UI does with nothing to show over the video.
+    fn hide(&self) -> Result<(), PlaneError> {
+        self.ui.with_plane(|plane| plane.hide())
+    }
+
+    fn plane_info(&self) -> Option<PlaneInfo> {
+        self.ui.with_plane(|plane| plane.info())
+    }
+
+    /// Whether the UI was told its plane can be drawn on.
+    fn plane_ready(&self) -> bool {
+        self.plane_news().contains(&PlaneEvent::Ready)
     }
 
     fn state(&self) -> PlayerState {
@@ -519,80 +805,86 @@ impl Rig {
             .expect("cec")
     }
 
-    /// Up to the folder of films, from the top.
-    fn open_films(&mut self) {
+    /// The display open and the UI told so.
+    fn ready(&mut self) {
         self.until("the display", |r| r.shell.display_ready());
-        self.key(Key::Select);
-        self.until("Videos listed", |r| r.listed(2));
-        self.key(Key::Select);
-        self.until("Films listed", |r| r.listed(3));
+        self.until("the plane ready told", |r| r.plane_ready());
     }
 
-    fn play(&mut self, downs: usize) {
+    /// The folder of films listed, as the UI goes there from the top.
+    fn open_films(&mut self) {
+        self.ready();
+        self.listed("/media/videos", 2);
+        self.listed("/media/videos/Films", 3);
+    }
+
+    /// The `index`th film (a.mkv, b.mkv, bad.broken) opened and playing.
+    fn play(&mut self, index: usize) -> SessionId {
         self.open_films();
-        for _ in 0..downs {
-            self.key(Key::Down);
-        }
-        self.key(Key::Select);
-        assert_eq!(self.shell.app().screen(), Page::Playback);
+        let name = ["a.mkv", "b.mkv", "bad.broken"][index];
+        let session = self.open(film(name));
         // the start's event comes just after the state: the core's policies go by it
         self.until("playing", |r| {
             r.state() == PlayerState::Playing && r.shell.sessions.playing()
         });
+        session
+    }
+
+    /// Whether the UI was told `e` of its sessions.
+    fn heard(&self, e: &PlaybackEvent) -> bool {
+        self.core_events()
+            .iter()
+            .any(|x| matches!(x, CoreEvent::Playback(p) if p == e))
     }
 }
 
-fn overlay_state(r: &ScreenReport) -> Option<String> {
-    match &r.last {
-        Some(View::Playback(Some(o))) => Some(o.state.clone()),
-        _ => None,
-    }
+/// The key event `key` in `state`, as the UI reads it.
+fn api_key(key: ApiKey, state: ApiKeyState) -> KeyEvent {
+    KeyEvent::new(key, state)
 }
 
 #[test]
 fn from_the_list_to_playback_and_back_at_the_same_entry() {
     let mut r = Rig::new(Options::default());
-    r.until("the display", |r| r.shell.display_ready());
-    // the places, on the UI plane, for an SDR output
-    let shown = r.shown();
-    assert!(shown.display_open);
-    assert_eq!(shown.transfer, Some(Transfer::Sdr));
-    assert_eq!(r.files().title, "Tern");
-    assert_eq!(r.focused(), "Videos");
+    r.ready();
+    // the UI's plane, for an SDR output, at the UI's size; drawn on, it shows
+    assert_eq!(
+        r.plane_info(),
+        Some(PlaneInfo {
+            width: 1920,
+            height: 1080,
+            transfer: Transfer::Sdr
+        })
+    );
+    let before = monotonic_now();
+    let presented = r.show().expect("a frame shown");
+    assert!(presented.shown, "the plane says it took the frame");
+    assert!(presented.at >= before, "and when, on the link's clock");
     assert!(r.ui_plane().is_some_and(|fb| fb != 0), "the list is shown");
-    // a still list: nothing to wake for, nothing drawn again
+    // a still list: nothing to wake for, nothing sent
     assert_eq!(r.turn(), None);
-    let frames = r.shown().frames;
+    let seen = r.events().len();
     r.wait(Duration::from_secs(300));
-    assert_eq!(r.shown().frames, frames, "an unchanged list isn't redrawn");
+    assert_eq!(r.events().len(), seen, "nothing sent at idle");
 
-    // into a folder
-    r.key(Key::Select);
-    r.until("Videos listed", |r| r.listed(2));
-    assert_eq!(r.files().title, "Videos");
-    r.key(Key::Select);
-    r.until("Films listed", |r| r.listed(3));
-    assert_eq!(r.files().title, "Videos › Films");
+    // into a folder; a key reaches the UI as the core maps it (the UI moves its focus)
+    r.listed("/media/videos", 2);
+    r.listed("/media/videos/Films", 3);
     r.key(Key::Down);
-    assert_eq!(r.focused(), "b.mkv");
+    assert_eq!(
+        r.keys()[r.keys().len() - 2..],
+        [
+            api_key(ApiKey::Down, ApiKeyState::Pressed),
+            api_key(ApiKey::Down, ApiKeyState::Released)
+        ]
+    );
 
-    // play: the overlay shows over the video, in the file's mode
-    r.key(Key::Select);
-    assert_eq!(r.shell.app().screen(), Page::Playback);
+    // play: the file's mode, the video plane on
+    let s = r.open(film("b.mkv"));
     r.until("playing", |r| r.state() == PlayerState::Playing);
-    // the overlay says so with the start's event, which comes just after the state
     r.until("the start told", |r| {
-        r.news()
-            .iter()
-            .any(|e| matches!(e, PlaybackEvent::Started { .. }))
+        r.heard(&PlaybackEvent::Started { session: s })
     });
-    r.turn();
-    let shown = r.shown();
-    assert_eq!(overlay_state(&shown).as_deref(), Some("Playing"));
-    match &shown.last {
-        Some(View::Playback(Some(o))) => assert_eq!(o.title, "b.mkv"),
-        other => panic!("no overlay: {other:?}"),
-    }
     assert!(
         r.video_plane().is_some_and(|fb| fb != 0),
         "the video plane is on"
@@ -607,56 +899,57 @@ fn from_the_list_to_playback_and_back_at_the_same_entry() {
         "Deck Status"
     );
 
-    // redrawn by the second, not by the frame: real time passes, the loop's clock doesn't.
-    // The player's mode change (sent before it plays, through the events' forwarder) may
-    // reach the loop after the state does; its redraw comes first.
+    // the mode changed: the UI is asked to draw again, once; not by the video frame
     r.until("the mode change heard", |r| r.shell.mode_changes() >= 1);
-    let frames = r.shown().frames;
+    r.until("a redraw asked", |r| {
+        r.plane_news().contains(&PlaneEvent::Redraw)
+    });
+    let news = r.plane_news().len();
     for _ in 0..40 {
         r.turn();
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(r.shown().frames, frames, "no redraw per video frame");
-    r.wait(Duration::from_secs(1));
-    assert!(r.shown().frames > frames, "the clock moved: one more frame");
-
-    // 5 s without a key: the overlay goes, the UI plane with it
-    r.wait(Duration::from_secs(5));
-    assert_eq!(r.shown().last, Some(View::Playback(None)));
+    assert_eq!(r.plane_news().len(), news, "no redraw per video frame");
+    r.show().expect("the overlay over the video");
+    // the overlay goes: the UI takes the plane off
+    r.hide().expect("the plane off");
     r.until("the UI plane off", |r| r.ui_plane() == Some(0));
 
-    // seek: Right with the overlay closed seeks +10 s (the fake reopens its decoder) and
-    // shows the overlay
+    // seek +10 s (the fake reopens its decoder)
     assert_eq!(r.decoders.load(Ordering::SeqCst), 1);
-    r.key(Key::Right);
-    r.until("the seek", |r| r.decoders.load(Ordering::SeqCst) == 2);
-    assert!(overlay_state(&r.shown()).is_some(), "the overlay shows");
-
-    // pause: OK on the overlay's play/pause; it stays while paused
-    r.key(Key::Select);
-    r.until("paused", |r| r.state() == PlayerState::Paused);
-    // the overlay opens with the pause's event, which comes just after the state
-    r.until("the pause told", |r| {
-        matches!(r.news().last(), Some(PlaybackEvent::Paused { .. }))
+    r.command(|session| PlaybackRequest::SeekBy {
+        session,
+        millis: 10_000,
     });
-    r.turn();
+    r.until("the seek", |r| r.decoders.load(Ordering::SeqCst) == 2);
+
+    // pause
+    r.command(|session| PlaybackRequest::Pause { session });
+    r.until("paused", |r| r.state() == PlayerState::Paused);
+    r.until("the pause told", |r| {
+        r.heard(&PlaybackEvent::Paused { session: s })
+    });
     r.wait(Duration::from_secs(120));
-    assert_eq!(overlay_state(&r.shown()).as_deref(), Some("Paused"));
     assert!(r.script.decks().contains(&PlayerState::Paused));
 
-    // stop: back to the list at the same entry, the display in the UI mode, video off
-    r.key(Key::Stop);
-    assert_eq!(r.shell.app().screen(), Page::Files);
+    // stop: the session ends, the display back in the UI mode, video off; the UI draws its
+    // list again on its plane
+    r.command(|session| PlaybackRequest::Stop { session });
+    r.until("the end told", |r| {
+        r.heard(&PlaybackEvent::Ended {
+            session: s,
+            end: End::Stopped,
+        })
+    });
     r.until("stopped", |r| r.state() == PlayerState::Idle);
     r.until("the video plane off", |r| r.video_plane() == Some(0));
     assert_eq!(r.mode_index(), Some(0), "the UI mode again");
-    r.turn();
-    assert_eq!(r.focused(), "b.mkv");
-    assert_eq!(r.files().title, "Videos › Films");
+    r.show().expect("the list again");
     r.until("the list on the UI plane", |r| {
         r.ui_plane().is_some_and(|fb| fb != 0)
     });
-    assert_eq!(r.shown().failures, 0);
+    let counts = r.shell.plane_counts();
+    assert_eq!((counts.frames, counts.hides), (3, 1));
     assert_eq!(r.script.decks().last(), Some(&PlayerState::Idle));
 }
 
@@ -664,27 +957,22 @@ fn from_the_list_to_playback_and_back_at_the_same_entry() {
 fn a_file_that_fails_says_so_on_the_list_every_time() {
     let mut r = Rig::new(Options::default());
     r.open_films();
-    r.key(Key::Down);
-    r.key(Key::Down);
-    assert_eq!(r.focused(), "bad.broken");
     for attempt in 0..2 {
-        r.key(Key::Select);
-        r.until("back on the list", |r| {
-            r.shell.app().screen() == Page::Files
-                && matches!(r.shell.view(), Some(View::Files(f)) if f.message.is_some())
+        let s = r.open(film("bad.broken"));
+        // the failure's kind, which the UI words (the player's own words are in the journal)
+        r.until("its end", |r| {
+            r.heard(&PlaybackEvent::Ended {
+                session: s,
+                end: End::Failed(ApiFailure {
+                    kind: ApiKind::NotMedia,
+                    errno: None,
+                }),
+            })
         });
-        // in the UI's words for the failure's kind (the player's own are in the journal)
-        let message = r.files().message.unwrap_or_default();
-        assert_eq!(
-            message, "Could not play bad.broken: not a video file Tern can read",
-            "attempt {attempt}"
-        );
-        assert_eq!(r.focused(), "bad.broken");
+        assert_eq!(r.shell.sessions.current(), None, "attempt {attempt}");
     }
-    // the list still works; a key clears the message
-    r.key(Key::Up);
-    assert_eq!(r.focused(), "b.mkv");
-    assert_eq!(r.files().message, None);
+    // the list still works
+    r.listed("/media/videos/Films", 3);
     assert!(
         matches!(r.mode_index(), None | Some(0)),
         "the screen never left the UI mode"
@@ -694,21 +982,30 @@ fn a_file_that_fails_says_so_on_the_list_every_time() {
 #[test]
 fn the_tv_going_to_standby_pauses_and_shows_the_overlay() {
     let mut r = Rig::new(Options::default());
-    // on the list it changes nothing
-    r.until("the display", |r| r.shell.display_ready());
+    // on the list it changes nothing; the UI hears of it
+    r.ready();
     r.event(Event::TvStandby);
     assert_eq!(r.state(), PlayerState::Idle);
-    r.play(0);
+    assert_eq!(
+        r.core_events().last(),
+        Some(&CoreEvent::Tv(TvEvent::Standby))
+    );
+    let s = r.play(0);
     r.wait(Duration::from_secs(6));
-    assert_eq!(r.shown().last, Some(View::Playback(None)));
     r.event(Event::TvStandby);
     r.until("paused", |r| r.state() == PlayerState::Paused);
-    // the overlay opens with the pause's event, which comes just after the state
+    // the TV's standby, then the pause it made: the UI opens its overlay for the pause
     r.until("the pause told", |r| {
-        matches!(r.news().last(), Some(PlaybackEvent::Paused { .. }))
+        r.heard(&PlaybackEvent::Paused { session: s })
     });
-    r.turn();
-    assert_eq!(overlay_state(&r.shown()).as_deref(), Some("Paused"));
+    let events = r.core_events();
+    let standby = events
+        .iter()
+        .rposition(|e| *e == CoreEvent::Tv(TvEvent::Standby));
+    let paused = events
+        .iter()
+        .rposition(|e| *e == CoreEvent::Playback(PlaybackEvent::Paused { session: s }));
+    assert!(standby < paused, "{standby:?} {paused:?}");
     assert!(r.script.decks().contains(&PlayerState::Paused));
 }
 
@@ -721,20 +1018,29 @@ fn sigterm_stops_playback_restores_sdr_and_releases_the_input() {
         dynamic: Dynamic::Hdr10,
         ..Options::default()
     });
-    r.play(0);
+    let s = r.play(0);
     let hdr = r.last(CONNECTOR, prop::HDR_OUTPUT_METADATA);
     assert!(hdr.is_some_and(|b| b != 0), "HDR on for an HDR10 file");
     assert_eq!(r.mode_index(), Some(3));
-    // the overlay (still up since the file started) is drawn for PQ over HDR video
-    r.turn();
-    let shown = r.shown();
-    assert!(overlay_state(&shown).is_some());
-    assert_eq!(shown.transfer, Some(Transfer::Pq));
+    // the UI draws for PQ over HDR video
+    r.until("PQ", |r| {
+        r.plane_info().is_some_and(|i| i.transfer == Transfer::Pq)
+    });
+    let mut drawn_for = None;
+    r.ui.with_plane(|plane| {
+        plane.present(&mut |frame: &mut Frame<'_>| {
+            drawn_for = Some(frame.transfer());
+            true
+        })
+    })
+    .expect("shown");
+    assert_eq!(drawn_for, Some(Transfer::Pq));
 
     let Rig {
         shell,
         script,
         fake,
+        ui,
         _share_gate,
         ..
     } = r;
@@ -743,6 +1049,22 @@ fn sigterm_stops_playback_restores_sdr_and_releases_the_input() {
     let code = shell.run(&signals);
     assert_eq!(code, ExitCode::SUCCESS);
     assert!(t0.elapsed() < Duration::from_secs(5), "stopped promptly");
+    // the session ended, then the UI stopped, and went
+    assert!(ui.gone(), "the UI's thread ended");
+    let seen = ui.lock().seen.clone();
+    assert_eq!(
+        seen[seen.len() - 2..],
+        [
+            Next::Event(
+                PlaybackEvent::Ended {
+                    session: s,
+                    end: End::Stopped
+                }
+                .into()
+            ),
+            Next::Stop
+        ]
+    );
     assert!(script.released.load(Ordering::SeqCst), "the input closed");
     let fake = fake.lock().expect("fake");
     assert_eq!(
@@ -770,34 +1092,35 @@ fn without_a_tv_the_loop_runs_and_tries_again_when_the_tv_comes_on() {
     });
     r.until("a first attempt", |r| r.shown().display_attempts == 1);
     assert!(!r.shell.display_ready());
-    // the model runs meanwhile; a file can't be played and says why
-    r.key(Key::Select);
-    r.until("Videos listed", |r| r.listed(2));
+    // the UI runs meanwhile: it lists, its keys come, its plane isn't there yet
+    r.listed("/media/videos", 2);
     r.key(Key::Down);
-    r.key(Key::Select);
-    r.until("back on the list", |r| {
-        r.shell.app().screen() == Page::Files
+    assert_eq!(r.show(), Err(PlaneError::NotReady));
+    assert_eq!(r.plane_info(), None);
+    // a file can't be played, and says why
+    let s = r.open(film("clip.mkv"));
+    r.until("its end", |r| {
+        r.heard(&PlaybackEvent::Ended {
+            session: s,
+            end: End::Failed(ApiFailure {
+                kind: ApiKind::NoDisplay,
+                errno: None,
+            }),
+        })
     });
-    let message = match r.shell.view() {
-        Some(View::Files(f)) => f.message.clone().unwrap_or_default(),
-        other => panic!("{other:?}"),
-    };
-    assert!(message.contains("no display yet"), "{message}");
     // each key asked for an early attempt too (someone is there; maybe the TV is on now)
     let before = r.shown().display_attempts;
     assert!(before > 1, "keys ask for attempts: {before}");
     // the TV comes on
     failures.store(0, Ordering::SeqCst);
     r.event(Event::TvOn);
-    r.until("the display", |r| r.shell.display_ready());
+    r.ready();
     let shown = r.shown();
     assert_eq!(shown.display_attempts, before + 1);
-    assert_eq!(r.files().title, "Videos", "the list as it was left");
+    r.show().expect("drawn now");
     // and files play now
-    r.key(Key::Up);
-    r.key(Key::Select);
-    r.until("Films listed", |r| r.listed(3));
-    r.key(Key::Select);
+    r.listed("/media/videos/Films", 3);
+    r.open(film("a.mkv"));
     r.until("playing", |r| r.state() == PlayerState::Playing);
 }
 
@@ -808,37 +1131,43 @@ fn the_display_is_tried_again_with_a_delay_until_it_opens() {
         retry: vec![Duration::from_millis(10), Duration::from_millis(30)],
         ..Options::default()
     });
-    r.until("the display", |r| r.shell.display_ready());
+    r.ready();
     assert_eq!(r.shown().display_attempts, 4);
-    assert_eq!(r.files().title, "Tern");
+    assert_eq!(
+        r.plane_news()
+            .iter()
+            .filter(|p| **p == PlaneEvent::Ready)
+            .count(),
+        1
+    );
 }
 
 #[test]
 fn a_share_that_does_not_answer_doesn_t_hold_the_loop() {
     let mut r = Rig::new(Options::default());
-    r.until("the display", |r| r.shell.display_ready());
-    r.key(Key::Down);
-    assert_eq!(r.focused(), "Network share");
+    r.ready();
     let t0 = Instant::now();
-    r.key(Key::Select);
+    let id = r.list("/media/share");
     let timeout = r.turn();
     assert!(
         t0.elapsed() < Duration::from_millis(200),
         "the loop goes on"
     );
     assert_eq!(timeout, Some(Duration::from_secs(10)), "until its deadline");
-    assert_eq!(r.files().notice.as_deref(), Some("Loading…"));
+    assert_eq!(r.listing(id), None, "no answer yet");
     // the deadline passes on the loop's clock
     r.wait(Duration::from_secs(10));
     assert_eq!(
-        r.files().notice.as_deref(),
-        Some("Not available (no answer within 10 s)")
+        r.listing(id),
+        Some(Err(tern_api::browse::ListError {
+            place: tern_api::browse::Place::Shares,
+            kind: tern_api::browse::ListErrorKind::TimedOut {
+                after: Duration::from_secs(10)
+            }
+        }))
     );
-    // Back and another place still work
-    r.key(Key::Back);
-    r.key(Key::Up);
-    r.key(Key::Select);
-    r.until("Videos listed", |r| r.listed(2));
+    // another place still works
+    r.listed("/media/videos", 2);
 }
 
 #[test]
@@ -896,9 +1225,9 @@ fn the_tv_waking_after_a_boot_in_standby_brings_its_mode_and_the_remote() {
         cec: Some(msg::PHYS_ADDR_INVALID),
         ..Options::default()
     });
-    r.until("the display", |r| r.shell.display_ready());
+    r.ready();
     assert_eq!(r.output_mode(), Some(no_edid_modes()[0].clone()));
-    assert_eq!(r.files().title, "Tern");
+    r.show().expect("the list shown");
     // the UI's 1920x1080 buffers fitted into 1024x768
     assert_eq!(
         r.last(OVERLAY, prop::OVERLAY_BASE + prop::CRTC_W),
@@ -935,12 +1264,14 @@ fn the_tv_waking_after_a_boot_in_standby_brings_its_mode_and_the_remote() {
         r.shown().last_hotplug,
         Some(Hotplug::NewSink { switched: true, .. })
     ));
-    // the same buffers, the plane fitted to the new mode, the list on it
+    // the same buffers, the plane fitted to the new mode, the list on it: nothing for the
+    // UI to draw again
     assert_eq!(
         r.last(OVERLAY, prop::OVERLAY_BASE + prop::CRTC_W),
         Some(3840)
     );
     assert!(r.ui_plane().unwrap_or(0) > 0);
+    assert_eq!(r.shell.plane_counts().frames, 1);
     // CEC: the kernel claimed the stored address, the loop heard it
     r.until("a logical address", |r| {
         r.shell
@@ -950,19 +1281,16 @@ fn the_tv_waking_after_a_boot_in_standby_brings_its_mode_and_the_remote() {
             .is_some_and(|p| p.state().logical_address == Some(4))
     });
     assert_eq!(r.cec().logical_address(), Some(4), "Playback 1");
-    // the TV's remote works now
+    // the TV's remote works now: its keys reach the UI
     r.cec().bus(&[0x04, 0x44, 0x02]); // Down pressed
     r.cec().bus(&[0x04, 0x45]);
     r.until("Down from the TV", |r| {
-        r.files().rows.iter().position(|x| x.focused) == Some(1)
+        r.keys()
+            .contains(&api_key(ApiKey::Down, ApiKeyState::Pressed))
     });
     // a file picks its mode from the TV's list
-    r.key(Key::Up);
     r.play(0);
-    r.key(Key::Back);
-    r.until("back on the list", |r| {
-        r.shell.app().screen() == Page::Files
-    });
+    r.command(|session| PlaybackRequest::Stop { session });
     r.until("stopped", |r| r.state() != PlayerState::Playing);
     r.until("the UI mode again", |r| {
         r.output_mode().as_ref() == Some(&preferred)
@@ -995,8 +1323,7 @@ fn the_tv_waking_after_a_boot_in_standby_brings_its_mode_and_the_remote() {
     // the mode is kept, nothing committed for it, the list still works
     assert_eq!(r.output_mode(), Some(preferred.clone()));
     assert_eq!(r.modesets(), (sets, last));
-    r.key(Key::Select);
-    r.until("Films listed", |r| r.listed(3));
+    r.listed("/media/videos/Films", 3);
     assert_eq!(r.cec().logical_address(), None);
     // a hot-plug for another connector is not probed
     r.hotplugs.push(Some(CONNECTOR + 100));
@@ -1039,7 +1366,7 @@ fn a_file_whose_mode_the_tv_no_longer_takes_stops() {
         ..Options::default()
     });
     // b.mkv plays at 23.976 Hz in 1080p
-    r.play(1);
+    let s = r.play(1);
     let film = r.output_mode().expect("a mode");
     assert_eq!(film.refresh_millihertz(), 23976);
     // a receiver comes in between: a new EDID with 1080p60 only. The kernel still runs the
@@ -1054,22 +1381,17 @@ fn a_file_whose_mode_the_tv_no_longer_takes_stops() {
         };
     }
     r.hotplugs.push(None);
-    r.until("back on the list", |r| {
-        r.shell.app().screen() == Page::Files
+    // the UI is told why, and words it
+    r.until("its end told", |r| {
+        r.heard(&PlaybackEvent::Ended {
+            session: s,
+            end: End::ModeGone,
+        })
     });
     r.until("stopped", |r| r.state() != PlayerState::Playing);
     r.until("the receiver's UI mode", |r| {
         r.output_mode().as_ref() == Some(&only60[0])
     });
-    let message = match r.shell.view() {
-        Some(View::Files(f)) => f.message.clone().unwrap_or_default(),
-        other => panic!("{other:?}"),
-    };
-    assert!(
-        message.contains("the TV no longer takes its mode"),
-        "{message}"
-    );
-    assert_eq!(r.focused(), "b.mkv", "at the same entry");
     assert!(matches!(
         r.shown().last_hotplug,
         Some(Hotplug::PlayingModeGone { .. })
@@ -1145,13 +1467,20 @@ fn a_tv_that_wakes_without_a_hotplug_is_found_within_one_look() {
     }
 }
 
+/// Whether the UI was told its settings request `id` changed them.
+fn changed_by(r: &Rig, id: SettingsId) -> bool {
+    r.core_events().iter().any(|e| {
+        matches!(e, CoreEvent::Settings(SettingsEvent::Changed { by: Some(b), .. }) if *b == id)
+    })
+}
+
 #[test]
 fn the_tv_is_detected_and_a_setting_changed_on_screen_reaches_the_next_file() {
     let mut r = Rig::new(Options {
         start: (modes(), 0, Some(edid(1))),
         ..Options::default()
     });
-    r.until("the display", |r| r.shell.display_ready());
+    r.ready();
     r.until("the TV detected", |r| {
         matches!(
             r.shell.prefs().detection(),
@@ -1168,34 +1497,24 @@ fn the_tv_is_detected_and_a_setting_changed_on_screen_reaches_the_next_file() {
     r.until("its cache saved", |r| {
         saved(r, "cache.modes=3840x2160@60.000,")
     });
-    // Settings, below the two places
-    r.key(Key::Down);
-    r.key(Key::Down);
-    r.key(Key::Select);
-    assert_eq!(r.shell.app().screen(), Page::Settings);
-    for _ in 0..4 {
-        r.key(Key::Down); // to System
-    }
-    r.key(Key::Select);
-    r.key(Key::Select); // Display
-    assert!(
-        matches!(r.shell.view(), Some(View::Settings(v)) if v.title == "Settings › System › Display")
-    );
-    r.key(Key::Select); // the Video group's Auto off
-    for _ in 0..6 {
-        r.key(Key::Down); // to "Adjust refresh rate to the video"
-    }
-    r.key(Key::Select); // off
+    // as the settings page asks: the Video group's Auto off, then "Adjust refresh rate to
+    // the video" off
+    let auto = r.set(|id| ApiSettingsRequest::Auto {
+        id,
+        group: AutoGroup::Video,
+        on: false,
+    });
+    let adjust = r.set(|id| ApiSettingsRequest::Set {
+        id,
+        key: SettingKey::new("video.adjust_refresh_rate"),
+        value: Value::Switch(false),
+    });
+    r.until("both told", |r| {
+        changed_by(r, auto) && changed_by(r, adjust)
+    });
     r.until("the store saved", |r| {
         saved(r, "video.auto=off") && saved(r, "video.adjust_refresh_rate=off")
     });
-    for _ in 0..3 {
-        r.key(Key::Back);
-    }
-    assert_eq!(r.shell.app().screen(), Page::Files);
-    assert_eq!(r.focused(), "Settings");
-    r.key(Key::Up);
-    r.key(Key::Up);
     // a 23.976 fps file stays in the UI mode (1080p60) instead of 1080p23.976
     r.play(0);
     assert_eq!(r.mode_index(), Some(0));
@@ -1262,6 +1581,8 @@ fn the_chosen_ui_mode_holds_at_start_after_a_film_and_across_tvs() {
     r.until("its outcome on the page", |r| {
         r.ui_outcome() == Some(UiModeOutcome::Applied(key_of(&uhd)))
     });
+    r.ready();
+    r.show().expect("the list shown");
     r.until("the list on the UI plane", |r| {
         r.ui_plane().is_some_and(|fb| fb != 0)
     });
@@ -1282,12 +1603,13 @@ fn the_chosen_ui_mode_holds_at_start_after_a_film_and_across_tvs() {
             .is_some_and(|b| b != 0)
     );
     // its end: the chosen mode in SDR again
-    r.key(Key::Stop);
+    r.command(|session| PlaybackRequest::Stop { session });
     r.until("stopped", |r| r.state() == PlayerState::Idle);
     r.until("the chosen mode again", |r| {
         r.output_mode().as_ref() == Some(&uhd)
     });
     assert_eq!(r.last(CONNECTOR, prop::HDR_OUTPUT_METADATA), Some(0));
+    r.show().expect("the list again");
     r.until("the list on the UI plane", |r| {
         r.ui_plane().is_some_and(|fb| fb != 0)
     });
@@ -1362,26 +1684,25 @@ fn a_ui_mode_changed_on_screen_applies_at_once_and_a_refusal_shows_on_the_page()
             .last()
             .is_some_and(|t| t.contains(what))
     };
-    // Settings › System › Display
-    r.key(Key::Down);
-    r.key(Key::Down);
-    r.key(Key::Select);
-    for _ in 0..4 {
-        r.key(Key::Down);
-    }
-    r.key(Key::Select);
-    r.key(Key::Select);
     let (sets, _) = r.modesets();
-    r.key(Key::Select); // the Video group's Auto off: its mode, the one on screen
+    // as the settings page asks: the Video group's Auto off: its mode, the one on screen
+    r.set(|id| ApiSettingsRequest::Auto {
+        id,
+        group: AutoGroup::Video,
+        on: false,
+    });
     r.until("the store saved", |r| saved(r, "video.auto=off"));
     let p1080 = key_of(&modes()[0]);
     r.until("the outcome", |r| {
         r.ui_outcome() == Some(UiModeOutcome::Applied(p1080))
     });
     assert_eq!(r.modesets().0, sets, "already on screen: no modeset");
-    // Resolution, one step up (the largest is first): 2160p, at 60 Hz as before, at once
-    r.key(Key::Down);
-    r.key(Key::Left);
+    // Resolution 2160p, at 60 Hz as before, at once
+    r.set(|id| ApiSettingsRequest::Set {
+        id,
+        key: SettingKey::new("video.resolution"),
+        value: Value::Choice("3840x2160".into()),
+    });
     r.until("the store saved", |r| {
         saved(r, "video.resolution=3840x2160")
     });
@@ -1400,7 +1721,11 @@ fn a_ui_mode_changed_on_screen_applies_at_once_and_a_refusal_shows_on_the_page()
         .expect("fake")
         .refuse_modes
         .push((1920, 1080, 148500));
-    r.key(Key::Right);
+    r.set(|id| ApiSettingsRequest::Set {
+        id,
+        key: SettingKey::new("video.resolution"),
+        value: Value::Choice("1920x1080".into()),
+    });
     r.until("the store saved", |r| {
         saved(r, "video.resolution=1920x1080")
     });
@@ -1408,15 +1733,13 @@ fn a_ui_mode_changed_on_screen_applies_at_once_and_a_refusal_shows_on_the_page()
         matches!(r.ui_outcome(), Some(UiModeOutcome::Refused { .. }))
     });
     assert_eq!(r.output_mode(), Some(uhd.clone()));
-    r.turn();
-    match r.shell.view() {
-        Some(View::Settings(v)) => assert!(
-            v.note.starts_with("The switch to 1920×1080") && v.note.contains("failed"),
-            "{}",
-            v.note
-        ),
-        other => panic!("not the settings: {other:?}"),
-    }
+    // the UI is told, and words it on the page
+    r.until("the refusal told", |r| {
+        matches!(
+            r.ui_settings().ui_mode_outcome,
+            Some(tern_api::display::UiModeOutcome::Refused { .. })
+        )
+    });
     let refusals = r.refused();
     assert!(refusals > 0);
     for _ in 0..5 {
@@ -1825,20 +2148,15 @@ fn the_tv_policies_stop_a_file_with_their_cause() {
     });
     r.play(1);
     let cases = [
-        (Event::TvStandby, End::TvStandby, "the TV went to standby"),
-        (
-            Event::SourceLost,
-            End::SourceLost,
-            "the TV switched to another input",
-        ),
+        (Event::TvStandby, End::TvStandby, TvEvent::Standby),
+        (Event::SourceLost, End::SourceLost, TvEvent::SourceLost),
     ];
-    for (i, (event, end, said)) in cases.into_iter().enumerate() {
+    for (i, (event, end, heard)) in cases.into_iter().enumerate() {
         if i > 0 {
-            r.key(Key::Select);
+            r.open(film("b.mkv"));
             r.until("playing", |r| r.state() == PlayerState::Playing);
         }
         r.event(event);
-        assert_eq!(r.shell.app().screen(), Page::Files);
         assert_eq!(
             r.news().last(),
             Some(&PlaybackEvent::Ended {
@@ -1848,9 +2166,18 @@ fn the_tv_policies_stop_a_file_with_their_cause() {
         );
         r.until("stopped", |r| r.state() == PlayerState::Idle);
         r.turn();
-        let message = r.files().message.unwrap_or_default();
-        assert_eq!(message, format!("Stopped b.mkv: {said}"));
-        assert_eq!(r.focused(), "b.mkv");
+        // the UI heard what the TV did, then the end it caused (which it words)
+        let events = r.core_events();
+        assert_eq!(
+            events[events.len() - 2..],
+            [
+                CoreEvent::Tv(heard),
+                CoreEvent::Playback(PlaybackEvent::Ended {
+                    session: SessionId(i as u64 + 1),
+                    end
+                })
+            ]
+        );
     }
 }
 
@@ -1966,7 +2293,7 @@ impl Rig {
     /// The player's news, as its events' thread brings it.
     fn player_says(&mut self, events: &[PlayerEvent]) {
         for e in events {
-            self.shell.note(Note::Player(e.clone()), self.now);
+            self.shell.note(Note::Player(e.clone()));
         }
     }
 
@@ -2057,13 +2384,10 @@ fn the_core_s_own_pause_and_stops_wait_for_room_in_the_queue() {
         r.playing_on(&queue, s);
         let told = r.news().len();
         match end {
-            Some(End::ModeGone) => r.shell.note(
-                Note::Display(Hotplug::PlayingModeGone {
-                    playing: modes()[3].clone(),
-                    ui: modes()[0].clone(),
-                }),
-                r.now,
-            ),
+            Some(End::ModeGone) => r.shell.note(Note::Display(Hotplug::PlayingModeGone {
+                playing: modes()[3].clone(),
+                ui: modes()[0].clone(),
+            })),
             _ => r.event(Event::TvStandby),
         }
         // the queue is full: it waits, and the loop comes back for it soon
@@ -2355,7 +2679,22 @@ fn quitting_ends_the_current_session() {
             end: End::Stopped
         }]
     );
-    assert_eq!(r.shell.app().screen(), Page::Files);
+    // the UI read it, then its stop, and went
+    let seen = r.ui.lock().seen.clone();
+    assert_eq!(
+        seen[seen.len() - 2..],
+        [
+            Next::Event(
+                PlaybackEvent::Ended {
+                    session: SessionId(1),
+                    end: End::Stopped
+                }
+                .into()
+            ),
+            Next::Stop
+        ]
+    );
+    assert!(r.ui.gone());
     // nothing begins after it: a request is refused
     let told = r.news().len();
     let open = PlaybackRequest::Open {
@@ -2375,4 +2714,392 @@ fn quitting_ends_the_current_session() {
     r.until("the display", |r| r.shell.display_ready());
     r.shell.shutdown();
     assert!(r.news().is_empty());
+}
+
+// --- the front end's contract (ADR-0011, step 8) ---
+
+/// A loop run with a stop signal's descriptor that none is sent to, for the tests of a UI
+/// that ends the program.
+fn run_until_the_ui_ends(r: Rig) -> (ExitCode, Duration, TestUi) {
+    let stop = StopSignals::block().expect("signal mask");
+    let signals = stop.fd().expect("signalfd");
+    let Rig { shell, ui, .. } = r;
+    let t0 = Instant::now();
+    let code = shell.run(&signals);
+    (code, t0.elapsed(), ui)
+}
+
+/// The UI starts with the places and the settings, then reads the core's events of every
+/// kind in the order they were sent, the plane's news among them, and the stop last.
+#[test]
+fn the_ui_starts_with_the_places_and_the_settings_and_hears_each_kind_in_order() {
+    let mut r = Rig::new(Options {
+        start: (modes(), 0, Some(edid(1))),
+        ..Options::default()
+    });
+    let start = r.ui.start();
+    let root = |kind, path: &str| tern_api::browse::Root {
+        kind,
+        path: PathBuf::from(path),
+    };
+    assert_eq!(
+        start.roots,
+        [
+            root(tern_api::browse::RootKind::Videos, "/media/videos"),
+            root(tern_api::browse::RootKind::Shares, "/media/share")
+        ],
+        "the places, as the core has them"
+    );
+    assert_eq!(start.settings, r.shell.settings.snapshot());
+    r.ready();
+    r.key(Key::Select);
+    r.event(Event::TvStandby);
+    let listed = r.list("/media/videos");
+    // a listing is answered from the lister's thread, when it is done: waited for, so the
+    // change asked next is told after it
+    r.until("listed", |r| r.listing(listed).is_some());
+    let set = r.set(|id| ApiSettingsRequest::Auto {
+        id,
+        group: AutoGroup::Video,
+        on: false,
+    });
+    let s = r.open(film("clip.mkv"));
+    r.until("changed, playing", |r| {
+        changed_by(r, set) && r.heard(&PlaybackEvent::Started { session: s })
+    });
+    let kind = |n: &Next| match n {
+        Next::Event(CoreEvent::Input(_)) => "input",
+        Next::Event(CoreEvent::Tv(_)) => "tv",
+        Next::Event(CoreEvent::Browse(_)) => "browse",
+        Next::Event(CoreEvent::Settings(_)) => "settings",
+        Next::Event(CoreEvent::Playback(_)) => "playback",
+        Next::Plane(PlaneEvent::Ready) => "ready",
+        Next::Plane(PlaneEvent::Redraw) => "redraw",
+        Next::Stop => "stop",
+    };
+    let mut kinds: Vec<&str> = r.events().iter().map(kind).collect();
+    kinds.dedup();
+    // the TV's settings come as it is detected, around the plane's start; then in the
+    // order the test made them
+    let first = |k: &str| kinds.iter().position(|x| *x == k).expect(k);
+    assert!(first("ready") < first("input"), "{kinds:?}");
+    assert!(first("input") < first("tv"), "{kinds:?}");
+    assert!(first("tv") < first("browse"), "{kinds:?}");
+    assert!(
+        first("browse")
+            < kinds
+                .iter()
+                .rposition(|x| *x == "settings")
+                .expect("settings")
+    );
+    assert!(first("browse") < first("playback"), "{kinds:?}");
+    assert!(first("playback") < kinds.iter().rposition(|x| *x == "redraw").expect("redraw"));
+    assert!(!kinds.contains(&"stop"));
+    // the settings' change was asked after the listing: told after it
+    let events = r.core_events();
+    let changed = events
+        .iter()
+        .position(|e| {
+            matches!(e, CoreEvent::Settings(SettingsEvent::Changed { by: Some(b), .. }) if *b == set)
+        })
+        .expect("the change");
+    let listing = events
+        .iter()
+        .position(
+            |e| matches!(e, CoreEvent::Browse(BrowseEvent::Listed { id, .. }) if *id == listed),
+        )
+        .expect("the listing");
+    assert!(listing < changed);
+    // the stop comes last, after the session's end
+    r.shell.shutdown();
+    let seen = r.ui.lock().seen.clone();
+    assert_eq!(seen.last(), Some(&Next::Stop));
+    assert_eq!(
+        seen[seen.len() - 2],
+        Next::Event(
+            PlaybackEvent::Ended {
+                session: s,
+                end: End::Stopped
+            }
+            .into()
+        )
+    );
+    assert!(r.ui.gone());
+}
+
+/// A UI's requests come through its link and are carried out in order; with the core's
+/// queue full (more asked than the loop has taken), one more is refused at once with its
+/// area's refusal, `Backlog`, and nothing is lost.
+#[test]
+fn the_ui_s_requests_come_through_its_link_and_one_with_no_room_is_refused() {
+    let mut r = Rig::new(Options::default());
+    r.ready();
+    let core = r.ui.core();
+    // the loop doesn't turn while the UI asks
+    for i in 0..tern_api::ui::REQUESTS {
+        core.ask(
+            BrowseRequest::List {
+                id: ListId(100 + i as u64),
+                dir: PathBuf::from("/media/videos"),
+            }
+            .into(),
+        );
+    }
+    let s = SessionId(7);
+    core.ask(PlaybackRequest::Play { session: s }.into());
+    r.sync();
+    assert_eq!(
+        r.core_events().last(),
+        Some(&CoreEvent::Playback(PlaybackEvent::Refused {
+            request: PlaybackRequest::Play { session: s },
+            refusal: Refusal::Backlog
+        }))
+    );
+    // the loop turns: every one taken, in order, each answered
+    r.until("all listed", |r| {
+        (0..tern_api::ui::REQUESTS as u64).all(|i| r.listing(ListId(100 + i)).is_some())
+    });
+    let ids: Vec<u64> = r
+        .core_events()
+        .iter()
+        .filter_map(|e| match e {
+            CoreEvent::Browse(BrowseEvent::Listed { id, .. }) => Some(id.0),
+            _ => None,
+        })
+        .collect();
+    let mut sorted = ids.clone();
+    sorted.sort();
+    assert_eq!(ids, sorted, "in the order asked");
+}
+
+/// A `Stop` is never lost: with the core's queue full the link still takes it, the session
+/// ends `Stopped` once the loop turns, and the same stop asked again is the same request
+/// (one answer, no `NotCurrent` after the end).
+#[test]
+fn a_stop_past_a_full_queue_is_taken_and_ends_the_session() {
+    let mut r = Rig::new(Options::default());
+    let s = r.play(0);
+    let core = r.ui.core();
+    // the loop doesn't turn while the UI asks
+    for i in 0..tern_api::ui::REQUESTS {
+        core.ask(
+            BrowseRequest::List {
+                id: ListId(100 + i as u64),
+                dir: PathBuf::from("/media/videos"),
+            }
+            .into(),
+        );
+    }
+    core.ask(PlaybackRequest::Stop { session: s }.into());
+    core.ask(PlaybackRequest::Stop { session: s }.into());
+    let ended = PlaybackEvent::Ended {
+        session: s,
+        end: End::Stopped,
+    };
+    r.until("the session's end and every listing", |r| {
+        r.heard(&ended)
+            && (0..tern_api::ui::REQUESTS as u64).all(|i| r.listing(ListId(100 + i)).is_some())
+    });
+    r.turn();
+    let about_s: Vec<CoreEvent> = r
+        .core_events()
+        .into_iter()
+        .filter(|e| matches!(e, CoreEvent::Playback(p) if p.session() == s))
+        .collect();
+    assert_eq!(
+        about_s
+            .iter()
+            .filter(|e| **e == CoreEvent::Playback(ended.clone()))
+            .count(),
+        1
+    );
+    assert!(
+        !about_s
+            .iter()
+            .any(|e| matches!(e, CoreEvent::Playback(PlaybackEvent::Refused { .. }))),
+        "{about_s:?}"
+    );
+    assert_eq!(r.shell.sessions.current(), None);
+    assert_eq!(r.state(), PlayerState::Idle, "the file stopped");
+}
+
+/// A UI whose `run` returns before the stop ends the program: playback stops, its session
+/// ends, and the program exits with [`UI_ENDED`] for systemd to start it again.
+#[test]
+fn a_ui_that_returns_early_ends_the_program() {
+    let mut r = Rig::new(Options::default());
+    let s = r.play(0);
+    r.ui.behave(Behave::Return);
+    r.until("the UI gone", |r| r.ui.gone());
+    r.until("the loop ending", |r| r.shell.ending().is_some());
+    assert_eq!(r.shell.ending(), Some(ExitCode::from(UI_ENDED)));
+    assert_eq!(r.shell.sessions.current(), Some(s), "until the end");
+    let script = r.script.clone();
+    let fake = r.fake.clone();
+    let (code, took, _) = run_until_the_ui_ends(r);
+    assert_eq!(code, ExitCode::from(UI_ENDED));
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(script.released.load(Ordering::SeqCst), "the input closed");
+    assert_eq!(
+        fake.lock()
+            .expect("fake")
+            .last_value(PRIMARY, prop::PRIMARY_BASE + prop::FB_ID),
+        Some(0),
+        "playback stopped"
+    );
+}
+
+/// A UI whose thread panics (in a build that unwinds; the release build aborts at once)
+/// ends the program the same way.
+#[test]
+fn a_ui_that_panics_ends_the_program() {
+    let mut r = Rig::new(Options::default());
+    r.ready();
+    r.ui.behave(Behave::Panic);
+    r.until("the UI gone", |r| r.ui.gone());
+    let (code, took, ui) = run_until_the_ui_ends(r);
+    assert_eq!(code, ExitCode::from(UI_ENDED));
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(ui.gone());
+}
+
+/// A UI that reads nothing for a while holds nothing up: the core turns on, a file plays and
+/// ends, keys come, and once it reads again it finds everything in order, the end among it.
+/// One that goes on reading nothing is found hung once an event of an earlier pass has
+/// waited the bound, and ends the program with [`UI_HUNG`].
+#[test]
+fn a_ui_that_reads_nothing_holds_nothing_up_and_loses_no_end() {
+    let mut r = Rig::new(Options::default());
+    r.open_films();
+    r.ui.behave(Behave::Freeze);
+    let read = r.events().len();
+    let s = r.open(film("a.mkv"));
+    r.until("playing", |r| r.state() == PlayerState::Playing);
+    let t0 = Instant::now();
+    for _ in 0..20 {
+        r.key(Key::Down);
+    }
+    assert!(
+        t0.elapsed() < Duration::from_secs(1),
+        "the loop never waits"
+    );
+    r.ui.core().ask(PlaybackRequest::Stop { session: s }.into());
+    r.until("stopped", |r| r.state() == PlayerState::Idle);
+    assert!(r.shell.link().is_some_and(|l| l.waiting() > 0));
+    assert_eq!(r.shell.ending(), None, "within the bound");
+    r.ui.behave(Behave::Read);
+    r.sync();
+    let after: Vec<Next> = r.events()[read..].to_vec();
+    let session: Vec<&PlaybackEvent> = after
+        .iter()
+        .filter_map(|n| match n {
+            Next::Event(CoreEvent::Playback(e)) if fact(e).is_none() => Some(e),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        session.first(),
+        Some(&&PlaybackEvent::Opening { session: s })
+    );
+    assert_eq!(
+        session.last(),
+        Some(&&PlaybackEvent::Ended {
+            session: s,
+            end: End::Stopped
+        })
+    );
+    let downs = after
+        .iter()
+        .filter(|n| {
+            **n == Next::Event(InputEvent::Key(api_key(ApiKey::Down, ApiKeyState::Pressed)).into())
+        })
+        .count();
+    assert_eq!(downs, 20, "every key");
+
+    // reading nothing for good: found once an event of an earlier pass waited the bound
+    let mut r = Rig::new(Options {
+        front: FrontConfig {
+            hang_after: Duration::from_millis(200),
+            stop_within: Duration::from_millis(200),
+        },
+        ..Options::default()
+    });
+    r.ready();
+    r.ui.behave(Behave::Freeze);
+    r.key(Key::Down);
+    let wait = r.turn().expect("a deadline: an event waits unread");
+    assert!(wait <= Duration::from_millis(200), "{wait:?}");
+    assert_eq!(r.shell.ending(), None);
+    std::thread::sleep(Duration::from_millis(250));
+    r.turn();
+    assert_eq!(r.shell.ending(), Some(ExitCode::from(UI_HUNG)));
+    let (code, took, ui) = run_until_the_ui_ends(r);
+    assert_eq!(code, ExitCode::from(UI_HUNG));
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    ui.behave(Behave::Return);
+}
+
+/// A UI that has stopped reading fills its queue; the send that finds it full ends the
+/// program as for a hang, without waiting for the bound.
+#[test]
+fn a_ui_whose_queue_is_full_ends_the_program() {
+    let mut r = Rig::new(Options::default());
+    r.ready();
+    r.ui.behave(Behave::Freeze);
+    for _ in 0..tern_api::ui::EVENTS / 2 + 1 {
+        r.script.push(Event::Key {
+            key: Key::Down,
+            state: KeyState::Pressed,
+        });
+        r.script.push(Event::Key {
+            key: Key::Down,
+            state: KeyState::Released,
+        });
+    }
+    r.turn();
+    assert_eq!(r.shell.ending(), Some(ExitCode::from(UI_HUNG)));
+    assert_eq!(
+        r.shell.link().map(|l| l.waiting()),
+        Some(tern_api::ui::EVENTS)
+    );
+    r.ui.behave(Behave::Return);
+}
+
+/// A UI that doesn't return after the stop is left to end with the program, after the bound:
+/// the shutdown goes on, and the exit says it hung.
+#[test]
+fn a_ui_that_does_not_stop_is_left_after_the_bound() {
+    let stop = StopSignals::block().expect("signal mask");
+    let signals = stop.fd().expect("signalfd");
+    let mut r = Rig::new(Options {
+        front: FrontConfig {
+            hang_after: Duration::from_secs(3600),
+            stop_within: Duration::from_millis(300),
+        },
+        ..Options::default()
+    });
+    r.ready();
+    r.ui.behave(Behave::IgnoreStop);
+    let Rig {
+        shell,
+        script,
+        ui,
+        _share_gate,
+        ..
+    } = r;
+    raise_here(libc::SIGTERM);
+    let t0 = Instant::now();
+    let code = shell.run(&signals);
+    assert_eq!(code, ExitCode::from(UI_HUNG));
+    let took = t0.elapsed();
+    assert!(
+        took >= Duration::from_millis(300) && took < Duration::from_secs(2),
+        "{took:?}"
+    );
+    assert!(
+        script.released.load(Ordering::SeqCst),
+        "the shutdown went on"
+    );
+    assert!(!ui.gone(), "still in its run");
+    assert_eq!(ui.lock().seen.last(), Some(&Next::Stop));
 }

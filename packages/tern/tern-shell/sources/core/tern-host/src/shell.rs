@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The normal mode: the file list, the remote and the keyboard, the player and the overlay,
-//! driven by one main loop on the program's first thread.
+//! The normal mode: the remote and the keyboard, the player, the TV and the settings, driven
+//! by one main loop on the program's first thread, for the front end the binary names, which
+//! runs on a thread of its own (`front`).
 //!
 //! The loop waits (poll) on four descriptors and a deadline:
 //! - the input (`tern_input::Input`'s epoll: keyboards, CEC, device hot-plug, key timers);
@@ -12,22 +13,24 @@
 //! - a wake-up pipe the other threads write after putting news on a bounded channel: the
 //!   screen thread (the display is open, the player made, the TV found at a connection),
 //!   the player's events (a small forwarding thread, as the player reports on an mpsc
-//!   channel), a listing that is done;
-//! - the deadline: the overlay's timeout and its once-a-second clock, a listing's deadline.
+//!   channel), a listing that is done, the UI (a request, or its thread's end);
+//! - the deadline: a listing's, a pending pause or stop's retry, and the UI's hang check
+//!   while an event of an earlier pass waits unread.
 //!
-//! Each pass ([`Shell::turn`]) takes what is there, gives it to the front end, the text UI
-//! (`tern_text_ui::App`), as the API's events (`tern_api::CoreEvent`, turned from the core's
-//! own types in `api`), carries out what it asks (`tern_api::Request`): the player its
-//! commands (none blocks: they go on the player's queue), the lister its folders (each on a
-//! thread of its own), the settings' keeper its changes (`settings`: the store's new text then
-//! goes to the saver, a thread of its own, and the UI mode to the screen thread). The settings
-//! are the core's: the loop gives the player a file's settings before its open, follows the
-//! TV's detection, and tells the UI of every change as the API's events. Playback is in
-//! sessions the UI opens (`session`): the loop refuses a request for any session but the
-//! current one, turns the player's events into the session's, and applies the core's policies
-//! (the TV's standby pauses a playing file; a file whose mode the TV no longer takes stops).
-//! Then it hands a changed view to the screen thread. The loop never waits on the display, a share, the SD
-//! card or the player, so the TV's CEC messages are answered at once whatever else happens.
+//! Each pass ([`Shell::turn`]) takes what is there, sends it to the front end as the API's
+//! events (`tern_api::CoreEvent`, turned from the core's own types in `api`), and carries out
+//! what the front end asked (`tern_api::Request`): the player its commands (none blocks: they
+//! go on the player's queue), the lister its folders (each on a thread of its own), the
+//! settings' keeper its changes (`settings`: the store's new text then goes to the saver, a
+//! thread of its own, and the UI mode to the screen thread). The settings are the core's: the
+//! loop gives the player a file's settings before its open, follows the TV's detection, and
+//! tells the UI of every change as the API's events. Playback is in sessions the UI opens
+//! (`session`): the loop refuses a request for any session but the current one, turns the
+//! player's events into the session's, and applies the core's policies (the TV's standby
+//! pauses a playing file; a file whose mode the TV no longer takes stops). The UI's plane is
+//! the display's, lent (`plane`): the loop says when it can be drawn on and when what it
+//! shows may be stale. The loop never waits on the display, a share, the SD card, the player
+//! or the UI, so the TV's CEC messages are answered at once whatever else happens.
 
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
@@ -38,10 +41,12 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use tern_api::browse::BrowseRequest;
+use tern_api::plane::PlaneEvent;
 use tern_api::playback::{
     ChapterStep as ApiChapterStep, End, PlaybackEvent, PlaybackRequest, Refusal,
 };
 use tern_api::settings::{SettingsEvent, SettingsRequest};
+use tern_api::ui::{self, Start, Ui};
 use tern_api::{CoreEvent, Request};
 use tern_core::browse::{ListError, NETWORK_SHARE, Root, RootKind};
 use tern_core::chapters::ChapterStep;
@@ -56,12 +61,12 @@ use tern_core::status::{
 use tern_core::subtitle::{Selection, SubtitleMode};
 use tern_display::{Display, DrmHotplug, Hotplug, HotplugMonitor};
 use tern_input::{Input, monotonic_now, wait_readable};
-use tern_text_ui::app::{App, Screen as Page};
-use tern_text_ui::view::View;
 
 use crate::api;
+use crate::front::{Ended, Front, FrontConfig, Health, Stopped, UI_ENDED, UI_HUNG};
 use crate::lister::{ListFn, Lister, Notify};
 use crate::persist::{SaveFn, Saver};
+use crate::plane::{HostPlane, PlaneSlot};
 use crate::screen::{MakePlayer, OnDisplay, OpenDisplay, Screen, ScreenConfig};
 use crate::session::{OnTv, Sessions, TvPolicy};
 use crate::settings::{Keeper, Outcome};
@@ -174,6 +179,8 @@ pub(crate) struct ShellConfig {
     pub(crate) save: Option<SaveFn>,
     /// What a playing file does when the TV goes to standby or to another source.
     pub(crate) tv: TvPolicy,
+    /// The bounds the UI is held to.
+    pub(crate) front: FrontConfig,
 }
 
 /// How often the loop tries again what the core does on the user's or the TV's behalf and
@@ -393,14 +400,6 @@ fn playback_text(r: &PlaybackRequest) -> String {
     }
 }
 
-fn page_name(p: Page) -> &'static str {
-    match p {
-        Page::Files => "file list",
-        Page::Playback => "playback",
-        Page::Settings => "settings",
-    }
-}
-
 /// Whether an event may mean a TV is there now to open the display on.
 fn wakes_the_display(e: &Event) -> bool {
     match e {
@@ -411,7 +410,12 @@ fn wakes_the_display(e: &Event) -> bool {
 }
 
 pub(crate) struct Shell<S: EventSource> {
-    app: App,
+    /// The front end on its thread, and the core's end of their link.
+    front: Option<Front>,
+    /// The display, for the UI's plane, while it may be drawn on.
+    plane: PlaneSlot,
+    /// Why the loop ends without a stop signal (the UI ended or hung): the exit code.
+    ending: Option<ExitCode>,
     /// The settings, the core's: the UI asks for changes and is told of them.
     settings: Keeper,
     /// The playback sessions: which is current, which the player's events are about.
@@ -419,8 +423,6 @@ pub(crate) struct Shell<S: EventSource> {
     tv: TvPolicy,
     /// A pause or stop waiting for room in the player's queue.
     pending: Option<Pending>,
-    /// The loop's clock at its last pass (the core's end tells the UI with it).
-    last_now: Duration,
     input: Option<S>,
     player: Option<PlayerSlot>,
     lister: Option<Lister>,
@@ -431,12 +433,13 @@ pub(crate) struct Shell<S: EventSource> {
     notes: Option<Receiver<Note>>,
     wake: WakeReader,
     forwarder: Option<JoinHandle<()>>,
-    /// What the loop last saw and sent, for the log and to send only changes.
-    sent_view: Option<View>,
+    /// The player's state as the loop last saw it, for the log and the UI's redraws.
     seen_state: PlayerState,
-    seen_page: Page,
-    /// The player's mode changes heard (each redraws the screen).
+    /// The player's mode changes heard (each asks the UI to draw again).
     mode_changes: u64,
+    /// What the UI's plane did (tests).
+    #[cfg(test)]
+    plane_counts: std::sync::Arc<std::sync::Mutex<crate::plane::PlaneCounts>>,
     /// The sessions' events told to the front end, in order.
     #[cfg(test)]
     told: Vec<PlaybackEvent>,
@@ -444,12 +447,14 @@ pub(crate) struct Shell<S: EventSource> {
 }
 
 impl<S: EventSource> Shell<S> {
-    /// Starts the screen thread (which opens the display and makes the player) and the
-    /// player events' forwarder; the loop itself runs in [`Shell::run`] or [`Shell::turn`].
+    /// Starts the screen thread (which opens the display and makes the player), the
+    /// player events' forwarder and the front end `ui` on its thread; the loop itself runs in
+    /// [`Shell::run`] or [`Shell::turn`].
     pub(crate) fn start(
         input: S,
         open: OpenDisplay,
         make_player: PlayerMaker,
+        ui: Box<dyn Ui>,
         cfg: ShellConfig,
     ) -> std::io::Result<Shell<S>> {
         let (wake, waker) = wake::pipe()?;
@@ -482,12 +487,10 @@ impl<S: EventSource> Shell<S> {
         )?;
         let notify_waker = waker.clone();
         let notify: Notify = Arc::new(move || notify_waker.wake());
+        let shares = cfg.roots.iter().find(|r| r.kind == RootKind::Shares);
+        let shares = shares.map_or(Path::new(NETWORK_SHARE), |r| r.path.as_path());
         let lister = match cfg.list {
-            Some((list, timeout)) => {
-                let shares = cfg.roots.iter().find(|r| r.kind == RootKind::Shares);
-                let shares = shares.map_or(Path::new(NETWORK_SHARE), |r| r.path.as_path());
-                Lister::with(list, shares, timeout, notify)
-            }
+            Some((list, timeout)) => Lister::with(list, shares, timeout, notify),
             None => Lister::new(notify),
         };
         if cfg.hotplug.is_none() {
@@ -501,12 +504,10 @@ impl<S: EventSource> Shell<S> {
             .join(", ");
         // the UI mode the settings ask for: the display takes it once open (on the Pi it
         // already has it from the settings it opened with)
+        // the UI's buffers are the size the display is opened with
+        let ui_size = cfg.prefs.settings().ui_size;
         let settings = Keeper::new(cfg.prefs);
         screen.set_ui_mode(settings.ui_mode());
-        let app = App::new(
-            cfg.roots.iter().map(api::root).collect(),
-            settings.snapshot(),
-        );
         let saver = match cfg.save {
             Some(save) => Some(Saver::start(save)?),
             None => {
@@ -515,13 +516,30 @@ impl<S: EventSource> Shell<S> {
             }
         };
         log!("normal mode: places {places}");
+        let start = Start {
+            roots: cfg.roots.iter().map(api::root).collect(),
+            settings: settings.snapshot(),
+        };
+        let ui_waker = waker.clone();
+        let link = ui::channel(
+            Arc::new(monotonic_now),
+            Arc::new(move || ui_waker.wake()),
+            Some(shares.to_path_buf()),
+        );
+        let slot = PlaneSlot::default();
+        let plane = HostPlane::new(slot.clone(), ui_size);
+        #[cfg(test)]
+        let plane_counts = plane.counts.clone();
+        let front = Front::start(ui, start, link, Box::new(plane), waker, cfg.front)?;
+        log!("front end: {}", front.name());
         Ok(Shell {
-            app,
+            front: Some(front),
+            plane: slot,
+            ending: None,
             settings,
             sessions: Sessions::new(),
             tv: cfg.tv,
             pending: None,
-            last_now: Duration::ZERO,
             input: Some(input),
             player: Some(PlayerSlot::none(
                 "no display yet (is the TV on and connected to HDMI0?)",
@@ -534,21 +552,25 @@ impl<S: EventSource> Shell<S> {
             notes: Some(notes),
             wake,
             forwarder: Some(forwarder),
-            sent_view: None,
             seen_state: PlayerState::Idle,
-            seen_page: Page::Files,
             mode_changes: 0,
+            #[cfg(test)]
+            plane_counts,
             #[cfg(test)]
             told: Vec::new(),
             stopped: false,
         })
     }
 
-    /// Runs the loop until a stop signal: then stops playback (the display back in SDR),
-    /// stops the threads, releases the input, and returns success.
+    /// Runs the loop until a stop signal, or the UI's end or hang: then stops the UI and
+    /// playback (the display back in SDR), stops the threads, releases the input, and
+    /// returns success after a stop signal, [`UI_ENDED`] or [`UI_HUNG`] after the UI's.
     pub(crate) fn run(mut self, stop: &SignalFd) -> ExitCode {
         let code = loop {
             let timeout = self.turn(monotonic_now());
+            if let Some(code) = self.ending {
+                break code;
+            }
             let Some(input) = self.input.as_ref() else {
                 break ExitCode::FAILURE;
             };
@@ -578,25 +600,30 @@ impl<S: EventSource> Shell<S> {
                 }
             }
         };
-        self.shutdown();
-        code
+        match self.shutdown() {
+            // a UI that doesn't stop when told hangs, whatever ended the loop
+            Some(Stopped::Left) if code == ExitCode::SUCCESS => ExitCode::from(UI_HUNG),
+            Some(Stopped::Left | Stopped::Joined) | None => code,
+        }
     }
 
     /// One pass of the loop at `now` (the monotonic clock): takes what is there and hands on
     /// what changed. Returns how long the loop may sleep without input.
     pub(crate) fn turn(&mut self, now: Duration) -> Option<Duration> {
-        self.last_now = now;
+        if let Some(f) = self.front.as_mut() {
+            f.begin_pass();
+        }
         self.wake.drain();
         let notes: Vec<Note> = match &self.notes {
             Some(rx) => rx.try_iter().collect(),
             None => Vec::new(),
         };
         for note in notes {
-            self.note(note, now);
+            self.note(note);
         }
         // what changed without an event saying so (the player's threads report through the
         // status)
-        self.facts(now);
+        self.facts();
         self.hotplugs();
         while let Some(event) = self.input.as_mut().and_then(|i| i.next_event()) {
             if self.display.is_none()
@@ -606,13 +633,13 @@ impl<S: EventSource> Shell<S> {
                 s.retry_display();
             }
             match api::event(&event) {
-                Some(e) => self.deliver(e, now),
+                Some(e) => self.send(e),
                 None => log!("{event}: not a key the UI can take"),
             }
             // the core's policies, once the UI knows what the TV did
             match event {
-                Event::TvStandby => self.on_tv(self.tv.standby, End::TvStandby, now),
-                Event::SourceLost => self.on_tv(self.tv.source_lost, End::SourceLost, now),
+                Event::TvStandby => self.on_tv(self.tv.standby, End::TvStandby),
+                Event::SourceLost => self.on_tv(self.tv.source_lost, End::SourceLost),
                 Event::TvOn => {
                     // the standby is over: a pause still waiting for the player goes
                     if let Some(Pending::Pause(_)) = self.pending {
@@ -622,6 +649,17 @@ impl<S: EventSource> Shell<S> {
                 }
                 Event::SourceSelected | Event::Key { .. } => {}
             }
+        }
+        // the UI's requests, in order; then it may draw what they changed
+        let requests = match &self.front {
+            Some(f) => f.link().take_requests(),
+            None => Vec::new(),
+        };
+        for request in requests {
+            self.request(request, now);
+        }
+        if let Some(f) = &self.front {
+            f.link().answered();
         }
         let done = match self.lister.as_mut() {
             Some(lister) => lister.poll(now),
@@ -638,10 +676,10 @@ impl<S: EventSource> Shell<S> {
                 Err(e) => log!("can't list {}: {}", dir.display(), failure(e)),
             }
             for event in api::listed(&ids, dir, listing) {
-                self.deliver(event, now);
+                self.send(event);
             }
         }
-        self.retry_pending(now);
+        self.retry_pending();
         let status = self.player.as_ref().map(|p| p.status()).unwrap_or_default();
         if status.state != self.seen_state {
             log!(
@@ -657,33 +695,14 @@ impl<S: EventSource> Shell<S> {
             self.seen_state = status.state.clone();
             // the output may have changed (HDR on or off), and a presenter that stopped may
             // have left a UI change uncommitted: draw again
-            if let Some(s) = &self.screen {
-                s.redraw();
-            }
-        }
-        for request in self.app.update(now) {
-            self.request(request, now);
-        }
-        if self.app.screen() != self.seen_page {
-            log!(
-                "page: {} -> {}",
-                page_name(self.seen_page),
-                page_name(self.app.screen())
-            );
-            self.seen_page = self.app.screen();
+            self.plane_event(PlaneEvent::Redraw);
         }
         if let Some(input) = self.input.as_mut() {
             input.set_player_state(&status.state);
         }
-        let view = View::build(&self.app, now);
-        if self.sent_view.as_ref() != Some(&view) {
-            if let Some(s) = &self.screen {
-                s.show(view.clone());
-            }
-            self.sent_view = Some(view);
-        }
+        self.check_the_ui();
 
-        let mut next = self.app.next_deadline(now);
+        let mut next: Option<Duration> = None;
         let mut consider = |t: Duration| next = Some(next.map_or(t, |n: Duration| n.min(t)));
         if let Some(t) = self.lister.as_ref().and_then(|l| l.next_deadline()) {
             consider(t);
@@ -691,7 +710,67 @@ impl<S: EventSource> Shell<S> {
         if self.pending.is_some() {
             consider(now + PENDING_RETRY);
         }
+        if let Some(left) = self.front.as_ref().and_then(|f| f.deadline()) {
+            consider(now + left);
+        }
         next.map(|t| t.saturating_sub(now))
+    }
+
+    /// An event to the front end. A full queue means the UI has stopped reading: the program
+    /// ends ([`Shell::check_the_ui`]).
+    fn send(&mut self, event: CoreEvent) {
+        if let Some(f) = &self.front
+            && f.link().send(event).is_err()
+        {
+            self.check_the_ui();
+        }
+    }
+
+    /// News of the UI's plane to the front end.
+    fn plane_event(&mut self, event: PlaneEvent) {
+        if let Some(f) = &self.front
+            && f.link().plane(event).is_err()
+        {
+            self.check_the_ui();
+        }
+    }
+
+    /// Whether the UI is still there: once it has ended or hangs, the loop ends with its exit
+    /// code (`front`), said once.
+    fn check_the_ui(&mut self) {
+        if self.ending.is_some() || self.stopped {
+            return;
+        }
+        let Some(front) = &self.front else {
+            return;
+        };
+        let name = front.name();
+        let code = match front.health() {
+            Health::Running => return,
+            Health::Ended(Ended::Returned) => {
+                log!("the UI ({name}) ended on its own: stopping");
+                UI_ENDED
+            }
+            Health::Ended(Ended::Panicked) => {
+                log!("the UI ({name}) panicked: stopping");
+                UI_ENDED
+            }
+            Health::Unread(after) => {
+                log!(
+                    "the UI ({name}) left an event unread for {:.1} s: it hangs; stopping",
+                    after.as_secs_f64()
+                );
+                UI_HUNG
+            }
+            Health::Full => {
+                log!(
+                    "the UI ({name}) has {} events unread: it hangs; stopping",
+                    ui::EVENTS
+                );
+                UI_HUNG
+            }
+        };
+        self.ending = Some(ExitCode::from(code));
     }
 
     /// Passes the display's hot-plug events to the screen thread (which probes the
@@ -718,34 +797,36 @@ impl<S: EventSource> Shell<S> {
         }
     }
 
-    fn note(&mut self, note: Note, now: Duration) {
+    fn note(&mut self, note: Note) {
         match note {
             Note::Display(Hotplug::PlayingModeGone { playing, ui }) => {
                 log!(
                     "the TV no longer takes {playing}: stopping the file; the list comes back in {ui}"
                 );
-                self.stop_for(End::ModeGone, now);
+                self.stop_for(End::ModeGone);
             }
             Note::Display(_) => {}
             Note::SinkGone => {
                 let out = self.settings.sink_lost();
                 log!("settings: no TV now; the last detection stands in");
-                self.settings_outcome(out, now);
+                self.settings_outcome(out);
             }
             Note::Sink(d) => {
                 let out = self.settings.sink_detected(d);
                 log!("settings: {}", self.settings.prefs().describe());
-                self.settings_outcome(out, now);
+                self.settings_outcome(out);
             }
             Note::UiMode(outcome) => {
                 log!("UI mode: {outcome}");
                 let out = self.settings.ui_mode_applied(outcome);
-                self.settings_outcome(out, now);
+                self.settings_outcome(out);
             }
             Note::Ready { display, player } => {
                 // kept only to close it last; the loop itself never calls the display (its
-                // lock can be held through a modeset)
+                // lock can be held through a modeset), the UI's thread draws on it
+                self.plane.set(display.clone());
                 self.display = Some(display);
+                self.plane_event(PlaneEvent::Ready);
                 if let Some(slot) = self.player.as_mut() {
                     match player {
                         Ok(p) => {
@@ -761,7 +842,7 @@ impl<S: EventSource> Shell<S> {
                                     );
                                     self.settings.not_given();
                                 }
-                                Some(Dropped::Stopped) => self.player_gone(now),
+                                Some(Dropped::Stopped) => self.player_gone(),
                             }
                         }
                         Err(e) => {
@@ -782,27 +863,25 @@ impl<S: EventSource> Shell<S> {
                 log!("player event: {ev:?}");
                 if ev == PlayerEvent::ModeChanged {
                     self.mode_changes += 1;
-                    if let Some(s) = &self.screen {
-                        // the overlay's curve may have changed with the output
-                        s.redraw();
-                    }
+                    // the overlay's curve may have changed with the output
+                    self.plane_event(PlaneEvent::Redraw);
                 }
                 // the session's events, after what the file is and how it plays (`Media`
                 // before `Started`), and a track request's answer
                 let events = self.sessions.player(&ev);
-                self.facts(now);
+                self.facts();
                 if let PlayerEvent::TrackDone(done) = ev {
-                    self.track_answer(done, now);
+                    self.track_answer(done);
                 }
                 for e in events {
-                    self.tell(e, now);
+                    self.tell(e);
                 }
             }
         }
     }
 
     /// A session's event to the front end, with the player's status as it is now.
-    fn tell(&mut self, e: PlaybackEvent, now: Duration) {
+    fn tell(&mut self, e: PlaybackEvent) {
         // a session's end takes its pending command with it, before the UI answers (it may
         // open a file under the same id at once)
         if let PlaybackEvent::Ended { .. } = e
@@ -814,14 +893,14 @@ impl<S: EventSource> Shell<S> {
         }
         #[cfg(test)]
         self.told.push(e.clone());
-        self.deliver(e.into(), now);
+        self.send(e.into());
     }
 
     /// What the current session's file is and how it plays, told as it changes (ADR-0011's
     /// step 9): what the file is once the player has read it, then how it is decoded, the
     /// display, the audio and the subtitles, each when it first shows in the player's status
     /// and again when it changes.
-    fn facts(&mut self, now: Duration) {
+    fn facts(&mut self) {
         let status = self.status();
         // a change a track request made is told as its answer, once
         let (audio_waits, subtitles_waits) = self.sessions.tracks_waiting();
@@ -876,14 +955,14 @@ impl<S: EventSource> Shell<S> {
             }
         }
         for e in out {
-            self.tell(e, now);
+            self.tell(e);
         }
     }
 
     /// The player answered its oldest track request: the state it left (also when nothing
     /// changed; [`Shell::facts`] held a change back for it), or why it refused. Every request
     /// of a session still current is answered once, whatever the status holds.
-    fn track_answer(&mut self, done: Result<TrackKind, TrackRefusal>, now: Duration) {
+    fn track_answer(&mut self, done: Result<TrackKind, TrackRefusal>) {
         let Some(request) = self.sessions.track_answered() else {
             return;
         };
@@ -892,7 +971,7 @@ impl<S: EventSource> Shell<S> {
             Err(r) => {
                 let refusal = api::track_refusal(r);
                 log!("command: {} refused: {refusal:?}", playback_text(&request));
-                return self.tell(PlaybackEvent::Refused { request, refusal }, now);
+                return self.tell(PlaybackEvent::Refused { request, refusal });
             }
         };
         let status = self.status();
@@ -919,35 +998,35 @@ impl<S: EventSource> Shell<S> {
                 PlaybackEvent::Subtitles { session, subtitles }
             }
         };
-        self.tell(answer, now);
+        self.tell(answer);
     }
 
     /// What the TV did, by the core's policy: a playing file pauses, or the current one
     /// stops (its session ends for `end`), or nothing.
-    fn on_tv(&mut self, policy: OnTv, end: End, now: Duration) {
+    fn on_tv(&mut self, policy: OnTv, end: End) {
         match policy {
             OnTv::Nothing => {}
             OnTv::Pause => {
                 if let Some(open) = self.sessions.current_open()
                     && self.sessions.playing()
                 {
-                    self.act(Pending::Pause(open), now);
+                    self.act(Pending::Pause(open));
                 }
             }
-            OnTv::Stop => self.stop_for(end, now),
+            OnTv::Stop => self.stop_for(end),
         }
     }
 
     /// The core stops the current file for `end` (a policy, a mode the TV no longer takes).
-    fn stop_for(&mut self, end: End, now: Duration) {
+    fn stop_for(&mut self, end: End) {
         if let Some(open) = self.sessions.current_open() {
-            self.act(Pending::Stop(open, end), now);
+            self.act(Pending::Stop(open, end));
         }
     }
 
     /// The core's own pause or stop: given to the player now, or kept until its queue has
     /// room (a stop wins over a pause).
-    fn act(&mut self, action: Pending, now: Duration) {
+    fn act(&mut self, action: Pending) {
         if let (Some(Pending::Stop(..)), Pending::Pause(_)) = (self.pending, action) {
             return;
         }
@@ -957,12 +1036,12 @@ impl<S: EventSource> Shell<S> {
             Pending::Stop(_, end) => log!("command: stop ({end:?})"),
         }
         self.pending = Some(action);
-        self.try_pending(true, now);
+        self.try_pending(true);
     }
 
     /// The player has stopped (its queue is gone): the stand-in takes its place and fails
     /// every file from now on, and the current session ends `Failed(NoPlayer)`.
-    fn player_gone(&mut self, now: Duration) {
+    fn player_gone(&mut self) {
         log!("the player has stopped: files can't be played");
         if let Some(slot) = self.player.as_mut() {
             slot.replace(
@@ -978,20 +1057,20 @@ impl<S: EventSource> Shell<S> {
         self.sessions.player_gone();
         let gone = Failure::new(FailureKind::NoPlayer, None, "the player stopped");
         for e in self.sessions.end(End::Failed(api::failure(&gone))) {
-            self.tell(e, now);
+            self.tell(e);
         }
     }
 
     /// The loop's retry of the core's pending pause or stop.
-    fn retry_pending(&mut self, now: Duration) {
-        self.try_pending(false, now);
+    fn retry_pending(&mut self) {
+        self.try_pending(false);
     }
 
     /// Tries the core's pending pause or stop: given up when its session ended (or, a pause,
     /// when the file no longer plays), done when the player's queue takes it, else kept for
     /// the loop's next pass. The journal has a line when it first waits and when it is
     /// taken after waiting.
-    fn try_pending(&mut self, first: bool, now: Duration) {
+    fn try_pending(&mut self, first: bool) {
         let Some(action) = self.pending else {
             return;
         };
@@ -1020,7 +1099,7 @@ impl<S: EventSource> Shell<S> {
                 }
                 return;
             }
-            Some(Dropped::Stopped) => return self.player_gone(now),
+            Some(Dropped::Stopped) => return self.player_gone(),
         }
         if !first {
             log!("{action:?} taken by the player");
@@ -1028,7 +1107,7 @@ impl<S: EventSource> Shell<S> {
         self.pending = None;
         if let Some(end) = end {
             for e in self.sessions.end(end) {
-                self.tell(e, now);
+                self.tell(e);
             }
         }
     }
@@ -1045,29 +1124,23 @@ impl<S: EventSource> Shell<S> {
                 "command: {} refused: {refusal:?} (quitting)",
                 playback_text(&r)
             );
-            return self.tell(
-                PlaybackEvent::Refused {
-                    request: r,
-                    refusal,
-                },
-                now,
-            );
+            return self.tell(PlaybackEvent::Refused {
+                request: r,
+                refusal,
+            });
         }
         if let Err(refusal) = self.sessions.admit(&r) {
             log!("command: {} refused: {refusal:?}", playback_text(&r));
-            return self.tell(
-                PlaybackEvent::Refused {
-                    request: r,
-                    refusal,
-                },
-                now,
-            );
+            return self.tell(PlaybackEvent::Refused {
+                request: r,
+                refusal,
+            });
         }
         if let PlaybackRequest::Stop { .. } = r
             && let Some(open) = self.sessions.current_open()
         {
             // never lost: kept until the player takes it, the session's end then
-            return self.act(Pending::Stop(open, End::Stopped), now);
+            return self.act(Pending::Stop(open, End::Stopped));
         }
         // answered at once from the player's status, and not logged: a UI asks it every
         // second while it shows a clock
@@ -1075,20 +1148,17 @@ impl<S: EventSource> Shell<S> {
             if let Some(state) = self.sessions.state() {
                 let status = self.status();
                 let progress = api::progress(&status, self.sessions.theirs(), state, now);
-                self.tell(PlaybackEvent::Progress { session, progress }, now);
+                self.tell(PlaybackEvent::Progress { session, progress });
             }
             return;
         }
         let Some(player) = self.player.as_mut() else {
             let refusal = Refusal::NoPlayer;
             log!("command: {} refused: {refusal:?}", playback_text(&r));
-            return self.tell(
-                PlaybackEvent::Refused {
-                    request: r,
-                    refusal,
-                },
-                now,
-            );
+            return self.tell(PlaybackEvent::Refused {
+                request: r,
+                refusal,
+            });
         };
         // the settings changed since the player was last given them: before the open, and
         // the open only when the player took them (not a file with stale settings)
@@ -1107,15 +1177,12 @@ impl<S: EventSource> Shell<S> {
                     "command: {} refused: {refusal:?} (the settings before it weren't taken)",
                     playback_text(&r)
                 );
-                self.tell(
-                    PlaybackEvent::Refused {
-                        request: r,
-                        refusal,
-                    },
-                    now,
-                );
+                self.tell(PlaybackEvent::Refused {
+                    request: r,
+                    refusal,
+                });
                 if d == Dropped::Stopped {
-                    self.player_gone(now);
+                    self.player_gone();
                 }
                 return;
             }
@@ -1163,15 +1230,12 @@ impl<S: EventSource> Shell<S> {
             Some(d) => {
                 let refusal = api::dropped(d);
                 log!("command: {} refused: {refusal:?}", playback_text(&r));
-                self.tell(
-                    PlaybackEvent::Refused {
-                        request: r,
-                        refusal,
-                    },
-                    now,
-                );
+                self.tell(PlaybackEvent::Refused {
+                    request: r,
+                    refusal,
+                });
                 if d == Dropped::Stopped {
-                    self.player_gone(now);
+                    self.player_gone();
                 }
                 return;
             }
@@ -1221,30 +1285,23 @@ impl<S: EventSource> Shell<S> {
             },
         };
         for e in events {
-            self.tell(e, now);
-        }
-    }
-
-    /// An event to the front end, and what it asks carried out, in order.
-    fn deliver(&mut self, event: CoreEvent, now: Duration) {
-        for request in self.app.handle_event(event, now) {
-            self.request(request, now);
+            self.tell(e);
         }
     }
 
     /// A settings request: the keeper's answer carried out, then given to the front end.
-    fn settings_request(&mut self, r: &SettingsRequest, now: Duration) {
+    fn settings_request(&mut self, r: &SettingsRequest) {
         let out = self.settings.request(r);
         if let Some(SettingsEvent::Refused { refusal, .. }) = &out.event {
             log!("settings: {r:?} refused: {refusal:?}");
         }
-        self.settings_outcome(out, now);
+        self.settings_outcome(out);
     }
 
     /// What follows from a change of the settings: the store's text to the saver, the UI
     /// mode to the screen thread (the loop never calls the display), the event to the front
     /// end.
-    fn settings_outcome(&mut self, out: Outcome, now: Duration) {
+    fn settings_outcome(&mut self, out: Outcome) {
         if let Some(text) = out.save {
             match &self.saver {
                 Some(saver) => saver.save(text),
@@ -1261,7 +1318,7 @@ impl<S: EventSource> Shell<S> {
             }
         }
         if let Some(event) = out.event {
-            self.deliver(event.into(), now);
+            self.send(event.into());
         }
     }
 
@@ -1275,12 +1332,12 @@ impl<S: EventSource> Shell<S> {
                     lister.request(id, &dir, now);
                 }
             }
-            Request::Settings(r) => self.settings_request(&r, now),
+            Request::Settings(r) => self.settings_request(&r),
             Request::Playback(r) => self.playback(r, now),
         }
     }
 
-    /// What the screen thread has done, once it has handled the views sent so far.
+    /// What the screen thread has done, once it has handled what was sent so far.
     #[cfg(test)]
     pub(crate) fn screen_report(&self, timeout: Duration) -> Option<crate::screen::ScreenReport> {
         self.screen.as_ref()?.report(timeout)
@@ -1292,21 +1349,28 @@ impl<S: EventSource> Shell<S> {
         self.mode_changes
     }
 
-    #[cfg(test)]
-    pub(crate) fn app(&self) -> &App {
-        &self.app
-    }
-
     /// The settings as the core holds them.
     #[cfg(test)]
     pub(crate) fn prefs(&self) -> &Prefs {
         self.settings.prefs()
     }
 
-    /// The view last handed to the screen.
+    /// The front end's link (the core's end).
     #[cfg(test)]
-    pub(crate) fn view(&self) -> Option<&View> {
-        self.sent_view.as_ref()
+    pub(crate) fn link(&self) -> Option<&tern_api::ui::Link> {
+        self.front.as_ref().map(|f| f.link())
+    }
+
+    /// What the UI's plane has done.
+    #[cfg(test)]
+    pub(crate) fn plane_counts(&self) -> crate::plane::PlaneCounts {
+        *self.plane_counts.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Why the loop ends, if it does.
+    #[cfg(test)]
+    pub(crate) fn ending(&self) -> Option<ExitCode> {
+        self.ending
     }
 
     pub(crate) fn status(&self) -> PlayerStatus {
@@ -1336,21 +1400,25 @@ impl<S: EventSource> Shell<S> {
         self.request(r, now)
     }
 
-    /// In this order: playback stopped and its threads joined (the player puts the display
-    /// back in the UI mode in SDR), the screen thread stopped, the player events' forwarder
+    /// In this order: the current session ended (the UI told), the UI stopped (its thread
+    /// joined, or left after [`FrontConfig::stop_within`]: what is returned) and its plane
+    /// taken back, playback stopped and its threads joined (the player puts the display back
+    /// in the UI mode in SDR), the screen thread stopped, the player events' forwarder
     /// joined, the display closed (SDR once more if anything left it otherwise), listings
     /// done or left, the input closed (the keyboards' grabs go with their descriptors).
-    fn shutdown(&mut self) {
+    fn shutdown(&mut self) -> Option<Stopped> {
         if self.stopped {
-            return;
+            return None;
         }
         self.stopped = true;
         // the core's end ends the current session before the UI goes
-        let now = self.last_now;
         for e in self.sessions.end(End::Stopped) {
             log!("the session ends with the program");
-            self.tell(e, now);
+            self.tell(e);
         }
+        let stopped = self.front.as_mut().map(|f| f.stop());
+        // a UI left running draws no more: its plane is NotReady from now on
+        self.plane.clear();
         if let Some(slot) = self.player.take() {
             if slot.real {
                 log!(
@@ -1391,6 +1459,9 @@ impl<S: EventSource> Shell<S> {
             log!("input closed");
         }
         log!("stopped");
+        // the link goes last: a UI left running reads its stop and nothing more
+        drop(self.front.take());
+        stopped
     }
 }
 

@@ -2,18 +2,16 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The screen's thread. It opens the display, and keeps trying while there is none to open
-//! (no TV, HDMI not up yet), makes the player once the display is there, then draws each
-//! view the main loop hands it and gives it to the display.
+//! (no TV, HDMI not up yet), makes the player once the display is there, then follows the TV
+//! and sets the UI mode.
 //!
-//! Every call that can wait on the display happens here and not on the main loop, which also
-//! answers the TV over CEC: opening it (DRM master, the take-over modeset), `ui_transfer` and
-//! `ui_surface` (they take the display's lock, which the player holds through a modeset of
-//! several hundred milliseconds), and `submit_ui` (while no presenter drives the display it
-//! commits on its own and waits for the flip: up to a refresh, plus up to 200 ms for an
-//! earlier flip to settle).
+//! Every call that can wait on the display happens here (or, the UI's drawing, on the UI's
+//! thread: `plane`) and not on the main loop, which also answers the TV over CEC: opening it
+//! (DRM master, the take-over modeset), probing its connector, setting the UI mode (the
+//! display's lock is held through a modeset of several hundred milliseconds).
 //!
-//! The main loop talks to it through a mailbox that keeps only the latest view (a newer one
-//! replaces one not drawn yet), so the loop never waits for a frame.
+//! The main loop talks to it through a mailbox that keeps only the latest of each thing, so
+//! the loop never waits for the thread.
 //!
 //! Hot-plug (the TV coming on or going to standby, a new EDID): the main loop passes the
 //! kernel's events on; before the display is open they are a reason to try at once, after it
@@ -35,11 +33,9 @@ use std::time::{Duration, Instant};
 use tern_core::mode::{ModeKey, UiModeOutcome};
 use tern_core::prefs::{Detected, detect};
 use tern_core::status::PlayerControl;
-use tern_display::{Display, DisplayError, DrmHotplug, Hotplug, UiTransfer};
-use tern_text_ui::draw::{Renderer, Shadow};
-use tern_text_ui::transfer::Transfer;
-use tern_text_ui::view::View;
+use tern_display::{Display, DisplayError, DrmHotplug, Hotplug};
 
+use crate::plane::transfer_of;
 use crate::shell::{Note, Notifier};
 
 macro_rules! log {
@@ -63,44 +59,16 @@ pub(crate) struct ScreenConfig {
     pub(crate) on_display: Option<OnDisplay>,
 }
 
-/// While a view waits for a free buffer (one on screen, one waiting for its flip), the
-/// thread looks again this often.
-const BUFFER_RETRY: Duration = Duration::from_millis(20);
-/// After a refused commit, it tries the frame again after this long.
-const FAILURE_RETRY: Duration = Duration::from_secs(1);
-/// Waiting this long for a buffer is logged (no UI plane, or its buffers can't be made).
-const BUFFER_WAIT_LOGGED: Duration = Duration::from_secs(2);
-
-/// The UI's drawing curve for the display's output (tern-text-ui doesn't depend on tern-display).
-pub(crate) fn transfer_of(t: UiTransfer) -> Transfer {
-    match t {
-        UiTransfer::Sdr => Transfer::Sdr,
-        UiTransfer::Pq => Transfer::Pq,
-        UiTransfer::Hlg => Transfer::Hlg,
-    }
-}
-
-/// What the screen thread has done, for tests and the log at the end.
+/// What the screen thread has done, for tests.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ScreenReport {
     pub(crate) display_attempts: u32,
     pub(crate) display_open: bool,
-    /// Frames drawn and handed to the display.
-    pub(crate) frames: u64,
-    /// Times the UI plane was taken off (playback with the overlay hidden).
-    pub(crate) hides: u64,
     /// Hot-plugs the display probed for, and what the last one (or look) did.
     pub(crate) hotplugs: u64,
     /// Looks for the TV while the connector had no EDID.
     pub(crate) rechecks: u64,
     pub(crate) last_hotplug: Option<Hotplug>,
-    /// Refused commits, failed draws.
-    pub(crate) failures: u64,
-    /// Rounds a frame waited for a free buffer.
-    pub(crate) buffer_waits: u64,
-    /// The last view drawn or hidden, and the curve it was drawn for.
-    pub(crate) last: Option<View>,
-    pub(crate) transfer: Option<Transfer>,
 }
 
 /// Hot-plug events kept for the thread at most; more add nothing (one probe sees it all).
@@ -108,8 +76,6 @@ const HOTPLUGS_KEPT: usize = 8;
 
 #[derive(Default)]
 struct Mail {
-    view: Option<View>,
-    redraw: bool,
     retry: bool,
     hotplug: Vec<DrmHotplug>,
     /// The latest UI mode asked for.
@@ -120,9 +86,7 @@ struct Mail {
 
 impl Mail {
     fn is_empty(&self) -> bool {
-        self.view.is_none()
-            && !self.redraw
-            && !self.retry
+        !self.retry
             && self.hotplug.is_empty()
             && self.ui_mode.is_none()
             && !self.quit
@@ -192,17 +156,6 @@ impl Screen {
         })
     }
 
-    /// Shows `view` (replacing one not drawn yet). Never waits for the drawing.
-    pub(crate) fn show(&self, view: View) {
-        self.mailbox.put(|m| m.view = Some(view));
-    }
-
-    /// Draws the view again even if it didn't change (the output changed under it, or a UI
-    /// change may have been left uncommitted by a presenter that stopped).
-    pub(crate) fn redraw(&self) {
-        self.mailbox.put(|m| m.redraw = true);
-    }
-
     /// Tries to open the display now, if it isn't open (the TV came on).
     pub(crate) fn retry_display(&self) {
         self.mailbox.put(|m| m.retry = true);
@@ -247,179 +200,17 @@ impl Drop for Screen {
     }
 }
 
-struct Painter {
-    latest: Option<View>,
-    renderer: Renderer,
-    shadow: Option<Shadow>,
-    /// The buffers' size, once one was lent.
-    size: (u32, u32),
-    /// When to present again though no mail comes (a busy buffer, a refused commit).
-    again: Option<Instant>,
-    buffer_wait_since: Option<Instant>,
-    buffer_wait_logged: bool,
-    failures_in_a_row: u32,
-    /// What the log last said was on screen, and for which curve.
-    described: String,
-    report: ScreenReport,
-}
-
-fn describe(view: &View) -> String {
-    match view {
-        View::Files(f) => {
-            let mut s = format!("file list \"{}\"", f.title);
-            if let Some(n) = &f.notice {
-                s.push_str(&format!(" ({n})"));
-            }
-            if let Some(m) = &f.message {
-                s.push_str(&format!(", message \"{m}\""));
-            }
-            s
-        }
-        View::Playback(Some(o)) => format!("playback overlay ({})", o.state),
-        View::Playback(None) => "playback, overlay hidden (UI plane off)".to_string(),
-        View::Settings(v) => format!("settings \"{}\"", v.title),
-    }
-}
-
-impl Painter {
-    fn new() -> Painter {
-        Painter {
-            latest: None,
-            renderer: Renderer::new(),
-            shadow: None,
-            size: (0, 0),
-            again: None,
-            buffer_wait_since: None,
-            buffer_wait_logged: false,
-            failures_in_a_row: 0,
-            described: String::new(),
-            report: ScreenReport::default(),
-        }
-    }
-
-    fn absorb(&mut self, mail: &mut Mail) {
-        if let Some(v) = mail.view.take() {
-            self.latest = Some(v);
-        }
-        if mail.redraw {
-            self.renderer.invalidate();
-        }
-    }
-
-    fn answer(&self, reports: Vec<SyncSender<ScreenReport>>) {
-        for r in reports {
-            let _ = r.try_send(self.report.clone());
-        }
-    }
-
-    fn failed(&mut self, what: String) {
-        self.report.failures += 1;
-        self.failures_in_a_row += 1;
-        log!("{what}");
-        self.renderer.invalidate();
-        let backoff = FAILURE_RETRY * self.failures_in_a_row.min(10);
-        self.again = Some(Instant::now() + backoff);
-    }
-
-    fn note(&mut self, view: &View, transfer: Transfer, extra: &str) {
-        let what = format!("{} for {transfer:?}", describe(view));
-        if what != self.described {
-            log!("{what}{extra}");
-            self.described = what;
-        }
-    }
-
-    /// Draws the latest view if it differs from what is on screen (or its curve changed).
-    fn present(&mut self, display: &Display) {
-        self.again = None;
-        let Some(view) = self.latest.clone() else {
-            return;
-        };
-        let transfer = transfer_of(display.ui_transfer());
-        let (w, h) = self.size;
-        if !self.renderer.needs_frame(&view, transfer, w, h) {
-            return;
-        }
-        if view.is_empty() {
-            match display.hide_ui() {
-                Ok(()) => {
-                    self.report.hides += 1;
-                    self.failures_in_a_row = 0;
-                    self.note(&view, transfer, "");
-                    self.renderer.remember(&view, transfer, w, h);
-                    self.report.last = Some(view);
-                }
-                Err(e) => self.failed(format!("taking the UI plane off failed: {e}")),
-            }
-            return;
-        }
-        let Some(mut surface) = display.ui_surface() else {
-            let since = *self.buffer_wait_since.get_or_insert_with(Instant::now);
-            self.report.buffer_waits += 1;
-            if since.elapsed() >= BUFFER_WAIT_LOGGED && !self.buffer_wait_logged {
-                log!(
-                    "no free UI buffer for {} s (no UI plane, or its buffers can't be made: see the display's lines); still trying",
-                    since.elapsed().as_secs()
-                );
-                self.buffer_wait_logged = true;
-            }
-            let wait = if since.elapsed() >= BUFFER_WAIT_LOGGED {
-                FAILURE_RETRY
-            } else {
-                BUFFER_RETRY
-            };
-            self.again = Some(Instant::now() + wait);
-            return;
-        };
-        if self.buffer_wait_logged {
-            log!("a UI buffer is free again");
-        }
-        self.buffer_wait_since = None;
-        self.buffer_wait_logged = false;
-        let (w, h) = (surface.width(), surface.height());
-        let stride = surface.stride() as usize;
-        let t0 = Instant::now();
-        let shadow = match &mut self.shadow {
-            Some(s) if s.size() == (w, h) => s,
-            slot => slot.insert(Shadow::new(w, h)),
-        };
-        match shadow.canvas(transfer) {
-            Ok(mut canvas) => self.renderer.draw(&view, &mut canvas, transfer),
-            Err(e) => {
-                // the surface goes back unshown when dropped
-                self.failed(format!("can't draw into a {w}x{h} frame: {e}"));
-                return;
-            }
-        }
-        if let Err(e) = shadow.copy_to(surface.pixels(), stride) {
-            self.failed(format!(
-                "can't copy the frame into the UI buffer ({w}x{h}, stride {stride}): {e}"
-            ));
-            return;
-        }
-        let drawn_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        self.size = (w, h);
-        match display.submit_ui(surface) {
-            Ok(()) => {
-                self.report.frames += 1;
-                self.failures_in_a_row = 0;
-                self.note(
-                    &view,
-                    transfer,
-                    &format!(" ({w}x{h}, drawn in {drawn_ms:.1} ms)"),
-                );
-                self.report.last = Some(view);
-                self.report.transfer = Some(transfer);
-            }
-            Err(e) => self.failed(format!("UI submit failed: {e}")),
-        }
+/// Answers the reports asked for.
+fn answer(report: &ScreenReport, reports: Vec<SyncSender<ScreenReport>>) {
+    for r in reports {
+        let _ = r.try_send(report.clone());
     }
 }
 
 /// A hot-plug while the display is open: when it may concern the display's connector, the
 /// display probes it and follows the TV; a file whose mode the TV no longer takes is the
 /// main loop's to stop. The UI's buffers keep their size (`TERN_UI_SIZE`, scaled by the
-/// plane): a new mode refits the plane in the same modeset, so nothing is drawn again.
+/// plane): a new mode refits the plane in the same modeset, so the UI draws nothing for it.
 fn follow_the_tv(
     display: &Display,
     events: &[DrmHotplug],
@@ -549,21 +340,21 @@ fn run(
     notes: Notifier,
     cfg: ScreenConfig,
 ) {
-    let mut painter = Painter::new();
+    let mut report = ScreenReport::default();
     // reports asked for with a reason to try at once are answered after that attempt, so
     // they count it
     let mut waiting = Vec::new();
     // the UI mode asked for before the display opened
     let mut wish: Option<Option<ModeKey>> = None;
     let display = loop {
-        painter.report.display_attempts += 1;
-        let attempt = painter.report.display_attempts;
+        report.display_attempts += 1;
+        let attempt = report.display_attempts;
         log!("opening the display (attempt {attempt})");
         let tried = Instant::now();
         match open() {
             Ok(d) => break Arc::new(d),
             Err(e) => {
-                painter.answer(std::mem::take(&mut waiting));
+                answer(&report, std::mem::take(&mut waiting));
                 let delay = retry_delay(&cfg, attempt);
                 log!(
                     "no display: {e}; next attempt in {:.1} s, or sooner when the TV comes on",
@@ -576,12 +367,11 @@ fn run(
                         break;
                     }
                     let mut mail = mailbox.take(Some(left));
-                    painter.absorb(&mut mail);
                     if let Some(w) = mail.ui_mode.take() {
                         wish = Some(w);
                     }
                     if mail.quit {
-                        painter.answer(std::mem::take(&mut mail.reports));
+                        answer(&report, std::mem::take(&mut mail.reports));
                         log!("stopping before the display opened");
                         return;
                     }
@@ -594,16 +384,16 @@ fn run(
                         waiting = std::mem::take(&mut mail.reports);
                         break;
                     }
-                    painter.answer(std::mem::take(&mut mail.reports));
+                    answer(&report, std::mem::take(&mut mail.reports));
                 }
             }
         }
     };
-    painter.report.display_open = true;
+    report.display_open = true;
     let out = display.output();
     log!(
         "display open after {} attempt(s): {} {:?}, the UI drawn for {:?}",
-        painter.report.display_attempts,
+        report.display_attempts,
         out.mode,
         out.dynamic,
         transfer_of(display.ui_transfer())
@@ -626,49 +416,37 @@ fn run(
     let mut looking = Looking::default();
     loop {
         tell_the_ui_mode(&display, &notes, &mut told);
-        painter.present(&display);
-        painter.answer(std::mem::take(&mut waiting));
+        answer(&report, std::mem::take(&mut waiting));
         looking.schedule(&display);
-        let now = Instant::now();
-        let wait = [painter.again, looking.next]
-            .into_iter()
-            .flatten()
-            .min()
-            .map(|t| t.saturating_duration_since(now));
+        let wait = looking
+            .next
+            .map(|t| t.saturating_duration_since(Instant::now()));
         let mut mail = mailbox.take(wait);
-        painter.absorb(&mut mail);
         if mail.quit {
-            painter.answer(std::mem::take(&mut mail.reports));
+            answer(&report, std::mem::take(&mut mail.reports));
             break;
         }
         if let Some(w) = mail.ui_mode.take() {
             display.set_ui_mode(w);
         }
         if !mail.hotplug.is_empty() {
-            follow_the_tv(&display, &mail.hotplug, &notes, &mut painter.report);
+            follow_the_tv(&display, &mail.hotplug, &notes, &mut report);
         }
         if looking.next.is_some_and(|t| Instant::now() >= t) {
-            looking.look(&display, &notes, &mut painter.report);
+            looking.look(&display, &notes, &mut report);
         }
         if !mail.reports.is_empty() {
             tell_the_ui_mode(&display, &notes, &mut told);
-            painter.present(&display);
-            painter.answer(std::mem::take(&mut mail.reports));
+            answer(&report, std::mem::take(&mut mail.reports));
         }
     }
-    let r = &painter.report;
-    log!(
-        "stopped: {} frames, {} hides, {} failures, {} waits for a buffer",
-        r.frames,
-        r.hides,
-        r.failures,
-        r.buffer_waits
-    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tern_api::plane::Transfer;
+    use tern_display::UiTransfer;
 
     #[test]
     fn the_display_s_curve_is_the_ui_s() {
@@ -689,14 +467,21 @@ mod tests {
         assert_eq!(retry_delay(&cfg, 9), Duration::from_secs(5));
     }
 
+    /// (Named for what it kept before the views went to the UI's thread: now the UI mode.)
     #[test]
     fn the_mailbox_keeps_the_latest_view() {
         let mb = Mailbox::default();
-        mb.put(|m| m.view = Some(View::Playback(None)));
-        mb.put(|m| m.redraw = true);
+        let key = ModeKey {
+            width: 1920,
+            height: 1080,
+            millihertz: 50_000,
+        };
+        mb.put(|m| m.ui_mode = Some(Some(key)));
+        mb.put(|m| m.ui_mode = Some(None));
+        mb.put(|m| m.retry = true);
         let mail = mb.take(Some(Duration::ZERO));
-        assert_eq!(mail.view, Some(View::Playback(None)));
-        assert!(mail.redraw);
+        assert_eq!(mail.ui_mode, Some(None), "the latest wish");
+        assert!(mail.retry);
         let t0 = Instant::now();
         let empty = mb.take(Some(Duration::from_millis(20)));
         assert!(empty.is_empty());

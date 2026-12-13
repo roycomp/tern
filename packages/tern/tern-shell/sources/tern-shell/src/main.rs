@@ -6,15 +6,64 @@
 //! Its stderr goes to the journal.
 //!
 //! The binary reads its arguments and runs the core's runtime, `tern_host` (core/tern-host,
-//! docs/decisions/0011-core-and-ui-apart.md). With no argument it runs the normal mode: the
-//! file list on the TV, the keyboard and the TV's remote, the player and its overlay. For
-//! milestone 0's tests on the Pi: `tern-shell --play <file>` plays one file with no UI,
-//! `tern-shell --probe` prints what the display, decoder and audio paths find.
+//! docs/decisions/0011-core-and-ui-apart.md). With no argument it runs the normal mode with
+//! the front end it was built with (exactly one, a Cargo feature: `text`, the text UI, by
+//! default): the file list on the TV, the keyboard and the TV's remote, the player and its
+//! overlay. For milestone 0's tests on the Pi: `tern-shell --play <file>` plays one file with
+//! no UI, `tern-shell --probe` prints what the display, decoder and audio paths find.
 
 use std::path::Path;
 use std::process::ExitCode;
 
 use tern_host::StopSignals;
+
+/// Declares the front ends the binary can be built with, a Cargo feature each and how it is
+/// made, and the rule: a build has exactly one (docs/tern-shell/architecture.md, "The front
+/// end"). None, or two, stops the build with a compile error that says so, never with a
+/// duplicate definition: `front_end()` is the first one on. A new front end is one more line
+/// in the list below, and its feature in Cargo.toml.
+macro_rules! front_ends {
+    ($($feature:tt => $make:expr),+ $(,)?) => {
+        #[cfg(not(any($(feature = $feature),+)))]
+        compile_error!(concat!(
+            "tern-shell is built with exactly one front end, a Cargo feature, and none is on",
+            " (its front ends:",
+            $(" `", $feature, "`",)+
+            ")"
+        ));
+        front_ends!(@pairs $($feature)+);
+        front_ends!(@make [] $($feature => $make),+);
+    };
+    // each two of them both on
+    (@pairs $first:tt $($rest:tt)*) => {
+        $(
+            #[cfg(all(feature = $first, feature = $rest))]
+            compile_error!(concat!(
+                "tern-shell is built with exactly one front end, a Cargo feature: `",
+                $first,
+                "` and `",
+                $rest,
+                "` are both on (pass `--no-default-features` with the one to build)"
+            ));
+        )*
+        front_ends!(@pairs $($rest)*);
+    };
+    (@pairs) => {};
+    // the first one on, and none of those before it
+    (@make [$($before:tt)*] $feature:tt => $make:expr $(, $more:tt => $more_make:expr)*) => {
+        /// The front end the program was built with.
+        #[cfg(all(feature = $feature $(, not(feature = $before))*))]
+        fn front_end() -> Box<dyn tern_api::ui::Ui> {
+            Box::new($make)
+        }
+        front_ends!(@make [$($before)* $feature] $($more => $more_make),*);
+    };
+    (@make [$($before:tt)*]) => {};
+}
+
+front_ends! {
+    "text" => tern_text_ui::TextUi::new(),
+}
 
 const USAGE: &str = "usage: tern-shell [--play <file> [--exercise <seconds>] | --probe]";
 
@@ -67,5 +116,5 @@ fn main() -> ExitCode {
         }
         None => {}
     }
-    tern_host::normal(&stop)
+    tern_host::normal(&stop, front_end())
 }

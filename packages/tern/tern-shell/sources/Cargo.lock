@@ -37,7 +37,6 @@ dependencies = [
  "tern-display",
  "tern-input",
  "tern-media",
- "tern-text-ui",
 ]
 
 [[package]]
@@ -61,7 +60,9 @@ dependencies = [
 name = "tern-shell"
 version = "0.1.0"
 dependencies = [
+ "tern-api",
  "tern-host",
+ "tern-text-ui",
 ]
 
 [[package]]

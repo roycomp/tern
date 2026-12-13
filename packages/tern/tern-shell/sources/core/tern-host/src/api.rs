@@ -1356,6 +1356,24 @@ mod tests {
     }
 
     #[test]
+    fn the_boundary_places_a_folder_as_the_core_does() {
+        let shares = std::path::Path::new("/storage/network");
+        for dir in [
+            "/storage/network",
+            "/storage/network/films",
+            "/storage/network/films/2024",
+            "/storage/networks",
+            "/storage/videos",
+            "/",
+        ] {
+            let dir = std::path::Path::new(dir);
+            let core = browse::Place::of(dir, shares);
+            let api = api_browse::Place::of(dir, shares);
+            assert_eq!(format!("{api:?}"), format!("{core:?}"), "{}", dir.display());
+        }
+    }
+
+    #[test]
     fn a_failure_keeps_its_kind_place_and_number() {
         for kind in kinds() {
             for place in places() {

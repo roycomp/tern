@@ -13,18 +13,21 @@
 //!
 //! Modules: `signals` is the crate's binding module (its only `unsafe`); `shell` the main
 //! loop; `api` the core's side of the boundary (`tern_api`: the core's types turned into the
-//! API's and back); `screen` the thread that opens the display and draws; `wake` the loop's
+//! API's and back); `front` the front end's thread and the core's end of its link; `plane`
+//! the UI's plane as the front end gets it (the display's UI surface, lent); `screen` the
+//! thread that opens the display, follows the TV and sets the UI mode; `wake` the loop's
 //! wake-up pipe; `lister` the threads that list folders (`tern_core::browse`) with a deadline;
 //! `settings` the settings' keeper (the core holds the settings: a UI asks for changes and is
 //! told of them); `persist` the settings store's writer thread; `panic_guard` what a panic
-//! does to the display. The loop gives the text UI the API's events and carries out its
-//! requests; it and the screen thread still build and paint the text UI's views
-//! (`tern_text_ui`) until ADR-0011's step 8.
+//! does to the display. The front end is the binary's choice (`tern_api::ui::Ui`): this crate
+//! depends on none.
 
 mod api;
+mod front;
 mod lister;
 mod panic_guard;
 mod persist;
+mod plane;
 mod play;
 mod screen;
 mod session;
@@ -37,6 +40,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tern_api::ui::Ui;
 use tern_core::prefs::Prefs;
 use tern_core::settings::Settings;
 use tern_core::status::PlayerControl;
@@ -85,10 +89,12 @@ fn load_settings() -> (Prefs, Settings) {
     (prefs, settings)
 }
 
-/// The normal mode (shell.rs), until a stop signal: the settings loaded, the input and the
-/// TV's remote opened, the display opened (and retried) on the screen thread, the main loop
-/// run. Success after a stop signal; failure when it can't start or its loop fails.
-pub fn normal(stop: &StopSignals) -> ExitCode {
+/// The normal mode (shell.rs) with the front end `ui`, until a stop signal: the settings
+/// loaded, the input and the TV's remote opened, the display opened (and retried) on the
+/// screen thread, `ui` started on its thread, the main loop run. Success after a stop signal;
+/// failure (1) when it can't start or its loop fails; 3 when the UI ended on its own (returned,
+/// or panicked in a build that unwinds), 4 when it hung (`front`).
+pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
     let signals = match stop.fd() {
         Ok(fd) => fd,
         Err(e) => {
@@ -151,8 +157,9 @@ pub fn normal(stop: &StopSignals) -> ExitCode {
             store::save(std::path::Path::new(store::STORE_PATH), text)
         })),
         tv: session::TvPolicy::default(),
+        front: front::FrontConfig::default(),
     };
-    match shell::Shell::start(input, open, make, cfg) {
+    match shell::Shell::start(input, open, make, ui, cfg) {
         Ok(shell) => shell.run(&signals),
         Err(e) => {
             eprintln!("tern-shell: can't start the normal mode: {e}");
