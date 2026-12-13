@@ -31,6 +31,7 @@ use tern_core::status::{
     Counters, DisplayInfo, Dynamic, PlayerControl, PlayerEvent, PlayerState, PlayerStatus,
     VideoInfo,
 };
+use tern_core::subtitle::{self, Selection, SubtitleTrack, TextRenderer};
 use tern_core::sync::{
     self, AudioClockSnapshot, Decision, FlipTracker, KeepReason, PlaybackClock, Scheduler,
     SchedulerConfig,
@@ -41,6 +42,7 @@ use crate::backend::*;
 use crate::choose;
 use crate::queue::{Pop, Queue};
 use crate::soft::{self, DecodeTimes, Governor};
+use crate::subs::{Cues, NoTextRenderer, Stage};
 
 macro_rules! log {
     ($($arg:tt)*) => { eprintln!("player: {}", format!($($arg)*)) };
@@ -135,6 +137,14 @@ struct Shared<P> {
     /// The demuxer drops the audio stream's packets: no sink, or it failed.
     audio_drop: AtomicBool,
     start_us: i64,
+    /// Subtitle pictures by time, filled by the demux thread, read by the presenter.
+    cues: Cues,
+    /// A change of subtitle track for the demux thread (the inner `None`: off).
+    sub_req: Mutex<Option<Option<SubtitleTrack>>>,
+    /// The file's output is set: subtitle colours can be mapped for it.
+    output_set: AtomicBool,
+    /// Subtitle packets wait for the output.
+    subs_waiting: AtomicBool,
 }
 
 impl<P> Shared<P> {
@@ -170,6 +180,8 @@ enum Command {
     Pause,
     Seek(f64, bool),
     Chapter(ChapterStep),
+    CycleSubtitles,
+    CycleAudio,
     Stop,
     Quit,
 }
@@ -253,6 +265,12 @@ impl PlayerControl for Player {
     fn configure(&mut self, settings: &Settings) {
         self.send(Command::Configure(Box::new(settings.clone())));
     }
+    fn cycle_subtitles(&mut self) {
+        self.send(Command::CycleSubtitles);
+    }
+    fn cycle_audio(&mut self) {
+        self.send(Command::CycleAudio);
+    }
 }
 
 impl Drop for Player {
@@ -313,6 +331,16 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
                     s.chapter(&ctx, step);
                 }
             }
+            Some(Command::CycleSubtitles) => {
+                if let Some(s) = &mut session {
+                    s.cycle_subtitles(&ctx);
+                }
+            }
+            Some(Command::CycleAudio) => {
+                if session.is_some() {
+                    log!("the audio key: changing the audio track while playing isn't done yet");
+                }
+            }
             Some(Command::Stop) => {
                 if let Some(s) = session.take() {
                     s.finish(&ctx);
@@ -353,6 +381,9 @@ struct Session<B: Backend> {
     threads: Vec<(&'static str, JoinHandle<()>)>,
     info: MediaInfo,
     frame_us: i64,
+    /// What subtitles show, and the forced-only choice the subtitle key steps through.
+    subtitles: Selection,
+    forced: Option<SubtitleTrack>,
 }
 
 impl<B: Backend> Session<B> {
@@ -404,6 +435,10 @@ impl<B: Backend> Session<B> {
             has_audio: AtomicBool::new(false),
             audio_drop: AtomicBool::new(false),
             start_us: info.start_us,
+            cues: Cues::default(),
+            sub_req: Mutex::new(None),
+            output_set: AtomicBool::new(false),
+            subs_waiting: AtomicBool::new(false),
         });
         let frame_us = info.video.as_ref().map_or(41_708, |v| v.rate.frame_us());
         let mut s = Session {
@@ -411,6 +446,8 @@ impl<B: Backend> Session<B> {
             threads: Vec::new(),
             info,
             frame_us,
+            subtitles: Selection::Off,
+            forced: None,
         };
         match s.start(ctx, demux) {
             Ok(()) => Some(s),
@@ -558,6 +595,39 @@ impl<B: Backend> Session<B> {
             ),
         }
         demux.select(Some(video.index), choice.stream);
+
+        // subtitles: the mode's choice in the chosen audio's language
+        for t in &info.subtitles {
+            log!(
+                "subtitles {}{}",
+                t.describe(),
+                if t.decodable { "" } else { " (no decoder)" }
+            );
+        }
+        let audio_language = choice
+            .stream
+            .and_then(|i| info.audio.iter().find(|a| a.index == i))
+            .map(|a| a.language.clone())
+            .unwrap_or_default();
+        let text_ready = NoTextRenderer::default().ready();
+        let sub_choice = subtitle::choose_subtitle(
+            &info.subtitles,
+            s.subtitle_mode,
+            &s.subtitle_languages,
+            &audio_language,
+            text_ready,
+        );
+        self.forced = subtitle::forced_track(&info.subtitles, &audio_language, text_ready).0;
+        self.subtitles = sub_choice.selection;
+        if !info.subtitles.is_empty() {
+            log!("subtitles: {}", sub_choice.reason);
+        }
+        let video_size = (video.width, video.height);
+        let stage = self
+            .subtitles
+            .track()
+            .and_then(|t| open_stage(&*ctx.backend, &mut demux, t, video.dynamic, video_size));
+        let sub_failed = self.subtitles.track().is_some() && stage.is_none();
         let vparams = demux
             .params(video.index)
             .ok_or_else(|| MediaError::new("no codec parameters for the video"))?;
@@ -576,6 +646,13 @@ impl<B: Backend> Session<B> {
                 decoder: String::new(),
             });
             st.audio = Some(choice.info.clone());
+            st.audio_tracks = info.audio.len();
+            if !info.subtitles.is_empty() {
+                st.subtitles = self.subtitles.label(&info.subtitles);
+                if sub_failed {
+                    st.subtitles.push_str(" (can't be decoded)");
+                }
+            }
             st.chapters = info.chapters.clone();
         }
 
@@ -587,7 +664,16 @@ impl<B: Backend> Session<B> {
             v.decoder = decoder.label();
         }
         let (sh, aidx) = (self.sh.clone(), choice.stream);
-        self.spawn("demux", move || demux_thread(sh, demux, video.index, aidx))?;
+        let subs = SubCtl::<B> {
+            backend: ctx.backend.clone(),
+            display: ctx.display.clone(),
+            video: video.dynamic,
+            video_size,
+            stage,
+        };
+        self.spawn("demux", move || {
+            demux_thread(sh, demux, video.index, aidx, subs)
+        })?;
         let (sh, backend, settings, display, frame_us) = (
             self.sh.clone(),
             ctx.backend.clone(),
@@ -673,6 +759,7 @@ impl<B: Backend> Session<B> {
             },
         };
         let out = set_output(ctx, req, first.frame)?;
+        self.sh.output_set.store(true, Ordering::Release);
         self.sh.update(|t| t.start_us = Some(first_pts));
         let changed = !same_output(&before, &out);
         let mut dinfo: DisplayInfo = ctx.display.info();
@@ -725,6 +812,12 @@ impl<B: Backend> Session<B> {
                     }
                 }
             }
+        }
+
+        // the subtitles read so far are made for this output before the first refresh
+        let end = Instant::now() + Duration::from_millis(500);
+        while self.sh.subs_waiting.load(Ordering::Acquire) && Instant::now() < end {
+            thread::sleep(Duration::from_millis(2));
         }
 
         // the presenter, then go
@@ -836,6 +929,31 @@ impl<B: Backend> Session<B> {
                 PlayerState::Playing
             },
         );
+    }
+
+    /// The subtitle key: the next of off, forced only and each stream, from the demuxer's
+    /// read position on (embedded cues read ahead of the switch are not shown).
+    fn cycle_subtitles(&mut self, ctx: &Ctx<B>) {
+        if self.info.subtitles.is_empty() {
+            return;
+        }
+        let next = subtitle::cycle(&self.info.subtitles, self.subtitles, self.forced);
+        log!(
+            "subtitles: {} -> {}",
+            self.subtitles.label(&self.info.subtitles),
+            next.label(&self.info.subtitles)
+        );
+        if next.track() != self.subtitles.track() {
+            *lock(&self.sh.sub_req) = Some(next.track());
+            // off: gone at the next refresh, paused too (the presenter commits idle ones)
+            if next.track().is_none()
+                && let Err(e) = ctx.display.show_subtitle(None)
+            {
+                log!("taking the subtitles off: {e}");
+            }
+        }
+        self.subtitles = next;
+        lock(&ctx.status).subtitles = next.label(&self.info.subtitles);
     }
 
     /// The position now, from the file's start, in µs.
@@ -1128,23 +1246,96 @@ fn set_output<B: Backend>(
     Err(MediaError::new(format!("no modeset works: {last}")))
 }
 
-fn demux_thread<D: Demuxer>(
-    sh: Arc<Shared<D::Packet>>,
-    mut demux: D,
+/// The subtitle stream's decoder for a track, made from the demuxer's parameters; `None`
+/// (logged) when it can't be.
+fn open_stage<B: Backend>(
+    backend: &B,
+    demux: &mut B::Demuxer,
+    track: SubtitleTrack,
+    video: Dynamic,
+    video_size: (u32, u32),
+) -> Option<Stage<B::SubDecoder>> {
+    let made = demux
+        .params(track.index)
+        .ok_or_else(|| MediaError::new("no codec parameters"))
+        .and_then(|p| backend.subtitle_decoder(&p));
+    match made {
+        Ok(decoder) => {
+            demux.select_subtitle(Some(track.index));
+            let text: Box<dyn TextRenderer> = Box::new(NoTextRenderer::default());
+            Some(Stage::new(
+                track.index,
+                track.forced_only,
+                decoder,
+                video,
+                video_size,
+                text,
+            ))
+        }
+        Err(e) => {
+            log!("subtitles #{}: no decoder ({e}); none shown", track.index);
+            demux.select_subtitle(None);
+            None
+        }
+    }
+}
+
+/// What the demux thread needs for subtitles.
+struct SubCtl<B: Backend> {
+    backend: Arc<B>,
+    display: Arc<Display>,
+    video: Dynamic,
+    video_size: (u32, u32),
+    stage: Option<Stage<B::SubDecoder>>,
+}
+
+impl<B: Backend> SubCtl<B> {
+    /// A change of track from the control thread; false when the track's decoder can't be
+    /// opened (none shown).
+    fn change(&mut self, demux: &mut B::Demuxer, cues: &Cues, to: Option<SubtitleTrack>) -> bool {
+        cues.clear();
+        let same = self.stage.as_ref().map(|s| s.index) == to.map(|t| t.index);
+        match (to, &mut self.stage) {
+            (Some(t), Some(stage)) if same => {
+                stage.forced_only = t.forced_only;
+                stage.flush();
+            }
+            (Some(t), _) => {
+                self.stage = open_stage(&*self.backend, demux, t, self.video, self.video_size);
+                return self.stage.is_some();
+            }
+            (None, _) => {
+                demux.select_subtitle(None);
+                self.stage = None;
+            }
+        }
+        true
+    }
+}
+
+fn demux_thread<B: Backend>(
+    sh: Arc<Shared<B::Packet>>,
+    mut demux: B::Demuxer,
     video: usize,
     audio: Option<usize>,
+    mut subs: SubCtl<B>,
 ) {
     let mut generation = 0u64;
     let mut at_end = false;
     let mut errors = 0u32;
-    let (mut vpkts, mut apkts) = (0u64, 0u64);
+    let (mut vpkts, mut apkts, mut spkts) = (0u64, 0u64, 0u64);
     while !sh.stopped() {
+        sub_tick(&sh, &mut subs, &mut demux);
         let req = lock(&sh.seek_req).take();
         if let Some((g, target)) = req {
             match demux.seek(target) {
                 Ok(()) => log!("demuxer at {} for generation {g}", ms(target - sh.start_us)),
                 Err(e) => log!("the seek failed ({e}); reading on from where the demuxer is"),
             }
+            if let Some(stage) = subs.stage.as_mut() {
+                stage.flush();
+            }
+            sh.cues.clear();
             generation = g;
             at_end = false;
         }
@@ -1166,10 +1357,20 @@ fn demux_thread<D: Demuxer>(
                     }
                     &sh.audio_q
                 } else {
+                    if let Some(stage) = subs.stage.as_mut()
+                        && stage.index == meta.stream
+                    {
+                        spkts += 1;
+                        let ready = sh.output_set.load(Ordering::Acquire);
+                        stage.packet(meta, pkt, &subs.display, &sh.cues, ready);
+                        sh.subs_waiting
+                            .store(stage.waiting() > 0, Ordering::Release);
+                    }
                     continue;
                 };
                 push_packet(
                     &sh,
+                    &mut || sub_tick(&sh, &mut subs, &mut demux),
                     q,
                     Item::Packet {
                         generation,
@@ -1180,11 +1381,25 @@ fn demux_thread<D: Demuxer>(
             }
             Ok(None) => {
                 log!(
-                    "end of file: {vpkts} video and {apkts} audio packets in generation {generation}"
+                    "end of file: {vpkts} video, {apkts} audio and {spkts} subtitle packets in generation {generation}{}",
+                    subs.stage
+                        .as_ref()
+                        .map(|s| format!(", {} subtitle pictures", s.pictures))
+                        .unwrap_or_default()
                 );
-                push_packet(&sh, &sh.video_q, Item::End { generation });
+                push_packet(
+                    &sh,
+                    &mut || sub_tick(&sh, &mut subs, &mut demux),
+                    &sh.video_q,
+                    Item::End { generation },
+                );
                 if audio.is_some() && !sh.audio_drop.load(Ordering::Acquire) {
-                    push_packet(&sh, &sh.audio_q, Item::End { generation });
+                    push_packet(
+                        &sh,
+                        &mut || sub_tick(&sh, &mut subs, &mut demux),
+                        &sh.audio_q,
+                        Item::End { generation },
+                    );
                 }
                 at_end = true;
             }
@@ -1200,8 +1415,36 @@ fn demux_thread<D: Demuxer>(
     }
 }
 
-/// Waits for room, giving up when the session stops or a seek waits (the packet is stale).
-fn push_packet<P>(sh: &Shared<P>, q: &Queue<Item<P>>, mut item: Item<P>) {
+/// The subtitles' part of the demux thread, also while it waits for room in a queue (paused):
+/// a change of track the control thread asked for, then the packets that waited for the
+/// output.
+fn sub_tick<B: Backend>(sh: &Shared<B::Packet>, subs: &mut SubCtl<B>, demux: &mut B::Demuxer) {
+    let change = lock(&sh.sub_req).take();
+    if let Some(to) = change
+        && !subs.change(demux, &sh.cues, to)
+        && let Some(t) = to
+    {
+        lock(&sh.status).subtitles = format!("#{} (can't be decoded)", t.index);
+    }
+    catch_up_subs(sh, subs);
+}
+
+/// Decodes the subtitle packets that waited for the file's output, once it is set.
+fn catch_up_subs<B: Backend>(sh: &Shared<B::Packet>, subs: &mut SubCtl<B>) {
+    if let Some(stage) = subs.stage.as_mut()
+        && sh.output_set.load(Ordering::Acquire)
+    {
+        stage.decode_waiting(&subs.display, &sh.cues);
+    }
+    sh.subs_waiting.store(
+        subs.stage.as_ref().is_some_and(|s| s.waiting() > 0),
+        Ordering::Release,
+    );
+}
+
+/// Waits for room, giving up when the session stops or a seek waits (the packet is stale);
+/// `idle` runs while it waits (the subtitles' catch-up).
+fn push_packet<P>(sh: &Shared<P>, idle: &mut dyn FnMut(), q: &Queue<Item<P>>, mut item: Item<P>) {
     let audio = std::ptr::eq(q, &sh.audio_q);
     loop {
         if sh.stopped() || lock(&sh.seek_req).is_some() {
@@ -1214,6 +1457,7 @@ fn push_packet<P>(sh: &Shared<P>, q: &Queue<Item<P>>, mut item: Item<P>) {
             Ok(()) => return,
             Err(back) => item = back,
         }
+        idle();
     }
 }
 
@@ -2311,6 +2555,8 @@ struct Presenter {
     silent_since: Option<Instant>,
     /// Display errors in a row.
     errors: u32,
+    /// The subtitle cue on the plane (its id), none when the plane is clear.
+    sub_cue: Option<u64>,
 }
 
 /// No flip or vblank event for this long ends the session (the CRTC is gone).
@@ -2343,6 +2589,7 @@ fn present_thread<P: Send + 'static>(
         trace,
         silent_since: None,
         errors: 0,
+        sub_cue: None,
     };
     // the modeset put the first frame up: the next waits for its time
     p.sched.shown_outside();
@@ -2446,6 +2693,7 @@ fn present_step<P>(
                 pts_us, decoded, ..
             }) => {
                 display.wait_event(wait)?;
+                subtitle_for(sh, display, p, pts_us)?;
                 if let Some(back) = display.present(decoded.frame)? {
                     log!("the display is busy: the first frame waits a refresh");
                     requeue(sh, generation, pts_us, back);
@@ -2544,6 +2792,7 @@ fn present_step<P>(
                     log!("frames again after {} refreshes without one", p.starving);
                     p.starving = 0;
                 }
+                subtitle_for(sh, display, p, pts_us)?;
                 if let Some(back) = display.present(decoded.frame)? {
                     // not this refresh: the frame goes up at the next one, counted late
                     p.sched.not_shown();
@@ -2604,6 +2853,31 @@ fn present_step<P>(
         }
     }
     track(display, p, wait)
+}
+
+/// Puts the subtitle picture for the frame at `pts` on the plane with the frame's commit,
+/// when it differs from the one there.
+fn subtitle_for<P>(
+    sh: &Shared<P>,
+    display: &Display,
+    p: &mut Presenter,
+    pts: i64,
+) -> Result<(), DisplayError> {
+    let now = sh.cues.for_frame(pts);
+    let id = now.as_ref().map(|(id, _)| *id);
+    if id == p.sub_cue {
+        return Ok(());
+    }
+    if p.trace {
+        log!(
+            "subtitle cue {:?} -> {:?} at frame {}",
+            p.sub_cue,
+            id,
+            ms(pts - sh.start_us)
+        );
+    }
+    p.sub_cue = id;
+    display.show_subtitle(now.map(|(_, b)| b))
 }
 
 fn track(display: &Display, p: &mut Presenter, wait: Duration) -> Result<(), DisplayError> {

@@ -131,6 +131,11 @@ pub struct PlayerStatus {
     pub video: Option<VideoInfo>,
     pub display: Option<DisplayInfo>,
     pub audio: Option<AudioInfo>,
+    /// What subtitles show, for the overlay: "Forced only: #3 eng PGS", "Off", "#4 eng SRT";
+    /// empty when the file has no subtitle stream.
+    pub subtitles: String,
+    /// How many audio streams the file has (the audio key steps through them).
+    pub audio_tracks: usize,
     pub counters: Counters,
     /// Audio position minus video position at the last shown frame, in microseconds.
     pub av_offset_micros: i64,
@@ -169,4 +174,9 @@ pub trait PlayerControl {
     /// The settings for the files opened from now on (a file playing keeps its own). Given
     /// before an `open`, they apply to that file.
     fn configure(&mut self, _settings: &Settings) {}
+    /// The subtitle key: off, forced only, then each subtitle stream in turn
+    /// (`tern_core::subtitle::cycle`).
+    fn cycle_subtitles(&mut self) {}
+    /// The audio key: the next audio stream that can play.
+    fn cycle_audio(&mut self) {}
 }

@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The display: one connector, its CRTC, the video plane and the UI plane, and the one path
-//! every atomic commit takes (modesets with the HDR properties, video frames, UI buffers).
+//! The display: one connector, its CRTC, the video plane, the subtitle plane and the UI
+//! plane, and the one path every atomic commit takes (modesets with the HDR properties, video
+//! frames, subtitle pictures, UI buffers).
+//!
+//! Planes, bottom to top, each with its zpos given: the video (the primary, 0; or an overlay,
+//! 1), the subtitles (the next), the UI (the top). The Pi 5 has 16 overlays per CRTC
+//! (vc4_plane.c `VC4_NUM_OVERLAY_PLANES`), so the subtitle plane is always there on it; with
+//! no third plane the subtitles are not shown (said once at open).
 //!
 //! Threads: the player's presenter calls [`Display::present`], [`Display::idle_refresh`] and
 //! [`Display::wait_event`] once per refresh while a file is open ("driven"); the UI calls
@@ -26,6 +32,7 @@ use std::os::fd::RawFd;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use std::sync::Arc;
 use tern_core::edid::{self, Edid};
 use tern_core::hdr::HdrMetadata;
 use tern_core::mode::{
@@ -33,6 +40,7 @@ use tern_core::mode::{
 };
 use tern_core::settings::{IdleVblank, Settings, VideoPlane};
 use tern_core::status::{DisplayInfo, Dynamic};
+use tern_core::subtitle::{self, Canvas, SubImage};
 
 use crate::device::*;
 use crate::formats::{self, fourcc_name, modifier_name};
@@ -304,6 +312,40 @@ impl Drop for UiSurface<'_> {
     }
 }
 
+/// A subtitle picture in a buffer of its own (ARGB8888, premultiplied, linear), made ahead of
+/// time by [`Display::subtitle_buffer`] and shown with [`Display::show_subtitle`]. The plane
+/// scales it from its canvas to the mode (`tern_core::subtitle::place`). Shared: the
+/// player's cue list and the display each hold it while they need it; the buffer goes when
+/// the last lets go (never while on screen: the display holds it until a flip replaces it).
+pub struct SubtitleBuffer {
+    /// Held for its framebuffer; behind a lock only so the buffer can be shared.
+    #[allow(dead_code)]
+    buf: Mutex<Box<dyn DumbBuffer>>,
+    fb: u32,
+    canvas: Canvas,
+    rect: Rect,
+}
+
+impl SubtitleBuffer {
+    pub fn width(&self) -> u32 {
+        self.rect.w
+    }
+
+    pub fn height(&self) -> u32 {
+        self.rect.h
+    }
+}
+
+impl fmt::Debug for SubtitleBuffer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "subtitle {}x{}+{}+{} on {:?}, framebuffer {}",
+            self.rect.w, self.rect.h, self.rect.x, self.rect.y, self.canvas, self.fb
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UiState {
     Free,
@@ -470,6 +512,19 @@ struct Inner {
     crtc: CrtcInfo,
     video_plane: PlaneInfo,
     ui_plane: Option<PlaneInfo>,
+    /// The plane between the video and the UI for subtitles; none without a third plane.
+    sub_plane: Option<PlaneInfo>,
+    /// The subtitle plane's next change: show a picture, or nothing.
+    sub_change: Option<Option<Arc<SubtitleBuffer>>>,
+    /// What the last commit put on the subtitle plane.
+    sub_shown: Option<Arc<SubtitleBuffer>>,
+    /// Pictures replaced by the last commit, held until its flip.
+    sub_old: Vec<Arc<SubtitleBuffer>>,
+    sub_enabled: bool,
+    /// A subtitle picture was refused this file (said once).
+    sub_refused: bool,
+    /// The last video frame's size and sample aspect, for placing bitmap subtitles.
+    video_geom: Option<(u32, u32, (u32, u32))>,
     /// Planes that were on our CRTC at start (the console's), kept off.
     other_planes: Vec<PlaneInfo>,
     modes: Vec<ModeTiming>,
@@ -510,6 +565,8 @@ struct Inner {
 
 pub struct Display {
     inner: Mutex<Inner>,
+    /// Makes the subtitles' buffers without `inner`'s lock.
+    dumbs: Box<dyn DumbMaker>,
     event_fd: Option<RawFd>,
     conn_id: u32,
     /// Probes the connector after a hot-plug, without `inner`'s lock.
@@ -597,6 +654,7 @@ impl Display {
             .map_err(|e| DisplayError::Io("reading the DRM topology", e))?;
         let event_fd = dev.raw_fd();
         let probe = dev.connector_probe();
+        let dumbs = dev.dumb_maker();
         let Some(conn) = topo
             .connectors
             .iter()
@@ -650,6 +708,14 @@ impl Display {
             .filter(|p| p.id != video_plane.id)
             .find(|p| formats::supports(&p.formats, formats::ARGB8888, formats::MOD_LINEAR))
             .cloned();
+        let sub_plane = overlays
+            .iter()
+            .filter(|p| p.id != video_plane.id && Some(p.id) != ui_plane.as_ref().map(|u| u.id))
+            .find(|p| formats::supports(&p.formats, formats::ARGB8888, formats::MOD_LINEAR))
+            .cloned();
+        if sub_plane.is_none() {
+            log!("no third plane on the CRTC: subtitles are not shown");
+        }
         let other_planes: Vec<PlaneInfo> = topo
             .planes
             .iter()
@@ -657,6 +723,7 @@ impl Display {
                 p.crtc_id == crtc.id
                     && p.id != video_plane.id
                     && Some(p.id) != ui_plane.as_ref().map(|u| u.id)
+                    && Some(p.id) != sub_plane.as_ref().map(|u| u.id)
             })
             .cloned()
             .collect();
@@ -700,7 +767,7 @@ impl Display {
         };
 
         log!(
-            "{} ({}): connector {} id {} {:?}, CRTC {} (index {}), video plane {} ({:?}), UI plane {}, {} other plane(s) on the CRTC kept off",
+            "{} ({}): connector {} id {} {:?}, CRTC {} (index {}), video plane {} ({:?}), UI plane {}, subtitle plane {}, {} other plane(s) on the CRTC kept off",
             dev.name(),
             topo.driver,
             conn.name,
@@ -711,6 +778,9 @@ impl Display {
             video_plane.id,
             video_plane.kind,
             ui_plane
+                .as_ref()
+                .map_or("none".to_string(), |p| p.id.to_string()),
+            sub_plane
                 .as_ref()
                 .map_or("none".to_string(), |p| p.id.to_string()),
             other_planes.len()
@@ -747,6 +817,7 @@ impl Display {
             log!("UI mode chosen in the settings: {}", k.label());
         }
         Ok(Display {
+            dumbs,
             inner: Mutex::new(Inner {
                 dev,
                 cfg,
@@ -755,6 +826,13 @@ impl Display {
                 crtc,
                 video_plane,
                 ui_plane,
+                sub_plane,
+                sub_change: None,
+                sub_shown: None,
+                sub_old: Vec::new(),
+                sub_enabled: false,
+                sub_refused: false,
+                video_geom: None,
                 other_planes,
                 modes,
                 ui_mode,
@@ -1202,6 +1280,9 @@ impl Display {
         let mut g = self.lock();
         g.settle_pending(self.event_fd);
         let out = g.modeset(req, first)?;
+        if !g.file_output {
+            g.sub_refused = false;
+        }
         g.file_output = true;
         Ok(out)
     }
@@ -1265,11 +1346,17 @@ impl Display {
             let Inner { dev, imported, .. } = &mut *g;
             imported.framebuffer_for(dev.as_mut(), frame.desc(), &in_use)?
         };
-        let mut req = Vec::new();
-        g.video_props(&mut req, fb, frame.desc());
-        g.ui_props_if_changed(&mut req);
         let tag = g.new_tag();
-        match g.commit(&req, ATOMIC_NONBLOCK | PAGE_FLIP_EVENT, "frame", tag) {
+        let flags = ATOMIC_NONBLOCK | PAGE_FLIP_EVENT;
+        let req = g.frame_request(fb, frame.desc());
+        let mut result = g.commit(&req, flags, "frame", tag);
+        // again without the subtitle picture when the kernel refused it: a subtitle never
+        // costs the video a frame
+        if g.drop_refused_subtitle(&result) {
+            let req = g.frame_request(fb, frame.desc());
+            result = g.commit(&req, flags, "frame", tag);
+        }
+        match result {
             Ok(()) => {
                 g.pending = Some(Shown { frame, fb });
                 g.flip = Some(Pending {
@@ -1279,6 +1366,7 @@ impl Display {
                     tag,
                 });
                 g.ui_committed();
+                g.sub_committed();
                 Ok(None)
             }
             Err(DisplayError::Rejected(_, e)) if e.raw_os_error() == Some(libc::EBUSY) => {
@@ -1302,31 +1390,19 @@ impl Display {
         if g.flip.is_some() {
             return Ok(());
         }
-        let mut req = Vec::new();
-        g.ui_props_if_changed(&mut req);
         let recommit = g.cfg.idle_vblank == IdleVblank::Recommit && g.on_screen.is_some();
-        if req.is_empty() && !recommit {
-            let crtc = g.crtc.id;
-            let tag = g.new_tag();
-            g.dev.queue_vblank(crtc, tag).map_err(|e| {
-                DisplayError::Io("asking for a vblank event (CRTC_QUEUE_SEQUENCE)", e)
-            })?;
-            g.flip = Some(Pending {
-                flip: false,
-                new_frame: false,
-                since: Instant::now(),
-                tag,
-            });
-            return Ok(());
-        }
-        if recommit && let Some(fb) = g.on_screen.as_ref().map(|s| s.fb) {
-            let fb_prop = g.video_plane.props.get("FB_ID").map(|p| p.id);
-            if let Some(pid) = fb_prop {
-                req.push((g.video_plane.id, pid, u64::from(fb)));
-            }
+        let req = g.refresh_request(recommit);
+        if req.is_empty() {
+            return g.idle_vblank();
         }
         let tag = g.new_tag();
-        match g.commit(&req, ATOMIC_NONBLOCK | PAGE_FLIP_EVENT, "refresh", tag) {
+        let flags = ATOMIC_NONBLOCK | PAGE_FLIP_EVENT;
+        let mut result = g.commit(&req, flags, "refresh", tag);
+        if g.drop_refused_subtitle(&result) {
+            let req = g.refresh_request(recommit);
+            result = g.commit(&req, flags, "refresh", tag);
+        }
+        match result {
             Ok(()) => {}
             // not this refresh; the next one tries again
             Err(DisplayError::Rejected(_, e)) if e.raw_os_error() == Some(libc::EBUSY) => {
@@ -1341,6 +1417,7 @@ impl Display {
             tag,
         });
         g.ui_committed();
+        g.sub_committed();
         Ok(())
     }
 
@@ -1426,6 +1503,93 @@ impl Display {
     pub fn video_plane_supports(&self, format: u32, modifier: u64) -> bool {
         let g = self.lock();
         formats::supports(&g.video_plane.formats, format, modifier)
+    }
+
+    /// Whether subtitles have a plane (module comment).
+    pub fn has_subtitle_plane(&self) -> bool {
+        self.lock().sub_plane.is_some()
+    }
+
+    /// Puts a subtitle picture into a buffer of its own for [`Display::show_subtitle`]: a
+    /// dumb buffer the picture's size (a few hundred kB for a line of text), its pixels
+    /// copied in. Made ahead, on the caller's thread and without the display's lock (a
+    /// large allocation doesn't hold the presenter's commit up), so showing it costs the
+    /// presenter nothing. `Ok(None)` without a subtitle plane or for an empty picture.
+    pub fn subtitle_buffer(
+        &self,
+        image: &SubImage,
+    ) -> Result<Option<Arc<SubtitleBuffer>>, DisplayError> {
+        let (w, h) = (image.rect.w, image.rect.h);
+        if w == 0 || h == 0 || image.pixels.len() < (w as usize) * (h as usize) {
+            return Ok(None);
+        }
+        if self.lock().sub_plane.is_none() {
+            return Ok(None);
+        }
+        let mut buf = self
+            .dumbs
+            .create_dumb(w, h)
+            .map_err(|e| DisplayError::Io("creating a subtitle buffer", e))?;
+        let stride = buf.stride() as usize;
+        let px = buf.pixels();
+        for (y, row) in image
+            .pixels
+            .chunks_exact(w as usize)
+            .take(h as usize)
+            .enumerate()
+        {
+            let Some(dst) = px.get_mut(y * stride..y * stride + row.len() * 4) else {
+                break;
+            };
+            for (d, p) in dst.as_chunks_mut::<4>().0.iter_mut().zip(row) {
+                d.copy_from_slice(&p.to_ne_bytes());
+            }
+        }
+        let fb = buf.fb_id();
+        Ok(Some(Arc::new(SubtitleBuffer {
+            buf: Mutex::new(buf),
+            fb,
+            canvas: image.canvas,
+            rect: image.rect,
+        })))
+    }
+
+    /// Shows a subtitle picture (or none) on the subtitle plane: with the presenter's next
+    /// commit while one drives the display, else in a commit of its own now.
+    pub fn show_subtitle(&self, sub: Option<Arc<SubtitleBuffer>>) -> Result<(), DisplayError> {
+        let mut g = self.lock();
+        if g.sub_plane.is_none() {
+            return Ok(());
+        }
+        g.sub_change = Some(sub);
+        if g.driven {
+            return Ok(());
+        }
+        g.settle_pending(self.event_fd);
+        let mut req = Vec::new();
+        g.sub_props_if_changed(&mut req);
+        if req.is_empty() {
+            return Ok(());
+        }
+        let mut result = g.commit(&req, 0, "subtitles", 0);
+        if g.drop_refused_subtitle(&result) {
+            req.clear();
+            g.sub_props_if_changed(&mut req);
+            result = g.commit(&req, 0, "subtitles", 0);
+        }
+        result?;
+        g.sub_committed();
+        g.sub_flipped();
+        Ok(())
+    }
+
+    /// The subtitle picture on the plane now (or about to be), for tests and the log.
+    pub fn subtitle_shown(&self) -> Option<Arc<SubtitleBuffer>> {
+        let g = self.lock();
+        match &g.sub_change {
+            Some(next) => next.clone(),
+            None => g.sub_shown.clone(),
+        }
     }
 
     /// The UI's drawing curve for the output as it is now.
@@ -1639,6 +1803,8 @@ impl Inner {
                 (format!("video plane {obj}"), &self.video_plane.props)
             } else if let Some(p) = self.ui_plane.as_ref().filter(|p| p.id == obj) {
                 (format!("UI plane {obj}"), &p.props)
+            } else if let Some(p) = self.sub_plane.as_ref().filter(|p| p.id == obj) {
+                (format!("subtitle plane {obj}"), &p.props)
             } else if let Some(p) = self.other_planes.iter().find(|p| p.id == obj) {
                 (format!("plane {obj}"), &p.props)
             } else {
@@ -1757,6 +1923,7 @@ impl Inner {
                 self.on_screen = Some(new);
             }
             self.ui_flipped();
+            self.sub_flipped();
         }
         let in_use = self.framebuffers_shown();
         let Inner { dev, imported, .. } = self;
@@ -1793,6 +1960,7 @@ impl Inner {
 
     fn video_props(&mut self, req: &mut Vec<(u32, u32, u64)>, fb: u32, desc: &PrimeDesc) {
         let id = self.video_plane.id;
+        self.video_geom = Some((desc.width, desc.height, desc.sar));
         let mode = self.mode();
         let dst: Rect = fit_rect(
             desc.width,
@@ -1893,11 +2061,8 @@ impl Inner {
                         put(req, id, p, "pixel blend mode", v);
                     }
                     put(req, id, p, "alpha", 0xffff);
-                    let z = if self.video_plane.kind == PlaneType::Overlay {
-                        2
-                    } else {
-                        1
-                    };
+                    // above the video and the subtitles
+                    let z = self.sub_zpos() + u64::from(self.sub_plane.is_some());
                     put(req, id, p, "zpos", z);
                 }
             }
@@ -1906,6 +2071,142 @@ impl Inner {
                 put(req, id, p, "CRTC_ID", 0);
             }
         }
+    }
+
+    /// The subtitle plane's zpos: just above the video's.
+    fn sub_zpos(&self) -> u64 {
+        if self.video_plane.kind == PlaneType::Overlay {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// The subtitle plane showing `sub` (placed for the mode and the video on screen), or off.
+    fn sub_props(&self, req: &mut Vec<(u32, u32, u64)>, sub: Option<&SubtitleBuffer>) {
+        let Some(plane) = self.sub_plane.as_ref() else {
+            return;
+        };
+        let (p, id) = (&plane.props, plane.id);
+        let mode = self.mode();
+        let screen = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
+        let (vw, vh, sar) = self.video_geom.unwrap_or((screen.0, screen.1, (1, 1)));
+        let placed = sub
+            .and_then(|s| subtitle::place(s.canvas, s.rect, (vw, vh), sar, screen).map(|d| (s, d)));
+        match placed {
+            Some((s, dst)) => {
+                put(req, id, p, "FB_ID", u64::from(s.fb));
+                put(req, id, p, "CRTC_ID", u64::from(self.crtc.id));
+                put(req, id, p, "SRC_X", 0);
+                put(req, id, p, "SRC_Y", 0);
+                put(req, id, p, "SRC_W", u64::from(s.rect.w) << 16);
+                put(req, id, p, "SRC_H", u64::from(s.rect.h) << 16);
+                put(req, id, p, "CRTC_X", u64::from(dst.x));
+                put(req, id, p, "CRTC_Y", u64::from(dst.y));
+                put(req, id, p, "CRTC_W", u64::from(dst.w));
+                put(req, id, p, "CRTC_H", u64::from(dst.h));
+                if !self.sub_enabled {
+                    if let Some(v) = p
+                        .get("pixel blend mode")
+                        .and_then(|b| b.enum_value("Pre-multiplied"))
+                    {
+                        put(req, id, p, "pixel blend mode", v);
+                    }
+                    put(req, id, p, "alpha", 0xffff);
+                    put(req, id, p, "zpos", self.sub_zpos());
+                }
+            }
+            None => {
+                put(req, id, p, "FB_ID", 0);
+                put(req, id, p, "CRTC_ID", 0);
+            }
+        }
+    }
+
+    fn sub_props_if_changed(&mut self, req: &mut Vec<(u32, u32, u64)>) {
+        if let Some(change) = self.sub_change.clone() {
+            self.sub_props(req, change.as_deref());
+        }
+    }
+
+    /// The subtitle change went out in a commit: what it replaced waits for the flip.
+    fn sub_committed(&mut self) {
+        if let Some(change) = self.sub_change.take() {
+            if let Some(old) = std::mem::replace(&mut self.sub_shown, change) {
+                self.sub_old.push(old);
+            }
+            self.sub_enabled = self.sub_shown.is_some();
+        }
+    }
+
+    /// The commit carrying a subtitle change flipped: the pictures it replaced can go.
+    fn sub_flipped(&mut self) {
+        self.sub_old.clear();
+    }
+
+    /// `result` is the kernel refusing (not `EBUSY`) a commit that carried a subtitle
+    /// picture: the picture is left out (the plane off) for the commit to be made again
+    /// without it, and the next cue is tried as usual. Said once a file. Whether to retry.
+    fn drop_refused_subtitle(&mut self, result: &Result<(), DisplayError>) -> bool {
+        let Err(DisplayError::Rejected(_, e)) = result else {
+            return false;
+        };
+        if e.raw_os_error() == Some(libc::EBUSY) || !matches!(self.sub_change, Some(Some(_))) {
+            return false;
+        }
+        self.sub_change = Some(None);
+        self.plane_color = None;
+        self.say_sub_refused(e);
+        true
+    }
+
+    fn say_sub_refused(&mut self, e: &io::Error) {
+        if !self.sub_refused {
+            self.sub_refused = true;
+            log!(
+                "the kernel refused a subtitle picture ({e}): left out, the frame shown without it (said once a file)"
+            );
+        }
+    }
+
+    /// A frame's request: the video plane, and the subtitle and UI changes waiting.
+    fn frame_request(&mut self, fb: u32, desc: &PrimeDesc) -> Vec<(u32, u32, u64)> {
+        let mut req = Vec::new();
+        self.video_props(&mut req, fb, desc);
+        self.sub_props_if_changed(&mut req);
+        self.ui_props_if_changed(&mut req);
+        req
+    }
+
+    /// An idle refresh's request: the subtitle and UI changes waiting, and the frame on
+    /// screen again with `recommit`. Empty when there is nothing to commit.
+    fn refresh_request(&mut self, recommit: bool) -> Vec<(u32, u32, u64)> {
+        let mut req = Vec::new();
+        self.sub_props_if_changed(&mut req);
+        self.ui_props_if_changed(&mut req);
+        if recommit
+            && let Some(fb) = self.on_screen.as_ref().map(|s| s.fb)
+            && let Some(pid) = self.video_plane.props.get("FB_ID").map(|p| p.id)
+        {
+            req.push((self.video_plane.id, pid, u64::from(fb)));
+        }
+        req
+    }
+
+    /// A refresh with nothing to commit: a vblank event keeps the clock ticking.
+    fn idle_vblank(&mut self) -> Result<(), DisplayError> {
+        let crtc = self.crtc.id;
+        let tag = self.new_tag();
+        self.dev
+            .queue_vblank(crtc, tag)
+            .map_err(|e| DisplayError::Io("asking for a vblank event (CRTC_QUEUE_SEQUENCE)", e))?;
+        self.flip = Some(Pending {
+            flip: false,
+            new_frame: false,
+            since: Instant::now(),
+            tag,
+        });
+        Ok(())
     }
 
     fn ui_props_if_changed(&mut self, req: &mut Vec<(u32, u32, u64)>) {
@@ -1964,8 +2265,14 @@ impl Inner {
         let p = &self.video_plane.props;
         put(&mut req, self.video_plane.id, p, "FB_ID", 0);
         put(&mut req, self.video_plane.id, p, "CRTC_ID", 0);
+        if self.sub_enabled || self.sub_change.is_some() {
+            self.sub_change = Some(None);
+            self.sub_props_if_changed(&mut req);
+        }
         self.commit(&req, 0, "video plane off", 0)?;
         self.plane_color = None;
+        self.sub_committed();
+        self.sub_flipped();
         Ok(())
     }
 
@@ -2078,10 +2385,22 @@ impl Inner {
         let had_ui_enabled = self.ui_enabled;
         self.ui_enabled = false;
         self.ui_props(&mut r, ui_slot);
+        // the subtitle picture placed again for the new mode; off with no video
+        let sub_next = if first.is_some() {
+            self.sub_change
+                .clone()
+                .unwrap_or_else(|| self.sub_shown.clone())
+        } else {
+            None
+        };
+        let had_sub_enabled = self.sub_enabled;
+        self.sub_enabled = false;
         for p in &self.other_planes {
             put(&mut r, p.id, &p.props, "FB_ID", 0);
             put(&mut r, p.id, &p.props, "CRTC_ID", 0);
         }
+        let without_sub = r.len();
+        self.sub_props(&mut r, sub_next.as_deref());
         let label = format!(
             "{} {:?}{}, max bpc {}, Colorspace {}",
             req.mode,
@@ -2094,9 +2413,22 @@ impl Inner {
         );
         log!("modeset: {label}: {}", self.describe(&r));
         let started = Instant::now();
-        let test = self
+        let mut test = self
             .dev
             .commit(&r, ATOMIC_TEST_ONLY | ATOMIC_ALLOW_MODESET, 0);
+        // the subtitle picture never costs the mode: tried again without it
+        let mut sub_next = sub_next;
+        if let Err(e) = &test
+            && sub_next.is_some()
+        {
+            self.say_sub_refused(e);
+            sub_next = None;
+            r.truncate(without_sub);
+            self.sub_props(&mut r, None);
+            test = self
+                .dev
+                .commit(&r, ATOMIC_TEST_ONLY | ATOMIC_ALLOW_MODESET, 0);
+        }
         let tag = self.new_tag();
         let result = match test {
             Ok(()) => self
@@ -2111,6 +2443,7 @@ impl Inner {
             log!("{what} refused: {e}");
             self.output = previous_output;
             self.ui_enabled = had_ui_enabled;
+            self.sub_enabled = had_sub_enabled;
             self.plane_color = None;
             let _ = self.dev.destroy_blob(mode_blob);
             if let Some(b) = hdr_blob {
@@ -2130,6 +2463,9 @@ impl Inner {
         } else {
             self.ui_enabled = ui_slot.is_some();
         }
+        self.sub_change = Some(sub_next);
+        self.sub_committed();
+        self.sub_flipped();
         // the console's planes are off now and stay so
         self.other_planes.iter_mut().for_each(|p| p.crtc_id = 0);
         self.output = OutputState {

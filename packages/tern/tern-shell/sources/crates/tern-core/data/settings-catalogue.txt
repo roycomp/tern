@@ -463,4 +463,5 @@ System | Audio | DTS capable receiver -> audio.dts
 System | Audio | DTS-HD capable receiver -> audio.dtshd
 System | Audio | Number of channels -> audio.channels
 Player | Language | Preferred audio language -> player.audio_language
+Player | Language | Preferred subtitle language -> player.subtitle_language
 System | Input | CEC client device mode -> cec.device_type

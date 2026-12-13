@@ -48,6 +48,7 @@ pub fn ui_command_key(cmd: u8) -> Option<Key> {
         0x49 => Key::FastForward,
         0x4b => Key::SkipForward,  // "Forward" in 1.4
         0x4c => Key::SkipBackward, // "Backward" in 1.4
+        0x51 => Key::Subtitle,     // sub picture
         0x60 => Key::Play,         // play function
         0x61 => Key::PlayPause,    // pause-play function
         0x64 => Key::Stop,         // stop function
@@ -241,6 +242,7 @@ mod tests {
         assert_eq!(ui_command_key(0x74), Some(Key::Yellow));
         assert_eq!(ui_command_key(0x30), Some(Key::ChannelUp));
         assert_eq!(ui_command_key(0x35), Some(Key::Info));
+        assert_eq!(ui_command_key(0x51), Some(Key::Subtitle));
         for power in [0x40, 0x6b, 0x6c, 0x6d] {
             assert_eq!(ui_command_key(power), Some(Key::Power));
         }

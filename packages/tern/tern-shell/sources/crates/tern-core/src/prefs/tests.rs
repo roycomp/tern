@@ -492,3 +492,64 @@ fn every_setting_has_a_place_the_catalogue_has() {
     assert_eq!(keys.last(), Some(&VIDEO_SETTLE));
     assert!(p.describe().contains("audio.dts=Off (auto)"));
 }
+
+#[test]
+fn subtitle_settings_from_the_store_the_page_and_the_environment() {
+    use crate::subtitle::SubtitleMode;
+    // defaults: forced only, no language of their own
+    let mut p = prefs();
+    assert_eq!(item(&p, PLAYER_SUBTITLES).value, "Forced only");
+    assert_eq!(
+        item(&p, PLAYER_SUBTITLE_LANGUAGE).value,
+        "None (the audio's)"
+    );
+    assert_eq!(p.settings().subtitle_mode, SubtitleMode::ForcedOnly);
+    assert!(p.settings().subtitle_languages.is_empty());
+    // stepped on the page: into the store
+    assert_eq!(p.edit(PLAYER_SUBTITLES, Edit::Step(1)), Ok(true));
+    assert_eq!(p.settings().subtitle_mode, SubtitleMode::On);
+    assert_eq!(
+        p.edit(PLAYER_SUBTITLES, Edit::Step(1)),
+        Ok(false),
+        "the last"
+    );
+    assert_eq!(
+        p.edit(PLAYER_SUBTITLE_LANGUAGE, Edit::Pick("deu".into())),
+        Ok(true)
+    );
+    assert_eq!(p.settings().subtitle_languages, ["deu"]);
+    assert!(p.store_text().contains("player.subtitles=on"));
+    assert!(p.store_text().contains("player.subtitle_language=deu"));
+    // from a store; bad values are not taken
+    let (p, _) = prefs_with(
+        &[],
+        "",
+        "player.subtitles=off\nplayer.subtitle_language=fr,en\n",
+    );
+    assert_eq!(p.settings().subtitle_mode, SubtitleMode::Off);
+    assert_eq!(p.settings().subtitle_languages, ["fra", "eng"]);
+    let (p, _) = prefs_with(
+        &[],
+        "",
+        "player.subtitles=sometimes\nplayer.subtitle_language=xx\n",
+    );
+    assert_eq!(p.settings().subtitle_mode, SubtitleMode::ForcedOnly);
+    assert!(p.settings().subtitle_languages.is_empty());
+    // a variable fixes them
+    let (p, w) = prefs_with(
+        &[("TERN_SUBTITLES", "on"), ("TERN_SUB_LANG", "jpn")],
+        "",
+        "player.subtitles=off\n",
+    );
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(p.settings().subtitle_mode, SubtitleMode::On);
+    assert_eq!(p.settings().subtitle_languages, ["jpn"]);
+    assert_eq!(
+        item(&p, PLAYER_SUBTITLES).lock,
+        Lock::Fixed("TERN_SUBTITLES")
+    );
+    assert_eq!(
+        item(&p, PLAYER_SUBTITLE_LANGUAGE).lock,
+        Lock::Fixed("TERN_SUB_LANG")
+    );
+}

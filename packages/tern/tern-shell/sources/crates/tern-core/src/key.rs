@@ -42,6 +42,11 @@ pub enum Key {
     Menu,
     /// Info (display information).
     Info,
+    /// Steps through the subtitles: off, forced only, each track (the remote's subtitle key,
+    /// or a colour key).
+    Subtitle,
+    /// Steps through the audio tracks.
+    Audio,
     /// Exit, where a remote or keyboard has one apart from Back.
     Exit,
     /// A power key forwarded by the TV (power, power toggle, on or off).
@@ -100,6 +105,8 @@ impl Key {
             Key::PageDown => "Page down",
             Key::Menu => "Menu",
             Key::Info => "Info",
+            Key::Subtitle => "Subtitle",
+            Key::Audio => "Audio",
             Key::Exit => "Exit",
             Key::Power => "Power",
         }

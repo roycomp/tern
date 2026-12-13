@@ -9,7 +9,8 @@
 //! as OK, Escape and Backspace as Back, Space as play/pause, plus the media keys of
 //! keyboards and USB remotes. A few letters stand in for remote keys a keyboard lacks (X
 //! stop, F/R fast forward and rewind, I info, M and C menu, F1 to F4 the colour keys, as
-//! Kodi's keyboard map has them).
+//! Kodi's keyboard map has them; T subtitles and A audio tracks, beside the remotes' own
+//! subtitle and language keys).
 
 use tern_core::event::Event;
 use tern_core::key::{Key, KeyState};
@@ -24,6 +25,7 @@ const KEY_1: u16 = 2;
 const KEY_0: u16 = 11;
 const KEY_BACKSPACE: u16 = 14;
 const KEY_R: u16 = 19;
+const KEY_T: u16 = 20;
 const KEY_I: u16 = 23;
 const KEY_ENTER: u16 = 28;
 const KEY_A: u16 = 30;
@@ -74,6 +76,8 @@ const KEY_RED: u16 = 0x18e;
 const KEY_GREEN: u16 = 0x18f;
 const KEY_YELLOW: u16 = 0x190;
 const KEY_BLUE: u16 = 0x191;
+const KEY_LANGUAGE: u16 = 0x170;
+const KEY_SUBTITLE: u16 = 0x172;
 const KEY_CHANNELUP: u16 = 0x192;
 const KEY_CHANNELDOWN: u16 = 0x193;
 const KEY_NEXT: u16 = 0x197;
@@ -111,6 +115,8 @@ pub fn evdev_key(code: u16) -> Option<Key> {
             Key::Menu
         }
         KEY_INFO | KEY_I => Key::Info,
+        KEY_SUBTITLE | KEY_T => Key::Subtitle,
+        KEY_LANGUAGE | KEY_A => Key::Audio,
         KEY_RED | KEY_F1 => Key::Red,
         KEY_GREEN | KEY_F2 => Key::Green,
         KEY_YELLOW | KEY_F3 => Key::Yellow,
@@ -351,6 +357,10 @@ mod tests {
         assert_eq!(k(KEY_OK), Some(Key::Select));
         assert_eq!(k(KEY_BACK), Some(Key::Back));
         assert_eq!(k(KEY_INFO), Some(Key::Info));
+        assert_eq!(k(KEY_SUBTITLE), Some(Key::Subtitle));
+        assert_eq!(k(KEY_T), Some(Key::Subtitle));
+        assert_eq!(k(KEY_LANGUAGE), Some(Key::Audio));
+        assert_eq!(k(KEY_A), Some(Key::Audio));
         assert_eq!(k(116), None, "KEY_POWER: the Pi's power button is logind's");
         assert_eq!(k(113), None, "KEY_MUTE");
         assert_eq!(key_state(3), None);

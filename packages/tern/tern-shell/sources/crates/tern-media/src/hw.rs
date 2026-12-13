@@ -19,6 +19,9 @@ use tern_core::mode::FrameRate;
 use tern_core::pcm::{self, FrameKind, PcmPlan, Priming, Speaker};
 use tern_core::settings::{AudioPause, Settings, VideoDecoder as DecoderChoice};
 use tern_core::status::Dynamic;
+use tern_core::subtitle::{
+    BitmapRect, ColourMap, MAX_PICTURE, PaletteSource, TextEvent, compose, picture_size,
+};
 use tern_display::formats::{self, Layout};
 use tern_display::scanout::{Allocator as _, DmaHeap, FrameMeta, Pool};
 use tern_display::{Display, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane};
@@ -169,9 +172,20 @@ impl Backend for HwBackend {
     type Demuxer = HwDemuxer;
     type Decoder = HwDecoder;
     type Sink = HwSink;
+    type SubDecoder = HwSubDecoder;
 
     fn open(&self, path: &Path) -> Result<HwDemuxer, MediaError> {
         HwDemuxer::open(path)
+    }
+
+    fn subtitle_decoder(&self, params: &Arc<ff::Params>) -> Result<HwSubDecoder, MediaError> {
+        Ok(HwSubDecoder {
+            dec: ff::SubDecoder::open(params).map_err(merr)?,
+            name: ff::codec_name(params.info.codec_id),
+            tb: (params.info.tb_num, params.info.tb_den),
+            said_no_time: false,
+            said_large: false,
+        })
     }
 
     fn decoder(
@@ -338,6 +352,7 @@ pub struct HwDemuxer {
     info: MediaInfo,
     tbs: Vec<(usize, (i32, i32))>,
     selected: (Option<usize>, Option<usize>),
+    subtitle: Option<usize>,
 }
 
 fn bit_depth(s: &ff::StreamInfo) -> u8 {
@@ -460,6 +475,24 @@ impl HwDemuxer {
                 }
             })
             .collect();
+        let subtitles: Vec<SubtitleStream> = streams
+            .iter()
+            .filter(|s| s.codec_type == c.media_subtitle)
+            .map(|s| {
+                let index = s.index as usize;
+                let has = |flag: i32| s.disposition & flag != 0;
+                SubtitleStream {
+                    index,
+                    name: ff::codec_name(s.codec_id),
+                    decodable: ff::has_decoder(s.codec_id),
+                    language: input.stream_tag(index, c"language").unwrap_or_default(),
+                    title: input.stream_tag(index, c"title").unwrap_or_default(),
+                    default: has(c.disposition_default),
+                    forced: has(c.disposition_forced),
+                    hearing_impaired: has(c.disposition_hearing_impaired),
+                }
+            })
+            .collect();
         let file_start = if start == c.nopts { 0 } else { start };
         let chapters = input
             .chapters()
@@ -477,11 +510,22 @@ impl HwDemuxer {
                 duration_us: if dur == c.nopts || dur < 0 { 0 } else { dur },
                 video,
                 audio,
+                subtitles,
                 chapters,
             },
             tbs,
             selected: (None, None),
+            subtitle: None,
         })
+    }
+
+    /// Every stream not selected is discarded (the demuxer skips its packets).
+    fn discard_others(&mut self) {
+        let keep = [self.selected.0, self.selected.1, self.subtitle];
+        let all: Vec<usize> = self.tbs.iter().map(|(i, _)| *i).collect();
+        for i in all {
+            self.input.set_discard(i, !keep.contains(&Some(i)));
+        }
     }
 
     fn tb(&self, index: usize) -> (i32, i32) {
@@ -506,11 +550,12 @@ impl Demuxer for HwDemuxer {
 
     fn select(&mut self, video: Option<usize>, audio: Option<usize>) {
         self.selected = (video, audio);
-        let all: Vec<usize> = self.tbs.iter().map(|(i, _)| *i).collect();
-        for i in all {
-            self.input
-                .set_discard(i, Some(i) != video && Some(i) != audio);
-        }
+        self.discard_others();
+    }
+
+    fn select_subtitle(&mut self, index: Option<usize>) {
+        self.subtitle = index;
+        self.discard_others();
     }
 
     fn read(&mut self) -> Result<Option<(PacketMeta, ff::Packet)>, MediaError> {
@@ -520,7 +565,10 @@ impl Demuxer for HwDemuxer {
             };
             let i = pkt.info();
             let stream = i.stream_index.max(0) as usize;
-            if Some(stream) != self.selected.0 && Some(stream) != self.selected.1 {
+            if Some(stream) != self.selected.0
+                && Some(stream) != self.selected.1
+                && Some(stream) != self.subtitle
+            {
                 continue;
             }
             let tb = self.tb(stream);
@@ -542,6 +590,129 @@ impl Demuxer for HwDemuxer {
 
     fn seek(&mut self, ts_us: i64) -> Result<(), MediaError> {
         self.input.seek(ts_us).map_err(merr)
+    }
+}
+
+/// A subtitle stream's FFmpeg decoder: pictures composed into one premultiplied picture,
+/// mapped for the output; text handed on as ASS events.
+pub struct HwSubDecoder {
+    dec: ff::SubDecoder,
+    name: String,
+    tb: (i32, i32),
+    said_no_time: bool,
+    said_large: bool,
+}
+
+/// The canvas a bitmap decoder didn't give (DVB without a display definition segment:
+/// ETSI EN 300 743; VobSub without a `size:`): standard definition PAL, or NTSC for a
+/// VobSub stream over 480-line video.
+fn sd_canvas(codec: &str, video: (u32, u32)) -> (u32, u32) {
+    if codec == "dvd_subtitle" && video.1 == 480 {
+        (720, 480)
+    } else {
+        (720, 576)
+    }
+}
+
+impl SubtitleDecoder for HwSubDecoder {
+    type Packet = ff::Packet;
+
+    fn decode(
+        &mut self,
+        pkt: &ff::Packet,
+        meta: &PacketMeta,
+        target: &SubtitleTarget,
+    ) -> Result<Vec<SubtitleEvent>, MediaError> {
+        let Some(info) = self.dec.decode(pkt).map_err(merr)? else {
+            return Ok(Vec::new());
+        };
+        // pts in microseconds (pkt_timebase is set); the packet's when the decoder has none;
+        // with no time at all the event is skipped (shown from 0 it would stay up after a
+        // seek until the next cue)
+        let pts = if info.pts != ff::consts().nopts && i128::from(info.pts).abs() < MAX_TIME_US {
+            Some(info.pts)
+        } else {
+            meta.pts_us.or_else(|| to_us(pkt.info().pts, self.tb))
+        };
+        let Some(pts) = pts else {
+            if !self.said_no_time {
+                self.said_no_time = true;
+                log!("a {} event without a time: skipped (said once)", self.name);
+            }
+            return Ok(Vec::new());
+        };
+        let start = pts.saturating_add(i64::from(info.start_ms) * 1000);
+        // PGS: no end (UINT32_MAX), shown until the next display set; none known: the same
+        let end = (info.end_ms != u32::MAX && info.end_ms > info.start_ms)
+            .then(|| pts.saturating_add(i64::from(info.end_ms) * 1000));
+        let canvas = if info.width > 0 && info.height > 0 {
+            (info.width as u32, info.height as u32)
+        } else {
+            sd_canvas(&self.name, target.video_size)
+        };
+        let rects = self.dec.rects();
+        let mut bitmaps = Vec::new();
+        let mut out = Vec::new();
+        for r in &rects {
+            match r {
+                ff::SubRect::Bitmap {
+                    x,
+                    y,
+                    w,
+                    h,
+                    indices,
+                    linesize,
+                    palette,
+                    forced,
+                } => bitmaps.push(BitmapRect {
+                    x: *x,
+                    y: *y,
+                    w: *w,
+                    h: *h,
+                    indices,
+                    linesize: *linesize,
+                    palette,
+                    forced: *forced,
+                }),
+                ff::SubRect::Ass(text) => out.push(SubtitleEvent::Text(TextEvent {
+                    start_us: start,
+                    end_us: end,
+                    ass: text.clone(),
+                })),
+            }
+        }
+        if out.is_empty() {
+            let size = picture_size(&bitmaps, canvas, target.forced_only);
+            if let Some((w, h)) = size
+                && (w > MAX_PICTURE.0 || h > MAX_PICTURE.1)
+                && !self.said_large
+            {
+                self.said_large = true;
+                log!(
+                    "a {} picture of {w}x{h}, larger than {}x{}: not shown (said once)",
+                    self.name,
+                    MAX_PICTURE.0,
+                    MAX_PICTURE.1
+                );
+            }
+            let source = PaletteSource::for_track(&self.name, canvas, target.video);
+            let map = ColourMap::new(source, target.output);
+            out.push(SubtitleEvent::Picture {
+                start_us: start,
+                end_us: end,
+                // past MAX_PICTURE: none, the cue clears the screen
+                image: compose(&bitmaps, canvas, target.forced_only, &map),
+            });
+        }
+        Ok(out)
+    }
+
+    fn flush(&mut self) {
+        self.dec.flush();
+    }
+
+    fn header(&self) -> String {
+        self.dec.header()
     }
 }
 

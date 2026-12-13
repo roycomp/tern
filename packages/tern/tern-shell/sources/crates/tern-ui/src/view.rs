@@ -293,18 +293,25 @@ fn overlay(app: &App, status: &PlayerStatus) -> Overlay {
         },
         progress,
         buttons,
-        details: vec![
-            ("Video".to_string(), format::video(status.video.as_ref())),
-            (
-                "Display".to_string(),
-                format::display(status.display.as_ref()),
-            ),
-            ("Audio".to_string(), format::audio(status.audio.as_ref())),
-            (
+        details: {
+            let mut d = vec![
+                ("Video".to_string(), format::video(status.video.as_ref())),
+                (
+                    "Display".to_string(),
+                    format::display(status.display.as_ref()),
+                ),
+                ("Audio".to_string(), format::audio(status.audio.as_ref())),
+            ];
+            // only for a file with subtitle streams (the player leaves it empty otherwise)
+            if !status.subtitles.is_empty() {
+                d.push(("Subtitles".to_string(), status.subtitles.clone()));
+            }
+            d.push((
                 "Frames".to_string(),
                 format::counters(&status.counters, status.av_offset_micros),
-            ),
-        ],
+            ));
+            d
+        },
     }
 }
 

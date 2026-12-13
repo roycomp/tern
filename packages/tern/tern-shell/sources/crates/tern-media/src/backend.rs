@@ -18,6 +18,7 @@ use tern_core::mode::FrameRate;
 use tern_core::pcm::{self, PcmPlan};
 use tern_core::settings::Settings;
 use tern_core::status::Dynamic;
+use tern_core::subtitle::{SubImage, TextEvent};
 use tern_display::PrimeFrame;
 
 use crate::soft::CatchUp;
@@ -79,6 +80,8 @@ pub struct VideoStream {
 
 /// An audio stream (tern-core's, where the choice among them is made).
 pub use tern_core::audio::AudioStream;
+/// A subtitle stream (tern-core's, as the audio).
+pub use tern_core::subtitle::SubtitleStream;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaInfo {
@@ -91,6 +94,8 @@ pub struct MediaInfo {
     pub video: Option<VideoStream>,
     /// Every audio stream, in file order.
     pub audio: Vec<AudioStream>,
+    /// Every subtitle stream, in file order.
+    pub subtitles: Vec<SubtitleStream>,
     /// The chapters, on the player's timeline (from `start_us`), in any order; the player
     /// puts them in order (`tern_core::chapters::normalise`) and shares the list with the
     /// status.
@@ -136,12 +141,58 @@ pub trait Demuxer: Send {
     fn info(&self) -> &MediaInfo;
     /// What a decoder or packer for the stream starts from.
     fn params(&self, index: usize) -> Option<Self::Params>;
-    /// Reads only these streams from now on.
+    /// Reads only these streams from now on (and the subtitle stream [`Demuxer::select_subtitle`]
+    /// keeps).
     fn select(&mut self, video: Option<usize>, audio: Option<usize>);
+    /// Reads this subtitle stream too from now on (none: no subtitles).
+    fn select_subtitle(&mut self, index: Option<usize>);
     /// The next packet of a selected stream; `None` at the end of the file.
     fn read(&mut self) -> Result<Option<(PacketMeta, Self::Packet)>, MediaError>;
     /// To the last key frame at or before `ts_us` (file time).
     fn seek(&mut self, ts_us: i64) -> Result<(), MediaError>;
+}
+
+/// What a subtitle packet decodes to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SubtitleEvent {
+    /// A picture on the track's canvas, premultiplied and mapped for the output, shown from
+    /// `start_us` to `end_us` (none: until the next event); no picture clears the screen
+    /// from `start_us` (a PGS display set without objects, or nothing forced in it).
+    Picture {
+        start_us: i64,
+        end_us: Option<i64>,
+        image: Option<SubImage>,
+    },
+    /// A text event, for the text renderer.
+    Text(TextEvent),
+}
+
+/// How the pictures of a subtitle stream are made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubtitleTarget {
+    /// Only the pictures marked forced (forced-only mode on a full track).
+    pub forced_only: bool,
+    /// The video's and the output's dynamic range (`tern_core::subtitle::ColourMap`).
+    pub video: Dynamic,
+    pub output: Dynamic,
+    /// The video's size in pixels (a VobSub stream without a `size:` takes its lines).
+    pub video_size: (u32, u32),
+}
+
+/// A subtitle decoder (FFmpeg's, with `pkt_timebase` set, on the Pi).
+pub trait SubtitleDecoder: Send {
+    type Packet;
+    /// Decodes one packet into the events it completes.
+    fn decode(
+        &mut self,
+        pkt: &Self::Packet,
+        meta: &PacketMeta,
+        target: &SubtitleTarget,
+    ) -> Result<Vec<SubtitleEvent>, MediaError>;
+    /// Forgets what it holds (a seek).
+    fn flush(&mut self);
+    /// The ASS header a text stream's events refer to; empty for pictures.
+    fn header(&self) -> String;
 }
 
 pub trait VideoDecoder: Send {
@@ -245,7 +296,10 @@ pub trait Backend: Send + Sync + 'static {
     type Demuxer: Demuxer<Packet = Self::Packet, Params = Self::Params> + 'static;
     type Decoder: VideoDecoder<Packet = Self::Packet> + 'static;
     type Sink: AudioSink<Packet = Self::Packet> + 'static;
+    type SubDecoder: SubtitleDecoder<Packet = Self::Packet> + 'static;
     fn open(&self, path: &Path) -> Result<Self::Demuxer, MediaError>;
+    /// A decoder for a subtitle stream.
+    fn subtitle_decoder(&self, params: &Self::Params) -> Result<Self::SubDecoder, MediaError>;
     fn decoder(
         &self,
         params: &Self::Params,

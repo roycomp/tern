@@ -23,6 +23,7 @@ use tern_core::mode::FrameRate;
 use tern_core::pcm::{self, Matrix, Speaker};
 use tern_core::settings::Settings;
 use tern_core::status::Dynamic;
+use tern_core::subtitle::{BitmapRect, ColourMap, PaletteSource, TextEvent, compose};
 use tern_display::formats;
 use tern_display::scanout::{FrameMeta, MemoryAllocator, Pool};
 use tern_display::{ColorEncoding, ColorRange, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane};
@@ -64,6 +65,78 @@ pub struct FakeBackend {
     pub scanout: Arc<MemoryAllocator>,
     /// The catch-up levels the decoders were set to, in order.
     pub levels: Arc<Mutex<Vec<CatchUp>>>,
+    /// Subtitle streams (indices 2, 3, ... in this order).
+    pub subtitles: Vec<FakeSubs>,
+}
+
+/// A fake subtitle stream: its description (the index is set from its place) and its cues,
+/// read as packets at their start times.
+#[derive(Clone, Debug, Default)]
+pub struct FakeSubs {
+    pub stream: SubtitleStream,
+    pub cues: Vec<FakeCue>,
+}
+
+/// A cue of a fake subtitle stream: a picture `width` pixels wide (which tells cues apart on
+/// the plane), forced or not; a clearing display set; or a text event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FakeCue {
+    pub start_us: i64,
+    pub end_us: Option<i64>,
+    pub width: u32,
+    pub forced: bool,
+    pub clear: bool,
+    pub text: bool,
+}
+
+/// Decodes fake cues as FFmpeg's decoders would: pictures through tern-core's palette path.
+pub struct FakeSubDecoder;
+
+impl SubtitleDecoder for FakeSubDecoder {
+    type Packet = FakePacket;
+    fn decode(
+        &mut self,
+        pkt: &FakePacket,
+        _meta: &PacketMeta,
+        target: &SubtitleTarget,
+    ) -> Result<Vec<SubtitleEvent>, MediaError> {
+        let Some(cue) = pkt.cue else {
+            return Err(MediaError::new("not a subtitle packet"));
+        };
+        if cue.text {
+            return Ok(vec![SubtitleEvent::Text(TextEvent {
+                start_us: cue.start_us,
+                end_us: cue.end_us,
+                ass: "0,0,Default,,0,0,0,,text".into(),
+            })]);
+        }
+        let image = if cue.clear || cue.width == 0 {
+            None
+        } else {
+            let indices = vec![1u8; cue.width as usize * 10];
+            let rect = BitmapRect {
+                x: 100,
+                y: 1000,
+                w: cue.width,
+                h: 10,
+                indices: &indices,
+                linesize: cue.width as usize,
+                palette: &[0, 0xffff_ffff],
+                forced: cue.forced,
+            };
+            let map = ColourMap::new(PaletteSource::Sdr, target.output);
+            compose(&[rect], (1920, 1080), target.forced_only, &map)
+        };
+        Ok(vec![SubtitleEvent::Picture {
+            start_us: cue.start_us,
+            end_us: cue.end_us,
+            image,
+        }])
+    }
+    fn flush(&mut self) {}
+    fn header(&self) -> String {
+        "[Script Info]".into()
+    }
 }
 
 impl FakeBackend {
@@ -87,6 +160,7 @@ impl FakeBackend {
             levers: true,
             scanout: Arc::new(MemoryAllocator::new()),
             levels: Arc::new(Mutex::new(Vec::new())),
+            subtitles: Vec::new(),
         }
     }
 }
@@ -458,6 +532,17 @@ impl Drop for FakeSink {
 
 pub struct FakePacket {
     pts_us: i64,
+    cue: Option<FakeCue>,
+}
+
+impl FakePacket {
+    /// A subtitle stream's packet carrying `cue`.
+    pub fn subtitle(cue: FakeCue) -> FakePacket {
+        FakePacket {
+            pts_us: cue.start_us,
+            cue: Some(cue),
+        }
+    }
 }
 
 pub struct FakeDemuxer {
@@ -474,6 +559,9 @@ pub struct FakeDemuxer {
     late_until: Option<Instant>,
     audio_next: i64,
     audio_on: bool,
+    subs: Vec<(usize, Vec<FakeCue>)>,
+    sub_on: Option<usize>,
+    sub_next: usize,
 }
 
 impl FakeDemuxer {
@@ -510,8 +598,37 @@ impl Demuxer for FakeDemuxer {
     fn select(&mut self, _video: Option<usize>, audio: Option<usize>) {
         self.audio_on = audio == Some(1);
     }
+    fn select_subtitle(&mut self, index: Option<usize>) {
+        self.sub_on = index;
+        // from the read position on, as a real demuxer's next packets
+        let at = i64::from(self.next) * self.frame_us;
+        if let Some((_, cues)) = self.subs.iter().find(|(i, _)| Some(*i) == index) {
+            self.sub_next = cues.partition_point(|c| c.start_us < at);
+        }
+    }
     fn read(&mut self) -> Result<Option<(PacketMeta, FakePacket)>, MediaError> {
         let video = (self.next < self.frames).then(|| i64::from(self.next) * self.frame_us);
+        // the selected subtitle stream's next cue, when it is due before the next frame
+        if let Some((index, cues)) = self.subs.iter().find(|(i, _)| Some(*i) == self.sub_on)
+            && let Some(cue) = cues.get(self.sub_next).copied()
+            && video.is_none_or(|v| cue.start_us <= v)
+        {
+            let index = *index;
+            self.sub_next += 1;
+            return Ok(Some((
+                PacketMeta {
+                    stream: index,
+                    pts_us: Some(cue.start_us),
+                    duration_us: cue.end_us.map_or(0, |e| e - cue.start_us),
+                    key: true,
+                    size: 10,
+                },
+                FakePacket {
+                    pts_us: cue.start_us,
+                    cue: Some(cue),
+                },
+            )));
+        }
         if let Some(pts_us) = self.audio_pts()
             && video.is_none_or(|v| pts_us <= v)
         {
@@ -525,7 +642,7 @@ impl Demuxer for FakeDemuxer {
                     key: true,
                     size: 100,
                 },
-                FakePacket { pts_us },
+                FakePacket { pts_us, cue: None },
             )));
         }
         let Some(pts_us) = video else {
@@ -549,16 +666,20 @@ impl Demuxer for FakeDemuxer {
                 key,
                 size: 1000,
             },
-            FakePacket { pts_us },
+            FakePacket { pts_us, cue: None },
         )))
     }
     fn seek(&mut self, ts_us: i64) -> Result<(), MediaError> {
         let frame = (ts_us.max(0) / self.frame_us.max(1)) as u32;
         self.next = frame / self.gop * self.gop;
         // the audio from the key frame on, as an interleaved file reads
+        let key_us = i64::from(self.next) * self.frame_us;
         if let Some((packet_us, start, _)) = self.audio {
-            let key_us = i64::from(self.next) * self.frame_us;
             self.audio_next = (key_us - start).max(0) / packet_us.max(1);
+        }
+        // the subtitle packets from the key frame on
+        if let Some((_, cues)) = self.subs.iter().find(|(i, _)| Some(*i) == self.sub_on) {
+            self.sub_next = cues.partition_point(|c| c.start_us < key_us);
         }
         Ok(())
     }
@@ -784,6 +905,11 @@ impl Backend for FakeBackend {
     type Demuxer = FakeDemuxer;
     type Decoder = FakeDecoder;
     type Sink = FakeSink;
+    type SubDecoder = FakeSubDecoder;
+
+    fn subtitle_decoder(&self, _params: &()) -> Result<FakeSubDecoder, MediaError> {
+        Ok(FakeSubDecoder)
+    }
 
     fn open(&self, path: &Path) -> Result<FakeDemuxer, MediaError> {
         if path.extension().is_some_and(|e| e == "broken") {
@@ -828,6 +954,15 @@ impl Backend for FakeBackend {
                         ..AudioStream::default()
                     })
                     .collect(),
+                subtitles: self
+                    .subtitles
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| SubtitleStream {
+                        index: 2 + i,
+                        ..s.stream.clone()
+                    })
+                    .collect(),
                 chapters: self.chapters.clone().into(),
             },
             next: 0,
@@ -843,6 +978,14 @@ impl Backend for FakeBackend {
             late_until: None,
             audio_next: 0,
             audio_on: false,
+            subs: self
+                .subtitles
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (2 + i, s.cues.clone()))
+                .collect(),
+            sub_on: None,
+            sub_next: 0,
         })
     }
 

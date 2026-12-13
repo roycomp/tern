@@ -71,6 +71,10 @@ pub enum Command {
     /// To the next chapter, or the current or previous one (the player seeks 60 s in a file
     /// without chapters).
     Chapter(ChapterStep),
+    /// The next subtitle choice: off, forced only, each track.
+    CycleSubtitles,
+    /// The next audio track.
+    CycleAudio,
     Stop,
     /// List this directory and hand the result to [`App::listed`].
     List(PathBuf),
@@ -553,6 +557,10 @@ impl App {
                     return self.leave_playback();
                 }
             }
+            // the remote's subtitle key or yellow, its language key or green; the overlay
+            // opens to show what was chosen
+            Key::Subtitle | Key::Yellow if pressed => vec![Command::CycleSubtitles],
+            Key::Audio | Key::Green if pressed => vec![Command::CycleAudio],
             Key::Info | Key::Menu if pressed && visible => {
                 self.overlay_open = false;
                 show = false;
@@ -1137,6 +1145,11 @@ mod tests {
             rig.key(Key::Down),
             vec![Command::Chapter(ChapterStep::Previous)]
         );
+        // the subtitle and audio keys (or yellow and green) step the tracks
+        assert_eq!(rig.key(Key::Subtitle), vec![Command::CycleSubtitles]);
+        assert_eq!(rig.key(Key::Yellow), vec![Command::CycleSubtitles]);
+        assert_eq!(rig.key(Key::Audio), vec![Command::CycleAudio]);
+        assert_eq!(rig.key(Key::Green), vec![Command::CycleAudio]);
         // with the overlay open too, and held keys go at most every 300 ms
         assert!(rig.overlay());
         let mut steps = 0;

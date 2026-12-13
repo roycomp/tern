@@ -125,6 +125,7 @@ struct tern_ff_consts {
         disposition_visual_impaired, disposition_descriptions;
     int discard_all, discard_default, discard_nonref, discard_nonkey;
     int log_quiet, log_error, log_warning, log_info, log_verbose, log_debug;
+    int media_subtitle, disposition_forced;
 };
 
 struct tern_ff_stream {
@@ -182,9 +183,25 @@ struct tern_ff_drm {
     int nb_planes, plane_object[4];
 };
 
+// One decoded subtitle (AVSubtitle): pts in microseconds (pkt_timebase is set), the display
+// times in milliseconds after it, the rectangles, and the decoder's canvas at that point.
+struct tern_ff_sub {
+    int64_t pts;
+    uint32_t start_ms, end_ms;
+    int num_rects, width, height, pad;
+};
+
+// One rectangle: a bitmap's indices and palette (straight-alpha ARGB), or an ASS event.
+struct tern_ff_sub_rect {
+    const uint8_t *data;
+    const uint32_t *palette;
+    const char *ass;
+    int type, x, y, w, h, linesize, nb_colors, flags;
+};
+
 enum {
     SIZE_CONSTS, SIZE_STREAM, SIZE_MASTERING, SIZE_PACKET, SIZE_FRAME, SIZE_DRM, SIZE_AUDIO,
-    SIZE_PLANES, SIZE_PIX
+    SIZE_PLANES, SIZE_PIX, SIZE_SUB, SIZE_SUB_RECT
 };
 
 size_t tern_ff_sizeof(int which)
@@ -199,6 +216,8 @@ size_t tern_ff_sizeof(int which)
     case SIZE_AUDIO: return sizeof(struct tern_ff_audio);
     case SIZE_PLANES: return sizeof(struct tern_ff_planes);
     case SIZE_PIX: return sizeof(struct tern_ff_pix);
+    case SIZE_SUB: return sizeof(struct tern_ff_sub);
+    case SIZE_SUB_RECT: return sizeof(struct tern_ff_sub_rect);
     }
     return 0;
 }
@@ -256,6 +275,8 @@ void tern_ff_consts(struct tern_ff_consts *c)
     c->log_info = AV_LOG_INFO;
     c->log_verbose = AV_LOG_VERBOSE;
     c->log_debug = AV_LOG_DEBUG;
+    c->media_subtitle = AVMEDIA_TYPE_SUBTITLE;
+    c->disposition_forced = AV_DISPOSITION_FORCED;
 }
 
 // --- format context ---
@@ -1043,3 +1064,61 @@ int tern_ff_swr_convert(SwrContext *s, const AVFrame *f, uint8_t *out, int cap)
 }
 
 void tern_ff_swr_free(SwrContext **s) { swr_free(s); }
+
+// --- subtitles ---
+
+AVSubtitle *tern_ff_sub_alloc(void) { return av_mallocz(sizeof(AVSubtitle)); }
+
+void tern_ff_sub_free(AVSubtitle **sub)
+{
+    if (*sub)
+        avsubtitle_free(*sub);
+    av_freep(sub);
+}
+
+// Decodes one packet into `sub` (what it held before is freed first), and describes it.
+int tern_ff_sub_decode(AVCodecContext *ctx, AVSubtitle *sub, const AVPacket *pkt, int *got,
+                       struct tern_ff_sub *o)
+{
+    avsubtitle_free(sub);
+    int r = avcodec_decode_subtitle2(ctx, sub, got, pkt);
+    memset(o, 0, sizeof(*o));
+    if (r >= 0 && *got) {
+        o->pts = sub->pts;
+        o->start_ms = sub->start_display_time;
+        o->end_ms = sub->end_display_time;
+        o->num_rects = (int)sub->num_rects;
+        o->width = ctx->width;
+        o->height = ctx->height;
+    }
+    return r;
+}
+
+int tern_ff_sub_rect(const AVSubtitle *sub, int i, struct tern_ff_sub_rect *o)
+{
+    memset(o, 0, sizeof(*o));
+    if (i < 0 || (unsigned)i >= sub->num_rects || !sub->rects[i])
+        return -1;
+    const AVSubtitleRect *r = sub->rects[i];
+    o->type = r->type == SUBTITLE_BITMAP ? 1 : r->type == SUBTITLE_ASS ? 3 : 2;
+    o->x = r->x;
+    o->y = r->y;
+    o->w = r->w;
+    o->h = r->h;
+    o->flags = r->flags & AV_SUBTITLE_FLAG_FORCED ? 1 : 0;
+    if (r->type == SUBTITLE_BITMAP) {
+        o->data = r->data[0];
+        o->palette = (const uint32_t *)r->data[1];
+        o->linesize = r->linesize[0];
+        o->nb_colors = r->nb_colors;
+    }
+    o->ass = r->ass;
+    return 0;
+}
+
+// The ASS header a text decoder made (its size: not every decoder ends it with a NUL).
+const uint8_t *tern_ff_sub_header(const AVCodecContext *ctx, int *size)
+{
+    *size = ctx->subtitle_header ? ctx->subtitle_header_size : 0;
+    return ctx->subtitle_header;
+}

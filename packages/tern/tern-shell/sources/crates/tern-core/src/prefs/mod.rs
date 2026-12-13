@@ -34,6 +34,7 @@ use crate::language;
 use crate::mode::{ModeKey, UiModeOutcome, parse_rate, parse_size};
 use crate::settings::{HdrPolicy, Settings};
 use crate::store::Store;
+use crate::subtitle::SubtitleMode;
 
 pub const VIDEO_AUTO: &str = "video.auto";
 pub const VIDEO_RESOLUTION: &str = "video.resolution";
@@ -53,6 +54,8 @@ pub const AUDIO_PASSTHROUGH: &str = "audio.passthrough";
 pub const AUDIO_CHANNELS: &str = "audio.channels";
 pub const AUDIO_OFFSET: &str = "audio.offset_ms";
 pub const PLAYER_LANGUAGE: &str = "player.audio_language";
+pub const PLAYER_SUBTITLES: &str = "player.subtitles";
+pub const PLAYER_SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
 pub const CEC_DEVICE_TYPE: &str = "cec.device_type";
 
 /// The audio languages offered, as ISO 639-2/T codes: "any" first, then by English name.
@@ -375,6 +378,26 @@ pub const DEFS: &[Def] = &[
         env: Some("TERN_AUDIO_LANG"),
         applies: Applies::NextPlayback,
     },
+    Def {
+        key: PLAYER_SUBTITLES,
+        label: "Subtitles",
+        section: "Player",
+        category: "Language",
+        group: None,
+        kind: Kind::Choice,
+        env: Some("TERN_SUBTITLES"),
+        applies: Applies::NextPlayback,
+    },
+    Def {
+        key: PLAYER_SUBTITLE_LANGUAGE,
+        label: "Preferred subtitle language",
+        section: "Player",
+        category: "Language",
+        group: None,
+        kind: Kind::Choice,
+        env: Some("TERN_SUB_LANG"),
+        applies: Applies::NextPlayback,
+    },
 ];
 
 /// Tern's setting by key (a mode's switch is the allowed modes' row).
@@ -609,7 +632,10 @@ impl Prefs {
             (_, VIDEO_RESOLUTION) => parse_size(value).is_some(),
             (_, VIDEO_REFRESH) => parse_rate(value).is_some(),
             (_, VIDEO_MODES) => true,
-            (_, PLAYER_LANGUAGE) => language::parse_preferences(value).is_ok(),
+            (_, PLAYER_LANGUAGE | PLAYER_SUBTITLE_LANGUAGE) => {
+                language::parse_preferences(value).is_ok()
+            }
+            (_, PLAYER_SUBTITLES) => SubtitleMode::parse(value).is_some(),
             (_, CEC_DEVICE_TYPE) => CEC_TYPES.iter().any(|(k, _)| *k == value.trim()),
             _ => false,
         }
@@ -840,6 +866,33 @@ impl Prefs {
             })
     }
 
+    fn subtitle_language_value(&self) -> String {
+        if let Some(v) = self.fixed_value("TERN_SUB_LANG") {
+            return v.to_string();
+        }
+        self.layered(PLAYER_SUBTITLE_LANGUAGE)
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if self.base.subtitle_languages.is_empty() {
+                    "any".into()
+                } else {
+                    self.base.subtitle_languages.join(",")
+                }
+            })
+    }
+
+    fn subtitle_mode(&self) -> SubtitleMode {
+        if let Some(m) = self
+            .fixed_value("TERN_SUBTITLES")
+            .and_then(SubtitleMode::parse)
+        {
+            return m;
+        }
+        self.layered(PLAYER_SUBTITLES)
+            .and_then(SubtitleMode::parse)
+            .unwrap_or(self.base.subtitle_mode)
+    }
+
     /// The effective settings for the next file: the environment's, with every setting it
     /// doesn't fix taken from these.
     pub fn settings(&self) -> Settings {
@@ -871,6 +924,12 @@ impl Prefs {
         {
             s.audio_languages = list;
         }
+        if self.fixed_by(PLAYER_SUBTITLE_LANGUAGE).is_none()
+            && let Ok(list) = language::parse_preferences(&self.subtitle_language_value())
+        {
+            s.subtitle_languages = list;
+        }
+        s.subtitle_mode = self.subtitle_mode();
         if self.fixed_by(AUDIO_OFFSET).is_none() {
             s.audio_offset_us = self.number_value(AUDIO_OFFSET) * 1000;
         }
@@ -1178,6 +1237,40 @@ impl Prefs {
                         current: at,
                     },
                 );
+            }
+            PLAYER_SUBTITLE_LANGUAGE => {
+                options = LANGUAGES
+                    .iter()
+                    .map(|(c, n)| {
+                        let label = if *c == "any" { "None (the audio's)" } else { n };
+                        (c.to_string(), label.to_string())
+                    })
+                    .collect();
+                let value = self.subtitle_language_value();
+                current = match language::parse_preferences(&value) {
+                    Ok(list) if list.is_empty() => "any".into(),
+                    Ok(list) => list.join(","),
+                    Err(_) => value.clone(),
+                };
+                let at = options.iter().position(|(k, _)| *k == current);
+                let label = match at.and_then(|i| options.get(i)) {
+                    Some((_, l)) => l.clone(),
+                    None => language_label(&value),
+                };
+                return (
+                    label,
+                    Control::Choice {
+                        options,
+                        current: at,
+                    },
+                );
+            }
+            PLAYER_SUBTITLES => {
+                options = SubtitleMode::ALL
+                    .iter()
+                    .map(|m| (m.name().to_string(), m.label().to_string()))
+                    .collect();
+                current = self.subtitle_mode().name().to_string();
             }
             CEC_DEVICE_TYPE => {
                 options = CEC_TYPES

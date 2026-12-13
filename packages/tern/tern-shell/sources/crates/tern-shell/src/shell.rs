@@ -241,6 +241,12 @@ impl PlayerControl for PlayerSlot {
     fn configure(&mut self, settings: &Settings) {
         self.player.configure(settings)
     }
+    fn cycle_subtitles(&mut self) {
+        self.player.cycle_subtitles()
+    }
+    fn cycle_audio(&mut self) {
+        self.player.cycle_audio()
+    }
 }
 
 fn state_name(s: &PlayerState) -> String {
@@ -264,6 +270,8 @@ fn command_text(c: &Command) -> String {
         Command::Chapter(ChapterStep::Next) => "next chapter".into(),
         Command::Chapter(ChapterStep::Previous) => "previous chapter".into(),
         Command::Stop => "stop".into(),
+        Command::CycleSubtitles => "next subtitles".into(),
+        Command::CycleAudio => "next audio track".into(),
         Command::List(d) => format!("list {}", d.display()),
         Command::Configure(_) => "settings for the next file".into(),
         Command::SaveSettings(_) => "save the settings".into(),

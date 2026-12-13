@@ -934,6 +934,62 @@ impl Device for DrmDevice {
     }
 
     fn create_dumb(&mut self, width: u32, height: u32) -> io::Result<Box<dyn DumbBuffer>> {
+        self.dumb(width, height)
+    }
+
+    fn dumb_maker(&self) -> Box<dyn DumbMaker> {
+        // the same open file: dumb buffers made on it from the demux thread are plain
+        // ioctls, safe beside the commits the presenter makes
+        Box::new(DrmDumbMaker {
+            dev: DrmDevice {
+                file: self.file.clone(),
+                path: self.path.clone(),
+                driver: self.driver.clone(),
+            },
+        })
+    }
+
+    fn queue_vblank(&mut self, crtc: u32, tag: u64) -> io::Result<()> {
+        let mut queued = 0u64;
+        // SAFETY: `queued` takes the sequence; `tag` is copied into the event.
+        check(unsafe {
+            drmCrtcQueueSequence(
+                self.fd(),
+                crtc,
+                CRTC_SEQUENCE_RELATIVE | CRTC_SEQUENCE_NEXT_ON_MISS,
+                1,
+                &mut queued,
+                tag,
+            )
+        })
+    }
+
+    fn read_events(&mut self) -> io::Result<Vec<DrmEvent>> {
+        let mut buf = [0u8; 1024];
+        match (&*self.file).read(&mut buf) {
+            Ok(n) => Ok(parse_events(&buf[..n])),
+            Err(e)
+                if e.kind() == io::ErrorKind::WouldBlock
+                    || e.kind() == io::ErrorKind::Interrupted =>
+            {
+                Ok(Vec::new())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn raw_fd(&self) -> Option<RawFd> {
+        Some(self.fd())
+    }
+
+    fn now_us(&self) -> i64 {
+        sys::monotonic_us()
+    }
+}
+
+impl DrmDevice {
+    /// A dumb ARGB8888 buffer, mapped, with its framebuffer.
+    fn dumb(&self, width: u32, height: u32) -> io::Result<Box<dyn DumbBuffer>> {
         let (mut handle, mut pitch, mut size) = (0u32, 0u32, 0u64);
         // SAFETY: the out-parameters are valid; flags must be 0.
         check(unsafe {
@@ -1002,45 +1058,6 @@ impl Device for DrmDevice {
         }))
     }
 
-    fn queue_vblank(&mut self, crtc: u32, tag: u64) -> io::Result<()> {
-        let mut queued = 0u64;
-        // SAFETY: `queued` takes the sequence; `tag` is copied into the event.
-        check(unsafe {
-            drmCrtcQueueSequence(
-                self.fd(),
-                crtc,
-                CRTC_SEQUENCE_RELATIVE | CRTC_SEQUENCE_NEXT_ON_MISS,
-                1,
-                &mut queued,
-                tag,
-            )
-        })
-    }
-
-    fn read_events(&mut self) -> io::Result<Vec<DrmEvent>> {
-        let mut buf = [0u8; 1024];
-        match (&*self.file).read(&mut buf) {
-            Ok(n) => Ok(parse_events(&buf[..n])),
-            Err(e)
-                if e.kind() == io::ErrorKind::WouldBlock
-                    || e.kind() == io::ErrorKind::Interrupted =>
-            {
-                Ok(Vec::new())
-            }
-            Err(e) => Err(e),
-        }
-    }
-
-    fn raw_fd(&self) -> Option<RawFd> {
-        Some(self.fd())
-    }
-
-    fn now_us(&self) -> i64 {
-        sys::monotonic_us()
-    }
-}
-
-impl DrmDevice {
     fn close_handles(&self, handles: &[u32]) {
         let mut done: Vec<u32> = Vec::new();
         for &h in handles {
@@ -1050,6 +1067,17 @@ impl DrmDevice {
                 done.push(h);
             }
         }
+    }
+}
+
+/// [`DumbMaker`] on the display's open file.
+struct DrmDumbMaker {
+    dev: DrmDevice,
+}
+
+impl DumbMaker for DrmDumbMaker {
+    fn create_dumb(&self, width: u32, height: u32) -> io::Result<Box<dyn DumbBuffer>> {
+        self.dev.dumb(width, height)
     }
 }
 

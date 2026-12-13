@@ -32,7 +32,7 @@ pub use device::{
 };
 pub use display::{
     Display, DisplayConfig, DisplayError, FlipInfo, Hotplug, HotplugPlan, OutputRequest,
-    OutputState, UiSurface, UiTransfer, modeinfo_bytes, plan_hotplug,
+    OutputState, SubtitleBuffer, UiSurface, UiTransfer, modeinfo_bytes, plan_hotplug,
 };
 pub use uevent::{DrmHotplug, HotplugMonitor};
 

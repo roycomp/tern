@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! A fake DRM device shaped like the Pi 5's (vc4: HDMI-A-1, a primary plane with zpos 0, an
-//! overlay above it, the HDR properties), for tests of the display and the player without a
-//! display. It records every commit and blob, and answers each commit that asks for an event
-//! with a flip one refresh later.
+//! A fake DRM device shaped like the Pi 5's (vc4: HDMI-A-1, a primary plane with zpos 0, two
+//! overlays above it (the Pi has 16), the HDR properties), for tests of the display and the
+//! player without a display. It records every commit and blob, and answers each commit that
+//! asks for an event with a flip one refresh later. It refuses a plane the way the kernel
+//! would: a source outside its dumb buffer (`ENOSPC`, drm_atomic.c's plane check), an empty
+//! destination, a zpos out of the plane's range, or a source shrunk 32 times or more
+//! (`EINVAL`: vc4 scales up by any factor but its TPZ downscaler takes a ratio below 32,
+//! vc4_plane.c's `SCALER_TPZ0_SCALE_MASK` checks); a test can make it refuse one plane
+//! outright ([`FakeState::refuse_plane`], as for a scaler memory it lacks).
 
 use std::collections::HashMap;
 use std::io;
@@ -58,6 +63,8 @@ pub struct FakeState {
     /// Every commit: its triples and flags.
     pub commits: Vec<Commit>,
     pub blobs: HashMap<u32, Vec<u8>>,
+    /// The dumb buffers' sizes by framebuffer, for the plane checks.
+    pub dumb_sizes: HashMap<u32, (u32, u32)>,
     pub destroyed_blobs: Vec<u32>,
     pub fbs: Vec<u32>,
     pub removed_fbs: Vec<u32>,
@@ -73,6 +80,8 @@ pub struct FakeState {
     /// Fail every commit (tested or not) that sets a mode of this width, height and pixel
     /// clock (kHz), as the kernel refuses a mode it can't drive.
     pub refuse_modes: Vec<(u16, u16, u32)>,
+    /// Fail every commit that puts a framebuffer on this plane with this errno.
+    pub refuse_plane: Option<(u32, i32)>,
     pub sequence: u32,
     /// The time of the last vblank an event was made for.
     pub time_us: i64,
@@ -87,6 +96,18 @@ pub struct FakeState {
 }
 
 impl FakeState {
+    fn make_dumb(&mut self, width: u32, height: u32) -> Box<dyn DumbBuffer> {
+        self.next_id += 1;
+        let fb = self.next_id;
+        self.dumb_sizes.insert(fb, (width, height));
+        Box::new(FakeDumb {
+            fb,
+            w: width,
+            h: height,
+            mem: vec![0; (width * height * 4) as usize],
+        })
+    }
+
     /// From now on the fake's clock runs with the system's (tests with threads that sleep,
     /// like the audio's) instead of jumping to the next event when the display waits.
     pub fn follow_real_time(&mut self) {
@@ -132,6 +153,10 @@ pub const CRTC: u32 = 20;
 pub const PRIMARY: u32 = 40;
 pub const OVERLAY: u32 = 50;
 pub const CURSOR: u32 = 60;
+/// The second overlay (the subtitle plane's).
+pub const OVERLAY2: u32 = 70;
+/// A commit's flag for a test only (`DRM_MODE_ATOMIC_TEST_ONLY`), for tests reading commits.
+pub const TEST_ONLY: u32 = ATOMIC_TEST_ONLY;
 
 /// Property ids of the fake (unique across objects, so tests can find them).
 pub mod prop {
@@ -161,6 +186,7 @@ pub mod prop {
     pub const BLEND: u32 = 14;
     pub const PRIMARY_BASE: u32 = 200;
     pub const OVERLAY_BASE: u32 = 300;
+    pub const OVERLAY2_BASE: u32 = 500;
 }
 
 fn p(id: u32, name: &str, kind: PropKind, value: u64) -> Prop {
@@ -294,7 +320,70 @@ fn vc4_formats() -> Vec<FormatModifiers> {
     .collect()
 }
 
+/// The kernel's refusal of a plane in `props`, if any (module comment): a dumb framebuffer's
+/// source outside it, an empty destination, a zpos out of range.
+fn plane_limits(
+    planes: &[PlaneInfo],
+    dumb: &HashMap<u32, (u32, u32)>,
+    props: &[(u32, u32, u64)],
+) -> Option<i32> {
+    for plane in planes {
+        let get = |name: &str| {
+            let id = plane.props.get(name)?.id;
+            props
+                .iter()
+                .rev()
+                .find(|&&(o, p, _)| o == plane.id && p == id)
+                .map(|&(_, _, v)| v)
+        };
+        if let (Some(z), Some(zp)) = (get("zpos"), plane.props.get("zpos"))
+            && let PropKind::Range { min, max } = zp.kind
+            && !(min..=max).contains(&z)
+        {
+            return Some(libc::EINVAL);
+        }
+        let Some(fb) = get("FB_ID").filter(|&f| f != 0) else {
+            continue;
+        };
+        // vc4's TPZ downscaler: a 16.16 ratio in 21 bits
+        let shrinks = |src: Option<u64>, dst: Option<u64>| match (src, dst) {
+            (Some(s), Some(d)) => d > 0 && s / d > 0x1f_ffff,
+            _ => false,
+        };
+        if shrinks(get("SRC_W"), get("CRTC_W")) || shrinks(get("SRC_H"), get("CRTC_H")) {
+            return Some(libc::EINVAL);
+        }
+        let Some(&(w, h)) = dumb.get(&(fb as u32)) else {
+            continue;
+        };
+        let (sx, sy) = (get("SRC_X").unwrap_or(0), get("SRC_Y").unwrap_or(0));
+        let (sw, sh) = (get("SRC_W").unwrap_or(0), get("SRC_H").unwrap_or(0));
+        if sx + sw > u64::from(w) << 16 || sy + sh > u64::from(h) << 16 {
+            return Some(libc::ENOSPC);
+        }
+        if get("CRTC_W") == Some(0) || get("CRTC_H") == Some(0) {
+            return Some(libc::EINVAL);
+        }
+    }
+    None
+}
+
 impl FakeDevice {
+    /// Whether `prop` is `plane`'s FB_ID.
+    fn is_fb_prop(&self, plane: u32, prop: u32) -> bool {
+        self.topology
+            .planes
+            .iter()
+            .find(|p| p.id == plane)
+            .and_then(|p| p.props.get("FB_ID"))
+            .is_some_and(|fb| fb.id == prop)
+    }
+
+    /// Takes a plane away (a configuration with fewer planes free).
+    pub fn remove_plane(&mut self, id: u32) {
+        self.topology.planes.retain(|p| p.id != id);
+    }
+
     /// A Pi 5 on a TV with `modes`; the CRTC runs `modes[current]` with the console on the
     /// primary plane, as at boot.
     pub fn pi5(
@@ -361,6 +450,14 @@ impl FakeDevice {
                 crtc_id: 0,
             },
             PlaneInfo {
+                id: OVERLAY2,
+                kind: PlaneType::Overlay,
+                possible_crtcs: 0b11,
+                formats: vc4_formats(),
+                props: plane_props(OVERLAY2_BASE, (1, 17, false), 0, 0),
+                crtc_id: 0,
+            },
+            PlaneInfo {
                 id: CURSOR,
                 kind: PlaneType::Cursor,
                 possible_crtcs: 1,
@@ -400,6 +497,18 @@ impl FakeDevice {
 
     fn st(&self) -> std::sync::MutexGuard<'_, FakeState> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// The fake's [`DumbMaker`]: buffers from the shared state.
+struct FakeDumbMaker {
+    state: Arc<Mutex<FakeState>>,
+}
+
+impl DumbMaker for FakeDumbMaker {
+    fn create_dumb(&self, width: u32, height: u32) -> io::Result<Box<dyn DumbBuffer>> {
+        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(s.make_dumb(width, height))
     }
 }
 
@@ -519,6 +628,18 @@ impl Device for FakeDevice {
         if flags & ATOMIC_NONBLOCK != 0 && !s.pending.is_empty() {
             return Err(io::Error::from_raw_os_error(libc::EBUSY));
         }
+        let refused = s.refuse_plane.and_then(|(plane, errno)| {
+            props
+                .iter()
+                .any(|&(o, p, v)| o == plane && v != 0 && self.is_fb_prop(plane, p))
+                .then_some(errno)
+        });
+        if let Some(errno) =
+            refused.or_else(|| plane_limits(&self.topology.planes, &s.dumb_sizes, props))
+        {
+            s.commits.push((props.to_vec(), flags | 0x8000_0000));
+            return Err(io::Error::from_raw_os_error(errno));
+        }
         s.commits.push((props.to_vec(), flags));
         if flags & ATOMIC_TEST_ONLY != 0 {
             return Ok(());
@@ -592,14 +713,13 @@ impl Device for FakeDevice {
     }
 
     fn create_dumb(&mut self, width: u32, height: u32) -> io::Result<Box<dyn DumbBuffer>> {
-        let mut s = self.st();
-        s.next_id += 1;
-        Ok(Box::new(FakeDumb {
-            fb: s.next_id,
-            w: width,
-            h: height,
-            mem: vec![0; (width * height * 4) as usize],
-        }))
+        Ok(self.st().make_dumb(width, height))
+    }
+
+    fn dumb_maker(&self) -> Box<dyn DumbMaker> {
+        Box::new(FakeDumbMaker {
+            state: self.state.clone(),
+        })
     }
 
     fn queue_vblank(&mut self, _crtc: u32, tag: u64) -> io::Result<()> {

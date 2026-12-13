@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use crate::language;
 use crate::mode::ModeKey;
+use crate::subtitle::SubtitleMode;
 
 /// Which plane shows the video.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +134,11 @@ pub struct Settings {
     /// The audio languages wanted, earliest first, as ISO 639-2/T codes
     /// (`tern_core::language`); empty: no preference.
     pub audio_languages: Vec<String>,
+    /// What subtitles show (`TERN_SUBTITLES`: off, forced, on; `tern_core::subtitle`).
+    pub subtitle_mode: SubtitleMode,
+    /// The subtitle languages wanted with the mode on, earliest first (`TERN_SUB_LANG`, as
+    /// `audio_languages`); empty: the audio's language.
+    pub subtitle_languages: Vec<String>,
     /// Passthrough only of what the sink's ELD lists (`TERN_ELD_CHECK`). Decoded audio is
     /// laid out from the ELD whatever this says: the kernel refuses a layout it doesn't fit.
     pub eld_check: bool,
@@ -188,6 +194,8 @@ impl Default for Settings {
             audio_periods: 4,
             passthrough: vec!["ac3".into(), "eac3".into(), "truehd".into()],
             audio_languages: Vec::new(),
+            subtitle_mode: SubtitleMode::ForcedOnly,
+            subtitle_languages: Vec::new(),
             eld_check: true,
             audio_drc: false,
             audio_pause: AudioPause::Auto,
@@ -202,7 +210,7 @@ impl Default for Settings {
 }
 
 /// Every variable [`Settings::from_lookup`] reads, for the log and the docs.
-pub const VARIABLES: [&str; 42] = [
+pub const VARIABLES: [&str; 44] = [
     "TERN_DRM_DEVICE",
     "TERN_CONNECTOR",
     "TERN_VIDEO_PLANE",
@@ -236,6 +244,8 @@ pub const VARIABLES: [&str; 42] = [
     "TERN_AUDIO_PERIODS",
     "TERN_PASSTHROUGH",
     "TERN_AUDIO_LANG",
+    "TERN_SUBTITLES",
+    "TERN_SUB_LANG",
     "TERN_ELD_CHECK",
     "TERN_AUDIO_DRC",
     "TERN_AUDIO_PAUSE",
@@ -446,6 +456,23 @@ impl Settings {
                 )),
             }
         }
+        if let Some(v) = r.raw("TERN_SUBTITLES") {
+            match SubtitleMode::parse(&v) {
+                Some(m) => s.subtitle_mode = m,
+                None => r.warnings.push(format!(
+                    "TERN_SUBTITLES={v}: not one of off, forced, on, kept the default"
+                )),
+            }
+        }
+        if let Some(v) = get("TERN_SUB_LANG") {
+            match language::parse_preferences(&v) {
+                Ok(list) => s.subtitle_languages = list,
+                Err(bad) => r.warnings.push(format!(
+                    "TERN_SUB_LANG={}: {bad} is not an ISO 639 language code, kept the default",
+                    v.trim()
+                )),
+            }
+        }
         r.flag("TERN_ELD_CHECK", &mut s.eld_check);
         r.flag("TERN_AUDIO_DRC", &mut s.audio_drc);
         r.choice(
@@ -497,7 +524,7 @@ impl Settings {
              frame_queue={} extra_hw_frames={} hw_device={} seek={:?} show_corrupt={} \
              video_decoder={:?} soft_threads={} deinterlace={} dma_heap={} catch_up={} \
              alsa_device={} alsa_card={} audio_buffer_ms={} audio_periods={} passthrough={} \
-             audio_lang={} eld_check={} audio_drc={} audio_pause={:?} audio_offset_ms={} sync_window={} \
+             audio_lang={} subtitles={} sub_lang={} eld_check={} audio_drc={} audio_pause={:?} audio_offset_ms={} sync_window={} \
              sync_threshold_pct={} idle_vblank={:?} ffmpeg_log={} trace_frames={}",
             self.drm_device
                 .as_ref()
@@ -555,6 +582,12 @@ impl Settings {
                 "any".to_string()
             } else {
                 self.audio_languages.join(",")
+            },
+            self.subtitle_mode.name(),
+            if self.subtitle_languages.is_empty() {
+                "any".to_string()
+            } else {
+                self.subtitle_languages.join(",")
             },
             self.eld_check,
             self.audio_drc,
@@ -635,6 +668,22 @@ mod tests {
         assert_eq!(s.dma_heap, "system");
         assert_eq!(s.soft_threads, 4);
         assert_eq!(s.video_decoder, VideoDecoder::Auto);
+    }
+
+    #[test]
+    fn subtitle_mode_and_languages() {
+        let (s, w) = read(&[("TERN_SUBTITLES", " On "), ("TERN_SUB_LANG", "en,GER")]);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.subtitle_mode, SubtitleMode::On);
+        assert_eq!(s.subtitle_languages, ["eng", "deu"]);
+        assert!(s.describe().contains("subtitles=on sub_lang=eng,deu "));
+        let (s, w) = read(&[("TERN_SUBTITLES", "maybe"), ("TERN_SUB_LANG", "klingon")]);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert_eq!(s.subtitle_mode, SubtitleMode::ForcedOnly);
+        assert!(s.subtitle_languages.is_empty());
+        let (s, _) = read(&[("TERN_SUBTITLES", "off"), ("TERN_SUB_LANG", "any")]);
+        assert_eq!(s.subtitle_mode, SubtitleMode::Off);
+        assert!(s.subtitle_languages.is_empty());
     }
 
     #[test]

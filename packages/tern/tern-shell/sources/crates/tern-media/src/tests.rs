@@ -1349,3 +1349,312 @@ fn interlaced_software_video_plays_at_field_rate() {
         assert_eq!(display.output().mode, ui[0], "the UI mode again");
     }
 }
+
+// --- subtitles ---
+
+use crate::fake::{FakeCue, FakeSubs};
+use tern_core::subtitle::{SubtitleMode, SubtitleStream};
+use tern_display::fake::{OVERLAY2, PRIMARY, prop};
+
+const F: i64 = 41_708; // a frame at 24000/1001, the fake's pts step
+
+fn pgs(lang: &str, cues: Vec<FakeCue>) -> FakeSubs {
+    FakeSubs {
+        stream: SubtitleStream {
+            name: "hdmv_pgs_subtitle".into(),
+            decodable: true,
+            language: lang.into(),
+            ..SubtitleStream::default()
+        },
+        cues,
+    }
+}
+
+fn cue(start: i64, end: Option<i64>, width: u32, forced: bool) -> FakeCue {
+    FakeCue {
+        start_us: start,
+        end_us: end,
+        width,
+        forced,
+        ..FakeCue::default()
+    }
+}
+
+/// What the subtitle plane showed (the picture's width, 0 for off) from which frame on, in
+/// the order of the commits: frames counted by the commits that carry one.
+fn plane_changes(fake: &Arc<Mutex<FakeState>>) -> Vec<(i64, u32)> {
+    let s = fake.lock().unwrap();
+    let (mut frame, mut out) = (-1i64, Vec::new());
+    for (c, flags) in &s.commits {
+        // refused, or the modeset's test
+        if flags & 0x8000_0000 != 0 || flags & tern_display::fake::TEST_ONLY != 0 {
+            continue;
+        }
+        let get = |o: u32, p: u32| c.iter().find(|t| t.0 == o && t.1 == p).map(|t| t.2);
+        if get(PRIMARY, prop::PRIMARY_BASE + prop::FB_ID).is_some_and(|f| f > 0) {
+            frame += 1;
+        }
+        let base = prop::OVERLAY2_BASE;
+        if let Some(fb) = get(OVERLAY2, base + prop::FB_ID) {
+            let w = if fb == 0 {
+                0
+            } else {
+                get(OVERLAY2, base + prop::SRC_W).map_or(0, |v| (v >> 16) as u32)
+            };
+            if out.last().is_none_or(|l: &(i64, u32)| l.1 != w) {
+                out.push((frame, w));
+            }
+        }
+    }
+    out
+}
+
+fn with_subs(t: &mut Test, mode: SubtitleMode) {
+    t.p.configure(&Settings {
+        subtitle_mode: mode,
+        ..settings()
+    });
+}
+
+#[test]
+fn forced_only_shows_the_forced_pictures_on_their_frames() {
+    let mut t = Test::new(80, false, |b, _| {
+        b.subtitles = vec![pgs(
+            "eng",
+            vec![
+                cue(10 * F, Some(20 * F), 200, true),
+                cue(30 * F, Some(40 * F), 300, false),
+                // no end: until the clearing display set at frame 60
+                cue(50 * F, None, 400, true),
+                FakeCue {
+                    start_us: 60 * F,
+                    clear: true,
+                    ..FakeCue::default()
+                },
+            ],
+        )];
+    });
+    with_subs(&mut t, SubtitleMode::ForcedOnly);
+    t.started("forced.mkv");
+    assert_eq!(
+        t.p.status().subtitles,
+        "Forced only: #2 eng PGS",
+        "the PGS's forced pictures (no audio language: any)"
+    );
+    t.ended(Duration::from_secs(20));
+    assert_eq!(
+        plane_changes(&t.fake),
+        [(0, 0), (10, 200), (20, 0), (50, 400), (60, 0)],
+        "each change in the commit of the frame at the cue's start or end"
+    );
+}
+
+#[test]
+fn a_full_track_shows_each_picture_until_the_next() {
+    let mut t = Test::new(60, false, |b, _| {
+        b.subtitles = vec![
+            pgs("ger", vec![cue(5 * F, Some(50 * F), 100, false)]),
+            pgs(
+                "eng",
+                vec![
+                    cue(10 * F, Some(30 * F), 200, false),
+                    cue(20 * F, Some(25 * F), 300, false),
+                ],
+            ),
+        ];
+    });
+    t.p.configure(&Settings {
+        subtitle_mode: SubtitleMode::On,
+        subtitle_languages: vec!["eng".into()],
+        ..settings()
+    });
+    t.started("full.mkv");
+    assert_eq!(t.p.status().subtitles, "#3 eng PGS");
+    t.ended(Duration::from_secs(20));
+    // a picture event is the screen's whole subtitles: the first doesn't come back when
+    // the second ends before it
+    assert_eq!(
+        plane_changes(&t.fake),
+        [(0, 0), (10, 200), (20, 300), (25, 0)]
+    );
+}
+
+#[test]
+fn a_refused_subtitle_plane_keeps_the_video_playing() {
+    let mut t = Test::new(80, false, |b, _| {
+        b.subtitles = vec![pgs(
+            "eng",
+            (0..7)
+                .map(|i| cue((5 + 10 * i) * F, Some((10 + 10 * i) * F), 200, false))
+                .collect(),
+        )];
+    });
+    // the kernel takes no picture on the subtitle plane
+    t.fake.lock().unwrap().refuse_plane = Some((OVERLAY2, libc::ENOMEM));
+    with_subs(&mut t, SubtitleMode::On);
+    t.started("refused.mkv");
+    t.ended(Duration::from_secs(20));
+    let changes = plane_changes(&t.fake);
+    assert!(changes.iter().all(|&(_, w)| w == 0), "{changes:?}");
+    // each refused frame commit went again at once, with the same frame and no picture
+    let s = t.fake.lock().unwrap();
+    let get = |c: &[(u32, u32, u64)], o: u32, p: u32| {
+        c.iter().find(|x| x.0 == o && x.1 == p).map(|x| x.2)
+    };
+    let mut refused = 0;
+    for pair in s.commits.windows(2) {
+        let ((c, flags), (next, next_flags)) = (&pair[0], &pair[1]);
+        let frame = get(c, PRIMARY, prop::PRIMARY_BASE + prop::FB_ID);
+        if flags & 0x8000_0000 == 0 || frame.is_none() {
+            continue;
+        }
+        refused += 1;
+        assert_eq!(next_flags & 0x8000_0000, 0, "the retry went through");
+        assert_eq!(get(next, PRIMARY, prop::PRIMARY_BASE + prop::FB_ID), frame);
+        assert_eq!(
+            get(next, OVERLAY2, prop::OVERLAY2_BASE + prop::FB_ID),
+            Some(0)
+        );
+    }
+    assert!(refused >= 4, "the pictures were tried: {refused}");
+}
+
+#[test]
+fn pictures_past_the_size_or_the_budget_clear_instead() {
+    use crate::backend::PacketMeta;
+    use crate::fake::{FakePacket, FakeSubDecoder};
+    use crate::subs::{Cues, NoTextRenderer, Stage};
+    use tern_core::subtitle::TextRenderer;
+    let (dev, _fake) = FakeDevice::pi5(modes(), 0, None);
+    let display = Display::with_device(Box::new(dev), DisplayConfig::from_settings(&settings()))
+        .expect("the fake display opens");
+    // room for two 200x10 pictures (8000 bytes each)
+    let cues = Cues::with_budget(16_000);
+    let mut stage = Stage::new(
+        2,
+        false,
+        FakeSubDecoder,
+        Dynamic::Sdr,
+        (1920, 1080),
+        Box::new(NoTextRenderer::default()),
+    );
+    let meta = |c: &FakeCue| PacketMeta {
+        stream: 2,
+        pts_us: Some(c.start_us),
+        duration_us: 0,
+        key: true,
+        size: 1,
+    };
+    for c in [
+        cue(1_000_000, None, 200, false),
+        cue(2_000_000, None, 200, false),
+        cue(3_000_000, None, 200, false),
+    ] {
+        stage.packet(meta(&c), FakePacket::subtitle(c), &display, &cues, true);
+    }
+    assert_eq!((stage.pictures, stage.dropped), (2, 1));
+    assert_eq!(cues.bytes(), 16_000);
+    assert!(cues.for_frame(1_500_000).is_some());
+    // the third: over the budget, a clear
+    assert!(cues.for_frame(3_500_000).is_none());
+    // the first two shown and gone: room again
+    let c = cue(4_000_000, None, 300, false);
+    stage.packet(meta(&c), FakePacket::subtitle(c), &display, &cues, true);
+    let (_, buf) = cues.for_frame(4_500_000).expect("made");
+    assert_eq!(buf.width(), 300);
+    // the stub renderer draws nothing and says so once
+    let mut r = NoTextRenderer::default();
+    let ev = tern_core::subtitle::TextEvent {
+        start_us: 0,
+        end_us: Some(1),
+        ass: "0,0,Default,,0,0,0,,Hello".into(),
+    };
+    r.header("[Script Info]");
+    assert!(r.render(&[&ev], (1920, 1080)).is_empty());
+    assert!(!r.ready());
+}
+
+fn shown_width(d: &Display) -> Option<u32> {
+    d.subtitle_shown().map(|b| b.width())
+}
+
+fn wait_shown(d: &Display, want: Option<u32>) -> bool {
+    // a switch of track shows from the demuxer's read position on: up to its 96 packets
+    // (4 s) after the frame on screen
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end {
+        if shown_width(d) == want {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+#[test]
+fn pause_keeps_the_picture_seek_and_stop_clear_it() {
+    let s = 1_000_000;
+    let mut t = Test::new(24 * 60, true, |b, _| {
+        b.subtitles = vec![pgs(
+            "eng",
+            vec![
+                cue(s / 2, Some(30 * s), 200, false),
+                cue(11 * s, Some(40 * s), 400, false),
+            ],
+        )];
+    });
+    with_subs(&mut t, SubtitleMode::On);
+    t.started("seek.mkv");
+    assert!(wait_shown(&t.display, Some(200)), "the first cue");
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(shown_width(&t.display), Some(200), "paused: it stays");
+    t.p.play();
+    // a seek past the first cue's start: the list is emptied, that cue is not read again
+    t.p.seek(10.0, false);
+    assert!(wait_shown(&t.display, None), "cleared by the seek");
+    assert!(
+        wait_shown(&t.display, Some(400)),
+        "the next cue after the target"
+    );
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+    assert_eq!(shown_width(&t.display), None, "stop takes the plane off");
+    let changes = plane_changes(&t.fake);
+    assert_eq!(changes.last().map(|c| c.1), Some(0), "{changes:?}");
+}
+
+#[test]
+fn the_subtitle_key_steps_through_off_forced_and_each_track() {
+    let s = 1_000_000;
+    let mut t = Test::new(24 * 60, true, |b, _| {
+        // a cue a second on each track
+        let every = |width, forced| {
+            (1..55)
+                .map(|k| cue(k * s, Some(k * s + s * 9 / 10), width, forced))
+                .collect()
+        };
+        b.subtitles = vec![pgs("eng", every(200, false)), pgs("ger", every(300, true))];
+    });
+    with_subs(&mut t, SubtitleMode::Off);
+    t.started("keys.mkv");
+    assert_eq!(t.p.status().subtitles, "Off");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(shown_width(&t.display), None, "off: nothing read");
+    // forced only: the English PGS's forced pictures (it has none); then each track, whose
+    // cues show from the demuxer's read position on (a few seconds ahead), then off
+    let steps = [
+        ("Forced only: #2 eng PGS", None),
+        ("#2 eng PGS", Some(200)),
+        ("#3 ger PGS", Some(300)),
+        ("Off", None),
+    ];
+    for (label, shown) in steps {
+        t.p.cycle_subtitles();
+        assert!(wait_for(&t.p, |s| s.subtitles == label), "{label}");
+        assert!(wait_shown(&t.display, shown), "{label}");
+    }
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+}

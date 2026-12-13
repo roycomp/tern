@@ -287,6 +287,13 @@ pub trait DumbBuffer: Send {
     fn pixels(&mut self) -> &mut [u8];
 }
 
+/// Makes dumb buffers on a device from any thread, apart from the [`Device`] (whose owner
+/// holds a lock the presenter waits on): the subtitles' buffers.
+pub trait DumbMaker: Send + Sync {
+    /// As [`Device::create_dumb`].
+    fn create_dumb(&self, width: u32, height: u32) -> io::Result<Box<dyn DumbBuffer>>;
+}
+
 /// What a vblank or flip event says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrmEvent {
@@ -400,6 +407,8 @@ pub trait Device: Send {
     fn buffer_key(&mut self, fd: RawFd) -> io::Result<u64>;
     /// A CPU-drawable ARGB8888 buffer with a framebuffer.
     fn create_dumb(&mut self, width: u32, height: u32) -> io::Result<Box<dyn DumbBuffer>>;
+    /// A [`DumbMaker`] on the same device (the same open file).
+    fn dumb_maker(&self) -> Box<dyn DumbMaker>;
     /// Asks for an event, carrying `tag`, at the next vblank of `crtc`.
     fn queue_vblank(&mut self, crtc: u32, tag: u64) -> io::Result<()>;
     /// Reads the events that are there, without waiting.

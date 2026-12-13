@@ -77,6 +77,10 @@ struct SwsContext {
     _o: [u8; 0],
 }
 #[repr(C)]
+struct AVSubtitle {
+    _o: [u8; 0],
+}
+#[repr(C)]
 struct DeintGraph {
     _o: [u8; 0],
 }
@@ -136,6 +140,8 @@ pub struct Consts {
     pub log_info: c_int,
     pub log_verbose: c_int,
     pub log_debug: c_int,
+    pub media_subtitle: c_int,
+    pub disposition_forced: c_int,
 }
 
 /// csrc/ffshim.c `struct tern_ff_stream`.
@@ -182,6 +188,54 @@ struct RawMastering {
     max_lum: [c_int; 2],
     has_primaries: c_int,
     has_luminance: c_int,
+}
+
+/// csrc/ffshim.c `struct tern_ff_sub`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SubInfo {
+    pub pts: i64,
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub num_rects: c_int,
+    pub width: c_int,
+    pub height: c_int,
+    pad: c_int,
+}
+
+/// csrc/ffshim.c `struct tern_ff_sub_rect`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct RawSubRect {
+    data: *const u8,
+    palette: *const u32,
+    ass: *const c_char,
+    kind: c_int,
+    x: c_int,
+    y: c_int,
+    w: c_int,
+    h: c_int,
+    linesize: c_int,
+    nb_colors: c_int,
+    flags: c_int,
+}
+
+impl Default for RawSubRect {
+    fn default() -> Self {
+        RawSubRect {
+            data: ptr::null(),
+            palette: ptr::null(),
+            ass: ptr::null(),
+            kind: 0,
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+            linesize: 0,
+            nb_colors: 0,
+            flags: 0,
+        }
+    }
 }
 
 /// csrc/ffshim.c `struct tern_ff_packet`.
@@ -419,6 +473,17 @@ unsafe extern "C" {
         cap: c_int,
     ) -> c_int;
     fn tern_ff_swr_free(s: *mut *mut SwrContext);
+    fn tern_ff_sub_alloc() -> *mut AVSubtitle;
+    fn tern_ff_sub_free(sub: *mut *mut AVSubtitle);
+    fn tern_ff_sub_decode(
+        ctx: *mut AVCodecContext,
+        sub: *mut AVSubtitle,
+        pkt: *const AVPacket,
+        got: *mut c_int,
+        o: *mut SubInfo,
+    ) -> c_int;
+    fn tern_ff_sub_rect(sub: *const AVSubtitle, i: c_int, o: *mut RawSubRect) -> c_int;
+    fn tern_ff_sub_header(ctx: *const AVCodecContext, size: *mut c_int) -> *const u8;
     fn av_get_sample_fmt_name(fmt: c_int) -> *const c_char;
 
     // FFmpeg's API
@@ -604,6 +669,8 @@ pub fn init(log_level: &str) -> Result<Consts, String> {
                 std::mem::size_of::<AudioInfo>(),
                 std::mem::size_of::<RawPlanes>(),
                 std::mem::size_of::<PixInfo>(),
+                std::mem::size_of::<SubInfo>(),
+                std::mem::size_of::<RawSubRect>(),
             ];
             for (i, &w) in want.iter().enumerate() {
                 // SAFETY: a pure function of its argument.
@@ -1017,6 +1084,140 @@ impl Drop for Packet {
     fn drop(&mut self) {
         // SAFETY: allocated by av_packet_alloc; frees it and its data reference once.
         unsafe { av_packet_free(&mut self.ptr) };
+    }
+}
+
+/// One rectangle of a decoded subtitle, borrowed from it.
+pub enum SubRect<'a> {
+    /// 8-bit indices (`linesize` bytes a row) into a palette of straight-alpha ARGB.
+    Bitmap {
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        indices: &'a [u8],
+        linesize: usize,
+        palette: &'a [u32],
+        forced: bool,
+    },
+    /// An ASS event (a Dialogue line without its timing).
+    Ass(String),
+}
+
+/// A subtitle decoder and the subtitle it last decoded.
+pub struct SubDecoder {
+    dec: Decoder,
+    sub: *mut AVSubtitle,
+    info: SubInfo,
+}
+
+// SAFETY: the context and the AVSubtitle belong to this value alone; FFmpeg keeps no
+// thread-local state for them.
+unsafe impl Send for SubDecoder {}
+
+impl SubDecoder {
+    /// Opens the stream's decoder with its time base as `pkt_timebase` (so a subtitle's pts
+    /// is in microseconds and a missing end comes from the packet's duration, decode.c).
+    pub fn open(par: &Params) -> Result<SubDecoder, FfError> {
+        let (dec, _) = Decoder::open_audio(par, &[])?;
+        // SAFETY: allocates an empty AVSubtitle (null on failure).
+        let sub = unsafe { tern_ff_sub_alloc() };
+        if sub.is_null() {
+            return Err(err("av_mallocz", -12));
+        }
+        Ok(SubDecoder {
+            dec,
+            sub,
+            info: SubInfo::default(),
+        })
+    }
+
+    /// Decodes a packet; `Some` with what it completed (its rectangles: [`SubDecoder::rects`]).
+    pub fn decode(&mut self, pkt: &Packet) -> Result<Option<SubInfo>, FfError> {
+        let mut got: c_int = 0;
+        // SAFETY: the context is open, `sub` is ours (its old content is freed by the shim
+        // first), the packet is valid; the shim writes `info` only.
+        let r = unsafe {
+            tern_ff_sub_decode(self.dec.ctx, self.sub, pkt.ptr, &mut got, &mut self.info)
+        };
+        check("avcodec_decode_subtitle2", r)?;
+        Ok((got != 0).then_some(self.info))
+    }
+
+    /// The last decoded subtitle's rectangles, borrowed until the next decode.
+    pub fn rects(&self) -> Vec<SubRect<'_>> {
+        let mut out = Vec::new();
+        for i in 0..self.info.num_rects.clamp(0, 64) {
+            let mut r = RawSubRect::default();
+            // SAFETY: `sub` holds the last decoded subtitle; the shim checks `i` and writes
+            // `r` only.
+            if unsafe { tern_ff_sub_rect(self.sub, i, &mut r) } != 0 {
+                continue;
+            }
+            match r.kind {
+                1 if !r.data.is_null() && r.w > 0 && r.h > 0 && r.linesize >= r.w => {
+                    let (rows, ls) = (r.h as usize, r.linesize as usize);
+                    // the last row needs only its `w` bytes (no decoder has to pad it)
+                    let len = (rows - 1) * ls + r.w as usize;
+                    // SAFETY: FFmpeg's bitmap holds `h` rows `linesize` bytes apart, the last
+                    // at least `w` long, alive while `sub` holds it (until the next decode,
+                    // which needs `&mut self`).
+                    let indices = unsafe { std::slice::from_raw_parts(r.data, len) };
+                    let colours = if r.palette.is_null() {
+                        0
+                    } else {
+                        r.nb_colors.clamp(0, 256) as usize
+                    };
+                    // SAFETY: `data[1]` is the palette, `nb_colors` (at most 256) 32-bit
+                    // entries in an AVPALETTE_SIZE (1024-byte) allocation from av_malloc,
+                    // aligned for u32, alive as the bitmap.
+                    let palette: &[u32] = if colours == 0 {
+                        &[]
+                    } else {
+                        unsafe { std::slice::from_raw_parts(r.palette, colours) }
+                    };
+                    out.push(SubRect::Bitmap {
+                        x: r.x,
+                        y: r.y,
+                        w: r.w as u32,
+                        h: r.h as u32,
+                        indices,
+                        linesize: ls,
+                        palette,
+                        forced: r.flags & 1 != 0,
+                    });
+                }
+                3 if !r.ass.is_null() => out.push(SubRect::Ass(cstr_or(r.ass, ""))),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The ASS header of a text stream; empty for bitmaps.
+    pub fn header(&self) -> String {
+        let mut size: c_int = 0;
+        // SAFETY: reads the open context's header pointer and size.
+        let p = unsafe { tern_ff_sub_header(self.dec.ctx, &mut size) };
+        if p.is_null() || size <= 0 {
+            return String::new();
+        }
+        // SAFETY: the decoder's header is `size` bytes, alive with the context; copied now.
+        let bytes = unsafe { std::slice::from_raw_parts(p, size.min(1 << 20) as usize) };
+        String::from_utf8_lossy(bytes)
+            .trim_end_matches('\0')
+            .to_string()
+    }
+
+    pub fn flush(&mut self) {
+        self.dec.flush();
+    }
+}
+
+impl Drop for SubDecoder {
+    fn drop(&mut self) {
+        // SAFETY: allocated by the shim; frees its rectangles and itself once.
+        unsafe { tern_ff_sub_free(&mut self.sub) };
     }
 }
 

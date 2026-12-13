@@ -234,6 +234,8 @@ mod tests {
                 note: String::new(),
                 downmix: String::new(),
             }),
+            subtitles: String::new(),
+            audio_tracks: 1,
             counters: Counters {
                 shown: 89000,
                 dropped: 1,

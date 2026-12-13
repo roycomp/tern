@@ -15,6 +15,7 @@ pub mod fflog;
 mod player;
 mod queue;
 pub mod soft;
+pub mod subs;
 
 #[cfg(tern_hw)]
 mod alsa;

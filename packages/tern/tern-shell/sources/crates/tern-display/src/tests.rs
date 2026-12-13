@@ -15,8 +15,10 @@ use tern_core::status::Dynamic;
 
 use crate::device::*;
 use crate::display::*;
-use crate::fake::{CONNECTOR, CRTC, FakeDevice, FakeState, OVERLAY, PRIMARY, prop};
+use crate::fake::{CONNECTOR, CRTC, FakeDevice, FakeState, OVERLAY, OVERLAY2, PRIMARY, prop};
 use crate::formats;
+use tern_core::mode::Rect;
+use tern_core::subtitle::{Canvas, SubImage};
 
 fn cea(w: u16, h: u16, clock: u32, htotal: u16, vtotal: u16) -> ModeTiming {
     ModeTiming {
@@ -435,7 +437,8 @@ fn the_ui_goes_up_alone_when_idle_and_with_the_frame_when_driven() {
         assert!(value(c, OVERLAY, ob + prop::FB_ID).unwrap() > 0);
         assert_eq!(value(c, OVERLAY, ob + prop::CRTC_W), Some(3840));
         assert_eq!(value(c, OVERLAY, ob + prop::BLEND), Some(1)); // Pre-multiplied
-        assert_eq!(value(c, OVERLAY, ob + prop::ZPOS), Some(1));
+        // video 0, subtitles 1, the UI on top
+        assert_eq!(value(c, OVERLAY, ob + prop::ZPOS), Some(2));
         assert_eq!(value(c, OVERLAY, ob + prop::ALPHA), Some(0xffff));
     }
     // a second and third buffer can be drawn while the first is on screen
@@ -1288,4 +1291,299 @@ fn the_ui_plane_fits_each_ui_mode() {
         assert_eq!(made(&s, OVERLAY, ob + prop::SRC_H), Some(1080 << 16));
     }
     assert!(taken(&s) > 0);
+}
+
+fn sub_image(canvas: Canvas, rect: Rect) -> SubImage {
+    SubImage {
+        canvas,
+        rect,
+        pixels: vec![0xffff_ffff; (rect.w * rect.h) as usize],
+    }
+}
+
+fn sdr_1080p24() -> OutputRequest {
+    OutputRequest {
+        mode: cea(1920, 1080, 74176, 2750, 1125),
+        dynamic: Dynamic::Sdr,
+        hdr: None,
+        max_bpc: 8,
+        colorspace: "Default".into(),
+    }
+}
+
+#[test]
+fn subtitles_ride_on_the_frames_commit_between_video_and_ui() {
+    let (d, s) = open();
+    assert!(d.has_subtitle_plane());
+    let released = Arc::new(AtomicUsize::new(0));
+    // a 1080p PGS line over 1080p video on the 2160p mode: scaled by two
+    let req = OutputRequest {
+        mode: modes()[1].clone(),
+        ..sdr_1080p24()
+    };
+    d.set_output(&req, Some(frame_sized(1, &released, false, 1920, 1080)))
+        .unwrap();
+    d.set_driven(true);
+    d.wait_event(Duration::from_millis(100)).unwrap();
+    let line = Rect {
+        x: 400,
+        y: 900,
+        w: 1120,
+        h: 100,
+    };
+    let a = d
+        .subtitle_buffer(&sub_image(Canvas::Track { w: 1920, h: 1080 }, line))
+        .unwrap()
+        .unwrap();
+    assert_eq!((a.width(), a.height()), (1120, 100));
+    let weak = Arc::downgrade(&a);
+    let commits = st(&s).commits.len();
+    d.show_subtitle(Some(a)).unwrap();
+    assert_eq!(st(&s).commits.len(), commits, "driven: waits for the frame");
+    assert!(
+        d.present(frame_sized(2, &released, false, 1920, 1080))
+            .unwrap()
+            .is_none()
+    );
+    {
+        let state = st(&s);
+        let (c, flags) = state.commits.last().unwrap();
+        assert_eq!(*flags, ATOMIC_NONBLOCK | PAGE_FLIP_EVENT);
+        let o = prop::OVERLAY2_BASE;
+        assert!(value(c, PRIMARY, prop::PRIMARY_BASE + prop::FB_ID).unwrap() > 0);
+        assert!(value(c, OVERLAY2, o + prop::FB_ID).unwrap() > 0);
+        assert_eq!(value(c, OVERLAY2, o + prop::SRC_W), Some(1120 << 16));
+        assert_eq!(value(c, OVERLAY2, o + prop::SRC_H), Some(100 << 16));
+        assert_eq!(value(c, OVERLAY2, o + prop::CRTC_X), Some(800));
+        assert_eq!(value(c, OVERLAY2, o + prop::CRTC_Y), Some(1800));
+        assert_eq!(value(c, OVERLAY2, o + prop::CRTC_W), Some(2240));
+        assert_eq!(value(c, OVERLAY2, o + prop::CRTC_H), Some(200));
+        assert_eq!(value(c, OVERLAY2, o + prop::ZPOS), Some(1));
+        assert_eq!(value(c, OVERLAY2, o + prop::BLEND), Some(1));
+        assert_eq!(value(c, OVERLAY2, o + prop::ALPHA), Some(0xffff));
+    }
+    d.wait_event(Duration::from_millis(100)).unwrap().unwrap();
+    assert!(weak.upgrade().is_some(), "on screen: held");
+    // the next cue replaces it; the old buffer goes only after that flip
+    let b = d
+        .subtitle_buffer(&sub_image(Canvas::Track { w: 1920, h: 1080 }, line))
+        .unwrap();
+    d.show_subtitle(b).unwrap();
+    d.idle_refresh().unwrap();
+    assert!(weak.upgrade().is_some(), "replaced, not flipped yet");
+    d.wait_event(Duration::from_millis(100)).unwrap().unwrap();
+    assert!(weak.upgrade().is_none(), "gone after the flip");
+    // hidden with the next commit: FB_ID 0, CRTC_ID 0
+    d.show_subtitle(None).unwrap();
+    d.idle_refresh().unwrap();
+    {
+        let state = st(&s);
+        let (c, _) = state.commits.last().unwrap();
+        let o = prop::OVERLAY2_BASE;
+        assert_eq!(value(c, OVERLAY2, o + prop::FB_ID), Some(0));
+        assert_eq!(value(c, OVERLAY2, o + prop::CRTC_ID), Some(0));
+    }
+    d.wait_event(Duration::from_millis(100)).unwrap().unwrap();
+    assert!(d.subtitle_shown().is_none());
+}
+
+#[test]
+fn subtitles_follow_a_modeset_and_go_with_the_video() {
+    let (d, s) = open();
+    let released = Arc::new(AtomicUsize::new(0));
+    // a cropped 1920x800 encode with a 1920x1080 canvas, on a 1080p mode
+    d.set_output(
+        &sdr_1080p24(),
+        Some(frame_sized(1, &released, false, 1920, 800)),
+    )
+    .unwrap();
+    let line = Rect {
+        x: 400,
+        y: 960,
+        w: 1120,
+        h: 80,
+    };
+    let sub = d
+        .subtitle_buffer(&sub_image(Canvas::Track { w: 1920, h: 1080 }, line))
+        .unwrap();
+    // not driven: a commit of its own, blocking
+    d.show_subtitle(sub).unwrap();
+    {
+        let state = st(&s);
+        let (c, flags) = state.commits.last().unwrap();
+        assert_eq!(*flags, 0);
+        let o = prop::OVERLAY2_BASE;
+        // the canvas fills the 16:9 screen: the line stays below the picture
+        assert_eq!(value(c, OVERLAY2, o + prop::CRTC_Y), Some(960));
+        assert_eq!(value(c, OVERLAY2, o + prop::CRTC_H), Some(80));
+    }
+    // a modeset to 2160p places it again in the same commit
+    let req = OutputRequest {
+        mode: modes()[1].clone(),
+        ..sdr_1080p24()
+    };
+    d.set_output(&req, Some(frame_sized(2, &released, false, 1920, 800)))
+        .unwrap();
+    {
+        let state = st(&s);
+        let (c, _) = state.commits.last().unwrap();
+        let o = prop::OVERLAY2_BASE;
+        assert!(value(c, CRTC, prop::MODE_ID).is_some());
+        assert_eq!(value(c, OVERLAY2, o + prop::CRTC_Y), Some(1920));
+        assert_eq!(value(c, OVERLAY2, o + prop::CRTC_W), Some(2240));
+    }
+    assert!(d.subtitle_shown().is_some());
+    // the file ends: back to the UI mode with the subtitle plane off
+    d.restore_ui().unwrap();
+    assert!(d.subtitle_shown().is_none());
+    let state = st(&s);
+    let (c, _) = state.commits.last().unwrap();
+    assert_eq!(
+        value(c, OVERLAY2, prop::OVERLAY2_BASE + prop::FB_ID),
+        Some(0)
+    );
+}
+
+#[test]
+fn without_a_third_plane_subtitles_are_off_and_the_fake_checks_planes() {
+    let (mut dev, s) = FakeDevice::pi5(modes(), 0, None);
+    dev.remove_plane(OVERLAY2);
+    let d = Display::with_device(Box::new(dev), config()).unwrap();
+    assert!(!d.has_subtitle_plane());
+    let img = sub_image(
+        Canvas::Screen,
+        Rect {
+            x: 0,
+            y: 0,
+            w: 4,
+            h: 2,
+        },
+    );
+    assert!(d.subtitle_buffer(&img).unwrap().is_none());
+    d.show_subtitle(None).unwrap();
+    // the UI keeps zpos 1 with no subtitle plane under it
+    d.submit_ui(d.ui_surface().unwrap()).unwrap();
+    let ob = prop::OVERLAY_BASE;
+    assert_eq!(st(&s).last_value(OVERLAY, ob + prop::ZPOS), Some(1));
+    // the kernel's limits, as the fake models them
+    let (mut dev, _s) = FakeDevice::pi5(modes(), 0, None);
+    let buf = dev.create_dumb(4, 2).unwrap();
+    let o = prop::OVERLAY2_BASE;
+    let plane = |src_w: u64, crtc_w: u64, z: u64| {
+        vec![
+            (OVERLAY2, o + prop::FB_ID, u64::from(buf.fb_id())),
+            (OVERLAY2, o + prop::SRC_W, src_w << 16),
+            (OVERLAY2, o + prop::SRC_H, 2 << 16),
+            (OVERLAY2, o + prop::CRTC_W, crtc_w),
+            (OVERLAY2, o + prop::CRTC_H, 2),
+            (OVERLAY2, o + prop::ZPOS, z),
+        ]
+    };
+    assert!(dev.commit(&plane(4, 400, 1), 0, 0).is_ok(), "any upscale");
+    let err = |r: std::io::Result<()>| r.unwrap_err().raw_os_error();
+    assert_eq!(err(dev.commit(&plane(5, 4, 1), 0, 0)), Some(libc::ENOSPC));
+    assert_eq!(err(dev.commit(&plane(4, 0, 1), 0, 0)), Some(libc::EINVAL));
+    assert_eq!(err(dev.commit(&plane(4, 4, 18), 0, 0)), Some(libc::EINVAL));
+}
+
+#[test]
+fn a_refused_subtitle_picture_never_costs_a_frame() {
+    let (d, s) = open();
+    let released = Arc::new(AtomicUsize::new(0));
+    d.set_output(
+        &sdr_1080p24(),
+        Some(frame_sized(1, &released, false, 1920, 1080)),
+    )
+    .unwrap();
+    d.set_driven(true);
+    d.wait_event(Duration::from_millis(100)).unwrap();
+    let line = Rect {
+        x: 400,
+        y: 900,
+        w: 1120,
+        h: 100,
+    };
+    let canvas = Canvas::Track { w: 1920, h: 1080 };
+    // the kernel takes no picture on the subtitle plane (a scaler memory it lacks)
+    st(&s).refuse_plane = Some((OVERLAY2, libc::ENOMEM));
+    let o = prop::OVERLAY2_BASE;
+    for n in 2..5 {
+        let sub = d.subtitle_buffer(&sub_image(canvas, line)).unwrap();
+        d.show_subtitle(sub).unwrap();
+        assert!(
+            d.present(frame_sized(n, &released, false, 1920, 1080))
+                .unwrap()
+                .is_none(),
+            "the frame went up"
+        );
+        {
+            let state = st(&s);
+            let (c, flags) = state.commits.last().unwrap();
+            assert_eq!(*flags, ATOMIC_NONBLOCK | PAGE_FLIP_EVENT, "not refused");
+            assert!(value(c, PRIMARY, prop::PRIMARY_BASE + prop::FB_ID).unwrap() > 0);
+            assert_eq!(value(c, OVERLAY2, o + prop::FB_ID), Some(0));
+        }
+        assert!(d.subtitle_shown().is_none());
+        d.wait_event(Duration::from_millis(100)).unwrap().unwrap();
+    }
+    // paused (not driven): the commit of its own falls back the same way
+    d.set_driven(false);
+    let sub = d.subtitle_buffer(&sub_image(canvas, line)).unwrap();
+    d.show_subtitle(sub).unwrap();
+    assert!(d.subtitle_shown().is_none());
+    // taken again: shown
+    st(&s).refuse_plane = None;
+    d.set_driven(true);
+    let sub = d.subtitle_buffer(&sub_image(canvas, line)).unwrap();
+    d.show_subtitle(sub).unwrap();
+    assert!(
+        d.present(frame_sized(9, &released, false, 1920, 1080))
+            .unwrap()
+            .is_none()
+    );
+    {
+        let state = st(&s);
+        let (c, _) = state.commits.last().unwrap();
+        assert!(value(c, OVERLAY2, o + prop::FB_ID).unwrap() > 0);
+    }
+    d.wait_event(Duration::from_millis(100)).unwrap().unwrap();
+    assert!(d.subtitle_shown().is_some());
+    // a modeset the picture would fail goes through without it
+    st(&s).refuse_plane = Some((OVERLAY2, libc::ENOMEM));
+    let req = OutputRequest {
+        mode: modes()[1].clone(),
+        ..sdr_1080p24()
+    };
+    d.set_output(&req, Some(frame_sized(10, &released, false, 1920, 1080)))
+        .unwrap();
+    assert!(d.subtitle_shown().is_none());
+    let state = st(&s);
+    let (c, _) = state.commits.last().unwrap();
+    assert!(value(c, CRTC, prop::MODE_ID).is_some());
+    assert_eq!(value(c, OVERLAY2, o + prop::FB_ID), Some(0));
+}
+
+#[test]
+fn the_fake_refuses_what_vc4_cannot_shrink() {
+    let (mut dev, state) = FakeDevice::pi5(modes(), 0, None);
+    let fb = 9_999u32;
+    state.lock().unwrap().dumb_sizes.insert(fb, (1024, 64));
+    let o = prop::OVERLAY2_BASE;
+    let plane = |src_w: u64, crtc_w: u64| {
+        vec![
+            (OVERLAY2, o + prop::FB_ID, u64::from(fb)),
+            (OVERLAY2, o + prop::SRC_W, src_w << 16),
+            (OVERLAY2, o + prop::SRC_H, 64 << 16),
+            (OVERLAY2, o + prop::CRTC_W, crtc_w),
+            (OVERLAY2, o + prop::CRTC_H, 64),
+        ]
+    };
+    // 1024 onto 33: 31 times smaller, taken; onto 32: 32 times, refused (EINVAL)
+    assert!(dev.commit(&plane(1024, 33), ATOMIC_TEST_ONLY, 0).is_ok());
+    let refused = dev
+        .commit(&plane(1024, 32), ATOMIC_TEST_ONLY, 0)
+        .unwrap_err();
+    assert_eq!(refused.raw_os_error(), Some(libc::EINVAL));
+    // up by any factor
+    assert!(dev.commit(&plane(16, 1920), ATOMIC_TEST_ONLY, 0).is_ok());
 }
