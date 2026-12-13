@@ -8,6 +8,11 @@
 //! tests take every core value from one table per type, which makes both their list and a
 //! wildcard-free match of it: a value the core adds stops the tests' build until it has a
 //! row, and the row's values are then converted and checked.
+//!
+//! Clippy holds it: no catch-all arm over any enum in this module, the core's or the API's
+//! (`wildcard_enum_match_arm`, forbidden here, so no `allow` below can undo it;
+//! core/tern-core/tests/layering.rs fails the tests without this line).
+#![forbid(clippy::wildcard_enum_match_arm)]
 
 use std::path::{Path, PathBuf};
 

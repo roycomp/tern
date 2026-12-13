@@ -28,6 +28,20 @@
 //! through a renamed dependency), and a feature of tern-api's own that includes it (`default`
 //! among them), so no fake is compiled into the program.
 //!
+//! A front end (the text UI, every crate under `ui/`) and the host's converter
+//! (`core/tern-host/src/api.rs`) match enums without a catch-all arm, so a variant the API
+//! (or, in the converter, the core) adds stops their build: clippy's `wildcard_enum_match_arm`
+//! holds it, and this test fails a front end whose manifest doesn't forbid the lint
+//! (`[lints.clippy] wildcard_enum_match_arm = "forbid"`, its own or the workspace's through
+//! `lints.workspace = true`), and the converter without
+//! `#![forbid(clippy::wildcard_enum_match_arm)]` ([`wildcards`]): forbidden, not denied, as
+//! an `allow` in the sources would silently undo a `deny`. The text UI's
+//! `tests/wildcards.rs` runs clippy on a planted wildcard to show the lint failing it, and on
+//! an `allow` of it to show the `forbid` refusing that. What
+//! the lint doesn't see: a wildcard inside a pattern (`Request::Playback(_)` beside
+//! `Request::Browse(BrowseRequest::List { .. })` covers every playback request), `if let`,
+//! `let … else` and `matches!`, which are catch-alls by nature; the reviewer's to catch.
+//!
 //! Every kind of dependency counts: `[dependencies]`, `[dev-dependencies]`,
 //! `[build-dependencies]` (and the `_` spellings), under `[target.'…']` too, in every form TOML
 //! allows: `[dependencies.<name>]` tables, dotted keys, inline tables at any level
@@ -76,6 +90,14 @@ const HOST: &str = "tern-host";
 const BINARY_RULE: &str = "the binary depends on tern-host, tern-api and the front ends only";
 /// What `tern-api` may depend on, said when it depends on more.
 const API_RULE: &str = "tern-api depends on no Tern crate";
+/// Clippy's lint against a catch-all arm over an enum.
+const WILDCARDS: &str = "wildcard_enum_match_arm";
+/// Why a front end and the converter deny it, said when one doesn't.
+const WILDCARD_RULE: &str = "a front end matches the API's enums with no catch-all arm, so a \
+                             new variant stops its build (forbidden, so no `allow` undoes it)";
+/// The host's converter, relative to `sources/`.
+const CONVERTER: &str = "core/tern-host/src/api.rs";
+
 /// tern-api's feature that compiles its fakes.
 const FAKE: &str = "fake";
 /// Where it may be enabled, said when it is enabled elsewhere.
@@ -160,6 +182,11 @@ struct Manifest {
     files: Vec<(String, String)>,
     /// Its `[features]`: (name, what each enables).
     features: Vec<(String, Vec<String>)>,
+    /// The level it gives clippy's `wildcard_enum_match_arm` (`[lints.clippy]`), and for the
+    /// root the workspace's (`[workspace.lints.clippy]`).
+    wildcards: Option<String>,
+    /// `lints.workspace = true`: it takes the workspace's lints.
+    lints_workspace: bool,
     /// Statements it can't read: an escape in a key, a name or a path; a dependency table that
     /// is no table.
     unread: Vec<String>,
@@ -395,6 +422,23 @@ fn read_manifest(text: &str) -> Manifest {
         {
             m.features.push((feature.clone(), strings(v.trim())));
         }
+        let lint = |k: &[String]| match k {
+            [l, c, w] | [l, c, w, _] => l == "lints" && c == "clippy" && w == WILDCARDS,
+            _ => false,
+        };
+        let level = match key.as_slice() {
+            [w, rest @ ..] if w == "workspace" && lint(rest) => Some(rest),
+            rest if lint(rest) => Some(rest),
+            _ => None,
+        };
+        if let (Some(rest), Some(v)) = (level, &value)
+            && (rest.len() == 3 || rest[3] == "level")
+        {
+            m.wildcards = Some(unquote(v));
+        }
+        if key == ["lints", "workspace"] {
+            m.lints_workspace = value.as_deref().is_some_and(|v| v.trim() == "true");
+        }
         let Some((kind, at)) = dep_table(&key) else {
             continue;
         };
@@ -605,6 +649,45 @@ fn check(
     problems
 }
 
+/// The front ends whose manifests don't forbid clippy's `wildcard_enum_match_arm`, and the
+/// converter, if its source (`converter`) doesn't: what breaks the wildcard rule.
+fn wildcards(root: &str, crates: &[(String, String)], converter: &str) -> Vec<String> {
+    let root = read_manifest(root);
+    let mut problems = Vec::new();
+    for (dir, text) in crates {
+        let m = read_manifest(text);
+        let Some(name) = m.name.as_deref() else {
+            continue;
+        };
+        if side(dir) != Side::Ui && name != TEXT_UI {
+            continue;
+        }
+        let level = if m.lints_workspace {
+            root.wildcards.as_deref()
+        } else {
+            m.wildcards.as_deref()
+        };
+        if level != Some("forbid") {
+            problems.push(format!(
+                "{dir}: `{name}` doesn't forbid clippy's `{WILDCARDS}` (`[lints.clippy] \
+                 {WILDCARDS} = \"forbid\"`): {WILDCARD_RULE}"
+            ));
+        }
+    }
+    let forbidden = converter
+        .lines()
+        .map(str::trim)
+        .any(|l| l == format!("#![forbid(clippy::{WILDCARDS})]"));
+    if !forbidden {
+        problems.push(format!(
+            "{CONVERTER}: no `#![forbid(clippy::{WILDCARDS})]`: the converter matches the \
+             core's and the API's enums with no catch-all arm, so a new variant on either side \
+             stops its build"
+        ));
+    }
+    problems
+}
+
 /// Every Cargo.toml below `dir` but the workspace's own: (directory relative to `sources`,
 /// text). Hidden directories, `target` and symbolic links are left out, except directly in
 /// `core/` and `ui/`, where cargo's `*` takes every directory as a member: there a hidden or
@@ -663,6 +746,10 @@ fn core_and_ui_stay_apart() {
         eprintln!("crate {dir}: {:?}", side(dir));
     }
     problems.extend(check(&root, &crates, EXCEPTIONS));
+    let converter_path = sources.join(CONVERTER);
+    let converter = fs::read_to_string(&converter_path)
+        .unwrap_or_else(|e| panic!("{}: {e}", converter_path.display()));
+    problems.extend(wildcards(&root, &crates, &converter));
     assert!(
         problems.is_empty(),
         "the workspace breaks ADR-0011's layering (docs/decisions/0011-core-and-ui-apart.md; the \
@@ -1361,4 +1448,115 @@ fn the_fakes_are_for_tests_only() {
             "{api}"
         );
     }
+}
+
+#[test]
+fn front_ends_and_the_converter_deny_wildcard_arms() {
+    let root = |lints: &str| {
+        format!("[workspace]\nmembers = [\"core/*\", \"ui/*\", \"tern-shell\"]\n{lints}")
+    };
+    let converter = "//! The converter.\n#![forbid(clippy::wildcard_enum_match_arm)]\n\nuse x;\n";
+    let krate = |dir: &str, name: &str, lints: &str| {
+        (
+            dir.to_string(),
+            format!("[package]\nname = \"{name}\"\n{lints}"),
+        )
+    };
+    let lints = "[lints.clippy]\nwildcard_enum_match_arm = \"forbid\"";
+    let workspace = |lints: &str| {
+        [
+            krate("core/tern-core", "tern-core", ""),
+            krate("core/tern-host", HOST, ""),
+            krate(BINARY, BINARY, ""),
+            krate("core/tern-text-ui", TEXT_UI, lints),
+            krate("ui/glass", "tern-glass-ui", lints),
+        ]
+    };
+    // forbidden, in each form: nothing to say; the core's other crates need nothing
+    for (root_lints, lints) in [
+        ("", lints.to_string()),
+        (
+            "",
+            "[lints.clippy]\nwildcard_enum_match_arm = { level = \"forbid\", priority = 1 }"
+                .to_string(),
+        ),
+        (
+            "",
+            "[lints]\nclippy.wildcard_enum_match_arm = \"forbid\"".to_string(),
+        ),
+        (
+            "[workspace.lints.clippy]\nwildcard_enum_match_arm = \"forbid\"",
+            "[lints]\nworkspace = true".to_string(),
+        ),
+    ] {
+        assert_eq!(
+            wildcards(&root(root_lints), &workspace(&lints), converter),
+            Vec::<String>::new(),
+            "{root_lints}\n{lints}"
+        );
+    }
+    // not forbidden (a `deny` among them, which an `allow` undoes): each front end said
+    let not = |dir: &str, name: &str| {
+        format!(
+            "{dir}: `{name}` doesn't forbid clippy's `{WILDCARDS}` (`[lints.clippy] \
+             {WILDCARDS} = \"forbid\"`): {WILDCARD_RULE}"
+        )
+    };
+    for (root_lints, lints) in [
+        ("", ""),
+        ("", "[lints.clippy]\nwildcard_enum_match_arm = \"deny\""),
+        (
+            "",
+            "[lints.clippy]\nwildcard_enum_match_arm = { level = \"deny\", priority = 1 }",
+        ),
+        (
+            "[workspace.lints.clippy]\nwildcard_enum_match_arm = \"deny\"",
+            "[lints]\nworkspace = true",
+        ),
+        ("", "[lints.clippy]\nwildcard_enum_match_arm = \"warn\""),
+        (
+            "",
+            "[lints.clippy]\nwildcard_enum_match_arm = { level = \"allow\" }",
+        ),
+        ("", "[lints.clippy]\nother = \"forbid\""),
+        ("", "# wildcard_enum_match_arm = \"forbid\""),
+        (
+            "[workspace.lints.clippy]\nwildcard_enum_match_arm = \"warn\"",
+            "[lints]\nworkspace = true",
+        ),
+        ("", "[lints]\nworkspace = true"),
+    ] {
+        assert_eq!(
+            wildcards(&root(root_lints), &workspace(lints), converter),
+            [
+                not("core/tern-text-ui", TEXT_UI),
+                not("ui/glass", "tern-glass-ui")
+            ],
+            "{root_lints}\n{lints}"
+        );
+    }
+    // the converter: the attribute, not a comment or another level
+    let missing = format!("{CONVERTER}: no `#![forbid(clippy::{WILDCARDS})]`");
+    for source in [
+        "use x;\n",
+        "// #![forbid(clippy::wildcard_enum_match_arm)]\nuse x;\n",
+        "#![deny(clippy::wildcard_enum_match_arm)]\n",
+        "#![warn(clippy::wildcard_enum_match_arm)]\n",
+        "#![allow(clippy::wildcard_enum_match_arm)]\n",
+        "#![forbid(clippy::wildcard_in_or_patterns)]\n",
+    ] {
+        let found = wildcards(&root(""), &workspace(lints), source);
+        assert!(
+            found.len() == 1 && found[0].starts_with(&missing),
+            "{source}: {found:?}"
+        );
+    }
+    assert_eq!(
+        wildcards(
+            &root(""),
+            &workspace(lints),
+            "#![forbid(clippy::wildcard_enum_match_arm)]"
+        ),
+        Vec::<String>::new()
+    );
 }

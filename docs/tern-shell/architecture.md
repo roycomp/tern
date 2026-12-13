@@ -575,7 +575,19 @@ UI needs is made first, as its own commit. Its rules:
   `ChapterStep`). A UI is compiled with the core, baked in at build time, so it matches each
   variant by name, with no catch-all arm: a new variant stops every UI's build until the UI
   handles it or names it as ignored. Adding a variant is an API change, made first and on
-  its own; every UI then names it.
+  its own; every UI then names it. Clippy holds it (since step 10): every front end's
+  manifest forbids `wildcard_enum_match_arm` (`[lints.clippy]`), and so does the host's
+  converter (`#![forbid]` in `tern-host`'s `api`), forbidden so no `allow` in the sources can
+  undo it; the layering test fails either missing or merely denied, and the text UI's
+  `tests/wildcards.rs` runs clippy on a planted wildcard, and on an `allow` of the lint, to
+  show both failing. The lint doesn't see a wildcard inside a pattern
+  (`Request::Playback(_)`), `if let`, `let … else` or `matches!` (which clippy itself
+  suggests for a two-arm `match`): the reviewer's. The text UI has four such, kept because
+  they fail safe (a variant added later is taken as neither a list nor an unlocked or fixed
+  setting): `let Value::List(..) = … else` (`src/settings.rs`, the allowed modes),
+  `s.lock == Lock::Open` twice (`src/settings.rs`, whether a setting can be changed), and
+  `matches!(&s.lock, Lock::Fixed { .. } if …)` (`src/settings/page.rs`); the converter has
+  none outside its tests.
 - Ids are minted by the UI, so a request and its answers can be matched before the core has
   said anything (and over a channel). A listing request carries a `ListId`; its answers
   carry it back, and a UI matches them by id, never by folder. Per id (`tern_api::browse`'s

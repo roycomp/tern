@@ -203,7 +203,9 @@ fn settings_view(app: &App) -> SettingsView {
         settings::Place::Modes | settings::Place::Choice { .. } => {
             "No TV detected yet: nothing to choose from".to_string()
         }
-        _ => "Nothing here".to_string(),
+        settings::Place::Sections
+        | settings::Place::Categories { .. }
+        | settings::Place::View { .. } => "Nothing here".to_string(),
     });
     let hint = match place {
         settings::Place::Sections | settings::Place::Categories { .. } => {
@@ -406,7 +408,7 @@ mod tests {
     fn files(view: View) -> FilesView {
         match view {
             View::Files(f) => f,
-            _ => panic!("not the file list"),
+            View::Playback(_) | View::Settings(_) => panic!("not the file list"),
         }
     }
 

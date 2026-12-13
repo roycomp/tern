@@ -194,7 +194,11 @@ fn setting_row(s: &Setting, snap: &Snapshot) -> Row {
     let style = match &s.kind {
         // the allowed modes open even while Auto governs them, to be seen
         Kind::List { .. } => Style::Normal,
-        _ => style_of(&s.lock),
+        Kind::Switch
+        | Kind::Choice { .. }
+        | Kind::Number { .. }
+        | Kind::Text { .. }
+        | Kind::Info => style_of(&s.lock),
     };
     Row {
         label: page::label(s.key.as_str()),
@@ -435,7 +439,11 @@ fn step(s: &Setting, by: i64, id: SettingsId) -> Option<SettingsRequest> {
             let option = options.get(at)?.clone();
             match s.kind {
                 Kind::Text { .. } => set(id, key, Value::Text(option)),
-                _ => set(id, key, Value::Choice(option)),
+                Kind::Choice { .. }
+                | Kind::Switch
+                | Kind::Number { .. }
+                | Kind::List { .. }
+                | Kind::Info => set(id, key, Value::Choice(option)),
             }
         }
         (Kind::List { .. } | Kind::Info | Kind::Switch | Kind::Number { .. }, _) => None,
@@ -547,7 +555,11 @@ impl Nav {
                     out.request = match setting(&key) {
                         Some(s) if s.lock == Lock::Open => match s.kind {
                             Kind::Text { .. } => set(id, &key, Value::Text(value)),
-                            _ => set(id, &key, Value::Choice(value)),
+                            Kind::Choice { .. }
+                            | Kind::Switch
+                            | Kind::Number { .. }
+                            | Kind::List { .. }
+                            | Kind::Info => set(id, &key, Value::Choice(value)),
                         },
                         Some(_) | None => None,
                     };

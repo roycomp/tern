@@ -13,3 +13,12 @@ tern-api = { path = "../tern-api" }
 [dev-dependencies]
 # its fake core, for the tests, the reference screens and the demo; never in the program
 tern-api = { path = "../tern-api", features = ["fake"] }
+
+# A front end matches the API's enums variant by variant, never with a catch-all arm, so a
+# variant the API adds stops its build until it is handled or named as ignored (tern-api's
+# rules). Clippy's lint holds it, for every match on an enum here (std's too: a wildcard over
+# Option or Ordering names its variants instead), forbidden so no `allow` in the sources can
+# undo it; core/tern-core/tests/layering.rs fails a front end without it, and
+# tests/wildcards.rs shows it failing a planted wildcard and refusing an `allow` of it.
+[lints.clippy]
+wildcard_enum_match_arm = "forbid"

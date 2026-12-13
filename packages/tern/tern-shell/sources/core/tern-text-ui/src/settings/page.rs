@@ -299,7 +299,12 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
             Kind::Choice { options } if key == "video.resolution" && !options.contains(c) => {
                 c.clone()
             }
-            _ => option_label(key, c),
+            Kind::Choice { .. }
+            | Kind::Switch
+            | Kind::Number { .. }
+            | Kind::Text { .. }
+            | Kind::List { .. }
+            | Kind::Info => option_label(key, c),
         },
     }
 }

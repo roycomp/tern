@@ -337,7 +337,9 @@ fn draw_settings(v: &SettingsView, c: &mut Canvas<'_>, l: &Layout) {
             // headings sit at the margin, a group's a little in
             Style::Heading => (l.px(MARGIN), right - l.px(24)),
             Style::Group => (l.px(MARGIN + 16), right - l.px(24)),
-            _ => (left + l.px(24) + indent, right - l.px(24)),
+            Style::Normal | Style::Greyed | Style::Inactive => {
+                (left + l.px(24) + indent, right - l.px(24))
+            }
         };
         let max_value = ((value_right - x) / 2).max(0) as u32;
         let value = font::fit(&row.value, max_value, body);
