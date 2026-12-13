@@ -1134,3 +1134,52 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   and never plays on); a second file opened over a playing one.
 - **Logs:** `docs/logs/2026-12-13-image-2c13119.md`, `docs/logs/2026-12-13-pi-2c13119.md`,
   `docs/logs/2026-12-13-make-image-2c13119.log`.
+
+## 2026-12-13 — Core and UI, step 9: structured status and track lists
+
+- **Status as data (shell-dev):** what the overlay and Deck Status show is typed in
+  `tern-api`, with no sentence. Told as events when it changes: `Media` (the file's
+  streams and chapters, once, before `Started`; the video's colour tags as the file gives
+  them and what the core assumed when it gives none), `Decoding` (hardware or software,
+  conversion, deinterlacing), `Output` (the mode, how it was matched, HDR state and why
+  SDR when HDR content plays as SDR), `Audio` (the track and how it is delivered:
+  passthrough, or decoded with its layout and downmix, and why) and `Subtitles`.
+  `Progress` (state, position, chapter, counters, A/V offset) is asked for and answered at
+  once, with the monotonic time the presenter took the position and whether it is
+  advancing, so a UI can move a seek bar between answers; the text UI asks once a second
+  while its overlay's clock runs and after keys and state events, so the loop wakes no
+  more often than before.
+- **Tracks:** lists with ids stable within the session; requests to select an audio or a
+  subtitle track by id and to set the subtitle mode, beside the cycling keys; the answer
+  is the `Audio` or `Subtitles` event, told once, or a refusal (no such track, not
+  playable). A language is the file's tag with its canonical code beside it. A rate is an
+  exact rational that can't hold a zero denominator.
+- **The text UI words everything** from that data and depends on `tern-api` alone; its
+  fake player is gone, the API's fake core gives status and tracks. The layering
+  exception on `tern-core` is now for its demo only (a dev dependency; the test fails if
+  a normal one returns). The other two exceptions stay.
+- **`tern-media`** reports the typed reasons and paths and takes three new track
+  commands; seek, clock and delivery logic are untouched. Found on the way: the host's
+  player slot would have dropped the new commands through trait defaults; they have none
+  now.
+- **On screen:** the reference screens are unchanged. After a seek, a pause, a resume
+  or a start the text UI asks for the position once more an interval later, so a seek
+  while paused shows the new position. Two messages read differently: a
+  file that fails is described by the failure's kind (the player's own text stays in the
+  journal), and a failed audio output reads "no sound: the audio output failed" with the
+  system error's words where there is one.
+- **Left:** the status strings `--play` reads (`tern-host/src/play.rs`, media-dev's); no
+  separate lag figure for decoders without levers; whether a track is playable is fixed
+  at the open (a sink that changes mid-file leaves a menu stale, and the selection is
+  refused); the presenter publishes the position every 200 ms, so an answer right after
+  a pause or a seek can be that much off; a video-only file that stalls still reports
+  the position as advancing.
+- **Checks:** fmt, clippy for host and target, 608 tests (584 before, none lost), the
+  release build (the stripped binary is 1,906,008 B, was 1,840,472), the package test.
+- **Logs:** `docs/logs/2026-12-13-core-ui-step9.md`,
+  `docs/logs/2026-12-13-review-core-ui-step9.md`.
+- **Commits:** "tern-shell: add structured status and track lists to tern-api",
+  "tern-shell: report the player's status and tracks typed", "tern-shell: carry the
+  player's status and tracks to the text UI, which words them", "docs: image 2c13119 on
+  the Pi", "docs: core and UI, step 9".
+

@@ -130,3 +130,19 @@ test" became milestone 0.
   the main loop no longer wakes at all. It costs no measurable CPU, but a thread that
   waits on its command queue and its events would wake only for work. For `media-dev`,
   with the next change to the player.
+- **A player's position for a moving seek bar (2026-12-13, ADR-0011's step 9):** the
+  presenter publishes the position every 200 ms, so `Progress` right after a pause or a
+  seek can be that much stale (the text UI asks again an interval later); and a
+  video-only file that stalls for lack of data still reads as advancing. Both are fine
+  for an overlay in whole seconds and wrong for a bar drawn at 60 Hz. For `media-dev`
+  before the GPU UI relies on it: publish when the clock changes, and tell a stall.
+- **A track's `playable` is fixed at the open (2026-12-13):** a sink whose capabilities
+  change mid-file leaves a UI's menu stale; the selection is then refused, typed. Sending
+  the track list again at each new sink would close it.
+- **No lag figure for decoders without levers (2026-12-13):** AV1 and VP9 in software can
+  trail the sound; the status has the A/V offset but no separate figure. With the
+  discard-to-key-frame work.
+- **`--play` still reads status strings (2026-12-13):** `tern-host/src/play.rs`
+  (media-dev's) prints the player's own text; it is the core's log, not a UI, but it is
+  the last reader of those strings.
+
