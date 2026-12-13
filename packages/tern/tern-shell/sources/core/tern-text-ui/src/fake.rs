@@ -193,19 +193,21 @@ impl FakePlayer {
             Request::Browse(_) | Request::Settings(_) => return,
         };
         match r {
-            PlaybackRequest::Open { path } => self.open(path),
-            PlaybackRequest::Play => self.play(),
-            PlaybackRequest::Pause => self.pause(),
-            PlaybackRequest::SeekBy { millis } => self.seek(*millis as f64 / 1000.0, true),
-            PlaybackRequest::Chapter(playback::ChapterStep::Next) => {
-                self.chapter(ChapterStep::Next)
-            }
-            PlaybackRequest::Chapter(playback::ChapterStep::Previous) => {
-                self.chapter(ChapterStep::Previous)
-            }
-            PlaybackRequest::Stop => self.stop(),
-            PlaybackRequest::CycleSubtitles => self.cycle_subtitles(),
-            PlaybackRequest::CycleAudio => self.cycle_audio(),
+            PlaybackRequest::Open { path, .. } => self.open(path),
+            PlaybackRequest::Play { .. } => self.play(),
+            PlaybackRequest::Pause { .. } => self.pause(),
+            PlaybackRequest::SeekBy { millis, .. } => self.seek(*millis as f64 / 1000.0, true),
+            PlaybackRequest::Chapter {
+                step: playback::ChapterStep::Next,
+                ..
+            } => self.chapter(ChapterStep::Next),
+            PlaybackRequest::Chapter {
+                step: playback::ChapterStep::Previous,
+                ..
+            } => self.chapter(ChapterStep::Previous),
+            PlaybackRequest::Stop { .. } => self.stop(),
+            PlaybackRequest::CycleSubtitles { .. } => self.cycle_subtitles(),
+            PlaybackRequest::CycleAudio { .. } => self.cycle_audio(),
         }
     }
 }

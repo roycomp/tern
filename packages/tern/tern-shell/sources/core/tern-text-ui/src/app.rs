@@ -33,7 +33,7 @@ use tern_api::browse::{
 };
 use tern_api::display::DisplayEvent;
 use tern_api::input::{InputEvent, Key, KeyState};
-use tern_api::playback::{ChapterStep, PlaybackRequest};
+use tern_api::playback::{ChapterStep, PlaybackRequest, SessionId};
 use tern_api::settings::{SettingsEvent, SettingsId, Snapshot};
 use tern_api::tv::TvEvent;
 use tern_api::{CoreEvent, Request};
@@ -137,6 +137,8 @@ pub struct App {
     /// "failed", even one in the same words, isn't this file's.
     opened_before: u64,
     seen_this_file: bool,
+    /// The session of the file opened last (a new one at each open).
+    session: SessionId,
     /// The state last seen for this file: pausing opens the overlay.
     last_state: PlayerState,
     /// The status the overlay shows, and when it was taken.
@@ -167,6 +169,7 @@ impl App {
             last_seek: None,
             playing: None,
             opened_before: 0,
+            session: SessionId(0),
             seen_this_file: false,
             last_state: PlayerState::Idle,
             sampled: None,
@@ -236,7 +239,12 @@ impl App {
             CoreEvent::Input(InputEvent::Key(k)) => self.handle_key(k.key, k.state, status, now),
             CoreEvent::Tv(TvEvent::Standby) => {
                 if status.state == PlayerState::Playing {
-                    vec![PlaybackRequest::Pause.into()]
+                    vec![
+                        PlaybackRequest::Pause {
+                            session: self.session,
+                        }
+                        .into(),
+                    ]
                 } else {
                     Vec::new()
                 }
@@ -246,6 +254,9 @@ impl App {
                 Vec::new()
             }
             CoreEvent::Display(DisplayEvent::PlayingModeGone) => self.stop_playback(MODE_GONE, now),
+            // the sessions' events: the playback screen still follows the player's status
+            // (step 7's next commit takes them)
+            CoreEvent::Playback(_) => Vec::new(),
             CoreEvent::Settings(SettingsEvent::Changed { settings, .. }) => {
                 self.values = settings;
                 Vec::new()
@@ -304,7 +315,12 @@ impl App {
                 self.levels.pop();
             }
             Key::Stop if pressed && !is_stopped(&status.state) => {
-                return vec![PlaybackRequest::Stop.into()];
+                return vec![
+                    PlaybackRequest::Stop {
+                        session: self.session,
+                    }
+                    .into(),
+                ];
             }
             // the rest do nothing in the list, nor the keys above when held or released
             Key::Select
@@ -477,6 +493,8 @@ impl App {
     // --- playback ---
 
     fn play(&mut self, path: PathBuf, status: &PlayerStatus, now: Duration) -> Vec<Request> {
+        let session = SessionId(self.session.0 + 1);
+        self.session = session;
         self.screen = Screen::Playback;
         self.playing = Some(path.clone());
         self.opened_before = status.opened;
@@ -488,8 +506,8 @@ impl App {
         self.sampled = None;
         // the core gives the player the settings before it opens the file
         vec![
-            PlaybackRequest::Open { path }.into(),
-            PlaybackRequest::Play.into(),
+            PlaybackRequest::Open { session, path }.into(),
+            PlaybackRequest::Play { session }.into(),
         ]
     }
 
@@ -506,9 +524,19 @@ impl App {
         let visible = self.overlay_visible(status, now);
         let mut show = true;
         let commands = match key {
-            Key::Play => vec![PlaybackRequest::Play.into()],
-            Key::Pause => vec![PlaybackRequest::Pause.into()],
-            Key::PlayPause => vec![toggle(self.state_of(status))],
+            Key::Play => vec![
+                PlaybackRequest::Play {
+                    session: self.session,
+                }
+                .into(),
+            ],
+            Key::Pause => vec![
+                PlaybackRequest::Pause {
+                    session: self.session,
+                }
+                .into(),
+            ],
+            Key::PlayPause => vec![toggle(self.state_of(status), self.session)],
             Key::Stop if pressed => return self.leave_playback(),
             Key::FastForward => self.seek(SEEK_SMALL, state, now),
             Key::Rewind => self.seek(-SEEK_SMALL, state, now),
@@ -530,14 +558,14 @@ impl App {
                     match self.overlay_button() {
                         Button::Back60 => self.seek(-SEEK_BIG, state, now),
                         Button::Back10 => self.seek(-SEEK_SMALL, state, now),
-                        Button::PlayPause => vec![toggle(self.state_of(status))],
+                        Button::PlayPause => vec![toggle(self.state_of(status), self.session)],
                         Button::Forward10 => self.seek(SEEK_SMALL, state, now),
                         Button::Forward60 => self.seek(SEEK_BIG, state, now),
                         Button::Stop => return self.leave_playback(),
                     }
                 } else {
                     self.overlay_focus = 2;
-                    vec![toggle(self.state_of(status))]
+                    vec![toggle(self.state_of(status), self.session)]
                 }
             }
             Key::Back | Key::Exit if pressed => {
@@ -551,8 +579,18 @@ impl App {
             }
             // the remote's subtitle key or yellow, its language key or green; the overlay
             // opens to show what was chosen
-            Key::Subtitle | Key::Yellow if pressed => vec![PlaybackRequest::CycleSubtitles.into()],
-            Key::Audio | Key::Green if pressed => vec![PlaybackRequest::CycleAudio.into()],
+            Key::Subtitle | Key::Yellow if pressed => vec![
+                PlaybackRequest::CycleSubtitles {
+                    session: self.session,
+                }
+                .into(),
+            ],
+            Key::Audio | Key::Green if pressed => vec![
+                PlaybackRequest::CycleAudio {
+                    session: self.session,
+                }
+                .into(),
+            ],
             Key::Info | Key::Menu if pressed && visible => {
                 self.overlay_open = false;
                 show = false;
@@ -596,14 +634,26 @@ impl App {
             return Vec::new();
         }
         let millis = (seconds * 1000.0).round() as i64;
-        vec![PlaybackRequest::SeekBy { millis }.into()]
+        vec![
+            PlaybackRequest::SeekBy {
+                session: self.session,
+                millis,
+            }
+            .into(),
+        ]
     }
 
     fn chapter(&mut self, step: ChapterStep, state: KeyState, now: Duration) -> Vec<Request> {
         if !self.seek_allowed(state, now) {
             return Vec::new();
         }
-        vec![PlaybackRequest::Chapter(step).into()]
+        vec![
+            PlaybackRequest::Chapter {
+                session: self.session,
+                step,
+            }
+            .into(),
+        ]
     }
 
     /// A held key seeks at most every [`SEEK_REPEAT_INTERVAL`].
@@ -622,7 +672,12 @@ impl App {
     fn leave_playback(&mut self) -> Vec<Request> {
         self.screen = Screen::Files;
         self.overlay_open = false;
-        vec![PlaybackRequest::Stop.into()]
+        vec![
+            PlaybackRequest::Stop {
+                session: self.session,
+            }
+            .into(),
+        ]
     }
 
     /// Playback has to stop for a reason of the box's (the TV no longer takes the file's
@@ -758,11 +813,11 @@ impl App {
     }
 }
 
-fn toggle(state: &PlayerState) -> Request {
+fn toggle(state: &PlayerState, session: SessionId) -> Request {
     if *state == PlayerState::Playing {
-        PlaybackRequest::Pause.into()
+        PlaybackRequest::Pause { session }.into()
     } else {
-        PlaybackRequest::Play.into()
+        PlaybackRequest::Play { session }.into()
     }
 }
 
@@ -815,31 +870,41 @@ mod tests {
             .collect()
     }
 
+    /// The session of the first file a test plays (the model counts from 1).
+    const S1: SessionId = SessionId(1);
+
     fn open(path: &str) -> Request {
         PlaybackRequest::Open {
+            session: S1,
             path: PathBuf::from(path),
         }
         .into()
     }
 
     fn play() -> Request {
-        PlaybackRequest::Play.into()
+        PlaybackRequest::Play { session: S1 }.into()
     }
 
     fn pause() -> Request {
-        PlaybackRequest::Pause.into()
+        PlaybackRequest::Pause { session: S1 }.into()
     }
 
     fn stop() -> Request {
-        PlaybackRequest::Stop.into()
+        PlaybackRequest::Stop { session: S1 }.into()
     }
 
     fn seek(millis: i64) -> Vec<Request> {
-        vec![PlaybackRequest::SeekBy { millis }.into()]
+        vec![
+            PlaybackRequest::SeekBy {
+                session: S1,
+                millis,
+            }
+            .into(),
+        ]
     }
 
     fn chapter(step: ChapterStep) -> Vec<Request> {
-        vec![PlaybackRequest::Chapter(step).into()]
+        vec![PlaybackRequest::Chapter { session: S1, step }.into()]
     }
 
     /// A UI, the fake core and a fake player wired as the host wires them, with a clock.
@@ -1210,7 +1275,7 @@ mod tests {
         let film = std::ffi::OsString::from_vec(b"caf\xe9.mkv".to_vec());
         rig.answer(&[(folder, DIR), (film, VIDEO)]);
         rig.key(Key::Down);
-        let Some(Request::Playback(PlaybackRequest::Open { path })) =
+        let Some(Request::Playback(PlaybackRequest::Open { path, .. })) =
             rig.key(Key::Select).first().cloned()
         else {
             panic!("the film opens")
@@ -1251,8 +1316,8 @@ mod tests {
         assert_eq!(rig.key(Key::Up), chapter(ChapterStep::Next));
         assert_eq!(rig.key(Key::Down), chapter(ChapterStep::Previous));
         // the subtitle and audio keys (or yellow and green) step the tracks
-        let subtitles: Vec<Request> = vec![PlaybackRequest::CycleSubtitles.into()];
-        let audio: Vec<Request> = vec![PlaybackRequest::CycleAudio.into()];
+        let subtitles: Vec<Request> = vec![PlaybackRequest::CycleSubtitles { session: S1 }.into()];
+        let audio: Vec<Request> = vec![PlaybackRequest::CycleAudio { session: S1 }.into()];
         assert_eq!(rig.key(Key::Subtitle), subtitles);
         assert_eq!(rig.key(Key::Yellow), subtitles);
         assert_eq!(rig.key(Key::Audio), audio);

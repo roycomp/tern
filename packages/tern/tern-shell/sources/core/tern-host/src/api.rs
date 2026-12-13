@@ -912,7 +912,8 @@ mod tests {
             CoreEvent::Input(_)
             | CoreEvent::Tv(_)
             | CoreEvent::Display(_)
-            | CoreEvent::Settings(_) => None,
+            | CoreEvent::Settings(_)
+            | CoreEvent::Playback(_) => None,
         };
         assert_eq!(strip(first), strip(second));
     }

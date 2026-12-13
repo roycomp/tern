@@ -1,10 +1,56 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! Playback: what a UI asks of the player. None waits: the player takes each on its queue,
-//! and what it did shows in its state.
+//! Playback: what a UI asks of the player, and what the core says each file did.
+//!
+//! # Sessions
+//!
+//! A file's playback is a session, under an id the UI mints ([`SessionId`], a new one at each
+//! [`PlaybackRequest::Open`]: a counter will do). Every later request names its session, and
+//! every [`PlaybackEvent`] names the session it is about, so a UI knows what an event is about
+//! before it has asked anything else, and the requests and events of two files never mix.
+//!
+//! One session at most is current: the one last opened, until it ends. The rules:
+//!
+//! - **Open** makes its session current and is answered [`PlaybackEvent::Opening`] at once.
+//!   A session that was current (opening, playing or paused) is replaced: its
+//!   [`PlaybackEvent::Ended`] with [`End::Replaced`] comes first. An `Open` naming the current
+//!   session itself is refused ([`Refusal::InUse`]).
+//! - **Every other request** naming the current session is carried out in order, after what
+//!   was asked before it: asked while the file is still opening, it waits for the open, so
+//!   `Open` followed at once by `Play`, `Pause`, `SeekBy` or `Stop` for the same id is valid.
+//!   Naming any other session (ended, replaced, never opened), it is refused with
+//!   [`Refusal::NotCurrent`]: never carried out, never applied to another session.
+//! - **The answers:** the file plays once [`PlaybackEvent::Started`]; a `Play` (allowed at
+//!   once after `Open`) is answered [`PlaybackEvent::Resumed`] once carried out, `Pause`
+//!   [`PlaybackEvent::Paused`] (each, also when the file was so already), `SeekBy` and
+//!   `Chapter` [`PlaybackEvent::Seeking`] then [`PlaybackEvent::Seeked`] (at once for a
+//!   chapter step that stays where it is), `Stop` the session's end ([`End::Stopped`]) once
+//!   the player has taken it, usually at once. `CycleSubtitles` and `CycleAudio` have no event
+//!   of their own yet: what they chose shows in the player's status. A request the core can't
+//!   carry out is answered [`PlaybackEvent::Refused`] with why, never with silence; a `Stop`
+//!   is never refused for a busy player (the core keeps it until the player has room). A
+//!   request carried out on a file that ends before it takes effect is answered by that end.
+//! - **The end:** each session that was opened ends exactly once, with
+//!   [`PlaybackEvent::Ended`] and its cause, on every path: the player gone ends it
+//!   [`End::Failed`] with [`FailureKind::NoPlayer`], and the core's own end (the program
+//!   quitting) ends the current session [`End::Stopped`] before the UI is told to go, and
+//!   refuses every playback request after it ([`Refusal::NoPlayer`]). After its end no event
+//!   names it, except the refusal of a request that does; a UI may then mint the same id
+//!   again for a new session.
+//! - **Policies:** the core decides what the TV's standby does (by default it pauses the file:
+//!   a [`PlaybackEvent::Paused`] the UI didn't ask for) and stops a file the TV no longer takes
+//!   the mode of ([`End::ModeGone`]); either may come at any time, and neither is lost to a
+//!   busy player.
 
 use std::path::PathBuf;
+
+pub mod fake;
+
+/// A playback session's id, minted by the UI (a new one at each [`PlaybackRequest::Open`]);
+/// every later request and every event about the file name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SessionId(pub u64);
 
 /// Which way a chapter step goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -15,26 +61,267 @@ pub enum ChapterStep {
     Previous,
 }
 
-/// What a UI asks of the player.
+/// What a UI asks of the player, each for a session (the module's comment says how each is
+/// answered).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PlaybackRequest {
-    /// Open this file (an entry's path) in place of the one playing; a UI asks
-    /// [`PlaybackRequest::Play`] after it to start it.
+    /// Open this file (an entry's path) as a new session, in place of any other. The file
+    /// plays once [`PlaybackEvent::Started`]; a [`PlaybackRequest::Play`] after it is allowed
+    /// and answered [`PlaybackEvent::Resumed`].
     Open {
+        session: SessionId,
         path: PathBuf,
     },
-    Play,
-    Pause,
+    Play {
+        session: SessionId,
+    },
+    Pause {
+        session: SessionId,
+    },
     /// From the position by `millis` milliseconds, back when negative.
     SeekBy {
+        session: SessionId,
         millis: i64,
     },
     /// To a chapter's start; in a file without chapters, by 60 s.
-    Chapter(ChapterStep),
-    /// Stop the file: the player goes idle.
-    Stop,
+    Chapter {
+        session: SessionId,
+        step: ChapterStep,
+    },
+    /// Stop the file: the session ends ([`End::Stopped`]) once the player has taken it, and
+    /// the player goes idle. Never refused for a busy player.
+    Stop {
+        session: SessionId,
+    },
     /// The next subtitle choice: off, forced only, then each subtitle track.
-    CycleSubtitles,
+    CycleSubtitles {
+        session: SessionId,
+    },
     /// The next audio track that can play.
-    CycleAudio,
+    CycleAudio {
+        session: SessionId,
+    },
+}
+
+impl PlaybackRequest {
+    /// The session the request is for.
+    pub fn session(&self) -> SessionId {
+        match *self {
+            PlaybackRequest::Open { session, .. }
+            | PlaybackRequest::Play { session }
+            | PlaybackRequest::Pause { session }
+            | PlaybackRequest::SeekBy { session, .. }
+            | PlaybackRequest::Chapter { session, .. }
+            | PlaybackRequest::Stop { session }
+            | PlaybackRequest::CycleSubtitles { session }
+            | PlaybackRequest::CycleAudio { session } => session,
+        }
+    }
+}
+
+/// What a session did, as the core tells it. Owned data, no words: the file's state, position
+/// and streams are the player's status (not in the API yet: ADR-0011's step 9).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PlaybackEvent {
+    /// The session is current and its file is being opened (the answer to its `Open`).
+    Opening { session: SessionId },
+    /// The file plays from here: opened, the display set for it, the TV given its time to
+    /// settle.
+    Started { session: SessionId },
+    /// Paused (a `Pause`, or the core's policy: the TV went to standby).
+    Paused { session: SessionId },
+    /// Playing again (a `Play`).
+    Resumed { session: SessionId },
+    /// A seek or a chapter step began: the picture waits for the new position.
+    Seeking { session: SessionId },
+    /// The seek's picture is there; the file goes on (or stays paused) from it.
+    Seeked { session: SessionId },
+    /// Something failed and the file goes on without it, by `fallback` (which says what
+    /// failed), with the system's error number when there is one.
+    Fallback {
+        session: SessionId,
+        fallback: Fallback,
+        errno: Option<i32>,
+    },
+    /// The session is over, for `end`; after this nothing names it but the refusal of a
+    /// request that does.
+    Ended { session: SessionId, end: End },
+    /// A request the core didn't carry out, and why.
+    Refused {
+        request: PlaybackRequest,
+        refusal: Refusal,
+    },
+}
+
+impl PlaybackEvent {
+    /// The session the event is about.
+    pub fn session(&self) -> SessionId {
+        match self {
+            PlaybackEvent::Opening { session }
+            | PlaybackEvent::Started { session }
+            | PlaybackEvent::Paused { session }
+            | PlaybackEvent::Resumed { session }
+            | PlaybackEvent::Seeking { session }
+            | PlaybackEvent::Seeked { session }
+            | PlaybackEvent::Fallback { session, .. }
+            | PlaybackEvent::Ended { session, .. } => *session,
+            PlaybackEvent::Refused { request, .. } => request.session(),
+        }
+    }
+}
+
+/// Why a session ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum End {
+    /// The file played to its end.
+    Finished,
+    /// A `Stop` for it.
+    Stopped,
+    /// An `Open` for another session.
+    Replaced,
+    /// The TV went to standby and the core's policy is to stop (its default is to pause).
+    TvStandby,
+    /// The TV switched to another source and the core's policy is to stop (its default is to
+    /// go on).
+    SourceLost,
+    /// The TV changed (a hot-plug) and no longer takes the mode the file was shown in; the
+    /// screen goes back to the new TV's UI mode.
+    ModeGone,
+    /// Opening or playing the file failed.
+    Failed(Failure),
+}
+
+/// What failed, and the system's error number when there is one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Failure {
+    pub kind: FailureKind,
+    /// The system's error number behind it, if there is one: for a UI that words it as the
+    /// system does (`std::io::Error::from_raw_os_error`).
+    pub errno: Option<i32>,
+}
+
+/// What failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FailureKind {
+    /// The file isn't there (any more).
+    NotFound,
+    /// The file is there but can't be read (permission, a read error, a share gone).
+    Unreadable,
+    /// The file is not media the player reads.
+    NotMedia,
+    /// The file has no video stream.
+    NoVideo,
+    /// The file's video is in a format (a codec) the player can't decode.
+    VideoUnsupported,
+    /// The display refused the file's mode (for an end: and every fallback).
+    ModeRefused,
+    /// The audio output failed.
+    AudioSink,
+    /// The video decoder failed.
+    Decoder,
+    /// The display failed while the file played.
+    Display,
+    /// No picture came in time (at the start, or after a seek).
+    Stalled,
+    /// No display yet (the TV off, or not connected): nothing can play.
+    NoDisplay,
+    /// The player couldn't be made: nothing can play.
+    NoPlayer,
+    /// The box itself failed (a thread that couldn't start).
+    Internal,
+}
+
+/// How a file goes on after a failure ([`PlaybackEvent::Fallback`]), which says what failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Fallback {
+    /// Without sound: the audio output failed ([`FailureKind::AudioSink`]).
+    Silent,
+    /// In the file's mode, but in SDR: the HDR output was refused
+    /// ([`FailureKind::ModeRefused`]).
+    Sdr,
+    /// In the UI's mode, in SDR: the file's mode was refused ([`FailureKind::ModeRefused`]).
+    UiMode,
+}
+
+impl Fallback {
+    /// What failed, for a fallback to be taken.
+    pub fn failed(self) -> FailureKind {
+        match self {
+            Fallback::Silent => FailureKind::AudioSink,
+            Fallback::Sdr | Fallback::UiMode => FailureKind::ModeRefused,
+        }
+    }
+}
+
+/// Why a request wasn't carried out ([`PlaybackEvent::Refused`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Refusal {
+    /// The request names a session that isn't current: ended, replaced or never opened.
+    NotCurrent,
+    /// An `Open` names the session that is current: a session's id is new at each `Open`.
+    InUse,
+    /// The player has too many requests waiting (it is busy opening or seeking); nothing was
+    /// done, the session goes on. Never for a `Stop`.
+    Busy,
+    /// The player has stopped and takes no request (the current session, if any, has ended
+    /// [`End::Failed`] with [`FailureKind::NoPlayer`]), or the program is quitting.
+    NoPlayer,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_and_events_name_their_session() {
+        let s = SessionId(4);
+        let requests = [
+            PlaybackRequest::Open {
+                session: s,
+                path: PathBuf::from("/storage/videos/a.mkv"),
+            },
+            PlaybackRequest::Play { session: s },
+            PlaybackRequest::Pause { session: s },
+            PlaybackRequest::SeekBy {
+                session: s,
+                millis: -10_000,
+            },
+            PlaybackRequest::Chapter {
+                session: s,
+                step: ChapterStep::Next,
+            },
+            PlaybackRequest::Stop { session: s },
+            PlaybackRequest::CycleSubtitles { session: s },
+            PlaybackRequest::CycleAudio { session: s },
+        ];
+        assert!(requests.iter().all(|r| r.session() == s));
+        let failure = Failure {
+            kind: FailureKind::Unreadable,
+            errno: Some(5),
+        };
+        let events = [
+            PlaybackEvent::Opening { session: s },
+            PlaybackEvent::Started { session: s },
+            PlaybackEvent::Paused { session: s },
+            PlaybackEvent::Resumed { session: s },
+            PlaybackEvent::Seeking { session: s },
+            PlaybackEvent::Seeked { session: s },
+            PlaybackEvent::Fallback {
+                session: s,
+                fallback: Fallback::Silent,
+                errno: Some(16),
+            },
+            PlaybackEvent::Ended {
+                session: s,
+                end: End::Failed(failure),
+            },
+            PlaybackEvent::Refused {
+                request: PlaybackRequest::Play { session: s },
+                refusal: Refusal::NotCurrent,
+            },
+        ];
+        assert!(events.iter().all(|e| e.session() == s));
+        assert_eq!(Fallback::Silent.failed(), FailureKind::AudioSink);
+        assert_eq!(Fallback::UiMode.failed(), FailureKind::ModeRefused);
+    }
 }

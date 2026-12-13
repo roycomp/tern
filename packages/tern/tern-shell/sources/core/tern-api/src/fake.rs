@@ -13,9 +13,11 @@
 //! entries are made as the core makes them (each path the folder's and the name's, byte for
 //! byte; at most [`MAX_ENTRIES`](crate::browse::MAX_ENTRIES), cut and said so beyond). Unlike
 //! the core it lists any number of folders at once (no `Busy`).
-//! Playback requests are only kept: the player's state isn't in the API until step 9, and
-//! until then a UI's tests take the player's state from a fake player of their own (the text
-//! UI's `fake::FakePlayer`), which moves in here with it.
+//! Playback requests are answered by the core's session rules ([`FakeSessions`]): at once
+//! where the core answers at once, and as the test says the player went (the file opened,
+//! ended, failed: [`FakeCore::started`] and the rest). The player's status isn't in the API
+//! until step 9, and until then a UI's tests take it from a fake player of their own (the
+//! text UI's `fake::FakePlayer`), which moves in here with it.
 //! Settings requests are answered at once ([`FakeCore::take_ready`]) by the core's rules
 //! ([`FakeSettings`]): the box's settings, nothing detected until a test connects a TV
 //! ([`FakeCore::connect`]).
@@ -31,10 +33,12 @@ use crate::browse::{
     BrowseEvent, BrowseRequest, Entry, EntryKind, ListError, ListErrorKind, ListId, Listing, Place,
     Root, RootKind,
 };
-use crate::display::UiModeOutcome;
-use crate::playback::PlaybackRequest;
+use crate::display::{DisplayEvent, UiModeOutcome};
+pub use crate::playback::fake::FakeSessions;
+use crate::playback::{Failure, Fallback, PlaybackEvent, SessionId};
 use crate::settings::Snapshot;
 pub use crate::settings::fake::{FakeSettings, FakeTv};
+use crate::tv::TvEvent;
 use crate::{CoreEvent, Request};
 
 /// The network shares' folder on the box.
@@ -57,6 +61,7 @@ pub struct FakeCore {
     /// Answers given without a listing, for [`FakeCore::take_ready`].
     ready: Vec<CoreEvent>,
     settings: FakeSettings,
+    sessions: FakeSessions,
 }
 
 impl FakeCore {
@@ -83,7 +88,8 @@ impl FakeCore {
     /// Takes a request as the core does: kept, in order. A folder to list waits for
     /// [`FakeCore::answer`], [`FakeCore::fail`] or [`FakeCore::time_out`]; one already
     /// waiting takes the id among its own; one that timed out is answered `StillWaiting`
-    /// ([`FakeCore::take_ready`]). A settings request is answered at once, there too.
+    /// ([`FakeCore::take_ready`]). A settings request is answered at once, there too; so is a
+    /// playback request, as far as the core answers it before the player has done anything.
     pub fn send(&mut self, request: Request) {
         match &request {
             Request::Browse(BrowseRequest::List { id, dir }) => {
@@ -103,16 +109,10 @@ impl FakeCore {
                     }),
                 }
             }
-            Request::Playback(
-                PlaybackRequest::Open { .. }
-                | PlaybackRequest::Play
-                | PlaybackRequest::Pause
-                | PlaybackRequest::SeekBy { .. }
-                | PlaybackRequest::Chapter(_)
-                | PlaybackRequest::Stop
-                | PlaybackRequest::CycleSubtitles
-                | PlaybackRequest::CycleAudio,
-            ) => {}
+            Request::Playback(r) => {
+                let answers = self.sessions.request(r);
+                self.ready.extend(answers.into_iter().map(CoreEvent::from));
+            }
             Request::Settings(r) => {
                 let answer = self.settings.request(r);
                 self.ready.push(answer.into());
@@ -151,6 +151,50 @@ impl FakeCore {
             .map(CoreEvent::from)
             .into_iter()
             .collect()
+    }
+
+    /// The playback session current now, if any.
+    pub fn session(&self) -> Option<SessionId> {
+        self.sessions.current()
+    }
+
+    /// The player has opened the current file: the events the core sends (it plays, then
+    /// what was asked meanwhile).
+    pub fn started(&mut self) -> Vec<CoreEvent> {
+        playback(self.sessions.started())
+    }
+
+    /// The current file played to its end.
+    pub fn finished(&mut self) -> Vec<CoreEvent> {
+        playback(self.sessions.finished())
+    }
+
+    /// Opening or playing the current file failed.
+    pub fn failed(&mut self, failure: Failure) -> Vec<CoreEvent> {
+        playback(self.sessions.failed(failure))
+    }
+
+    /// Something failed and the current file goes on without it.
+    pub fn fallback(&mut self, fallback: Fallback, errno: Option<i32>) -> Vec<CoreEvent> {
+        playback(self.sessions.fallback(fallback, errno))
+    }
+
+    /// The TV goes to standby: the core says so, and its policy pauses a file that plays.
+    pub fn tv_standby(&mut self) -> Vec<CoreEvent> {
+        let mut out = vec![CoreEvent::Tv(TvEvent::Standby)];
+        out.extend(playback(self.sessions.tv_standby()));
+        out
+    }
+
+    /// The TV changed and no longer takes the playing file's mode: the core says so and
+    /// stops the file. Nothing when no file is current.
+    pub fn mode_gone(&mut self) -> Vec<CoreEvent> {
+        if self.sessions.current().is_none() {
+            return Vec::new();
+        }
+        let mut out = vec![CoreEvent::Display(DisplayEvent::PlayingModeGone)];
+        out.extend(playback(self.sessions.mode_gone()));
+        out
     }
 
     /// Every request taken, oldest first.
@@ -212,6 +256,10 @@ impl FakeCore {
     }
 }
 
+fn playback(events: Vec<PlaybackEvent>) -> Vec<CoreEvent> {
+    events.into_iter().map(CoreEvent::from).collect()
+}
+
 /// What a folder is to the core, on the box ([`Place`]).
 fn place_of(dir: &Path) -> Place {
     let shares = Path::new(SHARES);
@@ -242,9 +290,11 @@ fn listed(id: ListId, dir: PathBuf, listing: Result<Listing, ListError>) -> Core
 pub fn listed_dir(event: &CoreEvent) -> Option<&Path> {
     match event {
         CoreEvent::Browse(BrowseEvent::Listed { dir, .. }) => Some(dir),
-        CoreEvent::Input(_) | CoreEvent::Tv(_) | CoreEvent::Display(_) | CoreEvent::Settings(_) => {
-            None
-        }
+        CoreEvent::Input(_)
+        | CoreEvent::Tv(_)
+        | CoreEvent::Display(_)
+        | CoreEvent::Settings(_)
+        | CoreEvent::Playback(_) => None,
     }
 }
 
@@ -252,9 +302,11 @@ pub fn listed_dir(event: &CoreEvent) -> Option<&Path> {
 pub fn listed_id(event: &CoreEvent) -> Option<ListId> {
     match event {
         CoreEvent::Browse(BrowseEvent::Listed { id, .. }) => Some(*id),
-        CoreEvent::Input(_) | CoreEvent::Tv(_) | CoreEvent::Display(_) | CoreEvent::Settings(_) => {
-            None
-        }
+        CoreEvent::Input(_)
+        | CoreEvent::Tv(_)
+        | CoreEvent::Display(_)
+        | CoreEvent::Settings(_)
+        | CoreEvent::Playback(_) => None,
     }
 }
 
@@ -262,7 +314,7 @@ pub fn listed_id(event: &CoreEvent) -> Option<ListId> {
 mod tests {
     use super::*;
     use crate::browse::MAX_ENTRIES;
-    use crate::playback::ChapterStep;
+    use crate::playback::{ChapterStep, End, FailureKind, PlaybackRequest, Refusal};
 
     fn list(id: u64, dir: &str) -> Request {
         BrowseRequest::List {
@@ -287,7 +339,8 @@ mod tests {
                 CoreEvent::Input(_)
                 | CoreEvent::Tv(_)
                 | CoreEvent::Display(_)
-                | CoreEvent::Settings(_) => panic!("not a listing: {e:?}"),
+                | CoreEvent::Settings(_)
+                | CoreEvent::Playback(_) => panic!("not a listing: {e:?}"),
             })
             .collect()
     }
@@ -297,7 +350,11 @@ mod tests {
         let mut core = FakeCore::new();
         assert!(core.answer::<&str>(&[]).is_empty(), "nothing asked");
         core.send(list(1, "/storage/videos"));
-        core.send(PlaybackRequest::Chapter(ChapterStep::Next).into());
+        let chapter = PlaybackRequest::Chapter {
+            session: SessionId(1),
+            step: ChapterStep::Next,
+        };
+        core.send(chapter.clone().into());
         core.send(list(2, "/storage/videos/Films"));
         assert_eq!(
             core.waiting(),
@@ -342,7 +399,14 @@ mod tests {
             })]
         );
         assert!(core.waiting().is_empty());
-        assert!(core.take_ready().is_empty());
+        // the chapter step named no session that was opened
+        assert_eq!(
+            core.take_ready(),
+            [CoreEvent::Playback(PlaybackEvent::Refused {
+                request: chapter,
+                refusal: Refusal::NotCurrent
+            })]
+        );
         assert_eq!(core.take_requests().len(), 3);
         assert!(core.requests().is_empty());
     }
@@ -495,5 +559,74 @@ mod tests {
         assert!(!core.settings().auto(AutoGroup::Audio));
         assert_eq!(core.disconnect().len(), 1);
         assert_eq!(core.ui_mode_applied(UiModeOutcome::Auto).len(), 1);
+    }
+
+    /// A UI test drives a session: its requests answered at once as the core answers them,
+    /// the player's doing told by the test, the core's policies applied.
+    #[test]
+    fn a_session_is_played_as_the_core_plays_it() {
+        let mut core = FakeCore::new();
+        let session = SessionId(1);
+        core.send(
+            PlaybackRequest::Open {
+                session,
+                path: PathBuf::from("/storage/videos/a.mkv"),
+            }
+            .into(),
+        );
+        core.send(PlaybackRequest::Play { session }.into());
+        assert_eq!(
+            core.take_ready(),
+            [CoreEvent::Playback(PlaybackEvent::Opening { session })]
+        );
+        assert_eq!(core.session(), Some(session));
+        assert_eq!(
+            core.started(),
+            [
+                CoreEvent::Playback(PlaybackEvent::Started { session }),
+                CoreEvent::Playback(PlaybackEvent::Resumed { session })
+            ]
+        );
+        assert_eq!(core.fallback(Fallback::Silent, None).len(), 1);
+        assert_eq!(
+            core.tv_standby(),
+            [
+                CoreEvent::Tv(TvEvent::Standby),
+                CoreEvent::Playback(PlaybackEvent::Paused { session })
+            ]
+        );
+        assert_eq!(
+            core.mode_gone(),
+            [
+                CoreEvent::Display(DisplayEvent::PlayingModeGone),
+                CoreEvent::Playback(PlaybackEvent::Ended {
+                    session,
+                    end: End::ModeGone
+                })
+            ]
+        );
+        assert!(core.mode_gone().is_empty(), "nothing plays");
+        assert!(core.finished().is_empty());
+        let other = SessionId(2);
+        core.send(
+            PlaybackRequest::Open {
+                session: other,
+                path: PathBuf::from("/storage/videos/b.mkv"),
+            }
+            .into(),
+        );
+        core.take_ready();
+        let failure = Failure {
+            kind: FailureKind::NotFound,
+            errno: Some(2),
+        };
+        assert_eq!(
+            core.failed(failure),
+            [CoreEvent::Playback(PlaybackEvent::Ended {
+                session: other,
+                end: End::Failed(failure)
+            })]
+        );
+        assert_eq!(core.session(), None);
     }
 }

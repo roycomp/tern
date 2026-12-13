@@ -38,13 +38,13 @@ pub mod tv;
 pub use browse::{BrowseEvent, BrowseRequest};
 pub use display::DisplayEvent;
 pub use input::InputEvent;
-pub use playback::PlaybackRequest;
+pub use playback::{PlaybackEvent, PlaybackRequest};
 pub use settings::{SettingsEvent, SettingsRequest};
 pub use tv::TvEvent;
 
 /// What a UI asks of the core, by area. None is answered at once: the outcome comes as a
-/// [`CoreEvent`] (a listing, a setting changed or refused), or shows in the core's state
-/// (playback).
+/// [`CoreEvent`] (a listing, a setting changed or refused, what a playback session did or why
+/// a request for it was refused).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Request {
     /// The media places and their folders.
@@ -86,6 +86,8 @@ pub enum CoreEvent {
     Display(DisplayEvent),
     /// The settings changed (by a request or by the core), or a request's answer.
     Settings(SettingsEvent),
+    /// What a playback session did, or why a request for it was refused.
+    Playback(PlaybackEvent),
 }
 
 impl From<InputEvent> for CoreEvent {
@@ -118,6 +120,12 @@ impl From<SettingsEvent> for CoreEvent {
     }
 }
 
+impl From<PlaybackEvent> for CoreEvent {
+    fn from(e: PlaybackEvent) -> CoreEvent {
+        CoreEvent::Playback(e)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,8 +145,11 @@ mod tests {
         plain::<settings::Snapshot>();
         plain::<settings::SettingsId>();
         plain::<display::UiModeOutcome>();
-        let r: Request = PlaybackRequest::Play.into();
-        assert_eq!(r, Request::Playback(PlaybackRequest::Play));
+        plain::<playback::SessionId>();
+        plain::<playback::PlaybackEvent>();
+        let session = playback::SessionId(1);
+        let r: Request = PlaybackRequest::Play { session }.into();
+        assert_eq!(r, Request::Playback(PlaybackRequest::Play { session }));
         let dir = PathBuf::from("/storage/videos");
         let id = browse::ListId(7);
         let r: Request = BrowseRequest::List {
@@ -149,7 +160,7 @@ mod tests {
         assert_eq!(r, Request::Browse(BrowseRequest::List { id, dir }));
         // requests can be told apart and counted, as a transport may want to
         let seeks: std::collections::HashSet<Request> = [10_000, -10_000, 10_000]
-            .map(|millis| PlaybackRequest::SeekBy { millis }.into())
+            .map(|millis| PlaybackRequest::SeekBy { session, millis }.into())
             .into_iter()
             .collect();
         assert_eq!(seeks.len(), 2);
@@ -169,5 +180,7 @@ mod tests {
         ));
         let e: CoreEvent = SettingsEvent::Unchanged { id }.into();
         assert_eq!(e, CoreEvent::Settings(SettingsEvent::Unchanged { id }));
+        let e: CoreEvent = PlaybackEvent::Started { session }.into();
+        assert_eq!(e, CoreEvent::Playback(PlaybackEvent::Started { session }));
     }
 }

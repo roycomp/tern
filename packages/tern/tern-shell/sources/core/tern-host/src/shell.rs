@@ -290,15 +290,21 @@ fn seconds(millis: i64) -> f64 {
 /// A playback request, for the journal.
 fn playback_text(r: &PlaybackRequest) -> String {
     match r {
-        PlaybackRequest::Open { path } => format!("open {}", path.display()),
-        PlaybackRequest::Play => "play".into(),
-        PlaybackRequest::Pause => "pause".into(),
-        PlaybackRequest::SeekBy { millis } => format!("seek {:+} s", seconds(*millis)),
-        PlaybackRequest::Chapter(ApiChapterStep::Next) => "next chapter".into(),
-        PlaybackRequest::Chapter(ApiChapterStep::Previous) => "previous chapter".into(),
-        PlaybackRequest::Stop => "stop".into(),
-        PlaybackRequest::CycleSubtitles => "next subtitles".into(),
-        PlaybackRequest::CycleAudio => "next audio track".into(),
+        PlaybackRequest::Open { path, .. } => format!("open {}", path.display()),
+        PlaybackRequest::Play { .. } => "play".into(),
+        PlaybackRequest::Pause { .. } => "pause".into(),
+        PlaybackRequest::SeekBy { millis, .. } => format!("seek {:+} s", seconds(*millis)),
+        PlaybackRequest::Chapter {
+            step: ApiChapterStep::Next,
+            ..
+        } => "next chapter".into(),
+        PlaybackRequest::Chapter {
+            step: ApiChapterStep::Previous,
+            ..
+        } => "previous chapter".into(),
+        PlaybackRequest::Stop { .. } => "stop".into(),
+        PlaybackRequest::CycleSubtitles { .. } => "next subtitles".into(),
+        PlaybackRequest::CycleAudio { .. } => "next audio track".into(),
     }
 }
 
@@ -716,6 +722,8 @@ impl<S: EventSource> Shell<S> {
                 let Some(player) = self.player.as_mut() else {
                     return;
                 };
+                // the sessions aren't kept yet: every request goes to the player (step 7's next
+                // commit)
                 // the settings changed since the player was last given them: before the open
                 if matches!(r, PlaybackRequest::Open { .. })
                     && let Some(settings) = self.settings.for_open()
@@ -733,14 +741,16 @@ impl<S: EventSource> Shell<S> {
                 );
                 self.look_until = Some(now + LOOK_FOR);
                 match r {
-                    PlaybackRequest::Open { path } => player.open(&path),
-                    PlaybackRequest::Play => player.play(),
-                    PlaybackRequest::Pause => player.pause(),
-                    PlaybackRequest::SeekBy { millis } => player.seek(seconds(millis), true),
-                    PlaybackRequest::Chapter(step) => player.chapter(api::chapter_step(step)),
-                    PlaybackRequest::Stop => player.stop(),
-                    PlaybackRequest::CycleSubtitles => player.cycle_subtitles(),
-                    PlaybackRequest::CycleAudio => player.cycle_audio(),
+                    PlaybackRequest::Open { path, .. } => player.open(&path),
+                    PlaybackRequest::Play { .. } => player.play(),
+                    PlaybackRequest::Pause { .. } => player.pause(),
+                    PlaybackRequest::SeekBy { millis, .. } => player.seek(seconds(millis), true),
+                    PlaybackRequest::Chapter { step, .. } => {
+                        player.chapter(api::chapter_step(step))
+                    }
+                    PlaybackRequest::Stop { .. } => player.stop(),
+                    PlaybackRequest::CycleSubtitles { .. } => player.cycle_subtitles(),
+                    PlaybackRequest::CycleAudio { .. } => player.cycle_audio(),
                 }
             }
         }
