@@ -125,4 +125,8 @@ test" became milestone 0.
   compressed size Mesa adds.
 - **Named gaps a real UI will need, none provided yet:** a library with artwork and
   resume points, search, network set-up, updates, Bluetooth, sleep.
-
+- **The player thread wakes every 50 ms at idle (2026-12-13):** seen on the Pi with image
+  `2c13119` (the 50 ms wait of the player thread's loop in `tern-media/src/player.rs`);
+  the main loop no longer wakes at all. It costs no measurable CPU, but a thread that
+  waits on its command queue and its events would wake only for work. For `media-dev`,
+  with the next change to the player.

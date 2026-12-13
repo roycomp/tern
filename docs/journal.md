@@ -1111,3 +1111,26 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   report the player's events and failures typed", "tern-shell: play in sessions, report
   playback as events", "docs: core and UI, step 7", "docs: image 096666d on the Pi".
 
+## 2026-12-13 — Image `2c13119` on the Pi: sessions and events
+
+- **Built by Claude** (`make image`, exit 0) from `74dad20b8e`: ADR-0011's step 7 on
+  top of `096666d`.
+- **image-inspector:** 15 of 15. Against `096666d` only `tern-shell` (1,840,472 B,
+  stripped, relinked) and the version files differ; the file list, the binary's twelve
+  libraries and the kernel are the same; the system file is 110,923,776 B (+8,192). The
+  file systems' serial and UUID are new with each build, as `cmdline.txt` shows. The
+  MDBList key is nowhere in it; a personal image.
+- **Installed** by `tools/tern/pi.sh update`, the box idle beforehand.
+- **pi-inspector, read-only:** up on `2c13119`, `running`, no failed unit, `tern-shell`
+  with no restart and nothing at warning level; its start-up lines are those of
+  `096666d` line for line; the settings file is unchanged and not rewritten; the mounts
+  are read-only. At idle the program used no CPU time in 10 s, measured twice, and the
+  main loop never woke; the `player` thread still wakes every 50 ms, as before (the wait
+  of its loop in `tern-media/src/player.rs`). 44.5 MB resident, five threads. The TV was
+  off, so nothing has played.
+- **For the user to play:** the step 7 checklist (`docs/logs/2026-12-13-core-ui-step7.md`)
+  on top of the earlier lists: the overlay after a seek, pause and stop; stop and Back
+  during an open; the TV to standby while a file plays (it pauses or stops as before,
+  and never plays on); a second file opened over a playing one.
+- **Logs:** `docs/logs/2026-12-13-image-2c13119.md`, `docs/logs/2026-12-13-pi-2c13119.md`,
+  `docs/logs/2026-12-13-make-image-2c13119.log`.
