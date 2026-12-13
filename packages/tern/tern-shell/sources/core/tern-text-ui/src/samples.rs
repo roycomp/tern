@@ -5,17 +5,16 @@
 //! the reference-image tests and for `examples/render_screens.rs`, which writes them as PNG
 //! files to look at.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
-use tern_core::browse::{Entry, default_roots};
-use tern_core::event::Event;
-use tern_core::key::{Key, KeyState};
+use tern_api::browse::EntryKind;
+use tern_api::fake::FakeCore;
+use tern_api::input::{InputEvent, Key, KeyState};
 use tern_core::mode::ModeKey;
 use tern_core::prefs::{Detected, Formats};
 use tern_core::status::{PlayerControl, PlayerStatus};
 
-use crate::app::App;
+use crate::app::{App, SettingsCommand};
 use crate::fake::{FakePlayer, OPEN_TIME};
 use crate::view::View;
 
@@ -34,27 +33,49 @@ pub struct Scene {
     pub behind: Behind,
 }
 
-fn press(app: &mut App, player: &mut FakePlayer, key: Key, now: Duration) -> Vec<PathBuf> {
-    let status = player.status();
-    let commands = app.handle_event(
-        &Event::Key {
-            key,
-            state: KeyState::Pressed,
-        },
-        &status,
-        now,
-    );
-    let lists = crate::apply(commands, player);
-    app.update(&player.status(), now);
-    lists
+/// The model with the fake core and the fake player, wired as the host wires them.
+struct Fakes {
+    core: FakeCore,
+    player: FakePlayer,
 }
 
-fn entry(name: &str, is_dir: bool) -> Entry {
-    Entry {
-        name: name.to_string(),
-        is_dir,
+impl Fakes {
+    fn new() -> Fakes {
+        Fakes {
+            core: FakeCore::new(),
+            player: FakePlayer::new(),
+        }
     }
 }
+
+/// A key pressed; as the host does, the settings' commands are carried out first (a file's
+/// settings to the player; the store and the UI mode have no part in a scene), then the
+/// requests.
+fn press(app: &mut App, fakes: &mut Fakes, key: Key, now: Duration) {
+    let status = fakes.player.status();
+    let event = InputEvent::key(key, KeyState::Pressed).into();
+    let requests = app.handle_event(event, &status, now);
+    for c in app.take_settings() {
+        if let SettingsCommand::Configure(s) = c {
+            fakes.player.configure(&s);
+        }
+    }
+    for r in requests {
+        fakes.player.request(&r);
+        fakes.core.send(r);
+    }
+    app.update(&fakes.player.status(), now);
+}
+
+/// The core answers the folder asked for last (if one was) with these entries.
+fn answer(app: &mut App, fakes: &mut Fakes, entries: &[(&str, EntryKind)], now: Duration) {
+    for listed in fakes.core.answer(entries) {
+        app.handle_event(listed, &fakes.player.status(), now);
+    }
+}
+
+const DIR: EntryKind = EntryKind::Folder;
+const VIDEO: EntryKind = EntryKind::Video;
 
 /// A 4K HDR TV with a Dolby-only sound system, as a connection finds it.
 pub fn sample_tv() -> Detected {
@@ -89,15 +110,15 @@ pub fn sample_tv() -> Detected {
 }
 
 /// Down to the row labelled `label` in the settings' current list (at most 40 rows).
-fn settings_to(app: &mut App, player: &mut FakePlayer, label: &str, now: Duration) {
+fn settings_to(app: &mut App, fakes: &mut Fakes, label: &str, now: Duration) {
     for _ in 0..40 {
-        let View::Settings(v) = View::build(app, &player.status(), now) else {
+        let View::Settings(v) = View::build(app, &fakes.player.status(), now) else {
             return;
         };
         if v.rows.iter().any(|r| r.focused && r.label == label) {
             return;
         }
-        press(app, player, Key::Down, now);
+        press(app, fakes, Key::Down, now);
     }
 }
 
@@ -105,43 +126,43 @@ fn settings_to(app: &mut App, player: &mut FakePlayer, label: &str, now: Duratio
 /// Audio with Auto on (DTS greyed, as the TV says) and off (DTS switched on by hand).
 pub fn settings_scenes() -> Vec<Scene> {
     let now = Duration::from_secs(1000);
-    let mut app = App::new(default_roots());
-    let mut player = FakePlayer::new();
+    let mut app = App::new(FakeCore::roots());
+    let mut fakes = Fakes::new();
     let mut out = Vec::new();
     app.sink_detected(sample_tv());
     for _ in 0..3 {
-        press(&mut app, &mut player, Key::Down, now);
+        press(&mut app, &mut fakes, Key::Down, now);
     }
-    press(&mut app, &mut player, Key::Select, now);
-    press(&mut app, &mut player, Key::Select, now); // Player
-    settings_to(&mut app, &mut player, "Language", now);
-    press(&mut app, &mut player, Key::Select, now);
+    press(&mut app, &mut fakes, Key::Select, now);
+    press(&mut app, &mut fakes, Key::Select, now); // Player
+    settings_to(&mut app, &mut fakes, "Language", now);
+    press(&mut app, &mut fakes, Key::Select, now);
     out.push(Scene {
         name: "settings-language",
-        view: View::build(&app, &player.status(), now),
+        view: View::build(&app, &fakes.player.status(), now),
         behind: Behind::Black,
     });
-    press(&mut app, &mut player, Key::Back, now);
-    press(&mut app, &mut player, Key::Back, now);
-    settings_to(&mut app, &mut player, "System", now);
-    press(&mut app, &mut player, Key::Select, now);
-    settings_to(&mut app, &mut player, "Audio", now);
-    press(&mut app, &mut player, Key::Select, now);
-    settings_to(&mut app, &mut player, "DTS", now);
+    press(&mut app, &mut fakes, Key::Back, now);
+    press(&mut app, &mut fakes, Key::Back, now);
+    settings_to(&mut app, &mut fakes, "System", now);
+    press(&mut app, &mut fakes, Key::Select, now);
+    settings_to(&mut app, &mut fakes, "Audio", now);
+    press(&mut app, &mut fakes, Key::Select, now);
+    settings_to(&mut app, &mut fakes, "DTS", now);
     out.push(Scene {
         name: "settings-audio-auto",
-        view: View::build(&app, &player.status(), now),
+        view: View::build(&app, &fakes.player.status(), now),
         behind: Behind::Black,
     });
     for _ in 0..6 {
-        press(&mut app, &mut player, Key::Up, now);
+        press(&mut app, &mut fakes, Key::Up, now);
     }
-    press(&mut app, &mut player, Key::Select, now); // Auto off
-    settings_to(&mut app, &mut player, "DTS", now);
-    press(&mut app, &mut player, Key::Select, now); // DTS on
+    press(&mut app, &mut fakes, Key::Select, now); // Auto off
+    settings_to(&mut app, &mut fakes, "DTS", now);
+    press(&mut app, &mut fakes, Key::Select, now); // DTS on
     out.push(Scene {
         name: "settings-audio-manual",
-        view: View::build(&app, &player.status(), now),
+        view: View::build(&app, &fakes.player.status(), now),
         behind: Behind::Black,
     });
     out
@@ -151,78 +172,72 @@ pub fn settings_scenes() -> Vec<Scene> {
 /// playback with the overlay (last).
 pub fn scenes() -> Vec<Scene> {
     let now = Duration::from_secs(1000);
-    let mut app = App::new(default_roots());
-    let mut player = FakePlayer::new();
+    let mut app = App::new(FakeCore::roots());
+    let mut fakes = Fakes::new();
     let mut out = Vec::new();
 
-    press(&mut app, &mut player, Key::Down, now);
+    press(&mut app, &mut fakes, Key::Down, now);
     out.push(Scene {
         name: "files",
-        view: View::build(&app, &player.status(), now),
+        view: View::build(&app, &fakes.player.status(), now),
         behind: Behind::Black,
     });
 
     // Videos › Series, 32 entries, the 18th focused
-    for dir in press(&mut app, &mut player, Key::Select, now) {
-        app.listed(
-            &dir,
-            Ok(vec![
-                entry("Series", true),
-                entry("Films", true),
-                entry("clip.mkv", false),
-            ]),
-        );
-    }
-    for dir in press(&mut app, &mut player, Key::Select, now) {
-        let mut entries = vec![entry("Extras", true), entry("Specials", true)];
-        for season in 1..=3 {
-            for episode in 1..=10 {
-                entries.push(entry(
-                    &format!("A Long-Running Series S{season:02}E{episode:02} – The Episode With a Long Title.mkv"),
-                    false,
-                ));
-            }
+    press(&mut app, &mut fakes, Key::Select, now);
+    answer(
+        &mut app,
+        &mut fakes,
+        &[("Series", DIR), ("Films", DIR), ("clip.mkv", VIDEO)],
+        now,
+    );
+    press(&mut app, &mut fakes, Key::Select, now);
+    let mut names = Vec::new();
+    for season in 1..=3 {
+        for episode in 1..=10 {
+            names.push(format!(
+                "A Long-Running Series S{season:02}E{episode:02} – The Episode With a Long Title.mkv"
+            ));
         }
-        app.listed(&dir, Ok(entries));
     }
+    let mut entries = vec![("Extras", DIR), ("Specials", DIR)];
+    entries.extend(names.iter().map(|n| (n.as_str(), VIDEO)));
+    answer(&mut app, &mut fakes, &entries, now);
     for _ in 0..17 {
-        press(&mut app, &mut player, Key::Down, now);
+        press(&mut app, &mut fakes, Key::Down, now);
     }
     out.push(Scene {
         name: "folder",
-        view: View::build(&app, &player.status(), now),
+        view: View::build(&app, &fakes.player.status(), now),
         behind: Behind::Black,
     });
 
     // play a 4K HDR10 film and look at it an hour in, paused with the overlay up
-    for dir in press(&mut app, &mut player, Key::Back, now) {
-        app.listed(&dir, Ok(vec![]));
-    }
-    press(&mut app, &mut player, Key::Down, now);
-    for dir in press(&mut app, &mut player, Key::Select, now) {
-        app.listed(
-            &dir,
-            Ok(vec![entry(
-                "Some Film (2019) 2160p HDR10 TrueHD Atmos.mkv",
-                false,
-            )]),
-        );
-    }
-    press(&mut app, &mut player, Key::Select, now);
-    player.advance(OPEN_TIME);
-    player.advance(Duration::from_secs(3723));
-    let mut status: PlayerStatus = player.status();
+    press(&mut app, &mut fakes, Key::Back, now);
+    answer(&mut app, &mut fakes, &[], now);
+    press(&mut app, &mut fakes, Key::Down, now);
+    press(&mut app, &mut fakes, Key::Select, now);
+    answer(
+        &mut app,
+        &mut fakes,
+        &[("Some Film (2019) 2160p HDR10 TrueHD Atmos.mkv", VIDEO)],
+        now,
+    );
+    press(&mut app, &mut fakes, Key::Select, now);
+    fakes.player.advance(OPEN_TIME);
+    fakes.player.advance(Duration::from_secs(3723));
+    let mut status: PlayerStatus = fakes.player.status();
     status.counters.dropped = 3;
     status.counters.dropped_in_jumps = 2;
     status.counters.repeated = 1;
     status.av_offset_micros = -1800;
-    player.set_status(status);
+    fakes.player.set_status(status);
     let later = now + Duration::from_secs(3723);
-    press(&mut app, &mut player, Key::Select, later); // pause, the overlay opens
+    press(&mut app, &mut fakes, Key::Select, later); // pause, the overlay opens
     out.extend(settings_scenes());
     out.push(Scene {
         name: "playback",
-        view: View::build(&app, &player.status(), later),
+        view: View::build(&app, &fakes.player.status(), later),
         behind: Behind::Video,
     });
     out

@@ -72,21 +72,19 @@ pub(crate) fn modes() -> Vec<ModeTiming> {
 }
 
 fn entry(name: &str, is_dir: bool) -> Entry {
-    Entry {
-        name: name.into(),
-        is_dir,
-    }
+    Entry::new(name, is_dir)
 }
 
 /// The stand-in file tree. `bad.broken` is a file the fake backend can't open.
 fn tree(dir: &Path) -> Listing {
     match dir.to_str() {
-        Some("/media/videos") => Ok(vec![entry("Films", true), entry("clip.mkv", false)]),
+        Some("/media/videos") => Ok(vec![entry("Films", true), entry("clip.mkv", false)].into()),
         Some("/media/videos/Films") => Ok(vec![
             entry("a.mkv", false),
             entry("b.mkv", false),
             entry("bad.broken", false),
-        ]),
+        ]
+        .into()),
         _ => Err(ListError {
             place: Place::Local,
             kind: ListErrorKind::NotFound,

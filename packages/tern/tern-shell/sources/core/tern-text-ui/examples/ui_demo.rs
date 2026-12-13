@@ -3,8 +3,12 @@
 
 //! The UI loop without a display: the real input (keyboards through evdev and CEC, as far as
 //! this machine has them and lets this user open them), the fake player, and frames drawn
-//! into two memory buffers in turn, as the UI plane's would be. Logs every event, command and
+//! into two memory buffers in turn, as the UI plane's would be. Logs every event, request and
 //! frame to stderr; keys can also be typed on stdin (a word per line) or scripted.
+//!
+//! It stands in for the core's runtime (tern-host), which a UI can't reach: it turns the
+//! input's events and its own listings into the API's (`tern_api`), as the host does, and
+//! carries out the model's requests on the fake player and its own listing.
 //!
 //! ```text
 //! tools/tern/cargo.sh run -p tern-text-ui --example ui_demo -- [options]
@@ -25,12 +29,21 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use tern_core::browse::{self, Root, RootKind, default_roots};
+use tern_api::browse::{
+    BrowseEvent, BrowseRequest, Entry, EntryKind, ListError, ListErrorKind, ListId, Listing, Place,
+    Root, RootKind,
+};
+use tern_api::fake::FakeCore;
+use tern_api::input::{InputEvent, Key, KeyState};
+use tern_api::tv::TvEvent;
+use tern_api::{CoreEvent, Request};
+use tern_core::browse;
 use tern_core::event::Event;
-use tern_core::key::{Key, KeyState};
+use tern_core::key::Key as InputKey;
+use tern_core::key::KeyState as InputKeyState;
 use tern_core::status::PlayerControl;
 use tern_input::{CecConfig, Input, InputConfig, monotonic_now, wait_readable};
-use tern_text_ui::app::App;
+use tern_text_ui::app::{App, SettingsCommand};
 use tern_text_ui::draw::{Renderer, Shadow};
 use tern_text_ui::fake::FakePlayer;
 use tern_text_ui::snapshot::{Frame, video_backdrop, write_png};
@@ -39,7 +52,7 @@ use tern_text_ui::view::View;
 
 struct Options {
     seconds: Option<f64>,
-    script: Vec<Key>,
+    script: Vec<InputKey>,
     media: Option<PathBuf>,
     width: u32,
     height: u32,
@@ -48,26 +61,26 @@ struct Options {
     cec: bool,
 }
 
-fn word_key(word: &str) -> Option<Key> {
+fn word_key(word: &str) -> Option<InputKey> {
     Some(match word {
-        "up" | "u" => Key::Up,
-        "down" | "d" => Key::Down,
-        "left" | "l" => Key::Left,
-        "right" | "r" => Key::Right,
-        "ok" | "o" | "select" | "enter" => Key::Select,
-        "back" | "b" => Key::Back,
-        "play" => Key::Play,
-        "pause" => Key::Pause,
-        "p" | "playpause" => Key::PlayPause,
-        "stop" | "s" => Key::Stop,
-        "ff" | "f" => Key::FastForward,
-        "rw" | "w" => Key::Rewind,
-        "skip+" => Key::SkipForward,
-        "skip-" => Key::SkipBackward,
-        "info" | "i" => Key::Info,
-        "menu" | "m" => Key::Menu,
-        "pgdn" => Key::PageDown,
-        "pgup" => Key::PageUp,
+        "up" | "u" => InputKey::Up,
+        "down" | "d" => InputKey::Down,
+        "left" | "l" => InputKey::Left,
+        "right" | "r" => InputKey::Right,
+        "ok" | "o" | "select" | "enter" => InputKey::Select,
+        "back" | "b" => InputKey::Back,
+        "play" => InputKey::Play,
+        "pause" => InputKey::Pause,
+        "p" | "playpause" => InputKey::PlayPause,
+        "stop" | "s" => InputKey::Stop,
+        "ff" | "f" => InputKey::FastForward,
+        "rw" | "w" => InputKey::Rewind,
+        "skip+" => InputKey::SkipForward,
+        "skip-" => InputKey::SkipBackward,
+        "info" | "i" => InputKey::Info,
+        "menu" | "m" => InputKey::Menu,
+        "pgdn" => InputKey::PageDown,
+        "pgup" => InputKey::PageUp,
         _ => return None,
     })
 }
@@ -182,18 +195,149 @@ fn main() -> ExitCode {
 }
 
 /// Lists `dir` for the model, here in the demo's loop: the program's lister (a thread and a
-/// deadline each, so a share that doesn't answer holds nothing) is tern-host's.
-fn list(app: &mut App, dir: &Path) {
+/// deadline each, so a share that doesn't answer holds nothing) is tern-host's. The listing
+/// as the host gives it, under the request's id: entries by their names' bytes, at most the
+/// core's cap. (One request, one answer: the demo lists in its loop, so nothing waits.)
+fn list(id: ListId, dir: &Path) -> CoreEvent {
     let listing = browse::list_dir(dir);
     match &listing {
-        Ok(entries) => eprintln!(
-            "ui_demo: listed {}: {} entries",
+        Ok(listed) => eprintln!(
+            "ui_demo: listed {}: {} entries{}",
             dir.display(),
-            entries.len()
+            listed.entries.len(),
+            if listed.truncated {
+                ", more not read"
+            } else {
+                ""
+            }
         ),
         Err(err) => eprintln!("ui_demo: can't list {}: {err:?}", dir.display()),
     }
-    app.listed(dir, listing);
+    let listing = match listing {
+        Ok(listed) => {
+            let entries = listed
+                .entries
+                .iter()
+                .map(|e| {
+                    let kind = if e.is_dir {
+                        EntryKind::Folder
+                    } else {
+                        EntryKind::Video
+                    };
+                    Entry::new(dir, &e.file_name, kind)
+                })
+                .collect();
+            Ok(Listing::new(entries, listed.truncated))
+        }
+        Err(e) => Err(list_error(e)),
+    };
+    BrowseEvent::Listed {
+        id,
+        dir: dir.to_path_buf(),
+        listing,
+    }
+    .into()
+}
+
+/// The core's failure in the API's terms (tern-host's `api` does the same for the program).
+fn list_error(e: browse::ListError) -> ListError {
+    use tern_core::browse::{ListErrorKind as K, Place as P};
+    let place = match e.place {
+        P::Local => Place::Local,
+        P::Shares => Place::Shares,
+        P::Share => Place::Share,
+        P::InShare => Place::InShare,
+    };
+    let kind = match e.kind {
+        K::NoShares => ListErrorKind::NoShares,
+        K::NotFound => ListErrorKind::NotFound,
+        K::NotMounted => ListErrorKind::NotMounted,
+        K::Unreachable { errno } => ListErrorKind::Unreachable { errno },
+        K::Permission { errno } => ListErrorKind::Permission { errno },
+        K::NotADirectory => ListErrorKind::NotADirectory,
+        K::Other { errno } => ListErrorKind::Other { errno },
+        K::TimedOut { after } => ListErrorKind::TimedOut { after },
+        K::StillWaiting => ListErrorKind::StillWaiting,
+        K::Busy { waiting } => ListErrorKind::Busy { waiting },
+        K::NoThread { errno } => ListErrorKind::NoThread { errno },
+    };
+    ListError { place, kind }
+}
+
+/// The input's event in the API's terms (as tern-host's `api`); none for a digit above 9.
+fn core_event(e: &Event) -> Option<CoreEvent> {
+    Some(match *e {
+        Event::Key { key, state } => {
+            let state = match state {
+                InputKeyState::Pressed => KeyState::Pressed,
+                InputKeyState::Repeated => KeyState::Repeated,
+                InputKeyState::Released => KeyState::Released,
+            };
+            InputEvent::key(api_key(key)?, state).into()
+        }
+        Event::TvStandby => TvEvent::Standby.into(),
+        Event::TvOn => TvEvent::On.into(),
+        Event::SourceSelected => TvEvent::SourceSelected.into(),
+        Event::SourceLost => TvEvent::SourceLost.into(),
+    })
+}
+
+fn api_key(k: InputKey) -> Option<Key> {
+    Some(match k {
+        InputKey::Up => Key::Up,
+        InputKey::Down => Key::Down,
+        InputKey::Left => Key::Left,
+        InputKey::Right => Key::Right,
+        InputKey::Select => Key::Select,
+        InputKey::Back => Key::Back,
+        InputKey::Play => Key::Play,
+        InputKey::Pause => Key::Pause,
+        InputKey::PlayPause => Key::PlayPause,
+        InputKey::Stop => Key::Stop,
+        InputKey::FastForward => Key::FastForward,
+        InputKey::Rewind => Key::Rewind,
+        InputKey::SkipForward => Key::SkipForward,
+        InputKey::SkipBackward => Key::SkipBackward,
+        InputKey::Number(n) => return Key::number(n),
+        InputKey::Red => Key::Red,
+        InputKey::Green => Key::Green,
+        InputKey::Yellow => Key::Yellow,
+        InputKey::Blue => Key::Blue,
+        InputKey::ChannelUp => Key::ChannelUp,
+        InputKey::ChannelDown => Key::ChannelDown,
+        InputKey::PageUp => Key::PageUp,
+        InputKey::PageDown => Key::PageDown,
+        InputKey::Menu => Key::Menu,
+        InputKey::Info => Key::Info,
+        InputKey::Subtitle => Key::Subtitle,
+        InputKey::Audio => Key::Audio,
+        InputKey::Exit => Key::Exit,
+        InputKey::Power => Key::Power,
+    })
+}
+
+/// An event to the model, and what it asks carried out as the host would: its settings'
+/// commands first (a file's settings to the player), then its requests (the player's to the
+/// fake player, folders listed here, each listing back to the model).
+fn deliver(app: &mut App, player: &mut FakePlayer, event: CoreEvent, now: Duration) {
+    let mut events = vec![event];
+    while let Some(event) = events.pop() {
+        let requests = app.handle_event(event, &player.status(), now);
+        for c in app.take_settings() {
+            if let SettingsCommand::Configure(s) = &c {
+                player.configure(s);
+            }
+        }
+        if !requests.is_empty() {
+            eprintln!("ui_demo: requests: {requests:?}");
+        }
+        for r in requests {
+            match &r {
+                Request::Browse(BrowseRequest::List { id, dir }) => events.push(list(*id, dir)),
+                Request::Playback(_) => player.request(&r),
+            }
+        }
+    }
 }
 
 fn run(o: Options) -> Result<(), String> {
@@ -203,7 +347,7 @@ fn run(o: Options) -> Result<(), String> {
             kind: RootKind::Videos,
             path: dir.clone(),
         }],
-        None => default_roots(),
+        None => FakeCore::roots(),
     };
     let mut app = App::new(roots);
     let mut player = FakePlayer::new();
@@ -260,11 +404,11 @@ fn run(o: Options) -> Result<(), String> {
                 Some(key) => {
                     events.push(Event::Key {
                         key,
-                        state: KeyState::Pressed,
+                        state: InputKeyState::Pressed,
                     });
                     events.push(Event::Key {
                         key,
-                        state: KeyState::Released,
+                        state: InputKeyState::Released,
                     });
                     next_script = now + script_step;
                 }
@@ -273,12 +417,8 @@ fn run(o: Options) -> Result<(), String> {
         }
         for event in events {
             eprintln!("ui_demo: event: {event}");
-            let commands = app.handle_event(&event, &player.status(), now);
-            if !commands.is_empty() {
-                eprintln!("ui_demo: commands: {commands:?}");
-            }
-            for dir in tern_text_ui::apply(commands, &mut player) {
-                list(&mut app, &dir);
+            if let Some(event) = core_event(&event) {
+                deliver(&mut app, &mut player, event, now);
             }
         }
         let status = player.status();
@@ -359,7 +499,7 @@ fn run(o: Options) -> Result<(), String> {
                             word => match word_key(word) {
                                 Some(key) => Event::Key {
                                     key,
-                                    state: KeyState::Pressed,
+                                    state: InputKeyState::Pressed,
                                 },
                                 None => {
                                     eprintln!("ui_demo: unknown word {word:?}");
@@ -368,12 +508,8 @@ fn run(o: Options) -> Result<(), String> {
                             },
                         };
                         eprintln!("ui_demo: event (stdin): {event}");
-                        let commands = app.handle_event(&event, &player.status(), now);
-                        if !commands.is_empty() {
-                            eprintln!("ui_demo: commands: {commands:?}");
-                        }
-                        for dir in tern_text_ui::apply(commands, &mut player) {
-                            list(&mut app, &dir);
+                        if let Some(event) = core_event(&event) {
+                            deliver(&mut app, &mut player, event, now);
                         }
                     }
                 }

@@ -5,10 +5,16 @@
 //! status (an HDR10 4K film with TrueHD passthrough when the name says "2160p" or "HDR", a
 //! 1080p SDR one otherwise; "fail" in the name fails), and moves its clock when told. For
 //! the tests, the screens' snapshots and the demo; the real player is `tern-media`'s.
+//!
+//! It takes the API's playback requests as the core's player does ([`FakePlayer::request`]),
+//! beside `tern_api::fake::FakeCore`, which takes the rest: the player's state isn't in the
+//! API until ADR-0011's step 9, and this fake's model moves into the fake core with it.
 
 use std::path::Path;
 use std::time::Duration;
 
+use tern_api::Request;
+use tern_api::playback::{self, PlaybackRequest};
 use tern_core::chapters::{self, Chapter, ChapterJump, ChapterStep};
 use tern_core::settings::Settings;
 use tern_core::status::{
@@ -177,6 +183,30 @@ impl FakePlayer {
     /// The settings last given with `configure`.
     pub fn configured(&self) -> Option<&Settings> {
         self.configured.as_deref()
+    }
+
+    /// Carries out a playback request, as the core does with its player; a browsing request
+    /// isn't the player's.
+    pub fn request(&mut self, request: &Request) {
+        let r = match request {
+            Request::Playback(r) => r,
+            Request::Browse(_) => return,
+        };
+        match r {
+            PlaybackRequest::Open { path } => self.open(path),
+            PlaybackRequest::Play => self.play(),
+            PlaybackRequest::Pause => self.pause(),
+            PlaybackRequest::SeekBy { millis } => self.seek(*millis as f64 / 1000.0, true),
+            PlaybackRequest::Chapter(playback::ChapterStep::Next) => {
+                self.chapter(ChapterStep::Next)
+            }
+            PlaybackRequest::Chapter(playback::ChapterStep::Previous) => {
+                self.chapter(ChapterStep::Previous)
+            }
+            PlaybackRequest::Stop => self.stop(),
+            PlaybackRequest::CycleSubtitles => self.cycle_subtitles(),
+            PlaybackRequest::CycleAudio => self.cycle_audio(),
+        }
     }
 }
 

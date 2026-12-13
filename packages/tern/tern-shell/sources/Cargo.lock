@@ -32,6 +32,7 @@ name = "tern-host"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "tern-api",
  "tern-core",
  "tern-display",
  "tern-input",
@@ -67,6 +68,7 @@ dependencies = [
 name = "tern-text-ui"
 version = "0.1.0"
 dependencies = [
+ "tern-api",
  "tern-core",
  "tern-input",
 ]

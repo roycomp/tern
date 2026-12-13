@@ -13,6 +13,7 @@
 //! `Busy` and `NoThread` kinds of [`ListErrorKind`]).
 
 use std::cmp::Ordering;
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -55,12 +56,55 @@ pub fn default_roots() -> Vec<Root> {
 /// One entry of a listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
+    /// The name to show and to order by: `file_name` with what isn't UTF-8 replaced.
     pub name: String,
+    /// The name as the file system has it, byte for byte: what the entry's path is made of.
+    pub file_name: OsString,
     pub is_dir: bool,
 }
 
+impl Entry {
+    pub fn new(file_name: impl Into<OsString>, is_dir: bool) -> Entry {
+        let file_name = file_name.into();
+        Entry {
+            name: file_name.to_string_lossy().into_owned(),
+            file_name,
+            is_dir,
+        }
+    }
+}
+
+/// The most entries (folders and videos) a listing keeps. Reading a folder stops at the one
+/// after these (which says the folder has more), so the memory a listing takes is bounded
+/// here, where it is read; the time is not (a folder of a great many other files is read
+/// through), but the lister's deadline bounds the wait. Tern's UIs get it through `tern-api`,
+/// whose own bound is the same (tern-host's tests hold them equal); why 10 000:
+/// `tern_api::browse::MAX_ENTRIES`.
+pub const MAX_ENTRIES: usize = 10_000;
+
+/// A folder's entries as listed: in order (folders first, natural order), at most
+/// [`MAX_ENTRIES`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listed {
+    pub entries: Vec<Entry>,
+    /// The folder held more than [`MAX_ENTRIES`] folders and videos, and reading it stopped
+    /// there. A folder is read in no particular order (the file system's), so a cut listing is
+    /// an arbitrary subset of the folder's entries, then put in order.
+    pub truncated: bool,
+}
+
+/// A whole folder's entries.
+impl From<Vec<Entry>> for Listed {
+    fn from(entries: Vec<Entry>) -> Listed {
+        Listed {
+            entries,
+            truncated: false,
+        }
+    }
+}
+
 /// What a listing produced: the entries, or why there are none.
-pub type Listing = Result<Vec<Entry>, ListError>;
+pub type Listing = Result<Listed, ListError>;
 
 /// Extensions of the containers FFmpeg opens that hold video.
 pub const VIDEO_EXTENSIONS: &[&str] = &[
@@ -78,14 +122,15 @@ pub fn is_video(name: &str) -> bool {
     }
 }
 
-/// Keeps folders and videos, drops hidden entries, and sorts: folders first, then files,
-/// each in natural order.
+/// Whether a listing keeps the entry: a folder or a video, not hidden.
+pub fn is_kept(e: &Entry) -> bool {
+    !e.name.starts_with('.') && (e.is_dir || is_video(&e.name))
+}
+
+/// Keeps folders and videos, drops hidden entries ([`is_kept`]), and sorts: folders first,
+/// then files, each in natural order.
 pub fn arrange(entries: Vec<Entry>) -> Vec<Entry> {
-    let mut kept: Vec<Entry> = entries
-        .into_iter()
-        .filter(|e| !e.name.starts_with('.'))
-        .filter(|e| e.is_dir || is_video(&e.name))
-        .collect();
+    let mut kept: Vec<Entry> = entries.into_iter().filter(is_kept).collect();
     kept.sort_by(|a, b| {
         b.is_dir
             .cmp(&a.is_dir)
@@ -248,7 +293,8 @@ pub fn list_dir(dir: &Path) -> Listing {
 /// folder of the shares' mount points ([`Place`]). Symbolic links are followed (a link to a
 /// folder is a folder), entries that can't be read skipped. The kind comes with the
 /// directory entry (`d_type`), so a share is asked once per folder, not once per file; only
-/// links and entries without a kind cost a `stat`.
+/// links and entries without a kind cost a `stat`. Reading stops past [`MAX_ENTRIES`] folders
+/// and videos ([`Listed::truncated`]).
 ///
 /// - The shares' folder: missing, [`ListErrorKind::NotFound`]; empty,
 ///   [`ListErrorKind::NoShares`]. It holds only the shares' mount points, so every entry not
@@ -261,13 +307,12 @@ pub fn list_dir(dir: &Path) -> Listing {
 ///   [`ListErrorKind::NotMounted`]; any other error (`EIO`, `ETIMEDOUT`, `EHOSTUNREACH`, …)
 ///   keeps its number ([`listing_error`]). Entering it again tries again.
 pub fn list_in(dir: &Path, shares: &Path) -> Listing {
-    list_with(dir, Place::of(dir, shares), &|d| {
-        readonly::is_mount_point(d).unwrap_or(false)
-    })
+    let mounted = |d: &Path| readonly::is_mount_point(d).unwrap_or(false);
+    list_with(dir, Place::of(dir, shares), &mounted, MAX_ENTRIES)
 }
 
-/// [`list_in`] with the mount point check given (tests).
-fn list_with(dir: &Path, place: Place, mounted: &dyn Fn(&Path) -> bool) -> Listing {
+/// [`list_in`] with the mount point check and the cap given (tests).
+fn list_with(dir: &Path, place: Place, mounted: &dyn Fn(&Path) -> bool, cap: usize) -> Listing {
     let read = match readonly::read_dir(dir) {
         Ok(read) => read,
         Err(e) => return Err(listing_error(&e, place)),
@@ -279,23 +324,33 @@ fn list_with(dir: &Path, place: Place, mounted: &dyn Fn(&Path) -> bool) -> Listi
         });
     }
     let mut entries = Vec::new();
+    let mut truncated = false;
     for item in read.flatten() {
-        let name = item.file_name().to_string_lossy().into_owned();
-        if place == Place::Shares {
+        let name = item.file_name();
+        let entry = if place == Place::Shares {
             // a share's mount point: its kind isn't asked (see above)
-            entries.push(Entry { name, is_dir: true });
+            Entry::new(name, true)
+        } else {
+            let is_dir = match item.file_type() {
+                Ok(t) if t.is_dir() => true,
+                Ok(t) if t.is_file() => false,
+                // a link, or a kind the entry doesn't tell: follow it
+                _ => match readonly::metadata(&item.path()) {
+                    Ok(meta) => meta.is_dir(),
+                    Err(_) => continue,
+                },
+            };
+            Entry::new(name, is_dir)
+        };
+        if !is_kept(&entry) {
             continue;
         }
-        let is_dir = match item.file_type() {
-            Ok(t) if t.is_dir() => true,
-            Ok(t) if t.is_file() => false,
-            // a link, or a kind the entry doesn't tell: follow it
-            _ => match readonly::metadata(&item.path()) {
-                Ok(meta) => meta.is_dir(),
-                Err(_) => continue,
-            },
-        };
-        entries.push(Entry { name, is_dir });
+        // one past the cap: the folder has more; read no further
+        if entries.len() == cap {
+            truncated = true;
+            break;
+        }
+        entries.push(entry);
     }
     let entries = arrange(entries);
     if place == Place::Shares && entries.is_empty() {
@@ -304,7 +359,7 @@ fn list_with(dir: &Path, place: Place, mounted: &dyn Fn(&Path) -> bool) -> Listi
             kind: ListErrorKind::NoShares,
         });
     }
-    Ok(entries)
+    Ok(Listed { entries, truncated })
 }
 
 /// Why `dir` (a `place`) can't be listed, from the error its listing gave.
@@ -338,10 +393,7 @@ mod tests {
     use super::*;
 
     fn e(name: &str, is_dir: bool) -> Entry {
-        Entry {
-            name: name.to_string(),
-            is_dir,
-        }
+        Entry::new(name, is_dir)
     }
 
     fn failed(place: Place, kind: ListErrorKind) -> Listing {
@@ -454,16 +506,16 @@ mod tests {
             chmod(&p, mode);
         }
         let before = snapshot(&dir);
-        let top = list_with(&dir, Place::Local, &|_| false);
+        let top = list_with(&dir, Place::Local, &|_| false, MAX_ENTRIES);
         // a file whose folder can't be written: listed, and opened as the player opens it
-        let inner = list_with(&dir.join("Film"), Place::Local, &|_| false);
+        let inner = list_with(&dir.join("Film"), Place::Local, &|_| false, MAX_ENTRIES);
         let opened = readonly::MediaFile::open(&dir.join("Film/film.mkv")).map(|f| f.len());
         let after = snapshot(&dir);
         chmod(&dir, 0o755);
         chmod(&dir.join("Film"), 0o755);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(top, Ok(vec![e("Film", true), e("e01.mkv", false)]));
-        assert_eq!(inner, Ok(vec![e("film.mkv", false)]));
+        assert_eq!(top, Ok(vec![e("Film", true), e("e01.mkv", false)].into()));
+        assert_eq!(inner, Ok(vec![e("film.mkv", false)].into()));
         assert_eq!(opened.ok().and_then(|l| l.ok()), Some(1));
         assert_eq!(after, before, "the tree changed");
     }
@@ -496,9 +548,8 @@ mod tests {
         fn list(&self, dir: &Path, mounted: &[&str]) -> Listing {
             let shares = self.shares();
             let names: Vec<PathBuf> = mounted.iter().map(|n| shares.join(n)).collect();
-            list_with(dir, Place::of(dir, &shares), &|d| {
-                names.iter().any(|n| n == d)
-            })
+            let mounted = |d: &Path| names.iter().any(|n| n == d);
+            list_with(dir, Place::of(dir, &shares), &mounted, MAX_ENTRIES)
         }
     }
 
@@ -547,11 +598,12 @@ mod tests {
                 e("old", true),
                 e("readme.txt", true),
                 e("shows", true)
-            ])
+            ]
+            .into())
         );
         assert_eq!(
             st.list(&st.0.join("videos"), &[]),
-            Ok(vec![e("Films", true), e("clip.mkv", false)]),
+            Ok(vec![e("Films", true), e("clip.mkv", false)].into()),
             "a local place: the dangling link skipped"
         );
     }
@@ -583,19 +635,19 @@ mod tests {
         // the shares' folder, a share, a folder in it, a local place
         assert_eq!(
             st.list(&shares, &[]),
-            Ok(vec![e("films", true), e("shows", true)])
+            Ok(vec![e("films", true), e("shows", true)].into())
         );
         assert_eq!(
             st.list(&films, &["films"]),
-            Ok(vec![e("Classics", true), e("Film (2020).mkv", false)])
+            Ok(vec![e("Classics", true), e("Film (2020).mkv", false)].into())
         );
         assert_eq!(
             st.list(&classics, &[]),
-            Ok(vec![e("Old (1950).mp4", false)])
+            Ok(vec![e("Old (1950).mp4", false)].into())
         );
         assert_eq!(
             st.list(&videos, &[]),
-            Ok(vec![e("Films", true), e("clip.mkv", false)])
+            Ok(vec![e("Films", true), e("clip.mkv", false)].into())
         );
     }
 
@@ -629,10 +681,10 @@ mod tests {
         // mounted: its contents
         assert_eq!(
             st.list(&films, &["films"]),
-            Ok(vec![e("Film (2020).mkv", false)])
+            Ok(vec![e("Film (2020).mkv", false)].into())
         );
         // mounted and empty: an empty share, said as such by the view
-        assert_eq!(st.list(&shows, &["shows"]), Ok(vec![]));
+        assert_eq!(st.list(&shows, &["shows"]), Ok(vec![].into()));
         // no automount on its folder: a local folder, whatever it holds, is not the share
         assert_eq!(
             st.list(&films, &[]),
@@ -646,9 +698,9 @@ mod tests {
         // the other places are as they were
         assert_eq!(
             st.list(&st.0.join("videos"), &[]),
-            Ok(vec![e("Films", true), e("clip.mkv", false)])
+            Ok(vec![e("Films", true), e("clip.mkv", false)].into())
         );
-        assert_eq!(st.list(&st.0.join("videos/Films"), &[]), Ok(vec![]));
+        assert_eq!(st.list(&st.0.join("videos/Films"), &[]), Ok(vec![].into()));
         assert_eq!(
             st.list(&st.0.join("media"), &[]),
             failed(Place::Local, ListErrorKind::NotFound),
@@ -747,5 +799,69 @@ mod tests {
             list_in(&st.0.join("videos/clip.mkv"), &st.shares()),
             failed(Place::Local, ListErrorKind::NotADirectory)
         );
+    }
+
+    /// A name that isn't UTF-8 (Latin-1 from an old disc, say) is shown with a replacement
+    /// and kept byte for byte, so the folder or file it names can be listed or opened.
+    #[test]
+    fn a_name_that_is_not_utf8_keeps_its_bytes() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let st = Storage::new("bytes");
+        let videos = st.0.join("videos");
+        let film = OsString::from_vec(b"caf\xe9.mkv".to_vec());
+        let folder = OsString::from_vec(b"S\xe9ries".to_vec());
+        std::fs::write(videos.join(&film), b"").expect("scratch");
+        std::fs::create_dir(videos.join(&folder)).expect("scratch");
+        let listed = st.list(&videos, &[]).expect("listed");
+        let names: Vec<(&str, &[u8], bool)> = listed
+            .entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.file_name.as_bytes(), e.is_dir))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("Films", &b"Films"[..], true),
+                ("S\u{fffd}ries", &b"S\xe9ries"[..], true),
+                ("caf\u{fffd}.mkv", &b"caf\xe9.mkv"[..], false),
+                ("clip.mkv", &b"clip.mkv"[..], false),
+            ]
+        );
+        // entered by its bytes, it lists
+        assert_eq!(st.list(&videos.join(&folder), &[]), Ok(Listed::default()));
+        assert!(readonly::MediaFile::open(&videos.join(&film)).is_ok());
+    }
+
+    #[test]
+    fn reading_stops_one_past_the_cap() {
+        let st = Storage::new("cap");
+        let dir = st.0.join("videos/Many");
+        std::fs::create_dir(&dir).expect("scratch");
+        for i in 0..5 {
+            std::fs::write(dir.join(format!("{i}.mkv")), b"").expect("scratch");
+        }
+        // neither counts: hidden, or not a video
+        std::fs::write(dir.join(".hidden.mkv"), b"").expect("scratch");
+        std::fs::write(dir.join("notes.txt"), b"").expect("scratch");
+        let list = |cap| list_with(&dir, Place::Local, &|_| false, cap).expect("listed");
+        // the whole folder, exactly the cap or under it
+        for cap in [5, 6, MAX_ENTRIES] {
+            let whole = list(cap);
+            assert!(!whole.truncated, "{cap}");
+            let names: Vec<&str> = whole.entries.iter().map(|e| e.name.as_str()).collect();
+            assert_eq!(
+                names,
+                ["0.mkv", "1.mkv", "2.mkv", "3.mkv", "4.mkv"],
+                "{cap}"
+            );
+        }
+        // past it: the cap's worth, of the file system's choosing, in order, and cut
+        for cap in [0, 1, 4] {
+            let cut = list(cap);
+            assert!(cut.truncated, "{cap}");
+            assert_eq!(cut.entries.len(), cap);
+            assert!(cut.entries.iter().all(|e| is_video(&e.name) && !e.is_dir));
+            assert_eq!(cut.entries, arrange(cut.entries.clone()), "in order");
+        }
     }
 }

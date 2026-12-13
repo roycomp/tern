@@ -16,12 +16,14 @@
 //! - the deadline: the overlay's timeout and its once-a-second clock, a listing's deadline,
 //!   and a look at the player's state every 50 ms for a second after each command.
 //!
-//! Each pass ([`Shell::turn`]) takes what is there, feeds the model (`tern_text_ui::App`),
-//! sends the player its commands (none blocks: they go on the player's queue) and the lister its
-//! folders (each on a thread of its own), the settings store's new text to the saver (a
-//! thread of its own), and hands a changed view to the screen thread. The loop never waits
-//! on the display, a share, the SD card or the player, so the TV's CEC messages are answered
-//! at once whatever else happens.
+//! Each pass ([`Shell::turn`]) takes what is there, gives it to the front end, the text UI
+//! (`tern_text_ui::App`), as the API's events (`tern_api::CoreEvent`, turned from the core's
+//! own types in `api`), carries out what it asks (`tern_api::Request`): the player its
+//! commands (none blocks: they go on the player's queue), the lister its folders (each on a
+//! thread of its own); until ADR-0011's step 6 also the settings' commands, the store's new
+//! text to the saver (a thread of its own) among them. Then it hands a changed view to the
+//! screen thread. The loop never waits on the display, a share, the SD card or the player, so
+//! the TV's CEC messages are answered at once whatever else happens.
 
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
@@ -31,6 +33,10 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use tern_api::browse::BrowseRequest;
+use tern_api::display::DisplayEvent;
+use tern_api::playback::{ChapterStep as ApiChapterStep, PlaybackRequest};
+use tern_api::{CoreEvent, Request};
 use tern_core::browse::{ListError, NETWORK_SHARE, Root, RootKind};
 use tern_core::chapters::ChapterStep;
 use tern_core::event::Event;
@@ -40,9 +46,10 @@ use tern_core::settings::Settings;
 use tern_core::status::{PlayerControl, PlayerEvent, PlayerState, PlayerStatus};
 use tern_display::{Display, DrmHotplug, Hotplug, HotplugMonitor};
 use tern_input::{Input, monotonic_now, wait_readable};
-use tern_text_ui::app::{App, Command, Screen as Page};
+use tern_text_ui::app::{App, Screen as Page, SettingsCommand};
 use tern_text_ui::view::View;
 
+use crate::api;
 use crate::lister::{ListFn, Lister, Notify};
 use crate::persist::{SaveFn, Saver};
 use crate::screen::{MakePlayer, OnDisplay, OpenDisplay, Screen, ScreenConfig};
@@ -271,23 +278,23 @@ fn failure(e: &ListError) -> String {
     }
 }
 
-fn command_text(c: &Command) -> String {
-    match c {
-        Command::Open(p) => format!("open {}", p.display()),
-        Command::Play => "play".into(),
-        Command::Pause => "pause".into(),
-        Command::Seek { seconds, relative } if *relative => format!("seek {seconds:+} s"),
-        Command::Seek { seconds, .. } => format!("seek to {seconds} s"),
-        Command::Chapter(ChapterStep::Next) => "next chapter".into(),
-        Command::Chapter(ChapterStep::Previous) => "previous chapter".into(),
-        Command::Stop => "stop".into(),
-        Command::CycleSubtitles => "next subtitles".into(),
-        Command::CycleAudio => "next audio track".into(),
-        Command::List(d) => format!("list {}", d.display()),
-        Command::Configure(_) => "settings for the next file".into(),
-        Command::SaveSettings(_) => "save the settings".into(),
-        Command::UiMode(None) => "UI mode: the TV's preferred".into(),
-        Command::UiMode(Some(k)) => format!("UI mode: {}", k.label()),
+/// A seek's milliseconds as the player takes them.
+fn seconds(millis: i64) -> f64 {
+    millis as f64 / 1000.0
+}
+
+/// A playback request, for the journal.
+fn playback_text(r: &PlaybackRequest) -> String {
+    match r {
+        PlaybackRequest::Open { path } => format!("open {}", path.display()),
+        PlaybackRequest::Play => "play".into(),
+        PlaybackRequest::Pause => "pause".into(),
+        PlaybackRequest::SeekBy { millis } => format!("seek {:+} s", seconds(*millis)),
+        PlaybackRequest::Chapter(ApiChapterStep::Next) => "next chapter".into(),
+        PlaybackRequest::Chapter(ApiChapterStep::Previous) => "previous chapter".into(),
+        PlaybackRequest::Stop => "stop".into(),
+        PlaybackRequest::CycleSubtitles => "next subtitles".into(),
+        PlaybackRequest::CycleAudio => "next audio track".into(),
     }
 }
 
@@ -388,7 +395,7 @@ impl<S: EventSource> Shell<S> {
             .join(", ");
         // the UI mode the settings ask for: the display takes it once open (on the Pi it
         // already has it from the settings it opened with)
-        let app = App::with_prefs(cfg.roots, cfg.prefs);
+        let app = App::with_prefs(cfg.roots.iter().map(api::root).collect(), cfg.prefs);
         screen.set_ui_mode(app.ui_mode());
         let saver = match cfg.save {
             Some(save) => Some(Saver::start(save)?),
@@ -479,17 +486,28 @@ impl<S: EventSource> Shell<S> {
             {
                 s.retry_display();
             }
-            let commands = self.app.handle_event(&event, &status, now);
-            self.send(commands, now);
+            match api::event(&event) {
+                Some(e) => self.deliver(e, &status, now),
+                None => log!("{event}: not a key the UI can take"),
+            }
             status = self.player.as_ref().map(|p| p.status()).unwrap_or_default();
         }
-        if let Some(lister) = self.lister.as_mut() {
-            for (dir, listing) in lister.poll(now) {
-                match &listing {
-                    Ok(entries) => log!("listed {}: {} entries", dir.display(), entries.len()),
-                    Err(e) => log!("can't list {}: {}", dir.display(), failure(e)),
-                }
-                self.app.listed(&dir, listing);
+        let done = match self.lister.as_mut() {
+            Some(lister) => lister.poll(now),
+            None => Vec::new(),
+        };
+        for (ids, dir, listing) in done {
+            match &listing {
+                Ok(l) => log!(
+                    "listed {}: {} entries{}",
+                    dir.display(),
+                    l.entries.len(),
+                    if l.truncated { ", more not read" } else { "" }
+                ),
+                Err(e) => log!("can't list {}: {}", dir.display(), failure(e)),
+            }
+            for event in api::listed(&ids, dir, listing) {
+                self.deliver(event, &status, now);
             }
         }
         let status = self.player.as_ref().map(|p| p.status()).unwrap_or_default();
@@ -574,10 +592,8 @@ impl<S: EventSource> Shell<S> {
                 log!(
                     "the TV no longer takes {playing}: stopping the file; the list comes back in {ui}"
                 );
-                let commands = self
-                    .app
-                    .stop_playback("the TV no longer takes its mode", now);
-                self.send(commands, now);
+                let status = self.status();
+                self.deliver(DisplayEvent::PlayingModeGone.into(), &status, now);
             }
             Note::Display(_) => {}
             Note::SinkGone => {
@@ -587,7 +603,7 @@ impl<S: EventSource> Shell<S> {
             Note::Sink(d) => {
                 let commands = self.app.sink_detected(d);
                 log!("settings: {}", self.app.prefs().describe());
-                self.send(commands, now);
+                self.settings(commands, now);
             }
             Note::UiMode(outcome) => {
                 log!("UI mode: {outcome}");
@@ -604,7 +620,7 @@ impl<S: EventSource> Shell<S> {
                             slot.replace(p, true);
                             // made with the settings at start: what they are now
                             for c in self.app.reconfigure() {
-                                if let Command::Configure(s) = c {
+                                if let SettingsCommand::Configure(s) = c {
                                     slot.configure(&s);
                                 }
                             }
@@ -635,46 +651,90 @@ impl<S: EventSource> Shell<S> {
         }
     }
 
-    fn send(&mut self, commands: Vec<Command>, now: Duration) {
+    /// An event to the front end, and what it asks carried out: its settings' commands
+    /// first (a file's settings reach the player before its open), then its requests.
+    fn deliver(&mut self, event: CoreEvent, status: &PlayerStatus, now: Duration) {
+        let requests = self.app.handle_event(event, status, now);
+        let settings = self.app.take_settings();
+        self.settings(settings, now);
+        for request in requests {
+            self.request(request, now);
+        }
+    }
+
+    /// The settings' commands, while the text UI holds the settings (until ADR-0011's step
+    /// 6): the store's last text to the saver, the UI mode to the screen thread (the loop
+    /// never calls the display), a file's settings to the player.
+    fn settings(&mut self, commands: Vec<SettingsCommand>, now: Duration) {
         if commands.is_empty() {
             return;
         }
-        if let Some(text) = tern_text_ui::saves(&commands).pop() {
+        let save = commands.iter().rev().find_map(|c| match c {
+            SettingsCommand::Save(text) => Some(text.clone()),
+            _ => None,
+        });
+        if let Some(text) = save {
             match &self.saver {
                 Some(saver) => saver.save(text),
                 None => log!("settings changed; no store to save them in"),
             }
         }
-        // the display's, through the screen thread (the loop never calls the display)
-        for c in &commands {
-            if let Command::UiMode(wish) = c {
-                log!("command: {}", command_text(c));
-                if let Some(s) = &self.screen {
-                    s.set_ui_mode(*wish);
+        for c in commands {
+            match c {
+                SettingsCommand::Save(_) => {}
+                SettingsCommand::UiMode(wish) => {
+                    match wish {
+                        None => log!("command: UI mode: the TV's preferred"),
+                        Some(k) => log!("command: UI mode: {}", k.label()),
+                    }
+                    if let Some(s) = &self.screen {
+                        s.set_ui_mode(wish);
+                    }
+                }
+                SettingsCommand::Configure(settings) => {
+                    let Some(player) = self.player.as_mut() else {
+                        continue;
+                    };
+                    log!(
+                        "command: settings for the next file{}",
+                        if player.real { "" } else { " (no player)" }
+                    );
+                    self.look_until = Some(now + LOOK_FOR);
+                    player.configure(&settings);
                 }
             }
         }
-        let Some(player) = self.player.as_mut() else {
-            return;
-        };
-        for c in &commands {
-            if !matches!(
-                c,
-                Command::List(_) | Command::SaveSettings(_) | Command::UiMode(_)
-            ) {
+    }
+
+    /// One request from the front end: a folder to the lister, the player's to the player.
+    fn request(&mut self, request: Request, now: Duration) {
+        match request {
+            Request::Browse(BrowseRequest::List { id, dir }) => {
+                if let Some(lister) = self.lister.as_mut() {
+                    log!("listing {}", dir.display());
+                    lister.request(id, &dir, now);
+                }
+            }
+            Request::Playback(r) => {
+                let Some(player) = self.player.as_mut() else {
+                    return;
+                };
                 log!(
                     "command: {}{}",
-                    command_text(c),
+                    playback_text(&r),
                     if player.real { "" } else { " (no player)" }
                 );
                 self.look_until = Some(now + LOOK_FOR);
-            }
-        }
-        let dirs = tern_text_ui::apply(commands, player);
-        if let Some(lister) = self.lister.as_mut() {
-            for dir in dirs {
-                log!("listing {}", dir.display());
-                lister.request(&dir, now);
+                match r {
+                    PlaybackRequest::Open { path } => player.open(&path),
+                    PlaybackRequest::Play => player.play(),
+                    PlaybackRequest::Pause => player.pause(),
+                    PlaybackRequest::SeekBy { millis } => player.seek(seconds(millis), true),
+                    PlaybackRequest::Chapter(step) => player.chapter(api::chapter_step(step)),
+                    PlaybackRequest::Stop => player.stop(),
+                    PlaybackRequest::CycleSubtitles => player.cycle_subtitles(),
+                    PlaybackRequest::CycleAudio => player.cycle_audio(),
+                }
             }
         }
     }

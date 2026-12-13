@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use tern_api::browse::EntryKind;
 use tern_core::chapters;
 use tern_core::status::{PlayerState, PlayerStatus};
 
@@ -162,10 +163,9 @@ fn files_view(app: &App) -> FilesView {
             .take(ROWS_VISIBLE)
             .map(|(i, e)| Row {
                 label: e.name.clone(),
-                detail: if e.is_dir {
-                    "Folder".to_string()
-                } else {
-                    file_type(&e.name)
+                detail: match e.kind {
+                    EntryKind::Folder => "Folder".to_string(),
+                    EntryKind::Video => file_type(&e.name),
                 },
                 focused: i == level.focus,
             })
@@ -173,13 +173,18 @@ fn files_view(app: &App) -> FilesView {
     };
     let total = level.entries.len();
     let scroll = (notice.is_none() && total > ROWS_VISIBLE).then_some((level.top, total));
+    let mut hint = "↑↓ move · OK open/play · Back up".to_string();
+    if level.truncated && notice.is_none() {
+        hint.push_str(" · ");
+        hint.push_str(&media::truncated_note(total));
+    }
     FilesView {
         title,
         rows,
         scroll,
         notice,
         message,
-        hint: "↑↓ move · OK open/play · Back up".to_string(),
+        hint,
     }
 }
 
@@ -306,39 +311,73 @@ fn overlay(app: &App, status: &PlayerStatus) -> Overlay {
 mod tests {
     use super::*;
     use crate::fake::{FakePlayer, OPEN_TIME};
-    use std::path::Path;
-    use tern_core::browse::{
-        Entry, ListError, ListErrorKind, Listing, NETWORK_SHARE, Place, default_roots,
-    };
-    use tern_core::event::Event;
-    use tern_core::key::{Key, KeyState};
+    use std::path::{Path, PathBuf};
+    use tern_api::browse::{BrowseRequest, ListError, ListErrorKind, Place};
+    use tern_api::fake::{FakeCore, listed_dir};
+    use tern_api::input::{InputEvent, Key, KeyState};
+    use tern_api::{CoreEvent, Request};
     use tern_core::status::PlayerControl;
 
-    fn press(
-        app: &mut App,
-        player: &mut FakePlayer,
-        key: Key,
-        now: Duration,
-    ) -> Vec<std::path::PathBuf> {
-        let commands = app.handle_event(
-            &Event::Key {
-                key,
-                state: KeyState::Pressed,
-            },
-            &player.status(),
-            now,
-        );
-        let lists = crate::apply(commands, player);
-        app.update(&player.status(), now);
-        lists
+    const DIR: EntryKind = EntryKind::Folder;
+    const VIDEO: EntryKind = EntryKind::Video;
+
+    /// The model, the fake core and the fake player, wired as the host wires them.
+    struct Rig {
+        app: App,
+        core: FakeCore,
+        player: FakePlayer,
     }
 
-    /// `dir` can't be listed, for `why`, as the core answers it.
-    fn failed(dir: &Path, why: ListErrorKind) -> Listing {
-        Err(ListError {
-            place: Place::of(dir, Path::new(NETWORK_SHARE)),
-            kind: why,
-        })
+    impl Rig {
+        fn new() -> Rig {
+            Rig {
+                app: App::new(FakeCore::roots()),
+                core: FakeCore::new(),
+                player: FakePlayer::new(),
+            }
+        }
+
+        fn press(&mut self, key: Key, now: Duration) -> Vec<Request> {
+            let event = InputEvent::key(key, KeyState::Pressed).into();
+            let requests = self.app.handle_event(event, &self.player.status(), now);
+            // the settings' commands (a file's settings) don't change what is drawn
+            let _ = self.app.take_settings();
+            for r in &requests {
+                self.player.request(r);
+                self.core.send(r.clone());
+            }
+            self.app.update(&self.player.status(), now);
+            requests
+        }
+
+        /// The core answers the folder asked for last; the folder it was.
+        fn answer(&mut self, entries: &[(&str, EntryKind)], now: Duration) -> PathBuf {
+            let events = self.core.answer(entries);
+            self.listed(events, now)
+        }
+
+        /// The core answers the folder asked for last with a failure of `kind`, the folder
+        /// being a `place`.
+        fn fail(&mut self, place: Place, kind: ListErrorKind, now: Duration) -> PathBuf {
+            let events = self.core.fail(ListError { place, kind });
+            self.listed(events, now)
+        }
+
+        fn listed(&mut self, events: Vec<CoreEvent>, now: Duration) -> PathBuf {
+            let dir = events
+                .first()
+                .and_then(listed_dir)
+                .expect("a listing was asked for")
+                .to_path_buf();
+            for event in events {
+                self.app.handle_event(event, &self.player.status(), now);
+            }
+            dir
+        }
+
+        fn view(&self, now: Duration) -> View {
+            View::build(&self.app, &self.player.status(), now)
+        }
     }
 
     fn files(view: View) -> FilesView {
@@ -350,40 +389,24 @@ mod tests {
 
     #[test]
     fn the_list_says_where_it_is_and_what_is_wrong() {
-        let mut app = App::new(default_roots());
-        let mut player = FakePlayer::new();
+        let mut rig = Rig::new();
         let now = Duration::from_secs(1);
-        let top = files(View::build(&app, &player.status(), now));
+        let top = files(rig.view(now));
         assert_eq!(top.title, "Tern");
         assert_eq!(top.rows.len(), 4);
         assert_eq!(top.rows[3].label, "Settings");
         assert!(top.rows[0].focused);
         assert_eq!(top.rows[0].detail, "/storage/network");
-        let dir = press(&mut app, &mut player, Key::Select, now)
-            .pop()
-            .expect("listing");
-        assert_eq!(
-            files(View::build(&app, &player.status(), now))
-                .notice
-                .as_deref(),
-            Some("Loading…")
-        );
-        app.listed(
-            &dir,
-            Ok(vec![Entry {
-                name: "Films".into(),
-                is_dir: true,
-            }]),
-        );
-        let dir = press(&mut app, &mut player, Key::Select, now)
-            .pop()
-            .expect("listing");
-        app.listed(&dir, Ok(vec![]));
-        let v = files(View::build(&app, &player.status(), now));
+        rig.press(Key::Select, now);
+        assert_eq!(files(rig.view(now)).notice.as_deref(), Some("Loading…"));
+        rig.answer(&[("Films", DIR)], now);
+        rig.press(Key::Select, now);
+        rig.answer(&[], now);
+        let v = files(rig.view(now));
         assert_eq!(v.title, "Network share › Films");
         assert_eq!(v.notice.as_deref(), Some("No folders or videos here"));
-        press(&mut app, &mut player, Key::Back, now);
-        let v = files(View::build(&app, &player.status(), now));
+        rig.press(Key::Back, now);
+        let v = files(rig.view(now));
         assert_eq!(
             v.rows,
             vec![Row {
@@ -394,119 +417,101 @@ mod tests {
         );
         assert_eq!(v.scroll, None);
         // a folder that can't be read, and one on a share that doesn't answer
-        let dir = press(&mut app, &mut player, Key::Select, now)
-            .pop()
-            .expect("listing");
+        rig.press(Key::Select, now);
         // EACCES (asm-generic/errno-base.h)
-        app.listed(&dir, failed(&dir, ListErrorKind::Permission { errno: 13 }));
+        let kind = ListErrorKind::Permission { errno: 13 };
+        rig.fail(Place::Share, kind, now);
         assert_eq!(
-            files(View::build(&app, &player.status(), now))
-                .notice
-                .as_deref(),
+            files(rig.view(now)).notice.as_deref(),
             Some("Not available: Permission denied (os error 13)")
         );
-        press(&mut app, &mut player, Key::Back, now);
-        let dir = press(&mut app, &mut player, Key::Select, now)
-            .pop()
-            .expect("listing");
+        rig.press(Key::Back, now);
+        rig.press(Key::Select, now);
         let after = Duration::from_secs(10);
-        app.listed(&dir, failed(&dir, ListErrorKind::TimedOut { after }));
+        rig.fail(Place::Share, ListErrorKind::TimedOut { after }, now);
         assert_eq!(
-            files(View::build(&app, &player.status(), now))
-                .notice
-                .as_deref(),
+            files(rig.view(now)).notice.as_deref(),
             Some("Not available (no answer within 10 s)")
         );
         // a folder below a place that is gone, and a place whose folder doesn't exist
-        press(&mut app, &mut player, Key::Back, now);
-        let dir = press(&mut app, &mut player, Key::Select, now)
-            .pop()
-            .expect("listing");
-        app.listed(&dir, failed(&dir, ListErrorKind::NotFound));
+        rig.press(Key::Back, now);
+        rig.press(Key::Select, now);
+        rig.fail(Place::Share, ListErrorKind::NotFound, now);
         assert_eq!(
-            files(View::build(&app, &player.status(), now))
-                .notice
-                .as_deref(),
+            files(rig.view(now)).notice.as_deref(),
             Some("Not available: the folder doesn't exist")
         );
-        press(&mut app, &mut player, Key::Back, now);
-        press(&mut app, &mut player, Key::Back, now);
-        let dir = press(&mut app, &mut player, Key::Select, now)
-            .pop()
-            .expect("listing");
-        assert_eq!(dir, std::path::Path::new("/storage/network"));
-        app.listed(&dir, failed(&dir, ListErrorKind::NotFound));
-        assert_eq!(
-            files(View::build(&app, &player.status(), now))
-                .notice
-                .as_deref(),
-            Some("Not set up")
-        );
+        rig.press(Key::Back, now);
+        rig.press(Key::Back, now);
+        rig.press(Key::Select, now);
+        let dir = rig.fail(Place::Shares, ListErrorKind::NotFound, now);
+        assert_eq!(dir, Path::new("/storage/network"));
+        assert_eq!(files(rig.view(now)).notice.as_deref(), Some("Not set up"));
         // the shares' folder with no share in it
-        press(&mut app, &mut player, Key::Back, now);
-        let dir = press(&mut app, &mut player, Key::Select, now)
-            .pop()
-            .expect("listing");
-        assert_eq!(dir, std::path::Path::new("/storage/network"));
-        app.listed(&dir, failed(&dir, ListErrorKind::NoShares));
-        assert_eq!(
-            files(View::build(&app, &player.status(), now))
-                .notice
-                .as_deref(),
-            Some("Not set up")
-        );
+        rig.press(Key::Back, now);
+        rig.press(Key::Select, now);
+        let dir = rig.fail(Place::Shares, ListErrorKind::NoShares, now);
+        assert_eq!(dir, Path::new("/storage/network"));
+        assert_eq!(files(rig.view(now)).notice.as_deref(), Some("Not set up"));
         // a share's folder with nothing mounted on it (or an automount that failed)
-        press(&mut app, &mut player, Key::Back, now);
-        let dir = press(&mut app, &mut player, Key::Select, now)
-            .pop()
-            .expect("listing");
-        app.listed(
-            &dir,
-            Ok(vec![Entry {
-                name: "films".into(),
-                is_dir: true,
-            }]),
-        );
-        let dir = press(&mut app, &mut player, Key::Select, now)
-            .pop()
-            .expect("listing");
-        assert_eq!(dir, std::path::Path::new("/storage/network/films"));
-        app.listed(&dir, failed(&dir, ListErrorKind::NotMounted));
-        let v = files(View::build(&app, &player.status(), now));
+        rig.press(Key::Back, now);
+        rig.press(Key::Select, now);
+        rig.answer(&[("films", DIR)], now);
+        rig.press(Key::Select, now);
+        let dir = rig.fail(Place::Share, ListErrorKind::NotMounted, now);
+        assert_eq!(dir, Path::new("/storage/network/films"));
+        let v = files(rig.view(now));
         assert_eq!(v.title, "Network share › films");
         assert_eq!(
             v.notice.as_deref(),
             Some("Not available (the share isn't mounted)")
         );
         // Back: the list of shares again; entering the share again lists it again
-        press(&mut app, &mut player, Key::Back, now);
-        let again = press(&mut app, &mut player, Key::Select, now);
-        assert_eq!(
-            again,
-            vec![std::path::PathBuf::from("/storage/network/films")]
+        rig.press(Key::Back, now);
+        let again = rig.press(Key::Select, now);
+        assert!(
+            matches!(again.as_slice(), [Request::Browse(BrowseRequest::List { dir, .. })]
+                if dir == Path::new("/storage/network/films")),
+            "{again:?}"
         );
+    }
+
+    /// A folder the core cut at its cap lists what came and says it is cut, after the keys.
+    #[test]
+    fn a_folder_cut_at_the_cap_says_so() {
+        use tern_api::browse::MAX_ENTRIES;
+        let mut rig = Rig::new();
+        let now = Duration::from_secs(1);
+        rig.press(Key::Down, now); // Videos
+        rig.press(Key::Select, now);
+        let names: Vec<String> = (0..=MAX_ENTRIES).map(|i| format!("{i:05}.mkv")).collect();
+        let entries: Vec<(&str, EntryKind)> = names.iter().map(|n| (n.as_str(), VIDEO)).collect();
+        rig.answer(&entries, now);
+        let v = files(rig.view(now));
+        assert_eq!(v.scroll, Some((0, MAX_ENTRIES)));
+        assert_eq!(
+            v.hint,
+            "↑↓ move · OK open/play · Back up · only 10000 shown"
+        );
+        // one that wasn't cut doesn't say it
+        rig.press(Key::Back, now);
+        rig.press(Key::Select, now);
+        rig.answer(&entries[..MAX_ENTRIES], now);
+        let v = files(rig.view(now));
+        assert_eq!(v.hint, "↑↓ move · OK open/play · Back up");
     }
 
     #[test]
     fn the_overlay_shows_the_status_and_changes_once_a_second() {
-        let mut app = App::new(default_roots());
-        let mut player = FakePlayer::new();
+        let mut rig = Rig::new();
         let mut now = Duration::from_secs(1);
-        let dir = press(&mut app, &mut player, Key::Select, now)
-            .pop()
-            .expect("listing");
-        app.listed(
-            &dir,
-            Ok(vec![Entry {
-                name: "Film 2160p.mkv".into(),
-                is_dir: false,
-            }]),
-        );
-        press(&mut app, &mut player, Key::Select, now);
-        player.advance(OPEN_TIME);
+        rig.press(Key::Select, now);
+        rig.answer(&[("Film 2160p.mkv", VIDEO)], now);
+        rig.press(Key::Select, now);
+        rig.player.advance(OPEN_TIME);
         now += OPEN_TIME;
-        app.update(&player.status(), now);
-        let View::Playback(Some(o)) = View::build(&app, &player.status(), now) else {
+        rig.app.update(&rig.player.status(), now);
+        let View::Playback(Some(o)) = rig.view(now) else {
             panic!("the overlay shows")
         };
         assert_eq!(o.title, "Film 2160p.mkv");
@@ -533,33 +538,30 @@ mod tests {
         assert_eq!(o.chapter.as_deref(), Some("Chapter 1/13"));
         // the counters run with every frame, but the frame is the same until a second has
         // passed, or a key was pressed
-        let first = View::build(&app, &player.status(), now);
+        let first = rig.view(now);
         for _ in 0..3 {
-            player.advance(Duration::from_millis(250));
+            rig.player.advance(Duration::from_millis(250));
             now += Duration::from_millis(250);
-            app.update(&player.status(), now);
-            assert_eq!(View::build(&app, &player.status(), now), first);
+            rig.app.update(&rig.player.status(), now);
+            assert_eq!(rig.view(now), first);
         }
-        player.advance(Duration::from_millis(250));
+        rig.player.advance(Duration::from_millis(250));
         now += Duration::from_millis(250);
-        app.update(&player.status(), now);
-        let second = View::build(&app, &player.status(), now);
+        rig.app.update(&rig.player.status(), now);
+        let second = rig.view(now);
         assert_ne!(second, first);
-        player.advance(Duration::from_millis(100));
+        rig.player.advance(Duration::from_millis(100));
         now += Duration::from_millis(100);
-        press(&mut app, &mut player, Key::Right, now); // the focus moves: a new frame at once
-        assert_ne!(View::build(&app, &player.status(), now), second);
+        rig.press(Key::Right, now); // the focus moves: a new frame at once
+        assert_ne!(rig.view(now), second);
         // hidden after 5 s: an empty plane
-        player.advance(Duration::from_secs(5));
+        rig.player.advance(Duration::from_secs(5));
         now += Duration::from_secs(5);
-        app.update(&player.status(), now);
-        assert_eq!(
-            View::build(&app, &player.status(), now),
-            View::Playback(None)
-        );
+        rig.app.update(&rig.player.status(), now);
+        assert_eq!(rig.view(now), View::Playback(None));
         // Up: the next chapter, which the overlay says at once
-        press(&mut app, &mut player, Key::Up, now);
-        let View::Playback(Some(o)) = View::build(&app, &player.status(), now) else {
+        rig.press(Key::Up, now);
+        let View::Playback(Some(o)) = rig.view(now) else {
             panic!("the overlay shows")
         };
         assert_eq!(o.position, "10:00");

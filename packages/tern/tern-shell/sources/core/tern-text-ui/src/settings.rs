@@ -15,7 +15,7 @@
 //! Right step a switch, choice or number (on the lists of sections and categories, Left goes
 //! back and Right opens); Back goes up a level, and from the sections back to the file list.
 
-use tern_core::key::Key;
+use tern_api::input::Key;
 use tern_core::prefs::catalogue::Catalogue;
 use tern_core::prefs::{self, Control, Edit, Item, Lock, Prefs};
 
@@ -391,7 +391,25 @@ impl Nav {
                     out.save = edit(p, &item.key, Edit::Step(by));
                 }
             }
-            _ => {}
+            // the play keys and the rest do nothing in the settings
+            Key::Play
+            | Key::Pause
+            | Key::PlayPause
+            | Key::Stop
+            | Key::FastForward
+            | Key::Rewind
+            | Key::SkipForward
+            | Key::SkipBackward
+            | Key::Number(_)
+            | Key::Red
+            | Key::Green
+            | Key::Yellow
+            | Key::Blue
+            | Key::Menu
+            | Key::Info
+            | Key::Subtitle
+            | Key::Audio
+            | Key::Power => {}
         }
         out
     }

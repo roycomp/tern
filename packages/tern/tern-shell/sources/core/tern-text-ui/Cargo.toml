@@ -7,6 +7,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# the boundary: the one Tern crate a UI depends on (ADR-0011)
+tern-api = { path = "../tern-api" }
+# settings, the player's status and the fake player: until ADR-0011's steps 6, 7 and 9 (the
+# layering test's exception)
 tern-core = { path = "../tern-core" }
 
 [dev-dependencies]

@@ -3,9 +3,9 @@
 
 //! The file list's words for browsing: the places' names, and what the list says when a
 //! folder can't be listed. The places, the listings and their failures are the core's
-//! (`tern_core::browse`, listed on tern-host's lister threads), as data: the words are here.
+//! (`tern_api::browse`, listed on tern-host's lister threads), as data: the words are here.
 
-use tern_core::browse::{ListError, ListErrorKind, RootKind};
+use tern_api::browse::{ListError, ListErrorKind, RootKind};
 
 /// A place's name, in the top list and at the head of a folder's title ("Network share ›
 /// Films").
@@ -47,6 +47,12 @@ pub fn failure_notice(e: &ListError, own_folder: bool) -> String {
     format!("Not available{why}")
 }
 
+/// What the list says, after its keys, of a folder the core cut at its cap, `shown` being
+/// the entries it holds (no "first": a cut listing is whatever the file system gave first).
+pub fn truncated_note(shown: usize) -> String {
+    format!("only {shown} shown")
+}
+
 /// The system's words for an error number, as Rust gives them ("Permission denied (os error
 /// 13)").
 fn system_words(errno: i32) -> String {
@@ -57,7 +63,7 @@ fn system_words(errno: i32) -> String {
 mod tests {
     use super::*;
     use std::time::Duration;
-    use tern_core::browse::Place;
+    use tern_api::browse::Place;
 
     /// Linux's errno values (asm-generic/errno*.h; tern-text-ui has no libc).
     const EPERM: i32 = 1;

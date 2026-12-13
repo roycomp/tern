@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 libc.workspace = true
+# the boundary the front end speaks: the host turns the core's types into the API's and back
+tern-api = { path = "../tern-api" }
 tern-core = { path = "../tern-core" }
 tern-display = { path = "../tern-display" }
 tern-input = { path = "../tern-input" }

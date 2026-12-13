@@ -11,9 +11,9 @@ A Cargo workspace in `packages/tern/tern-shell/sources/` (build route:
 text UI, `ui/` the UIs (none yet; `ui/README.md` states the rule), `tern-shell/` the binary,
 which reads its arguments and calls the core's runtime, `core/tern-host`.
 `core/tern-core/tests/layering.rs` reads the manifests and fails the tests when a UI depends on
-a Tern crate other than `tern-api`, the core on a UI, the binary on anything of Tern's but
-`tern-host`, `tern-api` and front ends, or a crate sits outside that layout; its list of
-today's exceptions only shrinks. Crates, with their owners:
+a Tern crate other than `tern-api`, the core on a UI, `tern-api` on any Tern crate, the binary
+on anything of Tern's but `tern-host`, `tern-api` and front ends, or a crate sits outside that
+layout; its list of today's exceptions only shrinks. Crates, with their owners:
 
 | Crate | Owner | Holds | C libraries |
 |---|---|---|---|
@@ -21,6 +21,7 @@ today's exceptions only shrinks. Crates, with their owners:
 | `tern-display` | `media-dev` | the DRM device, planes (video, subtitles, UI), modes, HDR properties, the one atomic-commit path | libdrm |
 | `tern-media` | `media-dev` | demuxing, HEVC decoding, audio passthrough and decoding, the player and its clock | FFmpeg, alsa-lib |
 | `tern-input` | `shell-dev` | USB keyboards (evdev) and the TV remote (kernel CEC on HDMI0) | none (ioctls) |
+| `tern-api` | `shell-dev` keeps it; its playback, track, display and plane parts are `media-dev`'s contract with every UI | the boundary between the core and its UIs: requests, events, their data ("The API" below) | none |
 | `tern-text-ui` | `shell-dev` | the text UI: screens, focus, drawing into a pixel buffer | none |
 | `tern-host` | `shell-dev`, but `play.rs` (`media-dev`'s) | the core's runtime: start-up, wiring, the main loop, the screen thread, the lister threads, `--play` and `--probe` | |
 | `tern-shell` | binary; see below | its arguments, and the call into `tern-host` | |
@@ -39,7 +40,8 @@ text events, the layout, Tern's style, the blend of libass's images, the render 
 media" below) is shared.
 A crate may depend on `tern-core` and on nothing of the other owner's, except that
 `tern-host` depends on all (the text UI too, until ADR-0011's step 8: the layering test's
-exception), and the binary on `tern-host` alone.
+exception), and the binary on `tern-host` alone. `tern-api` depends on no Tern crate; the text
+UI depends on it, and on `tern-core` until ADR-0011's step 10 (the layering test's exception).
 
 The binary: `media-dev` writes `tern-shell --play <file>` (plays one file with no UI or
 input, logs the status once a second, stops on SIGTERM), the way to test playback alone.
@@ -166,7 +168,7 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   gives the UI mode, never a failure.
 - The UI mode (`Display::set_ui_mode`, `tern_core::mode::ui_mode_for`): the settings'
   Resolution and Refresh rate while the Video group's Auto is off (`Settings::ui_mode`,
-  taken at open; `Command::UiMode` at each change, through the screen thread), else the
+  taken at open; `SettingsCommand::UiMode` at each change, through the screen thread), else the
   TV's preferred mode. Taken at the take-over, at every new sink (hot-plug or look), at once
   when it changes and no file plays (one SDR modeset, the UI plane refitted), and at a
   file's end. A mode the connected TV doesn't list gives its preferred mode; a switch the
@@ -473,26 +475,110 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   command). During playback yellow also steps the subtitles and green the audio tracks
   (`tern_text_ui::App`), for TVs that don't pass Sub Picture over CEC; the overlay opens to show
   the Subtitles row.
-- `tern-text-ui`: the barebones UI, drawn by the CPU, depending only on `tern-core`. Model
-  (`App`: the pages Files and Playback, focus, keys to `Command`s for the player and the
-  lister), view (`View`: a frame's content, compared to redraw only on change; the overlay
-  samples the status once a second), drawing (`Canvas` over an ARGB8888 premultiplied buffer
-  of any size and stride; grey only, mapped by `Transfer` so white sits at 203 cd/m² on PQ
-  and 75 % on HLG; a public-domain 8×18 bitmap font at ×2 for 1080p, ×4 for 2160p).
-  The places, listings and their failures come from the core (`tern_core::browse`, listed by
-  `tern-host`'s lister); `media` words them (the places' names, "Not set up", "Not
-  available …"). Tested without a display: navigation as a state machine,
-  formatting, every page at 1080p and 2160p against small reference images
-  (`examples/render_screens.rs` writes them as PNG to `.work/tern-ui/`). The third page,
-  Settings (`tern_text_ui::settings`), is below.
+- `tern-text-ui`: the barebones UI, drawn by the CPU, on `tern-api` (and `tern-core` until
+  ADR-0011's step 10). Model (`App`: the pages Files and Playback, focus; the API's events in,
+  its requests out, `App::handle_event`; the settings' commands, `SettingsCommand`, through
+  `App::take_settings` until step 6), view (`View`: a frame's content, compared to redraw
+  only on change; the overlay samples the status once a second), drawing (`Canvas` over an
+  ARGB8888 premultiplied buffer of any size and stride; grey only, mapped by `Transfer` so
+  white sits at 203 cd/m² on PQ and 75 % on HLG; a public-domain 8×18 bitmap font at ×2 for
+  1080p, ×4 for 2160p). The places, listings and their failures come from the core
+  (`tern_core::browse`, listed by `tern-host`'s lister, as the API's `Root`, `Listing` and
+  `ListError`); `media` words them (the places' names, "Not set up", "Not available …").
+  Tested without a display: navigation as a state machine, formatting, every page at 1080p
+  and 2160p against small reference images (`examples/render_screens.rs` writes them as PNG
+  to `.work/tern-ui/`). The third page, Settings (`tern_text_ui::settings`), is below.
 - `tern-host`, the core's runtime, run by the binary (`tern-shell` with no argument:
-  `tern_host::normal`): `shell` (the main loop), `screen` (the screen thread), `wake` (the
+  `tern_host::normal`): `shell` (the main loop), `api` (the core's types turned into the
+  API's and back, matched without a wildcard so a new key, kind or failure in the core stops
+  the build until the API has it), `screen` (the screen thread), `wake` (the
   loop's wake-up pipe), `lister` (folders listed on a thread each, with a 10 s deadline, at
   most 4 at once; past them a folder is not available, and why, as a typed failure),
   `persist` (the settings store's writer thread), `panic_guard`;
   `signals` is its binding module (signalfd, sigtimedwait), and the binary has no `unsafe`.
   Its public surface is what the binary calls: `StopSignals::block`, `normal`, `play`,
   `probe`.
+
+## The API (`tern-api`)
+
+The boundary between the core and its UIs (ADR-0011, points 1, 3 and 6): the one Tern crate a
+UI depends on. `shell-dev` keeps it; its playback, track, display and plane parts are
+`media-dev`'s contract with every UI; the main session settles every change, and a change a
+UI needs is made first, as its own commit. Its rules:
+
+- It depends on no Tern crate (the layering test). The core's runtime turns the core's own
+  types into the API's and back (`tern_host`'s `api`), so the core keeps its own types, its
+  log words included, and an API change shows as an edit to `tern-api` alone. The converter
+  matches the core's enums without a wildcard, so a variant the core adds stops the host's
+  build there. Its tests take every core value from one table per type (`pattern =>
+  values` rows), which is both their list and a wildcard-free match: a new variant stops
+  the tests' build until it has a row, a row can't be without a value of its pattern, and
+  each value is converted and checked to land on an API value of its own.
+- What crosses is owned plain data: `Clone`, `Debug`, `Eq`, `Hash`, `Send + Sync + 'static`
+  (times are whole milliseconds or a `Duration`, never a float); no reference into the core,
+  no closure, no lock or device, none of the core's state types.
+- Nothing is worded: no `Display`, no label, no sentence. A UI words everything; a key's
+  name (`Key::name`, `from_name`: `play-pause`, `7`) is an identifier for key maps and logs.
+- Every enum is exhaustive, `Request`, `CoreEvent` and their areas' as much as the values in
+  them (`Key`, `KeyState`, `RootKind`, `EntryKind`, `Place`, `ListErrorKind`,
+  `ChapterStep`). A UI is compiled with the core, baked in at build time, so it matches each
+  variant by name, with no catch-all arm: a new variant stops every UI's build until the UI
+  handles it or names it as ignored. Adding a variant is an API change, made first and on
+  its own; every UI then names it.
+- Ids are minted by the UI, so a request and its answers can be matched before the core has
+  said anything (and over a channel). A listing request carries a `ListId`; its answers
+  carry it back, and a UI matches them by id, never by folder. Per id (`tern_api::browse`'s
+  comment): one final answer, a listing or any failure but `TimedOut`; `TimedOut` is the
+  one answer that may be followed by another, the late result; a folder asked again while
+  its listing is on its way shares that listing's answers (each under its own id); asked
+  again after a timeout, `StillWaiting` at once, final. The host's lister keeps this.
+- A key's event is a struct (`InputEvent::Key(KeyEvent { key, state })`), so the key's
+  source, its raw code and its time can come later as fields that a UI not using them never
+  sees.
+- A path crosses as a `PathBuf`, its bytes kept; a name to show is lossy UTF-8. A digit key
+  holds a `Digit` (0 to 9, checked when made). A listing holds at most `MAX_ENTRIES`
+  (10 000) entries: the core stops reading a folder at the one after them (folders and
+  videos counted; `tern_core::browse::MAX_ENTRIES`, held equal), so the memory a listing
+  takes is bounded where it is read, and the listing says it was cut (`truncated`). The
+  time is not: a folder of a great many other files is still read through; the lister's
+  deadline bounds what a UI waits. A folder is read in the file system's order, so a cut
+  listing is an arbitrary subset of it, then put in order; the text UI says "only 10000
+  shown".
+- No transport yet: until the UI has a thread of its own (step 8), the host calls
+  `App::handle_event(CoreEvent, &PlayerStatus, now)` and carries out the `Request`s it
+  returns. `fake::FakeCore` stands in for the core in a UI's tests (requests kept, listings
+  answered, failed or timed out by the core's contract, capped; the box's places). It is
+  compiled always, not behind a feature (the text UI's reference screens use it outside its
+  tests): the tightening step (10) gates it.
+
+| Area | Now (step 5) | Added later |
+|---|---|---|
+| Input | `CoreEvent::Input(InputEvent::Key(KeyEvent { key, state }))`; `Key` (remote first; `Number(Digit)`), `KeyState` | the raw key and a key-map request (ADR-0011's open point 6) |
+| TV (CEC) | `CoreEvent::Tv(TvEvent::Standby, On, SourceSelected, SourceLost)` | the standby policy (pausing) moved into the core: step 7 |
+| Browse | `Request::Browse(BrowseRequest::List { id, dir })`; `CoreEvent::Browse(BrowseEvent::Listed { id, dir, listing })`, `id` a `ListId` the UI minted; the listing a `Listing` (`Entry { name, path, kind }`, `truncated`) or a `ListError { place, kind }`; `Root`, `RootKind` | the places in the start snapshot: step 8; cancelling a listing: when needed |
+| Playback | `Request::Playback(PlaybackRequest::Open { path }, Play, Pause, SeekBy { millis }, Chapter(ChapterStep), Stop, CycleSubtitles, CycleAudio)` | sessions and the player's events (opened, ended, failed, a stand-in's reason), with the session id minted by the UI (below): step 7; the status as data, track lists, choosing a track, a typed playback failure: step 9 |
+| Display | `CoreEvent::Display(DisplayEvent::PlayingModeGone)` | the stop itself in the core: step 7; the sink, the UI mode's outcome: step 6; mode and HDR facts: step 9; the plane's handles: steps 8 and 11 |
+| Settings | none: the text UI holds them (`SettingsCommand`: a file's settings, the store's text, the UI mode) | the schema, values, set, Auto groups on and off, fixed by configuration, detection: step 6 |
+| Power | none | logind's suspend, power off, reboot and sleep's events: not yet planned (ADR-0007) |
+| Lifecycle | none | the `Ui` trait, its thread and channels, the start snapshot, quit: step 8 |
+
+Decided, for later steps:
+
+- **Sessions (step 7): the UI mints their ids too.** `Open` carries a session id the UI
+  chose; every later playback request names it, and every playback event names the session
+  it is about. So `Open` followed at once by `Play` stays valid over a channel (the UI knows
+  the id before the core has answered), a request for a session that is over can be told
+  apart and ignored, and a UI ties `Opened` to its `Open` without comparing paths.
+- **The status's shape before the transport.** Step 8 (the UI's thread and channels) comes
+  before step 9 (the status as data), and the text UI reads `tern_core::status::PlayerStatus`
+  beside each event. Done in that order, step 8 would carry the core's own status, sentences
+  and all, over the channel. The status's API shape (at least session, state, position,
+  duration) must exist before the transport carries it: in step 7 with the sessions, or
+  step 9 before step 8.
+- **A request the core drops is answered.** Today a full player queue or a missing player
+  or lister drops a request without a word. Once requests carry ids (listings now, sessions
+  at step 7), a request the core won't carry out gets a typed refusal under its id, never
+  silence.
 
 ## The normal mode
 
@@ -511,19 +597,21 @@ descriptors with a deadline:
   a look at the player's state every 50 ms for 1 s after each command (the player sends no
   event for pause, play or stop), 250 ms while the player hasn't taken a new file yet.
 
-Each pass takes the news, the input events (to `App::handle_event`; commands to the player,
-folders to the lister), the finished listings, the player's status (to `App::update`, and
-its state to `Input::set_player_state` for Deck Status), builds the `View` and hands it to
-the screen thread if it changed. Nothing in a pass waits: player commands go on the
-player's queue (`try_send`), listings run on their own threads, and the loop never calls the
-display (its lock is held through the player's modesets). A still list wakes nothing.
+Each pass takes the news, the input events and the finished listings (to
+`App::handle_event` as the API's `CoreEvent`s; its `Request`s carried out, the player's to the
+player, folders to the lister, its settings' commands first), the player's status (to
+`App::update`, and its state to `Input::set_player_state` for Deck Status), builds the `View`
+and hands it to the screen thread if it changed. Nothing in a pass waits: player commands go
+on the player's queue (`try_send`), listings run on their own threads, and the loop never
+calls the display (its lock is held through the player's modesets). A still list wakes
+nothing.
 
 | Thread | Does | Waits on |
 |---|---|---|
 | main | the loop above; CEC answers (in `Input`) | poll: input, signalfd, hot-plug, wake pipe, deadline |
-| `screen` | opens the display (retries: 1, 2, 3, 5, 10, then every 30 s; at once on a key, the TV coming on or a hot-plug, at most once a second), makes the player, then draws: `ui_transfer`, `ui_surface` (none free: again in 20 ms), draw into a `Shadow`, copy, `submit_ui`; an empty view is `hide_ui`; on a hot-plug for its connector, `Display::hotplug` (a file whose mode is gone goes to the loop as `Note::Display`, which stops it with "Stopped <name>: the TV no longer takes its mode"); while the connector has no EDID and no file plays, `Display::recheck` every `TERN_EDID_RECHECK_MS`; the settings' UI mode to `Display::set_ui_mode` (kept until the display opens), and `Note::UiMode` when its outcome changes | a mailbox holding only the latest view (and redraw, retry, hot-plugs, the UI mode, quit), or the next look |
+| `screen` | opens the display (retries: 1, 2, 3, 5, 10, then every 30 s; at once on a key, the TV coming on or a hot-plug, at most once a second), makes the player, then draws: `ui_transfer`, `ui_surface` (none free: again in 20 ms), draw into a `Shadow`, copy, `submit_ui`; an empty view is `hide_ui`; on a hot-plug for its connector, `Display::hotplug` (a file whose mode is gone goes to the loop as `Note::Display`, which tells the UI (`DisplayEvent::PlayingModeGone`); the text UI stops it with "Stopped <name>: the TV no longer takes its mode"); while the connector has no EDID and no file plays, `Display::recheck` every `TERN_EDID_RECHECK_MS`; the settings' UI mode to `Display::set_ui_mode` (kept until the display opens), and `Note::UiMode` when its outcome changes | a mailbox holding only the latest view (and redraw, retry, hot-plugs, the UI mode, quit), or the next look |
 | `player-events` | forwards each `PlayerEvent` as news plus a wake-up; ends with the player | the player's `mpsc` channel |
-| `lister` (one per listing) | `tern_core::browse::list_dir` (`d_type`; a `stat` for links and kinds the file system doesn't give; in the shares folder no kind is asked at all) | the file system |
+| `lister` (one per listing) | `tern_core::browse::list_dir` (`d_type`; a `stat` for links and kinds the file system doesn't give; in the shares folder no kind is asked at all; reading stops past 10 000 folders and videos) | the file system |
 | player threads | as below | |
 
 Behaviour: the list redrawn only when it changes; during playback the UI plane is off unless
@@ -648,9 +736,9 @@ When they apply: the player's settings at the next file. `PlayerControl::configu
 `Open` when they changed, and again to a player that replaces the stand-in; `tern-media`'s
 control thread keeps them for the next `open`. The UI mode (Resolution, Refresh rate)
 applies at once: `Prefs::ui_mode()` (none while Auto is on) goes to the display through
-`Command::UiMode` and the screen thread; the display's answer (`Note::UiMode`) comes back to
-`Prefs::ui_mode_applied`, and the rows' line says when the TV doesn't offer the mode or the
-switch failed (media-dev's crates, "The UI mode").
+`SettingsCommand::UiMode` and the screen thread; the display's answer (`Note::UiMode`) comes
+back to `Prefs::ui_mode_applied`, and the rows' line says when the TV doesn't offer the mode
+or the switch failed (media-dev's crates, "The UI mode").
 
 The page (`tern_text_ui::settings`, from the top list's last row, "Settings"): sections, then
 categories, then one view per category, as Kodi's and LibreELEC's settings had them (the

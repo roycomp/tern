@@ -2,9 +2,12 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The barebones UI's model and update: three screens, the file list, playback and the
-//! settings (their model is [`crate::settings`]), and their focus. Keys and the player's status go in; commands (for the player, and directory
-//! listings) come out. No pixels, no devices, no clock of its own (the caller passes `now`),
-//! so all of it is tested without a buffer.
+//! settings (their model is [`crate::settings`]), and their focus. The core's events (keys,
+//! the TV, listings, the display: `tern_api::CoreEvent`) and the player's status go in;
+//! requests to the core (`tern_api::Request`: the player, listings) come out. The settings,
+//! which the model holds until ADR-0011's step 6, give their commands to the host apart
+//! ([`SettingsCommand`], [`App::take_settings`]). No pixels, no devices, no clock of its own
+//! (the caller passes `now`), so all of it is tested without a buffer.
 //!
 //! Keys, remote first (docs/ui/design.md, "Playback", the keymap Tern had on `master`):
 //! - File list: Up and Down move (Page and Channel keys by a page), OK or Right opens a folder
@@ -25,10 +28,14 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use tern_core::browse::{Entry, ListError, Listing, Root};
-use tern_core::chapters::ChapterStep;
-use tern_core::event::Event;
-use tern_core::key::{Key, KeyState};
+use tern_api::browse::{
+    BrowseEvent, BrowseRequest, Entry, EntryKind, ListError, ListId, Listing, Root,
+};
+use tern_api::display::DisplayEvent;
+use tern_api::input::{InputEvent, Key, KeyState};
+use tern_api::playback::{ChapterStep, PlaybackRequest};
+use tern_api::tv::TvEvent;
+use tern_api::{CoreEvent, Request};
 use tern_core::mode::{ModeKey, UiModeOutcome};
 use tern_core::prefs::catalogue::Catalogue;
 use tern_core::prefs::{Detected, Prefs};
@@ -59,34 +66,23 @@ pub const LIVE_REFRESH: Duration = Duration::from_millis(250);
 /// The state shown for a file the player hasn't taken yet.
 const OPENING: PlayerState = PlayerState::Opening;
 
-/// What the UI asks of the player and the lister.
+/// What the settings ask of the host while the text UI holds them: until ADR-0011's step 6,
+/// which gives the settings to the core (and these become requests, or the core's own doing).
+/// Not part of the API: the host takes them with [`App::take_settings`], before the requests
+/// that came with them, so a file's settings reach the player before its open.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Command {
-    Open(PathBuf),
-    Play,
-    Pause,
-    Seek {
-        seconds: f64,
-        relative: bool,
-    },
-    /// To the next chapter, or the current or previous one (the player seeks 60 s in a file
-    /// without chapters).
-    Chapter(ChapterStep),
-    /// The next subtitle choice: off, forced only, each track.
-    CycleSubtitles,
-    /// The next audio track.
-    CycleAudio,
-    Stop,
-    /// List this directory and hand the result to [`App::listed`].
-    List(PathBuf),
-    /// The settings for the next file (given to the player before its `Open`).
+pub enum SettingsCommand {
+    /// The settings for the next file (given to the player before its open).
     Configure(Box<Settings>),
-    /// The settings store changed: write this text to it (the caller's writer does).
-    SaveSettings(String),
+    /// The settings store changed: write this text to it (the host's writer does).
+    Save(String),
     /// The UI mode the settings ask for changed (none: the TV's preferred): the display
-    /// takes it at once (the caller hands it to the screen's thread).
+    /// takes it at once (the host hands it to the screen's thread).
     UiMode(Option<ModeKey>),
 }
+
+/// The words for a file stopped because the TV no longer takes its mode.
+const MODE_GONE: &str = "the TV no longer takes its mode";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -128,9 +124,13 @@ pub enum Loading {
 #[derive(Clone, Debug)]
 pub struct Level {
     pub dir: PathBuf,
+    /// The id its listing was asked under: an answer is taken by it, not by the folder.
+    pub list_id: ListId,
     /// The place it is in (the root's label).
     pub place: String,
     pub entries: Vec<Entry>,
+    /// The folder held more than the core's listing carries (`tern_api::browse::MAX_ENTRIES`).
+    pub truncated: bool,
     pub loading: Loading,
     pub focus: usize,
     pub top: usize,
@@ -167,6 +167,10 @@ pub struct App {
     configured: Settings,
     /// The UI mode last asked of the display (at start, the settings' as loaded).
     ui_mode_given: Option<ModeKey>,
+    /// The settings' commands not yet taken by the host ([`App::take_settings`]).
+    settings_out: Vec<SettingsCommand>,
+    /// The last listing id minted ([`ListId`]: a new one for each request).
+    last_list: u64,
 }
 
 impl App {
@@ -197,6 +201,8 @@ impl App {
             ui_mode_given: prefs.ui_mode(),
             prefs,
             settings: Nav::new(),
+            settings_out: Vec::new(),
+            last_list: 0,
         }
     }
 
@@ -206,9 +212,9 @@ impl App {
 
     /// A TV was found (at each connection): the Auto groups follow it. A save when the
     /// store's cache of it changed.
-    pub fn sink_detected(&mut self, d: Detected) -> Vec<Command> {
+    pub fn sink_detected(&mut self, d: Detected) -> Vec<SettingsCommand> {
         let mut commands = if self.prefs.sink_detected(d) {
-            vec![Command::SaveSettings(self.prefs.store_text())]
+            vec![SettingsCommand::Save(self.prefs.store_text())]
         } else {
             Vec::new()
         };
@@ -226,12 +232,13 @@ impl App {
         self.prefs.ui_mode_applied(outcome);
     }
 
-    /// A [`Command::UiMode`] when the settings' UI mode differs from the one last given.
-    fn ui_mode_changed(&mut self) -> Option<Command> {
+    /// A [`SettingsCommand::UiMode`] when the settings' UI mode differs from the one last
+    /// given.
+    fn ui_mode_changed(&mut self) -> Option<SettingsCommand> {
         let now = self.prefs.ui_mode();
         (now != self.ui_mode_given).then(|| {
             self.ui_mode_given = now;
-            Command::UiMode(now)
+            SettingsCommand::UiMode(now)
         })
     }
 
@@ -241,9 +248,19 @@ impl App {
     }
 
     /// The settings for a new player (it replaced the stand-in): the current ones.
-    pub fn reconfigure(&mut self) -> Vec<Command> {
+    pub fn reconfigure(&mut self) -> Vec<SettingsCommand> {
         self.configured = self.prefs.settings();
-        vec![Command::Configure(Box::new(self.configured.clone()))]
+        vec![SettingsCommand::Configure(Box::new(
+            self.configured.clone(),
+        ))]
+    }
+
+    /// The settings' commands since the last call, in order: the host carries them out before
+    /// the requests that came with them (see [`SettingsCommand`]). Taken after every
+    /// [`App::handle_event`], or a save is lost (in a debug build the next event says so).
+    #[must_use]
+    pub fn take_settings(&mut self) -> Vec<SettingsCommand> {
+        std::mem::take(&mut self.settings_out)
     }
 
     /// The top list's rows: the places, then the settings.
@@ -285,24 +302,39 @@ impl App {
         }
     }
 
-    /// An input event. Only keys matter to the screens; the TV's Standby pauses playback at
-    /// once (ADR-0007); the sleep that follows is the power side's.
+    /// An event from the core: keys drive the screens; the TV's Standby pauses playback at
+    /// once (ADR-0007; the sleep that follows is the power side's); a listing fills its
+    /// folder; a file whose mode the TV no longer takes stops. Returns what to ask of the
+    /// core, in order.
     pub fn handle_event(
         &mut self,
-        event: &Event,
+        event: CoreEvent,
         status: &PlayerStatus,
         now: Duration,
-    ) -> Vec<Command> {
-        match *event {
-            Event::Key { key, state } => self.handle_key(key, state, status, now),
-            Event::TvStandby => {
+    ) -> Vec<Request> {
+        debug_assert!(
+            self.settings_out.is_empty(),
+            "the settings' commands of the last event weren't taken: {:?}",
+            self.settings_out
+        );
+        match event {
+            CoreEvent::Input(InputEvent::Key(k)) => self.handle_key(k.key, k.state, status, now),
+            CoreEvent::Tv(TvEvent::Standby) => {
                 if status.state == PlayerState::Playing {
-                    vec![Command::Pause]
+                    vec![PlaybackRequest::Pause.into()]
                 } else {
                     Vec::new()
                 }
             }
-            Event::TvOn | Event::SourceSelected | Event::SourceLost => Vec::new(),
+            CoreEvent::Browse(BrowseEvent::Listed { id, listing, .. }) => {
+                self.listed(id, listing);
+                Vec::new()
+            }
+            CoreEvent::Display(DisplayEvent::PlayingModeGone) => self.stop_playback(MODE_GONE, now),
+            // the TV coming on or its source changing asks nothing of the screens
+            CoreEvent::Tv(TvEvent::On | TvEvent::SourceSelected | TvEvent::SourceLost) => {
+                Vec::new()
+            }
         }
     }
 
@@ -312,7 +344,7 @@ impl App {
         state: KeyState,
         status: &PlayerStatus,
         now: Duration,
-    ) -> Vec<Command> {
+    ) -> Vec<Request> {
         if !state.is_down() {
             return Vec::new();
         }
@@ -333,7 +365,7 @@ impl App {
         state: KeyState,
         status: &PlayerStatus,
         now: Duration,
-    ) -> Vec<Command> {
+    ) -> Vec<Request> {
         let pressed = state == KeyState::Pressed;
         match key {
             Key::Up => self.move_focus(-1),
@@ -347,15 +379,41 @@ impl App {
             Key::Back | Key::Left | Key::Exit if pressed => {
                 self.levels.pop();
             }
-            Key::Stop if pressed && !is_stopped(&status.state) => return vec![Command::Stop],
-            _ => {}
+            Key::Stop if pressed && !is_stopped(&status.state) => {
+                return vec![PlaybackRequest::Stop.into()];
+            }
+            // the rest do nothing in the list, nor the keys above when held or released
+            Key::Select
+            | Key::Right
+            | Key::Play
+            | Key::PlayPause
+            | Key::Back
+            | Key::Left
+            | Key::Exit
+            | Key::Stop
+            | Key::Pause
+            | Key::FastForward
+            | Key::Rewind
+            | Key::SkipForward
+            | Key::SkipBackward
+            | Key::Number(_)
+            | Key::Red
+            | Key::Green
+            | Key::Yellow
+            | Key::Blue
+            | Key::Menu
+            | Key::Info
+            | Key::Subtitle
+            | Key::Audio
+            | Key::Power => {}
         }
         Vec::new()
     }
 
     // --- the settings ---
 
-    fn settings_key(&mut self, key: Key) -> Vec<Command> {
+    /// The settings page asks nothing of the core yet: its commands wait for the host.
+    fn settings_key(&mut self, key: Key) -> Vec<Request> {
         let outcome = self
             .settings
             .key(key, &mut self.prefs, Catalogue::builtin());
@@ -363,13 +421,14 @@ impl App {
             self.screen = Screen::Files;
             self.settings = Nav::new();
         }
-        let mut commands = if outcome.save {
-            vec![Command::SaveSettings(self.prefs.store_text())]
-        } else {
-            Vec::new()
-        };
-        commands.extend(self.ui_mode_changed());
-        commands
+        if outcome.save {
+            let text = self.prefs.store_text();
+            self.settings_out.push(SettingsCommand::Save(text));
+        }
+        if let Some(c) = self.ui_mode_changed() {
+            self.settings_out.push(c);
+        }
+        Vec::new()
     }
 
     fn move_focus(&mut self, by: isize) {
@@ -396,7 +455,7 @@ impl App {
         may_play: bool,
         status: &PlayerStatus,
         now: Duration,
-    ) -> Vec<Command> {
+    ) -> Vec<Request> {
         let Some(level) = self.levels.last() else {
             let Some(root) = self.roots.get(self.root_focus) else {
                 if self.root_focus == self.roots.len() {
@@ -411,59 +470,69 @@ impl App {
         let Some(entry) = level.entries.get(level.focus) else {
             return Vec::new();
         };
-        let path = level.dir.join(&entry.name);
-        if entry.is_dir {
-            let place = level.place.clone();
-            self.push_level(path, place)
-        } else if may_play {
-            self.play(path, status, now)
-        } else {
-            Vec::new()
+        // the entry's path, as the core gave it: its name's bytes kept
+        let path = entry.path.clone();
+        match entry.kind {
+            EntryKind::Folder => {
+                let place = level.place.clone();
+                self.push_level(path, place)
+            }
+            EntryKind::Video if may_play => self.play(path, status, now),
+            EntryKind::Video => Vec::new(),
         }
     }
 
-    fn play_focused(&mut self, status: &PlayerStatus, now: Duration) -> Vec<Command> {
+    fn play_focused(&mut self, status: &PlayerStatus, now: Duration) -> Vec<Request> {
         let Some(level) = self.levels.last() else {
             return Vec::new();
         };
-        match level.entries.get(level.focus) {
-            Some(entry) if !entry.is_dir => {
-                let path = level.dir.join(&entry.name);
+        let Some(entry) = level.entries.get(level.focus) else {
+            return Vec::new();
+        };
+        match entry.kind {
+            EntryKind::Video => {
+                let path = entry.path.clone();
                 self.play(path, status, now)
             }
-            _ => Vec::new(),
+            EntryKind::Folder => Vec::new(),
         }
     }
 
-    fn push_level(&mut self, dir: PathBuf, place: String) -> Vec<Command> {
+    fn push_level(&mut self, dir: PathBuf, place: String) -> Vec<Request> {
+        self.last_list += 1;
+        let id = ListId(self.last_list);
         self.levels.push(Level {
             dir: dir.clone(),
+            list_id: id,
             place,
             entries: Vec::new(),
+            truncated: false,
             loading: Loading::Pending,
             focus: 0,
             top: 0,
         });
-        vec![Command::List(dir)]
+        vec![BrowseRequest::List { id, dir }.into()]
     }
 
-    /// A listing arrived. One for a folder no longer open is dropped.
-    pub fn listed(&mut self, dir: &Path, listing: Listing) {
+    /// An answer to the listing asked under `id`. One for a folder no longer open, or one
+    /// after the folder's first answer (a timed-out listing's late result), is dropped: the
+    /// folder already shows that answer.
+    fn listed(&mut self, id: ListId, listing: Result<Listing, ListError>) {
         let Some(level) = self
             .levels
             .iter_mut()
-            .rev()
-            .find(|l| l.dir == dir && l.loading == Loading::Pending)
+            .find(|l| l.list_id == id && l.loading == Loading::Pending)
         else {
             return;
         };
         match listing {
-            Ok(entries) => {
-                level.entries = entries;
+            Ok(listing) => {
+                (level.entries, level.truncated) = listing.into_parts();
                 level.loading = Loading::Ready;
             }
             Err(reason) => {
                 level.entries.clear();
+                level.truncated = false;
                 level.loading = Loading::Failed(reason);
             }
         }
@@ -482,7 +551,7 @@ impl App {
 
     // --- playback ---
 
-    fn play(&mut self, path: PathBuf, status: &PlayerStatus, now: Duration) -> Vec<Command> {
+    fn play(&mut self, path: PathBuf, status: &PlayerStatus, now: Duration) -> Vec<Request> {
         self.screen = Screen::Playback;
         self.playing = Some(path.clone());
         self.opened_before = status.opened;
@@ -492,15 +561,16 @@ impl App {
         self.overlay_focus = 2;
         self.last_key = now;
         self.sampled = None;
-        let mut commands = Vec::new();
         let settings = self.prefs.settings();
         if settings != self.configured {
             self.configured = settings.clone();
-            commands.push(Command::Configure(Box::new(settings)));
+            self.settings_out
+                .push(SettingsCommand::Configure(Box::new(settings)));
         }
-        commands.push(Command::Open(path));
-        commands.push(Command::Play);
-        commands
+        vec![
+            PlaybackRequest::Open { path }.into(),
+            PlaybackRequest::Play.into(),
+        ]
     }
 
     fn playback_key(
@@ -509,15 +579,15 @@ impl App {
         state: KeyState,
         status: &PlayerStatus,
         now: Duration,
-    ) -> Vec<Command> {
+    ) -> Vec<Request> {
         let pressed = state == KeyState::Pressed;
         // show what the key did at once
         self.resample = true;
         let visible = self.overlay_visible(status, now);
         let mut show = true;
         let commands = match key {
-            Key::Play => vec![Command::Play],
-            Key::Pause => vec![Command::Pause],
+            Key::Play => vec![PlaybackRequest::Play.into()],
+            Key::Pause => vec![PlaybackRequest::Pause.into()],
             Key::PlayPause => vec![toggle(self.state_of(status))],
             Key::Stop if pressed => return self.leave_playback(),
             Key::FastForward => self.seek(SEEK_SMALL, state, now),
@@ -561,17 +631,36 @@ impl App {
             }
             // the remote's subtitle key or yellow, its language key or green; the overlay
             // opens to show what was chosen
-            Key::Subtitle | Key::Yellow if pressed => vec![Command::CycleSubtitles],
-            Key::Audio | Key::Green if pressed => vec![Command::CycleAudio],
+            Key::Subtitle | Key::Yellow if pressed => vec![PlaybackRequest::CycleSubtitles.into()],
+            Key::Audio | Key::Green if pressed => vec![PlaybackRequest::CycleAudio.into()],
             Key::Info | Key::Menu if pressed && visible => {
                 self.overlay_open = false;
                 show = false;
                 Vec::new()
             }
-            _ if pressed => Vec::new(),
-            // a held key that does nothing
-            _ => {
-                show = visible;
+            // the rest do nothing here, nor the keys above when held or released (a held key
+            // that does nothing leaves the overlay as it is)
+            Key::Stop
+            | Key::Select
+            | Key::Back
+            | Key::Exit
+            | Key::Subtitle
+            | Key::Yellow
+            | Key::Audio
+            | Key::Green
+            | Key::Info
+            | Key::Menu
+            | Key::Number(_)
+            | Key::Red
+            | Key::Blue
+            | Key::ChannelUp
+            | Key::ChannelDown
+            | Key::PageUp
+            | Key::PageDown
+            | Key::Power => {
+                if !pressed {
+                    show = visible;
+                }
                 Vec::new()
             }
         };
@@ -582,21 +671,19 @@ impl App {
         commands
     }
 
-    fn seek(&mut self, seconds: f64, state: KeyState, now: Duration) -> Vec<Command> {
+    fn seek(&mut self, seconds: f64, state: KeyState, now: Duration) -> Vec<Request> {
         if !self.seek_allowed(state, now) {
             return Vec::new();
         }
-        vec![Command::Seek {
-            seconds,
-            relative: true,
-        }]
+        let millis = (seconds * 1000.0).round() as i64;
+        vec![PlaybackRequest::SeekBy { millis }.into()]
     }
 
-    fn chapter(&mut self, step: ChapterStep, state: KeyState, now: Duration) -> Vec<Command> {
+    fn chapter(&mut self, step: ChapterStep, state: KeyState, now: Duration) -> Vec<Request> {
         if !self.seek_allowed(state, now) {
             return Vec::new();
         }
-        vec![Command::Chapter(step)]
+        vec![PlaybackRequest::Chapter(step).into()]
     }
 
     /// A held key seeks at most every [`SEEK_REPEAT_INTERVAL`].
@@ -612,16 +699,16 @@ impl App {
         true
     }
 
-    fn leave_playback(&mut self) -> Vec<Command> {
+    fn leave_playback(&mut self) -> Vec<Request> {
         self.screen = Screen::Files;
         self.overlay_open = false;
-        vec![Command::Stop]
+        vec![PlaybackRequest::Stop.into()]
     }
 
     /// Playback has to stop for a reason of the box's (the TV no longer takes the file's
     /// mode): back to the list at the same entry, saying `why` there. Nothing when no file
     /// plays.
-    pub fn stop_playback(&mut self, why: &str, now: Duration) -> Vec<Command> {
+    fn stop_playback(&mut self, why: &str, now: Duration) -> Vec<Request> {
         if self.screen != Screen::Playback {
             return Vec::new();
         }
@@ -751,11 +838,11 @@ impl App {
     }
 }
 
-fn toggle(state: &PlayerState) -> Command {
+fn toggle(state: &PlayerState) -> Request {
     if *state == PlayerState::Playing {
-        Command::Pause
+        PlaybackRequest::Pause.into()
     } else {
-        Command::Play
+        PlaybackRequest::Play.into()
     }
 }
 
@@ -783,58 +870,104 @@ pub fn scroll_top(top: usize, focus: usize, count: usize) -> usize {
 mod tests {
     use super::*;
     use crate::fake::{FakePlayer, OPEN_TIME};
-    use tern_core::browse::{ListErrorKind, Place, default_roots};
+    use std::ffi::OsStr;
+    use tern_api::browse::{ListErrorKind, Place};
+    use tern_api::fake::FakeCore;
     use tern_core::status::PlayerControl;
 
-    fn entries(names: &[(&str, bool)]) -> Vec<Entry> {
-        names
+    const DIR: EntryKind = EntryKind::Folder;
+    const VIDEO: EntryKind = EntryKind::Video;
+
+    fn key_event(key: Key, state: KeyState) -> CoreEvent {
+        InputEvent::key(key, state).into()
+    }
+
+    /// The folders `requests` ask to list (their ids are the model's own: see
+    /// `listings_are_matched_by_id`).
+    fn lists(requests: &[Request]) -> Vec<PathBuf> {
+        requests
             .iter()
-            .map(|(n, d)| Entry {
-                name: n.to_string(),
-                is_dir: *d,
+            .filter_map(|r| match r {
+                Request::Browse(BrowseRequest::List { dir, .. }) => Some(dir.clone()),
+                Request::Playback(_) => None,
             })
             .collect()
     }
 
-    /// A UI and a fake player wired as the main loop wires them, with a clock.
+    fn open(path: &str) -> Request {
+        PlaybackRequest::Open {
+            path: PathBuf::from(path),
+        }
+        .into()
+    }
+
+    fn play() -> Request {
+        PlaybackRequest::Play.into()
+    }
+
+    fn pause() -> Request {
+        PlaybackRequest::Pause.into()
+    }
+
+    fn stop() -> Request {
+        PlaybackRequest::Stop.into()
+    }
+
+    fn seek(millis: i64) -> Vec<Request> {
+        vec![PlaybackRequest::SeekBy { millis }.into()]
+    }
+
+    fn chapter(step: ChapterStep) -> Vec<Request> {
+        vec![PlaybackRequest::Chapter(step).into()]
+    }
+
+    /// A UI, the fake core and a fake player wired as the host wires them, with a clock.
     struct Rig {
         app: App,
+        core: FakeCore,
         player: FakePlayer,
         now: Duration,
-        lists: Vec<PathBuf>,
+        /// The settings' commands the model gave, in order (a file's settings also went to
+        /// the player).
+        settings: Vec<SettingsCommand>,
     }
 
     impl Rig {
         fn new() -> Rig {
             Rig {
-                app: App::new(default_roots()),
+                app: App::new(FakeCore::roots()),
+                core: FakeCore::new(),
                 player: FakePlayer::new(),
                 now: Duration::from_secs(100),
-                lists: Vec::new(),
+                settings: Vec::new(),
             }
         }
 
-        fn event(&mut self, event: Event) -> Vec<Command> {
+        /// An event to the model; as the host does, its settings' commands are carried out
+        /// first, then its requests.
+        fn event(&mut self, event: CoreEvent) -> Vec<Request> {
             let status = self.player.status();
-            let commands = self.app.handle_event(&event, &status, self.now);
-            self.lists
-                .extend(crate::apply(commands.clone(), &mut self.player));
+            let requests = self.app.handle_event(event, &status, self.now);
+            for c in self.app.take_settings() {
+                if let SettingsCommand::Configure(s) = &c {
+                    self.player.configure(s);
+                }
+                self.settings.push(c);
+            }
+            for r in &requests {
+                self.player.request(r);
+                self.core.send(r.clone());
+            }
             self.app.update(&self.player.status(), self.now);
-            commands
+            requests
         }
 
-        fn key(&mut self, key: Key) -> Vec<Command> {
-            self.event(Event::Key {
-                key,
-                state: KeyState::Pressed,
-            })
+        fn key(&mut self, key: Key) -> Vec<Request> {
+            self.event(key_event(key, KeyState::Pressed))
         }
 
-        fn held(&mut self, key: Key) -> Vec<Command> {
-            self.event(Event::Key {
-                key,
-                state: KeyState::Repeated,
-            })
+        fn held(&mut self, key: Key) -> Vec<Request> {
+            self.event(key_event(key, KeyState::Repeated))
         }
 
         fn wait(&mut self, dt: Duration) {
@@ -843,9 +976,32 @@ mod tests {
             self.app.update(&self.player.status(), self.now);
         }
 
-        fn answer(&mut self, listing: Listing) {
-            let dir = self.lists.pop().expect("a listing was asked for");
-            self.app.listed(&dir, listing);
+        /// The core answers the folder asked for last with these entries.
+        fn answer<N: AsRef<OsStr>>(&mut self, entries: &[(N, EntryKind)]) {
+            let answers = self.core.answer(entries);
+            assert!(!answers.is_empty(), "a listing was asked for");
+            for listed in answers {
+                self.listed(listed);
+            }
+        }
+
+        /// The core answers the folder asked for last with a failure.
+        fn fail(&mut self, error: ListError) {
+            let answers = self.core.fail(error);
+            assert!(!answers.is_empty(), "a listing was asked for");
+            for listed in answers {
+                self.listed(listed);
+            }
+        }
+
+        fn listed(&mut self, listed: CoreEvent) {
+            let status = self.player.status();
+            let asked = self.app.handle_event(listed, &status, self.now);
+            assert!(asked.is_empty(), "a listing asks nothing: {asked:?}");
+        }
+
+        fn take_settings(&mut self) -> Vec<SettingsCommand> {
+            std::mem::take(&mut self.settings)
         }
 
         fn status(&self) -> PlayerStatus {
@@ -868,19 +1024,16 @@ mod tests {
     fn into_a_film(rig: &mut Rig) {
         rig.key(Key::Down); // Videos
         assert_eq!(
-            rig.key(Key::Select),
-            vec![Command::List(PathBuf::from("/storage/videos"))]
+            lists(&rig.key(Key::Select)),
+            ["/storage/videos"].map(PathBuf::from)
         );
-        rig.answer(Ok(entries(&[("Films", true), ("clip.mkv", false)])));
+        rig.answer(&[("Films", DIR), ("clip.mkv", VIDEO)]);
         rig.key(Key::Select);
-        rig.answer(Ok(entries(&[("Film 2160p HDR.mkv", false)])));
-        let commands = rig.key(Key::Select);
+        rig.answer(&[("Film 2160p HDR.mkv", VIDEO)]);
+        let requests = rig.key(Key::Select);
         assert_eq!(
-            commands,
-            vec![
-                Command::Open(PathBuf::from("/storage/videos/Films/Film 2160p HDR.mkv")),
-                Command::Play
-            ]
+            requests,
+            vec![open("/storage/videos/Films/Film 2160p HDR.mkv"), play()]
         );
     }
 
@@ -896,7 +1049,7 @@ mod tests {
         // Back closes the overlay, Back again stops
         assert!(rig.key(Key::Back).is_empty());
         assert!(!rig.overlay());
-        assert_eq!(rig.key(Key::Back), vec![Command::Stop]);
+        assert_eq!(rig.key(Key::Back), vec![stop()]);
         assert_eq!(rig.app.screen(), Screen::Files);
         assert_eq!(rig.status().state, PlayerState::Idle);
         // the list is where it was; Back climbs to the three places
@@ -926,14 +1079,18 @@ mod tests {
         rig.key(Key::Select);
         rig.key(Key::Down); // Audio
         rig.key(Key::Select);
-        let saved = rig.key(Key::Select); // Auto off
+        assert!(rig.take_settings().is_empty());
+        // the settings ask nothing of the core: their commands go to the host apart
+        assert!(rig.key(Key::Select).is_empty()); // Auto off
+        let saved = rig.take_settings();
         assert!(
-            matches!(saved.as_slice(), [Command::SaveSettings(t)] if t.contains("audio.auto=off"))
+            matches!(saved.as_slice(), [SettingsCommand::Save(t)] if t.contains("audio.auto=off"))
         );
         rig.key(Key::Down); // Passthrough
-        let saved = rig.key(Key::Select); // off
+        assert!(rig.key(Key::Select).is_empty()); // off
+        let saved = rig.take_settings();
         assert!(
-            matches!(saved.as_slice(), [Command::SaveSettings(t)] if t.contains("audio.passthrough=off"))
+            matches!(saved.as_slice(), [SettingsCommand::Save(t)] if t.contains("audio.passthrough=off"))
         );
         rig.key(Key::Back);
         rig.key(Key::Back);
@@ -945,13 +1102,14 @@ mod tests {
         rig.key(Key::Up);
         rig.key(Key::Up);
         rig.key(Key::Select);
-        rig.answer(Ok(entries(&[("clip.mkv", false)])));
-        let commands = rig.key(Key::Select);
+        rig.answer(&[("clip.mkv", VIDEO)]);
+        let requests = rig.key(Key::Select);
+        let settings = rig.take_settings();
         assert!(
-            matches!(&commands[0], Command::Configure(s) if s.passthrough.is_empty()),
-            "{commands:?}"
+            matches!(settings.as_slice(), [SettingsCommand::Configure(s)] if s.passthrough.is_empty()),
+            "{settings:?}"
         );
-        assert!(matches!(&commands[1], Command::Open(_)));
+        assert_eq!(requests, vec![open("/storage/videos/clip.mkv"), play()]);
         assert!(
             rig.player
                 .configured()
@@ -962,9 +1120,16 @@ mod tests {
         assert_eq!(rig.app.screen(), Screen::Files);
         let again = rig.key(Key::Select);
         assert!(
-            matches!(again.as_slice(), [Command::Open(_), Command::Play]),
+            matches!(
+                again.as_slice(),
+                [
+                    Request::Playback(PlaybackRequest::Open { .. }),
+                    Request::Playback(PlaybackRequest::Play)
+                ]
+            ),
             "{again:?}"
         );
+        assert!(rig.take_settings().is_empty());
     }
 
     /// The UI mode goes to the display when the settings' choice changes, and only then.
@@ -977,7 +1142,7 @@ mod tests {
             rig.app
                 .sink_detected(crate::samples::sample_tv())
                 .iter()
-                .all(|c| !matches!(c, Command::UiMode(_))),
+                .all(|c| !matches!(c, SettingsCommand::UiMode(_))),
             "Auto: no wish"
         );
         for _ in 0..3 {
@@ -990,16 +1155,18 @@ mod tests {
         rig.key(Key::Select);
         rig.key(Key::Select); // Display
         let uhd = ModeKey::parse("3840x2160@60").expect("a key");
-        let off = rig.key(Key::Select); // the Video group's Auto off
+        rig.key(Key::Select); // the Video group's Auto off
+        let off = rig.take_settings();
         assert!(
-            matches!(off.as_slice(), [Command::SaveSettings(_), Command::UiMode(Some(k))] if *k == uhd),
+            matches!(off.as_slice(), [SettingsCommand::Save(_), SettingsCommand::UiMode(Some(k))] if *k == uhd),
             "{off:?}"
         );
         rig.key(Key::Down); // Resolution
         let hd = ModeKey::parse("1920x1080@60").expect("a key");
-        let step = rig.key(Key::Right);
+        rig.key(Key::Right);
+        let step = rig.take_settings();
         assert!(
-            matches!(step.as_slice(), [Command::SaveSettings(_), Command::UiMode(Some(k))] if *k == hd),
+            matches!(step.as_slice(), [SettingsCommand::Save(_), SettingsCommand::UiMode(Some(k))] if *k == hd),
             "{step:?}"
         );
         // the display's refusal changes nothing to give
@@ -1008,12 +1175,13 @@ mod tests {
             kept: Some(uhd),
         });
         assert!(rig.key(Key::Down).is_empty());
+        assert!(rig.take_settings().is_empty());
         // the same TV again: nothing new
         assert!(
             rig.app
                 .sink_detected(crate::samples::sample_tv())
                 .iter()
-                .all(|c| !matches!(c, Command::UiMode(_)))
+                .all(|c| !matches!(c, SettingsCommand::UiMode(_)))
         );
         assert_eq!(rig.app.ui_mode(), Some(hd));
     }
@@ -1033,11 +1201,9 @@ mod tests {
         );
         rig.key(Key::Up);
         rig.key(Key::Select);
-        let many: Vec<(String, bool)> = (1..=40)
-            .map(|i| (format!("Episode {i}.mkv"), false))
-            .collect();
-        let many: Vec<(&str, bool)> = many.iter().map(|(n, d)| (n.as_str(), *d)).collect();
-        rig.answer(Ok(entries(&many)));
+        let many: Vec<String> = (1..=40).map(|i| format!("Episode {i}.mkv")).collect();
+        let many: Vec<(&str, EntryKind)> = many.iter().map(|n| (n.as_str(), VIDEO)).collect();
+        rig.answer(&many);
         for _ in 0..20 {
             rig.held(Key::Down);
         }
@@ -1070,8 +1236,7 @@ mod tests {
         );
         // Back before the answer: the answer is dropped
         rig.key(Key::Back);
-        let dir = rig.lists.pop().expect("asked");
-        rig.app.listed(&dir, Ok(entries(&[("x.mkv", false)])));
+        rig.answer(&[("x.mkv", VIDEO)]);
         assert!(rig.app.levels.is_empty());
         // a folder that can't be read
         rig.key(Key::Select);
@@ -1079,7 +1244,7 @@ mod tests {
             place: Place::Shares,
             kind: ListErrorKind::Permission { errno: 13 },
         };
-        rig.answer(Err(denied));
+        rig.fail(denied);
         let level = rig.app.levels.last().expect("a level");
         assert_eq!(level.loading, Loading::Failed(denied));
         // OK on nothing does nothing; Back still leaves
@@ -1088,11 +1253,68 @@ mod tests {
         assert!(rig.app.levels.is_empty());
     }
 
+    /// Answers are taken by the id the folder was asked under, by the core's contract
+    /// (`tern_api::browse`): shared by a folder asked again, a late result after a timeout.
+    #[test]
+    fn listings_are_matched_by_id() {
+        let mut rig = Rig::new();
+        rig.key(Key::Down); // Videos
+        let first = rig.key(Key::Select);
+        // left and entered again before the answer: a new id, the folder listed once
+        rig.key(Key::Back);
+        let again = rig.key(Key::Select);
+        let ids: Vec<ListId> = [&first, &again]
+            .iter()
+            .filter_map(|r| match r.as_slice() {
+                [Request::Browse(BrowseRequest::List { id, .. })] => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1], "a new id each time");
+        assert_eq!(rig.core.waiting().len(), 1);
+        assert_eq!(rig.app.levels.last().map(|l| l.list_id), Some(ids[1]));
+        // the one answer goes to both ids: the open folder takes its own
+        rig.answer(&[("clip.mkv", VIDEO)]);
+        let level = rig.app.levels.last().expect("a level");
+        assert_eq!(
+            (level.loading.clone(), level.entries.len()),
+            (Loading::Ready, 1)
+        );
+        // a folder past the deadline shows it; its late result is not taken
+        rig.key(Key::Back);
+        rig.key(Key::Select);
+        let after = Duration::from_secs(10);
+        for e in rig.core.time_out(after) {
+            rig.listed(e);
+        }
+        let timed_out = Loading::Failed(ListError {
+            place: Place::Local,
+            kind: ListErrorKind::TimedOut { after },
+        });
+        let level = rig.app.levels.last().expect("a level");
+        assert_eq!(level.loading, timed_out);
+        rig.answer(&[("late.mkv", VIDEO)]);
+        let level = rig.app.levels.last().expect("a level");
+        assert_eq!((level.loading.clone(), level.entries.len()), (timed_out, 0));
+        // an answer under an id no level has is dropped
+        rig.key(Key::Back);
+        rig.listed(
+            BrowseEvent::Listed {
+                id: ListId(999),
+                dir: PathBuf::from("/storage/videos"),
+                listing: Ok(Listing::default()),
+            }
+            .into(),
+        );
+        assert!(rig.app.levels.is_empty());
+    }
+
     #[test]
     fn right_opens_folders_but_only_ok_and_play_start_files() {
         let mut rig = Rig::new();
         rig.key(Key::Right);
-        rig.answer(Ok(entries(&[("Show", true), ("a.mkv", false)])));
+        rig.answer(&[("Show", DIR), ("a.mkv", VIDEO)]);
         rig.key(Key::Down);
         assert!(
             rig.key(Key::Right).is_empty(),
@@ -1102,15 +1324,39 @@ mod tests {
         rig.key(Key::Left);
         assert!(rig.app.levels.is_empty(), "Left goes up like Back");
         rig.key(Key::Select);
-        rig.answer(Ok(entries(&[("Show", true), ("a.mkv", false)])));
+        rig.answer(&[("Show", DIR), ("a.mkv", VIDEO)]);
         rig.key(Key::Down);
         let c = rig.key(Key::Play);
+        assert_eq!(c, vec![open("/storage/network/a.mkv"), play()]);
+    }
+
+    /// A file or folder is opened by the path the core gave its entry, whose bytes may not be
+    /// the shown name's (a name that isn't UTF-8).
+    #[test]
+    fn an_entry_is_opened_by_its_path_not_its_name() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let mut rig = Rig::new();
+        rig.key(Key::Down); // Videos
+        rig.key(Key::Select);
+        let folder = std::ffi::OsString::from_vec(b"S\xe9ries".to_vec());
+        let film = std::ffi::OsString::from_vec(b"caf\xe9.mkv".to_vec());
+        rig.answer(&[(folder, DIR), (film, VIDEO)]);
+        rig.key(Key::Down);
+        let Some(Request::Playback(PlaybackRequest::Open { path })) =
+            rig.key(Key::Select).first().cloned()
+        else {
+            panic!("the film opens")
+        };
+        assert_eq!(path.as_os_str().as_bytes(), b"/storage/videos/caf\xe9.mkv");
+        rig.key(Key::Stop);
+        rig.key(Key::Up);
+        let asked = rig.key(Key::Select);
+        let [Request::Browse(BrowseRequest::List { dir: listed, .. })] = asked.as_slice() else {
+            panic!("the folder lists: {asked:?}")
+        };
         assert_eq!(
-            c,
-            vec![
-                Command::Open(PathBuf::from("/storage/network/a.mkv")),
-                Command::Play
-            ]
+            listed.as_os_str(),
+            OsStr::from_bytes(b"/storage/videos/S\xe9ries")
         );
     }
 
@@ -1122,40 +1368,27 @@ mod tests {
         rig.wait(Duration::from_secs(120));
         assert!(!rig.overlay(), "closed after 5 s while playing");
         // OK pauses and shows the overlay with play/pause focused
-        assert_eq!(rig.key(Key::Select), vec![Command::Pause]);
+        assert_eq!(rig.key(Key::Select), vec![pause()]);
         assert!(rig.overlay());
         assert_eq!(rig.app.overlay_button(), Button::PlayPause);
         rig.wait(Duration::from_secs(60));
         assert!(rig.overlay(), "paused: it stays");
-        assert_eq!(rig.key(Key::Select), vec![Command::Play]);
+        assert_eq!(rig.key(Key::Select), vec![play()]);
         rig.wait(Duration::from_secs(5));
         assert!(!rig.overlay());
         // Left and Right seek 10 s, Up and Down move by chapters
-        assert_eq!(
-            rig.key(Key::Right),
-            vec![Command::Seek {
-                seconds: 10.0,
-                relative: true
-            }]
-        );
+        assert_eq!(rig.key(Key::Right), seek(10_000));
         rig.wait(Duration::from_secs(6));
-        assert_eq!(
-            rig.key(Key::Left),
-            vec![Command::Seek {
-                seconds: -10.0,
-                relative: true
-            }]
-        );
-        assert_eq!(rig.key(Key::Up), vec![Command::Chapter(ChapterStep::Next)]);
-        assert_eq!(
-            rig.key(Key::Down),
-            vec![Command::Chapter(ChapterStep::Previous)]
-        );
+        assert_eq!(rig.key(Key::Left), seek(-10_000));
+        assert_eq!(rig.key(Key::Up), chapter(ChapterStep::Next));
+        assert_eq!(rig.key(Key::Down), chapter(ChapterStep::Previous));
         // the subtitle and audio keys (or yellow and green) step the tracks
-        assert_eq!(rig.key(Key::Subtitle), vec![Command::CycleSubtitles]);
-        assert_eq!(rig.key(Key::Yellow), vec![Command::CycleSubtitles]);
-        assert_eq!(rig.key(Key::Audio), vec![Command::CycleAudio]);
-        assert_eq!(rig.key(Key::Green), vec![Command::CycleAudio]);
+        let subtitles: Vec<Request> = vec![PlaybackRequest::CycleSubtitles.into()];
+        let audio: Vec<Request> = vec![PlaybackRequest::CycleAudio.into()];
+        assert_eq!(rig.key(Key::Subtitle), subtitles);
+        assert_eq!(rig.key(Key::Yellow), subtitles);
+        assert_eq!(rig.key(Key::Audio), audio);
+        assert_eq!(rig.key(Key::Green), audio);
         // with the overlay open too, and held keys go at most every 300 ms
         assert!(rig.overlay());
         let mut steps = 0;
@@ -1171,15 +1404,9 @@ mod tests {
         let mut rig = Rig::new();
         into_a_film(&mut rig);
         rig.wait(OPEN_TIME);
-        let seek = |s: f64| {
-            vec![Command::Seek {
-                seconds: s,
-                relative: true,
-            }]
-        };
         rig.key(Key::Left);
         assert_eq!(rig.app.overlay_button(), Button::Back10);
-        assert_eq!(rig.key(Key::Select), seek(-10.0));
+        assert_eq!(rig.key(Key::Select), seek(-10_000));
         rig.key(Key::Left);
         rig.key(Key::Left);
         assert_eq!(
@@ -1187,18 +1414,18 @@ mod tests {
             Button::Back60,
             "stops at the first"
         );
-        assert_eq!(rig.key(Key::Select), seek(-60.0));
+        assert_eq!(rig.key(Key::Select), seek(-60_000));
         for _ in 0..3 {
             rig.key(Key::Right);
         }
         assert_eq!(rig.app.overlay_button(), Button::Forward10);
-        assert_eq!(rig.key(Key::Select), seek(10.0));
+        assert_eq!(rig.key(Key::Select), seek(10_000));
         rig.key(Key::Right);
-        assert_eq!(rig.key(Key::Select), seek(60.0));
+        assert_eq!(rig.key(Key::Select), seek(60_000));
         rig.key(Key::Right);
         rig.key(Key::Right);
         assert_eq!(rig.app.overlay_button(), Button::Stop, "stops at the last");
-        assert_eq!(rig.key(Key::Select), vec![Command::Stop]);
+        assert_eq!(rig.key(Key::Select), vec![stop()]);
         assert_eq!(rig.app.screen(), Screen::Files);
     }
 
@@ -1208,25 +1435,13 @@ mod tests {
         into_a_film(&mut rig);
         rig.wait(OPEN_TIME);
         rig.wait(Duration::from_secs(30));
-        assert_eq!(rig.key(Key::Pause), vec![Command::Pause]);
-        assert_eq!(rig.key(Key::Play), vec![Command::Play]);
-        assert_eq!(rig.key(Key::PlayPause), vec![Command::Pause]);
-        assert_eq!(rig.key(Key::PlayPause), vec![Command::Play]);
-        assert_eq!(
-            rig.key(Key::FastForward),
-            vec![Command::Seek {
-                seconds: 10.0,
-                relative: true
-            }]
-        );
-        assert_eq!(
-            rig.key(Key::SkipBackward),
-            vec![Command::Seek {
-                seconds: -60.0,
-                relative: true
-            }]
-        );
-        assert_eq!(rig.key(Key::Stop), vec![Command::Stop]);
+        assert_eq!(rig.key(Key::Pause), vec![pause()]);
+        assert_eq!(rig.key(Key::Play), vec![play()]);
+        assert_eq!(rig.key(Key::PlayPause), vec![pause()]);
+        assert_eq!(rig.key(Key::PlayPause), vec![play()]);
+        assert_eq!(rig.key(Key::FastForward), seek(10_000));
+        assert_eq!(rig.key(Key::SkipBackward), seek(-60_000));
+        assert_eq!(rig.key(Key::Stop), vec![stop()]);
         assert_eq!(rig.app.screen(), Screen::Files);
     }
 
@@ -1246,11 +1461,8 @@ mod tests {
         assert_eq!(seeks, 3);
         // releases do nothing
         assert!(
-            rig.event(Event::Key {
-                key: Key::FastForward,
-                state: KeyState::Released
-            })
-            .is_empty()
+            rig.event(key_event(Key::FastForward, KeyState::Released))
+                .is_empty()
         );
     }
 
@@ -1265,7 +1477,7 @@ mod tests {
         // a file that fails: back to the list with a message, any key dismisses it
         rig.key(Key::Back);
         rig.key(Key::Select); // Films again
-        rig.answer(Ok(entries(&[("fail.mkv", false)])));
+        rig.answer(&[("fail.mkv", VIDEO)]);
         rig.key(Key::Select);
         assert_eq!(rig.app.screen(), Screen::Playback);
         rig.wait(OPEN_TIME);
@@ -1286,13 +1498,34 @@ mod tests {
         assert!(rig.app.message.is_some(), "failed again, said again");
     }
 
+    /// The display can't keep the file's mode (a new TV): the file stops, the list says why,
+    /// and the same news on the list asks nothing.
+    #[test]
+    fn a_mode_the_tv_no_longer_takes_stops_the_file() {
+        let mut rig = Rig::new();
+        into_a_film(&mut rig);
+        rig.wait(OPEN_TIME);
+        let gone: CoreEvent = DisplayEvent::PlayingModeGone.into();
+        assert_eq!(rig.event(gone.clone()), vec![stop()]);
+        assert_eq!(rig.app.screen(), Screen::Files);
+        let message = rig.app.message.as_ref().map(|(m, _)| m.clone());
+        assert_eq!(
+            message.as_deref(),
+            Some("Stopped Film 2160p HDR.mkv: the TV no longer takes its mode")
+        );
+        assert!(rig.event(gone).is_empty(), "nothing plays");
+    }
+
     #[test]
     fn an_old_end_is_not_taken_for_the_new_file() {
-        let mut app = App::new(default_roots());
+        let mut app = App::new(FakeCore::roots());
+        let dir = PathBuf::from("/storage/videos");
         app.levels.push(Level {
-            dir: PathBuf::from("/storage/videos"),
+            entries: vec![Entry::new(&dir, OsStr::new("a.mkv"), VIDEO)],
+            dir,
+            list_id: ListId(1),
             place: "Videos".into(),
-            entries: entries(&[("a.mkv", false)]),
+            truncated: false,
             loading: Loading::Ready,
             focus: 0,
             top: 0,
@@ -1305,11 +1538,7 @@ mod tests {
             ..Default::default()
         };
         let now = Duration::from_secs(1);
-        let key = Event::Key {
-            key: Key::Select,
-            state: KeyState::Pressed,
-        };
-        app.handle_event(&key, &ended, now);
+        app.handle_event(key_event(Key::Select, KeyState::Pressed), &ended, now);
         // a player that hasn't taken the file yet still says Ended
         app.update(&ended, now);
         assert_eq!(app.screen(), Screen::Playback);
@@ -1333,14 +1562,17 @@ mod tests {
         rig.wait(OPEN_TIME);
         rig.wait(Duration::from_secs(30));
         assert!(!rig.overlay(), "closed while playing");
-        assert_eq!(rig.event(Event::TvStandby), vec![Command::Pause]);
+        assert_eq!(rig.event(TvEvent::Standby.into()), vec![pause()]);
         assert_eq!(rig.status().state, PlayerState::Paused);
         assert!(rig.overlay(), "pausing opens the overlay");
         rig.wait(Duration::from_secs(600));
         assert!(rig.overlay(), "and it stays while paused");
-        assert!(rig.event(Event::TvStandby).is_empty(), "already paused");
-        assert!(rig.event(Event::TvOn).is_empty());
-        assert!(rig.event(Event::SourceLost).is_empty());
+        assert!(
+            rig.event(TvEvent::Standby.into()).is_empty(),
+            "already paused"
+        );
+        assert!(rig.event(TvEvent::On.into()).is_empty());
+        assert!(rig.event(TvEvent::SourceLost.into()).is_empty());
     }
 
     #[test]
