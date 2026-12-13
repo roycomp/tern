@@ -518,17 +518,19 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   over the real link against tern-api's fake core, keys from stdin or a script, a plane in
   memory). Model (`App`: the pages Files, Playback and Settings, focus; the
   API's events in, its requests out, `App::handle_event`; the settings as the core's last
-  snapshot, changed by requests only; a session's facts as told), view (`View`: a frame's
-  content, compared to redraw only on change; the overlay shows the progress asked for once a
-  second, every row worded by `format` from the API's data), drawing (`Canvas` over an ARGB8888
+  snapshot, changed by requests only; a session's facts as told; the skips on their way and
+  where they go), view (`View`: a frame's content, compared to redraw only on change; the
+  overlay and the thin bar show the progress asked for once a second, or where the skips go,
+  every row worded by `format` from the API's data), drawing (`Canvas` over an ARGB8888
   premultiplied buffer of any size and stride; grey only, mapped by `Transfer` so white sits at
   203 cd/m² on PQ and 75 % on HLG; a public-domain 8×18 bitmap font at ×2 for 1080p, ×4 for
   2160p). The places, listings and their failures come from the core (`tern_core::browse`,
   listed by `tern-host`'s lister, as the API's `Root`, `Listing` and `ListError`); `media` words
   them (the places' names, "Not set up", "Not available …"). It runs as a front end
   (`front::TextUi`, "The front end" below): its own loop on the `ui` thread reads the core's
-  events, sends the model's requests, keeps the model's timers (the overlay's 5 s and its
-  clock, the progress asked again a second later) and draws on the plane it is lent (the
+  events, sends the model's requests, keeps the model's timers (the overlay's 5 s, the bar's
+  3 s and their clock, the progress asked again a second later) and draws on the plane it is
+  lent (the
   `Painter`: a `Shadow` copied into the lent buffer, only when the view, the curve or the size
   changed; no buffer free: again in 20 ms; a refused commit: again after 1 s, backing off).
   Its journal lines carry its own name (since step 10): `text-ui: page: …` for a change of
@@ -686,7 +688,8 @@ UI needs is made first, as its own commit. Its rules:
   again after each session event, once more a little over a grain later, and about once a
   second (a stall the player hasn't met yet goes on moving until then; with no audio the
   clock runs on through a stalled source, so `advancing` stays true). The text UI doesn't
-  interpolate: it asks once a second while its overlay shows the file playing
+  interpolate what it shows (only where a skip starts from, `position_at` on its last
+  answer): it asks once a second while its overlay or its thin bar shows the file playing
   (`STATUS_SAMPLE`), once after a key or a session's event whatever shows, and once more
   `STATUS_SETTLE` (the grain and 50 ms) after an event that moved the clock (started,
   resumed, paused, seeked), also while paused, so a seek while paused shows its position
@@ -822,9 +825,9 @@ What wakes each thread at idle (the file list, a paused file, a hidden overlay):
 main loop wakes for input, a signal, a hot-plug, the wake pipe (the screen thread's news, the
 player's events, a listing, the UI's requests and its end) and its deadlines (a listing's,
 a pending pause or stop's 50 ms, the hang check while an older event waits unread). The `ui`
-thread wakes for the core's events and its own deadlines: the overlay's timeout and its
-once-a-second clock while a file plays with the overlay up (then two wake-ups a second: the
-clock, and the progress it asked for), a message's timeout, a buffer's retry.
+thread wakes for the core's events and its own deadlines: the overlay's and the thin bar's
+timeouts and their once-a-second clock while a file plays with either up (then two wake-ups a
+second: the clock, and the progress it asked for), a message's timeout, a buffer's retry.
 
 The plane (`tern-host`'s `plane`): the display's UI surface lent through a slot the main loop
 fills when the display opens and empties at the end. The core keeps its rules: the video plane
@@ -880,9 +883,50 @@ the display (its lock is held through the player's modesets). A still list wakes
 | player threads | as below | |
 
 Behaviour (the text UI's): the list redrawn only when it changes; during playback the UI
-plane is off unless a key was pressed in the last 5 s or playback is paused (pausing opens
-the overlay, which stays until Back; milestone 0 has no pause screen); the overlay is redrawn
-once a second, drawn through `ui_transfer` (PQ or HLG over HDR video). Every player state
+plane is off unless something below shows (milestone 0 has no pause screen). The skips
+(Left, Right, Up, Down and the seek keys) act at every press, a held key's repeats too (a
+TV's, every 400 to 500 ms, each; a keyboard's at most every 300 ms), whatever shows, and
+bring up only the thin bar: the times and a progress bar where the overlay has them (the
+chapter after a chapter step), no key of its own, gone 3 s after the last skip or the last of
+its seeks landing. The position it (and the overlay) shows is where the skips go, at once:
+the last answer's position moved on to now, plus each skip (a chapter step by the core's
+rule), until an answer taken `STATUS_SETTLE` after the last `Seeked`; a refused seek is taken
+back, and skips with no answer in 12 s are given up. The overlay (the status rows, the
+progress, a legend of the keys) comes with a pause and stays while paused; resumed, it goes
+5 s later, skips not keeping it; Info shows it without pausing. It has no focus: until
+2026-12-13 its buttons took Left and Right from the skips once it showed (the user's
+complaint after the first test on the Pi), and every one of them is a key. The bar and the
+overlay are redrawn once a second while the file plays, drawn through `ui_transfer` (PQ or
+HLG over HDR video). The keys on the playback screen, as the text UI's test
+`the_key_table_in_the_docs_is_the_code_s` (in `app.rs`) makes this table, pressing each key
+in each place on the fake core, and fails when it differs: "bar", "overlay", "video only" and
+"list" are what shows after the key; the overlay was brought up by Info in the third column,
+by a pause in the fourth, and hidden by Back in the fifth; a file opening shows the overlay
+for its 5 s.
+
+| Key | Playing | Bar up | Overlay up (Info) | Paused (overlay up) | Paused, overlay hidden |
+|---|---|---|---|---|---|
+| Left | −10 s · bar | −10 s · bar | −10 s · overlay | −10 s · overlay | −10 s · bar |
+| Right | +10 s · bar | +10 s · bar | +10 s · overlay | +10 s · overlay | +10 s · bar |
+| Up | next chapter · bar | next chapter · bar | next chapter · overlay | next chapter · overlay | next chapter · bar |
+| Down | previous chapter · bar | previous chapter · bar | previous chapter · overlay | previous chapter · overlay | previous chapter · bar |
+| Rewind | −10 s · bar | −10 s · bar | −10 s · overlay | −10 s · overlay | −10 s · bar |
+| Fast forward | +10 s · bar | +10 s · bar | +10 s · overlay | +10 s · overlay | +10 s · bar |
+| Skip back | −60 s · bar | −60 s · bar | −60 s · overlay | −60 s · overlay | −60 s · bar |
+| Skip forward | +60 s · bar | +60 s · bar | +60 s · overlay | +60 s · overlay | +60 s · bar |
+| OK | pause · overlay | pause · overlay | pause · overlay | play · overlay | play · overlay |
+| Play/Pause | pause · overlay | pause · overlay | pause · overlay | play · overlay | play · overlay |
+| Pause | pause · overlay | pause · overlay | pause · overlay | pause · overlay | pause · overlay |
+| Play | play · video only | play · bar | play · overlay | play · overlay | play · overlay |
+| Back, Exit | stop · list | stop · list | video only | video only | stop · list |
+| Stop | stop · list | stop · list | stop · list | stop · list | stop · list |
+| Info, Menu | overlay | overlay | video only | video only | overlay |
+| Subtitle, yellow | next subtitles · overlay | next subtitles · overlay | next subtitles · overlay | next subtitles · overlay | next subtitles · overlay |
+| Audio, green | next audio · overlay | next audio · overlay | next audio · overlay | next audio · overlay | next audio · overlay |
+| Red, blue, digits, Channel, Page, Power | — | — | — | — | — |
+
+Up goes to the next chapter's start, Down to this one's (or the one before's, in its first
+5 s), 60 s each way in a file without chapters. Every player state
 change also redraws (the curve may have changed; a UI change the stopped presenter didn't
 commit goes out). The end of a file's session (its end, a stop, a failure, the core's stop)
 returns to the list at the same entry; a failure says "Could not play <name>: <reason>" over

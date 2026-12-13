@@ -13,21 +13,30 @@
 //! No pixels, no devices, no clock of its own (the caller
 //! passes `now`), so all of it is tested without a buffer.
 //!
-//! Keys, remote first (docs/ui/design.md, "Playback", the keymap Tern had on `master`):
+//! Keys, remote first (docs/ui/design.md, "Playback", the keymap Tern had on `master`; the
+//! playback screen's are the table in docs/tern-shell/architecture.md, which
+//! `tests::the_key_table_in_the_docs_is_the_code_s` holds to this code):
 //! - File list: Up and Down move (Page and Channel keys by a page), OK or Right opens a folder
 //!   or plays a file, Back or Left goes up a folder, up to the three places; below them,
 //!   "Settings" opens the settings, whose Back at the top returns here.
-//! - Playback with the overlay closed: OK pauses or resumes and opens the overlay, Back stops
-//!   and returns to the list, Left and Right seek 10 s, Up goes to the next chapter and Down
-//!   to the start of this one (or the one before, in its first 5 s), 60 s each way in a file
-//!   without chapters; any other key opens the overlay.
-//! - Playback with the overlay open: Left and Right move along its buttons (−60 s, −10 s,
-//!   play/pause, +10 s, +60 s, stop), OK presses the focused one, Back closes it, Up and Down
-//!   still move by chapters. It closes after 5 s without a key while playing; pausing opens it and
-//!   it stays while paused (milestone 0 has no pause screen, which design.md shows after
-//!   10 s), until Back closes it.
-//! - Everywhere: the play keys act at once (play, pause, play/pause, stop; fast forward and
-//!   rewind seek 10 s, skip forward and back 60 s).
+//! - Playback, the skips (the user, 2026-12-13): at every press, held ones too (a held key at
+//!   most every [`SEEK_REPEAT_INTERVAL`]), whatever shows, Left and Right seek 10 s, Up goes
+//!   to the next chapter and Down to the start of this one (or the one before, in its first
+//!   5 s), 60 s each way in a file without chapters; fast forward and rewind seek 10 s, skip
+//!   forward and back 60 s. A skip brings up only the thin bar (the position, the duration,
+//!   the chapter after a chapter step), which takes no key and goes [`BAR_TIMEOUT`] after the
+//!   last skip; the position it shows is where the skips go, at once
+//!   ([`App::shown_position`]), until the core's progress shows them landed.
+//! - Playback, the overlay (the status rows, the progress and a legend of the keys): a pause
+//!   brings it up (OK or Play/Pause while playing, Pause, or the core's pause at the TV's
+//!   standby) and it stays while paused; resumed (OK, Play, Play/Pause), it goes
+//!   [`OVERLAY_TIMEOUT_PLAYING`] after, skips not keeping it. Info (or Menu) shows it without
+//!   pausing, or hides it; the subtitle and audio keys (or yellow and green) step the tracks
+//!   and show it, for the row they changed. It has no focus: every control it had is a key
+//!   (the buttons it had until 2026-12-13 took Left and Right from the skips). Back hides
+//!   it; with it hidden, Back stops and returns to the list, the bar showing or not. Stop
+//!   stops at once. The other keys do nothing here.
+//! - Opening a file shows the overlay ("Opening…") for its 5 s.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -36,7 +45,9 @@ use tern_api::browse::{
     BrowseEvent, BrowseRequest, Entry, EntryKind, ListError, ListId, Listing, Root,
 };
 use tern_api::input::{InputEvent, Key, KeyState};
-use tern_api::playback::status::{Decoding, Media, Output, POSITION_GRAIN, Progress};
+use tern_api::playback::status::{
+    Chapter, Decoding, Media, Monotonic, Output, POSITION_GRAIN, Progress,
+};
 use tern_api::playback::tracks::{AudioState, SubtitleState};
 use tern_api::playback::{ChapterStep, End, PlaybackEvent, PlaybackRequest, SessionId};
 use tern_api::settings::{SettingsEvent, SettingsId, Snapshot};
@@ -68,6 +79,22 @@ pub const STATUS_SAMPLE: Duration = Duration::from_secs(1);
 /// predate it by up to the player's grain ([`POSITION_GRAIN`]), the position before a seek,
 /// which a paused overlay would otherwise keep until a key.
 pub const STATUS_SETTLE: Duration = POSITION_GRAIN.saturating_add(Duration::from_millis(50));
+/// The thin bar shows this long after the last skip, or after the last of its seeks landed
+/// (a slow seek keeps it up until the picture is there).
+pub const BAR_TIMEOUT: Duration = Duration::from_secs(3);
+/// Skips whose seeks haven't all been answered this long after the last was asked are given
+/// up on (an answer lost): the bar and the next skip go by the core's progress again. The
+/// player gives a seek 10 s.
+pub const SKIP_TRUST: Duration = Duration::from_secs(12);
+/// The core's chapter rule (`tern_api::playback::ChapterStep`; the architecture's
+/// `chapters`), to show where a chapter step goes before the core has carried it out: a step
+/// back within this much of a chapter's start goes to the one before. Shown only: the core's
+/// own position replaces it once the seek has landed.
+const CHAPTER_RESTART: Duration = Duration::from_secs(5);
+/// A position this much before a chapter's start counts as in it (the core's rule).
+const CHAPTER_SLACK: Duration = Duration::from_millis(500);
+/// A chapter step in a file with fewer than two chapters (the core's rule).
+const NO_CHAPTERS_STEP: Duration = Duration::from_secs(60);
 
 /// The words for a file the core stopped because the TV no longer takes its mode.
 const MODE_GONE: &str = "the TV no longer takes its mode";
@@ -103,25 +130,30 @@ pub enum Screen {
     Settings,
 }
 
-/// The overlay's buttons, left to right.
+/// A skip: Left and Right, the seek keys, a chapter step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Button {
-    Back60,
-    Back10,
-    PlayPause,
-    Forward10,
-    Forward60,
-    Stop,
+enum Skip {
+    /// By this many milliseconds, back when negative.
+    By(i64),
+    Chapter(ChapterStep),
 }
 
-pub const BUTTONS: [Button; 6] = [
-    Button::Back60,
-    Button::Back10,
-    Button::PlayPause,
-    Button::Forward10,
-    Button::Forward60,
-    Button::Stop,
-];
+/// Skips asked for whose seeks the core hasn't shown landed yet: where they go, so the bar
+/// and the overlay show it at once, and the next skip goes on from there (the player carries
+/// out each from where the one before it landed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Skips {
+    /// Where playback is once they have landed, as far as the UI can tell: the position when
+    /// the first was asked, moved by each (a chapter step by the core's rule), within the file.
+    target: Duration,
+    /// Asked and not yet answered `Seeked` (or refused).
+    in_flight: u32,
+    /// When the last was asked.
+    asked: Duration,
+    /// Once all have landed: a progress taken in from this time on shows where they went
+    /// ([`STATUS_SETTLE`] after the last `Seeked`, as the API says of a seek's position).
+    trusted_from: Option<Duration>,
+}
 
 /// Where a folder's listing stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,8 +188,16 @@ pub struct App {
     /// Opened folders, the deepest last; empty at the three places.
     pub(crate) levels: Vec<Level>,
     pub(crate) overlay_open: bool,
-    pub(crate) overlay_focus: usize,
-    pub(crate) last_key: Duration,
+    /// When a key last brought up the overlay (or kept it up): it goes
+    /// [`OVERLAY_TIMEOUT_PLAYING`] after, unless paused.
+    pub(crate) overlay_from: Duration,
+    /// When the thin bar was last brought up (a skip, or a skip's seek landing while it
+    /// showed); it goes [`BAR_TIMEOUT`] after.
+    bar_from: Option<Duration>,
+    /// The last skip was a chapter step: the bar says the chapter.
+    bar_chapter: bool,
+    /// Skips not yet seen landed.
+    skips: Option<Skips>,
     pub(crate) message: Option<(String, Duration)>,
     pub(crate) last_seek: Option<Duration>,
     /// The file being played (the overlay's title).
@@ -194,8 +234,10 @@ impl App {
             root_focus: 0,
             levels: Vec::new(),
             overlay_open: false,
-            overlay_focus: 2,
-            last_key: Duration::ZERO,
+            overlay_from: Duration::ZERO,
+            bar_from: None,
+            bar_chapter: false,
+            skips: None,
             message: None,
             last_seek: None,
             playing: None,
@@ -227,18 +269,27 @@ impl App {
         self.screen
     }
 
-    /// The focused overlay button.
-    pub fn overlay_button(&self) -> Button {
-        BUTTONS[self.overlay_focus.min(BUTTONS.len() - 1)]
-    }
-
-    /// Whether the overlay shows at `now`: opened by a key in the last 5 s, or by pausing
+    /// Whether the overlay shows at `now`: brought up by a key in the last 5 s, or by pausing
     /// (it stays while paused).
     pub fn overlay_visible(&self, now: Duration) -> bool {
         self.screen == Screen::Playback
             && self.overlay_open
             && (self.phase == Phase::Paused
-                || now.saturating_sub(self.last_key) < OVERLAY_TIMEOUT_PLAYING)
+                || now.saturating_sub(self.overlay_from) < OVERLAY_TIMEOUT_PLAYING)
+    }
+
+    /// Whether the thin bar is up at `now`: a skip in the last [`BAR_TIMEOUT`] (or a skip's
+    /// seek landing then). The overlay, when it shows too, is drawn instead: it has the bar.
+    pub fn bar_visible(&self, now: Duration) -> bool {
+        self.screen == Screen::Playback
+            && self
+                .bar_from
+                .is_some_and(|t| now.saturating_sub(t) < BAR_TIMEOUT)
+    }
+
+    /// The bar says the chapter: the last skip was a chapter step.
+    pub fn bar_shows_chapter(&self) -> bool {
+        self.bar_chapter
     }
 
     /// An event from the core: keys drive the screens; a listing fills its folder; the
@@ -293,7 +344,19 @@ impl App {
                 self.overlay_open = true;
                 self.clock_moved(now);
             }
-            PlaybackEvent::Seeked { .. } => self.clock_moved(now),
+            PlaybackEvent::Seeked { .. } => {
+                if let Some(s) = &mut self.skips {
+                    s.in_flight = s.in_flight.saturating_sub(1);
+                    if s.in_flight == 0 {
+                        s.trusted_from = Some(now + STATUS_SETTLE);
+                    }
+                }
+                // the bar shows where the picture landed for its while
+                if self.bar_visible(now) {
+                    self.bar_from = Some(now);
+                }
+                self.clock_moved(now);
+            }
             PlaybackEvent::Ended { end, .. } => self.ended(end, now),
             PlaybackEvent::Refused { request, refusal } => match request {
                 // the file never opened: back to the list, saying why
@@ -303,6 +366,11 @@ impl App {
                     self.session = None;
                     self.leave_with(format!("Could not play {name}: {why}"), now);
                 }
+                // a refused skip goes nowhere: the position shown takes it back (a chapter
+                // step's can't be taken back exactly: the core's progress puts it right once
+                // the others have landed)
+                PlaybackRequest::SeekBy { millis, .. } => self.skip_refused(Some(millis), now),
+                PlaybackRequest::Chapter { .. } => self.skip_refused(None, now),
                 // a refused transport or track request changes nothing (as before, when the
                 // player dropped it without a word); a refused progress is asked again. A
                 // `Stop` is refused only once its session has ended anyway (`NotCurrent`,
@@ -310,8 +378,6 @@ impl App {
                 // the list shown at once by `leave_playback` never hides a file playing on
                 PlaybackRequest::Play { .. }
                 | PlaybackRequest::Pause { .. }
-                | PlaybackRequest::SeekBy { .. }
-                | PlaybackRequest::Chapter { .. }
                 | PlaybackRequest::Stop { .. }
                 | PlaybackRequest::CycleSubtitles { .. }
                 | PlaybackRequest::CycleAudio { .. }
@@ -336,8 +402,43 @@ impl App {
             PlaybackEvent::Progress { progress, .. } => {
                 self.sampled = Some((progress, now));
                 self.resample = false;
+                // taken once the skips have landed: the core's position from now on
+                if self
+                    .skips
+                    .is_some_and(|s| s.in_flight == 0 && s.trusted_from.is_some_and(|t| now >= t))
+                {
+                    self.skips = None;
+                }
             }
         }
+    }
+
+    /// A skip the core refused: one less on its way, and a seek's distance taken back.
+    fn skip_refused(&mut self, millis: Option<i64>, now: Duration) {
+        let end = self.duration();
+        if let Some(s) = &mut self.skips {
+            s.in_flight = s.in_flight.saturating_sub(1);
+            if let Some(m) = millis {
+                s.target = moved_by(s.target, -m, end);
+            }
+            if s.in_flight == 0 {
+                s.trusted_from = Some(now);
+            }
+        }
+        self.resample = true;
+    }
+
+    /// The file's duration, when the core said it.
+    fn duration(&self) -> Option<Duration> {
+        self.facts.media.as_deref().and_then(|m| m.duration)
+    }
+
+    /// The file's chapters, as the core said them (none before it did).
+    fn chapters(&self) -> &[Chapter] {
+        self.facts
+            .media
+            .as_deref()
+            .map_or(&[], |m| m.chapters.as_slice())
     }
 
     /// The session's clock moved (it started, resumed, paused or seeked): the progress is
@@ -353,8 +454,15 @@ impl App {
             return;
         }
         self.message = Some((message, now + MESSAGE_TIMEOUT));
+        self.back_to_the_list();
+    }
+
+    /// From the playback screen to the list, nothing of it left to show.
+    fn back_to_the_list(&mut self) {
         self.screen = Screen::Files;
         self.overlay_open = false;
+        self.bar_from = None;
+        self.skips = None;
     }
 
     /// The session ended: back to the list at the same entry (if the playback screen still
@@ -378,8 +486,7 @@ impl App {
         if let Some(m) = message {
             self.message = Some((m, now + MESSAGE_TIMEOUT));
         }
-        self.screen = Screen::Files;
-        self.overlay_open = false;
+        self.back_to_the_list();
     }
 
     fn handle_key(&mut self, key: Key, state: KeyState, now: Duration) -> Vec<Request> {
@@ -590,8 +697,10 @@ impl App {
         self.phase = Phase::Opening;
         self.facts = Facts::default();
         self.overlay_open = true;
-        self.overlay_focus = 2;
-        self.last_key = now;
+        self.overlay_from = now;
+        self.bar_from = None;
+        self.bar_chapter = false;
+        self.skips = None;
         self.sampled = None;
         self.settle = None;
         // the core gives the player the settings before it opens the file
@@ -615,81 +724,89 @@ impl App {
         }
     }
 
+    /// Brings up the overlay, or keeps it up: for [`OVERLAY_TIMEOUT_PLAYING`] from now, or
+    /// while paused.
+    fn show_overlay(&mut self, now: Duration) {
+        self.overlay_open = true;
+        self.overlay_from = now;
+    }
+
+    /// A key on the playback screen (the module's comment; held ones come as `Repeated`,
+    /// releases don't come here). The skips act at every press and repeat, whatever shows;
+    /// the other keys at a press only.
     fn playback_key(&mut self, key: Key, state: KeyState, now: Duration) -> Vec<Request> {
         let pressed = state == KeyState::Pressed;
         // show what the key did at once
         self.resample = true;
-        let visible = self.overlay_visible(now);
-        let mut show = true;
-        let commands = match key {
-            Key::Play => self.ask(|session| PlaybackRequest::Play { session }),
-            Key::Pause => self.ask(|session| PlaybackRequest::Pause { session }),
-            Key::PlayPause => self.toggle(),
-            Key::Stop if pressed => return self.leave_playback(),
-            Key::FastForward => self.seek(SEEK_SMALL, state, now),
-            Key::Rewind => self.seek(-SEEK_SMALL, state, now),
-            Key::SkipForward => self.seek(SEEK_BIG, state, now),
-            Key::SkipBackward => self.seek(-SEEK_BIG, state, now),
-            Key::Up => self.chapter(ChapterStep::Next, state, now),
-            Key::Down => self.chapter(ChapterStep::Previous, state, now),
-            Key::Left | Key::Right if visible => {
-                let by: isize = if key == Key::Left { -1 } else { 1 };
-                self.overlay_focus = (self.overlay_focus as isize + by)
-                    .clamp(0, BUTTONS.len() as isize - 1)
-                    as usize;
-                Vec::new()
+        let small = millis(SEEK_SMALL);
+        let big = millis(SEEK_BIG);
+        match key {
+            Key::Left | Key::Rewind => self.skip(Skip::By(-small), state, now),
+            Key::Right | Key::FastForward => self.skip(Skip::By(small), state, now),
+            Key::SkipBackward => self.skip(Skip::By(-big), state, now),
+            Key::SkipForward => self.skip(Skip::By(big), state, now),
+            Key::Up => self.skip(Skip::Chapter(ChapterStep::Next), state, now),
+            Key::Down => self.skip(Skip::Chapter(ChapterStep::Previous), state, now),
+            // OK pauses or resumes; a pause brings up the overlay, which stays while paused,
+            // and a resume keeps it up its while
+            Key::Select | Key::PlayPause if pressed => {
+                self.show_overlay(now);
+                self.toggle()
             }
-            Key::Left => self.seek(-SEEK_SMALL, state, now),
-            Key::Right => self.seek(SEEK_SMALL, state, now),
-            Key::Select if pressed => {
-                if visible {
-                    match self.overlay_button() {
-                        Button::Back60 => self.seek(-SEEK_BIG, state, now),
-                        Button::Back10 => self.seek(-SEEK_SMALL, state, now),
-                        Button::PlayPause => self.toggle(),
-                        Button::Forward10 => self.seek(SEEK_SMALL, state, now),
-                        Button::Forward60 => self.seek(SEEK_BIG, state, now),
-                        Button::Stop => return self.leave_playback(),
-                    }
-                } else {
-                    self.overlay_focus = 2;
-                    self.toggle()
+            Key::Pause if pressed => {
+                self.show_overlay(now);
+                self.ask(|session| PlaybackRequest::Pause { session })
+            }
+            // Play while playing changes nothing the screen shows
+            Key::Play if pressed => {
+                if self.phase != Phase::Playing {
+                    self.show_overlay(now);
                 }
+                self.ask(|session| PlaybackRequest::Play { session })
             }
+            Key::Stop if pressed => self.leave_playback(),
+            // Back hides the overlay; with it hidden (the bar takes no key) it stops
             Key::Back | Key::Exit if pressed => {
-                if visible {
+                if self.overlay_visible(now) {
                     self.overlay_open = false;
-                    show = false;
                     Vec::new()
                 } else {
-                    return self.leave_playback();
+                    self.leave_playback()
                 }
             }
+            // Info shows the overlay without pausing, or hides it
+            Key::Info | Key::Menu if pressed => {
+                if self.overlay_visible(now) {
+                    self.overlay_open = false;
+                } else {
+                    self.show_overlay(now);
+                }
+                Vec::new()
+            }
             // the remote's subtitle key or yellow, its language key or green; the overlay
-            // opens to show what was chosen
+            // comes up to show what was chosen
             Key::Subtitle | Key::Yellow if pressed => {
+                self.show_overlay(now);
                 self.ask(|session| PlaybackRequest::CycleSubtitles { session })
             }
             Key::Audio | Key::Green if pressed => {
+                self.show_overlay(now);
                 self.ask(|session| PlaybackRequest::CycleAudio { session })
             }
-            Key::Info | Key::Menu if pressed && visible => {
-                self.overlay_open = false;
-                show = false;
-                Vec::new()
-            }
-            // the rest do nothing here, nor the keys above when held or released (a held key
-            // that does nothing leaves the overlay as it is)
-            Key::Stop
-            | Key::Select
+            // the rest do nothing here, nor the keys above when held: what shows stays
+            Key::Select
+            | Key::PlayPause
+            | Key::Pause
+            | Key::Play
+            | Key::Stop
             | Key::Back
             | Key::Exit
+            | Key::Info
+            | Key::Menu
             | Key::Subtitle
             | Key::Yellow
             | Key::Audio
             | Key::Green
-            | Key::Info
-            | Key::Menu
             | Key::Number(_)
             | Key::Red
             | Key::Blue
@@ -697,33 +814,59 @@ impl App {
             | Key::ChannelDown
             | Key::PageUp
             | Key::PageDown
-            | Key::Power => {
-                if !pressed {
-                    show = visible;
-                }
-                Vec::new()
-            }
+            | Key::Power => Vec::new(),
+        }
+    }
+
+    /// A skip: asked of the core (a held key at most every [`SEEK_REPEAT_INTERVAL`]), the
+    /// thin bar brought up, and where it goes shown at once. Whatever shows, the overlay
+    /// included, takes no part: it stays as it was.
+    fn skip(&mut self, skip: Skip, state: KeyState, now: Duration) -> Vec<Request> {
+        self.bar_from = Some(now);
+        self.bar_chapter = matches!(skip, Skip::Chapter(_));
+        if !self.seek_allowed(state, now) {
+            return Vec::new();
+        }
+        let Some(session) = self.session else {
+            return Vec::new();
         };
-        if show {
-            self.overlay_open = true;
-            self.last_key = now;
-        }
-        commands
+        let from = self.skip_from(now);
+        let end = self.duration();
+        let target = match skip {
+            Skip::By(m) => moved_by(from, m, end),
+            Skip::Chapter(step) => chapter_target(self.chapters(), from, step, end),
+        };
+        let s = self.skips.get_or_insert(Skips {
+            target,
+            in_flight: 0,
+            asked: now,
+            trusted_from: None,
+        });
+        s.target = target;
+        s.in_flight += 1;
+        s.asked = now;
+        s.trusted_from = None;
+        let request = match skip {
+            Skip::By(millis) => PlaybackRequest::SeekBy { session, millis },
+            Skip::Chapter(step) => PlaybackRequest::Chapter { session, step },
+        };
+        vec![request.into()]
     }
 
-    fn seek(&mut self, seconds: f64, state: KeyState, now: Duration) -> Vec<Request> {
-        if !self.seek_allowed(state, now) {
-            return Vec::new();
+    /// Where a skip asked now goes from: where the skips on their way go, or where playback
+    /// is by the core's last progress (moved on by the time since, while it played: the
+    /// link's clock is the player's).
+    fn skip_from(&mut self, now: Duration) -> Duration {
+        if let Some(s) = self.skips {
+            if now.saturating_sub(s.asked) < SKIP_TRUST {
+                return s.target;
+            }
+            self.skips = None;
         }
-        let millis = (seconds * 1000.0).round() as i64;
-        self.ask(|session| PlaybackRequest::SeekBy { session, millis })
-    }
-
-    fn chapter(&mut self, step: ChapterStep, state: KeyState, now: Duration) -> Vec<Request> {
-        if !self.seek_allowed(state, now) {
-            return Vec::new();
-        }
-        self.ask(|session| PlaybackRequest::Chapter { session, step })
+        let end = self.duration();
+        self.sampled.as_ref().map_or(Duration::ZERO, |(p, _)| {
+            p.position_at(Monotonic::from_duration(now), end)
+        })
     }
 
     /// A held key seeks at most every [`SEEK_REPEAT_INTERVAL`].
@@ -740,14 +883,14 @@ impl App {
     }
 
     fn leave_playback(&mut self) -> Vec<Request> {
-        self.screen = Screen::Files;
-        self.overlay_open = false;
+        self.back_to_the_list();
         self.ask(|session| PlaybackRequest::Stop { session })
     }
 
-    /// The time: the overlay and messages time out. Asks for the session's progress (the core
-    /// answers at once) when a key or an event made it stale, once more [`STATUS_SETTLE`]
-    /// after an event that moved the clock, and while the overlay shows the file playing,
+    /// The time: the overlay, the bar and messages time out, and skips whose answers never
+    /// came are given up ([`SKIP_TRUST`]). Asks for the session's progress (the core answers
+    /// at once) when a key or an event made it stale, once more [`STATUS_SETTLE`] after an
+    /// event that moved the clock, and while the overlay or the bar shows the file playing,
     /// when it is older than [`STATUS_SAMPLE`] (or there is none yet); a hidden or paused
     /// overlay asks nothing more. The session's events move the screens.
     pub fn update(&mut self, now: Duration) -> Vec<Request> {
@@ -766,7 +909,16 @@ impl App {
         if self.overlay_open && !self.overlay_visible(now) {
             self.overlay_open = false;
         }
-        let showing = self.overlay_visible(now);
+        if self.bar_from.is_some() && !self.bar_visible(now) {
+            self.bar_from = None;
+        }
+        if self
+            .skips
+            .is_some_and(|s| now.saturating_sub(s.asked) >= SKIP_TRUST)
+        {
+            self.skips = None;
+        }
+        let showing = self.overlay_visible(now) || self.bar_visible(now);
         let ticking = showing && self.phase != Phase::Paused;
         let settled = self.settle.is_some_and(|t| now >= t);
         if settled {
@@ -791,6 +943,25 @@ impl App {
         self.sampled.as_ref().map(|(p, _)| p)
     }
 
+    /// Where the overlay and the bar say playback is: where the skips asked for go, at once,
+    /// until the core's progress shows them landed; else the progress as last asked for (none
+    /// before the first answer).
+    pub fn shown_position(&self) -> Option<Duration> {
+        match self.skips {
+            Some(s) => Some(s.target),
+            None => self.shown_progress().map(|p| p.position),
+        }
+    }
+
+    /// The chapter [`App::shown_position`] is in (an index into the file's chapters), by the
+    /// core's rule while skips are on their way, else as its progress said.
+    pub fn shown_chapter(&self) -> Option<u32> {
+        match self.skips {
+            Some(s) => chapter_index(self.chapters(), s.target).and_then(|i| u32::try_from(i).ok()),
+            None => self.shown_progress().and_then(|p| p.chapter),
+        }
+    }
+
     /// The file's name, for titles and messages.
     pub fn playing_name(&self) -> String {
         self.playing
@@ -801,7 +972,7 @@ impl App {
     }
 
     /// When the caller should look again (call `update` and redraw if the view changed),
-    /// though no input comes: an overlay or message timing out, the overlay's clock. A
+    /// though no input comes: an overlay, the bar or a message timing out, their clock. A
     /// listing on its way and the session's events wake the loop themselves.
     pub fn next_deadline(&self, now: Duration) -> Option<Duration> {
         let mut next: Option<Duration> = None;
@@ -809,18 +980,28 @@ impl App {
         if let Some((_, until)) = &self.message {
             consider(*until);
         }
+        if self.screen != Screen::Playback {
+            return next;
+        }
         // the one look after an event that moved the clock, whatever shows
-        if self.screen == Screen::Playback
-            && let Some(t) = self.settle
-        {
+        if let Some(t) = self.settle {
             consider(t.max(now));
         }
         // a paused overlay stays, and its status doesn't move
-        if self.screen == Screen::Playback
-            && self.overlay_visible(now)
-            && self.phase != Phase::Paused
+        let overlay = self.overlay_visible(now);
+        if overlay && self.phase != Phase::Paused {
+            consider(self.overlay_from + OVERLAY_TIMEOUT_PLAYING);
+        }
+        // the bar's end, unless a paused overlay is over it (that stays, and the bar's end
+        // changes nothing on screen)
+        let paused_overlay = overlay && self.phase == Phase::Paused;
+        if let Some(t) = self.bar_from
+            && self.bar_visible(now)
+            && !paused_overlay
         {
-            consider(self.last_key + OVERLAY_TIMEOUT_PLAYING);
+            consider(t + BAR_TIMEOUT);
+        }
+        if (overlay || self.bar_visible(now)) && self.phase != Phase::Paused {
             let at = self
                 .sampled
                 .as_ref()
@@ -829,6 +1010,66 @@ impl App {
         }
         next
     }
+}
+
+/// Seconds as the milliseconds a seek asks for.
+fn millis(seconds: f64) -> i64 {
+    (seconds * 1000.0).round() as i64
+}
+
+/// `from` moved by `millis` (back when negative), within the file: not before its start, nor
+/// past `end` when the core said the duration.
+fn moved_by(from: Duration, millis: i64, end: Option<Duration>) -> Duration {
+    let by = Duration::from_millis(millis.unsigned_abs());
+    let to = if millis < 0 {
+        from.saturating_sub(by)
+    } else {
+        from.saturating_add(by)
+    };
+    end.map_or(to, |e| to.min(e))
+}
+
+/// The chapter `at` is in, by the core's rule: none with fewer than two chapters, or before
+/// the first; a position just short of a chapter's start counts as in it.
+fn chapter_index(chapters: &[Chapter], at: Duration) -> Option<usize> {
+    if chapters.len() < 2 {
+        return None;
+    }
+    let at = at.saturating_add(CHAPTER_SLACK);
+    chapters.iter().rposition(|c| c.start <= at)
+}
+
+/// Where a chapter step from `at` goes, by the core's rule (shown only; the core carries it
+/// out): the next chapter's start; this one's, or the one before's in this one's first 5 s;
+/// the file's start before the first; nowhere from the last, or to a chapter past `end`;
+/// 60 s each way with fewer than two chapters.
+fn chapter_target(
+    chapters: &[Chapter],
+    at: Duration,
+    step: ChapterStep,
+    end: Option<Duration>,
+) -> Duration {
+    if chapters.len() < 2 {
+        let m = millis(NO_CHAPTERS_STEP.as_secs_f64());
+        return match step {
+            ChapterStep::Next => moved_by(at, m, end),
+            ChapterStep::Previous => moved_by(at, -m, end),
+        };
+    }
+    let start = |i: usize| chapters.get(i).map(|c| c.start);
+    let to = match (step, chapter_index(chapters, at)) {
+        (ChapterStep::Next, None) => start(0),
+        (ChapterStep::Next, Some(c)) => start(c + 1),
+        (ChapterStep::Previous, None) => Some(Duration::ZERO),
+        (ChapterStep::Previous, Some(c)) => start(c).map(|s| {
+            if at.saturating_sub(s) < CHAPTER_RESTART && c > 0 {
+                start(c - 1).unwrap_or(s)
+            } else {
+                s
+            }
+        }),
+    };
+    to.filter(|t| end.is_none_or(|e| *t <= e)).unwrap_or(at)
 }
 
 /// The first visible row, moved only as far as needed to keep `focus` in view.
@@ -922,11 +1163,14 @@ mod tests {
 
     impl Rig {
         fn new() -> Rig {
-            let core = FakeCore::new();
+            let mut core = FakeCore::new();
+            let now = Duration::from_secs(100);
+            // the player's clock is the link's, as on the box
+            core.set_clock(Monotonic::from_duration(now));
             Rig {
                 app: App::new(FakeCore::roots(), core.settings()),
                 core,
-                now: Duration::from_secs(100),
+                now,
                 asked: Vec::new(),
             }
         }
@@ -1329,10 +1573,9 @@ mod tests {
         rig.wait(OPEN_TIME);
         rig.wait(Duration::from_secs(120));
         assert!(!rig.overlay(), "closed after 5 s while playing");
-        // OK pauses and shows the overlay with play/pause focused
+        // OK pauses and shows the overlay
         assert_eq!(rig.key(Key::Select), vec![pause()]);
         assert!(rig.overlay());
-        assert_eq!(rig.app.overlay_button(), Button::PlayPause);
         rig.wait(Duration::from_secs(60));
         assert!(rig.overlay(), "paused: it stays");
         assert_eq!(rig.key(Key::Select), vec![play()]);
@@ -1359,36 +1602,6 @@ mod tests {
             steps += rig.held(Key::Up).len();
         }
         assert_eq!(steps, 3);
-    }
-
-    #[test]
-    fn overlay_buttons() {
-        let mut rig = Rig::new();
-        into_a_film(&mut rig);
-        rig.wait(OPEN_TIME);
-        rig.key(Key::Left);
-        assert_eq!(rig.app.overlay_button(), Button::Back10);
-        assert_eq!(rig.key(Key::Select), seek(-10_000));
-        rig.key(Key::Left);
-        rig.key(Key::Left);
-        assert_eq!(
-            rig.app.overlay_button(),
-            Button::Back60,
-            "stops at the first"
-        );
-        assert_eq!(rig.key(Key::Select), seek(-60_000));
-        for _ in 0..3 {
-            rig.key(Key::Right);
-        }
-        assert_eq!(rig.app.overlay_button(), Button::Forward10);
-        assert_eq!(rig.key(Key::Select), seek(10_000));
-        rig.key(Key::Right);
-        assert_eq!(rig.key(Key::Select), seek(60_000));
-        rig.key(Key::Right);
-        rig.key(Key::Right);
-        assert_eq!(rig.app.overlay_button(), Button::Stop, "stops at the last");
-        assert_eq!(rig.key(Key::Select), vec![stop()]);
-        assert_eq!(rig.app.screen(), Screen::Files);
     }
 
     #[test]
@@ -1821,6 +2034,11 @@ mod tests {
             Some(Duration::from_secs(30))
         );
         assert_eq!(
+            rig.app.shown_position(),
+            Some(Duration::from_secs(40)),
+            "the overlay says where the seek goes, not the stale answer"
+        );
+        assert_eq!(
             rig.app.next_deadline(rig.now),
             Some(rig.now + STATUS_SETTLE),
             "one look a grain after the seek, though paused"
@@ -1830,7 +2048,625 @@ mod tests {
             rig.app.shown_progress().map(|p| (p.state, p.position)),
             Some((PlayState::Paused, Duration::from_secs(40)))
         );
-        assert_eq!(rig.app.next_deadline(rig.now), None, "then nothing");
+        assert_eq!(rig.app.shown_position(), Some(Duration::from_secs(40)));
+        assert_eq!(
+            rig.app.next_deadline(rig.now),
+            None,
+            "then nothing: the paused overlay is over the bar"
+        );
+    }
+
+    // --- the skips, the bar and the overlay (the user, 2026-12-13) ---
+
+    use crate::view::{Bar, View};
+
+    /// What shows on the playback screen (or that the list does).
+    fn shows(rig: &Rig) -> &'static str {
+        match View::build(&rig.app, rig.now) {
+            View::Files(_) => "list",
+            View::Settings(_) => "settings",
+            View::Playback(Some(_)) => "overlay",
+            View::Bar(_) => "bar",
+            View::Playback(None) => "video only",
+        }
+    }
+
+    /// The bar on screen; it fails the test when something else shows.
+    fn bar(rig: &Rig) -> Bar {
+        match View::build(&rig.app, rig.now) {
+            View::Bar(b) => b,
+            other @ (View::Files(_) | View::Settings(_) | View::Playback(_)) => {
+                panic!("not the bar: {other:?}")
+            }
+        }
+    }
+
+    /// The film playing `at` from its start, its overlay (the open's) gone.
+    fn playing_at(at: Duration) -> Rig {
+        let mut rig = Rig::new();
+        into_a_film(&mut rig);
+        rig.wait(OPEN_TIME);
+        rig.wait(at);
+        assert_eq!(rig.state(), Some(PlayState::Playing));
+        assert_eq!(shows(&rig), "video only");
+        rig
+    }
+
+    /// Right, again and again (a remote's presses, 400 ms apart): each is a seek of its own,
+    /// none taken by anything on screen, and only the bar comes up, saying where they go.
+    #[test]
+    fn every_skip_press_seeks_and_brings_up_only_the_bar() {
+        let mut rig = playing_at(Duration::from_secs(120));
+        for _ in 0..5 {
+            rig.wait(Duration::from_millis(400));
+            assert_eq!(rig.key(Key::Right), seek(10_000));
+            assert!(!rig.overlay(), "never the overlay");
+            assert_eq!(shows(&rig), "bar");
+        }
+        // 2:00, 2 s of presses and five times 10 s
+        assert_eq!(bar(&rig).position, "2:52");
+        assert_eq!(bar(&rig).chapter, None, "no chapter after a time skip");
+        assert_eq!(rig.key(Key::Left), seek(-10_000));
+        assert_eq!(rig.key(Key::Left), seek(-10_000));
+        assert_eq!(bar(&rig).position, "2:32");
+        assert_eq!(
+            rig.core.progress().map(|p| p.position),
+            Some(Duration::from_secs(152)),
+            "the core went where the bar says"
+        );
+        // the seek keys too: fast forward and rewind 10 s, skip forward and back 60 s
+        assert_eq!(rig.key(Key::FastForward), seek(10_000));
+        assert_eq!(rig.key(Key::Rewind), seek(-10_000));
+        assert_eq!(rig.key(Key::SkipForward), seek(60_000));
+        assert_eq!(rig.key(Key::SkipBackward), seek(-60_000));
+        assert_eq!(shows(&rig), "bar");
+    }
+
+    /// A held key skips at each repeat the TV sends (every 400 to 500 ms), and at most every
+    /// 300 ms for a keyboard's faster ones; the bar stays up while it is held.
+    #[test]
+    fn a_held_skip_key_skips_at_its_repeats() {
+        let mut rig = playing_at(Duration::from_secs(600));
+        assert_eq!(rig.key(Key::Right), seek(10_000));
+        for _ in 0..6 {
+            rig.wait(Duration::from_millis(450));
+            assert_eq!(rig.held(Key::Right), seek(10_000), "a remote's repeat");
+            assert_eq!(shows(&rig), "bar");
+        }
+        let mut seeks = 0;
+        for _ in 0..10 {
+            rig.wait(Duration::from_millis(100));
+            seeks += rig.held(Key::Left).len();
+            assert_eq!(shows(&rig), "bar");
+        }
+        assert_eq!(seeks, 3, "a keyboard's repeats, one seek per 300 ms");
+        assert!(
+            rig.event(key_event(Key::Left, KeyState::Released))
+                .is_empty()
+        );
+        assert!(!rig.overlay());
+    }
+
+    /// Up and Down step chapters as Left and Right skip, and the bar names the chapter they
+    /// go to at once (the film's chapters start every 10 minutes; the seventh has a title).
+    #[test]
+    fn chapter_steps_bring_up_the_bar_with_the_chapter() {
+        let mut rig = playing_at(Duration::from_secs(55 * 60));
+        assert_eq!(rig.key(Key::Up), chapter(ChapterStep::Next));
+        assert_eq!(
+            bar(&rig),
+            Bar {
+                position: "1:00:00".into(),
+                duration: "2:11:07".into(),
+                progress: Some(458),
+                chapter: Some("Chapter 7/13 · The Long Night".into()),
+            }
+        );
+        assert_eq!(rig.key(Key::Up), chapter(ChapterStep::Next));
+        assert_eq!(bar(&rig).chapter.as_deref(), Some("Chapter 8/13"));
+        // within a chapter's first 5 s, Down goes to the one before
+        rig.wait(Duration::from_secs(2));
+        assert_eq!(rig.key(Key::Down), chapter(ChapterStep::Previous));
+        assert_eq!(bar(&rig).position, "1:00:00");
+        // past them, to this one's start
+        rig.wait(Duration::from_secs(30));
+        assert_eq!(rig.key(Key::Down), chapter(ChapterStep::Previous));
+        assert_eq!(
+            (bar(&rig).position.as_str(), bar(&rig).chapter.as_deref()),
+            ("1:00:00", Some("Chapter 7/13 · The Long Night"))
+        );
+        assert!(!rig.overlay());
+        // a time skip after it: the bar without the chapter
+        rig.key(Key::Right);
+        assert_eq!(bar(&rig).chapter, None);
+    }
+
+    /// The bar goes by itself 3 s after the last skip (after the last seek landed), and then
+    /// nothing wakes the UI.
+    #[test]
+    fn the_bar_goes_by_itself() {
+        let mut rig = playing_at(Duration::from_secs(300));
+        rig.key(Key::Right);
+        assert_eq!(shows(&rig), "bar");
+        assert_eq!(
+            rig.app.next_deadline(rig.now),
+            Some(rig.now + STATUS_SETTLE),
+            "the look once the seek's position is taken"
+        );
+        rig.wait(STATUS_SETTLE);
+        assert_eq!(
+            rig.app.next_deadline(rig.now),
+            Some(rig.now + STATUS_SAMPLE),
+            "the bar's clock: its position moves on by seconds"
+        );
+        rig.wait(BAR_TIMEOUT - STATUS_SETTLE - Duration::from_millis(1));
+        assert_eq!(shows(&rig), "bar");
+        rig.wait(Duration::from_millis(1));
+        assert_eq!(shows(&rig), "video only");
+        assert_eq!(rig.app.next_deadline(rig.now), None, "nothing to wake for");
+        // every skip starts its time again
+        rig.key(Key::Left);
+        rig.wait(Duration::from_secs(2));
+        rig.key(Key::Left);
+        rig.wait(Duration::from_secs(2));
+        assert_eq!(shows(&rig), "bar");
+        rig.wait(Duration::from_secs(1));
+        assert_eq!(shows(&rig), "video only");
+    }
+
+    /// A pause (OK, Play/Pause, Pause) brings up the overlay, which stays while paused; a
+    /// resume lets it go its usual 5 s later.
+    #[test]
+    fn a_pause_brings_up_the_overlay_and_a_resume_lets_it_go() {
+        for (pause_key, play_key) in [
+            (Key::Select, Key::Select),
+            (Key::PlayPause, Key::PlayPause),
+            (Key::Pause, Key::Play),
+        ] {
+            let mut rig = playing_at(Duration::from_secs(60));
+            assert_eq!(rig.key(pause_key), vec![pause()], "{pause_key:?}");
+            assert_eq!(shows(&rig), "overlay");
+            rig.wait(Duration::from_secs(600));
+            assert_eq!(shows(&rig), "overlay", "it stays while paused");
+            assert_eq!(rig.key(play_key), vec![play()], "{play_key:?}");
+            assert_eq!(rig.state(), Some(PlayState::Playing));
+            rig.wait(OVERLAY_TIMEOUT_PLAYING - Duration::from_millis(1));
+            assert_eq!(shows(&rig), "overlay");
+            rig.wait(Duration::from_millis(1));
+            assert_eq!(shows(&rig), "video only", "gone 5 s after the resume");
+            // Play while playing changes nothing on screen
+            assert_eq!(rig.key(Key::Play), vec![play()]);
+            assert_eq!(shows(&rig), "video only");
+        }
+    }
+
+    /// The overlay up, the skip keys still skip: it has no focus to give them. Shown by Info
+    /// while playing, it goes 5 s after Info, skips not keeping it; the bar shows for the
+    /// rest of its own time.
+    #[test]
+    fn with_the_overlay_up_the_skip_keys_still_skip() {
+        let mut rig = playing_at(Duration::from_secs(60));
+        assert!(rig.key(Key::Info).is_empty(), "Info pauses nothing");
+        assert_eq!(shows(&rig), "overlay");
+        assert_eq!(rig.state(), Some(PlayState::Playing));
+        rig.wait(Duration::from_secs(3));
+        for (key, asked) in [
+            (Key::Right, seek(10_000)),
+            (Key::Left, seek(-10_000)),
+            (Key::Up, chapter(ChapterStep::Next)),
+            (Key::Down, chapter(ChapterStep::Previous)),
+            (Key::Right, seek(10_000)),
+        ] {
+            assert_eq!(rig.key(key), asked, "{key:?}");
+            assert_eq!(shows(&rig), "overlay");
+        }
+        let View::Playback(Some(o)) = View::build(&rig.app, rig.now) else {
+            panic!("the overlay")
+        };
+        // 1:03 +10 −10, to chapter 2 at 10:00, back to chapter 1 (in 2's first 5 s), +10
+        assert_eq!(o.position, "0:10", "the overlay says where the skips went");
+        // 5 s after Info: the overlay goes, the bar of the last skip shows its last second
+        rig.wait(Duration::from_secs(2));
+        assert_eq!(shows(&rig), "bar");
+        rig.wait(Duration::from_secs(1));
+        assert_eq!(shows(&rig), "video only");
+        // paused, the same
+        rig.key(Key::Select);
+        for (key, asked) in [
+            (Key::Right, seek(10_000)),
+            (Key::Left, seek(-10_000)),
+            (Key::Up, chapter(ChapterStep::Next)),
+        ] {
+            assert_eq!(rig.key(key), asked, "{key:?}");
+            assert_eq!(shows(&rig), "overlay");
+        }
+        assert_eq!(
+            rig.state(),
+            Some(PlayState::Paused),
+            "skipping keeps it paused"
+        );
+        // Info while it shows hides it
+        assert!(rig.key(Key::Info).is_empty());
+        assert_eq!(shows(&rig), "bar", "the last skip's bar, its while");
+        rig.wait(BAR_TIMEOUT);
+        assert_eq!(shows(&rig), "video only");
+        rig.key(Key::Menu);
+        assert_eq!(shows(&rig), "overlay", "Menu as Info");
+    }
+
+    /// Back: with the overlay up it hides it; with it hidden it stops, the bar showing or not
+    /// (the bar takes no key). Stop stops whatever shows. Each stop is asked at once and the
+    /// list shows only with it.
+    #[test]
+    fn back_hides_the_overlay_else_stops() {
+        // the bar up
+        let mut rig = playing_at(Duration::from_secs(60));
+        rig.key(Key::Right);
+        assert_eq!(shows(&rig), "bar");
+        assert_eq!(rig.key(Key::Back), vec![stop()]);
+        assert_eq!((shows(&rig), rig.state()), ("list", None));
+        // paused: Back hides the overlay, Back again stops
+        let mut rig = playing_at(Duration::from_secs(60));
+        rig.key(Key::Select);
+        assert!(rig.key(Key::Back).is_empty());
+        assert_eq!(
+            (shows(&rig), rig.state()),
+            ("video only", Some(PlayState::Paused))
+        );
+        assert_eq!(rig.key(Key::Exit), vec![stop()], "Exit as Back");
+        assert_eq!((shows(&rig), rig.state()), ("list", None));
+        // the overlay up, Stop stops at once
+        let mut rig = playing_at(Duration::from_secs(60));
+        rig.key(Key::Info);
+        assert_eq!(rig.key(Key::Stop), vec![stop()]);
+        assert_eq!((shows(&rig), rig.state()), ("list", None));
+        // nothing showing
+        let mut rig = playing_at(Duration::from_secs(60));
+        assert_eq!(rig.key(Key::Back), vec![stop()]);
+        assert_eq!((shows(&rig), rig.state()), ("list", None));
+    }
+
+    /// The keys with no part in playback do nothing, and bring up nothing.
+    #[test]
+    fn other_keys_bring_up_nothing() {
+        let mut rig = playing_at(Duration::from_secs(60));
+        for key in [
+            Key::Red,
+            Key::Blue,
+            Key::number(5).expect("a digit"),
+            Key::ChannelUp,
+            Key::ChannelDown,
+            Key::PageUp,
+            Key::PageDown,
+            Key::Power,
+        ] {
+            assert!(rig.key(key).is_empty(), "{key:?}");
+            assert_eq!(shows(&rig), "video only", "{key:?}");
+        }
+        // the track keys step the tracks and show the overlay, for the row they changed
+        assert_eq!(
+            rig.key(Key::Yellow),
+            vec![PlaybackRequest::CycleSubtitles { session: S1 }.into()]
+        );
+        assert_eq!(shows(&rig), "overlay");
+    }
+
+    /// Where skips go shows at once, before the core has carried them out: a core slower than
+    /// the fake (whose seeks land at once), its answers given by hand. The position shown is
+    /// the target until a progress taken a grain after the last seek landed; a refused seek
+    /// is taken back; a chapter step goes by the core's rule; skips whose answers never come
+    /// are given up after [`SKIP_TRUST`].
+    #[test]
+    fn skips_show_where_they_go_before_the_core_has_landed_them() {
+        use tern_api::playback::fake::sample_media;
+        use tern_api::playback::status::Counters;
+        let mut app = App::new(FakeCore::roots(), FakeCore::new().settings());
+        let dir = PathBuf::from("/storage/videos");
+        app.levels.push(Level {
+            entries: vec![Entry::new(&dir, OsStr::new("Film 2160p.mkv"), VIDEO)],
+            dir,
+            list_id: ListId(1),
+            place: "Videos".into(),
+            truncated: false,
+            loading: Loading::Ready,
+            focus: 0,
+            top: 0,
+        });
+        let mut now = Duration::from_secs(1000);
+        let asked = app.handle_event(key_event(Key::Select, KeyState::Pressed), now);
+        let Some(Request::Playback(PlaybackRequest::Open { session, .. })) = asked.first() else {
+            panic!("the film opens: {asked:?}")
+        };
+        let session = *session;
+        let tell = |app: &mut App, e: PlaybackEvent, now| {
+            assert!(app.handle_event(e.into(), now).is_empty());
+        };
+        let progress = |position: u64, now: Duration| PlaybackEvent::Progress {
+            session,
+            progress: Progress {
+                state: PlayState::Playing,
+                position: Duration::from_secs(position),
+                at: Monotonic::from_duration(now),
+                advancing: true,
+                chapter: None,
+                counters: Counters::default(),
+                av_offset_micros: 0,
+            },
+        };
+        let seeked = PlaybackEvent::Seeked { session };
+        let media = Box::new(sample_media("Film 2160p.mkv"));
+        tell(&mut app, PlaybackEvent::Opening { session }, now);
+        tell(&mut app, PlaybackEvent::Media { session, media }, now);
+        tell(&mut app, PlaybackEvent::Started { session }, now);
+        now += Duration::from_secs(10);
+        tell(&mut app, progress(30, now), now);
+        assert_eq!(app.shown_position(), Some(Duration::from_secs(30)));
+        // a second on, three presses: the target moves at once, from where playback is now
+        now += Duration::from_secs(1);
+        for _ in 0..3 {
+            let asked = app.handle_event(key_event(Key::Right, KeyState::Pressed), now);
+            assert!(matches!(
+                asked.as_slice(),
+                [Request::Playback(PlaybackRequest::SeekBy {
+                    millis: 10_000,
+                    ..
+                })]
+            ));
+        }
+        assert_eq!(app.shown_position(), Some(Duration::from_secs(61)));
+        // the core's answers come slowly; a progress taken before they landed changes nothing
+        tell(&mut app, PlaybackEvent::Seeking { session }, now);
+        tell(&mut app, progress(31, now), now);
+        assert_eq!(app.shown_position(), Some(Duration::from_secs(61)));
+        now += Duration::from_millis(600);
+        tell(&mut app, seeked.clone(), now);
+        tell(&mut app, seeked.clone(), now);
+        tell(&mut app, progress(41, now), now);
+        assert_eq!(
+            app.shown_position(),
+            Some(Duration::from_secs(61)),
+            "one to go"
+        );
+        now += Duration::from_millis(600);
+        tell(&mut app, seeked.clone(), now);
+        tell(&mut app, progress(51, now), now);
+        assert_eq!(
+            app.shown_position(),
+            Some(Duration::from_secs(61)),
+            "landed, but the answer may predate it"
+        );
+        now += STATUS_SETTLE;
+        tell(&mut app, progress(61, now), now);
+        assert_eq!(app.shown_position(), Some(Duration::from_secs(61)));
+        now += Duration::from_secs(1);
+        tell(&mut app, progress(62, now), now);
+        assert_eq!(
+            app.shown_position(),
+            Some(Duration::from_secs(62)),
+            "the core's own position again"
+        );
+        // two more, one refused (the player busy): taken back
+        for _ in 0..2 {
+            app.handle_event(key_event(Key::Right, KeyState::Pressed), now);
+        }
+        assert_eq!(app.shown_position(), Some(Duration::from_secs(82)));
+        tell(
+            &mut app,
+            PlaybackEvent::Refused {
+                request: PlaybackRequest::SeekBy {
+                    session,
+                    millis: 10_000,
+                },
+                refusal: tern_api::playback::Refusal::Busy,
+            },
+            now,
+        );
+        assert_eq!(app.shown_position(), Some(Duration::from_secs(72)));
+        // a chapter step on top: the next chapter's start, by the core's rule, named at once
+        app.handle_event(key_event(Key::Up, KeyState::Pressed), now);
+        assert_eq!(app.shown_position(), Some(Duration::from_secs(600)));
+        assert_eq!(app.shown_chapter(), Some(1));
+        let View::Bar(b) = View::build(&app, now) else {
+            panic!("the bar")
+        };
+        assert_eq!(b.chapter.as_deref(), Some("Chapter 2/13"));
+        // their answers never come: given up, the core's last progress again
+        now += SKIP_TRUST;
+        app.update(now);
+        assert_eq!(app.shown_position(), Some(Duration::from_secs(62)));
+    }
+
+    /// Where a chapter step goes, by the core's rule (`tern_api`'s fake carries out the same).
+    #[test]
+    fn chapter_targets_follow_the_core_s_rule() {
+        let s = Duration::from_secs;
+        let chapters: Vec<Chapter> = [0, 600, 1200]
+            .iter()
+            .map(|&t| Chapter {
+                start: s(t),
+                title: String::new(),
+            })
+            .collect();
+        let end = Some(s(1500));
+        let next = ChapterStep::Next;
+        let previous = ChapterStep::Previous;
+        assert_eq!(chapter_target(&chapters, s(10), next, end), s(600));
+        assert_eq!(chapter_target(&chapters, s(700), previous, end), s(600));
+        assert_eq!(chapter_target(&chapters, s(603), previous, end), s(0));
+        assert_eq!(
+            chapter_target(&chapters, s(1300), next, end),
+            s(1300),
+            "the last"
+        );
+        assert_eq!(
+            chapter_target(&chapters, s(700), next, Some(s(1100))),
+            s(700),
+            "past the end"
+        );
+        // just short of a chapter's start counts as in it
+        let near = s(600) - Duration::from_millis(300);
+        assert_eq!(chapter_index(&chapters, near), Some(1));
+        // without chapters, 60 s each way within the file
+        assert_eq!(chapter_target(&[], s(100), next, end), s(160));
+        assert_eq!(chapter_target(&[], s(30), previous, end), s(0));
+        assert_eq!(chapter_target(&[], s(1480), next, end), s(1500));
+    }
+
+    /// The playback keys' table in docs/tern-shell/architecture.md is this code's: each key's
+    /// row made here by pressing it in each place on the fake core, and compared with the
+    /// doc's. Every key the core sends is in a row.
+    #[test]
+    fn the_key_table_in_the_docs_is_the_code_s() {
+        #[derive(Clone, Copy)]
+        enum Before {
+            Playing,
+            Bar,
+            Overlay,
+            Paused,
+            PausedHidden,
+        }
+        const BEFORE: [(Before, &str); 5] = [
+            (Before::Playing, "Playing"),
+            (Before::Bar, "Bar up"),
+            (Before::Overlay, "Overlay up (Info)"),
+            (Before::Paused, "Paused (overlay up)"),
+            (Before::PausedHidden, "Paused, overlay hidden"),
+        ];
+        let digits: Vec<Key> = (0..10).filter_map(Key::number).collect();
+        let rows: Vec<(&str, Vec<Key>)> = vec![
+            ("Left", vec![Key::Left]),
+            ("Right", vec![Key::Right]),
+            ("Up", vec![Key::Up]),
+            ("Down", vec![Key::Down]),
+            ("Rewind", vec![Key::Rewind]),
+            ("Fast forward", vec![Key::FastForward]),
+            ("Skip back", vec![Key::SkipBackward]),
+            ("Skip forward", vec![Key::SkipForward]),
+            ("OK", vec![Key::Select]),
+            ("Play/Pause", vec![Key::PlayPause]),
+            ("Pause", vec![Key::Pause]),
+            ("Play", vec![Key::Play]),
+            ("Back, Exit", vec![Key::Back, Key::Exit]),
+            ("Stop", vec![Key::Stop]),
+            ("Info, Menu", vec![Key::Info, Key::Menu]),
+            ("Subtitle, yellow", vec![Key::Subtitle, Key::Yellow]),
+            ("Audio, green", vec![Key::Audio, Key::Green]),
+            (
+                "Red, blue, digits, Channel, Page, Power",
+                [
+                    vec![Key::Red, Key::Blue],
+                    digits,
+                    vec![
+                        Key::ChannelUp,
+                        Key::ChannelDown,
+                        Key::PageUp,
+                        Key::PageDown,
+                        Key::Power,
+                    ],
+                ]
+                .concat(),
+            ),
+        ];
+        for key in Key::ALL {
+            assert!(
+                rows.iter().any(|(_, keys)| keys.contains(&key)),
+                "{key:?} has no row in the table"
+            );
+        }
+        let rig_in = |before: Before| {
+            let mut rig = playing_at(Duration::from_secs(32 * 60));
+            match before {
+                Before::Playing => {}
+                Before::Bar => {
+                    rig.key(Key::Right);
+                    rig.wait(Duration::from_secs(1));
+                }
+                Before::Overlay => {
+                    rig.key(Key::Info);
+                }
+                Before::Paused => {
+                    rig.key(Key::Pause);
+                }
+                Before::PausedHidden => {
+                    rig.key(Key::Pause);
+                    rig.key(Key::Back);
+                }
+            }
+            rig
+        };
+        let action = |r: &Request| -> Option<String> {
+            let Request::Playback(r) = r else {
+                return Some(format!("{r:?}"));
+            };
+            Some(match r {
+                PlaybackRequest::SeekBy { millis, .. } => {
+                    let sign = if *millis < 0 { '−' } else { '+' };
+                    format!("{sign}{} s", millis.unsigned_abs() / 1000)
+                }
+                PlaybackRequest::Chapter {
+                    step: ChapterStep::Next,
+                    ..
+                } => "next chapter".into(),
+                PlaybackRequest::Chapter {
+                    step: ChapterStep::Previous,
+                    ..
+                } => "previous chapter".into(),
+                PlaybackRequest::Play { .. } => "play".into(),
+                PlaybackRequest::Pause { .. } => "pause".into(),
+                PlaybackRequest::Stop { .. } => "stop".into(),
+                PlaybackRequest::CycleSubtitles { .. } => "next subtitles".into(),
+                PlaybackRequest::CycleAudio { .. } => "next audio".into(),
+                PlaybackRequest::Progress { .. } => return None,
+                PlaybackRequest::Open { .. }
+                | PlaybackRequest::SelectAudio { .. }
+                | PlaybackRequest::SelectSubtitles { .. }
+                | PlaybackRequest::SetSubtitles { .. } => format!("{r:?}"),
+            })
+        };
+        let cell = |key: Key, before: Before| {
+            let mut rig = rig_in(before);
+            let was = shows(&rig);
+            let asked: Vec<String> = rig.key(key).iter().filter_map(action).collect();
+            let now = shows(&rig);
+            match (asked.is_empty(), now == was) {
+                (false, _) => format!("{} · {now}", asked.join(" + ")),
+                (true, false) => now.to_string(),
+                (true, true) => "—".to_string(),
+            }
+        };
+        let mut table = vec![
+            format!(
+                "| Key | {} |",
+                BEFORE
+                    .iter()
+                    .map(|(_, h)| *h)
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            ),
+            format!("|---|{}", "---|".repeat(BEFORE.len())),
+        ];
+        for (name, keys) in &rows {
+            let cells: Vec<String> = BEFORE.iter().map(|(b, _)| cell(keys[0], *b)).collect();
+            for &key in &keys[1..] {
+                let same: Vec<String> = BEFORE.iter().map(|(b, _)| cell(key, *b)).collect();
+                assert_eq!(same, cells, "{key:?} acts as {name}");
+            }
+            table.push(format!("| {name} | {} |", cells.join(" | ")));
+        }
+        let table = table.join("\n");
+        let doc = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../../../docs/tern-shell/architecture.md");
+        let doc = std::fs::read_to_string(&doc).unwrap_or_default();
+        let documented: Vec<&str> = doc
+            .lines()
+            .skip_while(|l| !l.starts_with("| Key | Playing |"))
+            .take_while(|l| l.starts_with('|'))
+            .collect();
+        assert_eq!(
+            documented.join("\n"),
+            table,
+            "docs/tern-shell/architecture.md's key table differs from the code; the code's:\n{table}\n"
+        );
     }
 
     #[test]

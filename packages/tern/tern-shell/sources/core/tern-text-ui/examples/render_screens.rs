@@ -3,8 +3,9 @@
 
 //! Draws both screens at 1080p and 2160p, as the UI plane would hold them, and writes them as
 //! PNG files to look at on this machine: over black for the file list, over a stand-in for
-//! the video for the playback overlay. One more of the overlay as a PQ output gets it (the
-//! code values sent to the TV, so it looks dim on an SDR screen: white at 148 of 255).
+//! the video for the playback overlay and the thin bar. One more of the overlay and of a bar
+//! as a PQ output gets them (the code values sent to the TV, so they look dim on an SDR
+//! screen: white at 148 of 255).
 //!
 //! ```text
 //! tools/tern/cargo.sh run -p tern-text-ui --example render_screens [-- <directory>]
@@ -41,7 +42,7 @@ fn main() -> ExitCode {
         });
     let mut failed = false;
     for scene in scenes() {
-        let sizes: &[(u32, u32, Transfer, &str)] = if scene.name == "playback" {
+        let sizes: &[(u32, u32, Transfer, &str)] = if scene.pq {
             &[
                 (1920, 1080, Transfer::Sdr, "1080p"),
                 (3840, 2160, Transfer::Sdr, "2160p"),

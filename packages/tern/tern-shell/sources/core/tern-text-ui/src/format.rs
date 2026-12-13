@@ -460,8 +460,13 @@ pub fn subtitles(media: Option<&Media>, s: Option<&SubtitleState>) -> Option<Str
 /// "Chapter 7/13 · The Long Night": where the position is, by the file's chapters, its title
 /// left out when the muxer made one up ("Chapter 07"). None without chapters to move between.
 pub fn chapter(media: Option<&Media>, progress: Option<&Progress>) -> Option<String> {
+    chapter_label(media, progress?.chapter)
+}
+
+/// The same for the chapter of index `chapter` (where the skips on their way go, say).
+pub fn chapter_label(media: Option<&Media>, chapter: Option<u32>) -> Option<String> {
     let chapters = &media?.chapters;
-    let c = usize::try_from(progress?.chapter?).ok()?;
+    let c = usize::try_from(chapter?).ok()?;
     let title = chapters.get(c)?.title.trim();
     let mut s = format!("Chapter {}/{}", c + 1, chapters.len());
     if !title.is_empty() && !generic_title(title) {

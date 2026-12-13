@@ -13,6 +13,7 @@ use tern_api::browse::EntryKind;
 use tern_api::display::Mode;
 use tern_api::fake::{FakeCore, FakeTv, OPEN_TIME};
 use tern_api::input::{InputEvent, Key, KeyState};
+use tern_api::playback::status::Monotonic;
 use tern_api::{CoreEvent, Request};
 
 use tern_text_ui::app::App;
@@ -31,6 +32,8 @@ pub struct Scene {
     pub name: &'static str,
     pub view: View,
     pub behind: Behind,
+    /// Also drawn as a PQ output gets it (HDR10 playing: white at 203 cd/m²).
+    pub pq: bool,
 }
 
 /// The model's fake core, wired as the host wires the core.
@@ -149,6 +152,7 @@ pub fn settings_scenes() -> Vec<Scene> {
         name: "settings-language",
         view: View::build(&app, now),
         behind: Behind::Black,
+        pq: false,
     });
     press(&mut app, &mut fakes, Key::Back, now);
     press(&mut app, &mut fakes, Key::Back, now);
@@ -161,6 +165,7 @@ pub fn settings_scenes() -> Vec<Scene> {
         name: "settings-audio-auto",
         view: View::build(&app, now),
         behind: Behind::Black,
+        pq: false,
     });
     for _ in 0..6 {
         press(&mut app, &mut fakes, Key::Up, now);
@@ -172,6 +177,7 @@ pub fn settings_scenes() -> Vec<Scene> {
         name: "settings-audio-manual",
         view: View::build(&app, now),
         behind: Behind::Black,
+        pq: false,
     });
     out
 }
@@ -189,6 +195,7 @@ pub fn scenes() -> Vec<Scene> {
         name: "files",
         view: View::build(&app, now),
         behind: Behind::Black,
+        pq: false,
     });
 
     // Videos › Series, 32 entries, the 18th focused
@@ -218,6 +225,7 @@ pub fn scenes() -> Vec<Scene> {
         name: "folder",
         view: View::build(&app, now),
         behind: Behind::Black,
+        pq: false,
     });
 
     // play a 4K HDR10 film and look at it an hour in, paused with the overlay up
@@ -245,10 +253,73 @@ pub fn scenes() -> Vec<Scene> {
     fakes.core.set_av_offset(-1800);
     press(&mut app, &mut fakes, Key::Select, later); // pause, the overlay opens
     out.extend(settings_scenes());
+    out.extend(bar_scenes());
     out.push(Scene {
         name: "playback",
         view: View::build(&app, later),
         behind: Behind::Video,
+        pq: true,
     });
+    out
+}
+
+/// Time passes: the fake player moves on, and the model hears what it did.
+fn wait(app: &mut App, fakes: &mut Fakes, now: &mut Duration, dt: Duration) {
+    *now += dt;
+    let said = fakes.core.advance(dt);
+    fakes.tell(app, said, *now);
+}
+
+/// The thin bar a skip brings up over the 4K HDR10 film playing, its overlay long gone: Right
+/// near the start, Up into a chapter with a title (also as PQ, the film being HDR10), Right
+/// in the middle and near the end.
+pub fn bar_scenes() -> Vec<Scene> {
+    let mut now = Duration::from_secs(1000);
+    let mut fakes = Fakes::new();
+    // the player's clock is the link's, as on the box
+    fakes.core.set_clock(Monotonic::from_duration(now));
+    let mut app = App::new(FakeCore::roots(), fakes.core.settings());
+    let mut out = Vec::new();
+    press(&mut app, &mut fakes, Key::Down, now);
+    press(&mut app, &mut fakes, Key::Select, now);
+    answer(
+        &mut app,
+        &mut fakes,
+        &[("Some Film (2019) 2160p HDR10 TrueHD Atmos.mkv", VIDEO)],
+        now,
+    );
+    press(&mut app, &mut fakes, Key::Select, now);
+    wait(&mut app, &mut fakes, &mut now, OPEN_TIME);
+    let mut skip = |name, app: &mut App, fakes: &mut Fakes, now, key, pq| {
+        press(app, fakes, key, now);
+        out.push(Scene {
+            name,
+            view: View::build(app, now),
+            behind: Behind::Video,
+            pq,
+        });
+    };
+    // 0:25, Right: 0:35
+    wait(&mut app, &mut fakes, &mut now, Duration::from_secs(25));
+    skip("bar-start", &mut app, &mut fakes, now, Key::Right, false);
+    // 55:00 (chapter 6), Up: 1:00:00, chapter 7, "The Long Night"
+    wait(
+        &mut app,
+        &mut fakes,
+        &mut now,
+        Duration::from_secs(3300 - 35),
+    );
+    skip("bar-chapter", &mut app, &mut fakes, now, Key::Up, true);
+    // 1:02:03, Right: 1:02:13
+    wait(&mut app, &mut fakes, &mut now, Duration::from_secs(123));
+    skip("bar-middle", &mut app, &mut fakes, now, Key::Right, false);
+    // 2:09:50, Right: 2:10:00 of 2:11:07
+    wait(
+        &mut app,
+        &mut fakes,
+        &mut now,
+        Duration::from_secs(7790 - 3733),
+    );
+    skip("bar-end", &mut app, &mut fakes, now, Key::Right, false);
     out
 }

@@ -14,7 +14,7 @@ use crate::canvas::{Canvas, Paint, Rect, SurfaceError};
 use crate::font::{self, GLYPH_HEIGHT};
 use crate::settings::Style;
 use crate::transfer::Transfer;
-use crate::view::{FilesView, Overlay, SettingsView, View};
+use crate::view::{Bar, FilesView, Overlay, SettingsView, View};
 
 const BG: u8 = 0x0b;
 const TEXT: u8 = 0xf5;
@@ -183,6 +183,10 @@ pub fn draw(view: &View, canvas: &mut Canvas<'_>) {
             if let Some(overlay) = overlay {
                 draw_overlay(overlay, canvas, &layout);
             }
+        }
+        View::Bar(bar) => {
+            canvas.clear();
+            draw_bar(bar, canvas, &layout);
         }
     }
 }
@@ -400,6 +404,73 @@ fn draw_settings(v: &SettingsView, c: &mut Canvas<'_>, l: &Layout) {
     c.text(l.px(MARGIN), l.px(1080 - 80), &v.hint, body, text3(), false);
 }
 
+/// Where the overlay's scrim starts (in 1080p units from the top): clear there, 80 % black at
+/// the bottom, eased.
+const OVERLAY_SCRIM: i32 = 1080 - 440;
+/// Where the thin bar's starts, lower: enough under its one line and the bar to read them
+/// over a bright picture, the rest of the picture untouched.
+const BAR_SCRIM: i32 = 1080 - 360;
+/// The line of the times (and the state or the chapter), and the progress bar, in the
+/// overlay and the thin bar alike: pausing after a skip adds the rest around them.
+const TIMES_Y: i32 = 1080 - 228;
+const PROGRESS_Y: i32 = 1080 - 172;
+
+/// Dark glass at the bottom of the screen, from `top` (in pixels) down.
+fn scrim(c: &mut Canvas<'_>, l: &Layout, top: i32) {
+    let h = l.height - top;
+    for row in 0..h {
+        // from clear to 80% black, eased
+        let t = row as f32 / h.max(1) as f32;
+        let alpha = (t * (2.0 - t) * 204.0).round() as u8;
+        c.fill_rect(
+            Rect::new(0, top + row, l.width, 1),
+            Paint::with_alpha(0, alpha),
+        );
+    }
+}
+
+/// The line of the times: `left` (the state, the chapter) in what the times leave, then
+/// "position / duration" at the right.
+fn times_line(c: &mut Canvas<'_>, l: &Layout, left: Option<&str>, times: &str) {
+    let body = l.body();
+    let x = l.px(MARGIN);
+    let content_w = l.width - 2 * l.px(MARGIN);
+    let y = l.px(TIMES_Y);
+    let tw = font::text_width(times, body) as i32;
+    if let Some(left) = left {
+        let left_w = (content_w - tw - l.px(48)).max(0) as u32;
+        c.text(x, y, &font::fit(left, left_w, body), body, text2(), false);
+    }
+    c.text(x + content_w - tw, y, times, body, text1(), false);
+}
+
+/// The progress bar: a faint track, filled to `progress` thousandths.
+fn progress_bar(c: &mut Canvas<'_>, l: &Layout, progress: Option<u16>) {
+    let x = l.px(MARGIN);
+    let content_w = l.width - 2 * l.px(MARGIN);
+    let bar = Rect::new(x, l.px(PROGRESS_Y), content_w, l.px(8));
+    c.fill_round_rect(bar, bar.h / 2, Paint::with_alpha(TEXT, 0x40));
+    if let Some(p) = progress {
+        let fill = (bar.w as i64 * p as i64 / 1000) as i32;
+        if fill > 0 {
+            c.fill_round_rect(
+                Rect::new(bar.x, bar.y, fill.max(bar.h), bar.h),
+                bar.h / 2,
+                Paint::grey(TEXT),
+            );
+        }
+    }
+}
+
+/// The thin bar a skip brings up: a lighter scrim, the times (the chapter, after a chapter
+/// step) and the progress bar where the overlay has them.
+fn draw_bar(b: &Bar, c: &mut Canvas<'_>, l: &Layout) {
+    scrim(c, l, l.px(BAR_SCRIM));
+    let times = format!("{} / {}", b.position, b.duration);
+    times_line(c, l, b.chapter.as_deref(), &times);
+    progress_bar(c, l, b.progress);
+}
+
 fn draw_overlay(o: &Overlay, c: &mut Canvas<'_>, l: &Layout) {
     let w = l.width;
     let body = l.body();
@@ -428,83 +499,54 @@ fn draw_overlay(o: &Overlay, c: &mut Canvas<'_>, l: &Layout) {
             false,
         );
     }
-    let scrim_top = l.px(1080 - 440);
-    let scrim_h = l.height - scrim_top;
-    for row in 0..scrim_h {
-        // from clear to 80% black, eased
-        let t = row as f32 / scrim_h.max(1) as f32;
-        let alpha = (t * (2.0 - t) * 204.0).round() as u8;
-        c.fill_rect(
-            Rect::new(0, scrim_top + row, w, 1),
-            Paint::with_alpha(0, alpha),
-        );
-    }
+    scrim(c, l, l.px(OVERLAY_SCRIM));
     // title, state and times
     let x = l.px(MARGIN);
     let content_w = w - 2 * l.px(MARGIN);
     let title = font::fit(&o.title, content_w.max(0) as u32, heading);
     c.text(x, l.px(1080 - 300), &title, heading, text1(), true);
-    let line_y = l.px(1080 - 228);
     let times = format!("{} / {}", o.position, o.duration);
-    let tw = font::text_width(&times, body) as i32;
     // the state, then the chapter, in what the times leave
     let left = match &o.chapter {
         Some(ch) => format!("{} · {ch}", o.state),
         None => o.state.clone(),
     };
-    let left_w = (content_w - tw - l.px(48)).max(0) as u32;
-    c.text(
-        x,
-        line_y,
-        &font::fit(&left, left_w, body),
-        body,
-        text2(),
-        false,
-    );
-    c.text(x + content_w - tw, line_y, &times, body, text1(), false);
-    // the bar
-    let bar = Rect::new(x, l.px(1080 - 172), content_w, l.px(8));
-    c.fill_round_rect(bar, bar.h / 2, Paint::with_alpha(TEXT, 0x40));
-    if let Some(p) = o.progress {
-        let fill = (bar.w as i64 * p as i64 / 1000) as i32;
-        if fill > 0 {
-            c.fill_round_rect(
-                Rect::new(bar.x, bar.y, fill.max(bar.h), bar.h),
-                bar.h / 2,
-                Paint::grey(TEXT),
-            );
-        }
-    }
-    // the buttons, centred
+    times_line(c, l, Some(&left), &times);
+    progress_bar(c, l, o.progress);
+    // the keys, centred: a legend (the overlay has no focus), each key bright, what it does
+    // dimmer
     let pad = l.px(28);
     let gap = l.px(16);
-    let button_h = l.px(64);
-    let widths: Vec<i32> = o
-        .buttons
+    let inner = l.px(12);
+    let chip_h = l.px(64);
+    let widths: Vec<(i32, i32)> = o
+        .keys
         .iter()
-        .map(|(b, _)| font::text_width(b, body) as i32 + 2 * pad)
+        .map(|(k, a)| {
+            (
+                font::text_width(k, body) as i32,
+                font::text_width(a, body) as i32,
+            )
+        })
         .collect();
-    let total: i32 = widths.iter().sum::<i32>() + gap * (widths.len() as i32 - 1).max(0);
-    let mut bx = (w - total) / 2;
-    let by = l.px(1080 - 128);
-    for ((label, focused), bw) in o.buttons.iter().zip(widths) {
-        let r = Rect::new(bx, by, bw, button_h);
-        let paint = if *focused {
-            c.fill_round_rect(r, button_h / 2, Paint::grey(TEXT));
-            Paint::grey(BG)
-        } else {
-            c.fill_round_rect(r, button_h / 2, Paint::with_alpha(TEXT, 0x26));
-            text1()
-        };
-        c.text(
-            bx + pad,
-            by + (button_h - l.text_height(body)) / 2,
-            label,
-            body,
-            paint,
-            *focused,
+    let total: i32 = widths
+        .iter()
+        .map(|(k, a)| k + inner + a + 2 * pad)
+        .sum::<i32>()
+        + gap * (widths.len() as i32 - 1).max(0);
+    let mut cx = (w - total) / 2;
+    let cy = l.px(1080 - 128);
+    let text_y = cy + (chip_h - l.text_height(body)) / 2;
+    for ((key, action), (kw, aw)) in o.keys.iter().zip(widths) {
+        let cw = kw + inner + aw + 2 * pad;
+        c.fill_round_rect(
+            Rect::new(cx, cy, cw, chip_h),
+            chip_h / 2,
+            Paint::with_alpha(TEXT, 0x26),
         );
-        bx += bw + gap;
+        c.text(cx + pad, text_y, key, body, text1(), true);
+        c.text(cx + pad + kw + inner, text_y, action, body, text2(), false);
+        cx += cw + gap;
     }
 }
 

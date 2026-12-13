@@ -4,14 +4,14 @@
 //! The text UI as a front end (`tern_api::ui::Ui`): the core runs [`TextUi::run`] on the
 //! `ui` thread, and this loop drives the model, its timers and the drawing there.
 //!
-//! One round: wait for the core's next event (or, with none, the model's next deadline: an
-//! overlay or a message timing out, the overlay's clock; or the painter's retry), take it and
-//! everything else waiting into the model, let the time act (`App::update`: the progress
-//! asked for again an interval later), and send what the model asks. Then wait a little for
-//! the core to carry that out ([`CATCH_UP`] at most), so what it answers at once (a setting,
-//! a refusal, the progress) is taken in before drawing, as it was when the core called the
-//! model; then build the view and draw it if it changed ([`Painter`]). Nothing wakes the
-//! thread while nothing changes: the file list or a paused overlay costs nothing.
+//! One round: wait for the core's next event (or, with none, the model's next deadline: the
+//! overlay, the thin bar or a message timing out, their clock; or the painter's retry), take
+//! it and everything else waiting into the model, let the time act (`App::update`: the
+//! progress asked for again an interval later), and send what the model asks. Then wait a
+//! little for the core to carry that out ([`CATCH_UP`] at most), so what it answers at once
+//! (a setting, a refusal, the progress) is taken in before drawing, as it was when the core
+//! called the model; then build the view and draw it if it changed ([`Painter`]). Nothing
+//! wakes the thread while nothing changes: the file list or a paused overlay costs nothing.
 //!
 //! The plane is the core's (`tern_api::plane::Plane`): the frame is drawn in a [`Shadow`] in
 //! ordinary memory and copied into the buffer the plane lends, which goes out with the next
@@ -226,6 +226,8 @@ fn describe(view: &View) -> String {
         }
         View::Playback(Some(o)) => format!("playback overlay ({})", o.state),
         View::Playback(None) => "playback, overlay hidden (UI plane off)".to_string(),
+        // once as it comes up, not at each second it shows
+        View::Bar(_) => "playback bar".to_string(),
         View::Settings(v) => format!("settings \"{}\"", v.title),
     }
 }

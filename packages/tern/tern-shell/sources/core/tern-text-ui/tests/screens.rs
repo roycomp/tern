@@ -58,7 +58,7 @@ fn screens_match_their_references() {
             (1920, 1080, Transfer::Sdr, "1080p"),
             (3840, 2160, Transfer::Sdr, "2160p"),
         ];
-        if scene.name == "playback" {
+        if scene.pq {
             sizes.push((1920, 1080, Transfer::Pq, "1080p-pq"));
         }
         for (w, h, transfer, suffix) in sizes {
@@ -118,19 +118,59 @@ fn the_list_is_opaque_and_the_hidden_overlay_clear() {
 
 #[test]
 fn pq_keeps_the_ui_at_reference_white() {
-    let playback = scenes().pop().expect("the playback scene");
-    let px = render(&playback.view, 1920, 1080, Transfer::Pq);
-    // no pixel brighter than PQ's 203 cd/m² code (premultiplied colour ≤ 148)
-    assert!(
-        px.as_chunks::<4>()
-            .0
-            .iter()
-            .all(|p| p[0] <= 148 && p[1] <= 148 && p[2] <= 148)
-    );
-    // and the focused button's white (the text token, #F5) is there, mapped
     let white = GreyLut::new(Transfer::Pq).map(0xf5);
     assert!(white < 148);
-    assert!(px.as_chunks::<4>().0.contains(&[white, white, white, 255]));
+    let hdr: Vec<Scene> = scenes().into_iter().filter(|s| s.pq).collect();
+    assert_eq!(
+        hdr.iter().map(|s| s.name).collect::<Vec<_>>(),
+        ["bar-chapter", "playback"]
+    );
+    for scene in hdr {
+        let px = render(&scene.view, 1920, 1080, Transfer::Pq);
+        // no pixel brighter than PQ's 203 cd/m² code (premultiplied colour ≤ 148)
+        assert!(
+            px.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[0] <= 148 && p[1] <= 148 && p[2] <= 148),
+            "{}",
+            scene.name
+        );
+        // and the white of the text and the bar's fill (the text token, #F5) is there, mapped
+        assert!(
+            px.as_chunks::<4>().0.contains(&[white, white, white, 255]),
+            "{}",
+            scene.name
+        );
+    }
+}
+
+/// The thin bar covers the bottom of the screen only: above its scrim the video shows
+/// untouched, at every place a skip leaves it.
+#[test]
+fn the_bar_leaves_the_picture_above_it_clear() {
+    let bars: Vec<Scene> = scenes()
+        .into_iter()
+        .filter(|s| matches!(s.view, View::Bar(_)))
+        .collect();
+    assert_eq!(bars.len(), 4);
+    for scene in bars {
+        for (w, h) in [(1920u32, 1080u32), (3840, 2160)] {
+            let px = render(&scene.view, w, h, Transfer::Sdr);
+            // the scrim starts 360 lines (at 1080p) above the bottom
+            let clear_rows = (h - h * 360 / 1080) as usize;
+            assert!(
+                px[..clear_rows * w as usize * 4].iter().all(|&b| b == 0),
+                "{} at {h}p",
+                scene.name
+            );
+            assert!(
+                px.iter().any(|&b| b != 0),
+                "{}: something drawn",
+                scene.name
+            );
+        }
+    }
 }
 
 #[test]

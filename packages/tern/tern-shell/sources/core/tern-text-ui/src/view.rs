@@ -4,14 +4,14 @@
 //! What a frame shows, as plain data: built from the model (and what the core told it of the
 //! session's file), compared
 //! with the last frame's, and drawn only when it differs. Times are shown to the second, so a
-//! playing overlay is redrawn once a second and a still screen not at all.
+//! playing overlay or bar is redrawn once a second and a still screen not at all.
 
 use std::time::Duration;
 
 use tern_api::browse::EntryKind;
 use tern_api::playback::status::{Counters, Monotonic, PlayState, Progress};
 
-use crate::app::{App, BUTTONS, Button, Loading, ROWS_VISIBLE, SETTINGS_LABEL, Screen};
+use crate::app::{App, Loading, ROWS_VISIBLE, SETTINGS_LABEL, Screen};
 use crate::format;
 use crate::media;
 use crate::settings::{self, Catalogue, SETTINGS_ROWS, Style};
@@ -21,6 +21,8 @@ pub enum View {
     Files(FilesView),
     /// The video and, when shown, the overlay over it.
     Playback(Option<Overlay>),
+    /// The video and the thin bar over it: a skip's, with nothing else.
+    Bar(Bar),
     Settings(SettingsView),
 }
 
@@ -81,9 +83,21 @@ pub struct Overlay {
     pub duration: String,
     /// How far, in thousandths, when the duration is known.
     pub progress: Option<u16>,
-    pub buttons: Vec<(String, bool)>,
+    /// (key, what it does): a legend, not buttons; the overlay has no focus.
+    pub keys: Vec<(String, String)>,
     /// (label, value): the video, the display as set, the audio, the counters.
     pub details: Vec<(String, String)>,
+}
+
+/// The thin bar a skip brings up: where playback goes, of how long.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bar {
+    pub position: String,
+    pub duration: String,
+    /// How far, in thousandths, when the duration is known.
+    pub progress: Option<u16>,
+    /// "Chapter 3/12 · Title", after a chapter step in a file with chapters.
+    pub chapter: Option<String>,
 }
 
 impl View {
@@ -97,7 +111,10 @@ impl View {
         match app.screen() {
             Screen::Files => View::Files(files_view(app)),
             Screen::Settings => View::Settings(settings_view(app)),
-            Screen::Playback => View::Playback(app.overlay_visible(now).then(|| overlay(app))),
+            // the overlay has the bar's facts: it goes over it
+            Screen::Playback if app.overlay_visible(now) => View::Playback(Some(overlay(app))),
+            Screen::Playback if app.bar_visible(now) => View::Bar(bar(app)),
+            Screen::Playback => View::Playback(None),
         }
     }
 }
@@ -244,6 +261,50 @@ fn file_type(name: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The times and the bar's fill, as the overlay and the bar show them: where playback is (or
+/// where the skips asked go), of the file's duration.
+struct Times {
+    position: String,
+    duration: String,
+    progress: Option<u16>,
+}
+
+fn times(app: &App) -> Times {
+    let p = app.shown_position().unwrap_or(Duration::ZERO);
+    let d = app
+        .facts
+        .media
+        .as_deref()
+        .and_then(|m| m.duration)
+        .unwrap_or(Duration::ZERO);
+    Times {
+        position: format::time(p),
+        duration: if d.is_zero() {
+            "–:––".to_string()
+        } else {
+            format::time(d)
+        },
+        progress: (!d.is_zero()).then(|| {
+            let at = p.as_secs_f64() / d.as_secs_f64();
+            (at.clamp(0.0, 1.0) * 1000.0).round() as u16
+        }),
+    }
+}
+
+fn bar(app: &App) -> Bar {
+    let t = times(app);
+    let chapter = app
+        .bar_shows_chapter()
+        .then(|| format::chapter_label(app.facts.media.as_deref(), app.shown_chapter()))
+        .flatten();
+    Bar {
+        position: t.position,
+        duration: t.duration,
+        progress: t.progress,
+        chapter,
+    }
+}
+
 fn overlay(app: &App) -> Overlay {
     let f = &app.facts;
     // until the core's first answer, the file is opening: nothing counted yet
@@ -258,27 +319,23 @@ fn overlay(app: &App) -> Overlay {
     };
     let p = app.shown_progress().unwrap_or(&opening);
     let media = f.media.as_deref();
-    let d = media.and_then(|m| m.duration).unwrap_or(Duration::ZERO);
-    let progress = (!d.is_zero()).then(|| {
-        let at = p.position.as_secs_f64() / d.as_secs_f64();
-        (at.clamp(0.0, 1.0) * 1000.0).round() as u16
-    });
-    let focused = app.overlay_button();
-    let buttons = BUTTONS
-        .iter()
-        .map(|&b| {
-            let label = match b {
-                Button::Back60 => "−60 s".to_string(),
-                Button::Back10 => "−10 s".to_string(),
-                Button::PlayPause if p.state == PlayState::Playing => "Pause".to_string(),
-                Button::PlayPause => "Play".to_string(),
-                Button::Forward10 => "+10 s".to_string(),
-                Button::Forward60 => "+60 s".to_string(),
-                Button::Stop => "Stop".to_string(),
-            };
-            (label, b == focused)
-        })
-        .collect();
+    let t = times(app);
+    // what each key does here (`App::playback_key`), the remote's first
+    let ok = if p.state == PlayState::Playing {
+        "Pause"
+    } else {
+        "Play"
+    };
+    let keys = [
+        ("←", "−10 s"),
+        ("→", "+10 s"),
+        ("↑↓", "Chapter"),
+        ("OK", ok),
+        ("Back", "Hide"),
+    ]
+    .iter()
+    .map(|(k, a)| (k.to_string(), a.to_string()))
+    .collect();
     let mut details = vec![
         (
             "Video".to_string(),
@@ -298,15 +355,11 @@ fn overlay(app: &App) -> Overlay {
     Overlay {
         title: app.playing_name(),
         state: format::state(p.state).to_string(),
-        chapter: format::chapter(media, Some(p)),
-        position: format::time(p.position),
-        duration: if d.is_zero() {
-            "–:––".to_string()
-        } else {
-            format::time(d)
-        },
-        progress,
-        buttons,
+        chapter: format::chapter_label(media, app.shown_chapter()),
+        position: t.position,
+        duration: t.duration,
+        progress: t.progress,
+        keys,
         details,
     }
 }
@@ -332,8 +385,10 @@ mod tests {
     }
 
     impl Rig {
+        /// The fake player's clock set where the tests' start (1 s), as the link's is.
         fn new() -> Rig {
-            let core = FakeCore::new();
+            let mut core = FakeCore::new();
+            core.set_clock(Monotonic::from_duration(Duration::from_secs(1)));
             Rig {
                 app: App::new(FakeCore::roots(), core.settings()),
                 core,
@@ -408,7 +463,7 @@ mod tests {
     fn files(view: View) -> FilesView {
         match view {
             View::Files(f) => f,
-            View::Playback(_) | View::Settings(_) => panic!("not the file list"),
+            View::Playback(_) | View::Bar(_) | View::Settings(_) => panic!("not the file list"),
         }
     }
 
@@ -545,12 +600,21 @@ mod tests {
             ("0:00", "2:11:07")
         );
         assert_eq!(o.progress, Some(0));
-        let labels: Vec<&str> = o.buttons.iter().map(|(l, _)| l.as_str()).collect();
+        let keys: Vec<(&str, &str)> = o
+            .keys
+            .iter()
+            .map(|(k, a)| (k.as_str(), a.as_str()))
+            .collect();
         assert_eq!(
-            labels,
-            ["−60 s", "−10 s", "Pause", "+10 s", "+60 s", "Stop"]
+            keys,
+            [
+                ("←", "−10 s"),
+                ("→", "+10 s"),
+                ("↑↓", "Chapter"),
+                ("OK", "Pause"),
+                ("Back", "Hide")
+            ]
         );
-        assert_eq!(o.buttons.iter().filter(|(_, f)| *f).count(), 1);
         let labels: Vec<&str> = o.details.iter().map(|(l, _)| l.as_str()).collect();
         assert_eq!(labels, ["Video", "Display", "Audio", "Frames"]);
         assert!(o.details[1].1.starts_with("3840×2160 @ 23.976 Hz"));
@@ -579,18 +643,32 @@ mod tests {
         assert_ne!(second, first);
         now += Duration::from_millis(100);
         rig.wait(Duration::from_millis(100), now);
-        rig.press(Key::Right, now); // the focus moves: a new frame at once
-        assert_ne!(rig.view(now), second);
-        // hidden after 5 s: an empty plane
+        // a skip with the overlay up: it skips, and the overlay says where to at once
+        rig.press(Key::Right, now);
+        let View::Playback(Some(o)) = rig.view(now) else {
+            panic!("the overlay still shows")
+        };
+        assert_eq!(o.position, "0:11");
+        // hidden 5 s after it came, the bar 3 s after the skip: an empty plane
         now += Duration::from_secs(5);
         rig.wait(Duration::from_secs(5), now);
         assert_eq!(rig.view(now), View::Playback(None));
-        // Up: the next chapter, which the overlay says at once
+        // Up: the next chapter, which the thin bar says at once, and nothing else
         rig.press(Key::Up, now);
-        let View::Playback(Some(o)) = rig.view(now) else {
-            panic!("the overlay shows")
+        assert_eq!(
+            rig.view(now),
+            View::Bar(Bar {
+                position: "10:00".into(),
+                duration: "2:11:07".into(),
+                progress: Some(76),
+                chapter: Some("Chapter 2/13".into()),
+            })
+        );
+        // Right: the bar, without the chapter
+        rig.press(Key::Right, now);
+        let View::Bar(b) = rig.view(now) else {
+            panic!("the bar shows")
         };
-        assert_eq!(o.position, "10:00");
-        assert_eq!(o.chapter.as_deref(), Some("Chapter 2/13"));
+        assert_eq!((b.position.as_str(), b.chapter), ("10:10", None));
     }
 }
