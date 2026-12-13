@@ -505,25 +505,67 @@ pub fn matrix(source: &[i32], slots: &[Option<Speaker>]) -> Matrix {
 
 /// A layout's usual name from its speakers: "2.0", "5.1", "7.1".
 fn layout_name(speakers: impl Iterator<Item = Speaker>) -> String {
-    let (mut main, mut lfe) = (0, 0);
+    layout_of(speakers).to_string()
+}
+
+/// The layout of these speakers.
+fn layout_of(speakers: impl Iterator<Item = Speaker>) -> Layout {
+    let (mut main, mut lfe) = (0u8, 0u8);
     for s in speakers {
         if s == Speaker::Lfe {
-            lfe += 1;
+            lfe = lfe.saturating_add(1);
         } else {
-            main += 1;
+            main = main.saturating_add(1);
         }
     }
-    format!("{main}.{lfe}")
+    Layout { main, lfe }
 }
 
 /// The source's layout name ("5.1", "7.1"), counting its channels as placed on HDMI's.
 pub fn source_name(source: &[i32]) -> String {
+    source_layout_of(source).to_string()
+}
+
+/// The source's layout, counting its channels as placed on HDMI's.
+pub fn source_layout_of(source: &[i32]) -> Layout {
     let has_side = source.contains(&chan::SIDE_LEFT) || source.contains(&chan::SIDE_RIGHT);
     let lfe = source
         .iter()
         .filter(|&&c| matches!(place(c, has_side), Some((Speaker::Lfe, _))))
         .count();
-    format!("{}.{lfe}", source.len() - lfe)
+    let n = |c: usize| u8::try_from(c).unwrap_or(u8::MAX);
+    Layout {
+        main: n(source.len() - lfe),
+        lfe: n(lfe),
+    }
+}
+
+/// A channel layout by its speakers: 5.1 is five main channels and one LFE.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub main: u8,
+    pub lfe: u8,
+}
+
+/// "5.1", for the log.
+impl fmt::Display for Layout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.main, self.lfe)
+    }
+}
+
+/// Channels folded together: from the stream's layout to the PCM's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Downmix {
+    pub from: Layout,
+    pub to: Layout,
+}
+
+/// "5.1 to 2.0", for the log.
+impl fmt::Display for Downmix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} to {}", self.from, self.to)
+    }
 }
 
 /// How a decoded stream goes out: the PCM's rate and channels, the channel allocation the
@@ -543,6 +585,8 @@ pub struct PcmPlan {
     pub stream_rate: u32,
     /// "5.1 to 2.0" when channels are folded together, else empty.
     pub downmix: String,
+    /// The same, typed.
+    pub mix: Option<Downmix>,
     /// Why these channels and this rate, for the log.
     pub why: String,
 }
@@ -802,6 +846,10 @@ impl PcmPlan {
             } else {
                 String::new()
             },
+            mix: (m.downmix && self.source != [chan::FRONT_CENTER]).then(|| Downmix {
+                from: source_layout_of(&self.source),
+                to: Layout { main: 2, lfe: 0 },
+            }),
             order,
             source: self.source.clone(),
             stream_rate: self.stream_rate,
@@ -875,6 +923,10 @@ pub fn plan(source: &[i32], source_rate: u32, eld: Option<&Eld>) -> PcmPlan {
     let (_, channels, rate, ca) = best.unwrap_or((0, 2, 48000, 0));
     let order = kernel_order(ca, channels);
     let m = matrix(source, &order);
+    let mix = (m.downmix && !mono).then(|| Downmix {
+        from: source_layout_of(source),
+        to: layout_of(order.iter().flatten().copied()),
+    });
     let downmix = if m.downmix && !mono {
         format!(
             "{} to {}",
@@ -919,6 +971,7 @@ pub fn plan(source: &[i32], source_rate: u32, eld: Option<&Eld>) -> PcmPlan {
         source: source.to_vec(),
         stream_rate: source_rate,
         downmix,
+        mix,
         why: sink,
     }
 }

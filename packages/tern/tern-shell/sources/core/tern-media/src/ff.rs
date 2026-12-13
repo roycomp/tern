@@ -22,6 +22,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tern_core::pcm::FrameKind;
+use tern_core::status::Threading;
 
 use tern_core::chapters;
 use tern_core::hdr::{ContentLight, MasteringDisplay, Rational};
@@ -1441,16 +1442,18 @@ impl Decoder {
         Ok((d, name))
     }
 
-    /// The threads an open decoder uses: "4 frame threads", "1 thread".
-    pub fn threading(&self) -> String {
+    /// The threads an open decoder uses ("4 frame threads", "1 thread", as it shows).
+    pub fn threading(&self) -> Threads {
         let (mut count, mut kind) = (0, 0);
         // SAFETY: the context is valid; the shim reads two of its fields into ours.
         unsafe { tern_ff_decoder_threading(self.ctx, &mut count, &mut kind) };
-        match (count, kind) {
-            (..=1, _) => "1 thread".into(),
-            (n, 1) => format!("{n} frame threads"),
-            (n, 2) => format!("{n} slice threads"),
-            (n, _) => format!("{n} threads"),
+        Threads {
+            count: u32::try_from(count).unwrap_or(0).max(1),
+            kind: match kind {
+                1 => Threading::Frame,
+                2 => Threading::Slice,
+                _ => Threading::Unknown,
+            },
         }
     }
 
@@ -1782,6 +1785,25 @@ impl Drop for Scaler {
     fn drop(&mut self) {
         // SAFETY: made by sws_getContext, freed once.
         unsafe { tern_ff_sws_free(self.ptr) };
+    }
+}
+
+/// The threads a decoder uses, and how.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Threads {
+    pub count: u32,
+    pub kind: Threading,
+}
+
+/// "4 frame threads", "1 thread": for the log.
+impl std::fmt::Display for Threads {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.count, self.kind) {
+            (..=1, _) => write!(f, "1 thread"),
+            (n, Threading::Frame) => write!(f, "{n} frame threads"),
+            (n, Threading::Slice) => write!(f, "{n} slice threads"),
+            (n, Threading::Unknown) => write!(f, "{n} threads"),
+        }
     }
 }
 

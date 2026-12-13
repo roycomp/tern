@@ -108,6 +108,7 @@ impl FakePlayer {
                 dynamic: Dynamic::Hdr10,
                 hardware: true,
                 decoder: String::new(),
+                ..VideoInfo::default()
             });
             self.status.display = Some(DisplayInfo {
                 width: 3840,
@@ -131,6 +132,7 @@ impl FakePlayer {
                 hbr: true,
                 note: String::new(),
                 downmix: String::new(),
+                ..AudioInfo::default()
             });
             // a disc's chapters: every 10 minutes, the seventh with a title
             self.status.chapters = (0..13)
@@ -153,6 +155,7 @@ impl FakePlayer {
                 dynamic: Dynamic::Sdr,
                 hardware: false,
                 decoder: String::new(),
+                ..VideoInfo::default()
             });
             self.status.display = Some(DisplayInfo {
                 width: 1920,
@@ -176,6 +179,7 @@ impl FakePlayer {
                 hbr: false,
                 note: String::new(),
                 downmix: String::new(),
+                ..AudioInfo::default()
             });
         }
         self.status.av_offset_micros = 1200;

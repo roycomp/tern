@@ -6,7 +6,54 @@
 
 use tern_core::edid::Edid;
 use tern_core::settings::HdrPolicy;
-use tern_core::status::Dynamic;
+use tern_core::status::{Dynamic, SdrReason};
+
+/// Why the output's dynamic range differs from the stream's, or is sent unchecked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DynamicNote {
+    /// HDR output is off: SDR.
+    Off,
+    /// The connector has no `HDR_OUTPUT_METADATA` property: SDR.
+    NoProperty,
+    /// No EDID to check against: HDR sent anyway.
+    NoEdid,
+    /// The EDID has no HDR static metadata block: SDR.
+    NoHdrBlock,
+    /// The TV doesn't list PQ: SDR.
+    NoPq,
+    /// The TV doesn't list HLG: SDR.
+    NoHlg,
+}
+
+impl DynamicNote {
+    /// Why HDR goes out as SDR, as the status says it; none for a note that sends HDR.
+    pub fn sdr_reason(self) -> Option<SdrReason> {
+        match self {
+            DynamicNote::Off => Some(SdrReason::Off),
+            DynamicNote::NoProperty => Some(SdrReason::NoHdrProperty),
+            DynamicNote::NoEdid => None,
+            DynamicNote::NoHdrBlock => Some(SdrReason::NoHdrBlock),
+            DynamicNote::NoPq => Some(SdrReason::NoPq),
+            DynamicNote::NoHlg => Some(SdrReason::NoHlg),
+        }
+    }
+}
+
+/// For the log.
+impl std::fmt::Display for DynamicNote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            DynamicNote::Off => "HDR output is off (the settings, or TERN_HDR=off)",
+            DynamicNote::NoProperty => "the connector has no HDR_OUTPUT_METADATA property",
+            DynamicNote::NoEdid => "no EDID to check the TV's HDR support against; sending HDR",
+            DynamicNote::NoHdrBlock => {
+                "the TV's EDID has no HDR static metadata block (TERN_HDR=force overrides)"
+            }
+            DynamicNote::NoPq => "the TV doesn't list SMPTE ST 2084 (PQ)",
+            DynamicNote::NoHlg => "the TV doesn't list HLG",
+        })
+    }
+}
 
 /// The output's dynamic range for a stream's, and why when it differs.
 pub fn output_dynamic(
@@ -14,44 +61,25 @@ pub fn output_dynamic(
     policy: HdrPolicy,
     has_property: bool,
     edid: Option<&Edid>,
-) -> (Dynamic, Option<String>) {
+) -> (Dynamic, Option<DynamicNote>) {
     if stream == Dynamic::Sdr {
         return (Dynamic::Sdr, None);
     }
     match policy {
-        HdrPolicy::Off => {
-            return (
-                Dynamic::Sdr,
-                Some("HDR output is off (the settings, or TERN_HDR=off)".into()),
-            );
-        }
+        HdrPolicy::Off => return (Dynamic::Sdr, Some(DynamicNote::Off)),
         HdrPolicy::Force if has_property => return (stream, None),
         _ => {}
     }
     if !has_property {
-        return (
-            Dynamic::Sdr,
-            Some("the connector has no HDR_OUTPUT_METADATA property".into()),
-        );
+        return (Dynamic::Sdr, Some(DynamicNote::NoProperty));
     }
     let Some(edid) = edid else {
-        return (
-            stream,
-            Some("no EDID to check the TV's HDR support against; sending HDR".into()),
-        );
+        return (stream, Some(DynamicNote::NoEdid));
     };
     match (&edid.hdr, stream) {
-        (None, _) => (
-            Dynamic::Sdr,
-            Some(
-                "the TV's EDID has no HDR static metadata block (TERN_HDR=force overrides)".into(),
-            ),
-        ),
-        (Some(h), Dynamic::Hdr10) if !h.pq => (
-            Dynamic::Sdr,
-            Some("the TV doesn't list SMPTE ST 2084 (PQ)".into()),
-        ),
-        (Some(h), Dynamic::Hlg) if !h.hlg => (Dynamic::Sdr, Some("the TV doesn't list HLG".into())),
+        (None, _) => (Dynamic::Sdr, Some(DynamicNote::NoHdrBlock)),
+        (Some(h), Dynamic::Hdr10) if !h.pq => (Dynamic::Sdr, Some(DynamicNote::NoPq)),
+        (Some(h), Dynamic::Hlg) if !h.hlg => (Dynamic::Sdr, Some(DynamicNote::NoHlg)),
         _ => (stream, None),
     }
 }

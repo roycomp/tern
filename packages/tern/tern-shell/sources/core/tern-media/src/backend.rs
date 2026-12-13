@@ -15,9 +15,9 @@ pub use tern_core::audio::Output;
 use tern_core::chapters::Chapter;
 use tern_core::hdr::{ContentLight, MasteringDisplay};
 use tern_core::mode::FrameRate;
-use tern_core::pcm::{self, PcmPlan};
+use tern_core::pcm::{self, Downmix, PcmPlan};
 use tern_core::settings::Settings;
-use tern_core::status::{Dynamic, Failure, FailureKind};
+use tern_core::status::{Decoding, Dynamic, Failure, FailureKind, SoftwareDecoding, Threading};
 use tern_core::subtitle::{FontFile, SubImage, TextEvent, TextRenderer};
 use tern_display::PrimeFrame;
 
@@ -146,6 +146,8 @@ pub struct VideoStream {
     /// Dolby Vision configuration: profile × 100 + base-layer compatibility id.
     pub dovi: Option<u32>,
     pub sar: (u32, u32),
+    /// The colour tags as the file gives them.
+    pub colour: tern_core::colour::ColourTags,
 }
 
 /// An audio stream (tern-core's, where the choice among them is made).
@@ -296,6 +298,21 @@ pub trait VideoDecoder: Send {
     fn software(&self) -> bool {
         false
     }
+    /// How it decodes, typed, for the status: hardware, or software with its decoder,
+    /// threads, conversion and deinterlacing.
+    fn decoding(&self) -> Decoding {
+        if self.software() {
+            Decoding::Software(SoftwareDecoding {
+                decoder: String::new(),
+                threads: 0,
+                threading: Threading::Unknown,
+                conversion: None,
+                deinterlacing: false,
+            })
+        } else {
+            Decoding::Hardware
+        }
+    }
     /// For the overlay: "hardware", or "software h264, 4 threads" (", bwdif" while it
     /// deinterlaces).
     fn label(&self) -> String {
@@ -350,8 +367,8 @@ pub trait AudioSink: Send {
     fn rate(&self) -> u32;
     /// The PCM's channels.
     fn channels(&self) -> u8;
-    /// Decoded to fewer channels than the stream has: "5.1 to 2.0"; else empty.
-    fn downmix(&self) -> String;
+    /// Decoded to fewer channels than the stream has: from and to which layouts.
+    fn downmix(&self) -> Option<Downmix>;
     /// Packs (or decodes) one packet; what it completes waits in the pending bytes. When the
     /// packet is taken, `silence` zero frames (a lead-in, or a gap's fill) go before the
     /// bytes it produced, so what it completes plays after them; a refused packet adds none.

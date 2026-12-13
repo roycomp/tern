@@ -47,6 +47,108 @@ pub struct VideoInfo {
     /// The decoder for the overlay once the first frame says ("hardware", or "software
     /// h264, 4 threads", with ", bwdif" while it deinterlaces); empty before.
     pub decoder: String,
+    /// How it is decoded, typed: when the decoder is made, and at each change (what `decoder`
+    /// words).
+    pub decoding: Option<Decoding>,
+    /// A Dolby Vision stream (played as its base layer): its profile and base-layer
+    /// compatibility id.
+    pub dolby_vision: Option<(u8, u8)>,
+    /// The colour tags as the file gives them.
+    pub colour: crate::colour::ColourTags,
+    /// What Tern assumes for a tag the file doesn't give (`ColourTags::assumed`).
+    pub assumed_colour: crate::colour::ColourTags,
+}
+
+/// How the video is decoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Decoding {
+    /// The Pi's HEVC block.
+    Hardware,
+    /// FFmpeg on the CPU.
+    Software(SoftwareDecoding),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SoftwareDecoding {
+    /// FFmpeg's decoder's name.
+    pub decoder: String,
+    pub threads: u32,
+    pub threading: Threading,
+    /// How frames reach the plane; none until the first frame says.
+    pub conversion: Option<Conversion>,
+    /// Interlaced frames are deinterlaced (bwdif, a frame per field).
+    pub deinterlacing: bool,
+}
+
+/// How a software decoder uses its threads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Threading {
+    Frame,
+    Slice,
+    /// One thread, or FFmpeg doesn't say.
+    Unknown,
+}
+
+/// How a software-decoded frame reaches the plane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conversion {
+    Copied,
+    Converted,
+}
+
+/// The display as set for the file, typed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutputInfo {
+    /// The mode on screen.
+    pub mode: OutputMode,
+    /// The mode asked for (the TV may have refused it, and a fallback been taken).
+    pub asked: OutputMode,
+    /// How the mode was chosen for the video.
+    pub matched: crate::mode::ModeMatch,
+    /// The refresh rate is adjusted to the video (the settings' "Adjust refresh rate").
+    pub adjusting: bool,
+    pub dynamic: Dynamic,
+    pub asked_dynamic: Dynamic,
+    pub max_bpc: Option<u8>,
+    /// The connector's `Colorspace` value as the kernel names it.
+    pub colorimetry: Option<String>,
+    /// The static HDR metadata sent.
+    pub metadata: Option<crate::hdr::HdrMetadata>,
+    /// HDR video sent as SDR: why.
+    pub sdr: Option<SdrReason>,
+}
+
+/// A display mode, as the status gives it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OutputMode {
+    pub width: u32,
+    pub height: u32,
+    /// The exact refresh rate in Hz, `(num, den)`.
+    pub refresh: Option<(u64, u64)>,
+    pub interlaced: bool,
+}
+
+impl OutputMode {
+    pub fn of(m: &crate::mode::ModeTiming) -> OutputMode {
+        OutputMode {
+            width: u32::from(m.hdisplay),
+            height: u32::from(m.vdisplay),
+            refresh: m.refresh(),
+            interlaced: m.flags & crate::mode::FLAG_INTERLACE != 0,
+        }
+    }
+}
+
+/// Why HDR video goes out as SDR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SdrReason {
+    Off,
+    NoHdrProperty,
+    NoHdrBlock,
+    NoPq,
+    NoHlg,
+    /// The TV refused the HDR mode: the fallback to SDR.
+    Refused,
 }
 
 /// The display as the player set it for this file.
@@ -90,6 +192,53 @@ pub struct AudioInfo {
     pub note: String,
     /// Decoded to fewer channels than the stream has: "5.1 to 2.0"; else empty.
     pub downmix: String,
+    /// The track that plays (its stream index); none when none does.
+    pub track: Option<usize>,
+    /// How it goes out, typed (as it was meant, when the output failed).
+    pub delivery: Option<AudioDelivery>,
+    /// The output failed: silent, with the system's error number when there is one.
+    pub failed: Option<Option<i32>>,
+    /// Chosen by a command (a cycle, a selection), not when the file opened.
+    pub by_request: bool,
+}
+
+/// How the audio goes out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioDelivery {
+    /// As IEC 61937, in this wire format.
+    Passthrough(crate::iec61937::WireFormat),
+    /// Decoded to PCM, folded together when the sink has fewer speakers.
+    Decoded {
+        rate: u32,
+        channels: u8,
+        downmix: Option<crate::pcm::Downmix>,
+    },
+}
+
+/// An audio track of the file, and whether and how it can play here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioTrackInfo {
+    pub stream: crate::audio::AudioStream,
+    pub playable: crate::audio::Playable,
+}
+
+/// What subtitles show, typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubtitleInfo {
+    pub selection: crate::subtitle::Selection,
+    /// The selected track can't be shown, and since when.
+    pub failed: Option<SubtitleFailure>,
+    /// Chosen by a command, not when the file opened.
+    pub by_request: bool,
+}
+
+/// When the subtitles chosen turned out not to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubtitleFailure {
+    /// As the file opened.
+    Opening,
+    /// On a change since.
+    Change,
 }
 
 /// Counters since the file was opened.
@@ -125,7 +274,14 @@ pub struct PlayerStatus {
     /// first). It changes with every open, so the UI can tell this file's status from the
     /// previous one's even when both failed with the same words.
     pub opened: u64,
+    /// The playback clock's position when the presenter last took it (a few times a second).
     pub position: Duration,
+    /// When `position` was taken, on `CLOCK_MONOTONIC` (the display's clock, the main
+    /// loop's); none before the presenter first took it.
+    pub position_at: Option<Duration>,
+    /// The playback clock ran when `position` was taken: not stopped (opening, settling,
+    /// seeking) nor frozen (paused, refilling after an underrun).
+    pub advancing: bool,
     /// Zero when the file doesn't say.
     pub duration: Duration,
     pub video: Option<VideoInfo>,
@@ -143,6 +299,16 @@ pub struct PlayerStatus {
     /// none (`tern_core::chapters::label` says which one plays). Shared with the player, so
     /// a status read doesn't copy the list.
     pub chapters: Arc<[Chapter]>,
+    /// The display as set for the file, typed; none until set.
+    pub output: Option<OutputInfo>,
+    /// The file's audio tracks, in file order, and whether and how each can play here (as
+    /// the file opened). Shared, as `chapters`.
+    pub audio_list: Arc<[AudioTrackInfo]>,
+    /// The file's subtitle tracks, then the files beside it. Shared, as `chapters`.
+    pub subtitle_list: Arc<[crate::subtitle::SubtitleStream]>,
+    /// What subtitles show, from the file's open on (`Off` for a file without subtitle
+    /// tracks); none before.
+    pub subtitle: Option<SubtitleInfo>,
 }
 
 /// What the player tells the caller as it happens, beside the status it can read at any time.
@@ -174,6 +340,29 @@ pub enum PlayerEvent {
     Stopped,
     /// Something failed and the file goes on without it, by the fallback.
     Fallback(Failure, Fallback),
+    /// A part of the status the core tells on change changed without another event saying so
+    /// (the decoder, a subtitle track that can't be shown): look again.
+    Changed,
+    /// The answer to a track command (`cycle_audio`, `select_audio`, `cycle_subtitles`,
+    /// `select_subtitles`, `set_subtitle_mode`), in order: what it changed (the status has the
+    /// new state, also when nothing changed), or why it was refused.
+    TrackDone(Result<TrackKind, TrackRefusal>),
+}
+
+/// Which tracks a track command was about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackKind {
+    Audio,
+    Subtitles,
+}
+
+/// Why a track command was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackRefusal {
+    /// No track of the file of that kind has that index.
+    NoSuchTrack,
+    /// The track can't play here.
+    NotPlayable,
 }
 
 /// Why a file can't be played, or stopped playing, or plays on without something.
@@ -268,6 +457,12 @@ pub trait PlayerControl {
     fn cycle_subtitles(&mut self) {}
     /// The audio key: the next audio stream that can play.
     fn cycle_audio(&mut self) {}
+    /// Plays the audio stream of this index, for this file.
+    fn select_audio(&mut self, _index: usize) {}
+    /// Shows the subtitle stream of this index, all of it, for this file.
+    fn select_subtitles(&mut self, _index: usize) {}
+    /// Subtitles by a mode, chosen as when the file opened, for this file.
+    fn set_subtitle_mode(&mut self, _mode: crate::subtitle::SubtitleMode) {}
     /// Whether the command just given (any of the above) was dropped, not taken, and why;
     /// once (the next command's answer replaces it).
     fn dropped(&mut self) -> Option<Dropped> {

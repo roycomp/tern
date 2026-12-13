@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use tern_core::chapters::Chapter;
 use tern_core::iec61937::Codec;
 use tern_core::mode::FrameRate;
+use tern_core::pcm::Downmix;
 use tern_core::pcm::{self, Matrix, Speaker};
 use tern_core::readonly::MediaFile;
 use tern_core::settings::Settings;
@@ -648,7 +649,7 @@ pub struct FakeSink {
     channels: u8,
     /// Bytes per frame: S16 for passthrough, S32 for decoded.
     frame_bytes: usize,
-    downmix: String,
+    downmix: Option<Downmix>,
     name: String,
     /// Packed frames not yet written.
     pending: u64,
@@ -680,8 +681,8 @@ impl AudioSink for FakeSink {
     fn channels(&self) -> u8 {
         self.channels
     }
-    fn downmix(&self) -> String {
-        self.downmix.clone()
+    fn downmix(&self) -> Option<Downmix> {
+        self.downmix
     }
     fn pack(&mut self, pkt: FakePacket, silence: u64) -> Result<(), MediaError> {
         if self.refused < self.audio.refuse_first {
@@ -1217,6 +1218,20 @@ impl VideoDecoder for FakeDecoder {
             "hardware".into()
         }
     }
+    fn decoding(&self) -> tern_core::status::Decoding {
+        use tern_core::status::{Conversion, Decoding, SoftwareDecoding, Threading};
+        if self.software {
+            Decoding::Software(SoftwareDecoding {
+                decoder: "fake".into(),
+                threads: 4,
+                threading: Threading::Unknown,
+                conversion: Some(Conversion::Copied),
+                deinterlacing: self.interlaced && self.deinterlace,
+            })
+        } else {
+            Decoding::Hardware
+        }
+    }
     fn catch_up(&mut self, level: CatchUp) {
         self.level = level;
         self.levels
@@ -1308,6 +1323,15 @@ impl Backend for FakeBackend {
                     light: None,
                     dovi: None,
                     sar: (1, 1),
+                    // untagged but for the transfer its dynamic implies
+                    colour: tern_core::colour::ColourTags {
+                        transfer: match self.dynamic {
+                            Dynamic::Sdr => tern_core::colour::Transfer::Unspecified,
+                            Dynamic::Hdr10 => tern_core::colour::Transfer::Pq,
+                            Dynamic::Hlg => tern_core::colour::Transfer::Hlg,
+                        },
+                        ..tern_core::colour::ColourTags::default()
+                    },
                 }),
                 audio: self
                     .audio
@@ -1458,14 +1482,14 @@ impl Backend for FakeBackend {
                 w.channels,
                 usize::from(w.channels) * 2,
                 format!("pass {}", w.codec.name()),
-                String::new(),
+                None,
             ),
             Output::Pcm(p) => (
                 p.rate,
                 p.channels,
                 usize::from(p.channels) * 4,
                 "pcm".to_string(),
-                p.downmix.clone(),
+                p.mix,
             ),
         };
         {

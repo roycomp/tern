@@ -243,6 +243,7 @@ mod tests {
             dynamic: Dynamic::Hdr10,
             hardware: true,
             decoder: String::new(),
+            ..VideoInfo::default()
         };
         assert_eq!(
             video(Some(&v)),
@@ -258,6 +259,7 @@ mod tests {
             dynamic: Dynamic::Sdr,
             hardware: false,
             decoder: "software h264, 4 threads, bwdif".into(),
+            ..VideoInfo::default()
         };
         assert!(
             video(Some(&sw)).ends_with("· software h264, 4 threads, bwdif"),
@@ -290,6 +292,7 @@ mod tests {
             hbr: true,
             note: String::new(),
             downmix: String::new(),
+            ..AudioInfo::default()
         };
         assert_eq!(
             audio(Some(&a)),

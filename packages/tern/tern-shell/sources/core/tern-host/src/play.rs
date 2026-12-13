@@ -166,6 +166,8 @@ pub fn play(path: &Path, exercise: Option<u64>, stop: &StopSignals) -> ExitCode 
                 | PlayerEvent::Seeking
                 | PlayerEvent::Seeked
                 | PlayerEvent::Stopped
+                | PlayerEvent::Changed
+                | PlayerEvent::TrackDone(_)
                 | PlayerEvent::Fallback(..) => {}
             }
         }
@@ -241,6 +243,7 @@ mod tests {
                 hbr: true,
                 note: String::new(),
                 downmix: String::new(),
+                ..AudioInfo::default()
             }),
             subtitles: String::new(),
             audio_tracks: 1,
@@ -257,6 +260,7 @@ mod tests {
             },
             av_offset_micros: -1250,
             chapters: Arc::default(),
+            ..PlayerStatus::default()
         };
         assert_eq!(
             status_line(&st),

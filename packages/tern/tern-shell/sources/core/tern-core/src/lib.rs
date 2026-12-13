@@ -9,6 +9,7 @@
 pub mod audio;
 pub mod browse;
 pub mod chapters;
+pub mod colour;
 pub mod edid;
 pub mod event;
 pub mod hdr;

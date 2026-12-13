@@ -210,6 +210,8 @@ impl Sessions {
             // the core's own: the screen redraws for a mode change; a stop's end was told
             // when it was asked
             PlayerEvent::Opening | PlayerEvent::ModeChanged | PlayerEvent::Stopped => Vec::new(),
+            // placeholder until the core reports the status typed (ADR-0011's step 9)
+            PlayerEvent::Changed | PlayerEvent::TrackDone(_) => Vec::new(),
         }
     }
 }

@@ -647,6 +647,41 @@ mod tests {
         }
     }
 
+    /// What tern-core says it assumes for an untagged matrix (the API's "assumed") is what
+    /// the plane gets.
+    #[test]
+    fn the_core_s_assumed_matrix_is_the_plane_s() {
+        use tern_core::colour::{ColourTags, Matrix as Tag};
+        for (w, h) in [
+            (3840, 2160),
+            (3840, 1600),
+            (2560, 1440),
+            (1920, 1080),
+            (1280, 720),
+            (960, 540),
+            (720, 576),
+            (720, 480),
+            (480, 360),
+        ] {
+            for depth in [8, 10, 12] {
+                for hdr in [false, true] {
+                    let (encoding, range) =
+                        color(tags(Matrix::Unspecified, false, hdr), w, h, depth);
+                    let assumed = ColourTags::assumed(w, h, depth, hdr);
+                    let theirs = match assumed.matrix {
+                        Tag::Bt2020Ncl => ColorEncoding::Bt2020,
+                        Tag::Bt709 => ColorEncoding::Bt709,
+                        Tag::Bt470Bg | Tag::Smpte170M => ColorEncoding::Bt601,
+                        other => panic!("{other:?} is never assumed"),
+                    };
+                    assert_eq!(theirs, encoding, "{w}x{h} {depth}-bit hdr {hdr}");
+                    assert_eq!(range, ColorRange::Limited);
+                    assert_eq!(assumed.range, tern_core::colour::Range::Limited);
+                }
+            }
+        }
+    }
+
     #[test]
     fn colour_from_the_tags_or_the_size() {
         use ColorEncoding::*;

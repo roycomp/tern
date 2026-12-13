@@ -42,7 +42,7 @@ use crate::iec61937::{self, Codec, Eld, WireFormat};
 use crate::language;
 use crate::pcm::{self, PcmPlan};
 use crate::settings::Settings;
-use crate::status::AudioInfo;
+use crate::status::{AudioDelivery, AudioInfo, AudioTrackInfo};
 
 /// An audio stream as the file declares it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -91,6 +91,27 @@ impl AudioStream {
         pcm::source_layout(self.channel_mask, self.channels)
     }
 
+    /// A commentary track: by its disposition, else by its title (the rule [`Self::special`]
+    /// passes it over by).
+    pub fn is_commentary(&self) -> bool {
+        self.commentary || self.commentary_by_title()
+    }
+
+    /// An audio description track: by its disposition, else by its title (as
+    /// [`Self::special`]).
+    pub fn is_descriptions(&self) -> bool {
+        self.descriptions || self.descriptions_by_title()
+    }
+
+    fn commentary_by_title(&self) -> bool {
+        self.title.to_lowercase().contains("commentary")
+    }
+
+    fn descriptions_by_title(&self) -> bool {
+        let title = self.title.to_lowercase();
+        title.contains("audio description") || title.contains("descriptive")
+    }
+
     /// Why this is not a main track, when it isn't: from the dispositions, else the title.
     pub fn special(&self) -> Option<&'static str> {
         if self.commentary {
@@ -105,11 +126,10 @@ impl AudioStream {
         if self.hearing_impaired {
             return Some("for the hearing impaired");
         }
-        let title = self.title.to_lowercase();
-        if title.contains("commentary") {
+        if self.commentary_by_title() {
             return Some("commentary (by its title)");
         }
-        if title.contains("audio description") || title.contains("descriptive") {
+        if self.descriptions_by_title() {
             return Some("audio description (by its title)");
         }
         None
@@ -252,22 +272,32 @@ pub fn rank(s: &AudioStream, out: &Output) -> Rank {
 }
 
 /// Whether the stream can be passed through on this sink, and as what; `Err` says why not.
-fn passable(s: &AudioStream, settings: &Settings, eld: Option<&Eld>) -> Result<WireFormat, String> {
+fn passable(
+    s: &AudioStream,
+    settings: &Settings,
+    eld: Option<&Eld>,
+) -> Result<WireFormat, NotPassable> {
     let Some(codec) = s.codec else {
-        return Err(format!("#{} {}: not a bitstream format", s.index, s.name));
+        return Err(NotPassable::NotBitstream {
+            index: s.index,
+            name: s.name.clone(),
+        });
     };
-    let hd = match pass_as(s, codec, settings, eld) {
+    let whole = match pass_as(s, codec, settings, eld) {
         Ok(w) => return Ok(w),
         Err(why) => why,
     };
     if !matches!(codec, Codec::DtsHd { .. }) {
-        return Err(hd);
+        return Err(NotPassable::Refused { whole, core: None });
     }
     // DTS-HD that can't go as such: its DTS core, when DTS can (the muxer cuts each frame
     // to its core when `dtshd_rate` is 0)
     match pass_as(s, Codec::Dts, settings, eld) {
         Ok(w) => Ok(w),
-        Err(core) => Err(format!("{hd}; as its DTS core: {}", strip_index(&core))),
+        Err(core) => Err(NotPassable::Refused {
+            whole,
+            core: Some(core),
+        }),
     }
 }
 
@@ -276,80 +306,262 @@ fn strip_index(why: &str) -> &str {
     why.split_once(": ").map_or(why, |(_, rest)| rest)
 }
 
+/// Why a format isn't passed through: the first of the checks it fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotPassed {
+    /// Passthrough is off for every format.
+    AllOff,
+    /// Passthrough is off for this format.
+    FormatOff,
+    /// No IEC 61937 rate the HDMI output takes for the stream's rate.
+    NoLinkRate,
+    /// The sink's ELD doesn't list the format.
+    NotListed,
+    /// The ELD allows no PCM stream of this rate and channels, which the format needs.
+    DriverRefuses { rate: u32, channels: u8 },
+}
+
+/// A format refused for a stream: as the log says it, "#2 DTS: its passthrough is off (...)".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PassError {
+    pub index: usize,
+    /// The format tried.
+    pub codec: Codec,
+    /// The stream's rate.
+    pub rate: u32,
+    pub why: NotPassed,
+}
+
+impl fmt::Display for PassError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (i, name, rate) = (self.index, self.codec.name(), self.rate);
+        match self.why {
+            NotPassed::AllOff => write!(
+                f,
+                "#{i} {name}: passthrough is off (the settings, or TERN_PASSTHROUGH)"
+            ),
+            NotPassed::FormatOff => write!(
+                f,
+                "#{i} {name}: its passthrough is off (the settings, or TERN_PASSTHROUGH)"
+            ),
+            NotPassed::NoLinkRate => write!(
+                f,
+                "#{i} {name} at {rate} Hz: no IEC 61937 rate the HDMI output takes"
+            ),
+            NotPassed::NotListed => write!(f, "#{i} {name}: the sink's ELD doesn't list it"),
+            NotPassed::DriverRefuses {
+                rate: wire_rate,
+                channels,
+            } => write!(
+                f,
+                "#{i} {name} at {rate} Hz: the sink's ELD allows no {wire_rate} Hz {channels} ch, so the HDMI audio driver would refuse it"
+            ),
+        }
+    }
+}
+
+/// Why a stream isn't passed through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotPassable {
+    /// Not a format that goes out as IEC 61937.
+    NotBitstream { index: usize, name: String },
+    /// Its format is refused (a DTS-HD stream: and its DTS core too).
+    Refused {
+        whole: PassError,
+        core: Option<PassError>,
+    },
+}
+
+impl NotPassable {
+    /// Why, typed; none for a format that never goes out as it is.
+    pub fn refusal(&self) -> Option<PassRefusal> {
+        match self {
+            NotPassable::NotBitstream { .. } => None,
+            NotPassable::Refused { whole, core } => Some(PassRefusal {
+                why: whole.why,
+                core: core.map(|c| c.why),
+            }),
+        }
+    }
+}
+
+impl fmt::Display for NotPassable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotPassable::NotBitstream { index, name } => {
+                write!(f, "#{index} {name}: not a bitstream format")
+            }
+            NotPassable::Refused { whole, core: None } => write!(f, "{whole}"),
+            NotPassable::Refused {
+                whole,
+                core: Some(core),
+            } => write!(
+                f,
+                "{whole}; as its DTS core: {}",
+                strip_index(&core.to_string())
+            ),
+        }
+    }
+}
+
+/// Why a bitstream stream isn't passed through, typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PassRefusal {
+    pub why: NotPassed,
+    /// DTS-HD: why its DTS core can't go either.
+    pub core: Option<NotPassed>,
+}
+
+/// Why a stream can't be decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotDecoded {
+    NoDecoder,
+    NoChannelsOrRate,
+    TooManyChannels { max: u8 },
+}
+
+/// A stream that can't be decoded, as the log says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodeError {
+    pub index: usize,
+    pub name: String,
+    pub channels: u8,
+    pub why: NotDecoded,
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (i, name) = (self.index, &self.name);
+        match self.why {
+            NotDecoded::NoDecoder => write!(f, "#{i} {name}: FFmpeg has no decoder for it"),
+            NotDecoded::NoChannelsOrRate => {
+                write!(f, "#{i} {name}: no channels or rate in the file")
+            }
+            NotDecoded::TooManyChannels { max } => write!(
+                f,
+                "#{i} {name}: {} channels, more than Tern decodes ({max})",
+                self.channels
+            ),
+        }
+    }
+}
+
+/// Whether a stream can play here, and how: what [`choose_audio`] would do with it alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Playable {
+    /// Passed through in this wire format; a DTS-HD stream going as its DTS core says why
+    /// not whole.
+    Passthrough {
+        wire: WireFormat,
+        not_whole: Option<NotPassed>,
+    },
+    /// Decoded; why not passed through, for a bitstream format refused.
+    Decoded { not_passed: Option<PassRefusal> },
+    /// Neither.
+    No {
+        not_passed: Option<PassRefusal>,
+        not_decoded: NotDecoded,
+    },
+}
+
+/// Whether and how `s` can play on this sink with these settings.
+pub fn playable(s: &AudioStream, settings: &Settings, eld: Option<&Eld>) -> Playable {
+    let pass = passable(s, settings, eld);
+    if let (Err(no), Err(dec)) = (&pass, decoded(s, eld)) {
+        return Playable::No {
+            not_passed: no.refusal(),
+            not_decoded: dec.why,
+        };
+    }
+    let alone = choose_audio(std::slice::from_ref(s), settings, eld);
+    match alone.wire {
+        Some(wire) => Playable::Passthrough {
+            wire,
+            not_whole: s
+                .codec
+                .filter(|&c| c != wire.codec)
+                .and_then(|c| pass_as(s, c, settings, eld).err())
+                .map(|e| e.why),
+        },
+        None => Playable::Decoded {
+            not_passed: pass.err().and_then(|e| e.refusal()),
+        },
+    }
+}
+
+/// The file's audio tracks, each with whether and how it can play here.
+pub fn tracks(
+    streams: &[AudioStream],
+    settings: &Settings,
+    eld: Option<&Eld>,
+) -> Vec<AudioTrackInfo> {
+    streams
+        .iter()
+        .map(|s| AudioTrackInfo {
+            stream: s.clone(),
+            playable: playable(s, settings, eld),
+        })
+        .collect()
+}
+
 fn pass_as(
     s: &AudioStream,
     codec: Codec,
     settings: &Settings,
     eld: Option<&Eld>,
-) -> Result<WireFormat, String> {
+) -> Result<WireFormat, PassError> {
+    let refused = |why| PassError {
+        index: s.index,
+        codec,
+        rate: s.rate,
+        why,
+    };
     if !settings.passes(setting_name(codec)) {
-        let what = if settings.passthrough.is_empty() {
-            "passthrough is off"
+        return Err(refused(if settings.passthrough.is_empty() {
+            NotPassed::AllOff
         } else {
-            "its passthrough is off"
-        };
-        return Err(format!(
-            "#{} {}: {what} (the settings, or TERN_PASSTHROUGH)",
-            s.index,
-            codec.name()
-        ));
+            NotPassed::FormatOff
+        }));
     }
     let Some(wire) = iec61937::wire_format(codec, s.rate) else {
-        return Err(format!(
-            "#{} {} at {} Hz: no IEC 61937 rate the HDMI output takes",
-            s.index,
-            codec.name(),
-            s.rate
-        ));
+        return Err(refused(NotPassed::NoLinkRate));
     };
     if settings.eld_check
         && let Some(eld) = eld
         && !eld.supports(&wire)
     {
-        return Err(format!(
-            "#{} {}: the sink's ELD doesn't list it",
-            s.index,
-            codec.name()
-        ));
+        return Err(refused(NotPassed::NotListed));
     }
     if settings.eld_check
         && let Some(eld) = eld
         && !eld.kernel_takes(&wire)
     {
-        return Err(format!(
-            "#{} {} at {} Hz: the sink's ELD allows no {} Hz {} ch, so the HDMI audio driver would refuse it",
-            s.index,
-            codec.name(),
-            s.rate,
-            wire.rate,
-            wire.channels
-        ));
+        return Err(refused(NotPassed::DriverRefuses {
+            rate: wire.rate,
+            channels: wire.channels,
+        }));
     }
     Ok(wire)
 }
 
 /// The LPCM the stream decodes to on this sink; `Err` when FFmpeg can't decode it.
-fn decoded(s: &AudioStream, eld: Option<&Eld>) -> Result<PcmPlan, String> {
+fn decoded(s: &AudioStream, eld: Option<&Eld>) -> Result<PcmPlan, DecodeError> {
+    let refused = |why| DecodeError {
+        index: s.index,
+        name: s.name.clone(),
+        channels: s.channels,
+        why,
+    };
     if !s.decodable {
-        return Err(format!(
-            "#{} {}: FFmpeg has no decoder for it",
-            s.index, s.name
-        ));
+        return Err(refused(NotDecoded::NoDecoder));
     }
     if s.channels == 0 || s.rate == 0 {
-        return Err(format!(
-            "#{} {}: no channels or rate in the file",
-            s.index, s.name
-        ));
+        return Err(refused(NotDecoded::NoChannelsOrRate));
     }
     if usize::from(s.channels) > pcm::MAX_SOURCE_CHANNELS {
-        return Err(format!(
-            "#{} {}: {} channels, more than Tern decodes ({})",
-            s.index,
-            s.name,
-            s.channels,
-            pcm::MAX_SOURCE_CHANNELS
-        ));
+        return Err(refused(NotDecoded::TooManyChannels {
+            max: u8::try_from(pcm::MAX_SOURCE_CHANNELS).unwrap_or(u8::MAX),
+        }));
     }
     Ok(pcm::plan(&s.layout(), s.rate, eld))
 }
@@ -414,7 +626,7 @@ pub fn choose_audio(
         let not_passed = match &pass {
             Ok(_) => String::new(),
             Err(_) if s.codec.is_none() => String::new(),
-            Err(why) => why.clone(),
+            Err(why) => why.to_string(),
         };
         if let Ok(w) = pass {
             candidates.push(Candidate {
@@ -430,11 +642,14 @@ pub fn choose_audio(
                 not_passed,
             }),
             Err(why) if candidates.iter().all(|c| c.s.index != s.index) => {
-                let pass_why = passable(s, settings, eld).err().unwrap_or_default();
+                let pass_why = passable(s, settings, eld)
+                    .err()
+                    .map(|e| e.to_string())
+                    .unwrap_or_default();
                 notes.push(if s.codec.is_some() {
-                    format!("{pass_why}; {}", strip_index(&why))
+                    format!("{pass_why}; {}", strip_index(&why.to_string()))
                 } else {
-                    why
+                    why.to_string()
                 });
             }
             Err(_) => {}
@@ -577,7 +792,7 @@ pub fn choose_audio(
             let hd = s.codec.map_or_else(String::new, |c| {
                 pass_as(s, c, settings, eld)
                     .err()
-                    .map_or_else(String::new, |e| strip_index(&e).to_string())
+                    .map_or_else(String::new, |e| strip_index(&e.to_string()).to_string())
             });
             note.push(format!("as its DTS core: {hd}"));
         }
@@ -603,6 +818,10 @@ pub fn choose_audio(
                 hbr: w.hbr(),
                 note: note.join("; "),
                 downmix: String::new(),
+                track: Some(s.index),
+                delivery: Some(AudioDelivery::Passthrough(*w)),
+                failed: None,
+                by_request: false,
             },
         ),
         Output::Pcm(p) => (
@@ -622,6 +841,14 @@ pub fn choose_audio(
                 hbr: false,
                 note: note.join("; "),
                 downmix: p.downmix.clone(),
+                track: Some(s.index),
+                delivery: Some(AudioDelivery::Decoded {
+                    rate: p.rate,
+                    channels: p.channels,
+                    downmix: p.mix,
+                }),
+                failed: None,
+                by_request: false,
             },
         ),
     };
@@ -805,6 +1032,54 @@ mod tests {
             ),
         ] {
             assert!(s.special().is_some_and(|w| w.contains(flag)), "{flag}");
+        }
+    }
+
+    /// The flags a track carries out are the rule the choice passes tracks over by: a
+    /// disposition, else the title's words ("descriptive" counts, a bare "description"
+    /// doesn't).
+    #[test]
+    fn commentary_and_descriptions_are_what_the_choice_passes_over() {
+        let titled = |title: &str| AudioStream {
+            title: title.into(),
+            ..stream(1, Codec::Ac3, 2, "eng")
+        };
+        for (s, commentary, descriptions) in [
+            (titled("Descriptive Audio"), false, true),
+            (titled("English audio description"), false, true),
+            (titled("Description"), false, false),
+            (titled("Director's Commentary"), true, false),
+            (titled("English 5.1"), false, false),
+            (
+                AudioStream {
+                    commentary: true,
+                    ..titled("")
+                },
+                true,
+                false,
+            ),
+            (
+                AudioStream {
+                    descriptions: true,
+                    ..titled("")
+                },
+                false,
+                true,
+            ),
+        ] {
+            assert_eq!(
+                (s.is_commentary(), s.is_descriptions()),
+                (commentary, descriptions),
+                "{:?}",
+                s.title
+            );
+            // the choice passes over exactly these (and the impaired dispositions)
+            assert_eq!(
+                s.special().is_some(),
+                commentary || descriptions,
+                "{:?}",
+                s.title
+            );
         }
     }
 
@@ -1286,5 +1561,91 @@ mod tests {
             "{}",
             c.info.note
         );
+    }
+
+    /// Each track's playability, typed, as `choose_audio` would play it alone, with the
+    /// reasons the log words the same as before.
+    #[test]
+    fn each_track_says_typed_whether_and_how_it_plays() {
+        let all = Settings {
+            passthrough: vec!["ac3".into(), "eac3".into(), "truehd".into(), "dts".into()],
+            ..Settings::default()
+        };
+        // passed through
+        let ac3 = stream(1, Codec::Ac3, 6, "eng");
+        assert!(matches!(
+            playable(&ac3, &all, Some(&tv())),
+            Playable::Passthrough { wire, not_whole: None } if wire.codec == Codec::Ac3
+        ));
+        // DTS-HD MA as its DTS core: the sink lists DTS, not DTS-HD; not decodable here
+        let ma = stream(2, Codec::DtsHd { hd_ma: true }, 8, "eng");
+        let dts_tv = eld(&[(2, 6), (7, 6)]);
+        let p = playable(&ma, &all, Some(&dts_tv));
+        assert!(
+            matches!(p, Playable::Passthrough { wire, not_whole: Some(NotPassed::FormatOff) }
+                if wire.codec == Codec::Dts),
+            "{p:?}"
+        );
+        // passthrough off: decoded, and why not passed through
+        let off = Settings {
+            passthrough: Vec::new(),
+            ..Settings::default()
+        };
+        let decodable = AudioStream {
+            decodable: true,
+            ..stream(3, Codec::Eac3, 6, "eng")
+        };
+        assert_eq!(
+            playable(&decodable, &off, Some(&tv())),
+            Playable::Decoded {
+                not_passed: Some(PassRefusal {
+                    why: NotPassed::AllOff,
+                    core: None
+                })
+            }
+        );
+        // neither: no decoder, and passthrough off
+        let p = playable(&ac3, &off, Some(&tv()));
+        assert_eq!(
+            p,
+            Playable::No {
+                not_passed: Some(PassRefusal {
+                    why: NotPassed::AllOff,
+                    core: None
+                }),
+                not_decoded: NotDecoded::NoDecoder
+            }
+        );
+        // not a bitstream format: no pass refusal, only why not decoded
+        let flac = AudioStream {
+            index: 4,
+            name: "flac".into(),
+            channels: 0,
+            rate: 48000,
+            decodable: true,
+            ..AudioStream::default()
+        };
+        assert_eq!(
+            playable(&flac, &all, None),
+            Playable::No {
+                not_passed: None,
+                not_decoded: NotDecoded::NoChannelsOrRate
+            }
+        );
+        // the log's words, built from the same data
+        let refused = PassError {
+            index: 2,
+            codec: Codec::Dts,
+            rate: 48000,
+            why: NotPassed::DriverRefuses {
+                rate: 192_000,
+                channels: 8,
+            },
+        };
+        assert_eq!(
+            refused.to_string(),
+            "#2 DTS at 48000 Hz: the sink's ELD allows no 192000 Hz 8 ch, so the HDMI audio driver would refuse it"
+        );
+        assert_eq!(tracks(&[ac3, flac], &all, Some(&tv())).len(), 2);
     }
 }

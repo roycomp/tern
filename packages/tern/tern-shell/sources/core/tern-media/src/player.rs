@@ -32,11 +32,12 @@ use tern_core::mode::{self, ModeMatch, ModePolicy, ModeTiming};
 use tern_core::readonly;
 use tern_core::settings::{HdrPolicy, SeekMode, Settings};
 use tern_core::status::{
-    Counters, DisplayInfo, Dropped, Dynamic, Failure, FailureKind, Fallback, PlayerControl,
-    PlayerEvent, PlayerState, PlayerStatus, VideoInfo,
+    AudioDelivery, Counters, DisplayInfo, Dropped, Dynamic, Failure, FailureKind, Fallback,
+    OutputInfo, OutputMode, PlayerControl, PlayerEvent, PlayerState, PlayerStatus, SdrReason,
+    SubtitleFailure, SubtitleInfo, TrackKind, TrackRefusal, VideoInfo,
 };
 use tern_core::subfile::{self, ExternalSub};
-use tern_core::subtitle::{self, FontFile, Selection, SubtitleStream, SubtitleTrack};
+use tern_core::subtitle::{self, FontFile, Selection, SubtitleMode, SubtitleStream, SubtitleTrack};
 use tern_core::sync::{
     self, AudioClockSnapshot, Decision, FlipTracker, KeepReason, PlaybackClock, Scheduler,
     SchedulerConfig,
@@ -205,6 +206,9 @@ enum Command {
     Chapter(ChapterStep),
     CycleSubtitles,
     CycleAudio,
+    SelectAudio(usize),
+    SelectSubtitles(usize),
+    SetSubtitleMode(SubtitleMode),
     Stop,
     Quit,
 }
@@ -301,6 +305,15 @@ impl PlayerControl for Player {
     fn cycle_audio(&mut self) {
         self.send(Command::CycleAudio);
     }
+    fn select_audio(&mut self, index: usize) {
+        self.send(Command::SelectAudio(index));
+    }
+    fn select_subtitles(&mut self, index: usize) {
+        self.send(Command::SelectSubtitles(index));
+    }
+    fn set_subtitle_mode(&mut self, mode: SubtitleMode) {
+        self.send(Command::SetSubtitleMode(mode));
+    }
     fn dropped(&mut self) -> Option<Dropped> {
         self.dropped.take()
     }
@@ -370,15 +383,50 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
                     s.seeked(&ctx);
                 }
             }
+            // each track command is answered, in order (no file: no tracks)
             Some(Command::CycleSubtitles) => {
-                if let Some(s) = &mut session {
-                    s.cycle_subtitles(&ctx);
-                }
+                let done = match &mut session {
+                    Some(s) => {
+                        s.cycle_subtitles(&ctx);
+                        Ok(TrackKind::Subtitles)
+                    }
+                    None => Err(TrackRefusal::NoSuchTrack),
+                };
+                let _ = ctx.events.send(PlayerEvent::TrackDone(done));
             }
             Some(Command::CycleAudio) => {
-                if let Some(s) = &mut session {
-                    s.cycle_audio(&ctx);
-                }
+                let done = match &mut session {
+                    Some(s) => {
+                        s.cycle_audio(&ctx);
+                        Ok(TrackKind::Audio)
+                    }
+                    None => Err(TrackRefusal::NoSuchTrack),
+                };
+                let _ = ctx.events.send(PlayerEvent::TrackDone(done));
+            }
+            Some(Command::SelectAudio(index)) => {
+                let done = match &mut session {
+                    Some(s) => s.select_audio(&ctx, index),
+                    None => Err(TrackRefusal::NoSuchTrack),
+                };
+                let _ = ctx.events.send(PlayerEvent::TrackDone(done));
+            }
+            Some(Command::SelectSubtitles(index)) => {
+                let done = match &mut session {
+                    Some(s) => s.select_subtitles(&ctx, index),
+                    None => Err(TrackRefusal::NoSuchTrack),
+                };
+                let _ = ctx.events.send(PlayerEvent::TrackDone(done));
+            }
+            Some(Command::SetSubtitleMode(mode)) => {
+                let done = match &mut session {
+                    Some(s) => {
+                        s.set_subtitle_mode(&ctx, mode);
+                        Ok(TrackKind::Subtitles)
+                    }
+                    None => Err(TrackRefusal::NoSuchTrack),
+                };
+                let _ = ctx.events.send(PlayerEvent::TrackDone(done));
             }
             Some(Command::Stop) => {
                 if let Some(s) = session.take() {
@@ -783,9 +831,28 @@ impl<B: Backend> Session<B> {
                 dynamic: video.dynamic,
                 hardware: true,
                 decoder: String::new(),
+                decoding: None,
+                dolby_vision: video.dovi.map(|d| {
+                    let byte = |n: u32| u8::try_from(n).unwrap_or(u8::MAX);
+                    (byte(d / 100), byte(d % 100))
+                }),
+                colour: video.colour,
+                assumed_colour: tern_core::colour::ColourTags::assumed(
+                    video.width,
+                    video.height,
+                    video.bit_depth,
+                    video.dynamic != Dynamic::Sdr,
+                ),
             });
             st.audio = Some(choice.info.clone());
             st.audio_tracks = info.audio.len();
+            st.audio_list = audio::tracks(&info.audio, s, eld.as_ref()).into();
+            st.subtitle_list = info.subtitles.as_slice().into();
+            st.subtitle = Some(SubtitleInfo {
+                selection: self.subtitles,
+                failed: sub_failed.then_some(SubtitleFailure::Opening),
+                by_request: false,
+            });
             if !info.subtitles.is_empty() {
                 st.subtitles = self.subtitles.label(&info.subtitles);
                 if sub_failed {
@@ -804,6 +871,7 @@ impl<B: Backend> Session<B> {
         if let Some(v) = lock(&ctx.status).video.as_mut() {
             v.hardware = !decoder.software();
             v.decoder = decoder.label();
+            v.decoding = Some(decoder.decoding());
         }
         let (sh, aidx) = (self.sh.clone(), choice.stream);
         self.spawn("demux", move || {
@@ -855,6 +923,7 @@ impl<B: Backend> Session<B> {
         if let Some(why) = why {
             log!("output {dynamic:?} for {:?} video: {why}", video.dynamic);
         }
+        let sdr_why = why.and_then(|w| w.sdr_reason());
         let hdr = HdrMetadata::new(dynamic, mastering.as_ref(), light.as_ref());
         if let Some(h) = &hdr {
             log!(
@@ -893,6 +962,7 @@ impl<B: Backend> Session<B> {
                 s.sdr_colorspace.clone()
             },
         };
+        let (asked, asked_dynamic) = (OutputMode::of(&req.mode), req.dynamic);
         let out = set_output(ctx, req, first.frame)?;
         self.sh.output_set.store(true, Ordering::Release);
         self.sh.cues.set_ready(true);
@@ -900,7 +970,29 @@ impl<B: Backend> Session<B> {
         let changed = !same_output(&before, &out);
         let mut dinfo: DisplayInfo = ctx.display.info();
         dinfo.mode_match = match_name(kind, s.mode_switch);
-        lock(&ctx.status).display = Some(dinfo);
+        let hdr_video = video.dynamic != Dynamic::Sdr;
+        let output_info = OutputInfo {
+            mode: OutputMode::of(&out.mode),
+            asked,
+            matched: kind,
+            adjusting: s.mode_switch,
+            dynamic: out.dynamic,
+            asked_dynamic,
+            max_bpc: out.max_bpc,
+            colorimetry: out.colorspace.clone(),
+            metadata: out.hdr,
+            sdr: match (hdr_video, out.dynamic, dynamic) {
+                (true, Dynamic::Sdr, Dynamic::Sdr) => sdr_why,
+                // asked for HDR, refused: the fallback to SDR
+                (true, Dynamic::Sdr, Dynamic::Hdr10 | Dynamic::Hlg) => Some(SdrReason::Refused),
+                (false, _, _) | (true, Dynamic::Hdr10 | Dynamic::Hlg, _) => None,
+            },
+        };
+        {
+            let mut st = lock(&ctx.status);
+            st.display = Some(dinfo);
+            st.output = Some(output_info);
+        }
         if changed {
             let _ = ctx.events.send(PlayerEvent::ModeChanged);
             if !s.settle.is_zero() {
@@ -970,7 +1062,13 @@ impl<B: Backend> Session<B> {
                     let mut st = lock(&ctx.status);
                     if let Some(a) = st.audio.as_mut() {
                         (a.wire_rate, a.wire_channels) = (sink.rate(), sink.channels());
-                        a.downmix = sink.downmix();
+                        let mix = sink.downmix();
+                        a.downmix = mix.map(|d| d.to_string()).unwrap_or_default();
+                        a.delivery = Some(AudioDelivery::Decoded {
+                            rate: sink.rate(),
+                            channels: sink.channels(),
+                            downmix: mix,
+                        });
                     }
                 }
                 self.sh.audio_drop.store(false, Ordering::Release);
@@ -984,6 +1082,10 @@ impl<B: Backend> Session<B> {
                 self.sh.has_audio.store(false, Ordering::Release);
                 self.sh.audio_drop.store(true, Ordering::Release);
                 self.sh.audio_q.clear();
+                let failure = e.failure(
+                    FailureKind::AudioSink,
+                    format!("can't open the audio output: {e}"),
+                );
                 {
                     let mut st = lock(&ctx.status);
                     if let Some(a) = st.audio.as_mut() {
@@ -991,12 +1093,9 @@ impl<B: Backend> Session<B> {
                         (a.wire_rate, a.wire_channels, a.hbr) = (0, 0, false);
                         a.downmix.clear();
                         a.note = format!("the audio output failed: {e}");
+                        a.failed = Some(failure.errno);
                     }
                 }
-                let failure = e.failure(
-                    FailureKind::AudioSink,
-                    format!("can't open the audio output: {e}"),
-                );
                 let _ = ctx
                     .events
                     .send(PlayerEvent::Fallback(failure, Fallback::Silent));
@@ -1112,7 +1211,12 @@ impl<B: Backend> Session<B> {
             next.label(&self.info.subtitles)
         );
         self.subtitles_chosen = true;
-        if self.change_subtitles(ctx, next) {
+        self.show_subtitles(ctx, next);
+    }
+
+    /// Shows `next`, as asked: with a seek back to the picture when it needs one.
+    fn show_subtitles(&mut self, ctx: &Ctx<B>, next: Selection) {
+        if self.change_subtitles(ctx, next, true) {
             let pos = self.position(ctx);
             log!(
                 "subtitles: back to {} so the new track shows at once",
@@ -1122,14 +1226,63 @@ impl<B: Backend> Session<B> {
         }
     }
 
+    /// Shows the subtitle stream `index`, all of it (a command): refused when the file has
+    /// none such or it can't be decoded.
+    fn select_subtitles(&mut self, ctx: &Ctx<B>, index: usize) -> Result<TrackKind, TrackRefusal> {
+        let Some(t) = self.info.subtitles.iter().find(|t| t.index == index) else {
+            return Err(TrackRefusal::NoSuchTrack);
+        };
+        if !t.decodable {
+            return Err(TrackRefusal::NotPlayable);
+        }
+        let next = Selection::Stream(index);
+        log!(
+            "subtitles: {} -> {} (asked for)",
+            self.subtitles.label(&self.info.subtitles),
+            next.label(&self.info.subtitles)
+        );
+        self.subtitles_chosen = true;
+        self.show_subtitles(ctx, next);
+        Ok(TrackKind::Subtitles)
+    }
+
+    /// Subtitles by `mode`, chosen as when the file opened (a command); forced only follows
+    /// the audio from then on, as at the start.
+    fn set_subtitle_mode(&mut self, ctx: &Ctx<B>, mode: SubtitleMode) {
+        let language = self
+            .audio
+            .and_then(|i| self.info.audio.iter().find(|a| a.index == i))
+            .map(|a| a.language.clone())
+            .unwrap_or_default();
+        let choice = subtitle::choose_subtitle(
+            &self.info.subtitles,
+            mode,
+            &ctx.settings.subtitle_languages,
+            &language,
+            self.text_ready,
+        );
+        log!("subtitles: {mode:?} asked for: {}", choice.reason);
+        self.forced = subtitle::forced_track(&self.info.subtitles, &language, self.text_ready).0;
+        self.subtitles_chosen = mode != SubtitleMode::ForcedOnly;
+        self.show_subtitles(ctx, choice.selection);
+    }
+
     /// Shows `next` from now on; true when a seek back to the picture is needed for it to show
     /// at once (a stream read from a file: its packets read ahead of the switch were not
     /// decoded). Off and a text file beside the media (whole in memory) need none.
-    fn change_subtitles(&mut self, ctx: &Ctx<B>, next: Selection) -> bool {
+    fn change_subtitles(&mut self, ctx: &Ctx<B>, next: Selection, by_request: bool) -> bool {
         let old = self.subtitles.track();
         self.subtitles = next;
         // the label first: the demux thread may add "(can't be decoded)" to it
-        lock(&ctx.status).subtitles = next.label(&self.info.subtitles);
+        {
+            let mut st = lock(&ctx.status);
+            st.subtitles = next.label(&self.info.subtitles);
+            st.subtitle = Some(SubtitleInfo {
+                selection: next,
+                failed: None,
+                by_request,
+            });
+        }
         if next.track() == old {
             return false;
         }
@@ -1171,7 +1324,37 @@ impl<B: Backend> Session<B> {
             return;
         };
         let next = next.clone();
-        let choice = plan(&next);
+        self.switch_audio(ctx, next);
+    }
+
+    /// Plays the audio stream `index` (a command), as the audio key would: refused when the
+    /// file has none such or it can't play here.
+    fn select_audio(&mut self, ctx: &Ctx<B>, index: usize) -> Result<TrackKind, TrackRefusal> {
+        let Some(next) = self.info.audio.iter().find(|a| a.index == index).cloned() else {
+            return Err(TrackRefusal::NoSuchTrack);
+        };
+        let alone = audio::choose_audio(
+            std::slice::from_ref(&next),
+            &ctx.settings,
+            self.eld.as_ref(),
+        );
+        if alone.stream.is_none() {
+            return Err(TrackRefusal::NotPlayable);
+        }
+        if Some(index) == self.audio {
+            if let Some(a) = lock(&ctx.status).audio.as_mut() {
+                a.by_request = true;
+            }
+            return Ok(TrackKind::Audio);
+        }
+        self.switch_audio(ctx, next);
+        Ok(TrackKind::Audio)
+    }
+
+    /// Plays `next` from where the picture is: the sink opened again for it.
+    fn switch_audio(&mut self, ctx: &Ctx<B>, next: AudioStream) {
+        let s = ctx.settings.clone();
+        let choice = audio::choose_audio(std::slice::from_ref(&next), &s, self.eld.as_ref());
         let output = match (&choice.wire, &choice.pcm) {
             (Some(w), _) => Output::Pass(*w),
             (None, Some(p)) => Output::Pcm(p.clone()),
@@ -1201,7 +1384,9 @@ impl<B: Backend> Session<B> {
         self.sh.audio_q.clear();
         {
             let mut st = lock(&ctx.status);
-            st.audio = Some(choice.info.clone());
+            let mut info = choice.info.clone();
+            info.by_request = true;
+            st.audio = Some(info);
         }
         self.audio = Some(next.index);
         *lock(&self.sh.audio_req) = Some(Some(next.index));
@@ -1211,7 +1396,7 @@ impl<B: Backend> Session<B> {
                 subtitle::forced_track(&self.info.subtitles, &next.language, self.text_ready).0;
             if forced != self.forced {
                 self.forced = forced;
-                self.change_subtitles(ctx, Selection::Forced(forced));
+                self.change_subtitles(ctx, Selection::Forced(forced), false);
             }
         }
         // the new sink opens between the seek's halves: while it opens (ALSA takes a while)
@@ -1413,6 +1598,7 @@ impl<B: Backend> Session<B> {
         }
         let mut st = lock(&ctx.status);
         st.display = None;
+        st.output = None;
     }
 }
 
@@ -2118,10 +2304,16 @@ fn sub_tick<B: Backend>(sh: &Shared<B::Packet>, subs: &mut SubCtl<B>, demux: &mu
         && !subs.change(demux, &sh.cues, to, at)
         && let Some(t) = to
     {
-        let mut st = lock(&sh.status);
-        if !st.subtitles.ends_with(")") {
-            st.subtitles.push_str(" (can't be shown)");
+        {
+            let mut st = lock(&sh.status);
+            if !st.subtitles.ends_with(")") {
+                st.subtitles.push_str(" (can't be shown)");
+            }
+            if let Some(s) = st.subtitle.as_mut() {
+                s.failed.get_or_insert(SubtitleFailure::Change);
+            }
         }
+        let _ = sh.events.send(PlayerEvent::Changed);
         log!("subtitles #{}: can't be shown", t.index);
     }
     sh.cues.release();
@@ -2472,6 +2664,18 @@ fn drain<P, D: VideoDecoder<Packet = P>>(
                 }
                 pace.label = label;
             }
+            // the typed path also learns, at the first frame, how frames reach the plane
+            let decoding = dec.decoding();
+            let changed = match lock(&sh.status).video.as_mut() {
+                Some(v) if v.decoding.as_ref() != Some(&decoding) => {
+                    v.decoding = Some(decoding);
+                    true
+                }
+                Some(_) | None => false,
+            };
+            if changed {
+                let _ = sh.events.send(PlayerEvent::Changed);
+            }
         }
         if d.corrupt {
             let n = sh.corrupt.fetch_add(1, Ordering::Relaxed) + 1;
@@ -2760,6 +2964,7 @@ impl<S: AudioSink> Audio<'_, S> {
                 (a.wire_rate, a.wire_channels, a.hbr) = (0, 0, false);
                 a.downmix.clear();
                 a.note = format!("the audio output failed: {why}");
+                a.failed = Some(None);
             }
         }
         let failure = Failure::new(FailureKind::AudioSink, None, why);
@@ -3384,6 +3589,9 @@ fn publish<P>(sh: &Shared<P>, display: &Display, p: &Presenter) {
     let c = p.sched.counters;
     let mut st = lock(&sh.status);
     st.position = Duration::from_micros(pos.max(0) as u64);
+    // reported with the position: when it was taken, and whether the clock ran then
+    st.position_at = Some(Duration::from_micros(now.max(0) as u64));
+    st.advancing = tl.clock.media_time_at(now).is_some();
     st.av_offset_micros = p.av_offset;
     st.counters = Counters {
         shown: c.shown,

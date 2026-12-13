@@ -17,10 +17,11 @@ use std::time::{Duration, Instant};
 use tern_core::chapters::Chapter;
 use tern_core::iec61937::{self, Codec, Eld, WireFormat};
 use tern_core::mode::FrameRate;
+use tern_core::pcm::Downmix;
 use tern_core::pcm::{self, FrameKind, PcmPlan, Priming, Speaker};
 use tern_core::readonly::MediaFile;
 use tern_core::settings::{AudioPause, Settings, VideoDecoder as DecoderChoice};
-use tern_core::status::{Dynamic, FailureKind};
+use tern_core::status::{Conversion, Decoding, Dynamic, FailureKind, SoftwareDecoding};
 use tern_core::subfile;
 use tern_core::subtitle::{
     BitmapRect, ColourMap, FontFile, MAX_FONT_BYTES, MAX_FONTS, MAX_PICTURE, MAX_TEXT_EVENTS,
@@ -303,7 +304,7 @@ impl Backend for HwBackend {
                     packer,
                     wire.rate,
                     wire.channels,
-                    String::new(),
+                    None,
                     wire.to_string(),
                 )
             }
@@ -341,7 +342,7 @@ impl Backend for HwBackend {
                 let (order, why) = pcm::routing(&plan, read_back.as_deref());
                 log!("decoded audio: {plan}; {why}");
                 let what = plan.to_string();
-                let (rate, channels, downmix) = (plan.rate, plan.channels, plan.downmix.clone());
+                let (rate, channels, downmix) = (plan.rate, plan.channels, plan.mix);
                 let packer = Packer::Pcm(Box::new(PcmDecoder {
                     dec,
                     plan,
@@ -569,6 +570,12 @@ impl HwDemuxer {
                     } else {
                         (1, 1)
                     },
+                    colour: tern_core::colour::ColourTags::from_codes(
+                        s.color_primaries,
+                        s.color_trc,
+                        s.color_space,
+                        s.color_range,
+                    ),
                 }
             });
         let audio: Vec<AudioStream> = streams
@@ -1021,8 +1028,14 @@ impl HwDecoder {
             self.out.logged = Some(key);
         }
         let (fourcc, target) = match path {
-            FramePath::Copy { fourcc } => (fourcc, None),
-            FramePath::Convert { target, fourcc } => (fourcc, Some(target)),
+            FramePath::Copy { fourcc } => {
+                self.out.conversion = Some(Conversion::Copied);
+                (fourcc, None)
+            }
+            FramePath::Convert { target, fourcc } => {
+                self.out.conversion = Some(Conversion::Converted);
+                (fourcc, Some(target))
+            }
             FramePath::Unsupported => {
                 return Err(MediaError::new(format!(
                     "the video plane takes no format for {} frames",
@@ -1119,6 +1132,17 @@ impl HwDecoder {
         Ok(())
     }
 
+    fn soft_decoding(&self) -> Decoding {
+        let threads = self.dec.threading();
+        Decoding::Software(SoftwareDecoding {
+            decoder: self.soft_name.as_deref().unwrap_or("hevc").to_string(),
+            threads: threads.count,
+            threading: threads.kind,
+            conversion: self.out.conversion,
+            deinterlacing: self.out.deint.is_some(),
+        })
+    }
+
     fn soft_label(&self) -> String {
         format!(
             "software {}, {}{}",
@@ -1149,6 +1173,8 @@ struct SoftOutput {
     scaler: Option<ff::Scaler>,
     /// The frames' format and size last logged.
     logged: Option<(i32, u32, u32)>,
+    /// How the last frame reached the plane.
+    conversion: Option<Conversion>,
     deinterlace: bool,
     deint: Option<ff::Deinterlacer>,
     deint_tb: (i32, i32),
@@ -1179,6 +1205,7 @@ impl SoftOutput {
             pool: None,
             scaler: None,
             logged: None,
+            conversion: None,
             deinterlace: s.deinterlace && ff::has_bwdif(),
             deint: None,
             deint_tb: (1, 1_000_000),
@@ -1365,6 +1392,14 @@ impl VideoDecoder for HwDecoder {
             self.soft_label()
         } else {
             "hardware".into()
+        }
+    }
+
+    fn decoding(&self) -> Decoding {
+        if self.software() {
+            self.soft_decoding()
+        } else {
+            Decoding::Hardware
         }
     }
 
@@ -1556,7 +1591,7 @@ pub struct HwSink {
     params: Arc<ff::Params>,
     rate: u32,
     channels: u8,
-    downmix: String,
+    downmix: Option<Downmix>,
     /// The output, for the log.
     what: String,
     frame_bytes: usize,
@@ -1591,8 +1626,8 @@ impl AudioSink for HwSink {
         self.channels
     }
 
-    fn downmix(&self) -> String {
-        self.downmix.clone()
+    fn downmix(&self) -> Option<Downmix> {
+        self.downmix
     }
 
     fn pack(&mut self, mut pkt: ff::Packet, silence: u64) -> Result<(), MediaError> {

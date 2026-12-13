@@ -17,10 +17,17 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tern_core::audio::{NotPassed, PassRefusal, Playable};
 use tern_core::chapters::{Chapter, ChapterStep};
+use tern_core::iec61937::Codec;
 use tern_core::mode::{FrameRate, ModeKey, ModeTiming, TYPE_PREFERRED};
+use tern_core::pcm::{Downmix, Layout};
 use tern_core::settings::Settings;
-use tern_core::status::{Dynamic, PlayerControl, PlayerEvent, PlayerState};
+use tern_core::status::{
+    AudioDelivery, Conversion, Decoding, Dynamic, PlayerControl, PlayerEvent, PlayerState,
+    SoftwareDecoding, TrackKind, TrackRefusal,
+};
+use tern_core::subtitle::Selection;
 use tern_display::fake::{FakeDevice, FakeState};
 use tern_display::{Display, DisplayConfig};
 
@@ -582,6 +589,45 @@ fn pause_freezes_the_position_and_stop_restores_the_screen() {
     p.stop();
     assert!(wait_for(&p, |s| s.state == PlayerState::Idle));
     back_in_the_ui_mode(&display);
+}
+
+/// The position is reported with the display clock's time it was taken at, and whether the
+/// clock ran then: while the file plays, the position moves as that time does (a UI
+/// interpolates by it); paused, the time goes on and the position stands.
+#[test]
+fn the_position_comes_with_its_time_and_whether_it_moves() {
+    let mut t = Test::new(24 * 600, true, |_, _| {});
+    let st = t.p.status();
+    assert_eq!(
+        (st.position_at, st.advancing),
+        (None, false),
+        "nothing taken"
+    );
+    t.started("long.mkv");
+    assert!(wait_for(&t.p, |s| s.advancing && s.position > Duration::ZERO));
+    let a = t.p.status();
+    assert!(wait_for(&t.p, |s| s.position_at > a.position_at));
+    let b = t.p.status();
+    let (Some(ta), Some(tb)) = (a.position_at, b.position_at) else {
+        panic!("taken: {a:?} {b:?}");
+    };
+    assert!(tb <= Duration::from_micros(t.display.now_us().max(0) as u64));
+    let moved = b.position.abs_diff(a.position);
+    assert!(
+        b.position > a.position && moved.abs_diff(tb - ta) <= Duration::from_millis(1),
+        "moved {moved:?} in {:?}",
+        tb - ta
+    );
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused && !s.advancing));
+    let c = t.p.status();
+    assert!(wait_for(&t.p, |s| s.position_at > c.position_at));
+    let d = t.p.status();
+    assert_eq!((d.position, d.advancing), (c.position, false), "paused");
+    t.p.play();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing && s.advancing));
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
 }
 
 #[test]
@@ -2363,4 +2409,182 @@ fn each_failure_is_reported_with_its_kind() {
     p.open(Path::new("film.mkv"));
     let ev = events_until(&t.rx, &PlayerEvent::Ended, Duration::from_secs(10));
     assert_eq!(failed(&ev), Some(FailureKind::ModeRefused), "{ev:?}");
+}
+
+// The status as data (ADR-0011's step 9): each delivery kind and decode path, typed, and the
+// track commands answered in order.
+
+/// What the next track command's answer was.
+fn track_done(t: &Test) -> Option<Result<TrackKind, TrackRefusal>> {
+    let end = Instant::now() + Duration::from_secs(10);
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        match t.rx.recv_timeout(left) {
+            Ok(PlayerEvent::TrackDone(done)) => return Some(done),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    None
+}
+
+#[test]
+fn the_status_says_typed_how_the_audio_goes_out() {
+    // passed through
+    let mut t = Test::with_audio(48, 24, FakeAudio::ac3);
+    t.started("film.mkv");
+    let st = t.p.status();
+    let a = st.audio.clone().expect("audio info");
+    let index = a.track.expect("a track plays");
+    assert!(matches!(
+        a.delivery,
+        Some(AudioDelivery::Passthrough(w)) if w.codec == Codec::Ac3
+    ));
+    assert_eq!((a.failed, a.by_request), (None, false));
+    assert_eq!(st.audio_list.len(), 1);
+    assert_eq!(st.audio_list[0].stream.index, index);
+    assert!(matches!(
+        st.audio_list[0].playable,
+        Playable::Passthrough {
+            not_whole: None,
+            ..
+        }
+    ));
+    let v = st.video.clone().expect("video info");
+    assert_eq!(v.decoding, Some(Decoding::Hardware));
+    let o = st.output.clone().expect("the output");
+    assert_eq!(
+        (o.dynamic, o.asked_dynamic, o.sdr),
+        (Dynamic::Sdr, Dynamic::Sdr, None)
+    );
+    assert_eq!(o.mode, o.asked);
+    // the mode's exact rate (its pixel clock over its pixels), 23.976 Hz to the mHz
+    let millihertz = o
+        .mode
+        .refresh
+        .map(|(num, den)| (num * 1000 + den / 2) / den);
+    assert_eq!(millihertz, Some(23976), "{:?}", o.mode);
+    t.ended(Duration::from_secs(15));
+    assert_eq!(t.p.status().output, None, "the output is the UI's again");
+
+    // decoded, folded to stereo, and why not passed through
+    let mut t = Test::with_audio(48, 24, FakeAudio::ac3);
+    t.p.configure(&Settings {
+        passthrough: Vec::new(),
+        ..settings()
+    });
+    t.started("film.mkv");
+    let st = t.p.status();
+    let downmix = Downmix {
+        from: Layout { main: 5, lfe: 1 },
+        to: Layout { main: 2, lfe: 0 },
+    };
+    assert_eq!(
+        st.audio.and_then(|a| a.delivery),
+        Some(AudioDelivery::Decoded {
+            rate: 48000,
+            channels: 2,
+            downmix: Some(downmix)
+        })
+    );
+    assert!(matches!(
+        st.audio_list[0].playable,
+        Playable::Decoded {
+            not_passed: Some(PassRefusal {
+                why: NotPassed::AllOff,
+                core: None
+            })
+        }
+    ));
+    t.ended(Duration::from_secs(15));
+
+    // the output failing: silent, the delivery as it was meant
+    let mut t = Test::with_audio(72, 24, FakeAudio::truehd);
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(300)));
+    t.audio().pcm().fail_at_us = Some(t.display.now_us());
+    t.ended(Duration::from_secs(15));
+    let a = t.p.status().audio.expect("audio info");
+    assert_eq!(a.failed, Some(None), "{a:?}");
+    assert!(matches!(
+        a.delivery,
+        Some(AudioDelivery::Passthrough(w)) if w.codec == Codec::TrueHd
+    ));
+}
+
+#[test]
+fn the_status_says_typed_how_the_video_is_decoded() {
+    let mut t = Test::new(48, true, |b, _| {
+        b.software = true;
+    });
+    t.started("clip.mkv");
+    assert!(wait_for(&t.p, |s| matches!(
+        s.video.as_ref().and_then(|v| v.decoding.clone()),
+        Some(Decoding::Software(SoftwareDecoding {
+            conversion: Some(Conversion::Copied),
+            deinterlacing: false,
+            ..
+        }))
+    )));
+    let v = t.p.status().video.expect("video info");
+    assert_eq!(
+        v.decoder, "software fake, 4 threads",
+        "the log's words stay"
+    );
+    t.ended(Duration::from_secs(15));
+}
+
+#[test]
+fn track_commands_are_answered_in_order() {
+    let mut t = Test::new(24 * 30, true, |b, clock| {
+        b.gop = 24;
+        b.audio = Some(FakeAudio::ac3(clock.clone()));
+        b.audio2 = Some(FakeAudio::aac(clock));
+        b.subtitles = vec![pgs("eng", vec![cue(5 * F, Some(50 * F), 100, false)])];
+    });
+    t.started("two-audio.mkv");
+    let st = t.p.status();
+    let (first, second) = (st.audio_list[0].stream.index, st.audio_list[1].stream.index);
+    let sub = st.subtitle_list[0].index;
+    assert_eq!(st.audio.as_ref().and_then(|a| a.track), Some(first));
+    assert!(st.subtitle.is_some_and(|s| !s.by_request));
+
+    t.p.select_audio(99);
+    assert_eq!(track_done(&t), Some(Err(TrackRefusal::NoSuchTrack)));
+    t.p.select_audio(sub);
+    assert_eq!(
+        track_done(&t),
+        Some(Err(TrackRefusal::NoSuchTrack)),
+        "a subtitle's"
+    );
+    t.p.select_audio(second);
+    assert_eq!(track_done(&t), Some(Ok(TrackKind::Audio)));
+    let a = t.p.status().audio.expect("audio info");
+    assert_eq!((a.track, a.by_request), (Some(second), true));
+
+    t.p.select_subtitles(first);
+    assert_eq!(
+        track_done(&t),
+        Some(Err(TrackRefusal::NoSuchTrack)),
+        "an audio's"
+    );
+    t.p.select_subtitles(sub);
+    assert_eq!(track_done(&t), Some(Ok(TrackKind::Subtitles)));
+    let s = t.p.status().subtitle.expect("subtitle info");
+    assert_eq!((s.selection, s.by_request), (Selection::Stream(sub), true));
+    t.p.set_subtitle_mode(SubtitleMode::Off);
+    assert_eq!(track_done(&t), Some(Ok(TrackKind::Subtitles)));
+    assert_eq!(
+        t.p.status().subtitle.map(|s| s.selection),
+        Some(Selection::Off)
+    );
+    // the keys' cycles are answered too
+    t.p.cycle_subtitles();
+    assert_eq!(track_done(&t), Some(Ok(TrackKind::Subtitles)));
+    t.p.cycle_audio();
+    assert_eq!(track_done(&t), Some(Ok(TrackKind::Audio)));
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+    // no file: no tracks
+    t.p.select_audio(first);
+    assert_eq!(track_done(&t), Some(Err(TrackRefusal::NoSuchTrack)));
 }
