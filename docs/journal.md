@@ -829,3 +829,26 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Commits:** "tern-shell: render text subtitles, read subtitle files, switch tracks",
   "docs: playback gaps, step C2".
 
+## 2026-12-13 — Image `9fe68ca` on the Pi: subtitles
+
+- **Image `9fe68ca`:** built from `d49c8fc43e` (`make image`, exit 0). The offline check
+  passed all 14 items, the nine earlier expectations and the seven for this build:
+  `tern-shell` links `libass.so.9` and all 26 libraries it needs resolve; the font is
+  there; FFmpeg has the subtitle decoders and the demuxers for files beside the media. The
+  kernel is byte-identical to `b49bf8f`'s. The system file is 3.27 MB larger: 126 entries
+  added (70 files, 49 links, 7 directories), none removed. Of them 5.84 MB unpacked (about
+  2 MB compressed) are unused: harfbuzz's `hb-*` tools and its subset, raster, vector, gpu
+  and cairo libraries, with cairo and pixman (considerations, "Subtitles, open after step
+  C").
+- **Installed** with `tools/tern/pi.sh update` after a read-only look by Claude found the
+  box idle (both PCMs closed, no line from `tern-shell` since its boot; not in a log).
+- **On the Pi after the update (`pi-inspector`, read-only):** system `running`, no failed
+  units, `tern-shell` up with no restarts and nothing at warning level; libass and its
+  libraries are mapped; subtitles are at their defaults (forced only, no language
+  chosen); 44 MB resident while idle. The TV was in standby.
+- **Not tested yet:** any subtitle, picture or text; it needs playback with the TV on.
+  The same holds for decoded audio and software video.
+- **Logs:** `docs/logs/2026-12-13-image-9fe68ca.md`,
+  `docs/logs/2026-12-12-gaps-c-subtitles.md` ("On the Pi after the update to 9fe68ca"),
+  `docs/logs/2026-12-13-make-image-9fe68ca.log`.
+- **Commits:** "docs: image 9fe68ca on the Pi".
