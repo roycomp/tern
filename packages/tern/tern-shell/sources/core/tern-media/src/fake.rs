@@ -85,6 +85,13 @@ pub struct FakeBackend {
     pub fonts: Vec<FontFile>,
     /// The cues of any `.sup` file opened.
     pub sup: Vec<FakeCue>,
+    /// When set, the pts of each hardware frame whose descriptor is read, as often as it is:
+    /// the display reads it to commit the frame, the decoder thread to log a generation's
+    /// first frame. Sorted and without repeats, the frames that went up, for a file played
+    /// from its start without a seek (whose first decoded frame goes up first; after a seek
+    /// it may be one before the target, which doesn't): a test tells which frame each commit
+    /// carried, frames dropped or not. `plane_changes_by_frame` checks the count.
+    pub frames_up: Option<Arc<Mutex<Vec<i64>>>>,
 }
 
 /// A fake subtitle stream: its description (the index is set from its place) and its cues,
@@ -191,6 +198,7 @@ impl FakeBackend {
             text_cost: Duration::ZERO,
             fonts: Vec::new(),
             sup: Vec::new(),
+            frames_up: None,
         }
     }
 }
@@ -911,22 +919,31 @@ pub struct FakeDecoder {
     alloc: Arc<MemoryAllocator>,
     capacity: usize,
     pool: Option<Pool>,
+    frames_up: Option<Arc<Mutex<Vec<i64>>>>,
 }
 
 struct FakeFrame {
     desc: PrimeDesc,
+    pts: i64,
+    /// [`FakeBackend::frames_up`].
+    up: Option<Arc<Mutex<Vec<i64>>>>,
 }
 
 impl PrimeFrame for FakeFrame {
     fn desc(&self) -> &PrimeDesc {
+        if let Some(up) = &self.up {
+            up.lock().unwrap_or_else(|e| e.into_inner()).push(self.pts);
+        }
         &self.desc
     }
 }
 
 impl FakeDecoder {
-    fn hardware_frame(&self) -> Box<dyn PrimeFrame> {
+    fn hardware_frame(&self, pts: i64) -> Box<dyn PrimeFrame> {
         let col = formats::sand128_col_height(1088);
         Box::new(FakeFrame {
+            pts,
+            up: self.frames_up.clone(),
             desc: PrimeDesc {
                 objects: vec![PrimeObject {
                     fd: 100 + (self.n % 8) as i32,
@@ -1045,7 +1062,7 @@ impl VideoDecoder for FakeDecoder {
             }
             self.software_frame()?
         } else {
-            self.hardware_frame()
+            self.hardware_frame(pts)
         };
         Ok(Received::Frame(Decoded {
             frame,
@@ -1264,6 +1281,7 @@ impl Backend for FakeBackend {
             alloc: self.scanout.clone(),
             capacity: settings.frame_queue + 4,
             pool: None,
+            frames_up: self.frames_up.clone(),
         })
     }
 

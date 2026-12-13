@@ -6,7 +6,10 @@
 //! screen back in the UI mode. Without audio the fake display's clock is virtual (it
 //! advances one refresh per event), so those check the hand-offs and the bookkeeping. With
 //! audio it follows the system clock, because the audio thread sleeps in real time and the
-//! virtual PCM plays by the display's clock.
+//! virtual PCM plays by the display's clock. On either clock a loaded machine makes the
+//! presenter drop frames now and then (on the virtual one whenever the decoder thread is
+//! slower than the presenter in real time): a test that checks what went up with which frame
+//! goes by the frames that went up ([`frames_up`]), not by counting commits.
 
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -1061,8 +1064,10 @@ fn truehd_starts_at_its_first_packet_that_packs() {
 #[test]
 fn a_busy_display_keeps_the_frame_for_the_next_refresh() {
     let mut t = Test::new(48, false, |_, _| {});
-    t.started("film.mkv");
+    // set before the start: on the virtual clock the whole file can be up before this
+    // thread runs again. The modeset blocks, so the first non-blocking commits are frames'.
     t.fake.lock().unwrap().busy_commits = 5;
+    t.started("film.mkv");
     t.ended(Duration::from_secs(20));
     let st = t.p.status();
     assert!(st.counters.late >= 1, "{:?}", st.counters);
@@ -1383,6 +1388,56 @@ fn cue(start: i64, end: Option<i64>, width: u32, forced: bool) -> FakeCue {
 /// What the subtitle plane showed (the picture's width, 0 for off) from which frame on, in
 /// the order of the commits: frames counted by the commits that carry one.
 fn plane_changes(fake: &Arc<Mutex<FakeState>>) -> Vec<(i64, u32)> {
+    plane_walk(fake).0
+}
+
+/// A log for [`FakeBackend::frames_up`].
+fn up_log() -> Arc<Mutex<Vec<i64>>> {
+    Arc::new(Mutex::new(Vec::new()))
+}
+
+/// The frames that went up (by number), in order: on a loaded machine the presenter drops
+/// frames now and then (on the fake's virtual clock whenever the decoder thread is slower
+/// than the presenter in real time), so the n-th commit with a frame is not frame n.
+fn frames_up(log: &Mutex<Vec<i64>>) -> Vec<i64> {
+    let mut up: Vec<i64> = log.lock().unwrap().iter().map(|pts| pts / F).collect();
+    up.sort_unstable();
+    up.dedup();
+    up
+}
+
+/// [`plane_changes`] by the frame each commit carried, from the fake decoder's log.
+fn plane_changes_by_frame(fake: &Arc<Mutex<FakeState>>, up: &[i64]) -> Vec<(i64, u32)> {
+    let (changes, frames) = plane_walk(fake);
+    assert_eq!(frames, up.len(), "a frame commit for each frame up: {up:?}");
+    changes
+        .into_iter()
+        .map(|(n, w)| (usize::try_from(n).map_or(-1, |n| up[n]), w))
+        .collect()
+}
+
+/// The changes `want` lists (at the frames where cues start and end) as the frames that went
+/// up show them: each with the first frame up from its own on. With no frame dropped that is
+/// `want` itself; a frame dropped only moves a change to the next frame up.
+fn expected_on(want: &[(i64, u32)], up: &[i64]) -> Vec<(i64, u32)> {
+    let mut out: Vec<(i64, u32)> = Vec::new();
+    for &(frame, width) in want {
+        let Some(&at) = up.iter().find(|&&f| f >= frame) else {
+            continue;
+        };
+        // changes that land on one frame: the last one shows
+        if out.last().is_some_and(|l| l.0 == at) {
+            out.pop();
+        }
+        if out.last().is_none_or(|l| l.1 != width) {
+            out.push((at, width));
+        }
+    }
+    out
+}
+
+/// [`plane_changes`], and how many commits carried a frame.
+fn plane_walk(fake: &Arc<Mutex<FakeState>>) -> (Vec<(i64, u32)>, usize) {
     let s = fake.lock().unwrap();
     let (mut frame, mut out) = (-1i64, Vec::new());
     for (c, flags) in &s.commits {
@@ -1406,7 +1461,7 @@ fn plane_changes(fake: &Arc<Mutex<FakeState>>) -> Vec<(i64, u32)> {
             }
         }
     }
-    out
+    (out, usize::try_from(frame + 1).unwrap_or(0))
 }
 
 fn with_subs(t: &mut Test, mode: SubtitleMode) {
@@ -1418,7 +1473,10 @@ fn with_subs(t: &mut Test, mode: SubtitleMode) {
 
 #[test]
 fn forced_only_shows_the_forced_pictures_on_their_frames() {
-    let mut t = Test::new(80, false, |b, _| {
+    let log = up_log();
+    let l = log.clone();
+    let mut t = Test::new(80, false, move |b, _| {
+        b.frames_up = Some(l);
         b.subtitles = vec![pgs(
             "eng",
             vec![
@@ -1442,16 +1500,20 @@ fn forced_only_shows_the_forced_pictures_on_their_frames() {
         "the PGS's forced pictures (no audio language: any)"
     );
     t.ended(Duration::from_secs(20));
+    let up = frames_up(&log);
     assert_eq!(
-        plane_changes(&t.fake),
-        [(0, 0), (10, 200), (20, 0), (50, 400), (60, 0)],
+        plane_changes_by_frame(&t.fake, &up),
+        expected_on(&[(0, 0), (10, 200), (20, 0), (50, 400), (60, 0)], &up),
         "each change in the commit of the frame at the cue's start or end"
     );
 }
 
 #[test]
 fn a_full_track_shows_each_picture_until_the_next() {
-    let mut t = Test::new(60, false, |b, _| {
+    let log = up_log();
+    let l = log.clone();
+    let mut t = Test::new(60, false, move |b, _| {
+        b.frames_up = Some(l);
         b.subtitles = vec![
             pgs("ger", vec![cue(5 * F, Some(50 * F), 100, false)]),
             pgs(
@@ -1473,9 +1535,10 @@ fn a_full_track_shows_each_picture_until_the_next() {
     t.ended(Duration::from_secs(20));
     // a picture event is the screen's whole subtitles: the first doesn't come back when
     // the second ends before it
+    let up = frames_up(&log);
     assert_eq!(
-        plane_changes(&t.fake),
-        [(0, 0), (10, 200), (20, 300), (25, 0)]
+        plane_changes_by_frame(&t.fake, &up),
+        expected_on(&[(0, 0), (10, 200), (20, 300), (25, 0)], &up)
     );
 }
 
@@ -1690,8 +1753,11 @@ fn text_log() -> Arc<Mutex<crate::fake::FakeTextLog>> {
 fn text_subtitles_are_rendered_ahead_and_shown_on_their_frames() {
     let log = text_log();
     let l = log.clone();
+    let up_log = up_log();
+    let u = up_log.clone();
     let mut t = Test::new(100, true, move |b, _| {
         b.text = Some(l);
+        b.frames_up = Some(u);
         b.fonts = vec![tern_core::subtitle::FontFile {
             name: "a.ttf".into(),
             data: vec![0u8, 1, 0, 0].into(),
@@ -1722,17 +1788,21 @@ fn text_subtitles_are_rendered_ahead_and_shown_on_their_frames() {
         "with a renderer, text comes before pictures"
     );
     t.ended(Duration::from_secs(20));
+    let up = frames_up(&up_log);
     assert_eq!(
-        plane_changes(&t.fake),
-        [
-            (0, 0),
-            (10, 50),
-            (20, 80),
-            (30, 30),
-            (40, 0),
-            (60, 120),
-            (70, 0)
-        ],
+        plane_changes_by_frame(&t.fake, &up),
+        expected_on(
+            &[
+                (0, 0),
+                (10, 50),
+                (20, 80),
+                (30, 30),
+                (40, 0),
+                (60, 120),
+                (70, 0)
+            ],
+            &up
+        ),
         "each change in the commit of its frame"
     );
     let l = log.lock().unwrap();
