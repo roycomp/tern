@@ -9,12 +9,11 @@ use std::time::Duration;
 
 use tern_api::browse::EntryKind;
 use tern_api::display::Mode;
-use tern_api::fake::{FakeCore, FakeTv};
+use tern_api::fake::{FakeCore, FakeTv, OPEN_TIME};
 use tern_api::input::{InputEvent, Key, KeyState};
-use tern_core::status::{PlayerControl, PlayerStatus};
+use tern_api::{CoreEvent, Request};
 
 use crate::app::App;
-use crate::fake::{FakePlayer, OPEN_TIME};
 use crate::view::View;
 
 /// What is behind the UI plane in a scene.
@@ -32,41 +31,56 @@ pub struct Scene {
     pub behind: Behind,
 }
 
-/// The model with the fake core and the fake player, wired as the host wires them.
+/// The model's fake core, wired as the host wires the core.
 struct Fakes {
     core: FakeCore,
-    player: FakePlayer,
 }
 
 impl Fakes {
     fn new() -> Fakes {
         Fakes {
             core: FakeCore::new(),
-            player: FakePlayer::new(),
+        }
+    }
+
+    /// Requests carried out, and the core's answers (a setting's change, a session's events)
+    /// given back to the model.
+    fn ask(&mut self, app: &mut App, requests: Vec<Request>, now: Duration) {
+        for r in requests {
+            self.core.send(r);
+        }
+        let answers = self.core.take_ready();
+        self.tell(app, answers, now);
+    }
+
+    /// The core's events to the model, then its look at the time (what it asks then, the
+    /// progress, carried out too).
+    fn tell(&mut self, app: &mut App, events: Vec<CoreEvent>, now: Duration) {
+        for e in events {
+            app.handle_event(e, now);
+        }
+        let asked = app.update(now);
+        for r in asked {
+            self.core.send(r);
+        }
+        for answer in self.core.take_ready() {
+            app.handle_event(answer, now);
         }
     }
 }
 
 /// A key pressed; as the host does, its requests are carried out, and the core's answers
-/// (a setting's change) given back to the model.
+/// given back to the model.
 fn press(app: &mut App, fakes: &mut Fakes, key: Key, now: Duration) {
-    let status = fakes.player.status();
     let event = InputEvent::key(key, KeyState::Pressed).into();
-    let requests = app.handle_event(event, &status, now);
-    for r in requests {
-        fakes.player.request(&r);
-        fakes.core.send(r);
-    }
-    for answer in fakes.core.take_ready() {
-        app.handle_event(answer, &fakes.player.status(), now);
-    }
-    app.update(&fakes.player.status(), now);
+    let requests = app.handle_event(event, now);
+    fakes.ask(app, requests, now);
 }
 
 /// The core answers the folder asked for last (if one was) with these entries.
 fn answer(app: &mut App, fakes: &mut Fakes, entries: &[(&str, EntryKind)], now: Duration) {
     for listed in fakes.core.answer(entries) {
-        app.handle_event(listed, &fakes.player.status(), now);
+        app.handle_event(listed, now);
     }
 }
 
@@ -102,7 +116,7 @@ pub fn sample_tv() -> FakeTv {
 /// Down to the row labelled `label` in the settings' current list (at most 40 rows).
 fn settings_to(app: &mut App, fakes: &mut Fakes, label: &str, now: Duration) {
     for _ in 0..40 {
-        let View::Settings(v) = View::build(app, &fakes.player.status(), now) else {
+        let View::Settings(v) = View::build(app, now) else {
             return;
         };
         if v.rows.iter().any(|r| r.focused && r.label == label) {
@@ -120,7 +134,7 @@ pub fn settings_scenes() -> Vec<Scene> {
     let mut app = App::new(FakeCore::roots(), fakes.core.settings());
     let mut out = Vec::new();
     for connected in fakes.core.connect(sample_tv()) {
-        app.handle_event(connected, &fakes.player.status(), now);
+        app.handle_event(connected, now);
     }
     for _ in 0..3 {
         press(&mut app, &mut fakes, Key::Down, now);
@@ -131,7 +145,7 @@ pub fn settings_scenes() -> Vec<Scene> {
     press(&mut app, &mut fakes, Key::Select, now);
     out.push(Scene {
         name: "settings-language",
-        view: View::build(&app, &fakes.player.status(), now),
+        view: View::build(&app, now),
         behind: Behind::Black,
     });
     press(&mut app, &mut fakes, Key::Back, now);
@@ -143,7 +157,7 @@ pub fn settings_scenes() -> Vec<Scene> {
     settings_to(&mut app, &mut fakes, "DTS", now);
     out.push(Scene {
         name: "settings-audio-auto",
-        view: View::build(&app, &fakes.player.status(), now),
+        view: View::build(&app, now),
         behind: Behind::Black,
     });
     for _ in 0..6 {
@@ -154,7 +168,7 @@ pub fn settings_scenes() -> Vec<Scene> {
     press(&mut app, &mut fakes, Key::Select, now); // DTS on
     out.push(Scene {
         name: "settings-audio-manual",
-        view: View::build(&app, &fakes.player.status(), now),
+        view: View::build(&app, now),
         behind: Behind::Black,
     });
     out
@@ -171,7 +185,7 @@ pub fn scenes() -> Vec<Scene> {
     press(&mut app, &mut fakes, Key::Down, now);
     out.push(Scene {
         name: "files",
-        view: View::build(&app, &fakes.player.status(), now),
+        view: View::build(&app, now),
         behind: Behind::Black,
     });
 
@@ -200,7 +214,7 @@ pub fn scenes() -> Vec<Scene> {
     }
     out.push(Scene {
         name: "folder",
-        view: View::build(&app, &fakes.player.status(), now),
+        view: View::build(&app, now),
         behind: Behind::Black,
     });
 
@@ -216,23 +230,22 @@ pub fn scenes() -> Vec<Scene> {
         now,
     );
     press(&mut app, &mut fakes, Key::Select, now);
-    fakes.player.advance(OPEN_TIME);
-    for started in fakes.core.started() {
-        app.handle_event(started, &fakes.player.status(), now);
-    }
-    fakes.player.advance(Duration::from_secs(3723));
-    let mut status: PlayerStatus = fakes.player.status();
-    status.counters.dropped = 3;
-    status.counters.dropped_in_jumps = 2;
-    status.counters.repeated = 1;
-    status.av_offset_micros = -1800;
-    fakes.player.set_status(status);
+    let started = fakes.core.advance(OPEN_TIME);
+    fakes.tell(&mut app, started, now);
     let later = now + Duration::from_secs(3723);
+    let played = fakes.core.advance(Duration::from_secs(3723));
+    fakes.tell(&mut app, played, later);
+    fakes.core.set_counters(|c| {
+        c.dropped = 3;
+        c.dropped_in_jumps = 2;
+        c.repeated = 1;
+    });
+    fakes.core.set_av_offset(-1800);
     press(&mut app, &mut fakes, Key::Select, later); // pause, the overlay opens
     out.extend(settings_scenes());
     out.push(Scene {
         name: "playback",
-        view: View::build(&app, &fakes.player.status(), later),
+        view: View::build(&app, later),
         behind: Behind::Video,
     });
     out

@@ -452,17 +452,20 @@ pub trait PlayerControl {
     /// The settings for the files opened from now on (a file playing keeps its own). Given
     /// before an `open`, they apply to that file.
     fn configure(&mut self, _settings: &Settings) {}
+    // The track commands: a player that takes one answers it with one
+    // `PlayerEvent::TrackDone`, in order, so none has a default (a wrapper that let one fall
+    // would leave its answer missing).
     /// The subtitle key: off, forced only, then each subtitle stream in turn
     /// (`tern_core::subtitle::cycle`).
-    fn cycle_subtitles(&mut self) {}
+    fn cycle_subtitles(&mut self);
     /// The audio key: the next audio stream that can play.
-    fn cycle_audio(&mut self) {}
+    fn cycle_audio(&mut self);
     /// Plays the audio stream of this index, for this file.
-    fn select_audio(&mut self, _index: usize) {}
+    fn select_audio(&mut self, index: usize);
     /// Shows the subtitle stream of this index, all of it, for this file.
-    fn select_subtitles(&mut self, _index: usize) {}
+    fn select_subtitles(&mut self, index: usize);
     /// Subtitles by a mode, chosen as when the file opened, for this file.
-    fn set_subtitle_mode(&mut self, _mode: crate::subtitle::SubtitleMode) {}
+    fn set_subtitle_mode(&mut self, mode: crate::subtitle::SubtitleMode);
     /// Whether the command just given (any of the above) was dropped, not taken, and why;
     /// once (the next command's answer replaces it).
     fn dropped(&mut self) -> Option<Dropped> {

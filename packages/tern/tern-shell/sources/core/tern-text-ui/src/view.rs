@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! What a frame shows, as plain data: built from the model and the player's status, compared
+//! What a frame shows, as plain data: built from the model (and what the core told it of the
+//! session's file), compared
 //! with the last frame's, and drawn only when it differs. Times are shown to the second, so a
 //! playing overlay is redrawn once a second and a still screen not at all.
 
 use std::time::Duration;
 
 use tern_api::browse::EntryKind;
-use tern_core::chapters;
-use tern_core::status::{PlayerState, PlayerStatus};
+use tern_api::playback::status::{Counters, Monotonic, PlayState, Progress};
 
 use crate::app::{App, BUTTONS, Button, Loading, ROWS_VISIBLE, SETTINGS_LABEL, Screen};
 use crate::format;
@@ -93,14 +93,11 @@ impl View {
         matches!(self, View::Playback(None))
     }
 
-    pub fn build(app: &App, status: &PlayerStatus, now: Duration) -> View {
+    pub fn build(app: &App, now: Duration) -> View {
         match app.screen() {
             Screen::Files => View::Files(files_view(app)),
             Screen::Settings => View::Settings(settings_view(app)),
-            Screen::Playback => View::Playback(
-                app.overlay_visible(status, now)
-                    .then(|| overlay(app, app.shown_status().unwrap_or(status))),
-            ),
+            Screen::Playback => View::Playback(app.overlay_visible(now).then(|| overlay(app))),
         }
     }
 }
@@ -245,16 +242,24 @@ fn file_type(name: &str) -> String {
         .unwrap_or_default()
 }
 
-fn overlay(app: &App, status: &PlayerStatus) -> Overlay {
-    let title = if status.name.is_empty() {
-        app.playing_name()
-    } else {
-        status.name.clone()
+fn overlay(app: &App) -> Overlay {
+    let f = &app.facts;
+    // until the core's first answer, the file is opening: nothing counted yet
+    let opening = Progress {
+        state: PlayState::Opening,
+        position: Duration::ZERO,
+        at: Monotonic::default(),
+        advancing: false,
+        chapter: None,
+        counters: Counters::default(),
+        av_offset_micros: 0,
     };
-    let d = status.duration;
+    let p = app.shown_progress().unwrap_or(&opening);
+    let media = f.media.as_deref();
+    let d = media.and_then(|m| m.duration).unwrap_or(Duration::ZERO);
     let progress = (!d.is_zero()).then(|| {
-        let p = status.position.as_secs_f64() / d.as_secs_f64();
-        (p.clamp(0.0, 1.0) * 1000.0).round() as u16
+        let at = p.position.as_secs_f64() / d.as_secs_f64();
+        (at.clamp(0.0, 1.0) * 1000.0).round() as u16
     });
     let focused = app.overlay_button();
     let buttons = BUTTONS
@@ -263,7 +268,7 @@ fn overlay(app: &App, status: &PlayerStatus) -> Overlay {
             let label = match b {
                 Button::Back60 => "−60 s".to_string(),
                 Button::Back10 => "−10 s".to_string(),
-                Button::PlayPause if status.state == PlayerState::Playing => "Pause".to_string(),
+                Button::PlayPause if p.state == PlayState::Playing => "Pause".to_string(),
                 Button::PlayPause => "Play".to_string(),
                 Button::Forward10 => "+10 s".to_string(),
                 Button::Forward60 => "+60 s".to_string(),
@@ -272,11 +277,27 @@ fn overlay(app: &App, status: &PlayerStatus) -> Overlay {
             (label, b == focused)
         })
         .collect();
+    let mut details = vec![
+        (
+            "Video".to_string(),
+            format::video(media, f.decoding.as_ref()),
+        ),
+        ("Display".to_string(), format::display(f.output.as_deref())),
+        ("Audio".to_string(), format::audio(media, f.audio.as_ref())),
+    ];
+    // only for a file with subtitle tracks
+    if let Some(s) = format::subtitles(media, f.subtitles.as_ref()) {
+        details.push(("Subtitles".to_string(), s));
+    }
+    details.push((
+        "Frames".to_string(),
+        format::counters(&p.counters, p.av_offset_micros),
+    ));
     Overlay {
-        title,
-        state: format::state(&status.state),
-        chapter: chapters::label(&status.chapters, status.position),
-        position: format::time(status.position),
+        title: app.playing_name(),
+        state: format::state(p.state).to_string(),
+        chapter: format::chapter(media, Some(p)),
+        position: format::time(p.position),
         duration: if d.is_zero() {
             "–:––".to_string()
         } else {
@@ -284,47 +305,28 @@ fn overlay(app: &App, status: &PlayerStatus) -> Overlay {
         },
         progress,
         buttons,
-        details: {
-            let mut d = vec![
-                ("Video".to_string(), format::video(status.video.as_ref())),
-                (
-                    "Display".to_string(),
-                    format::display(status.display.as_ref()),
-                ),
-                ("Audio".to_string(), format::audio(status.audio.as_ref())),
-            ];
-            // only for a file with subtitle streams (the player leaves it empty otherwise)
-            if !status.subtitles.is_empty() {
-                d.push(("Subtitles".to_string(), status.subtitles.clone()));
-            }
-            d.push((
-                "Frames".to_string(),
-                format::counters(&status.counters, status.av_offset_micros),
-            ));
-            d
-        },
+        details,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::{FakePlayer, OPEN_TIME};
+    use crate::app::STATUS_SETTLE;
     use std::path::{Path, PathBuf};
     use tern_api::browse::{BrowseRequest, ListError, ListErrorKind, Place};
-    use tern_api::fake::{FakeCore, listed_dir};
+    use tern_api::fake::{FakeCore, OPEN_TIME, listed_dir};
     use tern_api::input::{InputEvent, Key, KeyState};
     use tern_api::{CoreEvent, Request};
-    use tern_core::status::PlayerControl;
 
     const DIR: EntryKind = EntryKind::Folder;
     const VIDEO: EntryKind = EntryKind::Video;
 
-    /// The model, the fake core and the fake player, wired as the host wires them.
+    /// The model and the fake core, wired as the host wires them: what the model asks is
+    /// carried out, and the core's answers go back to it.
     struct Rig {
         app: App,
         core: FakeCore,
-        player: FakePlayer,
     }
 
     impl Rig {
@@ -333,22 +335,32 @@ mod tests {
             Rig {
                 app: App::new(FakeCore::roots(), core.settings()),
                 core,
-                player: FakePlayer::new(),
             }
+        }
+
+        /// Requests to the core; what it answers at once to the model, which asks nothing for
+        /// an answer.
+        fn ask(&mut self, requests: &[Request], now: Duration) {
+            for r in requests {
+                self.core.send(r.clone());
+            }
+            for answer in self.core.take_ready() {
+                let asked = self.app.handle_event(answer, now);
+                assert!(asked.is_empty(), "an answer asks nothing: {asked:?}");
+            }
+        }
+
+        /// The model's look at the time, and what it asks then (the progress).
+        fn update(&mut self, now: Duration) {
+            let asked = self.app.update(now);
+            self.ask(&asked, now);
         }
 
         fn press(&mut self, key: Key, now: Duration) -> Vec<Request> {
             let event = InputEvent::key(key, KeyState::Pressed).into();
-            let requests = self.app.handle_event(event, &self.player.status(), now);
-            for r in &requests {
-                self.player.request(r);
-                self.core.send(r.clone());
-            }
-            // the core's answers (a setting's change) go back to the model
-            for answer in self.core.take_ready() {
-                self.app.handle_event(answer, &self.player.status(), now);
-            }
-            self.app.update(&self.player.status(), now);
+            let requests = self.app.handle_event(event, now);
+            self.ask(&requests, now);
+            self.update(now);
             requests
         }
 
@@ -372,20 +384,22 @@ mod tests {
                 .expect("a listing was asked for")
                 .to_path_buf();
             for event in events {
-                self.app.handle_event(event, &self.player.status(), now);
+                self.app.handle_event(event, now);
             }
             dir
         }
 
         fn view(&self, now: Duration) -> View {
-            View::build(&self.app, &self.player.status(), now)
+            View::build(&self.app, now)
         }
 
-        /// The player opened the file: the core says so.
-        fn started(&mut self, now: Duration) {
-            for e in self.core.started() {
-                self.app.handle_event(e, &self.player.status(), now);
+        /// Time passes, `now` at its end: the player moves on, and the core says what it did.
+        fn wait(&mut self, dt: Duration, now: Duration) {
+            for e in self.core.advance(dt) {
+                let asked = self.app.handle_event(e, now);
+                assert!(asked.is_empty(), "an event asks nothing: {asked:?}");
             }
+            self.update(now);
         }
     }
 
@@ -517,10 +531,8 @@ mod tests {
         rig.press(Key::Select, now);
         rig.answer(&[("Film 2160p.mkv", VIDEO)], now);
         rig.press(Key::Select, now);
-        rig.player.advance(OPEN_TIME);
         now += OPEN_TIME;
-        rig.started(now);
-        rig.app.update(&rig.player.status(), now);
+        rig.wait(OPEN_TIME, now);
         let View::Playback(Some(o)) = rig.view(now) else {
             panic!("the overlay shows")
         };
@@ -546,28 +558,30 @@ mod tests {
             o.details[2].1
         );
         assert_eq!(o.chapter.as_deref(), Some("Chapter 1/13"));
-        // the counters run with every frame, but the frame is the same until a second has
-        // passed, or a key was pressed
+        // one more look a little over the player's grain after the start (its position
+        // surely taken), then the counters run with every frame, but the frame is the same
+        // until a second has passed, or a key was pressed
+        let started = rig.view(now);
+        now += STATUS_SETTLE;
+        rig.wait(STATUS_SETTLE, now);
         let first = rig.view(now);
+        assert_ne!(first, started, "the counters moved");
         for _ in 0..3 {
-            rig.player.advance(Duration::from_millis(250));
             now += Duration::from_millis(250);
-            rig.app.update(&rig.player.status(), now);
+            rig.wait(Duration::from_millis(250), now);
             assert_eq!(rig.view(now), first);
         }
-        rig.player.advance(Duration::from_millis(250));
         now += Duration::from_millis(250);
-        rig.app.update(&rig.player.status(), now);
+        rig.wait(Duration::from_millis(250), now);
         let second = rig.view(now);
         assert_ne!(second, first);
-        rig.player.advance(Duration::from_millis(100));
         now += Duration::from_millis(100);
+        rig.wait(Duration::from_millis(100), now);
         rig.press(Key::Right, now); // the focus moves: a new frame at once
         assert_ne!(rig.view(now), second);
         // hidden after 5 s: an empty plane
-        rig.player.advance(Duration::from_secs(5));
         now += Duration::from_secs(5);
-        rig.app.update(&rig.player.status(), now);
+        rig.wait(Duration::from_secs(5), now);
         assert_eq!(rig.view(now), View::Playback(None));
         // Up: the next chapter, which the overlay says at once
         rig.press(Key::Up, now);

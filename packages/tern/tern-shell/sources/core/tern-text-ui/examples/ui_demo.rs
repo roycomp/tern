@@ -2,14 +2,15 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The UI loop without a display: the real input (keyboards through evdev and CEC, as far as
-//! this machine has them and lets this user open them), the fake player, and frames drawn
+//! this machine has them and lets this user open them), the API's fake player, and frames drawn
 //! into two memory buffers in turn, as the UI plane's would be. Logs every event, request and
 //! frame to stderr; keys can also be typed on stdin (a word per line) or scripted.
 //!
 //! It stands in for the core's runtime (tern-host), which a UI can't reach: it turns the
 //! input's events and its own listings into the API's (`tern_api`), as the host does, and
-//! carries out the model's requests on the fake player, its own listing and the API's fake
-//! settings (the box's, nothing detected; changes last until it stops).
+//! carries out the model's requests on the API's fake sessions (a player model with its own
+//! clock), its own listing and the API's fake settings (the box's, nothing detected; changes
+//! last until it stops).
 //!
 //! ```text
 //! tools/tern/cargo.sh run -p tern-text-ui --example ui_demo -- [options]
@@ -36,18 +37,17 @@ use tern_api::browse::{
 };
 use tern_api::fake::{FakeCore, FakeSessions, FakeSettings};
 use tern_api::input::{InputEvent, Key, KeyState};
-use tern_api::playback::{Failure, FailureKind, PlaybackEvent};
+use tern_api::playback::status::PlayState;
 use tern_api::tv::TvEvent;
 use tern_api::{CoreEvent, Request};
 use tern_core::browse;
 use tern_core::event::Event;
 use tern_core::key::Key as InputKey;
 use tern_core::key::KeyState as InputKeyState;
-use tern_core::status::{PlayerControl, PlayerState};
+use tern_core::status::PlayerState;
 use tern_input::{CecConfig, Input, InputConfig, monotonic_now, wait_readable};
 use tern_text_ui::app::App;
 use tern_text_ui::draw::{Renderer, Shadow};
-use tern_text_ui::fake::FakePlayer;
 use tern_text_ui::snapshot::{Frame, video_backdrop, write_png};
 use tern_text_ui::transfer::Transfer;
 use tern_text_ui::view::View;
@@ -318,64 +318,66 @@ fn api_key(k: InputKey) -> Option<Key> {
     })
 }
 
-/// The demo's stand-ins for the core: the fake player, the fake settings and the fake
-/// sessions.
+/// The demo's stand-ins for the core: the fake settings and the fake sessions (the player).
 struct Core {
-    player: FakePlayer,
     settings: FakeSettings,
     sessions: FakeSessions,
 }
 
-/// An event to the model, and what it asks carried out as the host would: the player's to
-/// the fake player and the sessions, folders listed here, a setting's change to the fake
-/// settings, each answer back to the model, in order.
-fn deliver(app: &mut App, core: &mut Core, event: CoreEvent, now: Duration) {
-    let mut events = std::collections::VecDeque::from([event]);
-    while let Some(event) = events.pop_front() {
-        let requests = app.handle_event(event, &core.player.status(), now);
-        if !requests.is_empty() {
-            eprintln!("ui_demo: requests: {requests:?}");
-        }
-        for r in requests {
-            match &r {
-                Request::Browse(BrowseRequest::List { id, dir }) => {
-                    events.push_back(list(*id, dir))
-                }
-                Request::Playback(p) => {
-                    core.player.request(&r);
-                    events.extend(core.sessions.request(p).into_iter().map(CoreEvent::from));
-                }
-                Request::Settings(s) => events.push_back(core.settings.request(s).into()),
-            }
+impl Core {
+    /// Where the session stands, as the CEC deck status wants it (the input's word for it).
+    fn deck(&self) -> PlayerState {
+        match self.sessions.progress().map(|p| p.state) {
+            None => PlayerState::Idle,
+            Some(PlayState::Opening) => PlayerState::Opening,
+            Some(PlayState::Playing) => PlayerState::Playing,
+            Some(PlayState::Paused) => PlayerState::Paused,
         }
     }
 }
 
-/// What the core says when the fake player moved from `before` (the file opened, ended or
-/// failed), and the core's policy at the TV's standby (a playing file pauses).
-fn player_news(core: &mut Core, before: &PlayerState, event: Option<&Event>) -> Vec<CoreEvent> {
-    let now = core.player.status().state;
-    let mut said: Vec<PlaybackEvent> = match (before, &now) {
-        (PlayerState::Opening, PlayerState::Playing | PlayerState::Paused) => {
-            core.sessions.started()
-        }
-        (PlayerState::Opening, PlayerState::Failed(_)) => core.sessions.failed(Failure {
-            kind: FailureKind::VideoUnsupported,
-            errno: None,
-        }),
-        (PlayerState::Playing | PlayerState::Paused, PlayerState::Ended) => {
-            core.sessions.finished()
-        }
-        _ => Vec::new(),
-    };
-    if let Some(Event::TvStandby) = event {
-        let paused = core.sessions.tv_standby();
-        if !paused.is_empty() {
-            core.player.pause();
-        }
-        said.extend(paused);
+/// An event to the model, and what it asks carried out as the host would: the player's to
+/// the fake sessions, folders listed here, a setting's change to the fake settings, each
+/// answer back to the model, in order.
+fn deliver(app: &mut App, core: &mut Core, event: CoreEvent, now: Duration) {
+    let mut events = std::collections::VecDeque::from([event]);
+    while let Some(event) = events.pop_front() {
+        let requests = app.handle_event(event, now);
+        ask(core, requests, &mut events);
     }
-    said.into_iter().map(CoreEvent::from).collect()
+}
+
+/// Requests carried out; the answers queued for the model.
+fn ask(
+    core: &mut Core,
+    requests: Vec<Request>,
+    events: &mut std::collections::VecDeque<CoreEvent>,
+) {
+    if !requests.is_empty() {
+        eprintln!("ui_demo: requests: {requests:?}");
+    }
+    for r in requests {
+        match &r {
+            Request::Browse(BrowseRequest::List { id, dir }) => events.push_back(list(*id, dir)),
+            Request::Playback(p) => {
+                events.extend(core.sessions.request(p).into_iter().map(CoreEvent::from))
+            }
+            Request::Settings(s) => events.push_back(core.settings.request(s).into()),
+        }
+    }
+}
+
+/// The core's policy at the TV's standby: a playing file pauses.
+fn policy(core: &mut Core, event: &Event) -> Vec<CoreEvent> {
+    match event {
+        Event::TvStandby => core
+            .sessions
+            .tv_standby()
+            .into_iter()
+            .map(CoreEvent::from)
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn run(o: Options) -> Result<(), String> {
@@ -388,7 +390,6 @@ fn run(o: Options) -> Result<(), String> {
         None => FakeCore::roots(),
     };
     let mut core = Core {
-        player: FakePlayer::new(),
         settings: FakeSettings::new(),
         sessions: FakeSessions::new(),
     };
@@ -435,11 +436,10 @@ fn run(o: Options) -> Result<(), String> {
 
     while !quit {
         let now = monotonic_now();
-        let before = core.player.status().state;
-        core.player.advance(now.saturating_sub(last_tick));
+        let news = core.sessions.advance(now.saturating_sub(last_tick));
         last_tick = now;
-        for news in player_news(&mut core, &before, None) {
-            deliver(&mut app, &mut core, news, now);
+        for news in news {
+            deliver(&mut app, &mut core, news.into(), now);
         }
         let mut events: Vec<Event> = Vec::new();
         while let Some(event) = input.next_event() {
@@ -466,16 +466,19 @@ fn run(o: Options) -> Result<(), String> {
             if let Some(e) = core_event(&event) {
                 deliver(&mut app, &mut core, e, now);
             }
-            let before = core.player.status().state;
-            for news in player_news(&mut core, &before, Some(&event)) {
+            for news in policy(&mut core, &event) {
                 deliver(&mut app, &mut core, news, now);
             }
         }
-        let status = core.player.status();
-        app.update(&status, now);
-        input.set_player_state(&status.state);
+        let mut answers = std::collections::VecDeque::new();
+        let asked = app.update(now);
+        ask(&mut core, asked, &mut answers);
+        for answer in answers {
+            deliver(&mut app, &mut core, answer, now);
+        }
+        input.set_player_state(&core.deck());
 
-        let view = View::build(&app, &status, now);
+        let view = View::build(&app, now);
         if renderer.needs_frame(&view, transfer, o.width, o.height) {
             // never the buffer being shown
             let back = front.map_or(0, |f| 1 - f);
@@ -502,7 +505,7 @@ fn run(o: Options) -> Result<(), String> {
         }
 
         // sleep until something is due or input arrives
-        let mut deadline = app.next_deadline(&status, now);
+        let mut deadline = app.next_deadline(now);
         let mut consider =
             |t: Duration| deadline = Some(deadline.map_or(t, |d: Duration| d.min(t)));
         if next_script != Duration::MAX {
@@ -512,8 +515,8 @@ fn run(o: Options) -> Result<(), String> {
             consider(end);
         }
         if matches!(
-            status.state,
-            tern_core::status::PlayerState::Opening | tern_core::status::PlayerState::Playing
+            core.sessions.progress().map(|p| p.state),
+            Some(PlayState::Opening | PlayState::Playing)
         ) {
             // the fake player's clock: a real one tells by an event
             consider(now + Duration::from_millis(250));
@@ -561,8 +564,7 @@ fn run(o: Options) -> Result<(), String> {
                         if let Some(e) = core_event(&event) {
                             deliver(&mut app, &mut core, e, now);
                         }
-                        let before = core.player.status().state;
-                        for news in player_news(&mut core, &before, Some(&event)) {
+                        for news in policy(&mut core, &event) {
                             deliver(&mut app, &mut core, news, now);
                         }
                     }
@@ -575,9 +577,8 @@ fn run(o: Options) -> Result<(), String> {
     }
 
     eprintln!(
-        "ui_demo: {frames} frames drawn in {:.1} s; player calls: {:?}",
+        "ui_demo: {frames} frames drawn in {:.1} s",
         started.elapsed().as_secs_f64(),
-        core.player.calls
     );
     if let (Some(path), Some(f)) = (&o.png, front) {
         let frame = Frame {

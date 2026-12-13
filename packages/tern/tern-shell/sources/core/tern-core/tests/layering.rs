@@ -89,14 +89,13 @@ impl Kind {
 /// Today's dependencies that break the rules: (crate, the Tern crate it depends on, kind), each
 /// deleted by the step named above it (ADR-0011, "Order of work"). Only ever delete lines.
 const EXCEPTIONS: &[(&str, &str, Kind)] = &[
-    // the text UI speaks tern-api for keys, the TV's events, listings and the player's
-    // requests since step 5, for the settings since step 6 and for the playback sessions and
-    // their events since step 7, but still reads tern-core for the player's status and its
-    // fake player (`status`, `chapters`, and `settings::Settings`, which the fake player's
-    // `PlayerControl::configure` takes: step 9), and its demo
-    // stands in for the host (`event`, `key`, `browse`); step 10, the tightening, puts it on
-    // tern-api alone
-    (TEXT_UI, "tern-core", Kind::Normal),
+    // dev-only (an exception covers its kind alone, so tern-core back in the text UI's
+    // [dependencies] fails): the text UI speaks tern-api alone since step 9 (the status and
+    // the tracks as data); its demo, examples/ui_demo.rs, still stands in for the host with
+    // the real input, whose types are tern-core's (`event`, `key`, `status::PlayerState` for
+    // the deck), and lists folders as the core does (`browse`); goes with the demo's
+    // tern-input line (step 10)
+    (TEXT_UI, "tern-core", Kind::Dev),
     // examples/ui_demo.rs drives the text UI with the real keyboards and remote; goes when the
     // demo runs on tern-api's fake core (step 10)
     (TEXT_UI, "tern-input", Kind::Dev),
@@ -748,6 +747,47 @@ fn every_kind_of_crossing_is_caught() {
     problems.sort();
     expected.sort();
     assert_eq!(problems, expected);
+}
+
+/// An exception covers its kind of dependency only: the text UI's dev-only exception on
+/// tern-core doesn't let a normal dependency on it back (step 9 narrowed it from one).
+#[test]
+fn an_exception_covers_its_kind_only() {
+    let root = "[workspace]\nmembers = [\"core/*\", \"ui/*\", \"tern-shell\"]";
+    let krate = |dir: &str, name: &str, deps: &str| {
+        (
+            dir.to_string(),
+            format!("[package]\nname = \"{name}\"\n{deps}\n"),
+        )
+    };
+    let ui = |deps: &str| {
+        [
+            krate("core/tern-core", "tern-core", ""),
+            krate("core/tern-api", API, ""),
+            krate("core/tern-text-ui", TEXT_UI, deps),
+            krate(BINARY, BINARY, ""),
+        ]
+    };
+    let exceptions = [(TEXT_UI, "tern-core", Kind::Dev)];
+    let dev = ui("[dependencies]\ntern-api = { path = \"../tern-api\" }\n\
+                  [dev-dependencies]\ntern-core = { path = \"../tern-core\" }");
+    assert_eq!(check(root, &dev, &exceptions), Vec::<String>::new());
+    let normal = ui("[dependencies]\ntern-api = { path = \"../tern-api\" }\n\
+                     tern-core = { path = \"../tern-core\" }");
+    let mut problems = check(root, &normal, &exceptions);
+    problems.sort();
+    assert_eq!(
+        problems,
+        [
+            format!(
+                "core/tern-text-ui: `{TEXT_UI}` has `tern-core` in [dependencies]: a UI depends \
+                 on no Tern crate but tern-api"
+            ),
+            "exception no longer needed, delete its line from EXCEPTIONS: `tern-text-ui` -> \
+             `tern-core` in [dev-dependencies]"
+                .to_string(),
+        ]
+    );
 }
 
 #[test]

@@ -56,7 +56,14 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   chapter's start; the current one's, or the previous one's in the first 5 s of a chapter; ±60 s
   in a file with fewer than two chapters), `stop`, `status()`. No call blocks the caller.
   `cycle_subtitles` (off, forced only, each subtitle stream) and `cycle_audio` (the next
-  playable audio stream) answer the subtitle and audio keys; a switch holds for that file only.
+  playable audio stream) answer the subtitle and audio keys; `select_audio(index)`,
+  `select_subtitles(index)` (a stream by its index) and `set_subtitle_mode(mode)` (chosen as
+  when the file opened) are the API's track requests; a switch holds for that file only. Each
+  of these five track commands the player takes is answered, in order, by one
+  `TrackDone(Ok(TrackKind::Audio | Subtitles))` or `TrackDone(Err(NoSuchTrack | NotPlayable))`
+  (no file: `NoSuchTrack`); none has a default in the trait, so a wrapper can't let one fall.
+  `Changed` says the status's typed facts changed without a command (the software decoder
+  taking over, a subtitle track that couldn't be shown).
   Events come over the `mpsc` channel given at start (not a pollable fd: the normal mode
   forwards them into its wake-up pipe on a small thread), in the order the player does things:
   `Opening` for every `open` it takes, once its status names the file and before any other
@@ -74,7 +81,21 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   the caller reports it (the player writes no line of its own, so a retry doesn't fill the
   journal). The `Display` is shared (`Arc`): the player drives the commits while a file plays
   (`set_driven`); UI changes ride on its next commit.
-- **`tern_core::status::PlayerStatus`**: state (idle, opening, playing, paused, ended, failed),
+- **`tern_core::status::PlayerStatus`** (the typed facts of step 9 first: `video.decoding`
+  (`Decoding::Hardware`, or `Software { decoder, threads, threading, conversion,
+  deinterlacing }`), `video.dolby_vision`, `video.colour` and `video.assumed_colour`
+  (`tern_core::colour::ColourTags`), `output: OutputInfo` (the mode on screen and the
+  one asked for, `ModeMatch` and whether the rate is adjusted, the dynamic set and asked,
+  `max bpc`, colourspace, the static metadata, `SdrReason` when HDR content plays as SDR),
+  `audio.track`, `audio.delivery` (`Passthrough(WireFormat)` or `Decoded { rate, channels,
+  downmix: Option<pcm::Downmix> }`), `audio.failed`, `audio.by_request`, `audio_list`
+  (`AudioTrackInfo { stream, playable: audio::Playable }`, whether and how each track plays
+  here, by `tern_core::audio::tracks`), `subtitle_list` (both shared, `Arc<[_]>`, as
+  `chapters`), `subtitle: SubtitleInfo { selection, failed: Option<SubtitleFailure>,
+  by_request }`, `position_at` (when the presenter took `position`, on `CLOCK_MONOTONIC`) and
+  `advancing` (whether the playback clock ran then); the core's runtime turns them into the
+  API's, below. The strings below stay for the player's own journal and `--play`'s status
+  line; no UI reads them): state (idle, opening, playing, paused, ended, failed),
   the file's name and `opened` (the count of opens, so the UI tells this file's "failed" from
   the last one's in the same words), position and duration; the video (codec, size, frame rate,
   bit depth, SDR, HDR10 or HLG, hardware or software and the decoder's label for the overlay,
@@ -487,19 +508,22 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   command). During playback yellow also steps the subtitles and green the audio tracks
   (`tern_text_ui::App`), for TVs that don't pass Sub Picture over CEC; the overlay opens to show
   the Subtitles row.
-- `tern-text-ui`: the barebones UI, drawn by the CPU, on `tern-api` (and `tern-core` until
-  ADR-0011's step 10). Model (`App`: the pages Files, Playback and Settings, focus; the API's
-  events in, its requests out, `App::handle_event`; the settings as the core's last snapshot,
-  changed by requests only), view (`View`: a frame's content, compared to redraw
-  only on change; the overlay samples the status once a second), drawing (`Canvas` over an
-  ARGB8888 premultiplied buffer of any size and stride; grey only, mapped by `Transfer` so
-  white sits at 203 cd/m² on PQ and 75 % on HLG; a public-domain 8×18 bitmap font at ×2 for
-  1080p, ×4 for 2160p). The places, listings and their failures come from the core
-  (`tern_core::browse`, listed by `tern-host`'s lister, as the API's `Root`, `Listing` and
-  `ListError`); `media` words them (the places' names, "Not set up", "Not available …").
-  Tested without a display: navigation as a state machine, formatting, every page at 1080p
-  and 2160p against small reference images (`examples/render_screens.rs` writes them as PNG
-  to `.work/tern-ui/`). The third page, Settings (`tern_text_ui::settings`), is below.
+- `tern-text-ui`: the barebones UI, drawn by the CPU, on `tern-api` alone since step 9 (its
+  demo, `examples/ui_demo.rs`, still takes `tern-core` and `tern-input` as dev-dependencies,
+  until step 10; the layering test's exceptions for them are dev-only, so either coming back as
+  a normal dependency fails). Model (`App`: the pages Files, Playback and Settings, focus; the
+  API's events in, its requests out, `App::handle_event`; the settings as the core's last
+  snapshot, changed by requests only; a session's facts as told), view (`View`: a frame's
+  content, compared to redraw only on change; the overlay shows the progress asked for once a
+  second, every row worded by `format` from the API's data), drawing (`Canvas` over an ARGB8888
+  premultiplied buffer of any size and stride; grey only, mapped by `Transfer` so white sits at
+  203 cd/m² on PQ and 75 % on HLG; a public-domain 8×18 bitmap font at ×2 for 1080p, ×4 for
+  2160p). The places, listings and their failures come from the core (`tern_core::browse`,
+  listed by `tern-host`'s lister, as the API's `Root`, `Listing` and `ListError`); `media` words
+  them (the places' names, "Not set up", "Not available …"). Tested without a display:
+  navigation as a state machine, formatting, every page at 1080p and 2160p against small
+  reference images (`examples/render_screens.rs` writes them as PNG to `.work/tern-ui/`). The
+  third page, Settings (`tern_text_ui::settings`), is below.
 - `tern-host`, the core's runtime, run by the binary (`tern-shell` with no argument:
   `tern_host::normal`): `shell` (the main loop), `api` (the core's types turned into the
   API's and back, matched without a wildcard so a new key, kind or failure in the core stops
@@ -569,7 +593,8 @@ UI needs is made first, as its own commit. Its rules:
   | `Play`, `Pause` | this one (opening or started) | `Resumed` / `Paused` once the player does it (each time asked; asked while opening: after `Started`) |
   | `SeekBy`, `Chapter` | this one | `Seeking`, then `Seeked` (or the end, `Failed`, if the seek fails the file) |
   | `Stop` | this one | `Ended { Stopped }` once the player has taken it: at once, or, with its queue full, when the core's retry gets it in (never refused `Busy`, never lost); an `Open` that comes first ends it `Stopped`, not `Replaced`; nothing more about it |
-  | `CycleSubtitles`, `CycleAudio` | this one | nothing yet (the choice shows in the status: step 9) |
+  | `CycleSubtitles`, `CycleAudio`, `SelectAudio { track }`, `SelectSubtitles { track }`, `SetSubtitles { mode }` | this one | once the player has done it, `Audio` or `Subtitles` with the state it left (`chosen_by: Request`; told even when nothing changed), or `Refused { NoSuchTrack }` (no such track in this file, or another kind's id) or `Refused { NotPlayable }` (the track can't play or show here); the stand-in: `Refused { NoPlayer }` |
+  | `Progress` | this one | `Progress { progress }` at once, from the player's status (not journaled) |
   | any but `Open` | not this one (ended, replaced, never opened) | `Refused { NotCurrent }` |
   | any but `Stop` | the player's queue full | `Refused { Busy }`, and nothing done |
   | any | the player gone | `Refused { NoPlayer }`, then the current session's `Ended { Failed(NoPlayer) }`; the stand-in fails every file after |
@@ -603,27 +628,83 @@ UI needs is made first, as its own commit. Its rules:
   The text UI holds only the id it minted and what the events said (opening, started,
   paused); a refused `Open` takes it back to the list ("Could not play <name>: the player
   is busy; try again").
-- No transport yet: until the UI has a thread of its own (step 8), the host calls
-  `App::handle_event(CoreEvent, &PlayerStatus, now)` and carries out the `Request`s it
-  returns; a UI starts with the settings' snapshot (`App::new(roots, snapshot)`; the start
-  snapshot is step 8's). `fake::FakeCore` stands in for the core in a UI's tests (requests
-  kept, listings answered, failed or timed out by the core's contract, capped; the box's
-  places; settings requests answered at once by `FakeSettings`, which follows the core's
-  rules and a test TV, `FakeTv`, and which `tern-host`'s tests hold to the core: the same
-  requests give the same snapshots and answers; playback requests answered by
-  `FakeSessions`, by the session rules above, the test playing the player (`started`,
-  `finished`, `failed`, `fallback`) and the TV (`tv_standby`, `mode_gone`), which
-  `tern-host`'s tests hold to the core with the real player on its fake backend). It is compiled
-  always, not behind a feature (the text UI's reference screens use it outside its tests): the
-  tightening step (10) gates it.
+- The status and the tracks are data (step 9, `tern_api::playback::status` and `tracks`): a
+  UI can draw every part of a player screen and its track menus from them, wording
+  everything itself. What changes rarely is told on change, as session events (the host's
+  `Shell::facts` compares the player's status with what it told, after each player event and
+  each pass of the loop); what moves all the time is asked for:
 
-| Area | Now (step 7) | Added later |
+  | Part | How | When |
+  |---|---|---|
+  | `Media { duration, video, chapters, audio, subtitles }`: the video stream (codec, size, bit depth, frame rate as a `Rational`, `Dynamic` SDR/HDR10/HLG, Dolby Vision profile, `VideoColour { tagged, assumed }`: the colour tags as the file gives them, `ColourTags { primaries, transfer, matrix, range }` by H.273's code points with `Unspecified` apart and `Other(code)` for the rest, and what the core assumes where the tags don't say, `tern_core::colour::ColourTags::assumed`: BT.2020 for HDR and above-8-bit UHD, BT.709 for HD, BT.601 for SD, limited range, the rule the software path gives the plane, whose matrix is the assumed one for any matrix tag but BT.709, BT.601 and BT.2020), the chapters (start, title as the file has it), the audio tracks (`AudioTrack`: `TrackId`, codec, `Bitstream` with Atmos and DTS-HD MA/HRA, channels, `Layout`, rate (none when the file doesn't say), the language tag as the file gives it and beside it its ISO 639-2/T code as the core's settings match it (`language_code`, `tern_core::language::canonical`; none when the tag names no language), title, `TrackFlags` default/forced/hearing or visually impaired/commentary/descriptions (commentary and descriptions by the core's own rule, `AudioStream::is_commentary`/`is_descriptions`, the one its choice passes such tracks over by), `Playable` `Passthrough { format, not_whole }` / `Decoded { not_passed }` / `No { not_passed, not_decoded }` with the typed reasons, as of the file's open) and subtitle tracks (`SubtitleTrack`: id, codec, pictures, forced pictures, language and its code, title, flags, external, playable) | event | once, once the player has read the file, before `Started` |
+  | `Decoding`: `Hardware`, or `Software { decoder, threads, threading, conversion, deinterlacing }` | event | when first known and on change (the hardware giving way to software) |
+  | `Output`: the mode on screen and asked (`OutputMode { width, height, refresh: Rational, interlaced }`), `ModeMatch { rate: Exact/Multiple(n)/None, size: Ui/Content/Other, adjusting }`, the dynamic set and asked, `max_bpc`, colorimetry, pixel encoding, `HdrMetadata` (EOTF, primaries, white point, luminances, MaxCLL, MaxFALL), `SdrReason` when HDR content plays as SDR | event | when set and on change (a fallback, a mode change) |
+  | `AudioState { track, delivery, failed, chosen_by }`: `Delivery::Passthrough { format, rate, channels, hbr }` or `Decoded { rate, channels, downmix }`; `failed` the output's failure with its number | event | at the start, on a change and as a track request's answer |
+  | `SubtitleState { selection, failed, chosen_by }`: `SubtitleSelection::Off`, `Forced(Option<ForcedTrack>)`, `Track(TrackId)`; `failed` `Opening` or `Change` | event | likewise |
+  | `Progress { state, position, at, advancing, chapter, counters, av_offset_micros }`: the session's state, the position (the playback clock's, as the presenter took it at its last publish, every 200 ms), `at` when it was taken (`Monotonic`, `CLOCK_MONOTONIC` nanoseconds, the display's clock and the loop's `now`; the time of the answer before anything was taken), `advancing` whether the clock ran then and the session plays (false paused, opening, seeking, refilling after an underrun), the current chapter's index, the frame counters (shown, dropped and of those in jumps and decoding, repeated, late, corrupt, decode errors, audio underruns), the A/V offset | asked (`PlaybackRequest::Progress`) | answered at once |
+
+  A track's id is its stream index in the file, stable for the session. `Rational` has private
+  parts, never zero (`Rational::new` refuses a zero; the converter gives a file's `x/0` rate as
+  none). To keep a clock ticking, a UI asks for the progress while it shows one and
+  interpolates between answers (`Progress::position_at(now, duration)`: `position` plus the
+  time since `at` while `advancing`, within the duration and never below `position`), so a
+  seek bar may move at 60 Hz on a few answers a second. The player takes the position every
+  `POSITION_GRAIN` (200 ms, the presenter's publish interval), so the answer right after an
+  event may predate it (the position before a seek, a little short of a pause): a UI asks
+  again after each session event, once more a little over a grain later, and about once a
+  second (a stall the player hasn't met yet goes on moving until then; with no audio the
+  clock runs on through a stalled source, so `advancing` stays true). The text UI doesn't
+  interpolate: it asks once a second while its overlay shows the file playing
+  (`STATUS_SAMPLE`), once after a key or a session's event whatever shows, and once more
+  `STATUS_SETTLE` (the grain and 50 ms) after an event that moved the clock (started,
+  resumed, paused, seeked), also while paused, so a seek while paused shows its position
+  without a key; the loop wakes once more for each such event and otherwise no more often
+  than when it sampled the status itself; a hidden overlay, or a paused one once settled,
+  asks nothing (`App::update`, `App::next_deadline`). Nothing in it is worded: the text UI's
+  `format` words every row, the overlay and its notes reading as before step 9 (it shows no
+  colour tags), a failure's message from its kind and number (the player's own words stay in
+  the journal).
+  Left for media-dev, with the discard-to-key-frame work: a separate lag figure for a
+  decoder without catch-up levers (libdav1d, vp9). There is none today; such a decoder
+  falling behind shows as `dropped_decoding` and the A/V offset, both in `Progress`.
+  Open: an audio track's `playable` is as of the file's open and isn't told again when the
+  settings or the sink (its ELD, read as a file opens) change while the file plays; a
+  selection is then answered by what happens (`Refused` `NotPlayable`, or an `AudioState`
+  whose delivery or failure differs), and a UI's track menu may show a track as playable that
+  no longer is, until the next file. Re-telling the list on such a change (an event, or
+  `Media` again) waits until the core notices the change mid-file.
+  A track request taken is always answered once, as the state it left (`AudioState` or
+  `SubtitleState`, also when nothing changed) or a `Refused`; `Shell::facts` holds a change of
+  that kind back while such a request waits, so it is told once, as the answer.
+- No transport yet: until the UI has a thread of its own (step 8), the host calls
+  `App::handle_event(CoreEvent, now)` and `App::update(now)` (the progress it asks for) and
+  carries out the `Request`s they return; a UI starts with the settings' snapshot
+  (`App::new(roots, snapshot)`; the start snapshot is step 8's). `fake::FakeCore` stands in for
+  the core in a UI's tests (requests kept, listings answered, failed or timed out by the core's
+  contract, capped; the box's places; settings requests answered at once by `FakeSettings`,
+  which follows the core's rules and a test TV, `FakeTv`, and which `tern-host`'s tests hold to
+  the core: the same requests give the same snapshots and answers; playback requests answered by
+  `FakeSessions`, by the session rules above and as a player of its own: `advance(dt)` opens a
+  file after `OPEN_TIME` (fails one whose name says "fail"), plays it to its end
+  (`DEFAULT_DURATION`), moves its position, chapter and counters; it tells sample facts (a 4K
+  HDR10 TrueHD Atmos film with chapters, else a 1080p file with passthrough, decoded and
+  unplayable audio tracks and subtitles), answers `Progress` and the track requests with the
+  core's refusals; `set_counters`, `set_av_offset` set what a test shows, `set_clock` sets its
+  clock (`Progress::at`, the position always taken at it) where the test's own reads; the test
+  may also play the player (`started`, `finished`, `failed`, `fallback`) and the TV
+  (`tv_standby`, `mode_gone`). `tern-host`'s tests hold it to the core with the real player on
+  its fake
+  backend: the same news in the same order, the same kinds of facts per session, its media
+  before its start). It is compiled always, not behind a feature (the text UI's reference
+  screens use it outside its tests): the tightening step (10) gates it.
+
+| Area | Now (step 9) | Added later |
 |---|---|---|
 | Input | `CoreEvent::Input(InputEvent::Key(KeyEvent { key, state }))`; `Key` (remote first; `Number(Digit)`), `KeyState` | the raw key and a key-map request (ADR-0011's open point 6) |
 | TV (CEC) | `CoreEvent::Tv(TvEvent::Standby, On, SourceSelected, SourceLost)`; the policies (standby pauses, another source nothing) are the core's defaults, their effect told as the session's events | a UI pinning a policy through the API (ADR-0011, points 2 and 6): when a UI needs it |
 | Browse | `Request::Browse(BrowseRequest::List { id, dir })`; `CoreEvent::Browse(BrowseEvent::Listed { id, dir, listing })`, `id` a `ListId` the UI minted; the listing a `Listing` (`Entry { name, path, kind }`, `truncated`) or a `ListError { place, kind }`; `Root`, `RootKind` | the places in the start snapshot: step 8; cancelling a listing: when needed |
-| Playback | `Request::Playback(PlaybackRequest::Open { session, path }, Play { session }, Pause { session }, SeekBy { session, millis }, Chapter { session, step }, Stop { session }, CycleSubtitles { session }, CycleAudio { session })`; `CoreEvent::Playback(PlaybackEvent::Opening, Started, Paused, Resumed, Seeking, Seeked, Fallback { fallback, errno }, Ended { end }, each with its session; Refused { request, refusal })`; `End`, `Failure { kind: FailureKind, errno }`, `Fallback`, `Refusal` (above) | the status as data (state, position, duration, video, audio, display, counters, chapters), track lists and what a cycle chose, the output's facts (a mode change), a seek's target, a file's-end policy: step 9 |
-| Display | `Mode` (its settings text, `3840x2160@23.976`), `UiModeOutcome` (in the settings' snapshot); no event of its own: a file whose mode the TV no longer takes ends its session, `End::ModeGone` | mode and HDR facts: step 9; the plane's handles: steps 8 and 11 |
+| Playback | `Request::Playback(PlaybackRequest::Open { session, path }, Play { session }, Pause { session }, SeekBy { session, millis }, Chapter { session, step }, Stop { session }, CycleSubtitles { session }, CycleAudio { session }, SelectAudio { session, track }, SelectSubtitles { session, track }, SetSubtitles { session, mode }, Progress { session })`; `CoreEvent::Playback(PlaybackEvent::Opening, Started, Paused, Resumed, Seeking, Seeked, Fallback { fallback, errno }, Ended { end }, Media { media }, Decoding { decoding }, Output { output }, Audio { audio }, Subtitles { subtitles }, Progress { progress }, each with its session; Refused { request, refusal })`; `End`, `Failure { kind: FailureKind, errno }`, `Fallback`, `Refusal` (with `NoSuchTrack`, `NotPlayable`); the status and track types (above) | a seek's target, a file's-end policy: when needed |
+| Display | `Mode` (its settings text, `3840x2160@23.976`), `UiModeOutcome` (in the settings' snapshot); the file's mode and HDR state as the session's `Output` events (step 9); a file whose mode the TV no longer takes ends its session, `End::ModeGone` | the plane's handles: steps 8 and 11 |
 | Settings | `Request::Settings(SettingsRequest::Set { id, key, value }, Auto { id, group, on }, Reset { id, key })`; `CoreEvent::Settings(SettingsEvent::Changed { by, changes, settings }, Unchanged { id }, Refused { id, refusal })`, `id` a `SettingsId` the UI minted; the `Snapshot` (below) | the policies' settings (standby, a file's end): with their steps; a key map: ADR-0011's open point 6 |
 | Power | none | logind's suspend, power off, reboot and sleep's events: not yet planned (ADR-0007) |
 | Lifecycle | none | the `Ui` trait, its thread and channels, the start snapshot, quit: step 8 (after step 9) |
@@ -689,8 +770,9 @@ Each pass takes the news, the input events and the finished listings (to
 through the sessions to the player, a file's settings first when they changed, folders to
 the lister, the settings' to the keeper, whose answer goes back to the UI as an event; the
 player's events as the session's; the core's TV policy after the UI has heard the TV's
-event), the player's status (to
-`App::update`, and its state to `Input::set_player_state` for Deck Status), builds the `View`
+event), the session's facts from the player's status, told on change (`Shell::facts`), then
+`App::update` (whose progress request is answered at once from the status), the player's
+state to `Input::set_player_state` for Deck Status, builds the `View`
 and hands it to the screen thread if it changed. Nothing in a pass waits: player commands go
 on the player's queue (`try_send`), listings run on their own threads, and the loop never
 calls the display (its lock is held through the player's modesets). A still list wakes
@@ -711,8 +793,8 @@ drawn through `ui_transfer` (PQ or HLG over HDR video). Every player state chang
 redraws (the curve may have changed; a UI change the stopped presenter didn't commit goes
 out). The end of a file's session (its end, a stop, a failure, the core's stop) returns to
 the list at the same entry; a failure says "Could not play <name>: <reason>" over it (the
-player's words from its status; the failure's kind in the text UI's words when the status
-has none), a core's stop "Stopped <name>: <why>". The TV's Standby pauses (the core's
+failure's kind and number in the text UI's words; the player's own words are in the
+journal), a core's stop "Stopped <name>: <why>". The TV's Standby pauses (the core's
 policy).
 It does not suspend the Pi: the box stays awake with the TV off, by the user's word
 (2026-12-12), until they ask for sleep with the TV again.

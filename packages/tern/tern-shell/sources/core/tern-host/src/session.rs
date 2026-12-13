@@ -20,6 +20,8 @@
 
 use std::collections::VecDeque;
 
+use tern_api::playback::status::{Decoding, Output, PlayState};
+use tern_api::playback::tracks::{AudioState, SubtitleState};
 use tern_api::playback::{End, PlaybackEvent, PlaybackRequest, Refusal, SessionId};
 use tern_core::status::PlayerEvent;
 
@@ -78,9 +80,25 @@ struct Current {
     phase: Phase,
 }
 
+/// What the current session's file was told as (ADR-0011's step 9): what the file is once,
+/// the rest again at each change.
+#[derive(Debug, Default)]
+pub(crate) struct Told {
+    pub(crate) media: bool,
+    pub(crate) decoding: Option<Decoding>,
+    pub(crate) output: Option<Output>,
+    pub(crate) audio: Option<AudioState>,
+    pub(crate) subtitles: Option<SubtitleState>,
+}
+
 /// The table: see the module's comment.
 #[derive(Debug, Default)]
 pub(crate) struct Sessions {
+    /// What the file of the open `told.0` was told as.
+    told: (u64, Told),
+    /// The track requests the player took and hasn't answered yet, oldest first, each with
+    /// its open: the player answers them in order.
+    tracks: VecDeque<(u64, PlaybackRequest)>,
     current: Option<Current>,
     /// The opens counted so far: each session's open has its own number.
     opens: u64,
@@ -98,6 +116,77 @@ impl Sessions {
     /// The session current now, if any.
     pub(crate) fn current(&self) -> Option<SessionId> {
         self.current.map(|c| c.session)
+    }
+
+    /// Whether the player's status is about the current session's file: the player has
+    /// begun its open.
+    pub(crate) fn theirs(&self) -> bool {
+        self.current.is_some_and(|c| Some(c.open) == self.on_player)
+    }
+
+    /// What the current session's file was told as, while the player's status is about it.
+    pub(crate) fn told(&mut self) -> Option<(SessionId, &mut Told)> {
+        let c = self.current.filter(|c| Some(c.open) == self.on_player)?;
+        if self.told.0 != c.open {
+            self.told = (c.open, Told::default());
+        }
+        Some((c.session, &mut self.told.1))
+    }
+
+    /// Where the current session stands, as its progress says.
+    pub(crate) fn state(&self) -> Option<PlayState> {
+        self.current.map(|c| match c.phase {
+            Phase::Opening => PlayState::Opening,
+            Phase::Playing => PlayState::Playing,
+            Phase::Paused => PlayState::Paused,
+        })
+    }
+
+    /// The player took a track request for the current session.
+    pub(crate) fn track_taken(&mut self, r: PlaybackRequest) {
+        if let Some(open) = self.current_open() {
+            self.tracks.push_back((open, r));
+        }
+    }
+
+    /// The player answered its oldest track request: the request, if its session is still
+    /// current (else the answer is no one's).
+    pub(crate) fn track_answered(&mut self) -> Option<PlaybackRequest> {
+        let (open, r) = self.tracks.pop_front()?;
+        (Some(open) == self.current_open()).then_some(r)
+    }
+
+    /// Whether the player has an audio track request, and a subtitles one, of the current
+    /// session's still to answer: its answer will tell that state, so nothing tells it before.
+    pub(crate) fn tracks_waiting(&self) -> (bool, bool) {
+        let open = self.current_open();
+        let mut out = (false, false);
+        for (o, r) in &self.tracks {
+            if Some(*o) != open {
+                continue;
+            }
+            match r {
+                PlaybackRequest::CycleAudio { .. } | PlaybackRequest::SelectAudio { .. } => {
+                    out.0 = true;
+                }
+                PlaybackRequest::CycleSubtitles { .. }
+                | PlaybackRequest::SelectSubtitles { .. }
+                | PlaybackRequest::SetSubtitles { .. } => out.1 = true,
+                PlaybackRequest::Open { .. }
+                | PlaybackRequest::Play { .. }
+                | PlaybackRequest::Pause { .. }
+                | PlaybackRequest::SeekBy { .. }
+                | PlaybackRequest::Chapter { .. }
+                | PlaybackRequest::Stop { .. }
+                | PlaybackRequest::Progress { .. } => {}
+            }
+        }
+        out
+    }
+
+    /// The player is gone: no track request will be answered.
+    pub(crate) fn player_gone(&mut self) {
+        self.tracks.clear();
     }
 
     /// The current session's open, by the table's own count: what the core's pending
@@ -210,7 +299,8 @@ impl Sessions {
             // the core's own: the screen redraws for a mode change; a stop's end was told
             // when it was asked
             PlayerEvent::Opening | PlayerEvent::ModeChanged | PlayerEvent::Stopped => Vec::new(),
-            // placeholder until the core reports the status typed (ADR-0011's step 9)
+            // the status changed, a track request was answered: the core tells what they
+            // changed from the status (`Shell::facts`)
             PlayerEvent::Changed | PlayerEvent::TrackDone(_) => Vec::new(),
         }
     }

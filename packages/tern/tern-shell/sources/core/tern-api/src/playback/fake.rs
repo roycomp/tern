@@ -424,10 +424,13 @@ impl FakeSessions {
         current.phase = Phase::Playing;
         let session = current.session;
         let name = current.name.clone();
+        let media = sample_media(&name);
+        // the core's default: forced subtitles only
+        let subtitles = subtitle_state(forced(&media.subtitles), ChosenBy::Core);
         let file = File {
-            media: sample_media(&name),
+            media,
             audio: sample_audio(&name),
-            subtitles: subtitle_state(SubtitleSelection::Off, ChosenBy::Core),
+            subtitles,
             position: Duration::ZERO,
             counters: Counters::default(),
             av_offset_micros: 1200,

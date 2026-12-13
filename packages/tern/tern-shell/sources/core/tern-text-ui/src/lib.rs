@@ -17,10 +17,12 @@
 //! core to carry out (the player, the lister, a setting's change); the listings and the
 //! settings' changes come back as events. The words for places and failures are [`media`]'s,
 //! the settings' words and the catalogue of Kodi's and LibreELEC's old rows
-//! [`settings`]'s (`settings::page`, `settings::catalogue`). The player's status still comes
-//! from the core as it is (`tern_core::status`) until ADR-0011's step 9.
+//! [`settings`]'s (`settings::page`, `settings::catalogue`). A playback session's file comes
+//! as data (`tern_api::playback::status` and `tracks`: what it is, how it plays, its progress
+//! when asked), which the overlay words itself ([`format`]).
 //!
-//! One frame in the main loop: `app.update(&status, now)`, `View::build(&app, &status, now)`,
+//! One frame in the main loop: `app.update(now)` (its requests carried out),
+//! `View::build(&app, now)`,
 //! and only if `renderer.needs_frame(...)`: draw into a [`Shadow`] (`renderer.draw(&view,
 //! &mut shadow.canvas(transfer)?, transfer)`), copy it into the display's back buffer
 //! (`shadow.copy_to`), submit that.
@@ -28,7 +30,6 @@
 pub mod app;
 pub mod canvas;
 pub mod draw;
-pub mod fake;
 pub mod font;
 mod font_data;
 pub mod format;

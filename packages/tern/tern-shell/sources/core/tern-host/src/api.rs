@@ -15,16 +15,26 @@ use tern_api::CoreEvent;
 use tern_api::browse::{self as api_browse, BrowseEvent, EntryKind, ListId};
 use tern_api::display as api_display;
 use tern_api::input::{InputEvent, Key as ApiKey, KeyState as ApiKeyState};
+use tern_api::playback::status as api_status;
+use tern_api::playback::tracks as api_tracks;
 use tern_api::playback::{self as api_playback, ChapterStep as ApiChapterStep};
 use tern_api::settings as api_settings;
 use tern_api::tv::TvEvent;
+use tern_core::audio;
 use tern_core::browse;
-use tern_core::chapters::ChapterStep;
+use tern_core::chapters::{self, ChapterStep};
+use tern_core::colour;
 use tern_core::event::Event;
+use tern_core::hdr;
+use tern_core::iec61937::Codec;
 use tern_core::key::{Key, KeyState};
+use tern_core::language;
+use tern_core::mode::ModeMatch;
 use tern_core::mode::{ModeKey, UiModeOutcome};
+use tern_core::pcm;
 use tern_core::prefs;
 use tern_core::status;
+use tern_core::subtitle;
 
 /// An input event: a key, or what the TV did; none for a digit key above 9, which the input
 /// never sends and the API can't hold.
@@ -392,6 +402,508 @@ pub(crate) fn dropped(d: status::Dropped) -> api_playback::Refusal {
     match d {
         status::Dropped::Busy => api_playback::Refusal::Busy,
         status::Dropped::Stopped => api_playback::Refusal::NoPlayer,
+    }
+}
+
+// --- the status and the tracks (step 9) ---
+
+/// A rate the core gives as `(num, den)`.
+fn rational((num, den): (u64, u64)) -> Option<api_status::Rational> {
+    api_status::Rational::new(num, den)
+}
+
+pub(crate) fn dynamic(d: status::Dynamic) -> api_status::Dynamic {
+    match d {
+        status::Dynamic::Sdr => api_status::Dynamic::Sdr,
+        status::Dynamic::Hdr10 => api_status::Dynamic::Hdr10,
+        status::Dynamic::Hlg => api_status::Dynamic::Hlg,
+    }
+}
+
+/// What the file is, from the status once the player has read it (its video known); none
+/// before.
+pub(crate) fn media(st: &status::PlayerStatus) -> Option<api_status::Media> {
+    let v = st.video.as_ref()?;
+    Some(api_status::Media {
+        duration: (!st.duration.is_zero()).then_some(st.duration),
+        video: api_status::VideoStream {
+            codec: v.codec.clone(),
+            width: v.width,
+            height: v.height,
+            bit_depth: v.bit_depth,
+            frame_rate: rational((u64::from(v.frame_rate.0), u64::from(v.frame_rate.1))),
+            dynamic: dynamic(v.dynamic),
+            dolby_vision: v
+                .dolby_vision
+                .map(|(profile, compatibility)| api_status::DolbyVision {
+                    profile,
+                    compatibility,
+                }),
+            colour: api_status::VideoColour {
+                tagged: colour_tags(v.colour),
+                assumed: colour_tags(v.assumed_colour),
+            },
+        },
+        chapters: st
+            .chapters
+            .iter()
+            .map(|c| api_status::Chapter {
+                start: c.start,
+                title: c.title.clone(),
+            })
+            .collect(),
+        audio: st.audio_list.iter().map(audio_track).collect(),
+        subtitles: st.subtitle_list.iter().map(subtitle_track).collect(),
+    })
+}
+
+fn primaries(p: colour::Primaries) -> api_status::Primaries {
+    use api_status::Primaries as A;
+    use colour::Primaries as C;
+    match p {
+        C::Unspecified => A::Unspecified,
+        C::Bt709 => A::Bt709,
+        C::Bt470M => A::Bt470M,
+        C::Bt470Bg => A::Bt470Bg,
+        C::Smpte170M => A::Smpte170M,
+        C::Smpte240M => A::Smpte240M,
+        C::Film => A::Film,
+        C::Bt2020 => A::Bt2020,
+        C::Smpte428 => A::Smpte428,
+        C::DciP3 => A::DciP3,
+        C::DisplayP3 => A::DisplayP3,
+        C::Ebu3213 => A::Ebu3213,
+        C::Other(n) => A::Other(n),
+    }
+}
+
+fn transfer(t: colour::Transfer) -> api_status::Transfer {
+    use api_status::Transfer as A;
+    use colour::Transfer as C;
+    match t {
+        C::Unspecified => A::Unspecified,
+        C::Bt709 => A::Bt709,
+        C::Bt470M => A::Bt470M,
+        C::Bt470Bg => A::Bt470Bg,
+        C::Smpte170M => A::Smpte170M,
+        C::Smpte240M => A::Smpte240M,
+        C::Linear => A::Linear,
+        C::Log100 => A::Log100,
+        C::Log316 => A::Log316,
+        C::Iec61966_2_4 => A::Iec61966_2_4,
+        C::Bt1361 => A::Bt1361,
+        C::Iec61966_2_1 => A::Iec61966_2_1,
+        C::Bt2020_10 => A::Bt2020_10,
+        C::Bt2020_12 => A::Bt2020_12,
+        C::Pq => A::Pq,
+        C::Smpte428 => A::Smpte428,
+        C::Hlg => A::Hlg,
+        C::Other(n) => A::Other(n),
+    }
+}
+
+fn matrix(m: colour::Matrix) -> api_status::Matrix {
+    use api_status::Matrix as A;
+    use colour::Matrix as C;
+    match m {
+        C::Rgb => A::Rgb,
+        C::Bt709 => A::Bt709,
+        C::Unspecified => A::Unspecified,
+        C::Fcc => A::Fcc,
+        C::Bt470Bg => A::Bt470Bg,
+        C::Smpte170M => A::Smpte170M,
+        C::Smpte240M => A::Smpte240M,
+        C::YCgCo => A::YCgCo,
+        C::Bt2020Ncl => A::Bt2020Ncl,
+        C::Bt2020Cl => A::Bt2020Cl,
+        C::Smpte2085 => A::Smpte2085,
+        C::ChromaDerivedNcl => A::ChromaDerivedNcl,
+        C::ChromaDerivedCl => A::ChromaDerivedCl,
+        C::ICtCp => A::ICtCp,
+        C::Other(n) => A::Other(n),
+    }
+}
+
+fn colour_range(r: colour::Range) -> api_status::ColourRange {
+    match r {
+        colour::Range::Unspecified => api_status::ColourRange::Unspecified,
+        colour::Range::Limited => api_status::ColourRange::Limited,
+        colour::Range::Full => api_status::ColourRange::Full,
+    }
+}
+
+fn colour_tags(t: colour::ColourTags) -> api_status::ColourTags {
+    api_status::ColourTags {
+        primaries: primaries(t.primaries),
+        transfer: transfer(t.transfer),
+        matrix: matrix(t.matrix),
+        range: colour_range(t.range),
+    }
+}
+
+/// A track's id: its stream index.
+pub(crate) fn track_id(index: usize) -> api_tracks::TrackId {
+    api_tracks::TrackId(u32::try_from(index).unwrap_or(u32::MAX))
+}
+
+/// A track id as the player's stream index.
+pub(crate) fn stream_index(id: api_tracks::TrackId) -> usize {
+    usize::try_from(id.0).unwrap_or(usize::MAX)
+}
+
+fn bitstream(c: Codec) -> api_tracks::Bitstream {
+    match c {
+        Codec::Ac3 => api_tracks::Bitstream::Ac3,
+        Codec::Eac3 => api_tracks::Bitstream::Eac3,
+        Codec::TrueHd => api_tracks::Bitstream::TrueHd,
+        Codec::Dts => api_tracks::Bitstream::Dts,
+        Codec::DtsHd { hd_ma: true } => api_tracks::Bitstream::DtsHdMa,
+        Codec::DtsHd { hd_ma: false } => api_tracks::Bitstream::DtsHdHra,
+    }
+}
+
+fn layout(l: pcm::Layout) -> api_tracks::Layout {
+    api_tracks::Layout {
+        main: l.main,
+        lfe: l.lfe,
+    }
+}
+
+fn downmix(d: pcm::Downmix) -> api_tracks::Downmix {
+    api_tracks::Downmix {
+        from: layout(d.from),
+        to: layout(d.to),
+    }
+}
+
+fn not_passed(n: audio::NotPassed) -> api_tracks::NotPassed {
+    match n {
+        audio::NotPassed::AllOff => api_tracks::NotPassed::AllOff,
+        audio::NotPassed::FormatOff => api_tracks::NotPassed::FormatOff,
+        audio::NotPassed::NoLinkRate => api_tracks::NotPassed::NoLinkRate,
+        audio::NotPassed::NotListed => api_tracks::NotPassed::NotListed,
+        audio::NotPassed::DriverRefuses { rate, channels } => {
+            api_tracks::NotPassed::DriverRefuses { rate, channels }
+        }
+    }
+}
+
+fn pass_refusal(r: audio::PassRefusal) -> api_tracks::PassRefusal {
+    api_tracks::PassRefusal {
+        why: not_passed(r.why),
+        core: r.core.map(not_passed),
+    }
+}
+
+fn not_decoded(n: audio::NotDecoded) -> api_tracks::NotDecoded {
+    match n {
+        audio::NotDecoded::NoDecoder => api_tracks::NotDecoded::NoDecoder,
+        audio::NotDecoded::NoChannelsOrRate => api_tracks::NotDecoded::NoChannelsOrRate,
+        audio::NotDecoded::TooManyChannels { max } => {
+            api_tracks::NotDecoded::TooManyChannels { max }
+        }
+    }
+}
+
+pub(crate) fn playable(p: audio::Playable) -> api_tracks::Playable {
+    match p {
+        audio::Playable::Passthrough { wire, not_whole } => api_tracks::Playable::Passthrough {
+            format: bitstream(wire.codec),
+            not_whole: not_whole.map(not_passed),
+        },
+        audio::Playable::Decoded { not_passed } => api_tracks::Playable::Decoded {
+            not_passed: not_passed.map(pass_refusal),
+        },
+        audio::Playable::No {
+            not_passed,
+            not_decoded: nd,
+        } => api_tracks::Playable::No {
+            not_passed: not_passed.map(pass_refusal),
+            not_decoded: not_decoded(nd),
+        },
+    }
+}
+
+fn audio_track(t: &status::AudioTrackInfo) -> api_tracks::AudioTrack {
+    let s = &t.stream;
+    api_tracks::AudioTrack {
+        id: track_id(s.index),
+        codec: s.name.clone(),
+        bitstream: s.codec.map(bitstream),
+        atmos: s.atmos,
+        channels: s.channels,
+        layout: (s.channels > 0).then(|| layout(pcm::source_layout_of(&s.layout()))),
+        rate: (s.rate > 0).then_some(s.rate),
+        language: s.language.clone(),
+        language_code: language::canonical(&s.language),
+        title: s.title.clone(),
+        flags: api_tracks::TrackFlags {
+            default: s.default,
+            forced: false,
+            hearing_impaired: s.hearing_impaired,
+            visual_impaired: s.visual_impaired,
+            // the core's rule, which its choice passes such tracks over by
+            commentary: s.is_commentary(),
+            descriptions: s.is_descriptions(),
+        },
+        playable: playable(t.playable),
+    }
+}
+
+fn subtitle_track(s: &subtitle::SubtitleStream) -> api_tracks::SubtitleTrack {
+    api_tracks::SubtitleTrack {
+        id: track_id(s.index),
+        codec: s.name.clone(),
+        pictures: s.bitmap(),
+        forced_pictures: s.has_forced_pictures(),
+        language: s.language.clone(),
+        language_code: language::canonical(&s.language),
+        title: s.title.clone(),
+        flags: api_tracks::TrackFlags {
+            default: s.default,
+            forced: s.forced,
+            hearing_impaired: s.hearing_impaired,
+            visual_impaired: false,
+            commentary: false,
+            descriptions: false,
+        },
+        external: s.external,
+        playable: s.decodable,
+    }
+}
+
+fn threading(t: status::Threading) -> api_status::Threading {
+    match t {
+        status::Threading::Frame => api_status::Threading::Frame,
+        status::Threading::Slice => api_status::Threading::Slice,
+        status::Threading::Unknown => api_status::Threading::Unknown,
+    }
+}
+
+fn conversion(c: status::Conversion) -> api_status::Conversion {
+    match c {
+        status::Conversion::Copied => api_status::Conversion::Copied,
+        status::Conversion::Converted => api_status::Conversion::Converted,
+    }
+}
+
+pub(crate) fn decoding(d: &status::Decoding) -> api_status::Decoding {
+    match d {
+        status::Decoding::Hardware => api_status::Decoding::Hardware,
+        status::Decoding::Software(s) => {
+            api_status::Decoding::Software(api_status::SoftwareDecoding {
+                decoder: s.decoder.clone(),
+                threads: s.threads,
+                threading: threading(s.threading),
+                conversion: s.conversion.map(conversion),
+                deinterlacing: s.deinterlacing,
+            })
+        }
+    }
+}
+
+fn output_mode(m: status::OutputMode) -> api_status::OutputMode {
+    api_status::OutputMode {
+        width: m.width,
+        height: m.height,
+        refresh: m.refresh.and_then(rational),
+        interlaced: m.interlaced,
+    }
+}
+
+/// How the mode was chosen: its refresh against the frame rate and its size.
+pub(crate) fn mode_match(m: ModeMatch, adjusting: bool) -> api_status::ModeMatch {
+    use api_status::{RateMatch as R, SizeMatch as S};
+    let (rate, size) = match m {
+        ModeMatch::Exact => (R::Exact, S::Ui),
+        ModeMatch::Multiple(n) => (R::Multiple(n), S::Ui),
+        ModeMatch::OtherSize => (R::Exact, S::Other),
+        ModeMatch::OtherSizeMultiple(n) => (R::Multiple(n), S::Other),
+        ModeMatch::ContentSize => (R::Exact, S::Content),
+        ModeMatch::ContentSizeMultiple(n) => (R::Multiple(n), S::Content),
+        ModeMatch::SizeOnly => (R::None, S::Content),
+        ModeMatch::None => (R::None, S::Ui),
+    };
+    api_status::ModeMatch {
+        rate,
+        size,
+        adjusting,
+    }
+}
+
+fn eotf(e: hdr::Eotf) -> api_status::Eotf {
+    match e {
+        hdr::Eotf::Sdr => api_status::Eotf::Sdr,
+        hdr::Eotf::HdrGamma => api_status::Eotf::HdrGamma,
+        hdr::Eotf::Pq => api_status::Eotf::Pq,
+        hdr::Eotf::Hlg => api_status::Eotf::Hlg,
+    }
+}
+
+fn sdr_reason(r: status::SdrReason) -> api_status::SdrReason {
+    match r {
+        status::SdrReason::Off => api_status::SdrReason::Off,
+        status::SdrReason::NoHdrProperty => api_status::SdrReason::NoHdrProperty,
+        status::SdrReason::NoHdrBlock => api_status::SdrReason::NoHdrBlock,
+        status::SdrReason::NoPq => api_status::SdrReason::NoPq,
+        status::SdrReason::NoHlg => api_status::SdrReason::NoHlg,
+        status::SdrReason::Refused => api_status::SdrReason::Refused,
+    }
+}
+
+pub(crate) fn output(o: &status::OutputInfo) -> api_status::Output {
+    api_status::Output {
+        mode: output_mode(o.mode),
+        asked: output_mode(o.asked),
+        matched: mode_match(o.matched, o.adjusting),
+        dynamic: dynamic(o.dynamic),
+        asked_dynamic: dynamic(o.asked_dynamic),
+        max_bpc: o.max_bpc.filter(|&b| b > 0),
+        colorimetry: o.colorimetry.clone().filter(|c| !c.is_empty()),
+        // the driver doesn't say (yet)
+        encoding: None,
+        metadata: o.metadata.map(|h| api_status::HdrMetadata {
+            eotf: eotf(h.eotf),
+            primaries: h.primaries,
+            white_point: h.white_point,
+            max_luminance: h.max_mastering_luminance,
+            min_luminance: h.min_mastering_luminance,
+            max_cll: h.max_cll,
+            max_fall: h.max_fall,
+        }),
+        sdr: o.sdr.map(sdr_reason),
+    }
+}
+
+fn chosen_by(by_request: bool) -> api_tracks::ChosenBy {
+    if by_request {
+        api_tracks::ChosenBy::Request
+    } else {
+        api_tracks::ChosenBy::Core
+    }
+}
+
+fn delivery(d: status::AudioDelivery) -> api_tracks::Delivery {
+    match d {
+        status::AudioDelivery::Passthrough(w) => api_tracks::Delivery::Passthrough {
+            format: bitstream(w.codec),
+            rate: w.rate,
+            channels: w.channels,
+            hbr: w.hbr(),
+        },
+        status::AudioDelivery::Decoded {
+            rate,
+            channels,
+            downmix: d,
+        } => api_tracks::Delivery::Decoded {
+            rate,
+            channels,
+            downmix: d.map(downmix),
+        },
+    }
+}
+
+pub(crate) fn audio_state(a: &status::AudioInfo) -> api_tracks::AudioState {
+    api_tracks::AudioState {
+        track: a.track.map(track_id),
+        delivery: a.delivery.map(delivery),
+        failed: a.failed.map(|errno| api_tracks::OutputFailure { errno }),
+        chosen_by: chosen_by(a.by_request),
+    }
+}
+
+fn forced_track(t: subtitle::SubtitleTrack) -> api_tracks::ForcedTrack {
+    api_tracks::ForcedTrack {
+        track: track_id(t.index),
+        pictures_only: t.forced_only,
+    }
+}
+
+fn subtitle_failure(f: status::SubtitleFailure) -> api_tracks::SubtitleFailure {
+    match f {
+        status::SubtitleFailure::Opening => api_tracks::SubtitleFailure::Opening,
+        status::SubtitleFailure::Change => api_tracks::SubtitleFailure::Change,
+    }
+}
+
+pub(crate) fn subtitle_state(s: &status::SubtitleInfo) -> api_tracks::SubtitleState {
+    api_tracks::SubtitleState {
+        selection: match s.selection {
+            subtitle::Selection::Off => api_tracks::SubtitleSelection::Off,
+            subtitle::Selection::Forced(t) => {
+                api_tracks::SubtitleSelection::Forced(t.map(forced_track))
+            }
+            subtitle::Selection::Stream(i) => api_tracks::SubtitleSelection::Track(track_id(i)),
+        },
+        failed: s.failed.map(subtitle_failure),
+        chosen_by: chosen_by(s.by_request),
+    }
+}
+
+pub(crate) fn subtitle_mode(m: api_tracks::SubtitleMode) -> subtitle::SubtitleMode {
+    match m {
+        api_tracks::SubtitleMode::Off => subtitle::SubtitleMode::Off,
+        api_tracks::SubtitleMode::ForcedOnly => subtitle::SubtitleMode::ForcedOnly,
+        api_tracks::SubtitleMode::On => subtitle::SubtitleMode::On,
+    }
+}
+
+pub(crate) fn track_refusal(r: status::TrackRefusal) -> api_playback::Refusal {
+    match r {
+        status::TrackRefusal::NoSuchTrack => api_playback::Refusal::NoSuchTrack,
+        status::TrackRefusal::NotPlayable => api_playback::Refusal::NotPlayable,
+    }
+}
+
+fn counters(c: &status::Counters) -> api_status::Counters {
+    api_status::Counters {
+        shown: c.shown,
+        dropped: c.dropped,
+        dropped_decoding: c.dropped_decoding,
+        dropped_in_jumps: c.dropped_in_jumps,
+        repeated: c.repeated,
+        late: c.late,
+        corrupt: c.corrupt,
+        decode_errors: c.decode_errors,
+        audio_underruns: c.audio_underruns,
+    }
+}
+
+/// The progress of a session in `state`, asked at `now` (the loop's clock): from the status
+/// when it is about the session's file (`theirs`), stamped with the time the player took its
+/// position, else nothing counted yet, at `now`.
+pub(crate) fn progress(
+    st: &status::PlayerStatus,
+    theirs: bool,
+    state: api_status::PlayState,
+    now: std::time::Duration,
+) -> api_status::Progress {
+    let at = |taken: Option<std::time::Duration>| {
+        api_status::Monotonic::from_duration(taken.unwrap_or(now))
+    };
+    if !theirs {
+        return api_status::Progress {
+            state,
+            position: std::time::Duration::ZERO,
+            at: at(None),
+            advancing: false,
+            chapter: None,
+            counters: api_status::Counters::default(),
+            av_offset_micros: 0,
+        };
+    }
+    api_status::Progress {
+        state,
+        position: st.position,
+        at: at(st.position_at),
+        // the clock ran when the position was taken, and the session plays
+        advancing: st.advancing && state == api_status::PlayState::Playing,
+        chapter: chapters::usable(&st.chapters)
+            .then(|| chapters::current(&st.chapters, st.position))
+            .flatten()
+            .and_then(|c| u32::try_from(c).ok()),
+        counters: counters(&st.counters),
+        av_offset_micros: st.av_offset_micros,
     }
 }
 
@@ -1017,5 +1529,555 @@ mod tests {
                 }
             );
         }
+    }
+
+    fn codecs() -> Vec<Codec> {
+        every!(Codec {
+            Codec::Ac3 => [Codec::Ac3],
+            Codec::Eac3 => [Codec::Eac3],
+            Codec::TrueHd => [Codec::TrueHd],
+            Codec::Dts => [Codec::Dts],
+            Codec::DtsHd { .. } => [Codec::DtsHd { hd_ma: true }, Codec::DtsHd { hd_ma: false }],
+        })
+    }
+
+    fn not_passeds() -> Vec<audio::NotPassed> {
+        use audio::NotPassed as N;
+        every!(N {
+            N::AllOff => [N::AllOff],
+            N::FormatOff => [N::FormatOff],
+            N::NoLinkRate => [N::NoLinkRate],
+            N::NotListed => [N::NotListed],
+            N::DriverRefuses { .. } => [N::DriverRefuses {
+                rate: 192_000,
+                channels: 8
+            }],
+        })
+    }
+
+    fn not_decodeds() -> Vec<audio::NotDecoded> {
+        use audio::NotDecoded as N;
+        every!(N {
+            N::NoDecoder => [N::NoDecoder],
+            N::NoChannelsOrRate => [N::NoChannelsOrRate],
+            N::TooManyChannels { .. } => [N::TooManyChannels { max: 16 }],
+        })
+    }
+
+    fn mode_matches() -> Vec<ModeMatch> {
+        use ModeMatch as M;
+        every!(M {
+            M::Exact => [M::Exact],
+            M::Multiple(_) => [M::Multiple(2), M::Multiple(5)],
+            M::OtherSize => [M::OtherSize],
+            M::OtherSizeMultiple(_) => [M::OtherSizeMultiple(2)],
+            M::ContentSize => [M::ContentSize],
+            M::ContentSizeMultiple(_) => [M::ContentSizeMultiple(2)],
+            M::SizeOnly => [M::SizeOnly],
+            M::None => [M::None],
+        })
+    }
+
+    fn all_primaries() -> Vec<colour::Primaries> {
+        use colour::Primaries as C;
+        every!(C {
+            C::Unspecified => [C::Unspecified],
+            C::Bt709 => [C::Bt709],
+            C::Bt470M => [C::Bt470M],
+            C::Bt470Bg => [C::Bt470Bg],
+            C::Smpte170M => [C::Smpte170M],
+            C::Smpte240M => [C::Smpte240M],
+            C::Film => [C::Film],
+            C::Bt2020 => [C::Bt2020],
+            C::Smpte428 => [C::Smpte428],
+            C::DciP3 => [C::DciP3],
+            C::DisplayP3 => [C::DisplayP3],
+            C::Ebu3213 => [C::Ebu3213],
+            C::Other(_) => [C::Other(3), C::Other(200)],
+        })
+    }
+
+    fn transfers() -> Vec<colour::Transfer> {
+        use colour::Transfer as C;
+        every!(C {
+            C::Unspecified => [C::Unspecified],
+            C::Bt709 => [C::Bt709],
+            C::Bt470M => [C::Bt470M],
+            C::Bt470Bg => [C::Bt470Bg],
+            C::Smpte170M => [C::Smpte170M],
+            C::Smpte240M => [C::Smpte240M],
+            C::Linear => [C::Linear],
+            C::Log100 => [C::Log100],
+            C::Log316 => [C::Log316],
+            C::Iec61966_2_4 => [C::Iec61966_2_4],
+            C::Bt1361 => [C::Bt1361],
+            C::Iec61966_2_1 => [C::Iec61966_2_1],
+            C::Bt2020_10 => [C::Bt2020_10],
+            C::Bt2020_12 => [C::Bt2020_12],
+            C::Pq => [C::Pq],
+            C::Smpte428 => [C::Smpte428],
+            C::Hlg => [C::Hlg],
+            C::Other(_) => [C::Other(0), C::Other(3)],
+        })
+    }
+
+    fn matrices() -> Vec<colour::Matrix> {
+        use colour::Matrix as C;
+        every!(C {
+            C::Rgb => [C::Rgb],
+            C::Bt709 => [C::Bt709],
+            C::Unspecified => [C::Unspecified],
+            C::Fcc => [C::Fcc],
+            C::Bt470Bg => [C::Bt470Bg],
+            C::Smpte170M => [C::Smpte170M],
+            C::Smpte240M => [C::Smpte240M],
+            C::YCgCo => [C::YCgCo],
+            C::Bt2020Ncl => [C::Bt2020Ncl],
+            C::Bt2020Cl => [C::Bt2020Cl],
+            C::Smpte2085 => [C::Smpte2085],
+            C::ChromaDerivedNcl => [C::ChromaDerivedNcl],
+            C::ChromaDerivedCl => [C::ChromaDerivedCl],
+            C::ICtCp => [C::ICtCp],
+            C::Other(_) => [C::Other(3), C::Other(u8::MAX)],
+        })
+    }
+
+    fn ranges() -> Vec<colour::Range> {
+        use colour::Range as C;
+        every!(C {
+            C::Unspecified => [C::Unspecified],
+            C::Limited => [C::Limited],
+            C::Full => [C::Full],
+        })
+    }
+
+    fn sdr_reasons() -> Vec<status::SdrReason> {
+        use status::SdrReason as R;
+        every!(R {
+            R::Off => [R::Off],
+            R::NoHdrProperty => [R::NoHdrProperty],
+            R::NoHdrBlock => [R::NoHdrBlock],
+            R::NoPq => [R::NoPq],
+            R::NoHlg => [R::NoHlg],
+            R::Refused => [R::Refused],
+        })
+    }
+
+    fn eotfs() -> Vec<hdr::Eotf> {
+        use hdr::Eotf as E;
+        every!(E {
+            E::Sdr => [E::Sdr],
+            E::HdrGamma => [E::HdrGamma],
+            E::Pq => [E::Pq],
+            E::Hlg => [E::Hlg],
+        })
+    }
+
+    fn dynamics() -> Vec<status::Dynamic> {
+        use status::Dynamic as D;
+        every!(D {
+            D::Sdr => [D::Sdr],
+            D::Hdr10 => [D::Hdr10],
+            D::Hlg => [D::Hlg],
+        })
+    }
+
+    fn threadings() -> Vec<status::Threading> {
+        use status::Threading as T;
+        every!(T {
+            T::Frame => [T::Frame],
+            T::Slice => [T::Slice],
+            T::Unknown => [T::Unknown],
+        })
+    }
+
+    fn subtitle_failures() -> Vec<status::SubtitleFailure> {
+        use status::SubtitleFailure as F;
+        every!(F {
+            F::Opening => [F::Opening],
+            F::Change => [F::Change],
+        })
+    }
+
+    fn conversions() -> Vec<status::Conversion> {
+        use status::Conversion as C;
+        every!(C {
+            C::Copied => [C::Copied],
+            C::Converted => [C::Converted],
+        })
+    }
+
+    fn track_refusals() -> Vec<status::TrackRefusal> {
+        use status::TrackRefusal as R;
+        every!(R {
+            R::NoSuchTrack => [R::NoSuchTrack],
+            R::NotPlayable => [R::NotPlayable],
+        })
+    }
+
+    /// The API's subtitle modes, which cross the other way.
+    fn subtitle_modes() -> Vec<api_tracks::SubtitleMode> {
+        use api_tracks::SubtitleMode as M;
+        every!(M {
+            M::Off => [M::Off],
+            M::ForcedOnly => [M::ForcedOnly],
+            M::On => [M::On],
+        })
+    }
+
+    fn selections() -> Vec<subtitle::Selection> {
+        use subtitle::{Selection as S, SubtitleTrack as T};
+        every!(S {
+            S::Off => [S::Off],
+            S::Forced(_) => [
+                S::Forced(None),
+                S::Forced(Some(T {
+                    index: 3,
+                    forced_only: false
+                })),
+                S::Forced(Some(T {
+                    index: 3,
+                    forced_only: true
+                })),
+            ],
+            S::Stream(_) => [S::Stream(3), S::Stream(4)],
+        })
+    }
+
+    fn deliveries() -> Vec<status::AudioDelivery> {
+        use status::AudioDelivery as D;
+        let wire = |codec| {
+            D::Passthrough(
+                tern_core::iec61937::wire_format(codec, 48_000).expect("a wire format at 48 kHz"),
+            )
+        };
+        let mix = pcm::Downmix {
+            from: pcm::Layout { main: 5, lfe: 1 },
+            to: pcm::Layout { main: 2, lfe: 0 },
+        };
+        every!(D {
+            D::Passthrough(_) => [
+                wire(Codec::Ac3),
+                wire(Codec::Eac3),
+                wire(Codec::TrueHd),
+                wire(Codec::Dts),
+                wire(Codec::DtsHd { hd_ma: true }),
+                wire(Codec::DtsHd { hd_ma: false }),
+            ],
+            D::Decoded { .. } => [
+                D::Decoded {
+                    rate: 48_000,
+                    channels: 6,
+                    downmix: None
+                },
+                D::Decoded {
+                    rate: 48_000,
+                    channels: 2,
+                    downmix: Some(mix)
+                },
+            ],
+        })
+    }
+
+    /// Every value of the status and the tracks crosses as one of the API's, each its own
+    /// (ADR-0011's step 9); the subtitle modes cross the other way; a delivery keeps its
+    /// format, rate, channels and downmix.
+    #[test]
+    fn every_status_and_track_value_converts() {
+        let formats = each_distinct(&codecs(), |c| Some(bitstream(c)));
+        assert_eq!(formats.len(), 6, "each of the API's bitstreams");
+        each_distinct(&not_passeds(), |n| Some(not_passed(n)));
+        each_distinct(&not_decodeds(), |n| Some(not_decoded(n)));
+        let mut matched = Vec::new();
+        for adjusting in [true, false] {
+            for m in mode_matches() {
+                let crossed = mode_match(m, adjusting);
+                assert!(!matched.contains(&crossed), "{m:?} crosses as another");
+                assert_eq!(crossed.adjusting, adjusting);
+                matched.push(crossed);
+            }
+        }
+        each_distinct(&sdr_reasons(), |r| Some(sdr_reason(r)));
+        each_distinct(&all_primaries(), |c| Some(primaries(c)));
+        each_distinct(&transfers(), |c| Some(transfer(c)));
+        each_distinct(&matrices(), |c| Some(matrix(c)));
+        each_distinct(&ranges(), |c| Some(colour_range(c)));
+        // "unspecified" crosses as itself, not as a value
+        let untagged = colour_tags(colour::ColourTags::default());
+        assert_eq!(
+            (
+                untagged.primaries,
+                untagged.transfer,
+                untagged.matrix,
+                untagged.range
+            ),
+            (
+                api_status::Primaries::Unspecified,
+                api_status::Transfer::Unspecified,
+                api_status::Matrix::Unspecified,
+                api_status::ColourRange::Unspecified
+            )
+        );
+        each_distinct(&eotfs(), |e| Some(eotf(e)));
+        each_distinct(&dynamics(), |d| Some(dynamic(d)));
+        each_distinct(&threadings(), |t| Some(threading(t)));
+        each_distinct(&subtitle_failures(), |f| Some(subtitle_failure(f)));
+        each_distinct(&conversions(), |c| Some(conversion(c)));
+        each_distinct(&track_refusals(), |r| Some(track_refusal(r)));
+        each_distinct(&subtitle_modes(), |m| Some(subtitle_mode(m)));
+        each_distinct(&selections(), |selection| {
+            Some(
+                subtitle_state(&status::SubtitleInfo {
+                    selection,
+                    failed: None,
+                    by_request: true,
+                })
+                .selection,
+            )
+        });
+        let crossed = each_distinct(&deliveries(), |d| Some(delivery(d)));
+        assert!(crossed.contains(&api_tracks::Delivery::Passthrough {
+            format: api_tracks::Bitstream::TrueHd,
+            rate: 192_000,
+            channels: 8,
+            hbr: true
+        }));
+        assert!(crossed.contains(&api_tracks::Delivery::Decoded {
+            rate: 48_000,
+            channels: 2,
+            downmix: Some(api_tracks::Downmix {
+                from: api_tracks::Layout { main: 5, lfe: 1 },
+                to: api_tracks::Layout { main: 2, lfe: 0 },
+            })
+        }));
+        // each way a track plays, or not
+        let refusal = audio::PassRefusal {
+            why: audio::NotPassed::NotListed,
+            core: Some(audio::NotPassed::NoLinkRate),
+        };
+        let wire = tern_core::iec61937::wire_format(Codec::Dts, 48_000);
+        let playables: Vec<audio::Playable> = [
+            wire.map(|wire| audio::Playable::Passthrough {
+                wire,
+                not_whole: Some(audio::NotPassed::FormatOff),
+            }),
+            Some(audio::Playable::Decoded {
+                not_passed: Some(refusal),
+            }),
+            Some(audio::Playable::No {
+                not_passed: None,
+                not_decoded: audio::NotDecoded::NoDecoder,
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        assert_eq!(playables.len(), 3);
+        for p in playables {
+            let crossed = playable(p);
+            let same = match (p, crossed) {
+                (
+                    audio::Playable::Passthrough { not_whole, .. },
+                    api_tracks::Playable::Passthrough {
+                        format,
+                        not_whole: theirs,
+                    },
+                ) => format == api_tracks::Bitstream::Dts && theirs == not_whole.map(not_passed),
+                (
+                    audio::Playable::Decoded { not_passed: n },
+                    api_tracks::Playable::Decoded { not_passed: theirs },
+                ) => theirs == n.map(pass_refusal),
+                (
+                    audio::Playable::No { not_decoded: n, .. },
+                    api_tracks::Playable::No {
+                        not_decoded: theirs,
+                        ..
+                    },
+                ) => theirs == not_decoded(n),
+                (
+                    audio::Playable::Passthrough { .. }
+                    | audio::Playable::Decoded { .. }
+                    | audio::Playable::No { .. },
+                    api_tracks::Playable::Passthrough { .. }
+                    | api_tracks::Playable::Decoded { .. }
+                    | api_tracks::Playable::No { .. },
+                ) => false,
+            };
+            assert!(same, "{p:?} crossed as {crossed:?}");
+        }
+        // an id is the stream's index, both ways
+        for i in [0, 1, 7, 4096] {
+            assert_eq!(stream_index(track_id(i)), i);
+        }
+    }
+
+    /// A track's flags are the core's rule (its choice passes such tracks over by the same
+    /// title words), its language comes with the code the core's settings match it by, and a
+    /// rate the file doesn't give is none.
+    #[test]
+    fn a_track_crosses_with_the_core_s_flags_and_language_code() {
+        let track = |title: &str, language: &str, rate| {
+            audio_track(&status::AudioTrackInfo {
+                stream: audio::AudioStream {
+                    index: 2,
+                    name: "ac3".into(),
+                    codec: Some(Codec::Ac3),
+                    rate,
+                    channels: 2,
+                    language: language.into(),
+                    title: title.into(),
+                    ..audio::AudioStream::default()
+                },
+                playable: audio::Playable::No {
+                    not_passed: None,
+                    not_decoded: audio::NotDecoded::NoDecoder,
+                },
+            })
+        };
+        let t = track("Descriptive Audio", "ger", 48_000);
+        assert_eq!(
+            (t.flags.descriptions, t.flags.commentary),
+            (true, false),
+            "{t:?}"
+        );
+        assert_eq!(
+            (t.language.as_str(), t.language_code.as_deref(), t.rate),
+            ("ger", Some("deu"), Some(48_000))
+        );
+        let t = track("Description", "", 0);
+        assert!(!t.flags.descriptions, "not a title the core passes over");
+        assert_eq!((t.language_code, t.rate), (None, None));
+        let t = track("Commentary", "en-US", 44_100);
+        assert!(t.flags.commentary && !t.flags.descriptions);
+        assert_eq!(t.language_code.as_deref(), Some("eng"));
+        let sub = subtitle::SubtitleStream {
+            index: 5,
+            name: "subrip".into(),
+            language: "fr".into(),
+            ..subtitle::SubtitleStream::default()
+        };
+        assert_eq!(subtitle_track(&sub).language_code.as_deref(), Some("fra"));
+        let und = subtitle::SubtitleStream {
+            language: "und".into(),
+            ..sub
+        };
+        assert_eq!(
+            (
+                subtitle_track(&und).language.as_str(),
+                subtitle_track(&und).language_code
+            ),
+            ("und", None)
+        );
+    }
+
+    /// What the file is crosses once its video is known; its progress counts only once the
+    /// status is about its file, its chapter only when the file's chapters are usable.
+    #[test]
+    fn the_media_and_the_progress_cross_from_the_status() {
+        let mut st = status::PlayerStatus::default();
+        assert_eq!(media(&st), None, "nothing read yet");
+        st.video = Some(status::VideoInfo {
+            codec: "hevc".into(),
+            width: 3840,
+            height: 2160,
+            bit_depth: 10,
+            frame_rate: (24000, 1001),
+            dynamic: status::Dynamic::Hdr10,
+            dolby_vision: Some((8, 1)),
+            colour: colour::ColourTags::from_codes(9, 16, 2, 1),
+            assumed_colour: colour::ColourTags::assumed(3840, 2160, 10, true),
+            ..status::VideoInfo::default()
+        });
+        st.duration = Duration::from_secs(3600);
+        st.position = Duration::from_secs(1300);
+        st.chapters = (0..3)
+            .map(|i| tern_core::chapters::Chapter {
+                start: Duration::from_secs(i * 600),
+                title: format!("Part {i}"),
+            })
+            .collect();
+        st.counters.shown = 42;
+        st.av_offset_micros = -1800;
+        let m = media(&st).expect("the video is known");
+        assert_eq!(m.duration, Some(Duration::from_secs(3600)));
+        assert_eq!(m.video.frame_rate, api_status::Rational::new(24000, 1001));
+        assert_eq!(
+            m.video.dolby_vision,
+            Some(api_status::DolbyVision {
+                profile: 8,
+                compatibility: 1
+            })
+        );
+        let c = m.video.colour;
+        assert_eq!(
+            (c.tagged.transfer, c.tagged.matrix, c.assumed.matrix),
+            (
+                api_status::Transfer::Pq,
+                api_status::Matrix::Unspecified,
+                api_status::Matrix::Bt2020Ncl
+            ),
+            "the file's tags, unspecified kept, and what the core assumes"
+        );
+        assert_eq!(m.chapters.len(), 3);
+        assert_eq!(m.chapters[2].title, "Part 2");
+        let now = Duration::from_secs(5);
+        // nothing taken yet: stamped with the time asked, not moving
+        let p = progress(&st, true, api_status::PlayState::Playing, now);
+        assert_eq!(
+            (p.at, p.advancing),
+            (api_status::Monotonic::from_duration(now), false)
+        );
+        let taken = Duration::from_millis(4_830);
+        st.position_at = Some(taken);
+        st.advancing = true;
+        let p = progress(&st, true, api_status::PlayState::Playing, now);
+        assert_eq!(
+            (
+                p.position,
+                p.chapter,
+                p.counters.shown,
+                p.av_offset_micros,
+                p.at,
+                p.advancing
+            ),
+            (
+                st.position,
+                Some(2),
+                42,
+                -1800,
+                api_status::Monotonic::from_duration(taken),
+                true
+            ),
+            "stamped with the time the player took the position"
+        );
+        assert_eq!(
+            p.position_at(api_status::Monotonic::from_duration(now), m.duration),
+            st.position + (now - taken)
+        );
+        let opening = progress(&st, false, api_status::PlayState::Opening, now);
+        assert_eq!(
+            (
+                opening.position,
+                opening.chapter,
+                opening.counters.shown,
+                opening.at,
+                opening.advancing
+            ),
+            (
+                Duration::ZERO,
+                None,
+                0,
+                api_status::Monotonic::from_duration(now),
+                false
+            ),
+            "another file's status counts nothing"
+        );
+        st.chapters = st.chapters[..1].into();
+        let p = progress(&st, true, api_status::PlayState::Paused, now);
+        assert_eq!(p.chapter, None, "one chapter is none to step through");
+        assert!(
+            !p.advancing,
+            "a paused session doesn't move, whatever the clock did"
+        );
     }
 }

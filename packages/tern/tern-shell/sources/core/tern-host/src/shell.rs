@@ -51,7 +51,9 @@ use tern_core::prefs::{Detected, Prefs};
 use tern_core::settings::Settings;
 use tern_core::status::{
     Dropped, Failure, FailureKind, PlayerControl, PlayerEvent, PlayerState, PlayerStatus,
+    SubtitleInfo, TrackKind, TrackRefusal,
 };
+use tern_core::subtitle::{Selection, SubtitleMode};
 use tern_display::{Display, DrmHotplug, Hotplug, HotplugMonitor};
 use tern_input::{Input, monotonic_now, wait_readable};
 use tern_text_ui::app::{App, Screen as Page};
@@ -231,6 +233,13 @@ impl PlayerControl for NoPlayer {
     fn status(&self) -> PlayerStatus {
         self.status.clone()
     }
+    // no file, no tracks: the loop refuses these for the stand-in (`PlayerSlot::stand_in`)
+    // and never gives them
+    fn cycle_subtitles(&mut self) {}
+    fn cycle_audio(&mut self) {}
+    fn select_audio(&mut self, _index: usize) {}
+    fn select_subtitles(&mut self, _index: usize) {}
+    fn set_subtitle_mode(&mut self, _mode: SubtitleMode) {}
 }
 
 /// The player the loop uses: the stand-in, then the real one. The count of opens carries on
@@ -300,6 +309,15 @@ impl PlayerControl for PlayerSlot {
     }
     fn cycle_audio(&mut self) {
         self.player.cycle_audio()
+    }
+    fn select_audio(&mut self, index: usize) {
+        self.player.select_audio(index)
+    }
+    fn select_subtitles(&mut self, index: usize) {
+        self.player.select_subtitles(index)
+    }
+    fn set_subtitle_mode(&mut self, mode: SubtitleMode) {
+        self.player.set_subtitle_mode(mode)
     }
     fn dropped(&mut self) -> Option<Dropped> {
         self.player.dropped()
@@ -576,8 +594,10 @@ impl<S: EventSource> Shell<S> {
         for note in notes {
             self.note(note, now);
         }
+        // what changed without an event saying so (the player's threads report through the
+        // status)
+        self.facts(now);
         self.hotplugs();
-        let mut status = self.status();
         while let Some(event) = self.input.as_mut().and_then(|i| i.next_event()) {
             if self.display.is_none()
                 && wakes_the_display(&event)
@@ -586,7 +606,7 @@ impl<S: EventSource> Shell<S> {
                 s.retry_display();
             }
             match api::event(&event) {
-                Some(e) => self.deliver(e, &status, now),
+                Some(e) => self.deliver(e, now),
                 None => log!("{event}: not a key the UI can take"),
             }
             // the core's policies, once the UI knows what the TV did
@@ -602,7 +622,6 @@ impl<S: EventSource> Shell<S> {
                 }
                 Event::SourceSelected | Event::Key { .. } => {}
             }
-            status = self.player.as_ref().map(|p| p.status()).unwrap_or_default();
         }
         let done = match self.lister.as_mut() {
             Some(lister) => lister.poll(now),
@@ -619,7 +638,7 @@ impl<S: EventSource> Shell<S> {
                 Err(e) => log!("can't list {}: {}", dir.display(), failure(e)),
             }
             for event in api::listed(&ids, dir, listing) {
-                self.deliver(event, &status, now);
+                self.deliver(event, now);
             }
         }
         self.retry_pending(now);
@@ -642,7 +661,9 @@ impl<S: EventSource> Shell<S> {
                 s.redraw();
             }
         }
-        self.app.update(&status, now);
+        for request in self.app.update(now) {
+            self.request(request, now);
+        }
         if self.app.screen() != self.seen_page {
             log!(
                 "page: {} -> {}",
@@ -654,7 +675,7 @@ impl<S: EventSource> Shell<S> {
         if let Some(input) = self.input.as_mut() {
             input.set_player_state(&status.state);
         }
-        let view = View::build(&self.app, &status, now);
+        let view = View::build(&self.app, now);
         if self.sent_view.as_ref() != Some(&view) {
             if let Some(s) = &self.screen {
                 s.show(view.clone());
@@ -662,7 +683,7 @@ impl<S: EventSource> Shell<S> {
             self.sent_view = Some(view);
         }
 
-        let mut next = self.app.next_deadline(&status, now);
+        let mut next = self.app.next_deadline(now);
         let mut consider = |t: Duration| next = Some(next.map_or(t, |n: Duration| n.min(t)));
         if let Some(t) = self.lister.as_ref().and_then(|l| l.next_deadline()) {
             consider(t);
@@ -766,7 +787,14 @@ impl<S: EventSource> Shell<S> {
                         s.redraw();
                     }
                 }
-                for e in self.sessions.player(&ev) {
+                // the session's events, after what the file is and how it plays (`Media`
+                // before `Started`), and a track request's answer
+                let events = self.sessions.player(&ev);
+                self.facts(now);
+                if let PlayerEvent::TrackDone(done) = ev {
+                    self.track_answer(done, now);
+                }
+                for e in events {
                     self.tell(e, now);
                 }
             }
@@ -786,8 +814,112 @@ impl<S: EventSource> Shell<S> {
         }
         #[cfg(test)]
         self.told.push(e.clone());
+        self.deliver(e.into(), now);
+    }
+
+    /// What the current session's file is and how it plays, told as it changes (ADR-0011's
+    /// step 9): what the file is once the player has read it, then how it is decoded, the
+    /// display, the audio and the subtitles, each when it first shows in the player's status
+    /// and again when it changes.
+    fn facts(&mut self, now: Duration) {
         let status = self.status();
-        self.deliver(e.into(), &status, now);
+        // a change a track request made is told as its answer, once
+        let (audio_waits, subtitles_waits) = self.sessions.tracks_waiting();
+        let Some((session, told)) = self.sessions.told() else {
+            return;
+        };
+        let mut out = Vec::new();
+        if !told.media
+            && let Some(media) = api::media(&status)
+        {
+            told.media = true;
+            out.push(PlaybackEvent::Media {
+                session,
+                media: Box::new(media),
+            });
+        }
+        if told.media {
+            let decoding = status
+                .video
+                .as_ref()
+                .and_then(|v| v.decoding.as_ref())
+                .map(api::decoding);
+            if let Some(d) = decoding.filter(|d| told.decoding.as_ref() != Some(d)) {
+                told.decoding = Some(d.clone());
+                out.push(PlaybackEvent::Decoding {
+                    session,
+                    decoding: d,
+                });
+            }
+            let output = status.output.as_ref().map(api::output);
+            if let Some(o) = output.filter(|o| told.output.as_ref() != Some(o)) {
+                told.output = Some(o.clone());
+                out.push(PlaybackEvent::Output {
+                    session,
+                    output: Box::new(o),
+                });
+            }
+            let audio = status.audio.as_ref().map(api::audio_state);
+            if let Some(a) = audio.filter(|a| !audio_waits && told.audio.as_ref() != Some(a)) {
+                told.audio = Some(a);
+                out.push(PlaybackEvent::Audio { session, audio: a });
+            }
+            let subtitles = status.subtitle.as_ref().map(api::subtitle_state);
+            if let Some(s) =
+                subtitles.filter(|s| !subtitles_waits && told.subtitles.as_ref() != Some(s))
+            {
+                told.subtitles = Some(s);
+                out.push(PlaybackEvent::Subtitles {
+                    session,
+                    subtitles: s,
+                });
+            }
+        }
+        for e in out {
+            self.tell(e, now);
+        }
+    }
+
+    /// The player answered its oldest track request: the state it left (also when nothing
+    /// changed; [`Shell::facts`] held a change back for it), or why it refused. Every request
+    /// of a session still current is answered once, whatever the status holds.
+    fn track_answer(&mut self, done: Result<TrackKind, TrackRefusal>, now: Duration) {
+        let Some(request) = self.sessions.track_answered() else {
+            return;
+        };
+        let kind = match done {
+            Ok(kind) => kind,
+            Err(r) => {
+                let refusal = api::track_refusal(r);
+                log!("command: {} refused: {refusal:?}", playback_text(&request));
+                return self.tell(PlaybackEvent::Refused { request, refusal }, now);
+            }
+        };
+        let status = self.status();
+        let session = request.session();
+        // a status without the state (none before a file opens) says nothing plays, or shows
+        let told = self.sessions.told().map(|(_, t)| t);
+        let answer = match kind {
+            TrackKind::Audio => {
+                let audio = api::audio_state(&status.audio.unwrap_or_default());
+                if let Some(t) = told {
+                    t.audio = Some(audio);
+                }
+                PlaybackEvent::Audio { session, audio }
+            }
+            TrackKind::Subtitles => {
+                let subtitles = api::subtitle_state(&status.subtitle.unwrap_or(SubtitleInfo {
+                    selection: Selection::Off,
+                    failed: None,
+                    by_request: false,
+                }));
+                if let Some(t) = told {
+                    t.subtitles = Some(subtitles);
+                }
+                PlaybackEvent::Subtitles { session, subtitles }
+            }
+        };
+        self.tell(answer, now);
     }
 
     /// What the TV did, by the core's policy: a playing file pauses, or the current one
@@ -843,6 +975,7 @@ impl<S: EventSource> Shell<S> {
             slot.stand_in = FailureKind::NoPlayer;
         }
         self.pending = None;
+        self.sessions.player_gone();
         let gone = Failure::new(FailureKind::NoPlayer, None, "the player stopped");
         for e in self.sessions.end(End::Failed(api::failure(&gone))) {
             self.tell(e, now);
@@ -936,6 +1069,16 @@ impl<S: EventSource> Shell<S> {
             // never lost: kept until the player takes it, the session's end then
             return self.act(Pending::Stop(open, End::Stopped), now);
         }
+        // answered at once from the player's status, and not logged: a UI asks it every
+        // second while it shows a clock
+        if let PlaybackRequest::Progress { session } = r {
+            if let Some(state) = self.sessions.state() {
+                let status = self.status();
+                let progress = api::progress(&status, self.sessions.theirs(), state, now);
+                self.tell(PlaybackEvent::Progress { session, progress }, now);
+            }
+            return;
+        }
         let Some(player) = self.player.as_mut() else {
             let refusal = Refusal::NoPlayer;
             log!("command: {} refused: {refusal:?}", playback_text(&r));
@@ -992,11 +1135,17 @@ impl<S: EventSource> Shell<S> {
             PlaybackRequest::Stop { .. } => {}
             PlaybackRequest::CycleSubtitles { .. } => player.cycle_subtitles(),
             PlaybackRequest::CycleAudio { .. } => player.cycle_audio(),
-            // placeholder until the player takes them (ADR-0011's step 9)
-            PlaybackRequest::SelectAudio { .. }
-            | PlaybackRequest::SelectSubtitles { .. }
-            | PlaybackRequest::SetSubtitles { .. }
-            | PlaybackRequest::Progress { .. } => {}
+            PlaybackRequest::SelectAudio { track, .. } => {
+                player.select_audio(api::stream_index(*track));
+            }
+            PlaybackRequest::SelectSubtitles { track, .. } => {
+                player.select_subtitles(api::stream_index(*track));
+            }
+            PlaybackRequest::SetSubtitles { mode, .. } => {
+                player.set_subtitle_mode(api::subtitle_mode(*mode));
+            }
+            // answered above
+            PlaybackRequest::Progress { .. } => {}
         }
         let stand_in = player.stand_in();
         let dropped = player.dropped();
@@ -1052,12 +1201,23 @@ impl<S: EventSource> Shell<S> {
                 | PlaybackRequest::Pause { .. }
                 | PlaybackRequest::SeekBy { .. }
                 | PlaybackRequest::Chapter { .. }
-                | PlaybackRequest::CycleSubtitles { .. }
+                | PlaybackRequest::Progress { .. } => Vec::new(),
+                PlaybackRequest::CycleSubtitles { .. }
                 | PlaybackRequest::CycleAudio { .. }
                 | PlaybackRequest::SelectAudio { .. }
                 | PlaybackRequest::SelectSubtitles { .. }
-                | PlaybackRequest::SetSubtitles { .. }
-                | PlaybackRequest::Progress { .. } => Vec::new(),
+                | PlaybackRequest::SetSubtitles { .. } => match stand_in {
+                    // the player answers it, in order (`Shell::track_answer`)
+                    None => {
+                        self.sessions.track_taken(r.clone());
+                        Vec::new()
+                    }
+                    // the stand-in has no file, no tracks
+                    Some(_) => vec![PlaybackEvent::Refused {
+                        request: r.clone(),
+                        refusal: Refusal::NoPlayer,
+                    }],
+                },
             },
         };
         for e in events {
@@ -1066,8 +1226,8 @@ impl<S: EventSource> Shell<S> {
     }
 
     /// An event to the front end, and what it asks carried out, in order.
-    fn deliver(&mut self, event: CoreEvent, status: &PlayerStatus, now: Duration) {
-        for request in self.app.handle_event(event, status, now) {
+    fn deliver(&mut self, event: CoreEvent, now: Duration) {
+        for request in self.app.handle_event(event, now) {
             self.request(request, now);
         }
     }
@@ -1101,8 +1261,7 @@ impl<S: EventSource> Shell<S> {
             }
         }
         if let Some(event) = out.event {
-            let status = self.status();
-            self.deliver(event.into(), &status, now);
+            self.deliver(event.into(), now);
         }
     }
 

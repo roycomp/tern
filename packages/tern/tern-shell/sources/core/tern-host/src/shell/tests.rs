@@ -580,6 +580,12 @@ fn from_the_list_to_playback_and_back_at_the_same_entry() {
     r.key(Key::Select);
     assert_eq!(r.shell.app().screen(), Page::Playback);
     r.until("playing", |r| r.state() == PlayerState::Playing);
+    // the overlay says so with the start's event, which comes just after the state
+    r.until("the start told", |r| {
+        r.news()
+            .iter()
+            .any(|e| matches!(e, PlaybackEvent::Started { .. }))
+    });
     r.turn();
     let shown = r.shown();
     assert_eq!(overlay_state(&shown).as_deref(), Some("Playing"));
@@ -631,7 +637,7 @@ fn from_the_list_to_playback_and_back_at_the_same_entry() {
     r.until("paused", |r| r.state() == PlayerState::Paused);
     // the overlay opens with the pause's event, which comes just after the state
     r.until("the pause told", |r| {
-        matches!(r.shell.told().last(), Some(PlaybackEvent::Paused { .. }))
+        matches!(r.news().last(), Some(PlaybackEvent::Paused { .. }))
     });
     r.turn();
     r.wait(Duration::from_secs(120));
@@ -667,12 +673,12 @@ fn a_file_that_fails_says_so_on_the_list_every_time() {
             r.shell.app().screen() == Page::Files
                 && matches!(r.shell.view(), Some(View::Files(f)) if f.message.is_some())
         });
+        // in the UI's words for the failure's kind (the player's own are in the journal)
         let message = r.files().message.unwrap_or_default();
-        assert!(
-            message.starts_with("Could not play bad.broken: "),
-            "attempt {attempt}: {message}"
+        assert_eq!(
+            message, "Could not play bad.broken: not a video file Tern can read",
+            "attempt {attempt}"
         );
-        assert!(message.contains("invalid data"), "{message}");
         assert_eq!(r.focused(), "bad.broken");
     }
     // the list still works; a key clears the message
@@ -699,7 +705,7 @@ fn the_tv_going_to_standby_pauses_and_shows_the_overlay() {
     r.until("paused", |r| r.state() == PlayerState::Paused);
     // the overlay opens with the pause's event, which comes just after the state
     r.until("the pause told", |r| {
-        matches!(r.shell.told().last(), Some(PlaybackEvent::Paused { .. }))
+        matches!(r.news().last(), Some(PlaybackEvent::Paused { .. }))
     });
     r.turn();
     assert_eq!(overlay_state(&r.shown()).as_deref(), Some("Paused"));
@@ -844,10 +850,38 @@ fn the_stand_in_player_counts_on_into_the_real_one() {
     assert_eq!(s.opened, 2);
     assert_eq!(s.name, "a.mkv");
     assert!(matches!(s.state, PlayerState::Failed(ref m) if m == "no display yet"));
-    let mut fake = tern_text_ui::fake::FakePlayer::new();
-    fake.open(Path::new("/x/b.mkv"));
-    slot.replace(Box::new(fake), true);
+    let mut player = Counting::default();
+    player.open(Path::new("/x/b.mkv"));
+    slot.replace(Box::new(player), true);
     assert_eq!(slot.status().opened, 3, "the count goes on");
+}
+
+/// A player that only counts its opens.
+#[derive(Default)]
+struct Counting {
+    opened: u64,
+}
+
+impl PlayerControl for Counting {
+    fn open(&mut self, _path: &Path) {
+        self.opened += 1;
+    }
+    fn play(&mut self) {}
+    fn pause(&mut self) {}
+    fn seek(&mut self, _seconds: f64, _relative: bool) {}
+    fn chapter(&mut self, _step: ChapterStep) {}
+    fn stop(&mut self) {}
+    fn status(&self) -> PlayerStatus {
+        PlayerStatus {
+            opened: self.opened,
+            ..PlayerStatus::default()
+        }
+    }
+    fn cycle_subtitles(&mut self) {}
+    fn cycle_audio(&mut self) {}
+    fn select_audio(&mut self, _index: usize) {}
+    fn select_subtitles(&mut self, _index: usize) {}
+    fn set_subtitle_mode(&mut self, _mode: SubtitleMode) {}
 }
 
 // --- the TV in standby at start, then waking (the Pi's second boot) ---
@@ -1406,27 +1440,36 @@ impl Rig {
         for r in requests {
             self.shell.ask(r.clone().into(), self.now);
         }
-        self.until("the sessions' events", |r| {
-            r.shell.told().len() >= want.len()
-        });
+        self.until("the sessions' events", |r| r.news().len() >= want.len());
         for _ in 0..10 {
             self.turn();
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(self.shell.told(), want);
+        assert_eq!(self.news(), want);
+    }
+
+    /// What the front end was told of its sessions' states and its requests: all but the
+    /// file's facts and the progress it asked for.
+    fn news(&self) -> Vec<PlaybackEvent> {
+        self.shell
+            .told()
+            .iter()
+            .filter(|e| fact(e).is_none())
+            .cloned()
+            .collect()
     }
 }
 
-/// Whether the core tells `e` yet: the file's facts and the track states (ADR-0011's step 9)
-/// come from the player once it reports them typed (placeholder).
-fn told_yet(e: &PlaybackEvent) -> bool {
+/// Which of a file's facts `e` tells (the progress counted as one), or none for the news of
+/// a session's state or a request.
+fn fact(e: &PlaybackEvent) -> Option<&'static str> {
     match e {
-        PlaybackEvent::Media { .. }
-        | PlaybackEvent::Decoding { .. }
-        | PlaybackEvent::Output { .. }
-        | PlaybackEvent::Audio { .. }
-        | PlaybackEvent::Subtitles { .. }
-        | PlaybackEvent::Progress { .. } => false,
+        PlaybackEvent::Media { .. } => Some("media"),
+        PlaybackEvent::Decoding { .. } => Some("decoding"),
+        PlaybackEvent::Output { .. } => Some("output"),
+        PlaybackEvent::Audio { .. } => Some("audio"),
+        PlaybackEvent::Subtitles { .. } => Some("subtitles"),
+        PlaybackEvent::Progress { .. } => Some("progress"),
         PlaybackEvent::Opening { .. }
         | PlaybackEvent::Started { .. }
         | PlaybackEvent::Paused { .. }
@@ -1435,13 +1478,34 @@ fn told_yet(e: &PlaybackEvent) -> bool {
         | PlaybackEvent::Seeked { .. }
         | PlaybackEvent::Fallback { .. }
         | PlaybackEvent::Ended { .. }
-        | PlaybackEvent::Refused { .. } => true,
+        | PlaybackEvent::Refused { .. } => None,
     }
+}
+
+/// Each session's facts as told, by kind: which kinds, and whether its file's media came
+/// before its start.
+fn facts_by_session(
+    told: &[PlaybackEvent],
+) -> std::collections::BTreeMap<u64, (std::collections::BTreeSet<&'static str>, bool)> {
+    let mut out: std::collections::BTreeMap<u64, (std::collections::BTreeSet<_>, bool)> =
+        Default::default();
+    for e in told {
+        let entry = out.entry(e.session().0).or_default();
+        match (fact(e), e) {
+            (Some(kind), _) => {
+                entry.0.insert(kind);
+            }
+            (None, PlaybackEvent::Started { .. }) => entry.1 = entry.0.contains("media"),
+            (None, _) => {}
+        }
+    }
+    out
 }
 
 /// The fake core's sessions (tern-api's, for the UIs' tests) answer as the core does, with
 /// the real player on its fake backend: the same requests, and the same moves of the
-/// player, give the same events in the same order.
+/// player, give the same news in the same order, and the same kinds of facts for each
+/// session, its media before its start (the facts' values are each player's file's).
 #[test]
 fn the_fake_core_s_sessions_are_the_core_s() {
     let (a, b, c, d) = (SessionId(11), SessionId(12), SessionId(13), SessionId(14));
@@ -1449,15 +1513,26 @@ fn the_fake_core_s_sessions_are_the_core_s() {
     r.until("the player", |r| r.shell.player_ready());
     let mut fake = FakeSessions::new();
     let mut want: Vec<PlaybackEvent> = Vec::new();
+    let mut theirs: Vec<PlaybackEvent> = Vec::new();
     let mut step = |r: &mut Rig,
                     fake: &mut FakeSessions,
                     requests: Vec<PlaybackRequest>,
                     player: &dyn Fn(&mut FakeSessions) -> Vec<PlaybackEvent>| {
         for q in &requests {
-            want.extend(fake.request(q).into_iter().filter(told_yet));
+            theirs.extend(fake.request(q));
         }
-        want.extend(player(fake).into_iter().filter(told_yet));
+        theirs.extend(player(fake));
+        want = theirs
+            .iter()
+            .filter(|e| fact(e).is_none())
+            .cloned()
+            .collect();
         r.ask_and_hear(&requests, &want);
+        assert_eq!(
+            facts_by_session(r.shell.told()),
+            facts_by_session(&theirs),
+            "the facts told"
+        );
     };
     let none = |_: &mut FakeSessions| Vec::new();
     let open = |session, name: &str| PlaybackRequest::Open {
@@ -1561,6 +1636,98 @@ fn the_fake_core_s_sessions_are_the_core_s() {
     assert_eq!(fake.current(), None);
 }
 
+/// The track requests go to the player and come back as its answer: a track it hasn't is
+/// refused for that, a subtitle mode is told as the subtitles' new state, chosen by the
+/// request; another session's is refused by the sessions; the progress is answered at once,
+/// in the session's state (ADR-0011's step 9).
+#[test]
+fn track_requests_are_answered_by_the_player() {
+    use tern_api::playback::status::PlayState;
+    use tern_api::playback::tracks::{ChosenBy, SubtitleMode, SubtitleSelection, TrackId};
+    let mut r = Rig::new(Options::default());
+    r.until("the player", |r| r.shell.player_ready());
+    let (s, other) = (SessionId(21), SessionId(22));
+    let mut want = vec![
+        PlaybackEvent::Opening { session: s },
+        PlaybackEvent::Started { session: s },
+        PlaybackEvent::Resumed { session: s },
+    ];
+    r.ask_and_hear(
+        &[
+            PlaybackRequest::Open {
+                session: s,
+                path: film("a.mkv"),
+            },
+            PlaybackRequest::Play { session: s },
+        ],
+        &want,
+    );
+    // the fake file has a video stream only
+    for request in [
+        PlaybackRequest::SelectAudio {
+            session: s,
+            track: TrackId(1),
+        },
+        PlaybackRequest::SelectSubtitles {
+            session: s,
+            track: TrackId(2),
+        },
+    ] {
+        want.push(PlaybackEvent::Refused {
+            request: request.clone(),
+            refusal: Refusal::NoSuchTrack,
+        });
+        r.ask_and_hear(&[request], &want);
+    }
+    let other_s = PlaybackRequest::SelectAudio {
+        session: other,
+        track: TrackId(1),
+    };
+    want.push(PlaybackEvent::Refused {
+        request: other_s.clone(),
+        refusal: Refusal::NotCurrent,
+    });
+    r.ask_and_hear(&[other_s], &want);
+    // a mode: the subtitles' state, told at once even when it doesn't change what shows
+    let told = r.shell.told().len();
+    r.ask_and_hear(
+        &[PlaybackRequest::SetSubtitles {
+            session: s,
+            mode: SubtitleMode::On,
+        }],
+        &want,
+    );
+    let subtitles: Vec<_> = r.shell.told()[told..]
+        .iter()
+        .filter_map(|e| {
+            if let PlaybackEvent::Subtitles { subtitles, .. } = e {
+                Some(*subtitles)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(subtitles.len(), 1, "{:?}", &r.shell.told()[told..]);
+    assert_eq!(
+        subtitles[0].selection,
+        SubtitleSelection::Off,
+        "none to show"
+    );
+    assert_eq!(subtitles[0].chosen_by, ChosenBy::Request);
+    // the progress: at once, in the session's state, not as news
+    let told = r.shell.told().len();
+    r.shell
+        .ask(PlaybackRequest::Progress { session: s }.into(), r.now);
+    match &r.shell.told()[told..] {
+        [PlaybackEvent::Progress { session, progress }] => {
+            assert_eq!((*session, progress.state), (s, PlayState::Playing));
+            assert!(progress.position > Duration::ZERO, "{progress:?}");
+        }
+        other => panic!("not one progress: {other:?}"),
+    }
+    assert_eq!(r.news(), want);
+}
+
 /// Before the display (and so the player) is there, a file's session opens and fails at
 /// once, for the reason the stand-in has.
 #[test]
@@ -1609,6 +1776,11 @@ impl PlayerControl for Dropping {
     fn status(&self) -> PlayerStatus {
         PlayerStatus::default()
     }
+    fn cycle_subtitles(&mut self) {}
+    fn cycle_audio(&mut self) {}
+    fn select_audio(&mut self, _index: usize) {}
+    fn select_subtitles(&mut self, _index: usize) {}
+    fn set_subtitle_mode(&mut self, _mode: SubtitleMode) {}
     fn dropped(&mut self) -> Option<Dropped> {
         Some(self.0)
     }
@@ -1668,7 +1840,7 @@ fn the_tv_policies_stop_a_file_with_their_cause() {
         r.event(event);
         assert_eq!(r.shell.app().screen(), Page::Files);
         assert_eq!(
-            r.shell.told().last(),
+            r.news().last(),
             Some(&PlaybackEvent::Ended {
                 session: SessionId(i as u64 + 1),
                 end
@@ -1754,6 +1926,21 @@ impl PlayerControl for QueuePlayer {
     fn configure(&mut self, _settings: &Settings) {
         self.send("configure")
     }
+    fn cycle_subtitles(&mut self) {
+        self.send("cycle subtitles")
+    }
+    fn cycle_audio(&mut self) {
+        self.send("cycle audio")
+    }
+    fn select_audio(&mut self, _index: usize) {
+        self.send("select audio")
+    }
+    fn select_subtitles(&mut self, _index: usize) {
+        self.send("select subtitles")
+    }
+    fn set_subtitle_mode(&mut self, _mode: SubtitleMode) {
+        self.send("subtitle mode")
+    }
     fn dropped(&mut self) -> Option<Dropped> {
         self.dropped.take()
     }
@@ -1828,20 +2015,20 @@ fn a_file_s_settings_and_its_open_go_together_or_not_at_all() {
     };
     // no room: neither
     r.shell.ask(open.clone().into(), r.now);
-    assert_eq!(r.shell.told(), std::slice::from_ref(&busy));
+    assert_eq!(r.news(), std::slice::from_ref(&busy));
     assert!(queue.taken().is_empty());
     assert_eq!(r.shell.sessions.current(), None);
     // room for the settings only: they went, the open didn't
     queue.room(1);
     r.shell.ask(open.clone().into(), r.now);
-    assert_eq!(r.shell.told(), [busy.clone(), busy.clone()]);
+    assert_eq!(r.news(), [busy.clone(), busy.clone()]);
     assert_eq!(queue.taken(), ["configure"]);
     assert_eq!(r.shell.sessions.current(), None);
     // room: the open, the settings already with the player
     queue.room(1);
     r.shell.ask(open.into(), r.now);
     assert_eq!(
-        r.shell.told().last(),
+        r.news().last(),
         Some(&PlaybackEvent::Opening { session: s })
     );
     assert_eq!(queue.taken(), ["configure", "open"]);
@@ -1868,7 +2055,7 @@ fn the_core_s_own_pause_and_stops_wait_for_room_in_the_queue() {
         let queue = r.queue();
         let s = SessionId(1);
         r.playing_on(&queue, s);
-        let told = r.shell.told().len();
+        let told = r.news().len();
         match end {
             Some(End::ModeGone) => r.shell.note(
                 Note::Display(Hotplug::PlayingModeGone {
@@ -1886,7 +2073,7 @@ fn the_core_s_own_pause_and_stops_wait_for_room_in_the_queue() {
             r.wait(next);
         }
         assert_eq!(queue.taken(), ["open"], "{policy:?}");
-        assert_eq!(r.shell.told().len(), told, "{policy:?}: nothing yet");
+        assert_eq!(r.news().len(), told, "{policy:?}: nothing yet");
         assert_eq!(r.shell.sessions.current(), Some(s));
         // room: taken once, and the session ends when it was a stop
         queue.room(5);
@@ -1896,18 +2083,12 @@ fn the_core_s_own_pause_and_stops_wait_for_room_in_the_queue() {
         assert_eq!(queue.taken(), ["open", action], "{policy:?}");
         match end {
             Some(end) => {
-                assert_eq!(
-                    r.shell.told()[told..],
-                    [PlaybackEvent::Ended { session: s, end }]
-                );
+                assert_eq!(r.news()[told..], [PlaybackEvent::Ended { session: s, end }]);
                 assert_eq!(r.shell.sessions.current(), None);
             }
             None => {
                 r.player_says(&[PlayerEvent::Paused]);
-                assert_eq!(
-                    r.shell.told()[told..],
-                    [PlaybackEvent::Paused { session: s }]
-                );
+                assert_eq!(r.news()[told..], [PlaybackEvent::Paused { session: s }]);
             }
         }
     }
@@ -1939,7 +2120,7 @@ fn a_pending_pause_gives_way_to_the_person_and_to_the_tv() {
         // the person's own request, dropped too: refused, the pause still waits
         r.shell.ask(asked.clone().into(), r.now);
         assert_eq!(
-            r.shell.told().last(),
+            r.news().last(),
             Some(&PlaybackEvent::Refused {
                 request: asked.clone(),
                 refusal: Refusal::Busy
@@ -1968,10 +2149,10 @@ fn a_stop_waits_for_room_and_is_never_refused() {
     r.playing_on(&queue, s);
     let open = r.shell.sessions.current_open().expect("an open");
     r.event(Event::TvStandby);
-    let told = r.shell.told().len();
+    let told = r.news().len();
     r.shell
         .ask(PlaybackRequest::Stop { session: s }.into(), r.now);
-    assert_eq!(r.shell.told().len(), told, "no refusal, no end yet");
+    assert_eq!(r.news().len(), told, "no refusal, no end yet");
     assert_eq!(r.shell.pending, Some(Pending::Stop(open, End::Stopped)));
     assert_eq!(r.shell.sessions.current(), Some(s));
     for _ in 0..3 {
@@ -1982,7 +2163,7 @@ fn a_stop_waits_for_room_and_is_never_refused() {
     r.wait(PENDING_RETRY);
     assert_eq!(queue.taken(), ["open", "stop"], "the stop only, no pause");
     assert_eq!(
-        r.shell.told()[told..],
+        r.news()[told..],
         [PlaybackEvent::Ended {
             session: s,
             end: End::Stopped
@@ -2005,12 +2186,9 @@ fn a_stop_waits_for_room_and_is_never_refused() {
         r.playing_on(&queue, s);
         r.shell
             .ask(PlaybackRequest::Stop { session: s }.into(), r.now);
-        let told = r.shell.told().len();
+        let told = r.news().len();
         r.player_says(&[said]);
-        assert_eq!(
-            r.shell.told()[told..],
-            [PlaybackEvent::Ended { session: s, end }]
-        );
+        assert_eq!(r.news()[told..], [PlaybackEvent::Ended { session: s, end }]);
         assert_eq!(r.shell.pending, None);
         queue.room(5);
         r.wait(PENDING_RETRY);
@@ -2023,7 +2201,7 @@ fn a_stop_waits_for_room_and_is_never_refused() {
     r.playing_on(&queue, s);
     r.shell
         .ask(PlaybackRequest::Stop { session: s }.into(), r.now);
-    let told = r.shell.told().len();
+    let told = r.news().len();
     queue.room(1);
     r.shell.ask(
         PlaybackRequest::Open {
@@ -2034,7 +2212,7 @@ fn a_stop_waits_for_room_and_is_never_refused() {
         r.now,
     );
     assert_eq!(
-        r.shell.told()[told..],
+        r.news()[told..],
         [
             PlaybackEvent::Ended {
                 session: s,
@@ -2078,7 +2256,7 @@ fn a_pending_command_goes_with_its_session() {
             r.now,
         );
         r.player_says(&[PlayerEvent::Opening, PlayerEvent::Started]);
-        let told = r.shell.told().len();
+        let told = r.news().len();
         queue.room(5);
         r.wait(PENDING_RETRY);
         r.wait(PENDING_RETRY);
@@ -2087,7 +2265,7 @@ fn a_pending_command_goes_with_its_session() {
             ["open", "open"],
             "stop {stop}: nothing after"
         );
-        assert!(r.shell.told()[told..].is_empty(), "stop {stop}");
+        assert!(r.news()[told..].is_empty(), "stop {stop}");
         assert!(
             r.shell.sessions.playing(),
             "stop {stop}: the new file plays"
@@ -2103,7 +2281,7 @@ fn the_player_gone_ends_the_session_once() {
     let mut r = Rig::new(Options::default());
     let queue = r.queue();
     r.playing_on(&queue, s);
-    let told = r.shell.told().len();
+    let told = r.news().len();
     queue.gone();
     let pause = PlaybackRequest::Pause { session: s };
     r.shell.ask(pause.clone().into(), r.now);
@@ -2112,7 +2290,7 @@ fn the_player_gone_ends_the_session_once() {
         errno: None,
     });
     assert_eq!(
-        r.shell.told()[told..],
+        r.news()[told..],
         [
             PlaybackEvent::Refused {
                 request: pause,
@@ -2125,7 +2303,7 @@ fn the_player_gone_ends_the_session_once() {
         ]
     );
     assert!(!r.shell.player_ready(), "the stand-in");
-    let told = r.shell.told().len();
+    let told = r.news().len();
     r.shell.ask(
         PlaybackRequest::Open {
             session: t,
@@ -2135,7 +2313,7 @@ fn the_player_gone_ends_the_session_once() {
         r.now,
     );
     assert_eq!(
-        r.shell.told()[told..],
+        r.news()[told..],
         [
             PlaybackEvent::Opening { session: t },
             PlaybackEvent::Ended {
@@ -2153,7 +2331,7 @@ fn the_player_gone_ends_the_session_once() {
     queue.gone();
     r.wait(PENDING_RETRY);
     assert_eq!(
-        r.shell.told().last(),
+        r.news().last(),
         Some(&PlaybackEvent::Ended {
             session: s,
             end: no_player
@@ -2168,10 +2346,10 @@ fn the_player_gone_ends_the_session_once() {
 fn quitting_ends_the_current_session() {
     let mut r = Rig::new(Options::default());
     r.play(0);
-    let told = r.shell.told().len();
+    let told = r.news().len();
     r.shell.shutdown();
     assert_eq!(
-        r.shell.told()[told..],
+        r.news()[told..],
         [PlaybackEvent::Ended {
             session: SessionId(1),
             end: End::Stopped
@@ -2179,14 +2357,14 @@ fn quitting_ends_the_current_session() {
     );
     assert_eq!(r.shell.app().screen(), Page::Files);
     // nothing begins after it: a request is refused
-    let told = r.shell.told().len();
+    let told = r.news().len();
     let open = PlaybackRequest::Open {
         session: SessionId(9),
         path: film("b.mkv"),
     };
     r.shell.ask(open.clone().into(), r.now);
     assert_eq!(
-        r.shell.told()[told..],
+        r.news()[told..],
         [PlaybackEvent::Refused {
             request: open,
             refusal: Refusal::NoPlayer
@@ -2196,5 +2374,5 @@ fn quitting_ends_the_current_session() {
     let mut r = Rig::new(Options::default());
     r.until("the display", |r| r.shell.display_ready());
     r.shell.shutdown();
-    assert!(r.shell.told().is_empty());
+    assert!(r.news().is_empty());
 }

@@ -10,7 +10,7 @@
 //! (docs/logs/2026-12-12-m0-playback-recipe.md, section 4.5; the 203 cd/m² white is the same
 //! as Tern's Kodi used for its GUI over PQ.)
 
-use tern_core::status::Dynamic;
+use tern_api::playback::status::Dynamic;
 
 /// The output's transfer characteristic, as `Display::ui_transfer()` reports it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
