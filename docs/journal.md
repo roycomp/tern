@@ -1284,3 +1284,69 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Commits:** six for the step (the demo on the fake core; the fakes behind a feature;
   wildcard arms denied; a failed start unwinds; the names; the README) and "docs: core
   and UI, step 10".
+
+## 2026-12-13 — Image `2ec81e2` on the Pi: the front end on its own thread
+
+- **Built and checked:** `make image` from `bb72c1fea5`; image-inspector 15 of 15. Only
+  `tern-shell` and the version files differ from `a5e1344`; the binary is 1,971,544 B,
+  the system file 110,960,640 B; the unit keeps `Restart=on-failure`, `RestartSec=2` and
+  nothing that treats exit codes 3 or 4 as success. A personal image: don't share.
+- **Installed** by `tools/tern/pi.sh update`, after the box was idle and the journal of
+  the user's test session (below) was saved; the box's journal is lost at a reboot.
+- **On the Pi (pi-inspector, read-only):** `running`, no failed units, 0 restarts,
+  nothing at warning level. The new line `front end: text`; six threads, `ui` among
+  them; the UI's first frame 0.37 s after the start; 0 CPU ticks at idle, and the main,
+  `ui` and `screen` threads didn't wake once in 46 s (only `player`, its known 50 ms
+  loop). The settings file wasn't rewritten; the mounts are read-only. Nothing played.
+- **Open point recorded:** the unit's start limit (five failures in 300 s) leaves a
+  failing front end unrestarted (`docs/considerations.md`).
+- **Logs:** `docs/logs/2026-12-13-image-2ec81e2.md`, `docs/logs/2026-12-13-pi-2ec81e2.md`.
+
+## 2026-12-13 — The user's first test session on the restructured images (`a5e1344`)
+
+- **Request:** `docs/requests.md`, "First test of the restructured images on the Pi".
+  The files are A to D here; titles and equipment are in `docs/private.md`.
+- **Confirmed on hardware (the user, and the Pi's journal read by pi-inspector):**
+  - A: 3840x2160 at 23.976 Hz, HDR10, 12 bpc, hardware HEVC, TrueHD (Atmos) passed
+    through. B: 1920x1080 at 23.976 Hz, SDR, hardware HEVC, E-AC-3 5.1 passed through.
+    C: 1920x1080 at 24.000 Hz (a true 24 fps file), H.264 decoded on the CPU, AAC decoded
+    to LPCM 5.1: the first software video played there. Other episodes in the session
+    had stereo AAC decoded to LPCM, the first decoded audio.
+  - The TV lists 23.976 and 24.000 Hz as separate modes at both sizes, no 48 Hz mode,
+    and no 100 or 120 Hz at 3840x2160 (beyond the Pi's 600 MHz).
+  - Modesets took 46 to 58 ms plus the 2 s settle. Seeks showed a frame in 19 to 355 ms
+    with audio within 14 ms after; the seek race didn't reappear. No warnings, refusals,
+    stale sessions, underruns or restarts.
+- **Bug found, the stutter:** not at the start but from 47 s into A's first play, 4.5 s
+  after a resume, for 95 s until the next pause: 38 drops and 38 repeats alternating,
+  each with an error of 19 to 21.5 ms against a correction threshold of 20.9 ms (half a
+  refresh). The most likely cause, which the journal can't prove (it has no per-vblank
+  timing): the resume re-anchored the clock with frames due midway between vblanks, and
+  the correction has no hysteresis. For media-dev.
+- **Also:** every open drops one frame at 0.667 s; 435 TrueHD "not packed" lines in one
+  session (noise).
+- **The late sound after a resume:** tern-shell's own part is 139 to 183 ms from the key
+  to the device running (the PCM is dropped at pause, and at resume started only when
+  its 160 ms buffer is full), plus 25 to 97 ms for TrueHD waiting for a major sync. The
+  rest, about 0.6 to 0.8 s (inferred from the user's "a little under a second", not
+  measured), is the sound system finding the bitstream again after it stopped: the Pi 5's HDMI audio has no hardware pause (`bcm2835-dma` registers none),
+  so each pause stops the stream and each prepare resets the HDMI audio. LPCM needs no
+  format detection, which is why C recovered sooner.
+- **How others do it (reference-reader):** Kodi's "keep audio device alive" never pauses
+  the PCM; it writes silence while paused (zeros for passthrough too) until a time limit
+  (1 minute by default), then closes. IEC 61937 pause bursts it uses only for gaps
+  during play. Its mode choice for film rates: the exact rate, then 2x and 2.5x (off by
+  default). Taken as knowledge, no code.
+- **Decided (Claude, for the user's request of a keep-alive on by default):** the PCM
+  keeps running through a pause and a seek, fed with idle fill in the stream's own
+  format; a setting, on by default with a time limit of 15 minutes (off, 1, 5, 15, 30
+  minutes, always); the device closes at stop, at the end, at the limit and on the TV's
+  standby. Doubled rates aren't offered: the TV has no 48 Hz mode and gains nothing from
+  one. A 59.94 Hz fallback for film on a display without 24p is recorded as an open
+  point, not needed here.
+- **Skip keys:** in D the overlay, once shown by a skip key, took the following Left and
+  Right. To change: skip keys skip and show a thin progress bar only; pause alone brings
+  the full overlay. For shell-dev, after step 10 is committed.
+- **Logs:** `docs/logs/2026-12-13-pi-test-session-a5e1344.md` (the journal saved beside
+  it), `docs/logs/2026-12-13-audio-keepalive-and-rates-reference.md`.
+

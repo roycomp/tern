@@ -145,4 +145,19 @@ test" became milestone 0.
 - **`--play` still reads status strings (2026-12-13):** `tern-host/src/play.rs`
   (media-dev's) prints the player's own text; it is the core's log, not a UI, but it is
   the last reader of those strings.
+- **A front end that keeps failing stops being restarted (2026-12-13):** the program now
+  ends with exit code 3 or 4 when its front end returns early or hangs and relies on
+  systemd to start it again (`Restart=on-failure`, `RestartSec=2`), but the unit also
+  has `StartLimitBurst=5` in 300 s: a front end that fails five times in five minutes
+  leaves the box with nothing on screen until a reboot (SSH still works). Options for
+  `os-dev`: fall back to the text UI after repeated failures once there are two front
+  ends (step 11's decision), or reboot at the limit (`StartLimitAction`).
+- **Film on a display without 24p (2026-12-13):** when a display offers neither the
+  exact rate nor a multiple, 23.976 fps content could fall back to 59.94 Hz with 3:2
+  cadence rather than the nearest rate. Not needed for the user's TV; for `media-dev`
+  when another display calls for it.
+- **Keep-alive fill for TrueHD (2026-12-13):** whether a sound system re-locks faster
+  from zeros in the MAT carrier's format or from IEC 61937 pause bursts can only be
+  heard on the user's system; the first version writes what is simplest and correct, and
+  the user's report decides.
 

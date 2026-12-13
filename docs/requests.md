@@ -115,3 +115,23 @@ confirmed by the sound system, the remote's controls working. Changes asked for:
     possible such that it must not be edited to make changes to the UI."
   - "Anything that is not controlled by the user through the UI, or by the UI itself,
     should be tied off or handled in the UI side."
+
+## 2026-12-13 — First test of the restructured images on the Pi
+
+The user played four files on image `a5e1344` (titles and equipment: `docs/private.md`
+only) and reported:
+
+- **Works:** a 4K HDR film at 24p with TrueHD Atmos passed through; a 1080p SDR episode
+  with the TV switched to 1080p24 and Dolby Digital Plus 5.1 passed through; a 1080p SDR
+  film whose audio arrives as multichannel PCM 5.1.
+- **Audio resumes late after a pause:** the picture resumes at once, the sound a little
+  under a second later (less with PCM). Find out whether Tern or the sound system causes
+  it. Tern should have a "keep the audio device alive" setting, on by default.
+- **Stutter at the very start of the first file:** 39 frames reported dropped the first
+  time, 3 after closing and reopening (with seeks). Questions: how should 23.976 fps
+  content be handled, does the TV take it, should it be stretched to 24, how does Kodi
+  do it, and are doubled refresh rates useful.
+- **Skip keys during playback:** Left, Right, Up and Down must skip (10 s, chapters) and
+  show only a thin progress bar, so repeated presses keep skipping; today they bring up
+  the full UI, which then takes the keys. Only pause brings up the full UI.
+- Asked which other files to test for specific combinations.
