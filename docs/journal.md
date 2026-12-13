@@ -892,3 +892,21 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   "tools: let the copy remove files Tern moved or deleted", "claude: the team for a core
   and a UI apart", "docs: core and UI, steps 1 and 2".
 
+## 2026-12-13 — Core and UI, step 3: the runtime out of the binary
+
+- **`core/tern-host` (shell-dev):** a new library crate holding the core's runtime, moved
+  from the binary with history: the main loop and its tests, the display thread, the
+  settings' writer, wake, signals, the panic guard, and `--play` unchanged. Its public
+  surface is four items: `StopSignals::block`, `normal`, `play` and `probe`. The binary is
+  71 lines and depends on `tern-host` only.
+- **The layering test** knows `tern-host` as a core crate and lists a third exception,
+  `tern-host` on the text UI, which the step that puts the UI behind a trait deletes.
+- **No behaviour changes:** 485 tests (the 484 as before by name, the binary's 24 now
+  under `tern_host`, and one new for the layering rule); the stripped release binary is
+  the same size to the byte.
+- **Checks:** fmt, clippy for host and target, the tests, the release build, the package
+  test, `make package PKG=tern-shell`.
+- **Logs:** `docs/logs/2026-12-13-core-ui-step3.md`.
+- **Commits:** "tern-shell: move the runtime out of the binary into tern-host", "docs:
+  core and UI, step 3".
+

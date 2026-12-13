@@ -85,7 +85,7 @@ V3D driver can sample the decoder's frames; release builds abort on a panic.
 10. **The team.** `shell-dev` keeps the core's runtime, input, the API and the text UI;
     `media-dev` the playback, display and plane parts of the API; a new `ui-dev` owns
     `ui/*` and never edits `core/`; `os-dev` the build option and Mesa. The binary crate,
-    which names the front end, is `shell-dev`'s, but for `--play`, which is `media-dev`'s.
+    which names the front end, is `shell-dev`'s; `--play`'s code is `media-dev`'s.
     The agent files changed with the move (2026-12-13).
 
 ## Open for the user
