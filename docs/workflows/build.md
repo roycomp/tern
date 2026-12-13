@@ -162,15 +162,18 @@ The branch held LibreELEC's whole tree up to commit `212b7d8cae`
   default hostname; and a 32 MB journal in RAM, see
   [the overview](../libreelec/overview.md#the-journal)). `tern-shell` depends on what Kodi
   used to bring in and the program needs: `ffmpeg`, `libdrm`, `alsa-lib`, plus `v4l-utils`
-  (`cec-ctl`, `v4l2-ctl`, `edid-decode`) and `nss-mdns` (`.local` names).
+  (`cec-ctl`, `v4l2-ctl`, `edid-decode`) and `nss-mdns` (`.local` names); for text subtitles
+  LibreELEC's `libass` unchanged (pkg-config `libass`, `<ass/ass.h>`; it brings FreeType,
+  fontconfig, HarfBuzz and, through HarfBuzz, cairo and pixman; FriBidi is static) and
+  Liberation Sans (`/usr/share/fonts/liberation/`, in every image through `corefonts`).
 - FFmpeg is built as for Kodi: its recipe keys on the project, not on Kodi. `PROJECT=RPi` adds
   the `rpi` patch set and `--enable-sand`; `GRAPHIC_DRIVERS="vc4"` (`projects/RPi/options`)
   makes `V4L2_SUPPORT=yes`, so `--enable-v4l2_m2m --enable-libdrm`, and `DEVICE=RPi5` adds
   `--enable-libudev --enable-v4l2-request` (the HEVC decoder); `DISPLAYSERVER="no"` adds
   `--enable-libdrm` again. `KODIPLAYER_DRIVER` is read only by Kodi's recipe.
 - Not in the image any more (they came with Kodi): Mesa (GLES), libinput, libxkbcommon,
-  libdisplay-info, libcec, libass, FreeType, fontconfig, HarfBuzz, curl. Add each as a
-  `tern-shell` dependency when the program needs it.
+  libdisplay-info, libcec, curl. Add each as a `tern-shell` dependency when the program
+  needs it.
 
 ## tern-shell: build, rebuild, test
 
