@@ -939,3 +939,40 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Commits:** "tern-shell: add a layering rule for the binary", "tern-shell: move browsing
   into the core, with typed errors", "docs: core and UI, step 4".
 
+## 2026-12-13 — Core and UI, step 5: `tern-api`, the boundary's types
+
+- **`core/tern-api` (shell-dev):** the crate a UI depends on, and the only one. It depends
+  on no Tern crate and re-exports nothing of the core's: it has its own plain types
+  (modules `browse`, `playback`, `input`, `tv`, `display`, and a `fake` core for UI
+  tests), and the host converts the core's values into them (`tern-host/src/api.rs`),
+  with a test that every core value converts.
+- **Now in it,** what the text UI uses today: requests to list a directory and to open,
+  play, pause, seek, step a chapter, stop, and cycle subtitles and audio; events for a
+  key, the TV (standby, on, source selected or lost), a listing and the playing mode
+  going away. Settings, player sessions and events, the `Ui` trait and thread, and
+  structured status come with their steps; nothing is stubbed.
+- **Settled by Claude, the API's keeper per ADR-0011:** the enums are exhaustive, so a
+  new variant fails a UI's build until the UI handles or ignores it by name (the user's
+  "tied off on the UI's side"); the API keeps its own types beside the core's; a number
+  key holds 0 to 9 only; nothing in the API is a sentence; a listing carries an id the
+  UI mints, and its answers are matched by that id; a seek is in whole milliseconds; a
+  key event is a struct, so fields can be added. Decided for step 7: the UI mints session
+  ids too. Noted for later steps: the status needs its API shape before the transport
+  carries it, and a request the core drops is answered with a typed refusal.
+- **Listings are capped at 10 000 entries,** in the core, with a `truncated` flag (a
+  directory is read in no order, so a cut listing is an arbitrary subset); the text UI
+  adds "only 10000 shown".
+- **One behaviour change:** a file whose name isn't valid UTF-8 now opens; an entry
+  carries its path as bytes beside a display name.
+- **The text UI's `App`** speaks requests and events; its `apply` and `saves` are gone,
+  the host handles requests. The transport stays plain calls until the `Ui` thread.
+- **Layering:** the same three exceptions. The text UI still needs `tern-core` for
+  settings, status and chapters; the host's tests still use the text UI's fake player.
+- **Checks:** fmt, clippy for host and target, 515 tests (489 before, none lost), the
+  release build (the stripped binary is the same size), the package test; the write
+  guard walks 102 files; the reference screens are unchanged.
+- **Logs:** `docs/logs/2026-12-13-core-ui-step5.md`,
+  `docs/logs/2026-12-13-review-core-ui-step5.md`.
+- **Commits:** "tern-shell: add tern-api, the boundary between core and UI",
+  "tern-shell: make the text UI speak tern-api", "docs: core and UI, step 5".
+
