@@ -70,6 +70,4 @@ name = "tern-text-ui"
 version = "0.1.0"
 dependencies = [
  "tern-api",
- "tern-core",
- "tern-input",
 ]

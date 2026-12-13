@@ -13,7 +13,8 @@ which reads its arguments and calls the core's runtime, `core/tern-host`.
 `core/tern-core/tests/layering.rs` reads the manifests and fails the tests when a UI depends on
 a Tern crate other than `tern-api`, the core on a UI, `tern-api` on any Tern crate, the binary
 on anything of Tern's but `tern-host`, `tern-api` and front ends, or a crate sits outside that
-layout; its list of today's exceptions only shrinks. Crates, with their owners:
+layout, in any kind of dependency (a dev-only one too); it has no exceptions since ADR-0011's
+step 10, and a line added to its empty list fails by itself. Crates, with their owners:
 
 | Crate | Owner | Holds | C libraries |
 |---|---|---|---|
@@ -41,9 +42,8 @@ media" below) is shared.
 A crate may depend on `tern-core` and on nothing of the other owner's, except that
 `tern-host` depends on all the core's crates and on no front end (since ADR-0011's step 8), and
 the binary on `tern-host`, `tern-api` and the front end it names (a Cargo feature each: `text`,
-the default). `tern-api` depends on no Tern crate; the text UI depends on it, and its demo on
-`tern-core` and `tern-input` until ADR-0011's step 10 (the layering test's two dev-only
-exceptions).
+the default). `tern-api` depends on no Tern crate; the text UI depends on it alone, its
+examples and tests included (since ADR-0011's step 10).
 
 The binary: `media-dev` writes `tern-shell --play <file>` (plays one file with no UI or
 input, logs the status once a second, stops on SIGTERM), the way to test playback alone.
@@ -511,10 +511,10 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   command). During playback yellow also steps the subtitles and green the audio tracks
   (`tern_text_ui::App`), for TVs that don't pass Sub Picture over CEC; the overlay opens to show
   the Subtitles row.
-- `tern-text-ui`: the barebones UI, drawn by the CPU, on `tern-api` alone since step 9 (its
-  demo, `examples/ui_demo.rs`, still takes `tern-core` and `tern-input` as dev-dependencies,
-  until step 10; the layering test's exceptions for them are dev-only, so either coming back as
-  a normal dependency fails). Model (`App`: the pages Files, Playback and Settings, focus; the
+- `tern-text-ui`: the barebones UI, drawn by the CPU, on `tern-api` alone (since step 9; its
+  examples and tests too since step 10: its demo, `examples/ui_demo.rs`, runs the front end
+  over the real link against tern-api's fake core, keys from stdin or a script, a plane in
+  memory). Model (`App`: the pages Files, Playback and Settings, focus; the
   API's events in, its requests out, `App::handle_event`; the settings as the core's last
   snapshot, changed by requests only; a session's facts as told), view (`View`: a frame's
   content, compared to redraw only on change; the overlay shows the progress asked for once a

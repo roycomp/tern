@@ -9,10 +9,3 @@ publish.workspace = true
 [dependencies]
 # the boundary: the one Tern crate a UI depends on (ADR-0011)
 tern-api = { path = "../tern-api" }
-
-[dev-dependencies]
-# the demo (examples/ui_demo.rs) runs the UI against the real input, and speaks its types
-# (events, keys, the deck's state) and lists folders as the core does (the layering test's
-# exceptions)
-tern-core = { path = "../tern-core" }
-tern-input = { path = "../tern-input" }

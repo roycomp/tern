@@ -41,11 +41,12 @@
 //! points 7 and 10), so a UI can't loosen the rule it is held to. Not in the binary, whose
 //! manifest a new front end edits, nor in `tern-api`, which doesn't exist yet.
 //!
-//! Tightening: [`EXCEPTIONS`] lists today's dependencies that break the rules, one line each,
-//! with the step that removes it. An exception nothing needs any more fails the test, so the
-//! step that drops a dependency deletes its line in the same commit and the list only shrinks;
-//! when it is empty (step 10, "the tightening"), delete [`EXCEPTIONS`] and its lookup in
-//! [`check`]. Never add a line: a new need across the line is an addition to `tern-api`.
+//! No exceptions: until ADR-0011's step 10 (the tightening) [`EXCEPTIONS`] listed the
+//! dependencies that still broke the rules, each deleted by the step that dropped it; the last
+//! two (the text UI demo's dev-dependencies on tern-core and tern-input) went when the demo moved
+//! onto tern-api's fake core. The list stays, empty, and fails closed: a line in it is a problem
+//! of its own and excuses nothing, so a dev-only crossing fails as a normal one does. A new need
+//! across the line is an addition to `tern-api`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -86,20 +87,14 @@ impl Kind {
     }
 }
 
-/// Today's dependencies that break the rules: (crate, the Tern crate it depends on, kind), each
-/// deleted by the step named above it (ADR-0011, "Order of work"). Only ever delete lines.
-const EXCEPTIONS: &[(&str, &str, Kind)] = &[
-    // dev-only (an exception covers its kind alone, so tern-core back in the text UI's
-    // [dependencies] fails): the text UI speaks tern-api alone since step 9 (the status and
-    // the tracks as data); its demo, examples/ui_demo.rs, still stands in for the host with
-    // the real input, whose types are tern-core's (`event`, `key`, `status::PlayerState` for
-    // the deck), and lists folders as the core does (`browse`); goes with the demo's
-    // tern-input line (step 10)
-    (TEXT_UI, "tern-core", Kind::Dev),
-    // examples/ui_demo.rs drives the text UI with the real keyboards and remote; goes when the
-    // demo runs on tern-api's fake core (step 10)
-    (TEXT_UI, "tern-input", Kind::Dev),
-];
+/// Dependencies that break the rules and are let through: (crate, the Tern crate it depends on,
+/// kind). None since step 10, and none may come back: [`check`] reports every line here as a
+/// problem and lets nothing through for it.
+const EXCEPTIONS: &[(&str, &str, Kind)] = &[];
+
+/// What [`check`] says of a line in [`EXCEPTIONS`].
+const NO_EXCEPTIONS: &str = "the layering has no exceptions since ADR-0011's step 10: delete \
+                             the line; a need across the line is an addition to tern-api";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Side {
@@ -486,7 +481,12 @@ fn check(
              CORE, UI and BINARY here with ADR-0011"
         ));
     }
-    let mut used = vec![false; exceptions.len()];
+    for (c, d, k) in exceptions {
+        problems.push(format!(
+            "an exception for `{c}` -> `{d}` in {}: {NO_EXCEPTIONS}",
+            k.table()
+        ));
+    }
     for (dir, m) in &read {
         let Some(name) = m.name.as_deref() else {
             continue;
@@ -542,27 +542,12 @@ fn check(
             } else {
                 None
             };
-            let Some(rule) = rule else {
-                continue;
-            };
-            match exceptions
-                .iter()
-                .position(|&(c, d, k)| c == name && d == dep && k == kind)
-            {
-                Some(i) => used[i] = true,
-                None => problems.push(format!(
+            if let Some(rule) = rule {
+                problems.push(format!(
                     "{dir}: `{name}` has `{dep}` in {}: {rule}",
                     kind.table()
-                )),
+                ));
             }
-        }
-    }
-    for ((c, d, k), used) in exceptions.iter().zip(used) {
-        if !used {
-            problems.push(format!(
-                "exception no longer needed, delete its line from EXCEPTIONS: `{c}` -> `{d}` in {}",
-                k.table()
-            ));
         }
     }
     problems
@@ -670,7 +655,7 @@ fn every_kind_of_crossing_is_caught() {
             "tern-host",
             "[dependencies.tern-text-ui]\npath = \"../tern-text-ui\"",
         ),
-        // one excepted dependency, one not
+        // a dependency an exception names, and one it doesn't: both fail
         krate(
             "core/tern-text-ui",
             TEXT_UI,
@@ -722,6 +707,7 @@ fn every_kind_of_crossing_is_caught() {
             "core/tern-host: `tern-host` has `{t}` in [dependencies]: only the binary depends on \
              the text UI"
         ),
+        format!("core/tern-text-ui: `{t}` has `tern-core` in [dependencies]: {ui}"),
         format!("core/tern-text-ui: `{t}` has `tern-input` in [build-dependencies]: {ui}"),
         format!("ui/glass: `tern-glass-ui` has `tern-core` in [dev-dependencies]: {ui}"),
         format!("ui/glass: `tern-glass-ui` has `tern-input` in [dependencies]: {ui}"),
@@ -735,18 +721,17 @@ fn every_kind_of_crossing_is_caught() {
         format!("core/tern-api: `tern-api` has `tern-core` in [dependencies]: {API_RULE}"),
         // through the workspace, under another name; its text UI and glass are front ends
         format!("tern-shell: `{BINARY}` has `tern-core` in [dependencies]: {BINARY_RULE}"),
-        format!(
-            "exception no longer needed, delete its line from EXCEPTIONS: `{t}` -> `tern-media` \
-             in [dependencies]"
-        ),
+        format!("an exception for `{t}` -> `tern-core` in [dependencies]: {NO_EXCEPTIONS}"),
+        format!("an exception for `{t}` -> `tern-media` in [dependencies]: {NO_EXCEPTIONS}"),
     ];
     problems.sort();
     expected.sort();
     assert_eq!(problems, expected);
 }
 
-/// An exception covers its kind of dependency only: the text UI's dev-only exception on
-/// tern-core doesn't let a normal dependency on it back (step 9 narrowed it from one).
+/// An exception covered its kind of dependency only (step 9 narrowed the text UI's on tern-core
+/// to dev-only); since step 10 one covers nothing, of any kind: the text UI's dev-dependency on
+/// tern-core fails as a normal one does, with or without its old line, and the line fails too.
 #[test]
 fn an_exception_covers_its_kind_only() {
     let root = "[workspace]\nmembers = [\"core/*\", \"ui/*\", \"tern-shell\"]";
@@ -764,26 +749,27 @@ fn an_exception_covers_its_kind_only() {
             krate(BINARY, BINARY, ""),
         ]
     };
-    let exceptions = [(TEXT_UI, "tern-core", Kind::Dev)];
+    let old = [(TEXT_UI, "tern-core", Kind::Dev)];
+    let line = format!(
+        "an exception for `{TEXT_UI}` -> `tern-core` in [dev-dependencies]: {NO_EXCEPTIONS}"
+    );
+    let crossing = |table: &str| {
+        format!(
+            "core/tern-text-ui: `{TEXT_UI}` has `tern-core` in {table}: a UI depends on no Tern \
+             crate but tern-api"
+        )
+    };
     let dev = ui("[dependencies]\ntern-api = { path = \"../tern-api\" }\n\
                   [dev-dependencies]\ntern-core = { path = \"../tern-core\" }");
-    assert_eq!(check(root, &dev, &exceptions), Vec::<String>::new());
+    assert_eq!(check(root, &dev, &[]), [crossing("[dev-dependencies]")]);
+    let mut problems = check(root, &dev, &old);
+    problems.sort();
+    assert_eq!(problems, [line.clone(), crossing("[dev-dependencies]")]);
     let normal = ui("[dependencies]\ntern-api = { path = \"../tern-api\" }\n\
                      tern-core = { path = \"../tern-core\" }");
-    let mut problems = check(root, &normal, &exceptions);
+    let mut problems = check(root, &normal, &old);
     problems.sort();
-    assert_eq!(
-        problems,
-        [
-            format!(
-                "core/tern-text-ui: `{TEXT_UI}` has `tern-core` in [dependencies]: a UI depends \
-                 on no Tern crate but tern-api"
-            ),
-            "exception no longer needed, delete its line from EXCEPTIONS: `tern-text-ui` -> \
-             `tern-core` in [dev-dependencies]"
-                .to_string(),
-        ]
-    );
+    assert_eq!(problems, [line, crossing("[dependencies]")]);
 }
 
 #[test]
