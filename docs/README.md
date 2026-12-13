@@ -39,11 +39,13 @@ decided and what was done. Read it before starting work, and keep it current.
 Claude Code subagents for recurring Tern work live in `.claude/agents/` (added 2026-12-08). On
 this branch the team was re-formed on 2026-12-12 for `tern-shell` and a LibreELEC base with no
 Kodi ([ADR-0008](decisions/0008-tern-shell-no-kodi.md)); the Kodi-era agents stay on `master`.
+On 2026-12-13 `ui-dev` joined and the two developers' scopes moved to the core
+([ADR-0011](decisions/0011-core-and-ui-apart.md)).
 Each one carries the rules below, so delegating doesn't loosen them: full findings go to
 `docs/logs/`, the reply is terse with `file:line` refs, nothing is pushed, the Pi is only read.
 Models and efforts are set in each agent's frontmatter:
-- Opus at `xhigh` for `media-dev` and `shell-dev`, who write `tern-shell`, and for
-  `libreelec-sync`, which rewrites history;
+- Opus at `xhigh` for `media-dev`, `shell-dev` and `ui-dev`, who write `tern-shell`, and
+  for `libreelec-sync`, which rewrites history;
 - Opus at `high` for `os-dev`, `reference-reader` and `pi-inspector`;
 - Sonnet at `high` for `package-builder` and `image-inspector`, the two most mechanical;
 - Fable 5.2 at `high` for `tern-reviewer` (`model: fable`, an alias that follows the current
@@ -55,8 +57,9 @@ or FFmpeg solved something, the main session asks `reference-reader` and passes 
 
 | Agent | Use it for | Writes? | Model |
 |---|---|---|---|
-| `media-dev` | `tern-shell`'s playback: FFmpeg demux and HEVC hardware decode, the video plane, HDR, mode and refresh-rate switching, A/V sync, HDMI passthrough | Rust code and tests in `packages/tern/tern-shell/` | Opus `xhigh` |
-| `shell-dev` | the rest of `tern-shell`: the UI plane and renderer, screens and focus, evdev keyboards, CEC on HDMI0, power and suspend | Rust code and tests in `packages/tern/tern-shell/` | Opus `xhigh` |
+| `media-dev` | the core's playback: FFmpeg demux, hardware and software decoding, the video and subtitle planes, HDR, mode and refresh-rate switching, A/V sync, HDMI audio; the playback, display and plane parts of the API | Rust code and tests in `sources/core/`, and `--play` in the binary | Opus `xhigh` |
+| `shell-dev` | the rest of the core: its runtime, input (evdev keyboards, CEC on HDMI0), power, the API between core and UI, the text UI as the core's own front end, the layering test | Rust code and tests in `sources/core/` and the binary, `sources/tern-shell/` | Opus `xhigh` |
+| `ui-dev` | the real UIs under `sources/ui/`, on the API only, never editing the core ([ADR-0011](decisions/0011-core-and-ui-apart.md)); design and spikes until the API and the GPU groundwork exist | Rust code and tests in `sources/ui/` | Opus `xhigh` |
 | `os-dev` | the LibreELEC side: Kodi kept out, Tern's recipes and the Rust build, units and the default target, services, updates, `distributions/Tern/`, `tern-sleep` | recipes, options, units, `docs/workflows/build.md` | Opus `high` |
 | `reference-reader` | how Kodi, LibreELEC's patches, the kernel, FFmpeg or the web solved a problem; approaches with refs, never code | only its log in `docs/logs/` | Opus `high` |
 | `package-builder` | building, unpacking, cleaning one package; building and testing `tern-shell`; reading failed build logs | small build fixes | Sonnet `high` |
@@ -97,9 +100,10 @@ or FFmpeg solved something, the main session asks `reference-reader` and passes 
   a settings screen ([ADR-0010](decisions/0010-settings-store-and-auto.md)). Audio the sink
   can't take is decoded and sent as PCM (journal, "Playback gaps, step A"), and the video codecs
   without a hardware decoder are decoded on the CPU ("step B"). Subtitles, picture and text,
-  show on a plane of their own ("steps C1 and C2"). Next: a core and a UI apart
-  ([ADR-0011](decisions/0011-core-and-ui-apart.md), a draft). The entries below are the
-  Kodi-based work, which continues only on `master`.
+  show on a plane of their own ("steps C1 and C2"). A core and a UI apart
+  ([ADR-0011](decisions/0011-core-and-ui-apart.md), a draft) has begun: the sources are split
+  into `sources/core` and `sources/ui` and a test guards the line between them; eight steps
+  remain. The entries below are the Kodi-based work, which continues only on `master`.
 - **Phase 0** (2026-12-07 to 2026-12-08): baseline taken, LibreELEC surveyed, Kodi fork arranged
   and wired into the build ([ADR-0001](decisions/0001-kodi-source.md)).
 - **Identity and settings** (2026-12-08): Tern distro, splash, hostname `tern`, update

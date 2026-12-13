@@ -852,3 +852,43 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   `docs/logs/2026-12-12-gaps-c-subtitles.md` ("On the Pi after the update to 9fe68ca"),
   `docs/logs/2026-12-13-make-image-9fe68ca.log`.
 - **Commits:** "docs: image 9fe68ca on the Pi".
+
+## 2026-12-13 — Core and UI, steps 1 and 2: the layering test and the move
+
+- **The layering test (shell-dev):** `sources/core/tern-core/tests/layering.rs`, beside
+  the write guard. It reads the workspace's manifests (dependencies, dev- and
+  build-dependencies) and fails when a UI crate depends on a Tern crate other than
+  `tern-api`, a core crate on a UI crate, a core crate other than the text UI on the text
+  UI, or a crate sits in neither part. Two exceptions are listed, both the text UI's (on
+  `tern-core`, and on `tern-input` for its demo); an exception nothing uses fails the
+  test, so the list can only shrink. ADR-0011's last step deletes both. It reads every
+  form a manifest can give a dependency in, and fails on one it can't read.
+- **The move:** `sources/crates/{tern-core,tern-display,tern-media,tern-input}` to
+  `sources/core/`; `tern-ui` to `sources/core/tern-text-ui`, the crate renamed
+  (`tern_text_ui`); the binary to `sources/tern-shell`; `sources/ui/` with a README that
+  states the rule. 118 renames; edited beyond them: the workspace's manifests and lock
+  file, the write guard's paths, ten source files (the crate's name), `package.mk`,
+  the architecture and build documents. No behaviour changes.
+- **Kept for now:** the run-time names of the old crate (the lister thread, the `tern-ui:`
+  log prefix, `.work/tern-ui/`, `TERN_UI_BLESS`); they change in the steps that move that
+  code.
+- **The build script (os-dev):** `tools/tern/libreelec.sh` refused the copy when Tern's
+  directory no longer had a file its copy in `libreelec/` held, which a move always
+  causes; it now lets the copy remove a file the last copy put there, and still refuses
+  one made or changed in the copy (by its modification or change time), with a
+  test of 46 cases.
+- **The team (ADR-0011, point 10):** `shell-dev` keeps the core's runtime, input, the
+  API and the text UI; `media-dev` the playback, display and plane parts of the API; a
+  new `ui-dev` (Opus, `xhigh`) owns `sources/ui/` and never edits `core/`; `os-dev` gets
+  the build option and Mesa; the reviewer and the image inspector get the checks that
+  follow.
+- **Checks:** fmt, clippy for host and target, 484 tests (479 as before, by the same
+  names, and the test's five), the release build, the package test, pkgcheck, and
+  `make package PKG=tern-shell` from the moved sources.
+- **Logs:** `docs/logs/2026-12-13-core-ui-step1-2.md`,
+  `docs/logs/2026-12-13-libreelec-sh-copy-check.md`,
+  `docs/logs/2026-12-13-team-core-ui.md`.
+- **Commits:** "tern-shell: split the sources into core/ and ui/, with a layering test",
+  "tools: let the copy remove files Tern moved or deleted", "claude: the team for a core
+  and a UI apart", "docs: core and UI, steps 1 and 2".
+
