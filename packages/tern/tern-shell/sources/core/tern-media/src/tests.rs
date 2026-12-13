@@ -590,7 +590,7 @@ fn a_broken_file_fails_without_touching_the_screen() {
     p.open(Path::new("bad.broken"));
     let events = events_until(&rx, &PlayerEvent::Ended, Duration::from_secs(10));
     assert!(
-        matches!(events.last(), Some(PlayerEvent::Failed(m)) if m.contains("invalid data")),
+        matches!(events.last(), Some(PlayerEvent::Failed(m)) if m.text.contains("invalid data")),
         "{events:?}"
     );
     assert!(matches!(p.status().state, PlayerState::Failed(_)));
@@ -1169,7 +1169,7 @@ fn a_run_of_damaged_packets_fails_the_file() {
     t.p.open(Path::new("film.mkv"));
     let ev = events_until(&t.rx, &PlayerEvent::Ended, Duration::from_secs(20));
     assert!(
-        matches!(ev.last(), Some(PlayerEvent::Failed(m)) if m.contains("in a row")),
+        matches!(ev.last(), Some(PlayerEvent::Failed(m)) if m.text.contains("in a row")),
         "{ev:?}"
     );
     back_in_the_ui_mode(&t.display);
@@ -2283,4 +2283,84 @@ fn control_messages_and_a_files_events_reach_a_text_thread_that_is_behind() {
     rx.close();
     feed.send(TextMsg::Off);
     assert!(matches!(rx.recv(Duration::ZERO), Recv::Closed));
+}
+
+// --- what the player reports (ADR-0011, step 7: the core's sessions take it) ---
+
+/// Every file's events begin with `Opening`; each way a file fails is reported with its kind,
+/// and a failed audio output with the fallback taken.
+#[test]
+fn each_failure_is_reported_with_its_kind() {
+    use tern_core::status::{FailureKind, Fallback};
+    let failed = |ev: &[PlayerEvent]| match ev.last() {
+        Some(PlayerEvent::Failed(f)) => Some(f.kind),
+        _ => None,
+    };
+    let (mut p, _display, _backend, rx) = setup(10);
+    for (name, kind) in [
+        ("bad.broken", FailureKind::NotMedia),
+        ("film.sup", FailureKind::NoVideo),
+    ] {
+        p.open(Path::new(name));
+        let ev = events_until(&rx, &PlayerEvent::Ended, Duration::from_secs(10));
+        assert_eq!(ev.first(), Some(&PlayerEvent::Opening), "{name}: {ev:?}");
+        assert_eq!(failed(&ev), Some(kind), "{name}: {ev:?}");
+    }
+    let mut t = Test::new(96, false, |b, _| b.bad_frames = (5..60).collect());
+    t.p.open(Path::new("film.mkv"));
+    let ev = events_until(&t.rx, &PlayerEvent::Ended, Duration::from_secs(20));
+    assert_eq!(failed(&ev), Some(FailureKind::Decoder), "{ev:?}");
+    // a decoder that won't open: no decoder for the format, or one that failed (its number)
+    for (codec, kind, errno) in [
+        ("unsupported", FailureKind::VideoUnsupported, None),
+        ("busy", FailureKind::Decoder, Some(16)),
+    ] {
+        let mut t = Test::new(48, false, |b, _| b.codec = codec);
+        t.p.open(Path::new("film.mkv"));
+        let ev = events_until(&t.rx, &PlayerEvent::Ended, Duration::from_secs(10));
+        assert!(
+            matches!(ev.last(), Some(PlayerEvent::Failed(f)) if f.kind == kind && f.errno == errno),
+            "{codec}: {ev:?}"
+        );
+    }
+    let mut t = Test::with_audio(72, 24, FakeAudio::truehd);
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(300)));
+    t.audio().pcm().fail_at_us = Some(t.display.now_us());
+    let ev = events_until(&t.rx, &PlayerEvent::Ended, Duration::from_secs(15));
+    assert_eq!(ev.last(), Some(&PlayerEvent::Ended), "it plays on: {ev:?}");
+    assert!(
+        ev.iter().any(|e| matches!(
+            e,
+            PlayerEvent::Fallback(f, Fallback::Silent) if f.kind == FailureKind::AudioSink
+        )),
+        "{ev:?}"
+    );
+    // a mode the TV refuses: the UI's mode instead; and when that is refused too, a failure
+    let t = Test::new(48, false, |_, _| {});
+    t.fake
+        .lock()
+        .unwrap()
+        .refuse_modes
+        .push((1920, 1080, 74176));
+    let mut p = t.p;
+    p.open(Path::new("film.mkv"));
+    let ev = events_until(&t.rx, &PlayerEvent::Started, Duration::from_secs(10));
+    assert!(
+        ev.iter().any(|e| matches!(
+            e,
+            PlayerEvent::Fallback(f, Fallback::UiMode) if f.kind == FailureKind::ModeRefused
+        )),
+        "{ev:?}"
+    );
+    assert_eq!(ev.last(), Some(&PlayerEvent::Started), "{ev:?}");
+    p.stop();
+    t.fake
+        .lock()
+        .unwrap()
+        .refuse_modes
+        .push((1920, 1080, 148500));
+    p.open(Path::new("film.mkv"));
+    let ev = events_until(&t.rx, &PlayerEvent::Ended, Duration::from_secs(10));
+    assert_eq!(failed(&ev), Some(FailureKind::ModeRefused), "{ev:?}");
 }

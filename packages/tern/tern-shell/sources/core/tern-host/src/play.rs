@@ -158,7 +158,15 @@ pub fn play(path: &Path, exercise: Option<u64>, stop: &StopSignals) -> ExitCode 
                     code = ExitCode::FAILURE;
                     done = true;
                 }
-                PlayerEvent::Started | PlayerEvent::ModeChanged => {}
+                PlayerEvent::Opening
+                | PlayerEvent::Started
+                | PlayerEvent::ModeChanged
+                | PlayerEvent::Paused
+                | PlayerEvent::Resumed
+                | PlayerEvent::Seeking
+                | PlayerEvent::Seeked
+                | PlayerEvent::Stopped
+                | PlayerEvent::Fallback(..) => {}
             }
         }
         eprintln!("{}", status_line(&player.status()));

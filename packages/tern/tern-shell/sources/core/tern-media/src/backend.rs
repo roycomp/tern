@@ -17,7 +17,7 @@ use tern_core::hdr::{ContentLight, MasteringDisplay};
 use tern_core::mode::FrameRate;
 use tern_core::pcm::{self, PcmPlan};
 use tern_core::settings::Settings;
-use tern_core::status::Dynamic;
+use tern_core::status::{Dynamic, Failure, FailureKind};
 use tern_core::subtitle::{FontFile, SubImage, TextEvent, TextRenderer};
 use tern_display::PrimeFrame;
 
@@ -44,11 +44,19 @@ pub fn open_pcm<T>(
 
 /// A failure the player reports and survives (the file is closed, the screen restored).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MediaError(pub String);
+pub struct MediaError {
+    /// The words, for the journal and the status.
+    pub text: String,
+    /// What failed, when the place it came from knows (an open's, a read's); the player
+    /// says for the rest.
+    pub kind: Option<FailureKind>,
+    /// The system's error number behind it, when there is one.
+    pub errno: Option<i32>,
+}
 
 impl fmt::Display for MediaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
     }
 }
 
@@ -56,7 +64,69 @@ impl std::error::Error for MediaError {}
 
 impl MediaError {
     pub fn new(s: impl Into<String>) -> Self {
-        MediaError(s.into())
+        MediaError {
+            text: s.into(),
+            kind: None,
+            errno: None,
+        }
+    }
+
+    /// A failure that says what failed.
+    pub fn of(kind: FailureKind, errno: Option<i32>, s: impl Into<String>) -> Self {
+        MediaError {
+            text: s.into(),
+            kind: Some(kind),
+            errno,
+        }
+    }
+
+    /// As `kind` when it doesn't say what failed.
+    pub fn or_kind(mut self, kind: FailureKind) -> Self {
+        self.kind.get_or_insert(kind);
+        self
+    }
+
+    /// The failure it is, as `kind` when it doesn't say, in `text`'s words.
+    pub fn failure(&self, kind: FailureKind, text: impl Into<String>) -> Failure {
+        Failure::new(self.kind.unwrap_or(kind), self.errno, text)
+    }
+}
+
+impl From<Failure> for MediaError {
+    fn from(f: Failure) -> MediaError {
+        MediaError::of(f.kind, f.errno, f.text)
+    }
+}
+
+/// The system's error number in an FFmpeg error code (`AVERROR(e)` is `-e`); none for
+/// FFmpeg's own codes (`AVERROR_INVALIDDATA` and the others are tags far below).
+pub fn errno_of(code: i32) -> Option<i32> {
+    (-4095..=-1).contains(&code).then_some(-code)
+}
+
+/// What a file that can't be opened is, by its FFmpeg error code: not there, there but not
+/// readable (a system error), or not media (FFmpeg's own codes).
+pub fn open_failure(code: i32) -> (FailureKind, Option<i32>) {
+    const ENOENT: i32 = 2;
+    const ENOTDIR: i32 = 20;
+    match errno_of(code) {
+        Some(e @ (ENOENT | ENOTDIR)) => (FailureKind::NotFound, Some(e)),
+        Some(e) => (FailureKind::Unreadable, Some(e)),
+        None => (FailureKind::NotMedia, None),
+    }
+}
+
+/// What a video decoder that can't be opened is, by its FFmpeg error code: no decoder for
+/// the stream's format (`AVERROR(ENOSYS)`, as the bindings say it, or FFmpeg's
+/// `AVERROR_DECODER_NOT_FOUND`) is a format the player can't play; anything else (no memory,
+/// parameters it won't take, the hardware block busy or missing, the codec's own open) is
+/// the decoder failing, with the system's error number when the code carries one.
+pub fn decoder_failure(code: i32) -> (FailureKind, Option<i32>) {
+    const NO_DECODER: i32 = -38;
+    const DECODER_NOT_FOUND: i32 = -1_128_613_112;
+    match code {
+        NO_DECODER | DECODER_NOT_FOUND => (FailureKind::VideoUnsupported, None),
+        _ => (FailureKind::Decoder, errno_of(code)),
     }
 }
 
@@ -344,5 +414,57 @@ pub trait Backend: Send + Sync + 'static {
             "{}: no text subtitle reader",
             path.display()
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file that can't be opened is told by FFmpeg's code: the system's error number for a
+    /// file not there or not readable, FFmpeg's own codes for data it doesn't read as media.
+    #[test]
+    fn an_open_failure_says_what_the_file_is() {
+        // AVERROR(ENOENT), AVERROR(ENOTDIR), AVERROR(EACCES), AVERROR(EIO)
+        assert_eq!(open_failure(-2), (FailureKind::NotFound, Some(2)));
+        assert_eq!(open_failure(-20), (FailureKind::NotFound, Some(20)));
+        assert_eq!(open_failure(-13), (FailureKind::Unreadable, Some(13)));
+        assert_eq!(open_failure(-5), (FailureKind::Unreadable, Some(5)));
+        // AVERROR_INVALIDDATA (FFERRTAG 'I','N','D','A'), AVERROR_DEMUXER_NOT_FOUND, AVERROR_EOF
+        for code in [-1_094_995_529, -1_296_385_272, -541_478_725] {
+            assert_eq!(open_failure(code), (FailureKind::NotMedia, None), "{code}");
+        }
+        assert_eq!(errno_of(0), None);
+        // a decoder: none for the format, or one that failed (with its number when it has one:
+        // AVERROR(ENOMEM), AVERROR(EBUSY); AVERROR_INVALIDDATA has none)
+        assert_eq!(decoder_failure(-38), (FailureKind::VideoUnsupported, None));
+        assert_eq!(
+            decoder_failure(-1_128_613_112),
+            (FailureKind::VideoUnsupported, None)
+        );
+        assert_eq!(decoder_failure(-12), (FailureKind::Decoder, Some(12)));
+        assert_eq!(decoder_failure(-16), (FailureKind::Decoder, Some(16)));
+        assert_eq!(
+            decoder_failure(-1_094_995_529),
+            (FailureKind::Decoder, None)
+        );
+        assert_eq!(errno_of(-4095), Some(4095));
+        assert_eq!(errno_of(-4096), None);
+        // a failure keeps what it says, and takes the default only when it says nothing
+        let e = MediaError::of(FailureKind::NotFound, Some(2), "gone");
+        assert_eq!(
+            e.failure(FailureKind::NotMedia, "x").kind,
+            FailureKind::NotFound
+        );
+        let e = MediaError::new("odd").or_kind(FailureKind::NoVideo);
+        assert_eq!(
+            e.failure(FailureKind::Internal, "x").kind,
+            FailureKind::NoVideo
+        );
+        let back: MediaError = Failure::new(FailureKind::Decoder, Some(5), "bad").into();
+        assert_eq!(
+            back.failure(FailureKind::Internal, "bad"),
+            Failure::new(FailureKind::Decoder, Some(5), "bad")
+        );
     }
 }

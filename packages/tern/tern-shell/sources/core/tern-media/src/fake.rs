@@ -1131,12 +1131,20 @@ impl VideoDecoder for FakeDecoder {
     fn send(&mut self, pkt: Option<&FakePacket>) -> Result<bool, MediaError> {
         match pkt {
             None if self.bad_end => {
-                return Err(MediaError::new("invalid data found when processing input"));
+                return Err(MediaError::of(
+                    tern_core::status::FailureKind::NotMedia,
+                    None,
+                    "invalid data found when processing input",
+                ));
             }
             None => self.eof = true,
             Some(_) if self.out.len() >= 2 => return Ok(false),
             Some(p) if self.bad.contains(&p.pts_us) => {
-                return Err(MediaError::new("invalid data found when processing input"));
+                return Err(MediaError::of(
+                    tern_core::status::FailureKind::NotMedia,
+                    None,
+                    "invalid data found when processing input",
+                ));
             }
             Some(p) => self.out.push_back(p.pts_us),
         }
@@ -1244,7 +1252,11 @@ impl Backend for FakeBackend {
 
     fn open(&self, path: &Path) -> Result<FakeDemuxer, MediaError> {
         if path.extension().is_some_and(|e| e == "broken") {
-            return Err(MediaError::new("invalid data found when processing input"));
+            return Err(MediaError::of(
+                tern_core::status::FailureKind::NotMedia,
+                None,
+                "invalid data found when processing input",
+            ));
         }
         let frame_us = self.rate.frame_us();
         if path.extension().is_some_and(|e| e == "sup") {
@@ -1366,6 +1378,17 @@ impl Backend for FakeBackend {
     }
 
     fn decoder(&self, _params: &(), settings: &Settings) -> Result<FakeDecoder, MediaError> {
+        // as the Pi's backend for a codec it has no decoder for, and for a decoder that
+        // fails to open (the HEVC block busy)
+        let code = match self.codec {
+            "unsupported" => Some(-38),
+            "busy" => Some(-16),
+            _ => None,
+        };
+        if let Some(code) = code {
+            let (kind, errno) = crate::backend::decoder_failure(code);
+            return Err(MediaError::of(kind, errno, "the video decoder didn't open"));
+        }
         self.decoders.fetch_add(1, Ordering::Relaxed);
         let frame_us = self.rate.frame_us();
         let hevc = self.codec == "hevc";

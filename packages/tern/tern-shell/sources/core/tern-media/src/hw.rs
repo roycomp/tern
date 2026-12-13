@@ -20,7 +20,7 @@ use tern_core::mode::FrameRate;
 use tern_core::pcm::{self, FrameKind, PcmPlan, Priming, Speaker};
 use tern_core::readonly::MediaFile;
 use tern_core::settings::{AudioPause, Settings, VideoDecoder as DecoderChoice};
-use tern_core::status::Dynamic;
+use tern_core::status::{Dynamic, FailureKind};
 use tern_core::subfile;
 use tern_core::subtitle::{
     BitmapRect, ColourMap, FontFile, MAX_FONT_BYTES, MAX_FONTS, MAX_PICTURE, MAX_TEXT_EVENTS,
@@ -41,7 +41,28 @@ macro_rules! log {
 }
 
 fn merr(e: impl std::fmt::Display) -> MediaError {
-    MediaError(e.to_string())
+    MediaError::new(e.to_string())
+}
+
+/// An FFmpeg error opening a file: what the file is by its code (not there, not readable,
+/// not media) and the system's error number when the code carries one.
+fn open_err(e: ff::FfError) -> MediaError {
+    let (kind, errno) = crate::backend::open_failure(e.code);
+    MediaError::of(kind, errno, e.to_string())
+}
+
+/// An FFmpeg error opening a video decoder: none for the format, or the decoder failing
+/// ([`crate::backend::decoder_failure`]).
+fn dec_err(e: ff::FfError) -> MediaError {
+    let (kind, errno) = crate::backend::decoder_failure(e.code);
+    MediaError::of(kind, errno, e.to_string())
+}
+
+/// An FFmpeg error reading a file: a read error, with the system's error number when the
+/// code carries one (a share gone: `EIO`, `EHOSTDOWN`).
+fn read_err(e: ff::FfError) -> MediaError {
+    let errno = crate::backend::errno_of(e.code);
+    MediaError::of(FailureKind::Unreadable, errno, e.to_string())
 }
 
 /// Times beyond this (about 285 years) are taken as broken: sums of them can't overflow.
@@ -115,7 +136,7 @@ impl HwBackend {
     /// Checks the FFmpeg shim and makes the DRM device context the hardware decoder needs;
     /// software frames go to `display`'s video plane.
     pub fn new(settings: &Settings, display: Arc<Display>) -> Result<HwBackend, MediaError> {
-        ff::init(&settings.ffmpeg_log).map_err(MediaError)?;
+        ff::init(&settings.ffmpeg_log).map_err(MediaError::new)?;
         log!("software decoders: {}", soft_decoders());
         log!(
             "deinterlacing: {}",
@@ -240,13 +261,13 @@ impl Backend for HwBackend {
                 settings.decode_threads,
                 settings.extra_hw_frames,
             )
-            .map_err(merr)?;
+            .map_err(dec_err)?;
             return Ok(common(dec, None, settings.decode_threads));
         }
         if let Some(why) = hardware {
             log!("HEVC ({}) in software: {why}", ff::pix_fmt_name(i.format));
         }
-        let (dec, name) = ff::Decoder::open_soft(params, settings.soft_threads).map_err(merr)?;
+        let (dec, name) = ff::Decoder::open_soft(params, settings.soft_threads).map_err(dec_err)?;
         Ok(common(dec, Some(name), settings.soft_threads))
     }
 
@@ -502,7 +523,7 @@ fn audio_codec(s: &ff::StreamInfo) -> Option<Codec> {
 
 impl HwDemuxer {
     fn open(path: &Path) -> Result<HwDemuxer, MediaError> {
-        let input = ff::Input::open(path).map_err(merr)?;
+        let input = ff::Input::open(path).map_err(open_err)?;
         let c = ff::consts();
         let streams = input.streams();
         let format = input.format_name();
@@ -663,7 +684,7 @@ impl Demuxer for HwDemuxer {
 
     fn read(&mut self) -> Result<Option<(PacketMeta, ff::Packet)>, MediaError> {
         loop {
-            let Some(pkt) = self.input.read().map_err(merr)? else {
+            let Some(pkt) = self.input.read().map_err(read_err)? else {
                 return Ok(None);
             };
             let i = pkt.info();
@@ -982,7 +1003,7 @@ impl HwDecoder {
         let c = ff::consts();
         let i = frame.info();
         let pix = frame.pix().ok_or_else(|| {
-            MediaError(format!(
+            MediaError::new(format!(
                 "the decoder gave frames of an unknown format ({})",
                 i.format
             ))
@@ -1003,27 +1024,28 @@ impl HwDecoder {
             FramePath::Copy { fourcc } => (fourcc, None),
             FramePath::Convert { target, fourcc } => (fourcc, Some(target)),
             FramePath::Unsupported => {
-                return Err(MediaError(format!(
+                return Err(MediaError::new(format!(
                     "the video plane takes no format for {} frames",
                     ff::pix_fmt_name(i.format)
                 )));
             }
         };
-        let layout = formats::layout(fourcc, width, height)
-            .ok_or_else(|| MediaError(format!("no buffer layout for {width}x{height} frames")))?;
+        let layout = formats::layout(fourcc, width, height).ok_or_else(|| {
+            MediaError::new(format!("no buffer layout for {width}x{height} frames"))
+        })?;
         let t0 = Instant::now();
         let mut w = self
             .out
             .pool_for(layout)?
             .take(Duration::from_secs(2))
-            .map_err(|e| MediaError(format!("no scanout buffer: {e}")))?
+            .map_err(|e| MediaError::new(format!("no scanout buffer: {e}")))?
             .ok_or_else(|| MediaError::new("no scanout buffer came back within 2 s"))?;
         match target {
             None => {
                 let planes = frame
                     .planes()
                     .ok_or_else(|| MediaError::new("the frame's planes can't be read"))?;
-                soft::copy_frame(&planes, &layout, w.bytes()).map_err(MediaError)?;
+                soft::copy_frame(&planes, &layout, w.bytes()).map_err(MediaError::new)?;
             }
             Some(t) => {
                 if !self.out.scaler.as_ref().is_some_and(|s| s.fits(&i)) {
@@ -1047,7 +1069,7 @@ impl HwDecoder {
                 encoding,
                 range,
             })
-            .map_err(|e| MediaError(format!("finishing a scanout buffer: {e}")))?;
+            .map_err(|e| MediaError::new(format!("finishing a scanout buffer: {e}")))?;
         self.out.copy.add(t0.elapsed().as_micros() as u64);
         let ts = if deinterlaced {
             to_us(i.pts, self.out.deint_tb)
@@ -1235,7 +1257,7 @@ impl SoftOutput {
                 Err(e) => why.push(format!("{name}: {e}")),
             }
         }
-        Err(MediaError(format!(
+        Err(MediaError::new(format!(
             "no DMA heap for software frames ({})",
             why.join("; ")
         )))

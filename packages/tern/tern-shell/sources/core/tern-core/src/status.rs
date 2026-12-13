@@ -146,16 +146,105 @@ pub struct PlayerStatus {
 }
 
 /// What the player tells the caller as it happens, beside the status it can read at any time.
+/// Every event after an `Opening` and before the next is about the file that `Opening` began,
+/// so a caller that counts its opens knows which file each event is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlayerEvent {
+    /// The player began on a file: one for each `open`, in the order given, before any other
+    /// event about that file (the file before it is finished by then).
+    Opening,
     /// The file plays (after opening, the mode switch and the TV's settle time).
     Started,
     /// The file played to its end; the display is back in the UI mode.
     Ended,
     /// Opening or playing failed; the display is back in the UI mode.
-    Failed(String),
+    Failed(Failure),
     /// The display mode or HDR state changed (the status says to what).
     ModeChanged,
+    /// A `pause` was carried out (one for each, also when the file was paused already).
+    Paused,
+    /// A `play` was carried out (one for each, also when the file played already).
+    Resumed,
+    /// A `seek` or `chapter` began: the picture waits for the new position.
+    Seeking,
+    /// Its picture is there (a chapter step that stays where it is gives both at once). A
+    /// seek that fails gives `Failed` instead.
+    Seeked,
+    /// The file was stopped by `stop`: its threads joined, the display back in the UI mode.
+    Stopped,
+    /// Something failed and the file goes on without it, by the fallback.
+    Fallback(Failure, Fallback),
+}
+
+/// Why a file can't be played, or stopped playing, or plays on without something.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub kind: FailureKind,
+    /// The system's error number behind it, when there is one.
+    pub errno: Option<i32>,
+    /// The player's words for the journal and the status (`PlayerState::Failed`).
+    pub text: String,
+}
+
+impl Failure {
+    pub fn new(kind: FailureKind, errno: Option<i32>, text: impl Into<String>) -> Failure {
+        Failure {
+            kind,
+            errno,
+            text: text.into(),
+        }
+    }
+}
+
+/// What failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureKind {
+    /// The file isn't there.
+    NotFound,
+    /// The file is there but can't be read (permission, a read error, a share gone).
+    Unreadable,
+    /// The file is not media the player reads.
+    NotMedia,
+    /// The file has no video stream.
+    NoVideo,
+    /// The file's video is in a format (a codec) the player has no decoder for.
+    VideoUnsupported,
+    /// The display refused the file's mode (and, for a failure, every fallback).
+    ModeRefused,
+    /// The audio output failed.
+    AudioSink,
+    /// The video decoder failed.
+    Decoder,
+    /// The display failed while the file played.
+    Display,
+    /// No picture came in time (at the start, or after a seek).
+    Stalled,
+    /// No display yet: the program's stand-in for the player.
+    NoDisplay,
+    /// The player couldn't be made: the program's stand-in for it.
+    NoPlayer,
+    /// A thread couldn't start.
+    Internal,
+}
+
+/// How a file goes on after a failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fallback {
+    /// Without sound.
+    Silent,
+    /// In the file's mode, in SDR.
+    Sdr,
+    /// In the UI's mode, in SDR.
+    UiMode,
+}
+
+/// Why a command didn't reach the player ([`PlayerControl::dropped`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dropped {
+    /// Its queue is full (it is opening or seeking and has many commands waiting).
+    Busy,
+    /// It has stopped.
+    Stopped,
 }
 
 /// The commands the UI gives the player. `tern-media`'s player implements it; tests use a fake.
@@ -179,4 +268,9 @@ pub trait PlayerControl {
     fn cycle_subtitles(&mut self) {}
     /// The audio key: the next audio stream that can play.
     fn cycle_audio(&mut self) {}
+    /// Whether the command just given (any of the above) was dropped, not taken, and why;
+    /// once (the next command's answer replaces it).
+    fn dropped(&mut self) -> Option<Dropped> {
+        None
+    }
 }

@@ -32,8 +32,8 @@ use tern_core::mode::{self, ModeMatch, ModePolicy, ModeTiming};
 use tern_core::readonly;
 use tern_core::settings::{HdrPolicy, SeekMode, Settings};
 use tern_core::status::{
-    Counters, DisplayInfo, Dynamic, PlayerControl, PlayerEvent, PlayerState, PlayerStatus,
-    VideoInfo,
+    Counters, DisplayInfo, Dropped, Dynamic, Failure, FailureKind, Fallback, PlayerControl,
+    PlayerEvent, PlayerState, PlayerStatus, VideoInfo,
 };
 use tern_core::subfile::{self, ExternalSub};
 use tern_core::subtitle::{self, FontFile, Selection, SubtitleStream, SubtitleTrack};
@@ -131,7 +131,9 @@ struct Shared<P> {
     audio_q: Queue<Item<P>>,
     frames: Queue<FrameItem>,
     seek_req: Mutex<Option<(u64, i64)>>,
-    failure: Mutex<Option<String>>,
+    failure: Mutex<Option<Failure>>,
+    /// The player's events, for what a session's threads report themselves (the sink failing).
+    events: Sender<PlayerEvent>,
     corrupt: AtomicU64,
     decode_errors: AtomicU64,
     /// Frames a software decoder was too slow for: dropped late, or skipped while it caught
@@ -181,8 +183,8 @@ impl<P> Shared<P> {
         self.stop.load(Ordering::Acquire)
     }
 
-    fn fail(&self, what: String) {
-        log!("failed: {what}");
+    fn fail(&self, what: Failure) {
+        log!("failed: {}", what.text);
         lock(&self.failure).get_or_insert(what);
     }
 
@@ -212,6 +214,8 @@ pub struct Player {
     tx: SyncSender<Command>,
     status: Arc<Mutex<PlayerStatus>>,
     control: Option<JoinHandle<()>>,
+    /// The last command given wasn't taken, and why ([`PlayerControl::dropped`]).
+    dropped: Option<Dropped>,
 }
 
 struct Ctx<B: Backend> {
@@ -247,15 +251,18 @@ impl Player {
             tx,
             status,
             control: Some(control),
+            dropped: None,
         })
     }
 
-    fn send(&self, c: Command) {
-        match self.tx.try_send(c) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => log!("command dropped: the player is busy"),
-            Err(TrySendError::Disconnected(_)) => log!("command dropped: the player has stopped"),
-        }
+    /// Puts a command on the queue, or records why it couldn't ([`PlayerControl::dropped`]:
+    /// the caller reports it, once).
+    fn send(&mut self, c: Command) {
+        self.dropped = match self.tx.try_send(c) {
+            Ok(()) => None,
+            Err(TrySendError::Full(_)) => Some(Dropped::Busy),
+            Err(TrySendError::Disconnected(_)) => Some(Dropped::Stopped),
+        };
     }
 }
 
@@ -272,6 +279,8 @@ impl PlayerControl for Player {
     fn seek(&mut self, seconds: f64, relative: bool) {
         if seconds.is_finite() {
             self.send(Command::Seek(seconds, relative));
+        } else {
+            self.dropped = None;
         }
     }
     fn chapter(&mut self, step: ChapterStep) {
@@ -291,6 +300,9 @@ impl PlayerControl for Player {
     }
     fn cycle_audio(&mut self) {
         self.send(Command::CycleAudio);
+    }
+    fn dropped(&mut self) -> Option<Dropped> {
+        self.dropped.take()
     }
 }
 
@@ -335,21 +347,27 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
             Some(Command::Play) => {
                 if let Some(s) = &mut session {
                     s.pause(&ctx, false);
+                    let _ = ctx.events.send(PlayerEvent::Resumed);
                 }
             }
             Some(Command::Pause) => {
                 if let Some(s) = &mut session {
                     s.pause(&ctx, true);
+                    let _ = ctx.events.send(PlayerEvent::Paused);
                 }
             }
             Some(Command::Seek(secs, rel)) => {
                 if let Some(s) = &mut session {
+                    let _ = ctx.events.send(PlayerEvent::Seeking);
                     s.seek(&ctx, secs, rel);
+                    s.seeked(&ctx);
                 }
             }
             Some(Command::Chapter(step)) => {
                 if let Some(s) = &mut session {
+                    let _ = ctx.events.send(PlayerEvent::Seeking);
                     s.chapter(&ctx, step);
+                    s.seeked(&ctx);
                 }
             }
             Some(Command::CycleSubtitles) => {
@@ -366,6 +384,7 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
                 if let Some(s) = session.take() {
                     s.finish(&ctx);
                     set_state(&ctx, PlayerState::Idle);
+                    let _ = ctx.events.send(PlayerEvent::Stopped);
                 }
             }
             Some(Command::Quit) => {
@@ -389,7 +408,7 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
                     let _ = ctx.events.send(PlayerEvent::Ended);
                 }
                 Err(e) => {
-                    set_state(&ctx, PlayerState::Failed(e.clone()));
+                    set_state(&ctx, PlayerState::Failed(e.text.clone()));
                     let _ = ctx.events.send(PlayerEvent::Failed(e));
                 }
             }
@@ -436,6 +455,9 @@ impl<B: Backend> Session<B> {
                 ..PlayerStatus::default()
             };
         }
+        // every event from here to the next Opening is about this file; the status names it
+        // already
+        let _ = ctx.events.send(PlayerEvent::Opening);
         log!("opening {}", path.display());
         let demux = match ctx.backend.open(path) {
             Ok(d) => d,
@@ -443,7 +465,9 @@ impl<B: Backend> Session<B> {
                 let msg = format!("can't open {}: {e}", path.display());
                 log!("{msg}");
                 set_state(ctx, PlayerState::Failed(msg.clone()));
-                let _ = ctx.events.send(PlayerEvent::Failed(msg));
+                let _ = ctx
+                    .events
+                    .send(PlayerEvent::Failed(e.failure(FailureKind::NotMedia, msg)));
                 return None;
             }
         };
@@ -467,6 +491,7 @@ impl<B: Backend> Session<B> {
             late_drops: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             status: ctx.status.clone(),
+            events: ctx.events.clone(),
             has_audio: AtomicBool::new(false),
             audio_drop: AtomicBool::new(false),
             start_us: info.start_us,
@@ -500,7 +525,9 @@ impl<B: Backend> Session<B> {
                 log!("can't play: {msg}");
                 s.finish(ctx);
                 set_state(ctx, PlayerState::Failed(msg.clone()));
-                let _ = ctx.events.send(PlayerEvent::Failed(msg));
+                let _ = ctx
+                    .events
+                    .send(PlayerEvent::Failed(e.failure(FailureKind::Internal, msg)));
                 None
             }
         }
@@ -514,13 +541,27 @@ impl<B: Backend> Session<B> {
         let t = thread::Builder::new()
             .name(name.into())
             .spawn(f)
-            .map_err(|e| MediaError::new(format!("can't start the {name} thread: {e}")))?;
+            .map_err(|e| {
+                MediaError::of(
+                    FailureKind::Internal,
+                    e.raw_os_error(),
+                    format!("can't start the {name} thread: {e}"),
+                )
+            })?;
         self.threads.push((name, t));
         Ok(())
     }
 
-    fn failure(&self) -> Option<String> {
+    fn failure(&self) -> Option<Failure> {
         lock(&self.sh.failure).clone()
+    }
+
+    /// After a seek or a chapter step: its picture is there, unless the seek failed (the
+    /// failure ends the file instead).
+    fn seeked(&self, ctx: &Ctx<B>) {
+        if self.failure().is_none() {
+            let _ = ctx.events.send(PlayerEvent::Seeked);
+        }
     }
 
     fn start(&mut self, ctx: &Ctx<B>, mut demux: B::Demuxer) -> Result<(), MediaError> {
@@ -533,10 +574,9 @@ impl<B: Backend> Session<B> {
             ms(info.start_us),
             info.audio.len()
         );
-        let video = info
-            .video
-            .clone()
-            .ok_or_else(|| MediaError::new("the file has no video stream"))?;
+        let video = info.video.clone().ok_or_else(|| {
+            MediaError::of(FailureKind::NoVideo, None, "the file has no video stream")
+        })?;
         log!(
             "video #{}: {} {}x{} {}/{} fps, {} bit, {:?}{}{}",
             video.index,
@@ -716,9 +756,13 @@ impl<B: Backend> Session<B> {
             .subtitles
             .track()
             .is_some_and(|t| !subs.change(&mut demux, &self.sh.cues, Some(t), info.start_us));
-        let vparams = demux
-            .params(video.index)
-            .ok_or_else(|| MediaError::new("no codec parameters for the video"))?;
+        let vparams = demux.params(video.index).ok_or_else(|| {
+            MediaError::of(
+                FailureKind::NoVideo,
+                None,
+                "no codec parameters for the video",
+            )
+        })?;
         let aparams = choice.stream.and_then(|i| demux.params(i));
         self.audio_params = info
             .audio
@@ -752,7 +796,10 @@ impl<B: Backend> Session<B> {
         }
 
         // demux and decode start; the first frame decides the rest
-        let decoder = ctx.backend.decoder(&vparams, s)?;
+        let decoder = ctx
+            .backend
+            .decoder(&vparams, s)
+            .map_err(|e| e.or_kind(FailureKind::Decoder))?;
         log!("decoder: {}", decoder.describe());
         if let Some(v) = lock(&ctx.status).video.as_mut() {
             v.hardware = !decoder.software();
@@ -937,13 +984,22 @@ impl<B: Backend> Session<B> {
                 self.sh.has_audio.store(false, Ordering::Release);
                 self.sh.audio_drop.store(true, Ordering::Release);
                 self.sh.audio_q.clear();
-                let mut st = lock(&ctx.status);
-                if let Some(a) = st.audio.as_mut() {
-                    a.passthrough = false;
-                    (a.wire_rate, a.wire_channels, a.hbr) = (0, 0, false);
-                    a.downmix.clear();
-                    a.note = format!("the audio output failed: {e}");
+                {
+                    let mut st = lock(&ctx.status);
+                    if let Some(a) = st.audio.as_mut() {
+                        a.passthrough = false;
+                        (a.wire_rate, a.wire_channels, a.hbr) = (0, 0, false);
+                        a.downmix.clear();
+                        a.note = format!("the audio output failed: {e}");
+                    }
                 }
+                let failure = e.failure(
+                    FailureKind::AudioSink,
+                    format!("can't open the audio output: {e}"),
+                );
+                let _ = ctx
+                    .events
+                    .send(PlayerEvent::Fallback(failure, Fallback::Silent));
             }
         }
         Ok(())
@@ -954,7 +1010,7 @@ impl<B: Backend> Session<B> {
         let end = Instant::now() + timeout;
         loop {
             if let Some(f) = self.failure() {
-                return Err(MediaError(f));
+                return Err(f.into());
             }
             let got = self.sh.frames.with(|q| match q.front() {
                 Some(FrameItem::Frame { generation: 0, .. }) => q.pop_front().map(Ok),
@@ -965,14 +1021,22 @@ impl<B: Backend> Session<B> {
                 Some(Ok(FrameItem::Frame {
                     pts_us, decoded, ..
                 })) => return Ok((pts_us, decoded)),
-                Some(_) => return Err(MediaError::new("the video ended before its first frame")),
+                Some(_) => {
+                    // a file whose video has no picture to show: a broken file
+                    return Err(MediaError::of(
+                        FailureKind::NotMedia,
+                        None,
+                        "the video ended before its first frame",
+                    ));
+                }
                 None => {}
             }
             if Instant::now() > end {
-                return Err(MediaError::new(format!(
-                    "no frame from the decoder within {} s",
-                    timeout.as_secs()
-                )));
+                return Err(MediaError::of(
+                    FailureKind::Stalled,
+                    None,
+                    format!("no frame from the decoder within {} s", timeout.as_secs()),
+                ));
             }
             thread::sleep(Duration::from_millis(5));
         }
@@ -1291,7 +1355,11 @@ impl<B: Backend> Session<B> {
         while self.sh.tl().start_us.is_none() {
             if self.failure().is_some() || Instant::now() > end {
                 if self.failure().is_none() {
-                    self.sh.fail("no frame within 10 s of a seek".into());
+                    self.sh.fail(Failure::new(
+                        FailureKind::Stalled,
+                        None,
+                        "no frame within 10 s of a seek",
+                    ));
                 }
                 return;
             }
@@ -1302,7 +1370,7 @@ impl<B: Backend> Session<B> {
     }
 
     /// `Some` once the session is over: `Ok` at the end of the file, `Err` on a failure.
-    fn outcome(&self) -> Option<Result<(), String>> {
+    fn outcome(&self) -> Option<Result<(), Failure>> {
         if let Some(f) = self.failure() {
             return Some(Err(f));
         }
@@ -1460,29 +1528,41 @@ fn set_output<B: Backend>(
     let s = &ctx.settings;
     let mut tries = Vec::new();
     if req.dynamic != Dynamic::Sdr {
-        tries.push(OutputRequest {
-            dynamic: Dynamic::Sdr,
-            hdr: None,
-            max_bpc: s.sdr_max_bpc,
-            colorspace: s.sdr_colorspace.clone(),
-            ..req.clone()
-        });
+        tries.push((
+            Fallback::Sdr,
+            OutputRequest {
+                dynamic: Dynamic::Sdr,
+                hdr: None,
+                max_bpc: s.sdr_max_bpc,
+                colorspace: s.sdr_colorspace.clone(),
+                ..req.clone()
+            },
+        ));
     }
     let (modes, ui) = ctx.display.mode_list();
     if let Some(ui) = modes.get(ui) {
-        tries.push(OutputRequest {
-            mode: ui.clone(),
-            dynamic: Dynamic::Sdr,
-            hdr: None,
-            max_bpc: s.sdr_max_bpc,
-            colorspace: s.sdr_colorspace.clone(),
-        });
+        tries.push((
+            Fallback::UiMode,
+            OutputRequest {
+                mode: ui.clone(),
+                dynamic: Dynamic::Sdr,
+                hdr: None,
+                max_bpc: s.sdr_max_bpc,
+                colorspace: s.sdr_colorspace.clone(),
+            },
+        ));
     }
+    let refused = Failure::new(
+        FailureKind::ModeRefused,
+        display_errno(&err),
+        format!("the modeset was refused: {err}"),
+    );
     let mut last: DisplayError = err;
-    for t in tries {
+    for (fallback, t) in tries {
         match ctx.display.set_output(&t, None) {
             Ok(o) => {
                 log!("fallback taken: {} {:?}", t.mode, t.dynamic);
+                let _ = ctx.events.send(PlayerEvent::Fallback(refused, fallback));
                 return Ok(o);
             }
             Err(e) => {
@@ -1491,7 +1571,24 @@ fn set_output<B: Backend>(
             }
         }
     }
-    Err(MediaError::new(format!("no modeset works: {last}")))
+    Err(MediaError::of(
+        FailureKind::ModeRefused,
+        display_errno(&last),
+        format!("no modeset works: {last}"),
+    ))
+}
+
+/// The system's error number behind a display error, when there is one.
+fn display_errno(e: &DisplayError) -> Option<i32> {
+    match e {
+        DisplayError::Io(_, e) | DisplayError::Rejected(_, e) => e.raw_os_error(),
+        DisplayError::NoConnector { .. }
+        | DisplayError::NoCrtc
+        | DisplayError::NoPlane(_)
+        | DisplayError::Busy
+        | DisplayError::NoHdrProperty
+        | DisplayError::Unsupported(_) => None,
+    }
 }
 
 /// The subtitle files beside `path` (its folder listed read-only), added to `info`'s
@@ -2001,7 +2098,10 @@ fn demux_thread<B: Backend>(
                 errors += 1;
                 log!("read error {errors}: {e}");
                 if errors >= 50 {
-                    sh.fail(format!("the file can't be read: {e}"));
+                    sh.fail(e.failure(
+                        FailureKind::Unreadable,
+                        format!("the file can't be read: {e}"),
+                    ));
                     break;
                 }
             }
@@ -2188,7 +2288,10 @@ fn decode_thread<B: Backend>(
                         dec = Some(d);
                     }
                     Err(e) => {
-                        sh.fail(format!("can't reopen the decoder: {e}"));
+                        sh.fail(e.failure(
+                            FailureKind::Decoder,
+                            format!("can't reopen the decoder: {e}"),
+                        ));
                         break;
                     }
                 }
@@ -2217,9 +2320,10 @@ fn decode_thread<B: Backend>(
                 st.errors_in_a_row
             );
             if st.errors_in_a_row >= DECODE_ERRORS {
-                sh.fail(format!(
-                    "decoding failed {} times in a row: {e}",
-                    st.errors_in_a_row
+                sh.fail(Failure::new(
+                    FailureKind::Decoder,
+                    e.errno,
+                    format!("decoding failed {} times in a row: {e}", st.errors_in_a_row),
                 ));
                 break;
             }
@@ -2649,13 +2753,20 @@ impl<S: AudioSink> Audio<'_, S> {
         self.sh.has_audio.store(false, Ordering::Release);
         self.sh.audio_drop.store(true, Ordering::Release);
         self.sh.audio_q.clear();
-        let mut st = lock(&self.sh.status);
-        if let Some(a) = st.audio.as_mut() {
-            a.passthrough = false;
-            (a.wire_rate, a.wire_channels, a.hbr) = (0, 0, false);
-            a.downmix.clear();
-            a.note = format!("the audio output failed: {why}");
+        {
+            let mut st = lock(&self.sh.status);
+            if let Some(a) = st.audio.as_mut() {
+                a.passthrough = false;
+                (a.wire_rate, a.wire_channels, a.hbr) = (0, 0, false);
+                a.downmix.clear();
+                a.note = format!("the audio output failed: {why}");
+            }
         }
+        let failure = Failure::new(FailureKind::AudioSink, None, why);
+        let _ = self
+            .sh
+            .events
+            .send(PlayerEvent::Fallback(failure, Fallback::Silent));
     }
 
     /// Keeps a system clock in step with pause and play while the audio doesn't drive it.
@@ -3225,9 +3336,10 @@ fn present_thread<P: Send + 'static>(
                 p.errors += 1;
                 log!("display error {} in a row: {e}", p.errors);
                 if p.errors >= DISPLAY_ERRORS {
-                    sh.fail(format!(
-                        "the display failed {} times in a row: {e}",
-                        p.errors
+                    sh.fail(Failure::new(
+                        FailureKind::Display,
+                        display_errno(&e),
+                        format!("the display failed {} times in a row: {e}", p.errors),
                     ));
                     break;
                 }
@@ -3235,9 +3347,10 @@ fn present_thread<P: Send + 'static>(
             }
         }
         if p.silent_since.is_some_and(|t| t.elapsed() > NO_EVENTS) {
-            sh.fail(format!(
-                "no flip or vblank event for {} s",
-                NO_EVENTS.as_secs()
+            sh.fail(Failure::new(
+                FailureKind::Display,
+                None,
+                format!("no flip or vblank event for {} s", NO_EVENTS.as_secs()),
             ));
             break;
         }
@@ -3763,6 +3876,7 @@ mod tests {
             frames: Queue::new(1),
             seek_req: Mutex::new(None),
             failure: Mutex::new(None),
+            events: mpsc::channel().0,
             corrupt: AtomicU64::new(0),
             decode_errors: AtomicU64::new(0),
             late_drops: AtomicU64::new(0),
