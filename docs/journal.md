@@ -910,3 +910,32 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Commits:** "tern-shell: move the runtime out of the binary into tern-host", "docs:
   core and UI, step 3".
 
+## 2026-12-13 — Core and UI, step 4: browsing in the core
+
+- **The layering test** has a rule for the binary: it may depend on `tern-host`, on
+  `tern-api` once that exists and on front ends, and on nothing else of Tern's.
+- **Browsing (shell-dev):** `tern_core::browse` holds the pure parts that were in the
+  text UI: the roots (shares, videos, USB), listing a directory into entries, what counts
+  as a video, the ordering, and a typed error. `tern-host` holds the lister threads (10 s
+  deadline, four listings at once; the thread is now named `lister`). The text UI keeps
+  only the words: the places' labels and one sentence per error.
+- **The error** is `ListError { place, kind }` with no sentence in it: no shares, not
+  found, not mounted, unreachable, permission, not a directory, timed out, still waiting,
+  busy, no thread, other; with the system's error number where there is one.
+- **On screen nothing changes:** the reference screens pass unchanged. Differences
+  elsewhere: the start-up journal line names the roots by kind (`Shares`, `Videos`,
+  `Usb`); the journal's "can't list" line ends in the typed error, not a sentence; the
+  lister's exit line is prefixed `tern-shell:`, was `tern-ui:`; the demo lists in its own
+  loop with no deadline and shows `--media DIR` as "Videos".
+- **`/storage/network` is defined once** (`browse::NETWORK_SHARE`), used by the settings
+  store's refusal too.
+- **Checks:** fmt, clippy for host and target, 489 tests (485 before; the 14 browsing
+  tests kept their names, 11 now in `tern_core::browse` and 3 in `tern_host::lister`;
+  four new), the release build, the package test; the write guard walks 94 files.
+- **Open, as before this step:** a listing has no cap on its entries, and a name that
+  isn't UTF-8 is shown with replacement characters; to settle with the API's types.
+- **Logs:** `docs/logs/2026-12-13-core-ui-step4.md`,
+  `docs/logs/2026-12-13-review-core-ui-step4.md`.
+- **Commits:** "tern-shell: add a layering rule for the binary", "tern-shell: move browsing
+  into the core, with typed errors", "docs: core and UI, step 4".
+

@@ -103,8 +103,8 @@ or FFmpeg solved something, the main session asks `reference-reader` and passes 
   show on a plane of their own ("steps C1 and C2"). A core and a UI apart
   ([ADR-0011](decisions/0011-core-and-ui-apart.md), a draft) has begun: the sources are split
   into `sources/core` and `sources/ui`, a test guards the line between them, and the runtime is
-  a library, `core/tern-host`, with a thin binary; seven steps remain. The entries below are the
-  Kodi-based work, which continues only on `master`.
+  a library, `core/tern-host`, with a thin binary, and browsing is the core's; six steps remain.
+  The entries below are the Kodi-based work, which continues only on `master`.
 - **Phase 0** (2026-12-07 to 2026-12-08): baseline taken, LibreELEC surveyed, Kodi fork arranged
   and wired into the build ([ADR-0001](decisions/0001-kodi-source.md)).
 - **Identity and settings** (2026-12-08): Tern distro, splash, hostname `tern`, update
