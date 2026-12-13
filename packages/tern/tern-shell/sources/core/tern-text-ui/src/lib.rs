@@ -36,7 +36,6 @@ mod font_data;
 pub mod format;
 pub mod front;
 pub mod media;
-pub mod samples;
 pub mod settings;
 pub mod snapshot;
 pub mod transfer;

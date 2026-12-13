@@ -10,3 +10,9 @@ publish.workspace = true
 # nothing of the core's (docs/decisions/0011-core-and-ui-apart.md, point 1;
 # core/tern-core/tests/layering.rs holds it to that).
 [dependencies]
+
+[features]
+# The fake core and its parts (src/fake.rs, playback/fake.rs, settings/fake.rs), for a UI's
+# tests and examples: enabled only under [dev-dependencies], never by a normal dependency or
+# by another feature (the layering test fails either), so the program has none of it.
+fake = []

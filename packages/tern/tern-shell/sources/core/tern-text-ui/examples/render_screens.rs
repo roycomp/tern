@@ -15,9 +15,13 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+// the reference screens' scenes, made with the fake core (test code, not the library's)
+#[path = "../tests/samples/mod.rs"]
+mod samples;
+
+use samples::{Behind, scenes};
 use tern_text_ui::canvas::Canvas;
 use tern_text_ui::draw::Renderer;
-use tern_text_ui::samples::{Behind, scenes};
 use tern_text_ui::snapshot::{Frame, black, video_backdrop, write_png};
 use tern_text_ui::transfer::Transfer;
 

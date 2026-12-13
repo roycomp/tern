@@ -23,8 +23,8 @@
 //! ([`FakeSettings`]): the box's settings, nothing detected until a test connects a TV
 //! ([`FakeCore::connect`]).
 //!
-//! Compiled always, not behind a feature: the text UI's reference screens build on it outside
-//! its tests. ADR-0011's tightening step (10) gates it.
+//! Behind the feature `fake` (since ADR-0011's step 10): a UI enables it for its tests and
+//! examples only, as a dev-dependency, so none of it is compiled into the program.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};

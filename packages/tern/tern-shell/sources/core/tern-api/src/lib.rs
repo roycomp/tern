@@ -25,11 +25,18 @@
 //! The transport ([`ui`]): the core runs the front end the binary names on a thread of its
 //! own and talks to it through two bounded queues, its events one way ([`ui::Next`]) and the
 //! UI's requests the other, in these shapes unchanged; the front end draws on the one handle
-//! that isn't data, its plane ([`plane::Plane`]). [`fake::FakeCore`] stands in for the core in
-//! a UI's tests.
+//! that isn't data, its plane ([`plane::Plane`]).
+//!
+//! The fakes (`fake::FakeCore`, which stands in for the core in a UI's tests, and its parts,
+//! `FakeSessions`, `FakeSettings`, `FakeTv`) are behind the feature `fake`, which a crate
+//! enables only for its tests and examples, as a dev-dependency (`tern-api = { path = …,
+//! features = ["fake"] }` under `[dev-dependencies]`): no fake is compiled into the program,
+//! and the layering test (core/tern-core/tests/layering.rs) fails a normal dependency, or a
+//! feature of a crate's own, that enables it.
 
 pub mod browse;
 pub mod display;
+#[cfg(any(test, feature = "fake"))]
 pub mod fake;
 pub mod input;
 pub mod plane;

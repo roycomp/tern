@@ -531,7 +531,8 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   changed; no buffer free: again in 20 ms; a refused commit: again after 1 s, backing off).
   Tested without a display:
   navigation as a state machine, formatting, every page at 1080p and 2160p against small
-  reference images (`examples/render_screens.rs` writes them as PNG to `.work/tern-ui/`). The
+  reference images (the scenes, `tests/samples/mod.rs`, made with the fake core;
+  `examples/render_screens.rs` writes them as PNG to `.work/tern-ui/`). The
   third page, Settings (`tern_text_ui::settings`), is below.
 - `tern-host`, the core's runtime, run by the binary (`tern-shell` with no argument:
   `tern_host::normal(stop, ui)`, `ui` the front end the binary names): `shell` (the main loop),
@@ -707,8 +708,10 @@ UI needs is made first, as its own commit. Its rules:
   the test may also play the player (`started`, `finished`, `failed`, `fallback`) and the TV
   (`tv_standby`, `mode_gone`). `tern-host`'s tests hold it to the core with the real player on
   its fake backend: the same news in the same order, the same kinds of facts per session, its
-  media before its start). It is compiled always, not behind a feature (the text UI's reference
-  screens use it outside its tests): the tightening step (10) gates it.
+  media before its start). The fakes are behind tern-api's feature `fake` (since step 10), which
+  a crate enables only under `[dev-dependencies]` (the text UI and `tern-host` do, for their
+  tests, examples and reference screens): none is compiled into the program, and the layering
+  test fails a normal or build dependency, or any crate's feature, that enables it.
 
 | Area | Now (step 9) | Added later |
 |---|---|---|

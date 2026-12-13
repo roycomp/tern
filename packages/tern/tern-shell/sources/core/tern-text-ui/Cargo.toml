@@ -9,3 +9,7 @@ publish.workspace = true
 [dependencies]
 # the boundary: the one Tern crate a UI depends on (ADR-0011)
 tern-api = { path = "../tern-api" }
+
+[dev-dependencies]
+# its fake core, for the tests, the reference screens and the demo; never in the program
+tern-api = { path = "../tern-api", features = ["fake"] }

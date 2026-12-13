@@ -45,6 +45,8 @@
 
 use crate::display::{Mode, UiModeOutcome};
 
+/// The settings' fake, for a UI's tests: behind the `fake` feature (`crate::fake`).
+#[cfg(any(test, feature = "fake"))]
 pub mod fake;
 
 /// A setting's stable key: the name the store keeps it under (`audio.dts`,

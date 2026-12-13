@@ -9,9 +9,12 @@
 
 use std::path::PathBuf;
 
+// the scenes, made with the fake core (`tests/samples/mod.rs`)
+mod samples;
+
+use samples::{Behind, Scene, scenes};
 use tern_text_ui::canvas::Canvas;
 use tern_text_ui::draw::{Renderer, draw};
-use tern_text_ui::samples::{Behind, Scene, scenes};
 use tern_text_ui::snapshot::{Frame, black, signature, signature_distance, video_backdrop};
 use tern_text_ui::transfer::{GreyLut, Transfer};
 use tern_text_ui::view::View;

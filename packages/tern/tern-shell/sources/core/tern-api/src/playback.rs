@@ -53,6 +53,8 @@
 
 use std::path::PathBuf;
 
+/// The sessions' fake, for a UI's tests: behind the `fake` feature (`crate::fake`).
+#[cfg(any(test, feature = "fake"))]
 pub mod fake;
 pub mod status;
 pub mod tracks;

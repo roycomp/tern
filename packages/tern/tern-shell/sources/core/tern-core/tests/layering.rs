@@ -21,6 +21,13 @@
 //!
 //! A core crate may depend on `tern-api` (the host does: it speaks it to the front end).
 //!
+//! tern-api's fakes (its feature `fake`: the fake core, sessions, settings and TV) are for
+//! tests: a crate enables them under `[dev-dependencies]` only. The test fails a normal or
+//! build dependency on tern-api that enables `fake` (its own `features`, or the workspace's
+//! entry it takes), a feature of any crate's that enables it (`"tern-api/fake"`, `"x?/fake"`
+//! through a renamed dependency), and a feature of tern-api's own that includes it (`default`
+//! among them), so no fake is compiled into the program.
+//!
 //! Every kind of dependency counts: `[dependencies]`, `[dev-dependencies]`,
 //! `[build-dependencies]` (and the `_` spellings), under `[target.'…']` too, in every form TOML
 //! allows: `[dependencies.<name>]` tables, dotted keys, inline tables at any level
@@ -69,6 +76,11 @@ const HOST: &str = "tern-host";
 const BINARY_RULE: &str = "the binary depends on tern-host, tern-api and the front ends only";
 /// What `tern-api` may depend on, said when it depends on more.
 const API_RULE: &str = "tern-api depends on no Tern crate";
+/// tern-api's feature that compiles its fakes.
+const FAKE: &str = "fake";
+/// Where it may be enabled, said when it is enabled elsewhere.
+const FAKE_RULE: &str = "the fakes are for tests: enable tern-api's `fake` under \
+                         [dev-dependencies] only";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
@@ -122,6 +134,8 @@ struct Entry {
     package: Option<String>,
     path: Option<String>,
     workspace: bool,
+    /// The features it enables.
+    features: Vec<String>,
 }
 
 impl Entry {
@@ -130,6 +144,7 @@ impl Entry {
             [k] if k == "package" => self.package = Some(unquote(value)),
             [k] if k == "path" => self.path = Some(unquote(value)),
             [k] if k == "workspace" => self.workspace = value.trim() == "true",
+            [k] if k == "features" => self.features.extend(strings(value.trim())),
             _ => {}
         }
     }
@@ -143,6 +158,8 @@ struct Manifest {
     deps: BTreeMap<(Option<Kind>, String), Entry>,
     /// The files it builds from, named in the manifest: (key, path as written).
     files: Vec<(String, String)>,
+    /// Its `[features]`: (name, what each enables).
+    features: Vec<(String, Vec<String>)>,
     /// Statements it can't read: an escape in a key, a name or a path; a dependency table that
     /// is no table.
     unread: Vec<String>,
@@ -373,6 +390,11 @@ fn read_manifest(text: &str) -> Manifest {
             m.files
                 .extend(strings(v).into_iter().map(|f| (key.join("."), f)));
         }
+        if let ([table, feature], Some(v)) = (key.as_slice(), &value)
+            && table == "features"
+        {
+            m.features.push((feature.clone(), strings(v.trim())));
+        }
         let Some((kind, at)) = dep_table(&key) else {
             continue;
         };
@@ -492,10 +514,13 @@ fn check(
             continue;
         };
         let from = side(dir);
+        // the keys its dependencies on tern-api go by, for its features
+        let mut api_aliases = Vec::new();
         for ((kind, key), entry) in &m.deps {
             let Some(kind) = *kind else {
                 continue;
             };
+            let own = &entry.features;
             let (base, entry) = if entry.workspace {
                 match workspace.get(&(None, key.clone())) {
                     Some(w) => ("", w),
@@ -527,6 +552,16 @@ fn check(
             let Some(&to) = by_name.get(&dep) else {
                 continue;
             };
+            if dep == API {
+                api_aliases.push(key.clone());
+                let fake = own.iter().chain(&entry.features).any(|f| f == FAKE);
+                if fake && kind != Kind::Dev {
+                    problems.push(format!(
+                        "{dir}: `{name}` enables tern-api's `{FAKE}` in {}: {FAKE_RULE}",
+                        kind.table()
+                    ));
+                }
+            }
             let rule = if from == Side::Ui || name == TEXT_UI {
                 (dep != API).then_some("a UI depends on no Tern crate but tern-api")
             } else if name == API {
@@ -547,6 +582,23 @@ fn check(
                     "{dir}: `{name}` has `{dep}` in {}: {rule}",
                     kind.table()
                 ));
+            }
+        }
+        for (feature, enables) in &m.features {
+            for item in enables {
+                let fake = if name == API {
+                    feature != FAKE && item == FAKE
+                } else {
+                    item.split_once('/').is_some_and(|(dep, f)| {
+                        f == FAKE && api_aliases.contains(&dep.trim_end_matches('?').to_string())
+                    })
+                };
+                if fake {
+                    problems.push(format!(
+                        "{dir}: `{name}`'s feature `{feature}` enables tern-api's `{FAKE}` \
+                         (`{item}`): {FAKE_RULE}"
+                    ));
+                }
             }
         }
     }
@@ -1180,4 +1232,133 @@ fn a_member_the_walk_cannot_place_fails() {
         problems.len() == 1 && problems[0].starts_with("ui/link: a symbolic link"),
         "{problems:?}"
     );
+}
+
+/// A workspace of tern-core, tern-api (its manifest `api` after its `[package]`), the binary
+/// and the text UI (`text` after its); the root's `[workspace.dependencies]` has `workspace`.
+fn check_fake(text: &str, api: &str, workspace: &str) -> Vec<String> {
+    let root = format!(
+        "[workspace]\nmembers = [\"core/*\", \"ui/*\", \"tern-shell\"]\n\
+         [workspace.dependencies]\n{workspace}"
+    );
+    let crates = [
+        (
+            "core/tern-core",
+            "[package]\nname = \"tern-core\"".to_string(),
+        ),
+        (
+            "core/tern-api",
+            format!("[package]\nname = \"{API}\"\n{api}"),
+        ),
+        (BINARY, format!("[package]\nname = \"{BINARY}\"")),
+        (
+            "core/tern-text-ui",
+            format!("[package]\nname = \"{TEXT_UI}\"\n{text}"),
+        ),
+    ]
+    .map(|(d, t)| (d.to_string(), t));
+    check(&root, &crates, &[])
+}
+
+#[test]
+fn the_fakes_are_for_tests_only() {
+    let api = "[features]\nfake = []";
+    let normal = "[dependencies]\ntern-api = { path = \"../tern-api\" }\n";
+    let dev_fake =
+        "[dev-dependencies]\ntern-api = { path = \"../tern-api\", features = [\"fake\"] }";
+    let ws = "tern-api = { path = \"core/tern-api\" }";
+    // what may be: the fakes for the tests and examples, in a dev-dependency of either form
+    for text in [
+        format!("{normal}{dev_fake}"),
+        format!(
+            "{normal}[target.'cfg(unix)'.dev-dependencies]\ntern-api = {{ path = \"../tern-api\", features = [\"fake\"] }}"
+        ),
+        format!(
+            "{normal}[dev-dependencies]\ntern-api = {{ workspace = true, features = [\"fake\"] }}"
+        ),
+        format!("{normal}[features]\nother = [\"tern-api/x\", \"fake\", \"dep:tern-api\"]"),
+    ] {
+        assert_eq!(check_fake(&text, api, ws), Vec::<String>::new(), "{text}");
+    }
+    // a normal or build dependency that enables them, in every form: one problem each
+    let t = TEXT_UI;
+    let dir = "core/tern-text-ui";
+    let dep =
+        |table: &str| format!("{dir}: `{t}` enables tern-api's `fake` in {table}: {FAKE_RULE}");
+    let cases = [
+        (
+            "[dependencies]\ntern-api = { path = \"../tern-api\", features = [\"fake\"] }".to_string(),
+            ws,
+            dep("[dependencies]"),
+        ),
+        (
+            "[dependencies.tern-api]\npath = \"../tern-api\"\nfeatures = [\n  \"other\", # a comment\n  \"fake\",\n]".to_string(),
+            ws,
+            dep("[dependencies]"),
+        ),
+        (
+            "[dependencies]\napi = { package = \"tern-api\", path = \"../tern-api\", features = [\"fake\"] }".to_string(),
+            ws,
+            dep("[dependencies]"),
+        ),
+        (
+            "[target.'cfg(unix)'.dependencies]\ntern-api.path = \"../tern-api\"\ntern-api.features = [\"fake\"]".to_string(),
+            ws,
+            dep("[dependencies]"),
+        ),
+        (
+            format!("{normal}[build-dependencies]\ntern-api = {{ path = \"../tern-api\", features = [\"fake\"] }}"),
+            ws,
+            dep("[build-dependencies]"),
+        ),
+        (
+            "[dependencies]\ntern-api = { workspace = true, features = [\"fake\"] }".to_string(),
+            ws,
+            dep("[dependencies]"),
+        ),
+        (
+            format!("[dependencies]\ntern-api.workspace = true\n{dev_fake}"),
+            "tern-api = { path = \"core/tern-api\", features = [\"fake\"] }",
+            dep("[dependencies]"),
+        ),
+        // a feature of the crate's that enables them, by the dependency's name or alias
+        (
+            format!("{normal}[features]\ntesting = [\"tern-api/fake\"]"),
+            ws,
+            format!("{dir}: `{t}`'s feature `testing` enables tern-api's `fake` (`tern-api/fake`): {FAKE_RULE}"),
+        ),
+        (
+            "[dependencies]\napi = { package = \"tern-api\", path = \"../tern-api\", optional = true }\n\
+             [features]\ndefault = [\"api?/fake\"]".to_string(),
+            ws,
+            format!("{dir}: `{t}`'s feature `default` enables tern-api's `fake` (`api?/fake`): {FAKE_RULE}"),
+        ),
+        (
+            // through its dev-dependency too: a feature is on in the program's build
+            format!("{dev_fake}\n[features]\ndefault = [\"tern-api/fake\"]"),
+            ws,
+            format!("{dir}: `{t}`'s feature `default` enables tern-api's `fake` (`tern-api/fake`): {FAKE_RULE}"),
+        ),
+    ];
+    for (text, ws, want) in &cases {
+        assert_eq!(
+            check_fake(text, api, ws),
+            std::slice::from_ref(want),
+            "{text}"
+        );
+    }
+    // tern-api's own features: none but `fake` may include it, `default` least of all
+    for (api, feature) in [
+        ("[features]\nfake = []\ndefault = [\"fake\"]", "default"),
+        ("[features]\nall = [\"fake\"]\nfake = []", "all"),
+    ] {
+        assert_eq!(
+            check_fake(normal, api, ws),
+            [format!(
+                "core/tern-api: `{API}`'s feature `{feature}` enables tern-api's `fake` (`fake`): \
+                 {FAKE_RULE}"
+            )],
+            "{api}"
+        );
+    }
 }

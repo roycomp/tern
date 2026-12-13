@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! Fixed scenes of the screens, made through the model as a person would reach them: for
-//! the reference-image tests and for `examples/render_screens.rs`, which writes them as PNG
-//! files to look at.
+//! Fixed scenes of the screens, made through the model as a person would reach them, with
+//! tern-api's fake core: for the reference-image tests (`tests/screens.rs`) and for
+//! `examples/render_screens.rs` (which takes this file in with `#[path]`), which writes them
+//! as PNG files to look at. Test code, not the library's: the fake core is a dev-dependency's
+//! feature, never in the program.
 
 use std::time::Duration;
 
@@ -13,8 +15,8 @@ use tern_api::fake::{FakeCore, FakeTv, OPEN_TIME};
 use tern_api::input::{InputEvent, Key, KeyState};
 use tern_api::{CoreEvent, Request};
 
-use crate::app::App;
-use crate::view::View;
+use tern_text_ui::app::App;
+use tern_text_ui::view::View;
 
 /// What is behind the UI plane in a scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
