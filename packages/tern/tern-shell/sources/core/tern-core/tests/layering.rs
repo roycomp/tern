@@ -12,10 +12,14 @@
 //! - a core crate depends on a crate under `ui/`;
 //! - a core crate other than the text UI depends on the text UI (the binary names the front
 //!   end, never the core);
+//! - `tern-api` depends on a Tern crate: it is the boundary both sides build on, plain data
+//!   with nothing of the core's, its runtime, its devices or a UI (ADR-0011, point 1);
 //! - the binary (`tern-shell/`) depends on a Tern crate other than `tern-host`, `tern-api` and
 //!   the front ends (the text UI and the crates under `ui/`): it reads its arguments, runs the
 //!   core's runtime and names its front end (ADR-0011, points 5 and 10), so what it needs of
 //!   the core goes through `tern-host`, and a front end's needs through `tern-api`.
+//!
+//! A core crate may depend on `tern-api` (the host does: it speaks it to the front end).
 //!
 //! Every kind of dependency counts: `[dependencies]`, `[dev-dependencies]`,
 //! `[build-dependencies]` (and the `_` spellings), under `[target.'…']` too, in every form TOML
@@ -62,6 +66,8 @@ const HOST: &str = "tern-host";
 
 /// What the binary may depend on, said when it depends on more.
 const BINARY_RULE: &str = "the binary depends on tern-host, tern-api and the front ends only";
+/// What `tern-api` may depend on, said when it depends on more.
+const API_RULE: &str = "tern-api depends on no Tern crate";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
@@ -83,8 +89,12 @@ impl Kind {
 /// Today's dependencies that break the rules: (crate, the Tern crate it depends on, kind), each
 /// deleted by the step named above it (ADR-0011, "Order of work"). Only ever delete lines.
 const EXCEPTIONS: &[(&str, &str, Kind)] = &[
-    // the text UI reads tern-core's settings, status, keys and listing helpers directly;
-    // step 10, the tightening, puts it on tern-api alone
+    // the text UI speaks tern-api for keys, the TV's events, listings and the player's
+    // requests since step 5, but still reads tern-core for the settings it holds (`prefs`,
+    // their catalogue, `settings::Settings`, `mode::{ModeKey, UiModeOutcome}`: step 6), the
+    // player's status and its fake player (`status`, `chapters`: steps 7 and 9), and its demo
+    // stands in for the host (`event`, `key`, `browse`); step 10, the tightening, puts it on
+    // tern-api alone
     (TEXT_UI, "tern-core", Kind::Normal),
     // examples/ui_demo.rs drives the text UI with the real keyboards and remote; goes when the
     // demo runs on tern-api's fake core (step 10)
@@ -523,6 +533,8 @@ fn check(
             };
             let rule = if from == Side::Ui || name == TEXT_UI {
                 (dep != API).then_some("a UI depends on no Tern crate but tern-api")
+            } else if name == API {
+                Some(API_RULE)
             } else if from == Side::Binary {
                 // named, not by side: a crate elsewhere, or a core crate but these, fails
                 let front_end = dep == TEXT_UI || to == Side::Ui;
@@ -724,6 +736,7 @@ fn every_kind_of_crossing_is_caught() {
         "crates/old: `x` in [dependencies] has path \"../../../elsewhere\", which is none of the \
          workspace's crates"
             .to_string(),
+        format!("core/tern-api: `tern-api` has `tern-core` in [dependencies]: {API_RULE}"),
         // through the workspace, under another name; its text UI and glass are front ends
         format!("tern-shell: `{BINARY}` has `tern-core` in [dependencies]: {BINARY_RULE}"),
         format!(
@@ -751,6 +764,75 @@ fn the_core_s_own_crates_stay_in_core() {
             [format!("ui/x: `{name}` belongs in core/")]
         );
     }
+}
+
+/// A workspace of the core's crates, one UI crate (`ui/glass`) and the binary, `tern-api`'s
+/// manifest being `api` followed by its `[package]`; what [`check`] finds in it.
+fn check_api(api: &str) -> Vec<String> {
+    let root = "[workspace]\nmembers = [\"core/*\", \"ui/*\", \"tern-shell\"]\n\
+                [workspace.dependencies]\nlibc = \"0.2\"\n\
+                core = { package = \"tern-core\", path = \"core/tern-core\" }";
+    let mut crates: Vec<(String, String)> = [
+        ("core/tern-core", "tern-core"),
+        ("core/tern-display", "tern-display"),
+        ("core/tern-input", "tern-input"),
+        ("core/tern-media", "tern-media"),
+        ("core/tern-host", HOST),
+        ("core/tern-text-ui", TEXT_UI),
+        ("ui/glass", "tern-glass-ui"),
+        (BINARY, BINARY),
+    ]
+    .map(|(d, n)| (d.to_string(), format!("[package]\nname = \"{n}\"")))
+    .to_vec();
+    crates.push((
+        "core/tern-api".to_string(),
+        format!("{api}\n[package]\nname = \"{API}\""),
+    ));
+    check(root, &crates, &[])
+}
+
+#[test]
+fn the_api_depends_on_no_tern_crate() {
+    // today's manifest: nothing; and crates from outside, which the rule leaves to the review
+    for api in [
+        "",
+        "[dependencies]\n",
+        "[dependencies]\nlibc.workspace = true\n[dev-dependencies]\nlibc = \"0.2\"",
+    ] {
+        assert_eq!(check_api(api), Vec::<String>::new(), "{api}");
+    }
+    // every Tern crate, the core's runtime, its front end and a UI among them, in each kind of
+    // table: one problem each, the API's
+    for dep in [
+        "tern-core",
+        "tern-display",
+        "tern-input",
+        "tern-media",
+        HOST,
+        TEXT_UI,
+        "tern-glass-ui",
+        BINARY,
+    ] {
+        for (table, kind) in [
+            ("dependencies", Kind::Normal),
+            ("dev-dependencies", Kind::Dev),
+            ("build-dependencies", Kind::Build),
+        ] {
+            let api = format!("[{table}]\n{dep} = \"0.1\"");
+            let want = format!(
+                "core/tern-api: `{API}` has `{dep}` in {}: {API_RULE}",
+                kind.table()
+            );
+            assert_eq!(check_api(&api), [want], "{api}");
+        }
+    }
+    // tern-core through the workspace, under another name
+    assert_eq!(
+        check_api("[dependencies]\ncore = { workspace = true }"),
+        [format!(
+            "core/tern-api: `{API}` has `tern-core` in [dependencies]: {API_RULE}"
+        )]
+    );
 }
 
 /// A workspace of the core's crates, one UI crate (`ui/glass`) and the binary, whose manifest is

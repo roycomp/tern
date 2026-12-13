@@ -1,0 +1,12 @@
+[package]
+name = "tern-api"
+description = "The boundary between Tern's core and its UIs: requests, events and their data, owned and plain."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# No dependencies: a UI builds on this crate and on nothing else of Tern's, and this crate on
+# nothing of the core's (docs/decisions/0011-core-and-ui-apart.md, point 1;
+# core/tern-core/tests/layering.rs holds it to that).
+[dependencies]

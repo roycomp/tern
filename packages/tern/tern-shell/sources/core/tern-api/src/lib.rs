@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The boundary between Tern's core and its UIs (docs/decisions/0011-core-and-ui-apart.md):
+//! the one Tern crate a UI depends on. A UI asks with a [`Request`]; the core tells it what
+//! happened with a [`CoreEvent`]. docs/tern-shell/architecture.md, "The API (`tern-api`)",
+//! has the whole surface, what is here now and what each later step adds.
+//!
+//! The rules:
+//! - What crosses is owned plain data: every type here is `Clone`, `Debug`, `Eq` and `Hash`
+//!   (times are whole milliseconds or a `Duration`, never a float), and holds no reference
+//!   into the core, no closure, no lock, no thread or device. A socket could carry it later
+//!   without changing either side.
+//! - Nothing here is worded: no sentence, no label, no `Display`. A UI words everything. The
+//!   names of keys ([`input::Key::name`]) are identifiers, for key maps and logs, not words
+//!   for a screen.
+//! - Every enum here is exhaustive, requests and events as much as the values inside them
+//!   (keys, kinds, failures). A UI is built with the core it runs on, so a new variant stops
+//!   every UI's build until it handles it or names it as ignored: a UI matches each variant,
+//!   with no catch-all arm. Adding one is an API change, made first and on its own.
+//! - This crate depends on nothing of Tern's (`core/tern-core/tests/layering.rs`), so a UI
+//!   built on it pulls in nothing of the core's. The core's runtime (`tern-host`) turns the
+//!   core's own types into these and back.
+//!
+//! The transport is not here yet: until the UI runs on a thread of its own (step 8), the core
+//! hands events to the text UI by plain calls and takes its requests as their return values,
+//! in the shapes the channels will carry. [`fake::FakeCore`] stands in for the core in a
+//! UI's tests.
+
+pub mod browse;
+pub mod display;
+pub mod fake;
+pub mod input;
+pub mod playback;
+pub mod tv;
+
+pub use browse::{BrowseEvent, BrowseRequest};
+pub use display::DisplayEvent;
+pub use input::InputEvent;
+pub use playback::PlaybackRequest;
+pub use tv::TvEvent;
+
+/// What a UI asks of the core, by area. None is answered at once: the outcome comes as a
+/// [`CoreEvent`] (a listing), or shows in the core's state (playback).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Request {
+    /// The media places and their folders.
+    Browse(BrowseRequest),
+    /// The player: a file, its transport, its tracks.
+    Playback(PlaybackRequest),
+}
+
+impl From<BrowseRequest> for Request {
+    fn from(r: BrowseRequest) -> Request {
+        Request::Browse(r)
+    }
+}
+
+impl From<PlaybackRequest> for Request {
+    fn from(r: PlaybackRequest) -> Request {
+        Request::Playback(r)
+    }
+}
+
+/// What the core tells a UI, by area.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CoreEvent {
+    /// A key from a keyboard or the TV's remote.
+    Input(InputEvent),
+    /// What the TV did, as the core learnt it over CEC.
+    Tv(TvEvent),
+    /// A folder's listing, or why there is none.
+    Browse(BrowseEvent),
+    /// What the display did that a UI has to answer.
+    Display(DisplayEvent),
+}
+
+impl From<InputEvent> for CoreEvent {
+    fn from(e: InputEvent) -> CoreEvent {
+        CoreEvent::Input(e)
+    }
+}
+
+impl From<TvEvent> for CoreEvent {
+    fn from(e: TvEvent) -> CoreEvent {
+        CoreEvent::Tv(e)
+    }
+}
+
+impl From<BrowseEvent> for CoreEvent {
+    fn from(e: BrowseEvent) -> CoreEvent {
+        CoreEvent::Browse(e)
+    }
+}
+
+impl From<DisplayEvent> for CoreEvent {
+    fn from(e: DisplayEvent) -> CoreEvent {
+        CoreEvent::Display(e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// What the transport will need of everything that crosses: owned (`'static`), sendable to
+    /// the UI's thread and back, copied and compared.
+    #[test]
+    fn what_crosses_is_owned_plain_data() {
+        fn plain<T: Clone + std::fmt::Debug + Eq + std::hash::Hash + Send + Sync + 'static>() {}
+        plain::<Request>();
+        plain::<CoreEvent>();
+        plain::<browse::Listing>();
+        plain::<browse::Root>();
+        plain::<browse::ListId>();
+        plain::<input::KeyEvent>();
+        let r: Request = PlaybackRequest::Play.into();
+        assert_eq!(r, Request::Playback(PlaybackRequest::Play));
+        let dir = PathBuf::from("/storage/videos");
+        let id = browse::ListId(7);
+        let r: Request = BrowseRequest::List {
+            id,
+            dir: dir.clone(),
+        }
+        .into();
+        assert_eq!(r, Request::Browse(BrowseRequest::List { id, dir }));
+        // requests can be told apart and counted, as a transport may want to
+        let seeks: std::collections::HashSet<Request> = [10_000, -10_000, 10_000]
+            .map(|millis| PlaybackRequest::SeekBy { millis }.into())
+            .into_iter()
+            .collect();
+        assert_eq!(seeks.len(), 2);
+        let e: CoreEvent = TvEvent::Standby.into();
+        assert_eq!(e, CoreEvent::Tv(TvEvent::Standby));
+        let e: CoreEvent = DisplayEvent::PlayingModeGone.into();
+        assert_eq!(e, CoreEvent::Display(DisplayEvent::PlayingModeGone));
+    }
+}
