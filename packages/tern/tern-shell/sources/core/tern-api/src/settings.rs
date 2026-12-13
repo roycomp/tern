@@ -1,0 +1,500 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! Settings: the core's settings as a UI shows them, and how a UI changes them
+//! (docs/decisions/0010-settings-store-and-auto.md). The core owns them: it loads and saves
+//! them (the store on the box's own card, never a share), detects what the TV takes, gives the
+//! player its settings before each file and the display its UI mode at once. A UI only shows
+//! them and asks for changes.
+//!
+//! # What a UI gets
+//!
+//! A [`Snapshot`]: every setting the core has ([`Setting`]: its stable key, its kind with what
+//! it can take, the Auto group it is in, its value, what Auto gives it, whether it can be
+//! changed now and why not, when a change applies), the two Auto groups' switches
+//! ([`GroupState`]), where the detected values come from ([`Detection`]), and the UI mode
+//! the settings ask the display for with the display's answer. A UI can show every setting
+//! from it without knowing any key in advance; the words (labels, places, notes, how a value
+//! reads) are all the UI's.
+//!
+//! The Auto groups, as ADR-0010 has them: while a group's Auto is on, its members are locked
+//! ([`Lock::Auto`]) and their value is the detected one (`value == auto`); a UI shows them
+//! greyed with those values. Switching Auto off ([`SettingsRequest::Auto`]) keeps the same
+//! values, now the user's ([`Lock::Open`]), changed one by one; switching it on again drops
+//! them, and the detected values govern again.
+//!
+//! A member fixed by configuration is the exception, Auto on or off: its `lock` is
+//! [`Lock::Fixed`] (which wins over [`Lock::Auto`]), its `value` is the variable's, and its
+//! `auto` is still what Auto would give it, which may differ from `value`. The group's switch
+//! changes neither its value nor its lock.
+//!
+//! # Changing them
+//!
+//! A UI asks with a [`SettingsRequest`] under an id of its own minting ([`SettingsId`], a new
+//! one each time). Every request is answered once, under its id: [`SettingsEvent::Changed`]
+//! (`by` the id) when it changed something, [`SettingsEvent::Unchanged`] when the setting
+//! already was so, [`SettingsEvent::Refused`] with the reason ([`Refusal`]) when it can't be
+//! done; never silence. The core also sends [`SettingsEvent::Changed`] (`by: None`) when
+//! something of its own changes them: a TV connected or gone, the display's answer about the
+//! UI mode. Each `Changed` carries the whole snapshot as it is now, and what differs from the
+//! last one ([`Change`], from [`changes`]).
+//!
+//! Values cross as the store writes them: a switch as a `bool`, a number as an `i64` in its
+//! unit, a choice and a text as their stored text (`3840x2160`, `23.976`, `forced`, `spa,eng`),
+//! a list as its items (`3840x2160@23.976`) each on or off.
+
+use crate::display::{Mode, UiModeOutcome};
+
+pub mod fake;
+
+/// A setting's stable key: the name the store keeps it under (`audio.dts`,
+/// `player.subtitles`). Keys don't change between versions; a UI may know some (to place them,
+/// or to pin a value) and still show any other.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SettingKey(String);
+
+impl SettingKey {
+    pub fn new(key: impl Into<String>) -> SettingKey {
+        SettingKey(key.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for SettingKey {
+    fn from(key: &str) -> SettingKey {
+        SettingKey::new(key)
+    }
+}
+
+/// An Auto group: settings that follow what the TV (or the sound system) says while its Auto
+/// switch is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum AutoGroup {
+    /// The display: the UI mode, the modes allowed, HDR output, matching the video.
+    Video,
+    /// The audio formats passed through, and the sink's channels.
+    Audio,
+}
+
+impl AutoGroup {
+    pub const ALL: [AutoGroup; 2] = [AutoGroup::Video, AutoGroup::Audio];
+}
+
+/// A number's unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Unit {
+    Milliseconds,
+}
+
+/// What a text setting takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextRule {
+    /// Languages, earliest first, separated by commas: ISO 639-2 codes (`deu` or `ger`) or
+    /// ISO 639-1 (`de`), any case; `any` (or nothing) for no preference. The core keeps the
+    /// ISO 639-2/T form (`spa,eng`) and shows the value so.
+    Languages,
+}
+
+/// What a setting is, and what it can take now (the options of a mode choice come from the
+/// TV, so they change with it).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// On or off ([`Value::Switch`]).
+    Switch,
+    /// One of `options`, as the store writes them, in the order to offer them
+    /// ([`Value::Choice`]). The value may be none of them (a mode the TV connected doesn't
+    /// list, or none at all: empty).
+    Choice { options: Vec<String> },
+    /// A whole number from `min` to `max`, by `step` ([`Value::Number`]).
+    Number {
+        min: i64,
+        max: i64,
+        step: i64,
+        unit: Unit,
+    },
+    /// Text by its rule ([`Value::Text`]); `suggestions` are values to offer, as the store
+    /// writes them (a UI without text entry offers these as a choice).
+    Text {
+        rule: TextRule,
+        suggestions: Vec<String>,
+    },
+    /// A switch for each of `items`, as the store writes them ([`Value::List`]): the display
+    /// modes allowed, one for each progressive mode the TV lists.
+    List { items: Vec<String> },
+    /// Read from the TV: nothing to set ([`Value::Info`]).
+    Info,
+}
+
+/// One of a list's items, switched on or off.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ListItem {
+    pub item: String,
+    pub on: bool,
+}
+
+/// A setting's value, of its kind.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Value {
+    Switch(bool),
+    /// The stored text; empty for none (a mode choice with nothing detected and nothing set:
+    /// the TV's own).
+    Choice(String),
+    Number(i64),
+    Text(String),
+    /// Every item, in the list's order. To change one, send them all with that one changed:
+    /// items not given keep their state.
+    List(Vec<ListItem>),
+    /// What the TV said (the most channels its audio lists, 0 for no audio block); none when
+    /// nothing was ever detected.
+    Info(Option<i64>),
+}
+
+/// Whether a setting can be changed now, and if not why.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Lock {
+    /// It can be changed.
+    Open,
+    /// Its Auto group's switch is on: the value is the detected one.
+    Auto,
+    /// Fixed by configuration: a `TERN_*` variable set for the program (a test's override)
+    /// gives it, with this value as set.
+    Fixed { variable: String, value: String },
+    /// Information read from the TV.
+    ReadOnly,
+}
+
+/// When a change takes effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Applies {
+    /// At once (the UI mode).
+    Now,
+    /// From the next file played.
+    NextFile,
+    /// When the program starts again.
+    NextStart,
+}
+
+/// One of the core's settings, as it is now.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Setting {
+    pub key: SettingKey,
+    pub kind: Kind,
+    /// The Auto group it is a member of.
+    pub group: Option<AutoGroup>,
+    pub value: Value,
+    /// A member's value as Auto has it: what the TV said (this run's, else the last one's),
+    /// else the core's default. Equal to `value` while the group's Auto is on, unless the
+    /// member is fixed by configuration ([`Lock::Fixed`], which wins: `value` is then the
+    /// variable's); none outside the Auto groups.
+    pub auto: Option<Value>,
+    pub lock: Lock,
+    /// When a change takes effect; none for information.
+    pub applies: Option<Applies>,
+}
+
+/// An Auto group's switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GroupState {
+    pub group: AutoGroup,
+    /// On: the group's members follow the detection.
+    pub auto: bool,
+}
+
+/// Where the Auto groups' detected values come from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Detection {
+    /// A TV connected in this run; `sink` is its name from its EDID (empty when it has none).
+    Live { sink: String },
+    /// No TV now: the last one detected, in an earlier run or before it went.
+    Cached { sink: String },
+    /// Nothing ever: the core's defaults.
+    Nothing,
+}
+
+/// The settings as they are now.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Snapshot {
+    /// Every setting, in the core's order (each Auto group's members together).
+    pub settings: Vec<Setting>,
+    /// The Auto groups' switches.
+    pub groups: Vec<GroupState>,
+    pub detection: Detection,
+    /// The UI mode the settings ask the display for; none while the Video group's Auto is on
+    /// (the TV's preferred mode).
+    pub ui_mode: Option<Mode>,
+    /// What the display last made of it; none before its first answer.
+    pub ui_mode_outcome: Option<UiModeOutcome>,
+}
+
+impl Snapshot {
+    /// The setting under `key`.
+    pub fn get(&self, key: &str) -> Option<&Setting> {
+        self.settings.iter().find(|s| s.key.as_str() == key)
+    }
+
+    /// Whether `group`'s Auto is on (a group the snapshot lacks: on, the core's default).
+    pub fn auto(&self, group: AutoGroup) -> bool {
+        self.groups
+            .iter()
+            .find(|g| g.group == group)
+            .is_none_or(|g| g.auto)
+    }
+}
+
+/// A settings request's id, minted by the UI (a new one each time: a counter will do); the
+/// core answers under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SettingsId(pub u64);
+
+/// What a UI asks of the settings. Each is answered once, under its id (the module's
+/// comment).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SettingsRequest {
+    /// Give the setting this value (of its kind).
+    Set {
+        id: SettingsId,
+        key: SettingKey,
+        value: Value,
+    },
+    /// Switch an Auto group on or off. Off keeps the values its members show, as the
+    /// user's; on drops them, and the detection governs again.
+    Auto {
+        id: SettingsId,
+        group: AutoGroup,
+        on: bool,
+    },
+    /// Back to the default: the user's value dropped, so the image's default, else the
+    /// core's (for a member of a group whose Auto is off: the detected value).
+    Reset { id: SettingsId, key: SettingKey },
+}
+
+impl SettingsRequest {
+    pub fn id(&self) -> SettingsId {
+        match self {
+            SettingsRequest::Set { id, .. }
+            | SettingsRequest::Auto { id, .. }
+            | SettingsRequest::Reset { id, .. } => *id,
+        }
+    }
+}
+
+/// Why a request was refused.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Refusal {
+    /// No setting has this key (an Auto group's switch is not a setting: see
+    /// [`SettingsRequest::Auto`]).
+    UnknownKey,
+    /// A value of another kind than the setting's.
+    WrongKind,
+    /// A number outside the setting's range.
+    OutOfRange { min: i64, max: i64 },
+    /// A choice's value that isn't one of its options, or a list's item it doesn't have.
+    NotAnOption,
+    /// A text its rule doesn't take.
+    Invalid,
+    /// Fixed by configuration (a `TERN_*` variable): it can't be changed while that is set.
+    Fixed { variable: String },
+    /// Its Auto group's switch is on: switch it off first.
+    Auto { group: AutoGroup },
+    /// Information: nothing to set.
+    ReadOnly,
+}
+
+/// What changed between two snapshots.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Change {
+    /// A setting's value.
+    Value(SettingKey),
+    /// Whether a setting can be changed (its lock).
+    Lock(SettingKey),
+    /// What a setting can take (a mode choice's options, the modes listed), or the setting
+    /// itself appeared or went.
+    Options(SettingKey),
+    /// An Auto group's switch.
+    Auto(AutoGroup),
+    /// The detection: where the detected values come from, or what they are.
+    Detection,
+    /// The UI mode asked for, or the display's answer about it.
+    UiMode,
+}
+
+/// What the core tells a UI about the settings.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SettingsEvent {
+    /// The settings changed: by the request `by`, or by the core itself (`None`: a TV
+    /// connected or gone, the display's answer). `settings` is the whole snapshot now;
+    /// `changes` what differs from the one before.
+    Changed {
+        by: Option<SettingsId>,
+        changes: Vec<Change>,
+        settings: Snapshot,
+    },
+    /// The request changed nothing: the setting already was so.
+    Unchanged { id: SettingsId },
+    /// The request was refused, and why; nothing changed.
+    Refused { id: SettingsId, refusal: Refusal },
+}
+
+/// What differs from `before` to `after`, in a fixed order: the Auto groups, then each
+/// setting in `after`'s order (then any that went), then the detection, then the UI mode.
+/// Empty when they are equal.
+pub fn changes(before: &Snapshot, after: &Snapshot) -> Vec<Change> {
+    let mut out = Vec::new();
+    for g in &after.groups {
+        if before.auto(g.group) != g.auto {
+            out.push(Change::Auto(g.group));
+        }
+    }
+    let mut detected = before.detection != after.detection;
+    for s in &after.settings {
+        let Some(old) = before.get(s.key.as_str()) else {
+            out.push(Change::Options(s.key.clone()));
+            continue;
+        };
+        if old.kind != s.kind || old.group != s.group || old.applies != s.applies {
+            out.push(Change::Options(s.key.clone()));
+        }
+        if old.value != s.value {
+            out.push(Change::Value(s.key.clone()));
+        }
+        if old.lock != s.lock {
+            out.push(Change::Lock(s.key.clone()));
+        }
+        detected |= old.auto != s.auto;
+    }
+    for s in &before.settings {
+        if after.get(s.key.as_str()).is_none() {
+            out.push(Change::Options(s.key.clone()));
+        }
+    }
+    if detected {
+        out.push(Change::Detection);
+    }
+    if before.ui_mode != after.ui_mode || before.ui_mode_outcome != after.ui_mode_outcome {
+        out.push(Change::UiMode);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn switch(key: &str, on: bool, lock: Lock) -> Setting {
+        Setting {
+            key: key.into(),
+            kind: Kind::Switch,
+            group: Some(AutoGroup::Audio),
+            value: Value::Switch(on),
+            auto: Some(Value::Switch(on)),
+            lock,
+            applies: Some(Applies::NextFile),
+        }
+    }
+
+    fn snapshot(settings: Vec<Setting>, audio_auto: bool) -> Snapshot {
+        Snapshot {
+            settings,
+            groups: vec![
+                GroupState {
+                    group: AutoGroup::Video,
+                    auto: true,
+                },
+                GroupState {
+                    group: AutoGroup::Audio,
+                    auto: audio_auto,
+                },
+            ],
+            detection: Detection::Nothing,
+            ui_mode: None,
+            ui_mode_outcome: None,
+        }
+    }
+
+    #[test]
+    fn a_snapshot_finds_settings_by_key_and_groups_by_name() {
+        let s = snapshot(vec![switch("audio.dts", false, Lock::Auto)], false);
+        assert_eq!(
+            s.get("audio.dts").map(|s| &s.value),
+            Some(&Value::Switch(false))
+        );
+        assert!(s.get("audio.ac3").is_none());
+        assert!(s.auto(AutoGroup::Video) && !s.auto(AutoGroup::Audio));
+        let none = Snapshot {
+            groups: Vec::new(),
+            ..s.clone()
+        };
+        assert!(none.auto(AutoGroup::Audio), "the core's default");
+        let r = SettingsRequest::Reset {
+            id: SettingsId(4),
+            key: "audio.dts".into(),
+        };
+        assert_eq!(r.id(), SettingsId(4));
+    }
+
+    /// Changes come in a fixed order and name exactly what differs.
+    #[test]
+    fn changes_name_what_differs_in_order() {
+        let before = snapshot(
+            vec![
+                switch("audio.ac3", true, Lock::Auto),
+                switch("audio.dts", false, Lock::Auto),
+            ],
+            true,
+        );
+        assert!(changes(&before, &before).is_empty());
+        // Auto off: both unlocked; DTS on by hand
+        let mut after = snapshot(
+            vec![
+                switch("audio.ac3", true, Lock::Open),
+                switch("audio.dts", true, Lock::Open),
+            ],
+            false,
+        );
+        after.settings[1].auto = Some(Value::Switch(false));
+        assert_eq!(
+            changes(&before, &after),
+            [
+                Change::Auto(AutoGroup::Audio),
+                Change::Lock("audio.ac3".into()),
+                Change::Value("audio.dts".into()),
+                Change::Lock("audio.dts".into()),
+            ]
+        );
+        // a TV: the detection and what Auto gives
+        let mut tv = before.clone();
+        tv.detection = Detection::Live {
+            sink: "Example TV".into(),
+        };
+        assert_eq!(changes(&before, &tv), [Change::Detection]);
+        let mut auto = before.clone();
+        auto.settings[0].auto = Some(Value::Switch(false));
+        assert_eq!(changes(&before, &auto), [Change::Detection]);
+        // the display's answer, and a setting's options
+        let mut ui = before.clone();
+        ui.ui_mode_outcome = Some(UiModeOutcome::Auto);
+        assert_eq!(changes(&before, &ui), [Change::UiMode]);
+        let mut options = before.clone();
+        options.settings[0].kind = Kind::Choice {
+            options: vec!["a".into()],
+        };
+        assert_eq!(
+            changes(&before, &options),
+            [Change::Options("audio.ac3".into())]
+        );
+        // a setting that appears or goes
+        let mut fewer = before.clone();
+        fewer.settings.pop();
+        assert_eq!(
+            changes(&before, &fewer),
+            [Change::Options("audio.dts".into())]
+        );
+        assert_eq!(
+            changes(&fewer, &before),
+            [Change::Options("audio.dts".into())]
+        );
+    }
+}

@@ -736,6 +736,8 @@ impl<S: EventSource> Shell<S> {
                     PlaybackRequest::CycleAudio => player.cycle_audio(),
                 }
             }
+            // no UI asks yet: the text UI holds the settings until the core does (step 6)
+            Request::Settings(_) => {}
         }
     }
 

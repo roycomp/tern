@@ -335,6 +335,8 @@ impl App {
             CoreEvent::Tv(TvEvent::On | TvEvent::SourceSelected | TvEvent::SourceLost) => {
                 Vec::new()
             }
+            // the settings are the text UI's own until the core holds them (ADR-0011, step 6)
+            CoreEvent::Settings(_) => Vec::new(),
         }
     }
 
@@ -889,7 +891,7 @@ mod tests {
             .iter()
             .filter_map(|r| match r {
                 Request::Browse(BrowseRequest::List { dir, .. }) => Some(dir.clone()),
-                Request::Playback(_) => None,
+                Request::Playback(_) | Request::Settings(_) => None,
             })
             .collect()
     }

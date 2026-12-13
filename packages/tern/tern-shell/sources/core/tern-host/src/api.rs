@@ -541,7 +541,10 @@ mod tests {
             CoreEvent::Browse(BrowseEvent::Listed { dir, listing, .. }) => {
                 Some((dir.clone(), listing.clone()))
             }
-            CoreEvent::Input(_) | CoreEvent::Tv(_) | CoreEvent::Display(_) => None,
+            CoreEvent::Input(_)
+            | CoreEvent::Tv(_)
+            | CoreEvent::Display(_)
+            | CoreEvent::Settings(_) => None,
         };
         assert_eq!(strip(first), strip(second));
     }

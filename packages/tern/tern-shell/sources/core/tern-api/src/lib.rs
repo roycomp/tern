@@ -32,22 +32,27 @@ pub mod display;
 pub mod fake;
 pub mod input;
 pub mod playback;
+pub mod settings;
 pub mod tv;
 
 pub use browse::{BrowseEvent, BrowseRequest};
 pub use display::DisplayEvent;
 pub use input::InputEvent;
 pub use playback::PlaybackRequest;
+pub use settings::{SettingsEvent, SettingsRequest};
 pub use tv::TvEvent;
 
 /// What a UI asks of the core, by area. None is answered at once: the outcome comes as a
-/// [`CoreEvent`] (a listing), or shows in the core's state (playback).
+/// [`CoreEvent`] (a listing, a setting changed or refused), or shows in the core's state
+/// (playback).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Request {
     /// The media places and their folders.
     Browse(BrowseRequest),
     /// The player: a file, its transport, its tracks.
     Playback(PlaybackRequest),
+    /// The settings: a value, an Auto group's switch, a reset.
+    Settings(SettingsRequest),
 }
 
 impl From<BrowseRequest> for Request {
@@ -62,6 +67,12 @@ impl From<PlaybackRequest> for Request {
     }
 }
 
+impl From<SettingsRequest> for Request {
+    fn from(r: SettingsRequest) -> Request {
+        Request::Settings(r)
+    }
+}
+
 /// What the core tells a UI, by area.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CoreEvent {
@@ -73,6 +84,8 @@ pub enum CoreEvent {
     Browse(BrowseEvent),
     /// What the display did that a UI has to answer.
     Display(DisplayEvent),
+    /// The settings changed (by a request or by the core), or a request's answer.
+    Settings(SettingsEvent),
 }
 
 impl From<InputEvent> for CoreEvent {
@@ -99,6 +112,12 @@ impl From<DisplayEvent> for CoreEvent {
     }
 }
 
+impl From<SettingsEvent> for CoreEvent {
+    fn from(e: SettingsEvent) -> CoreEvent {
+        CoreEvent::Settings(e)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +134,9 @@ mod tests {
         plain::<browse::Root>();
         plain::<browse::ListId>();
         plain::<input::KeyEvent>();
+        plain::<settings::Snapshot>();
+        plain::<settings::SettingsId>();
+        plain::<display::UiModeOutcome>();
         let r: Request = PlaybackRequest::Play.into();
         assert_eq!(r, Request::Playback(PlaybackRequest::Play));
         let dir = PathBuf::from("/storage/videos");
@@ -135,5 +157,17 @@ mod tests {
         assert_eq!(e, CoreEvent::Tv(TvEvent::Standby));
         let e: CoreEvent = DisplayEvent::PlayingModeGone.into();
         assert_eq!(e, CoreEvent::Display(DisplayEvent::PlayingModeGone));
+        let id = settings::SettingsId(3);
+        let r: Request = SettingsRequest::Reset {
+            id,
+            key: "audio.dts".into(),
+        }
+        .into();
+        assert!(matches!(
+            r,
+            Request::Settings(SettingsRequest::Reset { .. })
+        ));
+        let e: CoreEvent = SettingsEvent::Unchanged { id }.into();
+        assert_eq!(e, CoreEvent::Settings(SettingsEvent::Unchanged { id }));
     }
 }

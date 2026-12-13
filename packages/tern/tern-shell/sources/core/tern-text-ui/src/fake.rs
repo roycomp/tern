@@ -190,7 +190,7 @@ impl FakePlayer {
     pub fn request(&mut self, request: &Request) {
         let r = match request {
             Request::Playback(r) => r,
-            Request::Browse(_) => return,
+            Request::Browse(_) | Request::Settings(_) => return,
         };
         match r {
             PlaybackRequest::Open { path } => self.open(path),

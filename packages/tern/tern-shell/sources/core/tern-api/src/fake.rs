@@ -16,6 +16,9 @@
 //! Playback requests are only kept: the player's state isn't in the API until step 9, and
 //! until then a UI's tests take the player's state from a fake player of their own (the text
 //! UI's `fake::FakePlayer`), which moves in here with it.
+//! Settings requests are answered at once ([`FakeCore::take_ready`]) by the core's rules
+//! ([`FakeSettings`]): the box's settings, nothing detected until a test connects a TV
+//! ([`FakeCore::connect`]).
 //!
 //! Compiled always, not behind a feature: the text UI's reference screens build on it outside
 //! its tests. ADR-0011's tightening step (10) gates it.
@@ -28,7 +31,10 @@ use crate::browse::{
     BrowseEvent, BrowseRequest, Entry, EntryKind, ListError, ListErrorKind, ListId, Listing, Place,
     Root, RootKind,
 };
+use crate::display::UiModeOutcome;
 use crate::playback::PlaybackRequest;
+use crate::settings::Snapshot;
+pub use crate::settings::fake::{FakeSettings, FakeTv};
 use crate::{CoreEvent, Request};
 
 /// The network shares' folder on the box.
@@ -50,6 +56,7 @@ pub struct FakeCore {
     waiting: Vec<Folder>,
     /// Answers given without a listing, for [`FakeCore::take_ready`].
     ready: Vec<CoreEvent>,
+    settings: FakeSettings,
 }
 
 impl FakeCore {
@@ -76,7 +83,7 @@ impl FakeCore {
     /// Takes a request as the core does: kept, in order. A folder to list waits for
     /// [`FakeCore::answer`], [`FakeCore::fail`] or [`FakeCore::time_out`]; one already
     /// waiting takes the id among its own; one that timed out is answered `StillWaiting`
-    /// ([`FakeCore::take_ready`]).
+    /// ([`FakeCore::take_ready`]). A settings request is answered at once, there too.
     pub fn send(&mut self, request: Request) {
         match &request {
             Request::Browse(BrowseRequest::List { id, dir }) => {
@@ -106,8 +113,44 @@ impl FakeCore {
                 | PlaybackRequest::CycleSubtitles
                 | PlaybackRequest::CycleAudio,
             ) => {}
+            Request::Settings(r) => {
+                let answer = self.settings.request(r);
+                self.ready.push(answer.into());
+            }
         }
         self.requests.push(request);
+    }
+
+    /// The settings as the core would send them now.
+    pub fn settings(&self) -> Snapshot {
+        self.settings.snapshot()
+    }
+
+    /// A TV connects: the Auto groups follow it. The event the core sends, if any.
+    pub fn connect(&mut self, tv: FakeTv) -> Vec<CoreEvent> {
+        self.settings
+            .connect(tv)
+            .map(CoreEvent::from)
+            .into_iter()
+            .collect()
+    }
+
+    /// The TV goes: its detection stands in, as the last one.
+    pub fn disconnect(&mut self) -> Vec<CoreEvent> {
+        self.settings
+            .disconnect()
+            .map(CoreEvent::from)
+            .into_iter()
+            .collect()
+    }
+
+    /// The display's answer about the UI mode.
+    pub fn ui_mode_applied(&mut self, outcome: UiModeOutcome) -> Vec<CoreEvent> {
+        self.settings
+            .ui_mode_applied(outcome)
+            .map(CoreEvent::from)
+            .into_iter()
+            .collect()
     }
 
     /// Every request taken, oldest first.
@@ -199,7 +242,9 @@ fn listed(id: ListId, dir: PathBuf, listing: Result<Listing, ListError>) -> Core
 pub fn listed_dir(event: &CoreEvent) -> Option<&Path> {
     match event {
         CoreEvent::Browse(BrowseEvent::Listed { dir, .. }) => Some(dir),
-        CoreEvent::Input(_) | CoreEvent::Tv(_) | CoreEvent::Display(_) => None,
+        CoreEvent::Input(_) | CoreEvent::Tv(_) | CoreEvent::Display(_) | CoreEvent::Settings(_) => {
+            None
+        }
     }
 }
 
@@ -207,7 +252,9 @@ pub fn listed_dir(event: &CoreEvent) -> Option<&Path> {
 pub fn listed_id(event: &CoreEvent) -> Option<ListId> {
     match event {
         CoreEvent::Browse(BrowseEvent::Listed { id, .. }) => Some(*id),
-        CoreEvent::Input(_) | CoreEvent::Tv(_) | CoreEvent::Display(_) => None,
+        CoreEvent::Input(_) | CoreEvent::Tv(_) | CoreEvent::Display(_) | CoreEvent::Settings(_) => {
+            None
+        }
     }
 }
 
@@ -237,9 +284,10 @@ mod tests {
                         .map(|l| l.entries().iter().map(|e| e.name.clone()).collect())
                         .map_err(|e| e.kind),
                 ),
-                CoreEvent::Input(_) | CoreEvent::Tv(_) | CoreEvent::Display(_) => {
-                    panic!("not a listing: {e:?}")
-                }
+                CoreEvent::Input(_)
+                | CoreEvent::Tv(_)
+                | CoreEvent::Display(_)
+                | CoreEvent::Settings(_) => panic!("not a listing: {e:?}"),
             })
             .collect()
     }
@@ -389,5 +437,63 @@ mod tests {
                 Place::Local
             ]
         );
+    }
+
+    /// A settings request is kept and answered at once, under its id; a TV connecting is the
+    /// core's own change.
+    #[test]
+    fn settings_requests_are_answered_at_once() {
+        use crate::settings::{AutoGroup, SettingsEvent, SettingsId, SettingsRequest, Value};
+        let mut core = FakeCore::new();
+        assert!(core.settings().auto(AutoGroup::Audio));
+        let tv = FakeTv {
+            sink: "Example TV".into(),
+            modes: Vec::new(),
+            preferred: None,
+            pq: false,
+            hlg: false,
+            formats: vec!["ac3".into()],
+            channels: 2,
+        };
+        let connected = core.connect(tv);
+        assert!(matches!(
+            connected.as_slice(),
+            [CoreEvent::Settings(SettingsEvent::Changed { by: None, .. })]
+        ));
+        let id = SettingsId(9);
+        core.send(
+            SettingsRequest::Auto {
+                id,
+                group: AutoGroup::Audio,
+                on: false,
+            }
+            .into(),
+        );
+        core.send(
+            SettingsRequest::Set {
+                id: SettingsId(10),
+                key: "audio.ac3".into(),
+                value: Value::Switch(true),
+            }
+            .into(),
+        );
+        let answers = core.take_ready();
+        assert!(
+            matches!(
+                answers.as_slice(),
+                [
+                    CoreEvent::Settings(SettingsEvent::Changed {
+                        by: Some(SettingsId(9)),
+                        ..
+                    }),
+                    CoreEvent::Settings(SettingsEvent::Unchanged { id: SettingsId(10) })
+                ]
+            ),
+            "{answers:?}"
+        );
+        assert_eq!(core.requests().len(), 2);
+        assert!(!core.settings().auto(AutoGroup::Audio));
+        assert_eq!(core.disconnect().len(), 1);
+        assert_eq!(core.ui_mode_applied(UiModeOutcome::Auto).len(), 1);
     }
 }

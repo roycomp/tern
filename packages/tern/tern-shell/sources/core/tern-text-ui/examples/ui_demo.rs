@@ -335,6 +335,8 @@ fn deliver(app: &mut App, player: &mut FakePlayer, event: CoreEvent, now: Durati
             match &r {
                 Request::Browse(BrowseRequest::List { id, dir }) => events.push(list(*id, dir)),
                 Request::Playback(_) => player.request(&r),
+                // the text UI asks none yet: its settings are its own until step 6
+                Request::Settings(_) => {}
             }
         }
     }
