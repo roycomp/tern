@@ -28,9 +28,9 @@ use tern_input::cec::fake::{FakeAdapter, FakeKernel};
 use tern_input::cec::msg;
 use tern_media::Player;
 use tern_media::fake::FakeBackend;
-use tern_ui::media::{Entry, Listing};
-use tern_ui::transfer::Transfer;
-use tern_ui::view::FilesView;
+use tern_text_ui::media::{Entry, Listing};
+use tern_text_ui::transfer::Transfer;
+use tern_text_ui::view::FilesView;
 
 use crate::screen::ScreenReport;
 use crate::signals::{StopSignals, raise_here};
@@ -821,7 +821,7 @@ fn the_stand_in_player_counts_on_into_the_real_one() {
     assert_eq!(s.opened, 2);
     assert_eq!(s.name, "a.mkv");
     assert!(matches!(s.state, PlayerState::Failed(ref m) if m == "no display yet"));
-    let mut fake = tern_ui::fake::FakePlayer::new();
+    let mut fake = tern_text_ui::fake::FakePlayer::new();
     fake.open(Path::new("/x/b.mkv"));
     slot.replace(Box::new(fake), true);
     assert_eq!(slot.status().opened, 3, "the count goes on");

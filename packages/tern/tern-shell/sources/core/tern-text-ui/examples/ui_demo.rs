@@ -7,7 +7,7 @@
 //! frame to stderr; keys can also be typed on stdin (a word per line) or scripted.
 //!
 //! ```text
-//! tools/tern/cargo.sh run -p tern-ui --example ui_demo -- [options]
+//! tools/tern/cargo.sh run -p tern-text-ui --example ui_demo -- [options]
 //!   --seconds N      stop after N seconds (default: run until "q" or the end of stdin)
 //!   --script KEYS    keys to press, comma-separated, one every 300 ms (up,down,ok,back,...)
 //!   --media DIR      list DIR instead of the three media places
@@ -30,13 +30,13 @@ use tern_core::event::Event;
 use tern_core::key::{Key, KeyState};
 use tern_core::status::PlayerControl;
 use tern_input::{CecConfig, Input, InputConfig, monotonic_now, wait_readable};
-use tern_ui::app::App;
-use tern_ui::draw::{Renderer, Shadow};
-use tern_ui::fake::FakePlayer;
-use tern_ui::media::{Lister, Root, default_roots};
-use tern_ui::snapshot::{Frame, video_backdrop, write_png};
-use tern_ui::transfer::Transfer;
-use tern_ui::view::View;
+use tern_text_ui::app::App;
+use tern_text_ui::draw::{Renderer, Shadow};
+use tern_text_ui::fake::FakePlayer;
+use tern_text_ui::media::{Lister, Root, default_roots};
+use tern_text_ui::snapshot::{Frame, video_backdrop, write_png};
+use tern_text_ui::transfer::Transfer;
+use tern_text_ui::view::View;
 
 struct Options {
     seconds: Option<f64>,
@@ -265,7 +265,7 @@ fn run(o: Options) -> Result<(), String> {
             if !commands.is_empty() {
                 eprintln!("ui_demo: commands: {commands:?}");
             }
-            for dir in tern_ui::apply(commands, &mut player) {
+            for dir in tern_text_ui::apply(commands, &mut player) {
                 lister.request(&dir, now);
             }
         }
@@ -374,7 +374,7 @@ fn run(o: Options) -> Result<(), String> {
                         if !commands.is_empty() {
                             eprintln!("ui_demo: commands: {commands:?}");
                         }
-                        for dir in tern_ui::apply(commands, &mut player) {
+                        for dir in tern_text_ui::apply(commands, &mut player) {
                             lister.request(&dir, now);
                         }
                     }

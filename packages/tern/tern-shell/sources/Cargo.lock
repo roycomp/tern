@@ -49,11 +49,11 @@ dependencies = [
  "tern-display",
  "tern-input",
  "tern-media",
- "tern-ui",
+ "tern-text-ui",
 ]
 
 [[package]]
-name = "tern-ui"
+name = "tern-text-ui"
 version = "0.1.0"
 dependencies = [
  "tern-core",

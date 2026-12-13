@@ -36,9 +36,9 @@ use tern_core::mode::{ModeKey, UiModeOutcome};
 use tern_core::prefs::{Detected, detect};
 use tern_core::status::PlayerControl;
 use tern_display::{Display, DisplayError, DrmHotplug, Hotplug, UiTransfer};
-use tern_ui::draw::{Renderer, Shadow};
-use tern_ui::transfer::Transfer;
-use tern_ui::view::View;
+use tern_text_ui::draw::{Renderer, Shadow};
+use tern_text_ui::transfer::Transfer;
+use tern_text_ui::view::View;
 
 use crate::shell::{Note, Notifier};
 
@@ -71,7 +71,7 @@ const FAILURE_RETRY: Duration = Duration::from_secs(1);
 /// Waiting this long for a buffer is logged (no UI plane, or its buffers can't be made).
 const BUFFER_WAIT_LOGGED: Duration = Duration::from_secs(2);
 
-/// The UI's drawing curve for the display's output (tern-ui doesn't depend on tern-display).
+/// The UI's drawing curve for the display's output (tern-text-ui doesn't depend on tern-display).
 pub fn transfer_of(t: UiTransfer) -> Transfer {
     match t {
         UiTransfer::Sdr => Transfer::Sdr,

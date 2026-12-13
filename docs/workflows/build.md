@@ -80,9 +80,12 @@ Before each command `tools/tern/libreelec.sh`:
    (`git -C libreelec checkout -- <file>`).
    It also refuses edits in the **copies** of Tern's directories (`libreelec/packages/tern/`,
    `libreelec/distributions/Tern/`, the paths LibreELEC's build errors name): a file changed
-   or created there since the last copy, or one Tern's directory doesn't have, would be
-   overwritten or deleted by the next copy. It names each file and the real one in this
-   repository: make the change there, delete the copy's, run again.
+   or put there since the last copy (its modification or change time at or after the stamp
+   `libreelec/.git/tern-synced`, so `mv` and `cp -p` count), unless equal to Tern's file,
+   would be overwritten or deleted by the next copy. It names each file and the real one in
+   this repository: make the change there, delete the copy's, run again. A file only in the
+   copy and older than the stamp in both times is one Tern has since moved or deleted: the
+   copy removes it (`tools/tern/tests/test-libreelec-copies.sh`).
 3. **Applies `patches/libreelec/`** in name order to the pinned text of the files they touch,
    writing only files whose result differs: running again changes nothing, and a changed or
    removed patch takes effect at the next run.
@@ -180,7 +183,7 @@ The branch held LibreELEC's whole tree up to commit `212b7d8cae`
 | What | Where |
 |---|---|
 | Recipe | `packages/tern/tern-shell/package.mk` |
-| Cargo workspace | `packages/tern/tern-shell/sources/` (`Cargo.toml`, `Cargo.lock`, `crates/tern-shell/`) |
+| Cargo workspace | `packages/tern/tern-shell/sources/` (`Cargo.toml`, `Cargo.lock`; `core/` the core's crates and its text UI, `ui/` the UIs, `tern-shell/` the binary: [ADR-0011](../decisions/0011-core-and-ui-apart.md)) |
 | Units | `packages/tern/tern-shell/system.d/` (`tern.target`, `tern-shell.service`, `tern-sshd-defaults.service`) |
 | Test settings sample | `packages/tern/tern-shell/config/tern-shell.conf.sample` (see [How it starts](#how-it-starts)) |
 
@@ -208,7 +211,7 @@ The branch held LibreELEC's whole tree up to commit `212b7d8cae`
 - **The hardware path:** the recipe sets `TERN_HW=1` (`cfg(tern_hw)`: the real DRM, FFmpeg,
   ALSA, CEC and input code, not the host's fakes) and `TERN_SYSROOT` (the toolchain's
   sysroot). The build scripts of `tern-media` and `tern-display` compile their C files
-  (`crates/*/csrc/`) with LibreELEC's `CC` and `CFLAGS` against the sysroot's FFmpeg, libdrm
+  (`core/*/csrc/`) with LibreELEC's `CC` and `CFLAGS` against the sysroot's FFmpeg, libdrm
   and ALSA headers. The binary (2026-12-12): about 1.1 MB stripped in the image (7.5 MB with
   line tables in the build directory); `NEEDED` libavformat.so.63, libavcodec.so.63,
   libavutil.so.61, libasound.so.2, libdrm.so.2, libgcc_s.so.1, libm.so.6, libc.so.6; no
@@ -224,7 +227,8 @@ The branch held LibreELEC's whole tree up to commit `212b7d8cae`
   the binary gets the same unparsable section (`strip` then complains of it): not used.
 - The image's binary still holds 21 paths into the build machine's
   `build/rust-<version>/library/` (panic locations in Rust's standard library, which
-  `rust:host` builds there); Tern's own crates appear as `crates/<crate>/src/…`.
+  `rust:host` builds there); Tern's own crates appear as `core/<crate>/src/…` and
+  `tern-shell/src/…`.
 - On the Pi: `journalctl -u tern-shell` (it logs `tern-shell <version> starting`),
   `systemctl status tern-shell`.
 

@@ -29,10 +29,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The known writers and device opens, by file (relative to `crates/`), word and count.
+/// The known writers and device opens, by file (relative to `sources/`), word and count.
 const ALLOWED: &[(&str, &str, usize, &str)] = &[
     (
-        "tern-core/src/readonly.rs",
+        "core/tern-core/src/readonly.rs",
         "File::options",
         1,
         "the read-only media opener (O_RDONLY: no write mode)",
@@ -42,106 +42,106 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     // directory's real path, works inside the directory it checked and holds open, and
     // follows no symbolic link (store.rs's top comment)
     (
-        "tern-core/src/store.rs",
+        "core/tern-core/src/store.rs",
         "File::options",
         2,
         "store::load (read-only, O_NOFOLLOW, a regular file only) and open_dir (read-only, \
          O_DIRECTORY | O_NOFOLLOW: the directory save holds)",
     ),
     (
-        "tern-core/src/store.rs",
+        "core/tern-core/src/store.rs",
         "create_dir",
         1,
         "store::save: a missing directory of the store's, inside the one held",
     ),
     (
-        "tern-core/src/store.rs",
+        "core/tern-core/src/store.rs",
         "remove_file",
         1,
         "store::save: a leftover temporary file (a link itself, never its target)",
     ),
     (
-        "tern-core/src/store.rs",
+        "core/tern-core/src/store.rs",
         "OpenOptions",
         1,
         "store::save: the temporary file beside the store, O_EXCL | O_NOFOLLOW",
     ),
     (
-        "tern-core/src/store.rs",
+        "core/tern-core/src/store.rs",
         ".write(true)",
         1,
         "store::save: the temporary file, as above",
     ),
     (
-        "tern-core/src/store.rs",
+        "core/tern-core/src/store.rs",
         "create_new",
         1,
         "store::save: the temporary file only where nothing is (O_CREAT | O_EXCL)",
     ),
     (
-        "tern-core/src/store.rs",
+        "core/tern-core/src/store.rs",
         ".create_new(true)",
         1,
         "store::save: the same call, as a mode",
     ),
     (
-        "tern-core/src/store.rs",
+        "core/tern-core/src/store.rs",
         "fs::rename",
         1,
         "store::save: the temporary file over the store (atomic)",
     ),
     (
-        "tern-display/src/drm.rs",
+        "core/tern-display/src/drm.rs",
         "OpenOptions",
         2,
         "the DRM device node, read-write by necessity (import and open)",
     ),
     (
-        "tern-display/src/drm.rs",
+        "core/tern-display/src/drm.rs",
         ".write(true)",
         1,
         "the DRM device node",
     ),
     (
-        "tern-display/src/sys.rs",
+        "core/tern-display/src/sys.rs",
         "O_RDWR",
         1,
         "dma_heap_alloc: the access mode of a new dma-buf (anonymous scanout memory from \
          /dev/dma_heap, opened read-only; no file is written)",
     ),
     (
-        "tern-input/src/sys.rs",
+        "core/tern-input/src/sys.rs",
         "OpenOptions",
         2,
         "evdev and CEC device nodes (import and open_device)",
     ),
     (
-        "tern-ui/src/snapshot.rs",
+        "core/tern-text-ui/src/snapshot.rs",
         "create_dir_all",
         1,
         "write_png, for the examples' PNGs under .work/; the program never calls it",
     ),
     (
-        "tern-ui/src/snapshot.rs",
+        "core/tern-text-ui/src/snapshot.rs",
         "File::create",
         1,
         "write_png, as above",
     ),
     (
-        "tern-media/csrc/ffshim.c",
+        "core/tern-media/csrc/ffshim.c",
         "avio_open2",
         1,
         "FFmpeg's fd: protocol on the read-only descriptor, AVIO_FLAG_READ",
     ),
     (
-        "tern-media/csrc/ffshim.c",
+        "core/tern-media/csrc/ffshim.c",
         "avformat_open_input",
         2,
         "the demuxer on that descriptor's I/O, or on a subtitle file read whole into memory \
          (custom I/O: FFmpeg opens no path)",
     ),
     (
-        "tern-media/csrc/ffshim.c",
+        "core/tern-media/csrc/ffshim.c",
         "avio_alloc_context",
         2,
         "the spdif muxer's output, to memory (a write callback, no file); a subtitle file's \
@@ -585,12 +585,18 @@ fn scan(code: &str, rust: bool) -> Vec<(usize, String)> {
     hits
 }
 
-/// The files the program is built from: `crates/*/src/**.rs` and `crates/*/csrc/**.{c,h}`.
-fn sources(crates: &Path) -> Vec<PathBuf> {
+/// The files the program is built from: each crate's `src/**.rs` and `csrc/**.{c,h}`, the
+/// crates being `core/*`, `ui/*` and the binary, `tern-shell/` (ADR-0011's layout).
+fn sources(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let mut todo: Vec<PathBuf> = fs::read_dir(crates)
-        .expect("crates/")
-        .filter_map(|e| e.ok().map(|e| e.path()))
+    let mut crates = vec![root.join("tern-shell")];
+    for side in ["core", "ui"] {
+        if let Ok(dirs) = fs::read_dir(root.join(side)) {
+            crates.extend(dirs.filter_map(|e| e.ok().map(|e| e.path())));
+        }
+    }
+    let mut todo: Vec<PathBuf> = crates
+        .into_iter()
         .flat_map(|c| [c.join("src"), c.join("csrc")])
         .filter(|p| p.is_dir())
         .collect();
@@ -626,9 +632,9 @@ fn module_files(file: &Path, name: &str) -> [PathBuf; 2] {
     ]
 }
 
-/// Every write in the program's code: (file relative to `crates/`, line, word).
-fn find_writes(crates: &Path) -> Vec<(String, usize, String)> {
-    let files = sources(crates);
+/// Every write in the program's code: (file relative to `sources/`, line, word).
+fn find_writes(root: &Path) -> Vec<(String, usize, String)> {
+    let files = sources(root);
     let mut code = BTreeMap::new();
     let mut test_files = Vec::new();
     for f in &files {
@@ -661,7 +667,7 @@ fn find_writes(crates: &Path) -> Vec<(String, usize, String)> {
             continue;
         }
         let rel = f
-            .strip_prefix(crates)
+            .strip_prefix(root)
             .unwrap_or(f)
             .to_string_lossy()
             .into_owned();
@@ -676,9 +682,9 @@ fn find_writes(crates: &Path) -> Vec<(String, usize, String)> {
 
 #[test]
 fn the_program_has_no_file_system_writes_beyond_the_allow_list() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let crates = crates.canonicalize().unwrap_or(crates);
-    let found = find_writes(&crates);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = root.canonicalize().unwrap_or(root);
+    let found = find_writes(&root);
     let mut counts: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
     for (file, line, word) in &found {
         eprintln!("found {file}:{line}: {word}");
@@ -714,7 +720,7 @@ fn the_program_has_no_file_system_writes_beyond_the_allow_list() {
         "file-system writes outside the allow-list. Tern never writes to a network share \
          (CLAUDE.md; docs/tern-shell/architecture.md, \"Read-only media\"): open media with \
          tern_core::readonly; a device node or a new writer that can't touch a share goes on \
-         ALLOWED in crates/tern-core/tests/no_writes.rs with its reason.\n{}",
+         ALLOWED in core/tern-core/tests/no_writes.rs with its reason.\n{}",
         problems.join("\n")
     );
 }

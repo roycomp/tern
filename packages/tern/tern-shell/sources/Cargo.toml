@@ -1,8 +1,10 @@
 # Tern's program (docs/decisions/0008-tern-shell-no-kodi.md). packages/tern/tern-shell/package.mk
 # builds this workspace for the Pi with LibreELEC's Rust toolchain.
 
+# core/: the core's crates, its text UI among them; ui/: the UIs, on tern-api only
+# (ui/README.md); tern-shell/: the binary (docs/decisions/0011-core-and-ui-apart.md).
 [workspace]
-members = ["crates/*"]
+members = ["core/*", "ui/*", "tern-shell"]
 resolver = "3"
 
 [workspace.package]

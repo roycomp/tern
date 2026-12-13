@@ -33,7 +33,7 @@ make_target() {
   export RUSTFLAGS="-C target-cpu=${TARGET_CPU}"
 
   # The hardware path (cfg(tern_hw)): the build scripts compile the C files in
-  # crates/tern-media/csrc and crates/tern-display/csrc with CC and CFLAGS against the
+  # core/tern-media/csrc and core/tern-display/csrc with CC and CFLAGS against the
   # sysroot's FFmpeg, libdrm and ALSA headers, and link those libraries.
   export TERN_HW=1
   export TERN_SYSROOT="${SYSROOT_PREFIX}"

@@ -16,8 +16,8 @@
 //! - the deadline: the overlay's timeout and its once-a-second clock, a listing's deadline,
 //!   and a look at the player's state every 50 ms for a second after each command.
 //!
-//! Each pass ([`Shell::turn`]) takes what is there, feeds the model (`tern_ui::App`), sends the
-//! player its commands (none blocks: they go on the player's queue) and the lister its
+//! Each pass ([`Shell::turn`]) takes what is there, feeds the model (`tern_text_ui::App`),
+//! sends the player its commands (none blocks: they go on the player's queue) and the lister its
 //! folders (each on a thread of its own), the settings store's new text to the saver (a
 //! thread of its own), and hands a changed view to the screen thread. The loop never waits
 //! on the display, a share, the SD card or the player, so the TV's CEC messages are answered
@@ -39,9 +39,9 @@ use tern_core::settings::Settings;
 use tern_core::status::{PlayerControl, PlayerEvent, PlayerState, PlayerStatus};
 use tern_display::{Display, DrmHotplug, Hotplug, HotplugMonitor};
 use tern_input::{Input, monotonic_now, wait_readable};
-use tern_ui::app::{App, Command, Screen as Page};
-use tern_ui::media::{ListFn, Lister, Root};
-use tern_ui::view::View;
+use tern_text_ui::app::{App, Command, Screen as Page};
+use tern_text_ui::media::{ListFn, Lister, Root};
+use tern_text_ui::view::View;
 
 use crate::persist::{SaveFn, Saver};
 use crate::screen::{MakePlayer, OnDisplay, OpenDisplay, Screen, ScreenConfig};
@@ -357,7 +357,7 @@ impl<S: EventSource> Shell<S> {
             },
         )?;
         let notify_waker = waker.clone();
-        let notify: tern_ui::media::Notify = Arc::new(move || notify_waker.wake());
+        let notify: tern_text_ui::media::Notify = Arc::new(move || notify_waker.wake());
         let lister = match cfg.list {
             Some((list, timeout)) => Lister::with(list, timeout, notify),
             None => Lister::new(notify),
@@ -624,7 +624,7 @@ impl<S: EventSource> Shell<S> {
         if commands.is_empty() {
             return;
         }
-        if let Some(text) = tern_ui::saves(&commands).pop() {
+        if let Some(text) = tern_text_ui::saves(&commands).pop() {
             match &self.saver {
                 Some(saver) => saver.save(text),
                 None => log!("settings changed; no store to save them in"),
@@ -655,7 +655,7 @@ impl<S: EventSource> Shell<S> {
                 self.look_until = Some(now + LOOK_FOR);
             }
         }
-        let dirs = tern_ui::apply(commands, player);
+        let dirs = tern_text_ui::apply(commands, player);
         if let Some(lister) = self.lister.as_mut() {
             for dir in dirs {
                 log!("listing {}", dir.display());

@@ -5,8 +5,13 @@ Tern's own program (ADR-0008). This page is the contract between the agents that
 
 ## Workspace
 
-A Cargo workspace in `packages/tern/tern-shell/` (exact path and build route:
-[build.md](../workflows/build.md)). Crates, with their owners:
+A Cargo workspace in `packages/tern/tern-shell/sources/` (build route:
+[build.md](../workflows/build.md)), laid out as a core and a UI apart
+([ADR-0011](../decisions/0011-core-and-ui-apart.md)): `core/` holds the core's crates and its
+text UI, `ui/` the UIs (none yet; `ui/README.md` states the rule), `tern-shell/` the binary.
+`core/tern-core/tests/layering.rs` reads the manifests and fails the tests when a UI depends on
+a Tern crate other than `tern-api`, the core on a UI, or a crate sits outside that layout; its
+list of today's exceptions only shrinks. Crates, with their owners:
 
 | Crate | Owner | Holds | C libraries |
 |---|---|---|---|
@@ -14,7 +19,7 @@ A Cargo workspace in `packages/tern/tern-shell/` (exact path and build route:
 | `tern-display` | `media-dev` | the DRM device, planes (video, subtitles, UI), modes, HDR properties, the one atomic-commit path | libdrm |
 | `tern-media` | `media-dev` | demuxing, HEVC decoding, audio passthrough and decoding, the player and its clock | FFmpeg, alsa-lib |
 | `tern-input` | `shell-dev` | USB keyboards (evdev) and the TV remote (kernel CEC on HDMI0) | none (ioctls) |
-| `tern-ui` | `shell-dev` | the UI: screens, focus, drawing into a pixel buffer | none |
+| `tern-text-ui` | `shell-dev` | the text UI: screens, focus, drawing into a pixel buffer | none |
 | `tern-shell` | binary; see below | start-up, wiring, the main loop | |
 
 `tern-core` modules: `mode` (choosing a display mode for a frame rate and picture size),
@@ -461,9 +466,9 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   The subtitle key is the remote's subtitle key (CEC "Sub Picture" 0x51; evdev
   `KEY_SUBTITLE`) or `T`; the audio key the evdev `KEY_LANGUAGE` or `A` (CEC has no audio-track
   command). During playback yellow also steps the subtitles and green the audio tracks
-  (`tern_ui::App`), for TVs that don't pass Sub Picture over CEC; the overlay opens to show
+  (`tern_text_ui::App`), for TVs that don't pass Sub Picture over CEC; the overlay opens to show
   the Subtitles row.
-- `tern-ui`: the barebones UI, drawn by the CPU, depending only on `tern-core`. Model
+- `tern-text-ui`: the barebones UI, drawn by the CPU, depending only on `tern-core`. Model
   (`App`: the pages Files and Playback, focus, keys to `Command`s for the player and the
   lister), view (`View`: a frame's content, compared to redraw only on change; the overlay
   samples the status once a second), drawing (`Canvas` over an ARGB8888 premultiplied buffer
@@ -473,7 +478,7 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   after it), at most 4 at once. Tested without a display: navigation as a state machine,
   formatting, every page at 1080p and 2160p against small reference images
   (`examples/render_screens.rs` writes them as PNG to `.work/tern-ui/`). The third page,
-  Settings (`tern_ui::settings`), is below.
+  Settings (`tern_text_ui::settings`), is below.
 - The binary's normal mode (`tern-shell` with no argument): `shell` (the main loop),
   `screen` (the screen thread), `wake` (the loop's wake-up pipe), `persist` (the settings
   store's writer thread), `panic_guard`; `signals` is the binary's binding module
@@ -629,7 +634,7 @@ under Player › Language where Kodi had its subtitle language, CEC device type
 (`TERN_CEC_DEVICE_TYPE`, used at the next start).
 
 When they apply: the player's settings at the next file. `PlayerControl::configure`
-(default: nothing) takes the effective `Settings`; `tern_ui::App` gives them before an
+(default: nothing) takes the effective `Settings`; `tern_text_ui::App` gives them before an
 `Open` when they changed, and again to a player that replaces the stand-in; `tern-media`'s
 control thread keeps them for the next `open`. The UI mode (Resolution, Refresh rate)
 applies at once: `Prefs::ui_mode()` (none while Auto is on) goes to the display through
@@ -637,7 +642,7 @@ applies at once: `Prefs::ui_mode()` (none while Auto is on) goes to the display 
 `Prefs::ui_mode_applied`, and the rows' line says when the TV doesn't offer the mode or the
 switch failed (media-dev's crates, "The UI mode").
 
-The page (`tern_ui::settings`, from the top list's last row, "Settings"): sections, then
+The page (`tern_text_ui::settings`, from the top list's last row, "Settings"): sections, then
 categories, then one view per category, as Kodi's and LibreELEC's settings had them (the
 catalogue `tern-core/data/settings-catalogue.txt`: 430 rows, labels and places only, the
 user's exception to ADR-0008's rule on Kodi's concepts). A view lists Tern's settings under
@@ -713,7 +718,7 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
 - `tern_core::readonly` is the one way to touch media: `MediaFile::open` (`O_RDONLY |
   O_CLOEXEC | O_NOCTTY | O_NONBLOCK`, regular files only; no `Write`; no `O_NOATIME`, which
   fails with `EPERM` on files the process doesn't own), `read_dir`, `metadata` and
-  `is_mount_point`. `tern-ui`'s `list_dir` and `tern-media`'s `ff::Input::open` use it.
+  `is_mount_point`. `tern-text-ui`'s `list_dir` and `tern-media`'s `ff::Input::open` use it.
   Rust's `metadata`/`symlink_metadata` (`statx` without `AT_NO_AUTOMOUNT`) mount an autofs
   mount point they look at; `getdents` touches nothing. `DirEntry::file_type` answers from
   `d_type`, but `stat`s (so mounts) an entry whose kind the file system doesn't give
@@ -743,16 +748,16 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
   parent), is "Not available (the share isn't mounted)"; other errors (`EIO`, `ETIMEDOUT`,
   `EHOSTUNREACH`) are "Not available: <the error>"; the lister's 10 s deadline is "Not
   available (no answer within 10 s)".
-  The list stays usable, and the next entry tries again (`tern_ui::media::Place`,
+  The list stays usable, and the next entry tries again (`tern_text_ui::media::Place`,
   `list_in`, `listing_error`).
 - NFS shares mount with the version the server offers, v4 or v3, never below v3 (the user,
   2026-12-12): the units carry no `vers=`, `mount.nfs` falls back from v4 to v3 only, and
   the kernel has no NFSv2 client (docs/workflows/build.md, "Test media"). Nothing in the
   program asks for a version.
-- The guard: `crates/tern-core/tests/no_writes.rs` scans the program's sources (comments,
+- The guard: `core/tern-core/tests/no_writes.rs` scans the program's sources (comments,
   strings and test code left out) for file-system writes and fails `cargo test` on any not on
   its allow-list, exactly: the DRM, evdev and CEC device nodes (read-write by necessity), the
-  read-only opener, the examples' PNG writer (`tern-ui` `snapshot::write_png`), the shim's two
+  read-only opener, the examples' PNG writer (`tern-text-ui` `snapshot::write_png`), the shim's two
   FFmpeg I/O contexts, and the settings store (`tern-core` `store.rs`, one entry per call: its
   directory, its temporary file, the rename; a fixed path on the box's card that refuses
   `/storage/network` and follows no symbolic link). A new writer that can't reach a share goes

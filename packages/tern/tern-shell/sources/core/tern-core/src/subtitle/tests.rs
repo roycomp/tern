@@ -431,7 +431,7 @@ fn rgb(c: u32) -> [u32; 3] {
 
 #[test]
 fn hdr_outputs_put_white_at_the_reference_level() {
-    // (output, white, 50 % grey) as 8-bit code values; white as tern-ui's greys (transfer.rs)
+    // (output, white, 50 % grey) as 8-bit code values; white as tern-text-ui's greys (transfer.rs)
     let table = [
         (Dynamic::Sdr, 255, 128),
         (Dynamic::Hdr10, 148, 109),

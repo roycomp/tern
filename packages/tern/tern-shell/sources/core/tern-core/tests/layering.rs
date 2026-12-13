@@ -1,0 +1,937 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The guard for "a core and a UI, apart" (docs/decisions/0011-core-and-ui-apart.md, point 7):
+//! reads every crate's Cargo.toml in the workspace as text and fails when
+//!
+//! - a crate sits in neither `core/` nor `ui/` and isn't the binary (`tern-shell/`), or a path
+//!   dependency names a directory that is none of the workspace's crates;
+//! - a UI crate (anything under `ui/`) depends on a Tern crate other than `tern-api`;
+//! - the text UI, the core's own front end, does the same: it lives in `core/` but is built on
+//!   `tern-api` only, like any UI (ADR-0011, point 4);
+//! - a core crate depends on a crate under `ui/`;
+//! - a core crate other than the text UI depends on the text UI (the binary names the front
+//!   end, never the core).
+//!
+//! Every kind of dependency counts: `[dependencies]`, `[dev-dependencies]`,
+//! `[build-dependencies]` (and the `_` spellings), under `[target.'…']` too, in every form TOML
+//! allows: `[dependencies.<name>]` tables, dotted keys, inline tables at any level
+//! (`dependencies = { … }`, `target = { 'cfg(…)' = { … } }`), and `workspace = true` through the
+//! root's `[workspace.dependencies]`. A Tern crate is any crate found in the workspace, by its
+//! package name (or the `package = "…"` of a renamed dependency, or the crate a `path` points
+//! at). What it can't read it doesn't pass: a dependency table that isn't a table, or an escape
+//! anywhere in a key or in a name or path it reads, is a failure. It also fails when a crate's `lib`, `bin`,
+//! `test`, `example` or `bench` path or its `build` script lies outside the crate's own
+//! directory (compiling another crate's files with no dependency), and when a symbolic link
+//! sits directly in `core/` or `ui/` (cargo would build it as a member). `#[path]` and
+//! `include!` in the code are the reviewer's to catch.
+//!
+//! Where it lives: in tern-core, beside the write guard (`tests/no_writes.rs`). tern-core is the
+//! crate every core crate is built on, and it keeps its name and place through every step of
+//! ADR-0011, so the workspace's `cargo test` and `cargo test -p tern-core` always run it; and it
+//! is on the core's side, which a UI's author never edits in the same commit as `ui/` (ADR-0011,
+//! points 7 and 10), so a UI can't loosen the rule it is held to. Not in the binary, whose
+//! manifest a new front end edits, nor in `tern-api`, which doesn't exist yet.
+//!
+//! Tightening: [`EXCEPTIONS`] lists today's dependencies that break the rules, one line each,
+//! with the step that removes it. An exception nothing needs any more fails the test, so the
+//! step that drops a dependency deletes its line in the same commit and the list only shrinks;
+//! when it is empty (step 10, "the tightening"), delete [`EXCEPTIONS`] and its lookup in
+//! [`check`]. Never add a line: a new need across the line is an addition to `tern-api`.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+/// Where the workspace's crates live, relative to `sources/`: `core/<crate>`, `ui/<crate>`,
+/// and the binary's directory (its crate has the same name).
+const CORE: &str = "core";
+const UI: &str = "ui";
+const BINARY: &str = "tern-shell";
+/// The one Tern crate a UI may depend on: the boundary.
+const API: &str = "tern-api";
+/// The core's own front end: a core crate by its place, a UI by its dependencies.
+const TEXT_UI: &str = "tern-text-ui";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Normal,
+    Dev,
+    Build,
+}
+
+impl Kind {
+    fn table(self) -> &'static str {
+        match self {
+            Kind::Normal => "[dependencies]",
+            Kind::Dev => "[dev-dependencies]",
+            Kind::Build => "[build-dependencies]",
+        }
+    }
+}
+
+/// Today's dependencies that break the rules: (crate, the Tern crate it depends on, kind), each
+/// deleted by the step named above it (ADR-0011, "Order of work"). Only ever delete lines.
+const EXCEPTIONS: &[(&str, &str, Kind)] = &[
+    // the text UI reads tern-core's settings, status, keys and listing helpers directly;
+    // step 10, the tightening, puts it on tern-api alone
+    (TEXT_UI, "tern-core", Kind::Normal),
+    // examples/ui_demo.rs drives the text UI with the real keyboards and remote; goes when the
+    // demo runs on tern-api's fake core (step 10)
+    (TEXT_UI, "tern-input", Kind::Dev),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    Core,
+    Ui,
+    Binary,
+    Elsewhere,
+}
+
+/// The side a crate's directory (relative to `sources/`, `/`-separated) puts it on.
+fn side(dir: &str) -> Side {
+    if dir == BINARY {
+        return Side::Binary;
+    }
+    match dir.split_once('/') {
+        Some((CORE, name)) if !name.contains('/') => Side::Core,
+        Some((UI, name)) if !name.contains('/') => Side::Ui,
+        _ => Side::Elsewhere,
+    }
+}
+
+/// A dependency entry, as written.
+#[derive(Default)]
+struct Entry {
+    package: Option<String>,
+    path: Option<String>,
+    workspace: bool,
+}
+
+impl Entry {
+    fn set(&mut self, key: &[String], value: &str) {
+        match key {
+            [k] if k == "package" => self.package = Some(unquote(value)),
+            [k] if k == "path" => self.path = Some(unquote(value)),
+            [k] if k == "workspace" => self.workspace = value.trim() == "true",
+            _ => {}
+        }
+    }
+}
+
+/// What a manifest says that matters here.
+#[derive(Default)]
+struct Manifest {
+    name: Option<String>,
+    /// By kind and key; kind `None` for `[workspace.dependencies]`.
+    deps: BTreeMap<(Option<Kind>, String), Entry>,
+    /// The files it builds from, named in the manifest: (key, path as written).
+    files: Vec<(String, String)>,
+    /// Statements it can't read: an escape in a key, a name or a path; a dependency table that
+    /// is no table.
+    unread: Vec<String>,
+}
+
+/// A manifest as statements: `[table]` headers and `key = value` pairs, comments dropped and a
+/// value that spans lines (an array, a multi-line string) kept whole.
+fn statements(text: &str) -> Vec<String> {
+    let c: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        match ch {
+            '"' | '\'' => {
+                let n = if c.get(i + 1) == Some(&ch) && c.get(i + 2) == Some(&ch) {
+                    3
+                } else {
+                    1
+                };
+                let end = string_end(&c, i + n, ch, n);
+                cur.extend(&c[i..end]);
+                i = end;
+                continue;
+            }
+            '#' => {
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth -= 1,
+            '\n' if depth <= 0 => {
+                out.push(cur.trim().to_string());
+                cur.clear();
+                depth = 0;
+            }
+            _ => {}
+        }
+        cur.push(ch);
+        i += 1;
+    }
+    out.push(cur.trim().to_string());
+    out.retain(|s| !s.is_empty());
+    out
+}
+
+/// Just past the string whose body starts at `from`, closed by `n` times `quote`.
+fn string_end(c: &[char], from: usize, quote: char, n: usize) -> usize {
+    let mut i = from;
+    while i < c.len() {
+        if quote == '"' && c[i] == '\\' {
+            i += 2;
+        } else if i + n <= c.len() && c[i..i + n].iter().all(|&x| x == quote) {
+            return i + n;
+        } else if n == 1 && c[i] == '\n' {
+            return i;
+        } else {
+            i += 1;
+        }
+    }
+    c.len()
+}
+
+/// `s` split at each `sep` outside strings, brackets and braces.
+fn split_top(s: &str, sep: char) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut quote, mut escaped, mut depth, mut start) = (None, false, 0, 0);
+    for (i, ch) in s.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if q == '"' && ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth -= 1,
+            _ if ch == sep && depth == 0 => {
+                out.push(&s[start..i]);
+                start = i + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[start..]);
+    out
+}
+
+fn unquote(s: &str) -> String {
+    let s = s.trim();
+    for q in ["\"\"\"", "'''", "\"", "'"] {
+        if s.len() >= 2 * q.len()
+            && let Some(inner) = s.strip_prefix(q).and_then(|t| t.strip_suffix(q))
+        {
+            // a multi-line string drops the newline right after its opening quotes
+            return inner.strip_prefix('\n').unwrap_or(inner).to_string();
+        }
+    }
+    s.to_string()
+}
+
+/// A string or an array of strings, as its strings; `true` and `false` have none.
+fn strings(v: &str) -> Vec<String> {
+    match v.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+        Some(inner) => split_top(inner, ',')
+            .into_iter()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(unquote)
+            .collect(),
+        None if v == "true" || v == "false" => Vec::new(),
+        None => vec![unquote(v)],
+    }
+}
+
+/// `a."b.c".d` as its parts.
+fn dotted(s: &str) -> Vec<String> {
+    split_top(s, '.').into_iter().map(unquote).collect()
+}
+
+/// `[a.b]` or `[[a.b]]` as its key; `None` for a `key = value` statement.
+fn header(st: &str) -> Option<Vec<String>> {
+    let inner = st.strip_prefix('[')?.strip_suffix(']')?;
+    let inner = inner
+        .strip_prefix('[')
+        .and_then(|t| t.strip_suffix(']'))
+        .unwrap_or(inner);
+    Some(dotted(inner))
+}
+
+fn key_value(st: &str) -> Option<(Vec<String>, &str)> {
+    let parts = split_top(st, '=');
+    let key = parts.first()?;
+    let value = st.get(key.len() + 1..)?;
+    Some((dotted(key), value.trim()))
+}
+
+/// Where a dependency's key is in a full key: `dependencies.<key>`,
+/// `target.<cfg>.dev-dependencies.<key>`, `workspace.dependencies.<key>` (kind `None`).
+fn dep_table(key: &[String]) -> Option<(Option<Kind>, usize)> {
+    let kind = |s: &str| match s {
+        "dependencies" => Some(Kind::Normal),
+        "dev-dependencies" | "dev_dependencies" => Some(Kind::Dev),
+        "build-dependencies" | "build_dependencies" => Some(Kind::Build),
+        _ => None,
+    };
+    match key {
+        [first, ..] if kind(first).is_some() => Some((kind(first), 1)),
+        [t, _, third, ..] if t == "target" && kind(third).is_some() => Some((kind(third), 3)),
+        [w, d, ..] if w == "workspace" && d == "dependencies" => Some((None, 2)),
+        _ => None,
+    }
+}
+
+/// `key = value` as leaves: an inline table's entries, and those of an array of inline tables,
+/// become keys of their own, so `dependencies = { x = { path = "…" } }` reads as
+/// `dependencies.x.path = "…"`. An empty table is a leaf.
+fn flatten(key: Vec<String>, value: &str, out: &mut Vec<(Vec<String>, Option<String>)>) {
+    if let Some(inner) = value.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
+        let parts: Vec<_> = split_top(inner, ',')
+            .into_iter()
+            .filter_map(|part| key_value(part.trim()))
+            .collect();
+        if !parts.is_empty() {
+            for (k, v) in parts {
+                flatten(key.iter().cloned().chain(k).collect(), v, out);
+            }
+            return;
+        }
+    } else if let Some(inner) = value.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+        let tables: Vec<&str> = split_top(inner, ',')
+            .into_iter()
+            .map(str::trim)
+            .filter(|t| t.starts_with('{'))
+            .collect();
+        if !tables.is_empty() {
+            for t in tables {
+                flatten(key.clone(), t, out);
+            }
+            return;
+        }
+    }
+    out.push((key, Some(value.to_string())));
+}
+
+fn read_manifest(text: &str) -> Manifest {
+    let mut m = Manifest::default();
+    // every header (no value) and every leaf, with its full key
+    let mut leaves = Vec::new();
+    let mut table = Vec::new();
+    for st in statements(text) {
+        if let Some(h) = header(&st) {
+            table = h;
+            leaves.push((table.clone(), None));
+        } else if let Some((k, v)) = key_value(&st) {
+            flatten(table.iter().cloned().chain(k).collect(), v, &mut leaves);
+        }
+    }
+    for (key, value) in leaves {
+        let shown = || format!("`{} = {}`", key.join("."), value.as_deref().unwrap_or("{}"));
+        let target = matches!(key.as_slice(), [t, p]
+            if p == "path" && ["lib", "bin", "test", "example", "bench"].contains(&t.as_str()));
+        // an escape names the same key or path to cargo, and this test doesn't decode them:
+        // anywhere in a key, or in a name or a path it reads, it fails
+        let read = target || key == ["package", "name"] || key == ["package", "build"];
+        if key.iter().any(|k| k.contains('\\'))
+            || (read && value.as_deref().is_some_and(|v| v.contains('\\')))
+        {
+            m.unread.push(shown());
+            continue;
+        }
+        if key == ["package", "name"] {
+            m.name = value.as_deref().map(unquote);
+            continue;
+        }
+        if let Some(v) = &value
+            && (target || key == ["package", "build"])
+        {
+            m.files
+                .extend(strings(v).into_iter().map(|f| (key.join("."), f)));
+        }
+        let Some((kind, at)) = dep_table(&key) else {
+            continue;
+        };
+        let Some(alias) = key.get(at) else {
+            // `dependencies = …` that is no table: Cargo refuses it, and so does this test
+            if value.as_deref().is_some_and(|v| v.replace(' ', "") != "{}") {
+                m.unread.push(shown());
+            }
+            continue;
+        };
+        let rest = &key[at + 1..];
+        let named = matches!(rest, [k] if k == "package" || k == "path");
+        if named && value.as_deref().is_some_and(|v| v.contains('\\')) {
+            m.unread.push(shown());
+            continue;
+        }
+        let entry = m.deps.entry((kind, alias.clone())).or_default();
+        if let Some(v) = &value {
+            entry.set(rest, v);
+        }
+    }
+    m
+}
+
+/// `path` from `base`, both relative to `sources/`; one that leaves `sources/` starts `../`, an
+/// absolute one stays as it is.
+fn join(base: &str, path: &str) -> String {
+    if path.starts_with('/') {
+        return path.to_string();
+    }
+    let mut parts: Vec<&str> = base.split('/').filter(|p| !p.is_empty()).collect();
+    for p in path.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return format!("../{path}");
+                }
+            }
+            _ => parts.push(p),
+        }
+    }
+    parts.join("/")
+}
+
+/// The rules over a workspace: `root` is `sources/Cargo.toml`, `crates` each crate's directory
+/// (relative to `sources/`, `/`-separated) and manifest. Returns what breaks them.
+fn check(
+    root: &str,
+    crates: &[(String, String)],
+    exceptions: &[(&str, &str, Kind)],
+) -> Vec<String> {
+    let root = read_manifest(root);
+    let read: Vec<(&str, Manifest)> = crates
+        .iter()
+        .map(|(dir, text)| (dir.as_str(), read_manifest(text)))
+        .collect();
+    let mut problems = Vec::new();
+    let unread = |dir: &str, what: &String| {
+        format!(
+            "{dir}: {what}: the test can't read it (an escape, or a dependency table that is no \
+             table); write it plainly, as `name = {{ path = \"…\" }}` in a [dependencies] table"
+        )
+    };
+    problems.extend(root.unread.iter().map(|u| unread("Cargo.toml", u)));
+    let workspace = root.deps;
+    let mut by_name = BTreeMap::new();
+    let mut by_dir = BTreeMap::new();
+    for (dir, m) in &read {
+        problems.extend(m.unread.iter().map(|u| unread(dir, u)));
+        let Some(name) = m.name.clone() else {
+            problems.push(format!("{dir}/Cargo.toml: no [package] name"));
+            continue;
+        };
+        let s = side(dir);
+        if s == Side::Elsewhere {
+            problems.push(format!(
+                "{dir}: crate `{name}` sits in neither {CORE}/ nor {UI}/ and isn't the binary \
+                 ({BINARY}/)"
+            ));
+        }
+        if s == Side::Binary && name != BINARY {
+            problems.push(format!(
+                "{dir}: the binary's crate is `{BINARY}`, not `{name}`"
+            ));
+        }
+        if (name == API || name == TEXT_UI) && s != Side::Core {
+            problems.push(format!("{dir}: `{name}` belongs in {CORE}/"));
+        }
+        for (key, file) in &m.files {
+            if !join(dir, file).starts_with(&format!("{dir}/")) {
+                problems.push(format!(
+                    "{dir}: `{key} = \"{file}\"` lies outside the crate's directory: a crate \
+                     builds its own files only"
+                ));
+            }
+        }
+        by_dir.insert(dir.to_string(), name.clone());
+        by_name.insert(name, s);
+    }
+    if by_name.get("tern-core") != Some(&Side::Core)
+        || !by_name.values().any(|s| *s == Side::Binary)
+    {
+        problems.push(format!(
+            "no tern-core in {CORE}/ or no binary in {BINARY}/: has the layout moved? Update \
+             CORE, UI and BINARY here with ADR-0011"
+        ));
+    }
+    let mut used = vec![false; exceptions.len()];
+    for (dir, m) in &read {
+        let Some(name) = m.name.as_deref() else {
+            continue;
+        };
+        let from = side(dir);
+        for ((kind, key), entry) in &m.deps {
+            let Some(kind) = *kind else {
+                continue;
+            };
+            let (base, entry) = if entry.workspace {
+                match workspace.get(&(None, key.clone())) {
+                    Some(w) => ("", w),
+                    None => {
+                        problems.push(format!(
+                            "{dir}: `{key}` has workspace = true, but the root's \
+                             [workspace.dependencies] has no `{key}`"
+                        ));
+                        continue;
+                    }
+                }
+            } else {
+                (*dir, entry)
+            };
+            let mut dep = entry.package.clone().unwrap_or_else(|| key.clone());
+            if let Some(path) = &entry.path {
+                match by_dir.get(&join(base, path)) {
+                    Some(n) => dep = n.clone(),
+                    None => {
+                        problems.push(format!(
+                            "{dir}: `{key}` in {} has path \"{path}\", which is none of the \
+                             workspace's crates",
+                            kind.table()
+                        ));
+                        continue;
+                    }
+                }
+            }
+            let Some(&to) = by_name.get(&dep) else {
+                continue;
+            };
+            let rule = if from == Side::Ui || name == TEXT_UI {
+                (dep != API).then_some("a UI depends on no Tern crate but tern-api")
+            } else if from == Side::Core && to == Side::Ui {
+                Some("a core crate depends on no UI crate")
+            } else if from == Side::Core && dep == TEXT_UI {
+                Some("only the binary depends on the text UI")
+            } else {
+                None
+            };
+            let Some(rule) = rule else {
+                continue;
+            };
+            match exceptions
+                .iter()
+                .position(|&(c, d, k)| c == name && d == dep && k == kind)
+            {
+                Some(i) => used[i] = true,
+                None => problems.push(format!(
+                    "{dir}: `{name}` has `{dep}` in {}: {rule}",
+                    kind.table()
+                )),
+            }
+        }
+    }
+    for ((c, d, k), used) in exceptions.iter().zip(used) {
+        if !used {
+            problems.push(format!(
+                "exception no longer needed, delete its line from EXCEPTIONS: `{c}` -> `{d}` in {}",
+                k.table()
+            ));
+        }
+    }
+    problems
+}
+
+/// Every Cargo.toml below `dir` but the workspace's own: (directory relative to `sources`,
+/// text). Hidden directories, `target` and symbolic links are left out, except directly in
+/// `core/` and `ui/`, where cargo's `*` takes every directory as a member: there a hidden or
+/// `target` directory is read too, and a symbolic link is a problem.
+fn manifests(
+    sources: &Path,
+    dir: &Path,
+    out: &mut Vec<(String, String)>,
+    problems: &mut Vec<String>,
+) {
+    let rel = |p: &Path| -> String {
+        let parts: Vec<String> = p
+            .strip_prefix(sources)
+            .unwrap_or(p)
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        parts.join("/")
+    };
+    let members = dir == sources.join(CORE) || dir == sources.join(UI);
+    let entries = fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let path = e.path();
+        let Ok(kind) = e.file_type() else {
+            problems.push(format!("{}: can't tell what it is", rel(&path)));
+            continue;
+        };
+        if kind.is_symlink() && members {
+            problems.push(format!(
+                "{}: a symbolic link in {CORE}/ or {UI}/, which cargo would build as a member \
+                 the test can't place; make it a directory",
+                rel(&path)
+            ));
+        } else if kind.is_dir() && (members || (!name.starts_with('.') && name != "target")) {
+            manifests(sources, &path, out, problems);
+        } else if kind.is_file() && name == "Cargo.toml" && dir != sources {
+            let text =
+                fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            out.push((rel(dir), text));
+        }
+    }
+}
+
+#[test]
+fn core_and_ui_stay_apart() {
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let sources = sources.canonicalize().unwrap_or(sources);
+    let root_path = sources.join("Cargo.toml");
+    let root =
+        fs::read_to_string(&root_path).unwrap_or_else(|e| panic!("{}: {e}", root_path.display()));
+    let (mut crates, mut problems) = (Vec::new(), Vec::new());
+    manifests(&sources, &sources, &mut crates, &mut problems);
+    crates.sort();
+    for (dir, _) in &crates {
+        eprintln!("crate {dir}: {:?}", side(dir));
+    }
+    problems.extend(check(&root, &crates, EXCEPTIONS));
+    assert!(
+        problems.is_empty(),
+        "the workspace breaks ADR-0011's layering (docs/decisions/0011-core-and-ui-apart.md; the \
+         rules: tern-core/tests/layering.rs). A UI reaches the core through tern-api only; \
+         the core never depends on a UI:\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn every_kind_of_crossing_is_caught() {
+    let root = r#"
+        [workspace]
+        members = ["core/*", "ui/*", "tern-shell"]
+        [workspace.dependencies]
+        core = { package = "tern-core", path = "core/tern-core" }
+    "#;
+    let krate = |dir: &str, name: &str, deps: &str| {
+        (
+            dir.to_string(),
+            format!("[package]\nname = \"{name}\" # the crate\n{deps}\n"),
+        )
+    };
+    let crates = [
+        krate("core/tern-core", "tern-core", ""),
+        krate("core/tern-input", "tern-input", ""),
+        krate(
+            "core/tern-api",
+            "tern-api",
+            "[dependencies]\ntern-core = { path = \"../tern-core\" }",
+        ),
+        // a dev-dependency on a UI crate
+        krate(
+            "core/tern-media",
+            "tern-media",
+            "[dev-dependencies]\nglass = { package = \"tern-glass-ui\", path = \"../../ui/glass\" }",
+        ),
+        // the core naming its front end
+        krate(
+            "core/tern-host",
+            "tern-host",
+            "[dependencies.tern-text-ui]\npath = \"../tern-text-ui\"",
+        ),
+        // one excepted dependency, one not
+        krate(
+            "core/tern-text-ui",
+            TEXT_UI,
+            "[dependencies]\ntern-api.path = \"../tern-api\"\ntern-core = { path = \"../tern-core\" }\n\
+             [build-dependencies]\ntern-input = { path = \"../tern-input\" }",
+        ),
+        krate(
+            "tern-shell",
+            BINARY,
+            "[dependencies]\ncore = { workspace = true }\n\
+             tern-text-ui = { path = \"../core/tern-text-ui\" }\n\
+             tern-glass-ui = { path = \"../ui/glass\" }",
+        ),
+        // tern-api allowed; a dev-dependency through the workspace, a target's dependency by
+        // name, another UI; comments and strings that only look like dependencies
+        krate(
+            "ui/glass",
+            "tern-glass-ui",
+            "description = \"\"\"\n[dependencies]\ntern-core = \"1\"\n\"\"\"\n\
+             [dependencies]\ntern-api = { path = \"../../core/tern-api\" }\n\
+             # tern-input = { path = \"../../core/tern-input\" }\n\
+             [dev-dependencies]\ncore.workspace = true\n\
+             [target.'cfg(target_os = \"linux\")'.dependencies]\ntern-input = \"0.1\"\n\
+             [target.\"aarch64-unknown-linux-gnu\".build-dependencies]\nother = { path = \"../other\" }",
+        ),
+        krate("ui/other", "tern-other-ui", ""),
+        // outside the layout, and a path out of the workspace
+        krate(
+            "crates/old",
+            "tern-old",
+            "[dependencies]\nx = { path = \"../../../elsewhere\" }",
+        ),
+    ];
+    let mut problems = check(
+        root,
+        &crates,
+        &[
+            (TEXT_UI, "tern-core", Kind::Normal),
+            (TEXT_UI, "tern-media", Kind::Normal),
+        ],
+    );
+    let t = TEXT_UI;
+    let ui = "a UI depends on no Tern crate but tern-api";
+    let mut expected = vec![
+        "core/tern-media: `tern-media` has `tern-glass-ui` in [dev-dependencies]: a core crate \
+         depends on no UI crate"
+            .to_string(),
+        format!(
+            "core/tern-host: `tern-host` has `{t}` in [dependencies]: only the binary depends on \
+             the text UI"
+        ),
+        format!("core/tern-text-ui: `{t}` has `tern-input` in [build-dependencies]: {ui}"),
+        format!("ui/glass: `tern-glass-ui` has `tern-core` in [dev-dependencies]: {ui}"),
+        format!("ui/glass: `tern-glass-ui` has `tern-input` in [dependencies]: {ui}"),
+        format!("ui/glass: `tern-glass-ui` has `tern-other-ui` in [build-dependencies]: {ui}"),
+        "crates/old: crate `tern-old` sits in neither core/ nor ui/ and isn't the binary \
+         (tern-shell/)"
+            .to_string(),
+        "crates/old: `x` in [dependencies] has path \"../../../elsewhere\", which is none of the \
+         workspace's crates"
+            .to_string(),
+        format!(
+            "exception no longer needed, delete its line from EXCEPTIONS: `{t}` -> `tern-media` \
+             in [dependencies]"
+        ),
+    ];
+    problems.sort();
+    expected.sort();
+    assert_eq!(problems, expected);
+}
+
+/// A workspace of tern-core, tern-api, the binary and one UI crate, `ui/glass`, whose manifest
+/// is `glass`; what [`check`] finds in it.
+fn check_glass(glass: &str) -> Vec<String> {
+    let root = "[workspace]\nmembers = [\"core/*\", \"ui/*\", \"tern-shell\"]\n\
+                [workspace.dependencies]\ncore = { package = \"tern-core\", path = \"core/tern-core\" }";
+    let crates = [
+        ("core/tern-core", "[package]\nname = \"tern-core\""),
+        ("core/tern-api", "[package]\nname = \"tern-api\""),
+        ("tern-shell", "[package]\nname = \"tern-shell\""),
+        ("ui/glass", glass),
+    ]
+    .map(|(d, t)| (d.to_string(), t.to_string()));
+    check(root, &crates, &[])
+}
+
+#[test]
+fn every_form_of_a_dependency_is_read() {
+    let pkg = "[package]\nname = \"tern-glass-ui\"\n";
+    let p = "path = \"../../core/tern-core\"";
+    let forms = [
+        (
+            format!("{pkg}[dependencies]\ntern-core = {{ {p} }}"),
+            Kind::Normal,
+        ),
+        (format!("{pkg}[dependencies]\ntern-core.{p}"), Kind::Normal),
+        (format!("{pkg}[dependencies.tern-core]\n{p}"), Kind::Normal),
+        (
+            format!("dependencies = {{ tern-core = {{ {p} }} }}\n{pkg}"),
+            Kind::Normal,
+        ),
+        (
+            format!("dev-dependencies = {{ tern-core = {{ {p} }} }}\n{pkg}"),
+            Kind::Dev,
+        ),
+        (
+            format!("build-dependencies.tern-core = {{ {p} }}\n{pkg}"),
+            Kind::Build,
+        ),
+        (
+            format!("{pkg}[target.'cfg(unix)'.dependencies]\ntern-core = {{ {p} }}"),
+            Kind::Normal,
+        ),
+        (
+            format!("{pkg}[target.'cfg(unix)']\ndependencies = {{ tern-core = {{ {p} }} }}"),
+            Kind::Normal,
+        ),
+        (
+            format!("{pkg}[target.'cfg(target_os = \"linux\")']\ndev-dependencies.tern-core.{p}"),
+            Kind::Dev,
+        ),
+        (
+            format!(
+                "target = {{ 'cfg(unix)' = {{ build-dependencies = {{ tern-core = {{ {p} }} }} }} }}\n{pkg}"
+            ),
+            Kind::Build,
+        ),
+        (
+            format!("{pkg}[target]\n\"cfg(unix)\".dependencies.tern-core = \"0.1\""),
+            Kind::Normal,
+        ),
+        (
+            format!(
+                "{pkg}[target.\"aarch64-unknown-linux-gnu\".build-dependencies.tern-core]\n{p}"
+            ),
+            Kind::Build,
+        ),
+        (
+            format!("{pkg}[dependencies]\ncore = {{ package = \"tern-core\", {p} }}"),
+            Kind::Normal,
+        ),
+        (
+            format!("{pkg}[dev-dependencies]\ncore = {{ workspace = true }}"),
+            Kind::Dev,
+        ),
+        (
+            format!("{pkg}[dev_dependencies]\ntern-core = \"0.1\""),
+            Kind::Dev,
+        ),
+        (
+            format!("{pkg}[dependencies]\ntern-core = {{\n  {p}, # TOML 1.1\n}}"),
+            Kind::Normal,
+        ),
+        (
+            format!("{pkg}[build_dependencies]\n\"tern-core\" = {{ version = \"0.1\" }}"),
+            Kind::Build,
+        ),
+        (
+            format!("{pkg}[dependencies]\nx = {{ package = \"\"\"tern-core\"\"\" }}"),
+            Kind::Normal,
+        ),
+    ];
+    for (i, (glass, kind)) in forms.iter().enumerate() {
+        let want = format!(
+            "ui/glass: `tern-glass-ui` has `tern-core` in {}: a UI depends on no Tern crate but \
+             tern-api",
+            kind.table()
+        );
+        assert_eq!(check_glass(glass), [want], "form {i}:\n{glass}");
+    }
+}
+
+#[test]
+fn what_it_cannot_read_fails() {
+    let pkg = "[package]\nname = \"tern-glass-ui\"\n";
+    let p = "path = \"../../core/tern-core\"";
+    // TOML escapes (\u0065 is e, \u0061 a, \u002f /) in a table's name, a key, a path, a name
+    let e = |t: &str| t.replace('~', "\\");
+    let cases = [
+        (
+            e(&format!(
+                "{pkg}[\"dep~u0065ndencies\"]\ntern-core = {{ {p} }}"
+            )),
+            "can't read",
+        ),
+        (
+            e(&format!(
+                "{pkg}[\"dep~u0065ndencies\"]\nx = {{ package = \"tern-core\", {p} }}"
+            )),
+            "can't read",
+        ),
+        (
+            e(&format!(
+                "{pkg}[\"t~u0061rget\".\"cfg(unix)\".dependencies]\ntern-core = {{ {p} }}"
+            )),
+            "can't read",
+        ),
+        (
+            e(&format!(
+                "{pkg}[dependencies]\nx = {{ \"p~u0061ckage\" = \"tern-core\", \"p~u0061th\" = \
+                 \"../../core/tern-core\" }}"
+            )),
+            "can't read",
+        ),
+        (
+            e(&format!(
+                "{pkg}[lib]\npath = \"..~u002f..~u002fcore/tern-core/src/lib.rs\""
+            )),
+            "can't read",
+        ),
+        (
+            e(&format!(
+                "{pkg}[lib]\n\"p~u0061th\" = \"../../core/tern-core/src/lib.rs\""
+            )),
+            "can't read",
+        ),
+        (e("[package]\nname = \"tern-gl~u0061ss-ui\""), "can't read"),
+        (
+            format!("{pkg}[dependencies]\n\"tern\\u002dcore\" = \"0.1\""),
+            "can't read",
+        ),
+        (
+            format!("{pkg}[dependencies]\nx = {{ package = \"tern\\u002dcore\" }}"),
+            "can't read",
+        ),
+        (format!("dependencies = \"tern-core\"\n{pkg}"), "can't read"),
+        (
+            format!("{pkg}[target.'cfg(unix)']\ndependencies = \"tern-core\""),
+            "can't read",
+        ),
+        (
+            format!("{pkg}[lib]\npath = \"../../core/tern-core/src/lib.rs\""),
+            "outside",
+        ),
+        (format!("{pkg}build = \"../other/build.rs\""), "outside"),
+        (
+            format!("{pkg}[[bin]]\nname = \"x\"\npath = \"/elsewhere/main.rs\""),
+            "outside",
+        ),
+        (
+            format!("bin = [{{ name = \"x\", path = \"../../tern-shell/src/main.rs\" }}]\n{pkg}"),
+            "outside",
+        ),
+    ];
+    for (i, (glass, what)) in cases.iter().enumerate() {
+        let found = check_glass(glass);
+        assert!(
+            found.iter().any(|f| f.contains(what))
+                && found.iter().all(|f| f.starts_with("ui/glass")),
+            "case {i}, {what}: {found:?}\n{glass}"
+        );
+    }
+    // and what is fine: an empty table, a build script that isn't one, files of its own
+    let fine = format!(
+        "dependencies = {{}}\n{pkg}build = false\n[lib]\npath = \"./src/lib.rs\"\n\
+         [[test]]\nname = \"t\"\npath = \"tests/t.rs\"\n[dependencies.tern-api]\n\
+         path = \"../../core/tern-api/\""
+    );
+    assert_eq!(check_glass(&fine), Vec::<String>::new());
+}
+
+#[test]
+fn a_member_the_walk_cannot_place_fails() {
+    let top = std::env::temp_dir().join(format!("tern-layering-{}", std::process::id()));
+    let made = (|| -> std::io::Result<()> {
+        fs::create_dir_all(top.join("core/real"))?;
+        fs::create_dir_all(top.join("ui/.hidden"))?;
+        fs::write(
+            top.join("core/real/Cargo.toml"),
+            "[package]\nname = \"real\"\n",
+        )?;
+        fs::write(
+            top.join("ui/.hidden/Cargo.toml"),
+            "[package]\nname = \"hidden\"\n",
+        )?;
+        std::os::unix::fs::symlink("../core/real", top.join("ui/link"))
+    })();
+    let (mut crates, mut problems) = (Vec::new(), Vec::new());
+    if made.is_ok() {
+        manifests(&top, &top, &mut crates, &mut problems);
+    }
+    let _ = fs::remove_dir_all(&top);
+    assert!(made.is_ok(), "{}: {made:?}", top.display());
+    crates.sort();
+    let dirs: Vec<&str> = crates.iter().map(|(d, _)| d.as_str()).collect();
+    assert_eq!(dirs, ["core/real", "ui/.hidden"]);
+    assert!(
+        problems.len() == 1 && problems[0].starts_with("ui/link: a symbolic link"),
+        "{problems:?}"
+    );
+}

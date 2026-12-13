@@ -782,7 +782,7 @@ mod tests {
         );
     }
 
-    /// Linux's errno values (asm-generic/errno*.h; tern-ui has no libc).
+    /// Linux's errno values (asm-generic/errno*.h; tern-text-ui has no libc).
     const ENOENT: i32 = 2;
     const EIO: i32 = 5;
     const ENODEV: i32 = 19;

@@ -6,8 +6,8 @@
 //!
 //! ```text
 //! gunzip -c /usr/share/consolefonts/Uni2-Fixed18.psf.gz > /tmp/Uni2-Fixed18.psf
-//! tools/tern/cargo.sh run -p tern-ui --example font_from_psf -- /tmp/Uni2-Fixed18.psf \
-//!     > packages/tern/tern-shell/sources/crates/tern-ui/src/font_data.rs
+//! tools/tern/cargo.sh run -p tern-text-ui --example font_from_psf -- /tmp/Uni2-Fixed18.psf \
+//!     > packages/tern/tern-shell/sources/core/tern-text-ui/src/font_data.rs
 //! ```
 
 use std::collections::BTreeMap;

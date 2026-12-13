@@ -179,7 +179,7 @@ fn normal(stop: &signals::StopSignals) -> ExitCode {
         }
     };
     let cfg = shell::ShellConfig {
-        roots: tern_ui::media::default_roots(),
+        roots: tern_text_ui::media::default_roots(),
         display_retry: DISPLAY_RETRY.to_vec(),
         display_min_gap: Duration::from_secs(1),
         on_display: Some(Box::new(|d: &Arc<Display>| panic_guard::watch(d))),

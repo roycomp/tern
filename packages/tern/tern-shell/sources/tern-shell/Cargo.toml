@@ -8,8 +8,8 @@ publish.workspace = true
 
 [dependencies]
 libc.workspace = true
-tern-core = { path = "../tern-core" }
-tern-display = { path = "../tern-display" }
-tern-input = { path = "../tern-input" }
-tern-media = { path = "../tern-media" }
-tern-ui = { path = "../tern-ui" }
+tern-core = { path = "../core/tern-core" }
+tern-display = { path = "../core/tern-display" }
+tern-input = { path = "../core/tern-input" }
+tern-media = { path = "../core/tern-media" }
+tern-text-ui = { path = "../core/tern-text-ui" }

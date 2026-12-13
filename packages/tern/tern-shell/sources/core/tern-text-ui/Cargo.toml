@@ -1,5 +1,5 @@
 [package]
-name = "tern-ui"
+name = "tern-text-ui"
 description = "The UI: screens, focus, drawing into a pixel buffer."
 version.workspace = true
 edition.workspace = true

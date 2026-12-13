@@ -5,16 +5,16 @@
 //! frame's luma averaged over a 48×27 grid (`tests/reference/*.txt`, one hex byte a cell).
 //! A cell may differ by 2 from the reference. After a deliberate change of the look, look at
 //! the new frames (`examples/render_screens.rs`) and write new references with
-//! `TERN_UI_BLESS=1 tools/tern/cargo.sh test -p tern-ui --test screens`.
+//! `TERN_UI_BLESS=1 tools/tern/cargo.sh test -p tern-text-ui --test screens`.
 
 use std::path::PathBuf;
 
-use tern_ui::canvas::Canvas;
-use tern_ui::draw::{Renderer, draw};
-use tern_ui::samples::{Behind, Scene, scenes};
-use tern_ui::snapshot::{Frame, black, signature, signature_distance, video_backdrop};
-use tern_ui::transfer::{GreyLut, Transfer};
-use tern_ui::view::View;
+use tern_text_ui::canvas::Canvas;
+use tern_text_ui::draw::{Renderer, draw};
+use tern_text_ui::samples::{Behind, Scene, scenes};
+use tern_text_ui::snapshot::{Frame, black, signature, signature_distance, video_backdrop};
+use tern_text_ui::transfer::{GreyLut, Transfer};
+use tern_text_ui::view::View;
 
 const COLS: u32 = 48;
 const ROWS: u32 = 27;

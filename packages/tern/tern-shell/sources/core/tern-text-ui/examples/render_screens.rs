@@ -7,7 +7,7 @@
 //! code values sent to the TV, so it looks dim on an SDR screen: white at 148 of 255).
 //!
 //! ```text
-//! tools/tern/cargo.sh run -p tern-ui --example render_screens [-- <directory>]
+//! tools/tern/cargo.sh run -p tern-text-ui --example render_screens [-- <directory>]
 //! ```
 //!
 //! The directory defaults to `.work/tern-ui/` at the top of the repository.
@@ -15,18 +15,18 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use tern_ui::canvas::Canvas;
-use tern_ui::draw::Renderer;
-use tern_ui::samples::{Behind, scenes};
-use tern_ui::snapshot::{Frame, black, video_backdrop, write_png};
-use tern_ui::transfer::Transfer;
+use tern_text_ui::canvas::Canvas;
+use tern_text_ui::draw::Renderer;
+use tern_text_ui::samples::{Behind, scenes};
+use tern_text_ui::snapshot::{Frame, black, video_backdrop, write_png};
+use tern_text_ui::transfer::Transfer;
 
 fn main() -> ExitCode {
     let dir = std::env::args()
         .nth(1)
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            // the crate is packages/tern/tern-shell/sources/crates/tern-ui in the repository
+            // the crate is packages/tern/tern-shell/sources/core/tern-text-ui in the repository
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let top = manifest
                 .ancestors()
