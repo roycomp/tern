@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The UI: screens, focus, drawing into a pixel buffer.
+//! The text UI, the core's own front end (ADR-0011, point 4), on tern-api alone: screens,
+//! focus, drawing into a pixel buffer.
 //! See docs/tern-shell/architecture.md for the crate's owner and its contracts.
 //!
 //! Milestone 0's barebones UI, in three layers so all but the pixels is tested on its own:

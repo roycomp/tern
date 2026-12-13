@@ -15,8 +15,9 @@
 //!
 //! The plane is the core's (`tern_api::plane::Plane`): the frame is drawn in a [`Shadow`] in
 //! ordinary memory and copied into the buffer the plane lends, which goes out with the next
-//! commit. The journal's lines about the drawing keep the screen's prefix, as they had when
-//! the core's screen thread drew.
+//! commit. The journal's lines are the front end's own, under its name: `text-ui: page: …`
+//! for a change of page, `text-ui: screen: …` for the drawing (until ADR-0011's step 10 they
+//! carried the core's `tern-shell:`, from when the core drew).
 
 use std::time::{Duration, Instant};
 
@@ -29,11 +30,11 @@ use crate::transfer::Transfer;
 use crate::view::View;
 
 macro_rules! log {
-    ($($arg:tt)*) => { eprintln!("tern-shell: {}", format!($($arg)*)) };
+    ($($arg:tt)*) => { eprintln!("text-ui: {}", format!($($arg)*)) };
 }
 
 macro_rules! screen_log {
-    ($($arg:tt)*) => { eprintln!("tern-shell: screen: {}", format!($($arg)*)) };
+    ($($arg:tt)*) => { eprintln!("text-ui: screen: {}", format!($($arg)*)) };
 }
 
 /// How long a round waits for the core to carry out what the model asked before drawing

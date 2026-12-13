@@ -5,7 +5,8 @@
 //! frame's luma averaged over a 48×27 grid (`tests/reference/*.txt`, one hex byte a cell).
 //! A cell may differ by 2 from the reference. After a deliberate change of the look, look at
 //! the new frames (`examples/render_screens.rs`) and write new references with
-//! `TERN_UI_BLESS=1 tools/tern/cargo.sh test -p tern-text-ui --test screens`.
+//! `TERN_BLESS_SCREENS=1 tools/tern/cargo.sh test -p tern-text-ui --test screens` (a
+//! name apart from `TERN_UI`, the build's choice of front end).
 
 use std::path::PathBuf;
 
@@ -50,7 +51,7 @@ fn reference_dir() -> PathBuf {
 
 #[test]
 fn screens_match_their_references() {
-    let bless = std::env::var_os("TERN_UI_BLESS").is_some();
+    let bless = std::env::var_os("TERN_BLESS_SCREENS").is_some();
     let mut failures = Vec::new();
     for scene in scenes() {
         let mut sizes = vec![

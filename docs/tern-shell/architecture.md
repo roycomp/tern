@@ -529,10 +529,14 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   clock, the progress asked again a second later) and draws on the plane it is lent (the
   `Painter`: a `Shadow` copied into the lent buffer, only when the view, the curve or the size
   changed; no buffer free: again in 20 ms; a refused commit: again after 1 s, backing off).
+  Its journal lines carry its own name (since step 10): `text-ui: page: …` for a change of
+  page, `text-ui: screen: …` for the drawing (they were `tern-shell: page: …` and
+  `tern-shell: screen: …`).
   Tested without a display:
   navigation as a state machine, formatting, every page at 1080p and 2160p against small
   reference images (the scenes, `tests/samples/mod.rs`, made with the fake core;
-  `examples/render_screens.rs` writes them as PNG to `.work/tern-ui/`). The
+  `examples/render_screens.rs` writes them as PNG to `.work/text-ui/`;
+  `TERN_BLESS_SCREENS=1` writes new references). The
   third page, Settings (`tern_text_ui::settings`), is below.
 - `tern-host`, the core's runtime, run by the binary (`tern-shell` with no argument:
   `tern_host::normal(stop, ui)`, `ui` the front end the binary names): `shell` (the main loop),

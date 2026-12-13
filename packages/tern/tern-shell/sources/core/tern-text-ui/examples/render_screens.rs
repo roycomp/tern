@@ -10,7 +10,7 @@
 //! tools/tern/cargo.sh run -p tern-text-ui --example render_screens [-- <directory>]
 //! ```
 //!
-//! The directory defaults to `.work/tern-ui/` at the top of the repository.
+//! The directory defaults to `.work/text-ui/` at the top of the repository.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -37,7 +37,7 @@ fn main() -> ExitCode {
                 .nth(6)
                 .map(PathBuf::from)
                 .unwrap_or(manifest);
-            top.join(".work/tern-ui")
+            top.join(".work/text-ui")
         });
     let mut failed = false;
     for scene in scenes() {

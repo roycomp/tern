@@ -1,6 +1,6 @@
 [package]
 name = "tern-text-ui"
-description = "The UI: screens, focus, drawing into a pixel buffer."
+description = "The core's own text front end, on tern-api alone: screens, focus, drawing into a pixel buffer."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

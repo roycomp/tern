@@ -230,7 +230,9 @@ The branch held LibreELEC's whole tree up to commit `212b7d8cae`
   `rust:host` builds there); Tern's own crates appear as `core/<crate>/src/…` (the binary's
   `tern-shell/src/main.rs` leaves none).
 - On the Pi: `journalctl -u tern-shell` (it logs `tern-shell <version> starting`),
-  `systemctl status tern-shell`.
+  `systemctl status tern-shell`. Each line names the part that wrote it: `tern-shell:` the
+  core's runtime (`tern-shell: screen:` its screen thread), the front end its own name
+  (`text-ui:`), the devices theirs (`tern-input:`, `display:`, `media:`, `player:`).
 
 ## Cargo for development
 
