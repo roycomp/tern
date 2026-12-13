@@ -1038,3 +1038,29 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Commits:** "tern-shell: steady the frame-exact subtitle tests", "tern-shell: empty
   the queues before a seek asks the demuxer", "docs: the seek race".
 
+## 2026-12-13 — Image `096666d` on the Pi: the seek fix and the restructure so far
+
+- **Built by Claude** (`make image`, exit 0) from `ed80b77542`, the tree clean: the seek
+  fix and ADR-0011's steps 1 to 6.
+- **image-inspector:** 15 of 15. Against `9fe68ca` only `tern-shell` and the version
+  files were meant to differ, and so it is: the kernel and `config.txt` are byte
+  identical, the file list is the same (8,081 entries), the binary has the same twelve
+  libraries and the same size (1,840,472 B, stripped), the system file is 110,915,584 B
+  (+20,480). Two differences from the build, not from Tern's changes: `etc/passwd` and
+  `etc/group` hold the same lines in another order, and
+  `usr/lib/systemd/system-generators` is mode 775, was 755. The MDBList key is nowhere
+  in it; it is a personal image (the share and the audio language are preset).
+- **Installed** by `tools/tern/pi.sh update`, the box idle beforehand (both PCMs closed,
+  nothing played since its last boot).
+- **pi-inspector, read-only:** up on `096666d`, `running`, no failed unit, `tern-shell`
+  with no restart and nothing at warning level. Differences from the last boot, both
+  intended: the places line names the roots by kind, and the lister thread's new name
+  (not seen: it starts with the first listing). The same: decoders, mapped libraries,
+  the settings line, the settings file (same keys, not rewritten at boot), the read-only
+  mounts. 44 MB resident at idle, 3.8 GB available, 32 °C. The TV was in standby, so
+  nothing has played.
+- **Still untried on the box:** the settings screen, decoded audio, software video,
+  subtitles, and now the seek fix (after a seek, a chapter step and an audio-track
+  switch: no silence, no broken picture).
+- **Logs:** `docs/logs/2026-12-13-image-096666d.md`, `docs/logs/2026-12-13-pi-096666d.md`,
+  `docs/logs/2026-12-13-make-image-096666d.log`.
