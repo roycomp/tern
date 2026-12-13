@@ -293,13 +293,25 @@ impl App {
                 | PlaybackRequest::Chapter { .. }
                 | PlaybackRequest::Stop { .. }
                 | PlaybackRequest::CycleSubtitles { .. }
-                | PlaybackRequest::CycleAudio { .. } => {}
+                | PlaybackRequest::CycleAudio { .. }
+                | PlaybackRequest::SelectAudio { .. }
+                | PlaybackRequest::SelectSubtitles { .. }
+                | PlaybackRequest::SetSubtitles { .. }
+                | PlaybackRequest::Progress { .. } => {}
             },
             // the open was taken; the seek is on its way; a fallback shows in the status (the
             // audio row's note)
             PlaybackEvent::Opening { .. }
             | PlaybackEvent::Seeking { .. }
             | PlaybackEvent::Fallback { .. } => {}
+            // placeholder until the overlay is built from these (ADR-0011's step 9): it shows
+            // the player's status
+            PlaybackEvent::Media { .. }
+            | PlaybackEvent::Decoding { .. }
+            | PlaybackEvent::Output { .. }
+            | PlaybackEvent::Audio { .. }
+            | PlaybackEvent::Subtitles { .. }
+            | PlaybackEvent::Progress { .. } => {}
         }
     }
 

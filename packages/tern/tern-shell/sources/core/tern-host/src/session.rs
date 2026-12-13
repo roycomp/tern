@@ -125,7 +125,11 @@ impl Sessions {
             | PlaybackRequest::Chapter { .. }
             | PlaybackRequest::Stop { .. }
             | PlaybackRequest::CycleSubtitles { .. }
-            | PlaybackRequest::CycleAudio { .. } => {
+            | PlaybackRequest::CycleAudio { .. }
+            | PlaybackRequest::SelectAudio { .. }
+            | PlaybackRequest::SelectSubtitles { .. }
+            | PlaybackRequest::SetSubtitles { .. }
+            | PlaybackRequest::Progress { .. } => {
                 if current == Some(session) {
                     Ok(())
                 } else {

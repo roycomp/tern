@@ -26,11 +26,19 @@
 //!   [`PlaybackEvent::Paused`] (each, also when the file was so already), `SeekBy` and
 //!   `Chapter` [`PlaybackEvent::Seeking`] then [`PlaybackEvent::Seeked`] (at once for a
 //!   chapter step that stays where it is), `Stop` the session's end ([`End::Stopped`]) once
-//!   the player has taken it, usually at once. `CycleSubtitles` and `CycleAudio` have no event
-//!   of their own yet: what they chose shows in the player's status. A request the core can't
+//!   the player has taken it, usually at once. The track requests (`CycleAudio`,
+//!   `SelectAudio`; `CycleSubtitles`, `SelectSubtitles`, `SetSubtitles`) are answered with
+//!   the state they leave, [`PlaybackEvent::Audio`] or [`PlaybackEvent::Subtitles`], once the
+//!   player has carried them out (also when nothing changed: a cycle with nothing else to
+//!   play), or refused ([`Refusal::NoSuchTrack`], [`Refusal::NotPlayable`]). `Progress` is
+//!   answered at once with [`PlaybackEvent::Progress`]. A request the core can't
 //!   carry out is answered [`PlaybackEvent::Refused`] with why, never with silence; a `Stop`
 //!   is never refused for a busy player (the core keeps it until the player has room). A
 //!   request carried out on a file that ends before it takes effect is answered by that end.
+//! - **The file's facts:** what the file is ([`PlaybackEvent::Media`]), how it is decoded,
+//!   the display set for it, which tracks play: told on change, in the session's events, from
+//!   when the core knows them (after `Opening`, before `Started`); the position and counters
+//!   asked for ([`status`]'s comment says which is which, and why).
 //! - **The end:** each session that was opened ends exactly once, with
 //!   [`PlaybackEvent::Ended`] and its cause, on every path: the player gone ends it
 //!   [`End::Failed`] with [`FailureKind::NoPlayer`], and the core's own end (the program
@@ -46,6 +54,11 @@
 use std::path::PathBuf;
 
 pub mod fake;
+pub mod status;
+pub mod tracks;
+
+use status::{Decoding, Media, Output, Progress};
+use tracks::{AudioState, SubtitleMode, SubtitleState, TrackId};
 
 /// A playback session's id, minted by the UI (a new one at each [`PlaybackRequest::Open`]);
 /// every later request and every event about the file name it.
@@ -93,12 +106,39 @@ pub enum PlaybackRequest {
     Stop {
         session: SessionId,
     },
-    /// The next subtitle choice: off, forced only, then each subtitle track.
+    /// The next subtitle choice: off, forced only, then each subtitle track that can be
+    /// shown, then off. Answered [`PlaybackEvent::Subtitles`].
     CycleSubtitles {
         session: SessionId,
     },
-    /// The next audio track that can play.
+    /// The next audio track that can play (file order, round to the first). Answered
+    /// [`PlaybackEvent::Audio`].
     CycleAudio {
+        session: SessionId,
+    },
+    /// Play this audio track (for this file only). Answered [`PlaybackEvent::Audio`], or
+    /// refused: [`Refusal::NoSuchTrack`] (not one of the file's audio tracks),
+    /// [`Refusal::NotPlayable`] (its [`tracks::Playable::No`]).
+    SelectAudio {
+        session: SessionId,
+        track: TrackId,
+    },
+    /// Show this subtitle track, all of it (for this file only). Answered
+    /// [`PlaybackEvent::Subtitles`], or refused: [`Refusal::NoSuchTrack`],
+    /// [`Refusal::NotPlayable`] (the core can't show it).
+    SelectSubtitles {
+        session: SessionId,
+        track: TrackId,
+    },
+    /// Subtitles by a mode, chosen as when a file opens (for this file only): off, forced only
+    /// in the audio's language, or the best track. Answered [`PlaybackEvent::Subtitles`].
+    SetSubtitles {
+        session: SessionId,
+        mode: SubtitleMode,
+    },
+    /// The position, counters and A/V offset now. Answered at once, [`PlaybackEvent::Progress`]
+    /// (while the file opens: the state `Opening`, nothing counted yet).
+    Progress {
         session: SessionId,
     },
 }
@@ -114,13 +154,17 @@ impl PlaybackRequest {
             | PlaybackRequest::Chapter { session, .. }
             | PlaybackRequest::Stop { session }
             | PlaybackRequest::CycleSubtitles { session }
-            | PlaybackRequest::CycleAudio { session } => session,
+            | PlaybackRequest::CycleAudio { session }
+            | PlaybackRequest::SelectAudio { session, .. }
+            | PlaybackRequest::SelectSubtitles { session, .. }
+            | PlaybackRequest::SetSubtitles { session, .. }
+            | PlaybackRequest::Progress { session } => session,
         }
     }
 }
 
-/// What a session did, as the core tells it. Owned data, no words: the file's state, position
-/// and streams are the player's status (not in the API yet: ADR-0011's step 9).
+/// What a session did, and what its file is and how it plays, as the core tells it. Owned
+/// data, no words ([`status`]'s comment: which facts are told on change, which asked for).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PlaybackEvent {
     /// The session is current and its file is being opened (the answer to its `Open`).
@@ -143,6 +187,39 @@ pub enum PlaybackEvent {
         fallback: Fallback,
         errno: Option<i32>,
     },
+    /// What the file is: its length, video stream, chapters and tracks. Once, after
+    /// `Opening`, before `Started`.
+    Media {
+        session: SessionId,
+        media: Box<Media>,
+    },
+    /// How the video is decoded: when the decoder is made, and at each change.
+    Decoding {
+        session: SessionId,
+        decoding: Decoding,
+    },
+    /// The display as set for the file: once its mode is set, and at each change.
+    Output {
+        session: SessionId,
+        output: Box<Output>,
+    },
+    /// Which audio track plays and how: when the file opens, at each change (the output
+    /// failing included), and as the answer to each audio request.
+    Audio {
+        session: SessionId,
+        audio: AudioState,
+    },
+    /// What subtitles show: when the file opens, at each change (a track that can't be shown
+    /// included), and as the answer to each subtitle request.
+    Subtitles {
+        session: SessionId,
+        subtitles: SubtitleState,
+    },
+    /// The answer to [`PlaybackRequest::Progress`].
+    Progress {
+        session: SessionId,
+        progress: Progress,
+    },
     /// The session is over, for `end`; after this nothing names it but the refusal of a
     /// request that does.
     Ended { session: SessionId, end: End },
@@ -164,6 +241,12 @@ impl PlaybackEvent {
             | PlaybackEvent::Seeking { session }
             | PlaybackEvent::Seeked { session }
             | PlaybackEvent::Fallback { session, .. }
+            | PlaybackEvent::Media { session, .. }
+            | PlaybackEvent::Decoding { session, .. }
+            | PlaybackEvent::Output { session, .. }
+            | PlaybackEvent::Audio { session, .. }
+            | PlaybackEvent::Subtitles { session, .. }
+            | PlaybackEvent::Progress { session, .. }
             | PlaybackEvent::Ended { session, .. } => *session,
             PlaybackEvent::Refused { request, .. } => request.session(),
         }
@@ -266,6 +349,11 @@ pub enum Refusal {
     /// The player has stopped and takes no request (the current session, if any, has ended
     /// [`End::Failed`] with [`FailureKind::NoPlayer`]), or the program is quitting.
     NoPlayer,
+    /// A track request names no track of the file of that kind.
+    NoSuchTrack,
+    /// A track request names a track that can't play here (its [`tracks::Playable`], or a
+    /// subtitle track the core can't show).
+    NotPlayable,
 }
 
 #[cfg(test)]
@@ -293,6 +381,19 @@ mod tests {
             PlaybackRequest::Stop { session: s },
             PlaybackRequest::CycleSubtitles { session: s },
             PlaybackRequest::CycleAudio { session: s },
+            PlaybackRequest::SelectAudio {
+                session: s,
+                track: TrackId(2),
+            },
+            PlaybackRequest::SelectSubtitles {
+                session: s,
+                track: TrackId(5),
+            },
+            PlaybackRequest::SetSubtitles {
+                session: s,
+                mode: SubtitleMode::On,
+            },
+            PlaybackRequest::Progress { session: s },
         ];
         assert!(requests.iter().all(|r| r.session() == s));
         let failure = Failure {
@@ -310,6 +411,42 @@ mod tests {
                 session: s,
                 fallback: Fallback::Silent,
                 errno: Some(16),
+            },
+            PlaybackEvent::Media {
+                session: s,
+                media: Box::new(fake::sample_media("Film 2160p.mkv")),
+            },
+            PlaybackEvent::Decoding {
+                session: s,
+                decoding: status::Decoding::Hardware,
+            },
+            PlaybackEvent::Output {
+                session: s,
+                output: Box::new(fake::sample_output("Film 2160p.mkv")),
+            },
+            PlaybackEvent::Audio {
+                session: s,
+                audio: fake::sample_audio("Film 2160p.mkv"),
+            },
+            PlaybackEvent::Subtitles {
+                session: s,
+                subtitles: tracks::SubtitleState {
+                    selection: tracks::SubtitleSelection::Off,
+                    failed: None,
+                    chosen_by: tracks::ChosenBy::Core,
+                },
+            },
+            PlaybackEvent::Progress {
+                session: s,
+                progress: status::Progress {
+                    state: status::PlayState::Paused,
+                    position: std::time::Duration::from_secs(61),
+                    at: status::Monotonic::from_nanos(9_000_000_000),
+                    advancing: false,
+                    chapter: None,
+                    counters: status::Counters::default(),
+                    av_offset_micros: -800,
+                },
             },
             PlaybackEvent::Ended {
                 session: s,

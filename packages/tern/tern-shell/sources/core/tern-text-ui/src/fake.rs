@@ -223,7 +223,13 @@ impl FakePlayer {
             }
             PlaybackRequest::CycleSubtitles { .. } => self.cycle_subtitles(),
             PlaybackRequest::CycleAudio { .. } => self.cycle_audio(),
-            PlaybackRequest::Open { .. } => {}
+            // placeholder: this fake has no tracks to choose and no progress to tell (the fake
+            // core answers them)
+            PlaybackRequest::SelectAudio { .. }
+            | PlaybackRequest::SelectSubtitles { .. }
+            | PlaybackRequest::SetSubtitles { .. }
+            | PlaybackRequest::Progress { .. }
+            | PlaybackRequest::Open { .. } => {}
         }
     }
 
@@ -246,6 +252,12 @@ impl FakePlayer {
                     | E::Seeking { .. }
                     | E::Seeked { .. }
                     | E::Fallback { .. }
+                    | E::Media { .. }
+                    | E::Decoding { .. }
+                    | E::Output { .. }
+                    | E::Audio { .. }
+                    | E::Subtitles { .. }
+                    | E::Progress { .. }
                     | E::Refused { .. },
                 )
                 | CoreEvent::Input(_)

@@ -138,6 +138,18 @@ mod tests {
         plain::<display::UiModeOutcome>();
         plain::<playback::SessionId>();
         plain::<playback::PlaybackEvent>();
+        plain::<playback::status::Media>();
+        plain::<playback::status::VideoColour>();
+        plain::<playback::status::Output>();
+        plain::<playback::status::Decoding>();
+        plain::<playback::status::Progress>();
+        plain::<playback::status::Monotonic>();
+        plain::<playback::status::Rational>();
+        plain::<playback::tracks::AudioTrack>();
+        plain::<playback::tracks::SubtitleTrack>();
+        plain::<playback::tracks::AudioState>();
+        plain::<playback::tracks::SubtitleState>();
+        plain::<playback::tracks::SubtitleFailure>();
         let session = playback::SessionId(1);
         let r: Request = PlaybackRequest::Play { session }.into();
         assert_eq!(r, Request::Playback(PlaybackRequest::Play { session }));

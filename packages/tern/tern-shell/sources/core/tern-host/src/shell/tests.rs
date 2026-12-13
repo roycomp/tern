@@ -1417,6 +1417,28 @@ impl Rig {
     }
 }
 
+/// Whether the core tells `e` yet: the file's facts and the track states (ADR-0011's step 9)
+/// come from the player once it reports them typed (placeholder).
+fn told_yet(e: &PlaybackEvent) -> bool {
+    match e {
+        PlaybackEvent::Media { .. }
+        | PlaybackEvent::Decoding { .. }
+        | PlaybackEvent::Output { .. }
+        | PlaybackEvent::Audio { .. }
+        | PlaybackEvent::Subtitles { .. }
+        | PlaybackEvent::Progress { .. } => false,
+        PlaybackEvent::Opening { .. }
+        | PlaybackEvent::Started { .. }
+        | PlaybackEvent::Paused { .. }
+        | PlaybackEvent::Resumed { .. }
+        | PlaybackEvent::Seeking { .. }
+        | PlaybackEvent::Seeked { .. }
+        | PlaybackEvent::Fallback { .. }
+        | PlaybackEvent::Ended { .. }
+        | PlaybackEvent::Refused { .. } => true,
+    }
+}
+
 /// The fake core's sessions (tern-api's, for the UIs' tests) answer as the core does, with
 /// the real player on its fake backend: the same requests, and the same moves of the
 /// player, give the same events in the same order.
@@ -1432,9 +1454,9 @@ fn the_fake_core_s_sessions_are_the_core_s() {
                     requests: Vec<PlaybackRequest>,
                     player: &dyn Fn(&mut FakeSessions) -> Vec<PlaybackEvent>| {
         for q in &requests {
-            want.extend(fake.request(q));
+            want.extend(fake.request(q).into_iter().filter(told_yet));
         }
-        want.extend(player(fake));
+        want.extend(player(fake).into_iter().filter(told_yet));
         r.ask_and_hear(&requests, &want);
     };
     let none = |_: &mut FakeSessions| Vec::new();

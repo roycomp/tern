@@ -56,6 +56,9 @@ pub fn playback_refusal(r: Refusal) -> &'static str {
         Refusal::NoPlayer => "no player",
         Refusal::InUse => "it is open already",
         Refusal::NotCurrent => "it was asked for too late",
+        // track refusals: an open is never refused so
+        Refusal::NoSuchTrack => "no such track",
+        Refusal::NotPlayable => "it can't play here",
     }
 }
 

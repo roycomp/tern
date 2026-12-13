@@ -342,7 +342,11 @@ fn overrides_the_tv(r: &PlaybackRequest) -> bool {
         | PlaybackRequest::SeekBy { .. }
         | PlaybackRequest::Chapter { .. }
         | PlaybackRequest::CycleSubtitles { .. }
-        | PlaybackRequest::CycleAudio { .. } => false,
+        | PlaybackRequest::CycleAudio { .. }
+        | PlaybackRequest::SelectAudio { .. }
+        | PlaybackRequest::SelectSubtitles { .. }
+        | PlaybackRequest::SetSubtitles { .. }
+        | PlaybackRequest::Progress { .. } => false,
     }
 }
 
@@ -364,6 +368,10 @@ fn playback_text(r: &PlaybackRequest) -> String {
         PlaybackRequest::Stop { .. } => "stop".into(),
         PlaybackRequest::CycleSubtitles { .. } => "next subtitles".into(),
         PlaybackRequest::CycleAudio { .. } => "next audio track".into(),
+        PlaybackRequest::SelectAudio { track, .. } => format!("audio track #{}", track.0),
+        PlaybackRequest::SelectSubtitles { track, .. } => format!("subtitles #{}", track.0),
+        PlaybackRequest::SetSubtitles { mode, .. } => format!("subtitles {mode:?}"),
+        PlaybackRequest::Progress { .. } => "progress".into(),
     }
 }
 
@@ -984,6 +992,11 @@ impl<S: EventSource> Shell<S> {
             PlaybackRequest::Stop { .. } => {}
             PlaybackRequest::CycleSubtitles { .. } => player.cycle_subtitles(),
             PlaybackRequest::CycleAudio { .. } => player.cycle_audio(),
+            // placeholder until the player takes them (ADR-0011's step 9)
+            PlaybackRequest::SelectAudio { .. }
+            | PlaybackRequest::SelectSubtitles { .. }
+            | PlaybackRequest::SetSubtitles { .. }
+            | PlaybackRequest::Progress { .. } => {}
         }
         let stand_in = player.stand_in();
         let dropped = player.dropped();
@@ -1040,7 +1053,11 @@ impl<S: EventSource> Shell<S> {
                 | PlaybackRequest::SeekBy { .. }
                 | PlaybackRequest::Chapter { .. }
                 | PlaybackRequest::CycleSubtitles { .. }
-                | PlaybackRequest::CycleAudio { .. } => Vec::new(),
+                | PlaybackRequest::CycleAudio { .. }
+                | PlaybackRequest::SelectAudio { .. }
+                | PlaybackRequest::SelectSubtitles { .. }
+                | PlaybackRequest::SetSubtitles { .. }
+                | PlaybackRequest::Progress { .. } => Vec::new(),
             },
         };
         for e in events {

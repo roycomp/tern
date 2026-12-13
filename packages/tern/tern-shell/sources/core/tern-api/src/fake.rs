@@ -14,10 +14,11 @@
 //! byte; at most [`MAX_ENTRIES`](crate::browse::MAX_ENTRIES), cut and said so beyond). Unlike
 //! the core it lists any number of folders at once (no `Busy`).
 //! Playback requests are answered by the core's session rules ([`FakeSessions`]): at once
-//! where the core answers at once, and as the test says the player went (the file opened,
-//! ended, failed: [`FakeCore::started`] and the rest). The player's status isn't in the API
-//! until step 9, and until then a UI's tests take it from a fake player of their own (the
-//! text UI's `fake::FakePlayer`), which moves in here with it.
+//! where the core answers at once, and as the player goes, which plays a file made up from its
+//! name: as the test moves its clock ([`FakeCore::advance`]) or says what it did (the file
+//! opened, ended, failed: [`FakeCore::started`] and the rest). What the file is and how it
+//! plays come as the core tells them (`crate::playback::status`), its tracks can be chosen,
+//! and its progress is answered when asked.
 //! Settings requests are answered at once ([`FakeCore::take_ready`]) by the core's rules
 //! ([`FakeSettings`]): the box's settings, nothing detected until a test connects a TV
 //! ([`FakeCore::connect`]).
@@ -35,6 +36,8 @@ use crate::browse::{
 };
 use crate::display::UiModeOutcome;
 pub use crate::playback::fake::FakeSessions;
+pub use crate::playback::fake::{DEFAULT_DURATION, OPEN_TIME};
+use crate::playback::status::{Counters, Monotonic, Progress};
 use crate::playback::{Failure, Fallback, PlaybackEvent, SessionId};
 use crate::settings::Snapshot;
 pub use crate::settings::fake::{FakeSettings, FakeTv};
@@ -158,8 +161,40 @@ impl FakeCore {
         self.sessions.current()
     }
 
-    /// The player has opened the current file: the events the core sends (it plays, then
-    /// what was asked meanwhile).
+    /// The player's clock moves on by `dt` ([`FakeSessions::advance`]): the events the core
+    /// sends for what the player did meanwhile (the file opened or failed; it ended).
+    pub fn advance(&mut self, dt: Duration) -> Vec<CoreEvent> {
+        playback(self.sessions.advance(dt))
+    }
+
+    /// The current file's progress, as a `Progress` request is answered.
+    pub fn progress(&self) -> Option<Progress> {
+        self.sessions.progress()
+    }
+
+    /// The player's clock, as [`Progress::at`] reads it ([`FakeSessions::clock`]).
+    pub fn clock(&self) -> Monotonic {
+        self.sessions.clock()
+    }
+
+    /// Sets the player's clock to `now`, as a test's own clock reads, without moving the
+    /// player ([`FakeSessions::set_clock`]).
+    pub fn set_clock(&mut self, now: Monotonic) {
+        self.sessions.set_clock(now);
+    }
+
+    /// Sets the current file's counters, as a test wants them shown.
+    pub fn set_counters(&mut self, set: impl FnOnce(&mut Counters)) {
+        self.sessions.set_counters(set);
+    }
+
+    /// Sets the current file's A/V offset.
+    pub fn set_av_offset(&mut self, micros: i64) {
+        self.sessions.set_av_offset(micros);
+    }
+
+    /// The player has opened the current file: the events the core sends (what the file is
+    /// and how it plays, it plays, then what was asked meanwhile).
     pub fn started(&mut self) -> Vec<CoreEvent> {
         playback(self.sessions.started())
     }
@@ -572,8 +607,11 @@ mod tests {
             [CoreEvent::Playback(PlaybackEvent::Opening { session })]
         );
         assert_eq!(core.session(), Some(session));
+        let started = core.started();
+        // what the file is and how it plays, then the session's moves
+        assert_eq!(started.len(), 7);
         assert_eq!(
-            core.started(),
+            started[5..],
             [
                 CoreEvent::Playback(PlaybackEvent::Started { session }),
                 CoreEvent::Playback(PlaybackEvent::Resumed { session })
