@@ -20,8 +20,10 @@ A Cargo workspace in `packages/tern/tern-shell/` (exact path and build route:
 `tern-core` modules: `mode` (choosing a display mode for a frame rate and picture size),
 `hdr` (metadata blobs), `sync` (frame scheduling against a clock trait), `iec61937` (framing
 checks, ELD parsing), `audio` (the audio stream's choice), `pcm` (decoded audio's layout),
-`subtitle` (the subtitle choice, cues, pictures, placement, HDR colours, the text seam),
-`language` (ISO 639 codes),
+`subtitle` (the subtitle choice, cues, pictures, placement, HDR colours; `subtitle::text`:
+text events, the layout, Tern's style, the blend of libass's images, the render schedule),
+`subfile` (subtitle files beside the media: names, caps, character sets), `language` (ISO
+639 codes),
 `chapters` (chapter steps), `tag` (a file's text, bounded and cleaned), `status` (below) are
 `media-dev`'s; `key` and `event` (below), `prefs` and `store` ("Settings" below) are
 `shell-dev`'s; `readonly` (the only way to open media or list a media folder: "Read-only
@@ -42,8 +44,9 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   next chapter's start; the current one's, or the previous one's in the first 5 s of a
   chapter; ±60 s in a file with fewer than two chapters), `stop`, `status()`. No call blocks
   the caller.
-  `cycle_subtitles` (off, forced only, each subtitle stream) and `cycle_audio` (not done
-  yet: logged) answer the subtitle and audio keys.
+  `cycle_subtitles` (off, forced only, each subtitle stream) and `cycle_audio` (the next
+  playable audio stream) answer the subtitle and audio keys; a switch holds for that file
+  only.
   Events (`Started`, `Ended`, `Failed(reason)`, `ModeChanged`) come over the `mpsc` channel
   given at start (not a pollable fd: the normal mode forwards them into its wake-up pipe on
   a small thread). The `Display` is shared (`Arc`): the player drives the commits while a
@@ -221,11 +224,23 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
     none), else a PGS or VobSub stream in that language with only its pictures marked forced
     (`AV_SUBTITLE_FLAG_FORCED`; filtered by Tern, not by the decoders' `forced_subs_only`);
     on takes the earliest wanted language that has a stream, else the audio's: not forced
-    tracks, not SDH, pictures before text while no text renderer exists, the default flag,
-    the lowest index. The subtitle key steps off → forced only → each decodable stream → off
-    (`subtitle::cycle`); a new track shows from the demuxer's read position on (up to its 96
-    packets, about 4 s, after the frame on screen: cues read ahead of the switch aren't
-    decoded), no seek.
+    tracks, not SDH, text before pictures (pictures first where no text renderer exists),
+    a file beside the media before the file's own streams (put there to be used), the
+    default flag, the lowest index. Files beside the media are listed after the file's
+    streams. The subtitle key steps
+    off → forced only → each decodable stream → off (`subtitle::cycle`). A new track of the
+    file, or a `.sup` beside it, is read again from the picture on screen: the player seeks
+    to where it is (as any seek: the demuxer from the keyframe before, the HEVC decoder
+    reopened, the frames before the target decoded and not shown; on the Pi expect a seek's
+    pause, under a second), so it shows at once; off and a text file beside the media need
+    no seek. The overlay names the track first, with " (can't be shown)" added when its
+    decoder or the file fails.
+  - Audio switching: the audio key (`A`, `KEY_LANGUAGE`, green) steps through the file's
+    audio streams that play (passthrough or decoded, as `audio::choose_audio` would take
+    each), in file order. The audio thread is stopped and joined, its device closed and
+    opened again for the new stream's format (passthrough and PCM differ), and the player
+    seeks to the picture on screen so the new track sounds at once. Forced-only subtitles
+    then follow the new audio's language, unless the user chose a track.
   - Decoding (`subs::Stage`, on the demux thread): FFmpeg's decoder with `pkt_timebase` the
     stream's (`ff::SubDecoder`, `avcodec_decode_subtitle2`): shown from `pts + start` to
     `pts + end`; PGS's end (`UINT32_MAX`) or none known lasts until the next event, an event
@@ -244,9 +259,15 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
     start; one with the same start replaces; a picture past the budget isn't made, its cue
     clears, logged once: the buffers are CMA, which the video decoder's frames share). A
     picture event ends the pictures before it (PGS, DVB and VobSub events are the screen's
-    whole subtitles); text events overlap, each to its own end. A seek or a change of track
-    empties the list (cues before the target are not read again: the next one shows); a
-    change of track is taken while the demux thread waits for queue room too (paused).
+    whole subtitles; one decoded late, before a picture already held, ends where that one
+    starts); text events overlap, each to its own end. A seek or a change of track empties
+    the list and starts a new epoch (a picture made for the old one is refused); a change
+    of track is taken while the demux thread waits for queue room too (paused). After a
+    seek in a file's own stream, the events read from the keyframe on that span the target
+    show at once; one that started before the keyframe is lost (FFmpeg reads no
+    subtitles back; the next one shows). A file beside the media is in memory whole, so a
+    seek shows the cue at the target. Pictures the presenter passes are freed on the demux
+    thread (`Cues::release`), not in the presenter's commit path.
   - Showing: the presenter, before each frame's commit, looks the list up at the frame's pts
     (`Cues::for_frame`: the latest-starting cue whose span holds it) and, when the cue
     differs, hands the picture (or none) to `Display::show_subtitle`, which goes out in that
@@ -274,14 +295,63 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
     carried into BT.2020; a 3840×2160 PGS canvas over PQ video is taken as PQ (FFmpeg's
     BT.709 YCbCr matrix undone, BT.2020's applied), capped at 203 cd/m², and on SDR output
     brought down to sRGB. SDR palettes on SDR output pass unchanged.
-  - The text seam (`subtitle::TextRenderer`): events (`TextEvent`: start, end, the ASS
-    Dialogue fields after the timing) and the stream's ASS header in; premultiplied sRGB
-    boxes in screen pixels out (`Canvas::Screen`), merged into one picture and mapped for
-    HDR output by the player. Until the renderer exists, `subs::NoTextRenderer` draws
-    nothing and logs once "text subtitles need the renderer", and the forced-only choice
-    takes a picture track's forced pictures before a forced text track.
-  - Not yet: external subtitle files (`.srt`, `.ass`, `.sup`, `.idx/.sub`), character sets,
-    the text renderer, EIA-608 captions (decoded as text: they wait for the renderer).
+  - Text (`subtitle::TextRenderer`, libass behind it: `tern-media` `ass`, csrc/assshim.c):
+    FFmpeg's text decoders (SubRip, ASS/SSA, WebVTT, mov_text, MicroDVD, SubViewer, the
+    others in the image, EIA-608 captions) give ASS events (`TextEvent`: start, end, the
+    Dialogue fields after the timing; 16 KiB each at most), which the demux thread sends to
+    the `text` thread (`text::TextFeed`: a queue of 256; a message that finds it full waits
+    20 ms, then is held behind it in order, so the demux thread never waits long and no
+    control message (track, seek, off) or file's events are lost; held ones that a later
+    one makes moot go; a stream's events past 64 held messages are dropped and counted).
+    One libass library and renderer per player, lent
+    to each file; a track per stream, made from the stream's header for ASS/SSA (their own
+    styles, and the file's fonts: Matroska attachments that are fonts by type and magic, 64
+    and 48 MB at most, from memory) and from Tern's header for the rest
+    (`subtitle::plain_header`: Liberation Sans at 1/19 of the picture's height, white with a
+    dark outline and shadow, bottom-centred, margins a tenth of the width; `PlayResY`
+    1080). The default font is given by path
+    (/usr/share/fonts/liberation/LiberationSans-Regular.ttf) for every family, with no font
+    provider (no fontconfig scan). Liberation Sans covers Latin, Greek, Cyrillic and Hebrew
+    (checked in its cmap); a script it lacks (Arabic, CJK, Thai, Indic) shows nothing for
+    those glyphs. libass's messages reach the journal, 20 a track at most.
+    libass's frame is the screen (the mode), its margins the bars around the picture, its
+    storage size the video's pixels, its pixel aspect the picture's on screen against its
+    pixels': text is laid out for the picture and drawn at the output's resolution; plain
+    text may sit in the bars (`use_margins`), ASS keeps to the picture. ReadOrder checking
+    is off (Tern forgets events at a seek itself).
+  - Rendering (`text` thread, `subtitle::TextSchedule`): at each event's start and end, and
+    every frame (the output's frame time) while a moving event (`\move`, `\fad`, `\t`,
+    karaoke, a Banner or Scroll effect) shows; up to a second ahead of the picture, never
+    past what the demuxer has read. Behind the picture, it skips to the picture plus its
+    own average render time (counted, logged with the render times when the file ends:
+    "text subtitles: N renders …"). A picture is made only when libass says the result
+    changed: its images are blended (`subtitle::blend_ass`, each colour mapped for the
+    output once, a 256-entry table per image) into one premultiplied ARGB box (3840×2160 at
+    most), put in a buffer of its own and into the cue list like a bitmap subtitle (the
+    same budget; the thread waits while the list holds half of it).
+  - Files beside the media (`tern_core::subfile`): the media's folder is listed
+    (`readonly::read_dir`, `readonly::metadata` for sizes) when a file opens; names that
+    start with the media's name and a dot (any case), ending `.srt`, `.ass`, `.ssa`,
+    `.vtt` or `.sup`; the parts between give the language (a code or an English name),
+    `forced`/`foreign`, `sdh`/`cc`/`hi`, `default`, else a title. The name is compared with
+    the media's letter by letter without case (never by byte length: `İ` and the Kelvin
+    sign change length in lower case). 32 at most; text files 4 MB, `.sup` 256 MB (larger
+    ones are logged and left out: a seek reads a `.sup` from where it was read last up to
+    the target, FFmpeg's `sup` demuxer having only a generic index, and that must stay
+    within the player's 10 s for a seek). No `Subs` folder (the recipe doesn't ask for
+    one). Not `.idx/.sub`:
+    FFmpeg's `vobsub` demuxer opens the `.sub` by path itself (`mpeg.c`), past Tern's
+    opener. Opened when chosen: a text file is read whole (`MediaFile`), its bytes decoded
+    to UTF-8 in Rust (`subfile::decode_text`: a UTF-8, UTF-16 or UTF-32 BOM, valid UTF-8,
+    else the language's Windows code page, 1250 to 1257, else 1252; never fails), demuxed
+    from memory by the demuxer its extension names (`ff::Input::open_memory`: no probe;
+    `io_open` refused) and decoded by FFmpeg's decoder at once, 20 000 events at most,
+    sent to the text thread as one message; a `.sup` is demuxed beside the file (its own
+    `MediaFile`), read along up to a second past the video.
+  - Forced only with text: a whole track flagged forced (text has no per-event flag).
+  - Not yet: `.idx/.sub` beside the media; a setting for the subtitles' size, position or
+    character set (the settings' subtitle rows stay inactive); fonts for scripts Liberation
+    Sans lacks (Arabic, CJK, Thai, Indic); a `.sup` seek in bounded steps.
 - `tern-display`: `device` (the `Device` trait, topology and frame types), `display` (the
   `Display`: one commit path for the three planes, modesets, the decoder buffers' framebuffers
   (`ImportedFrames`, one per dma-buf, keyed by inode), the UI surface; every request with an
@@ -327,7 +397,7 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   (`mode_list`). The UI mode with a TV's preferred 2160p60 stays that mode
   (docs/considerations.md).
 - `tern-media`: `backend` (traits: `Demuxer`, `VideoDecoder`, `AudioSink`,
-  `SubtitleDecoder`, `Backend`), `subs` (subtitles: above),
+  `SubtitleDecoder`, `Backend`), `subs` (subtitles: above), `text` (the text thread),
   `player` (the threads below), `choose` (the HDR decision), `soft` (software video's
   logic: pixel format to plane format, the copy, colour, field rate, the catch-up governor,
   decode times), `fflog` (FFmpeg's log lines
@@ -342,7 +412,7 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   palette path, clears, text events), and optionally an audio stream with gaps or late
   packets, passed through or decoded (a channel map to read back, an ELD), played by a sink
   into a virtual PCM that runs dry like ALSA's), `hw` (the Pi's
-  backend); binding modules `ff` (FFmpeg) and `alsa` (alsa-lib), Pi only.
+  backend); binding modules `ff` (FFmpeg), `alsa` (alsa-lib) and `ass` (libass), Pi only.
 - FFmpeg's log goes through the shim's callback (`tern_ff_log_to`, the level checked there
   as FFmpeg's default does) to `fflog`, then to stderr as `ffmpeg: ...`. The `spdif` muxer
   gets each packet with a counter for pts and dts (`tern_ff_packet_for_muxer`): it packs
@@ -472,6 +542,7 @@ takes over in SDR.
 | `decode` | HEVC to DRM PRIME frames, or software decoding into scanout buffers (with bwdif, and dropping late frames); reopens the HEVC decoder (or flushes) on a seek, flushes a software one | packets; room in the frame queue (`TERN_FRAME_QUEUE`); a free scanout buffer (2 s) |
 | `audio` | `spdif` muxer (or the decoder and libswresample) to ALSA, the clock from `snd_pcm_status` | the PCM (`snd_pcm_wait`, at most a period) |
 | `present` | one non-blocking commit per refresh, the frame the clock asks for, with the subtitle picture for its pts | DRM flip and vblank events |
+| `text` | text subtitles: libass renders ahead of the picture, the images blended into a buffer, into the cue list | its message queue (10 ms steps); room in the cue list's budget |
 
 Every queue item carries a generation; a seek starts a new one and each thread drops older
 items. While a seek primes, the audio thread drops the packets before the target, so the
@@ -652,8 +723,13 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
   `avformat_open_input` opens no file (the path is passed only as the name to probe by);
   the protocol whitelist is `fd`, and the context's `io_open` refuses every other open a
   demuxer asks for (HLS/DASH segments, MOV external references, image sequences, a crafted
-  playlist's URLs): csrc/ffshim.c, `tern_ff_open_input_fd`. The `spdif` muxer writes to
+  playlist's URLs): csrc/ffshim.c, `tern_ff_open_input_fd`. A subtitle file beside the
+  media is read whole through `MediaFile` and demuxed from memory
+  (`tern_ff_open_input_mem`, `io_open` refused the same way). The `spdif` muxer writes to
   memory through a write callback and refuses `io_open` too.
+- Subtitle files beside the media are found by listing the media's folder
+  (`readonly::read_dir`) and opened with `MediaFile`; nothing is written or cached next to
+  the media.
 - Network shares: `/storage/network` is a local folder holding one automount point per share
   (`/storage/network/<name>`, also with one share), each mounted read-only by itself on
   first access (os-dev's units). Its listing (the "Network share" place) reads only the

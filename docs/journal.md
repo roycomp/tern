@@ -797,3 +797,35 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   second step renames every path.
 - **Logs:** `docs/logs/2026-12-13-core-ui-split-survey.md`.
 - **Commits:** "docs: ADR-0011, a core and a UI apart".
+
+## 2026-12-13 — Playback gaps, step C2: text subtitles, files beside the media, track switching
+
+- **Text subtitles (media-dev):** every text format FFmpeg decodes in the image (SRT,
+  ASS and SSA, WebVTT, mov_text and the rest) is rendered with libass, behind the seam of
+  step C1: one renderer per player on a thread of its own, fed FFmpeg's ASS events, with
+  the font given directly (no fontconfig scan). ASS keeps its own styles and the file's
+  attached fonts; other formats get Tern's style. Text is laid out for the mode with the
+  bars as margins, blended into one premultiplied box per change, and passes the same
+  caps and HDR mapping as pictures.
+- **Files beside the media,** read-only: `.srt`, `.ass`, `.ssa`, `.vtt` and `.sup` whose
+  name starts with the media's, with language and flags from the name's suffixes; at most
+  32, text up to 4 MB, `.sup` up to 256 MB; character sets decoded in Rust; listed after the
+  embedded streams and chosen by the same function. Not taken: a `Subs` subfolder, and
+  `.idx` with `.sub` (FFmpeg's demuxer would open the `.sub` itself, past Tern's
+  read-only opener).
+- **Track switching during playback:** cycling subtitles or audio seeks to the current
+  position, so the new track shows or sounds at once; the audio key cycles the audio
+  tracks and the device is reopened when the format changes. A switch holds for that file.
+- **Settings:** the subtitle size and position rows stay inactive.
+- **The write guard** allows the read-only memory input in the FFmpeg shim a second time
+  (the subtitle file read into memory); nothing writes.
+- **Checks:** fmt, clippy for host and target, 479 tests, the release build, which now
+  links `libass.so.9`.
+- **To check on the Pi:** render times for animated ASS, glyphs the font lacks (CJK,
+  Arabic), text brightness on HDR, the receiver relocking on an audio switch, the cost of
+  a switch (expected 0.3 to 1 s).
+- **Logs:** `docs/logs/2026-12-12-gaps-c-subtitles.md` ("Step C2"),
+  `docs/logs/2026-12-13-review-gaps-c2.md`.
+- **Commits:** "tern-shell: render text subtitles, read subtitle files, switch tracks",
+  "docs: playback gaps, step C2".
+
