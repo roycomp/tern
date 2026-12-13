@@ -1007,3 +1007,34 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   `docs/logs/2026-12-13-review-core-ui-step6.md`.
 - **Commits:** "tern-shell: add the settings to tern-api", "tern-shell: give the settings
   to the core, their wording to the text UI", "docs: core and UI, step 6".
+
+## 2026-12-13 — A seek race in the player, found through a flaky test
+
+- **How it showed:** one `tern-media` test failed once in a full test run on a busy
+  machine. media-dev ran the crate's tests in a loop under load (24 busy loops on 12
+  cores): 30 of 30 runs failed.
+- **The tests' own fault, three subtitle tests:** they took the n-th commit carrying a
+  frame to be frame n, which is false once the presenter drops a frame. The fake decoder
+  now records which frames went up, and the tests expect each subtitle change on the
+  first shown frame at or after the cue's.
+- **The player's fault, a race at every seek:** `request_seek` published the new seek
+  before it emptied the queues, so the new position's first frames and audio could be
+  thrown away with the old; the presenter and the audio thread dropped anything of a
+  *different* seek generation, newer ones included; and the subtitle cues had no
+  generation check at all.
+- **The fix (`player.rs`, `subs.rs`, `queue.rs`):** a seek empties the queues before it asks the
+  demuxer; only older generations are dropped; a thread still working for an old
+  generation can't write the new timeline; an audio-track switch opens the sink before
+  the demuxer reads the new stream.
+- **What it could do on the box** (not confirmed there): after a seek or a chapter step,
+  rarely, seconds of silence or a broken picture until the next key frame; after an
+  audio-track switch, likely, up to about 4 s of silence.
+- **Checks:** 7 new tests, 5 of which fail on the old code, and one for the queue;
+  `tern-media` has 82 tests, the 74 earlier names unchanged; under the same load 60 of 60 runs pass (40 of 50
+  with only the tests steadied); fmt, clippy for host and target and the workspace's
+  tests pass.
+- **Logs:** `docs/logs/2026-12-13-tern-media-flaky-test.md`.
+- **Logs:** `docs/logs/2026-12-13-review-seek-race.md` (the review).
+- **Commits:** "tern-shell: steady the frame-exact subtitle tests", "tern-shell: empty
+  the queues before a seek asks the demuxer", "docs: the seek race".
+
