@@ -976,3 +976,34 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Commits:** "tern-shell: add tern-api, the boundary between core and UI",
   "tern-shell: make the text UI speak tern-api", "docs: core and UI, step 5".
 
+## 2026-12-13 — Core and UI, step 6: the settings are the core's
+
+- **State and lifecycle (shell-dev):** `tern-host`'s `settings::Keeper` owns `Prefs`. It
+  loads them, saves once per change through the store (ADR-0010's rules unchanged), gives
+  the player a file's settings before its open, detects again at each TV connection and
+  applies a UI mode change at once. The text UI keeps the last snapshot and changes a
+  setting only by a request.
+- **The API's settings surface (`tern-api`):** a snapshot a UI can draw a page from with
+  no key known in advance: each setting's key, kind (switch, choice, number with range
+  and unit, text with its rule, list), value, lock (free, governed by Auto, fixed by
+  configuration), what a change needs, and the Auto groups' state with what was
+  detected. Requests: set, Auto on or off, reset. Events: changed, unchanged, refused,
+  with typed refusals. The Auto switches are state of a group, not rows.
+- **Wording out of the core:** every label, place, note and value label of the settings
+  page, and the catalogue of Kodi's and LibreELEC's rows with its data file, are in the
+  text UI (`settings/page.rs`). The core keeps keys, kinds, ranges, values, groups,
+  locks, detection and what a change needs.
+- **Nothing changes for the user:** the reference screens pass unchanged; the store's
+  file format and keys are unchanged, with a test that loads a file written by the code
+  before this step; the start-up journal line says the same.
+- **Layering:** the same three exceptions; the text UI still needs `tern-core` for the
+  player's status, chapters, the fake player's settings and its demo.
+- **Left open:** the settings page never shows a refusal (it offers no change that can
+  be refused today); the core's journal line names languages in English.
+- **Checks:** fmt, clippy for host and target, 541 tests (515 before, none lost), the
+  release build (the stripped binary is the same size), the package test; the write
+  guard walks 110 files.
+- **Logs:** `docs/logs/2026-12-13-core-ui-step6.md`,
+  `docs/logs/2026-12-13-review-core-ui-step6.md`.
+- **Commits:** "tern-shell: add the settings to tern-api", "tern-shell: give the settings
+  to the core, their wording to the text UI", "docs: core and UI, step 6".
