@@ -1203,3 +1203,51 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   clock ticks; a seek while paused shows the new position; the cycling keys work.
 - **Logs:** `docs/logs/2026-12-13-image-a5e1344.md`, `docs/logs/2026-12-13-pi-a5e1344.md`,
   `docs/logs/2026-12-13-make-image-a5e1344.log`.
+
+## 2026-12-13 — Core and UI, step 8: the front end on its own thread
+
+- **The contract (shell-dev), in `tern-api`:** a front end is a `Ui` with a name and a
+  `run` that gets what it needs at the start (the browse roots, the settings' snapshot),
+  its end of the boundary (`Core`: the next event, plane news or stop; `ask` for a
+  request) and the plane it draws on. The binary names the front end by a cargo feature
+  (`text` by default; one per build, none or several is a build error) and hands it to
+  `tern_host::normal`; `tern-host` no longer depends
+  on the text UI.
+- **Queues, bounded, nothing lost:** 256 events to the UI; only a session's progress, a
+  key's repeats and the plane's news are merged, never an end, a refusal or a state. 64
+  requests to the core; past that each gets a typed refusal of its own (the queue is
+  full), in each family, except a `Stop`, which is always taken: a `Stop` for the
+  current session always ends it. A merged event goes to the back of the queue, so it
+  never jumps ahead of one sent before it.
+- **Drawing:** the UI asks the plane to present and is lent a free buffer (ARGB,
+  premultiplied) to draw into; the core owns the display and the modes, fills the plane
+  when the display opens and takes it back at the end; a draw during a modeset waits.
+  `present` returns a small record, so a flip time or a fence can be added without
+  changing it: a GPU UI will pace its frames on the plane, not through the event queue,
+  which would wake the core's loop at every refresh. The GPU path (step 11) comes
+  beside it.
+- **End, crash and hang (ADR-0011 point 4):** the UI is told to stop first and has 2 s;
+  every session still gets its `Ended`. A UI that returns early ends the program with
+  exit code 3 (a panic aborts the release build); an event unread for 10 s, a full
+  queue or no return after the stop ends it with 4; systemd restarts it. A UI that
+  hangs while nothing is sent to it, or spins while still reading, isn't detected; no
+  heartbeat, which would wake an idle box.
+- **Layering:** the host's exception is gone; the two left are the demo's dev
+  dependencies, for the tightening.
+- **On the box:** a start-up line names the front end; a sixth thread, `ui`; the
+  painter's and pages' journal lines come from it with the same text; the screen's
+  stopped line comes before the player's; the two exit codes. The reference screens are
+  unchanged.
+- **For `os-dev`:** `TERN_UI` in `package.mk` passes `--no-default-features --features
+  "${TERN_UI:-text}"`; nothing is needed while there is one front end.
+- **Checks:** fmt, clippy for host and target, 638 tests (608 before, none lost), the
+  release build (the stripped binary is 1,971,544 B, was 1,906,008), the package test.
+- **Left for the tightening:** `Shell::start` doesn't unwind when a thread fails to
+  start (an older pattern).
+- **Logs:** `docs/logs/2026-12-13-core-ui-step8.md` (with a checklist for the Pi),
+  `docs/logs/2026-12-13-review-core-ui-step8.md`.
+- **Commits:** "tern-shell: add the Ui trait, its link and the plane to tern-api",
+  "tern-shell: let the text UI run as a front end of its own", "tern-shell: run the
+  front end on its own thread, named by the binary", "docs: image a5e1344 on the Pi",
+  "docs: core and UI, step 8".
+
