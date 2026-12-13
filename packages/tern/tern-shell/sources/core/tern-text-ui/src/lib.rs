@@ -16,7 +16,8 @@
 //! and only if `renderer.needs_frame(...)`: draw into a [`Shadow`] (`renderer.draw(&view,
 //! &mut shadow.canvas(transfer)?, transfer)`), copy it into the display's back buffer
 //! (`shadow.copy_to`), submit that. Input events go to `app.handle_event`, whose
-//! commands go to the player ([`apply`]) and the lister ([`media::Lister`]).
+//! commands go to the player ([`apply`]) and the core's lister (folders to list, whose
+//! listings come back to `app.listed`; the words for them are [`media`]'s).
 
 pub mod app;
 pub mod canvas;

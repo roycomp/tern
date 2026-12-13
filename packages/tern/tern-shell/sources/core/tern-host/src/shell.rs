@@ -31,6 +31,7 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use tern_core::browse::{ListError, NETWORK_SHARE, Root, RootKind};
 use tern_core::chapters::ChapterStep;
 use tern_core::event::Event;
 use tern_core::mode::UiModeOutcome;
@@ -40,9 +41,9 @@ use tern_core::status::{PlayerControl, PlayerEvent, PlayerState, PlayerStatus};
 use tern_display::{Display, DrmHotplug, Hotplug, HotplugMonitor};
 use tern_input::{Input, monotonic_now, wait_readable};
 use tern_text_ui::app::{App, Command, Screen as Page};
-use tern_text_ui::media::{ListFn, Lister, Root};
 use tern_text_ui::view::View;
 
+use crate::lister::{ListFn, Lister, Notify};
 use crate::persist::{SaveFn, Saver};
 use crate::screen::{MakePlayer, OnDisplay, OpenDisplay, Screen, ScreenConfig};
 use crate::signals::SignalFd;
@@ -148,7 +149,8 @@ pub(crate) struct ShellConfig {
     /// An early attempt (the TV came on) comes at most this soon after the last.
     pub(crate) display_min_gap: Duration,
     pub(crate) on_display: Option<OnDisplay>,
-    /// How folders are listed and how long they may take (`list_dir` and 10 s by default).
+    /// How folders are listed and how long they may take (`browse::list_dir` and 10 s by
+    /// default); the shares' folder it lists by is the place of kind `Shares` in `roots`.
     pub(crate) list: Option<(ListFn, Duration)>,
     /// The display's hot-plug events; without them the display keeps what it found at open.
     pub(crate) hotplug: Option<Box<dyn HotplugSource>>,
@@ -260,6 +262,15 @@ fn state_name(s: &PlayerState) -> String {
     }
 }
 
+/// A listing's failure, for the journal: the core's error as it is, and the system's words
+/// for its number when it has one (the screen's words are the UI's).
+fn failure(e: &ListError) -> String {
+    match e.kind.errno() {
+        Some(errno) => format!("{e:?}: {}", std::io::Error::from_raw_os_error(errno)),
+        None => format!("{e:?}"),
+    }
+}
+
 fn command_text(c: &Command) -> String {
     match c {
         Command::Open(p) => format!("open {}", p.display()),
@@ -357,9 +368,13 @@ impl<S: EventSource> Shell<S> {
             },
         )?;
         let notify_waker = waker.clone();
-        let notify: tern_text_ui::media::Notify = Arc::new(move || notify_waker.wake());
+        let notify: Notify = Arc::new(move || notify_waker.wake());
         let lister = match cfg.list {
-            Some((list, timeout)) => Lister::with(list, timeout, notify),
+            Some((list, timeout)) => {
+                let shares = cfg.roots.iter().find(|r| r.kind == RootKind::Shares);
+                let shares = shares.map_or(Path::new(NETWORK_SHARE), |r| r.path.as_path());
+                Lister::with(list, shares, timeout, notify)
+            }
             None => Lister::new(notify),
         };
         if cfg.hotplug.is_none() {
@@ -368,7 +383,7 @@ impl<S: EventSource> Shell<S> {
         let places = cfg
             .roots
             .iter()
-            .map(|r| format!("{} ({})", r.label, r.path.display()))
+            .map(|r| format!("{:?} ({})", r.kind, r.path.display()))
             .collect::<Vec<_>>()
             .join(", ");
         // the UI mode the settings ask for: the display takes it once open (on the Pi it
@@ -472,7 +487,7 @@ impl<S: EventSource> Shell<S> {
             for (dir, listing) in lister.poll(now) {
                 match &listing {
                     Ok(entries) => log!("listed {}: {} entries", dir.display(), entries.len()),
-                    Err(e) => log!("can't list {}: {e}", dir.display()),
+                    Err(e) => log!("can't list {}: {}", dir.display(), failure(e)),
                 }
                 self.app.listed(&dir, listing);
             }

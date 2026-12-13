@@ -16,6 +16,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Instant;
 
+use tern_core::browse::{Entry, ListErrorKind, Listing, Place};
 use tern_core::key::{Key, KeyState};
 use tern_core::mode::{FrameRate, ModeTiming, TYPE_PREFERRED};
 use tern_core::settings::Settings;
@@ -28,7 +29,6 @@ use tern_input::cec::fake::{FakeAdapter, FakeKernel};
 use tern_input::cec::msg;
 use tern_media::Player;
 use tern_media::fake::FakeBackend;
-use tern_text_ui::media::{Entry, Listing};
 use tern_text_ui::transfer::Transfer;
 use tern_text_ui::view::FilesView;
 
@@ -87,7 +87,10 @@ fn tree(dir: &Path) -> Listing {
             entry("b.mkv", false),
             entry("bad.broken", false),
         ]),
-        _ => Err("No such file or directory (os error 2)".into()),
+        _ => Err(ListError {
+            place: Place::Local,
+            kind: ListErrorKind::NotFound,
+        }),
     }
 }
 
@@ -297,7 +300,12 @@ impl Rig {
                 let _ = gate
                     .lock()
                     .map(|rx| rx.recv_timeout(Duration::from_secs(20)));
-                return Err("Host is down (os error 112)".into());
+                return Err(ListError {
+                    place: Place::of(dir, Path::new("/media/share")),
+                    kind: ListErrorKind::Unreachable {
+                        errno: libc::EHOSTDOWN,
+                    },
+                });
             }
             tree(dir)
         });
@@ -335,11 +343,11 @@ impl Rig {
         let cfg = ShellConfig {
             roots: vec![
                 Root {
-                    label: "Videos".into(),
+                    kind: RootKind::Videos,
                     path: PathBuf::from("/media/videos"),
                 },
                 Root {
-                    label: "Network share".into(),
+                    kind: RootKind::Shares,
                     path: PathBuf::from("/media/share"),
                 },
             ],

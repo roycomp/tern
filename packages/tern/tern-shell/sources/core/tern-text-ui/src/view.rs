@@ -12,7 +12,7 @@ use tern_core::status::{PlayerState, PlayerStatus};
 
 use crate::app::{App, BUTTONS, Button, Loading, ROWS_VISIBLE, SETTINGS_LABEL, Screen};
 use crate::format;
-use crate::media::{NO_SHARES, NO_SUCH_FOLDER};
+use crate::media;
 use crate::settings::{self, SETTINGS_ROWS, Style};
 use tern_core::prefs::catalogue::Catalogue;
 
@@ -113,7 +113,7 @@ fn files_view(app: &App) -> FilesView {
             .iter()
             .enumerate()
             .map(|(i, r)| Row {
-                label: r.label.clone(),
+                label: media::place_label(r.kind).to_string(),
                 detail: r.path.display().to_string(),
                 focused: i == app.root_focus,
             })
@@ -144,15 +144,10 @@ fn files_view(app: &App) -> FilesView {
     }
     let notice = match &level.loading {
         Loading::Pending => Some("Loading…".to_string()),
-        // a place whose folder isn't there (no share set up, a disk not plugged in), or the
-        // shares' folder with no share in it
-        Loading::Failed(reason)
-            if reason == NO_SHARES
-                || (reason == NO_SUCH_FOLDER && app.roots.iter().any(|r| r.path == level.dir)) =>
-        {
-            Some("Not set up".to_string())
+        Loading::Failed(e) => {
+            let own_folder = app.roots.iter().any(|r| r.path == level.dir);
+            Some(media::failure_notice(e, own_folder))
         }
-        Loading::Failed(reason) => Some(not_available(reason)),
         Loading::Ready if level.entries.is_empty() => Some("No folders or videos here".to_string()),
         Loading::Ready => None,
     };
@@ -240,14 +235,6 @@ fn settings_view(app: &App) -> SettingsView {
     }
 }
 
-/// "Not available: <why>" (the lister's own reasons already start so).
-fn not_available(reason: &str) -> String {
-    match reason.strip_prefix("not available") {
-        Some(rest) => format!("Not available{rest}"),
-        None => format!("Not available: {reason}"),
-    }
-}
-
 fn file_type(name: &str) -> String {
     name.rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_uppercase())
@@ -319,7 +306,10 @@ fn overlay(app: &App, status: &PlayerStatus) -> Overlay {
 mod tests {
     use super::*;
     use crate::fake::{FakePlayer, OPEN_TIME};
-    use crate::media::{Entry, default_roots};
+    use std::path::Path;
+    use tern_core::browse::{
+        Entry, ListError, ListErrorKind, Listing, NETWORK_SHARE, Place, default_roots,
+    };
     use tern_core::event::Event;
     use tern_core::key::{Key, KeyState};
     use tern_core::status::PlayerControl;
@@ -341,6 +331,14 @@ mod tests {
         let lists = crate::apply(commands, player);
         app.update(&player.status(), now);
         lists
+    }
+
+    /// `dir` can't be listed, for `why`, as the core answers it.
+    fn failed(dir: &Path, why: ListErrorKind) -> Listing {
+        Err(ListError {
+            place: Place::of(dir, Path::new(NETWORK_SHARE)),
+            kind: why,
+        })
     }
 
     fn files(view: View) -> FilesView {
@@ -399,7 +397,8 @@ mod tests {
         let dir = press(&mut app, &mut player, Key::Select, now)
             .pop()
             .expect("listing");
-        app.listed(&dir, Err("Permission denied (os error 13)".into()));
+        // EACCES (asm-generic/errno-base.h)
+        app.listed(&dir, failed(&dir, ListErrorKind::Permission { errno: 13 }));
         assert_eq!(
             files(View::build(&app, &player.status(), now))
                 .notice
@@ -410,7 +409,8 @@ mod tests {
         let dir = press(&mut app, &mut player, Key::Select, now)
             .pop()
             .expect("listing");
-        app.listed(&dir, Err("not available (no answer within 10 s)".into()));
+        let after = Duration::from_secs(10);
+        app.listed(&dir, failed(&dir, ListErrorKind::TimedOut { after }));
         assert_eq!(
             files(View::build(&app, &player.status(), now))
                 .notice
@@ -422,7 +422,7 @@ mod tests {
         let dir = press(&mut app, &mut player, Key::Select, now)
             .pop()
             .expect("listing");
-        app.listed(&dir, Err(NO_SUCH_FOLDER.into()));
+        app.listed(&dir, failed(&dir, ListErrorKind::NotFound));
         assert_eq!(
             files(View::build(&app, &player.status(), now))
                 .notice
@@ -435,7 +435,7 @@ mod tests {
             .pop()
             .expect("listing");
         assert_eq!(dir, std::path::Path::new("/storage/network"));
-        app.listed(&dir, Err(NO_SUCH_FOLDER.into()));
+        app.listed(&dir, failed(&dir, ListErrorKind::NotFound));
         assert_eq!(
             files(View::build(&app, &player.status(), now))
                 .notice
@@ -448,7 +448,7 @@ mod tests {
             .pop()
             .expect("listing");
         assert_eq!(dir, std::path::Path::new("/storage/network"));
-        app.listed(&dir, Err(NO_SHARES.into()));
+        app.listed(&dir, failed(&dir, ListErrorKind::NoShares));
         assert_eq!(
             files(View::build(&app, &player.status(), now))
                 .notice
@@ -471,7 +471,7 @@ mod tests {
             .pop()
             .expect("listing");
         assert_eq!(dir, std::path::Path::new("/storage/network/films"));
-        app.listed(&dir, Err(crate::media::SHARE_NOT_MOUNTED.into()));
+        app.listed(&dir, failed(&dir, ListErrorKind::NotMounted));
         let v = files(View::build(&app, &player.status(), now));
         assert_eq!(v.title, "Network share › films");
         assert_eq!(

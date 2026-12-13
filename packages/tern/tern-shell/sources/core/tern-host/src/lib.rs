@@ -13,10 +13,12 @@
 //!
 //! Modules: `signals` is the crate's binding module (its only `unsafe`); `shell` the main
 //! loop; `screen` the thread that opens the display and draws; `wake` the loop's wake-up
-//! pipe; `persist` the settings store's writer thread; `panic_guard` what a panic does to
-//! the display. The loop and the screen thread still build and paint the text UI's views
+//! pipe; `lister` the threads that list folders (`tern_core::browse`) with a deadline;
+//! `persist` the settings store's writer thread; `panic_guard` what a panic does to the
+//! display. The loop and the screen thread still build and paint the text UI's views
 //! (`tern_text_ui`) until ADR-0011's step 8.
 
+mod lister;
 mod panic_guard;
 mod persist;
 mod play;
@@ -132,7 +134,7 @@ pub fn normal(stop: &StopSignals) -> ExitCode {
         }
     };
     let cfg = shell::ShellConfig {
-        roots: tern_text_ui::media::default_roots(),
+        roots: tern_core::browse::default_roots(),
         display_retry: DISPLAY_RETRY.to_vec(),
         display_min_gap: Duration::from_secs(1),
         on_display: Some(Box::new(|d: &Arc<Display>| panic_guard::watch(d))),

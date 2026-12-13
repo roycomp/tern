@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use tern_core::browse::{Entry, default_roots};
 use tern_core::event::Event;
 use tern_core::key::{Key, KeyState};
 use tern_core::mode::ModeKey;
@@ -16,7 +17,6 @@ use tern_core::status::{PlayerControl, PlayerStatus};
 
 use crate::app::App;
 use crate::fake::{FakePlayer, OPEN_TIME};
-use crate::media::{Entry, default_roots};
 use crate::view::View;
 
 /// What is behind the UI plane in a scene.

@@ -22,7 +22,7 @@ today's exceptions only shrinks. Crates, with their owners:
 | `tern-media` | `media-dev` | demuxing, HEVC decoding, audio passthrough and decoding, the player and its clock | FFmpeg, alsa-lib |
 | `tern-input` | `shell-dev` | USB keyboards (evdev) and the TV remote (kernel CEC on HDMI0) | none (ioctls) |
 | `tern-text-ui` | `shell-dev` | the text UI: screens, focus, drawing into a pixel buffer | none |
-| `tern-host` | `shell-dev`, but `play.rs` (`media-dev`'s) | the core's runtime: start-up, wiring, the main loop, the screen thread, `--play` and `--probe` | |
+| `tern-host` | `shell-dev`, but `play.rs` (`media-dev`'s) | the core's runtime: start-up, wiring, the main loop, the screen thread, the lister threads, `--play` and `--probe` | |
 | `tern-shell` | binary; see below | its arguments, and the call into `tern-host` | |
 
 `tern-core` modules: `mode` (choosing a display mode for a frame rate and picture size),
@@ -33,7 +33,8 @@ text events, the layout, Tern's style, the blend of libass's images, the render 
 `subfile` (subtitle files beside the media: names, caps, character sets), `language` (ISO
 639 codes),
 `chapters` (chapter steps), `tag` (a file's text, bounded and cleaned), `status` (below) are
-`media-dev`'s; `key` and `event` (below), `prefs` and `store` ("Settings" below) are
+`media-dev`'s; `key` and `event` (below), `prefs` and `store` ("Settings" below), `browse`
+(the media places and a folder's listing, with typed failures: "Read-only media" below) are
 `shell-dev`'s; `readonly` (the only way to open media or list a media folder: "Read-only
 media" below) is shared.
 A crate may depend on `tern-core` and on nothing of the other owner's, except that
@@ -478,14 +479,17 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   samples the status once a second), drawing (`Canvas` over an ARGB8888 premultiplied buffer
   of any size and stride; grey only, mapped by `Transfer` so white sits at 203 cd/m² on PQ
   and 75 % on HLG; a public-domain 8×18 bitmap font at ×2 for 1080p, ×4 for 2160p).
-  `media::Lister` lists folders on a thread each, with a 10 s deadline ("Not available"
-  after it), at most 4 at once. Tested without a display: navigation as a state machine,
+  The places, listings and their failures come from the core (`tern_core::browse`, listed by
+  `tern-host`'s lister); `media` words them (the places' names, "Not set up", "Not
+  available …"). Tested without a display: navigation as a state machine,
   formatting, every page at 1080p and 2160p against small reference images
   (`examples/render_screens.rs` writes them as PNG to `.work/tern-ui/`). The third page,
   Settings (`tern_text_ui::settings`), is below.
 - `tern-host`, the core's runtime, run by the binary (`tern-shell` with no argument:
   `tern_host::normal`): `shell` (the main loop), `screen` (the screen thread), `wake` (the
-  loop's wake-up pipe), `persist` (the settings store's writer thread), `panic_guard`;
+  loop's wake-up pipe), `lister` (folders listed on a thread each, with a 10 s deadline, at
+  most 4 at once; past them a folder is not available, and why, as a typed failure),
+  `persist` (the settings store's writer thread), `panic_guard`;
   `signals` is its binding module (signalfd, sigtimedwait), and the binary has no `unsafe`.
   Its public surface is what the binary calls: `StopSignals::block`, `normal`, `play`,
   `probe`.
@@ -519,7 +523,7 @@ display (its lock is held through the player's modesets). A still list wakes not
 | main | the loop above; CEC answers (in `Input`) | poll: input, signalfd, hot-plug, wake pipe, deadline |
 | `screen` | opens the display (retries: 1, 2, 3, 5, 10, then every 30 s; at once on a key, the TV coming on or a hot-plug, at most once a second), makes the player, then draws: `ui_transfer`, `ui_surface` (none free: again in 20 ms), draw into a `Shadow`, copy, `submit_ui`; an empty view is `hide_ui`; on a hot-plug for its connector, `Display::hotplug` (a file whose mode is gone goes to the loop as `Note::Display`, which stops it with "Stopped <name>: the TV no longer takes its mode"); while the connector has no EDID and no file plays, `Display::recheck` every `TERN_EDID_RECHECK_MS`; the settings' UI mode to `Display::set_ui_mode` (kept until the display opens), and `Note::UiMode` when its outcome changes | a mailbox holding only the latest view (and redraw, retry, hot-plugs, the UI mode, quit), or the next look |
 | `player-events` | forwards each `PlayerEvent` as news plus a wake-up; ends with the player | the player's `mpsc` channel |
-| `tern-ui-lister` (one per listing) | `list_dir` (`d_type`; a `stat` for links and kinds the file system doesn't give; in the shares folder no kind is asked at all) | the file system |
+| `lister` (one per listing) | `tern_core::browse::list_dir` (`d_type`; a `stat` for links and kinds the file system doesn't give; in the shares folder no kind is asked at all) | the file system |
 | player threads | as below | |
 
 Behaviour: the list redrawn only when it changes; during playback the UI plane is off unless
@@ -724,7 +728,7 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
 - `tern_core::readonly` is the one way to touch media: `MediaFile::open` (`O_RDONLY |
   O_CLOEXEC | O_NOCTTY | O_NONBLOCK`, regular files only; no `Write`; no `O_NOATIME`, which
   fails with `EPERM` on files the process doesn't own), `read_dir`, `metadata` and
-  `is_mount_point`. `tern-text-ui`'s `list_dir` and `tern-media`'s `ff::Input::open` use it.
+  `is_mount_point`. `tern_core::browse::list_dir` and `tern-media`'s `ff::Input::open` use it.
   Rust's `metadata`/`symlink_metadata` (`statx` without `AT_NO_AUTOMOUNT`) mount an autofs
   mount point they look at; `getdents` touches nothing. `DirEntry::file_type` answers from
   `d_type`, but `stat`s (so mounts) an entry whose kind the file system doesn't give
@@ -754,8 +758,13 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
   parent), is "Not available (the share isn't mounted)"; other errors (`EIO`, `ETIMEDOUT`,
   `EHOSTUNREACH`) are "Not available: <the error>"; the lister's 10 s deadline is "Not
   available (no answer within 10 s)".
-  The list stays usable, and the next entry tries again (`tern_text_ui::media::Place`,
-  `list_in`, `listing_error`).
+  The list stays usable, and the next entry tries again (`tern_core::browse`: `Place`,
+  `list_in`, `listing_error`). The core says why as data, `ListError { place, kind }`: the
+  place (the shares' folder, a share's, one inside a share, a local one) and the kind (the
+  file system's `NoShares`, `NotFound`, `NotMounted`, `Unreachable`, `Permission`,
+  `NotADirectory`, `Other`; the lister's `TimedOut`, `StillWaiting`, `Busy`, `NoThread`;
+  `errno()` gives the system's number where there is one), no sentence; the text UI words
+  it (`tern_text_ui::media`).
 - NFS shares mount with the version the server offers, v4 or v3, never below v3 (the user,
   2026-12-12): the units carry no `vers=`, `mount.nfs` falls back from v4 to v3 only, and
   the kernel has no NFSv2 client (docs/workflows/build.md, "Test media"). Nothing in the

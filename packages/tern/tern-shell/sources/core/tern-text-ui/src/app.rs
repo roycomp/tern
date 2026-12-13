@@ -25,6 +25,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use tern_core::browse::{Entry, ListError, Listing, Root};
 use tern_core::chapters::ChapterStep;
 use tern_core::event::Event;
 use tern_core::key::{Key, KeyState};
@@ -34,7 +35,7 @@ use tern_core::prefs::{Detected, Prefs};
 use tern_core::settings::Settings;
 use tern_core::status::{PlayerState, PlayerStatus};
 
-use crate::media::{Entry, Listing, Root};
+use crate::media;
 use crate::settings::Nav;
 
 /// The top list's last row, below the places.
@@ -119,7 +120,8 @@ pub const BUTTONS: [Button; 6] = [
 pub enum Loading {
     Pending,
     Ready,
-    Failed(String),
+    /// Why it can't be listed, as the core says it (the view words it: `media`).
+    Failed(ListError),
 }
 
 /// One opened folder.
@@ -403,7 +405,7 @@ impl App {
                 }
                 return Vec::new();
             };
-            let (dir, place) = (root.path.clone(), root.label.clone());
+            let (dir, place) = (root.path.clone(), media::place_label(root.kind).to_string());
             return self.push_level(dir, place);
         };
         let Some(entry) = level.entries.get(level.focus) else {
@@ -744,7 +746,7 @@ impl App {
                 consider(now + LIVE_REFRESH);
             }
         }
-        // a listing on its way wakes the loop itself (media::Lister)
+        // a listing on its way wakes the loop itself (the core's lister)
         next
     }
 }
@@ -781,7 +783,7 @@ pub fn scroll_top(top: usize, focus: usize, count: usize) -> usize {
 mod tests {
     use super::*;
     use crate::fake::{FakePlayer, OPEN_TIME};
-    use crate::media::default_roots;
+    use tern_core::browse::{ListErrorKind, Place, default_roots};
     use tern_core::status::PlayerControl;
 
     fn entries(names: &[(&str, bool)]) -> Vec<Entry> {
@@ -1073,9 +1075,13 @@ mod tests {
         assert!(rig.app.levels.is_empty());
         // a folder that can't be read
         rig.key(Key::Select);
-        rig.answer(Err("Permission denied".into()));
+        let denied = ListError {
+            place: Place::Shares,
+            kind: ListErrorKind::Permission { errno: 13 },
+        };
+        rig.answer(Err(denied));
         let level = rig.app.levels.last().expect("a level");
-        assert_eq!(level.loading, Loading::Failed("Permission denied".into()));
+        assert_eq!(level.loading, Loading::Failed(denied));
         // OK on nothing does nothing; Back still leaves
         assert!(rig.key(Key::Select).is_empty());
         rig.key(Key::Back);

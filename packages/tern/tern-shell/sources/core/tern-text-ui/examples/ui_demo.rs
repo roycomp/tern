@@ -10,7 +10,7 @@
 //! tools/tern/cargo.sh run -p tern-text-ui --example ui_demo -- [options]
 //!   --seconds N      stop after N seconds (default: run until "q" or the end of stdin)
 //!   --script KEYS    keys to press, comma-separated, one every 300 ms (up,down,ok,back,...)
-//!   --media DIR      list DIR instead of the three media places
+//!   --media DIR      list DIR instead of the three media places (shown as "Videos")
 //!   --size WxH       the buffers' size (default 1920x1080)
 //!   --png FILE       write the last frame drawn, over a stand-in video, as a PNG
 //!   --grab           grab the keyboards (off here: it would take the desktop's keyboard)
@@ -21,11 +21,11 @@
 
 use std::io::Read;
 use std::os::fd::{AsFd, OwnedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tern_core::browse::{self, Root, RootKind, default_roots};
 use tern_core::event::Event;
 use tern_core::key::{Key, KeyState};
 use tern_core::status::PlayerControl;
@@ -33,7 +33,6 @@ use tern_input::{CecConfig, Input, InputConfig, monotonic_now, wait_readable};
 use tern_text_ui::app::App;
 use tern_text_ui::draw::{Renderer, Shadow};
 use tern_text_ui::fake::FakePlayer;
-use tern_text_ui::media::{Lister, Root, default_roots};
 use tern_text_ui::snapshot::{Frame, video_backdrop, write_png};
 use tern_text_ui::transfer::Transfer;
 use tern_text_ui::view::View;
@@ -182,19 +181,32 @@ fn main() -> ExitCode {
     }
 }
 
+/// Lists `dir` for the model, here in the demo's loop: the program's lister (a thread and a
+/// deadline each, so a share that doesn't answer holds nothing) is tern-host's.
+fn list(app: &mut App, dir: &Path) {
+    let listing = browse::list_dir(dir);
+    match &listing {
+        Ok(entries) => eprintln!(
+            "ui_demo: listed {}: {} entries",
+            dir.display(),
+            entries.len()
+        ),
+        Err(err) => eprintln!("ui_demo: can't list {}: {err:?}", dir.display()),
+    }
+    app.listed(dir, listing);
+}
+
 fn run(o: Options) -> Result<(), String> {
     let started = Instant::now();
     let roots = match &o.media {
         Some(dir) => vec![Root {
-            label: "Media".into(),
+            kind: RootKind::Videos,
             path: dir.clone(),
         }],
         None => default_roots(),
     };
     let mut app = App::new(roots);
     let mut player = FakePlayer::new();
-    // the demo looks at the lister every pass while one runs, so it needs no wake-up
-    let mut lister = Lister::new(Arc::new(|| {}));
     let (cec, warnings) = if o.cec {
         CecConfig::from_env()
     } else {
@@ -266,19 +278,8 @@ fn run(o: Options) -> Result<(), String> {
                 eprintln!("ui_demo: commands: {commands:?}");
             }
             for dir in tern_text_ui::apply(commands, &mut player) {
-                lister.request(&dir, now);
+                list(&mut app, &dir);
             }
-        }
-        for (dir, listing) in lister.poll(now) {
-            match &listing {
-                Ok(entries) => eprintln!(
-                    "ui_demo: listed {}: {} entries",
-                    dir.display(),
-                    entries.len()
-                ),
-                Err(err) => eprintln!("ui_demo: can't list {}: {err}", dir.display()),
-            }
-            app.listed(&dir, listing);
         }
         let status = player.status();
         app.update(&status, now);
@@ -327,9 +328,6 @@ fn run(o: Options) -> Result<(), String> {
             // the fake player's clock: a real one tells by an event
             consider(now + Duration::from_millis(250));
         }
-        if lister.in_progress() > 0 {
-            consider(now + Duration::from_millis(50));
-        }
         let timeout = deadline.map(|d| d.saturating_sub(monotonic_now()));
         let input_fd = input.as_fd();
         let stdin_fd: Option<OwnedFd> =
@@ -375,7 +373,7 @@ fn run(o: Options) -> Result<(), String> {
                             eprintln!("ui_demo: commands: {commands:?}");
                         }
                         for dir in tern_text_ui::apply(commands, &mut player) {
-                            lister.request(&dir, now);
+                            list(&mut app, &dir);
                         }
                     }
                 }

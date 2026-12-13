@@ -52,8 +52,8 @@ pub const STORE_PATH: &str = "/storage/.config/tern-shell/settings.conf";
 /// The image's defaults (a build fills it; read-only, optional).
 pub const IMAGE_DEFAULTS_PATH: &str = "/usr/share/tern-shell/defaults.conf";
 /// Where the network shares are mounted (docs/tern-shell/architecture.md, "Read-only media"):
-/// [`save`] refuses anything below it.
-pub const NETWORK_SHARES: &str = "/storage/network";
+/// [`save`] refuses anything below it. The folder the file list browses as the shares'.
+pub const NETWORK_SHARES: &str = crate::browse::NETWORK_SHARE;
 /// A settings file larger than this is not read (it isn't one Tern wrote).
 pub const MAX_BYTES: usize = 256 * 1024;
 const MAX_KEY: usize = 128;
