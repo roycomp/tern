@@ -1,6 +1,6 @@
 ---
 name: image-inspector
-description: Verifies a built Tern image in target/ offline, without flashing. It checks checksums, partition layout, os-release and build id, hostname, splashes and update guard; that no Kodi file is anywhere in SYSTEM; that tern-shell is there as an aarch64 binary started by the default target, with FFmpeg's V4L2 request HEVC decoder and every library it links; the SSH and network defaults; and that nothing personal is baked in. Use after every `make image`, or before telling the user an image is ready to flash.
+description: Verifies a built Tern image in target/ offline, without flashing. It checks checksums, partition layout, os-release and build id, hostname, splashes and update guard; that no Kodi file is anywhere in SYSTEM; that tern-shell is there as an aarch64 binary started by the default target, with FFmpeg's V4L2 request HEVC decoder and every library it links; Mesa's libraries present and linked only in a GPU-UI image; the SSH and network defaults; and that nothing personal is baked in. Use after every `make image`, or before telling the user an image is ready to flash.
 tools: Bash, Read, Grep, Glob
 effort: high
 model: sonnet
@@ -116,6 +116,13 @@ line it printed):
     only), it is only where that package says, once. If it is in the image anywhere: `SYSTEM`
     is compressed, so a plain search of the `.img.gz` or the `.tar` finds nothing, but both
     carry the key: say the image must not be shared.
+15. **Mesa and the front end:** which front end the image was built with (`TERN_UI`, default
+    `text`; the caller says, or `docs/workflows/build.md` says where it is set). For a GPU-UI
+    image, Mesa's libraries are in `sys/usr/lib/` (`libEGL.so.1`, `libGLESv2.so.2`,
+    `libgbm.so.1`, `libgallium-*.so`, `gbm/dri_gbm.so`) and `tern-shell`'s `NEEDED` lists
+    `libEGL`, `libGLESv2` and `libgbm` (check 11 then resolves them). For a text-UI image none
+    of them is under `sys/` and `tern-shell`'s `NEEDED` names none. If the front end can't be
+    told, report what the image holds and mark the line not checked.
 
 Add anything the caller asked for that is not on this list. A new Tern feature should get a
 line here next time.
@@ -124,7 +131,7 @@ line here next time.
 
 The log holds a pass/fail table, then the details of each failure, then a summary in a few
 lines for `docs/journal.md` (image name, sizes, checksums OK, what was verified, what could not
-be verified without a Pi). The reply gives the verdict and a one-line count (`N/14 pass`), then
+be verified without a Pi). The reply gives the verdict and a one-line count (`N/15 pass`), then
 the failures only.
 
 The log and the reply must hold no key value and no private value from `docs/private.md`. Never

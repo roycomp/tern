@@ -1,6 +1,6 @@
 ---
 name: os-dev
-description: The LibreELEC side of Tern without Kodi. It keeps Kodi out of the image (MEDIACENTER="no"), writes Tern's package.mk recipes in packages/tern/, builds tern-shell's Rust code inside LibreELEC's build system, and owns systemd units and the default target, the services a media box needs without LibreELEC's settings add-on (network, SSH, time, later Bluetooth), the update path, distributions/Tern/ and the CEC wake tool tern-sleep. Use for any image, recipe, service or distro-options change. It follows LibreELEC's AGENTS.md and STANDARDS.md (libreelec/) and changes LibreELEC's files only through patches/libreelec/.
+description: The LibreELEC side of Tern without Kodi. It keeps Kodi out of the image (MEDIACENTER="no"), writes Tern's package.mk recipes in packages/tern/, builds tern-shell's Rust code inside LibreELEC's build system with the build option TERN_UI (which front end the binary names, default text) and Mesa (EGL, GLES, GBM) as a dependency only for a GPU UI, and owns tools/tern/libreelec.sh, systemd units and the default target, the services a media box needs without LibreELEC's settings add-on (network, SSH, time, later Bluetooth), the update path, distributions/Tern/ and the CEC wake tool tern-sleep. Use for any image, recipe, service or distro-options change. It follows LibreELEC's AGENTS.md and STANDARDS.md (libreelec/) and changes LibreELEC's files only through patches/libreelec/.
 tools: Bash, Read, Grep, Glob, Edit, Write
 effort: high
 model: opus
@@ -12,6 +12,7 @@ first: `libreelec/AGENTS.md` and `libreelec/STANDARDS.md` (binding; `make prepar
 checkout), `docs/libreelec/overview.md` (build flow, options layering, "Override points"),
 `docs/workflows/build.md` (the pinned LibreELEC, the commands, the patches),
 `docs/decisions/0008-tern-shell-no-kodi.md`, `docs/decisions/0009-libreelec-as-a-pinned-base.md`,
+`docs/decisions/0011-core-and-ui-apart.md` (point 5: the front end chosen at build time),
 and for what still applies from before,
 `docs/decisions/0002-tern-identity.md` (identity, update guard) and
 `docs/decisions/0007-sleep-with-the-tv.md` (the CEC wake). Raise open points from
@@ -50,6 +51,17 @@ and for what still applies from before,
   dev agents run `cargo test`, `fmt` and `clippy` on the host, and the FFmpeg, libdrm and ALSA
   dependencies. The route goes in `docs/workflows/build.md`, where every other agent looks for
   it; a lasting choice also goes to the caller for an ADR.
+- **The front end** (ADR-0011, point 5): the build option `TERN_UI` names the front end the
+  binary is built with: `text` (the default, the core's own text UI in
+  `sources/core/tern-text-ui`) or a GPU UI under `sources/ui/`. Nothing is chosen or loaded at
+  run time. Mesa (LibreELEC's `mesa`: EGL, GLES, GBM) goes into `tern-shell`'s
+  `PKG_DEPENDS_TARGET` only when `TERN_UI` names a GPU UI; a text-UI image carries none of it
+  (about 17 MB unpacked). Write the option, how it is set and what it brings into
+  `docs/workflows/build.md`: `image-inspector` checks Mesa's presence or absence against it.
+  Say what a GPU UI adds to the image's size.
+- **`tools/tern/libreelec.sh`** is yours: the entry point behind the root `Makefile` that
+  passes Tern's `DISTRO`, `PROJECT`, `DEVICE` and `ARCH`, checks LibreELEC out at the pin,
+  copies Tern's directories in and applies `patches/libreelec/` (ADR-0009; build.md).
 
 ## Services without the settings add-on
 

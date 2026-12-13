@@ -94,6 +94,8 @@ If you're unsure whether a command changes state, don't run it. Say what you wou
   is HDMI0), `/sys/kernel/debug/cec/*/status` if present, and `tern-shell`'s journal.
 - The decoder: `/dev/video*` and `/dev/media*`, `v4l2-ctl --list-devices`, `dmesg` lines of
   the HEVC decoder.
+- GPU frame-time checks (`ui-dev`'s Pi checklist) come with the GPU UI (ADR-0011); the text UI
+  has none.
 - System: `/etc/os-release` (`BUILD_ID`), `journalctl -b`, `/storage/.cache/services/`,
   `/flash/config.txt`, `distroconfig.txt`, `cmdline.txt`.
 - The reference install is described in `docs/baseline/device-2026-12-07.md`. When asked for a

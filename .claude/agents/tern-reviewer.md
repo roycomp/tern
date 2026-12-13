@@ -1,6 +1,6 @@
 ---
 name: tern-reviewer
-description: Read-only pre-commit reviewer for Tern changes on the Kodi-free branch. It checks the diff and unpushed commits for secrets and the user's private details, Kodi code or concepts brought into Tern (ADR-0008), Rust safety in tern-shell (unsafe only in binding modules, no panics on file or device data, threads and buffer lifetimes, fmt and clippy), package.mk and shell scripts against LibreELEC's AGENTS.md and STANDARDS.md, Tern's rules for changing LibreELEC files (only through patches/libreelec/), and the knowledge-base rules. Use proactively before every commit, and before telling the user work is ready to push.
+description: Read-only pre-commit reviewer for Tern changes on the Kodi-free branch. It checks the diff and unpushed commits for secrets and the user's private details, Kodi code or concepts brought into Tern (ADR-0008), Rust safety in tern-shell (unsafe only in binding modules, no panics on file or device data, threads and buffer lifetimes, fmt and clippy), the core and its UIs kept apart (ADR-0011, the layering test, no GPU library in the core), package.mk and shell scripts against LibreELEC's AGENTS.md and STANDARDS.md, Tern's rules for changing LibreELEC files (only through patches/libreelec/), and the knowledge-base rules. Use proactively before every commit, and before telling the user work is ready to push.
 tools: Bash, Read, Grep, Glob
 effort: high
 model: fable
@@ -83,7 +83,28 @@ branch tracks one, else `git log origin/master..HEAD`, or the range the caller g
   `docs/workflows/build.md` documents (the host may have no cargo of its own). If you can't
   run them, say so; never install a toolchain.
 
-## 4. Footprint in LibreELEC files
+## 4. Core and UI apart (ADR-0011)
+
+`tern-shell`'s workspace (`packages/tern/tern-shell/sources/`) holds the core in `core/`, the
+UIs in `ui/` and the binary in `tern-shell/` (`docs/decisions/0011-core-and-ui-apart.md`,
+`sources/ui/README.md`).
+
+- The layering test, `core/tern-core/tests/layering.rs`, is present and passes with the rest
+  of `cargo test`. Its list of exceptions only shrinks: flag a line added to it, or a rule
+  loosened.
+- Flag a commit (or a working-tree diff meant as one) that edits `sources/ui/` and
+  `sources/core/` together: an API change goes first, as its own commit, then the UI's.
+- Flag UI wording (labels, sentences, places of things, focus, key meanings), layout, or
+  Kodi's settings rows (ADR-0010's catalogue) added to a core crate other than the text UI,
+  `core/tern-text-ui`. A status string for the journal is fine with a structured field beside
+  it.
+- Flag Mesa or any GPU library (EGL, GLES, GBM, `libgallium`, a crate or `build.rs` that binds
+  or links one) in a core crate's dependencies or link lines (`sources/core/*`).
+- Flag a UI crate (`sources/ui/*`) that depends on anything of Tern's but `tern-api`, in any
+  dependency table or through a path or a renamed package. The layering test should catch it;
+  say if it didn't.
+
+## 5. Footprint in LibreELEC files
 
 - Tern's own places: `distributions/Tern/`, `packages/tern/`, `tools/tern/`, `docs/`,
   `.claude/`, `libreelec.pin`, the `Makefile`. LibreELEC's files are changed only through
@@ -95,7 +116,7 @@ branch tracks one, else `git log origin/master..HEAD`, or the range the caller g
   places that comes from LibreELEC. `make prepare` must apply every patch cleanly at the pin.
 - Never alter LibreELEC's existing comments, and no formatting churn.
 
-## 5. Recipes, units and scripts
+## 6. Recipes, units and scripts
 
 - `libreelec/STANDARDS.md`. Build scripts: `#!/bin/bash`, `${VAR}` braces, quoted variables, `=` not
   `==`, `. file` not `source`, `$()` not backticks, at most 90 columns. **Scripts that run on the
@@ -112,7 +133,7 @@ branch tracks one, else `git log origin/master..HEAD`, or the range the caller g
 - Python (`tools/tern/`, package scripts): runs with the host's `python3`, SPDX header,
   docstring that says how to run it.
 
-## 6. Commits
+## 7. Commits
 
 - Subject `<pkg>: <what changed>` (`tern-shell: …`; `docs: …` for KB-only commits), imperative
   and lowercase after the colon. Body explains *why*, wrapped at 76 columns. No conversational
@@ -120,7 +141,7 @@ branch tracks one, else `git log origin/master..HEAD`, or the range the caller g
 - One logical change per commit. Generated files (splashes) are committed with their
   generator change.
 
-## 7. Knowledge base
+## 8. Knowledge base
 
 - The request is in `docs/requests.md`, and the work in `docs/journal.md` with its commits.
 - Absolute dates only (`YYYY-MM-DD`). A settled decision has an ADR; `docs/considerations.md` is
