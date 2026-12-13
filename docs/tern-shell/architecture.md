@@ -889,7 +889,13 @@ It does not suspend the Pi: the box stays awake with the TV off, by the user's w
 Start-up and failure: the display is opened on the screen thread and retried while it can't
 be (no TV, HDMI not up), each attempt logged; the program stays up meanwhile, answering CEC,
 so systemd's start limit isn't spent. Until the player exists a stand-in fails each file
-with the reason. SIGTERM or SIGINT: the loop ends, the current session ends (`Stopped`, sent
+with the reason. A part of the normal mode that can't start (the wake-up pipe, or a thread
+the system won't give: the player events' forwarder, the screen, the settings' saver, the
+front end's `ui`) ends the start: what started before it is stopped again (the news dropped,
+a player already made with them, the saver, the screen thread and the display it opened, then
+the forwarder, every thread joined), and the journal says which part, with the system's
+number (`can't start the normal mode: the ui thread: … (os error 11)`); exit 1. SIGTERM
+or SIGINT: the loop ends, the current session ends (`Stopped`, sent
 to the UI), the UI is stopped (`Stop`; its thread joined, or left after 2 s, then exit 4) and
 its plane taken back, the player is dropped (its teardown puts the display back in the UI
 mode in SDR), the screen thread and the forwarder are joined, the display is closed (SDR

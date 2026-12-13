@@ -37,7 +37,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::thread::{self, JoinHandle};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tern_api::browse::BrowseRequest;
@@ -71,6 +71,7 @@ use crate::screen::{MakePlayer, OnDisplay, OpenDisplay, Screen, ScreenConfig};
 use crate::session::{OnTv, Sessions, TvPolicy};
 use crate::settings::{Keeper, Outcome};
 use crate::signals::SignalFd;
+use crate::threads;
 use crate::wake::{self, WakeReader, Waker};
 
 macro_rules! log {
@@ -446,19 +447,74 @@ pub(crate) struct Shell<S: EventSource> {
     stopped: bool,
 }
 
+/// Why the normal mode couldn't start: what failed, and the system's error (its number in
+/// `error.raw_os_error()`, shown as "(os error N)").
+#[derive(Debug)]
+pub(crate) struct StartError {
+    pub(crate) what: &'static str,
+    pub(crate) error: std::io::Error,
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.what, self.error)
+    }
+}
+
+/// What [`Shell::start`] has started so far. Dropped when a later part can't start, it stops
+/// them again, every thread joined: the news first (so the screen thread never waits to send
+/// any, and a player it made already goes with them, its teardown putting the display back in
+/// SDR), the saver, the screen thread (the display it opened closed), then the player events'
+/// forwarder, which ends once the player maker and every player are gone. A shell that
+/// starts takes them all.
+#[derive(Default)]
+struct Starting {
+    notes: Option<Receiver<Note>>,
+    saver: Option<Saver>,
+    screen: Option<Screen>,
+    forwarder: Option<JoinHandle<()>>,
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        if self.screen.is_none() && self.forwarder.is_none() && self.saver.is_none() {
+            return;
+        }
+        if let Some(rx) = self.notes.take() {
+            for note in rx.try_iter() {
+                if let Note::Ready { player: Ok(_), .. } = note {
+                    log!("stopping a player made as the start failed");
+                }
+            }
+        }
+        drop(self.saver.take());
+        drop(self.screen.take());
+        if let Some(t) = self.forwarder.take()
+            && t.join().is_err()
+        {
+            log!("the player events' thread panicked");
+        }
+        log!("the start failed: what had started is stopped");
+    }
+}
+
 impl<S: EventSource> Shell<S> {
     /// Starts the screen thread (which opens the display and makes the player), the
-    /// player events' forwarder and the front end `ui` on its thread; the loop itself runs in
-    /// [`Shell::run`] or [`Shell::turn`].
+    /// player events' forwarder, the settings' saver and the front end `ui` on its thread; the
+    /// loop itself runs in [`Shell::run`] or [`Shell::turn`]. When a part can't start, what
+    /// started before it is stopped again ([`Starting`]) and the error says which part.
     pub(crate) fn start(
         input: S,
         open: OpenDisplay,
         make_player: PlayerMaker,
         ui: Box<dyn Ui>,
         cfg: ShellConfig,
-    ) -> std::io::Result<Shell<S>> {
-        let (wake, waker) = wake::pipe()?;
+    ) -> Result<Shell<S>, StartError> {
+        let failed = |what: &'static str| move |error| StartError { what, error };
+        let (wake, waker) = wake::pipe().map_err(failed("the wake-up pipe"))?;
         let (tx, notes) = mpsc::sync_channel(NOTES);
+        let mut started = Starting::default();
+        started.notes = Some(notes);
         let notifier = Notifier {
             tx,
             waker: waker.clone(),
@@ -467,13 +523,13 @@ impl<S: EventSource> Shell<S> {
         // and a wake-up. It ends when the player (the channel's only sender) is gone.
         let (events_tx, events_rx) = mpsc::channel::<PlayerEvent>();
         let fwd = notifier.clone();
-        let forwarder = thread::Builder::new()
-            .name("player-events".into())
-            .spawn(move || {
-                while let Ok(ev) = events_rx.recv() {
-                    fwd.send(Note::Player(ev));
-                }
-            })?;
+        let forwarder = threads::spawn("player-events", move || {
+            while let Ok(ev) = events_rx.recv() {
+                fwd.send(Note::Player(ev));
+            }
+        })
+        .map_err(failed("the player-events thread"))?;
+        started.forwarder = Some(forwarder);
         let make: MakePlayer = Box::new(move |display| make_player(display, events_tx));
         let screen = Screen::start(
             open,
@@ -484,7 +540,8 @@ impl<S: EventSource> Shell<S> {
                 min_gap: cfg.display_min_gap,
                 on_display: cfg.on_display,
             },
-        )?;
+        )
+        .map_err(failed("the screen thread"))?;
         let notify_waker = waker.clone();
         let notify: Notify = Arc::new(move || notify_waker.wake());
         let shares = cfg.roots.iter().find(|r| r.kind == RootKind::Shares);
@@ -508,8 +565,9 @@ impl<S: EventSource> Shell<S> {
         let ui_size = cfg.prefs.settings().ui_size;
         let settings = Keeper::new(cfg.prefs);
         screen.set_ui_mode(settings.ui_mode());
-        let saver = match cfg.save {
-            Some(save) => Some(Saver::start(save)?),
+        started.screen = Some(screen);
+        started.saver = match cfg.save {
+            Some(save) => Some(Saver::start(save).map_err(failed("the settings-saver thread"))?),
             None => {
                 log!("no settings store: changes last until the program stops");
                 None
@@ -530,7 +588,8 @@ impl<S: EventSource> Shell<S> {
         let plane = HostPlane::new(slot.clone(), ui_size);
         #[cfg(test)]
         let plane_counts = plane.counts.clone();
-        let front = Front::start(ui, start, link, Box::new(plane), waker, cfg.front)?;
+        let front = Front::start(ui, start, link, Box::new(plane), waker, cfg.front)
+            .map_err(failed("the ui thread"))?;
         log!("front end: {}", front.name());
         Ok(Shell {
             front: Some(front),
@@ -545,13 +604,13 @@ impl<S: EventSource> Shell<S> {
                 "no display yet (is the TV on and connected to HDMI0?)",
             )),
             lister: Some(lister),
-            saver,
-            screen: Some(screen),
+            saver: started.saver.take(),
+            screen: started.screen.take(),
             display: None,
             hotplug: cfg.hotplug,
-            notes: Some(notes),
+            notes: started.notes.take(),
             wake,
-            forwarder: Some(forwarder),
+            forwarder: started.forwarder.take(),
             seen_state: PlayerState::Idle,
             mode_changes: 0,
             #[cfg(test)]

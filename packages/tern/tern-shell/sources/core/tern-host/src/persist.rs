@@ -8,7 +8,9 @@
 //! Dropping the saver writes what is waiting, then joins the thread.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::thread::{self, JoinHandle};
+use std::thread::JoinHandle;
+
+use crate::threads;
 
 macro_rules! log {
     ($($arg:tt)*) => { eprintln!("tern-shell: {}", format!($($arg)*)) };
@@ -44,28 +46,28 @@ impl Saver {
     pub(crate) fn start(mut save: SaveFn) -> std::io::Result<Saver> {
         let shared = Arc::new(Shared::default());
         let theirs = shared.clone();
-        let thread = thread::Builder::new()
-            .name("settings-saver".into())
-            .spawn(move || {
-                loop {
-                    let (text, quit) = {
-                        let mut slot = theirs.lock();
-                        while slot.text.is_none() && !slot.quit {
-                            slot = theirs.ready.wait(slot).unwrap_or_else(|p| p.into_inner());
-                        }
-                        (slot.text.take(), slot.quit)
-                    };
-                    if let Some(text) = text {
-                        match save(&text) {
-                            Ok(()) => log!("settings saved"),
-                            Err(e) => log!("saving the settings failed: {e}; they apply until the program stops"),
-                        }
+        let thread = threads::spawn("settings-saver", move || {
+            loop {
+                let (text, quit) = {
+                    let mut slot = theirs.lock();
+                    while slot.text.is_none() && !slot.quit {
+                        slot = theirs.ready.wait(slot).unwrap_or_else(|p| p.into_inner());
                     }
-                    if quit {
-                        return;
+                    (slot.text.take(), slot.quit)
+                };
+                if let Some(text) = text {
+                    match save(&text) {
+                        Ok(()) => log!("settings saved"),
+                        Err(e) => log!(
+                            "saving the settings failed: {e}; they apply until the program stops"
+                        ),
                     }
                 }
-            })?;
+                if quit {
+                    return;
+                }
+            }
+        })?;
         Ok(Saver {
             shared,
             thread: Some(thread),

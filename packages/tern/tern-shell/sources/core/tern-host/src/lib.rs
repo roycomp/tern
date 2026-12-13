@@ -34,6 +34,7 @@ mod session;
 mod settings;
 mod shell;
 mod signals;
+mod threads;
 mod wake;
 
 use std::process::ExitCode;

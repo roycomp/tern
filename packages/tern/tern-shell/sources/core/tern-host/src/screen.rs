@@ -27,7 +27,7 @@
 
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::thread::{self, JoinHandle};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use tern_core::mode::{ModeKey, UiModeOutcome};
@@ -37,6 +37,7 @@ use tern_display::{Display, DisplayError, DrmHotplug, Hotplug};
 
 use crate::plane::transfer_of;
 use crate::shell::{Note, Notifier};
+use crate::threads;
 
 macro_rules! log {
     ($($arg:tt)*) => { eprintln!("tern-shell: screen: {}", format!($($arg)*)) };
@@ -147,9 +148,7 @@ impl Screen {
     ) -> std::io::Result<Screen> {
         let mailbox = Arc::new(Mailbox::default());
         let mb = mailbox.clone();
-        let thread = thread::Builder::new()
-            .name("screen".into())
-            .spawn(move || run(&mb, open, make_player, notes, cfg))?;
+        let thread = threads::spawn("screen", move || run(&mb, open, make_player, notes, cfg))?;
         Ok(Screen {
             mailbox,
             thread: Some(thread),

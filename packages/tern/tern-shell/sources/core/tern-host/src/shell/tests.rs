@@ -361,6 +361,10 @@ struct Options {
     tv: TvPolicy,
     /// The bounds the UI is held to.
     front: FrontConfig,
+    /// The player's fake backend, once made: whoever holds it (the player maker, each player).
+    backend: Arc<Mutex<std::sync::Weak<FakeBackend>>>,
+    /// Set once the player is made.
+    made: Arc<AtomicBool>,
 }
 
 impl Default for Options {
@@ -381,6 +385,8 @@ impl Default for Options {
                 hang_after: Duration::from_secs(3600),
                 stop_within: tern_api::ui::STOP_WITHIN,
             },
+            backend: Arc::new(Mutex::new(std::sync::Weak::new())),
+            made: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -406,6 +412,11 @@ struct Rig {
 
 impl Rig {
     fn new(o: Options) -> Rig {
+        Rig::try_new(o).unwrap_or_else(|(e, _)| panic!("the shell starts: {e}"))
+    }
+
+    /// The rig, or why its shell didn't start and the display's fake state.
+    fn try_new(o: Options) -> Result<Rig, (StartError, Arc<Mutex<FakeState>>)> {
         let settings = Settings {
             settle: Duration::ZERO,
             edid_recheck: o.edid_recheck,
@@ -435,10 +446,14 @@ impl Rig {
         backend.dynamic = o.dynamic;
         let decoders = backend.decoders.clone();
         let backend = Arc::new(backend);
+        *o.backend.lock().expect("backend") = Arc::downgrade(&backend);
+        let made = o.made.clone();
         let make: PlayerMaker = Box::new(move |display, events| {
-            Player::new(backend, display, settings, events)
+            let player = Player::new(backend, display, settings, events)
                 .map(|p| Box::new(p) as Box<dyn PlayerControl + Send>)
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string());
+            made.store(true, Ordering::SeqCst);
+            player
         });
         // a share that doesn't answer: its listings wait until the rig goes
         let (gate_tx, gate_rx) = mpsc::channel::<()>();
@@ -519,9 +534,11 @@ impl Rig {
             front: o.front,
         };
         let ui = TestUi::default();
-        let shell =
-            Shell::start(input, open, make, Box::new(ui.clone()), cfg).expect("the shell starts");
-        Rig {
+        let shell = match Shell::start(input, open, make, Box::new(ui.clone()), cfg) {
+            Ok(shell) => shell,
+            Err(e) => return Err((e, fake)),
+        };
+        Ok(Rig {
             shell,
             script,
             ui,
@@ -535,7 +552,7 @@ impl Rig {
             settings_ids: 0,
             lists: 0,
             _share_gate: gate_tx,
-        }
+        })
     }
 
     /// Waits until the UI has read and kept all the core sent (not while it reads nothing).
@@ -3102,4 +3119,58 @@ fn a_ui_that_does_not_stop_is_left_after_the_bound() {
     );
     assert!(!ui.gone(), "still in its run");
     assert_eq!(ui.lock().seen.last(), Some(&Next::Stop));
+}
+
+/// A part of the normal mode that can't start (no thread to be had: `EAGAIN`) fails the start
+/// with its name and the system's number, and what started before it is stopped again: every
+/// thread joined, a player the screen thread made dropped, the display's device closed. The
+/// front end, the last part, fails once the player is made, so the stop meets it in the news.
+#[test]
+fn a_part_that_cannot_start_stops_what_started_before_it() {
+    for (thread, what, before) in [
+        ("player-events", "the player-events thread", 0),
+        ("screen", "the screen thread", 1),
+        ("settings-saver", "the settings-saver thread", 2),
+        ("ui", "the ui thread", 3),
+    ] {
+        let o = Options::default();
+        let backend = o.backend.clone();
+        let made = o.made.clone();
+        let waits = o.made.clone();
+        let counts = threads::probe::install(thread, move || {
+            let end = Instant::now() + Duration::from_secs(10);
+            while thread == "ui" && !waits.load(Ordering::SeqCst) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let result = Rig::try_new(o);
+        threads::probe::remove();
+        let Err((e, display)) = result else {
+            panic!("{thread}: the start should fail");
+        };
+        if thread == "ui" {
+            assert!(
+                made.load(Ordering::SeqCst),
+                "a player was made before the ui thread failed, so the stop met it in the news"
+            );
+        }
+        assert_eq!(e.what, what);
+        assert_eq!(e.error.raw_os_error(), Some(libc::EAGAIN), "{thread}");
+        assert!(e.to_string().ends_with("(os error 11)"), "{e}");
+        assert_eq!(
+            counts.started(),
+            before,
+            "{thread}: the threads started before it"
+        );
+        assert_eq!(counts.live(), 0, "{thread}: every thread started is joined");
+        assert!(
+            backend.lock().expect("backend").upgrade().is_none(),
+            "{thread}: the player maker and every player are gone"
+        );
+        assert_eq!(
+            Arc::strong_count(&display),
+            1,
+            "{thread}: the display's device is closed"
+        );
+    }
 }

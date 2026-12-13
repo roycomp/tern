@@ -29,6 +29,7 @@ use std::time::Duration;
 use tern_api::plane::Plane;
 use tern_api::ui::{self, Core, Link, Start, Ui};
 
+use crate::threads;
 use crate::wake::Waker;
 
 macro_rules! log {
@@ -143,7 +144,7 @@ impl Front {
             done: done.clone(),
             waker,
         };
-        let thread = thread::Builder::new().name("ui".into()).spawn(move || {
+        let thread = threads::spawn("ui", move || {
             let _guard = guard;
             ui.run(start, core, plane);
         })?;
