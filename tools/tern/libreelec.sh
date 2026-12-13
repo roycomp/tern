@@ -149,36 +149,60 @@ it (git -C libreelec checkout -- <file> for a LibreELEC file, rm for a new one),
   fi
 }
 
-# Refuse to copy over edits made in the copies of Tern's directories (the paths LibreELEC's
-# build errors name): files changed or created there since the last copy, which rsync keeps
-# at the times of Tern's own files, and files Tern's directories don't have.
+# Refuse to copy over edits made in the copies of Tern's directories (the paths
+# LibreELEC's build errors name). The stamp is touched after each copy, and rsync's own
+# writes come before it, at Tern's modification times. So a file in a copy whose
+# modification or change time is from the stamp's on was made, changed, moved or copied
+# in there since: refused, unless Tern's file is the same (then nothing is lost: a copy
+# cut short before the stamp). The change time can't be set back, so this holds for mv,
+# cp -p and tar x. A file only in a copy and older than the stamp in both times is one the
+# last copy put there and Tern has since moved or deleted: sync_tern's rsync --delete
+# removes it. No stamp, no copy to compare with: sync_tern copies afresh.
 check_copies() {
-  local dir f bad=""
+  local dir f t since tern copy bad=""
 
   [ -f "${synced}" ] || return 0
+  # find's -newer and -cnewer are strictly later: compare with the stamp's time less 1 ns,
+  # so that a file at the stamp's very time (coarse file times) counts as changed
+  t="$(date -r "${synced}" +%s.%N)"
+  since="${checkout}/.git/tern-synced-since"
+  if [ "$((10#${t#*.}))" -gt 0 ]; then
+    touch -d "@${t%.*}.$(printf '%09d' "$((10#${t#*.} - 1))")" "${since}"
+  else
+    touch -d "@$((${t%.*} - 1)).999999999" "${since}"
+  fi
   for dir in ${tern_dirs}; do
     [ -d "${checkout}/${dir}" ] || continue
     while IFS= read -r f; do
-      if [ -e "${repo}/${dir}/${f}" ] || [ -L "${repo}/${dir}/${f}" ]; then
-        bad+=$'\n'"  libreelec/${dir}/${f}: changed there; the real file is ${dir}/${f}"
+      tern="${repo}/${dir}/${f}"
+      copy="${checkout}/${dir}/${f}"
+      if [ -L "${tern}" ]; then
+        [ -L "${copy}" ] && [ "$(readlink "${tern}")" = "$(readlink "${copy}")" ] &&
+          continue
+      elif [ -f "${tern}" ] && [ ! -L "${copy}" ]; then
+        cmp -s "${tern}" "${copy}" && continue
+      fi
+      if [ -e "${tern}" ] || [ -L "${tern}" ]; then
+        bad+=$'\n'"  libreelec/${dir}/${f}: changed there; the real file is"
+        bad+=" ${dir}/${f}"
       else
-        bad+=$'\n'"  libreelec/${dir}/${f}: not in Tern's ${dir}/"
+        bad+=$'\n'"  libreelec/${dir}/${f}: made or changed there; Tern's ${dir}/"
+        bad+=" has none"
       fi
     done < <(
-      {
-        cd "${checkout}/${dir}" &&
-          find . \( -type f -o -type l \) -newer "${synced}" -printf '%P\n'
-        comm -13 <(cd "${repo}/${dir}" && find . \( -type f -o -type l \) -printf '%P\n' | sort) \
-                 <(cd "${checkout}/${dir}" && find . \( -type f -o -type l \) -printf '%P\n' | sort)
-      } | sort -u
+      cd "${checkout}/${dir}" &&
+        find . \( -type f -o -type l \) \( -newer "${since}" -o -cnewer "${since}" \) \
+          -printf '%P\n' | sort
     )
   done
+  rm -f "${since}"
 
   if [ -n "${bad}" ]; then
-    die "edits in libreelec/'s copies of Tern's files, which the next copy would overwrite or delete:${bad}
-Make each change in Tern's own file in this repository (the path named), then remove the copy's
-(rm the file, or rm -rf libreelec/packages/tern libreelec/distributions/Tern to copy afresh)
-and run again."
+    die "edits in libreelec/'s copies of Tern's files, which the next copy would \
+overwrite or delete:${bad}
+Make each change in Tern's own file in this repository (the path named, or where Tern
+moved it), then remove the copy's (rm the file, or rm -rf libreelec/packages/tern
+libreelec/distributions/Tern to copy afresh) and run again."
   fi
 }
 
@@ -313,10 +337,12 @@ sync_tern() {
   local dir
 
   for dir in ${tern_dirs}; do
+    # rsync would write through a link, outside libreelec/
+    [ ! -L "${checkout}/${dir}" ] || die "libreelec/${dir} is a link: remove it"
     mkdir -p "${checkout}/${dir}"
     rsync -a --delete --checksum "${repo}/${dir}/" "${checkout}/${dir}/"
   done
-  # check_copies looks for anything newer
+  # after the copy: check_copies looks for anything at or after it
   touch "${synced}"
 }
 
