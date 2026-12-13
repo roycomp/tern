@@ -61,7 +61,7 @@ const LOOK_FOR: Duration = Duration::from_secs(1);
 const NOTES: usize = 32;
 
 /// Where events come from: the real input, or a script in tests.
-pub trait EventSource {
+pub(crate) trait EventSource {
     /// Readable when `next_event` has something.
     fn fd(&self) -> BorrowedFd<'_>;
     /// The next event; never blocks.
@@ -83,7 +83,7 @@ impl EventSource for Input {
 }
 
 /// Where the display's hot-plug events come from: the kernel's uevents, or a script in tests.
-pub trait HotplugSource: Send {
+pub(crate) trait HotplugSource: Send {
     /// Readable when `take` has something.
     fn fd(&self) -> BorrowedFd<'_>;
     /// The events waiting; never blocks.
@@ -100,13 +100,13 @@ impl HotplugSource for HotplugMonitor {
 }
 
 /// Makes the player once the display is open: `tern_media::hw_player` on the Pi.
-pub type PlayerMaker = Box<
+pub(crate) type PlayerMaker = Box<
     dyn FnOnce(Arc<Display>, Sender<PlayerEvent>) -> Result<Box<dyn PlayerControl + Send>, String>
         + Send,
 >;
 
 /// News for the loop from its other threads.
-pub enum Note {
+pub(crate) enum Note {
     Ready {
         display: Arc<Display>,
         player: Result<Box<dyn PlayerControl + Send>, String>,
@@ -128,34 +128,34 @@ pub enum Note {
 
 /// What other threads use to give the loop news: the channel, then a wake-up.
 #[derive(Clone)]
-pub struct Notifier {
+pub(crate) struct Notifier {
     tx: SyncSender<Note>,
     waker: Waker,
 }
 
 impl Notifier {
-    pub fn send(&self, note: Note) {
+    pub(crate) fn send(&self, note: Note) {
         if self.tx.send(note).is_ok() {
             self.waker.wake();
         }
     }
 }
 
-pub struct ShellConfig {
-    pub roots: Vec<Root>,
+pub(crate) struct ShellConfig {
+    pub(crate) roots: Vec<Root>,
     /// The waits between attempts to open the display; the last repeats.
-    pub display_retry: Vec<Duration>,
+    pub(crate) display_retry: Vec<Duration>,
     /// An early attempt (the TV came on) comes at most this soon after the last.
-    pub display_min_gap: Duration,
-    pub on_display: Option<OnDisplay>,
+    pub(crate) display_min_gap: Duration,
+    pub(crate) on_display: Option<OnDisplay>,
     /// How folders are listed and how long they may take (`list_dir` and 10 s by default).
-    pub list: Option<(ListFn, Duration)>,
+    pub(crate) list: Option<(ListFn, Duration)>,
     /// The display's hot-plug events; without them the display keeps what it found at open.
-    pub hotplug: Option<Box<dyn HotplugSource>>,
+    pub(crate) hotplug: Option<Box<dyn HotplugSource>>,
     /// The settings as loaded (the player is made with their `settings()`).
-    pub prefs: Prefs,
+    pub(crate) prefs: Prefs,
     /// Where the settings store goes; none: changes last until the program stops.
-    pub save: Option<SaveFn>,
+    pub(crate) save: Option<SaveFn>,
 }
 
 /// Stands in for the player while there is none: before the display is open, or when the
@@ -297,7 +297,7 @@ fn wakes_the_display(e: &Event) -> bool {
     }
 }
 
-pub struct Shell<S: EventSource> {
+pub(crate) struct Shell<S: EventSource> {
     app: App,
     input: Option<S>,
     player: Option<PlayerSlot>,
@@ -322,7 +322,7 @@ pub struct Shell<S: EventSource> {
 impl<S: EventSource> Shell<S> {
     /// Starts the screen thread (which opens the display and makes the player) and the
     /// player events' forwarder; the loop itself runs in [`Shell::run`] or [`Shell::turn`].
-    pub fn start(
+    pub(crate) fn start(
         input: S,
         open: OpenDisplay,
         make_player: PlayerMaker,
@@ -408,7 +408,7 @@ impl<S: EventSource> Shell<S> {
 
     /// Runs the loop until a stop signal: then stops playback (the display back in SDR),
     /// stops the threads, releases the input, and returns success.
-    pub fn run(mut self, stop: &SignalFd) -> ExitCode {
+    pub(crate) fn run(mut self, stop: &SignalFd) -> ExitCode {
         let code = loop {
             let timeout = self.turn(monotonic_now());
             let Some(input) = self.input.as_ref() else {
@@ -446,7 +446,7 @@ impl<S: EventSource> Shell<S> {
 
     /// One pass of the loop at `now` (the monotonic clock): takes what is there and hands on
     /// what changed. Returns how long the loop may sleep without input.
-    pub fn turn(&mut self, now: Duration) -> Option<Duration> {
+    pub(crate) fn turn(&mut self, now: Duration) -> Option<Duration> {
         self.wake.drain();
         let notes: Vec<Note> = match &self.notes {
             Some(rx) => rx.try_iter().collect(),
@@ -666,33 +666,33 @@ impl<S: EventSource> Shell<S> {
 
     /// What the screen thread has done, once it has handled the views sent so far.
     #[cfg(test)]
-    pub fn screen_report(&self, timeout: Duration) -> Option<crate::screen::ScreenReport> {
+    pub(crate) fn screen_report(&self, timeout: Duration) -> Option<crate::screen::ScreenReport> {
         self.screen.as_ref()?.report(timeout)
     }
 
     /// The player's mode changes the loop has heard.
     #[cfg(test)]
-    pub fn mode_changes(&self) -> u64 {
+    pub(crate) fn mode_changes(&self) -> u64 {
         self.mode_changes
     }
 
     #[cfg(test)]
-    pub fn app(&self) -> &App {
+    pub(crate) fn app(&self) -> &App {
         &self.app
     }
 
     /// The view last handed to the screen.
     #[cfg(test)]
-    pub fn view(&self) -> Option<&View> {
+    pub(crate) fn view(&self) -> Option<&View> {
         self.sent_view.as_ref()
     }
 
-    pub fn status(&self) -> PlayerStatus {
+    pub(crate) fn status(&self) -> PlayerStatus {
         self.player.as_ref().map(|p| p.status()).unwrap_or_default()
     }
 
     #[cfg(test)]
-    pub fn display_ready(&self) -> bool {
+    pub(crate) fn display_ready(&self) -> bool {
         self.display.is_some()
     }
 

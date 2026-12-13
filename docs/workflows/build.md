@@ -183,7 +183,7 @@ The branch held LibreELEC's whole tree up to commit `212b7d8cae`
 | What | Where |
 |---|---|
 | Recipe | `packages/tern/tern-shell/package.mk` |
-| Cargo workspace | `packages/tern/tern-shell/sources/` (`Cargo.toml`, `Cargo.lock`; `core/` the core's crates and its text UI, `ui/` the UIs, `tern-shell/` the binary: [ADR-0011](../decisions/0011-core-and-ui-apart.md)) |
+| Cargo workspace | `packages/tern/tern-shell/sources/` (`Cargo.toml`, `Cargo.lock`; `core/` the core's crates (its runtime `core/tern-host`) and its text UI, `ui/` the UIs, `tern-shell/` the binary: [ADR-0011](../decisions/0011-core-and-ui-apart.md)) |
 | Units | `packages/tern/tern-shell/system.d/` (`tern.target`, `tern-shell.service`, `tern-sshd-defaults.service`) |
 | Test settings sample | `packages/tern/tern-shell/config/tern-shell.conf.sample` (see [How it starts](#how-it-starts)) |
 
@@ -227,8 +227,8 @@ The branch held LibreELEC's whole tree up to commit `212b7d8cae`
   the binary gets the same unparsable section (`strip` then complains of it): not used.
 - The image's binary still holds 21 paths into the build machine's
   `build/rust-<version>/library/` (panic locations in Rust's standard library, which
-  `rust:host` builds there); Tern's own crates appear as `core/<crate>/src/…` and
-  `tern-shell/src/…`.
+  `rust:host` builds there); Tern's own crates appear as `core/<crate>/src/…` (the binary's
+  `tern-shell/src/main.rs` leaves none).
 - On the Pi: `journalctl -u tern-shell` (it logs `tern-shell <version> starting`),
   `systemctl status tern-shell`.
 

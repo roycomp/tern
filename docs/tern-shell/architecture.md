@@ -8,7 +8,8 @@ Tern's own program (ADR-0008). This page is the contract between the agents that
 A Cargo workspace in `packages/tern/tern-shell/sources/` (build route:
 [build.md](../workflows/build.md)), laid out as a core and a UI apart
 ([ADR-0011](../decisions/0011-core-and-ui-apart.md)): `core/` holds the core's crates and its
-text UI, `ui/` the UIs (none yet; `ui/README.md` states the rule), `tern-shell/` the binary.
+text UI, `ui/` the UIs (none yet; `ui/README.md` states the rule), `tern-shell/` the binary,
+which reads its arguments and calls the core's runtime, `core/tern-host`.
 `core/tern-core/tests/layering.rs` reads the manifests and fails the tests when a UI depends on
 a Tern crate other than `tern-api`, the core on a UI, or a crate sits outside that layout; its
 list of today's exceptions only shrinks. Crates, with their owners:
@@ -20,7 +21,8 @@ list of today's exceptions only shrinks. Crates, with their owners:
 | `tern-media` | `media-dev` | demuxing, HEVC decoding, audio passthrough and decoding, the player and its clock | FFmpeg, alsa-lib |
 | `tern-input` | `shell-dev` | USB keyboards (evdev) and the TV remote (kernel CEC on HDMI0) | none (ioctls) |
 | `tern-text-ui` | `shell-dev` | the text UI: screens, focus, drawing into a pixel buffer | none |
-| `tern-shell` | binary; see below | start-up, wiring, the main loop | |
+| `tern-host` | `shell-dev`, but `play.rs` (`media-dev`'s) | the core's runtime: start-up, wiring, the main loop, the screen thread, `--play` and `--probe` | |
+| `tern-shell` | binary; see below | its arguments, and the call into `tern-host` | |
 
 `tern-core` modules: `mode` (choosing a display mode for a frame rate and picture size),
 `hdr` (metadata blobs), `sync` (frame scheduling against a clock trait), `iec61937` (framing
@@ -33,8 +35,9 @@ text events, the layout, Tern's style, the blend of libass's images, the render 
 `media-dev`'s; `key` and `event` (below), `prefs` and `store` ("Settings" below) are
 `shell-dev`'s; `readonly` (the only way to open media or list a media folder: "Read-only
 media" below) is shared.
-A crate may depend on `tern-core` and on nothing of the other owner's, except that the
-binary depends on all.
+A crate may depend on `tern-core` and on nothing of the other owner's, except that
+`tern-host` depends on all (the text UI too, until ADR-0011's step 8: the layering test's
+exception), and the binary on `tern-host` alone.
 
 The binary: `media-dev` writes `tern-shell --play <file>` (plays one file with no UI or
 input, logs the status once a second, stops on SIGTERM), the way to test playback alone.
@@ -431,8 +434,8 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   way. Both build scripts rerun when a header the C file included changes (the compiler's
   `-MD` list), or `TERN_SYSROOT`, `CC` or `CFLAGS`. `cfg(tern_hw)` (aarch64 Linux, or
   `TERN_HW=1`) builds them; the host builds the logic and the fakes.
-- The binary: `--play <file>` and `--probe` (`tern-shell/src/play.rs`); with no argument it
-  runs the normal mode (`shell-dev`'s).
+- The binary: `--play <file>` and `--probe` (`core/tern-host/src/play.rs`, `tern_host::play`
+  and `tern_host::probe`); with no argument it runs the normal mode (`shell-dev`'s).
 
 ## shell-dev's crates
 
@@ -479,10 +482,12 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   formatting, every page at 1080p and 2160p against small reference images
   (`examples/render_screens.rs` writes them as PNG to `.work/tern-ui/`). The third page,
   Settings (`tern_text_ui::settings`), is below.
-- The binary's normal mode (`tern-shell` with no argument): `shell` (the main loop),
-  `screen` (the screen thread), `wake` (the loop's wake-up pipe), `persist` (the settings
-  store's writer thread), `panic_guard`; `signals` is the binary's binding module
-  (signalfd, sigtimedwait).
+- `tern-host`, the core's runtime, run by the binary (`tern-shell` with no argument:
+  `tern_host::normal`): `shell` (the main loop), `screen` (the screen thread), `wake` (the
+  loop's wake-up pipe), `persist` (the settings store's writer thread), `panic_guard`;
+  `signals` is its binding module (signalfd, sigtimedwait), and the binary has no `unsafe`.
+  Its public surface is what the binary calls: `StopSignals::block`, `normal`, `play`,
+  `probe`.
 
 ## The normal mode
 

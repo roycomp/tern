@@ -15,7 +15,7 @@ macro_rules! log {
 }
 
 /// Writes the store's text somewhere: the store's file on the Pi, a list in tests.
-pub type SaveFn = Box<dyn FnMut(&str) -> std::io::Result<()> + Send>;
+pub(crate) type SaveFn = Box<dyn FnMut(&str) -> std::io::Result<()> + Send>;
 
 #[derive(Default)]
 struct Slot {
@@ -35,13 +35,13 @@ impl Shared {
     }
 }
 
-pub struct Saver {
+pub(crate) struct Saver {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Saver {
-    pub fn start(mut save: SaveFn) -> std::io::Result<Saver> {
+    pub(crate) fn start(mut save: SaveFn) -> std::io::Result<Saver> {
         let shared = Arc::new(Shared::default());
         let theirs = shared.clone();
         let thread = thread::Builder::new()
@@ -73,7 +73,7 @@ impl Saver {
     }
 
     /// The store's new text, to write; replaces one not yet written.
-    pub fn save(&self, text: String) {
+    pub(crate) fn save(&self, text: String) {
         self.shared.lock().text = Some(text);
         self.shared.ready.notify_one();
     }

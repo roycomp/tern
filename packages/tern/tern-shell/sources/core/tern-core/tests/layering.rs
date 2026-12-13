@@ -52,6 +52,8 @@ const BINARY: &str = "tern-shell";
 const API: &str = "tern-api";
 /// The core's own front end: a core crate by its place, a UI by its dependencies.
 const TEXT_UI: &str = "tern-text-ui";
+/// The core's runtime, out of the binary since step 3: a core crate.
+const HOST: &str = "tern-host";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
@@ -79,6 +81,10 @@ const EXCEPTIONS: &[(&str, &str, Kind)] = &[
     // examples/ui_demo.rs drives the text UI with the real keyboards and remote; goes when the
     // demo runs on tern-api's fake core (step 10)
     (TEXT_UI, "tern-input", Kind::Dev),
+    // not a new need: the binary's dependency, moved with the runtime at step 3. The main loop
+    // builds the text UI's views and the screen thread paints them; step 8 (the Ui trait and
+    // the UI's thread) takes both out and deletes this line
+    (HOST, TEXT_UI, Kind::Normal),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -444,7 +450,7 @@ fn check(
                 "{dir}: the binary's crate is `{BINARY}`, not `{name}`"
             ));
         }
-        if (name == API || name == TEXT_UI) && s != Side::Core {
+        if (name == API || name == TEXT_UI || name == HOST) && s != Side::Core {
             problems.push(format!("{dir}: `{name}` belongs in {CORE}/"));
         }
         for (key, file) in &m.files {
@@ -713,6 +719,23 @@ fn every_kind_of_crossing_is_caught() {
     problems.sort();
     expected.sort();
     assert_eq!(problems, expected);
+}
+
+#[test]
+fn the_core_s_own_crates_stay_in_core() {
+    let root = "[workspace]\nmembers = [\"core/*\", \"ui/*\", \"tern-shell\"]";
+    for name in [API, TEXT_UI, HOST] {
+        let crates = [
+            ("core/tern-core", "tern-core"),
+            (BINARY, BINARY),
+            ("ui/x", name),
+        ]
+        .map(|(d, n)| (d.to_string(), format!("[package]\nname = \"{n}\"")));
+        assert_eq!(
+            check(root, &crates, &[]),
+            [format!("ui/x: `{name}` belongs in core/")]
+        );
+    }
 }
 
 /// A workspace of tern-core, tern-api, the binary and one UI crate, `ui/glass`, whose manifest

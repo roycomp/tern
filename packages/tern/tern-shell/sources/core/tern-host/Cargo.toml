@@ -1,0 +1,17 @@
+[package]
+name = "tern-host"
+description = "The core's runtime: the main loop, the screen thread, the player slot, --play and --probe."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc.workspace = true
+tern-core = { path = "../tern-core" }
+tern-display = { path = "../tern-display" }
+tern-input = { path = "../tern-input" }
+tern-media = { path = "../tern-media" }
+# the text UI's model, views and painter, which the main loop and the display thread still
+# drive (ADR-0011's step 8, the Ui trait, takes this away; tern-core/tests/layering.rs)
+tern-text-ui = { path = "../tern-text-ui" }

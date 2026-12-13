@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The core's runtime (docs/decisions/0011-core-and-ui-apart.md): what the binary,
+//! `tern-shell`, runs once it has read its arguments. See docs/tern-shell/architecture.md for
+//! the crate's owners and its contracts.
+//!
+//! [`StopSignals::block`] comes first, before any thread starts (threads inherit the blocked
+//! mask). Then one of: [`normal`], the normal mode (shell.rs): the file list on the TV, the
+//! keyboard and the TV's remote, the player and its overlay; for milestone 0's tests on the
+//! Pi, [`play`] (`--play`: one file with no UI) and [`probe`] (`--probe`: what the display,
+//! decoder and audio paths find), in play.rs, `media-dev`'s.
+//!
+//! Modules: `signals` is the crate's binding module (its only `unsafe`); `shell` the main
+//! loop; `screen` the thread that opens the display and draws; `wake` the loop's wake-up
+//! pipe; `persist` the settings store's writer thread; `panic_guard` what a panic does to
+//! the display. The loop and the screen thread still build and paint the text UI's views
+//! (`tern_text_ui`) until ADR-0011's step 8.
+
+mod panic_guard;
+mod persist;
+mod play;
+mod screen;
+mod shell;
+mod signals;
+mod wake;
+
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tern_core::prefs::Prefs;
+use tern_core::settings::Settings;
+use tern_core::status::PlayerControl;
+use tern_core::store;
+use tern_display::{Display, HotplugMonitor};
+use tern_input::{CecConfig, Input, InputConfig};
+
+pub use play::{play, probe};
+pub use signals::StopSignals;
+
+/// The waits between attempts to open the display while it can't be (no TV, HDMI not up):
+/// the program stays up meanwhile, answering CEC, so systemd's start limit (5 starts in
+/// 300 s) isn't spent in the first seconds of a boot with the TV off.
+const DISPLAY_RETRY: [Duration; 6] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(3),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+];
+
+/// The settings: the environment's (`TERN_*`, test overrides), the image's defaults file and
+/// the user's store laid over them (`tern_core::prefs`). Every warning and the result are
+/// logged. Returns the settings and the player's settings from them.
+fn load_settings() -> (Prefs, Settings) {
+    let (base, warnings) = Settings::from_env();
+    for w in warnings {
+        eprintln!("tern-shell: {w}");
+    }
+    let (image, warning) = store::load(std::path::Path::new(store::IMAGE_DEFAULTS_PATH));
+    if let Some(w) = warning {
+        eprintln!("tern-shell: {w}");
+    }
+    let (user, warning) = store::load(std::path::Path::new(store::STORE_PATH));
+    if let Some(w) = warning {
+        eprintln!("tern-shell: {w}");
+    }
+    let (prefs, warnings) = Prefs::new(base, &|name| std::env::var(name).ok(), image, user);
+    for w in warnings {
+        eprintln!("tern-shell: {w}");
+    }
+    let settings = prefs.settings();
+    eprintln!("tern-shell: settings: {}", prefs.describe());
+    eprintln!("tern-shell: player settings: {}", settings.describe());
+    (prefs, settings)
+}
+
+/// The normal mode (shell.rs), until a stop signal: the settings loaded, the input and the
+/// TV's remote opened, the display opened (and retried) on the screen thread, the main loop
+/// run. Success after a stop signal; failure when it can't start or its loop fails.
+pub fn normal(stop: &StopSignals) -> ExitCode {
+    let signals = match stop.fd() {
+        Ok(fd) => fd,
+        Err(e) => {
+            eprintln!("tern-shell: no descriptor for the stop signals: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    panic_guard::install();
+    let (prefs, settings) = load_settings();
+    let (mut cec, warnings) = CecConfig::from_env();
+    for w in warnings {
+        eprintln!("tern-shell: {w}");
+    }
+    if prefs.fixed_by(tern_core::prefs::CEC_DEVICE_TYPE).is_none() {
+        let wanted = prefs.cec_device_type();
+        match tern_input::DeviceType::parse(&wanted) {
+            Some(t) => cec.device_type = t,
+            None => eprintln!(
+                "tern-shell: CEC device type {wanted:?} unknown; using {}",
+                cec.device_type.name()
+            ),
+        }
+    }
+    let input = match Input::open(InputConfig {
+        cec: Some(cec),
+        ..InputConfig::default()
+    }) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("tern-shell: no input: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let for_display = settings.clone();
+    let open: screen::OpenDisplay = Box::new(move || Display::open(&for_display));
+    let make: shell::PlayerMaker = Box::new(move |display, events| {
+        tern_media::hw_player(display, settings, events)
+            .map(|p| Box::new(p) as Box<dyn PlayerControl + Send>)
+            .map_err(|e| e.to_string())
+    });
+    // the TV coming on, going to standby, a new EDID: the display follows it
+    let hotplug = match HotplugMonitor::open() {
+        Ok(m) => Some(Box::new(m) as Box<dyn shell::HotplugSource>),
+        Err(e) => {
+            eprintln!(
+                "tern-shell: no hot-plug events ({e}): the display keeps the TV it finds at open"
+            );
+            None
+        }
+    };
+    let cfg = shell::ShellConfig {
+        roots: tern_text_ui::media::default_roots(),
+        display_retry: DISPLAY_RETRY.to_vec(),
+        display_min_gap: Duration::from_secs(1),
+        on_display: Some(Box::new(|d: &Arc<Display>| panic_guard::watch(d))),
+        list: None,
+        hotplug,
+        prefs,
+        save: Some(Box::new(|text: &str| {
+            store::save(std::path::Path::new(store::STORE_PATH), text)
+        })),
+    };
+    match shell::Shell::start(input, open, make, cfg) {
+        Ok(shell) => shell.run(&signals),
+        Err(e) => {
+            eprintln!("tern-shell: can't start the normal mode: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

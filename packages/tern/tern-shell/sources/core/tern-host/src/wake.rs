@@ -11,17 +11,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// The loop's end: readable once something woke it.
-pub struct WakeReader {
+pub(crate) struct WakeReader {
     reader: PipeReader,
 }
 
 /// The other threads' end; cheap to clone.
 #[derive(Clone)]
-pub struct Waker {
+pub(crate) struct Waker {
     writer: Arc<PipeWriter>,
 }
 
-pub fn pipe() -> io::Result<(WakeReader, Waker)> {
+pub(crate) fn pipe() -> io::Result<(WakeReader, Waker)> {
     let (reader, writer) = io::pipe()?;
     Ok((
         WakeReader { reader },
@@ -34,7 +34,7 @@ pub fn pipe() -> io::Result<(WakeReader, Waker)> {
 impl Waker {
     /// Wakes the loop. The pipe holds 64 KiB of wake-ups; the loop empties it on every pass,
     /// so a write never waits unless the loop has stopped running altogether.
-    pub fn wake(&self) {
+    pub(crate) fn wake(&self) {
         let _ = (&*self.writer).write(&[1]);
     }
 }
@@ -42,7 +42,7 @@ impl Waker {
 impl WakeReader {
     /// Empties the pipe if something is in it (one read, after a zero-timeout poll, so it
     /// never blocks). Returns whether anything was.
-    pub fn drain(&mut self) -> bool {
+    pub(crate) fn drain(&mut self) -> bool {
         let ready = tern_input::wait_readable(&[self.reader.as_fd()], Some(Duration::ZERO))
             .ok()
             .and_then(|r| r.first().copied())

@@ -23,14 +23,14 @@ static WATCHED: Mutex<Option<Weak<Display>>> = Mutex::new(None);
 const LIMIT: Duration = Duration::from_millis(1500);
 
 /// The display the hook puts back in SDR (the screen thread calls it once it is open).
-pub fn watch(display: &Arc<Display>) {
+pub(crate) fn watch(display: &Arc<Display>) {
     if let Ok(mut w) = WATCHED.lock() {
         *w = Some(Arc::downgrade(display));
     }
 }
 
 /// Installs the hook: the default message (what and where), then SDR if it can.
-pub fn install() {
+pub(crate) fn install() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default(info);
@@ -47,7 +47,7 @@ pub fn install() {
 }
 
 /// Asks `display` for the UI mode in SDR on a helper thread, waiting at most `limit`.
-pub fn restore(display: Arc<Display>, limit: Duration) -> String {
+pub(crate) fn restore(display: Arc<Display>, limit: Duration) -> String {
     let (tx, rx) = mpsc::channel();
     let spawned = thread::Builder::new()
         .name("panic-sdr".into())

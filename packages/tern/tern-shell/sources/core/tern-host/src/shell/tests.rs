@@ -60,7 +60,7 @@ fn mode(w: u16, h: u16, clock_khz: u32, htotal: u16, vtotal: u16, preferred: boo
 
 /// A TV's modes: 1080p at 60, 59.94, 24 and 23.976 Hz; 2160p at 60 and 23.976 Hz. The first
 /// is the UI mode.
-pub fn modes() -> Vec<ModeTiming> {
+pub(crate) fn modes() -> Vec<ModeTiming> {
     vec![
         mode(1920, 1080, 148500, 2200, 1125, true),
         mode(1920, 1080, 148352, 2200, 1125, false),

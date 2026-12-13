@@ -7,9 +7,5 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-libc.workspace = true
-tern-core = { path = "../core/tern-core" }
-tern-display = { path = "../core/tern-display" }
-tern-input = { path = "../core/tern-input" }
-tern-media = { path = "../core/tern-media" }
-tern-text-ui = { path = "../core/tern-text-ui" }
+# the core's runtime; the binary reads its arguments and calls it (ADR-0011, docs/decisions/)
+tern-host = { path = "../core/tern-host" }

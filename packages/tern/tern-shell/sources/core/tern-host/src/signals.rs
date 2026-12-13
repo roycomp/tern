@@ -4,8 +4,9 @@
 //! The stop signals: SIGTERM (systemd stopping the service) and SIGINT (Ctrl-C in a
 //! terminal). They are blocked and then taken with sigtimedwait(2) (`--play`), or read from
 //! a signalfd(2) that the main loop polls with its other descriptors (the normal mode): in
-//! normal code, instead of in a signal handler, where almost nothing is allowed. This is the
-//! binary's binding module for signals: its `unsafe` blocks are the only ones in the binary.
+//! normal code, instead of in a signal handler, where almost nothing is allowed. This is
+//! tern-host's binding module for signals: its `unsafe` blocks are the only ones in the crate
+//! (and the binary, `tern-shell`, has none).
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -16,6 +17,7 @@ use std::time::Duration;
 
 const STOP: [libc::c_int; 2] = [libc::SIGTERM, libc::SIGINT];
 
+/// The stop signals, blocked: what the binary hands to `normal` and `play`.
 pub struct StopSignals {
     set: libc::sigset_t,
 }
@@ -46,7 +48,7 @@ impl StopSignals {
     }
 
     /// Waits at most `timeout` for a stop signal: its name, or `None` when none came.
-    pub fn wait_timeout(&self, timeout: Duration) -> io::Result<Option<&'static str>> {
+    pub(crate) fn wait_timeout(&self, timeout: Duration) -> io::Result<Option<&'static str>> {
         let ts = libc::timespec {
             tv_sec: timeout.as_secs().min(i32::MAX as u64) as libc::time_t,
             tv_nsec: libc::c_long::from(timeout.subsec_nanos() as i32),
@@ -66,7 +68,7 @@ impl StopSignals {
 }
 
 /// The stop signals as a descriptor: readable while one is pending.
-pub struct SignalFd {
+pub(crate) struct SignalFd {
     file: File,
 }
 
@@ -77,7 +79,7 @@ const _: () = assert!(size_of::<libc::signalfd_siginfo>() == SIGINFO_LEN);
 impl StopSignals {
     /// A descriptor for the stop signals (non-blocking, close-on-exec). The signals stay
     /// blocked, so they wait for it instead of ending the process.
-    pub fn fd(&self) -> io::Result<SignalFd> {
+    pub(crate) fn fd(&self) -> io::Result<SignalFd> {
         // SAFETY: `self.set` is an initialised sigset_t that outlives the call; -1 asks for a
         // new descriptor and the flags are valid signalfd flags.
         let fd = unsafe { libc::signalfd(-1, &self.set, libc::SFD_NONBLOCK | libc::SFD_CLOEXEC) };
@@ -95,7 +97,7 @@ impl StopSignals {
 
 impl SignalFd {
     /// The pending stop signal's name, or `None` when none is pending. Never blocks.
-    pub fn take(&self) -> io::Result<Option<&'static str>> {
+    pub(crate) fn take(&self) -> io::Result<Option<&'static str>> {
         let mut info = [0u8; SIGINFO_LEN];
         match (&self.file).read(&mut info) {
             // ssi_signo, the struct's first field (a u32)
@@ -128,7 +130,7 @@ fn name(signal: libc::c_int) -> &'static str {
 /// Raises `signal` in the calling thread only (tests: a stop without touching the rest of
 /// the test process). Call `StopSignals::block` in the thread first.
 #[cfg(test)]
-pub fn raise_here(signal: libc::c_int) {
+pub(crate) fn raise_here(signal: libc::c_int) {
     // SAFETY: pthread_self is always valid for the calling thread; the signal is blocked
     // there (StopSignals::block ran first), so it stays pending instead of being
     // delivered, and only this thread can take it.

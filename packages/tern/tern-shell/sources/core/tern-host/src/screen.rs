@@ -47,20 +47,20 @@ macro_rules! log {
 }
 
 /// Opens the display (`Display::open` on the Pi, a fake in tests).
-pub type OpenDisplay = Box<dyn FnMut() -> Result<Display, DisplayError> + Send>;
+pub(crate) type OpenDisplay = Box<dyn FnMut() -> Result<Display, DisplayError> + Send>;
 /// Makes the player on the display, once it is open.
-pub type MakePlayer =
+pub(crate) type MakePlayer =
     Box<dyn FnOnce(Arc<Display>) -> Result<Box<dyn PlayerControl + Send>, String> + Send>;
 /// Told about the display once it is open (the panic guard watches it).
-pub type OnDisplay = Box<dyn Fn(&Arc<Display>) + Send>;
+pub(crate) type OnDisplay = Box<dyn Fn(&Arc<Display>) + Send>;
 
 /// How the screen thread tries to open the display.
-pub struct ScreenConfig {
+pub(crate) struct ScreenConfig {
     /// The waits between attempts; the last one repeats.
-    pub retry: Vec<Duration>,
+    pub(crate) retry: Vec<Duration>,
     /// An early attempt asked for (the TV came on) comes at most this soon after the last.
-    pub min_gap: Duration,
-    pub on_display: Option<OnDisplay>,
+    pub(crate) min_gap: Duration,
+    pub(crate) on_display: Option<OnDisplay>,
 }
 
 /// While a view waits for a free buffer (one on screen, one waiting for its flip), the
@@ -72,7 +72,7 @@ const FAILURE_RETRY: Duration = Duration::from_secs(1);
 const BUFFER_WAIT_LOGGED: Duration = Duration::from_secs(2);
 
 /// The UI's drawing curve for the display's output (tern-text-ui doesn't depend on tern-display).
-pub fn transfer_of(t: UiTransfer) -> Transfer {
+pub(crate) fn transfer_of(t: UiTransfer) -> Transfer {
     match t {
         UiTransfer::Sdr => Transfer::Sdr,
         UiTransfer::Pq => Transfer::Pq,
@@ -82,25 +82,25 @@ pub fn transfer_of(t: UiTransfer) -> Transfer {
 
 /// What the screen thread has done, for tests and the log at the end.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct ScreenReport {
-    pub display_attempts: u32,
-    pub display_open: bool,
+pub(crate) struct ScreenReport {
+    pub(crate) display_attempts: u32,
+    pub(crate) display_open: bool,
     /// Frames drawn and handed to the display.
-    pub frames: u64,
+    pub(crate) frames: u64,
     /// Times the UI plane was taken off (playback with the overlay hidden).
-    pub hides: u64,
+    pub(crate) hides: u64,
     /// Hot-plugs the display probed for, and what the last one (or look) did.
-    pub hotplugs: u64,
+    pub(crate) hotplugs: u64,
     /// Looks for the TV while the connector had no EDID.
-    pub rechecks: u64,
-    pub last_hotplug: Option<Hotplug>,
+    pub(crate) rechecks: u64,
+    pub(crate) last_hotplug: Option<Hotplug>,
     /// Refused commits, failed draws.
-    pub failures: u64,
+    pub(crate) failures: u64,
     /// Rounds a frame waited for a free buffer.
-    pub buffer_waits: u64,
+    pub(crate) buffer_waits: u64,
     /// The last view drawn or hidden, and the curve it was drawn for.
-    pub last: Option<View>,
-    pub transfer: Option<Transfer>,
+    pub(crate) last: Option<View>,
+    pub(crate) transfer: Option<Transfer>,
 }
 
 /// Hot-plug events kept for the thread at most; more add nothing (one probe sees it all).
@@ -169,13 +169,13 @@ impl Mailbox {
 }
 
 /// The main loop's handle on the screen thread. Dropping it stops and joins the thread.
-pub struct Screen {
+pub(crate) struct Screen {
     mailbox: Arc<Mailbox>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Screen {
-    pub fn start(
+    pub(crate) fn start(
         open: OpenDisplay,
         make_player: MakePlayer,
         notes: Notifier,
@@ -193,24 +193,24 @@ impl Screen {
     }
 
     /// Shows `view` (replacing one not drawn yet). Never waits for the drawing.
-    pub fn show(&self, view: View) {
+    pub(crate) fn show(&self, view: View) {
         self.mailbox.put(|m| m.view = Some(view));
     }
 
     /// Draws the view again even if it didn't change (the output changed under it, or a UI
     /// change may have been left uncommitted by a presenter that stopped).
-    pub fn redraw(&self) {
+    pub(crate) fn redraw(&self) {
         self.mailbox.put(|m| m.redraw = true);
     }
 
     /// Tries to open the display now, if it isn't open (the TV came on).
-    pub fn retry_display(&self) {
+    pub(crate) fn retry_display(&self) {
         self.mailbox.put(|m| m.retry = true);
     }
 
     /// The kernel reported hot-plugs: the display follows the TV (or, not open yet, is
     /// tried at once).
-    pub fn hotplug(&self, events: Vec<DrmHotplug>) {
+    pub(crate) fn hotplug(&self, events: Vec<DrmHotplug>) {
         self.mailbox.put(|m| {
             for ev in events {
                 if m.hotplug.len() < HOTPLUGS_KEPT && !m.hotplug.contains(&ev) {
@@ -222,14 +222,14 @@ impl Screen {
 
     /// The UI mode the settings ask for (none: the TV's preferred): the display takes it, at
     /// once or as soon as it is open.
-    pub fn set_ui_mode(&self, wish: Option<ModeKey>) {
+    pub(crate) fn set_ui_mode(&self, wish: Option<ModeKey>) {
         self.mailbox.put(|m| m.ui_mode = Some(wish));
     }
 
     /// What the thread has done, once it has handled everything sent before; None when it
     /// doesn't answer within `timeout`.
     #[cfg(test)]
-    pub fn report(&self, timeout: Duration) -> Option<ScreenReport> {
+    pub(crate) fn report(&self, timeout: Duration) -> Option<ScreenReport> {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         self.mailbox.put(|m| m.reports.push(tx));
         rx.recv_timeout(timeout).ok()

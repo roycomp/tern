@@ -1,6 +1,6 @@
 ---
 name: shell-dev
-description: Writes the core of tern-shell in Rust, everything but playback and the GPU UI. It owns the core's runtime (core/tern-host once it exists, today the binary's main loop and glue), core/tern-input (USB keyboards over evdev, the TV remote over CEC on HDMI0 through the kernel's CEC API, no libcec), core/tern-api as its keeper (the main session settles changes to it), core/tern-text-ui (the core's own text front end and the reference use of the API), the layering test, and power actions and suspend through logind. Use for runtime, input, API, text-UI, CEC or power work in tern-shell; the GPU UI under sources/ui/ is ui-dev's. It writes tests that run on the build machine and cannot test on the Pi.
+description: Writes the core of tern-shell in Rust, everything but playback and the GPU UI. It owns the core's runtime (core/tern-host, the main loop and glue, out of the binary since ADR-0011's step 3), core/tern-input (USB keyboards over evdev, the TV remote over CEC on HDMI0 through the kernel's CEC API, no libcec), core/tern-api as its keeper (the main session settles changes to it), core/tern-text-ui (the core's own text front end and the reference use of the API), the layering test, and power actions and suspend through logind. Use for runtime, input, API, text-UI, CEC or power work in tern-shell; the GPU UI under sources/ui/ is ui-dev's. It writes tests that run on the build machine and cannot test on the Pi.
 tools: Bash, Read, Grep, Glob, Edit, Write
 effort: xhigh
 model: opus
@@ -26,10 +26,9 @@ scratch in Rust. Read first:
 
 Paths are under `packages/tern/tern-shell/sources/`.
 
-- **The binary,** `tern-shell/`, before and after ADR-0011's step 3: its arguments and
-  the front end it names by `TERN_UI`.
-- **The core's runtime:** `core/tern-host` once it exists (ADR-0011's step 3); until then the
-  binary's glue in `tern-shell/src/` (all but `play.rs`, `media-dev`'s `--play`): the main
+- **The binary,** `tern-shell/`: its arguments and the front end it names by `TERN_UI`.
+- **The core's runtime:** `core/tern-host` (out of the binary since ADR-0011's step 3; all
+  but `play.rs`, `media-dev`'s `--play`): the main
   loop, the display thread, the player slot, the settings' lifecycle and store writer,
   browsing and its listers, the CEC and power policies (what a TV standby does, what happens
   at a file's end), and the host a front end runs on. The core keeps a default for every
