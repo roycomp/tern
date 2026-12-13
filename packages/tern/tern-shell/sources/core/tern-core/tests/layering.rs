@@ -11,7 +11,11 @@
 //!   `tern-api` only, like any UI (ADR-0011, point 4);
 //! - a core crate depends on a crate under `ui/`;
 //! - a core crate other than the text UI depends on the text UI (the binary names the front
-//!   end, never the core).
+//!   end, never the core);
+//! - the binary (`tern-shell/`) depends on a Tern crate other than `tern-host`, `tern-api` and
+//!   the front ends (the text UI and the crates under `ui/`): it reads its arguments, runs the
+//!   core's runtime and names its front end (ADR-0011, points 5 and 10), so what it needs of
+//!   the core goes through `tern-host`, and a front end's needs through `tern-api`.
 //!
 //! Every kind of dependency counts: `[dependencies]`, `[dev-dependencies]`,
 //! `[build-dependencies]` (and the `_` spellings), under `[target.'…']` too, in every form TOML
@@ -52,8 +56,12 @@ const BINARY: &str = "tern-shell";
 const API: &str = "tern-api";
 /// The core's own front end: a core crate by its place, a UI by its dependencies.
 const TEXT_UI: &str = "tern-text-ui";
-/// The core's runtime, out of the binary since step 3: a core crate.
+/// The core's runtime, out of the binary since step 3: a core crate, and the one the binary
+/// runs.
 const HOST: &str = "tern-host";
+
+/// What the binary may depend on, said when it depends on more.
+const BINARY_RULE: &str = "the binary depends on tern-host, tern-api and the front ends only";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
@@ -515,6 +523,10 @@ fn check(
             };
             let rule = if from == Side::Ui || name == TEXT_UI {
                 (dep != API).then_some("a UI depends on no Tern crate but tern-api")
+            } else if from == Side::Binary {
+                // named, not by side: a crate elsewhere, or a core crate but these, fails
+                let front_end = dep == TEXT_UI || to == Side::Ui;
+                (dep != HOST && dep != API && !front_end).then_some(BINARY_RULE)
             } else if from == Side::Core && to == Side::Ui {
                 Some("a core crate depends on no UI crate")
             } else if from == Side::Core && dep == TEXT_UI {
@@ -610,7 +622,8 @@ fn core_and_ui_stay_apart() {
         problems.is_empty(),
         "the workspace breaks ADR-0011's layering (docs/decisions/0011-core-and-ui-apart.md; the \
          rules: tern-core/tests/layering.rs). A UI reaches the core through tern-api only; \
-         the core never depends on a UI:\n{}",
+         the core never depends on a UI; the binary on tern-host, tern-api and the front ends \
+         only:\n{}",
         problems.join("\n")
     );
 }
@@ -711,6 +724,8 @@ fn every_kind_of_crossing_is_caught() {
         "crates/old: `x` in [dependencies] has path \"../../../elsewhere\", which is none of the \
          workspace's crates"
             .to_string(),
+        // through the workspace, under another name; its text UI and glass are front ends
+        format!("tern-shell: `{BINARY}` has `tern-core` in [dependencies]: {BINARY_RULE}"),
         format!(
             "exception no longer needed, delete its line from EXCEPTIONS: `{t}` -> `tern-media` \
              in [dependencies]"
@@ -736,6 +751,109 @@ fn the_core_s_own_crates_stay_in_core() {
             [format!("ui/x: `{name}` belongs in core/")]
         );
     }
+}
+
+/// A workspace of the core's crates, one UI crate (`ui/glass`) and the binary, whose manifest is
+/// `binary` followed by its `[package]`; what [`check`] finds in it.
+fn check_binary(binary: &str) -> Vec<String> {
+    let root = "[workspace]\nmembers = [\"core/*\", \"ui/*\", \"tern-shell\"]\n\
+                [workspace.dependencies]\nlibc = \"0.2\"\n\
+                core = { package = \"tern-core\", path = \"core/tern-core\" }\n\
+                host = { package = \"tern-host\", path = \"core/tern-host\" }";
+    let mut crates: Vec<(String, String)> = [
+        ("core/tern-core", "tern-core"),
+        ("core/tern-display", "tern-display"),
+        ("core/tern-input", "tern-input"),
+        ("core/tern-media", "tern-media"),
+        ("core/tern-host", HOST),
+        ("core/tern-api", API),
+        ("core/tern-text-ui", TEXT_UI),
+        ("ui/glass", "tern-glass-ui"),
+    ]
+    .map(|(d, n)| (d.to_string(), format!("[package]\nname = \"{n}\"")))
+    .to_vec();
+    crates.push((
+        BINARY.to_string(),
+        format!("{binary}\n[package]\nname = \"{BINARY}\""),
+    ));
+    check(root, &crates, &[])
+}
+
+#[test]
+fn the_binary_depends_on_the_host_the_api_and_front_ends_only() {
+    // today's manifest: the host alone; and everything the binary may have, in every table
+    let allowed = [
+        "[dependencies]\ntern-host = { path = \"../core/tern-host\" }".to_string(),
+        "[dependencies]\nhost.workspace = true\ntern-api = { path = \"../core/tern-api\" }\n\
+         tern-text-ui = { path = \"../core/tern-text-ui\" }\n\
+         glass = { package = \"tern-glass-ui\", path = \"../ui/glass\" }\nlibc.workspace = true\n\
+         [dev-dependencies]\ntern-text-ui = \"0.1\"\n[build-dependencies]\nlibc = \"0.2\"\n\
+         [target.'cfg(unix)'.dependencies]\ntern-api.path = \"../core/tern-api\""
+            .to_string(),
+    ];
+    for (i, binary) in allowed.iter().enumerate() {
+        assert_eq!(
+            check_binary(binary),
+            Vec::<String>::new(),
+            "allowed {i}:\n{binary}"
+        );
+    }
+    // every other crate of the core, in each kind of table and form: one problem each
+    for dep in ["tern-core", "tern-display", "tern-input", "tern-media"] {
+        let p = format!("path = \"../core/{dep}\"");
+        let forms = [
+            (format!("[dependencies]\n{dep} = {{ {p} }}"), Kind::Normal),
+            (
+                format!("[dependencies.x]\npackage = \"{dep}\"\n{p}"),
+                Kind::Normal,
+            ),
+            (format!("[dev-dependencies]\n{dep} = \"0.1\""), Kind::Dev),
+            (
+                format!("build-dependencies = {{ {dep} = {{ {p} }} }}"),
+                Kind::Build,
+            ),
+            (
+                format!("[target.'cfg(unix)'.dependencies]\n{dep}.{p}"),
+                Kind::Normal,
+            ),
+        ];
+        for (binary, kind) in forms {
+            let want = format!(
+                "tern-shell: `{BINARY}` has `{dep}` in {}: {BINARY_RULE}",
+                kind.table()
+            );
+            assert_eq!(check_binary(&binary), [want], "{binary}");
+        }
+    }
+    // tern-core through the workspace under another name, beside the host
+    assert_eq!(
+        check_binary("[dependencies]\nhost.workspace = true\ncore = { workspace = true }"),
+        [format!(
+            "tern-shell: `{BINARY}` has `tern-core` in [dependencies]: {BINARY_RULE}"
+        )]
+    );
+    // a Tern crate outside the layout: its own problem, and not one the binary may have
+    let root = "[workspace]\nmembers = [\"core/*\", \"ui/*\", \"tern-shell\", \"crates/*\"]";
+    let crates = [
+        ("core/tern-core", "[package]\nname = \"tern-core\""),
+        ("crates/old", "[package]\nname = \"tern-old\""),
+        (
+            BINARY,
+            "[package]\nname = \"tern-shell\"\n[dependencies]\nold = { path = \"../crates/old\" }",
+        ),
+    ]
+    .map(|(d, t)| (d.to_string(), t.to_string()));
+    let mut found = check(root, &crates, &[]);
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "crates/old: crate `tern-old` sits in neither core/ nor ui/ and isn't the binary \
+             (tern-shell/)"
+                .to_string(),
+            format!("tern-shell: `{BINARY}` has `tern-old` in [dependencies]: {BINARY_RULE}"),
+        ]
+    );
 }
 
 /// A workspace of tern-core, tern-api, the binary and one UI crate, `ui/glass`, whose manifest

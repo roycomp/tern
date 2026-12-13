@@ -11,8 +11,9 @@ A Cargo workspace in `packages/tern/tern-shell/sources/` (build route:
 text UI, `ui/` the UIs (none yet; `ui/README.md` states the rule), `tern-shell/` the binary,
 which reads its arguments and calls the core's runtime, `core/tern-host`.
 `core/tern-core/tests/layering.rs` reads the manifests and fails the tests when a UI depends on
-a Tern crate other than `tern-api`, the core on a UI, or a crate sits outside that layout; its
-list of today's exceptions only shrinks. Crates, with their owners:
+a Tern crate other than `tern-api`, the core on a UI, the binary on anything of Tern's but
+`tern-host`, `tern-api` and front ends, or a crate sits outside that layout; its list of
+today's exceptions only shrinks. Crates, with their owners:
 
 | Crate | Owner | Holds | C libraries |
 |---|---|---|---|
