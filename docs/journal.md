@@ -1064,3 +1064,50 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   switch: no silence, no broken picture).
 - **Logs:** `docs/logs/2026-12-13-image-096666d.md`, `docs/logs/2026-12-13-pi-096666d.md`,
   `docs/logs/2026-12-13-make-image-096666d.log`.
+
+## 2026-12-13 — Core and UI, step 7: player sessions and events
+
+- **Sessions (shell-dev):** a playback is a session whose id the UI mints with `Open`.
+  Every later playback request names its session and every playback event the session it
+  is about. A request for any session but the current one is refused (`NotCurrent`), an
+  `Open` for the current id too (`InUse`). A second `Open` replaces the current session,
+  whose `Ended { Replaced }` comes first, as the screen behaved. `Open` followed at once
+  by `Play`, `SeekBy` or `Chapter` is carried out after `Started`; `Open` then `Stop` ends
+  the session once the player has taken the stop. The host owns the session table and the
+  player; the text UI holds the ids it minted and what events told it.
+- **Events, with no sentence in them:** opening, started, paused, resumed, seeking,
+  seeked, fallback (the audio sink, a refused mode), ended and refused. Ends: finished,
+  stopped, replaced, TV standby, source lost, mode gone, failed. Failures are typed, with
+  the system's error number where there is one: not found, unreadable, not media, no video
+  stream, unsupported video codec, mode refused, audio sink, decoder, display, stalled, no
+  display, no player, internal (only a missing decoder is "unsupported"; another decoder
+  failure keeps its error number). `DisplayEvent::PlayingModeGone` is gone: the end's
+  cause says it. Every session gets exactly one `Ended`, also when the player dies
+  (`Failed`, no player) and at quit (`Stopped`). The host matches the player's reports to
+  a session by its own open counter, so a UI may reuse an id.
+- **`tern-media`** reports those states and typed errors (`MediaError` has a kind and an
+  error number) and records a command its queue dropped; its seek, flush, generation and
+  clock logic are untouched.
+- **Two gaps closed that the code had before:** a file could open with stale settings
+  when the player's queue was full (the open is now refused, and the list says the
+  player is busy); and a standby pause, a mode-gone stop or the user's own stop that the
+  queue dropped was lost, so the file played on (the host now keeps it pending, tied to
+  that open and not to the id, and retries until the player takes it or the session
+  ends).
+- **On the box, besides those:** the overlay shows a seek's new position, and pause,
+  play and stop, when the player has done them, not at the next look; during an open the
+  loop wakes on the player's events, not every 250 ms. Reference screens unchanged.
+- **Order settled:** step 9 (structured status and track lists) comes before step 8 (the
+  `Ui` trait and thread), so the status has its API shape before a channel carries it.
+- **Layering:** the same three exceptions.
+- **Checks:** fmt, clippy for host and target, 584 tests (549 before, none lost), the
+  release build (the stripped binary is the same size), the package test.
+- **Left open:** a mode-gone stop can reach a file that has just replaced the one it was
+  about (the display's note names no file; as before this step); the audio sink's errors
+  carry no error number (ALSA's are strings in `hw.rs`).
+- **Logs:** `docs/logs/2026-12-13-core-ui-step7.md` (with a checklist for the Pi),
+  `docs/logs/2026-12-13-review-core-ui-step7.md`.
+- **Commits:** "tern-shell: add playback sessions and events to tern-api", "tern-shell:
+  report the player's events and failures typed", "tern-shell: play in sessions, report
+  playback as events", "docs: core and UI, step 7", "docs: image 096666d on the Pi".
+

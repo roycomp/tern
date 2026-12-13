@@ -76,12 +76,15 @@ V3D driver can sample the decoder's frames; release builds abort on a panic.
    ```
 
 9. **Order of work** (survey, section 5), each step reviewed, building and passing: the
-   layering test; the mechanical move; `tern-host` out of the binary; browsing into the
-   core with typed errors; `tern-api`'s types; settings owned by the core, the page's
-   wording and Kodi's rows into the text UI; player sessions and events; the `Ui` trait and
-   thread; structured status and track lists; then the tightening. The GPU prerequisites
-   (GPU buffers with fences, flip times, the video tap, Mesa in the image, a minimal GLES
-   front end measured on the Pi) are a step of their own, with their own decision.
+   layering test; the mechanical move; `tern-host` out of the binary; browsing into the core
+   with typed errors; `tern-api`'s types; settings owned by the core, the page's wording and
+   Kodi's rows into the text UI; player sessions and events; structured status and track
+   lists; the `Ui` trait and thread; then the tightening. (The last two changed places on
+   2026-12-13, so the status has its API shape before a channel carries it; the journal's
+   step numbers keep the first order: step 9 is the status, step 8 the thread.) The GPU
+   prerequisites (GPU buffers with fences, flip times, the video tap, Mesa in the image, a
+   minimal GLES front end measured on the Pi) are a step of their own, with their own
+   decision.
 10. **The team.** `shell-dev` keeps the core's runtime, input, the API and the text UI;
     `media-dev` the playback, display and plane parts of the API; a new `ui-dev` owns
     `ui/*` and never edits `core/`; `os-dev` the build option and Mesa. The binary crate,
