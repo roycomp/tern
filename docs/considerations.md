@@ -110,3 +110,17 @@ test" became milestone 0.
 - **Stray share folders:** a share taken out of `TERN_MEDIA_MOUNT` leaves its empty folder
   in `/storage/network`, which the list shows. A safe cleanup would `rmdir` only folders
   there that are not mount points.
+
+## A core and a UI apart (2026-12-13)
+
+- **The six points open for the user** are in
+  [ADR-0011](decisions/0011-core-and-ui-apart.md), "Open for the user", each with the
+  default the work proceeds on: the meaning of "tied off"; the text UI in a GPU-UI image;
+  Kodi's settings rows; one process or two; the split inside the package or at the
+  repository's root; the keyboard's letter keys.
+- **To measure on the Pi before the GPU UI is designed:** whether V3D rendering into the
+  linear buffers the planes need is fast enough; what an unfinished UI frame does to a
+  video frame in the same commit; the cost of sampling a 4K video frame for glass; the
+  compressed size Mesa adds.
+- **Named gaps a real UI will need, none provided yet:** a library with artwork and
+  resume points, search, network set-up, updates, Bluetooth, sleep.

@@ -771,3 +771,29 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   "tern-shell: add libass and its libraries to the image", "docs: playback gaps, step
   C1".
 
+## 2026-12-13 — A core and a UI apart: the survey and ADR-0011
+
+- **Asked (the user, 2026-12-12):** after the playback gaps, prepare for the UI: a core
+  and a UI as Tern's two parts; no core edit to change the UI; the core complete with a
+  text interface; the UI baked in at build time; the repository showing the two; what a
+  UI doesn't use tied off on its side.
+- **Survey (`shell-dev`, read-only):** `docs/logs/2026-12-13-core-ui-split-survey.md`:
+  today's crate graph and where UI and core are tangled, what a UI needs from the core,
+  three boundaries with their costs, a layout, an order of work in ten steps, the risks,
+  the team after the split. Mesa, EGL and GBM are not in the image today (built in the
+  build tree already; one dependency line adds them, about 17 MB unpacked).
+- **Decision, as a draft for the user:**
+  [ADR-0011](decisions/0011-core-and-ui-apart.md): one process; the core as library
+  crates with a new `tern-api` crate as the whole boundary (messages, not shared
+  references); a UI as a crate on `tern-api` only, started by the core on its own thread
+  with a plane to draw on; the text UI as the core's own front end; the front end named at
+  build time; a test that fails on a dependency across the line; `sources/core` and
+  `sources/ui` in one package.
+- **Open for the user,** each with a default the work proceeds on (the ADR lists them):
+  what "tied off" means, whether a GPU-UI image keeps the text UI, where Kodi's settings
+  rows go, one process or two, where the split shows in the repository, who owns the
+  keyboard's letter keys.
+- **Not started:** the restructure itself; it follows the subtitle work, because its
+  second step renames every path.
+- **Logs:** `docs/logs/2026-12-13-core-ui-split-survey.md`.
+- **Commits:** "docs: ADR-0011, a core and a UI apart".
