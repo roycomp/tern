@@ -25,7 +25,7 @@ use tern_display::fake::{FakeDevice, FakeState};
 use tern_display::{Display, DisplayConfig};
 
 use crate::Player;
-use crate::fake::{Chunk, FakeAudio, FakeBackend};
+use crate::fake::{Chunk, FakeAudio, FakeBackend, FlushHold};
 use crate::soft::CatchUp;
 
 fn mode(w: u16, h: u16, clock_khz: u32, htotal: u16, vtotal: u16, preferred: bool) -> ModeTiming {
@@ -505,6 +505,64 @@ fn without_chapters_up_and_down_seek_a_minute() {
         "{:?}",
         p.status().position
     );
+}
+
+/// A seek empties the queues before it asks the demuxer, so nothing of the new position is
+/// among what it throws away. The fake holds the control thread at its first drop until the
+/// demuxer has read 1.5 s past the target (a seek that asked first has the new position's
+/// packets and frames queued by then) or half a second passed; playing, then paused.
+#[test]
+fn a_seek_throws_away_nothing_of_its_own_position() {
+    for paused in [false, true] {
+        let hold = Arc::new(FlushHold::default());
+        let h = hold.clone();
+        let mut t = Test::new(24 * 40, true, move |b, clock| {
+            b.gop = 24;
+            b.audio = Some(FakeAudio::ac3(clock));
+            b.flush_hold = Some(h);
+        });
+        t.started("film.mkv");
+        assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(300)));
+        if paused {
+            t.p.pause();
+            assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+        }
+        // from the key frame at 29.03 s; what was read before the seek ends near 5 s
+        hold.arm(31_500_000);
+        t.p.seek(30.0, false);
+        assert!(
+            wait_for(&t.p, |s| s.position >= Duration::from_millis(29_900)),
+            "paused {paused}: {:?}",
+            t.p.status().position
+        );
+        if paused {
+            t.p.play();
+        }
+        assert!(wait_for(&t.p, |s| s.position >= Duration::from_secs(31)));
+        assert_eq!(hold.holds.load(Ordering::SeqCst), 1, "held in the seek");
+        let own: Vec<i64> = hold
+            .thrown()
+            .into_iter()
+            .filter(|&pts| pts >= 29_000_000)
+            .collect();
+        assert!(own.is_empty(), "paused {paused}: thrown away: {own:?}");
+        // the sound from the packet under the first frame (29.988 s) on, without a gap
+        let audio: Vec<i64> = t
+            .audio()
+            .pcm()
+            .packed
+            .iter()
+            .copied()
+            .filter(|&pts| pts >= 29_000_000)
+            .collect();
+        assert_eq!(audio.first(), Some(&29_984_000), "paused {paused}");
+        assert!(
+            audio.len() > 30 && audio.windows(2).all(|w| w[1] - w[0] == 32_000),
+            "paused {paused}: {audio:?}"
+        );
+        t.p.stop();
+        assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+    }
 }
 
 #[test]
@@ -1636,6 +1694,45 @@ fn pictures_past_the_size_or_the_budget_clear_instead() {
     assert_eq!(cues.len(), 1);
 }
 
+/// A frame from before a seek (the presenter in a step begun before it) neither prunes the
+/// new position's cues nor shows one of them: the list is the new generation's.
+#[test]
+fn a_frame_from_before_a_seek_leaves_the_new_cues() {
+    use crate::backend::PacketMeta;
+    use crate::fake::{FakePacket, FakeSubDecoder};
+    use crate::subs::{Cues, Stage};
+    let (dev, _fake) = FakeDevice::pi5(modes(), 0, None);
+    let display = Display::with_device(Box::new(dev), DisplayConfig::from_settings(&settings()))
+        .expect("the fake display opens");
+    let cues = Cues::default();
+    // generation 0 played at 600 s; the seek back to 100 s is generation 1
+    let epoch = cues.seek(1);
+    let mut stage = Stage::new(
+        2,
+        false,
+        FakeSubDecoder,
+        Dynamic::Sdr,
+        (1920, 1080),
+        None,
+        epoch,
+    );
+    let c = cue(100_000_000, Some(105_000_000), 200, false);
+    let meta = PacketMeta {
+        stream: 2,
+        pts_us: Some(c.start_us),
+        duration_us: 0,
+        key: true,
+        size: 1,
+    };
+    stage.packet(meta, FakePacket::subtitle(c), &display, &cues, true);
+    assert!(cues.for_frame(600_000_000, 0).is_none());
+    assert_eq!(
+        cues.for_frame(100_500_000, 1).map(|(_, b)| b.width()),
+        Some(200),
+        "the cue at 100 s is still there"
+    );
+}
+
 fn shown_width(d: &Display) -> Option<u32> {
     d.subtitle_shown().map(|b| b.width())
 }
@@ -2066,6 +2163,42 @@ fn the_audio_key_plays_the_next_stream_and_opens_the_sink_again() {
         .is_some_and(
             |a| a.codec.eq_ignore_ascii_case("ac3") && a.passthrough
         )));
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+}
+
+/// The audio key while the new sink takes its time to open (ALSA's does): the demuxer reads
+/// the new stream from the picture only once the sink takes its packets, so the new sound
+/// starts at the picture, not seconds after it.
+#[test]
+fn the_audio_key_starts_the_new_stream_at_the_picture() {
+    let mut t = Test::new(24 * 30, true, |b, clock| {
+        b.gop = 24;
+        b.audio = Some(FakeAudio {
+            open_delay: Duration::from_millis(300),
+            ..FakeAudio::ac3(clock.clone())
+        });
+        b.audio2 = Some(FakeAudio::aac(clock));
+    });
+    t.p.configure(&Settings {
+        passthrough: vec!["ac3".into()],
+        ..settings()
+    });
+    t.started("two-audio.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_secs(1)));
+    let at = t.p.status().position.as_micros() as i64;
+    t.p.cycle_audio();
+    assert!(wait_until(|| t.audio().pcm().opens >= 2));
+    assert!(wait_for(&t.p, |s| s.position.as_micros() as i64 > at + 1_500_000));
+    let pcm = t.audio().pcm();
+    let first = pcm.packed.get(pcm.packed_at_open[1]).copied();
+    // the switch seeks back to the picture, which the status's position (published every
+    // 200 ms) trails a little
+    assert!(
+        first.is_some_and(|f| f > at - 100_000 && f < at + 600_000),
+        "the new stream starts at {first:?}, the picture was at {at}"
+    );
+    drop(pcm);
     t.p.stop();
     assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
 }

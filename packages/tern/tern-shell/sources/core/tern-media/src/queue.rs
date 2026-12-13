@@ -75,9 +75,18 @@ impl<T> Queue<T> {
 
     /// Takes the front item, waiting up to `timeout` for one.
     pub fn pop(&self, timeout: Duration) -> Pop<T> {
+        self.pop_unless(timeout, |_| false)
+    }
+
+    /// [`Queue::pop`], except that a front item `leave` picks stays where it is (it is for
+    /// another taker) and the call says `Empty` at once.
+    pub fn pop_unless(&self, timeout: Duration, leave: impl Fn(&T) -> bool) -> Pop<T> {
         let deadline = Instant::now() + timeout;
         let mut g = self.lock();
         loop {
+            if g.items.front().is_some_and(&leave) {
+                return Pop::Empty;
+            }
             if let Some(item) = g.items.pop_front() {
                 drop(g);
                 self.changed.notify_all();
@@ -143,6 +152,18 @@ mod tests {
         assert_eq!(q.pop(Duration::ZERO), Pop::Item(2));
         assert_eq!(q.pop(Duration::ZERO), Pop::Item(3));
         assert_eq!(q.pop(Duration::from_millis(5)), Pop::Empty);
+    }
+
+    #[test]
+    fn pop_unless_leaves_the_front_it_picks() {
+        let q = Queue::new(2);
+        assert!(q.push(5, Duration::ZERO).is_ok());
+        assert!(q.push(1, Duration::ZERO).is_ok());
+        assert_eq!(q.pop_unless(Duration::from_secs(5), |&i| i > 3), Pop::Empty);
+        assert_eq!(q.push(9, Duration::ZERO), Err(9), "still full");
+        assert_eq!(q.pop_unless(Duration::ZERO, |&i| i > 6), Pop::Item(5));
+        assert_eq!(q.pop_unless(Duration::ZERO, |&i| i > 6), Pop::Item(1));
+        assert_eq!(q.pop_unless(Duration::from_millis(5), |_| true), Pop::Empty);
     }
 
     #[test]

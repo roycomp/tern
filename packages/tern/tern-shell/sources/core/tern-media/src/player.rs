@@ -16,6 +16,7 @@
 //! Every queue item carries the generation it belongs to; a seek starts a new generation, and
 //! each thread drops what is older.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
@@ -165,6 +166,15 @@ impl<P> Shared<P> {
 
     fn update(&self, f: impl FnOnce(&mut Timeline)) {
         f(&mut lock(&self.tl));
+    }
+
+    /// [`Shared::update`] by a thread working for `generation`: nothing if a seek has made
+    /// another since (what the thread found is about the old position).
+    fn update_for(&self, generation: u64, f: impl FnOnce(&mut Timeline)) {
+        let mut t = lock(&self.tl);
+        if t.generation == generation {
+            f(&mut t);
+        }
     }
 
     fn stopped(&self) -> bool {
@@ -1140,8 +1150,12 @@ impl<B: Backend> Session<B> {
                 self.change_subtitles(ctx, Selection::Forced(forced));
             }
         }
+        // the new sink opens between the seek's halves: while it opens (ALSA takes a while)
+        // the demuxer drops audio packets (`audio_drop`), so it may read the new stream only
+        // once the sink takes them. The new audio thread starts in the new generation and
+        // drops what the demuxer still queues of the old stream meanwhile.
         let t0 = Instant::now();
-        self.request_seek(pos, pos);
+        let (generation, target) = self.announce_seek(pos, pos);
         let params = self
             .audio_params
             .iter()
@@ -1155,6 +1169,7 @@ impl<B: Backend> Session<B> {
             }
             None => log!("audio #{}: no codec parameters; silent", next.index),
         }
+        self.publish_seek(generation, target);
         self.wait_seek(ctx, t0);
     }
 
@@ -1226,7 +1241,18 @@ impl<B: Backend> Session<B> {
 
     /// Starts a seek to `to` µs from the file's start: a new generation, the queues emptied,
     /// the demux thread asked.
-    fn request_seek(&mut self, mut to: i64, pos: i64) {
+    fn request_seek(&mut self, to: i64, pos: i64) {
+        let (generation, target) = self.announce_seek(to, pos);
+        self.publish_seek(generation, target);
+    }
+
+    /// A seek's first half: the new generation in the counter and the timeline, then the
+    /// queues emptied. Only the demux thread makes packets of a generation, and only once
+    /// [`Session::publish_seek`] asked it; the decoder makes its frames from those packets. So
+    /// nothing of the new generation exists yet and the emptying drops only older items;
+    /// older ones the threads still queue after it are dropped by whoever takes them (each
+    /// drops what is older than its own generation and leaves what is newer).
+    fn announce_seek(&mut self, mut to: i64, pos: i64) -> (u64, i64) {
         if self.info.duration_us > 0 {
             to = to.min(self.last_seek_us());
         }
@@ -1247,10 +1273,16 @@ impl<B: Backend> Session<B> {
                 ..Timeline::default()
             }
         });
-        *lock(&self.sh.seek_req) = Some((generation, target));
         self.sh.video_q.clear();
         self.sh.audio_q.clear();
         self.sh.frames.clear();
+        (generation, target)
+    }
+
+    /// A seek's second half: the demux thread is asked; packets and frames of the new
+    /// generation are queued from here on.
+    fn publish_seek(&self, generation: u64, target: i64) {
+        *lock(&self.sh.seek_req) = Some((generation, target));
     }
 
     /// Waits for the seek's first frame, then lets the clock run.
@@ -1792,7 +1824,7 @@ impl<B: Backend> SubCtl<B> {
     /// A seek to `at_us` for `generation`: the list emptied, every source from there.
     fn seek(&mut self, cues: &Cues, generation: u64, at_us: i64) {
         self.generation = generation;
-        let epoch = cues.clear();
+        let epoch = cues.seek(generation);
         if let Some(stage) = self.stage.as_mut() {
             stage.flush(epoch, generation, at_us);
         }
@@ -1880,6 +1912,12 @@ fn demux_thread<B: Backend>(
             subs.seek(&sh.cues, g, target);
             generation = g;
             at_end = false;
+        }
+        // a seek announced and not asked yet (the control thread opens the new audio sink
+        // in between): what the demuxer would read now is stale
+        if sh.generation.load(Ordering::Acquire) > generation {
+            sh.sleep(Duration::from_millis(2));
+            continue;
         }
         if at_end {
             sh.sleep(Duration::from_millis(20));
@@ -2003,12 +2041,15 @@ fn catch_up_subs<B: Backend>(sh: &Shared<B::Packet>, subs: &mut SubCtl<B>) {
     );
 }
 
-/// Waits for room, giving up when the session stops or a seek waits (the packet is stale);
-/// `idle` runs while it waits (the subtitles' catch-up).
+/// Waits for room, giving up when the session stops or a seek is announced (the packet is
+/// stale); `idle` runs while it waits (the subtitles' catch-up).
 fn push_packet<P>(sh: &Shared<P>, idle: &mut dyn FnMut(), q: &Queue<Item<P>>, mut item: Item<P>) {
     let audio = std::ptr::eq(q, &sh.audio_q);
     loop {
-        if sh.stopped() || lock(&sh.seek_req).is_some() {
+        if sh.stopped()
+            || sh.generation.load(Ordering::Acquire) > item.generation()
+            || lock(&sh.seek_req).is_some()
+        {
             return;
         }
         if audio && sh.audio_drop.load(Ordering::Acquire) {
@@ -2024,7 +2065,8 @@ fn push_packet<P>(sh: &Shared<P>, idle: &mut dyn FnMut(), q: &Queue<Item<P>>, mu
 
 fn push_frame<P>(sh: &Shared<P>, generation: u64, mut item: FrameItem) {
     loop {
-        if sh.stopped() || sh.generation.load(Ordering::Acquire) != generation {
+        // a seek made it stale
+        if sh.stopped() || sh.generation.load(Ordering::Acquire) > generation {
             return;
         }
         match sh.frames.push(item, STEP) {
@@ -2487,6 +2529,14 @@ impl<P> AudioRun<P> {
     }
 }
 
+/// The next item of `q` within `timeout`, as the audio thread of `generation` takes it: an
+/// item of an older generation comes out as it is (the caller drops it, stale); one of a
+/// newer generation (a seek made after the caller read the timeline) stays at the front for
+/// the run of that generation, and nothing is taken.
+fn pop_for<P>(q: &Queue<Item<P>>, generation: u64, timeout: Duration) -> Pop<Item<P>> {
+    q.pop_unless(timeout, |item| item.generation() > generation)
+}
+
 /// The audio thread's state and devices.
 struct Audio<'a, S: AudioSink> {
     sh: &'a Shared<S::Packet>,
@@ -2543,6 +2593,12 @@ fn audio_thread<S: AudioSink>(
 }
 
 impl<S: AudioSink> Audio<'_, S> {
+    /// The audio queue's next item within `timeout`, for this run's generation:
+    /// [`pop_for`].
+    fn pop(&self, timeout: Duration) -> Pop<Item<S::Packet>> {
+        pop_for(&self.sh.audio_q, self.a.generation, timeout)
+    }
+
     fn media_end(&self) -> i64 {
         self.a.base_us + (self.a.written.saturating_mul(1_000_000) / u64::from(self.rate)) as i64
     }
@@ -2570,7 +2626,7 @@ impl<S: AudioSink> Audio<'_, S> {
             "audio ended ({why}); the video follows the system clock from {}",
             ms(media - self.sh.start_us)
         );
-        self.sh.update(|t| {
+        self.sh.update_for(self.a.generation, |t| {
             t.audio_ended = true;
             t.audio_ready = true;
             t.clock = if t.paused {
@@ -2608,7 +2664,7 @@ impl<S: AudioSink> Audio<'_, S> {
         let free_clock = matches!(tl.clock, PlaybackClock::Free { .. });
         if (tl.paused && free_clock) || (!tl.paused && paused_clock) {
             let now = self.display.now_us();
-            self.sh.update(|t| {
+            self.sh.update_for(self.a.generation, |t| {
                 t.clock = if t.paused {
                     t.clock.paused_at(now)
                 } else {
@@ -2631,7 +2687,7 @@ impl<S: AudioSink> Audio<'_, S> {
             "{why}: the video goes on by the system clock from {}; the audio joins it later",
             ms(media - self.sh.start_us)
         );
-        self.sh.update(|t| {
+        self.sh.update_for(self.a.generation, |t| {
             t.audio_ready = true;
             t.clock = if t.paused {
                 PlaybackClock::Paused { media_us: media }
@@ -2661,7 +2717,7 @@ impl<S: AudioSink> Audio<'_, S> {
     /// one that doesn't, so the demuxer can read on to the video it needs.
     fn skip_before(&mut self, target: i64) {
         while self.a.held.is_none() {
-            match self.sh.audio_q.pop(Duration::ZERO) {
+            match self.pop(Duration::ZERO) {
                 Pop::Item(Item::Packet {
                     generation,
                     meta,
@@ -2678,6 +2734,7 @@ impl<S: AudioSink> Audio<'_, S> {
                     self.a.eof = true;
                     return;
                 }
+                // an older generation's: stale
                 Pop::Item(_) => {}
                 Pop::Empty | Pop::Closed => return,
             }
@@ -2732,7 +2789,7 @@ impl<S: AudioSink> Audio<'_, S> {
                 meta,
                 pkt,
             }),
-            None => self.sh.audio_q.pop(Duration::from_millis(20)),
+            None => self.pop(Duration::from_millis(20)),
         };
         match item {
             Pop::Item(Item::Packet {
@@ -2749,7 +2806,8 @@ impl<S: AudioSink> Audio<'_, S> {
                     // starts too late for a lead-in: held until the running clock nears it
                     self.a.held = Some((meta, pkt));
                     if !self.a.join {
-                        self.sh.update(|t| t.audio_ready = true);
+                        self.sh
+                            .update_for(self.a.generation, |t| t.audio_ready = true);
                         if !tl.priming {
                             let why =
                                 format!("the audio starts {} after the video", ms(pts - ref_us));
@@ -2792,6 +2850,7 @@ impl<S: AudioSink> Audio<'_, S> {
             Pop::Item(Item::End { generation }) if generation == self.a.generation => {
                 self.end(tl, "no audio after the start")
             }
+            // an older generation's item (stale), or none
             Pop::Item(_) | Pop::Empty | Pop::Closed => {}
         }
     }
@@ -2812,7 +2871,7 @@ impl<S: AudioSink> Audio<'_, S> {
             if self.a.eof || self.a.held.is_some() {
                 return Ok(false);
             }
-            match self.sh.audio_q.pop(Duration::ZERO) {
+            match self.pop(Duration::ZERO) {
                 Pop::Item(Item::Packet {
                     generation,
                     meta,
@@ -2857,6 +2916,7 @@ impl<S: AudioSink> Audio<'_, S> {
                     log!("audio: end of stream, {} frames written", self.a.written);
                     self.a.eof = true;
                 }
+                // an older generation's: stale
                 Pop::Item(_) => {}
                 Pop::Empty | Pop::Closed => return Ok(false),
             }
@@ -2887,7 +2947,8 @@ impl<S: AudioSink> Audio<'_, S> {
             }
         };
         if full || self.a.eof {
-            self.sh.update(|t| t.audio_ready = true);
+            self.sh
+                .update_for(self.a.generation, |t| t.audio_ready = true);
         }
         if self.a.eof && self.a.since_prepare == 0 && self.sink.pending_bytes() == 0 {
             self.end(tl, "drained to the end");
@@ -2965,7 +3026,8 @@ impl<S: AudioSink> Audio<'_, S> {
             rate: self.rate,
             tstamp_us: tstamp,
         };
-        self.sh.update(|t| t.clock = PlaybackClock::Audio(snap));
+        self.sh
+            .update_for(self.a.generation, |t| t.clock = PlaybackClock::Audio(snap));
     }
 
     fn pause_now(&mut self, tl: &Timeline) {
@@ -2993,7 +3055,8 @@ impl<S: AudioSink> Audio<'_, S> {
                 "dropped; refilled on play"
             }
         );
-        self.sh.update(|t| t.clock = t.clock.paused_at(now));
+        self.sh
+            .update_for(self.a.generation, |t| t.clock = t.clock.paused_at(now));
         self.a.state = AudioState::Paused;
     }
 
@@ -3097,7 +3160,7 @@ impl<S: AudioSink> Audio<'_, S> {
     /// keeps the system clock in step with pause and play.
     fn idle(&mut self, tl: &Timeline) {
         self.follow_pause(tl);
-        let _ = self.sh.audio_q.pop(Duration::from_millis(20));
+        let _ = self.pop(Duration::from_millis(20));
     }
 }
 
@@ -3240,15 +3303,10 @@ fn present_step<P>(
     if tl.start_us.is_none() {
         // after a seek: the generation's first frame goes up as soon as it is decoded
         let generation = p.generation;
-        let first = sh.frames.with(|q| {
-            while q.front().is_some_and(|f| f.generation() != generation) {
-                q.pop_front();
-            }
-            match q.front() {
-                Some(FrameItem::Frame { .. }) => q.pop_front(),
-                _ => None,
-            }
-        });
+        let mut stale = Vec::new();
+        let first = sh.frames.with(|q| first_of(q, generation, &mut stale));
+        // released outside the queue's lock: their buffers go back to the decoder
+        drop(stale);
         match first {
             Some(FrameItem::Frame {
                 pts_us, decoded, ..
@@ -3263,11 +3321,7 @@ fn present_step<P>(
                 }
                 p.shown_pts = Some(pts_us);
                 p.sched.shown_outside();
-                sh.update(|t| {
-                    if t.generation == generation {
-                        t.start_us = Some(pts_us);
-                    }
-                });
+                sh.update_for(generation, |t| t.start_us = Some(pts_us));
                 log!(
                     "generation {generation}: first frame up at {}",
                     ms(pts_us - sh.start_us)
@@ -3296,40 +3350,31 @@ fn present_step<P>(
     }
     let clock = tl.clock.media_time_at(at);
     let generation = p.generation;
-    let (queue, end_next) = sh.frames.with(|q| {
-        while q.front().is_some_and(|f| f.generation() != generation) {
-            q.pop_front();
+    let before = p.sched.counters;
+    // the decision and what it takes off the queue under one lock: a seek can't empty the
+    // queue in between
+    let mut stale = Vec::new();
+    let step = sh.frames.with(|q| {
+        let (queue, end) = queued_for(q, generation, &mut stale);
+        if tl.video_ended {
+            return None;
         }
-        let mut pts = Vec::with_capacity(q.len());
-        let mut end = false;
-        for f in q.iter() {
-            match f {
-                FrameItem::Frame { pts_us, .. } => pts.push(*pts_us),
-                FrameItem::End { .. } => {
-                    end = true;
-                    break;
-                }
-            }
-        }
-        (pts, end)
+        let decision = p.sched.decide(clock, &queue);
+        let (dropped, next) = match decision {
+            Decision::Show { skip } => take_shown(q, &queue, skip, &mut stale),
+            Decision::Keep(_) => (Vec::new(), None),
+        };
+        Some((decision, end, dropped, next))
     });
-    if tl.video_ended {
+    // the stale and skipped frames, released outside the queue's lock
+    drop(stale);
+    let Some((decision, end_next, dropped, next)) = step else {
         // the last frame stays up while the audio plays out; nothing to decide or count
         display.idle_refresh()?;
         return track(display, p, wait);
-    }
-    let before = p.sched.counters;
-    match p.sched.decide(clock, &queue) {
-        Decision::Show { skip } => {
-            let (dropped, next) = sh.frames.with(|q| {
-                let mut dropped = Vec::new();
-                for _ in 0..skip {
-                    if let Some(FrameItem::Frame { pts_us, .. }) = q.pop_front() {
-                        dropped.push(pts_us);
-                    }
-                }
-                (dropped, q.pop_front())
-            });
+    };
+    match decision {
+        Decision::Show { .. } => {
             if !dropped.is_empty() {
                 let jump = p.sched.counters.dropped_resync > before.dropped_resync;
                 log!(
@@ -3399,7 +3444,7 @@ fn present_step<P>(
                             "video ended at {}",
                             p.shown_pts.map(|t| ms(t - sh.start_us)).unwrap_or_default()
                         );
-                        sh.update(|t| t.video_ended = true);
+                        sh.update_for(generation, |t| t.video_ended = true);
                     }
                 }
                 KeepReason::Empty => {
@@ -3414,6 +3459,69 @@ fn present_step<P>(
         }
     }
     track(display, p, wait)
+}
+
+/// Moves the frames of generations older than `generation` (a seek made them stale) from the
+/// front of the frame queue into `stale`, for the caller to drop once the queue's lock is
+/// released. A newer generation's (a seek made after the presenter read the timeline) stay
+/// for the step that knows it.
+fn take_stale(q: &mut VecDeque<FrameItem>, generation: u64, stale: &mut Vec<FrameItem>) {
+    while q.front().is_some_and(|f| f.generation() < generation) {
+        stale.extend(q.pop_front());
+    }
+}
+
+/// `generation`'s first frame, taken off the front of `q` ([`take_stale`] first); none while
+/// the front is a newer generation's or nothing is there.
+fn first_of(
+    q: &mut VecDeque<FrameItem>,
+    generation: u64,
+    stale: &mut Vec<FrameItem>,
+) -> Option<FrameItem> {
+    take_stale(q, generation, stale);
+    match q.front() {
+        Some(FrameItem::Frame { generation: g, .. }) if *g == generation => q.pop_front(),
+        _ => None,
+    }
+}
+
+/// The frame queue as the presenter of `generation` sees it ([`take_stale`] first): the
+/// times of that generation's frames at its front, and whether its end follows them. A
+/// newer generation's item ends the list as the end does, without being it.
+fn queued_for(
+    q: &mut VecDeque<FrameItem>,
+    generation: u64,
+    stale: &mut Vec<FrameItem>,
+) -> (Vec<i64>, bool) {
+    take_stale(q, generation, stale);
+    let mut pts = Vec::with_capacity(q.len());
+    for f in q.iter() {
+        match f {
+            FrameItem::Frame {
+                generation: g,
+                pts_us,
+                ..
+            } if *g == generation => pts.push(*pts_us),
+            FrameItem::End { generation: g } if *g == generation => return (pts, true),
+            _ => break,
+        }
+    }
+    (pts, false)
+}
+
+/// Takes what `Show { skip }` chose off the front of `q`, which [`queued_for`] just listed
+/// as `queue` under the same lock: the times of the `skip` frames passed over (the frames
+/// themselves into `skipped`, to drop outside the lock), and the frame to show.
+fn take_shown(
+    q: &mut VecDeque<FrameItem>,
+    queue: &[i64],
+    skip: usize,
+    skipped: &mut Vec<FrameItem>,
+) -> (Vec<i64>, Option<FrameItem>) {
+    let n = skip.min(queue.len());
+    skipped.extend(q.drain(..n));
+    let next = if n < queue.len() { q.pop_front() } else { None };
+    (queue[..n].to_vec(), next)
 }
 
 /// Puts the subtitle picture for the frame at `pts` on the plane with the frame's commit,
@@ -3486,4 +3594,197 @@ fn requeue<P>(
             },
         })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    //! The generation rules at the queues: a thread drops only what is older than its own
+    //! generation, and leaves a newer generation's items (a seek made after it read the
+    //! timeline) for the step that knows it.
+
+    use super::*;
+    use tern_display::{PrimeDesc, PrimeFrame};
+
+    struct Frame(PrimeDesc);
+
+    impl PrimeFrame for Frame {
+        fn desc(&self) -> &PrimeDesc {
+            &self.0
+        }
+    }
+
+    fn frame(generation: u64, pts_us: i64) -> FrameItem {
+        FrameItem::Frame {
+            generation,
+            pts_us,
+            decoded: Decoded {
+                frame: Box::new(Frame(PrimeDesc::default())),
+                pts_us: Some(pts_us),
+                corrupt: false,
+                mastering: None,
+                light: None,
+                interlaced: false,
+                deinterlaced: false,
+            },
+        }
+    }
+
+    /// The queue as (generation, pts), `None` for an end.
+    fn listed(q: &VecDeque<FrameItem>) -> Vec<(u64, Option<i64>)> {
+        q.iter()
+            .map(|f| match f {
+                FrameItem::Frame {
+                    generation, pts_us, ..
+                } => (*generation, Some(*pts_us)),
+                FrameItem::End { generation } => (*generation, None),
+            })
+            .collect()
+    }
+
+    fn pts(f: Option<FrameItem>) -> Option<(u64, i64)> {
+        match f {
+            Some(FrameItem::Frame {
+                generation, pts_us, ..
+            }) => Some((generation, pts_us)),
+            _ => None,
+        }
+    }
+
+    /// The presenter of generation 1 in a step begun before the seek to generation 2:
+    /// generation 0's frames are stale, 2's wait for the step that knows it.
+    #[test]
+    fn the_presenter_drops_older_generations_and_leaves_newer_ones() {
+        let mut q: VecDeque<FrameItem> = [
+            frame(0, 900),
+            FrameItem::End { generation: 0 },
+            frame(1, 100),
+            frame(1, 140),
+            frame(2, 5000),
+            frame(2, 5040),
+        ]
+        .into();
+        let mut out = Vec::new();
+        let (queue, end) = queued_for(&mut q, 1, &mut out);
+        assert_eq!((queue.as_slice(), end), (&[100, 140][..], false));
+        assert_eq!(
+            listed(&out.drain(..).collect()),
+            [(0, Some(900)), (0, None)]
+        );
+        let (dropped, next) = take_shown(&mut q, &queue, 1, &mut out);
+        assert_eq!((dropped, pts(next)), (vec![100], Some((1, 140))));
+        assert_eq!(listed(&out.drain(..).collect()), [(1, Some(100))]);
+        assert_eq!(listed(&q), [(2, Some(5000)), (2, Some(5040))]);
+        let (queue, end) = queued_for(&mut q, 1, &mut out);
+        assert_eq!((queue.len(), end), (0, false), "generation 2's are not 1's");
+        assert_eq!(
+            pts(first_of(&mut q, 1, &mut out)),
+            None,
+            "nor its first frame"
+        );
+        assert_eq!((listed(&q).len(), out.len()), (2, 0), "and they stay");
+        // the step that knows generation 2
+        assert_eq!(pts(first_of(&mut q, 2, &mut out)), Some((2, 5000)));
+        let (queue, _) = queued_for(&mut q, 2, &mut out);
+        assert_eq!(queue, [5040]);
+    }
+
+    /// A generation's end ends its list; an older one's goes with its frames.
+    #[test]
+    fn the_presenter_sees_its_own_generations_end() {
+        let mut q: VecDeque<FrameItem> = [
+            FrameItem::End { generation: 0 },
+            frame(1, 100),
+            FrameItem::End { generation: 1 },
+            frame(2, 7000),
+        ]
+        .into();
+        assert_eq!(queued_for(&mut q, 1, &mut Vec::new()), (vec![100], true));
+        assert_eq!(listed(&q)[0], (1, Some(100)));
+    }
+
+    fn packet(generation: u64, pts_us: i64) -> Item<i64> {
+        Item::Packet {
+            generation,
+            meta: PacketMeta {
+                stream: 1,
+                pts_us: Some(pts_us),
+                duration_us: 32_000,
+                key: true,
+                size: 100,
+            },
+            pkt: pts_us,
+        }
+    }
+
+    fn got(p: Pop<Item<i64>>) -> Option<(u64, i64)> {
+        match p {
+            Pop::Item(Item::Packet {
+                generation, pkt, ..
+            }) => Some((generation, pkt)),
+            Pop::Item(Item::End { generation }) => Some((generation, -1)),
+            Pop::Empty | Pop::Closed => None,
+        }
+    }
+
+    /// The audio thread of generation 1 in a step begun before the seek to generation 2: an
+    /// older packet comes out (it drops it), a newer one stays for generation 2's run.
+    #[test]
+    fn the_audio_thread_leaves_a_newer_generations_packets() {
+        let q = Queue::new(8);
+        for item in [
+            packet(0, 900_000),
+            packet(2, 5_000_000),
+            packet(2, 5_032_000),
+        ] {
+            assert!(q.push(item, Duration::ZERO).is_ok());
+        }
+        let none = Duration::ZERO;
+        assert_eq!(got(pop_for(&q, 1, none)), Some((0, 900_000)));
+        assert_eq!(got(pop_for(&q, 1, none)), None);
+        assert_eq!(got(pop_for(&q, 1, none)), None, "again: it stays");
+        assert_eq!(got(pop_for(&q, 2, none)), Some((2, 5_000_000)));
+        assert_eq!(got(pop_for(&q, 2, none)), Some((2, 5_032_000)));
+    }
+
+    /// What a thread found for an old position (the audio ran out, the video ended) doesn't
+    /// mark the timeline a seek has made since; its own generation's does.
+    #[test]
+    fn a_stale_step_leaves_the_new_timeline_alone() {
+        let sh: Shared<i64> = Shared {
+            stop: AtomicBool::new(false),
+            generation: AtomicU64::new(2),
+            tl: Mutex::new(Timeline {
+                generation: 2,
+                priming: true,
+                ..Timeline::default()
+            }),
+            video_q: Queue::new(1),
+            audio_q: Queue::new(1),
+            frames: Queue::new(1),
+            seek_req: Mutex::new(None),
+            failure: Mutex::new(None),
+            corrupt: AtomicU64::new(0),
+            decode_errors: AtomicU64::new(0),
+            late_drops: AtomicU64::new(0),
+            underruns: AtomicU64::new(0),
+            status: Arc::new(Mutex::new(PlayerStatus::default())),
+            has_audio: AtomicBool::new(true),
+            audio_drop: AtomicBool::new(false),
+            start_us: 0,
+            cues: Arc::new(Cues::default()),
+            sub_req: Mutex::new(None),
+            audio_req: Mutex::new(None),
+            audio_stop: AtomicBool::new(false),
+            output_set: AtomicBool::new(false),
+            subs_waiting: AtomicBool::new(false),
+        };
+        sh.update_for(1, |t| {
+            t.video_ended = true;
+            t.audio_ended = true;
+        });
+        let t = sh.tl();
+        assert!(!t.video_ended && !t.audio_ended);
+        sh.update_for(2, |t| t.video_ended = true);
+        assert!(sh.tl().video_ended);
+    }
 }

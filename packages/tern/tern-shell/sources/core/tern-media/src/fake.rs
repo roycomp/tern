@@ -16,7 +16,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -92,6 +92,76 @@ pub struct FakeBackend {
     /// it may be one before the target, which doesn't): a test tells which frame each commit
     /// carried, frames dropped or not. `plane_changes_by_frame` checks the count.
     pub frames_up: Option<Arc<Mutex<Vec<i64>>>>,
+    /// A hold on the control thread while it empties the queues for a seek.
+    pub flush_hold: Option<Arc<FlushHold>>,
+}
+
+/// A test's hold on the player's control thread (the thread named "player") as it empties
+/// the queues for a seek, and what that thread threw away. Armed ([`FlushHold::arm`]), the
+/// control thread's first drop of a queued packet or frame waits until the demuxer has
+/// sought and then read a packet at or past the time armed with, or [`FlushHold::PATIENCE`]
+/// passed. A seek that asks the demuxer before it empties the queues gets the new position's
+/// packets and frames queued meanwhile, and throws them away; one that empties them first
+/// hasn't asked yet, so the hold just runs out.
+#[derive(Debug, Default)]
+pub struct FlushHold {
+    armed: AtomicBool,
+    until_us: AtomicI64,
+    sought: AtomicBool,
+    reached: AtomicBool,
+    /// How often the control thread was held.
+    pub holds: AtomicU32,
+    /// The times of the packets and frames the control thread dropped, in order.
+    pub thrown: Mutex<Vec<i64>>,
+}
+
+impl FlushHold {
+    pub const PATIENCE: Duration = Duration::from_millis(500);
+
+    /// Holds the control thread's next drop until the demuxer reads past `until_us` after a
+    /// seek.
+    pub fn arm(&self, until_us: i64) {
+        self.until_us.store(until_us, Ordering::SeqCst);
+        self.sought.store(false, Ordering::SeqCst);
+        self.reached.store(false, Ordering::SeqCst);
+        self.armed.store(true, Ordering::SeqCst);
+    }
+
+    /// What the control thread threw away.
+    pub fn thrown(&self) -> Vec<i64> {
+        self.thrown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn sought(&self) {
+        self.sought.store(true, Ordering::SeqCst);
+    }
+
+    fn read(&self, pts: i64) {
+        if self.sought.load(Ordering::SeqCst) && pts >= self.until_us.load(Ordering::SeqCst) {
+            self.reached.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn dropped(&self, pts: i64) {
+        if std::thread::current().name() != Some("player") {
+            return;
+        }
+        self.thrown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(pts);
+        if !self.armed.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        self.holds.fetch_add(1, Ordering::SeqCst);
+        let end = Instant::now() + Self::PATIENCE;
+        while !self.reached.load(Ordering::SeqCst) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 /// A fake subtitle stream: its description (the index is set from its place) and its cues,
@@ -199,6 +269,7 @@ impl FakeBackend {
             fonts: Vec::new(),
             sup: Vec::new(),
             frames_up: None,
+            flush_hold: None,
         }
     }
 }
@@ -401,6 +472,8 @@ pub struct FakeAudio {
     pub open_fails: bool,
     /// The PCM pauses in the hardware (else the player drops and refills).
     pub can_pause: bool,
+    /// How long the sink takes to open (ALSA's open and hw_params take a while).
+    pub open_delay: Duration,
     /// The virtual PCM, shared with the test.
     pub pcm: Arc<Mutex<FakePcm>>,
     /// The time the PCM plays by: the fake display's clock.
@@ -427,6 +500,7 @@ impl FakeAudio {
             refuse_first: 0,
             open_fails: false,
             can_pause: true,
+            open_delay: Duration::ZERO,
             pcm: Arc::new(Mutex::new(FakePcm::default())),
             clock,
         }
@@ -526,6 +600,8 @@ pub struct FakePcm {
     pub matrix: Option<Matrix>,
     /// The time of each packet packed.
     pub packed: Vec<i64>,
+    /// Each open's start in `packed` (how many were packed before it).
+    pub packed_at_open: Vec<usize>,
     /// The silences written (lead-ins and gap fills), in frames.
     pub lead_ins: Vec<u64>,
     /// Silences and packets in wire order.
@@ -733,6 +809,7 @@ impl Drop for FakeSink {
 pub struct FakePacket {
     pts_us: i64,
     cue: Option<FakeCue>,
+    hold: Option<Arc<FlushHold>>,
 }
 
 impl FakePacket {
@@ -741,6 +818,15 @@ impl FakePacket {
         FakePacket {
             pts_us: cue.start_us,
             cue: Some(cue),
+            hold: None,
+        }
+    }
+}
+
+impl Drop for FakePacket {
+    fn drop(&mut self) {
+        if let Some(h) = &self.hold {
+            h.dropped(self.pts_us);
         }
     }
 }
@@ -765,9 +851,22 @@ pub struct FakeDemuxer {
     subs: Vec<(usize, Vec<FakeCue>)>,
     sub_on: Option<usize>,
     sub_next: usize,
+    hold: Option<Arc<FlushHold>>,
 }
 
 impl FakeDemuxer {
+    /// A packet at `pts_us` handed out (the hold sees how far the demuxer read).
+    fn packet(&self, pts_us: i64, cue: Option<FakeCue>) -> FakePacket {
+        if let Some(h) = &self.hold {
+            h.read(pts_us);
+        }
+        FakePacket {
+            pts_us,
+            cue,
+            hold: self.hold.clone(),
+        }
+    }
+
     fn audio_pts(&mut self) -> Option<i64> {
         let (packet_us, start, end) = self.audio?;
         let mut pts = start + self.audio_next * packet_us;
@@ -827,10 +926,7 @@ impl Demuxer for FakeDemuxer {
                     key: true,
                     size: 10,
                 },
-                FakePacket {
-                    pts_us: cue.start_us,
-                    cue: Some(cue),
-                },
+                self.packet(cue.start_us, Some(cue)),
             )));
         }
         if let Some(pts_us) = self.audio_pts()
@@ -846,7 +942,7 @@ impl Demuxer for FakeDemuxer {
                     key: true,
                     size: 100,
                 },
-                FakePacket { pts_us, cue: None },
+                self.packet(pts_us, None),
             )));
         }
         let Some(pts_us) = video else {
@@ -870,13 +966,16 @@ impl Demuxer for FakeDemuxer {
                 key,
                 size: 1000,
             },
-            FakePacket { pts_us, cue: None },
+            self.packet(pts_us, None),
         )))
     }
     fn fonts(&mut self) -> Vec<FontFile> {
         self.fonts.clone()
     }
     fn seek(&mut self, ts_us: i64) -> Result<(), MediaError> {
+        if let Some(h) = &self.hold {
+            h.sought();
+        }
         let frame = (ts_us.max(0) / self.frame_us.max(1)) as u32;
         self.next = frame / self.gop * self.gop;
         // the audio from the key frame on, as an interleaved file reads; a file of
@@ -920,6 +1019,7 @@ pub struct FakeDecoder {
     capacity: usize,
     pool: Option<Pool>,
     frames_up: Option<Arc<Mutex<Vec<i64>>>>,
+    hold: Option<Arc<FlushHold>>,
 }
 
 struct FakeFrame {
@@ -927,6 +1027,15 @@ struct FakeFrame {
     pts: i64,
     /// [`FakeBackend::frames_up`].
     up: Option<Arc<Mutex<Vec<i64>>>>,
+    hold: Option<Arc<FlushHold>>,
+}
+
+impl Drop for FakeFrame {
+    fn drop(&mut self) {
+        if let Some(h) = &self.hold {
+            h.dropped(self.pts);
+        }
+    }
 }
 
 impl PrimeFrame for FakeFrame {
@@ -944,6 +1053,7 @@ impl FakeDecoder {
         Box::new(FakeFrame {
             pts,
             up: self.frames_up.clone(),
+            hold: self.hold.clone(),
             desc: PrimeDesc {
                 objects: vec![PrimeObject {
                     fd: 100 + (self.n % 8) as i32,
@@ -1165,6 +1275,7 @@ impl Backend for FakeBackend {
                 subs: vec![(0, self.sup.clone())],
                 sub_on: None,
                 sub_next: 0,
+                hold: None,
             });
         }
         Ok(FakeDemuxer {
@@ -1250,6 +1361,7 @@ impl Backend for FakeBackend {
                 .collect(),
             sub_on: None,
             sub_next: 0,
+            hold: self.flush_hold.clone(),
         })
     }
 
@@ -1282,6 +1394,7 @@ impl Backend for FakeBackend {
             capacity: settings.frame_queue + 4,
             pool: None,
             frames_up: self.frames_up.clone(),
+            hold: self.flush_hold.clone(),
         })
     }
 
@@ -1296,6 +1409,9 @@ impl Backend for FakeBackend {
         };
         if audio.open_fails {
             return Err(MediaError::new("no such device"));
+        }
+        if !audio.open_delay.is_zero() {
+            std::thread::sleep(audio.open_delay);
         }
         // a decoded open goes through the same retry as the Pi's
         let opened = match output {
@@ -1333,6 +1449,8 @@ impl Backend for FakeBackend {
             let mut p = audio.pcm();
             p.opens += 1;
             p.open_now += 1;
+            let at = p.packed.len();
+            p.packed_at_open.push(at);
             p.most_open = p.most_open.max(p.open_now);
             p.outputs.push(format!("{name} {rate} Hz {channels} ch"));
             if let Output::Pcm(plan) = output {

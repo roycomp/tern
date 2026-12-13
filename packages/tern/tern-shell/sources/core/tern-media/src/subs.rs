@@ -62,6 +62,8 @@ struct CuesInner {
     epoch: u64,
     /// The pts of the frame the presenter showed last, and the player's generation.
     position: Option<(u64, i64)>,
+    /// The player's generation the list was last emptied for ([`Cues::seek`]).
+    generation: u64,
     /// Pictures the presenter passed, freed by the demux thread ([`Cues::release`]): a
     /// buffer's unmap and ioctls stay off the presenter's thread. Its room is made there too.
     passed: Vec<Arc<SubtitleBuffer>>,
@@ -81,6 +83,7 @@ impl Cues {
                 list: CueList::with_budget(MAX_CUES, bytes),
                 epoch: 0,
                 position: None,
+                generation: 0,
                 passed: Vec::with_capacity(PASSED),
             }),
             horizon: AtomicI64::new(i64::MIN),
@@ -143,6 +146,17 @@ impl Cues {
         epoch
     }
 
+    /// [`Cues::clear`] for a seek of the player's `generation`: from now on a frame of an
+    /// older one (the presenter still on the far side of the seek) neither prunes the list,
+    /// whose cues are the new position's, nor sets the position.
+    pub fn seek(&self, generation: u64) -> u64 {
+        {
+            let mut g = self.lock();
+            g.generation = g.generation.max(generation);
+        }
+        self.clear()
+    }
+
     /// The epoch now.
     pub fn epoch(&self) -> u64 {
         self.lock().epoch
@@ -173,6 +187,9 @@ impl Cues {
     /// thread.
     pub fn for_frame(&self, pts: i64, generation: u64) -> Option<(u64, Arc<SubtitleBuffer>)> {
         let mut g = self.lock();
+        if generation < g.generation {
+            return None;
+        }
         g.position = Some((generation, pts));
         let CuesInner { list, passed, .. } = &mut *g;
         list.prune_with(pts, |b| {
