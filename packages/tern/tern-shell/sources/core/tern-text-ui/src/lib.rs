@@ -21,11 +21,12 @@
 //! as data (`tern_api::playback::status` and `tracks`: what it is, how it plays, its progress
 //! when asked), which the overlay words itself ([`format`]).
 //!
-//! One frame in the main loop: `app.update(now)` (its requests carried out),
-//! `View::build(&app, now)`,
-//! and only if `renderer.needs_frame(...)`: draw into a [`Shadow`] (`renderer.draw(&view,
-//! &mut shadow.canvas(transfer)?, transfer)`), copy it into the display's back buffer
-//! (`shadow.copy_to`), submit that.
+//! It runs as a front end ([`front`], `tern_api::ui::Ui`): the core starts [`TextUi`] on the
+//! UI's thread, where its loop reads the core's events, sends the model's requests, keeps the
+//! model's timers, and draws: `View::build(&app, now)`, and only if
+//! `renderer.needs_frame(...)`: drawn into a [`Shadow`] (`renderer.draw(&view, &mut
+//! shadow.canvas(transfer)?, transfer)`), copied into the buffer the UI's plane lends
+//! (`shadow.copy_to`), shown with the plane's next commit.
 
 pub mod app;
 pub mod canvas;
@@ -33,6 +34,7 @@ pub mod draw;
 pub mod font;
 mod font_data;
 pub mod format;
+pub mod front;
 pub mod media;
 pub mod samples;
 pub mod settings;
@@ -43,5 +45,6 @@ pub mod view;
 pub use app::{App, Screen};
 pub use canvas::{Canvas, Paint, Rect, SurfaceError};
 pub use draw::{Renderer, Shadow};
+pub use front::TextUi;
 pub use transfer::Transfer;
 pub use view::View;
