@@ -1183,3 +1183,23 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   player's status and tracks to the text UI, which words them", "docs: image 2c13119 on
   the Pi", "docs: core and UI, step 9".
 
+## 2026-12-13 — Image `a5e1344` on the Pi: typed status and tracks
+
+- **Built by Claude** (`make image`, exit 0) from `c4f8db940c`: ADR-0011's step 9 on
+  top of `2c13119`.
+- **image-inspector:** 15 of 15. Against `2c13119` only `tern-shell` (1,906,008 B,
+  stripped; was 1,840,472) and the three version files differ; the file list, the
+  binary's twelve libraries and the kernel are the same; the system file is
+  110,944,256 B (+20,480). The MDBList key is nowhere in it; a personal image.
+- **Installed** by `tools/tern/pi.sh update`, the box idle beforehand.
+- **pi-inspector, read-only:** up on `a5e1344`, `running`, no failed unit, `tern-shell`
+  with no restart and nothing at warning level; its 36 start-up lines are those of
+  `2c13119`; the settings file, the read-only mounts, the five threads and the 44.6 MB
+  resident are unchanged. No CPU time in three 10 s windows at idle; the main loop woke
+  once in the first minute, then not again. The TV was off, so nothing has played.
+- **For the user to play:** the step 9 checklist (`docs/logs/2026-12-13-core-ui-step9.md`):
+  every row of the overlay and Deck Status reads as before for each kind of file (HDR
+  and SDR, passthrough and decoded audio, hardware and software video); the overlay's
+  clock ticks; a seek while paused shows the new position; the cycling keys work.
+- **Logs:** `docs/logs/2026-12-13-image-a5e1344.md`, `docs/logs/2026-12-13-pi-a5e1344.md`,
+  `docs/logs/2026-12-13-make-image-a5e1344.log`.
