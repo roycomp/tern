@@ -292,16 +292,7 @@ fn playback(events: Vec<PlaybackEvent>) -> Vec<CoreEvent> {
 
 /// What a folder is to the core, on the box ([`Place`]).
 fn place_of(dir: &Path) -> Place {
-    let shares = Path::new(SHARES);
-    if dir == shares {
-        Place::Shares
-    } else if dir.parent() == Some(shares) {
-        Place::Share
-    } else if dir.starts_with(shares) {
-        Place::InShare
-    } else {
-        Place::Local
-    }
+    Place::of(dir, Path::new(SHARES))
 }
 
 fn answers(folder: &Folder, listing: Result<Listing, ListError>) -> Vec<CoreEvent> {

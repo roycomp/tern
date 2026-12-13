@@ -26,7 +26,8 @@
 //!   [`ListErrorKind::StillWaiting`] at once, which is final: the late result goes only to
 //!   the ids that asked before the deadline.
 //! - Past the listings that may run at once, [`ListErrorKind::Busy`]; with no thread to
-//!   list on, [`ListErrorKind::NoThread`]: both final, at once.
+//!   list on, [`ListErrorKind::NoThread`]: both final, at once. A request the link had no
+//!   room for never reaches the core: [`ListErrorKind::Backlog`], final, at once.
 //!
 //! The core stops reading a folder at [`MAX_ENTRIES`] folders and videos, so the memory a
 //! listing takes is bounded where it is read (the time is bounded by what the folder holds
@@ -169,6 +170,23 @@ pub enum Place {
     InShare,
 }
 
+impl Place {
+    /// What `dir` is, the network shares' folder being `shares` (the place of kind
+    /// [`RootKind::Shares`]): the core's own rule, which tern-host's tests hold this to. The
+    /// boundary words a listing it refuses with it ([`crate::ui`]).
+    pub fn of(dir: &Path, shares: &Path) -> Place {
+        if dir == shares {
+            Place::Shares
+        } else if dir.parent() == Some(shares) {
+            Place::Share
+        } else if dir.starts_with(shares) {
+            Place::InShare
+        } else {
+            Place::Local
+        }
+    }
+}
+
 /// Why a folder can't be listed: what the folder is and what went wrong, for a UI to word.
 /// The folder's path goes beside it ([`BrowseEvent::Listed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -177,7 +195,8 @@ pub struct ListError {
     pub kind: ListErrorKind,
 }
 
-/// What went wrong in a listing: the file system's failures first, then the core's lister's.
+/// What went wrong in a listing: the file system's failures first, then the core's lister's,
+/// then the link's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ListErrorKind {
     /// The shares' folder holds no share: none is set up.
@@ -204,6 +223,11 @@ pub enum ListErrorKind {
     Busy { waiting: usize },
     /// The core couldn't start a thread to list it (`errno`).
     NoThread { errno: i32 },
+    /// The core never saw the request: [`crate::ui::REQUESTS`] of the UI's requests were
+    /// waiting for it already (more asked at once than it takes between two passes, or a loop
+    /// that isn't taking them), and the link refused it. Nothing was listed; ask again
+    /// ([`crate::playback::Refusal::Backlog`]).
+    Backlog,
 }
 
 /// Linux's numbers for the two kinds that carry none (asm-generic/errno-base.h, the same on
@@ -226,7 +250,8 @@ impl ListErrorKind {
             | ListErrorKind::NotMounted
             | ListErrorKind::TimedOut { .. }
             | ListErrorKind::StillWaiting
-            | ListErrorKind::Busy { .. } => None,
+            | ListErrorKind::Busy { .. }
+            | ListErrorKind::Backlog => None,
         }
     }
 }
@@ -325,6 +350,21 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_s_place_is_where_it_is_against_the_shares() {
+        let shares = Path::new("/storage/network");
+        for (dir, place) in [
+            ("/storage/network", Place::Shares),
+            ("/storage/network/films", Place::Share),
+            ("/storage/network/films/2024", Place::InShare),
+            ("/storage/videos", Place::Local),
+            ("/storage/networks", Place::Local),
+            ("/", Place::Local),
+        ] {
+            assert_eq!(Place::of(Path::new(dir), shares), place, "{dir}");
+        }
+    }
+
+    #[test]
     fn the_failures_with_a_number_give_it() {
         assert_eq!(ListErrorKind::NotFound.errno(), Some(ENOENT));
         assert_eq!(ListErrorKind::NotADirectory.errno(), Some(ENOTDIR));
@@ -342,6 +382,7 @@ mod tests {
             },
             ListErrorKind::StillWaiting,
             ListErrorKind::Busy { waiting: 4 },
+            ListErrorKind::Backlog,
         ] {
             assert_eq!(kind.errno(), None, "{kind:?}");
         }

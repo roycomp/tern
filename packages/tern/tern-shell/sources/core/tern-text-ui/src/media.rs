@@ -36,6 +36,7 @@ pub fn failure_notice(e: &ListError, own_folder: bool) -> String {
         ListErrorKind::NoThread { errno } => {
             format!(" (no thread to list it: {})", system_words(errno))
         }
+        ListErrorKind::Backlog => " (too much asked at once; try again)".to_string(),
         // as the system words its number
         ListErrorKind::Unreachable { .. }
         | ListErrorKind::Permission { .. }
@@ -53,6 +54,7 @@ pub fn failure_notice(e: &ListError, own_folder: bool) -> String {
 pub fn playback_refusal(r: Refusal) -> &'static str {
     match r {
         Refusal::Busy => "the player is busy; try again",
+        Refusal::Backlog => "too much asked at once; try again",
         Refusal::NoPlayer => "no player",
         Refusal::InUse => "it is open already",
         Refusal::NotCurrent => "it was asked for too late",
@@ -148,6 +150,10 @@ mod tests {
                 "Not available (4 listings still wait for an answer)",
             ),
             (
+                ListErrorKind::Backlog,
+                "Not available (too much asked at once; try again)",
+            ),
+            (
                 ListErrorKind::NoThread { errno: EAGAIN },
                 "Not available (no thread to list it: Resource temporarily unavailable (os error \
                  11))",
@@ -201,5 +207,18 @@ mod tests {
             "not a video file Tern can read"
         );
         assert!(f(FailureKind::NotFound, Some(2)).starts_with("the file isn't there ("));
+    }
+
+    /// The player's queue full and the link's are two things, each in its own words.
+    #[test]
+    fn a_busy_player_and_a_refused_request_read_apart() {
+        assert_eq!(
+            playback_refusal(Refusal::Busy),
+            "the player is busy; try again"
+        );
+        assert_eq!(
+            playback_refusal(Refusal::Backlog),
+            "too much asked at once; try again"
+        );
     }
 }

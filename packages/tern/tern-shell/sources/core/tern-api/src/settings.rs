@@ -301,6 +301,11 @@ pub enum Refusal {
     Auto { group: AutoGroup },
     /// Information: nothing to set.
     ReadOnly,
+    /// The core never saw the request: [`crate::ui::REQUESTS`] of the UI's requests were
+    /// waiting for it already (more asked at once than it takes between two passes, or a loop
+    /// that isn't taking them), and the link refused it. Nothing was done; ask again
+    /// ([`crate::playback::Refusal::Backlog`]).
+    Backlog,
 }
 
 /// What changed between two snapshots.

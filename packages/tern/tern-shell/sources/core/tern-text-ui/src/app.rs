@@ -263,7 +263,8 @@ impl App {
                 Vec::new()
             }
             // nothing new; a refusal is what the row's note already says (the screen asks
-            // nothing of a row that can't be changed)
+            // nothing of a row that can't be changed), or, one the link refused (`Backlog`:
+            // more asked at once than a key press asks), the value shown stays as it is
             CoreEvent::Settings(
                 SettingsEvent::Unchanged { .. } | SettingsEvent::Refused { .. },
             ) => Vec::new(),
@@ -303,7 +304,10 @@ impl App {
                     self.leave_with(format!("Could not play {name}: {why}"), now);
                 }
                 // a refused transport or track request changes nothing (as before, when the
-                // player dropped it without a word); a refused progress is asked again
+                // player dropped it without a word); a refused progress is asked again. A
+                // `Stop` is refused only once its session has ended anyway (`NotCurrent`,
+                // `NoPlayer`): the player never refuses one, nor the link (`tern_api::ui`), so
+                // the list shown at once by `leave_playback` never hides a file playing on
                 PlaybackRequest::Play { .. }
                 | PlaybackRequest::Pause { .. }
                 | PlaybackRequest::SeekBy { .. }

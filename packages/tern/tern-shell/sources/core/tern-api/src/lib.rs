@@ -22,18 +22,21 @@
 //!   built on it pulls in nothing of the core's. The core's runtime (`tern-host`) turns the
 //!   core's own types into these and back.
 //!
-//! The transport is not here yet: until the UI runs on a thread of its own (step 8), the core
-//! hands events to the text UI by plain calls and takes its requests as their return values,
-//! in the shapes the channels will carry. [`fake::FakeCore`] stands in for the core in a
-//! UI's tests.
+//! The transport ([`ui`]): the core runs the front end the binary names on a thread of its
+//! own and talks to it through two bounded queues, its events one way ([`ui::Next`]) and the
+//! UI's requests the other, in these shapes unchanged; the front end draws on the one handle
+//! that isn't data, its plane ([`plane::Plane`]). [`fake::FakeCore`] stands in for the core in
+//! a UI's tests.
 
 pub mod browse;
 pub mod display;
 pub mod fake;
 pub mod input;
+pub mod plane;
 pub mod playback;
 pub mod settings;
 pub mod tv;
+pub mod ui;
 
 pub use browse::{BrowseEvent, BrowseRequest};
 pub use input::InputEvent;
@@ -150,6 +153,12 @@ mod tests {
         plain::<playback::tracks::AudioState>();
         plain::<playback::tracks::SubtitleState>();
         plain::<playback::tracks::SubtitleFailure>();
+        plain::<ui::Start>();
+        plain::<ui::Next>();
+        plain::<plane::PlaneInfo>();
+        plain::<plane::PlaneEvent>();
+        plain::<plane::PlaneError>();
+        plain::<plane::Presented>();
         let session = playback::SessionId(1);
         let r: Request = PlaybackRequest::Play { session }.into();
         assert_eq!(r, Request::Playback(PlaybackRequest::Play { session }));

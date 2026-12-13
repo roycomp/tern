@@ -102,7 +102,10 @@ pub enum PlaybackRequest {
         step: ChapterStep,
     },
     /// Stop the file: the session ends ([`End::Stopped`]) once the player has taken it, and
-    /// the player goes idle. Never refused for a busy player.
+    /// the player goes idle. Never refused for a busy player, nor for a full link: a UI may
+    /// rely on a `Stop` it sent for the current session ending that session. The link takes
+    /// it whatever waits ([`crate::ui::Core::ask`]); one for a session whose `Stop` already
+    /// waits is the same request (one answer: the end).
     Stop {
         session: SessionId,
     },
@@ -354,6 +357,14 @@ pub enum Refusal {
     /// A track request names a track that can't play here (its [`tracks::Playable`], or a
     /// subtitle track the core can't show).
     NotPlayable,
+    /// The core never saw the request: [`crate::ui::REQUESTS`] of the UI's requests were
+    /// waiting for it already (more asked at once than it takes between two passes, or a loop
+    /// that isn't taking them), and the link refused it. Nothing was done, the session goes
+    /// on; ask again. Not for a `Stop`: the link takes stops past the bound, one per session,
+    /// up to [`crate::ui::STOPS_BEYOND`], which a UI with one session at a time never reaches
+    /// ([`crate::ui::Core::ask`]). The same in every area
+    /// ([`crate::settings::Refusal::Backlog`], [`crate::browse::ListErrorKind::Backlog`]).
+    Backlog,
 }
 
 #[cfg(test)]
