@@ -8,7 +8,10 @@
 //! doubles the frames), and optionally an
 //! audio stream with a sink that plays into a virtual PCM ([`FakePcm`]) on the clock the test
 //! gives it: passed through (a packet's bytes per packet), or decoded (a packet's samples, in
-//! the order the channel map read back gives, routed by tern-core's matrix).
+//! the order the channel map read back gives, routed by tern-core's matrix); subtitle streams
+//! of timed cues, a `.sup` beside the media, a second audio stream, and a text renderer
+//! ([`FakeText`]) that draws each event as a bar as wide as its text, recording what it is
+//! given.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -21,9 +24,14 @@ use tern_core::chapters::Chapter;
 use tern_core::iec61937::Codec;
 use tern_core::mode::FrameRate;
 use tern_core::pcm::{self, Matrix, Speaker};
+use tern_core::readonly::MediaFile;
 use tern_core::settings::Settings;
 use tern_core::status::Dynamic;
-use tern_core::subtitle::{BitmapRect, ColourMap, PaletteSource, TextEvent, compose};
+use tern_core::subfile;
+use tern_core::subtitle::{
+    BitmapRect, Canvas, ColourMap, FontFile, PaletteSource, Rendered, SubImage, TextEvent,
+    TextLayout, TextRenderer, compose, premultiply,
+};
 use tern_display::formats;
 use tern_display::scanout::{FrameMeta, MemoryAllocator, Pool};
 use tern_display::{ColorEncoding, ColorRange, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane};
@@ -67,6 +75,16 @@ pub struct FakeBackend {
     pub levels: Arc<Mutex<Vec<CatchUp>>>,
     /// Subtitle streams (indices 2, 3, ... in this order).
     pub subtitles: Vec<FakeSubs>,
+    /// A second audio stream, stream 9, read with the first's timing through the same PCM.
+    pub audio2: Option<FakeAudio>,
+    /// A text renderer, recording into this (none: the backend has none).
+    pub text: Option<Arc<Mutex<FakeTextLog>>>,
+    /// What a text render costs (a slow renderer).
+    pub text_cost: Duration,
+    /// The file's fonts (Matroska attachments).
+    pub fonts: Vec<FontFile>,
+    /// The cues of any `.sup` file opened.
+    pub sup: Vec<FakeCue>,
 }
 
 /// A fake subtitle stream: its description (the index is set from its place) and its cues,
@@ -86,7 +104,10 @@ pub struct FakeCue {
     pub width: u32,
     pub forced: bool,
     pub clear: bool,
+    /// A text event of `width` letters.
     pub text: bool,
+    /// The text event moves (karaoke).
+    pub moving: bool,
 }
 
 /// Decodes fake cues as FFmpeg's decoders would: pictures through tern-core's palette path.
@@ -107,7 +128,11 @@ impl SubtitleDecoder for FakeSubDecoder {
             return Ok(vec![SubtitleEvent::Text(TextEvent {
                 start_us: cue.start_us,
                 end_us: cue.end_us,
-                ass: "0,0,Default,,0,0,0,,text".into(),
+                ass: format!(
+                    "0,0,Default,,0,0,0,,{}{}",
+                    if cue.moving { r"{\k10}" } else { "" },
+                    "t".repeat(cue.width.max(1) as usize)
+                ),
             })]);
         }
         let image = if cue.clear || cue.width == 0 {
@@ -161,8 +186,175 @@ impl FakeBackend {
             scanout: Arc::new(MemoryAllocator::new()),
             levels: Arc::new(Mutex::new(Vec::new())),
             subtitles: Vec::new(),
+            audio2: None,
+            text: None,
+            text_cost: Duration::ZERO,
+            fonts: Vec::new(),
+            sup: Vec::new(),
         }
     }
+}
+
+/// What the fake text renderer was given and did.
+#[derive(Clone, Debug, Default)]
+pub struct FakeTextLog {
+    /// Each track: own styles, the fonts' count, the header's first line.
+    pub tracks: Vec<(bool, usize, String)>,
+    /// Events held now, and added in all.
+    pub held: usize,
+    pub added: usize,
+    pub layouts: Vec<TextLayout>,
+    /// The times rendered at.
+    pub renders: Vec<i64>,
+}
+
+/// A text renderer for tests: each event that shows is a bar 10 pixels wide a letter of its
+/// text and 20 high, the bars side by side at the screen's bottom; a moving event's bar
+/// changes each 40 ms (its content does: the width stays).
+pub struct FakeText {
+    log: Arc<Mutex<FakeTextLog>>,
+    events: Vec<TextEvent>,
+    screen: (u32, u32),
+    last: Option<String>,
+    cost: Duration,
+}
+
+impl FakeText {
+    pub fn new(log: Arc<Mutex<FakeTextLog>>, cost: Duration) -> FakeText {
+        FakeText {
+            log,
+            events: Vec::new(),
+            screen: (1920, 1080),
+            last: None,
+            cost,
+        }
+    }
+
+    fn log(&self) -> MutexGuard<'_, FakeTextLog> {
+        self.log.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn dialogue_text(ass: &str) -> &str {
+    ass.splitn(9, ',').nth(8).unwrap_or("")
+}
+
+impl TextRenderer for FakeText {
+    fn track(&mut self, header: &str, styled: bool, fonts: &[FontFile]) {
+        self.events.clear();
+        self.last = None;
+        let first = header.lines().next().unwrap_or("").to_string();
+        let mut l = self.log();
+        l.tracks.push((styled, fonts.len(), first));
+        l.held = 0;
+    }
+
+    fn add(&mut self, ev: &TextEvent) {
+        self.events.push(ev.clone());
+        let mut l = self.log();
+        l.held = self.events.len();
+        l.added += 1;
+    }
+
+    fn forget(&mut self, before_us: Option<i64>) {
+        match before_us {
+            Some(t) => self.events.retain(|e| e.end() >= t),
+            None => self.events.clear(),
+        }
+        self.log().held = self.events.len();
+    }
+
+    fn layout(&mut self, layout: &TextLayout) {
+        self.screen = layout.screen;
+        self.log().layouts.push(*layout);
+    }
+
+    fn render(&mut self, at_us: i64, force: bool, map: &ColourMap) -> Rendered {
+        if !self.cost.is_zero() {
+            std::thread::sleep(self.cost);
+        }
+        self.log().renders.push(at_us);
+        let showing: Vec<&TextEvent> = self
+            .events
+            .iter()
+            .filter(|e| e.start_us <= at_us && at_us < e.end())
+            .collect();
+        let key: String = showing
+            .iter()
+            .map(|e| {
+                let moving = if e.animated() {
+                    format!("@{}", (at_us - e.start_us) / 40_000)
+                } else {
+                    String::new()
+                };
+                format!("{}{moving}|", dialogue_text(&e.ass))
+            })
+            .collect();
+        if !force && self.last.as_deref() == Some(key.as_str()) {
+            return Rendered::Same;
+        }
+        self.last = Some(key);
+        let letters: usize = showing
+            .iter()
+            .map(|e| {
+                let t = dialogue_text(&e.ass);
+                // override blocks are not letters
+                t.split('{')
+                    .map(|p| p.split_once('}').map_or(p, |(_, rest)| rest))
+                    .map(|p| p.chars().count())
+                    .sum::<usize>()
+            })
+            .sum();
+        if letters == 0 {
+            return Rendered::Picture(None);
+        }
+        let w = (letters as u32 * 10).min(self.screen.0);
+        let h = 20u32.min(self.screen.1);
+        let white = premultiply(map.map(0xffff_ffff));
+        Rendered::Picture(Some(SubImage {
+            canvas: Canvas::Screen,
+            rect: tern_core::mode::Rect {
+                x: (self.screen.0 - w) / 2,
+                y: self.screen.1 - h,
+                w,
+                h,
+            },
+            pixels: vec![white; (w * h) as usize],
+        }))
+    }
+}
+
+/// An SRT's events as FFmpeg's subrip decoder gives them (the text after the timing line,
+/// lines joined by `\N`); enough for tests.
+pub fn parse_srt(text: &str) -> Vec<TextEvent> {
+    let time = |t: &str| -> Option<i64> {
+        let t = t.trim().replace(',', ".");
+        let mut parts = t.split(':');
+        let h: i64 = parts.next()?.parse().ok()?;
+        let m: i64 = parts.next()?.parse().ok()?;
+        let s: f64 = parts.next()?.parse().ok()?;
+        Some((h * 3600 + m * 60) * 1_000_000 + (s * 1_000_000.0).round() as i64)
+    };
+    let mut out = Vec::new();
+    for block in text.replace("\r\n", "\n").split("\n\n") {
+        let mut lines = block.lines().skip_while(|l| !l.contains("-->"));
+        let Some(timing) = lines.next() else {
+            continue;
+        };
+        let Some((a, b)) = timing.split_once("-->") else {
+            continue;
+        };
+        let (Some(start), Some(end)) = (time(a), time(b)) else {
+            continue;
+        };
+        let body: Vec<&str> = lines.filter(|l| !l.trim().is_empty()).collect();
+        out.push(TextEvent {
+            start_us: start,
+            end_us: Some(end),
+            ass: format!("{},0,Default,,0,0,0,,{}", out.len(), body.join("\\N")),
+        });
+    }
+    out
 }
 
 /// The fake file's audio stream and the sink it plays through.
@@ -559,6 +751,9 @@ pub struct FakeDemuxer {
     late_until: Option<Instant>,
     audio_next: i64,
     audio_on: bool,
+    /// The audio stream read (1, or 9 for the second).
+    audio_stream: usize,
+    fonts: Vec<FontFile>,
     subs: Vec<(usize, Vec<FakeCue>)>,
     sub_on: Option<usize>,
     sub_next: usize,
@@ -596,7 +791,8 @@ impl Demuxer for FakeDemuxer {
         Some(())
     }
     fn select(&mut self, _video: Option<usize>, audio: Option<usize>) {
-        self.audio_on = audio == Some(1);
+        self.audio_on = self.info.audio.iter().any(|a| Some(a.index) == audio);
+        self.audio_stream = audio.unwrap_or(1);
     }
     fn select_subtitle(&mut self, index: Option<usize>) {
         self.sub_on = index;
@@ -636,7 +832,7 @@ impl Demuxer for FakeDemuxer {
             let duration_us = self.audio.map_or(0, |a| a.0);
             return Ok(Some((
                 PacketMeta {
-                    stream: 1,
+                    stream: self.audio_stream,
                     pts_us: Some(pts_us),
                     duration_us,
                     key: true,
@@ -669,11 +865,19 @@ impl Demuxer for FakeDemuxer {
             FakePacket { pts_us, cue: None },
         )))
     }
+    fn fonts(&mut self) -> Vec<FontFile> {
+        self.fonts.clone()
+    }
     fn seek(&mut self, ts_us: i64) -> Result<(), MediaError> {
         let frame = (ts_us.max(0) / self.frame_us.max(1)) as u32;
         self.next = frame / self.gop * self.gop;
-        // the audio from the key frame on, as an interleaved file reads
-        let key_us = i64::from(self.next) * self.frame_us;
+        // the audio from the key frame on, as an interleaved file reads; a file of
+        // subtitles alone (a `.sup`) from the target
+        let key_us = if self.frames == 0 {
+            ts_us
+        } else {
+            i64::from(self.next) * self.frame_us
+        };
         if let Some((packet_us, start, _)) = self.audio {
             self.audio_next = (key_us - start).max(0) / packet_us.max(1);
         }
@@ -916,6 +1120,36 @@ impl Backend for FakeBackend {
             return Err(MediaError::new("invalid data found when processing input"));
         }
         let frame_us = self.rate.frame_us();
+        if path.extension().is_some_and(|e| e == "sup") {
+            // a PGS file beside the media: one subtitle stream, no video
+            return Ok(FakeDemuxer {
+                info: MediaInfo {
+                    format: "sup".into(),
+                    subtitles: vec![SubtitleStream {
+                        index: 0,
+                        name: "hdmv_pgs_subtitle".into(),
+                        decodable: true,
+                        ..SubtitleStream::default()
+                    }],
+                    ..MediaInfo::default()
+                },
+                next: 0,
+                frames: 0,
+                frame_us,
+                gop: 1,
+                audio: None,
+                audio_gap: None,
+                audio_late: None,
+                late_until: None,
+                audio_next: 0,
+                audio_on: false,
+                audio_stream: 1,
+                fonts: Vec::new(),
+                subs: vec![(0, self.sup.clone())],
+                sub_on: None,
+                sub_next: 0,
+            });
+        }
         Ok(FakeDemuxer {
             info: MediaInfo {
                 format: "fake".into(),
@@ -953,6 +1187,17 @@ impl Backend for FakeBackend {
                         language: "eng".into(),
                         ..AudioStream::default()
                     })
+                    .chain(self.audio2.iter().map(|a| AudioStream {
+                        index: 9,
+                        name: a.name(),
+                        codec: a.bitstream.then_some(a.codec),
+                        decodable: a.decodable,
+                        channel_mask: a.mask,
+                        rate: a.rate,
+                        channels: a.channels.unwrap_or(6),
+                        language: "ger".into(),
+                        ..AudioStream::default()
+                    }))
                     .collect(),
                 subtitles: self
                     .subtitles
@@ -978,6 +1223,8 @@ impl Backend for FakeBackend {
             late_until: None,
             audio_next: 0,
             audio_on: false,
+            audio_stream: 1,
+            fonts: self.fonts.clone(),
             subs: self
                 .subtitles
                 .iter()
@@ -1101,5 +1348,32 @@ impl Backend for FakeBackend {
         self.eld
             .clone()
             .ok_or_else(|| MediaError::new("no ELD in the fake"))
+    }
+
+    fn text_renderer(&self) -> Option<Box<dyn TextRenderer>> {
+        self.text.as_ref().map(|log| {
+            Box::new(FakeText::new(log.clone(), self.text_cost)) as Box<dyn TextRenderer>
+        })
+    }
+
+    /// Reads the file as the Pi's backend does (read-only, the size capped, the text
+    /// decoded), and its events with [`parse_srt`].
+    fn external_text(&self, path: &Path, language: &str) -> Result<ExternalText, MediaError> {
+        use std::io::Read;
+        let mut f = MediaFile::open(path).map_err(|e| MediaError::new(e.to_string()))?;
+        let mut bytes = Vec::new();
+        f.by_ref()
+            .take(subfile::MAX_TEXT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| MediaError::new(e.to_string()))?;
+        if bytes.len() as u64 > subfile::MAX_TEXT_BYTES {
+            return Err(MediaError::new("larger than a subtitle file is"));
+        }
+        let (text, charset) = subfile::decode_text(&bytes, language);
+        Ok(ExternalText {
+            header: String::new(),
+            events: parse_srt(&text),
+            charset,
+        })
     }
 }

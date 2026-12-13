@@ -9,7 +9,9 @@
 //!   buffers (software; late ones dropped here), into the frame queue;
 //! - audio: packets to IEC 61937 bursts (or decoded to LPCM) to ALSA, and the clock from
 //!   its delay;
-//! - present: one commit per refresh, the frame the clock asks for.
+//! - present: one commit per refresh, the frame the clock asks for;
+//! - text (a file with text subtitles, when a renderer exists): renders them ahead of the
+//!   picture (`crate::text`).
 //!
 //! Every queue item carries the generation it belongs to; a seek starts a new generation, and
 //! each thread drops what is older.
@@ -26,12 +28,14 @@ use tern_core::chapters::{self, ChapterJump, ChapterStep};
 use tern_core::hdr::HdrMetadata;
 use tern_core::iec61937::Eld;
 use tern_core::mode::{self, ModeMatch, ModePolicy, ModeTiming};
+use tern_core::readonly;
 use tern_core::settings::{HdrPolicy, SeekMode, Settings};
 use tern_core::status::{
     Counters, DisplayInfo, Dynamic, PlayerControl, PlayerEvent, PlayerState, PlayerStatus,
     VideoInfo,
 };
-use tern_core::subtitle::{self, Selection, SubtitleTrack, TextRenderer};
+use tern_core::subfile::{self, ExternalSub};
+use tern_core::subtitle::{self, FontFile, Selection, SubtitleStream, SubtitleTrack};
 use tern_core::sync::{
     self, AudioClockSnapshot, Decision, FlipTracker, KeepReason, PlaybackClock, Scheduler,
     SchedulerConfig,
@@ -42,7 +46,8 @@ use crate::backend::*;
 use crate::choose;
 use crate::queue::{Pop, Queue};
 use crate::soft::{self, DecodeTimes, Governor};
-use crate::subs::{Cues, NoTextRenderer, Stage};
+use crate::subs::{Cues, Stage};
+use crate::text::{self, TextFeed, TextMsg, TextSetup};
 
 macro_rules! log {
     ($($arg:tt)*) => { eprintln!("player: {}", format!($($arg)*)) };
@@ -137,10 +142,16 @@ struct Shared<P> {
     /// The demuxer drops the audio stream's packets: no sink, or it failed.
     audio_drop: AtomicBool,
     start_us: i64,
-    /// Subtitle pictures by time, filled by the demux thread, read by the presenter.
-    cues: Cues,
-    /// A change of subtitle track for the demux thread (the inner `None`: off).
-    sub_req: Mutex<Option<Option<SubtitleTrack>>>,
+    /// Subtitle pictures by time, filled by the demux and text threads, read by the
+    /// presenter.
+    cues: Arc<Cues>,
+    /// A change of subtitle track for the demux thread (the inner `None`: off), with the
+    /// position it is made at.
+    sub_req: Mutex<Option<(Option<SubtitleTrack>, i64)>>,
+    /// A change of audio stream for the demux thread, taken with the next seek.
+    audio_req: Mutex<Option<Option<usize>>>,
+    /// The audio thread is to end (a change of audio stream).
+    audio_stop: AtomicBool,
     /// The file's output is set: subtitle colours can be mapped for it.
     output_set: AtomicBool,
     /// Subtitle packets wait for the output.
@@ -337,8 +348,8 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
                 }
             }
             Some(Command::CycleAudio) => {
-                if session.is_some() {
-                    log!("the audio key: changing the audio track while playing isn't done yet");
+                if let Some(s) = &mut session {
+                    s.cycle_audio(&ctx);
                 }
             }
             Some(Command::Stop) => {
@@ -384,6 +395,19 @@ struct Session<B: Backend> {
     /// What subtitles show, and the forced-only choice the subtitle key steps through.
     subtitles: Selection,
     forced: Option<SubtitleTrack>,
+    /// The subtitle key changed the choice (an audio change then leaves it).
+    subtitles_chosen: bool,
+    /// The subtitle files beside the media, by their stream index.
+    externals: Vec<(usize, PathBuf, ExternalSub)>,
+    /// Every audio stream's parameters, for a change of stream.
+    audio_params: Vec<(usize, Arc<B::Params>)>,
+    /// The audio stream playing, and the sink's ELD it was chosen with.
+    audio: Option<usize>,
+    eld: Option<Eld>,
+    /// A text renderer is lent to this file.
+    text_ready: bool,
+    /// The text thread's queue (closed to end it).
+    text_q: Option<text::TextRx>,
 }
 
 impl<B: Backend> Session<B> {
@@ -415,6 +439,7 @@ impl<B: Backend> Session<B> {
         };
         let mut info = demux.info().clone();
         info.chapters = chapters::normalise(info.chapters.to_vec()).into();
+        let externals = external_subtitles(path, &mut info);
         let sh = Arc::new(Shared {
             stop: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -435,8 +460,10 @@ impl<B: Backend> Session<B> {
             has_audio: AtomicBool::new(false),
             audio_drop: AtomicBool::new(false),
             start_us: info.start_us,
-            cues: Cues::default(),
+            cues: Arc::new(Cues::default()),
             sub_req: Mutex::new(None),
+            audio_req: Mutex::new(None),
+            audio_stop: AtomicBool::new(false),
             output_set: AtomicBool::new(false),
             subs_waiting: AtomicBool::new(false),
         });
@@ -448,6 +475,13 @@ impl<B: Backend> Session<B> {
             frame_us,
             subtitles: Selection::Off,
             forced: None,
+            subtitles_chosen: false,
+            externals,
+            audio_params: Vec::new(),
+            audio: None,
+            eld: None,
+            text_ready: false,
+            text_q: None,
         };
         match s.start(ctx, demux) {
             Ok(()) => Some(s),
@@ -609,7 +643,15 @@ impl<B: Backend> Session<B> {
             .and_then(|i| info.audio.iter().find(|a| a.index == i))
             .map(|a| a.language.clone())
             .unwrap_or_default();
-        let text_ready = NoTextRenderer::default().ready();
+        // the text renderer, lent for the file when it has text subtitles
+        let renderer = info
+            .subtitles
+            .iter()
+            .any(|t| t.decodable && !t.bitmap())
+            .then(|| ctx.backend.text_renderer())
+            .flatten();
+        let text_ready = renderer.is_some();
+        self.text_ready = text_ready;
         let sub_choice = subtitle::choose_subtitle(
             &info.subtitles,
             s.subtitle_mode,
@@ -623,15 +665,58 @@ impl<B: Backend> Session<B> {
             log!("subtitles: {}", sub_choice.reason);
         }
         let video_size = (video.width, video.height);
-        let stage = self
+        let feed = match renderer {
+            Some(r) => {
+                let (feed, rx) = text::channel();
+                let setup = TextSetup {
+                    display: ctx.display.clone(),
+                    cues: self.sh.cues.clone(),
+                    video: video_size,
+                    sar: video.sar,
+                    frame_us: self.frame_us,
+                };
+                self.text_q = Some(rx.clone());
+                self.spawn("text", move || {
+                    let stats = text::text_thread(rx, r, setup);
+                    if stats.renders > 0 {
+                        log!("text subtitles: {}", stats.describe());
+                    }
+                })?;
+                Some(feed)
+            }
+            None => None,
+        };
+        let mut subs = SubCtl::<B> {
+            backend: ctx.backend.clone(),
+            display: ctx.display.clone(),
+            video: video.dynamic,
+            video_size,
+            aspect: tern_core::subtitle::TextLayout::new(video_size, video.sar, (1920, 1080))
+                .aspect(),
+            streams: info.subtitles.clone(),
+            externals: self.externals.clone(),
+            stage: None,
+            ext: None,
+            ext_text: false,
+            text: feed,
+            fonts: None,
+            generation: 0,
+        };
+        let sub_failed = self
             .subtitles
             .track()
-            .and_then(|t| open_stage(&*ctx.backend, &mut demux, t, video.dynamic, video_size));
-        let sub_failed = self.subtitles.track().is_some() && stage.is_none();
+            .is_some_and(|t| !subs.change(&mut demux, &self.sh.cues, Some(t), info.start_us));
         let vparams = demux
             .params(video.index)
             .ok_or_else(|| MediaError::new("no codec parameters for the video"))?;
         let aparams = choice.stream.and_then(|i| demux.params(i));
+        self.audio_params = info
+            .audio
+            .iter()
+            .filter_map(|a| demux.params(a.index).map(|p| (a.index, Arc::new(p))))
+            .collect();
+        self.audio = choice.stream;
+        self.eld = eld.clone();
         {
             let mut st = lock(&ctx.status);
             st.duration = Duration::from_micros(info.duration_us.max(0) as u64);
@@ -664,13 +749,6 @@ impl<B: Backend> Session<B> {
             v.decoder = decoder.label();
         }
         let (sh, aidx) = (self.sh.clone(), choice.stream);
-        let subs = SubCtl::<B> {
-            backend: ctx.backend.clone(),
-            display: ctx.display.clone(),
-            video: video.dynamic,
-            video_size,
-            stage,
-        };
         self.spawn("demux", move || {
             demux_thread(sh, demux, video.index, aidx, subs)
         })?;
@@ -760,6 +838,7 @@ impl<B: Backend> Session<B> {
         };
         let out = set_output(ctx, req, first.frame)?;
         self.sh.output_set.store(true, Ordering::Release);
+        self.sh.cues.set_ready(true);
         self.sh.update(|t| t.start_us = Some(first_pts));
         let changed = !same_output(&before, &out);
         let mut dinfo: DisplayInfo = ctx.display.info();
@@ -783,35 +862,7 @@ impl<B: Backend> Session<B> {
             _ => None,
         };
         if let (Some(p), Some(output)) = (aparams, output) {
-            match ctx.backend.sink(&p, &output, s) {
-                Ok(sink) => {
-                    log!("audio sink: {}", sink.describe());
-                    if let Output::Pcm(_) = output {
-                        // what opened (a refused layout falls back to stereo)
-                        let mut st = lock(&ctx.status);
-                        if let Some(a) = st.audio.as_mut() {
-                            (a.wire_rate, a.wire_channels) = (sink.rate(), sink.channels());
-                            a.downmix = sink.downmix();
-                        }
-                    }
-                    self.sh.has_audio.store(true, Ordering::Release);
-                    let (sh, display, offset) =
-                        (self.sh.clone(), ctx.display.clone(), s.audio_offset_us);
-                    self.spawn("audio", move || audio_thread(sh, sink, display, offset))?;
-                }
-                Err(e) => {
-                    log!("can't open the audio output ({e}); playing silent");
-                    self.sh.audio_drop.store(true, Ordering::Release);
-                    self.sh.audio_q.clear();
-                    let mut st = lock(&ctx.status);
-                    if let Some(a) = st.audio.as_mut() {
-                        a.passthrough = false;
-                        (a.wire_rate, a.wire_channels, a.hbr) = (0, 0, false);
-                        a.downmix.clear();
-                        a.note = format!("the audio output failed: {e}");
-                    }
-                }
-            }
+            self.start_audio(ctx, &p, &output)?;
         }
 
         // the subtitles read so far are made for this output before the first refresh
@@ -842,6 +893,49 @@ impl<B: Backend> Session<B> {
         self.go(ctx);
         set_state(ctx, PlayerState::Playing);
         let _ = ctx.events.send(PlayerEvent::Started);
+        Ok(())
+    }
+
+    /// Opens the sink for `output` and starts the audio thread on it; a sink that can't be
+    /// opened leaves the file silent (said in the status).
+    fn start_audio(
+        &mut self,
+        ctx: &Ctx<B>,
+        p: &B::Params,
+        output: &Output,
+    ) -> Result<(), MediaError> {
+        let s = &ctx.settings;
+        match ctx.backend.sink(p, output, s) {
+            Ok(sink) => {
+                log!("audio sink: {}", sink.describe());
+                if let Output::Pcm(_) = output {
+                    // what opened (a refused layout falls back to stereo)
+                    let mut st = lock(&ctx.status);
+                    if let Some(a) = st.audio.as_mut() {
+                        (a.wire_rate, a.wire_channels) = (sink.rate(), sink.channels());
+                        a.downmix = sink.downmix();
+                    }
+                }
+                self.sh.audio_drop.store(false, Ordering::Release);
+                self.sh.has_audio.store(true, Ordering::Release);
+                let (sh, display, offset) =
+                    (self.sh.clone(), ctx.display.clone(), s.audio_offset_us);
+                self.spawn("audio", move || audio_thread(sh, sink, display, offset))?;
+            }
+            Err(e) => {
+                log!("can't open the audio output ({e}); playing silent");
+                self.sh.has_audio.store(false, Ordering::Release);
+                self.sh.audio_drop.store(true, Ordering::Release);
+                self.sh.audio_q.clear();
+                let mut st = lock(&ctx.status);
+                if let Some(a) = st.audio.as_mut() {
+                    a.passthrough = false;
+                    (a.wire_rate, a.wire_channels, a.hbr) = (0, 0, false);
+                    a.downmix.clear();
+                    a.note = format!("the audio output failed: {e}");
+                }
+            }
+        }
         Ok(())
     }
 
@@ -931,8 +1025,8 @@ impl<B: Backend> Session<B> {
         );
     }
 
-    /// The subtitle key: the next of off, forced only and each stream, from the demuxer's
-    /// read position on (embedded cues read ahead of the switch are not shown).
+    /// The subtitle key: the next of off, forced only and each stream (each file beside the
+    /// media last), shown at once (module comment of `subs`).
     fn cycle_subtitles(&mut self, ctx: &Ctx<B>) {
         if self.info.subtitles.is_empty() {
             return;
@@ -943,17 +1037,125 @@ impl<B: Backend> Session<B> {
             self.subtitles.label(&self.info.subtitles),
             next.label(&self.info.subtitles)
         );
-        if next.track() != self.subtitles.track() {
-            *lock(&self.sh.sub_req) = Some(next.track());
-            // off: gone at the next refresh, paused too (the presenter commits idle ones)
-            if next.track().is_none()
-                && let Err(e) = ctx.display.show_subtitle(None)
-            {
-                log!("taking the subtitles off: {e}");
+        self.subtitles_chosen = true;
+        if self.change_subtitles(ctx, next) {
+            let pos = self.position(ctx);
+            log!(
+                "subtitles: back to {} so the new track shows at once",
+                ms(pos)
+            );
+            self.seek_to(ctx, pos, pos);
+        }
+    }
+
+    /// Shows `next` from now on; true when a seek back to the picture is needed for it to show
+    /// at once (a stream read from a file: its packets read ahead of the switch were not
+    /// decoded). Off and a text file beside the media (whole in memory) need none.
+    fn change_subtitles(&mut self, ctx: &Ctx<B>, next: Selection) -> bool {
+        let old = self.subtitles.track();
+        self.subtitles = next;
+        // the label first: the demux thread may add "(can't be decoded)" to it
+        lock(&ctx.status).subtitles = next.label(&self.info.subtitles);
+        if next.track() == old {
+            return false;
+        }
+        let at = self.info.start_us + self.position(ctx);
+        *lock(&self.sh.sub_req) = Some((next.track(), at));
+        // the old picture goes at once, paused too (the presenter commits idle ones)
+        if let Err(e) = ctx.display.show_subtitle(None) {
+            log!("taking the subtitles off: {e}");
+        }
+        next.track().is_some_and(|t| {
+            !self
+                .externals
+                .iter()
+                .any(|(i, _, x)| *i == t.index && x.text())
+        })
+    }
+
+    /// The audio key: the next audio stream that can play (file order), passed through or
+    /// decoded as `choose_audio` would play it alone; the sink is opened again for it (a
+    /// change between passthrough and PCM, or of rate, needs that anyway) and the picture
+    /// goes back to where it was, so the new sound starts there. For this file only.
+    fn cycle_audio(&mut self, ctx: &Ctx<B>) {
+        let s = ctx.settings.clone();
+        let eld = self.eld.clone();
+        let plan = |a: &AudioStream| audio::choose_audio(std::slice::from_ref(a), &s, eld.as_ref());
+        let playable: Vec<&AudioStream> = self
+            .info
+            .audio
+            .iter()
+            .filter(|a| plan(a).stream.is_some())
+            .collect();
+        let at = playable.iter().position(|a| Some(a.index) == self.audio);
+        let next = match at {
+            Some(i) => playable.get(i + 1).or(playable.first()),
+            None => playable.first(),
+        };
+        let Some(next) = next.copied().filter(|n| Some(n.index) != self.audio) else {
+            log!("the audio key: no other audio stream can play");
+            return;
+        };
+        let next = next.clone();
+        let choice = plan(&next);
+        let output = match (&choice.wire, &choice.pcm) {
+            (Some(w), _) => Output::Pass(*w),
+            (None, Some(p)) => Output::Pcm(p.clone()),
+            _ => return,
+        };
+        let pos = self.position(ctx);
+        log!(
+            "audio: #{} -> {next}, {}: {}",
+            self.audio.map_or("none".to_string(), |i| i.to_string()),
+            match &output {
+                Output::Pass(w) => format!("passed through as {w}"),
+                Output::Pcm(p) => format!("decoded to {p}"),
+            },
+            choice.reason
+        );
+        // the old sound stops and its device closes before the new one opens
+        self.sh.audio_stop.store(true, Ordering::Release);
+        if let Some(i) = self.threads.iter().position(|(n, _)| *n == "audio") {
+            let (_, t) = self.threads.remove(i);
+            if t.join().is_err() {
+                log!("the audio thread panicked");
             }
         }
-        self.subtitles = next;
-        lock(&ctx.status).subtitles = next.label(&self.info.subtitles);
+        self.sh.audio_stop.store(false, Ordering::Release);
+        self.sh.has_audio.store(false, Ordering::Release);
+        self.sh.audio_drop.store(true, Ordering::Release);
+        self.sh.audio_q.clear();
+        {
+            let mut st = lock(&ctx.status);
+            st.audio = Some(choice.info.clone());
+        }
+        self.audio = Some(next.index);
+        *lock(&self.sh.audio_req) = Some(Some(next.index));
+        // forced subtitles follow the sound's language, unless the subtitle key chose
+        if !self.subtitles_chosen && matches!(self.subtitles, Selection::Forced(_)) {
+            let forced =
+                subtitle::forced_track(&self.info.subtitles, &next.language, self.text_ready).0;
+            if forced != self.forced {
+                self.forced = forced;
+                self.change_subtitles(ctx, Selection::Forced(forced));
+            }
+        }
+        let t0 = Instant::now();
+        self.request_seek(pos, pos);
+        let params = self
+            .audio_params
+            .iter()
+            .find(|(i, _)| *i == next.index)
+            .map(|(_, p)| p.clone());
+        match params {
+            Some(p) => {
+                if let Err(e) = self.start_audio(ctx, &p, &output) {
+                    log!("{e}");
+                }
+            }
+            None => log!("audio #{}: no codec parameters; silent", next.index),
+        }
+        self.wait_seek(ctx, t0);
     }
 
     /// The position now, from the file's start, in µs.
@@ -1016,7 +1218,15 @@ impl<B: Backend> Session<B> {
     }
 
     /// To `to` µs from the file's start (from `pos`, for the log).
-    fn seek_to(&mut self, ctx: &Ctx<B>, mut to: i64, pos: i64) {
+    fn seek_to(&mut self, ctx: &Ctx<B>, to: i64, pos: i64) {
+        let t0 = Instant::now();
+        self.request_seek(to, pos);
+        self.wait_seek(ctx, t0);
+    }
+
+    /// Starts a seek to `to` µs from the file's start: a new generation, the queues emptied,
+    /// the demux thread asked.
+    fn request_seek(&mut self, mut to: i64, pos: i64) {
         if self.info.duration_us > 0 {
             to = to.min(self.last_seek_us());
         }
@@ -1028,7 +1238,6 @@ impl<B: Backend> Session<B> {
             ms(to),
             ms(pos)
         );
-        let t0 = Instant::now();
         self.sh.update(|t| {
             *t = Timeline {
                 generation,
@@ -1042,6 +1251,10 @@ impl<B: Backend> Session<B> {
         self.sh.video_q.clear();
         self.sh.audio_q.clear();
         self.sh.frames.clear();
+    }
+
+    /// Waits for the seek's first frame, then lets the clock run.
+    fn wait_seek(&mut self, ctx: &Ctx<B>, t0: Instant) {
         let end = Instant::now() + Duration::from_secs(10);
         while self.sh.tl().start_us.is_none() {
             if self.failure().is_some() || Instant::now() > end {
@@ -1069,6 +1282,9 @@ impl<B: Backend> Session<B> {
     /// Stops and joins the threads, then puts the screen back as the UI had it.
     fn finish(mut self, ctx: &Ctx<B>) {
         self.sh.stop.store(true, Ordering::Release);
+        if let Some(q) = &self.text_q {
+            q.close();
+        }
         self.sh.video_q.close();
         self.sh.audio_q.close();
         self.sh.frames.close();
@@ -1077,7 +1293,7 @@ impl<B: Backend> Session<B> {
         self.sh.frames.clear();
         // the presenter first (it drives the display), then audio (closes the PCM before the
         // modeset back), then the decoder and the demuxer
-        let order = ["present", "audio", "decode", "demux"];
+        let order = ["present", "audio", "decode", "demux", "text"];
         for name in order {
             if let Some(pos) = self.threads.iter().position(|(n, _)| *n == name) {
                 let (_, t) = self.threads.remove(pos);
@@ -1246,70 +1462,394 @@ fn set_output<B: Backend>(
     Err(MediaError::new(format!("no modeset works: {last}")))
 }
 
-/// The subtitle stream's decoder for a track, made from the demuxer's parameters; `None`
-/// (logged) when it can't be.
-fn open_stage<B: Backend>(
-    backend: &B,
-    demux: &mut B::Demuxer,
-    track: SubtitleTrack,
-    video: Dynamic,
-    video_size: (u32, u32),
-) -> Option<Stage<B::SubDecoder>> {
-    let made = demux
-        .params(track.index)
-        .ok_or_else(|| MediaError::new("no codec parameters"))
-        .and_then(|p| backend.subtitle_decoder(&p));
-    match made {
-        Ok(decoder) => {
-            demux.select_subtitle(Some(track.index));
-            let text: Box<dyn TextRenderer> = Box::new(NoTextRenderer::default());
-            Some(Stage::new(
-                track.index,
-                track.forced_only,
-                decoder,
-                video,
-                video_size,
-                text,
-            ))
-        }
+/// The subtitle files beside `path` (its folder listed read-only), added to `info`'s
+/// subtitle streams after the file's own, by the index each gets.
+fn external_subtitles(path: &Path, info: &mut MediaInfo) -> Vec<(usize, PathBuf, ExternalSub)> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Vec::new();
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let entries = match readonly::read_dir(dir) {
+        Ok(rd) => rd,
         Err(e) => {
-            log!("subtitles #{}: no decoder ({e}); none shown", track.index);
-            demux.select_subtitle(None);
-            None
+            log!("subtitle files: can't list {}: {e}", dir.display());
+            return Vec::new();
         }
+    };
+    let media = name.to_string_lossy();
+    let mut names = Vec::new();
+    for e in entries.flatten().take(10_000) {
+        let n = e.file_name().to_string_lossy().into_owned();
+        // only names that can belong to the file are looked at (no stat for the others)
+        if !subfile::belongs(&media, &n) {
+            continue;
+        }
+        let size = readonly::metadata(&e.path())
+            .ok()
+            .filter(|m| m.is_file())
+            .map_or(0, |m| m.len());
+        names.push((n, size));
     }
+    let subfile::Found {
+        subs: found,
+        too_large,
+    } = subfile::find(&media, &names);
+    if !too_large.is_empty() {
+        log!(
+            "{} subtitle file(s) left out, larger than {} MB (text) or {} MB (.sup): {}{}",
+            too_large.len(),
+            subfile::MAX_TEXT_BYTES >> 20,
+            subfile::MAX_SUP_BYTES >> 20,
+            too_large[..too_large.len().min(4)].join(", "),
+            if too_large.len() > 4 { ", …" } else { "" }
+        );
+    }
+    let first = info
+        .subtitles
+        .iter()
+        .map(|t| t.index)
+        .chain(info.audio.iter().map(|a| a.index))
+        .chain(info.video.iter().map(|v| v.index))
+        .max()
+        .map_or(0, |m| m + 1);
+    let mut out = Vec::new();
+    for (next, x) in (first..).zip(found) {
+        let stream = SubtitleStream {
+            index: next,
+            name: x.codec.to_string(),
+            decodable: true,
+            language: x.language.clone(),
+            title: x.title.clone(),
+            default: x.default,
+            forced: x.forced,
+            hearing_impaired: x.hearing_impaired,
+            external: true,
+        };
+        info.subtitles.push(stream);
+        out.push((next, dir.join(&x.file), x));
+    }
+    out
 }
 
-/// What the demux thread needs for subtitles.
+/// What the demux thread needs for subtitles: the source shown now (a stream of the file, a
+/// `.sup` beside it read along, or a text file beside it whole in memory) and the text
+/// thread's queue.
 struct SubCtl<B: Backend> {
     backend: Arc<B>,
     display: Arc<Display>,
     video: Dynamic,
     video_size: (u32, u32),
+    /// The picture's display aspect (Tern's style for plain text is laid out for it).
+    aspect: f64,
+    streams: Vec<SubtitleStream>,
+    externals: Vec<(usize, PathBuf, ExternalSub)>,
+    /// The decoder of the stream shown (the file's, or the `.sup`'s).
     stage: Option<Stage<B::SubDecoder>>,
+    /// A `.sup` beside the media: its demuxer, its stream, a packet read ahead of the
+    /// file's, and whether it ended.
+    ext: Option<ExtSource<B>>,
+    /// A text file beside the media shows (its events are all with the text thread).
+    ext_text: bool,
+    text: Option<TextFeed>,
+    /// The file's fonts, read at the first ASS stream.
+    fonts: Option<Vec<FontFile>>,
+    /// The player's generation the demux thread reads for.
+    generation: u64,
+}
+
+struct ExtSource<B: Backend> {
+    demux: B::Demuxer,
+    stream: usize,
+    held: Option<(PacketMeta, B::Packet)>,
+    ended: bool,
 }
 
 impl<B: Backend> SubCtl<B> {
-    /// A change of track from the control thread; false when the track's decoder can't be
-    /// opened (none shown).
-    fn change(&mut self, demux: &mut B::Demuxer, cues: &Cues, to: Option<SubtitleTrack>) -> bool {
-        cues.clear();
-        let same = self.stage.as_ref().map(|s| s.index) == to.map(|t| t.index);
-        match (to, &mut self.stage) {
-            (Some(t), Some(stage)) if same => {
-                stage.forced_only = t.forced_only;
-                stage.flush();
+    fn stream(&self, index: usize) -> Option<&SubtitleStream> {
+        self.streams.iter().find(|s| s.index == index)
+    }
+
+    /// A change of track from the control thread, at `at_us` (file time); false when the
+    /// track can't be shown (none shown).
+    fn change(
+        &mut self,
+        demux: &mut B::Demuxer,
+        cues: &Cues,
+        to: Option<SubtitleTrack>,
+        at_us: i64,
+    ) -> bool {
+        let epoch = cues.clear();
+        let was_text = self.ext_text || self.stage.as_ref().is_some_and(|s| s.text_stream);
+        let same = self.ext.is_none()
+            && !self.ext_text
+            && self.stage.as_ref().map(|s| s.index) == to.map(|t| t.index);
+        if let (Some(t), Some(stage), true) = (to, self.stage.as_mut(), same) {
+            stage.forced_only = t.forced_only;
+            stage.flush(epoch, self.generation, at_us);
+            return true;
+        }
+        self.ext = None;
+        self.ext_text = false;
+        self.stage = None;
+        demux.select_subtitle(None);
+        if was_text && let Some(f) = &self.text {
+            f.send(TextMsg::Off);
+        }
+        let Some(t) = to else {
+            return true;
+        };
+        let Some(stream) = self.stream(t.index).cloned() else {
+            return false;
+        };
+        let shown = if stream.external {
+            self.open_external(&stream, epoch, at_us)
+        } else {
+            self.open_stream(demux, t, &stream, epoch, at_us)
+        };
+        if !shown && let Some(f) = &self.text {
+            f.send(TextMsg::Off);
+        }
+        shown
+    }
+
+    /// The text thread's track for a text stream: its own header for ASS (with the file's
+    /// fonts), Tern's for the rest.
+    fn text_track(&mut self, codec: &str, header: String, demux: Option<&mut B::Demuxer>) {
+        let Some(feed) = self.text.clone() else {
+            return;
+        };
+        let styled = subtitle::styled_codec(codec) && !header.trim().is_empty();
+        let fonts = if styled {
+            match (&self.fonts, demux) {
+                (Some(f), _) => f.clone(),
+                (None, Some(d)) => {
+                    let f = d.fonts();
+                    if !f.is_empty() {
+                        log!(
+                            "subtitles: {} font(s) from the file, {} kB",
+                            f.len(),
+                            f.iter().map(|x| x.data.len()).sum::<usize>() >> 10
+                        );
+                    }
+                    self.fonts = Some(f.clone());
+                    f
+                }
+                (None, None) => Vec::new(),
             }
-            (Some(t), _) => {
-                self.stage = open_stage(&*self.backend, demux, t, self.video, self.video_size);
-                return self.stage.is_some();
+        } else {
+            Vec::new()
+        };
+        feed.send(TextMsg::Track {
+            header: if styled {
+                header
+            } else {
+                subtitle::plain_header(self.aspect)
+            },
+            styled,
+            fonts,
+        });
+    }
+
+    fn open_stream(
+        &mut self,
+        demux: &mut B::Demuxer,
+        t: SubtitleTrack,
+        stream: &SubtitleStream,
+        epoch: u64,
+        at_us: i64,
+    ) -> bool {
+        let made = demux
+            .params(t.index)
+            .ok_or_else(|| MediaError::new("no codec parameters"))
+            .and_then(|p| self.backend.subtitle_decoder(&p));
+        let decoder = match made {
+            Ok(d) => d,
+            Err(e) => {
+                log!("subtitles #{}: no decoder ({e}); none shown", t.index);
+                return false;
             }
-            (None, _) => {
-                demux.select_subtitle(None);
-                self.stage = None;
+        };
+        demux.select_subtitle(Some(t.index));
+        let mut stage = Stage::new(
+            t.index,
+            t.forced_only,
+            decoder,
+            self.video,
+            self.video_size,
+            self.text.clone(),
+            epoch,
+        );
+        stage.text_stream = !stream.bitmap();
+        if !stream.bitmap() {
+            self.text_track(&stream.name, stage.header(), Some(demux));
+            if let Some(f) = &self.text {
+                f.send(TextMsg::Reset {
+                    epoch,
+                    generation: self.generation,
+                    at_us,
+                    keep: false,
+                });
             }
         }
+        self.stage = Some(stage);
         true
+    }
+
+    /// A file beside the media: text read whole and handed to the text thread; a `.sup`
+    /// opened and read along with the file.
+    fn open_external(&mut self, stream: &SubtitleStream, epoch: u64, at_us: i64) -> bool {
+        let Some((_, path, x)) = self
+            .externals
+            .iter()
+            .find(|(i, _, _)| *i == stream.index)
+            .cloned()
+        else {
+            return false;
+        };
+        if x.text() {
+            if self.text.is_none() {
+                log!("subtitles: {}: text, and no text renderer", x.file);
+                return false;
+            }
+            let t0 = Instant::now();
+            let got = match self.backend.external_text(&path, &x.language) {
+                Ok(g) => g,
+                Err(e) => {
+                    log!("subtitles: {} can't be read: {e}", x.file);
+                    return false;
+                }
+            };
+            log!(
+                "subtitles: {} read in {} ms: {} events, {}",
+                x.file,
+                t0.elapsed().as_millis(),
+                got.events.len(),
+                got.charset
+            );
+            self.text_track(stream.name.as_str(), got.header, None);
+            if let Some(f) = &self.text {
+                f.send(TextMsg::Reset {
+                    epoch,
+                    generation: self.generation,
+                    at_us,
+                    keep: true,
+                });
+                // one message: never dropped (TextFeed::send)
+                f.send(TextMsg::Events(got.events));
+            }
+            self.ext_text = true;
+            return true;
+        }
+        let opened = self.backend.open(&path).and_then(|mut d| {
+            let inner = d
+                .info()
+                .subtitles
+                .first()
+                .map(|s| s.index)
+                .ok_or_else(|| MediaError::new("no subtitle stream in it"))?;
+            let p = d
+                .params(inner)
+                .ok_or_else(|| MediaError::new("no codec parameters"))?;
+            let dec = self.backend.subtitle_decoder(&p)?;
+            d.select(None, None);
+            d.select_subtitle(Some(inner));
+            if at_us > 0 {
+                d.seek(at_us)?;
+            }
+            Ok((d, inner, dec))
+        });
+        match opened {
+            Ok((d, inner, dec)) => {
+                log!("subtitles: {} opened", x.file);
+                self.stage = Some(Stage::new(
+                    stream.index,
+                    false,
+                    dec,
+                    self.video,
+                    self.video_size,
+                    None,
+                    epoch,
+                ));
+                self.ext = Some(ExtSource {
+                    demux: d,
+                    stream: inner,
+                    held: None,
+                    ended: false,
+                });
+                true
+            }
+            Err(e) => {
+                log!("subtitles: {} can't be opened: {e}", x.file);
+                false
+            }
+        }
+    }
+
+    /// A seek to `at_us` for `generation`: the list emptied, every source from there.
+    fn seek(&mut self, cues: &Cues, generation: u64, at_us: i64) {
+        self.generation = generation;
+        let epoch = cues.clear();
+        if let Some(stage) = self.stage.as_mut() {
+            stage.flush(epoch, generation, at_us);
+        }
+        if let Some(ext) = self.ext.as_mut() {
+            ext.held = None;
+            ext.ended = false;
+            if let Err(e) = ext.demux.seek(at_us) {
+                log!("subtitles: the file beside the media can't seek: {e}");
+            }
+        }
+        if self.ext_text
+            && let Some(f) = &self.text
+        {
+            f.send(TextMsg::Reset {
+                epoch,
+                generation,
+                at_us,
+                keep: true,
+            });
+        }
+    }
+
+    /// The `.sup` beside the media read up to `until` (file time): its packets decoded as
+    /// the file's own would be.
+    fn read_along(&mut self, until: i64, cues: &Cues, ready: bool) {
+        let display = self.display.clone();
+        let (Some(ext), Some(stage)) = (self.ext.as_mut(), self.stage.as_mut()) else {
+            return;
+        };
+        for _ in 0..64 {
+            if ext.ended {
+                return;
+            }
+            let next = match ext.held.take() {
+                Some(h) => Some(h),
+                None => match ext.demux.read() {
+                    Ok(Some(p)) => Some(p),
+                    Ok(None) => None,
+                    Err(e) => {
+                        log!("subtitles: the file beside the media: {e}; no more read");
+                        None
+                    }
+                },
+            };
+            let Some((meta, pkt)) = next else {
+                ext.ended = true;
+                return;
+            };
+            if meta.stream != ext.stream {
+                continue;
+            }
+            if meta.pts_us.is_some_and(|p| p > until) {
+                ext.held = Some((meta, pkt));
+                return;
+            }
+            stage.packet(meta, pkt, &display, cues, ready);
+        }
     }
 }
 
@@ -1317,7 +1857,7 @@ fn demux_thread<B: Backend>(
     sh: Arc<Shared<B::Packet>>,
     mut demux: B::Demuxer,
     video: usize,
-    audio: Option<usize>,
+    mut audio: Option<usize>,
     mut subs: SubCtl<B>,
 ) {
     let mut generation = 0u64;
@@ -1328,14 +1868,16 @@ fn demux_thread<B: Backend>(
         sub_tick(&sh, &mut subs, &mut demux);
         let req = lock(&sh.seek_req).take();
         if let Some((g, target)) = req {
+            if let Some(a) = lock(&sh.audio_req).take() {
+                demux.select(Some(video), a);
+                audio = a;
+            }
             match demux.seek(target) {
                 Ok(()) => log!("demuxer at {} for generation {g}", ms(target - sh.start_us)),
                 Err(e) => log!("the seek failed ({e}); reading on from where the demuxer is"),
             }
-            if let Some(stage) = subs.stage.as_mut() {
-                stage.flush();
-            }
-            sh.cues.clear();
+            sh.cues.set_horizon(i64::MIN);
+            subs.seek(&sh.cues, g, target);
             generation = g;
             at_end = false;
         }
@@ -1346,6 +1888,14 @@ fn demux_thread<B: Backend>(
         match demux.read() {
             Ok(Some((meta, pkt))) => {
                 errors = 0;
+                if let Some(p) = meta.pts_us {
+                    sh.cues.read_up_to(p);
+                    // a `.sup` beside the media is read a second ahead of the file
+                    if subs.ext.is_some() {
+                        let ready = sh.output_set.load(Ordering::Acquire);
+                        subs.read_along(p.saturating_add(1_000_000), &sh.cues, ready);
+                    }
+                }
                 let q = if meta.stream == video {
                     vpkts += 1;
                     &sh.video_q
@@ -1357,7 +1907,8 @@ fn demux_thread<B: Backend>(
                     }
                     &sh.audio_q
                 } else {
-                    if let Some(stage) = subs.stage.as_mut()
+                    if subs.ext.is_none()
+                        && let Some(stage) = subs.stage.as_mut()
                         && stage.index == meta.stream
                     {
                         spkts += 1;
@@ -1380,6 +1931,11 @@ fn demux_thread<B: Backend>(
                 );
             }
             Ok(None) => {
+                sh.cues.set_horizon(i64::MAX);
+                if subs.ext.is_some() {
+                    let ready = sh.output_set.load(Ordering::Acquire);
+                    subs.read_along(i64::MAX, &sh.cues, ready);
+                }
                 log!(
                     "end of file: {vpkts} video, {apkts} audio and {spkts} subtitle packets in generation {generation}{}",
                     subs.stage
@@ -1420,12 +1976,17 @@ fn demux_thread<B: Backend>(
 /// output.
 fn sub_tick<B: Backend>(sh: &Shared<B::Packet>, subs: &mut SubCtl<B>, demux: &mut B::Demuxer) {
     let change = lock(&sh.sub_req).take();
-    if let Some(to) = change
-        && !subs.change(demux, &sh.cues, to)
+    if let Some((to, at)) = change
+        && !subs.change(demux, &sh.cues, to, at)
         && let Some(t) = to
     {
-        lock(&sh.status).subtitles = format!("#{} (can't be decoded)", t.index);
+        let mut st = lock(&sh.status);
+        if !st.subtitles.ends_with(")") {
+            st.subtitles.push_str(" (can't be shown)");
+        }
+        log!("subtitles #{}: can't be shown", t.index);
     }
+    sh.cues.release();
     catch_up_subs(sh, subs);
 }
 
@@ -1960,7 +2521,7 @@ fn audio_thread<S: AudioSink>(
         sink,
         a: AudioRun::new(u64::MAX),
     };
-    while !sh.stopped() {
+    while !sh.stopped() && !sh.audio_stop.load(Ordering::Acquire) {
         let tl = sh.tl();
         if tl.generation != au.a.generation {
             au.new_generation(&tl);
@@ -2863,7 +3424,7 @@ fn subtitle_for<P>(
     p: &mut Presenter,
     pts: i64,
 ) -> Result<(), DisplayError> {
-    let now = sh.cues.for_frame(pts);
+    let now = sh.cues.for_frame(pts, p.generation);
     let id = now.as_ref().map(|(id, _)| *id);
     if id == p.sub_cue {
         return Ok(());

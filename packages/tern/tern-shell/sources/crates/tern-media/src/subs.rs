@@ -11,25 +11,26 @@
 //!
 //! Packets read before the file's output is set (the first frame decides the mode and HDR)
 //! wait, a bounded few, so their colours are mapped for the output they will be shown on.
-//! A seek or a change of track empties the list; text events go to the text renderer
-//! ([`TextRenderer`]; [`NoTextRenderer`], a stand-in that draws nothing, until the next
-//! step).
+//! A seek or a change of track empties the list (each generation of the player has its own,
+//! [`Cues::clear_for`]); text events go to the text thread ([`crate::text`]), which renders
+//! them and fills the same list.
 //!
 //! Memory: one picture is at most `MAX_PICTURE` (3840×2160, 33 MB), and the pictures the
 //! list holds at most [`MAX_CUE_BYTES`]: their buffers are dumb buffers from the CMA the
 //! video decoder's frames also come from. A picture past either is not made: the cue clears
-//! the screen instead, said once a stream.
+//! the screen instead, said once a stream. The display holds up to two pictures more (the
+//! one on the plane and the one its next commit brings).
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tern_core::status::Dynamic;
-use tern_core::subtitle::{
-    ColourMap, CueList, MAX_PICTURE, PaletteSource, SubImage, TextEvent, TextRenderer, merge,
-};
+use tern_core::subtitle::{CueList, MAX_PICTURE, SubImage, TextEvent};
 use tern_display::{Display, SubtitleBuffer};
 
 use crate::backend::{PacketMeta, SubtitleDecoder, SubtitleEvent, SubtitleTarget};
+use crate::text::{TextFeed, TextMsg};
 
 macro_rules! log {
     ($($arg:tt)*) => { eprintln!("media: {}", format!($($arg)*)) };
@@ -42,12 +43,28 @@ pub const MAX_CUES: usize = 64;
 pub const MAX_CUE_BYTES: usize = 64 << 20;
 /// Packets held until the output is set.
 const MAX_WAITING: usize = 32;
-/// Text events kept for overlaps.
-const MAX_TEXT: usize = 16;
+/// Passed pictures held for the demux thread to free.
+const PASSED: usize = 2 * MAX_CUES;
 
-/// The cue list the demux thread fills and the presenter reads.
+/// The cue list the demux and text threads fill and the presenter reads. Each emptying (a
+/// seek, a change of track) starts an epoch; a picture made for an older one is not taken.
 pub struct Cues {
-    list: Mutex<CueList<Arc<SubtitleBuffer>>>,
+    inner: Mutex<CuesInner>,
+    /// The latest packet time the demuxer has read (file time, µs): every embedded event
+    /// starting before it is known.
+    horizon: AtomicI64,
+    /// The file's output is set: pictures can be made for it.
+    ready: AtomicBool,
+}
+
+struct CuesInner {
+    list: CueList<Arc<SubtitleBuffer>>,
+    epoch: u64,
+    /// The pts of the frame the presenter showed last, and the player's generation.
+    position: Option<(u64, i64)>,
+    /// Pictures the presenter passed, freed by the demux thread ([`Cues::release`]): a
+    /// buffer's unmap and ioctls stay off the presenter's thread. Its room is made there too.
+    passed: Vec<Arc<SubtitleBuffer>>,
 }
 
 impl Default for Cues {
@@ -60,56 +77,152 @@ impl Cues {
     /// A list whose pictures hold at most `bytes`.
     pub fn with_budget(bytes: usize) -> Self {
         Cues {
-            list: Mutex::new(CueList::with_budget(MAX_CUES, bytes)),
+            inner: Mutex::new(CuesInner {
+                list: CueList::with_budget(MAX_CUES, bytes),
+                epoch: 0,
+                position: None,
+                passed: Vec::with_capacity(PASSED),
+            }),
+            horizon: AtomicI64::new(i64::MIN),
+            ready: AtomicBool::new(false),
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, CueList<Arc<SubtitleBuffer>>> {
-        self.list.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> std::sync::MutexGuard<'_, CuesInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Adds a cue whose picture holds `bytes`; `replaces`: a bitmap event, the screen's whole
-    /// subtitles ([`CueList::push_sized`]).
+    /// Adds a cue of `epoch` whose picture holds `bytes`; `replaces`: the screen's whole
+    /// subtitles (a bitmap event, a rendered text picture: [`CueList::push_sized`]). Not
+    /// taken, false, for an older epoch than the list's.
     pub fn push(
         &self,
+        epoch: u64,
         start_us: i64,
         end_us: Option<i64>,
         item: Option<Arc<SubtitleBuffer>>,
         bytes: usize,
         replaces: bool,
-    ) {
-        self.lock()
-            .push_sized(start_us, end_us, item, bytes, replaces);
+    ) -> bool {
+        let mut gone = Vec::new();
+        {
+            let mut g = self.lock();
+            if g.epoch != epoch {
+                return false;
+            }
+            g.list
+                .push_sized_with(start_us, end_us, item, bytes, replaces, |b| gone.push(b));
+        }
+        // a replaced picture is freed (unmap, DRM ioctls) outside the presenter's lock
+        drop(gone);
+        true
     }
 
     /// Whether a picture of `bytes` fits beside the cues kept.
     pub fn room_for(&self, bytes: usize) -> bool {
-        self.lock().room_for(bytes)
+        self.lock().list.room_for(bytes)
     }
 
     /// The bytes the kept pictures hold.
     pub fn bytes(&self) -> usize {
-        self.lock().bytes()
+        self.lock().list.bytes()
     }
 
-    pub fn clear(&self) {
-        self.lock().clear();
+    /// Empties the list (a seek, a change of track: its cues are stale) and starts the next
+    /// epoch, which it returns.
+    pub fn clear(&self) -> u64 {
+        let mut gone = Vec::new();
+        let epoch = {
+            let mut g = self.lock();
+            g.list.clear_with(|b| gone.push(b));
+            gone.append(&mut g.passed);
+            g.epoch += 1;
+            g.epoch
+        };
+        drop(gone);
+        epoch
+    }
+
+    /// The epoch now.
+    pub fn epoch(&self) -> u64 {
+        self.lock().epoch
+    }
+
+    /// Drops the cues of `epoch` from `start_us` on (rendered again from there).
+    pub fn truncate_from(&self, epoch: u64, start_us: i64) {
+        let mut gone = Vec::new();
+        {
+            let mut g = self.lock();
+            if g.epoch == epoch {
+                g.list.truncate_from_with(start_us, |b| gone.push(b));
+            }
+        }
+        drop(gone);
     }
 
     pub fn len(&self) -> usize {
-        self.lock().len()
+        self.lock().list.len()
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// The picture for a frame at `pts` (file time): its cue's id and buffer. Cues over before
-    /// it are dropped.
-    pub fn for_frame(&self, pts: i64) -> Option<(u64, Arc<SubtitleBuffer>)> {
-        let mut l = self.lock();
-        l.prune(pts);
-        l.at(pts).map(|(id, b)| (id, b.clone()))
+    /// The picture for a frame at `pts` (file time) of the player's `generation`: its cue's
+    /// id and buffer. Cues over before it are dropped; the position is kept for the text
+    /// thread.
+    pub fn for_frame(&self, pts: i64, generation: u64) -> Option<(u64, Arc<SubtitleBuffer>)> {
+        let mut g = self.lock();
+        g.position = Some((generation, pts));
+        let CuesInner { list, passed, .. } = &mut *g;
+        list.prune_with(pts, |b| {
+            // kept for the demux thread while there is room (no allocation here)
+            if passed.len() < passed.capacity() {
+                passed.push(b);
+            }
+        });
+        g.list.at(pts).map(|(id, b)| (id, b.clone()))
+    }
+
+    /// Frees the pictures the presenter passed (the demux thread, between packets).
+    pub fn release(&self) {
+        if self.lock().passed.is_empty() {
+            return;
+        }
+        let mut spare = Vec::with_capacity(PASSED);
+        std::mem::swap(&mut self.lock().passed, &mut spare);
+        drop(spare);
+    }
+
+    /// The pts of the frame shown last, when it is of `generation`.
+    pub fn position(&self, generation: u64) -> Option<i64> {
+        self.lock()
+            .position
+            .filter(|(g, _)| *g == generation)
+            .map(|(_, p)| p)
+    }
+
+    /// The demuxer has read up to `pts_us`.
+    pub fn read_up_to(&self, pts_us: i64) {
+        self.horizon.fetch_max(pts_us, Ordering::AcqRel);
+    }
+
+    /// A seek: the demuxer reads from before `pts_us` again (`i64::MAX`: to the end).
+    pub fn set_horizon(&self, pts_us: i64) {
+        self.horizon.store(pts_us, Ordering::Release);
+    }
+
+    pub fn horizon(&self) -> i64 {
+        self.horizon.load(Ordering::Acquire)
+    }
+
+    pub fn set_ready(&self, on: bool) {
+        self.ready.store(on, Ordering::Release);
+    }
+
+    /// The file's output is set (mode and HDR): pictures can be made.
+    pub fn ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
     }
 }
 
@@ -120,26 +233,34 @@ pub struct Stage<D: SubtitleDecoder> {
     decoder: D,
     video: Dynamic,
     video_size: (u32, u32),
-    text: Box<dyn TextRenderer>,
-    text_events: VecDeque<TextEvent>,
-    header_given: bool,
+    /// Text events go to the text thread; none: no renderer.
+    text: Option<TextFeed>,
+    /// The cue list's epoch the pictures are made for.
+    epoch: u64,
     waiting: VecDeque<(PacketMeta, D::Packet)>,
     pub pictures: u64,
     pub errors: u64,
     /// Pictures not made: too large, or over the budget (said once each).
     pub dropped: u64,
+    pub text_events: u64,
+    /// A text stream (its events go to the text thread).
+    pub text_stream: bool,
     said_large: bool,
     said_budget: bool,
+    said_no_text: bool,
 }
 
 impl<D: SubtitleDecoder> Stage<D> {
+    /// A stage for the stream `index`, its pictures for the cue list's `epoch`; `text`: the
+    /// text thread (the caller tells it the stream).
     pub fn new(
         index: usize,
         forced_only: bool,
         decoder: D,
         video: Dynamic,
         video_size: (u32, u32),
-        text: Box<dyn TextRenderer>,
+        text: Option<TextFeed>,
+        epoch: u64,
     ) -> Self {
         Stage {
             index,
@@ -148,15 +269,22 @@ impl<D: SubtitleDecoder> Stage<D> {
             video,
             video_size,
             text,
-            text_events: VecDeque::new(),
-            header_given: false,
+            epoch,
             waiting: VecDeque::new(),
             pictures: 0,
             errors: 0,
             dropped: 0,
+            text_events: 0,
+            text_stream: false,
             said_large: false,
             said_budget: false,
+            said_no_text: false,
         }
+    }
+
+    /// The stream's ASS header (text streams).
+    pub fn header(&self) -> String {
+        self.decoder.header()
     }
 
     /// A packet of the stream: decoded now when `output_set`, else kept until it is (the
@@ -208,26 +336,28 @@ impl<D: SubtitleDecoder> Stage<D> {
                 return;
             }
         };
-        let screen = (u32::from(out.mode.hdisplay), u32::from(out.mode.vdisplay));
+        let mut texts = Vec::new();
         for ev in events {
             match ev {
                 SubtitleEvent::Picture {
                     start_us,
                     end_us,
                     image,
-                } => self.picture(start_us, end_us, image.as_ref(), true, display, cues),
-                SubtitleEvent::Text(t) => self.text_event(t, screen, display, cues),
+                } => self.picture(start_us, end_us, image.as_ref(), display, cues),
+                SubtitleEvent::Text(t) => texts.push(t.bounded()),
             }
+        }
+        if !texts.is_empty() {
+            self.text(texts);
         }
     }
 
-    /// A picture (or a clear) from `start_us`; `replaces`: a bitmap event.
+    /// A picture (or a clear) from `start_us`: a bitmap event, the screen's whole subtitles.
     fn picture(
         &mut self,
         start_us: i64,
         end_us: Option<i64>,
         image: Option<&SubImage>,
-        replaces: bool,
         display: &Display,
         cues: &Cues,
     ) {
@@ -248,7 +378,7 @@ impl<D: SubtitleDecoder> Stage<D> {
             self.pictures += 1;
         }
         let bytes = if buf.is_some() { bytes } else { 0 };
-        cues.push(start_us, end_us, buf, bytes, replaces);
+        cues.push(self.epoch, start_us, end_us, buf, bytes, true);
     }
 
     /// Whether a picture may be made: not past [`MAX_PICTURE`], and within the budget.
@@ -282,59 +412,37 @@ impl<D: SubtitleDecoder> Stage<D> {
         true
     }
 
-    /// A text event: drawn with the events it overlaps (the renderer's to lay out).
-    fn text_event(&mut self, ev: TextEvent, screen: (u32, u32), display: &Display, cues: &Cues) {
-        if !self.header_given {
-            self.header_given = true;
-            self.text.header(&self.decoder.header());
+    /// Text events: to the text thread, which renders them with the stream's others.
+    fn text(&mut self, events: Vec<TextEvent>) {
+        self.text_events += events.len() as u64;
+        match &self.text {
+            Some(feed) => feed.send(TextMsg::Events(events)),
+            None if !self.said_no_text => {
+                self.said_no_text = true;
+                log!(
+                    "subtitles #{}: text, and no text renderer: none shown (said once)",
+                    self.index
+                );
+            }
+            None => {}
         }
-        let start = ev.start_us;
-        self.text_events
-            .retain(|e| e.end_us.is_none_or(|end| end > start));
-        self.text_events.push_back(ev.clone());
-        while self.text_events.len() > MAX_TEXT {
-            self.text_events.pop_front();
-        }
-        let showing: Vec<&TextEvent> = self
-            .text_events
-            .iter()
-            .filter(|e| e.start_us <= start)
-            .collect();
-        let boxes = self.text.render(&showing, screen);
-        let mut image = merge(&boxes);
-        if let Some(img) = image.as_mut() {
-            let output = display.output().dynamic;
-            ColourMap::new(PaletteSource::Sdr, output).map_premultiplied(&mut img.pixels);
-        }
-        self.picture(start, ev.end_us, image.as_ref(), false, display, cues);
     }
 
-    /// A seek: the decoder forgets, the waiting packets are stale.
-    pub fn flush(&mut self) {
+    /// A seek to `at_us` (the player's `generation`), the cue list at `epoch`: the decoder
+    /// forgets, the waiting packets are stale, and the text thread starts over from there.
+    pub fn flush(&mut self, epoch: u64, generation: u64, at_us: i64) {
         self.decoder.flush();
         self.waiting.clear();
-        self.text_events.clear();
-    }
-}
-
-/// The stand-in until the text renderer exists: draws nothing, says so once.
-#[derive(Debug, Default)]
-pub struct NoTextRenderer {
-    said: bool,
-}
-
-impl TextRenderer for NoTextRenderer {
-    fn header(&mut self, _header: &str) {}
-
-    fn render(&mut self, _events: &[&TextEvent], _screen: (u32, u32)) -> Vec<SubImage> {
-        if !self.said {
-            self.said = true;
-            log!("text subtitles need the renderer (not written yet): none shown");
+        self.epoch = epoch;
+        if self.text_stream
+            && let Some(feed) = &self.text
+        {
+            feed.send(TextMsg::Reset {
+                epoch,
+                generation,
+                at_us,
+                keep: false,
+            });
         }
-        Vec::new()
-    }
-
-    fn ready(&self) -> bool {
-        false
     }
 }

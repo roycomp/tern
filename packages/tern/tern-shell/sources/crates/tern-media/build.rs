@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! For the Pi (aarch64 Linux, or TERN_HW=1): sets `cfg(tern_hw)`, compiles csrc/ffshim.c with
-//! the target's C compiler against the sysroot's FFmpeg and ALSA headers into a static library,
-//! and links it with libavformat, libavfilter, libavcodec, libswscale, libswresample,
-//! libavutil and libasound. The shim
+//! For the Pi (aarch64 Linux, or TERN_HW=1): sets `cfg(tern_hw)`, compiles csrc/ffshim.c and
+//! csrc/assshim.c with the target's C compiler against the sysroot's FFmpeg, ALSA and libass
+//! headers into a static library, and links it with libavformat, libavfilter, libavcodec,
+//! libswscale, libswresample, libavutil, libasound and libass. The FFmpeg shim
 //! is the only code that touches FFmpeg's structs (see its header comment), so it is rebuilt
 //! whenever one of the headers it includes changes (cargo is told each, from the compiler's
 //! `-MD` list).
@@ -18,6 +18,7 @@ use std::process::Command;
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(tern_hw)");
     println!("cargo::rerun-if-changed=csrc/ffshim.c");
+    println!("cargo::rerun-if-changed=csrc/assshim.c");
     for var in ["TERN_HW", "CC", "AR", "CFLAGS", "TERN_SYSROOT"] {
         println!("cargo::rerun-if-env-changed={var}");
     }
@@ -33,36 +34,32 @@ fn main() {
     }
     println!("cargo::rustc-cfg=tern_hw");
     let out = PathBuf::from(env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
-    let obj = out.join("ffshim.o");
-    let deps = out.join("ffshim.d");
     let lib = out.join("libternffshim.a");
     let cc = tool("CC", "gcc");
-    let mut cmd = Command::new(&cc);
-    cmd.args([
-        "-std=gnu11",
-        "-O2",
-        "-fPIC",
-        "-Wall",
-        "-Werror",
-        "-c",
-        "csrc/ffshim.c",
-        "-MD",
-        "-MF",
-    ])
-    .arg(&deps)
-    .arg("-o")
-    .arg(&obj);
-    if let Ok(flags) = env::var("CFLAGS") {
-        cmd.args(flags.split_whitespace());
+    let mut objs = Vec::new();
+    for name in ["ffshim", "assshim"] {
+        let obj = out.join(format!("{name}.o"));
+        let deps = out.join(format!("{name}.d"));
+        let mut cmd = Command::new(&cc);
+        cmd.args(["-std=gnu11", "-O2", "-fPIC", "-Wall", "-Werror", "-c"])
+            .arg(format!("csrc/{name}.c"))
+            .args(["-MD", "-MF"])
+            .arg(&deps)
+            .arg("-o")
+            .arg(&obj);
+        if let Ok(flags) = env::var("CFLAGS") {
+            cmd.args(flags.split_whitespace());
+        }
+        if let Ok(sysroot) = env::var("TERN_SYSROOT") {
+            cmd.arg(format!("--sysroot={sysroot}"));
+        }
+        run(&mut cmd, &cc);
+        rerun_on_headers(&deps);
+        objs.push(obj);
     }
-    if let Ok(sysroot) = env::var("TERN_SYSROOT") {
-        cmd.arg(format!("--sysroot={sysroot}"));
-    }
-    run(&mut cmd, &cc);
-    rerun_on_headers(&deps);
     let ar = tool("AR", "ar");
     let _ = std::fs::remove_file(&lib);
-    run(Command::new(&ar).arg("crs").arg(&lib).arg(&obj), &ar);
+    run(Command::new(&ar).arg("crs").arg(&lib).args(&objs), &ar);
     println!("cargo::rustc-link-search=native={}", out.display());
     println!("cargo::rustc-link-lib=static=ternffshim");
     for l in [
@@ -73,6 +70,7 @@ fn main() {
         "swresample",
         "avutil",
         "asound",
+        "ass",
     ] {
         println!("cargo::rustc-link-lib={l}");
     }
@@ -84,7 +82,7 @@ fn run(cmd: &mut Command, name: &str) {
         .unwrap_or_else(|e| panic!("can't run {name}: {e}"));
     assert!(
         status.success(),
-        "{name} failed: csrc/ffshim.c doesn't build against the sysroot's FFmpeg or ALSA headers"
+        "{name} failed: csrc/ffshim.c or csrc/assshim.c doesn't build against the sysroot's FFmpeg, ALSA or libass headers"
     );
 }
 

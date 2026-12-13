@@ -14,9 +14,9 @@
 //! What counts as a write: see [`RUST_WORDS`], [`RUST_PATHS`], [`RUST_MODES`], [`LIBC`] and
 //! [`C_WORDS`], and in `use` lines a glob of `fs` or `libc`, an alias of `fs`, `File` or
 //! `OpenOptions`, a `libc` or `fs` writer imported by name, and `process::Command`.
-//! `avformat_open_input` counts too: FFmpeg gets a descriptor, never a path, and its one call
-//! is in csrc/ffshim.c. `every_kind_of_write_is_caught` runs the scanner over a sample of
-//! each.
+//! `avformat_open_input` counts too: FFmpeg gets a descriptor or memory, never a path, and
+//! its two calls are in csrc/ffshim.c. `every_kind_of_write_is_caught` runs the scanner over
+//! a sample of each.
 //!
 //! What it doesn't see: a write mode passed as a variable to an allowed `OpenOptions` site
 //! (tern-input's private `open_device(path, write)`); an alias made outside a `use` line
@@ -136,14 +136,16 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     (
         "tern-media/csrc/ffshim.c",
         "avformat_open_input",
-        1,
-        "the demuxer on that descriptor's I/O (custom I/O: FFmpeg opens no path)",
+        2,
+        "the demuxer on that descriptor's I/O, or on a subtitle file read whole into memory \
+         (custom I/O: FFmpeg opens no path)",
     ),
     (
         "tern-media/csrc/ffshim.c",
         "avio_alloc_context",
-        1,
-        "the spdif muxer's output, to memory (a write callback, no file)",
+        2,
+        "the spdif muxer's output, to memory (a write callback, no file); a subtitle file's \
+         bytes in memory, read only (no write callback)",
     ),
 ];
 

@@ -3,7 +3,7 @@
 
 //! Subtitles, the pure part: which stream shows (and whether only its forced pictures), the
 //! cues in time, a bitmap's palette to premultiplied ARGB (mapped for an HDR output), where
-//! a picture goes on the screen, and the seam the text renderer will fill.
+//! a picture goes on the screen, and text ([`text`]).
 //!
 //! The choice ([`choose_subtitle`]), by the mode (`TERN_SUBTITLES`, the settings' "Subtitles"):
 //! - **off**: nothing;
@@ -13,8 +13,9 @@
 //!   none: nothing;
 //! - **on**: the best stream in the earliest preferred subtitle language that has one
 //!   (`TERN_SUB_LANG`, none by default), else in the audio's language: not forced-only tracks,
-//!   not for the hearing impaired, then pictures before text while there is no text renderer,
-//!   then the default flag, then the lowest index. With no preference and no audio language,
+//!   not for the hearing impaired, then text before pictures (pictures first when there is no
+//!   text renderer), then a file beside the media before the media's own streams, then the
+//!   default flag, then the lowest index. With no preference and no audio language,
 //!   every stream matches.
 //!
 //! Placement ([`place`]), the rule disc authoring implies: a canvas with the video's own aspect
@@ -26,11 +27,18 @@
 //! HDR ([`ColourMap`]): on a PQ or HLG output a palette meant for SDR is mapped so that its
 //! white sits at the graphics reference white of ITU-R BT.2408 (203 cd/m², 58 % PQ; 75 % HLG),
 //! with BT.709 primaries carried into BT.2020. A UHD PGS track over PQ video is authored in PQ
-//! and kept so, capped at that white. On an SDR output an SDR palette passes unchanged.
+//! and kept so, capped at that white. On an SDR output an SDR palette passes unchanged. The
+//! cap scales a colour's three channels together, and HLG's inverse OOTF works on the
+//! colour's luminance (BT.2100), so neither moves a colour's hue or saturation.
+//!
+//! Text ([`text`]): the renderer's seam, layout, style, blending and schedule.
 
 use crate::language;
 use crate::mode::{Rect, fit_rect};
 use crate::status::Dynamic;
+
+mod text;
+pub use text::*;
 
 /// What subtitles show.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -96,6 +104,8 @@ pub struct SubtitleStream {
     /// The whole track is forced subtitles (container disposition).
     pub forced: bool,
     pub hearing_impaired: bool,
+    /// A file beside the media (`Movie.en.srt`), not a stream of the media file.
+    pub external: bool,
 }
 
 impl SubtitleStream {
@@ -141,6 +151,7 @@ impl SubtitleStream {
             (self.forced, "forced"),
             (self.default, "default"),
             (self.hearing_impaired, "SDH"),
+            (self.external, "external"),
         ] {
             if on {
                 out.push(' ');
@@ -325,6 +336,8 @@ pub fn choose_subtitle(
                     s.forced,
                     s.hearing_impaired,
                     if text_ready { s.bitmap() } else { !s.bitmap() },
+                    // a file put beside the media is meant to be used
+                    !s.external,
                     !s.default,
                     s.index,
                 )
@@ -435,13 +448,32 @@ impl<T> CueList<T> {
         bytes: usize,
         replaces: bool,
     ) -> u64 {
+        self.push_sized_with(start_us, end_us, item, bytes, replaces, drop)
+    }
+
+    /// As [`CueList::push_sized`], each item it puts out (replaced, or past the cap) handed
+    /// to `gone` (to be freed outside a lock).
+    pub fn push_sized_with(
+        &mut self,
+        start_us: i64,
+        end_us: Option<i64>,
+        item: Option<T>,
+        bytes: usize,
+        replaces: bool,
+        mut gone: impl FnMut(T),
+    ) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        let end_us = end_us.filter(|&e| e > start_us);
+        let mut end_us = end_us.filter(|&e| e > start_us);
         let at = self.cues.partition_point(|c| c.start_us < start_us);
         if replaces {
             for c in &mut self.cues[..at] {
                 c.end_us = c.end_us.map(|e| e.min(start_us));
+            }
+            // one read late, before a picture already held: it ends where that one starts
+            let later = self.cues[at..].iter().find(|c| c.start_us > start_us);
+            if let Some(next) = later.map(|c| c.start_us) {
+                end_us = Some(end_us.map_or(next, |e| e.min(next)));
             }
         }
         let cue = Cue {
@@ -452,12 +484,13 @@ impl<T> CueList<T> {
             bytes,
         };
         if self.cues.get(at).is_some_and(|c| c.start_us == start_us) {
-            self.cues[at] = cue;
+            let old = std::mem::replace(&mut self.cues[at], cue);
+            old.item.map(&mut gone);
         } else {
             self.cues.insert(at, cue);
         }
         while self.cues.len() > self.cap {
-            self.cues.remove(0);
+            self.cues.remove(0).item.map(&mut gone);
         }
         id
     }
@@ -481,6 +514,11 @@ impl<T> CueList<T> {
 
     /// Drops the cues over before `pts` (on the presenter's thread: no allocation).
     pub fn prune(&mut self, pts: i64) {
+        self.prune_with(pts, drop);
+    }
+
+    /// As [`CueList::prune`], each dropped item handed to `gone` (to be freed elsewhere).
+    pub fn prune_with(&mut self, pts: i64, mut gone: impl FnMut(T)) {
         let mut kept = 0;
         for i in 0..self.cues.len() {
             // cue `i + 1` is still where it was: only kept ones moved, to below `i`
@@ -489,7 +527,11 @@ impl<T> CueList<T> {
                 kept += 1;
             }
         }
-        self.cues.truncate(kept);
+        for c in self.cues.drain(kept..) {
+            if let Some(item) = c.item {
+                gone(item);
+            }
+        }
     }
 
     /// The bytes the cues' items hold.
@@ -504,6 +546,27 @@ impl<T> CueList<T> {
 
     pub fn clear(&mut self) {
         self.cues.clear();
+    }
+
+    /// As [`CueList::clear`], each item handed to `gone`.
+    pub fn clear_with(&mut self, gone: impl FnMut(T)) {
+        self.cues.drain(..).filter_map(|c| c.item).for_each(gone);
+    }
+
+    /// Drops the cues starting at `start_us` or later (made again from there).
+    pub fn truncate_from(&mut self, start_us: i64) {
+        self.truncate_from_with(start_us, drop);
+    }
+
+    /// As [`CueList::truncate_from`], each item handed to `gone`.
+    pub fn truncate_from_with(&mut self, start_us: i64, gone: impl FnMut(T)) {
+        let at = self.cues.partition_point(|c| c.start_us < start_us);
+        self.cues.drain(at..).filter_map(|c| c.item).for_each(gone);
+    }
+
+    /// The latest start held.
+    pub fn last_start(&self) -> Option<i64> {
+        self.cues.last().map(|c| c.start_us)
     }
 
     pub fn len(&self) -> usize {
@@ -840,12 +903,30 @@ impl ColourMap {
                 }
             }
         };
-        let capped = nits.map(|v| v.clamp(0.0, REFERENCE_WHITE));
-        let out = capped.map(|v| match self.output {
-            Dynamic::Sdr => srgb_oetf(v / REFERENCE_WHITE),
-            Dynamic::Hdr10 => pq_oetf(v / PQ_PEAK),
-            Dynamic::Hlg => hlg_oetf((v / HLG_PEAK).powf(1.0 / HLG_GAMMA)),
-        });
+        // the cap scales the three channels together (the hue and saturation stay)
+        let peak = nits.iter().copied().fold(0.0, f64::max);
+        let scale = if peak > REFERENCE_WHITE {
+            REFERENCE_WHITE / peak
+        } else {
+            1.0
+        };
+        let capped = nits.map(|v| (v * scale).max(0.0));
+        let out = match self.output {
+            Dynamic::Sdr => capped.map(|v| srgb_oetf(v / REFERENCE_WHITE)),
+            Dynamic::Hdr10 => capped.map(|v| pq_oetf(v / PQ_PEAK)),
+            Dynamic::Hlg => {
+                // BT.2100's inverse OOTF on the luminance: scene = display × Yd^((1-γ)/γ), one
+                // factor for the three channels (per channel would desaturate colours)
+                let d = capped.map(|v| v / HLG_PEAK);
+                let y = BT2020_LUMA[0] * d[0] + BT2020_LUMA[1] * d[1] + BT2020_LUMA[2] * d[2];
+                let k = if y > 0.0 {
+                    y.powf((1.0 - HLG_GAMMA) / HLG_GAMMA)
+                } else {
+                    0.0
+                };
+                d.map(|v| hlg_oetf(v * k))
+            }
+        };
         let byte = |v: f64| (v * 255.0).round().clamp(0.0, 255.0) as u32;
         (argb & 0xff00_0000) | (byte(out[0]) << 16) | (byte(out[1]) << 8) | byte(out[2])
     }
@@ -879,6 +960,9 @@ impl ColourMap {
         }
     }
 }
+
+/// BT.2020's luminance weights (R, G, B).
+const BT2020_LUMA: [f64; 3] = [0.2627, 0.6780, 0.0593];
 
 const BT709_TO_BT2020: [[f64; 3]; 3] = [
     [0.6274, 0.3293, 0.0433],
@@ -960,30 +1044,6 @@ fn hlg_oetf(e: f64) -> f64 {
     } else {
         A * (12.0 * e - B).ln() + C
     }
-}
-
-// --- the text seam ---
-
-/// One text subtitle event as the decoder gives it: an ASS "Dialogue" line without its
-/// timing (`ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TextEvent {
-    pub start_us: i64,
-    pub end_us: Option<i64>,
-    pub ass: String,
-}
-
-/// What the text renderer (the next step) implements: the events showing together in,
-/// premultiplied ARGB boxes in screen pixels out ([`Canvas::Screen`]), in sRGB (the player
-/// maps them for an HDR output, [`ColourMap::map_premultiplied`]).
-pub trait TextRenderer: Send {
-    /// The stream's ASS header (script info, styles); once, before its events.
-    fn header(&mut self, header: &str);
-    /// The picture of `events`, shown together, on a `screen` of that many pixels; empty when
-    /// nothing shows.
-    fn render(&mut self, events: &[&TextEvent], screen: (u32, u32)) -> Vec<SubImage>;
-    /// Whether it draws anything (the stream choice prefers pictures until one does).
-    fn ready(&self) -> bool;
 }
 
 #[cfg(test)]

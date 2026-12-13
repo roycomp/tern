@@ -18,6 +18,8 @@
 # TERN_AUDIO_LANG=eng,fre
 # Subtitles: off; forced (the default: only forced subtitles in the audio's language);
 # on (a full track in TERN_SUB_LANG's earliest language that has one, else the audio's).
+# Subtitle files beside a film count too, named after it: Film.srt, Film.en.srt,
+# Film.ger.forced.ass, Film.en.sdh.vtt, Film.sup (read only; never written there).
 # TERN_SUBTITLES=forced
 # Subtitle languages wanted with TERN_SUBTITLES=on, as TERN_AUDIO_LANG; empty or "any" (the
 # default): the audio's language.

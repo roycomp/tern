@@ -5,7 +5,7 @@
 //! passthrough and decoding, the player and its clock.
 //! See docs/tern-shell/architecture.md for the crate's owner and its contracts.
 //!
-//! The binding modules (`ff`, `alsa`) and the Pi's backend (`hw`) are built for the Pi only
+//! The binding modules (`ff`, `alsa`, `ass`) and the Pi's backend (`hw`) are built for the Pi only
 //! (`cfg(tern_hw)`, set by build.rs); the player runs on any machine with the `fake` backend.
 
 pub mod backend;
@@ -16,9 +16,12 @@ mod player;
 mod queue;
 pub mod soft;
 pub mod subs;
+pub mod text;
 
 #[cfg(tern_hw)]
 mod alsa;
+#[cfg(tern_hw)]
+mod ass;
 #[cfg(tern_hw)]
 mod ff;
 #[cfg(tern_hw)]

@@ -1523,8 +1523,7 @@ fn a_refused_subtitle_plane_keeps_the_video_playing() {
 fn pictures_past_the_size_or_the_budget_clear_instead() {
     use crate::backend::PacketMeta;
     use crate::fake::{FakePacket, FakeSubDecoder};
-    use crate::subs::{Cues, NoTextRenderer, Stage};
-    use tern_core::subtitle::TextRenderer;
+    use crate::subs::{Cues, Stage};
     let (dev, _fake) = FakeDevice::pi5(modes(), 0, None);
     let display = Display::with_device(Box::new(dev), DisplayConfig::from_settings(&settings()))
         .expect("the fake display opens");
@@ -1536,7 +1535,8 @@ fn pictures_past_the_size_or_the_budget_clear_instead() {
         FakeSubDecoder,
         Dynamic::Sdr,
         (1920, 1080),
-        Box::new(NoTextRenderer::default()),
+        None,
+        cues.epoch(),
     );
     let meta = |c: &FakeCue| PacketMeta {
         stream: 2,
@@ -1554,24 +1554,23 @@ fn pictures_past_the_size_or_the_budget_clear_instead() {
     }
     assert_eq!((stage.pictures, stage.dropped), (2, 1));
     assert_eq!(cues.bytes(), 16_000);
-    assert!(cues.for_frame(1_500_000).is_some());
+    assert!(cues.for_frame(1_500_000, 0).is_some());
     // the third: over the budget, a clear
-    assert!(cues.for_frame(3_500_000).is_none());
+    assert!(cues.for_frame(3_500_000, 0).is_none());
     // the first two shown and gone: room again
     let c = cue(4_000_000, None, 300, false);
     stage.packet(meta(&c), FakePacket::subtitle(c), &display, &cues, true);
-    let (_, buf) = cues.for_frame(4_500_000).expect("made");
+    let (_, buf) = cues.for_frame(4_500_000, 0).expect("made");
     assert_eq!(buf.width(), 300);
-    // the stub renderer draws nothing and says so once
-    let mut r = NoTextRenderer::default();
-    let ev = tern_core::subtitle::TextEvent {
-        start_us: 0,
-        end_us: Some(1),
-        ass: "0,0,Default,,0,0,0,,Hello".into(),
-    };
-    r.header("[Script Info]");
-    assert!(r.render(&[&ev], (1920, 1080)).is_empty());
-    assert!(!r.ready());
+    // a picture made for an epoch before the list was emptied is not taken
+    let old = cues.epoch();
+    cues.clear();
+    let c = cue(5_000_000, None, 300, false);
+    stage.packet(meta(&c), FakePacket::subtitle(c), &display, &cues, true);
+    assert!(cues.is_empty());
+    stage.flush(old + 1, 1, 5_000_000);
+    stage.packet(meta(&c), FakePacket::subtitle(c), &display, &cues, true);
+    assert_eq!(cues.len(), 1);
 }
 
 fn shown_width(d: &Display) -> Option<u32> {
@@ -1657,4 +1656,428 @@ fn the_subtitle_key_steps_through_off_forced_and_each_track() {
     }
     t.p.stop();
     assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+}
+
+// --- text subtitles, files beside the media, switching tracks ---
+
+fn text_track(lang: &str, name: &str, cues: Vec<FakeCue>) -> FakeSubs {
+    FakeSubs {
+        stream: SubtitleStream {
+            name: name.into(),
+            decodable: true,
+            language: lang.into(),
+            ..SubtitleStream::default()
+        },
+        cues,
+    }
+}
+
+fn text_cue(start: i64, end: i64, letters: u32) -> FakeCue {
+    FakeCue {
+        start_us: start,
+        end_us: Some(end),
+        width: letters,
+        text: true,
+        ..FakeCue::default()
+    }
+}
+
+fn text_log() -> Arc<Mutex<crate::fake::FakeTextLog>> {
+    Arc::new(Mutex::new(crate::fake::FakeTextLog::default()))
+}
+
+#[test]
+fn text_subtitles_are_rendered_ahead_and_shown_on_their_frames() {
+    let log = text_log();
+    let l = log.clone();
+    let mut t = Test::new(100, true, move |b, _| {
+        b.text = Some(l);
+        b.fonts = vec![tern_core::subtitle::FontFile {
+            name: "a.ttf".into(),
+            data: vec![0u8, 1, 0, 0].into(),
+        }];
+        b.subtitles = vec![
+            pgs("eng", vec![cue(5 * F, Some(90 * F), 500, false)]),
+            text_track(
+                "eng",
+                "subrip",
+                vec![
+                    text_cue(10 * F, 30 * F, 5),
+                    // overlapping: both bars side by side
+                    text_cue(20 * F, 40 * F, 3),
+                    text_cue(60 * F, 70 * F, 12),
+                ],
+            ),
+        ];
+    });
+    t.p.configure(&Settings {
+        subtitle_mode: SubtitleMode::On,
+        subtitle_languages: vec!["eng".into()],
+        ..settings()
+    });
+    t.started("text.mkv");
+    assert_eq!(
+        t.p.status().subtitles,
+        "#3 eng SRT",
+        "with a renderer, text comes before pictures"
+    );
+    t.ended(Duration::from_secs(20));
+    assert_eq!(
+        plane_changes(&t.fake),
+        [
+            (0, 0),
+            (10, 50),
+            (20, 80),
+            (30, 30),
+            (40, 0),
+            (60, 120),
+            (70, 0)
+        ],
+        "each change in the commit of its frame"
+    );
+    let l = log.lock().unwrap();
+    // SRT gets Tern's style, not the file's fonts
+    assert_eq!(l.tracks, [(false, 0, "[Script Info]".to_string())]);
+    assert_eq!(l.added, 3);
+    assert_eq!(l.layouts.last().map(|x| x.screen), Some((1920, 1080)));
+    // a render at each start and end, not every frame
+    assert!(l.renders.len() < 20, "{:?}", l.renders);
+}
+
+#[test]
+fn moving_text_renders_each_frame_and_a_slow_renderer_skips_ahead() {
+    for (cost, slow) in [(Duration::ZERO, false), (Duration::from_millis(90), true)] {
+        let log = text_log();
+        let l = log.clone();
+        let mut t = Test::new(120, true, move |b, _| {
+            b.text = Some(l);
+            b.text_cost = cost;
+            b.subtitles = vec![text_track(
+                "eng",
+                "ass",
+                vec![FakeCue {
+                    moving: true,
+                    ..text_cue(10 * F, 100 * F, 4)
+                }],
+            )];
+        });
+        t.p.configure(&Settings {
+            subtitle_mode: SubtitleMode::On,
+            ..settings()
+        });
+        t.started("karaoke.mkv");
+        t.ended(Duration::from_secs(20));
+        let l = log.lock().unwrap();
+        // an ASS stream keeps its header (the fake's is "[Script Info]")
+        assert_eq!(l.tracks.len(), 1);
+        assert!(l.tracks[0].0, "styled");
+        let within: Vec<i64> = l
+            .renders
+            .iter()
+            .copied()
+            .filter(|&r| (10 * F..100 * F).contains(&r))
+            .collect();
+        if slow {
+            // 90 ms a render against 42 ms frames: about every other frame, never behind
+            assert!(
+                within.len() < 60 && within.len() > 15,
+                "{} renders",
+                within.len()
+            );
+        } else {
+            // every frame (the renderer's 40 ms steps change the picture each time)
+            assert!(within.len() >= 85, "{} renders", within.len());
+        }
+        // the bar showed from its frame to its end either way, and the video kept time
+        let changes = plane_changes(&t.fake);
+        assert!(changes.iter().any(|c| c.1 == 40), "{changes:?}");
+        assert_eq!(changes.last().map(|c| c.1), Some(0), "{changes:?}");
+        let st = t.p.status();
+        assert!(st.counters.dropped < 5, "{:?}", st.counters);
+    }
+}
+
+/// A folder for a test's files, removed at the end.
+struct Folder(std::path::PathBuf);
+
+impl Folder {
+    fn new(tag: &str) -> Folder {
+        let p = std::env::temp_dir().join(format!("tern-media-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).expect("a temp folder");
+        Folder(p)
+    }
+
+    fn put(&self, name: &str, bytes: &[u8]) {
+        std::fs::write(self.0.join(name), bytes).expect("a test file");
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn an_srt_beside_the_media_is_found_read_and_seeks_exactly() {
+    let dir = Folder::new("ext-srt");
+    dir.put("film.mkv", b"");
+    // Windows-1252 (an e with an acute accent), as old SRTs are; a forced file and one for
+    // another film beside it
+    let srt = b"1\r\n00:00:01,000 --> 00:00:03,000\r\nCaf\xe9\r\n\r\n2\r\n00:00:20,000 --> 00:00:40,000\r\nA long one\r\n\r\n";
+    dir.put("film.en.srt", srt);
+    dir.put(
+        "film.en.forced.srt",
+        b"1\n00:00:05,000 --> 00:00:06,000\nSign\n",
+    );
+    dir.put("other.en.srt", srt);
+    let log = text_log();
+    let l = log.clone();
+    let mut t = Test::new(24 * 60, true, move |b, _| {
+        b.text = Some(l);
+        b.subtitles = vec![pgs("eng", vec![cue(F, Some(2 * F), 500, false)])];
+    });
+    t.p.configure(&Settings {
+        subtitle_mode: SubtitleMode::On,
+        subtitle_languages: vec!["eng".into()],
+        ..settings()
+    });
+    t.p.open(&dir.0.join("film.mkv"));
+    let ev = events_until(&t.rx, &PlayerEvent::Started, Duration::from_secs(10));
+    assert!(ev.contains(&PlayerEvent::Started), "{ev:?}");
+    // the file's own PGS is #2; the files beside it come after, the forced one first by
+    // name; the full English file is chosen over the PGS (text, and put there to be used)
+    assert_eq!(t.p.status().subtitles, "#4 eng SRT external");
+    assert!(wait_shown(&t.display, Some(40)), "\"Café\", 4 letters");
+    // a seek into the middle of the long cue shows it at once: the whole file is in memory
+    t.p.seek(30.0, false);
+    assert!(wait_shown(&t.display, Some(100)), "\"A long one\"");
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+    let l = log.lock().unwrap();
+    assert_eq!(l.tracks, [(false, 0, "[Script Info]".to_string())]);
+    assert_eq!(l.added, 2, "read once, kept through the seek");
+    // nothing was written beside the media
+    let mut names: Vec<String> = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "film.en.forced.srt",
+            "film.en.srt",
+            "film.mkv",
+            "other.en.srt"
+        ]
+    );
+}
+
+#[test]
+fn a_sup_beside_the_media_is_read_along_with_it() {
+    let dir = Folder::new("ext-sup");
+    dir.put("film.mkv", b"");
+    dir.put("film.sup", b"PG");
+    let mut t = Test::new(24 * 60, true, |b, _| {
+        b.sup = vec![
+            cue(F, Some(30 * F), 200, false),
+            cue(3_000_000, Some(9_000_000), 300, false),
+            cue(20_000_000, Some(25_000_000), 400, false),
+        ];
+    });
+    with_subs(&mut t, SubtitleMode::On);
+    t.p.open(&dir.0.join("film.mkv"));
+    let ev = events_until(&t.rx, &PlayerEvent::Started, Duration::from_secs(10));
+    assert!(ev.contains(&PlayerEvent::Started), "{ev:?}");
+    assert_eq!(t.p.status().subtitles, "#1 (no language) PGS external");
+    assert!(wait_shown(&t.display, Some(200)));
+    assert!(wait_shown(&t.display, Some(300)));
+    // a seek: the .sup seeks too
+    t.p.seek(19.0, false);
+    assert!(wait_shown(&t.display, Some(400)));
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+}
+
+#[test]
+fn a_switch_of_track_shows_the_new_one_at_once() {
+    let s = 1_000_000;
+    let log = text_log();
+    let l = log.clone();
+    let mut t = Test::new(24 * 60, true, move |b, _| {
+        b.text = Some(l);
+        // a cue each half second on each track: the one under the picture started after the
+        // key frame a seek goes back to (one a second), so the seek reads it again
+        let half = s / 2;
+        b.subtitles = vec![
+            pgs(
+                "eng",
+                (2..110)
+                    .map(|k| cue(k * half, Some(k * half + half * 9 / 10), 200, false))
+                    .collect(),
+            ),
+            text_track(
+                "ger",
+                "subrip",
+                (2..110)
+                    .map(|k| text_cue(k * half, k * half + half * 9 / 10, 7))
+                    .collect(),
+            ),
+        ];
+    });
+    with_subs(&mut t, SubtitleMode::Off);
+    t.started("switch.mkv");
+    std::thread::sleep(Duration::from_millis(2500));
+    let decoders = t.backend.decoders.load(Ordering::Relaxed);
+    for (label, shown) in [
+        ("Forced only: #2 eng PGS", None),
+        ("#2 eng PGS", Some(200)),
+        ("#3 ger SRT", Some(70)),
+        ("Off", None),
+    ] {
+        let t0 = Instant::now();
+        t.p.cycle_subtitles();
+        assert!(wait_for(&t.p, |s| s.subtitles == label), "{label}");
+        assert!(wait_shown(&t.display, shown), "{label}");
+        // at once: the cue under the picture shows (a seek back to it), not one read
+        // seconds later
+        assert!(t0.elapsed() < Duration::from_millis(1500), "{label}");
+    }
+    // each switch to a stream of the file seeked (the decoder opened again)
+    assert!(t.backend.decoders.load(Ordering::Relaxed) >= decoders + 2);
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+}
+
+#[test]
+fn the_audio_key_plays_the_next_stream_and_opens_the_sink_again() {
+    let mut t = Test::new(24 * 30, true, |b, clock| {
+        b.gop = 24;
+        b.audio = Some(FakeAudio::ac3(clock.clone()));
+        b.audio2 = Some(FakeAudio::aac(clock));
+    });
+    t.p.configure(&Settings {
+        passthrough: vec!["ac3".into()],
+        ..settings()
+    });
+    t.started("two-audio.mkv");
+    assert_eq!(t.p.status().audio_tracks, 2);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(
+        t.p.status().audio.map(|a| a.codec.to_lowercase()),
+        Some("ac3".into())
+    );
+    t.p.cycle_audio();
+    assert!(wait_for(&t.p, |s| s
+        .audio
+        .as_ref()
+        .is_some_and(
+            |a| a.codec.eq_ignore_ascii_case("aac") && a.language == "ger"
+        )));
+    // the PCM opened again, decoded this time, never two at once; and it plays
+    assert!(wait_until(|| t.audio().pcm().opens >= 2));
+    let written = t.audio().pcm().written;
+    std::thread::sleep(Duration::from_millis(800));
+    {
+        let p = t.audio().pcm();
+        assert_eq!(p.most_open, 1);
+        assert!(p.outputs[0].starts_with("pass AC3"), "{:?}", p.outputs);
+        assert!(p.outputs[1].starts_with("pcm 48000 Hz"), "{:?}", p.outputs);
+        assert!(p.written > written, "the new stream plays");
+    }
+    assert_eq!(t.p.status().state, PlayerState::Playing);
+    // and back to the first
+    t.p.cycle_audio();
+    assert!(wait_for(&t.p, |s| s
+        .audio
+        .as_ref()
+        .is_some_and(
+            |a| a.codec.eq_ignore_ascii_case("ac3") && a.passthrough
+        )));
+    t.p.stop();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Idle));
+}
+
+#[test]
+fn control_messages_and_a_files_events_reach_a_text_thread_that_is_behind() {
+    use crate::text::{self, MAX_HELD, MAX_MESSAGES, Recv, TextMsg};
+    use tern_core::subtitle::TextEvent;
+    let ev = |t: i64| TextEvent {
+        start_us: t,
+        end_us: Some(t + 1),
+        ass: "0,0,Default,,0,0,0,,x".into(),
+    };
+    let reset = |epoch, keep| TextMsg::Reset {
+        epoch,
+        generation: epoch,
+        at_us: 0,
+        keep,
+    };
+    let (feed, rx) = text::channel();
+    // a text thread stuck in one render: the queue fills with a stream's events
+    for i in 0..MAX_MESSAGES {
+        feed.send(TextMsg::Events(vec![ev(i as i64)]));
+    }
+    // then a seek, more events, a switch to a file beside the media (all its events in one
+    // message), and a seek in it: none waits more than once, none of these is lost
+    let t0 = Instant::now();
+    feed.send(reset(1, false));
+    for i in 0..MAX_HELD * 2 {
+        feed.send(TextMsg::Events(vec![ev(i as i64)]));
+    }
+    feed.send(TextMsg::Off);
+    feed.send(TextMsg::Track {
+        header: "h".into(),
+        styled: false,
+        fonts: Vec::new(),
+    });
+    feed.send(reset(2, true));
+    feed.send(TextMsg::Events((0..20_000).map(ev).collect()));
+    feed.send(reset(3, true));
+    assert!(
+        t0.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        t0.elapsed()
+    );
+    let mut got = Vec::new();
+    loop {
+        match rx.recv(Duration::ZERO) {
+            Recv::Msg(m) => got.push(m),
+            Recv::Empty => break,
+            Recv::Closed => panic!("closed"),
+        }
+    }
+    // the queue's first, in order, then what was held: the moot ones gone
+    assert_eq!(got.len(), MAX_MESSAGES + 3, "{:?}", &got[MAX_MESSAGES..]);
+    assert!(
+        got[..MAX_MESSAGES]
+            .iter()
+            .enumerate()
+            .all(|(i, m)| matches!(m, TextMsg::Events(v) if v[0].start_us == i as i64))
+    );
+    assert!(matches!(got[MAX_MESSAGES], TextMsg::Track { .. }));
+    assert!(matches!(&got[MAX_MESSAGES + 1], TextMsg::Events(v) if v.len() == 20_000));
+    assert!(matches!(
+        got[MAX_MESSAGES + 2],
+        TextMsg::Reset {
+            epoch: 3,
+            keep: true,
+            ..
+        }
+    ));
+    // the stream's events past the held cap (the seek's reset holds one place) were
+    // counted, before the switch made the rest moot
+    assert_eq!(rx.dropped(), (MAX_HELD * 2 - (MAX_HELD - 1)) as u64);
+    // once the thread caught up, messages go through the queue again, in order
+    feed.send(reset(4, false));
+    assert!(matches!(
+        rx.recv(Duration::ZERO),
+        Recv::Msg(TextMsg::Reset { epoch: 4, .. })
+    ));
+    // closed: nothing is held or said
+    rx.close();
+    feed.send(TextMsg::Off);
+    assert!(matches!(rx.recv(Duration::ZERO), Recv::Closed));
 }

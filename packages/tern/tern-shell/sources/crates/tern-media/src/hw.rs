@@ -9,24 +9,29 @@
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
+use std::io::Read as _;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tern_core::chapters::Chapter;
 use tern_core::iec61937::{self, Codec, Eld, WireFormat};
 use tern_core::mode::FrameRate;
 use tern_core::pcm::{self, FrameKind, PcmPlan, Priming, Speaker};
+use tern_core::readonly::MediaFile;
 use tern_core::settings::{AudioPause, Settings, VideoDecoder as DecoderChoice};
 use tern_core::status::Dynamic;
+use tern_core::subfile;
 use tern_core::subtitle::{
-    BitmapRect, ColourMap, MAX_PICTURE, PaletteSource, TextEvent, compose, picture_size,
+    BitmapRect, ColourMap, FontFile, MAX_FONT_BYTES, MAX_FONTS, MAX_PICTURE, MAX_TEXT_EVENTS,
+    PaletteSource, TextEvent, TextRenderer, compose, is_font, picture_size,
 };
 use tern_display::formats::{self, Layout};
 use tern_display::scanout::{Allocator as _, DmaHeap, FrameMeta, Pool};
 use tern_display::{Display, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane};
 
 use crate::alsa::{self, PcmState};
+use crate::ass;
 use crate::backend::*;
 use crate::ff;
 use crate::soft::{self, CatchUp, ColorTags, DecodeTimes, FramePath, Matrix};
@@ -59,6 +64,8 @@ pub struct HwBackend {
     display: Arc<Display>,
     /// The formats the video plane takes LINEAR (software frames' buffers).
     plane_formats: Arc<Vec<u32>>,
+    /// libass, one library and renderer for the player, lent to one file at a time.
+    ass: ass::EngineSlot,
 }
 
 /// The codecs Tern decodes in software, by FFmpeg's codec name, for the log and the probe.
@@ -153,6 +160,7 @@ impl HwBackend {
             hw,
             display,
             plane_formats: Arc::new(plane_formats),
+            ass: Arc::new(Mutex::new(None)),
         })
     }
 }
@@ -342,6 +350,100 @@ impl Backend for HwBackend {
         })
     }
 
+    fn text_renderer(&self) -> Option<Box<dyn TextRenderer>> {
+        ass::AssText::new(self.ass.clone()).map(|t| Box::new(t) as Box<dyn TextRenderer>)
+    }
+
+    /// The file read whole (read-only, at most `subfile::MAX_TEXT_BYTES`), its text decoded
+    /// to UTF-8, then demuxed from memory and each packet decoded by FFmpeg's decoder for
+    /// it, as an embedded stream's would be.
+    fn external_text(&self, path: &Path, language: &str) -> Result<ExternalText, MediaError> {
+        let mut f = MediaFile::open(path).map_err(merr)?;
+        let mut bytes = Vec::new();
+        f.by_ref()
+            .take(subfile::MAX_TEXT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(merr)?;
+        if bytes.len() as u64 > subfile::MAX_TEXT_BYTES {
+            return Err(MediaError::new(format!(
+                "larger than {} MB",
+                subfile::MAX_TEXT_BYTES >> 20
+            )));
+        }
+        let (text, charset) = subfile::decode_text(&bytes, language);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let format = subfile::text_demuxer(&name)
+            .ok_or_else(|| MediaError::new("not a text subtitle file by its name"))?;
+        let mut input = ff::Input::open_memory(&name, format, text.as_bytes()).map_err(merr)?;
+        let c = ff::consts();
+        let stream = input
+            .streams()
+            .into_iter()
+            .find(|s| s.codec_type == c.media_subtitle)
+            .ok_or_else(|| MediaError::new("no subtitle stream in it"))?;
+        let index = stream.index as usize;
+        let params = input
+            .params(index)
+            .ok_or_else(|| MediaError::new("no codec parameters"))?;
+        let tb = (params.info.tb_num, params.info.tb_den);
+        let mut dec = ff::SubDecoder::open(&params).map_err(merr)?;
+        let header = dec.header();
+        let mut events = Vec::new();
+        let mut errors = 0u32;
+        while let Some(pkt) = input.read().map_err(merr)? {
+            let i = pkt.info();
+            if i.stream_index as usize != index {
+                continue;
+            }
+            if events.len() >= MAX_TEXT_EVENTS {
+                log!("{name}: more than {MAX_TEXT_EVENTS} events, the rest left out");
+                break;
+            }
+            let info = match dec.decode(&pkt) {
+                Ok(Some(info)) => info,
+                Ok(None) => continue,
+                Err(_) => {
+                    errors += 1;
+                    continue;
+                }
+            };
+            let pts = if info.pts != c.nopts && i128::from(info.pts).abs() < MAX_TIME_US {
+                Some(info.pts)
+            } else {
+                to_us(i.pts, tb)
+            };
+            let Some(pts) = pts else {
+                continue;
+            };
+            let start = pts.saturating_add(i64::from(info.start_ms) * 1000);
+            let end = (info.end_ms != u32::MAX && info.end_ms > info.start_ms)
+                .then(|| pts.saturating_add(i64::from(info.end_ms) * 1000));
+            for r in dec.rects() {
+                if let ff::SubRect::Ass(ass) = r {
+                    events.push(
+                        TextEvent {
+                            start_us: start,
+                            end_us: end,
+                            ass,
+                        }
+                        .bounded(),
+                    );
+                }
+            }
+        }
+        if errors > 0 {
+            log!("{name}: {errors} event(s) FFmpeg couldn't decode, left out");
+        }
+        Ok(ExternalText {
+            header,
+            events,
+            charset,
+        })
+    }
+
     fn eld(&self, settings: &Settings) -> Result<Vec<u8>, MediaError> {
         alsa::read_eld(&settings.alsa_card).map_err(merr)
     }
@@ -490,6 +592,7 @@ impl HwDemuxer {
                     default: has(c.disposition_default),
                     forced: has(c.disposition_forced),
                     hearing_impaired: has(c.disposition_hearing_impaired),
+                    external: false,
                 }
             })
             .collect();
@@ -590,6 +693,45 @@ impl Demuxer for HwDemuxer {
 
     fn seek(&mut self, ts_us: i64) -> Result<(), MediaError> {
         self.input.seek(ts_us).map_err(merr)
+    }
+
+    /// The attachments that are fonts (already in memory: Matroska reads them with its
+    /// header), up to the caps; the others (covers, text) left out.
+    fn fonts(&mut self) -> Vec<FontFile> {
+        let mut out = Vec::new();
+        let mut total = 0usize;
+        let mut left_out = 0usize;
+        let n = self
+            .input
+            .streams()
+            .iter()
+            .map(|s| s.index + 1)
+            .max()
+            .unwrap_or(0);
+        for i in 0..n.max(0) as usize {
+            let Some((data, name, mime)) = self.input.attachment(i) else {
+                continue;
+            };
+            if !is_font(&name, &mime, data) {
+                continue;
+            }
+            if out.len() >= MAX_FONTS || total + data.len() > MAX_FONT_BYTES {
+                left_out += 1;
+                continue;
+            }
+            total += data.len();
+            out.push(FontFile {
+                name,
+                data: data.into(),
+            });
+        }
+        if left_out > 0 {
+            log!(
+                "{left_out} font(s) of the file left out: more than {MAX_FONTS} or {} MB",
+                MAX_FONT_BYTES >> 20
+            );
+        }
+        out
     }
 }
 

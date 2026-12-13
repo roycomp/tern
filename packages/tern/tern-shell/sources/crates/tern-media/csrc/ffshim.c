@@ -16,6 +16,8 @@
 // - Decoded audio: a frame's samples described, and libswresample set up with the matrix
 //   tern-core computes (reorder and downmix to the PCM's slots), converting to S32.
 // - The log callback, which hands FFmpeg's lines to the program's rate limit.
+// - Inputs: a media file through its read-only descriptor, a subtitle file from memory; a
+//   file's attachments (fonts).
 // - _Static_asserts on the ALSA values src/alsa.rs declares by hand (a stable ABI).
 
 #include <errno.h>
@@ -936,6 +938,131 @@ int tern_ff_open_input_fd(AVFormatContext **ps, AVIOContext **ppb, int fd, const
 }
 
 void tern_ff_avio_close(AVIOContext **pb) { avio_closep(pb); }
+
+// --- a subtitle file beside the media, read whole by Rust (through its read-only opener)
+// and decoded to UTF-8, demuxed from memory: no file is opened here either ---
+
+typedef struct MemInput {
+    uint8_t *data;
+    int64_t size, pos;
+} MemInput;
+
+static int mem_read(void *opaque, uint8_t *buf, int n)
+{
+    MemInput *m = opaque;
+    int64_t left = m->size - m->pos;
+    if (left <= 0)
+        return AVERROR_EOF;
+    if (n > left)
+        n = (int)left;
+    memcpy(buf, m->data + m->pos, n);
+    m->pos += n;
+    return n;
+}
+
+static int64_t mem_seek(void *opaque, int64_t offset, int whence)
+{
+    MemInput *m = opaque;
+    if (whence & AVSEEK_SIZE)
+        return m->size;
+    int64_t to;
+    switch (whence & ~AVSEEK_FORCE) {
+    case SEEK_SET: to = offset; break;
+    case SEEK_CUR: to = m->pos + offset; break;
+    case SEEK_END: to = m->size + offset; break;
+    default: return AVERROR(EINVAL);
+    }
+    if (to < 0 || to > m->size)
+        return AVERROR(EINVAL);
+    m->pos = to;
+    return to;
+}
+
+// Frees a memory input's I/O, its buffer and its copy of the data.
+void tern_ff_avio_mem_close(AVIOContext **ppb)
+{
+    if (!ppb || !*ppb)
+        return;
+    MemInput *m = (*ppb)->opaque;
+    if (m) {
+        av_freep(&m->data);
+        av_freep(&m);
+    }
+    av_freep(&(*ppb)->buffer);
+    avio_context_free(ppb);
+}
+
+// Opens `size` bytes (copied) as an input named `name`, demuxed by FFmpeg's demuxer
+// `format` (the file's name says what it is: nothing is probed). On success *ps is the open
+// input and *ppb its I/O, which the caller closes after it with tern_ff_avio_mem_close; on
+// failure both stay NULL.
+int tern_ff_open_input_mem(AVFormatContext **ps, AVIOContext **ppb, const uint8_t *data,
+                           int64_t size, const char *name, const char *format)
+{
+    *ps = NULL;
+    *ppb = NULL;
+    if (size < 0 || size > (1 << 26))
+        return AVERROR(EINVAL);
+    const AVInputFormat *fmt = av_find_input_format(format);
+    if (!fmt)
+        return AVERROR_DEMUXER_NOT_FOUND;
+    MemInput *m = av_mallocz(sizeof *m);
+    if (!m)
+        return AVERROR(ENOMEM);
+    m->data = av_malloc(size ? size : 1);
+    unsigned char *buf = av_malloc(4096);
+    AVIOContext *pb = NULL;
+    if (m->data && buf)
+        pb = avio_alloc_context(buf, 4096, 0, m, mem_read, NULL, mem_seek);
+    if (!pb) {
+        av_free(buf);
+        av_free(m->data);
+        av_free(m);
+        return AVERROR(ENOMEM);
+    }
+    if (size)
+        memcpy(m->data, data, size);
+    m->size = size;
+    AVFormatContext *s = avformat_alloc_context();
+    if (!s) {
+        tern_ff_avio_mem_close(&pb);
+        return AVERROR(ENOMEM);
+    }
+    s->pb = pb;
+    s->flags |= AVFMT_FLAG_CUSTOM_IO;
+    s->io_open = refuse_io_open;
+    AVDictionary *o = NULL;
+    av_dict_set(&o, "protocol_whitelist", "fd", 0);
+    int r = avformat_open_input(&s, name, fmt, &o);
+    av_dict_free(&o);
+    if (r < 0) {
+        tern_ff_avio_mem_close(&pb);
+        return r;
+    }
+    *ps = s;
+    *ppb = pb;
+    return 0;
+}
+
+// Stream `i` when it is an attachment with data (a Matroska font): its bytes and its
+// "filename" and "mimetype" tags (NULL when absent), all the context's. 0, else -1.
+int tern_ff_attachment(const AVFormatContext *s, int i, const uint8_t **data, int *size,
+                       const char **filename, const char **mimetype)
+{
+    if (i < 0 || (unsigned)i >= s->nb_streams)
+        return -1;
+    const AVStream *st = s->streams[i];
+    const AVCodecParameters *par = st->codecpar;
+    if (par->codec_type != AVMEDIA_TYPE_ATTACHMENT || !par->extradata || par->extradata_size <= 0)
+        return -1;
+    const AVDictionaryEntry *e = av_dict_get(st->metadata, "filename", NULL, 0);
+    *filename = e ? e->value : NULL;
+    e = av_dict_get(st->metadata, "mimetype", NULL, 0);
+    *mimetype = e ? e->value : NULL;
+    *data = par->extradata;
+    *size = par->extradata_size;
+    return 0;
+}
 
 // --- the spdif muxer's output ---
 

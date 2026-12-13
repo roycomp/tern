@@ -21,6 +21,7 @@ pub mod readonly;
 pub mod settings;
 pub mod status;
 pub mod store;
+pub mod subfile;
 pub mod subtitle;
 pub mod sync;
 pub mod tag;

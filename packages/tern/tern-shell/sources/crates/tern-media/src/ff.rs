@@ -453,6 +453,23 @@ unsafe extern "C" {
         name: *const c_char,
     ) -> c_int;
     fn tern_ff_avio_close(pb: *mut *mut AVIOContext);
+    fn tern_ff_open_input_mem(
+        s: *mut *mut AVFormatContext,
+        pb: *mut *mut AVIOContext,
+        data: *const u8,
+        size: i64,
+        name: *const c_char,
+        format: *const c_char,
+    ) -> c_int;
+    fn tern_ff_avio_mem_close(pb: *mut *mut AVIOContext);
+    fn tern_ff_attachment(
+        s: *const AVFormatContext,
+        i: c_int,
+        data: *mut *const u8,
+        size: *mut c_int,
+        filename: *mut *const c_char,
+        mimetype: *mut *const c_char,
+    ) -> c_int;
     fn tern_ff_spdif_stream(oc: *mut AVFormatContext, par: *const AVCodecParameters) -> c_int;
     fn tern_ff_audio_info(f: *const AVFrame, o: *mut AudioInfo);
     fn tern_ff_dict_key(m: *const AVDictionary, i: c_int) -> *const c_char;
@@ -879,8 +896,10 @@ impl Drop for Params {
 /// itself (csrc/ffshim.c, `tern_ff_open_input_fd`).
 pub struct Input {
     ctx: *mut AVFormatContext,
-    /// The custom I/O on the descriptor, closed after `ctx`.
+    /// The custom I/O on the descriptor (or over memory), closed after `ctx`.
     pb: *mut AVIOContext,
+    /// `pb` reads memory ([`Input::open_memory`]).
+    mem: bool,
 }
 
 // SAFETY: a format context is not tied to a thread; `Input` is used by one thread at a time
@@ -907,12 +926,68 @@ impl Input {
             tern_ff_open_input_fd(&mut ctx, &mut pb, file.as_raw_fd(), c.as_ptr())
         })?;
         drop(file);
-        let input = Input { ctx, pb };
+        let input = Input {
+            ctx,
+            pb,
+            mem: false,
+        };
         // SAFETY: `ctx` is open.
         check("avformat_find_stream_info", unsafe {
             avformat_find_stream_info(input.ctx, ptr::null_mut())
         })?;
         Ok(input)
+    }
+
+    /// Opens `data` (copied) as a file named `name`, demuxed by FFmpeg's demuxer `format`
+    /// (no probe): a subtitle file beside the media, read whole through [`MediaFile`] and
+    /// decoded to UTF-8 by the caller.
+    pub fn open_memory(name: &str, format: &str, data: &[u8]) -> Result<Input, FfError> {
+        let c = CString::new(name.replace('\0', "")).map_err(|_| err("a NUL in the name", -22))?;
+        let f = CString::new(format).map_err(|_| err("a NUL in the format", -22))?;
+        let (mut ctx, mut pb) = (ptr::null_mut(), ptr::null_mut());
+        // SAFETY: `ctx` and `pb` are null pointers to fill; `data` is valid for its length,
+        // which the shim copies (it refuses more than 64 MB); the name and format are
+        // NUL-terminated. On failure the shim frees what it allocated and leaves both null.
+        check("avformat_open_input", unsafe {
+            tern_ff_open_input_mem(
+                &mut ctx,
+                &mut pb,
+                data.as_ptr(),
+                data.len() as i64,
+                c.as_ptr(),
+                f.as_ptr(),
+            )
+        })?;
+        let input = Input { ctx, pb, mem: true };
+        // SAFETY: `ctx` is open.
+        check("avformat_find_stream_info", unsafe {
+            avformat_find_stream_info(input.ctx, ptr::null_mut())
+        })?;
+        Ok(input)
+    }
+
+    /// Stream `index` when it is an attachment with data: its bytes, file name and MIME type
+    /// (empty when the file gives none), borrowed from the open file.
+    pub fn attachment(&self, index: usize) -> Option<(&[u8], String, String)> {
+        let (mut data, mut size, mut name, mut mime) = (ptr::null(), 0, ptr::null(), ptr::null());
+        // SAFETY: `ctx` is open; the shim checks the index and writes the four outputs only.
+        let r = unsafe {
+            tern_ff_attachment(
+                self.ctx,
+                index as c_int,
+                &mut data,
+                &mut size,
+                &mut name,
+                &mut mime,
+            )
+        };
+        if r != 0 || data.is_null() || size <= 0 {
+            return None;
+        }
+        // SAFETY: the stream's extradata is `size` bytes, owned by the context, alive while
+        // `self` is (the borrow ties the slice to it); nothing frees it before the context.
+        let bytes = unsafe { std::slice::from_raw_parts(data, size as usize) };
+        Some((bytes, tag_text(name), cstr_or(mime, "")))
     }
 
     pub fn format_name(&self) -> String {
@@ -1043,10 +1118,15 @@ impl Input {
 impl Drop for Input {
     fn drop(&mut self) {
         // SAFETY: opened by the shim; the context doesn't own `pb` (custom I/O), so it is
-        // closed first, then `pb` (and with it FFmpeg's dup of the descriptor). Each once.
+        // closed first, then `pb` (and with it FFmpeg's dup of the descriptor, or the copy of
+        // the memory), by the function that matches how it was made. Each once.
         unsafe {
             avformat_close_input(&mut self.ctx);
-            tern_ff_avio_close(&mut self.pb);
+            if self.mem {
+                tern_ff_avio_mem_close(&mut self.pb);
+            } else {
+                tern_ff_avio_close(&mut self.pb);
+            }
         }
         // the file's FFmpeg lines held back, counted, before the next file's
         flush_log();

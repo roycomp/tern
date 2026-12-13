@@ -106,6 +106,11 @@ impl<T> Queue<T> {
         r
     }
 
+    /// Whether [`Queue::close`] was called.
+    pub fn is_closed(&self) -> bool {
+        self.lock().closed
+    }
+
     /// Drops every item.
     pub fn clear(&self) {
         let dropped: VecDeque<T> = std::mem::take(&mut self.lock().items);

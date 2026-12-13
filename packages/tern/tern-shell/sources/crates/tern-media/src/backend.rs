@@ -18,7 +18,7 @@ use tern_core::mode::FrameRate;
 use tern_core::pcm::{self, PcmPlan};
 use tern_core::settings::Settings;
 use tern_core::status::Dynamic;
-use tern_core::subtitle::{SubImage, TextEvent};
+use tern_core::subtitle::{FontFile, SubImage, TextEvent, TextRenderer};
 use tern_display::PrimeFrame;
 
 use crate::soft::CatchUp;
@@ -150,6 +150,22 @@ pub trait Demuxer: Send {
     fn read(&mut self) -> Result<Option<(PacketMeta, Self::Packet)>, MediaError>;
     /// To the last key frame at or before `ts_us` (file time).
     fn seek(&mut self, ts_us: i64) -> Result<(), MediaError>;
+    /// The fonts the file carries (Matroska attachments that are fonts), at most
+    /// `tern_core::subtitle::MAX_FONTS` and `MAX_FONT_BYTES` in all.
+    fn fonts(&mut self) -> Vec<FontFile> {
+        Vec::new()
+    }
+}
+
+/// A text subtitle file beside the media, read whole and decoded: what the text renderer
+/// takes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExternalText {
+    /// The decoder's ASS header (an ASS file's own; FFmpeg's default for the others).
+    pub header: String,
+    pub events: Vec<TextEvent>,
+    /// The encoding the file was read in ("UTF-8", "Windows-1250").
+    pub charset: &'static str,
 }
 
 /// What a subtitle packet decodes to.
@@ -315,4 +331,18 @@ pub trait Backend: Send + Sync + 'static {
     ) -> Result<Self::Sink, MediaError>;
     /// The sink's ELD bytes, read now.
     fn eld(&self, settings: &Settings) -> Result<Vec<u8>, MediaError>;
+    /// The text renderer (one per player, lent to one file at a time); `None` when there is
+    /// none (text subtitles then show nothing, and pictures are preferred).
+    fn text_renderer(&self) -> Option<Box<dyn TextRenderer>> {
+        None
+    }
+    /// A text subtitle file (`.srt`, `.ass`, `.ssa`, `.vtt`) read through
+    /// `tern_core::readonly`, its text decoded (`tern_core::subfile::decode_text`, by
+    /// `language`) and its events decoded.
+    fn external_text(&self, path: &Path, _language: &str) -> Result<ExternalText, MediaError> {
+        Err(MediaError::new(format!(
+            "{}: no text subtitle reader",
+            path.display()
+        )))
+    }
 }

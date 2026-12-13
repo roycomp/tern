@@ -653,3 +653,517 @@ fn no_placement_the_plane_cant_shrink_to() {
     assert_eq!(sq(630), Some(r(0, 0, 20, 20)));
     assert_eq!(sq(640), None);
 }
+
+// --- nit 11: the cap and HLG keep a colour's hue ---
+
+/// HLG signal to scene light (the OETF's inverse), for the test.
+fn hlg_inverse(e: f64) -> f64 {
+    const A: f64 = 0.178_832_77;
+    const B: f64 = 0.284_668_92;
+    const C: f64 = 0.559_910_73;
+    if e <= 0.5 {
+        e * e / 3.0
+    } else {
+        (((e - C) / A).exp() + B) / 12.0
+    }
+}
+
+#[test]
+fn the_cap_and_hlg_keep_a_colours_hue() {
+    // a saturated orange from an SDR palette on HLG: the scene-light ratios of the result are
+    // those of the display light (one factor for the three channels), which a per-channel
+    // inverse OOTF would bend toward grey
+    let c = 0xffff_8020u32;
+    let out = rgb(ColourMap::new(PaletteSource::Sdr, Dynamic::Hlg).map(c));
+    let scene = out.map(|v| hlg_inverse(f64::from(v) / 255.0));
+    let lin = rgb(c).map(|v| srgb_eotf(f64::from(v) / 255.0));
+    let display = mat(&BT709_TO_BT2020, lin);
+    for (i, j) in [(0, 1), (0, 2)] {
+        let got = scene[i] / scene[j];
+        let want = display[i] / display[j];
+        assert!(
+            (got / want - 1.0).abs() < 0.08,
+            "channels {i}/{j}: {got} against {want}"
+        );
+    }
+    // greys are what they were per channel: white 191, 50 % 120
+    let m = ColourMap::new(PaletteSource::Sdr, Dynamic::Hlg);
+    assert_eq!(rgb(m.map(0xffff_ffff)), [191; 3]);
+    // a bright saturated PQ red (thousands of cd/m² in red, little in green) is capped as a
+    // whole: red at 203 cd/m², green and blue scaled with it (not left as they were)
+    let pq = ColourMap::new(PaletteSource::Pq, Dynamic::Hdr10);
+    let [r, g, b] = rgb(pq.map(0xffe0_8060)).map(|v| pq_eotf(f64::from(v) / 255.0) * 10_000.0);
+    assert!((r - 203.0).abs() < 12.0, "red {r}");
+    let input = rematrix_709_to_2020(rgb(0xffe0_8060).map(|v| f64::from(v) / 255.0))
+        .map(|v| pq_eotf(v) * 10_000.0);
+    assert!(
+        (g / r - input[1] / input[0]).abs() < 0.05 && (b / r - input[2] / input[0]).abs() < 0.05,
+        "ratios {} {} against {} {}",
+        g / r,
+        b / r,
+        input[1] / input[0],
+        input[2] / input[0]
+    );
+}
+
+// --- text ---
+
+fn ev(start: i64, end: Option<i64>, text: &str) -> TextEvent {
+    TextEvent {
+        start_us: start,
+        end_us: end,
+        ass: format!("0,0,Default,,0,0,0,,{text}"),
+    }
+}
+
+#[test]
+fn moving_events_are_told_from_still_ones() {
+    for (text, moves) in [
+        ("plain words", false),
+        (r"{\i1}italic{\i0} and {\b1}bold", false),
+        (r"{\an8}at the top", false),
+        (r"{\pos(10,20)}placed", false),
+        (r"{\move(0,0,100,100)}moving", true),
+        (r"{\fad(200,200)}fading", true),
+        (r"{\fade(255,0,255,0,100,200,300)}fading", true),
+        (r"{\t(\frz360)}turning", true),
+        (r"{\k20}ka{\k30}ra", true),
+        (r"{\kf50}sweep", true),
+        (r"{\ko10}outline", true),
+        (r"{\K40}fill", true),
+        (r"\k20 outside a block", false),
+        (r"{\blur3\fs20}still", false),
+        (r"{unclosed \move", true),
+    ] {
+        assert_eq!(ev(0, None, text).animated(), moves, "{text}");
+    }
+    let banner = TextEvent {
+        start_us: 0,
+        end_us: None,
+        ass: "0,0,Default,,0,0,0,Banner;10,0,0,text".into(),
+    };
+    assert!(banner.animated());
+    // an event too short to have fields, or empty, moves nothing
+    for s in ["", "0,0", ",,,,,,,,,"] {
+        let e = TextEvent {
+            start_us: 0,
+            end_us: None,
+            ass: s.into(),
+        };
+        assert!(!e.animated());
+    }
+}
+
+#[test]
+fn an_event_has_an_end_and_a_bounded_text() {
+    assert_eq!(ev(1000, Some(3000), "a").end(), 3000);
+    assert_eq!(ev(1000, None, "a").end(), 1000 + NO_END_US);
+    assert_eq!(ev(1000, Some(500), "a").end(), 1000 + NO_END_US);
+    // a huge event is cut at a character boundary
+    let big = ev(0, None, &"ж".repeat(MAX_EVENT_BYTES)).bounded();
+    assert!(big.ass.len() <= MAX_EVENT_BYTES && big.ass.len() > MAX_EVENT_BYTES - 4);
+    assert!(big.ass.ends_with('ж'));
+    assert_eq!(ev(0, None, "short").bounded().ass, ev(0, None, "short").ass);
+}
+
+#[test]
+fn only_fonts_are_taken_from_attachments() {
+    let ttf = [0u8, 1, 0, 0, 0, 0x10];
+    assert!(is_font("Title.ttf", "application/x-truetype-font", &ttf));
+    assert!(is_font("a.otf", "", b"OTTO...."));
+    assert!(is_font("x", "font/collection", b"ttcf...."));
+    assert!(is_font("X.TTF", "application/octet-stream", &ttf));
+    // a cover picture, a text file, a font name over other bytes, nothing at all
+    assert!(!is_font(
+        "cover.jpg",
+        "image/jpeg",
+        &[0xff, 0xd8, 0xff, 0xe0]
+    ));
+    assert!(!is_font("notes.txt", "text/plain", b"OTTO is a name"));
+    assert!(!is_font("fake.ttf", "font/ttf", b"\x89PNG"));
+    assert!(!is_font("empty.ttf", "font/ttf", &[]));
+}
+
+#[test]
+fn text_is_laid_out_for_the_picture_on_the_screen() {
+    // a 2.39:1 film on a 2160p screen: bars of 270 lines above and below
+    let l = TextLayout::new((3840, 1606), (1, 1), (3840, 2160));
+    assert_eq!(l.video.h, 1606);
+    // fit_rect keeps the picture on even lines
+    assert_eq!(l.margins(), (276, 278, 0, 0));
+    assert_eq!(l.storage, (3840, 1606));
+    // an anamorphic DVD (720x576, 16:9) on 1080p: the full height, 1440 wide
+    let dvd = TextLayout::new((720, 576), (64, 45), (1920, 1080));
+    assert_eq!((dvd.video.w, dvd.video.h), (1920, 1080));
+    let sd43 = TextLayout::new((720, 576), (16, 15), (1920, 1080));
+    assert_eq!(sd43.margins(), (0, 0, 240, 240));
+    assert!((sd43.aspect() - 4.0 / 3.0).abs() < 0.01);
+    assert_eq!(TextLayout::default().aspect(), 16.0 / 9.0);
+}
+
+#[test]
+fn unstyled_text_gets_terns_style() {
+    let h = plain_header(16.0 / 9.0);
+    assert!(h.contains("PlayResX: 1920\nPlayResY: 1080\n"), "{h}");
+    // 1/19 of the height, white, black outline, half-transparent shadow, bottom-centred with
+    // 10 % side margins and 5.5 % above the bottom
+    assert!(
+        h.contains(
+            "Style: Default,Liberation Sans,56,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,3.1,1.6,2,192,192,59,1\n"
+        ),
+        "{h}"
+    );
+    assert!(h.ends_with(
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    ));
+    assert!(plain_header(2.39).contains("PlayResX: 2581\n"));
+    // nonsense aspects fall back to 16:9
+    for a in [0.0, f64::NAN, f64::INFINITY, -1.0] {
+        assert!(plain_header(a).contains("PlayResX: 1920\n"));
+    }
+    assert!(styled_codec("ass") && styled_codec("ssa") && !styled_codec("subrip"));
+}
+
+fn mask(w: u32, h: u32, v: u8) -> Vec<u8> {
+    vec![v; (w * h) as usize]
+}
+
+#[test]
+fn libass_images_blend_into_one_premultiplied_picture() {
+    // a black outline 6x3 at (10,20) under a white letter 4x1 at (11,21); the screen's edge
+    // cuts a shadow that starts off it
+    let outline = mask(6, 3, 255);
+    let letter = mask(4, 1, 255);
+    let shadow = mask(4, 4, 128);
+    let images = [
+        AssImage {
+            x: -2,
+            y: 19,
+            w: 4,
+            h: 4,
+            stride: 4,
+            mask: &shadow,
+            colour: 0x0000_0080, // black, half transparent
+        },
+        AssImage {
+            x: 10,
+            y: 20,
+            w: 6,
+            h: 3,
+            stride: 6,
+            mask: &outline,
+            colour: 0x0000_0000,
+        },
+        AssImage {
+            x: 11,
+            y: 21,
+            w: 4,
+            h: 1,
+            stride: 4,
+            mask: &letter,
+            colour: 0xffff_ff00,
+        },
+    ];
+    let id = ColourMap::identity();
+    let p = blend_ass(&images, (1920, 1080), &id).expect("a picture");
+    assert_eq!(p.canvas, Canvas::Screen);
+    assert_eq!(
+        p.rect,
+        Rect {
+            x: 0,
+            y: 19,
+            w: 16,
+            h: 4
+        }
+    );
+    let at = |x: u32, y: u32| p.pixels[((y - 19) * 16 + x) as usize];
+    // the shadow: mask 128 at opacity 127/255 → alpha 64, black
+    assert_eq!(at(0, 19), 0x4000_0000);
+    assert_eq!(at(1, 22), 0x4000_0000);
+    assert_eq!(at(5, 19), 0);
+    // the outline is opaque black, the letter opaque white over it
+    assert_eq!(at(10, 20), 0xff00_0000);
+    assert_eq!(at(12, 21), 0xffff_ffff);
+    assert_eq!(at(15, 22), 0xff00_0000);
+    // on a PQ output the letter's white is the reference white, 148
+    let pq = ColourMap::new(PaletteSource::Sdr, Dynamic::Hdr10);
+    let p = blend_ass(&images, (1920, 1080), &pq).expect("a picture");
+    assert_eq!(p.pixels[((21 - 19) * 16 + 12) as usize], 0xff94_9494);
+    // a half-covered letter pixel over the outline: premultiplied white over black
+    let soft = [128u8; 4];
+    let half = [
+        images[1],
+        AssImage {
+            mask: &soft,
+            ..images[2]
+        },
+    ];
+    let p = blend_ass(&half, (1920, 1080), &id).expect("a picture");
+    assert_eq!(
+        p.rect,
+        Rect {
+            x: 10,
+            y: 20,
+            w: 6,
+            h: 3
+        }
+    );
+    assert_eq!(p.pixels[6 + 2], 0xff80_8080);
+}
+
+#[test]
+fn nothing_fully_transparent_or_off_the_screen_makes_a_picture() {
+    let m = mask(10, 10, 255);
+    let img = |x, y, colour| AssImage {
+        x,
+        y,
+        w: 10,
+        h: 10,
+        stride: 10,
+        mask: &m,
+        colour,
+    };
+    let id = ColourMap::identity();
+    assert!(blend_ass(&[], (1920, 1080), &id).is_none());
+    assert!(blend_ass(&[img(0, 0, 0xffff_ffff)], (1920, 1080), &id).is_none());
+    assert!(blend_ass(&[img(1920, 0, 0xffff_ff00)], (1920, 1080), &id).is_none());
+    assert!(blend_ass(&[img(-10, -10, 0xffff_ff00)], (1920, 1080), &id).is_none());
+    // a mask shorter than its size says (the last row unpadded, or bad data) is read as far
+    // as it goes
+    let short = [255u8; 15];
+    let cut = AssImage {
+        mask: &short,
+        ..img(0, 0, 0xffff_ff00)
+    };
+    let p = blend_ass(&[cut], (1920, 1080), &id).expect("a picture");
+    assert_eq!(p.pixels.iter().filter(|&&px| px != 0).count(), 15);
+}
+
+#[test]
+fn a_picture_larger_than_the_cap_is_not_made() {
+    let big = mask(4096, 2304, 255);
+    let img = AssImage {
+        x: 0,
+        y: 0,
+        w: 4096,
+        h: 2304,
+        stride: 4096,
+        mask: &big,
+        colour: 0xffff_ff00,
+    };
+    let id = ColourMap::identity();
+    // clipped to a 2160p screen it fits; on a larger (DCI 4K) screen it doesn't
+    assert_eq!(
+        blend_ass(&[img], (3840, 2160), &id).map(|p| (p.rect.w, p.rect.h)),
+        Some((3840, 2160))
+    );
+    assert!(blend_ass(&[img], (4096, 2160), &id).is_none());
+    assert_eq!(
+        ass_bounds(&[img], (4096, 2160)),
+        Some(Rect {
+            x: 0,
+            y: 0,
+            w: 4096,
+            h: 2160
+        })
+    );
+}
+
+/// Runs a schedule (rendering takes no time) and gives the render times up to `until`.
+fn renders(s: &mut TextSchedule, until: i64) -> Vec<i64> {
+    let mut out = Vec::new();
+    // the picture is where the next render is due, so nothing is behind or far ahead
+    while let Some(next) = s.next() {
+        let Some(t) = s.due(Some(next), i64::MAX, 0) else {
+            break;
+        };
+        if t > until {
+            break;
+        }
+        out.push(t);
+        s.rendered(t);
+    }
+    out
+}
+
+#[test]
+fn still_text_renders_at_each_start_and_end() {
+    let mut s = TextSchedule::new(41_708);
+    s.reset(0, false);
+    assert_eq!(s.due(None, i64::MAX, 0), Some(0));
+    for e in [
+        ev(1_000_000, Some(3_000_000), "one"),
+        ev(2_000_000, Some(4_000_000), "two, overlapping"),
+        ev(6_000_000, None, "no end"),
+    ] {
+        assert!(s.add(&e));
+    }
+    assert_eq!(
+        renders(&mut s, i64::MAX),
+        [
+            0, 1_000_000, 2_000_000, 3_000_000, 4_000_000, 6_000_000, 11_000_000
+        ]
+    );
+}
+
+#[test]
+fn moving_text_renders_every_frame_while_it_shows() {
+    let mut s = TextSchedule::new(40_000);
+    s.reset(0, false);
+    s.add(&ev(100_000, Some(260_000), r"{\k10}ka{\k10}ra"));
+    s.add(&ev(500_000, Some(600_000), "still"));
+    let got = renders(&mut s, 1_000_000);
+    assert_eq!(
+        got,
+        [
+            0, 100_000, 140_000, 180_000, 220_000, 260_000, 500_000, 600_000
+        ]
+    );
+}
+
+#[test]
+fn a_renderer_behind_the_picture_skips_to_it() {
+    let mut s = TextSchedule::new(40_000);
+    s.reset(0, false);
+    s.add(&ev(0, Some(10_000_000), r"{\move(0,0,100,100)}moving"));
+    assert_eq!(s.due(Some(0), i64::MAX, 0), Some(0));
+    s.rendered(0);
+    // the render took 300 ms: the picture is at 300 ms, and renders take that long, so the
+    // next lands ahead of the picture rather than at 40 ms
+    assert_eq!(s.due(Some(300_000), i64::MAX, 60_000), Some(360_000));
+    assert_eq!(s.skipped, 1);
+    s.rendered(360_000);
+    assert_eq!(s.next(), Some(400_000));
+    // not behind: no skip
+    assert_eq!(s.due(Some(380_000), i64::MAX, 60_000), Some(400_000));
+    assert_eq!(s.skipped, 1);
+    // a new track (reset to the earliest time) or a seek the picture is past already: the
+    // first render goes to the picture, and that is a start, not a skip
+    s.reset(i64::MIN, false);
+    s.add(&ev(0, Some(10_000_000), "still"));
+    assert_eq!(s.due(Some(2_000_000), i64::MAX, 60_000), Some(2_060_000));
+    s.reset(1_000_000, true);
+    assert_eq!(s.due(Some(1_500_000), i64::MAX, 60_000), Some(1_560_000));
+    assert_eq!(s.skipped, 1);
+}
+
+#[test]
+fn nothing_renders_past_what_the_demuxer_read_or_far_ahead() {
+    let mut s = TextSchedule::new(40_000);
+    s.reset(5_000_000, false);
+    // the demuxer hasn't read up to the seek's target yet
+    assert_eq!(s.due(None, 4_000_000, 0), None);
+    assert_eq!(s.due(None, 5_000_001, 0), Some(5_000_000));
+    s.rendered(5_000_000);
+    s.add(&ev(9_000_000, Some(9_500_000), "later"));
+    // read, but more than a second ahead of the picture
+    assert_eq!(s.due(Some(5_000_000), i64::MAX, 0), None);
+    assert_eq!(s.due(Some(8_000_000), i64::MAX, 0), Some(9_000_000));
+}
+
+#[test]
+fn an_event_read_late_renders_again_from_its_start() {
+    let mut s = TextSchedule::new(40_000);
+    s.reset(0, false);
+    s.add(&ev(1_000_000, Some(2_000_000), "first"));
+    for t in [0, 1_000_000] {
+        assert_eq!(s.due(Some(t), i64::MAX, 0), Some(t));
+        s.rendered(t);
+    }
+    assert_eq!(s.next(), Some(2_000_000));
+    // an event starting at 1.5 s arrives after the render at 1 s: render at 1.5 s
+    s.add(&ev(1_500_000, Some(1_800_000), "overlap"));
+    assert_eq!(s.next(), Some(1_500_000));
+    assert!(!s.rewinds(1_500_000));
+    // one starting at 0.5 s arrives: from 0.5 s again, and the cues after it are stale
+    s.add(&ev(500_000, Some(800_000), "late"));
+    assert_eq!(s.next(), Some(500_000));
+    assert!(s.rewinds(500_000));
+    // events over before the generation's start change nothing
+    let mut s = TextSchedule::new(40_000);
+    s.reset(10_000_000, false);
+    s.rendered(10_000_000);
+    s.add(&ev(1_000_000, Some(2_000_000), "before the seek"));
+    assert_eq!(s.next(), None);
+    // one still showing at the seek's target renders from the target
+    s.add(&ev(9_000_000, Some(12_000_000), "across the target"));
+    assert_eq!(s.next(), Some(10_000_000));
+}
+
+#[test]
+fn a_seek_keeps_a_whole_files_events_and_forgets_a_streams() {
+    let mut s = TextSchedule::new(40_000);
+    s.reset(0, true);
+    for i in 0..10 {
+        s.add(&ev(i * 1_000_000, Some(i * 1_000_000 + 500_000), "x"));
+    }
+    s.reset(4_200_000, true);
+    assert_eq!(s.len(), 10);
+    assert_eq!(s.due(None, i64::MAX, 0), Some(4_200_000));
+    s.rendered(4_200_000);
+    assert_eq!(s.next(), Some(4_500_000));
+    s.forget(4_000_000);
+    assert_eq!(s.len(), 6);
+    s.reset(0, false);
+    assert!(s.is_empty());
+}
+
+#[test]
+fn thousands_of_events_are_bounded() {
+    let mut s = TextSchedule::new(40_000);
+    s.reset(0, true);
+    let mut taken = 0;
+    for i in 0..(MAX_TEXT_EVENTS as i64 + 500) {
+        if s.add(&ev(i * 10_000, Some(i * 10_000 + 5_000), "x")) {
+            taken += 1;
+        }
+    }
+    assert_eq!(taken, MAX_TEXT_EVENTS);
+    assert_eq!(s.len(), MAX_TEXT_EVENTS);
+    // still answers quickly at the far end
+    s.reset(150_000_000, true);
+    assert_eq!(s.due(None, i64::MAX, 0), Some(150_000_000));
+    s.rendered(150_000_000);
+    assert_eq!(s.next(), Some(150_005_000));
+}
+
+#[test]
+fn the_cue_list_can_drop_its_tail() {
+    let mut l: CueList<u32> = CueList::new(16);
+    for t in [0, 10, 20, 30] {
+        l.push(t, None, Some(t as u32));
+    }
+    assert_eq!(l.last_start(), Some(30));
+    l.truncate_from(20);
+    assert_eq!(l.len(), 2);
+    assert_eq!(l.last_start(), Some(10));
+    assert_eq!(l.at(25).map(|(_, v)| *v), Some(10));
+}
+
+#[test]
+fn a_picture_read_late_ends_where_a_later_one_starts() {
+    let mut l: CueList<u32> = CueList::new(16);
+    l.push_sized(20, Some(40), Some(2), 0, true);
+    // read after it, but earlier: shown until 20, not again after the later one ends
+    l.push_sized(10, Some(60), Some(1), 0, true);
+    assert_eq!(l.at(15).map(|(_, v)| *v), Some(1));
+    assert_eq!(l.at(30).map(|(_, v)| *v), Some(2));
+    assert_eq!(l.at(50), None);
+    // text (not replacing) keeps its own end
+    let mut t: CueList<u32> = CueList::new(16);
+    t.push(20, Some(40), Some(2));
+    t.push(10, Some(60), Some(1));
+    assert_eq!(t.at(50).map(|(_, v)| *v), Some(1));
+}
+
+#[test]
+fn pruned_items_can_be_handed_on() {
+    let mut l: CueList<u32> = CueList::new(16);
+    for t in [0, 10, 20, 30] {
+        l.push(t, Some(t + 5), Some(t as u32));
+    }
+    let mut gone = Vec::new();
+    l.prune_with(22, |v| gone.push(v));
+    assert_eq!(gone, [0, 10]);
+    assert_eq!(l.len(), 2);
+}

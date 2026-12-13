@@ -1352,9 +1352,10 @@ impl Display {
         let mut result = g.commit(&req, flags, "frame", tag);
         // again without the subtitle picture when the kernel refused it: a subtitle never
         // costs the video a frame
-        if g.drop_refused_subtitle(&result) {
+        if let Some(refused) = g.drop_refused_subtitle(&result) {
             let req = g.frame_request(fb, frame.desc());
             result = g.commit(&req, flags, "frame", tag);
+            g.blame_subtitle(&refused, &result);
         }
         match result {
             Ok(()) => {
@@ -1398,9 +1399,10 @@ impl Display {
         let tag = g.new_tag();
         let flags = ATOMIC_NONBLOCK | PAGE_FLIP_EVENT;
         let mut result = g.commit(&req, flags, "refresh", tag);
-        if g.drop_refused_subtitle(&result) {
+        if let Some(refused) = g.drop_refused_subtitle(&result) {
             let req = g.refresh_request(recommit);
             result = g.commit(&req, flags, "refresh", tag);
+            g.blame_subtitle(&refused, &result);
         }
         match result {
             Ok(()) => {}
@@ -1572,10 +1574,11 @@ impl Display {
             return Ok(());
         }
         let mut result = g.commit(&req, 0, "subtitles", 0);
-        if g.drop_refused_subtitle(&result) {
+        if let Some(refused) = g.drop_refused_subtitle(&result) {
             req.clear();
             g.sub_props_if_changed(&mut req);
             result = g.commit(&req, 0, "subtitles", 0);
+            g.blame_subtitle(&refused, &result);
         }
         result?;
         g.sub_committed();
@@ -2146,18 +2149,26 @@ impl Inner {
 
     /// `result` is the kernel refusing (not `EBUSY`) a commit that carried a subtitle
     /// picture: the picture is left out (the plane off) for the commit to be made again
-    /// without it, and the next cue is tried as usual. Said once a file. Whether to retry.
-    fn drop_refused_subtitle(&mut self, result: &Result<(), DisplayError>) -> bool {
+    /// without it, and the next cue is tried as usual. The refusal, when to retry (then
+    /// [`Inner::blame_subtitle`] with the retry's result).
+    fn drop_refused_subtitle(&mut self, result: &Result<(), DisplayError>) -> Option<io::Error> {
         let Err(DisplayError::Rejected(_, e)) = result else {
-            return false;
+            return None;
         };
         if e.raw_os_error() == Some(libc::EBUSY) || !matches!(self.sub_change, Some(Some(_))) {
-            return false;
+            return None;
         }
         self.sub_change = Some(None);
         self.plane_color = None;
-        self.say_sub_refused(e);
-        true
+        Some(copy_error(e))
+    }
+
+    /// Says the picture was refused (once a file) when the commit went through without it:
+    /// otherwise the kernel refused something else, and that error is reported as it is.
+    fn blame_subtitle(&mut self, refused: &io::Error, retry: &Result<(), DisplayError>) {
+        if retry.is_ok() {
+            self.say_sub_refused(refused);
+        }
     }
 
     fn say_sub_refused(&mut self, e: &io::Error) {
@@ -2421,13 +2432,17 @@ impl Inner {
         if let Err(e) = &test
             && sub_next.is_some()
         {
-            self.say_sub_refused(e);
+            let refused = copy_error(e);
             sub_next = None;
             r.truncate(without_sub);
             self.sub_props(&mut r, None);
             test = self
                 .dev
                 .commit(&r, ATOMIC_TEST_ONLY | ATOMIC_ALLOW_MODESET, 0);
+            // the picture was to blame only when the mode goes through without it
+            if test.is_ok() {
+                self.say_sub_refused(&refused);
+            }
         }
         let tag = self.new_tag();
         let result = match test {
@@ -2527,4 +2542,12 @@ impl Drop for Display {
             g.driver
         );
     }
+}
+
+/// The same error again (`io::Error` isn't `Clone`): the OS code when there is one.
+fn copy_error(e: &io::Error) -> io::Error {
+    e.raw_os_error().map_or_else(
+        || io::Error::new(e.kind(), e.to_string()),
+        io::Error::from_raw_os_error,
+    )
 }
