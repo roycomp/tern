@@ -704,3 +704,25 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Commits:** "tern-shell: decode the other video codecs on the CPU", "docs: playback
   gaps, step B".
 
+## 2026-12-12 — Image `b49bf8f` on the Pi: software video
+
+- **Image `b49bf8f`:** built from `069da4fdb4` (`make image`, exit 0). The offline check
+  passed all 14 items, the eight earlier expectations and the six for this build:
+  `tern-shell` links `libavfilter.so.12` and `libswscale.so.10`, both already in the
+  image, and all 22 libraries it needs resolve; FFmpeg has the video decoders (AV1
+  through libdav1d) and the `bwdif`, `buffer` and `buffersink` filters; the kernel has
+  the system and CMA DMA heaps. The file list is the same as `0125385`'s; only the
+  program (66 kB more), its sample config and the version files differ.
+- **Installed** with `tools/tern/pi.sh update` after a read-only look by Claude found the
+  box idle (both PCMs closed, no line from `tern-shell` since its boot; not in a log).
+- **On the Pi after the update (`pi-inspector`, read-only):** system `running`, no failed
+  units, `tern-shell` up with no restarts and nothing at warning level; its start-up
+  lines list the software decoders and `bwdif`. What the path will meet: the system heap
+  and two CMA heaps, readable by root, which `tern-shell` runs as; 512 MB of CMA, 500 MB
+  free, about 3.9 GB of memory available; 16 overlay planes, each taking 8-bit and
+  10-bit planar YUV and NV12; 30 °C, not throttled. The TV was in standby.
+- **Not tested yet:** any software-decoded file; it needs playback.
+- **Logs:** `docs/logs/2026-12-12-image-b49bf8f.md`,
+  `docs/logs/2026-12-12-gaps-b-software-video.md` ("On the Pi after the update to
+  b49bf8f"), `docs/logs/2026-12-12-make-image-b49bf8f.log`.
+- **Commits:** "docs: image b49bf8f on the Pi".
