@@ -18,7 +18,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -59,6 +59,8 @@ const VIDEO_PACKETS: usize = 96;
 /// 3.4 s of TrueHD, 2 min of AC3 (small in tests, so a queue nobody empties fills fast).
 const AUDIO_PACKETS: usize = if cfg!(test) { 512 } else { 4096 };
 const STEP: Duration = Duration::from_millis(50);
+/// `go_live`'s reason at a play after a pause.
+const RESUMED: &str = "resumed";
 /// The commands other than seeks the control thread takes off the channel early (folding
 /// seeks, or while a seek waits for its first frame): as many as the channel holds, so a
 /// flood still meets `Busy` ([`take_waiting`]).
@@ -176,6 +178,8 @@ struct Shared<P> {
     audio_stop: AtomicBool,
     /// [`PlayerControl::release_audio`]: no keep-alive until the next play.
     audio_release: AtomicBool,
+    /// When the last play command came (the display's clock, µs): the journal's resume time.
+    played_at_us: AtomicI64,
     /// The file's output is set: subtitle colours can be mapped for it.
     output_set: AtomicBool,
     /// Subtitle packets wait for the output.
@@ -653,6 +657,7 @@ impl<B: Backend> Session<B> {
             audio_req: Mutex::new(None),
             audio_stop: AtomicBool::new(false),
             audio_release: AtomicBool::new(false),
+            played_at_us: AtomicI64::new(0),
             output_set: AtomicBool::new(false),
             subs_waiting: AtomicBool::new(false),
             grid: Mutex::new(None),
@@ -1312,6 +1317,9 @@ impl<B: Backend> Session<B> {
                 };
             }
         });
+        if !on {
+            self.sh.played_at_us.store(now, Ordering::Release);
+        }
         log!("{}", if on { "pause" } else { "play" });
         set_state(
             ctx,
@@ -3430,6 +3438,7 @@ impl<S: AudioSink> Audio<'_, S> {
     /// and the clock is published from what the PCM then holds: the idle ahead plays before
     /// the first real frame, so idle fill is never media time.
     fn go_live(&mut self, tl: &Timeline, why: &str) {
+        let mut was_running = false;
         let r = (|| -> Result<(u64, u64, i64), SinkError> {
             let (_, real) = self.sink.rewind(true, self.rewind_keep())?;
             self.a.written = self.a.written.saturating_sub(real);
@@ -3437,6 +3446,7 @@ impl<S: AudioSink> Audio<'_, S> {
             if st.xrun {
                 return Err(SinkError::Underrun);
             }
+            was_running = st.running;
             let at = if st.tstamp_us > 0 {
                 st.tstamp_us
             } else {
@@ -3528,6 +3538,22 @@ impl<S: AudioSink> Audio<'_, S> {
             "keep-alive ends: {why}; the stream's audio follows {} of idle fill",
             ms(self.frames_us(idle))
         );
+        if why == RESUMED {
+            // what the Pi did between the key and the sound: past this the sound system's
+            // own lock on the stream is what's left
+            let played = self.sh.played_at_us.load(Ordering::Acquire);
+            let lag = if played > 0 { at - played } else { 0 };
+            log!(
+                "resume timing: the play command {} ago; the stream's first frame on the wire {} after it; the PCM {} through the pause",
+                ms(lag),
+                ms(lag + self.frames_us(idle)),
+                if was_running {
+                    "ran on idle fill"
+                } else {
+                    "had stopped"
+                }
+            );
+        }
         self.live = false;
         self.paused_since = None;
         self.a.since_prepare = self.a.since_prepare.max(1);
@@ -4311,10 +4337,11 @@ impl<S: AudioSink> Audio<'_, S> {
                 if let Err(e) = self.feed_idle(tl) {
                     self.live_error(tl, e);
                 }
+                // a short look: a play goes live within 4 ms, not at the next period
                 self.sh
-                    .sleep((self.period / 2).min(Duration::from_millis(20)));
+                    .sleep((self.period / 2).min(Duration::from_millis(4)));
             } else {
-                self.go_live(tl, "resumed");
+                self.go_live(tl, RESUMED);
                 log!("audio resumed");
             }
             return;
@@ -5021,6 +5048,7 @@ mod tests {
             audio_req: Mutex::new(None),
             audio_stop: AtomicBool::new(false),
             audio_release: AtomicBool::new(false),
+            played_at_us: AtomicI64::new(0),
             output_set: AtomicBool::new(false),
             subs_waiting: AtomicBool::new(false),
             grid: Mutex::new(None),

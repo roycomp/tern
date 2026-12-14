@@ -1184,9 +1184,15 @@ before any idle fill:
   and the clock is published from what the PCM then holds: the idle ahead plays before the
   first real frame, so idle fill is never media time and the sound is in step from its first
   frame (the error is the PCM's delay report, as in any playback). From the play key to the
-  stream's sound at the output: the thread's look (up to 20 ms) and the idle ahead (10 ms to
-  10 ms + a refresh), so 10 to 72 ms at 23.976, about 41 ms on average (it was 195 to 280 ms
-  with the PCM dropped). The position reported steps back by the idle ahead for that time.
+  stream's sound at the output: the thread's look (up to 4 ms while paused) and the idle
+  ahead (10 ms to 10 ms + a refresh), so 10 to 72 ms at 23.976, about 41 ms on average (it
+  was 195 to 280 ms with the PCM dropped). The position reported steps back by the idle
+  ahead for that time. The journal gives it per resume: "resume timing: the play command
+  X ago; the stream's first
+  frame on the wire Y after it; the PCM ran on idle fill through the pause". On the Pi
+  (2026-12-14, TrueHD on zeros) Y was about 32 to 71 ms while the user still heard the sound
+  late: what is left is the sound system locking onto the MAT stream again after the zeros
+  (open; `TERN_AUDIO_IDLE_TRUEHD=pause` is the A/B to try).
 - a seek (playing or paused): the old position's audio goes (taken back and dropped), the
   packer starts afresh (TrueHD: a new MAT frame), idle fill runs while the seek primes and the
   new position's audio gathers (a buffer's worth), then it goes on as at a resume.
