@@ -1,7 +1,15 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+Copyright (C) 2010-2011 Roman Weber (roman@openelec.tv)
+Copyright (C) 2012 Yann Cézard (eesprit@free.fr)
+Copyright (C) 2009-2014 Stephan Raue (stephan@openelec.tv)
+Copyright (C) 2016-present Team LibreELEC (https://libreelec.tv)
+Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+A change to LibreELEC's packages/sysutils/busybox/scripts/init, under that file's licence.
+
 Tern: refuse an update file made for another distribution
 
 Why: an installed Tern must not take a LibreELEC update by mistake, and the other way round
-(docs/decisions/0002-tern-identity.md, docs/workflows/build.md "Update an installed Tern").
+(docs/workflows/build.md, "Update an installed Tern").
 The initramfs compares the ID in the running system's and the update's /etc/os-release and
 cancels on a difference; /storage/.update/.nocompat still skips every check.
 
@@ -9,7 +17,7 @@ Why a patch: the check runs in the initramfs, whose /init is this script (busybo
 copies it there); no option, hook or other package can change what /init does.
 
 diff --git a/packages/sysutils/busybox/scripts/init b/packages/sysutils/busybox/scripts/init
-index e460a66b5f..7665576dd0 100755
+index e460a66b5f..3172d5e5a0 100755
 --- a/packages/sysutils/busybox/scripts/init
 +++ b/packages/sysutils/busybox/scripts/init
 @@ -202,6 +202,14 @@ get_project_arch() {
@@ -34,7 +42,7 @@ index e460a66b5f..7665576dd0 100755
 +  local old_distro new_distro
 +
 +  # Tern: refuse an update built for a different distribution, such as a LibreELEC
-+  # update file on a Tern system (docs/decisions/0002-tern-identity.md)
++  # update file on a Tern system (docs/workflows/build.md, "Update an installed Tern")
 +  old_distro="$(get_os_release_value "/sysroot" ID)"
 +  new_distro="$(get_os_release_value "/update" ID)"
 +  if [ -n "${old_distro}" -a -n "${new_distro}" -a "${old_distro}" != "${new_distro}" ]; then

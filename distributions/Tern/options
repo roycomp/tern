@@ -1,8 +1,15 @@
-# Tern distro options (docs/decisions/0002-tern-identity.md).
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) Team LibreELEC (https://libreelec.tv)
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+# Adapted from LibreELEC's distributions/LibreELEC/options (its DISTRO INFORMATION part).
+# That file has no licence header of its own; LibreELEC as a whole is under the GPL v2.
 #
-# Start from LibreELEC's options so that new or changed upstream options arrive with each
-# move of the pin (libreelec.pin), then override only what makes Tern different. Options that
-# must override the RPi project's are in late-options.
+# Tern distro options: its name, hostname, SSH banner, labels and packages
+# (docs/workflows/build.md).
+#
+# Start from LibreELEC's options so that its new or changed options arrive with each move of
+# the pin (libreelec.pin), then override only what makes Tern different. Options that must
+# override the RPi project's are in late-options.
 . "${DISTRO_DIR}/LibreELEC/options"
 
 ### DISTRO INFORMATION ###

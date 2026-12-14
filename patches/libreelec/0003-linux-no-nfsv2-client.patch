@@ -1,3 +1,9 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+Copyright (C) 2009-2016 Stephan Raue (stephan@openelec.tv)
+Copyright (C) 2017-present Team LibreELEC (https://libreelec.tv)
+Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+A change to LibreELEC's packages/linux/package.mk, under that file's licence.
+
 Tern: build the kernel without the NFSv2 client, and stop the build if it has one
 
 Why: Tern mounts NFS shares with NFSv3 or later only (docs/workflows/build.md, "Test

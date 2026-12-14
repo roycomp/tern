@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2009-2016 Stephan Raue (stephan@openelec.tv)
+# Copyright (C) 2017-present Team LibreELEC (https://libreelec.tv)
 # Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+# Adapted from LibreELEC's packages/mediacenter/LibreELEC-settings/package.mk (its install steps).
 
 PKG_NAME="tern-system"
 PKG_VERSION="1.0"
-# LibreELEC's backup-restore is GPL-2.0-only, its factory-reset GPL-2.0-or-later
+# GPL-2.0-only: what the package installs is mostly LibreELEC's, and its backup-restore is
+# GPL-2.0-only (its factory-reset GPL-2.0-or-later)
 PKG_LICENSE="GPL-2.0-only"
 PKG_SITE="https://github.com/roycomp/tern"
 PKG_URL=""

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 """Generate Tern's splash screens.
 
 Writes the boot splash (one PNG per screen height, picked by the initramfs). By default
