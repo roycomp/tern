@@ -28,6 +28,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-gpu-spike"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "tern-host"
 version = "0.1.0"
 dependencies = [

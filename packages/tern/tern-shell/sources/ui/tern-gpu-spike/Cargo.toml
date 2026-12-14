@@ -1,0 +1,20 @@
+[package]
+name = "tern-gpu-spike"
+description = "A measuring program for the GPU UI (ADR-0012, point 6): EGL, GLES 3 and the display path on the Pi 5, results to the journal. A tool, not a front end."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Mesa (libEGL, libGLESv2, libgbm) is opened at run time (src/sys/dl.rs), not linked: the
+# program starts and says what is missing on an image without it, and builds and lints on a
+# machine without it. The DRM ioctls are its own (src/sys/drm.rs); no libdrm.
+[dependencies]
+libc.workspace = true
+
+# Every crate under ui/ is held to the front ends' rule (core/tern-core/tests/layering.rs):
+# no catch-all arm over an enum, forbidden so no `allow` can undo it. The spike depends on no
+# Tern crate at all, so the lint holds std's enums here.
+[lints.clippy]
+wildcard_enum_match_arm = "forbid"
+undocumented_unsafe_blocks = "deny"

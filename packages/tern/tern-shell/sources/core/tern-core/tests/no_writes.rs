@@ -102,6 +102,20 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         1,
         "the DRM device node",
     ),
+    // the GPU spike (an image built with TERN_UI=spike only): a measuring program that
+    // takes the display itself before tern-shell starts; it opens the DRM nodes and no file
+    (
+        "ui/tern-gpu-spike/src/sys/drm.rs",
+        "OpenOptions",
+        1,
+        "tern-gpu-spike: the DRM card and render nodes, read-write as KMS needs",
+    ),
+    (
+        "ui/tern-gpu-spike/src/sys/drm.rs",
+        ".write(true)",
+        1,
+        "tern-gpu-spike: the DRM device node",
+    ),
     (
         "core/tern-display/src/sys.rs",
         "O_RDWR",
