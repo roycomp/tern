@@ -25,7 +25,10 @@
 //! The transport ([`ui`]): the core runs the front end the binary names on a thread of its
 //! own and talks to it through two bounded queues, its events one way ([`ui::Next`]) and the
 //! UI's requests the other, in these shapes unchanged; the front end draws on the one handle
-//! that isn't data, its plane ([`plane::Plane`]).
+//! that isn't data, its plane ([`plane::Plane`]). The plane's own types that carry a buffer
+//! or a descriptor (a CPU [`plane::Frame`]; on the GPU path a lent [`plane::gpu::BufferSet`]
+//! and a [`plane::gpu::Submit`] with its fence) are the one exception to the rule above: they
+//! pass between the UI and its plane, never through the link.
 //!
 //! The fakes (`fake::FakeCore`, which stands in for the core in a UI's tests, and its parts,
 //! `FakeSessions`, `FakeSettings`, `FakeTv`) are behind the feature `fake`, which a crate
@@ -166,6 +169,15 @@ mod tests {
         plain::<plane::PlaneEvent>();
         plain::<plane::PlaneError>();
         plain::<plane::Presented>();
+        plain::<plane::gpu::SetId>();
+        plain::<plane::gpu::BufferId>();
+        plain::<plane::gpu::BufferInfo>();
+        plain::<plane::gpu::Target>();
+        plain::<plane::gpu::SubmitError>();
+        plain::<plane::gpu::Flip>();
+        plain::<plane::gpu::Output>();
+        plain::<plane::gpu::GpuEvent>();
+        plain::<plane::gpu::GpuCounters>();
         let session = playback::SessionId(1);
         let r: Request = PlaybackRequest::Play { session }.into();
         assert_eq!(r, Request::Playback(PlaybackRequest::Play { session }));

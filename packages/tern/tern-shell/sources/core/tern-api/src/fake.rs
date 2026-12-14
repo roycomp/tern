@@ -23,6 +23,11 @@
 //! ([`FakeSettings`]): the box's settings, nothing detected until a test connects a TV
 //! ([`FakeCore::connect`]).
 //!
+//! The UI's plane on the GPU path has a fake display of its own ([`FakeDisplay`], whose
+//! [`FakePlane`] a GPU front end is given): the plane's buffers lent with real descriptors,
+//! flips on a clock the test moves, fences the test signals, a mode change that revokes the
+//! buffers (`crate::plane::fake`).
+//!
 //! Behind the feature `fake` (since ADR-0011's step 10): a UI enables it for its tests and
 //! examples only, as a dev-dependency, so none of it is compiled into the program.
 
@@ -35,6 +40,7 @@ use crate::browse::{
     Root, RootKind,
 };
 use crate::display::UiModeOutcome;
+pub use crate::plane::fake::{FakeDisplay, FakePlane};
 pub use crate::playback::fake::FakeSessions;
 pub use crate::playback::fake::{DEFAULT_DURATION, OPEN_TIME};
 use crate::playback::status::{Counters, Monotonic, Progress};

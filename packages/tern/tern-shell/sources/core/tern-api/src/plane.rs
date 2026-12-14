@@ -9,12 +9,13 @@
 //! mode's own commit, so a UI never draws for a mode and never waits for a modeset: it draws
 //! into a buffer the plane lends it and hands it back to go out with the next commit.
 //!
-//! Now (ADR-0011's step 8) the plane lends CPU frames ([`Plane::present`]): buffers of the
+//! The plane lends CPU frames ([`Plane::present`], ADR-0011's step 8): buffers of the
 //! plane's size in ordinary mappable memory, lent for the drawing only, so a UI never draws
 //! into one the display is scanning out. The buffers are the plane's size ([`PlaneInfo`]),
-//! which the plane scales to the mode on screen (a 1920×1080 UI fills a 2160p screen). The
-//! GPU path (buffers a UI renders with the GPU, handed over with a fence, a tap on the video
-//! frame) is a later step's, added beside this one.
+//! which the plane scales to the mode on screen (a 1920×1080 UI fills a 2160p screen). Beside
+//! it, the GPU path ([`gpu`], ADR-0012): the buffers lent as dma-bufs to render into with the
+//! GPU, handed back with a fence, and the display's flips told; a plane that offers it says so
+//! ([`Plane::gpu`]). The tap on the video frame is a later step's.
 //!
 //! Pacing is the plane's, not the link's: what came of a frame ([`Presented`]) is the
 //! answer to its own call, on the UI's thread, and grows there (when it flipped onto the
@@ -25,6 +26,12 @@
 //! is held through a modeset, a few hundred milliseconds; a frame given while no video plays
 //! goes out in a commit of its own, up to a refresh): the UI's thread may wait, the core's
 //! loop never does.
+
+pub mod gpu;
+
+/// The GPU plane's fake, for a UI's tests: behind the `fake` feature (`crate::fake`).
+#[cfg(any(test, feature = "fake"))]
+pub mod fake;
 
 /// The curve a UI draws its colours through, for the output as it is now: on a PQ or HLG
 /// output an sRGB UI would glare (the text UI puts its white at the 203 cd/m² of ITU-R
@@ -180,6 +187,12 @@ pub trait Plane: Send {
     /// Takes the plane off (the video shows alone), with the next commit as for
     /// [`Plane::present`].
     fn hide(&mut self) -> Result<(), PlaneError>;
+
+    /// The GPU path of the same plane ([`gpu`]), for a front end that renders with the GPU;
+    /// none where the core offers only CPU frames (the default).
+    fn gpu(&mut self) -> Option<&mut dyn gpu::GpuPlane> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -207,6 +220,29 @@ mod tests {
         );
         f.pixels()[0] = 0xff;
         assert_eq!(bytes[0], 0xff);
+    }
+
+    /// A plane that doesn't say otherwise offers no GPU path (the core's today, a text UI's
+    /// own in its tests): the text UI's path is unchanged by it.
+    #[test]
+    fn a_plane_offers_no_gpu_path_unless_it_says_so() {
+        struct CpuOnly;
+        impl Plane for CpuOnly {
+            fn info(&self) -> Option<PlaneInfo> {
+                None
+            }
+            fn present(
+                &mut self,
+                _draw: &mut dyn FnMut(&mut Frame<'_>) -> bool,
+            ) -> Result<Presented, PlaneError> {
+                Err(PlaneError::NotReady)
+            }
+            fn hide(&mut self) -> Result<(), PlaneError> {
+                Ok(())
+            }
+        }
+        let mut plane: Box<dyn Plane> = Box::new(CpuOnly);
+        assert!(plane.gpu().is_none());
     }
 
     #[test]
