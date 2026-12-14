@@ -121,3 +121,22 @@ brief on.
 - **A repository of its own** (2026-12-14): Tern's files moved from the working repository
   they grew in into this one, MIT with seven files under the GPL, version 2
   ([README](../README.md#licence); journal, "A repository of its own").
+
+## How much checking a change gets
+
+The user, 2026-12-14: a round should take 10 to 15 minutes, with only the necessary checks.
+
+- **Every commit** (seconds, in the main session): `fmt`, `clippy`, and a search of the diff
+  for private details and secrets, which matters because the repository is public.
+- **Tests:** the changed crate's tests while working; the whole suite once per round, before
+  the commit. No looped runs and no artificial load unless a timing fault is being chased.
+- **`tern-reviewer`:** only for a change where a mistake is costly and easy to miss:
+  `unsafe` or binding code, the audio and video timing paths, anything that could write
+  outside the box, a change to `tern-api`, a patch to LibreELEC, or a change of licence or
+  history. One pass, and its fixes aren't reviewed again. Docs, tool crates (the GPU
+  spike), the text UI's screens and small fixes get no reviewer.
+- **`image-inspector`:** only when a recipe, a unit, a dependency or the distribution's
+  options changed. Otherwise the image gets its checksum and build id read, and that's all.
+- **After an update on the Pi:** one command (build id, `tern-shell` active, restarts).
+- **Docs:** one short journal entry per round, in the round's own commit.
+

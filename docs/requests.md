@@ -233,3 +233,11 @@ only) and reported:
   switching the TV off both stopped playback correctly.
 - The Pi is idle: "if you want to do the second test or anything else you wanted to check
   on it".
+
+## 2026-12-14 — Less reviewing and checking per change
+
+- "reduce the amount of reviewing and checking that we do with each change, its far too
+  excessive … remove any excessive double checking and reviewing, keep it to the minimum
+  necessary". A round like the GPU test's should take about 10 to 15 minutes, not 30 to
+  40, with the same models and efforts: the method changes, and only the necessary checks
+  stay.
