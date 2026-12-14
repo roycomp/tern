@@ -1,11 +1,11 @@
 # ui/: Tern's UIs
 
 Where a UI author starts. Each directory here is a UI crate, a front end for the core in
-`../core/` ([ADR-0011](../../../../../docs/decisions/0011-core-and-ui-apart.md)). None is here
-yet; the core's own text UI, `core/tern-text-ui`, follows the same rules and is the reference
-to read. The whole contract is in
-[the architecture](../../../../../docs/tern-shell/architecture.md), "The API (`tern-api`)" and
-"The front end"; this page is the short way in.
+`../core/` ([ADR-0011](../../../../../docs/decisions/0011-core-and-ui-apart.md)). No front end
+is here yet; the core's own text UI, `core/tern-text-ui`, follows the same rules and is the
+reference to read. `tern-gpu-spike` is a tool, not a front end ("Tool crates", below). The whole
+contract is in [the architecture](../../../../../docs/tern-shell/architecture.md), "The API
+(`tern-api`)" and "The front end"; this page is the short way in.
 
 ## The rule
 
@@ -55,9 +55,9 @@ The binary (`tern-shell/`) names its front ends in one list, `front_ends!` in
 `tern-shell/src/main.rs`, each with a Cargo feature of the binary (`text` is the default):
 `<name> = ["dep:tern-<name>-ui"]` in `tern-shell/Cargo.toml`, the crate an optional
 dependency. A build has exactly one: none, or two, stops it with a compile error that says
-so. The image's build will name it with the package's `TERN_UI` (`--no-default-features
---features <name>`; `os-dev`'s), which package.mk doesn't have yet: until then the image is
-built with the default, `text`. Nothing is loaded or swapped at run time. Adding a front end
+so. The image's build names it with the package's `TERN_UI` (`os-dev`'s; `text` by
+default, see `docs/workflows/build.md`, "The front end"); a new front end adds its value
+there. Nothing is loaded or swapped at run time. Adding a front end
 is a line in that list and its feature, in the binary's crate (`shell-dev`'s).
 
 ## Testing against the fake core
@@ -143,3 +143,13 @@ fence, imported once, beside `present`; `Presented` gaining the frame's flip tim
 for its buffer's release, as fields; a tap on the video frame for effects over it; Mesa in
 the image; and a minimal GLES front end measured on the Pi. `present`, `hide`, `info` and the
 two plane events stay. Until then a UI here draws with the CPU, as the text UI does.
+
+## Tool crates
+
+`tern-gpu-spike` is a measuring program for the GPU UI's groundwork
+([ADR-0012](../../../../../docs/decisions/0012-gpu-prerequisites.md), point 6), with a binary of
+its own. An image built with `TERN_UI=spike` runs it once at boot, before `tern-shell`; it takes
+the display itself, writes its results to the journal and exits. It depends on no crate of the
+core, and nothing depends on it: its bindings to EGL, GLES, GBM and DRM are its own, to be read
+when the GPU UI writes the ones it needs.
+
