@@ -35,7 +35,7 @@ is an icon.
 | Search | shows the Search tab | opens a keyboard to search the media |
 | Movies | shows the Movies tab | opens the full movie library, sortable in several ways |
 | TV | shows the TV tab | opens the full TV library, sortable in several ways |
-| Explore | shows the Explore tab | puts the selection down into the tab's main area |
+| Explore | shows the Explore tab (a placeholder for now) | puts the selection down into the tab's main area |
 | Settings | (no tab) | opens Settings, a view of its own outside Home |
 | Power | (no tab) | drops down a list: Update library, Reboot, Shut down |
 
@@ -44,13 +44,16 @@ is an icon.
 Top to bottom:
 
 1. **The hero view:** one random movie at a time, changing about every 5 s (the time is a
-   setting). It shows the movie's logo, its details beneath, and under those two buttons,
-   **Play** and **Details**.
+   setting). It shows the movie's logo, its details beneath (year, runtime, rating,
+   genres and a line of plot), and under those two buttons, **Play** and **Details**.
+   - While the selection is on the hero view it holds its title.
+   - Left and Right there step back and forward through the titles shown recently.
 2. **Resume:** movies in progress; the row is absent when there are none.
 3. **Recently added.**
-4. **Top of the last 12 months.**
+4. **Top of the last 12 months:** movies released in that time, ranked by the ratings
+   provider chosen in Settings.
 
-Each row scrolls to the right without end.
+Each row scrolls to the right through about 50 titles.
 
 ### The TV tab
 
@@ -58,20 +61,26 @@ The same as Movies, except the first row, **Resume / Continue**, which joins two
 
 - **An episode stopped partway:** it shows with a progress bar matching how far it got; OK
   resumes it where it stopped.
+- **Several series in progress:** one entry per series, the most recent first.
 - **Nothing unfinished:** the series watched last shows with its poster, fanart or image
   and a **Continue** label; OK plays the episode after the last one watched.
 
+## The full library (Movies, TV)
+
+Opened by OK on the Movies or TV icon. Sortable by title, year, date added, rating and
+runtime.
+
+## Search
+
+Opened by OK on the Search icon: a keyboard on the left, and on the right the results,
+which change as the user types.
+
+## Explore
+
+A placeholder for now.
+
 ## Open, for the user
 
-- **Hero:** does it hold while the selection is on it, and do Left and Right step back
-  and forward through recent titles (as asked of the earlier skin)? What are "details":
-  year, runtime, rating, genres, a line of plot?
-- **Rows "without end":** wrap around to the start, or keep loading further titles?
-- **"Top of the last 12 months":** by which rating, and released or added in that time?
-- **Sort orders** of the full library: title, year, date added, rating, runtime?
-- **Explore:** what the tab holds.
-- **Search:** results beside a vertical keyboard as the user types (as asked of the
-  earlier skin)?
-- **The TV row** when several series are in progress: one entry per series, newest first?
+- **Hero:** how many recent titles Left steps back through (the earlier skin kept ten).
 - **Power:** Sleep, when suspend is wired again?
 - **Detail page, player overlay, Settings:** not described yet.

@@ -266,3 +266,10 @@ only) and reported:
   of the last 12 months. TV has a combined resume/continue row first: an unfinished
   episode with its progress bar resumes where it stopped; otherwise the last series
   watched shows with a Continue label and plays the episode after the last one watched.
+- The user's answers to the design's open points (2026-12-14): the hero holds while
+  selected and Left/Right step through recent titles; its details are year, runtime,
+  rating, genres and a line of plot; rows hold about 50 titles, not without end; "top of
+  the last 12 months" is by release date, ranked by the ratings provider chosen in
+  Settings; sort orders title, year, date added, rating, runtime; Explore stays a
+  placeholder; search has the keyboard on the left and live results on the right; one
+  entry per series in progress, most recent first.
