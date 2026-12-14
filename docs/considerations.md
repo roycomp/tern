@@ -171,6 +171,9 @@ test" became milestone 0.
   - **Not verified:** the pause bursts' repetition periods and gap against IEC 61937's own
     tables (taken from secondary summaries); whether ALSA's `iec958` plugin passes the
     device's batch flag up, which chooses the safety margin (the log says which is used).
+  - **The sample configuration** (`tern-shell.conf.sample`) does not list
+    `TERN_AUDIO_KEEPALIVE`, `TERN_AUDIO_IDLE` or `TERN_AUDIO_IDLE_TRUEHD`: add them with the
+    next change to the package.
   - **Not measurable here:** whether the picture steps when a resume could not stay on the
     kept device and the audio starts cold. The test double keeps the bytes a reset
     discards, so its reading is off by them and says nothing either way. To be read on

@@ -1512,3 +1512,23 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   `docs/logs/2026-12-14-review-playback-fixes.md` and
   `docs/logs/2026-12-14-review-playback-fixes-2.md`.
 
+## 2026-12-14 — Image `6e29104` on the Pi: the playback fixes
+
+- **Built** by `make image` from `6e29104`, clean tree.
+- **Checked offline (image-inspector, 15 of 15):** against image `e7c4ebe`, besides
+  the version files only `tern-shell` differs in content (1,971,544 B as before, the same
+  12 libraries); the kernel image is byte-identical; 8,081 entries, no Kodi, no Mesa, the units
+  unchanged. Nothing in the image sets `TERN_AUDIO_KEEPALIVE`. Harmless: `findfs` is
+  e2fsprogs' link again, and `passwd` and `group` have their lines in another order.
+- **Installed** on the Pi with `tools/tern/pi.sh update`, the box idle.
+- **Read on the Pi (pi-inspector, read-only):** build `6e29104`, `tern-shell` active with no
+  restarts or warnings; `audio.keep_alive=15 min (default)` at start, nothing in the
+  unit's environment; the text front end's first frame 0.26 s after start; no CPU ticks
+  over 30 s idle. The TV was off, so nothing played: the keep-alive, the sync fixes and
+  the skip keys are still unheard and unseen.
+- **For the user's test:** play, pause and resume, seek, a pause longer than 15 minutes,
+  the TV's standby; the journal lines to read afterwards are listed in the Pi log.
+- **Noticed:** the sample configuration in the image does not list the new settings
+  (considerations.md, "Audio keep-alive").
+- **Logs:** `docs/logs/2026-12-14-image-6e29104.md`, `docs/logs/2026-12-14-pi-6e29104.md`.
+
