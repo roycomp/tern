@@ -241,3 +241,10 @@ only) and reported:
   necessary". A round like the GPU test's should take about 10 to 15 minutes, not 30 to
   40, with the same models and efforts: the method changes, and only the necessary checks
   stay.
+
+## 2026-12-14 — TrueHD's late resume: noted, left for later
+
+- The user's test on image `89d4d8c-spike`, a TrueHD film on "Empty TrueHD frames": the
+  sound is still late after a 5 s pause, and now there is a second short gap of silence
+  about a second after it returns. "make a note of this and leave it for now, we will
+  tackle this at a later date."

@@ -63,7 +63,8 @@ plain play. What their TV sends is in the saved journal of that test
    2a"): the tap of real video and a late UI frame under playback; it needs the API's
    first GPU pieces (lent buffers with fences, flip times, the video tap). Beside it, the
    UI's design document with the user, now that the numbers say what the look can afford.
-   Still unheard by the user: a pause inside a TrueHD playback on empty TrueHD frames.
+   TrueHD's late sound after a resume is parked by the user (considerations.md): empty
+   TrueHD frames didn't fix it and added a second short gap.
 2. The spike image `89d4d8c-spike` is on the Pi: it plays as a text image does and boots
    47 s slower; the next text image replaces it.
    Still to try by the user: a TrueHD resume with each idle signal (it applies from the

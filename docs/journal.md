@@ -1861,3 +1861,10 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   blur from a 1/4-size copy brings glass over a moving backdrop to 8.6 ms (rgba8) or
   11.1 ms (rgba16f) from 11.0 and 14.4; one missed flip in 25 runs, in full-size rgba16f.
 
+## 2026-12-14 — TrueHD's late resume: not fixed by empty TrueHD frames, parked
+
+- The user's test (`89d4d8c-spike`): still late after a 5 s pause, plus a second short gap
+  about a second after the sound returns. The Pi's journal: first frame on the wire 54 ms
+  after the play command, 0 underruns. The user parked it; considerations.md has where to
+  start (major sync at resume, dropping instead of rewinding, the second gap).
+

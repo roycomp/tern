@@ -184,8 +184,16 @@ test" became milestone 0.
     showed TrueHD and Atmos, so TrueHD was passed through there and resumed promptly.
     That player feeds plain zeros through a pause and drops about 100 ms of frames at
     the resume, so why zeros were late from Tern is not explained yet.
-  - Their test of image `0f2b09c-spike` had no pause inside a TrueHD playback (the
-    journal shows three pauses, all with PCM), so empty TrueHD frames are still unheard.
+  - **Empty TrueHD frames don't fix it** (the user, image `89d4d8c-spike`): the sound is
+    still late after a 5 s pause, and a second short gap of silence follows about a
+    second after it returns, which the other signals didn't have. The Pi's journal of
+    that test: the stream's first frame on the wire 54 ms after the play command, no
+    underrun. So the box is on time and the delay is in how the sound system takes the
+    stream back. **Parked by the user until a later date.**
+  - Where to start then: whether a resume must begin on a major sync (after a pause
+    Tern doesn't, after a seek it does); dropping about 100 ms at the resume as the
+    user's earlier player did instead of rewinding; the second gap (new with empty
+    frames; perhaps the decoder restarting at the next major sync).
   - If no idle signal holds the lock: **decode TrueHD on the box** (prompt, loses
     Atmos; the per-format passthrough rows do it today) or **a lead-in at resume** (on
     play, the sound starts a set time early and the picture holds that long, so both

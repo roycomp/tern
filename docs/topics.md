@@ -62,5 +62,6 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | Agents' briefs: Kodi's source is upstream's, fetched into `.work/reference/xbmc`; no finished work described as to do | `journal.md:1448` 2026-12-14 — Agents' briefs without what Tern no longer has | [decisions/0008-tern-shell-no-kodi.md](decisions/0008-tern-shell-no-kodi.md) | `docs/logs/2026-12-14-review-briefs-cleanup.md` |
 | The test of image `0f2b09c-spike`: no underruns, hand-overs at seeks, stops by the TV; agents lowered to `high` effort | `journal.md:1828` 2026-12-14 — The test of `0f2b09c-spike`; agents at `high` effort | `docs/logs/2026-12-14-pi-0f2b09c-spike-test-journal.log` |
 | GPU spike phase 2a: blur from a smaller backdrop, blur only under panels, the 1080p frame scaled into 4K; the lighter checking rules | `journal.md:1846` 2026-12-14 — The GPU spike, phase 2a | [ADR-0012](decisions/0012-gpu-prerequisites.md)<br>`docs/logs/2026-12-14-gpu-spike-phase2a.md` |
+| TrueHD's late sound after a resume: empty TrueHD frames tried and not the fix; parked by the user | `journal.md:1864` 2026-12-14 — TrueHD's late resume: not fixed by empty TrueHD frames, parked | [considerations.md](considerations.md)<br>`docs/logs/2026-12-14-pi-89d4d8c-spike-truehd-pause-journal.log` |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
