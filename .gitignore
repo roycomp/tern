@@ -12,7 +12,7 @@
 # the developer's own build options (private, never committed)
 /.libreelec
 
-# private working directory: cargo output, rust tools, locks
+# private working directory: cargo output, rust tools, locks, reference sources
 /.work
 
 # Claude Code's local settings (per machine)

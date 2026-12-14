@@ -57,9 +57,10 @@ Keep the main session's context small:
 
 - Nothing of Kodi is built into the image or linked by Tern's program. LibreELEC's own Kodi
   package files stay in its checkout (`libreelec/`), untouched and unbuilt.
-- Kodi's source (a checkout of it beside this repository, and LibreELEC's Kodi patches) may be
-  read to learn how a problem was solved, through the `reference-reader` agent (a dev agent
-  looks into it itself only for one narrow fact a brief left open). Take the knowledge, not
-  the code or the concepts: no copying, no line-by-line translation, no Kodi structures (windows,
-  skins, add-ons, info labels) unless Tern needs them for its own reasons.
+- Kodi's source (upstream's, fetched when needed into the gitignored `.work/reference/xbmc`, and
+  LibreELEC's Kodi patches) may be read to learn how a problem was solved, through the
+  `reference-reader` agent (a dev agent looks into it itself only for one narrow fact a brief left
+  open). Take the knowledge, not the code or the concepts: no copying, no line-by-line translation,
+  no Kodi structures (windows, skins, add-ons, info labels) unless Tern needs them for its own
+  reasons.
 - `unsafe` Rust only in small binding modules behind safe wrappers, each block commented.

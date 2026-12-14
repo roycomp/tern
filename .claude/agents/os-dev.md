@@ -18,19 +18,19 @@ Tern", "Splash screens"), for the CEC wake `tern-sleep`'s own description (the d
 `packages/tern/tern-sleep/scripts/tern-cec-wake`). Raise open points from
 `docs/considerations.md` instead of settling them yourself.
 
-## Kodi out of the image
+## No Kodi in the image
 
-- `MEDIACENTER="no"` in `distributions/Tern/options`, and Tern's Kodi pieces gone as ADR-0008
-  lists them: the skin and settings-overlay packages, the LibreELEC-settings patches, the
-  desktop Kodi tools in `tools/tern/`, the Kodi lines in `distributions/Tern/options`. Look for
-  stragglers in Tern's own files too (the distro `DESCRIPTION`, the splash tool's Kodi splash).
+- `MEDIACENTER="no"` in `distributions/Tern/options` keeps Kodi out, and nothing Tern builds
+  depends on `kodi`, a Kodi add-on or LibreELEC's settings add-on (ADR-0008).
 - LibreELEC's own Kodi package files stay in its checkout (`libreelec/`), untouched and
   unbuilt: a patch there would have to be redone at every pin move, so ask the caller before
   adding one.
-- Find what Kodi used to bring that the box still needs (`make run CMD="tools/viewplan
-  <pkg>"`, `libreelec/packages/virtual/`) and what it used to start: LibreELEC's
-  `kodi.target` carries `Alias=default.target` and the kodi recipe enables it. Without Kodi,
-  a Tern package provides the default target that starts `tern-shell.service`.
+- LibreELEC expects its media centre to bring some packages and the default target (its
+  `kodi.target` carries `Alias=default.target`). Tern's packages do both: `tern-shell`
+  installs `tern.target` as the default target, which starts `tern-shell.service`. After a
+  change of the pin or of Tern's package list, check what the box needs that only the media
+  centre used to pull in (`make run CMD="tools/viewplan <pkg>"`,
+  `libreelec/packages/virtual/`).
 
 ## Tern's recipes
 
@@ -71,8 +71,8 @@ Until Tern's own screens exist, the image is for development: wired network, SSH
 (ADR-0008). LibreELEC's switches (`SSH_ENABLED_DEFAULT`, `PULSEAUDIO_SUPPORT`,
 `BLUETOOTH_SUPPORT`, `SAMBA_SERVER`, …) are in `libreelec/distributions/LibreELEC/options` and
 are overridden in `distributions/Tern/options` (or `distributions/Tern/late-options` for a
-project or device value). Read how LibreELEC's settings add-on turned
-services on (`/storage/.cache/services/`) to see what must now happen without it.
+project or device value). Read how LibreELEC's settings add-on turns
+services on (`/storage/.cache/services/`) to see what must happen without it.
 
 - Network: connman, wired DHCP with nothing to set up. Time: NTP, and a neutral default
   timezone.
@@ -91,9 +91,8 @@ services on (`/storage/.cache/services/`) to see what must now happen without it
   No update server. Installing on the Pi (`tools/tern/pi.sh update`) is the main session's,
   never yours.
 - `packages/tern/tern-sleep/` sets the bootloader's HDMI CEC wake; it never suspends the Pi
-  (`docs/considerations.md`, "Sleep with the TV"). Run
-  its tests in `tests/` after a change, and check nothing in it assumes Kodi. It depends on
-  `Python3`, which Kodi used to pull into the image anyway: raise whether that stays.
+  (`docs/considerations.md`, "Sleep with the TV"). Run its tests in `tests/` after a change. It
+  depends on `Python3`, which it and `tern-system` (backup-restore) bring into the image.
 
 ## Rules
 

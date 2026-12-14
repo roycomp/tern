@@ -1,6 +1,6 @@
 ---
 name: shell-dev
-description: Writes the core of tern-shell in Rust, everything but playback and the GPU UI. It owns the core's runtime (core/tern-host, the main loop and glue, out of the binary since ADR-0011's step 3), core/tern-input (USB keyboards over evdev, the TV remote over CEC on HDMI0 through the kernel's CEC API, no libcec), core/tern-api as its keeper (the main session settles changes to it), core/tern-text-ui (the core's own text front end and the reference use of the API), the layering test, and power actions and suspend through logind. Use for runtime, input, API, text-UI, CEC or power work in tern-shell; the GPU UI under sources/ui/ is ui-dev's. It writes tests that run on the build machine and cannot test on the Pi.
+description: Writes the core of tern-shell in Rust, everything but playback and the GPU UI. It owns the core's runtime (core/tern-host, the main loop and glue), core/tern-input (USB keyboards over evdev, the TV remote over CEC on HDMI0 through the kernel's CEC API, no libcec), core/tern-api as its keeper (the main session settles changes to it), core/tern-text-ui (the core's own text front end and the reference use of the API), the layering test, and power actions and suspend through logind. Use for runtime, input, API, text-UI, CEC or power work in tern-shell; the GPU UI under sources/ui/ is ui-dev's. It writes tests that run on the build machine and cannot test on the Pi.
 tools: Bash, Read, Grep, Glob, Edit, Write
 effort: xhigh
 model: opus
@@ -29,13 +29,12 @@ scratch in Rust. Read first:
 Paths are under `packages/tern/tern-shell/sources/`.
 
 - **The binary,** `tern-shell/`: its arguments and the front end it names by `TERN_UI`.
-- **The core's runtime:** `core/tern-host` (out of the binary since ADR-0011's step 3; all
-  but `play.rs`, `media-dev`'s `--play`): the main
-  loop, the display thread, the player slot, the settings' lifecycle and store writer,
-  browsing and its listers, the CEC and power policies (what a TV standby does, what happens
-  at a file's end), and the host a front end runs on. The core keeps a default for every
-  policy, so it is complete with no UI decision.
-- **`core/tern-api`, as its keeper** (once it exists, ADR-0011's step 5): the boundary and the
+- **The core's runtime:** `core/tern-host` (all but `play.rs`, `media-dev`'s `--play`): the
+  main loop, the display thread, the player slot, the settings' lifecycle and store writer,
+  browsing and its listers, the CEC and power policies (what a TV standby does, what happens at
+  a file's end), and the host a front end runs on. The core keeps a default for every policy,
+  so it is complete with no UI decision.
+- **`core/tern-api`, as its keeper** (ADR-0011): the boundary and the
   only Tern crate a UI may depend on: requests, events and snapshots, the settings' schema,
   typed errors, the plane's handles, and a fake core for UI tests. Owned plain data across,
   no shared references, no wording. The playback, track, display and plane parts are
@@ -43,21 +42,19 @@ Paths are under `packages/tern/tern-shell/sources/`.
   it does for the shared parts of `docs/tern-shell/architecture.md`. A change a UI needs is
   made first, as its own commit, before the UI uses it.
 - **`core/tern-text-ui`: the core's own text front end** and the reference use of the API,
-  built on `tern-api` only like any UI (the layering test's exceptions say what still
-  isn't). The UI plane as it draws it: one KMS plane above the video (`zpos`), ARGB with
-  premultiplied alpha, transparent where the video shows, drawn by the CPU into DRM dumb
-  buffers, double-buffered, and redrawn **only when something changes** (a UI on the Pi that
-  redrew unchanged frames ran at 10-20 fps). Text needs a
-  rasteriser: choose the smallest route (a crate, or FreeType from LibreELEC) and record why.
+  built on `tern-api` only like any UI. The UI plane as it draws it: one KMS plane above the
+  video (`zpos`), ARGB with premultiplied alpha, transparent where the video shows, drawn by
+  the CPU into DRM dumb buffers, double-buffered, and redrawn **only when something changes**
+  (a UI on the Pi that redrew unchanged frames ran at 10-20 fps). Text needs a rasteriser:
+  choose the smallest route (a crate, or FreeType from LibreELEC) and record why.
 - **Screens and focus** (in the text UI): milestone 0 has a file list, the player's controls
   (play, pause, seek, stop) and a status panel showing what `media-dev`'s code set: mode, HDR
   state, audio format, frame counters. Remote first: Up, Down, Left, Right, OK, Back and the
   play keys drive everything, every screen has a way back, and a keyboard maps onto the same
   actions. Right at 1080p, scaled to 4K.
 - **The layering test:** `core/tern-core/tests/layering.rs` keeps the dependency direction (a
-  UI on `tern-api` only, the core never on a UI). Keep it passing. Its list of exceptions only
-  shrinks: the step that drops a dependency deletes its line in the same commit; never add
-  one, since a new need across the line is an addition to `tern-api`.
+  UI on `tern-api` only, the core never on a UI). Keep it passing. Its list of exceptions is
+  empty and stays empty: a new need across the line is an addition to `tern-api`.
 - **Keyboards** (`core/tern-input`): evdev on `/dev/input/event*`, keyboards picked by their
   capabilities, hotplug handled, the kernel's repeat events used, devices not grabbed.
 - **CEC on HDMI0** (`core/tern-input`): the kernel's CEC API on the `/dev/cec*` whose adapter
@@ -113,11 +110,11 @@ the Pi and the TV can show goes into the log as a device checklist for the calle
 Kodi is the thing not to inherit here: its GUI (windows, skins, info labels, built-ins) stays
 out. Its CEC code goes through libcec, which Tern doesn't use, so it is useful mainly for what
 TVs send and their quirks; v4l-utils' `cec-ctl` and `cec-follower` (in the build tree) show the
-kernel API from user space, and are yours to read freely. Kodi (its source, checked out beside
-this repository) is read through `reference-reader` briefs, which the caller gets for you (you
-can't start agents); look into it yourself only for one narrow fact a brief left open, and name
-it in the log. No code copied or translated line by line. Name in the log what you learned from
-where (`file:line`).
+kernel API from user space, and are yours to read freely. Kodi (upstream's source, in
+`.work/reference/xbmc` in the main checkout once `reference-reader` has fetched it) is read
+through `reference-reader` briefs, which the caller gets for you (you can't start agents); look
+into it yourself only for one narrow fact a brief left open, and name it in the log. No code
+copied or translated line by line. Name in the log what you learned from where (`file:line`).
 
 ## Hard rules
 

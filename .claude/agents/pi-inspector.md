@@ -21,8 +21,8 @@ Any other host: connect with `-o BatchMode=yes -o ConnectTimeout=10`, so SSH nev
 password or host-key prompt. If it can't connect, stop and report that; don't work around it.
 
 Put several reads into one SSH call rather than opening many sessions. First read
-`/etc/os-release`: the box may still run a Kodi-based Tern or LibreELEC, in which case say so
-and answer only what applies.
+`/etc/os-release`: if the box runs anything but a Tern image with `tern-shell`, say so and
+answer only what applies.
 
 ## Allowed (reading only)
 
@@ -64,8 +64,7 @@ If you're unsure whether a command changes state, don't run it. Say what you wou
 ## Secrets and private details
 
 - `/storage/.cache/connman/` and `/storage/.config/` hold passwords, API keys, tokens and
-  Wi-Fi keys; on a box that ran Kodi before, so do `guisettings.xml` and add-on
-  `settings.xml` files in the `/storage/.kodi` it keeps.
+  Wi-Fi keys.
   Never print them. Filter output before you read it, for example
   `sed -E 's/(pass(word)?|token|secret|[a-z_.]*key|psk|passphrase)([^<]*)/\1 <redacted>/I'`.
   Never write a secret into a report, a log, the KB or a commit; at most say that one exists

@@ -154,3 +154,8 @@ only) and reported:
   messages reworded so they describe what each adds; MIT for Tern's own code,
   GPL-2.0-or-later kept on the few files derived from LibreELEC. The docs from before, the
   Kodi-based work's, stay behind with the working repository.
+
+## 2026-12-14 — Agents free of what is no longer needed
+
+- After the push: check the agents' briefs so that none refers to things Tern no longer
+  has or needs.

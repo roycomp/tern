@@ -1445,3 +1445,23 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Tests from this workspace:** `cargo fmt --check` and the 653 tests pass.
 - **Logs:** `docs/logs/2026-12-14-image-e7c4ebe.md`.
 
+## 2026-12-14 — Agents' briefs without what Tern no longer has
+
+- **Asked:** check the agents so that none refers to things Tern no longer has or needs.
+- **Kodi's source:** no checkout of it is kept beside the repository any more. The briefs
+  (`reference-reader`, `tern-reviewer`, the three developers'), `CLAUDE.md` and the README
+  now name upstream Kodi's source, which `reference-reader` fetches when needed into the
+  gitignored `.work/reference/xbmc`, at the commit LibreELEC pins, so LibreELEC's Kodi
+  patches match it. The reviewer says so when it is missing instead of skipping the
+  comparison silently.
+- **Finished work no longer described as to do:** `os-dev`'s "Kodi out of the image" is now
+  the standing rule (nothing to remove, what Tern's packages provide in the media centre's
+  place); `ui-dev` no longer waits for `tern-api`, only for the GPU prerequisites
+  (ADR-0011's step 11); `media-dev` treats milestone 0 as what must keep working.
+- **Dropped:** `pi-inspector`'s and `image-inspector`'s lines about a box or image that
+  still has Kodi's data or size; the history in `ui-dev`'s note on the liquid-glass look.
+- **Kept on purpose:** the checks that no Kodi file is in an image and no Kodi code in a
+  change (ADR-0008), and the rules for the ratings-service key, which no Tern package uses
+  but which may still sit in the developer's private build options.
+- **Commit:** "claude: briefs name upstream Kodi's source and today's state".
+

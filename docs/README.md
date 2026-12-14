@@ -31,7 +31,7 @@ decided and what was done. Read it before starting work, and keep it current.
 | Repo | Local clone | Role |
 |---|---|---|
 | `roycomp/tern` | `tern/` | This repository, branch `main`: Tern's files only, with LibreELEC at the commit in `libreelec.pin`, checked out into the gitignored `libreelec/` by `make prepare` or any build (ADR-0009, [build.md](workflows/build.md)) |
-| Kodi's source | a checkout beside this repository | Read for knowledge only, through the `reference-reader` agent, whose brief names its path (ADR-0008); nothing of it is built or copied |
+| Kodi's source | upstream's, fetched when needed into the gitignored `.work/reference/xbmc` | Read for knowledge only, through the `reference-reader` agent, whose brief names its path (ADR-0008); nothing of it is built or copied |
 
 ## Project subagents
 
@@ -50,16 +50,17 @@ Models and efforts are set in each agent's frontmatter:
   Fable): it is the last guard for secrets, private details and Kodi code, and the check that
   finds the bugs the others leave.
 
-Agents can't start agents: when `media-dev` or `shell-dev` needs to know how Kodi, the kernel
-or FFmpeg solved something, the main session asks `reference-reader` and passes its brief on.
+Agents can't start agents: when `media-dev`, `shell-dev` or `ui-dev` needs to know how Kodi,
+the kernel or FFmpeg solved something, the main session asks `reference-reader` and passes its
+brief on.
 
 | Agent | Use it for | Writes? | Model |
 |---|---|---|---|
 | `media-dev` | the core's playback: FFmpeg demux, hardware and software decoding, the video and subtitle planes, HDR, mode and refresh-rate switching, A/V sync, HDMI audio; the playback, display and plane parts of the API | Rust code and tests in `sources/core/` (with `--play`, `core/tern-host/src/play.rs`) | Opus `xhigh` |
 | `shell-dev` | the rest of the core: its runtime, input (evdev keyboards, CEC on HDMI0), power, the API between core and UI, the text UI as the core's own front end, the layering test | Rust code and tests in `sources/core/` and the thin binary, `sources/tern-shell/` | Opus `xhigh` |
-| `ui-dev` | the real UIs under `sources/ui/`, on the API only, never editing the core ([ADR-0011](decisions/0011-core-and-ui-apart.md)); design and spikes until the API and the GPU groundwork exist | Rust code and tests in `sources/ui/` | Opus `xhigh` |
+| `ui-dev` | the real UIs under `sources/ui/`, on the API only, never editing the core ([ADR-0011](decisions/0011-core-and-ui-apart.md)); design and spikes until the GPU groundwork exists (ADR-0011's step 11) | Rust code and tests in `sources/ui/` | Opus `xhigh` |
 | `os-dev` | the LibreELEC side: Kodi kept out, Tern's recipes and the Rust build, units and the default target, services, updates, `distributions/Tern/`, `tern-sleep` | recipes, options, units, `docs/workflows/build.md` | Opus `high` |
-| `reference-reader` | how Kodi, LibreELEC's patches, the kernel, FFmpeg or the web solved a problem; approaches with refs, never code | only its log in `docs/logs/` | Opus `high` |
+| `reference-reader` | how Kodi, LibreELEC's patches, the kernel, FFmpeg or the web solved a problem; approaches with refs, never code | only its log in `docs/logs/`, and the reference copy of Kodi's source in `.work/reference/xbmc` | Opus `high` |
 | `package-builder` | building, unpacking, cleaning one package; building and testing `tern-shell`; reading failed build logs | small build fixes | Sonnet `high` |
 | `image-inspector` | checking a finished image in `target/` before the user flashes it: no Kodi, `tern-shell` and its libraries, defaults, nothing personal | only its log in `docs/logs/` | Sonnet `high` |
 | `pi-inspector` | read-only questions about the user's live Pi: `tern-shell`'s journal, KMS, ALSA, CEC and decoder state | only its log in `docs/logs/` | Opus `high` |

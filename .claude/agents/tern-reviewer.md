@@ -44,8 +44,9 @@ branch tracks one, else `git log origin/main..HEAD`, or the range the caller giv
 
 ## 2. No Kodi (blocking)
 
-- Nothing copied from Kodi or translated line by line, from Kodi's source (its checkout
-  beside this repository, `../tern-xbmc`) or from LibreELEC's Kodi patches
+- Nothing copied from Kodi or translated line by line, from Kodi's source (upstream's, in
+  `.work/reference/xbmc` when `reference-reader` has fetched it; if it is missing, say that
+  the comparison with Kodi's source was not made) or from LibreELEC's Kodi patches
   (`libreelec/packages/mediacenter/kodi/patches/`, `libreelec/projects/RPi/patches/kodi/`).
   For new code that does what Kodi does (decoding to DRM PRIME, the video layer, KMS and HDR,
   the ALSA sink, CEC, the GUI), open the matching Kodi file: the same structure, names,
@@ -90,8 +91,8 @@ UIs in `ui/` and the binary in `tern-shell/` (`docs/decisions/0011-core-and-ui-a
 `sources/ui/README.md`).
 
 - The layering test, `core/tern-core/tests/layering.rs`, is present and passes with the rest
-  of `cargo test`. Its list of exceptions only shrinks: flag a line added to it, or a rule
-  loosened.
+  of `cargo test`. Its list of exceptions is empty and stays empty: flag a line added to it, or
+  a rule loosened.
 - Flag a commit (or a working-tree diff meant as one) that edits `sources/ui/` and
   `sources/core/` together: an API change goes first, as its own commit, then the UI's.
 - Flag UI wording (labels, sentences, places of things, focus, key meanings), layout, or

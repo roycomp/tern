@@ -71,8 +71,8 @@ older than HEAD, or was built from a dirty tree.
 Record each line in the log as pass, fail or not checked, with the evidence (command and the
 line it printed):
 
-1. Both checksums OK. Sizes compared with the last image in `docs/journal.md`; without Kodi
-   (about 180 MB with it) the image should be clearly smaller. Say by how much.
+1. Both checksums OK. Sizes compared with the last image in `docs/journal.md`: say the
+   difference, and what explains it if it is more than a few megabytes.
 2. DOS partition table; FAT partition labelled `TERN`; ext4 `STORAGE`; `cmdline.txt` boots
    by UUID.
 3. `sys/etc/os-release`: `NAME="Tern"`, `ID="tern"`, `BUILD_ID` = the commit in the file name.
