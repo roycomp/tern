@@ -58,7 +58,8 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   `Backend` in tests); `Player` implements `tern_core::status::PlayerControl`: `open(path)`,
   `play`, `pause`, `seek(seconds, relative)`, `chapter(ChapterStep::Next | Previous)` (the next
   chapter's start; the current one's, or the previous one's in the first 5 s of a chapter; ±60 s
-  in a file with fewer than two chapters), `stop`, `status()`. No call blocks the caller.
+  in a file with fewer than two chapters), `stop`, `release_audio` (the TV's standby: the
+  audio kept alive through a pause closes, below), `status()`. No call blocks the caller.
   `cycle_subtitles` (off, forced only, each subtitle stream) and `cycle_audio` (the next
   playable audio stream) answer the subtitle and audio keys; `select_audio(index)`,
   `select_subtitles(index)` (a stream by its index) and `set_subtitle_mode(mode)` (chosen as
@@ -648,17 +649,23 @@ UI needs is made first, as its own commit. Its rules:
   refusal of a request that does, and a UI may mint its id again: the core matches the
   player's reports to sessions by its own count of opens, not by the UI's ids.
   The TV's policies are the core's (`session::TvPolicy`): standby pauses a playing
-  file, another source does nothing (ADR-0007). They are core defaults with no setting; a
+  file, another source does nothing. They are core defaults with no setting; a
   UI may later pin one through the API (ADR-0011, points 2 and 6), which `OnTv::Stop`
-  (`TvStandby`, `SourceLost`) is there for.
+  (`TvStandby`, `SourceLost`) is there for. At the standby, whatever the policy but a stop,
+  a file left paused (by the policy's pause, or by the person before) also lets the sound
+  system sleep: after the pause the core gives the player `PlayerControl::release_audio`,
+  which closes the HDMI audio kept alive through the pause ("Audio at a pause and a seek:
+  keep-alive"); the next play opens it again. A file the policy leaves playing keeps its
+  sound, and another source releases nothing. No event says it: the session stays paused.
   What the core does on the person's or the TV's behalf without a UI's request (the
-  standby's pause, a policy's stop, the stop of a file whose mode is gone), and a UI's
-  `Stop`, are never lost to a full queue: kept pending and tried again on every pass of the
-  loop (every 50 ms) until the player takes them or the session ends (they are kept by the
-  session's open, not its id, and go with its `Ended`, before the UI can answer it with a
-  file under the same id); a pending pause also
-  gives way to the UI's own play, pause or stop of that file once taken, and to the TV
-  coming on again. The settings a new player didn't take go with the next open. Any other
+  standby's pause and release, a policy's stop, the stop of a file whose mode is gone), and
+  a UI's `Stop`, are never lost to a full queue: kept pending and tried again on every pass
+  of the loop (every 50 ms) until the player takes them or the session ends (they are kept
+  by the session's open, not its id, and go with its `Ended`, before the UI can answer it
+  with a file under the same id; the release only after its pause is taken); a pending
+  pause also gives way to the UI's own play, pause or stop of that file once taken, and a
+  pending release to the UI's play or stop (its pause keeps it), and both to the TV coming
+  on again. The settings a new player didn't take go with the next open. Any other
   request of a UI's that the queue drops is refused, not retried.
   The text UI holds only the id it minted and what the events said (opening, started,
   paused); a refused `Open` takes it back to the list ("Could not play <name>: the player
@@ -933,7 +940,7 @@ commit goes out). The end of a file's session (its end, a stop, a failure, the c
 returns to the list at the same entry; a failure says "Could not play <name>: <reason>" over
 it (the failure's kind and number in the text UI's words; the player's own words are in the
 journal), a core's stop "Stopped <name>: <why>". The TV's Standby pauses (the core's
-policy).
+policy), and the sound system is let go (the audio kept alive through the pause released).
 It does not suspend the Pi: the box stays awake with the TV off, by the user's word
 (2026-12-12), until they ask for sleep with the TV again.
 
@@ -1089,8 +1096,10 @@ cut unit stays first, partly written, and goes out whole before any idle fill:
   packer starts afresh (TrueHD: a new MAT frame), idle fill runs while the seek primes and the
   new position's audio gathers (a buffer's worth), then it goes on as at a resume.
 The keep-alive ends, the PCM dropped and prepared as a pause without it (so a receiver may
-sleep): at the limit while paused, at `Player::release_audio` (the host calls it on the TV's
-standby; being wired in tern-host), when the stream ends, and when the audio gives way to the system clock. Stop,
+sleep): at the limit while paused, at `PlayerControl::release_audio` (the TV's standby: the
+host gives it after the standby's pause, or to a file paused already; until the next play no
+pause keeps the audio alive), when the stream ends, and when the audio gives way to the
+system clock. Stop,
 the file's end and the session's end close the PCM as before. An underrun while kept alive
 is counted and the idle fill starts again (one prepare); a lost device turns the audio off as
 any sink failure. An audio track switch still reopens the sink. Off (`TERN_AUDIO_KEEPALIVE=off`)

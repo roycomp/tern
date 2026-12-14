@@ -1217,6 +1217,7 @@ impl PlayerControl for Counting {
     fn seek(&mut self, _seconds: f64, _relative: bool) {}
     fn chapter(&mut self, _step: ChapterStep) {}
     fn stop(&mut self) {}
+    fn release_audio(&mut self) {}
     fn status(&self) -> PlayerStatus {
         PlayerStatus {
             opened: self.opened,
@@ -2113,6 +2114,7 @@ impl PlayerControl for Dropping {
     fn seek(&mut self, _seconds: f64, _relative: bool) {}
     fn chapter(&mut self, _step: ChapterStep) {}
     fn stop(&mut self) {}
+    fn release_audio(&mut self) {}
     fn status(&self) -> PlayerStatus {
         PlayerStatus::default()
     }
@@ -2269,6 +2271,9 @@ impl PlayerControl for QueuePlayer {
     }
     fn stop(&mut self) {
         self.send("stop")
+    }
+    fn release_audio(&mut self) {
+        self.send("release audio")
     }
     fn status(&self) -> PlayerStatus {
         PlayerStatus::default()
@@ -2467,12 +2472,17 @@ fn the_core_s_own_pause_and_stops_wait_for_room_in_the_queue() {
         assert_eq!(queue.taken(), ["open"], "{policy:?}");
         assert_eq!(r.news().len(), told, "{policy:?}: nothing yet");
         assert_eq!(r.shell.sessions.current(), Some(s));
-        // room: taken once, and the session ends when it was a stop
+        // room: taken once, and the session ends when it was a stop; the standby's pause is
+        // followed by its release
         queue.room(5);
         r.wait(PENDING_RETRY);
         r.wait(PENDING_RETRY);
-        let action = if end.is_some() { "stop" } else { "pause" };
-        assert_eq!(queue.taken(), ["open", action], "{policy:?}");
+        let taken: &[&str] = if end.is_some() {
+            &["open", "stop"]
+        } else {
+            &["open", "pause", "release audio"]
+        };
+        assert_eq!(queue.taken(), taken, "{policy:?}");
         match end {
             Some(end) => {
                 assert_eq!(r.news()[told..], [PlaybackEvent::Ended { session: s, end }]);
@@ -2488,6 +2498,7 @@ fn the_core_s_own_pause_and_stops_wait_for_room_in_the_queue() {
 
 /// A pending standby pause gives way to the person (their own play or pause of the file,
 /// once taken, replaces it; a stop of theirs takes its place) and to the TV coming on again.
+/// After the person's pause the standby's release still follows; after their play it doesn't.
 #[test]
 fn a_pending_pause_gives_way_to_the_person_and_to_the_tv() {
     let s = SessionId(1);
@@ -2499,7 +2510,11 @@ fn a_pending_pause_gives_way_to_the_person_and_to_the_tv() {
         r.playing_on(&queue, s);
         let open = r.shell.sessions.current_open().expect("an open");
         r.event(Event::TvStandby);
-        assert_eq!(r.shell.pending, Some(Pending::Pause(open)));
+        let standby = Pending::Pause {
+            open,
+            release: true,
+        };
+        assert_eq!(r.shell.pending, Some(standby));
         let Some(asked) = asked else {
             // the TV is back before the player had room: no pause after it
             r.event(Event::TvOn);
@@ -2518,17 +2533,221 @@ fn a_pending_pause_gives_way_to_the_person_and_to_the_tv() {
                 refusal: Refusal::Busy
             })
         );
-        assert_eq!(r.shell.pending, Some(Pending::Pause(open)));
-        // taken: the pause goes
+        assert_eq!(r.shell.pending, Some(standby));
+        // taken: the pause goes; the release stays after a pause, not after a play
         queue.room(1);
         r.shell.ask(asked.clone().into(), r.now);
-        assert_eq!(r.shell.pending, None, "{asked:?}");
+        let play = matches!(asked, PlaybackRequest::Play { .. });
+        let left = (!play).then_some(Pending::Release(open));
+        assert_eq!(r.shell.pending, left, "{asked:?}");
         queue.room(5);
         r.wait(PENDING_RETRY);
         r.wait(PENDING_RETRY);
         let taken = queue.taken();
-        assert_eq!(taken.len(), 2, "{asked:?}: no pause after it: {taken:?}");
+        let after: &[&str] = if play { &[] } else { &["release audio"] };
+        assert_eq!(
+            taken[2..],
+            *after,
+            "{asked:?}: no pause after it: {taken:?}"
+        );
     }
+}
+
+/// The TV's standby while a file plays: its pause, then the release of the audio kept alive
+/// through it, each once and in that order (the fake player records them); the TV on again
+/// adds nothing, and the person's play is the next command (the player reopens the audio at
+/// play). Each standby releases again.
+#[test]
+fn the_tv_s_standby_releases_the_audio_once_after_its_pause() {
+    let s = SessionId(1);
+    let mut r = Rig::new(Options::default());
+    let queue = r.queue();
+    r.playing_on(&queue, s);
+    queue.room(10);
+    r.event(Event::TvStandby);
+    assert_eq!(queue.taken(), ["open", "pause", "release audio"]);
+    assert_eq!(r.shell.pending, None);
+    r.player_says(&[PlayerEvent::Paused]);
+    for _ in 0..3 {
+        r.wait(PENDING_RETRY);
+    }
+    assert_eq!(queue.taken(), ["open", "pause", "release audio"], "once");
+    // the TV on again: nothing; then the person's play
+    r.event(Event::TvOn);
+    r.wait(PENDING_RETRY);
+    assert_eq!(queue.taken().len(), 3);
+    r.shell
+        .ask(PlaybackRequest::Play { session: s }.into(), r.now);
+    r.player_says(&[PlayerEvent::Resumed]);
+    r.wait(PENDING_RETRY);
+    assert_eq!(
+        queue.taken(),
+        ["open", "pause", "release audio", "play"],
+        "nothing after the play"
+    );
+    assert!(r.shell.sessions.playing());
+    // the next standby: the same again
+    r.event(Event::TvStandby);
+    r.wait(PENDING_RETRY);
+    assert_eq!(queue.taken()[4..], ["pause", "release audio"]);
+}
+
+/// At the TV's standby a paused file's audio is released whatever the policy, except a stop
+/// (which closes it anyway); a file the policy leaves playing keeps its sound; another source
+/// releases nothing; with no file nothing is asked of the player.
+#[test]
+fn the_standby_releases_a_paused_file_s_audio_only() {
+    let s = SessionId(1);
+    let rig = |standby: OnTv, source_lost: OnTv| {
+        let mut r = Rig::new(Options {
+            tv: TvPolicy {
+                standby,
+                source_lost,
+            },
+            ..Options::default()
+        });
+        let queue = r.queue();
+        (r, queue)
+    };
+    // paused by the person before the standby
+    for (policy, after) in [
+        (OnTv::Pause, &["release audio"][..]),
+        (OnTv::Nothing, &["release audio"][..]),
+        (OnTv::Stop, &["stop"][..]),
+    ] {
+        let (mut r, queue) = rig(policy, OnTv::Nothing);
+        r.playing_on(&queue, s);
+        queue.room(10);
+        r.shell
+            .ask(PlaybackRequest::Pause { session: s }.into(), r.now);
+        r.player_says(&[PlayerEvent::Paused]);
+        r.event(Event::TvStandby);
+        r.wait(PENDING_RETRY);
+        assert_eq!(queue.taken()[..2], ["open", "pause"], "{policy:?}");
+        assert_eq!(queue.taken()[2..], *after, "{policy:?}");
+    }
+    // playing, and the policy does nothing: no pause, no release
+    let (mut r, queue) = rig(OnTv::Nothing, OnTv::Nothing);
+    r.playing_on(&queue, s);
+    queue.room(10);
+    r.event(Event::TvStandby);
+    r.wait(PENDING_RETRY);
+    assert_eq!(queue.taken(), ["open"]);
+    // another source, with a policy that pauses: the pause only (the TV stays on)
+    let (mut r, queue) = rig(OnTv::Pause, OnTv::Pause);
+    r.playing_on(&queue, s);
+    queue.room(10);
+    r.event(Event::SourceLost);
+    r.wait(PENDING_RETRY);
+    assert_eq!(queue.taken(), ["open", "pause"]);
+    // no file: the player is asked nothing
+    let (mut r, queue) = rig(OnTv::Pause, OnTv::Nothing);
+    queue.room(10);
+    r.event(Event::TvStandby);
+    r.wait(PENDING_RETRY);
+    assert!(queue.taken().is_empty());
+    assert_eq!(r.shell.pending, None);
+}
+
+/// The standby's release waits for room like its pause, keyed by the session's open: tried
+/// on every pass until the player takes it, once, and always after the pause. Given up when
+/// the TV is on again, at the person's play (it reopens the audio) and at the file's end;
+/// the person's pause keeps it.
+#[test]
+fn the_standby_s_release_waits_for_room_after_its_pause() {
+    let s = SessionId(1);
+    let mut r = Rig::new(Options::default());
+    let queue = r.queue();
+    r.playing_on(&queue, s);
+    let open = r.shell.sessions.current_open().expect("an open");
+    // room for the pause only: the release waits, and the loop comes back for it soon
+    queue.room(1);
+    r.event(Event::TvStandby);
+    assert_eq!(queue.taken(), ["open", "pause"]);
+    assert_eq!(r.shell.pending, Some(Pending::Release(open)));
+    r.player_says(&[PlayerEvent::Paused]);
+    for _ in 0..3 {
+        let next = r.turn().expect("a deadline");
+        assert!(next <= PENDING_RETRY, "{next:?}");
+        r.wait(next);
+    }
+    assert_eq!(queue.taken(), ["open", "pause"]);
+    queue.room(10);
+    r.wait(PENDING_RETRY);
+    assert_eq!(queue.taken(), ["open", "pause", "release audio"]);
+    assert_eq!(r.shell.pending, None);
+    for _ in 0..3 {
+        r.wait(PENDING_RETRY);
+    }
+    assert_eq!(queue.taken(), ["open", "pause", "release audio"], "once");
+    // no room for either: the pause first, then the release
+    let mut r = Rig::new(Options::default());
+    let queue = r.queue();
+    r.playing_on(&queue, s);
+    r.event(Event::TvStandby);
+    r.wait(PENDING_RETRY);
+    assert_eq!(queue.taken(), ["open"]);
+    queue.room(10);
+    r.wait(PENDING_RETRY);
+    assert_eq!(queue.taken(), ["open", "pause", "release audio"]);
+    // given up, or kept, as the TV and the person do
+    for how in ["the TV on", "play", "pause", "the file's end"] {
+        let mut r = Rig::new(Options::default());
+        let queue = r.queue();
+        r.playing_on(&queue, s);
+        let open = r.shell.sessions.current_open().expect("an open");
+        queue.room(1);
+        r.event(Event::TvStandby);
+        r.player_says(&[PlayerEvent::Paused]);
+        assert_eq!(r.shell.pending, Some(Pending::Release(open)), "{how}");
+        match how {
+            "the TV on" => r.event(Event::TvOn),
+            "play" | "pause" => {
+                queue.room(1);
+                let request = if how == "play" {
+                    PlaybackRequest::Play { session: s }
+                } else {
+                    PlaybackRequest::Pause { session: s }
+                };
+                r.shell.ask(request.into(), r.now);
+            }
+            _ => r.player_says(&[PlayerEvent::Ended]),
+        }
+        let kept = how == "pause";
+        assert_eq!(
+            r.shell.pending,
+            kept.then_some(Pending::Release(open)),
+            "{how}"
+        );
+        queue.room(10);
+        r.wait(PENDING_RETRY);
+        r.wait(PENDING_RETRY);
+        let releases = queue
+            .taken()
+            .iter()
+            .filter(|t| **t == "release audio")
+            .count();
+        assert_eq!(releases, usize::from(kept), "{how}: {:?}", queue.taken());
+    }
+}
+
+/// The TV's standby, the TV on again and the person's play, with the real player: the file
+/// pauses (its audio released) and plays on from where it stood.
+#[test]
+fn after_the_standby_the_person_s_play_plays_on() {
+    let mut r = Rig::new(Options::default());
+    r.ready();
+    let s = r.play(0);
+    r.wait(Duration::from_secs(2));
+    r.event(Event::TvStandby);
+    r.until("paused", |r| r.state() == PlayerState::Paused);
+    let at = r.shell.status().position;
+    r.event(Event::TvOn);
+    r.ask(PlaybackRequest::Play { session: s });
+    r.until("playing on", |r| {
+        r.state() == PlayerState::Playing && r.shell.status().position > at
+    });
+    assert!(r.heard(&PlaybackEvent::Resumed { session: s }));
 }
 
 /// A `Stop` is never refused for a busy player nor lost: it waits for room (in place of a

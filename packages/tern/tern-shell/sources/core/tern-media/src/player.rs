@@ -156,7 +156,7 @@ struct Shared<P> {
     audio_req: Mutex<Option<Option<usize>>>,
     /// The audio thread is to end (a change of audio stream).
     audio_stop: AtomicBool,
-    /// [`Player::release_audio`]: no keep-alive until the next play.
+    /// [`PlayerControl::release_audio`]: no keep-alive until the next play.
     audio_release: AtomicBool,
     /// The file's output is set: subtitle colours can be mapped for it.
     output_set: AtomicBool,
@@ -270,13 +270,6 @@ struct Ctx<B: Backend> {
 }
 
 impl Player {
-    /// The HDMI audio kept alive through a pause (`Settings::audio_keep_alive`) closes now,
-    /// as the limit would close it: for the TV's standby, so the receiver may sleep too. It
-    /// stays closed until the next play; a pause after this one keeps it alive again.
-    pub fn release_audio(&mut self) {
-        self.send(Command::ReleaseAudio);
-    }
-
     /// Starts the control thread. `events` gets `Started`, `Ended`, `Failed` and
     /// `ModeChanged` as they happen.
     pub fn new<B: Backend>(
@@ -338,6 +331,12 @@ impl PlayerControl for Player {
     }
     fn stop(&mut self) {
         self.send(Command::Stop);
+    }
+    /// The HDMI audio kept alive through a pause (`Settings::audio_keep_alive`) closes now,
+    /// as the limit would close it: for the TV's standby, so the receiver may sleep too. It
+    /// stays closed until the next play; a pause after that one keeps it alive again.
+    fn release_audio(&mut self) {
+        self.send(Command::ReleaseAudio);
     }
     fn status(&self) -> PlayerStatus {
         lock(&self.status).clone()
@@ -3049,7 +3048,7 @@ impl<S: AudioSink> Audio<'_, S> {
 
     /// Kept alive: about two periods of idle fill queued in the PCM (after the rest of a
     /// unit partly written, which can't be cut), and the PCM started again after an underrun.
-    /// The limit while paused and [`Player::release_audio`] end it here.
+    /// The limit while paused and [`PlayerControl::release_audio`] end it here.
     fn feed_idle(&mut self, tl: &Timeline) -> Result<(), SinkError> {
         if !tl.paused {
             self.paused_since = None;

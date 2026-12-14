@@ -14,8 +14,8 @@
 //!   screen thread (the display is open, the player made, the TV found at a connection),
 //!   the player's events (a small forwarding thread, as the player reports on an mpsc
 //!   channel), a listing that is done, the UI (a request, or its thread's end);
-//! - the deadline: a listing's, a pending pause or stop's retry, and the UI's hang check
-//!   while an event of an earlier pass waits unread.
+//! - the deadline: a listing's, a pending pause, release or stop's retry, and the UI's hang
+//!   check while an event of an earlier pass waits unread.
 //!
 //! Each pass ([`Shell::turn`]) takes what is there, sends it to the front end as the API's
 //! events (`tern_api::CoreEvent`, turned from the core's own types in `api`), and carries out
@@ -27,10 +27,11 @@
 //! tells the UI of every change as the API's events. Playback is in sessions the UI opens
 //! (`session`): the loop refuses a request for any session but the current one, turns the
 //! player's events into the session's, and applies the core's policies (the TV's standby
-//! pauses a playing file; a file whose mode the TV no longer takes stops). The UI's plane is
-//! the display's, lent (`plane`): the loop says when it can be drawn on and when what it
-//! shows may be stale. The loop never waits on the display, a share, the SD card, the player
-//! or the UI, so the TV's CEC messages are answered at once whatever else happens.
+//! pauses a playing file and releases the audio kept alive through the pause; a file whose
+//! mode the TV no longer takes stops). The UI's plane is the display's, lent (`plane`): the
+//! loop says when it can be drawn on and when what it shows may be stale. The loop never
+//! waits on the display, a share, the SD card, the player or the UI, so the TV's CEC messages
+//! are answered at once whatever else happens.
 
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
@@ -42,6 +43,7 @@ use std::time::Duration;
 
 use tern_api::browse::BrowseRequest;
 use tern_api::plane::PlaneEvent;
+use tern_api::playback::status::PlayState;
 use tern_api::playback::{
     ChapterStep as ApiChapterStep, End, PlaybackEvent, PlaybackRequest, Refusal,
 };
@@ -188,17 +190,25 @@ pub(crate) struct ShellConfig {
 /// the player's queue couldn't take yet ([`Pending`]).
 const PENDING_RETRY: Duration = Duration::from_millis(50);
 
-/// A pause or stop the player's queue couldn't take yet, which must not be lost: tried again
-/// on the loop until the player takes it or its session ends. The core's own (the TV's
-/// standby, a policy's stop, a mode the TV no longer takes) and a UI's `Stop`; any other
-/// request of a UI's that the queue drops is refused instead. Keyed by the session's open
-/// ([`Sessions::current_open`]), not by the UI's id, which a UI may mint again once the
+/// A pause, release or stop the player's queue couldn't take yet, which must not be lost:
+/// tried again on the loop until the player takes it or its session ends. The core's own
+/// (the TV's standby, a policy's stop, a mode the TV no longer takes) and a UI's `Stop`; any
+/// other request of a UI's that the queue drops is refused instead. Keyed by the session's
+/// open ([`Sessions::current_open`]), not by the UI's id, which a UI may mint again once the
 /// session has ended; cleared when that session ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pending {
-    /// The TV's standby (by the policy): the session's file pauses. Given up once the file
-    /// doesn't play, the TV is on again, or a UI's play, pause or stop for it was taken.
-    Pause(u64),
+    /// The TV's policy (its standby, another source): the session's file pauses, and at a
+    /// standby (`release`) the audio kept alive through the pause is released once the
+    /// pause is taken ([`Pending::Release`]). Given up once the file doesn't play (a
+    /// standby's release still goes if it is paused), the TV is on again, or a UI's play,
+    /// pause or stop for it was taken (after a pause of theirs, the release still goes).
+    Pause { open: u64, release: bool },
+    /// The TV's standby, after its pause or for a file paused already: the HDMI audio kept
+    /// alive through the pause closes (`PlayerControl::release_audio`), so the sound system
+    /// may sleep too. Given up once the TV is on again or a UI's play or stop for it was
+    /// taken (the play reopens the audio).
+    Release(u64),
     /// A UI's `Stop` (`End::Stopped`), a TV policy's stop, or a mode the TV no longer takes:
     /// the file stops and the session ends so, once the player has taken it.
     Stop(u64, End),
@@ -208,7 +218,7 @@ impl Pending {
     /// The open it is for.
     fn open(self) -> u64 {
         match self {
-            Pending::Pause(open) | Pending::Stop(open, _) => open,
+            Pending::Pause { open, .. } | Pending::Release(open) | Pending::Stop(open, _) => open,
         }
     }
 }
@@ -238,6 +248,8 @@ impl PlayerControl for NoPlayer {
     fn seek(&mut self, _seconds: f64, _relative: bool) {}
     fn chapter(&mut self, _step: ChapterStep) {}
     fn stop(&mut self) {}
+    // no file: no audio to release
+    fn release_audio(&mut self) {}
     fn status(&self) -> PlayerStatus {
         self.status.clone()
     }
@@ -304,6 +316,9 @@ impl PlayerControl for PlayerSlot {
     fn stop(&mut self) {
         self.player.stop()
     }
+    fn release_audio(&mut self) {
+        self.player.release_audio()
+    }
     fn status(&self) -> PlayerStatus {
         let mut s = self.player.status();
         s.opened += self.base;
@@ -357,8 +372,8 @@ fn seconds(millis: i64) -> f64 {
     millis as f64 / 1000.0
 }
 
-/// Whether a UI's request, once taken, replaces the core's pending standby pause of its
-/// session (the person asked for something about play and pause themselves).
+/// Whether a UI's request, once taken, replaces the core's pending standby pause or release
+/// of its session (the person asked for something about play and pause themselves).
 fn overrides_the_tv(r: &PlaybackRequest) -> bool {
     match r {
         PlaybackRequest::Play { .. }
@@ -700,9 +715,10 @@ impl<S: EventSource> Shell<S> {
                 Event::TvStandby => self.on_tv(self.tv.standby, End::TvStandby),
                 Event::SourceLost => self.on_tv(self.tv.source_lost, End::SourceLost),
                 Event::TvOn => {
-                    // the standby is over: a pause still waiting for the player goes
-                    if let Some(Pending::Pause(_)) = self.pending {
-                        log!("the TV is on again: the standby's pause is given up");
+                    // the standby is over: a pause or release still waiting for the player
+                    // goes
+                    if let Some(p @ (Pending::Pause { .. } | Pending::Release(_))) = self.pending {
+                        log!("the TV is on again: {p:?} is given up");
                         self.pending = None;
                     }
                 }
@@ -1061,18 +1077,23 @@ impl<S: EventSource> Shell<S> {
     }
 
     /// What the TV did, by the core's policy: a playing file pauses, or the current one
-    /// stops (its session ends for `end`), or nothing.
+    /// stops (its session ends for `end`), or nothing. At its standby, a file left paused (by
+    /// the policy's pause, or by the person before) also lets the sound system sleep: the
+    /// audio kept alive through the pause is released, after the pause, whatever the policy
+    /// (a stop closes the audio anyway; a file still playing keeps its sound).
     fn on_tv(&mut self, policy: OnTv, end: End) {
+        let Some(open) = self.sessions.current_open() else {
+            return;
+        };
+        let release = end == End::TvStandby;
         match policy {
-            OnTv::Nothing => {}
-            OnTv::Pause => {
-                if let Some(open) = self.sessions.current_open()
-                    && self.sessions.playing()
-                {
-                    self.act(Pending::Pause(open));
+            OnTv::Stop => self.stop_for(end),
+            OnTv::Pause if self.sessions.playing() => self.act(Pending::Pause { open, release }),
+            OnTv::Pause | OnTv::Nothing => {
+                if release && self.sessions.state() == Some(PlayState::Paused) {
+                    self.act(Pending::Release(open));
                 }
             }
-            OnTv::Stop => self.stop_for(end),
         }
     }
 
@@ -1083,14 +1104,20 @@ impl<S: EventSource> Shell<S> {
         }
     }
 
-    /// The core's own pause or stop: given to the player now, or kept until its queue has
-    /// room (a stop wins over a pause).
+    /// The core's own pause, release or stop: given to the player now, or kept until its
+    /// queue has room (a stop wins over a pause or a release).
     fn act(&mut self, action: Pending) {
-        if let (Some(Pending::Stop(..)), Pending::Pause(_)) = (self.pending, action) {
+        if let (Some(Pending::Stop(..)), Pending::Pause { .. } | Pending::Release(_)) =
+            (self.pending, action)
+        {
             return;
         }
         match action {
-            Pending::Pause(_) => log!("command: pause (the TV's standby)"),
+            Pending::Pause { release: true, .. } => log!("command: pause (the TV's standby)"),
+            Pending::Pause { release: false, .. } => log!("command: pause (the TV's policy)"),
+            Pending::Release(_) => {
+                log!("command: release the audio kept alive (the TV's standby)")
+            }
             Pending::Stop(_, End::Stopped) => log!("command: stop"),
             Pending::Stop(_, end) => log!("command: stop ({end:?})"),
         }
@@ -1120,35 +1147,47 @@ impl<S: EventSource> Shell<S> {
         }
     }
 
-    /// The loop's retry of the core's pending pause or stop.
+    /// The loop's retry of the core's pending pause, release or stop.
     fn retry_pending(&mut self) {
         self.try_pending(false);
     }
 
-    /// Tries the core's pending pause or stop: given up when its session ended (or, a pause,
-    /// when the file no longer plays), done when the player's queue takes it, else kept for
-    /// the loop's next pass. The journal has a line when it first waits and when it is
-    /// taken after waiting.
+    /// Tries the core's pending pause, release or stop: given up when its session ended (or,
+    /// a pause, when the file no longer plays: its release then follows if the file is
+    /// paused), done when the player's queue takes it (a standby's pause is followed by its
+    /// release), else kept for the loop's next pass. The journal has a line when it first
+    /// waits and when it is taken after waiting.
     fn try_pending(&mut self, first: bool) {
         let Some(action) = self.pending else {
             return;
         };
-        let (open, end) = match action {
-            Pending::Pause(open) => (open, None),
-            Pending::Stop(open, end) => (open, Some(end)),
-        };
-        let gone = self.sessions.current_open() != Some(open)
-            || (end.is_none() && !self.sessions.playing());
-        let Some(player) = self.player.as_mut().filter(|_| !gone) else {
+        let open = action.open();
+        let ended = self.sessions.current_open() != Some(open);
+        if let Pending::Pause { release, .. } = action
+            && !ended
+            && !self.sessions.playing()
+        {
+            // it doesn't play (the person paused it, or it ended): no pause; a standby's
+            // release still goes to a paused file
+            self.pending = None;
+            if release && self.sessions.state() == Some(PlayState::Paused) {
+                self.act(Pending::Release(open));
+            } else if !first {
+                log!("{action:?} given up: the file doesn't play");
+            }
+            return;
+        }
+        let Some(player) = self.player.as_mut().filter(|_| !ended) else {
             if !first {
-                log!("{action:?} given up: the session ended, or the file doesn't play");
+                log!("{action:?} given up: its session ended");
             }
             self.pending = None;
             return;
         };
-        match end {
-            None => player.pause(),
-            Some(_) => player.stop(),
+        match action {
+            Pending::Pause { .. } => player.pause(),
+            Pending::Release(_) => player.release_audio(),
+            Pending::Stop(..) => player.stop(),
         }
         match player.dropped() {
             None => {}
@@ -1164,9 +1203,16 @@ impl<S: EventSource> Shell<S> {
             log!("{action:?} taken by the player");
         }
         self.pending = None;
-        if let Some(end) = end {
-            for e in self.sessions.end(end) {
-                self.tell(e);
+        match action {
+            Pending::Pause {
+                open,
+                release: true,
+            } => self.act(Pending::Release(open)),
+            Pending::Pause { release: false, .. } | Pending::Release(_) => {}
+            Pending::Stop(_, end) => {
+                for e in self.sessions.end(end) {
+                    self.tell(e);
+                }
             }
         }
     }
@@ -1275,15 +1321,27 @@ impl<S: EventSource> Shell<S> {
         }
         let stand_in = player.stand_in();
         let dropped = player.dropped();
-        // the person's own play, pause or stop comes after the TV's standby: its pending
-        // pause goes
+        // the person's own play or pause comes after the TV's standby: its pending pause
+        // goes; a release goes with a play (it reopens the audio), and follows a pause
         if dropped.is_none()
             && overrides_the_tv(&r)
-            && self.pending.is_some_and(|p| {
-                matches!(p, Pending::Pause(_)) && Some(p.open()) == self.sessions.current_open()
-            })
+            && let Some(p) = self.pending
+            && Some(p.open()) == self.sessions.current_open()
         {
-            self.pending = None;
+            let play = matches!(r, PlaybackRequest::Play { .. });
+            self.pending = match p {
+                Pending::Pause {
+                    open,
+                    release: true,
+                }
+                | Pending::Release(open)
+                    if !play =>
+                {
+                    Some(Pending::Release(open))
+                }
+                Pending::Pause { .. } | Pending::Release(_) => None,
+                Pending::Stop(..) => Some(p),
+            };
         }
         let events = match dropped {
             Some(d) => {

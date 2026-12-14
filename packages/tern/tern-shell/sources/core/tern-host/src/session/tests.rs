@@ -293,7 +293,7 @@ fn opens_the_player_takes_are_matched_in_order() {
 #[test]
 fn the_tv_policies_default_to_the_box_s() {
     let p = TvPolicy::default();
-    assert_eq!(p.standby, OnTv::Pause, "ADR-0007: standby pauses");
+    assert_eq!(p.standby, OnTv::Pause, "standby pauses");
     assert_eq!(p.source_lost, OnTv::Nothing);
 }
 

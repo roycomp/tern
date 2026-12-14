@@ -2840,6 +2840,79 @@ fn the_keep_alive_limit_drops_the_pcm_as_before() {
     assert_eq!(p.starts, 2, "started again at play");
 }
 
+/// The TV's standby while paused (`PlayerControl::release_audio`): the PCM kept alive is
+/// dropped at once, so the sound system may sleep, and stays so while the file stays paused;
+/// the next play starts it again as after a pause without keep-alive; a pause after that
+/// keeps it alive again.
+#[test]
+fn a_release_while_paused_drops_the_pcm_until_the_next_play() {
+    let mut t = Test::with_audio(24 * 8, 24, kept_alive);
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(800)));
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    std::thread::sleep(Duration::from_millis(200));
+    {
+        let p = t.audio().pcm();
+        assert_eq!(
+            (p.resets, p.state),
+            (0, FakePcmState::Running),
+            "kept alive"
+        );
+        assert!(p.idle_written > 0);
+    }
+    t.p.release_audio();
+    assert_eq!(t.p.dropped(), None);
+    std::thread::sleep(Duration::from_millis(300));
+    let idle = {
+        let p = t.audio().pcm();
+        assert_eq!((p.resets, p.state), (1, FakePcmState::Prepared), "dropped");
+        p.idle_written
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(t.audio().pcm().idle_written, idle, "no idle fill after it");
+    // the TV on again and the person's play: the audio starts again with the stream after
+    // the pause (how it joins the clock is a cold start's, as after the limit: the fake's
+    // wire can't place it, keeping what a reset dropped)
+    let paused = t.p.status().position;
+    let packed = t.audio().pcm().packed.len();
+    t.p.play();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing
+        && s.position > paused + Duration::from_millis(800)));
+    {
+        let p = t.audio().pcm();
+        assert_eq!(
+            (p.starts, p.state),
+            (2, FakePcmState::Running),
+            "started again"
+        );
+        let after = &p.packed[packed..];
+        assert!(
+            after.len() > 10
+                && after
+                    .iter()
+                    .all(|&pts| pts >= paused.as_micros() as i64 - 32_000),
+            "the stream from the pause on: {after:?}"
+        );
+    }
+    // a pause after that play keeps it alive again
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    std::thread::sleep(Duration::from_millis(200));
+    {
+        let p = t.audio().pcm();
+        assert_eq!(
+            (p.resets, p.state),
+            (1, FakePcmState::Running),
+            "kept alive"
+        );
+        assert!(p.idle_written > idle);
+    }
+    t.p.play();
+    t.ended(Duration::from_secs(15));
+    assert_eq!(t.p.status().counters.audio_underruns, 0);
+}
+
 /// Keep-alive off: a pause and a seek go as before, on a sink that could keep alive and on
 /// one that can't: no idle fill, no rewind, the same drops and starts.
 #[test]

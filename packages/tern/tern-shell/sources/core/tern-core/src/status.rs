@@ -448,6 +448,12 @@ pub trait PlayerControl {
     /// (`tern_core::chapters::step`); a file without chapters seeks by 60 s instead.
     fn chapter(&mut self, step: ChapterStep);
     fn stop(&mut self);
+    /// The TV went to standby: the HDMI audio kept running through a pause
+    /// (`Settings::audio_keep_alive`) closes now, as the limit would close it, so the sound
+    /// system may sleep too; until the next `play`, no pause keeps it running. The core gives
+    /// it to a paused file only (after the standby's own pause). No default: a wrapper that
+    /// let it fall would keep the sound system fed for the whole limit.
+    fn release_audio(&mut self);
     fn status(&self) -> PlayerStatus;
     /// The settings for the files opened from now on (a file playing keeps its own). Given
     /// before an `open`, they apply to that file.

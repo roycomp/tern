@@ -87,9 +87,10 @@ does (`TERN_BLESS_SCREENS=1` writes new ones).
 The core has a default for every policy, so it is complete with no UI decision (ADR-0011,
 point 6); a UI that wants another pins it through the API, once the API carries it.
 
-- The TV going to standby pauses a playing file; another source selected does nothing; the
-  core never turns the TV on (ADR-0007). It says so as the session's events (`Paused`,
-  `Ended { TvStandby | SourceLost }` when a policy stops).
+- The TV going to standby pauses a playing file and lets the sound system sleep (the audio
+  kept alive through a pause is released); another source selected does nothing; the core
+  never turns the TV on. It says so as the session's events (`Paused`,
+  `Ended { TvStandby | SourceLost }` when a policy stops); the release has no event.
 - A file's end ends its session (`Ended { Finished }`); what shows next is the UI's.
 - A file whose mode the TV no longer takes is stopped (`Ended { ModeGone }`).
 - The settings are the core's: it keeps, saves and applies them, detects the TV, and tells
