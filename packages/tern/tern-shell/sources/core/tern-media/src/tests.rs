@@ -2977,13 +2977,12 @@ fn keep_alive_off_pauses_and_seeks_as_before() {
         t.p.seek(4.0, false);
         t.ended(Duration::from_secs(15));
         let p = t.audio().pcm();
-        // the stream's bursts only (the wire is kept by a sink that could keep alive)
-        assert!(
-            !keep
-                || pieces(&p, AC3.0, 3, AC3.1)
-                    .iter()
-                    .all(|x| !matches!(x, Piece::Pause { .. }))
-        );
+        // the stream's bursts only (the wire is kept by a sink that could keep alive): no
+        // pause burst's preamble on it. Not `pieces`: without keep-alive each drop leaves a
+        // burst cut short (written, never played), which its framing can't step over
+        let (w, fb) = (&p.wire, p.frame_bytes.max(1));
+        let pause_burst = |i: usize| w[i..i + 6] == [0x72, 0xf8, 0x1f, 0x4e, 3, 0];
+        assert!(!keep || !(0..w.len().saturating_sub(5)).step_by(fb).any(pause_burst));
         (p.starts, p.resets, p.rewinds, p.idle_written, p.hw_pauses)
     };
     let (with, without) = (run(true), run(false));
@@ -3216,13 +3215,14 @@ fn a_writer_late_after_a_rewind_never_runs_the_pcm_dry() {
     assert_eq!(t.p.status().counters.audio_underruns, 0);
 }
 
-/// A writer later after each rewind than a rewind keeps queued: the PCM runs dry every time
-/// the stream's audio would go on after a seek's idle fill. After two tries the keep-alive
-/// gives way to a cold start, so the sound comes back, in step, instead of trying for ever.
+/// A writer later after each rewind than a seek's rewind keeps queued (40 ms): the PCM runs
+/// dry every time the stream's audio would go on after a seek's idle fill. After two tries
+/// the keep-alive gives way to a cold start, so the sound comes back, in step, instead of
+/// trying for ever.
 #[test]
 fn a_seek_whose_audio_cant_go_on_after_idle_gives_way_to_a_cold_start() {
     let mut t = Test::with_audio(24 * 8, 24, kept_alive);
-    t.audio().pcm().late_after_rewind_us = 20_000;
+    t.audio().pcm().late_after_rewind_us = 60_000;
     t.started("film.mkv");
     assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(1000)));
     t.p.seek(4.0, false);
@@ -3734,6 +3734,76 @@ fn hbr_plain_play_is_byte_exact() {
     );
     // each write ended on a 64-frame run, or at a unit's end
     assert_eq!(p.wire.len() % (64 * 16), 0);
+}
+
+// ---- a seek's hand-over on a busy box ----
+
+/// TrueHD (MAT on HBR) kept alive whose packer refuses the first 6 packets after each start
+/// (before a major sync): each seek's audio starts 120 ms after its picture, the lead-in
+/// zeros written ahead of the first burst, as on the Pi (100 to 200 ms there).
+fn mat_refusing(c: Clock) -> FakeAudio {
+    FakeAudio {
+        refuse_first: 6,
+        ..mat_kept_alive(c)
+    }
+}
+
+/// Seeks to `secs` and waits until the new position plays 600 ms in; then the sound and the
+/// picture are in step.
+fn seek_and_check(t: &mut Test, secs: f64, what: &str) {
+    t.p.seek(secs, false);
+    let past = Duration::from_secs_f64(secs + 0.6);
+    assert!(
+        wait_for(&t.p, |s| s.state == PlayerState::Playing
+            && s.position > past),
+        "{what}: the seek to {secs} s plays"
+    );
+    let off = out_of_step(t, 3840, 22);
+    assert!(
+        off.is_some_and(|o| o.abs() <= 3_000),
+        "{what}: after the seek to {secs} s, sound against picture: {off:?} µs"
+    );
+}
+
+/// The audio thread held up at each seek as long as the Pi's journal shows it (2026-12-14:
+/// 10 ms queued after a seek's rewind ran the PCM dry at 5 of 91 seeks, and its hand-overs
+/// came 11 to 65 ms after the seeks' ends for about 6 ms of work), here 30 ms: after every
+/// rewind (the writer late), or in the stream's first write after the idle fill (alsa-lib
+/// converting it while the thread is preempted). A seek keeps 40 ms queued, so the PCM
+/// never runs dry and is never dropped, and each new position's picture and sound start
+/// together without a frame dropped.
+#[test]
+fn seeks_kept_alive_ride_out_a_writer_held_up_for_30_ms() {
+    for (late, stall) in [(30_000, 0), (0, 30_000)] {
+        let what = format!("late after a rewind {late} µs, in the hand-over's write {stall} µs");
+        let mut t = Test::with_audio(24 * 40, 24, mat_refusing);
+        t.started("film.mkv");
+        assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(800)));
+        {
+            let mut p = t.audio().pcm();
+            p.late_after_rewind_us = late;
+            (p.handover_write_us, p.handover_stalls) = (stall, u32::MAX);
+        }
+        for secs in [4.0, 9.0, 14.0, 19.0] {
+            seek_and_check(&mut t, secs, &what);
+        }
+        let c = t.p.status().counters;
+        assert!(
+            (c.dropped == 0 && c.repeated == 0) || c.late > 0,
+            "{what}: {c:?}"
+        );
+        t.p.stop();
+        let ev = events_until(&t.rx, &PlayerEvent::Stopped, Duration::from_secs(5));
+        assert_eq!(ev.last(), Some(&PlayerEvent::Stopped), "{ev:?}");
+        let p = t.audio().pcm();
+        assert_eq!(
+            (p.underruns, p.starts, p.resets),
+            (0, 1, 0),
+            "{what}: never ran dry, never dropped"
+        );
+        // whole bursts, pause bursts and zeros only
+        let _ = pieces(&p, 3840, 4, 22);
+    }
 }
 
 // ---- out of frame memory (CMA full): hold back, then a new decoder ----

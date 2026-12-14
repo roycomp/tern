@@ -10,6 +10,21 @@
 
 use std::collections::VecDeque;
 
+/// The most a sink's write gives the PCM at once: 10 ms. A write reaches the PCM only when
+/// alsa-lib's iec958 plugin has converted all of it (a buffer of HBR, 160 ms of 8 channels at
+/// 192 kHz, takes about 6 ms on the Pi: a parity loop per subframe), so a large write leaves
+/// the hardware on what was queued before it for that long: after a rewind that kept 10 ms,
+/// too long. In 10 ms pieces each is on the PCM within a fraction of a millisecond.
+pub const WRITE_MAX_US: u64 = 10_000;
+
+/// [`WRITE_MAX_US`] in frames at `rate`, in whole runs of `align` (at least one run). A unit
+/// that can't be cut (an IEC 61937 burst) goes out whole even when it is longer
+/// ([`Outbox::write_frames`]).
+pub fn write_cap(rate: u32, align: u64) -> u64 {
+    let align = align.max(1);
+    (u64::from(rate) * WRITE_MAX_US / 1_000_000 / align * align).max(align)
+}
+
 /// Frames that start on a boundary.
 #[derive(Debug)]
 struct Unit {
@@ -111,6 +126,40 @@ impl Outbox {
         match self.pending.front() {
             Some(u) => &u.bytes[self.front_off..],
             None => &[],
+        }
+    }
+
+    /// The frames of [`Outbox::front_bytes`] one write gives the PCM, with `room` frames free
+    /// in it: at most `cap` ([`write_cap`]), ending on one of the front unit's boundaries,
+    /// its end or every `step` frames, and else in whole runs of `align`. One write is what
+    /// an underrun can separate from the next (a write that lands on a PCM already dry is
+    /// lost whole), so a unit that can't be cut (a burst: its step is its length; empty MAT
+    /// frames: every burst) goes out to its next boundary in one write even when that is
+    /// more than `cap`, and waits (0) while the PCM has room for less: never half a burst on
+    /// the wire with its other half lost. A unit cut every few frames (silence, pause bursts
+    /// within a run, LPCM) goes out in pieces of at most `cap`, as much as there is room for.
+    pub fn write_frames(&self, cap: u64, room: u64, align: u64) -> u64 {
+        let Some(u) = self.pending.front() else {
+            return 0;
+        };
+        let fb = self.frame_bytes;
+        let (len, off) = ((u.bytes.len() / fb) as u64, (self.front_off / fb) as u64);
+        let rest = len.saturating_sub(off);
+        let (align, step) = (align.max(1), (u.step as u64).max(1));
+        let most = rest.min(room);
+        if step <= align {
+            let n = most.min(cap.max(align));
+            return if n == rest { n } else { n / align * align };
+        }
+        let to_next = (step - off % step).min(rest);
+        if most < to_next {
+            return 0;
+        }
+        let n = most.min(cap.max(to_next));
+        if n == rest {
+            n
+        } else {
+            to_next + (n - to_next) / step * step
         }
     }
 
@@ -331,6 +380,74 @@ mod tests {
             out.extend_from_slice(&b);
             o.written((b.len() / 4) as u64);
         }
+    }
+
+    /// Writes as a sink makes them, `room` free each time, until nothing more goes: the
+    /// sizes of the writes.
+    fn writes(o: &mut Outbox, cap: u64, room: u64, align: u64) -> Vec<u64> {
+        let mut sizes = Vec::new();
+        loop {
+            let n = o.write_frames(cap, room, align);
+            if n == 0 {
+                return sizes;
+            }
+            o.written(n);
+            sizes.push(n);
+        }
+    }
+
+    /// A burst is one write whatever the cap (a TrueHD burst of 3,840 frames against the
+    /// 10 ms cap of 1,920 at 192 kHz), and waits while the PCM has room for less; runs of
+    /// silence and LPCM go out in pieces of the cap, as much as there is room for, in whole
+    /// runs of 64 on HBR; a run of pause bursts is cut only between bursts.
+    #[test]
+    fn a_write_never_ends_inside_a_burst() {
+        let mut o = Outbox::new(4, 100_000);
+        o.push(unit(1, 3840), true, 0);
+        o.push(unit(2, 3840), true, 0);
+        assert_eq!(
+            o.write_frames(1920, 3839, 64),
+            0,
+            "no room for a whole burst: none"
+        );
+        assert_eq!(writes(&mut o, 1920, 30_720, 64), [3840, 3840]);
+        // silence in runs of 64: the cap's pieces, the last as long as the rest
+        o.push(unit(3, 5000), false, 64);
+        assert_eq!(
+            o.write_frames(1920, 1000, 64),
+            960,
+            "room for 1,000: 15 runs"
+        );
+        assert_eq!(writes(&mut o, 1920, 30_720, 64), [1920, 1920, 1160]);
+        // empty MAT frames: one unit of three bursts, a boundary every 3,840
+        o.push(unit(4, 3 * 3840), false, 3840);
+        assert_eq!(o.write_frames(1920, 30_720, 64), 3840);
+        assert_eq!(
+            o.write_frames(9000, 30_720, 64),
+            7680,
+            "a larger cap: whole bursts"
+        );
+        assert_eq!(o.write_frames(1920, 5000, 64), 3840, "room for one");
+        assert_eq!(writes(&mut o, 1920, 30_720, 64), [3840, 3840, 3840]);
+        // AC3 at 48 kHz: pause bursts every 3 frames, bursts of 1,536; the cap 480
+        o.push(unit(5, 300), false, 3);
+        o.push(unit(6, 1536), true, 0);
+        assert_eq!(o.write_frames(480, 100, 1), 99, "pause bursts whole");
+        assert_eq!(writes(&mut o, 480, 7680, 1), [300, 1536]);
+        // decoded LPCM: anywhere
+        o.push(unit(7, 1000), true, 1);
+        assert_eq!(writes(&mut o, 480, 7680, 1), [480, 480, 40]);
+    }
+
+    /// A burst a rewind tore (the PCM took back less than asked) finishes to its end in one
+    /// write.
+    #[test]
+    fn a_torn_burst_finishes_in_one_write() {
+        let mut o = Outbox::new(4, 100_000);
+        o.push(unit(1, 3840), true, 0);
+        o.written(1000);
+        assert_eq!(o.write_frames(1920, 30_720, 64), 2840);
+        assert_eq!(o.write_frames(1920, 2000, 64), 0);
     }
 
     #[test]

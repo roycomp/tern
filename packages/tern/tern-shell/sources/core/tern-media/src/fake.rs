@@ -38,7 +38,7 @@ use tern_display::scanout::{FrameMeta, MemoryAllocator, Pool};
 use tern_display::{ColorEncoding, ColorRange, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane};
 
 use crate::backend::*;
-use crate::outbox::Outbox;
+use crate::outbox::{self, Outbox};
 use crate::soft::CatchUp;
 
 pub struct FakeBackend {
@@ -657,6 +657,15 @@ pub struct FakePcm {
     /// before its next write (preempted, or held up by a log line): it runs dry when it holds
     /// less.
     pub late_after_rewind_us: i64,
+    /// A write of the stream's own audio that follows idle fill (a hand-over: a resume, a
+    /// seek's end) reaches the PCM this long (real time) after it began, for the next
+    /// `handover_stalls` hand-overs, as on the Pi, where alsa-lib's iec958 plugin converts a
+    /// whole write before committing it and the thread may be preempted meanwhile. The PCM
+    /// plays on; when it runs dry meanwhile, it stops before the write lands, which then takes
+    /// its frames without playing them (the kernel stopped the PCM, the commit came after),
+    /// and the next call finds the underrun.
+    pub handover_write_us: i64,
+    pub handover_stalls: u32,
     /// Fails every call once the clock passes this (the device went away).
     pub fail_at_us: Option<i64>,
     pub opens: u32,
@@ -754,6 +763,8 @@ pub struct FakeSink {
     wire: Option<WireFormat>,
     idle: IdleFill,
     refused: u32,
+    /// The last write was idle fill.
+    after_idle: bool,
 }
 
 /// What a fake rewind leaves unplayed (the Pi's sink leaves 4 ms).
@@ -841,6 +852,20 @@ impl AudioSink for FakeSink {
     fn write(&mut self) -> Result<usize, SinkError> {
         self.gone()?;
         let idle = self.out.idle_first();
+        let handover = !idle && self.after_idle;
+        let stall = {
+            let mut p = self.audio.pcm();
+            if handover && p.handover_write_us > 0 && p.handover_stalls > 0 {
+                p.handover_stalls -= 1;
+                p.handover_write_us
+            } else {
+                0
+            }
+        };
+        if stall > 0 {
+            // the conversion and a preemption, while the PCM plays on
+            std::thread::sleep(Duration::from_micros(stall as u64));
+        }
         let (mut p, now) = self.pcm();
         if !idle && p.xrun_at_audio_write && p.state == FakePcmState::Running {
             if p.audio_writes_before_xrun > 0 {
@@ -859,18 +884,19 @@ impl AudioSink for FakeSink {
                 }
             }
         }
-        if p.state == FakePcmState::Xrun {
+        // run dry during a hand-over's stalled write: it lands after the stop, unplayed
+        let landed_late = stall > 0 && p.state == FakePcmState::Xrun;
+        if p.state == FakePcmState::Xrun && !landed_late {
             return Err(SinkError::Underrun);
         }
         let fb = self.frame_bytes;
         let front = self.out.front_bytes();
-        let (whole, room) = ((front.len() / fb) as u64, p.buffer_frames - p.queued);
-        let n = if room >= whole {
-            whole
-        } else {
-            room / self.align() * self.align()
-        };
-        if self.audio.keep_alive {
+        // at most what the Pi's sink writes at once (`outbox::WRITE_MAX_US`)
+        let cap = outbox::write_cap(self.rate, self.align());
+        let room = p.buffer_frames - p.queued;
+        // as the Pi's sink: a burst whole, never split between two writes
+        let n = self.out.write_frames(cap, room, self.align());
+        if self.audio.keep_alive && !landed_late {
             p.wire.extend_from_slice(&front[..n as usize * fb]);
         }
         p.frame_bytes = fb;
@@ -881,6 +907,7 @@ impl AudioSink for FakeSink {
         }
         drop(p);
         self.out.written(n);
+        self.after_idle = idle;
         Ok(n as usize)
     }
     fn start(&mut self) -> Result<(), SinkError> {
@@ -903,10 +930,13 @@ impl AudioSink for FakeSink {
     fn status(&mut self) -> Result<SinkStatus, SinkError> {
         self.gone()?;
         let (p, now) = self.pcm();
+        // run dry, it holds only what was written after it stopped: no delay, as ALSA's
+        // status gives a PCM that doesn't run
+        let xrun = p.state == FakePcmState::Xrun;
         Ok(SinkStatus {
             running: p.state == FakePcmState::Running,
-            xrun: p.state == FakePcmState::Xrun,
-            delay_frames: p.queued as i64,
+            xrun,
+            delay_frames: if xrun { 0 } else { p.queued as i64 },
             avail_frames: p.buffer_frames - p.queued,
             tstamp_us: now,
         })
@@ -940,6 +970,7 @@ impl AudioSink for FakeSink {
         drop(p);
         self.out = Outbox::new(self.frame_bytes, keep);
         self.refused = 0;
+        self.after_idle = false;
         Ok(())
     }
     fn recover(&mut self) -> Result<(), MediaError> {
@@ -1030,6 +1061,7 @@ impl AudioSink for FakeSink {
         p.resets += 1;
         drop(p);
         self.out.drop_idle();
+        self.after_idle = false;
         Ok(())
     }
     fn restart_packer(&mut self) -> Result<(), MediaError> {
@@ -1842,6 +1874,7 @@ impl Backend for FakeBackend {
                 Output::Pcm(_) => IdleFill::Zeros,
             },
             refused: 0,
+            after_idle: false,
         })
     }
 

@@ -1198,11 +1198,20 @@ may be cut at (a burst; any LPCM frame; an idle period: `tern-media/src/outbox.r
 takes written frames back with `snd_pcm_rewind` (never `snd_pcm_forward`: on the iec958
 plugin it rewinds), short of a margin the hardware may already hold (4 ms, or a period when
 alsa reports a batch device whose position moves in periods; the "audio sink:" line says
-which) and never below 10 ms queued (`REWIND_KEEP_US`: the audio thread may be that late
-before its next write, preempted or held up by a log line, without the PCM running dry; with
-only the margin left it ran dry under load), to a boundary. A unit is never torn: when the
-PCM takes back less than asked, the cut unit stays first, partly written, and goes out whole
-before any idle fill:
+which) and never below 10 ms queued at a pause and a resume (`REWIND_KEEP_US`: the audio
+thread may be that late before its next write, preempted or held up by a log line, without
+the PCM running dry; with only the margin left it ran dry under load) or 40 ms at a seek
+(`SEEK_KEEP_US`, below), to a boundary. A unit is never torn: when the PCM takes back less
+than asked, the cut unit stays first, partly written, and goes out whole before any idle
+fill. A sink writes at most 10 ms at once (`outbox::WRITE_MAX_US`): alsa-lib's iec958 plugin
+converts all of a write (a parity loop per subframe) before the hardware sees any of it, so
+a buffer of HBR written at once, about 6 ms of work on the Pi, left the PCM that long on what
+was queued before it. A burst still goes out in one write (a TrueHD burst is 20 ms, about
+0.9 ms to convert on the Pi; an AC3 burst 32 ms of two channels), and waits while the PCM
+has room for less of it (`Outbox::write_frames`): a write that lands on a PCM already dry is
+lost whole, so half a burst never reaches the wire without its other half. The journal's
+keep-alive lines come after the idle fill is written,
+not between a rewind and the next write (a log line may wait on the journal):
 - a pause: the stream's audio still in the PCM goes back into the sink, to play at the resume; what
   can't come back plays out: what a rewind keeps (the larger of 10 ms and the hardware's margin:
   4 ms, or a period on a batch device) and the rest of a burst begun, so at most 10 ms + a burst
@@ -1226,9 +1235,15 @@ before any idle fill:
   late: what is left is the sound system locking onto the MAT stream again after the zeros
   (open; pause bursts, the default since, are the other half of the A/B: Idle signal for
   TrueHD).
-- a seek (playing or paused): the old position's audio goes (taken back and dropped), the
-  packer starts afresh (TrueHD: a new MAT frame), idle fill runs while the seek primes and the
-  new position's audio gathers (a buffer's worth), then it goes on as at a resume.
+- a seek (playing or paused): the old position's audio goes (taken back and dropped, 40 ms
+  kept), the packer starts afresh (TrueHD: a new MAT frame), idle fill runs while the seek
+  primes and the new position's audio gathers (a buffer's worth), then it goes on as at a
+  resume, with at least 40 ms of idle ahead (`SEEK_KEEP_US`, a period of the Pi's PCM) instead
+  of 10: at a seek the audio thread is held up longest (the decoder reopens, the demuxer reads
+  ahead, the UI draws, all at normal priority), and with 10 ms the PCM ran dry at 5 of 91
+  seeks on the Pi (2026-12-14), the picture then dropping three frames to follow the sound
+  that skipped what the PCM took after it ran dry. The new position starts moving up to 30 ms
+  later for it.
 The keep-alive ends, the PCM dropped and prepared as a pause without it (so a receiver may sleep):
 at the limit while paused (a limit in minutes: Always has none), at `PlayerControl::release_audio`
 (the TV's standby: the host gives it after the standby's pause, or to a file paused already; until

@@ -35,7 +35,7 @@ use crate::alsa::{self, PcmState};
 use crate::ass;
 use crate::backend::*;
 use crate::ff;
-use crate::outbox::Outbox;
+use crate::outbox::{self, Outbox};
 use crate::soft::{self, CatchUp, ColorTags, DecodeTimes, FramePath, Matrix};
 
 macro_rules! log {
@@ -1783,24 +1783,26 @@ impl AudioSink for HwSink {
 
     fn write(&mut self) -> Result<usize, SinkError> {
         let align = self.align();
-        let mut bytes = self.out.front_bytes().len();
-        if align > 1 {
-            // as much as the PCM takes, in whole runs of `align` frames: the write position
-            // stays where a rewind of whole runs lands on a unit's start (the units are such
-            // runs; one that isn't still goes out whole rather than stall)
-            let avail = self.pcm.avail().map_err(|e| {
-                let r = sink_err(e.clone());
-                self.last_err = Some(e);
-                r
-            })?;
-            let frames = (bytes / self.frame_bytes) as u64;
-            let n = if avail >= frames {
-                frames
-            } else {
-                avail / align * align
-            };
-            bytes = n as usize * self.frame_bytes;
-        }
+        // at most `outbox::WRITE_MAX_US` at once (the plugin converts all of a write before
+        // the hardware sees any of it), but a burst whole
+        let cap = outbox::write_cap(self.rate, align);
+        let frames = match &self.packer {
+            Packer::Spdif { .. } => {
+                // as much as the PCM takes, ending on a unit's boundary: a burst never split
+                // between two writes (an underrun can lose one and play the other), in whole
+                // runs of `align` frames (the write position stays where a rewind of whole
+                // runs lands on a unit's start)
+                let avail = self.pcm.avail().map_err(|e| {
+                    let r = sink_err(e.clone());
+                    self.last_err = Some(e);
+                    r
+                })?;
+                self.out.write_frames(cap, avail, align)
+            }
+            // LPCM, cut anywhere: what the PCM doesn't take now waits
+            Packer::Pcm(_) => ((self.out.front_bytes().len() / self.frame_bytes) as u64).min(cap),
+        };
+        let bytes = frames as usize * self.frame_bytes;
         match self.pcm.write(&self.out.front_bytes()[..bytes]) {
             Ok(n) => {
                 self.out.written(n as u64);

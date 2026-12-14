@@ -59,8 +59,6 @@ const VIDEO_PACKETS: usize = 96;
 /// 3.4 s of TrueHD, 2 min of AC3 (small in tests, so a queue nobody empties fills fast).
 const AUDIO_PACKETS: usize = if cfg!(test) { 512 } else { 4096 };
 const STEP: Duration = Duration::from_millis(50);
-/// `go_live`'s reason at a play after a pause.
-const RESUMED: &str = "resumed";
 /// The commands other than seeks the control thread takes off the channel early (folding
 /// seeks, or while a seek waits for its first frame): as many as the channel holds, so a
 /// flood still meets `Busy` ([`take_waiting`]).
@@ -3189,17 +3187,57 @@ const GAP_US: i64 = 100_000;
 /// A start this close is slept to rather than looked for again (the fill step's looks are
 /// 2 to 5 ms apart).
 const JOIN_SLEEP_US: i64 = 6_000;
-/// The least idle fill queued ahead of the stream's audio when a kept-alive PCM goes on: the
-/// stream's audio is written behind it within a millisecond or two.
-const MIN_IDLE_AHEAD_US: i64 = 10_000;
-/// The least a rewind leaves queued (the hardware's margin when more): the audio thread may
-/// be this late between taking the PCM back and its next write (preempted, or held up by a
-/// log line or a packer's restart) before the PCM runs dry. A rewind that left only the
-/// margin (4 ms on the Pi) ran it dry under load.
+/// The least a pause's and a resume's rewinds leave queued (the hardware's margin when more),
+/// and the least idle fill queued ahead of the stream's audio at a resume: the audio thread
+/// may be this late between taking the PCM back and its next write (preempted, or held up by
+/// a log line) before the PCM runs dry. A rewind that left only the margin (4 ms on the Pi)
+/// ran it dry under load. Small, as it is part of what a pause and a resume take to be heard;
+/// a seek keeps [`SEEK_KEEP_US`].
 const REWIND_KEEP_US: u64 = 10_000;
+/// What a seek's rewinds leave queued, and the least idle fill queued ahead of the new
+/// position's audio when it goes on ([`Handover::Seek`]): enough for an audio thread held up
+/// at a seek, at normal priority, while the decoder reopens, the demuxer reads ahead and the
+/// UI draws on the same four cores. 10 ms ran the Pi's PCM dry at 5 of 91 seeks (2026-12-14):
+/// the stream's first write behind it was a buffer of HBR (the lead-in), which alsa-lib's
+/// iec958 plugin converts whole, about 6 ms on the Pi, before any of it reaches the PCM, and
+/// the thread was late on top of that. Writes are now at most `outbox::WRITE_MAX_US` or one
+/// burst (a TrueHD burst, 20 ms, is about 0.9 ms to convert on the Pi: 30,720 samples at the
+/// host's measured 13.4 ns, scaled as the 6 ms were); 40 ms, a period of the Pi's PCM,
+/// leaves the thread 39 ms of it to be late: four times what ran dry, and half the keep-alive's own level (two
+/// periods topped up every few milliseconds), which never ran dry. The new position starts
+/// moving up to 30 ms later than with 10 ms; a pause and a resume, whose delay is heard, keep
+/// [`REWIND_KEEP_US`].
+const SEEK_KEEP_US: u64 = 40_000;
 /// Tries in a row for the stream's audio to go on after idle fill before the keep-alive
 /// gives way to a cold start (each failed try is an underrun).
 const LIVE_TRIES: u32 = 2;
+
+/// Where the stream's audio goes on after idle fill ([`Audio::go_live`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Handover {
+    /// A play after a pause kept alive: the sound is heard as soon as it can be.
+    Resume,
+    /// A seek's new position, its first frame on screen: a margin first.
+    Seek,
+}
+
+impl Handover {
+    /// Why, for the journal.
+    fn why(self) -> &'static str {
+        match self {
+            Handover::Resume => "resumed",
+            Handover::Seek => "the new position's audio is ready",
+        }
+    }
+
+    /// What the rewind leaves queued and the least idle queued ahead of the stream's audio.
+    fn keep_us(self) -> u64 {
+        match self {
+            Handover::Resume => REWIND_KEEP_US,
+            Handover::Seek => SEEK_KEEP_US,
+        }
+    }
+}
 
 struct AudioRun<P> {
     generation: u64,
@@ -3360,22 +3398,25 @@ impl<S: AudioSink> Audio<'_, S> {
             && !(tl.paused && self.sh.audio_release.load(Ordering::Acquire))
     }
 
-    /// A seek kept alive: the old position's audio goes (what the PCM still may give back,
-    /// and what waits), a fresh packer starts, and idle fill runs until the new position's
-    /// audio is ready.
+    /// A seek kept alive: the old position's audio goes (what the PCM still may give back
+    /// beyond [`SEEK_KEEP_US`], and what waits), a fresh packer starts, and idle fill runs
+    /// until the new position's audio is ready. The journal's line comes after the idle is
+    /// written: a log line may wait on the journal.
     fn seek_live(&mut self, tl: &Timeline) -> Result<(), SinkError> {
-        self.sink.rewind(false, self.rewind_keep())?;
+        self.sink.rewind(false, self.keep_frames(SEEK_KEEP_US))?;
         self.sink
             .restart_packer()
             .map_err(|e| SinkError::Fatal(e.to_string()))?;
-        if !self.live {
+        let starts = !self.live;
+        self.live = true;
+        let fed = self.feed_idle(tl);
+        if starts && self.live {
             log!(
                 "keep-alive starts: a seek; the PCM runs on with {}",
                 self.sink.idle_name()
             );
-            self.live = true;
         }
-        self.feed_idle(tl)
+        fed
     }
 
     /// Kept alive: about two periods of idle fill queued in the PCM (after the rest of a
@@ -3437,16 +3478,18 @@ impl<S: AudioSink> Audio<'_, S> {
         Ok(())
     }
 
-    /// The stream's audio goes on after the idle fill: what idle the PCM may give back goes,
-    /// a little more is added so that the first real frame plays when the clock puts the
-    /// frames due on vblanks (and at least `MIN_IDLE_AHEAD_US` is queued, so the stream's
-    /// audio is written behind it before the PCM can run dry), the stream's audio is written,
-    /// and the clock is published from what the PCM then holds: the idle ahead plays before
-    /// the first real frame, so idle fill is never media time.
-    fn go_live(&mut self, tl: &Timeline, why: &str) {
+    /// The stream's audio goes on after the idle fill: what idle the PCM may give back
+    /// beyond the hand-over's keep goes, a little more is added so that the first real frame
+    /// plays when the clock puts the frames due on vblanks (and at least the keep is queued,
+    /// [`Handover::keep_us`], so the stream's audio is written behind it before the PCM can
+    /// run dry), the stream's audio is written, and the clock is published from what the PCM
+    /// then holds: the idle ahead plays before the first real frame, so idle fill is never
+    /// media time.
+    fn go_live(&mut self, tl: &Timeline, handover: Handover) {
         let mut was_running = false;
+        let keep_us = handover.keep_us();
         let r = (|| -> Result<(u64, u64, i64), SinkError> {
-            let (_, real) = self.sink.rewind(true, self.rewind_keep())?;
+            let (_, real) = self.sink.rewind(true, self.keep_frames(keep_us))?;
             self.a.written = self.a.written.saturating_sub(real);
             let st = self.sink.status()?;
             if st.xrun {
@@ -3465,14 +3508,15 @@ impl<S: AudioSink> Audio<'_, S> {
                 (Some(g), Some(frame)) => g.wait_for(at + q_us, media, frame),
                 _ => 0,
             };
-            if q_us + extra < MIN_IDLE_AHEAD_US {
+            let least = keep_us as i64;
+            if q_us + extra < least {
                 // whole refreshes keep the placement
                 extra += match grid {
                     Some(g) => {
                         let r = g.period_us.max(1);
-                        (MIN_IDLE_AHEAD_US - q_us - extra + r - 1) / r * r
+                        (least - q_us - extra + r - 1) / r * r
                     }
-                    None => MIN_IDLE_AHEAD_US - q_us - extra,
+                    None => least - q_us - extra,
                 };
             }
             self.sink
@@ -3530,8 +3574,10 @@ impl<S: AudioSink> Audio<'_, S> {
             Err(e) => {
                 // still kept alive (`live` is off above only for `fill`): after an underrun
                 // the next pass goes on from idle fill again. What the stream wrote before
-                // it is counted in `written`, so the clock it then publishes stays right;
-                // the cold path would replay the packed audio as a new run's
+                // it is counted in `written`, so the clock it then publishes stays right
+                // (a write the PCM took after it ran dry never plays: the sound and the
+                // clock skip it together, at most `outbox::WRITE_MAX_US` or one burst); the
+                // cold path would replay the packed audio as a new run's
                 self.live_fails += 1;
                 self.live = true;
                 self.live_error(tl, e);
@@ -3541,10 +3587,11 @@ impl<S: AudioSink> Audio<'_, S> {
         self.live_fails = 0;
         self.publish(delay as i64, at);
         log!(
-            "keep-alive ends: {why}; the stream's audio follows {} of idle fill",
+            "keep-alive ends: {}; the stream's audio follows {} of idle fill",
+            handover.why(),
             ms(self.frames_us(idle))
         );
-        if why == RESUMED {
+        if handover == Handover::Resume {
             // what the Pi did between the key and the sound: past this the sound system's
             // own lock on the stream is what's left
             let played = self.sh.played_at_us.load(Ordering::Acquire);
@@ -3570,9 +3617,10 @@ impl<S: AudioSink> Audio<'_, S> {
     /// A pause kept alive: the stream's audio the PCM may give back goes back into the sink
     /// (to a burst's start), and the clock stands where the audio left in the PCM ends (at
     /// most what a rewind keeps and a burst after the pause, the rest of a burst the PCM took
-    /// back only in part included); idle fill follows it.
+    /// back only in part included); idle fill follows it, and then the journal's line (a log
+    /// line may wait on the journal while the PCM holds only what the rewind kept).
     fn pause_live(&mut self, tl: &Timeline) {
-        let r = self.sink.rewind(true, self.rewind_keep());
+        let r = self.sink.rewind(true, self.keep_frames(REWIND_KEEP_US));
         let (back, real) = match r {
             Ok(v) => v,
             Err(e) => {
@@ -3604,14 +3652,18 @@ impl<S: AudioSink> Audio<'_, S> {
         self.sh.update_for(self.a.generation, |t| {
             t.clock = PlaybackClock::Paused { media_us: media }
         });
-        log!(
-            "keep-alive starts: paused; {} of the stream's audio taken back, {} still to play ({} of it the rest of a burst the rewind cut), then {}",
-            ms(self.frames_us(back.min(real))),
-            ms(left),
-            ms(self.frames_us(self.a.written - cut)),
-            self.sink.idle_name()
-        );
-        if let Err(e) = rest.and_then(|()| self.feed_idle(tl)) {
+        let rest_us = self.frames_us(self.a.written - cut);
+        let fed = rest.and_then(|()| self.feed_idle(tl));
+        if self.live {
+            log!(
+                "keep-alive starts: paused; {} of the stream's audio taken back, {} still to play ({} of it the rest of a burst the rewind cut), then {}",
+                ms(self.frames_us(back.min(real))),
+                ms(left),
+                ms(rest_us),
+                self.sink.idle_name()
+            );
+        }
+        if let Err(e) = fed {
             self.live_error(tl, e);
         }
     }
@@ -4168,7 +4220,7 @@ impl<S: AudioSink> Audio<'_, S> {
         }
         let waited = self.a.since.elapsed() > Duration::from_millis(300);
         if !tl.priming && !tl.paused && real > 0 && (full || self.a.eof || waited) {
-            self.go_live(tl, "the new position's audio is ready");
+            self.go_live(tl, Handover::Seek);
             return;
         }
         if !tl.priming && real == 0 && self.a.since.elapsed() > AUDIO_PATIENCE {
@@ -4209,9 +4261,9 @@ impl<S: AudioSink> Audio<'_, S> {
             .update_for(self.a.generation, |t| t.clock = PlaybackClock::Audio(snap));
     }
 
-    /// [`REWIND_KEEP_US`] in frames.
-    fn rewind_keep(&self) -> u64 {
-        REWIND_KEEP_US * u64::from(self.rate) / 1_000_000
+    /// `us` ([`REWIND_KEEP_US`], [`SEEK_KEEP_US`]) in frames.
+    fn keep_frames(&self, us: u64) -> u64 {
+        us * u64::from(self.rate) / 1_000_000
     }
 
     fn frames_us(&self, frames: u64) -> i64 {
@@ -4347,7 +4399,7 @@ impl<S: AudioSink> Audio<'_, S> {
                 self.sh
                     .sleep((self.period / 2).min(Duration::from_millis(4)));
             } else {
-                self.go_live(tl, RESUMED);
+                self.go_live(tl, Handover::Resume);
                 log!("audio resumed");
             }
             return;
