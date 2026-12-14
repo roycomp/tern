@@ -1638,8 +1638,9 @@ impl HwSink {
 }
 
 /// What a rewind leaves of the PCM's unplayed frames: what the hardware may already have
-/// fetched past the position alsa-lib reports (unverified on the Pi: the HDMI DMA's pointer
-/// granularity; the device checklist looks at it).
+/// fetched past the position alsa-lib reports. Unverified on the Pi: if the HDMI DMA's position
+/// (`hw_ptr` in the PCM's `status` under `/proc/asound`) moves only in whole periods, 4 ms is
+/// too little and a period is needed, as for a device alsa reports as batch.
 const REWIND_MARGIN_US: u64 = 4_000;
 
 fn sink_err(e: alsa::AlsaError) -> SinkError {
@@ -1841,8 +1842,8 @@ impl AudioSink for HwSink {
         self.out.real_pending_frames()
     }
 
-    fn rewind(&mut self, replay: bool) -> Result<(u64, u64), SinkError> {
-        let margin = self.rewind_margin();
+    fn rewind(&mut self, replay: bool, keep: u64) -> Result<(u64, u64), SinkError> {
+        let margin = self.rewind_margin().max(keep);
         let can = self.pcm.rewindable().map_err(sink_err)?;
         let n = self.out.rewind_to(can.saturating_sub(margin));
         let done = self.pcm.rewind(n).map_err(sink_err)?;

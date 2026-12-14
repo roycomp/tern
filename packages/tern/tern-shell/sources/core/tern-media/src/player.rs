@@ -2873,6 +2873,14 @@ const JOIN_SLEEP_US: i64 = 6_000;
 /// The least idle fill queued ahead of the stream's audio when a kept-alive PCM goes on: the
 /// stream's audio is written behind it within a millisecond or two.
 const MIN_IDLE_AHEAD_US: i64 = 10_000;
+/// The least a rewind leaves queued (the hardware's margin when more): the audio thread may
+/// be this late between taking the PCM back and its next write (preempted, or held up by a
+/// log line or a packer's restart) before the PCM runs dry. A rewind that left only the
+/// margin (4 ms on the Pi) ran it dry under load.
+const REWIND_KEEP_US: u64 = 10_000;
+/// Tries in a row for the stream's audio to go on after idle fill before the keep-alive
+/// gives way to a cold start (each failed try is an underrun).
+const LIVE_TRIES: u32 = 2;
 
 struct AudioRun<P> {
     generation: u64,
@@ -2945,6 +2953,9 @@ struct Audio<'a, S: AudioSink> {
     live: bool,
     /// Since when it is kept alive while paused (the limit counts from there).
     paused_since: Option<Instant>,
+    /// Times in a row the stream's audio failed to go on after idle fill (`go_live`): counted
+    /// from the last pause, seek or keep-alive's end, so only the retry's own failures add up.
+    live_fails: u32,
 }
 
 fn audio_thread<S: AudioSink>(
@@ -2970,6 +2981,7 @@ fn audio_thread<S: AudioSink>(
         keep,
         live: false,
         paused_since: None,
+        live_fails: 0,
     };
     while !sh.stopped() && !sh.audio_stop.load(Ordering::Acquire) {
         let tl = sh.tl();
@@ -3009,6 +3021,7 @@ impl<S: AudioSink> Audio<'_, S> {
         // a running PCM stays alive through the seek (or a paused one kept alive)
         let running = self.live || matches!(self.a.state, AudioState::Run | AudioState::Drain);
         self.a = AudioRun::new(tl.generation);
+        self.live_fails = 0;
         if dead {
             self.a.state = AudioState::Dead;
         } else if !first && running && self.may_keep_alive(tl) {
@@ -3032,7 +3045,7 @@ impl<S: AudioSink> Audio<'_, S> {
     /// and what waits), a fresh packer starts, and idle fill runs until the new position's
     /// audio is ready.
     fn seek_live(&mut self, tl: &Timeline) -> Result<(), SinkError> {
-        self.sink.rewind(false)?;
+        self.sink.rewind(false, self.rewind_keep())?;
         self.sink
             .restart_packer()
             .map_err(|e| SinkError::Fatal(e.to_string()))?;
@@ -3052,8 +3065,13 @@ impl<S: AudioSink> Audio<'_, S> {
     fn feed_idle(&mut self, tl: &Timeline) -> Result<(), SinkError> {
         if !tl.paused {
             self.paused_since = None;
-        } else if self.paused_since.is_none() {
-            self.paused_since = Some(Instant::now());
+        } else {
+            // paused: no try to go on until the next play, which starts afresh (the retry
+            // after a failed one never runs paused, so its count stays bounded)
+            self.live_fails = 0;
+            if self.paused_since.is_none() {
+                self.paused_since = Some(Instant::now());
+            }
         }
         let over = match (self.paused_since, self.keep.limit()) {
             (Some(t), Some(limit)) => t.elapsed() >= limit,
@@ -3108,7 +3126,7 @@ impl<S: AudioSink> Audio<'_, S> {
     /// the first real frame, so idle fill is never media time.
     fn go_live(&mut self, tl: &Timeline, why: &str) {
         let r = (|| -> Result<(u64, u64, i64), SinkError> {
-            let (_, real) = self.sink.rewind(true)?;
+            let (_, real) = self.sink.rewind(true, self.rewind_keep())?;
             self.a.written = self.a.written.saturating_sub(real);
             let st = self.sink.status()?;
             if st.xrun {
@@ -3139,19 +3157,30 @@ impl<S: AudioSink> Audio<'_, S> {
             self.sink
                 .idle((extra.max(0) as u64).saturating_mul(u64::from(self.rate)) / 1_000_000);
             while self.sink.idle_first() || self.sink.front_started() {
-                if self.sink.write()? == 0 {
+                let idle = self.sink.idle_first();
+                let n = self.sink.write()? as u64;
+                if !idle {
+                    // the rest of a burst of the stream the rewind cut goes out before the
+                    // idle: the stream's, so counted, or the clock would stay behind by it
+                    self.a.written += n;
+                }
+                if n == 0 {
                     break;
                 }
             }
             if !st.running {
                 self.sink.start()?;
             }
-            // nothing of the stream is in the PCM yet: all it holds plays before it
+            // all the PCM holds plays before what `fill` writes next: idle, at most after the
+            // rest of a burst the rewind cut
             let idle = self.sink.status()?.delay_frames.max(0) as u64;
             // the stream's audio behind it at once, then the clock from all the PCM holds
             self.live = false;
             self.fill()?;
             let st = self.sink.status()?;
+            if st.xrun {
+                return Err(SinkError::Underrun);
+            }
             let at = if st.tstamp_us > 0 {
                 st.tstamp_us
             } else {
@@ -3161,11 +3190,34 @@ impl<S: AudioSink> Audio<'_, S> {
         })();
         let (idle, delay, at) = match r {
             Ok(v) => v,
+            Err(SinkError::Underrun) if self.live_fails + 1 >= LIVE_TRIES => {
+                // the same again: the keep-alive gives way, the PCM dropped as without it
+                // (at a resume with the sink reset, so nothing taken back at the pause is
+                // replayed as a new run's)
+                let n = self.sh.underruns.fetch_add(1, Ordering::Relaxed) + 1;
+                log!("audio underrun {n} as the stream's audio went on, {LIVE_TRIES} in a row");
+                // after a seek `stop_live` keeps the stream's audio, a unit partly written to
+                // go whole: a head `fill` wrote before the underrun would go out and count
+                // twice. Not in practice: `fill` stops mid-unit only on a full PCM, and an
+                // underrun before the status read after it takes the whole buffer playing
+                // out in between. A `recover` before it wouldn't help (`drop_idle` restarts
+                // the unit anyway); one instead of it would leave idle fill queued that the
+                // cold start's clock doesn't count
+                self.stop_live(tl, "the stream's audio can't go on after the idle fill");
+                return;
+            }
             Err(e) => {
+                // still kept alive (`live` is off above only for `fill`): after an underrun
+                // the next pass goes on from idle fill again. What the stream wrote before
+                // it is counted in `written`, so the clock it then publishes stays right;
+                // the cold path would replay the packed audio as a new run's
+                self.live_fails += 1;
+                self.live = true;
                 self.live_error(tl, e);
                 return;
             }
         };
+        self.live_fails = 0;
         self.publish(delay as i64, at);
         log!(
             "keep-alive ends: {why}; the stream's audio follows {} of idle fill",
@@ -3180,9 +3232,10 @@ impl<S: AudioSink> Audio<'_, S> {
 
     /// A pause kept alive: the stream's audio the PCM may give back goes back into the sink
     /// (to a burst's start), and the clock stands where the audio left in the PCM ends (at
-    /// most the rewind's margin and a burst after the pause); idle fill follows it.
+    /// most what a rewind keeps and a burst after the pause, the rest of a burst the PCM took
+    /// back only in part included); idle fill follows it.
     fn pause_live(&mut self, tl: &Timeline) {
-        let r = self.sink.rewind(true);
+        let r = self.sink.rewind(true, self.rewind_keep());
         let (back, real) = match r {
             Ok(v) => v,
             Err(e) => {
@@ -3191,22 +3244,37 @@ impl<S: AudioSink> Audio<'_, S> {
             }
         };
         self.a.written = self.a.written.saturating_sub(real);
+        self.live = true;
+        self.paused_since = Some(Instant::now());
+        self.a.state = AudioState::Paused;
+        // the PCM took back less than asked and cut a burst: its rest goes out before the
+        // idle fill (a burst is never torn) and plays, so the clock stands after it
+        let cut = self.a.written;
+        let mut rest = Ok(());
+        while self.sink.front_started() && !self.sink.idle_first() {
+            match self.sink.write() {
+                Ok(0) => break,
+                Ok(n) => self.a.written += n as u64,
+                Err(e) => {
+                    rest = Err(e);
+                    break;
+                }
+            }
+        }
         let media = self.media_end() - self.offset_us;
         let now = self.display.now_us();
         let left = tl.clock.media_time_at(now).map_or(0, |v| media - v);
         self.sh.update_for(self.a.generation, |t| {
             t.clock = PlaybackClock::Paused { media_us: media }
         });
-        self.live = true;
-        self.paused_since = Some(Instant::now());
-        self.a.state = AudioState::Paused;
         log!(
-            "keep-alive starts: paused; {} of the stream's audio taken back, {} still to play, then {}",
+            "keep-alive starts: paused; {} of the stream's audio taken back, {} still to play ({} of it the rest of a burst the rewind cut), then {}",
             ms(self.frames_us(back.min(real))),
             ms(left),
+            ms(self.frames_us(self.a.written - cut)),
             self.sink.idle_name()
         );
-        if let Err(e) = self.feed_idle(tl) {
+        if let Err(e) = rest.and_then(|()| self.feed_idle(tl)) {
             self.live_error(tl, e);
         }
     }
@@ -3218,6 +3286,7 @@ impl<S: AudioSink> Audio<'_, S> {
     fn stop_live(&mut self, tl: &Timeline, why: &str) {
         self.live = false;
         self.paused_since = None;
+        self.live_fails = 0;
         log!("keep-alive stops: {why}; the PCM is dropped");
         if self.a.state == AudioState::Paused {
             match self.sink.reset() {
@@ -3774,8 +3843,13 @@ impl<S: AudioSink> Audio<'_, S> {
             self.a.state = AudioState::Wait;
             return;
         }
-        self.sh
-            .sleep(Duration::from_millis(if full { 2 } else { 5 }));
+        // paused (a seek made while paused): nothing goes on before the play, so the idle
+        // fill is topped up as `paused` tops it up; each pass packs all that is queued
+        self.sh.sleep(if tl.paused {
+            (self.period / 2).min(Duration::from_millis(20))
+        } else {
+            Duration::from_millis(if full { 2 } else { 5 })
+        });
     }
 
     fn publish(&self, delay_frames: i64, tstamp_us: i64) {
@@ -3792,6 +3866,11 @@ impl<S: AudioSink> Audio<'_, S> {
         };
         self.sh
             .update_for(self.a.generation, |t| t.clock = PlaybackClock::Audio(snap));
+    }
+
+    /// [`REWIND_KEEP_US`] in frames.
+    fn rewind_keep(&self) -> u64 {
+        REWIND_KEEP_US * u64::from(self.rate) / 1_000_000
     }
 
     fn frames_us(&self, frames: u64) -> i64 {

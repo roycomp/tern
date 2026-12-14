@@ -15,8 +15,9 @@
 //! ([`SchedulerConfig::hysteresis_us`]), and jitter around the threshold can't flip one into
 //! the other. The price: when the drift turns after a correction, an error up to three
 //! quarters of a frame (31.3 ms at 23.976) stays uncorrected, the sound late after a drop and
-//! early after a repeat, inside the usual lip-sync tolerance. Where the clock starts again (a start, a resume, a seek) it is placed so that
-//! frames fall due on vblanks ([`VblankGrid`]), as far from either threshold as they can be.
+//! early after a repeat, inside the usual lip-sync tolerance. Where the clock starts again (a
+//! start, a resume, a seek) it is placed so that frames fall due on vblanks ([`VblankGrid`]),
+//! as far from either threshold as they can be.
 
 use std::collections::VecDeque;
 

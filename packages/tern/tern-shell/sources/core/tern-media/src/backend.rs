@@ -425,12 +425,12 @@ pub trait AudioSink: Send {
     fn real_pending_frames(&self) -> u64 {
         0
     }
-    /// Takes written, unplayed frames back off the PCM's end, as many as it can short of
-    /// what the hardware may already hold, to a unit boundary. The stream's own audio taken
-    /// back waits again in front of what is pending when `replay` (a pause), else is dropped
-    /// (a seek); idle fill is dropped. Returns the frames taken back and, of them, the
-    /// stream's own.
-    fn rewind(&mut self, _replay: bool) -> Result<(u64, u64), SinkError> {
+    /// Takes written, unplayed frames back off the PCM's end, as many as it can while `keep`
+    /// frames stay queued (or what the hardware may already hold, when more), to a unit
+    /// boundary. The stream's own audio taken back waits again in front of what is pending
+    /// when `replay` (a pause), else is dropped (a seek); idle fill is dropped. Returns the
+    /// frames taken back and, of them, the stream's own.
+    fn rewind(&mut self, _replay: bool, _keep: u64) -> Result<(u64, u64), SinkError> {
         Ok((0, 0))
     }
     /// Drops what is pending and starts a fresh packer, the PCM left running (a seek kept

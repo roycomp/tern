@@ -46,9 +46,10 @@ pub(crate) enum OnTv {
     Stop,
 }
 
-/// The core's TV policies. Its defaults are the box's: the TV's standby pauses playback at once, the TV
-/// switching to another source does nothing. At a standby a file left paused also has its audio kept alive released, whatever
-/// the policy but a stop (`Shell::on_tv`). No UI sets them yet.
+/// The core's TV policies. Its defaults are the box's: the TV's standby pauses playback at
+/// once, the TV switching to another source does nothing. At a standby a file left paused (by
+/// the policy or before it) also gives up the HDMI audio kept alive through its pause,
+/// whatever the policy but a stop (`Shell::on_tv`). No UI sets them yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TvPolicy {
     pub(crate) standby: OnTv,

@@ -580,6 +580,21 @@ pub enum FakePcmState {
 pub struct FakePcm {
     /// Makes the PCM run dry once the clock passes this (a stalled writer).
     pub xrun_at_us: Option<i64>,
+    /// Makes a running PCM run dry just before the next write of the stream's own audio
+    /// (not idle fill): an underrun as the stream goes on after idle fill.
+    pub xrun_at_audio_write: bool,
+    /// With `xrun_at_audio_write`: this many writes of the stream's audio go out first.
+    pub audio_writes_before_xrun: u32,
+    /// With `xrun_at_audio_write`: the write that finds the PCM run dry waits until the test
+    /// clears this (at most 5 s), so a pause or a seek lands before the player sees it.
+    pub hold_at_xrun: bool,
+    /// A rewind takes back this many frames fewer than asked (the Pi's may, when the
+    /// hardware moves on between the two calls), so it cuts a burst.
+    pub rewind_short: u64,
+    /// After each rewind the PCM plays this much at once, as if the writer were this late
+    /// before its next write (preempted, or held up by a log line): it runs dry when it holds
+    /// less.
+    pub late_after_rewind_us: i64,
     /// Fails every call once the clock passes this (the device went away).
     pub fail_at_us: Option<i64>,
     pub opens: u32,
@@ -754,7 +769,24 @@ impl AudioSink for FakeSink {
     fn write(&mut self) -> Result<usize, SinkError> {
         self.gone()?;
         let idle = self.out.idle_first();
-        let (mut p, _) = self.pcm();
+        let (mut p, now) = self.pcm();
+        if !idle && p.xrun_at_audio_write && p.state == FakePcmState::Running {
+            if p.audio_writes_before_xrun > 0 {
+                p.audio_writes_before_xrun -= 1;
+            } else {
+                p.xrun_at_audio_write = false;
+                p.xrun_at_us = Some(now);
+                p.update(now);
+                if p.hold_at_xrun {
+                    drop(p);
+                    let end = Instant::now() + Duration::from_secs(5);
+                    while self.audio.pcm().hold_at_xrun && Instant::now() < end {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    return Err(SinkError::Underrun);
+                }
+            }
+        }
         if p.state == FakePcmState::Xrun {
             return Err(SinkError::Underrun);
         }
@@ -882,17 +914,27 @@ impl AudioSink for FakeSink {
     fn real_pending_frames(&self) -> u64 {
         self.out.real_pending_frames()
     }
-    fn rewind(&mut self, replay: bool) -> Result<(u64, u64), SinkError> {
+    fn rewind(&mut self, replay: bool, keep: u64) -> Result<(u64, u64), SinkError> {
         self.gone()?;
-        let (mut p, _) = self.pcm();
-        let margin = u64::from(self.rate) * FAKE_REWIND_MARGIN_US / 1_000_000;
-        let n = self.out.rewind_to(p.queued.saturating_sub(margin));
+        let (mut p, now) = self.pcm();
+        let margin = (u64::from(self.rate) * FAKE_REWIND_MARGIN_US / 1_000_000).max(keep);
+        let n = self
+            .out
+            .rewind_to(p.queued.saturating_sub(margin))
+            .saturating_sub(p.rewind_short);
         p.queued -= n;
         p.written -= n;
-        let keep = p.wire.len().saturating_sub(n as usize * self.frame_bytes);
-        p.wire.truncate(keep);
+        let wire = p.wire.len().saturating_sub(n as usize * self.frame_bytes);
+        p.wire.truncate(wire);
         p.rewinds += 1;
         p.rewound += n;
+        if p.late_after_rewind_us > 0
+            && let Some((since, played)) = p.run
+        {
+            // the writer comes back this late: the PCM plays on meanwhile, or runs dry
+            p.run = Some((since - p.late_after_rewind_us, played));
+            p.update(now);
+        }
         drop(p);
         let real = self.out.take_back(n, replay);
         self.out.drop_pending_idle();

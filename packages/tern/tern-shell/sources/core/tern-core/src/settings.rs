@@ -204,8 +204,9 @@ pub struct Settings {
     /// What a kept-alive AC3, E-AC3 or DTS stream carries meanwhile (`TERN_AUDIO_IDLE`).
     pub audio_idle: IdleFill,
     /// What a kept-alive TrueHD (MAT, HBR) stream carries meanwhile
-    /// (`TERN_AUDIO_IDLE_TRUEHD`): zeros, as the reference log recommends first; pause bursts
-    /// for the A/B test on a receiver.
+    /// (`TERN_AUDIO_IDLE_TRUEHD`): zeros by default, as nothing found says what a receiver
+    /// expects of MAT while paused and zeros at HBR are what other players send then; pause
+    /// bursts for the A/B test of which a receiver locks onto faster.
     pub audio_idle_truehd: IdleFill,
     pub audio_offset_us: i64,
     pub sync_window: usize,

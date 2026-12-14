@@ -2633,7 +2633,12 @@ fn pieces(p: &FakePcm, burst_frames: u64, pause_frames: u64, data_type: u16) -> 
     let word = |i: usize| u16::from_le_bytes([w[i], w[i + 1]]);
     let (mut i, mut at, mut out) = (0usize, 0u64, Vec::new());
     while i + fb <= w.len() {
-        if i + 10 <= w.len() && word(i) == 0xf872 && word(i + 2) == 0x4e1f {
+        if i + 10 > w.len() {
+            // the wire read while it is written may end inside a preamble (a write stops
+            // anywhere): nothing more to read
+            break;
+        }
+        if word(i) == 0xf872 && word(i + 2) == 0x4e1f {
             match word(i + 4) {
                 3 => {
                     assert_eq!(word(i + 6), 32, "a pause burst's Pd at frame {at}");
@@ -2655,13 +2660,33 @@ fn pieces(p: &FakePcm, burst_frames: u64, pause_frames: u64, data_type: u16) -> 
         } else {
             assert!(
                 w[i..i + fb].iter().all(|&b| b == 0),
-                "neither a burst nor silence at frame {at}"
+                "neither a burst nor silence at frame {at} (after {:?}): {:02x?}",
+                out.last(),
+                &w[i..(i + 16).min(w.len())]
             );
             out.push(Piece::Zero { at });
             (i, at) = (i + fb, at + 1);
         }
     }
     out
+}
+
+/// A wire read while it is written ends where the last write stopped, inside a burst's
+/// preamble too: that is no tear.
+#[test]
+fn a_wire_read_mid_write_may_end_inside_a_preamble() {
+    let preamble = [0x72, 0xf8, 0x1f, 0x4e, 0x01, 0x00, 0x40, 0x00];
+    for cut in [4, 8] {
+        let mut p = FakePcm::default();
+        p.frame_bytes = 4;
+        p.wire = vec![0; 12];
+        p.wire.extend_from_slice(&preamble[..cut]);
+        let read = pieces(&p, AC3.0, 3, AC3.1);
+        assert!(
+            !read.is_empty() && read.iter().all(|x| matches!(x, Piece::Zero { .. })),
+            "cut after {cut} bytes: {read:?}"
+        );
+    }
 }
 
 /// The stream's time at wire frame `frame`, when a burst of the stream plays there.
@@ -2710,10 +2735,10 @@ fn a_pause_kept_alive_sends_pause_bursts_and_resumes_in_step() {
     assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
     std::thread::sleep(Duration::from_millis(600));
     let paused = t.p.status().position;
-    // the picture stops where the sound does: the rewind's margin and a burst after the key
-    // at most, and the time the key takes to reach the audio thread
+    // the picture stops where the sound does: what a rewind keeps queued (10 ms) and a burst
+    // after the key at most, and the time the key takes to reach the audio thread
     assert!(
-        paused >= before && paused - before < Duration::from_millis(2 + 32 + 30),
+        paused >= before && paused - before < Duration::from_millis(10 + 32 + 30),
         "{before:?} {paused:?}"
     );
     {
@@ -2961,20 +2986,290 @@ fn an_underrun_while_kept_alive_starts_the_idle_fill_again() {
     t.started("film.mkv");
     assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(800)));
     t.p.pause();
-    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
-    let now = (t.audio().clock)();
-    t.audio().pcm().xrun_at_us = Some(now + 100_000);
-    std::thread::sleep(Duration::from_millis(400));
-    {
+    // the audio thread has taken the pause: the stream's audio taken back, idle fill fed
+    assert!(wait_until(|| {
         let p = t.audio().pcm();
-        assert_eq!((p.underruns, p.recovers, p.starts), (1, 1, 2));
-        assert_eq!(p.state, FakePcmState::Running, "fed again");
-    }
+        p.rewinds >= 1 && p.idle_written > 0
+    }));
+    let now = (t.audio().clock)();
+    t.audio().pcm().xrun_at_us = Some(now);
+    // each underrun recovered once and fed again, never reset (a loaded machine may also
+    // run the fake's 40 ms of idle dry by itself: the same path, counted the same)
+    let fed_again = wait_until(|| {
+        let p = t.audio().pcm();
+        p.xrun_at_us.is_none()
+            && p.underruns >= 1
+            && p.recovers == p.underruns
+            && p.starts == p.underruns + 1
+            && p.state == FakePcmState::Running
+    });
+    let underruns = {
+        let p = t.audio().pcm();
+        assert!(
+            fed_again && p.resets == 0,
+            "{} underruns, {} recovers, {} starts, {} resets, {:?}",
+            p.underruns,
+            p.recovers,
+            p.starts,
+            p.resets,
+            p.state
+        );
+        u64::from(p.underruns)
+    };
+    // counted by the player too (its status is published as the presenter goes on)
+    assert!(wait_for(&t.p, |s| s.counters.audio_underruns >= underruns));
     t.p.play();
     t.ended(Duration::from_secs(15));
+    assert_eq!(t.audio().pcm().resets, 0);
+}
+
+/// The stream's bursts on the wire, by their packets' times.
+fn burst_times(p: &FakePcm) -> Vec<i64> {
+    pieces(p, AC3.0, 3, AC3.1)
+        .iter()
+        .filter_map(|x| match x {
+            Piece::Burst { pts, .. } => Some(*pts),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An underrun at the resume of a pause kept alive, as the stream's audio is written behind
+/// the idle fill (after `writes_first` of its writes): the keep-alive goes on from idle fill
+/// again and the stream follows it in step, each burst once, where the cold path would play
+/// the audio taken back at the pause as a new run's, with the clock ahead of the sound by it.
+fn underrun_at_a_resume(writes_first: u32) {
+    let mut t = Test::with_audio(24 * 8, 24, kept_alive);
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(1200)));
+    t.p.pause();
+    assert!(wait_until(|| {
+        let p = t.audio().pcm();
+        p.rewinds >= 1 && p.idle_written > 0
+    }));
+    let paused = t.p.status().position;
+    {
+        let mut p = t.audio().pcm();
+        p.xrun_at_audio_write = true;
+        p.audio_writes_before_xrun = writes_first;
+    }
+    t.p.play();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing
+        && s.position > paused + Duration::from_millis(600)));
+    let off = out_of_step(&t, AC3.0, AC3.1);
+    assert!(
+        off.is_some_and(|o| o.abs() <= 3_000),
+        "sound against picture: {off:?} µs"
+    );
+    {
+        let p = t.audio().pcm();
+        assert!(!p.xrun_at_audio_write, "the underrun came");
+        assert_eq!((p.underruns, p.recovers, p.resets), (1, 1, 0));
+    }
+    t.ended(Duration::from_secs(15));
+    let pts = burst_times(&t.audio().pcm());
+    assert!(pts.windows(2).all(|w| w[1] - w[0] == 32_000), "{pts:?}");
     assert_eq!(t.p.status().counters.audio_underruns, 1);
-    let p = t.audio().pcm();
-    assert_eq!(p.resets, 0);
+}
+
+#[test]
+fn an_underrun_as_a_resume_writes_the_stream_keeps_it_in_step() {
+    underrun_at_a_resume(0);
+}
+
+/// The same once the stream's first burst went out: it played before the PCM ran dry and is
+/// counted, so the stream goes on from the next burst, in step.
+#[test]
+fn an_underrun_after_a_resumes_first_burst_keeps_it_in_step() {
+    underrun_at_a_resume(1);
+}
+
+/// A resume whose stream ran the PCM dry once, paused again before the retry: the next
+/// resume's one underrun is a first again, retried from idle fill and kept alive (a failure
+/// left over from before the pause used to give up at once, resetting the sink).
+#[test]
+fn a_failure_before_a_pause_doesnt_count_at_the_next_resume() {
+    let mut t = Test::with_audio(24 * 8, 24, kept_alive);
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(1000)));
+    t.p.pause();
+    assert!(wait_until(|| {
+        let p = t.audio().pcm();
+        p.rewinds >= 1 && p.idle_written > 0
+    }));
+    // the resume's stream runs the PCM dry, and the writer waits there until the file is
+    // paused again
+    {
+        let mut p = t.audio().pcm();
+        p.xrun_at_audio_write = true;
+        p.hold_at_xrun = true;
+    }
+    t.p.play();
+    assert!(wait_until(|| t.audio().pcm().underruns >= 1), "the first");
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    t.audio().pcm().hold_at_xrun = false;
+    assert!(wait_until(|| {
+        let p = t.audio().pcm();
+        p.recovers == 1 && p.starts == 2 && p.state == FakePcmState::Running
+    }));
+    // the next resume, one underrun
+    let from = t.p.status().position;
+    t.audio().pcm().xrun_at_audio_write = true;
+    t.p.play();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing
+        && s.position > from + Duration::from_millis(600)));
+    {
+        let p = t.audio().pcm();
+        assert!(!p.xrun_at_audio_write, "the second came");
+        assert_eq!(
+            (p.underruns, p.recovers, p.resets),
+            (2, 2, 0),
+            "retried, never reset"
+        );
+    }
+    let off = out_of_step(&t, AC3.0, AC3.1);
+    assert!(
+        off.is_some_and(|o| o.abs() <= 3_000),
+        "sound against picture: {off:?} µs"
+    );
+    t.ended(Duration::from_secs(15));
+    let pts = burst_times(&t.audio().pcm());
+    assert!(pts.windows(2).all(|w| w[1] - w[0] == 32_000), "{pts:?}");
+}
+
+/// A rewind at a pause that takes back less than asked cuts a burst: its rest plays out
+/// before the idle fill, and the picture stops where it ends, with the sound; the resume
+/// (its rewind short too) is in step.
+#[test]
+fn a_pause_whose_rewind_cuts_a_burst_stops_the_picture_after_it() {
+    let mut t = Test::with_audio(24 * 8, 24, kept_alive);
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(1200)));
+    // a third of a burst (10.7 ms)
+    t.audio().pcm().rewind_short = 512;
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    std::thread::sleep(Duration::from_millis(300));
+    let paused = t.p.status().position;
+    let last = burst_times(&t.audio().pcm()).last().copied();
+    assert_eq!(last.map(|v| v + 32_000), Some(paused.as_micros() as i64));
+    t.p.play();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing
+        && s.position > paused + Duration::from_millis(400)));
+    let off = out_of_step(&t, AC3.0, AC3.1);
+    assert!(
+        off.is_some_and(|o| o.abs() <= 3_000),
+        "sound against picture: {off:?} µs"
+    );
+    t.ended(Duration::from_secs(15));
+    let pts = burst_times(&t.audio().pcm());
+    assert!(pts.windows(2).all(|w| w[1] - w[0] == 32_000), "{pts:?}");
+    assert_eq!(t.p.status().counters.audio_underruns, 0);
+}
+
+/// The audio thread late after each rewind (as if preempted between taking the PCM back and
+/// its next write) by more than the fake's margin: what a rewind keeps queued covers it, so
+/// neither a pause, a resume nor a seek runs the PCM dry.
+#[test]
+fn a_writer_late_after_a_rewind_never_runs_the_pcm_dry() {
+    let mut t = Test::with_audio(24 * 8, 24, kept_alive);
+    t.audio().pcm().late_after_rewind_us = 3_000;
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(1000)));
+    t.p.pause();
+    assert!(wait_until(|| t.audio().pcm().rewinds >= 1), "the pause's");
+    t.p.play();
+    assert!(wait_until(|| t.audio().pcm().rewinds >= 2), "the resume's");
+    t.p.seek(4.0, false);
+    // the seek's, then its resume's
+    assert!(wait_until(|| t.audio().pcm().rewinds >= 4), "the seek's");
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing
+        && s.position > Duration::from_millis(4400)));
+    let off = out_of_step(&t, AC3.0, AC3.1);
+    assert!(
+        off.is_some_and(|o| o.abs() <= 3_000),
+        "sound against picture: {off:?} µs"
+    );
+    {
+        // (at the file's end the fake PCM runs dry: counted after this)
+        let p = t.audio().pcm();
+        assert_eq!(
+            (p.underruns, p.recovers, p.starts, p.resets),
+            (0, 0, 1, 0),
+            "never ran dry"
+        );
+    }
+    t.ended(Duration::from_secs(15));
+    assert_eq!(t.p.status().counters.audio_underruns, 0);
+}
+
+/// A writer later after each rewind than a rewind keeps queued: the PCM runs dry every time
+/// the stream's audio would go on after a seek's idle fill. After two tries the keep-alive
+/// gives way to a cold start, so the sound comes back, in step, instead of trying for ever.
+#[test]
+fn a_seek_whose_audio_cant_go_on_after_idle_gives_way_to_a_cold_start() {
+    let mut t = Test::with_audio(24 * 8, 24, kept_alive);
+    t.audio().pcm().late_after_rewind_us = 20_000;
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(1000)));
+    t.p.seek(4.0, false);
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing
+        && s.position > Duration::from_millis(4600)));
+    let off = out_of_step(&t, AC3.0, AC3.1);
+    assert!(
+        off.is_some_and(|o| o.abs() <= 3_000),
+        "sound against picture: {off:?} µs"
+    );
+    // the two tries ran it dry (the seek's own rewind too when it left less than the writer
+    // is late), each followed by one start: the idle fill's again, then the cold start's
+    let underruns = {
+        let p = t.audio().pcm();
+        assert!((2..=3).contains(&p.underruns), "{}", p.underruns);
+        assert_eq!(
+            (p.starts, p.state),
+            (p.underruns + 1, FakePcmState::Running)
+        );
+        u64::from(p.underruns)
+    };
+    assert_eq!(t.p.status().counters.audio_underruns, underruns);
+    t.ended(Duration::from_secs(15));
+}
+
+/// A resume whose rewind cuts a burst of the stream (the pause's took nothing back, so the
+/// stream's audio is still in the PCM; the resume's comes short): the burst's rest goes out
+/// before the idle fill and is counted as the stream's, so the sound and the picture go on in
+/// step.
+#[test]
+fn a_resume_whose_rewind_cuts_a_burst_of_the_stream_stays_in_step() {
+    let mut t = Test::with_audio(24 * 8, 24, kept_alive);
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(1200)));
+    t.audio().pcm().rewind_short = u64::MAX;
+    t.p.pause();
+    assert!(
+        wait_until(|| t.audio().pcm().rewinds >= 1),
+        "the pause's rewind"
+    );
+    // a third of a burst (10.7 ms) short, inside the stream's audio
+    t.audio().pcm().rewind_short = 512;
+    t.p.play();
+    assert!(
+        wait_until(|| t.audio().pcm().rewinds >= 2),
+        "the resume's rewind"
+    );
+    let from = t.p.status().position;
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing
+        && s.position > from + Duration::from_millis(400)));
+    let off = out_of_step(&t, AC3.0, AC3.1);
+    assert!(
+        off.is_some_and(|o| o.abs() <= 3_000),
+        "sound against picture: {off:?} µs"
+    );
+    t.ended(Duration::from_secs(15));
+    let pts = burst_times(&t.audio().pcm());
+    assert!(pts.windows(2).all(|w| w[1] - w[0] == 32_000), "{pts:?}");
+    assert_eq!(t.p.status().counters.audio_underruns, 0);
 }
 
 #[test]
