@@ -5,7 +5,7 @@
 //! that takes received messages (and the time) and returns the frames to send and the
 //! events to report. No device; `adapter` feeds it.
 //!
-//! The policy is ADR-0007's: the box follows the TV. It never sends Image View On or Text
+//! The policy: the box follows the TV. It never sends Image View On or Text
 //! View On and never announces itself unasked: Active Source goes out only as the answer to
 //! the TV selecting the box (Set Stream Path to its address) or to Request Active Source
 //! while the box is the TV's source. It learns that it is the source from Set Stream Path,
@@ -325,8 +325,8 @@ impl Follower {
     fn remote_key(&mut self, cmd: u8, now: Duration, out: &mut Output) {
         match keys::ui_command_key(cmd) {
             Some(key) => {
-                // the TV sends keys only to its source: the first one marks the box as it
-                // (ADR-0007), sending nothing; a power key doesn't count
+                // the TV sends keys only to its source: the first one marks the box as it,
+                // sending nothing; a power key doesn't count
                 if !key.is_power() {
                     self.select(out);
                 }

@@ -2,7 +2,7 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! What `tern-input` reports to the main loop: keys from keyboards and the TV's remote, and
-//! what the TV says over CEC. The box follows the TV (ADR-0007): these events say what the TV
+//! what the TV says over CEC. The box follows the TV: these events say what the TV
 //! did; the box never turns the TV on or takes its input by itself. `shell-dev` owns this
 //! module (docs/tern-shell/architecture.md).
 
@@ -34,7 +34,8 @@ impl Event {
     }
 
     /// True for anything the user did on purpose (a key that isn't a power key), which keeps
-    /// the box awake during the sleep settle delay (ADR-0007).
+    /// the box awake during the settle delay before a sleep with the TV (the box doesn't sleep
+    /// yet: docs/considerations.md, "Sleep with the TV").
     pub fn is_user_activity(&self) -> bool {
         matches!(self, Event::Key { key, state } if state.is_down() && !key.is_power())
     }

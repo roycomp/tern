@@ -59,8 +59,8 @@ impl Key {
         (n <= 9).then_some(Key::Number(n))
     }
 
-    /// True for the power keys, which don't count as the user using the box (ADR-0007: the
-    /// TV's first remote key other than a power key marks the box as the TV's source).
+    /// True for the power keys, which don't count as the user using the box (the TV's first
+    /// remote key other than a power key marks the box as the TV's source).
     pub fn is_power(self) -> bool {
         self == Key::Power
     }

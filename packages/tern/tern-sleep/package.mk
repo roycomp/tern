@@ -10,7 +10,10 @@ PKG_DEPENDS_TARGET="Python3 rpi-eeprom"
 PKG_LONGDESC="Sleep with the TV: sets up the bootloader's HDMI CEC wake by itself."
 PKG_TOOLCHAIN="manual"
 
-# docs/decisions/0007-sleep-with-the-tv.md
+# tern-cec-wake keeps the bootloader's HDMI0 CEC wake sources in step with the CEC address
+# tern-shell claims, so that the TV can wake a sleeping Pi (its docstring says how and when it
+# writes). It never suspends the Pi itself, and tern-shell keeps the box awake with the TV off
+# for now (docs/considerations.md, "Sleep with the TV").
 
 makeinstall_target() {
   mkdir -p ${INSTALL}/usr/bin

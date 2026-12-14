@@ -27,8 +27,8 @@ use tern_core::status::PlayerEvent;
 
 use crate::api;
 
-/// What the core does with a playing file when the TV does something (ADR-0007: the box
-/// follows the TV, and never turns it on or takes its input).
+/// What the core does with a playing file when the TV does something (the box follows the
+/// TV, and never turns it on or takes its input).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OnTv {
     /// Nothing: the file goes on.

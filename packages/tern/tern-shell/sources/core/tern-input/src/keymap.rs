@@ -5,11 +5,10 @@
 //! send), what their keys mean, and the decoding of the `struct input_event` records read
 //! from them. Key codes are the kernel's (`include/uapi/linux/input-event-codes.h`).
 //!
-//! The map follows Tern's keymap on `master` (docs/ui/design.md, "Playback"): arrows, Enter
-//! as OK, Escape and Backspace as Back, Space as play/pause, plus the media keys of
-//! keyboards and USB remotes. A few letters stand in for remote keys a keyboard lacks (X
-//! stop, F/R fast forward and rewind, I info, M and C menu, F1 to F4 the colour keys, as
-//! Kodi's keyboard map has them; T subtitles and A audio tracks, beside the remotes' own
+//! The map: arrows, Enter as OK, Escape and Backspace as Back, Space as play/pause, plus the
+//! media keys of keyboards and USB remotes. A few letters stand in for remote keys a keyboard
+//! lacks (X stop, F/R fast forward and rewind, I info, M and C menu, F1 to F4 the colour keys,
+//! as Kodi's keyboard map has them; T subtitles and A audio tracks, beside the remotes' own
 //! subtitle and language keys).
 
 use tern_core::event::Event;

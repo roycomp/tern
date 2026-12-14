@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
-"""Sleep with the TV: Tern sets up the bootloader's HDMI CEC wake by itself (ADR-0007).
+"""Sleep with the TV: Tern sets up the bootloader's HDMI CEC wake by itself.
 
 The Raspberry Pi 5 bootloader (2026-12-02 or newer) can suspend the Pi to RAM and wake it on
 the HDMI events its EEPROM config names: WAKE_SOURCES, with the Pi's CEC addresses in

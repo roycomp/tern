@@ -3,12 +3,12 @@
 
 //! Draws a [`View`] into a [`Canvas`]. Laid out in 1080p units and scaled to the buffer's
 //! height (×2 at 2160p); text at whole-number scales of the 8×18 font (×2 at 1080p, ×4 at
-//! 2160p; headings ×3 and ×6). Greys and alphas from docs/ui/design.md's tokens: background
-//! #0B0B0F, text #F5F5F7 at 100%, 60% and 35%, the focused row a white pill with dark text.
+//! 2160p; headings ×3 and ×6). Greys and alphas: background #0B0B0F, text #F5F5F7 at 100%,
+//! 60% and 35%, the focused row a white pill with dark text.
 //!
 //! [`Renderer`] remembers what it drew last, so the caller draws a frame only when the view,
-//! the output's transfer or the size changed (on `master` the UI ran at 10-20 fps on the Pi
-//! until it stopped redrawing unchanged frames).
+//! the output's transfer or the size changed (a UI on the Pi that redrew unchanged frames ran
+//! at 10-20 fps).
 
 use crate::canvas::{Canvas, Paint, Rect, SurfaceError};
 use crate::font::{self, GLYPH_HEIGHT};

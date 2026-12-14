@@ -13,9 +13,9 @@
 //! No pixels, no devices, no clock of its own (the caller
 //! passes `now`), so all of it is tested without a buffer.
 //!
-//! Keys, remote first (docs/ui/design.md, "Playback", the keymap Tern had on `master`; the
-//! playback screen's are the table in docs/tern-shell/architecture.md, which
-//! `tests::the_key_table_in_the_docs_is_the_code_s` holds to this code):
+//! Keys, remote first (the playback screen's are the table in
+//! docs/tern-shell/architecture.md, which `tests::the_key_table_in_the_docs_is_the_code_s`
+//! holds to this code):
 //! - File list: Up and Down move (Page and Channel keys by a page), OK or Right opens a folder
 //!   or plays a file, Back or Left goes up a folder, up to the three places; below them,
 //!   "Settings" opens the settings, whose Back at the top returns here.
@@ -296,7 +296,7 @@ impl App {
     /// settings' changes replace the snapshot shown; the playback session's events move the
     /// playback screen (pausing opens the overlay; the end returns to the list, saying why
     /// when it wasn't asked for). The core applies its own policies: the TV's standby pauses a
-    /// playing file (ADR-0007), a file whose mode the TV no longer takes stops; the model
+    /// playing file, a file whose mode the TV no longer takes stops; the model
     /// learns of both from the session's events. Returns what to ask of the core, in order.
     pub fn handle_event(&mut self, event: CoreEvent, now: Duration) -> Vec<Request> {
         match event {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The TV, as the core learns it over CEC on HDMI0. The box follows the TV (ADR-0007): these
+//! The TV, as the core learns it over CEC on HDMI0. The box follows the TV: these
 //! say what the TV did; the core never turns the TV on or takes its input by itself.
 
 /// What the TV did.
