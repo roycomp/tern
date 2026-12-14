@@ -32,7 +32,7 @@ use tern_display::fake::{FakeDevice, FakeState};
 use tern_display::{Display, DisplayConfig};
 
 use crate::Player;
-use crate::fake::{Chunk, FakeAudio, FakeBackend, FakePcm, FakePcmState, FlushHold};
+use crate::fake::{Chunk, FakeAudio, FakeBackend, FakeHang, FakePcm, FakePcmState, FlushHold};
 use crate::soft::CatchUp;
 
 fn mode(w: u16, h: u16, clock_khz: u32, htotal: u16, vtotal: u16, preferred: bool) -> ModeTiming {
@@ -3333,4 +3333,238 @@ fn truehd_idles_on_zeros_or_on_pause_bursts_when_asked() {
         t.ended(Duration::from_secs(15));
         assert_eq!(t.audio().pcm().resets, 0);
     }
+}
+
+// ---- a held key, and a decoder that never comes back ----
+
+/// Chapters every 10 s.
+fn chapters_every_10s(n: u64) -> Vec<Chapter> {
+    (0..n)
+        .map(|i| Chapter {
+            start: Duration::from_secs(i * 10),
+            title: String::new(),
+        })
+        .collect()
+}
+
+/// Paused at 5 s (a seek there), past the seek spacing: the chapter steps then count from
+/// 0 s, the start of the chapter 5 s is in.
+fn from_5s(t: &mut Test) -> u64 {
+    t.p.seek(5.0, false);
+    let ev = events_until(&t.rx, &PlayerEvent::Seeked, Duration::from_secs(10));
+    assert_eq!(ev.last(), Some(&PlayerEvent::Seeked), "{ev:?}");
+    assert!(
+        wait_for(&t.p, |s| near(s.position, 5)),
+        "{:?}",
+        t.p.status().position
+    );
+    std::thread::sleep(Duration::from_millis(600));
+    0
+}
+
+/// How many of `events` are `e`.
+fn count(events: &[PlayerEvent], e: &PlayerEvent) -> usize {
+    events.iter().filter(|x| *x == e).count()
+}
+
+/// Up held down: its repeats come faster than seeks finish. They fold into few seeks (the
+/// Pi's decoder ran out of memory after 11 in 2 s), to where the last one aims, each
+/// answered; a stop right after is taken at once.
+#[test]
+fn a_held_key_folds_its_steps_into_few_seeks_to_the_last_target() {
+    let mut t = Test::new(24 * 600, false, |b, _| b.chapters = chapters_every_10s(60));
+    t.started("chapters.mkv");
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    // a known place to step from (the virtual clock may run on before the pause takes)
+    let from = from_5s(&mut t);
+    let decoders = t.backend.decoders.load(Ordering::Relaxed);
+    for _ in 0..12 {
+        t.p.chapter(ChapterStep::Next);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        wait_for(&t.p, |s| near(s.position, from + 120)),
+        "twelve chapters on from {from} s: {:?}",
+        t.p.status().position
+    );
+    let seeks = t.backend.decoders.load(Ordering::Relaxed) - decoders;
+    assert!((1..=3).contains(&seeks), "{seeks} seeks for 12 steps");
+    let t0 = Instant::now();
+    t.p.stop();
+    let ev = events_until(&t.rx, &PlayerEvent::Stopped, Duration::from_secs(5));
+    assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+    assert_eq!(count(&ev, &PlayerEvent::Seeking), 12, "{ev:?}");
+    assert_eq!(count(&ev, &PlayerEvent::Seeked), 12, "{ev:?}");
+    assert_eq!(ev.last(), Some(&PlayerEvent::Stopped));
+    back_in_the_ui_mode(&t.display);
+}
+
+/// Seeks a while apart are each carried out, one after the other.
+#[test]
+fn seeks_apart_are_each_carried_out() {
+    let mut t = Test::new(24 * 600, false, |b, _| b.chapters = chapters_every_10s(60));
+    t.started("chapters.mkv");
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    let from = from_5s(&mut t);
+    let decoders = t.backend.decoders.load(Ordering::Relaxed);
+    for want in [10, 20, 30] {
+        t.p.chapter(ChapterStep::Next);
+        assert!(
+            wait_for(&t.p, |s| near(s.position, from + want)),
+            "{want} s on from {from} s: {:?}",
+            t.p.status().position
+        );
+        std::thread::sleep(Duration::from_millis(600));
+    }
+    assert_eq!(t.backend.decoders.load(Ordering::Relaxed) - decoders, 3);
+}
+
+/// A decoder stuck inside FFmpeg (the Pi's, after CMA ran out) at a seek: a stop is taken
+/// at once, the stuck thread is left behind after a bounded wait, the screen comes back, and
+/// the next file plays.
+#[test]
+fn a_stop_during_a_stuck_seek_restores_the_screen_and_the_next_file_plays() {
+    let hang = Arc::new(FakeHang::new(2));
+    let h = hang.clone();
+    let mut t = Test::new(24 * 600, false, move |b, _| b.hang = Some(h));
+    t.started("film.mkv");
+    t.p.seek(30.0, false);
+    assert!(wait_until(|| hang.entered.load(Ordering::SeqCst)));
+    let t0 = Instant::now();
+    t.p.stop();
+    let ev = events_until(&t.rx, &PlayerEvent::Stopped, Duration::from_secs(8));
+    assert_eq!(ev.last(), Some(&PlayerEvent::Stopped), "{ev:?}");
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "stopped after {:?}",
+        t0.elapsed()
+    );
+    assert!(!ev.contains(&PlayerEvent::Seeked), "{ev:?}");
+    // the core hears of the stuck thread before the stop's end
+    let n = ev.len();
+    assert_eq!(ev[n - 2], PlayerEvent::LeftBehind, "{ev:?}");
+    back_in_the_ui_mode(&t.display);
+    t.started("next.mkv");
+    t.p.stop();
+    let ev = events_until(&t.rx, &PlayerEvent::Stopped, Duration::from_secs(5));
+    assert_eq!(ev.last(), Some(&PlayerEvent::Stopped), "{ev:?}");
+    hang.release();
+}
+
+/// The same stuck seek left alone fails the file as stalled, saying a thread was left
+/// behind; the screen comes back and the next file plays.
+#[test]
+fn a_stuck_seek_fails_the_file_typed_and_the_next_file_plays() {
+    let hang = Arc::new(FakeHang::new(2));
+    let h = hang.clone();
+    let mut t = Test::new(24 * 600, false, move |b, _| b.hang = Some(h));
+    t.started("film.mkv");
+    t.p.seek(30.0, false);
+    let ev = events_until(&t.rx, &PlayerEvent::Ended, Duration::from_secs(15));
+    match ev.last() {
+        Some(PlayerEvent::Failed(f)) => {
+            // typed, for the core to restart the program; the text says what came first
+            assert_eq!(f.kind, tern_core::status::FailureKind::LeftBehind, "{f:?}");
+            assert!(f.text.contains("no frame within"), "{}", f.text);
+            assert!(f.text.contains("left behind"), "{}", f.text);
+            let n = ev.len();
+            assert_eq!(ev[n - 2], PlayerEvent::LeftBehind, "{ev:?}");
+        }
+        other => panic!("{other:?} in {ev:?}"),
+    }
+    back_in_the_ui_mode(&t.display);
+    t.started("next.mkv");
+    t.p.stop();
+    let ev = events_until(&t.rx, &PlayerEvent::Stopped, Duration::from_secs(5));
+    assert_eq!(ev.last(), Some(&PlayerEvent::Stopped), "{ev:?}");
+    hang.release();
+}
+
+/// A seek stuck in the decoder with a held key's repeats queued behind it: a stop is still
+/// seen at once, and answered after the teardown's 3 s.
+#[test]
+fn a_stop_behind_a_held_key_during_a_stuck_seek_is_seen_at_once() {
+    let hang = Arc::new(FakeHang::new(2));
+    let h = hang.clone();
+    let mut t = Test::new(24 * 600, false, move |b, _| {
+        b.chapters = chapters_every_10s(60);
+        b.hang = Some(h);
+    });
+    t.started("film.mkv");
+    t.p.seek(30.0, false);
+    assert!(wait_until(|| hang.entered.load(Ordering::SeqCst)));
+    for _ in 0..20 {
+        t.p.chapter(ChapterStep::Next);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let t0 = Instant::now();
+    t.p.stop();
+    let ev = events_until(&t.rx, &PlayerEvent::Stopped, Duration::from_secs(15));
+    assert_eq!(ev.last(), Some(&PlayerEvent::Stopped), "{ev:?}");
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "stopped after {:?}",
+        t0.elapsed()
+    );
+    assert!(ev.contains(&PlayerEvent::LeftBehind), "{ev:?}");
+    hang.release();
+}
+
+/// A demuxer late in a slow read at a stop: left behind after 3 s like a stuck decoder, but
+/// it holds no device (only the read-only file), so no `LeftBehind` (no restart); the next
+/// file plays, and the demuxer ends by itself once its read returns.
+#[test]
+fn a_demuxer_late_in_a_read_is_left_without_a_restart() {
+    let hang = Arc::new(FakeHang::new(150));
+    let h = hang.clone();
+    let mut t = Test::new(24 * 600, false, move |b, _| b.demux_hang = Some(h));
+    t.started("film.mkv");
+    assert!(wait_until(|| hang.entered.load(Ordering::SeqCst)));
+    t.p.stop();
+    let ev = events_until(&t.rx, &PlayerEvent::Stopped, Duration::from_secs(8));
+    assert_eq!(ev.last(), Some(&PlayerEvent::Stopped), "{ev:?}");
+    assert!(!ev.contains(&PlayerEvent::LeftBehind), "{ev:?}");
+    back_in_the_ui_mode(&t.display);
+    hang.release();
+    t.started("next.mkv");
+    t.p.stop();
+    let ev = events_until(&t.rx, &PlayerEvent::Stopped, Duration::from_secs(5));
+    assert_eq!(ev.last(), Some(&PlayerEvent::Stopped), "{ev:?}");
+}
+
+/// A decoder whose close is stuck at a seek is left behind; when it comes back later, while
+/// the next file plays, its thread does nothing more: no decoder opened, the next file's
+/// status and picture untouched.
+#[test]
+fn a_decode_thread_that_comes_back_late_leaves_the_next_file_alone() {
+    let hang = Arc::new(FakeHang::at_close(1));
+    let h = hang.clone();
+    let mut t = Test::new(24 * 600, false, move |b, _| b.hang = Some(h));
+    t.started("film.mkv");
+    t.p.seek(30.0, false);
+    assert!(wait_until(|| hang.entered.load(Ordering::SeqCst)));
+    t.p.stop();
+    let ev = events_until(&t.rx, &PlayerEvent::Stopped, Duration::from_secs(8));
+    assert_eq!(ev.last(), Some(&PlayerEvent::Stopped), "{ev:?}");
+    assert!(ev.contains(&PlayerEvent::LeftBehind), "{ev:?}");
+    t.started("next.mkv");
+    // paused, so the virtual clock doesn't play it out meanwhile
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    let opened = t.backend.decoders.load(Ordering::Relaxed);
+    let decoding = t.p.status().video.map(|v| v.decoding);
+    hang.release();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        t.backend.decoders.load(Ordering::Relaxed),
+        opened,
+        "no decoder opened"
+    );
+    assert_eq!(t.p.status().video.map(|v| v.decoding), decoding);
+    assert_eq!(t.p.status().state, PlayerState::Paused);
+    t.p.stop();
+    let ev = events_until(&t.rx, &PlayerEvent::Stopped, Duration::from_secs(5));
+    assert_eq!(ev.last(), Some(&PlayerEvent::Stopped), "{ev:?}");
 }

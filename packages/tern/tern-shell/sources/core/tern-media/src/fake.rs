@@ -96,6 +96,56 @@ pub struct FakeBackend {
     pub frames_up: Option<Arc<Mutex<Vec<i64>>>>,
     /// A hold on the control thread while it empties the queues for a seek.
     pub flush_hold: Option<Arc<FlushHold>>,
+    /// A decoder that gets stuck, as FFmpeg's did on the Pi once CMA ran out.
+    pub hang: Option<Arc<FakeHang>>,
+    /// A demuxer whose read of frame `at_open` blocks (a slow share), until released.
+    pub demux_hang: Option<Arc<FakeHang>>,
+}
+
+/// A decoder stuck for good: the one opened as number `at_open` (the first is 1; each seek
+/// opens another) blocks in its first `send` until the test releases it (or a minute
+/// passes), as the Pi's HEVC decoder blocked in FFmpeg with its frame threads. As
+/// [`FakeBackend::demux_hang`], the demuxer's read of frame `at_open` blocks so.
+#[derive(Debug)]
+pub struct FakeHang {
+    pub at_open: u32,
+    /// The decoder blocks as it is closed (dropped) instead, as FFmpeg's close waited.
+    pub at_close: bool,
+    /// Set once the stuck decoder is blocked.
+    pub entered: AtomicBool,
+    released: AtomicBool,
+}
+
+impl FakeHang {
+    pub fn new(at_open: u32) -> Self {
+        FakeHang {
+            at_open,
+            at_close: false,
+            entered: AtomicBool::new(false),
+            released: AtomicBool::new(false),
+        }
+    }
+
+    /// [`FakeHang::new`], blocking in the decoder's close.
+    pub fn at_close(at_open: u32) -> Self {
+        FakeHang {
+            at_close: true,
+            ..FakeHang::new(at_open)
+        }
+    }
+
+    /// Lets the stuck decoder go on.
+    pub fn release(&self) {
+        self.released.store(true, Ordering::SeqCst);
+    }
+
+    fn block(&self) {
+        self.entered.store(true, Ordering::SeqCst);
+        let end = Instant::now() + Duration::from_secs(60);
+        while !self.released.load(Ordering::SeqCst) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
 }
 
 /// A test's hold on the player's control thread (the thread named "player") as it empties
@@ -272,6 +322,8 @@ impl FakeBackend {
             sup: Vec::new(),
             frames_up: None,
             flush_hold: None,
+            hang: None,
+            demux_hang: None,
         }
     }
 }
@@ -1016,6 +1068,7 @@ pub struct FakeDemuxer {
     sub_on: Option<usize>,
     sub_next: usize,
     hold: Option<Arc<FlushHold>>,
+    stall: Option<Arc<FakeHang>>,
 }
 
 impl FakeDemuxer {
@@ -1074,6 +1127,11 @@ impl Demuxer for FakeDemuxer {
         }
     }
     fn read(&mut self) -> Result<Option<(PacketMeta, FakePacket)>, MediaError> {
+        if self.stall.as_ref().is_some_and(|h| h.at_open == self.next)
+            && let Some(h) = self.stall.take()
+        {
+            h.block();
+        }
         let video = (self.next < self.frames).then(|| i64::from(self.next) * self.frame_us);
         // the selected subtitle stream's next cue, when it is due before the next frame
         if let Some((index, cues)) = self.subs.iter().find(|(i, _)| Some(*i) == self.sub_on)
@@ -1184,6 +1242,17 @@ pub struct FakeDecoder {
     pool: Option<Pool>,
     frames_up: Option<Arc<Mutex<Vec<i64>>>>,
     hold: Option<Arc<FlushHold>>,
+    /// This decoder is the stuck one ([`FakeHang`]), in its first send or in its close.
+    hang: Option<Arc<FakeHang>>,
+    close_hang: Option<Arc<FakeHang>>,
+}
+
+impl Drop for FakeDecoder {
+    fn drop(&mut self) {
+        if let Some(h) = self.close_hang.take() {
+            h.block();
+        }
+    }
 }
 
 struct FakeFrame {
@@ -1293,6 +1362,9 @@ impl FakeDecoder {
 impl VideoDecoder for FakeDecoder {
     type Packet = FakePacket;
     fn send(&mut self, pkt: Option<&FakePacket>) -> Result<bool, MediaError> {
+        if let Some(h) = self.hang.take() {
+            h.block();
+        }
         match pkt {
             None if self.bad_end => {
                 return Err(MediaError::of(
@@ -1466,6 +1538,7 @@ impl Backend for FakeBackend {
                 sub_on: None,
                 sub_next: 0,
                 hold: None,
+                stall: None,
             });
         }
         Ok(FakeDemuxer {
@@ -1561,6 +1634,7 @@ impl Backend for FakeBackend {
             sub_on: None,
             sub_next: 0,
             hold: self.flush_hold.clone(),
+            stall: self.demux_hang.clone(),
         })
     }
 
@@ -1576,7 +1650,12 @@ impl Backend for FakeBackend {
             let (kind, errno) = crate::backend::decoder_failure(code);
             return Err(MediaError::of(kind, errno, "the video decoder didn't open"));
         }
-        self.decoders.fetch_add(1, Ordering::Relaxed);
+        let n = self.decoders.fetch_add(1, Ordering::Relaxed) + 1;
+        let hang = self.hang.clone().filter(|h| h.at_open == n);
+        let (hang, close_hang) = match hang {
+            Some(h) if h.at_close => (None, Some(h)),
+            h => (h, None),
+        };
         let frame_us = self.rate.frame_us();
         let hevc = self.codec == "hevc";
         Ok(FakeDecoder {
@@ -1605,6 +1684,8 @@ impl Backend for FakeBackend {
             pool: None,
             frames_up: self.frames_up.clone(),
             hold: self.flush_hold.clone(),
+            hang,
+            close_hang,
         })
     }
 

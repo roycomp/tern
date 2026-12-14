@@ -49,6 +49,19 @@ impl<T> Queue<T> {
     /// Adds `item` at the back, waiting up to `timeout` for room. Gives the item back when
     /// there was none or the queue is closed.
     pub fn push(&self, item: T, timeout: Duration) -> Result<(), T> {
+        self.push_while(item, timeout, || true)
+    }
+
+    /// [`Queue::push`], but the item is dropped (and `Ok` returned) when `wanted` says no,
+    /// asked under the queue's lock right before it goes in: a producer whose item a
+    /// [`Queue::clear`] made stale while it waited for room (it changes what `wanted` reads
+    /// before it clears) can't put it back after the clear.
+    pub fn push_while(
+        &self,
+        item: T,
+        timeout: Duration,
+        wanted: impl Fn() -> bool,
+    ) -> Result<(), T> {
         let deadline = Instant::now() + timeout;
         let mut g = self.lock();
         loop {
@@ -56,6 +69,9 @@ impl<T> Queue<T> {
                 return Err(item);
             }
             if g.items.len() < self.cap {
+                if !wanted() {
+                    return Ok(());
+                }
                 g.items.push_back(item);
                 drop(g);
                 self.changed.notify_all();

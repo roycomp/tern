@@ -59,6 +59,24 @@ const VIDEO_PACKETS: usize = 96;
 /// 3.4 s of TrueHD, 2 min of AC3 (small in tests, so a queue nobody empties fills fast).
 const AUDIO_PACKETS: usize = if cfg!(test) { 512 } else { 4096 };
 const STEP: Duration = Duration::from_millis(50);
+/// The commands other than seeks the control thread takes off the channel early (folding
+/// seeks, or while a seek waits for its first frame): as many as the channel holds, so a
+/// flood still meets `Busy` ([`take_waiting`]).
+const QUEUE: usize = 16;
+/// The least time from one seek's start to the next. A held key repeats every 100-200 ms;
+/// each seek of the Pi's hardware decoder opens a new one, whose buffers (6 frames of 20 MiB
+/// at 4K) come from CMA while the last one's are still referenced: at that pace 11 seeks in
+/// 2 s ran CMA out of memory on the Pi and left FFmpeg's decoder stuck. Seeks asked meanwhile
+/// fold into one, to the last target.
+const SEEK_SPACING: Duration = Duration::from_millis(500);
+/// How long a seek waits for its first frame before it fails the file.
+const SEEK_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 10 });
+/// How long the end of a file waits for its threads all together; a thread stuck past it (a
+/// decoder inside FFmpeg that never returns) is left behind, so the screen comes back and
+/// the next file can open.
+const JOIN_PATIENCE: Duration = Duration::from_secs(3);
+/// The decode thread's name: the one thread whose being left behind holds a device.
+const DECODE: &str = "decode";
 
 fn ms(us: i64) -> String {
     format!("{:.1} ms", us as f64 / 1000.0)
@@ -380,13 +398,43 @@ fn set_state<B: Backend>(ctx: &Ctx<B>, state: PlayerState) {
     lock(&ctx.status).state = state;
 }
 
+/// The commands that end the file playing: a seek before one of them is given up.
+fn ends_session(c: &Command) -> bool {
+    matches!(c, Command::Stop | Command::Open(_) | Command::Quit)
+}
+
+/// What came on the channel meanwhile, onto `pending`; a closed channel is a `Quit`. Seeks
+/// and chapter steps are taken however many come (they fold into one, or are given up for a
+/// stop), so a stop or an open behind a held key's repeats is seen at once; of the other
+/// commands at most [`QUEUE`] wait here, so a flood of them still meets `Busy`.
+fn take_waiting(rx: &Receiver<Command>, pending: &mut VecDeque<Command>) {
+    let is_move = |c: &Command| matches!(c, Command::Seek(..) | Command::Chapter(_));
+    while pending.iter().filter(|c| !is_move(c)).count() < QUEUE {
+        match rx.try_recv() {
+            Ok(c) => pending.push_back(c),
+            Err(mpsc::TryRecvError::Empty) => break,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                if !pending.iter().any(|c| matches!(c, Command::Quit)) {
+                    pending.push_back(Command::Quit);
+                }
+                break;
+            }
+        }
+    }
+}
+
 fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
     let mut session: Option<Session<B>> = None;
+    // commands taken off the channel early, in order: they go first
+    let mut pending: VecDeque<Command> = VecDeque::new();
     loop {
-        let cmd = match rx.recv_timeout(STEP) {
-            Ok(c) => Some(c),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => Some(Command::Quit),
+        let cmd = match pending.pop_front() {
+            Some(c) => Some(c),
+            None => match rx.recv_timeout(STEP) {
+                Ok(c) => Some(c),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => Some(Command::Quit),
+            },
         };
         match cmd {
             Some(Command::Configure(settings)) => {
@@ -420,18 +468,9 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
                     s.sh.audio_release.store(true, Ordering::Release);
                 }
             }
-            Some(Command::Seek(secs, rel)) => {
+            Some(c @ (Command::Seek(..) | Command::Chapter(_))) => {
                 if let Some(s) = &mut session {
-                    let _ = ctx.events.send(PlayerEvent::Seeking);
-                    s.seek(&ctx, secs, rel);
-                    s.seeked(&ctx);
-                }
-            }
-            Some(Command::Chapter(step)) => {
-                if let Some(s) = &mut session {
-                    let _ = ctx.events.send(PlayerEvent::Seeking);
-                    s.chapter(&ctx, step);
-                    s.seeked(&ctx);
+                    s.moves(&ctx, c, &rx, &mut pending);
                 }
             }
             // each track command is answered, in order (no file: no tracks)
@@ -496,9 +535,22 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
             None => {}
         }
         let outcome = session.as_ref().and_then(|s| s.outcome());
-        if let Some(outcome) = outcome {
-            if let Some(s) = session.take() {
-                s.finish(&ctx);
+        if let Some(mut outcome) = outcome {
+            let left = session.take().map(|s| s.finish(&ctx)).unwrap_or_default();
+            if left.contains(&DECODE) {
+                // the file's end carries it, typed: the core restarts the program for it
+                let what = match outcome {
+                    Ok(()) => "the file played to its end".to_string(),
+                    Err(e) => e.text,
+                };
+                outcome = Err(Failure::new(
+                    FailureKind::LeftBehind,
+                    None,
+                    format!(
+                        "{what}; its {} thread didn't stop and was left behind",
+                        left.join(" and ")
+                    ),
+                ));
             }
             match outcome {
                 Ok(()) => {
@@ -536,6 +588,8 @@ struct Session<B: Backend> {
     text_ready: bool,
     /// The text thread's queue (closed to end it).
     text_q: Option<text::TextRx>,
+    /// When the last seek started ([`SEEK_SPACING`]).
+    last_seek: Option<Instant>,
 }
 
 impl<B: Backend> Session<B> {
@@ -613,6 +667,7 @@ impl<B: Backend> Session<B> {
             subtitles: Selection::Off,
             forced: None,
             subtitles_chosen: false,
+            last_seek: None,
             externals,
             audio_params: Vec::new(),
             audio: None,
@@ -660,12 +715,6 @@ impl<B: Backend> Session<B> {
 
     /// After a seek or a chapter step: its picture is there, unless the seek failed (the
     /// failure ends the file instead).
-    fn seeked(&self, ctx: &Ctx<B>) {
-        if self.failure().is_none() {
-            let _ = ctx.events.send(PlayerEvent::Seeked);
-        }
-    }
-
     fn start(&mut self, ctx: &Ctx<B>, mut demux: B::Demuxer) -> Result<(), MediaError> {
         let s = &ctx.settings;
         let info = self.info.clone();
@@ -1298,7 +1347,7 @@ impl<B: Backend> Session<B> {
                 "subtitles: back to {} so the new track shows at once",
                 ms(pos)
             );
-            self.seek_to(ctx, pos, pos);
+            self.seek_to(ctx, pos, pos, None);
         }
     }
 
@@ -1495,7 +1544,8 @@ impl<B: Backend> Session<B> {
             None => log!("audio #{}: no codec parameters; silent", next.index),
         }
         self.publish_seek(generation, target);
-        self.wait_seek(ctx, t0);
+        self.last_seek = Some(t0);
+        self.wait_seek(ctx, t0, None);
     }
 
     /// The position now, from the file's start, in µs.
@@ -1509,22 +1559,93 @@ impl<B: Backend> Session<B> {
             - self.info.start_us
     }
 
-    fn seek(&mut self, ctx: &Ctx<B>, secs: f64, relative: bool) {
+    /// A seek or chapter step (`first`), with the ones queued behind it folded in: each
+    /// counts from the target of the one before, and one seek goes to the last target. A
+    /// seek starts at most every [`SEEK_SPACING`]; the steps that come meanwhile fold in too.
+    /// Each command gets its `Seeking`, and its `Seeked` once the seek is done; a stop, an
+    /// open or the end coming after them gives the seek up (the file ends instead).
+    fn moves(
+        &mut self,
+        ctx: &Ctx<B>,
+        first: Command,
+        rx: &Receiver<Command>,
+        pending: &mut VecDeque<Command>,
+    ) {
         let pos = self.position(ctx);
-        let to = ((secs * 1_000_000.0) as i64).saturating_add(if relative { pos } else { 0 });
-        self.seek_to(ctx, to, pos);
+        let (mut to, mut moved, mut asked) = (pos, false, 0u32);
+        let ready = self.last_seek.map(|t| t + SEEK_SPACING);
+        let mut next = Some(first);
+        loop {
+            if let Some(c) = next.take() {
+                let _ = ctx.events.send(PlayerEvent::Seeking);
+                asked += 1;
+                if let Some(t) = self.target_of(&c, to) {
+                    (to, moved) = (t, true);
+                }
+            }
+            take_waiting(rx, pending);
+            match pending.front() {
+                Some(Command::Seek(..) | Command::Chapter(_)) => {
+                    next = pending.pop_front();
+                    continue;
+                }
+                Some(_) => break,
+                None => {}
+            }
+            let wait = ready.and_then(|r| r.checked_duration_since(Instant::now()));
+            match wait {
+                Some(w) if moved => match rx.recv_timeout(w) {
+                    Ok(c) => pending.push_back(c),
+                    Err(RecvTimeoutError::Timeout) => break,
+                    Err(RecvTimeoutError::Disconnected) => pending.push_back(Command::Quit),
+                },
+                _ => break,
+            }
+        }
+        if asked > 1 {
+            log!("{asked} seeks or chapter steps in a row: one seek, to the last one's target");
+        }
+        if pending.front().is_some_and(ends_session) {
+            log!("the seek is given up: the file ends after it");
+            return;
+        }
+        if moved && !self.seek_to(ctx, to, pos, Some((rx, pending))) {
+            return;
+        }
+        if self.failure().is_none() {
+            for _ in 0..asked {
+                let _ = ctx.events.send(PlayerEvent::Seeked);
+            }
+        }
     }
 
-    /// To the start of the next chapter, or of the current or previous one; by 60 s in a
-    /// file without chapters.
-    fn chapter(&mut self, ctx: &Ctx<B>, step: ChapterStep) {
-        let pos = self.position(ctx);
-        let at = Duration::from_micros(pos.max(0) as u64);
+    /// Where a seek or chapter step goes from `at` (µs from the file's start, as far as a
+    /// seek goes), or `None` when it stays.
+    fn target_of(&self, c: &Command, at: i64) -> Option<i64> {
+        let clamp = |to: i64| {
+            let to = if self.info.duration_us > 0 {
+                to.min(self.last_seek_us())
+            } else {
+                to
+            };
+            to.max(0)
+        };
+        let by = |secs: f64, relative: bool| {
+            let to = (secs * 1_000_000.0) as i64;
+            clamp(if relative { to.saturating_add(at) } else { to })
+        };
+        let step = match c {
+            Command::Seek(secs, relative) => return Some(by(*secs, *relative)),
+            Command::Chapter(step) => *step,
+            _ => return None,
+        };
+        // to the start of the next chapter, or of the current or previous one; by 60 s in a
+        // file without chapters
         let micros = |d: Duration| i64::try_from(d.as_micros()).unwrap_or(i64::MAX);
-        // as far as seek_to goes
+        let from = Duration::from_micros(at.max(0) as u64);
         let last = (self.info.duration_us > 0)
             .then(|| Duration::from_micros(self.last_seek_us().max(0) as u64));
-        match chapters::step(&self.info.chapters, at, step, last) {
+        match chapters::step(&self.info.chapters, from, step, last) {
             ChapterJump::To { chapter, position } => {
                 match chapter {
                     Some(i) => log!(
@@ -1536,18 +1657,21 @@ impl<B: Backend> Session<B> {
                     ),
                     None => log!("chapter {step:?}: to the start, before the first chapter"),
                 }
-                self.seek_to(ctx, micros(position), pos);
+                Some(clamp(micros(position)))
             }
-            ChapterJump::Stay => log!(
-                "chapter {step:?}: in the last chapter, or the next starts in the file's last second"
-            ),
-            ChapterJump::NoChapters => {
-                let by = match step {
+            ChapterJump::Stay => {
+                log!(
+                    "chapter {step:?}: in the last chapter, or the next starts in the file's last second"
+                );
+                None
+            }
+            ChapterJump::NoChapters => Some(by(
+                match step {
                     ChapterStep::Next => chapters::FALLBACK_SECONDS,
                     ChapterStep::Previous => -chapters::FALLBACK_SECONDS,
-                };
-                self.seek(ctx, by, true);
-            }
+                },
+                true,
+            )),
         }
     }
 
@@ -1557,11 +1681,20 @@ impl<B: Backend> Session<B> {
         self.info.duration_us.saturating_sub(1_000_000)
     }
 
-    /// To `to` µs from the file's start (from `pos`, for the log).
-    fn seek_to(&mut self, ctx: &Ctx<B>, to: i64, pos: i64) {
+    /// To `to` µs from the file's start (from `pos`, for the log); `false` when it was given
+    /// up for a command that ends the file (`commands`: the channel and what was taken off it,
+    /// which a seek waiting for its frame watches).
+    fn seek_to(
+        &mut self,
+        ctx: &Ctx<B>,
+        to: i64,
+        pos: i64,
+        commands: Option<(&Receiver<Command>, &mut VecDeque<Command>)>,
+    ) -> bool {
         let t0 = Instant::now();
+        self.last_seek = Some(t0);
         self.request_seek(to, pos);
-        self.wait_seek(ctx, t0);
+        self.wait_seek(ctx, t0, commands)
     }
 
     /// Starts a seek to `to` µs from the file's start: a new generation, the queues emptied,
@@ -1610,24 +1743,43 @@ impl<B: Backend> Session<B> {
         *lock(&self.sh.seek_req) = Some((generation, target));
     }
 
-    /// Waits for the seek's first frame, then lets the clock run.
-    fn wait_seek(&mut self, ctx: &Ctx<B>, t0: Instant) {
-        let end = Instant::now() + Duration::from_secs(10);
+    /// Waits for the seek's first frame, then lets the clock run; `false` when a stop or
+    /// another file came first (the file ends: nothing waits on a decoder that may never
+    /// answer) or the seek failed the file.
+    fn wait_seek(
+        &mut self,
+        ctx: &Ctx<B>,
+        t0: Instant,
+        mut commands: Option<(&Receiver<Command>, &mut VecDeque<Command>)>,
+    ) -> bool {
+        let end = t0 + SEEK_PATIENCE;
         while self.sh.tl().start_us.is_none() {
-            if self.failure().is_some() || Instant::now() > end {
-                if self.failure().is_none() {
-                    self.sh.fail(Failure::new(
-                        FailureKind::Stalled,
-                        None,
-                        "no frame within 10 s of a seek",
-                    ));
+            if let Some((rx, pending)) = commands.as_mut() {
+                take_waiting(rx, pending);
+                if pending.iter().any(ends_session) {
+                    log!(
+                        "seek given up after {} ms: the file ends",
+                        t0.elapsed().as_millis()
+                    );
+                    return false;
                 }
-                return;
+            }
+            if self.failure().is_some() {
+                return false;
+            }
+            if Instant::now() > end {
+                self.sh.fail(Failure::new(
+                    FailureKind::Stalled,
+                    None,
+                    format!("no frame within {} s of a seek", SEEK_PATIENCE.as_secs()),
+                ));
+                return false;
             }
             thread::sleep(Duration::from_millis(5));
         }
         self.go(ctx);
         log!("seek done in {} ms", t0.elapsed().as_millis());
+        true
     }
 
     /// `Some` once the session is over: `Ok` at the end of the file, `Err` on a failure.
@@ -1640,8 +1792,11 @@ impl<B: Backend> Session<B> {
         (t.video_ended && audio_done).then_some(Ok(()))
     }
 
-    /// Stops and joins the threads, then puts the screen back as the UI had it.
-    fn finish(mut self, ctx: &Ctx<B>) {
+    /// Stops and joins the threads, then puts the screen back as the UI had it. A thread
+    /// still running after [`JOIN_PATIENCE`] (stuck in FFmpeg or a driver) is left behind and
+    /// named in what this returns: the screen comes back all the same and the next file can
+    /// open, though what the thread holds (a decoder's buffers) stays held.
+    fn finish(mut self, ctx: &Ctx<B>) -> Vec<&'static str> {
         self.sh.stop.store(true, Ordering::Release);
         if let Some(q) = &self.text_q {
             q.close();
@@ -1654,12 +1809,35 @@ impl<B: Backend> Session<B> {
         self.sh.frames.clear();
         // the presenter first (it drives the display), then audio (closes the PCM before the
         // modeset back), then the decoder and the demuxer
-        let order = ["present", "audio", "decode", "demux", "text"];
+        let order = ["present", "audio", DECODE, "demux", "text"];
+        let end = Instant::now() + JOIN_PATIENCE;
+        let mut left = Vec::new();
         for name in order {
             if let Some(pos) = self.threads.iter().position(|(n, _)| *n == name) {
                 let (_, t) = self.threads.remove(pos);
-                if t.join().is_err() {
-                    log!("the {name} thread panicked");
+                while !t.is_finished() && Instant::now() < end {
+                    self.sh.frames.clear();
+                    thread::sleep(Duration::from_millis(2));
+                }
+                if t.is_finished() {
+                    if t.join().is_err() {
+                        log!("the {name} thread panicked");
+                    }
+                } else {
+                    // dropping the handle detaches the thread; it holds its own references
+                    // the decoder holds its device and CMA until the program ends; the
+                    // others end on their own once their call returns (a demuxer in a slow
+                    // read of a share holds only the read-only file)
+                    log!(
+                        "the {name} thread didn't stop within {} s: left behind ({})",
+                        JOIN_PATIENCE.as_secs(),
+                        if name == DECODE {
+                            "the decoder stays held until tern-shell restarts"
+                        } else {
+                            "it ends by itself when its call returns"
+                        }
+                    );
+                    left.push(name);
                 }
             }
             self.sh.frames.clear();
@@ -1672,9 +1850,17 @@ impl<B: Backend> Session<B> {
             Ok(()) => log!("display back to the UI mode in SDR"),
             Err(e) => log!("can't restore the UI mode: {e}"),
         }
-        let mut st = lock(&ctx.status);
-        st.display = None;
-        st.output = None;
+        {
+            let mut st = lock(&ctx.status);
+            st.display = None;
+            st.output = None;
+        }
+        if left.contains(&DECODE) {
+            // before the event that ends the file, whichever it is: the core restarts the
+            // program for it
+            let _ = ctx.events.send(PlayerEvent::LeftBehind);
+        }
+        left
     }
 }
 
@@ -2423,7 +2609,12 @@ fn push_packet<P>(sh: &Shared<P>, idle: &mut dyn FnMut(), q: &Queue<Item<P>>, mu
         if audio && sh.audio_drop.load(Ordering::Acquire) {
             return;
         }
-        match q.push(item, STEP) {
+        // a seek's clear may come while this waits for room: the generation it raised first
+        // is read again under the queue's lock, so a stale packet never lands after it
+        let generation = item.generation();
+        match q.push_while(item, STEP, || {
+            sh.generation.load(Ordering::Acquire) <= generation
+        }) {
             Ok(()) => return,
             Err(back) => item = back,
         }
@@ -2437,7 +2628,9 @@ fn push_frame<P>(sh: &Shared<P>, generation: u64, mut item: FrameItem) {
         if sh.stopped() || sh.generation.load(Ordering::Acquire) > generation {
             return;
         }
-        match sh.frames.push(item, STEP) {
+        match sh.frames.push_while(item, STEP, || {
+            sh.generation.load(Ordering::Acquire) <= generation
+        }) {
             Ok(()) => return,
             Err(back) => item = back,
         }
@@ -2546,6 +2739,11 @@ fn decode_thread<B: Backend>(
                 log!("decoder flushed for generation {g}");
             } else {
                 drop(dec.take());
+                // the old decoder's close may have taken long (stuck in FFmpeg, then let go):
+                // a file that ended meanwhile is no longer this thread's to touch
+                if sh.stopped() {
+                    break;
+                }
                 display.forget_buffers();
                 match backend.decoder(&params, &settings) {
                     Ok(d) => {
@@ -2701,6 +2899,11 @@ fn drain<P, D: VideoDecoder<Packet = P>>(
         };
         pace.times.add(pace.busy_us);
         pace.busy_us = 0;
+        // a thread left behind that came back: the file is over and the status is the next
+        // file's; its frames go (dropped here)
+        if sh.stopped() {
+            return Ok((got, true));
+        }
         got += 1;
         st.frames += 1;
         st.errors_in_a_row = 0;

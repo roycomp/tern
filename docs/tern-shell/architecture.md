@@ -1016,7 +1016,7 @@ takes over in SDR.
 
 | Thread | Does | Waits on |
 |---|---|---|
-| `player` | commands, open (first frame, modeset, settle), seek, pause, end | commands (50 ms steps) |
+| `player` | commands, open (first frame, modeset, settle), seek (seeks queued behind one fold into it; at most one every 500 ms), pause, end | commands (50 ms steps); a seek's first frame (10 s), watching for a stop or an open meanwhile |
 | `demux` | `av_read_frame`, routes packets (drops the audio's when no sink reads them), seeks; decodes the subtitle stream's packets and makes their buffers | room in the packet queues (96 video, 4096 audio; 512 in tests) |
 | `decode` | HEVC to DRM PRIME frames, or software decoding into scanout buffers (with bwdif, and dropping late frames); reopens the HEVC decoder (or flushes) on a seek, flushes a software one | packets; room in the frame queue (`TERN_FRAME_QUEUE`); a free scanout buffer (2 s) |
 | `audio` | `spdif` muxer (or the decoder and libswresample) to ALSA, the clock from `snd_pcm_status` | the PCM (`snd_pcm_wait`, at most a period) |
@@ -1041,7 +1041,34 @@ demuxer drops its packets); a sink that can't open plays the file silent. Frames
 which is what `TERN_EXTRA_HW_FRAMES` (queue + 2) adds to the decoder's fixed pool.
 Teardown: stop flag, queues closed and frames released, threads joined (present, audio,
 decode, demux), then the screen back to the UI mode in SDR (the PCM is closed before that
-modeset).
+modeset). The joins wait 3 s in all (`JOIN_PATIENCE`): a thread still running then is left
+behind ("the decode thread didn't stop within 3 s: left behind"), the screen comes back all the
+same (the video plane off) and the next file can open. A demuxer late in a read (a slow share)
+holds only the read-only file and ends by itself once the read returns: logged, nothing more.
+A decoder stuck inside FFmpeg (as the Pi's was once CMA ran out) holds its device and CMA: a
+failure's text then ends "its decode thread didn't stop and was left behind". Should the
+thread come back later, it sees the file stopped and ends without touching the display's
+imports, the status or a decoder (after it closes a decoder, before it opens one or shows a
+picture). What it holds stays held until tern-shell restarts, so it is typed for the core
+(the decode thread only): `PlayerEvent::LeftBehind` comes before the
+event that ends that file (`Stopped`, `Ended`, `Failed`, or the next file's `Opening`), and a
+file that ends by its end or a failure then ends `Failed` with `FailureKind::LeftBehind`
+(the text says what failed first); in `tern-api` that is
+`End::Failed(Failure { kind: FailureKind::LeftBehind, .. })` (the fake core's
+`FakeSessions::left_behind`). After a `Stop` or an `Open` the session's end was told already;
+the core hears it from the player only.
+
+Seeks (`seek`, `chapter`): the control thread folds the seeks and chapter steps queued behind
+one (a held key's repeats) into one seek, each counting from the target of the one before, so
+the last one's target wins; a seek starts at most every 500 ms after the last one started
+(`SEEK_SPACING`), and the steps that come meanwhile fold in too. Each command still gets its
+`Seeking`, and its `Seeked` when the seek is done; a stop or an open queued behind them gives
+the seek up (no `Seeked`; the file ends with `Stopped` or the next file's events), and so does
+one that comes while a seek waits for its first frame. Seeks and steps are taken off the
+channel however many come (they fold), the other commands up to 16 (`QUEUE`), so a stop behind
+a held key's repeats is seen at once even while a seek is stuck. A packet or a frame a thread was
+waiting to queue when a seek emptied the queues is checked again under the queue's lock
+(`Queue::push_while`), so nothing stale lands after the emptying.
 
 ### Frame timing and A/V sync
 
