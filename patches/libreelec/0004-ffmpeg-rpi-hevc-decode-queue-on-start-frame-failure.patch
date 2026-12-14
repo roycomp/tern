@@ -1,0 +1,62 @@
+SPDX-License-Identifier: MIT
+Copyright (C) 2024 John Cox (john.cox@raspberrypi.com)
+Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+A change to libavcodec/v4l2_req_hevc_vx.c, the Raspberry Pi's V4L2-request HEVC decoder that
+LibreELEC's packages/multimedia/ffmpeg/patches/rpi/0001-rpi.patch adds to FFmpeg, under that
+file's licence. It adds the FFmpeg patch below to LibreELEC's ffmpeg package.
+
+Tern: take the frame off the HEVC decode queue when start_frame can't get a buffer
+
+Why: when the decoder can't get a destination buffer (CMA full, as after fast seeks in
+4K), start_frame returns ENOMEM with the frame left on its decode queue, and the HEVC
+decoder drops the frame so that abort_frame can't remove it. Every later frame and the
+decoder's close then wait for it forever: tern-shell's decode thread hung on the Pi
+(docs/workflows/build.md, "The patches"). With the fix the error reaches the caller and
+the decoder goes on.
+
+Why a patch: the code is in LibreELEC's RPi FFmpeg patch; LibreELEC's unpack takes a
+package's patches from its own patches/<dir>/ (and projects/), never from a distribution
+directory. Named 0002 in rpi/ so it applies after 0001-rpi.patch, which LibreELEC
+regenerates (tools/ffmpeg/gen-patches.sh): at a pin move, check that it still applies with
+no fuzz, and drop it once the Raspberry Pi's FFmpeg has the fix.
+
+diff --git a/packages/multimedia/ffmpeg/patches/rpi/0002-v4l2_req_hevc-dequeue-the-frame-when-start_frame-fails.patch b/packages/multimedia/ffmpeg/patches/rpi/0002-v4l2_req_hevc-dequeue-the-frame-when-start_frame-fails.patch
+new file mode 100644
+index 0000000..d04f187
+--- /dev/null
++++ b/packages/multimedia/ffmpeg/patches/rpi/0002-v4l2_req_hevc-dequeue-the-frame-when-start_frame-fails.patch
+@@ -0,0 +1,34 @@
++Subject: [PATCH] v4l2_req_hevc: take the frame off the decode Q when start_frame fails
++
++start_frame adds the frame to ctx->decode_q and then gets its destination
++buffer. When that fails (out of CMA, for one), it returns AVERROR(ENOMEM)
++with the frame still queued. hevc_frame_start() then unrefs cur_frame and
++sets it to NULL, so the abort_frame that hevc_receive_frame() calls finds
++no frame and removes nothing. The dead entry stays at the head of the Q:
++every later decode_q_wait(), in end_frame and in ff_v4l2_request_uninit(),
++waits for it forever, so decoding stalls and the decoder can't be closed.
++
++Remove the entry before returning the error; decode_q_remove() wakes the
++waiters when it was the head.
++
++Applied by Tern (https://github.com/roycomp/tern) after LibreELEC's
++rpi/0001-rpi.patch.
++---
++ libavcodec/v4l2_req_hevc_vx.c | 4 ++++
++ 1 file changed, 4 insertions(+)
++
++diff --git a/libavcodec/v4l2_req_hevc_vx.c b/libavcodec/v4l2_req_hevc_vx.c
++index dd57d68..27f988e 100644
++--- a/libavcodec/v4l2_req_hevc_vx.c
+++++ b/libavcodec/v4l2_req_hevc_vx.c
++@@ -767,6 +767,10 @@ static int v4l2_request_hevc_start_frame(AVCodecContext *avctx,
++     {
++         if ((rd->qe_dst = mediabufs_dst_qent_alloc(ctx->mbufs, ctx->dbufs)) == NULL) {
++             av_log(avctx, AV_LOG_ERROR, "%s: Failed to get dst buffer\n", __func__);
+++            // The caller drops cur_frame on this error, so abort_frame can't
+++            // find it: take it off the decode Q here, else every later
+++            // decode_q_wait (end_frame, uninit) waits for it forever
+++            decode_q_remove(&ctx->decode_q, &rd->decode_ent);
++             return AVERROR(ENOMEM);
++         }
++     }
