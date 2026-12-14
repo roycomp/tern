@@ -1825,3 +1825,21 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Logs:** `docs/logs/2026-12-14-image-0f2b09c-spike.md`,
   `docs/logs/2026-12-14-pi-0f2b09c-spike-journal.log`.
 
+## 2026-12-14 — The test of `0f2b09c-spike`; agents at `high` effort
+
+- **Agents:** the user lowered every agent that ran at `xhigh` to `high` (`media-dev`,
+  `shell-dev`, `ui-dev`, `libreelec-sync`); models unchanged. README's team section follows.
+- **The user's test** (image `0f2b09c-spike`): a DTS-HD MA film showed multichannel PCM 5.1
+  on the sound system, as it should; changing the TV's input and switching the TV off both
+  stopped playback.
+- **The Pi's journal of that test** (read before any reboot; saved under `docs/logs/`):
+  - nine playbacks, **0 underruns** in every one; one frame dropped in all, at a jump;
+  - seeks handed over with 41 to 84 ms of idle fill still ahead, on noise and on empty
+    TrueHD frames alike (three seeks ran on empty TrueHD frames);
+  - a PCM resume put the stream's first frame on the wire 17 ms after the play command;
+  - one stop by the TV's standby and one by the lost input, as the user saw;
+  - **no pause inside a TrueHD playback**: the three pauses were all with PCM, so whether
+    empty TrueHD frames keep the sound system's lock through a pause is still unheard.
+- **Kodi, from the user:** it showed TrueHD and Atmos when each was true, so Kodi was
+  passing TrueHD through; the guess that its prompt resume came from PCM output was wrong.
+

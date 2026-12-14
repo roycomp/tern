@@ -2,7 +2,7 @@
 name: media-dev
 description: Writes tern-shell's playback path in Rust (core/tern-media, core/tern-display and tern-core's media modules). It covers FFmpeg demuxing and HEVC hardware decoding (V4L2 request, DRM PRIME frames), the KMS video plane and atomic commits, HDR signalling, display mode and refresh-rate switching, frame timing and A/V sync, and bit-exact ALSA HDMI passthrough (IEC 61937; TrueHD in MAT, DTS-HD, E-AC3, AC3). It also defines the playback, track, display and plane parts of tern-api (status and events, track lists, the UI plane's buffers and fences, the video tap), its contract with every UI, with structured fields beside any strings. Use for playback work or a playback bug in tern-shell. It writes tests that run on the build machine and cannot test on the Pi.
 tools: Bash, Read, Grep, Glob, Edit, Write
-effort: xhigh
+effort: high
 model: opus
 color: green
 ---

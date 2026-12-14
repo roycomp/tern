@@ -221,3 +221,15 @@ only) and reported:
 - "iteration times are taking far too long i think. what is taking so long, is it the
   build times or the test suite? we need to cut down on how long it takes between
   prompts."
+
+## 2026-12-14 — Agents at high effort; the test of image `0f2b09c-spike`
+
+- "lower the subagents to high": every project subagent that ran at `xhigh` effort now
+  runs at `high`; models unchanged.
+- The user's answers and test results: on Kodi the sound system showed TrueHD and Atmos
+  when each was true (so Kodi was passing TrueHD through), E-AC-3 with Atmos and plain
+  TrueHD 5.1 also showed correctly, and the sound system's app confirms it. On Tern a
+  DTS-HD MA film showed multichannel PCM 5.1, as it should. Changing the TV's input and
+  switching the TV off both stopped playback correctly.
+- The Pi is idle: "if you want to do the second test or anything else you wanted to check
+  on it".

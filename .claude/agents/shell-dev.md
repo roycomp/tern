@@ -2,7 +2,7 @@
 name: shell-dev
 description: Writes the core of tern-shell in Rust, everything but playback and the GPU UI. It owns the core's runtime (core/tern-host, the main loop and glue), core/tern-input (USB keyboards over evdev, the TV remote over CEC on HDMI0 through the kernel's CEC API, no libcec), core/tern-api as its keeper (the main session settles changes to it), core/tern-text-ui (the core's own text front end and the reference use of the API), the layering test, and power actions and suspend through logind. Use for runtime, input, API, text-UI, CEC or power work in tern-shell; the GPU UI under sources/ui/ is ui-dev's. It writes tests that run on the build machine and cannot test on the Pi.
 tools: Bash, Read, Grep, Glob, Edit, Write
-effort: xhigh
+effort: high
 model: opus
 color: blue
 ---

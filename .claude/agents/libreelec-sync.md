@@ -2,7 +2,7 @@
 name: libreelec-sync
 description: Moves Tern to a newer LibreELEC (Tern has no Kodi, and LibreELEC is a pinned base, not a fork; no rebase). It changes the commit in libreelec.pin, re-applies the patches in patches/libreelec/ and fixes those that no longer apply, checks that LibreELEC's changes still suit Tern's options, and that Tern's packages, tern-shell above all, still build against LibreELEC's new FFmpeg, kernel, libdrm, ALSA and Rust. Use only when the user has asked for a sync. It commits locally only if the caller says so and stops where the user must push.
 tools: Bash, Read, Grep, Glob, Edit, Write
-effort: xhigh
+effort: high
 model: opus
 color: purple
 ---

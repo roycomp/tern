@@ -180,8 +180,12 @@ test" became milestone 0.
 - **TrueHD's late sound after a resume (2026-12-14), open with the user:**
   - Zeros and pause bursts were both heard late on their sound system; empty TrueHD
     frames are untried. The box is on time each time (40 to 70 ms to the wire).
-  - Asked of the user: with the player they used before, did the sound system show
-    TrueHD or Atmos, or multichannel PCM? Its noise option only works with PCM.
+  - The user's answer (2026-12-14): with the player they used before, the sound system
+    showed TrueHD and Atmos, so TrueHD was passed through there and resumed promptly.
+    That player feeds plain zeros through a pause and drops about 100 ms of frames at
+    the resume, so why zeros were late from Tern is not explained yet.
+  - Their test of image `0f2b09c-spike` had no pause inside a TrueHD playback (the
+    journal shows three pauses, all with PCM), so empty TrueHD frames are still unheard.
   - If no idle signal holds the lock: **decode TrueHD on the box** (prompt, loses
     Atmos; the per-format passthrough rows do it today) or **a lead-in at resume** (on
     play, the sound starts a set time early and the picture holds that long, so both
