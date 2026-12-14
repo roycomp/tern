@@ -2708,7 +2708,10 @@ fn out_of_step(t: &Test, burst_frames: u64, data_type: u16) -> Option<i64> {
     let mut p = t.audio().pcm();
     let played = p.played_at(now);
     let rate = u64::from(p.rate);
-    let pieces = pieces(&p, burst_frames, 3, data_type);
+    // a pause burst's period: one 8-channel frame on HBR (MAT, IEC 61937 type 22, whose idle
+    // fill is pause bursts by default), three frames for AC3
+    let pause_frames = if data_type == 22 { 1 } else { 3 };
+    let pieces = pieces(&p, burst_frames, pause_frames, data_type);
     let heard = media_at(&pieces, played, burst_frames, rate)?;
     let at = st.position_at?.as_micros() as i64;
     let seen = st.position.as_micros() as i64 + (now - at);
@@ -3293,8 +3296,8 @@ fn the_device_lost_while_kept_alive_plays_on_silent() {
     );
 }
 
-/// TrueHD (MAT on HBR) idles on zeros unless the A/B switch asks for pause bursts, one
-/// 8-channel frame each.
+/// TrueHD (MAT on HBR) idles on pause bursts, one 8-channel frame each (the default), or on
+/// zeros, as the settings say (Idle signal for TrueHD).
 #[test]
 fn truehd_idles_on_zeros_or_on_pause_bursts_when_asked() {
     for fill in [IdleFill::Zeros, IdleFill::PauseBursts] {
@@ -3571,8 +3574,9 @@ fn a_decode_thread_that_comes_back_late_leaves_the_next_file_alone() {
 }
 
 /// TrueHD kept alive (MAT bursts of 20 ms, 3840 frames at 192 kHz) through a run of quick
-/// seeks, a pause and a resume: every byte on the wire is a whole MAT burst or zeros, the
-/// stream's bursts run on in order but where a seek jumped, and the PCM is never dropped.
+/// seeks, a pause and a resume: every byte on the wire is a whole MAT burst, a pause burst
+/// or zeros, the stream's bursts run on in order but where a seek jumped, and the PCM is
+/// never dropped.
 #[test]
 fn truehd_kept_alive_through_quick_seeks_keeps_every_mat_burst_whole() {
     const MAT: (u64, u16) = (3840, 22);
@@ -3624,7 +3628,12 @@ fn truehd_kept_alive_through_quick_seeks_keeps_every_mat_burst_whole() {
         }
     }
     assert!(jumps as u32 <= seeks, "{jumps} jumps for {seeks} seeks");
-    assert!(pieces.iter().any(|x| matches!(x, Piece::Zero { .. })));
+    // and idle fill between them: pause bursts, TrueHD's by default (zeros when chosen)
+    assert!(
+        pieces
+            .iter()
+            .any(|x| matches!(x, Piece::Pause { .. } | Piece::Zero { .. }))
+    );
 }
 
 // ---- HBR: rewinds in whole runs of 64 frames ----

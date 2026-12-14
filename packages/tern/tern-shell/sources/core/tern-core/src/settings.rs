@@ -204,10 +204,11 @@ pub struct Settings {
     pub audio_keep_alive: KeepAlive,
     /// What a kept-alive AC3, E-AC3 or DTS stream carries meanwhile (`TERN_AUDIO_IDLE`).
     pub audio_idle: IdleFill,
-    /// What a kept-alive TrueHD (MAT, HBR) stream carries meanwhile
-    /// (`TERN_AUDIO_IDLE_TRUEHD`): zeros by default, as nothing found says what a receiver
-    /// expects of MAT while paused and zeros at HBR are what other players send then; pause
-    /// bursts for the A/B test of which a receiver locks onto faster.
+    /// What a kept-alive TrueHD (MAT, HBR) stream carries meanwhile (the setting Idle signal
+    /// for TrueHD, `audio.idle_truehd`; `TERN_AUDIO_IDLE_TRUEHD`): pause bursts by default,
+    /// since on the Pi (2026-12-14) the sound came about a second late after each resume and
+    /// skip with zeros, which the sound system seems to take for the stream's end; zeros,
+    /// what other players send at HBR, to compare on a receiver.
     pub audio_idle_truehd: IdleFill,
     pub audio_offset_us: i64,
     pub sync_window: usize,
@@ -264,7 +265,7 @@ impl Default for Settings {
             audio_pause: AudioPause::Auto,
             audio_keep_alive: KeepAlive::DEFAULT,
             audio_idle: IdleFill::PauseBursts,
-            audio_idle_truehd: IdleFill::Zeros,
+            audio_idle_truehd: IdleFill::PauseBursts,
             audio_offset_us: 0,
             sync_window: 30,
             sync_threshold_pct: 50,
@@ -708,7 +709,7 @@ mod tests {
         assert_eq!(s.audio_keep_alive, KeepAlive::Always);
         assert_eq!(
             (s.audio_idle, s.audio_idle_truehd),
-            (IdleFill::PauseBursts, IdleFill::Zeros)
+            (IdleFill::PauseBursts, IdleFill::PauseBursts)
         );
         assert!(w.is_empty());
         for (v, k) in [
@@ -721,14 +722,16 @@ mod tests {
         let (s, w) = get(&[
             ("TERN_AUDIO_KEEPALIVE", "9999"),
             ("TERN_AUDIO_IDLE", "zeros"),
-            ("TERN_AUDIO_IDLE_TRUEHD", "pause"),
+            ("TERN_AUDIO_IDLE_TRUEHD", "zeros"),
         ]);
         assert_eq!(s.audio_keep_alive, KeepAlive::Always);
         assert_eq!(w.len(), 1, "{w:?}");
         assert_eq!(
             (s.audio_idle, s.audio_idle_truehd),
-            (IdleFill::Zeros, IdleFill::PauseBursts)
+            (IdleFill::Zeros, IdleFill::Zeros)
         );
+        let (s, w) = get(&[("TERN_AUDIO_IDLE_TRUEHD", "Pause")]);
+        assert_eq!((s.audio_idle_truehd, w.len()), (IdleFill::PauseBursts, 0));
         assert_eq!(KeepAlive::Off.limit(), Some(Duration::ZERO));
         assert_eq!(KeepAlive::Always.limit(), None);
         assert_eq!(

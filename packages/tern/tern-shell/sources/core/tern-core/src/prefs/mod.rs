@@ -39,7 +39,7 @@ use std::time::Duration;
 
 use crate::language;
 use crate::mode::{ModeKey, UiModeOutcome, parse_rate, parse_size};
-use crate::settings::{HdrPolicy, KeepAlive, Settings};
+use crate::settings::{HdrPolicy, IdleFill, KeepAlive, Settings};
 use crate::store::Store;
 use crate::subtitle::SubtitleMode;
 
@@ -61,6 +61,9 @@ pub const AUDIO_OFFSET: &str = "audio.offset_ms";
 /// How long a pause keeps the HDMI audio running (`Settings::audio_keep_alive`): one of
 /// [`KEEP_ALIVE`].
 pub const AUDIO_KEEP_ALIVE: &str = "audio.keep_alive";
+/// What a kept-alive TrueHD stream carries while paused or seeking
+/// (`Settings::audio_idle_truehd`): one of [`IDLE_FILLS`].
+pub const AUDIO_IDLE_TRUEHD: &str = "audio.idle_truehd";
 pub const PLAYER_LANGUAGE: &str = "player.audio_language";
 pub const PLAYER_SUBTITLES: &str = "player.subtitles";
 pub const PLAYER_SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
@@ -88,6 +91,27 @@ fn keep_alive_text(k: KeepAlive) -> String {
         KeepAlive::Off => "off".into(),
         KeepAlive::Minutes(m) => m.to_string(),
         KeepAlive::Always => "always".into(),
+    }
+}
+
+/// The idle fills, as the store writes them (the values `TERN_AUDIO_IDLE_TRUEHD` takes):
+/// IEC 61937 pause bursts, or zeros.
+pub const IDLE_FILLS: [&str; 2] = ["pause", "zeros"];
+
+/// An idle fill as the store writes it.
+pub fn idle_fill_text(f: IdleFill) -> &'static str {
+    match f {
+        IdleFill::PauseBursts => "pause",
+        IdleFill::Zeros => "zeros",
+    }
+}
+
+/// An idle fill from the store's words (as `TERN_AUDIO_IDLE_TRUEHD` reads them: any case).
+pub fn parse_idle_fill(v: &str) -> Option<IdleFill> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "pause" => Some(IdleFill::PauseBursts),
+        "zeros" => Some(IdleFill::Zeros),
+        _ => None,
     }
 }
 
@@ -279,7 +303,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 23] = [
+const DEFS: [Def; 24] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -376,6 +400,14 @@ const DEFS: [Def; 23] = [
         None,
         Shape::Choice,
         Some("TERN_AUDIO_KEEPALIVE"),
+        NEXT,
+    ),
+    // nor this: the sink's capabilities don't say which fill a sound system keeps its lock on
+    def(
+        AUDIO_IDLE_TRUEHD,
+        None,
+        Shape::Choice,
+        Some("TERN_AUDIO_IDLE_TRUEHD"),
         NEXT,
     ),
     def(
@@ -541,6 +573,7 @@ impl Prefs {
             (_, PLAYER_SUBTITLES) => SubtitleMode::parse(value).is_some(),
             (_, CEC_DEVICE_TYPE) => CEC_TYPES.contains(&value.trim()),
             (_, AUDIO_KEEP_ALIVE) => KeepAlive::parse(value).is_some(),
+            (_, AUDIO_IDLE_TRUEHD) => parse_idle_fill(value).is_some(),
             _ => false,
         }
     }
@@ -795,6 +828,17 @@ impl Prefs {
         self.base.audio_keep_alive
     }
 
+    /// What a kept-alive TrueHD stream carries while paused: the variable's when it fixes it,
+    /// else the files' when usable, else the default.
+    fn idle_truehd(&self) -> IdleFill {
+        if self.fixed_by(AUDIO_IDLE_TRUEHD).is_none()
+            && let Some(f) = self.layered(AUDIO_IDLE_TRUEHD).and_then(parse_idle_fill)
+        {
+            return f;
+        }
+        self.base.audio_idle_truehd
+    }
+
     fn subtitle_mode(&self) -> SubtitleMode {
         if let Some(m) = self
             .fixed_value("TERN_SUBTITLES")
@@ -852,6 +896,9 @@ impl Prefs {
         }
         if self.fixed_by(AUDIO_KEEP_ALIVE).is_none() {
             s.audio_keep_alive = self.keep_alive();
+        }
+        if self.fixed_by(AUDIO_IDLE_TRUEHD).is_none() {
+            s.audio_idle_truehd = self.idle_truehd();
         }
         s.ui_mode = self.ui_mode();
         s
@@ -1046,6 +1093,10 @@ impl Prefs {
             AUDIO_KEEP_ALIVE => (
                 KEEP_ALIVE.iter().map(|k| k.to_string()).collect(),
                 keep_alive_text(self.keep_alive()),
+            ),
+            AUDIO_IDLE_TRUEHD => (
+                IDLE_FILLS.iter().map(|k| k.to_string()).collect(),
+                idle_fill_text(self.idle_truehd()).to_string(),
             ),
             _ => (Vec::new(), String::new()),
         }

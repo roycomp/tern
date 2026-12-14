@@ -46,7 +46,7 @@ const fn entry(
 }
 
 /// The core's settings by key, in its order.
-pub const PAGE: [Entry; 21] = [
+pub const PAGE: [Entry; 22] = [
     entry("video.resolution", "System", "Display", "Resolution"),
     entry("video.refresh_rate", "System", "Display", "Refresh rate"),
     entry("video.modes", "System", "Display", "Allowed modes"),
@@ -91,6 +91,12 @@ pub const PAGE: [Entry; 21] = [
         "System",
         "Audio",
         "Keep audio device alive",
+    ),
+    entry(
+        "audio.idle_truehd",
+        "System",
+        "Audio",
+        "Idle signal for TrueHD",
     ),
     entry("cec.device_type", "System", "Input", "CEC device type"),
     entry(
@@ -246,6 +252,7 @@ fn languages(value: &str) -> String {
 
 const SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
 const KEEP_ALIVE: &str = "audio.keep_alive";
+const IDLE_TRUEHD: &str = "audio.idle_truehd";
 
 /// One of a choice's options (or a text's suggestions) as the options list shows it.
 pub fn option_label(key: &str, option: &str) -> String {
@@ -263,6 +270,8 @@ pub fn option_label(key: &str, option: &str) -> String {
         (KEEP_ALIVE, "always") => "Always".into(),
         (KEEP_ALIVE, "1") => "1 minute".into(),
         (KEEP_ALIVE, o) if o.parse::<u32>().is_ok() => format!("{o} minutes"),
+        (IDLE_TRUEHD, "pause") => "Pause bursts".into(),
+        (IDLE_TRUEHD, "zeros") => "Silence".into(),
         (_, o) => o.to_string(),
     }
 }
@@ -370,6 +379,24 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         // picture; how long in one pause is the value
         Lock::Open if key == KEEP_ALIVE => format!(
             "{}; keeps the sound system locked through pauses and seeks",
+            applies_note(s.applies)
+        ),
+        // with the audio device not kept alive nothing is sent while paused: the row stays
+        // open (a choice for when it is), and says so
+        Lock::Open
+            if key == IDLE_TRUEHD
+                && snap
+                    .get(KEEP_ALIVE)
+                    .is_some_and(|k| k.value == Value::Choice("off".into())) =>
+        {
+            format!(
+                "{}; unused while Keep audio device alive is Off",
+                applies_note(s.applies)
+            )
+        }
+        // what it is: what the sound system gets while the device is kept alive
+        Lock::Open if key == IDLE_TRUEHD => format!(
+            "{}; what the sound system gets while TrueHD pauses or seeks",
             applies_note(s.applies)
         ),
         Lock::Open

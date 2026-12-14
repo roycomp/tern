@@ -166,6 +166,7 @@ fn with_nothing_detected_the_defaults_are_todays() {
     assert_eq!(value_of(&snap, "video.refresh_change_delay_ms"), "2.0 s");
     assert_eq!(value_of(&snap, "audio.offset_ms"), "0 ms");
     assert_eq!(value_of(&snap, "audio.keep_alive"), "Always");
+    assert_eq!(value_of(&snap, "audio.idle_truehd"), "Pause bursts");
     assert_eq!(value_of(&snap, "cec.device_type"), "Playback device");
     assert_eq!(value_of(&snap, "player.audio_language"), "Any");
     assert_eq!(value_of(&snap, "player.subtitles"), "Forced only");
@@ -368,7 +369,8 @@ fn keep_alive_reads_in_minutes_and_stays_open_under_auto() {
         Some(keep - 1)
     );
     assert!(at("Channels").is_some_and(|c| c < keep));
-    assert_eq!(at("Inactive"), Some(keep + 1));
+    assert_eq!(at("Idle signal for TrueHD"), Some(keep + 1));
+    assert_eq!(at("Inactive"), Some(keep + 2));
     assert!(!rows[keep].indent);
     assert_eq!(rows[keep].style, crate::settings::Style::Normal);
     let dts = &rows[at("DTS").expect("DTS")];
@@ -405,6 +407,82 @@ fn keep_alive_reads_in_minutes_and_stays_open_under_auto() {
         (
             "Off".into(),
             "Fixed by configuration: TERN_AUDIO_KEEPALIVE".into()
+        )
+    );
+}
+
+/// Idle signal for TrueHD: on the Audio page right after Keep audio device alive (at the
+/// margin, open under Auto), Pause bursts or Silence, the line on when a change applies and
+/// what it is; with keep-alive Off the line says it is unused then.
+#[test]
+fn the_truehd_idle_signal_reads_as_pause_bursts_or_silence() {
+    let mut s = connected();
+    let snap = s.snapshot();
+    assert_eq!(
+        words(&snap, "audio.idle_truehd"),
+        (
+            "Pause bursts".into(),
+            "Applies from the next video; what the sound system gets while TrueHD pauses or seeks"
+                .into()
+        )
+    );
+    let Some(Setting {
+        kind: Kind::Choice { options },
+        ..
+    }) = snap.get("audio.idle_truehd")
+    else {
+        panic!("a choice")
+    };
+    let labels: Vec<String> = options
+        .iter()
+        .map(|o| option_label("audio.idle_truehd", o))
+        .collect();
+    assert_eq!(labels, ["Pause bursts", "Silence"]);
+    // its row: after keep-alive's, not indented, open while the group's members are greyed
+    let rows = crate::settings::rows(
+        &crate::settings::Place::View {
+            section: "System".into(),
+            category: "Audio".into(),
+        },
+        &snap,
+        Catalogue::builtin(),
+    );
+    let at = |label: &str| rows.iter().position(|r| r.label == label);
+    let idle = at("Idle signal for TrueHD").expect("its row");
+    assert_eq!(at("Keep audio device alive"), Some(idle - 1));
+    assert!(!rows[idle].indent);
+    assert_eq!(rows[idle].style, crate::settings::Style::Normal);
+    assert_eq!(rows[idle].value, "Pause bursts");
+    // set by hand
+    set(&mut s, "audio.idle_truehd", Value::Choice("zeros".into()));
+    assert_eq!(value_of(&s.snapshot(), "audio.idle_truehd"), "Silence");
+    // keep-alive off: the same row, a line saying it isn't used then
+    set(&mut s, "audio.keep_alive", Value::Choice("off".into()));
+    assert_eq!(
+        words(&s.snapshot(), "audio.idle_truehd"),
+        (
+            "Silence".into(),
+            "Applies from the next video; unused while Keep audio device alive is Off".into()
+        )
+    );
+    // fixed by configuration
+    let mut snap = s.snapshot();
+    if let Some(k) = snap
+        .settings
+        .iter_mut()
+        .find(|k| k.key.as_str() == "audio.idle_truehd")
+    {
+        k.lock = Lock::Fixed {
+            variable: "TERN_AUDIO_IDLE_TRUEHD".into(),
+            value: "pause".into(),
+        };
+        k.value = Value::Choice("pause".into());
+    }
+    assert_eq!(
+        words(&snap, "audio.idle_truehd"),
+        (
+            "Pause bursts".into(),
+            "Fixed by configuration: TERN_AUDIO_IDLE_TRUEHD".into()
         )
     );
 }

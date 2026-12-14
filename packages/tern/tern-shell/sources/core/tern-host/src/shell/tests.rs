@@ -2640,6 +2640,46 @@ fn keep_alive_changed_during_a_file_reaches_the_next_file() {
     assert_eq!(given, [KeepAlive::Minutes(60)]);
 }
 
+/// Idle signal for TrueHD changed while a file plays: saved at once, given to the player with
+/// the next file's open, not to the file playing (its sink took its idle fill when it opened).
+#[test]
+fn the_truehd_idle_signal_changed_during_a_file_reaches_the_next_file() {
+    use tern_core::settings::IdleFill;
+    let mut r = Rig::new(Options::default());
+    let queue = r.queue();
+    r.playing_on(&queue, SessionId(1));
+    let id = r.set(|id| ApiSettingsRequest::Set {
+        id,
+        key: SettingKey::new("audio.idle_truehd"),
+        value: Value::Choice("zeros".into()),
+    });
+    r.until("told", |r| changed_by(r, id));
+    r.until("saved", |r| {
+        r.saved
+            .lock()
+            .expect("saved")
+            .last()
+            .is_some_and(|t| t.lines().any(|l| l == "audio.idle_truehd=zeros"))
+    });
+    assert_eq!(queue.taken(), ["open"], "nothing for the file playing");
+    queue.room(2);
+    r.shell.ask(
+        PlaybackRequest::Open {
+            session: SessionId(2),
+            path: film("b.mkv"),
+        }
+        .into(),
+        r.now,
+    );
+    assert_eq!(queue.taken(), ["open", "configure", "open"]);
+    let given: Vec<(IdleFill, IdleFill)> = queue
+        .configured()
+        .iter()
+        .map(|s| (s.audio_idle_truehd, s.audio_idle))
+        .collect();
+    assert_eq!(given, [(IdleFill::Zeros, IdleFill::PauseBursts)]);
+}
+
 /// The core's own pause at the TV's standby, and its stops (a TV policy's, at the standby or
 /// once another source has settled; a mode the TV no longer takes), wait for room in the
 /// player's queue: tried on every pass of the loop until the player takes them, never lost.

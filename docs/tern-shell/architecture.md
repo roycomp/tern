@@ -1142,14 +1142,21 @@ through a pause and a seek, fed with idle fill in the stream's own format (the s
   DTS, 4 for E-AC3; the periods are from IEC 61937-3 through a secondary source, and the gap
   (each burst gives its own period in IEC 60958 frames; another reading counts the whole
   gap in encoded-rate samples) is not checked against the standard either), or zeros (`TERN_AUDIO_IDLE=zeros`, to compare on a receiver);
-- TrueHD (MAT on HBR, 192 kHz x 8): zeros first, as nothing found says what a receiver
-  expects of MAT while paused and zeros at HBR are what other players send then; pause bursts
-  of one 8-channel frame with `TERN_AUDIO_IDLE_TRUEHD=pause`, for an A/B test of which the
-  receiver locks onto faster.
+- TrueHD (MAT on HBR, 192 kHz x 8): pause bursts of one 8-channel frame by default, or zeros
+  (what other players send at HBR), by the setting Idle signal for TrueHD
+  (`audio.idle_truehd`, "Settings" below; `TERN_AUDIO_IDLE_TRUEHD`), so the two can be
+  compared on a sound system from the sofa. Zeros were the default until 2026-12-14: on the
+  Pi the sound then came about a second late after every resume and skip of a TrueHD film
+  while the box put the first MAT frame on the wire 32 to 71 ms after the key, so the sound
+  system seems to lose its lock on zeros; whether it keeps it on pause bursts is for that
+  comparison to show (nothing found says what a MAT decoder expects while paused).
 Both choices are fields of the player's settings, which the core passes with each open
 (`Settings::audio_idle` for AC3, E-AC3 and DTS, `Settings::audio_idle_truehd` for TrueHD,
 each a `tern_core::iec61937::IdleFill`: `Zeros` or `PauseBursts`); the environment variables
-override what the core sets, as for the other settings.
+override what the core sets, as for the other settings. A change of Idle signal for TrueHD
+applies from the next file, not the next pause: the sink takes its idle fill when it opens,
+and a file keeps the settings it opened with (the player's `Configure` reaches the next open
+only); taking it at a pause would need the player to accept settings during a file.
 The idle fill goes through the `hdmi:` device like the stream (the iec958 plugin keeps the
 channel status); the kernel's own silence fill (`silence_size`) is never relied on: it writes
 subframes without channel status.
@@ -1192,7 +1199,8 @@ before any idle fill:
   frame on the wire Y after it; the PCM ran on idle fill through the pause". On the Pi
   (2026-12-14, TrueHD on zeros) Y was about 32 to 71 ms while the user still heard the sound
   late: what is left is the sound system locking onto the MAT stream again after the zeros
-  (open; `TERN_AUDIO_IDLE_TRUEHD=pause` is the A/B to try).
+  (open; pause bursts, the default since, are the other half of the A/B: Idle signal for
+  TrueHD).
 - a seek (playing or paused): the old position's audio goes (taken back and dropped), the
   packer starts afresh (TrueHD: a new MAT frame), idle fill runs while the seek primes and the
   new position's audio gathers (a buffer's worth), then it goes on as at a resume.
@@ -1288,7 +1296,12 @@ now". Not in a group but used: Delay after change of refresh rate (`TERN_SETTLE_
 offset (`TERN_AUDIO_OFFSET_MS`), Keep audio device alive (`audio.keep_alive`: Off, 1, 5, 15,
 30 or 60 minutes, Always; Always by default; `TERN_AUDIO_KEEPALIVE`; "Audio at a pause and a
 seek: keep-alive" above: what the sink lists doesn't bear on it, so it stays open while the
-Audio group's Auto is on, its row after the group's), Preferred audio language (`TERN_AUDIO_LANG`; one of 36
+Audio group's Auto is on, its row after the group's), Idle signal for TrueHD
+(`audio.idle_truehd`: Pause bursts or Silence, stored `pause` or `zeros`; Pause bursts by
+default; `TERN_AUDIO_IDLE_TRUEHD`; what a kept-alive TrueHD stream carries while paused or
+seeking, the other formats' idle fill staying `TERN_AUDIO_IDLE`'s; open under Auto as
+keep-alive, its row right after it, its line saying it is unused while keep-alive is Off; from
+the next file, not the next pause), Preferred audio language (`TERN_AUDIO_LANG`; one of 36
 languages or Any, a list from the image's file shown as is), Subtitles (`player.subtitles`:
 Off, Forced only, On; `TERN_SUBTITLES`) and Preferred subtitle language
 (`player.subtitle_language`, the same 36 or "None (the audio's)"; `TERN_SUB_LANG`), both
@@ -1329,8 +1342,8 @@ Read once at start from the environment (`tern_core::settings`); bad values are 
 default kept. `tern-shell --probe` and `--play` log them all. A variable set here fixes the
 matching setting of the Settings page (above): `TERN_MODE_SWITCH`, `TERN_MATCH_RESOLUTION`,
 `TERN_SETTLE_MS`, `TERN_HDR` (both HDR10 and HLG), `TERN_PASSTHROUGH` (passthrough and the five
-formats), `TERN_AUDIO_OFFSET_MS`, `TERN_AUDIO_KEEPALIVE`, `TERN_AUDIO_LANG`, `TERN_SUBTITLES`,
-`TERN_SUB_LANG`,
+formats), `TERN_AUDIO_OFFSET_MS`, `TERN_AUDIO_KEEPALIVE`, `TERN_AUDIO_IDLE_TRUEHD`,
+`TERN_AUDIO_LANG`, `TERN_SUBTITLES`, `TERN_SUB_LANG`,
 `TERN_CEC_DEVICE_TYPE`; the others are test knobs with no place on the page.
 
 | Variable | Default | What it changes |
@@ -1372,7 +1385,7 @@ formats), `TERN_AUDIO_OFFSET_MS`, `TERN_AUDIO_KEEPALIVE`, `TERN_AUDIO_LANG`, `TE
 | `TERN_AUDIO_PAUSE` | `auto` | `drop` always drops on pause instead of `snd_pcm_pause` |
 | `TERN_AUDIO_KEEPALIVE` | `always` | `off`, `always`, or the most minutes one pause keeps the HDMI audio running on idle fill (1 to 600); off, `TERN_AUDIO_PAUSE` applies |
 | `TERN_AUDIO_IDLE` | `pause` | the kept-alive idle fill for AC3, E-AC3 and DTS: IEC 61937 pause bursts, or `zeros` |
-| `TERN_AUDIO_IDLE_TRUEHD` | `zeros` | the same for TrueHD: `pause` for pause bursts (an A/B test on a receiver) |
+| `TERN_AUDIO_IDLE_TRUEHD` | `pause` | the same for TrueHD: `zeros` instead of pause bursts (the setting Idle signal for TrueHD; zeros were the default until 2026-12-14) |
 | `TERN_AUDIO_OFFSET_MS` | `0` | positive shows the video later (a receiver's audio delay) |
 | `TERN_SYNC_WINDOW` / `TERN_SYNC_THRESHOLD_PCT` | `30` / `50` | the scheduler's averaging and correction threshold |
 | `TERN_IDLE_VBLANK` | `sequence` | `recommit` re-commits the frame instead of `CRTC_QUEUE_SEQUENCE` |

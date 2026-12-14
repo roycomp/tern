@@ -147,7 +147,7 @@ fn a_view_lists_active_then_inactive() {
         .iter()
         .find(|r| r.label == "System")
         .expect("System");
-    assert!(system.value.starts_with("20 active · "), "{}", system.value);
+    assert!(system.value.starts_with("21 active · "), "{}", system.value);
     let player = sections
         .iter()
         .find(|r| r.label == "Player")
@@ -317,6 +317,25 @@ fn choices_and_numbers_step_within_their_range() {
     assert_eq!(
         p.core.settings().get("audio.keep_alive").map(|s| &s.value),
         Some(&Value::Choice("always".into()))
+    );
+    // TrueHD's idle signal: the row below, its two choices, OK lists them
+    p.press(&[Key::Down]);
+    assert_eq!(p.focused().label, "Idle signal for TrueHD");
+    assert_eq!(p.focused().value, "Pause bursts");
+    assert!(p.press(&[Key::Right]).1);
+    assert_eq!(p.focused().value, "Silence");
+    assert!(!p.press(&[Key::Right]).1, "the last");
+    p.press(&[Key::Select]);
+    assert_eq!(
+        title(&p.nav.levels),
+        "Settings › System › Audio › Idle signal for TrueHD"
+    );
+    assert_eq!(p.focused().label, "Silence");
+    assert!(p.press(&[Key::Up, Key::Select]).1);
+    assert_eq!(p.focused().value, "Pause bursts");
+    assert_eq!(
+        p.core.settings().get("audio.idle_truehd").map(|s| &s.value),
+        Some(&Value::Choice("pause".into()))
     );
     p.go_to("Channels");
     let (out, _) = p.press(&[Key::Right]);

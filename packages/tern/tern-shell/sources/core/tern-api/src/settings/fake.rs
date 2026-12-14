@@ -63,7 +63,7 @@ type Row = (&'static str, Option<AutoGroup>, Shape, Option<Applies>);
 
 /// The core's settings in its order: key, Auto group, shape (a number's range, step and
 /// default; a choice's options and default), when a change applies.
-const BOX: [Row; 21] = {
+const BOX: [Row; 22] = {
     use AutoGroup::{Audio, Video};
     const NEXT: Option<Applies> = Some(Applies::NextFile);
     [
@@ -112,6 +112,12 @@ const BOX: [Row; 21] = {
             "audio.keep_alive",
             None,
             Shape::Choice(&["off", "1", "5", "15", "30", "60", "always"], "always"),
+            NEXT,
+        ),
+        (
+            "audio.idle_truehd",
+            None,
+            Shape::Choice(&["pause", "zeros"], "pause"),
             NEXT,
         ),
         (
@@ -656,7 +662,7 @@ mod tests {
     #[test]
     fn with_nothing_detected_the_core_s_defaults() {
         let s = FakeSettings::new().snapshot();
-        assert_eq!(s.settings.len(), 21);
+        assert_eq!(s.settings.len(), 22);
         assert_eq!(s.detection, Detection::Nothing);
         assert!(s.groups.iter().all(|g| g.auto));
         assert_eq!(
@@ -678,6 +684,12 @@ mod tests {
         assert_eq!(
             (&keep.value, keep.group, &keep.lock),
             (&Value::Choice("always".into()), None, &Lock::Open)
+        );
+        // TrueHD's idle signal: pause bursts, the same
+        let idle = s.get("audio.idle_truehd").expect("the idle signal");
+        assert_eq!(
+            (&idle.value, idle.group, &idle.lock),
+            (&Value::Choice("pause".into()), None, &Lock::Open)
         );
         assert_eq!(s.ui_mode, None);
     }

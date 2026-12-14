@@ -132,8 +132,8 @@ fn settings_to(app: &mut App, fakes: &mut Fakes, label: &str, now: Duration) {
 }
 
 /// The settings: Player › Language (Tern's setting, then the inactive ones), and System ›
-/// Audio with Auto on (DTS greyed, as the TV says; then Keep audio device alive, which Auto
-/// doesn't govern) and off (DTS switched on by hand).
+/// Audio with Auto on (DTS greyed, as the TV says; then Keep audio device alive and Idle
+/// signal for TrueHD, which Auto doesn't govern) and off (DTS switched on by hand).
 pub fn settings_scenes() -> Vec<Scene> {
     let now = Duration::from_secs(1000);
     let mut fakes = Fakes::new();
@@ -176,8 +176,16 @@ pub fn settings_scenes() -> Vec<Scene> {
         behind: Behind::Black,
         pq: false,
     });
+    // Idle signal for TrueHD: the same, below it, its line saying what it is
+    settings_to(&mut app, &mut fakes, "Idle signal for TrueHD", now);
+    out.push(Scene {
+        name: "settings-audio-idle-truehd",
+        view: View::build(&app, now),
+        behind: Behind::Black,
+        pq: false,
+    });
     // up to the Auto switch (the focus stops at the first row that takes it)
-    for _ in 0..12 {
+    for _ in 0..14 {
         press(&mut app, &mut fakes, Key::Up, now);
     }
     press(&mut app, &mut fakes, Key::Select, now); // Auto off
