@@ -1023,6 +1023,14 @@ the frames half a refresh off after 44 minutes at 23.976 (7 at 59.94):
   so that frames fall due on vblanks; the audio that joins it starts to the sleep's precision
   when that clock reaches its first frame, so the shift is absorbed in the join and audio and
   video stay in step (no offset);
+- a cold start of the PCM (a file's start, a seek's, a refill after an underrun, an audio track
+  switch) publishes the clock it will give, then waits less than a refresh (at most 41.7 ms at
+  23.976) and starts the PCM when that clock puts the frames on vblanks. The wait is the cost:
+  the audio and video stay in step, and the presenter sees the clock before it runs, so the
+  frame after the start goes up at the vblank it is due at. Before, the decision for that
+  vblank was made before the clock existed, every frame went up 0 to 1 frame late, and half
+  the starts dropped a frame 16 frames in (0.64 s at 25 fps, 0.667 s at 23.976), when the
+  scheduler may first correct;
 - a hardware pause (other hardware; the Pi 5 has none) is released when its clock puts the
   frames on vblanks.
 The first decision after a clock (re)starts picks by time (the frame due at that vblank, not

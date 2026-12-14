@@ -37,6 +37,10 @@ enum Anchor {
     /// after a pause that dropped the audio, and a file without audio); `steer` places it on
     /// the vblank grid by the nearest shift.
     Free { steer: bool },
+    /// The PCM started once its buffer is full (a start, a seek, a refill): `steer` waits for
+    /// the grid before starting; `predicted` publishes the clock it will have at once,
+    /// otherwise the presenter sees it when a status read 2 ms after the start publishes it.
+    Audio { steer: bool, predicted: bool },
 }
 
 struct Replay {
@@ -128,6 +132,16 @@ fn replay(r: &Replay) -> Seen {
                 0
             };
             (paused + shift, ask, ask)
+        }
+        Anchor::Audio { steer, predicted } => {
+            // the audio starts with the frame on screen (its lead-in lines them up)
+            let start = frame_at(r, SHOWN);
+            let t_s = if steer {
+                ask + grid.wait_for(ask, start, first)
+            } else {
+                ask
+            };
+            (start, t_s, if predicted { ask } else { t_s + 2_000 })
         }
     };
     let clock_at = |t: i64| media0 + (t - t0) + (t - t0) * r.ppm / 1_000_000;
@@ -340,14 +354,64 @@ fn slow_drift_never_flips_the_correction() {
     }
 }
 
-/// A resume one and three hours into a generation,
+/// A start (a file's, a seek's, a refill's) at every millisecond of the refresh, at each rate:
+/// no frame dropped or repeated at all, the start included. Before, the PCM started whenever
+/// its buffer was full and the presenter saw the clock a status read later; the decision for
+/// the vblank after the start was made without it, so the first frame went up a refresh late
+/// and every frame after it carried that lateness (0 to a whole frame) until the scheduler
+/// may correct, 16 frames in: a drop at 0.64 s (25 fps) or 0.667 s (23.976) whenever the
+/// lateness passed half a frame. Here that unplaced start still costs a frame, at the first
+/// decision, in about half the phases.
+#[test]
+fn a_start_at_any_phase_drops_nothing() {
+    let mut unplaced_skips = 0;
+    let mut runs = 0;
+    for (name, ns) in RATES {
+        let period_ms = ns / 1_000_000 + 1;
+        for phase_ms in 0..period_ms {
+            let run = |steer: bool, predicted: bool| {
+                let mut r = own_rate(
+                    ns,
+                    Anchor::Audio { steer, predicted },
+                    phase_ms * 1000,
+                    phase_ms as u64 + 5,
+                );
+                r.seconds = 30;
+                replay(&r)
+            };
+            let placed = run(true, true);
+            let c = placed.all;
+            assert_eq!(
+                (c.dropped, c.dropped_resync, c.repeated),
+                (0, 0, 0),
+                "{name} Hz, asked {phase_ms} ms after a vblank: {:?}",
+                placed.corrections
+            );
+            let unplaced = run(false, false);
+            unplaced_skips += unplaced.all.dropped_resync + unplaced.all.dropped;
+            runs += 1;
+        }
+    }
+    assert!(
+        unplaced_skips * 4 >= runs && unplaced_skips * 4 <= 3 * runs,
+        "{unplaced_skips} of {runs}"
+    );
+}
+
+/// A resume and a cold start (a refill, a seek's start) one and three hours into a generation,
 /// at every other millisecond of the refresh at each rate: placed by the frame on screen, no
 /// correction. Placed by the generation's first frame, whole-µs periods counted over hours
 /// put the frames half a refresh off (59.94 Hz: from about 7 minutes in), and the knife comes
 /// back at some phase.
 #[test]
 fn a_restart_hours_into_a_generation_plays_on_without_corrections() {
-    let anchors = [Anchor::Free { steer: true }];
+    let anchors = [
+        Anchor::Free { steer: true },
+        Anchor::Audio {
+            steer: true,
+            predicted: true,
+        },
+    ];
     for late_s in [3_600, 10_800] {
         for (name, ns) in RATES {
             let period_ms = ns / 1_000_000 + 1;

@@ -3349,6 +3349,18 @@ impl<S: AudioSink> Audio<'_, S> {
             if until_due > 0 {
                 thread::sleep(Duration::from_micros(until_due as u64));
             }
+            let planned = !self.a.join && self.plan_start(tl, now);
+            if planned && self.sh.tl().generation != self.a.generation {
+                return;
+            }
+            if planned && (self.sh.tl().paused || self.sh.stopped()) {
+                // paused while it waited: the clock stands where the audio would have begun
+                let at = self.media_end() - self.offset_us - self.frames_us(self.a.since_prepare);
+                self.sh.update_for(self.a.generation, |t| {
+                    t.clock = PlaybackClock::Paused { media_us: at }
+                });
+                return;
+            }
             match self.sink.start() {
                 Ok(()) => {
                     log!(
@@ -3368,7 +3380,13 @@ impl<S: AudioSink> Audio<'_, S> {
                     self.a.join = false;
                 }
                 // nothing in the PCM after all: fill on, the audio isn't over
-                Err(SinkError::Underrun) => log!("the PCM had nothing to start with; filling on"),
+                Err(SinkError::Underrun) => {
+                    log!("the PCM had nothing to start with; filling on");
+                    if planned {
+                        self.sh
+                            .update_for(self.a.generation, |t| t.clock = tl.clock);
+                    }
+                }
                 Err(SinkError::Fatal(e)) => self.die(tl, &format!("can't start the PCM: {e}")),
             }
             return;
@@ -3409,6 +3427,47 @@ impl<S: AudioSink> Audio<'_, S> {
         };
         self.sh
             .update_for(self.a.generation, |t| t.clock = PlaybackClock::Audio(snap));
+    }
+
+    fn frames_us(&self, frames: u64) -> i64 {
+        (frames.saturating_mul(1_000_000) / u64::from(self.rate)) as i64
+    }
+
+    /// Before a cold start (a file's start, a seek's, a refill after an underrun): publishes
+    /// the clock the PCM will give, then waits (less than a refresh) until starting it puts
+    /// the generation's frames due on vblanks. The presenter's decisions see that clock
+    /// before it runs: the first frame after the start goes up at the vblank it is due at,
+    /// not one refresh later because the decision for that vblank came before the clock (the
+    /// frame dropped 16 frames into every start on the Pi). `false` without a vblank seen yet
+    /// (nothing waited, nothing published).
+    fn plan_start(&mut self, tl: &Timeline, now: i64) -> bool {
+        // the presenter asks for a vblank event each refresh from its start: the first is
+        // at most a few refreshes away
+        let looked = Instant::now();
+        while lock(&self.sh.grid).is_none()
+            && looked.elapsed() < Duration::from_millis(200)
+            && !self.sh.stopped()
+        {
+            thread::sleep(Duration::from_millis(2));
+        }
+        let now = if looked.elapsed() > Duration::from_millis(1) {
+            self.display.now_us()
+        } else {
+            now
+        };
+        let grid = *lock(&self.sh.grid);
+        let (Some(g), Some(frame)) = (grid, self.sh.anchor_for(tl)) else {
+            return false;
+        };
+        let queued = self.a.since_prepare;
+        let media = self.media_end() - self.offset_us - self.frames_us(queued);
+        let at = now + g.wait_for(now, media, frame);
+        self.publish(queued as i64, at);
+        let wait = at - self.display.now_us();
+        if wait > 0 {
+            thread::sleep(Duration::from_micros(wait as u64));
+        }
+        true
     }
 
     fn pause_now(&mut self, tl: &Timeline) {
@@ -3587,10 +3646,6 @@ fn present_thread<P: Send + 'static>(
     trace: bool,
 ) {
     display.set_driven(true);
-    // the modeset's flip first, so the first frame finds the display free
-    if let Err(e) = display.wait_event(Duration::from_millis(200)) {
-        log!("waiting for the modeset's flip: {e}");
-    }
     let mut p = Presenter {
         sched: Scheduler::new(cfg),
         tracker: FlipTracker::new(),
@@ -3606,6 +3661,15 @@ fn present_thread<P: Send + 'static>(
         errors: 0,
         sub_cue: None,
     };
+    // the modeset's flip first, so the first frame finds the display free; when it came
+    // long ago (the settle), a vblank event instead: either is the first point of the grid
+    // the audio's start is placed on, within a refresh
+    if let Err(e) = display
+        .idle_refresh()
+        .and_then(|()| track(&sh, &display, &mut p, Duration::from_millis(200)))
+    {
+        log!("waiting for the modeset's flip: {e}");
+    }
     // the modeset put the first frame up: the next waits for its time
     p.sched.shown_outside();
     let mut published = Instant::now();

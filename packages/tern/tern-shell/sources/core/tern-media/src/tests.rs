@@ -1118,6 +1118,22 @@ fn audio_that_starts_late_joins_the_running_clock() {
     );
 }
 
+/// The start and a seek's start drop nothing: the PCM starts when its clock puts the frames
+/// on the vblanks, and the presenter sees that clock before it runs (on the Pi every start
+/// dropped a frame 16 frames in). A commit the busy test machine made late may cost a frame
+/// on its own; only then is a drop allowed.
+#[test]
+fn a_start_and_a_seek_drop_no_frame() {
+    let mut t = Test::with_audio(24 * 6, 24, FakeAudio::ac3);
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(1500)));
+    t.p.seek(3.0, false);
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing
+        && s.position >= Duration::from_millis(4500)));
+    let c = t.p.status().counters;
+    assert!((c.dropped == 0 && c.repeated == 0) || c.late > 0, "{c:?}");
+}
+
 #[test]
 fn the_lead_in_goes_out_before_the_first_burst() {
     // AC3 20 ms after the video: 960 zero frames, then the first burst
