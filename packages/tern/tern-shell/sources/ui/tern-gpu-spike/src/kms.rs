@@ -7,13 +7,14 @@
 //! takes the display only for its run: master by opening the card first (it runs before
 //! tern-shell), its plane off and its framebuffers removed when dropped; closing the card
 //! then gives the console back (the kernel's fbdev restore), and tern-shell sets its own
-//! mode after.
+//! mode after. Phase 2a also sets 4K modes for a few runs ([`Kms::switch_mode`]) and the
+//! mode it found again after them.
 
 use std::io;
 use std::thread;
 use std::time::Duration;
 
-use crate::clock::{Clock, Deadline, NS_PER_S};
+use crate::clock::{self, Clock, Deadline, NS_PER_S};
 use crate::scene;
 use crate::sys::drm::{self, AtomicArrays, Card, ModeInfo};
 use crate::sys::os;
@@ -90,6 +91,46 @@ pub fn mode_text(m: &ModeInfo) -> String {
         ""
     };
     format!("{}x{}{i}@{:.3}", m.hdisplay, m.vdisplay, refresh_hz(m))
+}
+
+/// Whether two modes have the same timing (their names and types aside).
+pub fn same_timing(a: &ModeInfo, b: &ModeInfo) -> bool {
+    let t = |m: &ModeInfo| {
+        (
+            m.clock,
+            [m.hdisplay, m.hsync_start, m.hsync_end, m.htotal, m.hskew],
+            [m.vdisplay, m.vsync_start, m.vsync_end, m.vtotal, m.vscan],
+            m.flags,
+        )
+    };
+    t(a) == t(b)
+}
+
+/// The progressive `size` mode whose refresh is nearest `hz`, if one is within `within` Hz.
+pub fn find_mode(modes: &[ModeInfo], size: (u16, u16), hz: f64, within: f64) -> Option<ModeInfo> {
+    modes
+        .iter()
+        .filter(|m| (m.hdisplay, m.vdisplay) == size && m.flags & drm::MODE_FLAG_INTERLACE == 0)
+        .map(|m| (m, (refresh_hz(m) - hz).abs()))
+        .filter(|(_, d)| *d <= within)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(m, _)| *m)
+}
+
+/// The modes, each once, in the connector's order: `3840x2160@60.000, 1920x1080@60.000`.
+pub fn modes_text(modes: &[ModeInfo]) -> String {
+    let mut seen: Vec<String> = Vec::new();
+    for m in modes {
+        let t = mode_text(m);
+        if !seen.contains(&t) {
+            seen.push(t);
+        }
+    }
+    if seen.is_empty() {
+        "none".to_string()
+    } else {
+        seen.join(", ")
+    }
 }
 
 /// The connector's preferred mode, else its first.
@@ -208,6 +249,8 @@ pub struct Output {
     connector_id: u32,
     pub crtc_id: u32,
     pub mode: ModeInfo,
+    /// The connector's modes (what the TV offers).
+    pub modes: Vec<ModeInfo>,
     /// The mode was on at boot (else the program set the connector's preferred one).
     pub from_boot: bool,
     pub plane_id: u32,
@@ -220,11 +263,67 @@ pub struct Output {
     connector_props: Props,
     /// Other planes on the CRTC at boot (the console's), turned off by the first commit.
     others: Vec<(u32, Props)>,
+    /// The blob of the preferred mode the program set (none at boot).
     blob: Option<u32>,
+    /// The mode blob the next commit sets (with ALLOW_MODESET); cleared once shown.
+    modeset: Option<u32>,
     first: bool,
 }
 
 impl Output {
+    /// The commit that puts `fb` (`size`) on the plane; the first one also turns the
+    /// CRTC's other planes off; with a mode to set (none at boot, or a mode change), it sets
+    /// it.
+    fn request(&self, fb: u32, size: (u32, u32)) -> Result<(Request, u32), String> {
+        let p = &self.plane_props;
+        let id = self.plane_id;
+        let mut req = vec![
+            (id, prop(p, "FB_ID")?, u64::from(fb)),
+            (id, prop(p, "CRTC_ID")?, u64::from(self.crtc_id)),
+            (id, prop(p, "SRC_X")?, 0),
+            (id, prop(p, "SRC_Y")?, 0),
+            (id, prop(p, "SRC_W")?, u64::from(size.0) << 16),
+            (id, prop(p, "SRC_H")?, u64::from(size.1) << 16),
+            (id, prop(p, "CRTC_X")?, u64::from(self.dst.x)),
+            (id, prop(p, "CRTC_Y")?, u64::from(self.dst.y)),
+            (id, prop(p, "CRTC_W")?, u64::from(self.dst.w)),
+            (id, prop(p, "CRTC_H")?, u64::from(self.dst.h)),
+        ];
+        let mut flags = 0;
+        if self.first {
+            for (other, op) in &self.others {
+                req.push((*other, prop(op, "FB_ID")?, 0));
+                req.push((*other, prop(op, "CRTC_ID")?, 0));
+            }
+        }
+        if let Some(blob) = self.modeset {
+            req.push((
+                self.crtc_id,
+                prop(&self.crtc_props, "MODE_ID")?,
+                u64::from(blob),
+            ));
+            req.push((self.crtc_id, prop(&self.crtc_props, "ACTIVE")?, 1));
+            req.push((
+                self.connector_id,
+                prop(&self.connector_props, "CRTC_ID")?,
+                u64::from(self.crtc_id),
+            ));
+            flags |= drm::ATOMIC_ALLOW_MODESET;
+        }
+        Ok((req, flags))
+    }
+
+    /// The next commits put the frame on `mode` (fitted to it, scaled by the plane when it
+    /// is larger); the next one also sets the mode, given its `blob`.
+    fn aim_at(&mut self, mode: ModeInfo, period_ns: u64, blob: Option<u32>, size: (u32, u32)) {
+        self.mode = mode;
+        self.period_ns = period_ns;
+        self.dst = fit(size, (u32::from(mode.hdisplay), u32::from(mode.vdisplay)));
+        if blob.is_some() {
+            self.modeset = blob;
+        }
+    }
+
     pub fn describe(&self) -> String {
         format!(
             "{}, crtc {}, {} ({}), period {:.3} ms, plane {} ({}), {}x{} frame -> {}x{} at {},{}{}",
@@ -265,8 +364,23 @@ pub struct Kms {
     pub output: Option<Output>,
     fbs: Vec<u32>,
     dumbs: Vec<u32>,
+    /// Mode blobs made for [`Kms::switch_mode`].
+    blobs: Vec<u32>,
     shown: bool,
 }
+
+/// Why a mode change didn't happen.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Switch {
+    /// Not done: the TEST_ONLY commit (or something before it) refused; the output is as it
+    /// was.
+    Refused(String),
+    /// Committed, or tried to, and it went wrong: the display's state is unknown.
+    Failed(String),
+}
+
+/// How long a mode change may take to flip (the HDMI link is set up again).
+const MODESET_WAIT_MS: u64 = 3000;
 
 impl Kms {
     /// The vc4 card, master (nobody else has the display before tern-shell starts), with
@@ -295,6 +409,7 @@ impl Kms {
                     output: None,
                     fbs: Vec::new(),
                     dumbs: Vec::new(),
+                    blobs: Vec::new(),
                     shown: false,
                 });
             }
@@ -431,6 +546,7 @@ impl Kms {
             connector_id: conn.id,
             crtc_id,
             mode,
+            modes: conn.modes.clone(),
             from_boot,
             plane_id: descs[pick].id,
             plane_is_overlay: descs[pick].kind == drm::PLANE_TYPE_OVERLAY,
@@ -444,6 +560,7 @@ impl Kms {
             connector_props,
             others,
             blob,
+            modeset: blob,
             first: true,
         });
         Ok(())
@@ -472,46 +589,9 @@ impl Kms {
         Ok(fb)
     }
 
-    /// The commit that puts `fb` (`size`) on the plane; the first one also turns the
-    /// CRTC's other planes off and, with no mode at boot, sets the mode.
+    /// The output's next commit ([`Output::request`]).
     fn request(&self, fb: u32, size: (u32, u32)) -> Result<(Request, u32), String> {
-        let out = self.output.as_ref().ok_or("no output")?;
-        let p = &out.plane_props;
-        let id = out.plane_id;
-        let mut req = vec![
-            (id, prop(p, "FB_ID")?, u64::from(fb)),
-            (id, prop(p, "CRTC_ID")?, u64::from(out.crtc_id)),
-            (id, prop(p, "SRC_X")?, 0),
-            (id, prop(p, "SRC_Y")?, 0),
-            (id, prop(p, "SRC_W")?, u64::from(size.0) << 16),
-            (id, prop(p, "SRC_H")?, u64::from(size.1) << 16),
-            (id, prop(p, "CRTC_X")?, u64::from(out.dst.x)),
-            (id, prop(p, "CRTC_Y")?, u64::from(out.dst.y)),
-            (id, prop(p, "CRTC_W")?, u64::from(out.dst.w)),
-            (id, prop(p, "CRTC_H")?, u64::from(out.dst.h)),
-        ];
-        let mut flags = 0;
-        if out.first {
-            for (other, op) in &out.others {
-                req.push((*other, prop(op, "FB_ID")?, 0));
-                req.push((*other, prop(op, "CRTC_ID")?, 0));
-            }
-            if let Some(blob) = out.blob {
-                req.push((
-                    out.crtc_id,
-                    prop(&out.crtc_props, "MODE_ID")?,
-                    u64::from(blob),
-                ));
-                req.push((out.crtc_id, prop(&out.crtc_props, "ACTIVE")?, 1));
-                req.push((
-                    out.connector_id,
-                    prop(&out.connector_props, "CRTC_ID")?,
-                    u64::from(out.crtc_id),
-                ));
-                flags |= drm::ATOMIC_ALLOW_MODESET;
-            }
-        }
-        Ok((req, flags))
+        self.output.as_ref().ok_or("no output")?.request(fb, size)
     }
 
     /// Whether the kernel would take `fb` on the plane at `dst` (a TEST_ONLY commit).
@@ -547,9 +627,62 @@ impl Kms {
         }
         if let Some(out) = self.output.as_mut() {
             out.first = false;
+            out.modeset = None;
         }
         self.shown = true;
         Ok(())
+    }
+
+    /// Sets `mode` with `fb` (`size`) on the plane, the frame fitted to the mode (scaled by
+    /// the plane): a TEST_ONLY commit first, then the commit, its flip awaited up to 3 s.
+    /// The mode now on: only the plane's commit. Returns the time from the commit to the
+    /// flip in ms.
+    pub fn switch_mode(
+        &mut self,
+        mode: ModeInfo,
+        fb: u32,
+        size: (u32, u32),
+        clock: &dyn Clock,
+    ) -> Result<f64, Switch> {
+        let period = period_ns(&mode).ok_or(Switch::Refused("the mode has no timing".into()))?;
+        let current = self
+            .output
+            .as_ref()
+            .map(|o| o.mode)
+            .ok_or(Switch::Refused("no output".into()))?;
+        let blob = if same_timing(&current, &mode) {
+            None
+        } else {
+            let b = self
+                .card
+                .mode_blob(&mode)
+                .map_err(|e| Switch::Refused(format!("mode blob: {e}")))?;
+            self.blobs.push(b);
+            Some(b)
+        };
+        let Some(out) = self.output.as_mut() else {
+            return Err(Switch::Refused("no output".into()));
+        };
+        let saved = (out.mode, out.period_ns, out.dst, out.modeset);
+        out.aim_at(mode, period, blob, size);
+        let back = |k: &mut Kms| {
+            if let Some(o) = k.output.as_mut() {
+                (o.mode, o.period_ns, o.dst, o.modeset) = saved;
+            }
+        };
+        if let Err(e) = self.test(fb, size) {
+            back(self);
+            return Err(Switch::Refused(format!("commit test refused: {e}")));
+        }
+        let t = clock.now_ns();
+        if let Err(e) = self.show(fb, size, clock) {
+            back(self);
+            return Err(Switch::Failed(e));
+        }
+        let flip = self
+            .wait_flip(clock, Deadline::after_ms(clock, MODESET_WAIT_MS))
+            .map_err(|e| Switch::Failed(format!("after the commit: {e}")))?;
+        Ok(clock::ms(flip.time_ns.saturating_sub(t)))
     }
 
     /// Waits for the next flip of the output's CRTC, up to `deadline`.
@@ -625,6 +758,9 @@ impl Drop for Kms {
         if let Some(blob) = self.output.as_ref().and_then(|o| o.blob) {
             let _ = self.card.destroy_blob(blob);
         }
+        for blob in self.blobs.drain(..) {
+            let _ = self.card.destroy_blob(blob);
+        }
     }
 }
 
@@ -669,6 +805,122 @@ mod tests {
         assert_eq!(preferred(&[a, b]), Some(1));
         a.flags = drm::MODE_FLAG_INTERLACE;
         assert!(mode_text(&a).starts_with("1920x1080i@"));
+    }
+
+    #[test]
+    fn the_4k_modes_are_found_by_rate() {
+        let uhd = (3840, 2160);
+        let m60 = mode(3840, 2160, 4400, 2250, 594_000);
+        let m5994 = mode(3840, 2160, 4400, 2250, 593_407);
+        let m30 = mode(3840, 2160, 4400, 2250, 297_000);
+        let m24 = mode(3840, 2160, 5500, 2250, 297_000);
+        let m23976 = mode(3840, 2160, 5500, 2250, 296_703);
+        let fhd = mode(1920, 1080, 2200, 1125, 148_500);
+        let mut i60 = m60;
+        i60.flags = drm::MODE_FLAG_INTERLACE;
+        let all = [fhd, m5994, m30, m24, m60, m23976];
+        // the nearest rate within the window: 60 before 59.94, 23.976 before 24
+        assert_eq!(find_mode(&all, uhd, 60.0, 0.1), Some(m60));
+        assert_eq!(find_mode(&all, uhd, 23.976, 0.1), Some(m23976));
+        assert_eq!(find_mode(&[m5994, m24], uhd, 60.0, 0.1), Some(m5994));
+        assert_eq!(find_mode(&[m5994, m24], uhd, 23.976, 0.1), Some(m24));
+        // none: the TV in standby offers fallback modes only; interlaced and other sizes
+        // don't count
+        assert_eq!(find_mode(&[fhd, m30, i60], uhd, 60.0, 0.1), None);
+        assert_eq!(find_mode(&[], uhd, 60.0, 0.1), None);
+        assert!(same_timing(&m60, &m60) && !same_timing(&m60, &m5994));
+        let mut named = m60;
+        named.name[0] = b'x';
+        named.type_ = drm::MODE_TYPE_PREFERRED;
+        assert!(same_timing(&m60, &named));
+        assert_eq!(
+            modes_text(&[m60, fhd, m60]),
+            "3840x2160@60.000, 1920x1080@60.000"
+        );
+        assert_eq!(modes_text(&[]), "none");
+    }
+
+    /// An output whose properties are numbered in the order named.
+    fn output(from_boot_blob: Option<u32>) -> Output {
+        let props = |names: &[&str], base: u32| -> Props {
+            names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (n.to_string(), base + i as u32))
+                .collect()
+        };
+        let plane = [
+            "FB_ID", "CRTC_ID", "SRC_X", "SRC_Y", "SRC_W", "SRC_H", "CRTC_X", "CRTC_Y", "CRTC_W",
+            "CRTC_H",
+        ];
+        let m = mode(1024, 768, 1344, 806, 65_000);
+        Output {
+            connector: "HDMI-A-1".to_string(),
+            connector_id: 35,
+            crtc_id: 94,
+            mode: m,
+            modes: vec![m],
+            from_boot: from_boot_blob.is_none(),
+            plane_id: 107,
+            plane_is_overlay: true,
+            period_ns: period_ns(&m).unwrap_or(0),
+            dst: fit((1920, 1080), (1024, 768)),
+            plane_props: props(&plane, 1),
+            crtc_props: props(&["MODE_ID", "ACTIVE"], 20),
+            connector_props: props(&["CRTC_ID"], 30),
+            others: vec![(48, props(&["FB_ID", "CRTC_ID"], 40))],
+            blob: from_boot_blob,
+            modeset: from_boot_blob,
+            first: true,
+        }
+    }
+
+    #[test]
+    fn a_mode_change_rides_on_the_plane_s_commit() {
+        let size = (1920, 1080);
+        let mut out = output(None);
+        // the first commit: the plane scaled into the boot mode, the console's plane off,
+        // no mode set
+        let (req, flags) = out.request(600, size).unwrap_or_default();
+        assert_eq!(flags, 0);
+        assert_eq!(&req[..2], &[(107, 1, 600), (107, 2, 94)]);
+        assert_eq!(req[4], (107, 5, 1920 << 16));
+        assert_eq!(
+            &req[6..10],
+            &[(107, 7, 0), (107, 8, 96), (107, 9, 1024), (107, 10, 576)]
+        );
+        assert_eq!(&req[10..], &[(48, 40, 0), (48, 41, 0)]);
+        // later commits: the plane alone
+        out.first = false;
+        assert_eq!(out.request(600, size).map(|r| r.0.len()), Ok(10));
+        // aimed at 4K with a blob: the frame scaled to all of it, and the mode set with it
+        let uhd = mode(3840, 2160, 4400, 2250, 594_000);
+        out.aim_at(uhd, 16_666_667, Some(77), size);
+        assert_eq!(
+            out.dst,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 3840,
+                h: 2160
+            }
+        );
+        let (req, flags) = out.request(601, size).unwrap_or_default();
+        assert_eq!(flags, drm::ATOMIC_ALLOW_MODESET);
+        assert_eq!(
+            &req[6..10],
+            &[(107, 7, 0), (107, 8, 0), (107, 9, 3840), (107, 10, 2160)]
+        );
+        assert_eq!(&req[10..], &[(94, 20, 77), (94, 21, 1), (35, 30, 94)]);
+        // the same mode again (no blob): the plane alone; the pending mode is kept until shown
+        out.modeset = None;
+        out.aim_at(uhd, 16_666_667, None, size);
+        assert_eq!(out.request(601, size).map(|r| r.1), Ok(0));
+        // no mode at boot: the first commit sets the preferred one
+        let boot = output(Some(5));
+        let (req, flags) = boot.request(600, size).unwrap_or_default();
+        assert_eq!(flags, drm::ATOMIC_ALLOW_MODESET);
+        assert!(req.contains(&(94, 20, 5)) && req.contains(&(48, 41, 0)));
     }
 
     #[test]

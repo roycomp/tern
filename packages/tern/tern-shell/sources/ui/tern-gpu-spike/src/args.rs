@@ -12,10 +12,12 @@ it takes the display. It always exits 0.
   tern-gpu-spike [--seconds S] [--budget S] [--only STEPS] [--no-display]
 
   --seconds S    each frame run lasts S seconds (1-30; 4)
-  --budget S     no run starts after S seconds in all (10-170; 90); the program ends itself
-                 15 s after that, whatever it is doing
+  --budget S     no run starts after S seconds in all (10-170; 130); the program ends
+                 itself 15 s after that, whatever it is doing
   --only STEPS   only these runs, comma-separated: fill, ui, glass, video, glass8, raster,
-                 readback (bring-up, the display path and memory always run)
+                 readback (phase 1); smaller, region, 4k (phase 2a: the blur from a smaller
+                 backdrop, the blur only where the panels are, the frame scaled into a 4K
+                 mode); bring-up, the display path and memory always run
   --no-display   leave the display alone: frames are paced by a 60 Hz clock, not shown
 ";
 
@@ -29,6 +31,9 @@ pub struct Steps {
     pub glass8: bool,
     pub raster: bool,
     pub readback: bool,
+    pub smaller: bool,
+    pub region: bool,
+    pub four_k: bool,
 }
 
 impl Steps {
@@ -40,6 +45,9 @@ impl Steps {
         glass8: true,
         raster: true,
         readback: true,
+        smaller: true,
+        region: true,
+        four_k: true,
     };
     const NONE: Steps = Steps {
         fill: false,
@@ -49,6 +57,9 @@ impl Steps {
         glass8: false,
         raster: false,
         readback: false,
+        smaller: false,
+        region: false,
+        four_k: false,
     };
 }
 
@@ -64,7 +75,7 @@ impl Default for Args {
     fn default() -> Args {
         Args {
             seconds: 4,
-            budget_s: 90,
+            budget_s: 130,
             steps: Steps::ALL,
             display: true,
         }
@@ -100,6 +111,9 @@ fn steps(value: Option<String>) -> Result<Steps, String> {
             "glass8" => &mut s.glass8,
             "raster" => &mut s.raster,
             "readback" => &mut s.readback,
+            "smaller" => &mut s.smaller,
+            "region" => &mut s.region,
+            "4k" => &mut s.four_k,
             other => return Err(format!("--only: no step {other:?}")),
         };
         *slot = true;
@@ -138,7 +152,7 @@ mod tests {
     fn no_arguments_is_the_boot_run() {
         assert_eq!(p(&[]), Ok(Parsed::Run(Args::default())));
         let d = Args::default();
-        assert_eq!((d.seconds, d.budget_s, d.display), (4, 90, true));
+        assert_eq!((d.seconds, d.budget_s, d.display), (4, 130, true));
         assert_eq!(d.steps, Steps::ALL);
     }
 
@@ -158,7 +172,12 @@ mod tests {
         assert_eq!((a.seconds, a.budget_s, a.display), (2, 30, false));
         assert!(a.steps.glass && a.steps.video);
         assert!(!a.steps.fill && !a.steps.ui && !a.steps.glass8 && !a.steps.raster);
-        assert!(!a.steps.readback);
+        assert!(!a.steps.readback && !a.steps.smaller && !a.steps.region && !a.steps.four_k);
+        let Ok(Parsed::Run(b)) = p(&["--only", "smaller,region,4k"]) else {
+            panic!("parse failed");
+        };
+        assert!(b.steps.smaller && b.steps.region && b.steps.four_k);
+        assert!(!b.steps.glass && !b.steps.video && !b.steps.glass8);
         assert_eq!(p(&["--help"]), Ok(Parsed::Help));
         assert_eq!(p(&["-h", "--bogus"]), Ok(Parsed::Help));
     }

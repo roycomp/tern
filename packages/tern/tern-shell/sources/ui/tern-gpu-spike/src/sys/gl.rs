@@ -65,6 +65,7 @@ const COLOR_ATTACHMENT0: GLenum = 0x8CE0;
 const FRAMEBUFFER_COMPLETE: GLenum = 0x8CD5;
 const COLOR_BUFFER_BIT: GLbitfield = 0x0000_4000;
 const BLEND: GLenum = 0x0BE2;
+const SCISSOR_TEST: GLenum = 0x0C11;
 const ONE: GLenum = 1;
 const ONE_MINUS_SRC_ALPHA: GLenum = 0x0303;
 const QUERY_RESULT: GLenum = 0x8866;
@@ -83,6 +84,7 @@ functions! {
         glDisable = c"glDisable": fn(GLenum);
         glBlendFunc = c"glBlendFunc": fn(GLenum, GLenum);
         glViewport = c"glViewport": fn(GLint, GLint, GLsizei, GLsizei);
+        glScissor = c"glScissor": fn(GLint, GLint, GLsizei, GLsizei);
         glClearColor = c"glClearColor": fn(GLfloat, GLfloat, GLfloat, GLfloat);
         glClear = c"glClear": fn(GLbitfield);
         glFlush = c"glFlush": fn();
@@ -133,6 +135,8 @@ functions! {
         glFramebufferRenderbuffer = c"glFramebufferRenderbuffer":
             fn(GLenum, GLenum, GLenum, GLuint);
         glCheckFramebufferStatus = c"glCheckFramebufferStatus": fn(GLenum) -> GLenum;
+        glInvalidateFramebuffer = c"glInvalidateFramebuffer":
+            fn(GLenum, GLsizei, *const GLenum);
         glGenRenderbuffers = c"glGenRenderbuffers": fn(GLsizei, *mut GLuint);
         glDeleteRenderbuffers = c"glDeleteRenderbuffers": fn(GLsizei, *const GLuint);
         glBindRenderbuffer = c"glBindRenderbuffer": fn(GLenum, GLuint);
@@ -270,6 +274,23 @@ impl Gl {
                 (self.f.glBlendFunc)(ONE, ONE_MINUS_SRC_ALPHA);
             } else {
                 (self.f.glDisable)(BLEND);
+            }
+        }
+    }
+
+    /// Draws (and clears) only within (x, y, width, height), window coordinates (pixel rows
+    /// top-down here, shaders.rs); `None`: everywhere again.
+    pub fn scissor(&self, rect: Option<(u32, u32, u32, u32)>) {
+        let int = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
+        // SAFETY: current context; plain values (a negative size is a GL error, and none is
+        // passed).
+        unsafe {
+            match rect {
+                Some((x, y, w, h)) => {
+                    (self.f.glEnable)(SCISSOR_TEST);
+                    (self.f.glScissor)(int(x), int(y), int(w), int(h));
+                }
+                None => (self.f.glDisable)(SCISSOR_TEST),
             }
         }
     }
@@ -701,6 +722,17 @@ impl Framebuffer {
             (self.gl.f.glBindFramebuffer)(FRAMEBUFFER, self.id);
             (self.gl.f.glViewport)(0, 0, w, h);
         }
+    }
+
+    /// Binds it, its contents declared undefined (glInvalidateFramebuffer): a tiler then
+    /// neither loads nor clears it before drawing, and draws only touch what they cover
+    /// (with a scissor, V3D renders only the tiles under it: Mesa's v3dx_rcl.c).
+    pub fn bind_invalidated(&self) {
+        self.bind();
+        let attachments = [COLOR_ATTACHMENT0];
+        // SAFETY: current context, this framebuffer bound; `attachments` holds the one
+        // enum the count says and is alive for the call (GL reads it there).
+        unsafe { (self.gl.f.glInvalidateFramebuffer)(FRAMEBUFFER, 1, attachments.as_ptr()) };
     }
 }
 

@@ -2,15 +2,18 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The renderer: the programs, the two textures, and the passes the runs time (a fill, the
-//! UI scene, a moving pattern, the blur pyramid, the glass composite, a copy). Every pass
-//! starts with a clear of its target, so V3D doesn't load the target's old contents into
-//! its tiles (a tiler stores and loads whole tiles; a clear makes the load unnecessary).
-//! Only the last pass of a frame writes the scanout buffer; nothing ever samples it, except
-//! the readback step, which measures what that costs.
+//! UI scene, a moving pattern, the blur chains of `blur`, the glass composite, a copy). Every
+//! pass starts with a clear of its target, so V3D doesn't load the target's old contents
+//! into its tiles (a tiler stores and loads whole tiles; a clear makes the load
+//! unnecessary); a blur restricted to regions invalidates its targets instead, since a clear
+//! would make V3D render every tile. Only the last pass of a frame writes the scanout
+//! buffer; nothing ever samples it, except the readback step, which measures what that
+//! costs.
 
 use std::rc::Rc;
 use std::time::Instant;
 
+use crate::blur::{self, Buf, Chain, Filter, Region};
 use crate::scene::{self, Quad};
 use crate::shaders;
 use crate::sys::gl::{Framebuffer, Gl, Mesh, Program, TexFormat, Texture, Uniform};
@@ -134,6 +137,17 @@ impl Glass {
     pub fn backdrop(&self) -> &Framebuffer {
         &self.backdrop.fbo
     }
+
+    /// A chain's target: `down` holds 1/2, 1/4, 1/8; `up` 1/4, then 1/2.
+    fn target(&self, b: Buf) -> Option<&Target> {
+        match b {
+            Buf::Backdrop => Some(&self.backdrop),
+            Buf::Down(n) => self.down.get(usize::try_from(n).ok()?.checked_sub(1)?),
+            Buf::Up(n) => self
+                .up
+                .get(self.up.len().checked_sub(usize::try_from(n).ok()?)?),
+        }
+    }
 }
 
 pub struct Renderer {
@@ -218,9 +232,23 @@ impl Renderer {
         self.gl.draw_fullscreen();
     }
 
-    fn pass(&self, prog: &Prog, src: &Texture, dst: &Framebuffer, step: f32) {
-        dst.bind();
-        self.gl.clear(CLEAR);
+    /// `src` filtered into `dst`: all of it (cleared first), or only `regions` (1080p
+    /// pixels, taken to `dst`'s level), the rest of it left undefined.
+    fn pass(
+        &self,
+        prog: &Prog,
+        src: &Texture,
+        dst: &Framebuffer,
+        step: f32,
+        regions: Option<(&[Region], u32)>,
+    ) {
+        match regions {
+            None => {
+                dst.bind();
+                self.gl.clear(CLEAR);
+            }
+            Some(_) => dst.bind_invalidated(),
+        }
         prog.program.bind();
         prog.program.set_vec2(
             prog.step,
@@ -228,26 +256,53 @@ impl Renderer {
             step / src.height.max(1) as f32,
         );
         src.bind();
-        self.gl.draw_fullscreen();
+        match regions {
+            None => self.gl.draw_fullscreen(),
+            Some((rs, level)) => {
+                for r in rs {
+                    let r = r.at_level(level, (dst.width, dst.height));
+                    if r.w == 0 || r.h == 0 {
+                        continue;
+                    }
+                    self.gl.scissor(Some((r.x, r.y, r.w, r.h)));
+                    self.gl.draw_fullscreen();
+                }
+                self.gl.scissor(None);
+            }
+        }
     }
 
-    /// The pyramid: down to 1/2, 1/4, 1/8 of the backdrop, and up again to 1/4 and 1/2.
+    /// Phase 1's blur: down to 1/2, 1/4, 1/8 of the backdrop, and up again to 1/4 and 1/2.
     pub fn blur(&self, g: &Glass) {
-        let mut src = &g.backdrop.tex;
-        for t in &g.down {
-            self.pass(&self.p.down, src, &t.fbo, 1.0);
-            src = &t.tex;
-        }
-        for t in &g.up {
-            self.pass(&self.p.up, src, &t.fbo, 0.5);
-            src = &t.tex;
+        self.blur_chain(g, &blur::full(), None);
+    }
+
+    /// A chain's passes in order, over all of each target, or only over `regions`.
+    pub fn blur_chain(&self, g: &Glass, chain: &Chain, regions: Option<&[Region]>) {
+        for p in &chain.passes {
+            let (Some(src), Some(dst)) = (g.target(p.from), g.target(p.to)) else {
+                continue;
+            };
+            let prog = match p.filter {
+                Filter::Copy => &self.p.copy,
+                Filter::Down => &self.p.down,
+                Filter::Up => &self.p.up,
+            };
+            let regions = regions.map(|rs| (rs, p.to.level()));
+            self.pass(prog, &src.tex, &dst.fbo, p.step, regions);
         }
     }
 
-    /// The frame: the backdrop as is, and `n` glass panels over it reading the blurred 1/2.
+    /// The frame: the backdrop as is, and `n` glass panels over it reading phase 1's blurred
+    /// 1/2.
     pub fn composite(&mut self, g: &Glass, dst: &Framebuffer, n: usize, t: f64) {
+        self.composite_from(g, Buf::Up(1), dst, n, t);
+    }
+
+    /// The same, the panels reading `blurred` (a chain's `out`).
+    pub fn composite_from(&mut self, g: &Glass, blurred: Buf, dst: &Framebuffer, n: usize, t: f64) {
         self.copy(&g.backdrop.tex, dst);
-        let Some(blurred) = g.up.last() else {
+        let Some(blurred) = g.target(blurred) else {
             return;
         };
         blurred.tex.bind();

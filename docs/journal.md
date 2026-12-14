@@ -1843,3 +1843,17 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Kodi, from the user:** it showed TrueHD and Atmos when each was true, so Kodi was
   passing TrueHD through; the guess that its prompt resume came from PCM output was wrong.
 
+## 2026-12-14 — The GPU spike, phase 2a: cheaper blurs and the 4K-scaled frame
+
+- **Less checking per change** (the user): the rules are in README, "How much checking a
+  change gets" (`b3bfd83`). This round is the first under them: no reviewer (a tool
+  crate), no image inspector (no recipe or dependency changed).
+- **New cases in `ui/tern-gpu-spike`** (`ui-dev`): the per-frame blur started from a 1/2
+  and a 1/4 size copy of the backdrop, in rgba16f and rgba8; the blur only under the
+  panels; the 1080p frame scaled by the plane into a 3840x2160 mode at 60 and 24 Hz when
+  the TV offers them (skipped with one line when it is off), the mode before restored.
+  Phase 1's cases and lines are unchanged. The default budget is 130 s, the watchdog 145 s,
+  under the unit's 180 s. 808 tests pass; fmt and clippy clean.
+- Phase 1's panels cover about 81% of the frame, so "only under the panels" can save at
+  most about 19% there; a small layout (a playback bar) is for a later run.
+

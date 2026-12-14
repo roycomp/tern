@@ -194,6 +194,10 @@ pub fn run(
                 match shown {
                     Ok(f) => {
                         seqs.push(f.seq);
+                        if let Some(prev) = last_flip {
+                            r.flip_interval
+                                .push(clock::ms(f.time_ns.saturating_sub(prev)));
+                        }
                         last_flip = Some(f.time_ns);
                     }
                     Err(e) => {

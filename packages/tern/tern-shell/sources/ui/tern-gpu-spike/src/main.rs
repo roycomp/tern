@@ -15,20 +15,26 @@
 //! commit once its fence has signalled, in whatever mode the TV is in); frame times of a
 //! fill, a UI-like scene, full-screen glass (RGBA16F and RGBA8, 1, 4 and 12 panels), glass
 //! over a moving and over a still backdrop; the raster-store penalty; the cost of reading the
-//! linear scanout buffer; memory and the shader compile. A failure is a `FAILED` line and the
-//! program goes on with what it can still do; every wait has a deadline, and a watchdog ends
-//! the program 15 s after its budget whatever it is doing.
+//! linear scanout buffer; memory and the shader compile. Then phase 2a's runs (`phase2a`):
+//! the glass over the moving backdrop with its blur from a smaller copy, with its blur only
+//! where the panels are, and the frame scaled into a 4K mode; last, one line ranking the
+//! glass runs. A failure is a `FAILED` line and the program goes on with what it can still
+//! do; every wait has a deadline, and a watchdog ends the program 15 s after its budget
+//! whatever it is doing.
 //!
 //! The steps are this file, top to bottom; the parts they use: `kms` (the display), `frames`
-//! (a run of frames), `render` and `shaders` (the GPU work), `scene` (what is drawn where, as
-//! data), `report` (the lines), `procinfo` (memory), `sys` (the bindings, the only `unsafe`).
+//! (a run of frames), `render` and `shaders` (the GPU work), `scene` and `blur` (what is
+//! drawn where, the blur chains, as data), `phase2a` (its runs), `report` (the lines),
+//! `procinfo` (memory), `sys` (the bindings, the only `unsafe`).
 
 #![deny(unsafe_code)]
 
 mod args;
+mod blur;
 mod clock;
 mod frames;
 mod kms;
+mod phase2a;
 mod procinfo;
 mod render;
 mod report;
@@ -48,7 +54,7 @@ use clock::{Clock, Deadline, Monotonic, NS_PER_S};
 use frames::{Limits, Pace, Rig, Slot};
 use kms::Kms;
 use render::{Glass, Renderer, Target};
-use report::{emit, failed, line, skipped};
+use report::{Ranking, emit, failed, line, skipped};
 use sys::drm::Card;
 use sys::egl::{self, Context, Display, Egl, Image};
 use sys::gbm::{self, Gbm};
@@ -525,7 +531,8 @@ fn render_node_buffer(kms: &Kms, can_test: bool) -> Result<String, String> {
     Ok(result)
 }
 
-/// One run, its line, and the fall back to clock pacing if the display failed in it.
+/// One run, its line, and the fall back to clock pacing if the display failed in it; its
+/// average GPU time.
 fn run_one(
     rig: &mut Rig<'_>,
     pace: &mut Pace,
@@ -533,8 +540,24 @@ fn run_one(
     slots: &[Slot<'_>],
     limits: Limits,
     draw: &mut dyn FnMut(&Framebuffer, f64),
-) {
-    let result = frames::run(rig, name, *pace, slots, &limits, draw);
+) -> Option<f64> {
+    run_noted(rig, pace, name, slots, limits, None, draw)
+}
+
+/// The same, the line also giving the flips' interval against `flip_period_ms` if asked.
+fn run_noted(
+    rig: &mut Rig<'_>,
+    pace: &mut Pace,
+    name: &str,
+    slots: &[Slot<'_>],
+    limits: Limits,
+    flip_period_ms: Option<f64>,
+    draw: &mut dyn FnMut(&Framebuffer, f64),
+) -> Option<f64> {
+    let mut result = frames::run(rig, name, *pace, slots, &limits, draw);
+    if let Some(p) = flip_period_ms {
+        result.note_flip_interval(p);
+    }
     emit(&result.line());
     let lost = result
         .stopped
@@ -549,6 +572,7 @@ fn run_one(
             period_ns: DEFAULT_PERIOD_NS,
         };
     }
+    result.gpu.avg()
 }
 
 /// The program's steps, in order.
@@ -723,6 +747,8 @@ fn spike(args: &Args, clock: &dyn Clock, budget: Deadline) {
         queries: &queries,
         kms: kms.as_mut(),
     };
+    // every glass run's gpu time, for the line ranking them at the end
+    let mut ranking = Ranking::default();
     if args.steps.fill && within_budget("fill", clock, budget) {
         run_one(
             &mut rig,
@@ -764,7 +790,7 @@ fn spike(args: &Args, clock: &dyn Clock, budget: Deadline) {
             if !glass_runs || !within_budget(&format!("glass {f} {n}"), clock, budget) {
                 continue;
             }
-            run_one(
+            let gpu = run_one(
                 &mut rig,
                 &mut pace,
                 &format!(
@@ -780,13 +806,14 @@ fn spike(args: &Args, clock: &dyn Clock, budget: Deadline) {
                     r.composite(&g, dst, n, t);
                 },
             );
+            ranking.add(&format!("{} {n}p ui", phase2a::short_format(format)), gpu);
         }
         memory(&format!("after glass {f}"));
         if format != TexFormat::Rgba16f || !args.steps.video {
             continue;
         }
         if within_budget("glass over a moving backdrop", clock, budget) {
-            run_one(
+            let gpu = run_one(
                 &mut rig,
                 &mut pace,
                 &format!(
@@ -801,11 +828,12 @@ fn spike(args: &Args, clock: &dyn Clock, budget: Deadline) {
                     r.composite(&g, dst, 4, t);
                 },
             );
+            ranking.add("16f 4p moving", gpu);
         }
         if within_budget("glass over a still backdrop", clock, budget) {
             r.pattern(g.backdrop(), 0.0);
             r.blur(&g);
-            run_one(
+            let gpu = run_one(
                 &mut rig,
                 &mut pace,
                 &format!(
@@ -816,6 +844,7 @@ fn spike(args: &Args, clock: &dyn Clock, budget: Deadline) {
                 limits(secs, usize::MAX),
                 &mut |dst, t| r.composite(&g, dst, 4, t),
             );
+            ranking.add("16f 4p still", gpu);
         }
     }
 
@@ -926,6 +955,21 @@ fn spike(args: &Args, clock: &dyn Clock, budget: Deadline) {
             }
         }
     }
+    // Phase 2a: the cheaper blurs and the 4K mode, after phase 1's runs so those run as
+    // they did.
+    if args.steps.smaller || args.steps.region || args.steps.four_k {
+        phase2a::Runs {
+            rig: &mut rig,
+            pace: &mut pace,
+            slots: &slots,
+            renderer: &mut r,
+            gl: &gl,
+            seconds: secs,
+            budget,
+            ranking: &mut ranking,
+        }
+        .run(args.steps.smaller, args.steps.region, args.steps.four_k);
+    }
     // (the runs' hold on the card ends here)
     memory("end of runs");
 
@@ -947,6 +991,7 @@ fn spike(args: &Args, clock: &dyn Clock, budget: Deadline) {
             "display: plane off, framebuffers removed, card closed",
         ));
     }
+    emit(&ranking.line());
     // the rest is dropped in reverse order of creation: GL objects, the context, the
     // display, EGL, and last the card (with its framebuffers and dumb buffers)
 }

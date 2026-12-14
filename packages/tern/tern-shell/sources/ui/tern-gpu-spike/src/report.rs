@@ -91,6 +91,10 @@ impl Samples {
     pub fn min(&self) -> Option<f64> {
         self.0.iter().copied().min_by(f64::total_cmp)
     }
+
+    pub fn max(&self) -> Option<f64> {
+        self.0.iter().copied().max_by(f64::total_cmp)
+    }
 }
 
 /// Vblanks skipped between consecutive flips: a flip one sequence number after the last is
@@ -141,6 +145,9 @@ pub struct RunResult {
     pub first_fence: Option<f64>,
     pub first_cpu: Option<f64>,
     pub missed: u64,
+    /// Between consecutive flips (flipped runs); not on the run's line unless asked
+    /// ([`RunResult::note_flip_interval`]), so phase 1's lines stay as they were.
+    pub flip_interval: Samples,
     /// V3D's busy time per frame from the kernel's fdinfo: (render, bin) in ms.
     pub busy: Option<(f64, f64)>,
     pub notes: Vec<String>,
@@ -163,10 +170,26 @@ impl RunResult {
             first_fence: None,
             first_cpu: None,
             missed: 0,
+            flip_interval: Samples::default(),
             busy: None,
             notes: Vec::new(),
             stopped: None,
         }
+    }
+
+    /// Adds the flips' interval to the line's notes, against the mode's `period_ms`.
+    pub fn note_flip_interval(&mut self, period_ms: f64) {
+        let i = &self.flip_interval;
+        self.notes.push(if i.is_empty() {
+            format!("flip interval n/a (period {period_ms:.3} ms)")
+        } else {
+            format!(
+                "flip interval {} avg, {} min, {} max (period {period_ms:.3} ms)",
+                ms_text(i.avg()),
+                ms_text(i.min()),
+                ms_text(i.max()),
+            )
+        });
     }
 
     /// The run's result line.
@@ -225,6 +248,34 @@ impl RunResult {
     }
 }
 
+/// The glass runs' GPU times, for the line ranking them.
+#[derive(Clone, Debug, Default)]
+pub struct Ranking(Vec<(String, f64)>);
+
+impl Ranking {
+    /// A run's average GPU time under a short label; a run without one is left out.
+    pub fn add(&mut self, label: &str, gpu_avg: Option<f64>) {
+        if let Some(ms) = gpu_avg.filter(|v| v.is_finite()) {
+            self.0.push((label.to_string(), ms));
+        }
+    }
+
+    /// `glass ranking ...: a 4.49; b 10.81` (cheapest first; equal times in run order).
+    pub fn line(&self) -> String {
+        let mut v = self.0.clone();
+        v.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let list: Vec<String> = v.iter().map(|(l, ms)| format!("{l} {ms:.2}")).collect();
+        line(&format!(
+            "glass ranking, gpu ms per frame (avg), cheapest first: {}",
+            if list.is_empty() {
+                "none ran".to_string()
+            } else {
+                list.join("; ")
+            }
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,12 +316,39 @@ mod tests {
         assert_eq!(s.percentile(50.0), Some(50.0));
         assert_eq!(s.percentile(0.0), Some(1.0));
         assert_eq!(s.min(), Some(1.0));
+        assert_eq!(s.max(), Some(100.0));
+        assert_eq!(Samples::default().max(), None);
         let mut few = Samples::default();
         for v in [3.0, 1.0, 2.0] {
             few.push(v);
         }
         // with fewer than 100 values, p99 is the largest
         assert_eq!(few.percentile(99.0), Some(3.0));
+    }
+
+    #[test]
+    fn the_ranking_puts_the_cheapest_first_on_one_line() {
+        let mut r = Ranking::default();
+        assert_eq!(
+            r.line(),
+            "gpu-spike: glass ranking, gpu ms per frame (avg), cheapest first: none ran"
+        );
+        r.add("16f 4p ui", Some(14.81));
+        r.add("16f 4p still", Some(4.49));
+        r.add("8 4p moving 1/4", None);
+        r.add("8 4p ui", Some(10.81));
+        r.add("8 1p ui", Some(10.81));
+        assert_eq!(
+            r.line(),
+            "gpu-spike: glass ranking, gpu ms per frame (avg), cheapest first: 16f 4p still \
+             4.49; 8 4p ui 10.81; 8 1p ui 10.81; 16f 4p ui 14.81"
+        );
+        // the 21 glass runs of phases 1 and 2a fit, even all with the longest label
+        let mut all = Ranking::default();
+        for i in 0..21 {
+            all.add("16f 4p moving 1/4 2160p23.976", Some(100.0 + f64::from(i)));
+        }
+        assert!(!all.line().ends_with("[cut]"), "{}", all.line());
     }
 
     #[test]
@@ -307,6 +385,22 @@ mod tests {
              1 late; 4 frames, 1 missed flips; first frame gpu 9.00 ms, fence n/a, cpu n/a; \
              v3d busy render 3.20 ms, bin 0.40 ms per frame; timer disjoint"
         );
+        // the flip interval only when asked
+        let mut shown = RunResult::new("ui scene in 3840x2160@60.000", PaceKind::Flipped);
+        shown.note_flip_interval(16.667);
+        for v in [16.6, 16.8, 16.7] {
+            shown.flip_interval.push(v);
+        }
+        shown.note_flip_interval(16.667);
+        assert_eq!(
+            shown.notes,
+            vec![
+                "flip interval n/a (period 16.667 ms)".to_string(),
+                "flip interval 16.70 ms avg, 16.60 ms min, 16.80 ms max (period 16.667 ms)"
+                    .to_string()
+            ]
+        );
+        assert!(!r.line().contains("flip interval"));
         let mut free = RunResult::new("raster", PaceKind::Free);
         free.gpu_missing = 2;
         free.stopped = Some("fence not signalled within 500 ms".to_string());
