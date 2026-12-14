@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use tern_core::chapters::Chapter;
 use tern_core::iec61937::{self, Codec, Eld, IdleFill, WireFormat};
 use tern_core::mode::FrameRate;
+use tern_core::noise::{IdleNoise, PcmIdle};
 use tern_core::pcm::Downmix;
 use tern_core::pcm::{self, FrameKind, PcmPlan, Priming, Speaker};
 use tern_core::readonly::MediaFile;
@@ -352,6 +353,16 @@ impl Backend for HwBackend {
                 let read_back = pcm.chmap();
                 let (order, why) = pcm::routing(&plan, read_back.as_deref());
                 log!("decoded audio: {plan}; {why}");
+                // the noise in the format the PCM opened with, or none (zeros, said once)
+                let noise = match idle_fill_for(settings, output).1 {
+                    true => {
+                        let f = pcm.config.format;
+                        pcm_noise(f.bytes(), f.bits())
+                            .map_err(|why| log!("{why}"))
+                            .ok()
+                    }
+                    false => None,
+                };
                 let what = plan.to_string();
                 let (rate, channels, downmix) = (plan.rate, plan.channels, plan.mix);
                 let packer = Packer::Pcm(Box::new(PcmDecoder {
@@ -362,6 +373,7 @@ impl Backend for HwBackend {
                     swr: None,
                     refused: None,
                     priming: Priming::default(),
+                    noise,
                 }));
                 (pcm, packer, rate, channels, downmix, what)
             }
@@ -377,11 +389,8 @@ impl Backend for HwBackend {
             frame_bytes,
             // written units kept for a rewind: the PCM's buffer and a burst
             out: Outbox::new(frame_bytes, pcm.config.buffer_frames.saturating_mul(2)),
-            idle: match &output {
-                Output::Pass(w) if w.codec == Codec::TrueHd => settings.audio_idle_truehd,
-                Output::Pass(_) => settings.audio_idle,
-                Output::Pcm(_) => IdleFill::Zeros,
-            },
+            idle: idle_fill_for(settings, output).0,
+            lead_in: true,
             scratch: Vec::with_capacity(64 * 1024),
             pcm,
             last_err: None,
@@ -1508,6 +1517,9 @@ struct PcmDecoder {
     /// dropped since: logged at the first, the 10th, 100th, ...
     refused: Option<(FrameKind, u64)>,
     priming: Priming,
+    /// Kept alive with [`PcmIdle::Noise`]: the noise the silence it makes up is made of (idle
+    /// fill, a lead-in, a gap, the decoder's priming), never added to decoded audio.
+    noise: Option<IdleNoise>,
 }
 
 /// Rounds of send and receive one packet may take before the decoder counts as stuck.
@@ -1621,7 +1633,11 @@ impl PcmDecoder {
         };
         let silence = self.priming.frame(to_us(ts, self.tb), self.plan.rate);
         if silence > 0 {
-            out.resize(out.len() + silence as usize * self.frame_bytes(), 0);
+            let bytes = silence as usize * self.frame_bytes();
+            match self.noise.as_mut() {
+                Some(n) => n.extend(out, bytes),
+                None => out.resize(out.len() + bytes, 0),
+            }
             log!(
                 "the decoder's first samples come after its first packet: {silence} frames of silence first"
             );
@@ -1652,8 +1668,11 @@ pub struct HwSink {
     frame_bytes: usize,
     /// Packed and written units (`outbox`): what waits, and what a rewind may take back.
     out: Outbox,
-    /// What a kept-alive PCM carries while the stream has nothing to play.
+    /// What a kept-alive PCM carries while the stream has nothing to play, on a wire (decoded
+    /// audio: zeros, or the decoder's noise).
     idle: IdleFill,
+    /// The next silence packed is a lead-in (nothing packed since the packer started).
+    lead_in: bool,
     /// One packet's output before it becomes a unit.
     scratch: Vec<u8>,
     last_err: Option<alsa::AlsaError>,
@@ -1679,7 +1698,7 @@ impl HwSink {
     /// Frames between the idle fill's boundaries.
     fn idle_step(&self) -> usize {
         match &self.packer {
-            Packer::Spdif { wire, .. } => wire.idle_step(),
+            Packer::Spdif { wire, .. } => wire.idle_unit(self.idle),
             Packer::Pcm(_) => 1,
         }
     }
@@ -1725,13 +1744,21 @@ impl AudioSink for HwSink {
 
     fn pack(&mut self, mut pkt: ff::Packet, silence: u64) -> Result<u64, MediaError> {
         let fb = self.frame_bytes();
-        // whole runs of `align` frames, so the write position stays on such a boundary
+        // whole runs of `align` frames, so the write position stays on such a boundary; whole
+        // empty MAT bursts where they are the idle fill
         let align = self.align();
-        let silence = silence.div_ceil(align) * align;
+        let mat = match &self.packer {
+            Packer::Spdif { wire, .. } if self.idle == IdleFill::EmptyMat => {
+                wire.idle_unit(self.idle) as u64
+            }
+            _ => 0,
+        };
+        let silence = outbox::silence_frames(silence, align, mat, self.lead_in);
         let HwSink {
             packer,
             scratch,
             out,
+            idle,
             ..
         } = self;
         scratch.clear();
@@ -1744,10 +1771,27 @@ impl AudioSink for HwSink {
         }
         let mut queued = 0;
         if silence > 0 {
-            // before what this packet produced: what it completed plays after the zeros
-            let bytes = (silence as usize).saturating_mul(fb).min(16 << 20);
-            out.push(vec![0u8; bytes], true, align as usize);
-            queued = (bytes / fb) as u64;
+            // before what this packet produced: what it completed plays after the silence
+            let frames = (silence as usize).min((16 << 20) / fb);
+            let mut bytes = Vec::new();
+            let step = match packer {
+                Packer::Spdif { wire, .. } if mat > 0 => {
+                    iec61937::idle_fill(wire, *idle, frames, &mut bytes);
+                    mat as usize
+                }
+                Packer::Pcm(d) if d.noise.is_some() => {
+                    if let Some(n) = d.noise.as_mut() {
+                        n.extend(&mut bytes, frames * fb);
+                    }
+                    1
+                }
+                _ => {
+                    bytes.resize(frames * fb, 0);
+                    align as usize
+                }
+            };
+            queued = (bytes.len() / fb) as u64;
+            out.push(bytes, true, step);
         }
         // a burst is cut only at its start; LPCM anywhere
         let step = match packer {
@@ -1774,6 +1818,7 @@ impl AudioSink for HwSink {
             }
         }
         out.push(std::mem::take(scratch), true, step);
+        self.lead_in = false;
         Ok(queued)
     }
 
@@ -1867,6 +1912,7 @@ impl AudioSink for HwSink {
             self.pcm.config.buffer_frames.saturating_mul(2),
         );
         self.last_err = None;
+        self.lead_in = true;
         Ok(())
     }
 
@@ -1895,22 +1941,33 @@ impl AudioSink for HwSink {
     }
 
     fn idle_name(&self) -> &'static str {
-        self.idle.name()
+        match &self.packer {
+            Packer::Pcm(d) if d.noise.is_some() => PcmIdle::Noise.name(),
+            _ => self.idle.name(),
+        }
     }
 
     fn idle(&mut self, frames: u64) -> u64 {
         let (mut bytes, step) = (Vec::new(), self.idle_step());
-        let n = match &self.packer {
+        let n = match &mut self.packer {
             Packer::Spdif { wire, .. } => {
                 iec61937::idle_fill(wire, self.idle, frames as usize, &mut bytes)
             }
-            Packer::Pcm(_) => {
-                bytes.resize(frames as usize * self.frame_bytes, 0);
+            Packer::Pcm(d) => {
+                let len = frames as usize * self.frame_bytes;
+                match d.noise.as_mut() {
+                    Some(n) => n.extend(&mut bytes, len),
+                    None => bytes.resize(len, 0),
+                }
                 frames as usize
             }
         };
         self.out.push_idle_front(bytes, step);
         n as u64
+    }
+
+    fn idle_unit(&self) -> u64 {
+        self.idle_step() as u64
     }
 
     fn idle_first(&self) -> bool {
@@ -1961,6 +2018,7 @@ impl AudioSink for HwSink {
             Packer::Pcm(d) => d.reset(),
         }
         self.out.clear_pending();
+        self.lead_in = true;
         Ok(())
     }
 

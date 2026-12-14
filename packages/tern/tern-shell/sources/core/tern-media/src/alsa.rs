@@ -245,6 +245,14 @@ impl Format {
         }
     }
 
+    /// The significant bits of a sample.
+    pub fn bits(self) -> u32 {
+        match self {
+            Format::S16 => 16,
+            Format::S32 => 32,
+        }
+    }
+
     fn alsa(self) -> c_int {
         match self {
             Format::S16 => FORMAT_S16_LE,

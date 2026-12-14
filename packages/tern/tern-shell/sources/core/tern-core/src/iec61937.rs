@@ -252,11 +252,16 @@ pub const PAUSE_TYPE: u8 = 0x03;
 
 /// What the PCM carries while a stream that goes on has nothing to play (a pause, a seek):
 /// IEC 61937 pause bursts, or zeros (IEC 60958 frames with the non-audio channel status the
-/// `hdmi:` device keeps, and no burst).
+/// `hdmi:` device keeps, and no burst), or, for TrueHD only, empty MAT frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IdleFill {
     PauseBursts,
     Zeros,
+    /// TrueHD: whole IEC 61937 bursts of the MAT data type back to back at the stream's
+    /// cadence, each a MAT frame with its codes and nothing but padding where the access
+    /// units would be ([`empty_mat_burst`]): the link carries "TrueHD" throughout and the
+    /// receiver's decoder starves. On any other wire it means [`IdleFill::PauseBursts`].
+    EmptyMat,
 }
 
 impl IdleFill {
@@ -264,6 +269,94 @@ impl IdleFill {
         match self {
             IdleFill::PauseBursts => "pause bursts",
             IdleFill::Zeros => "zeros",
+            IdleFill::EmptyMat => "empty MAT frames",
+        }
+    }
+
+    /// What this fill is on `wire`: [`IdleFill::EmptyMat`] only on TrueHD.
+    pub fn on(self, wire: &WireFormat) -> IdleFill {
+        match self {
+            IdleFill::EmptyMat if wire.codec != Codec::TrueHd => IdleFill::PauseBursts,
+            f => f,
+        }
+    }
+}
+
+/// The MAT frame inside a TrueHD burst, as FFmpeg's `spdif` muxer lays it out
+/// (`libavformat/spdifenc.c`, `spdif_header_truehd`, FFmpeg 9.0.3): 61,424 bytes (the
+/// burst's Pd, in bytes for TrueHD), the burst 61,440 with its 8-byte preamble and 8 bytes of
+/// zeros after the frame (the muxer's `pkt_offset`). Three codes sit at fixed places in the
+/// frame: a 20-byte start code at 0, a 12-byte middle code at 30,708 and a 16-byte end code
+/// in the last 16 bytes; TrueHD access units fill the rest in order, split around the codes,
+/// with zeros as padding where the stream's timing leaves room. An empty frame is the codes
+/// and zeros. The muxer swaps each pair of bytes into the little-endian 16-bit words the PCM
+/// takes, as for any burst's payload.
+pub const MAT_FRAME_BYTES: usize = 61_424;
+/// The MAT start code and where it sits in the frame.
+pub const MAT_START_CODE: (usize, [u8; 20]) = (
+    0,
+    [
+        0x07, 0x9e, 0x00, 0x03, 0x84, 0x01, 0x01, 0x01, 0x80, 0x00, 0x56, 0xa5, 0x3b, 0xf4, 0x81,
+        0x83, 0x49, 0x80, 0x77, 0xe0,
+    ],
+);
+/// The MAT middle code and where it sits.
+pub const MAT_MIDDLE_CODE: (usize, [u8; 12]) = (
+    30_708,
+    [
+        0xc3, 0xc1, 0x42, 0x49, 0x3b, 0xfa, 0x82, 0x83, 0x49, 0x80, 0x77, 0xe0,
+    ],
+);
+/// The MAT end code and where it sits: the frame's last 16 bytes.
+pub const MAT_END_CODE: (usize, [u8; 16]) = (
+    MAT_FRAME_BYTES - 16,
+    [
+        0xc3, 0xc2, 0xc0, 0xc4, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x97,
+        0x11,
+    ],
+);
+
+// `empty_mat_burst` swaps the codes' bytes alone: each starts on a word of the frame
+const _: () = assert!(
+    MAT_START_CODE.0.is_multiple_of(2)
+        && MAT_MIDDLE_CODE.0.is_multiple_of(2)
+        && MAT_END_CODE.0.is_multiple_of(2)
+        && MAT_START_CODE.1.len().is_multiple_of(2)
+        && MAT_MIDDLE_CODE.1.len().is_multiple_of(2)
+        && MAT_END_CODE.1.len().is_multiple_of(2)
+);
+
+/// Appends one IEC 61937 TrueHD burst carrying an empty MAT frame ([`MAT_FRAME_BYTES`]):
+/// Pa, Pb, Pc = 0x16 (TrueHD), Pd = 61,424, the frame's bytes swapped in pairs, 8 zero bytes:
+/// 61,440 bytes, 3,840 frames of 8 x S16 (60 runs of [`WireFormat::rewind_align`]'s 64).
+/// Whether a receiver takes a MAT frame without an access unit for a valid one is not known
+/// (FFmpeg's muxer makes frames that are mostly padding when the stream's timing leaves gaps,
+/// but never one with none); its TrueHD decoder has nothing to decode either way.
+pub fn empty_mat_burst(out: &mut Vec<u8>) {
+    let start = out.len();
+    out.resize(start + 61_440, 0);
+    let b = &mut out[start..];
+    let pc = u16::from(Codec::TrueHd.burst_types()[0]);
+    for (i, w) in [SYNC_PA, SYNC_PB, pc, MAT_FRAME_BYTES as u16]
+        .iter()
+        .enumerate()
+    {
+        b[2 * i..2 * i + 2].copy_from_slice(&w.to_le_bytes());
+    }
+    let frame = &mut b[BURST_HEADER_BYTES..BURST_HEADER_BYTES + MAT_FRAME_BYTES];
+    let codes: [(usize, &[u8]); 3] = [
+        (MAT_START_CODE.0, &MAT_START_CODE.1),
+        (MAT_MIDDLE_CODE.0, &MAT_MIDDLE_CODE.1),
+        (MAT_END_CODE.0, &MAT_END_CODE.1),
+    ];
+    // the muxer's byte swap (each pair of the frame becomes a little-endian word) on the
+    // codes alone: they start at even offsets and have even lengths, and the zeros between
+    // them stay zeros swapped, so the burst is the same at a fraction of the work (a
+    // lead-in is several bursts, built while the PCM runs on what is queued)
+    for (at, code) in codes {
+        let dst = frame[at..at + code.len()].as_chunks_mut::<2>().0;
+        for (d, w) in dst.iter_mut().zip(code.as_chunks::<2>().0) {
+            *d = [w[1], w[0]];
         }
     }
 }
@@ -321,17 +414,36 @@ impl WireFormat {
         let (p, a) = (self.pause_period(), self.rewind_align() as usize);
         if a % p == 0 { a } else { p * a }
     }
+
+    /// Frames between the places `fill`'s idle may be cut on this wire: a whole burst for
+    /// [`IdleFill::EmptyMat`] on TrueHD (3,840: a switch between the stream's MAT frames and
+    /// empty ones falls on a frame's boundary, never inside one), else
+    /// [`WireFormat::idle_step`].
+    pub fn idle_unit(&self, fill: IdleFill) -> usize {
+        match (fill.on(self), self.burst_bytes()) {
+            (IdleFill::EmptyMat, Some(b)) => b / self.frame_bytes(),
+            _ => self.idle_step(),
+        }
+    }
 }
 
 /// Appends idle for `wire` to `out` as the PCM's S16_LE words: `frames` rounded down to
-/// [`WireFormat::idle_step`] (whole pause periods; the count returned). A pause burst, as
-/// IEC 61937-1 defines the pause data-burst: Pa, Pb, Pc = 3 (pause), Pd = 32 (the payload in
-/// bits: two words), the gap-length word ([`WireFormat::pause_gap`]) and a reserved zero word;
-/// then zeros to the end of the period ([`WireFormat::pause_period`]).
+/// [`WireFormat::idle_unit`] (whole pause periods, or whole empty MAT bursts; the count
+/// returned). A pause burst, as IEC 61937-1 defines the pause data-burst: Pa, Pb, Pc = 3
+/// (pause), Pd = 32 (the payload in bits: two words), the gap-length word
+/// ([`WireFormat::pause_gap`]) and a reserved zero word; then zeros to the end of the period
+/// ([`WireFormat::pause_period`]). An empty MAT burst: [`empty_mat_burst`].
 pub fn idle_fill(wire: &WireFormat, fill: IdleFill, frames: usize, out: &mut Vec<u8>) -> usize {
-    let period = wire.pause_period();
-    let step = wire.idle_step();
+    let fill = fill.on(wire);
+    let step = wire.idle_unit(fill);
     let frames = frames / step * step;
+    if fill == IdleFill::EmptyMat {
+        for _ in 0..frames / step {
+            empty_mat_burst(out);
+        }
+        return frames;
+    }
+    let period = wire.pause_period();
     let bytes = frames * wire.frame_bytes();
     let start = out.len();
     out.resize(start + bytes, 0);
@@ -762,6 +874,83 @@ mod tests {
         assert_eq!(idle_fill(&thd, IdleFill::Zeros, 63, &mut out), 0);
         assert_eq!(idle_fill(&thd, IdleFill::Zeros, 70, &mut out), 64);
         assert!(out.iter().all(|&b| b == 0) && out.len() == 64 * 16);
+    }
+
+    /// An empty MAT burst as FFmpeg's `spdif` muxer lays out a TrueHD burst
+    /// (`libavformat/spdifenc.c`): the preamble with Pc 0x16 and Pd 61,424, a MAT frame
+    /// whose start, middle and end codes sit where the muxer puts them and whose bytes are
+    /// swapped in pairs, zeros everywhere else, 8 zero bytes to the burst's 61,440.
+    #[test]
+    fn an_empty_mat_burst_is_the_muxers_layout_with_nothing_in_it() {
+        let thd = wire_format(Codec::TrueHd, 48000).unwrap();
+        let mut b = Vec::new();
+        empty_mat_burst(&mut b);
+        assert_eq!(b.len(), 61_440);
+        assert_eq!(b.len() / thd.frame_bytes(), 3840);
+        let h = check_burst(&thd, &b).unwrap();
+        assert_eq!((h.data_type, h.payload_bytes()), (0x16, MAT_FRAME_BYTES));
+        assert_eq!(
+            &b[..8],
+            &[0x72, 0xf8, 0x1f, 0x4e, 0x16, 0x00, 0xf0, 0xef],
+            "Pa Pb Pc Pd as little-endian words"
+        );
+        // the frame as the muxer had it before its swap
+        let frame: Vec<u8> = b[8..8 + MAT_FRAME_BYTES]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|w| [w[1], w[0]])
+            .collect();
+        assert_eq!(&frame[..20], &MAT_START_CODE.1);
+        assert_eq!(&frame[..4], &[0x07, 0x9e, 0x00, 0x03]);
+        assert_eq!(&frame[30_708..30_720], &MAT_MIDDLE_CODE.1);
+        assert_eq!(&frame[61_408..], &MAT_END_CODE.1);
+        assert_eq!(&frame[61_408..61_412], &[0xc3, 0xc2, 0xc0, 0xc4]);
+        let codes = [0..20, 30_708..30_720, 61_408..61_424];
+        for (i, x) in frame.iter().enumerate() {
+            if !codes.iter().any(|r| r.contains(&i)) {
+                assert_eq!(*x, 0, "padding at byte {i} of the frame");
+            }
+        }
+        assert!(b[8 + MAT_FRAME_BYTES..].iter().all(|&x| x == 0));
+        assert_eq!(b.len() - 8 - MAT_FRAME_BYTES, 8);
+    }
+
+    /// Empty MAT frames as idle fill: whole bursts on TrueHD (a boundary every 3,840 frames,
+    /// 60 runs of 64), pause bursts on any other wire.
+    #[test]
+    fn empty_mat_idle_is_whole_bursts_on_truehd_only() {
+        let thd = wire_format(Codec::TrueHd, 48000).unwrap();
+        assert_eq!(thd.idle_unit(IdleFill::EmptyMat), 3840);
+        assert_eq!(thd.idle_unit(IdleFill::PauseBursts), 64);
+        assert_eq!(thd.idle_unit(IdleFill::Zeros), 64);
+        assert_eq!(3840 % thd.rewind_align(), 0);
+        let mut out = Vec::new();
+        assert_eq!(idle_fill(&thd, IdleFill::EmptyMat, 3839, &mut out), 0);
+        assert!(out.is_empty());
+        assert_eq!(
+            idle_fill(&thd, IdleFill::EmptyMat, 3 * 3840 + 100, &mut out),
+            3 * 3840
+        );
+        let mut one = Vec::new();
+        empty_mat_burst(&mut one);
+        assert_eq!(out.len(), 3 * one.len());
+        for b in out.chunks_exact(one.len()) {
+            assert_eq!(b, &one[..]);
+        }
+        for codec in [Codec::Ac3, Codec::Eac3] {
+            let w = wire_format(codec, 48000).unwrap();
+            assert_eq!(IdleFill::EmptyMat.on(&w), IdleFill::PauseBursts);
+            assert_eq!(w.idle_unit(IdleFill::EmptyMat), w.idle_step());
+            let (mut a, mut p) = (Vec::new(), Vec::new());
+            assert_eq!(
+                idle_fill(&w, IdleFill::EmptyMat, 24, &mut a),
+                idle_fill(&w, IdleFill::PauseBursts, 24, &mut p)
+            );
+            assert_eq!(a, p);
+        }
+        assert_eq!(IdleFill::EmptyMat.on(&thd), IdleFill::EmptyMat);
+        assert_eq!(IdleFill::EmptyMat.name(), "empty MAT frames");
     }
 
     /// On HBR a rewind takes back whole runs of 64 frames: alsa-lib's iec958 plugin moves its

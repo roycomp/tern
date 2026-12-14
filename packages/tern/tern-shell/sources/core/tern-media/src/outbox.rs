@@ -25,6 +25,25 @@ pub fn write_cap(rate: u32, align: u64) -> u64 {
     (u64::from(rate) * WRITE_MAX_US / 1_000_000 / align * align).max(align)
 }
 
+/// The silent frames a sink queues for `asked` frames of silence (a lead-in, a gap's fill):
+/// whole runs of `align`, rounded up; or, where the silence is empty MAT bursts of `burst`
+/// frames, whole bursts: rounded up for a `lead_in` (the clock's base moves back by what is
+/// added, so the stream's first frame still lands where its time says and the picture's
+/// first frame stays due), to the nearest for a gap's fill inside a stream (the sound after
+/// it then comes at most half a burst, 10 ms, early or late).
+pub fn silence_frames(asked: u64, align: u64, burst: u64, lead_in: bool) -> u64 {
+    if burst > 0 && asked > 0 {
+        let n = if lead_in {
+            asked.div_ceil(burst)
+        } else {
+            (asked + burst / 2) / burst
+        };
+        return n * burst;
+    }
+    let align = align.max(1);
+    asked.div_ceil(align) * align
+}
+
 /// Frames that start on a boundary.
 #[derive(Debug)]
 struct Unit {

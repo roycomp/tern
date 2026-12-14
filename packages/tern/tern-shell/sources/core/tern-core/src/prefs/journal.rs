@@ -187,6 +187,7 @@ fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
                 AUDIO_IDLE_TRUEHD => match parse_idle_fill(&current) {
                     Some(IdleFill::PauseBursts) => "Pause bursts".into(),
                     Some(IdleFill::Zeros) => "Zeros".into(),
+                    Some(IdleFill::EmptyMat) => "Empty MAT frames".into(),
                     None => current,
                 },
                 _ => SubtitleMode::parse(&current).map_or(current, |m| m.label().to_string()),

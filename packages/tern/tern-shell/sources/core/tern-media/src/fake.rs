@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use tern_core::chapters::Chapter;
 use tern_core::iec61937::{self, Codec, IdleFill, WireFormat};
 use tern_core::mode::FrameRate;
+use tern_core::noise::{IdleNoise, PcmIdle};
 use tern_core::pcm::Downmix;
 use tern_core::pcm::{self, Matrix, Speaker};
 use tern_core::readonly::MediaFile;
@@ -765,6 +766,10 @@ pub struct FakeSink {
     out: Outbox,
     wire: Option<WireFormat>,
     idle: IdleFill,
+    /// Decoded audio kept alive with noise: the generator, as the Pi's sink's.
+    noise: Option<IdleNoise>,
+    /// The next silence packed is a lead-in.
+    lead_in: bool,
     refused: u32,
     /// The last write was idle fill.
     after_idle: bool,
@@ -779,6 +784,32 @@ impl FakeSink {
     /// What writes, silence and rewinds come in multiples of, as the Pi's sink.
     fn align(&self) -> u64 {
         self.wire.map_or(1, |w| w.rewind_align())
+    }
+
+    /// Frames between the idle fill's boundaries, as the Pi's sink.
+    fn idle_step(&self) -> usize {
+        self.wire.map_or(1, |w| w.idle_unit(self.idle))
+    }
+
+    /// `frames` of the silence this sink makes up, as the Pi's sink makes it (zeros, noise,
+    /// whole empty MAT bursts), and the frames between its boundaries.
+    fn silence(&mut self, frames: usize, mat: bool) -> (Vec<u8>, usize) {
+        let (align, fb, idle) = (self.align() as usize, self.frame_bytes, self.idle);
+        let mut b = Vec::new();
+        match (&self.wire, self.noise.as_mut()) {
+            (Some(w), _) if mat => {
+                iec61937::idle_fill(w, idle, frames, &mut b);
+                (b, w.idle_unit(idle))
+            }
+            (None, Some(n)) => {
+                n.extend(&mut b, frames * fb);
+                (b, 1)
+            }
+            _ => {
+                b.resize(frames * fb, 0);
+                (b, align)
+            }
+        }
     }
 
     fn pcm(&self) -> (MutexGuard<'_, FakePcm>, i64) {
@@ -815,10 +846,13 @@ impl AudioSink for FakeSink {
         }
         let fb = self.frame_bytes;
         let align = self.align();
-        let silence = silence.div_ceil(align) * align;
+        let mat = self.wire.is_some() && self.idle == IdleFill::EmptyMat;
+        let burst = if mat { self.idle_step() as u64 } else { 0 };
+        let silence = outbox::silence_frames(silence, align, burst, self.lead_in);
+        self.lead_in = false;
         if silence > 0 {
-            self.out
-                .push(vec![0; silence as usize * fb], true, align as usize);
+            let (b, step) = self.silence(silence as usize, mat);
+            self.out.push(b, true, step);
         }
         let frames = (self.audio.packet_us as u64) * u64::from(self.rate) / 1_000_000;
         let mut b = vec![0u8; frames as usize * fb];
@@ -983,6 +1017,7 @@ impl AudioSink for FakeSink {
         self.out = Outbox::new(self.frame_bytes, keep);
         self.refused = 0;
         self.after_idle = false;
+        self.lead_in = true;
         Ok(())
     }
     fn recover(&mut self) -> Result<(), MediaError> {
@@ -1008,22 +1043,28 @@ impl AudioSink for FakeSink {
         self.audio.keep_alive
     }
     fn idle_name(&self) -> &'static str {
-        self.idle.name()
+        match self.noise {
+            Some(_) => PcmIdle::Noise.name(),
+            None => self.idle.name(),
+        }
     }
     fn idle(&mut self, frames: u64) -> u64 {
-        let mut b = Vec::new();
-        let (n, step) = match &self.wire {
-            Some(w) => (
-                iec61937::idle_fill(w, self.idle, frames as usize, &mut b),
-                w.idle_step(),
-            ),
+        let (n, b, step) = match &self.wire {
+            Some(w) => {
+                let mut b = Vec::new();
+                let n = iec61937::idle_fill(w, self.idle, frames as usize, &mut b);
+                (n, b, w.idle_unit(self.idle))
+            }
             None => {
-                b.resize(frames as usize * self.frame_bytes, 0);
-                (frames as usize, 1)
+                let (b, step) = self.silence(frames as usize, false);
+                (frames as usize, b, step)
             }
         };
         self.out.push_idle_front(b, step);
         n as u64
+    }
+    fn idle_unit(&self) -> u64 {
+        self.idle_step() as u64
     }
     fn idle_first(&self) -> bool {
         self.out.idle_first()
@@ -1079,6 +1120,7 @@ impl AudioSink for FakeSink {
     fn restart_packer(&mut self) -> Result<(), MediaError> {
         self.out.clear_pending();
         self.refused = 0;
+        self.lead_in = true;
         Ok(())
     }
     fn describe(&self) -> String {
@@ -1880,11 +1922,13 @@ impl Backend for FakeBackend {
                 Output::Pass(w) => Some(*w),
                 Output::Pcm(_) => None,
             },
-            idle: match output {
-                Output::Pass(w) if w.codec == Codec::TrueHd => settings.audio_idle_truehd,
-                Output::Pass(_) => settings.audio_idle,
-                Output::Pcm(_) => IdleFill::Zeros,
+            idle: idle_fill_for(settings, output).0,
+            // decoded audio is S32 here as on the Pi
+            noise: match idle_fill_for(settings, output).1 {
+                true => pcm_noise(4, 32).ok(),
+                false => None,
             },
+            lead_in: true,
             refused: 0,
             after_idle: false,
             handover_written: false,

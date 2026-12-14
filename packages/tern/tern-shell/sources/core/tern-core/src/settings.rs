@@ -14,6 +14,7 @@ use std::time::Duration;
 pub use crate::iec61937::IdleFill;
 use crate::language;
 use crate::mode::ModeKey;
+pub use crate::noise::PcmIdle;
 use crate::subtitle::SubtitleMode;
 
 /// Which plane shows the video.
@@ -208,8 +209,14 @@ pub struct Settings {
     /// for TrueHD, `audio.idle_truehd`; `TERN_AUDIO_IDLE_TRUEHD`): pause bursts by default,
     /// since on the Pi (2026-12-14) the sound came about a second late after each resume and
     /// skip with zeros, which the sound system seems to take for the stream's end; zeros,
-    /// what other players send at HBR, to compare on a receiver.
+    /// what other players send at HBR, to compare on a receiver; or empty MAT frames
+    /// (`mat`), the MAT carrier kept running with no audio in it.
     pub audio_idle_truehd: IdleFill,
+    /// What decoded audio (LPCM) idles on with keep-alive set on, and the silence its sink
+    /// makes up then, playing or not (a lead-in, a gap's fill, the decoder's priming)
+    /// (`TERN_AUDIO_IDLE_PCM`): zeros, or low-level noise at -100 dBFS (`tern_core::noise`).
+    /// Off keep-alive, zeros.
+    pub audio_idle_pcm: PcmIdle,
     pub audio_offset_us: i64,
     pub sync_window: usize,
     pub sync_threshold_pct: u32,
@@ -266,6 +273,7 @@ impl Default for Settings {
             audio_keep_alive: KeepAlive::DEFAULT,
             audio_idle: IdleFill::PauseBursts,
             audio_idle_truehd: IdleFill::PauseBursts,
+            audio_idle_pcm: PcmIdle::Zeros,
             audio_offset_us: 0,
             sync_window: 30,
             sync_threshold_pct: 50,
@@ -560,7 +568,17 @@ impl Settings {
         }
         let idle = [("pause", IdleFill::PauseBursts), ("zeros", IdleFill::Zeros)];
         r.choice("TERN_AUDIO_IDLE", &mut s.audio_idle, &idle);
-        r.choice("TERN_AUDIO_IDLE_TRUEHD", &mut s.audio_idle_truehd, &idle);
+        let truehd = [
+            ("pause", IdleFill::PauseBursts),
+            ("zeros", IdleFill::Zeros),
+            ("mat", IdleFill::EmptyMat),
+        ];
+        r.choice("TERN_AUDIO_IDLE_TRUEHD", &mut s.audio_idle_truehd, &truehd);
+        r.choice(
+            "TERN_AUDIO_IDLE_PCM",
+            &mut s.audio_idle_pcm,
+            &[("zeros", PcmIdle::Zeros), ("noise", PcmIdle::Noise)],
+        );
         let mut offset_ms = 0i64;
         r.number("TERN_AUDIO_OFFSET_MS", &mut offset_ms, -1000, 1000);
         s.audio_offset_us = offset_ms * 1000;
@@ -605,7 +623,7 @@ impl Settings {
              frame_queue={} extra_hw_frames={} hw_device={} seek={:?} show_corrupt={} \
              video_decoder={:?} soft_threads={} deinterlace={} dma_heap={} catch_up={} \
              alsa_device={} alsa_card={} audio_buffer_ms={} audio_periods={} passthrough={} \
-             audio_lang={} subtitles={} sub_lang={} eld_check={} audio_drc={} audio_pause={:?} audio_keepalive={} audio_idle={} audio_idle_truehd={} audio_offset_ms={} sync_window={} \
+             audio_lang={} subtitles={} sub_lang={} eld_check={} audio_drc={} audio_pause={:?} audio_keepalive={} audio_idle={} audio_idle_truehd={} audio_idle_pcm={} audio_offset_ms={} sync_window={} \
              sync_threshold_pct={} idle_vblank={:?} ffmpeg_log={} trace_frames={}",
             self.drm_device
                 .as_ref()
@@ -676,6 +694,7 @@ impl Settings {
             self.audio_keep_alive.name(),
             self.audio_idle.name(),
             self.audio_idle_truehd.name(),
+            self.audio_idle_pcm.name(),
             self.audio_offset_us / 1000,
             self.sync_window,
             self.sync_threshold_pct,
@@ -732,6 +751,21 @@ mod tests {
         );
         let (s, w) = get(&[("TERN_AUDIO_IDLE_TRUEHD", "Pause")]);
         assert_eq!((s.audio_idle_truehd, w.len()), (IdleFill::PauseBursts, 0));
+        // empty MAT frames for TrueHD only; noise for decoded audio, zeros by default
+        assert_eq!(s.audio_idle_pcm, PcmIdle::Zeros);
+        let (s, w) = get(&[
+            ("TERN_AUDIO_IDLE_TRUEHD", "mat"),
+            ("TERN_AUDIO_IDLE", "mat"),
+            ("TERN_AUDIO_IDLE_PCM", "noise"),
+        ]);
+        assert_eq!(
+            (s.audio_idle_truehd, s.audio_idle, s.audio_idle_pcm),
+            (IdleFill::EmptyMat, IdleFill::PauseBursts, PcmIdle::Noise)
+        );
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("TERN_AUDIO_IDLE=mat"), "{w:?}");
+        let (s, w) = get(&[("TERN_AUDIO_IDLE_PCM", "pink")]);
+        assert_eq!((s.audio_idle_pcm, w.len()), (PcmIdle::Zeros, 1));
         assert_eq!(KeepAlive::Off.limit(), Some(Duration::ZERO));
         assert_eq!(KeepAlive::Always.limit(), None);
         assert_eq!(

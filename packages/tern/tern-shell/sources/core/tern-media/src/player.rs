@@ -3423,7 +3423,7 @@ impl<S: AudioSink> Audio<'_, S> {
         fed
     }
 
-    /// Kept alive: about two periods of idle fill queued in the PCM (after the rest of a
+    /// Kept alive: two periods of idle fill queued in the PCM at least (after the rest of a
     /// unit partly written, which can't be cut), and the PCM started again after an underrun.
     /// The limit while paused and [`PlayerControl::release_audio`] end it here.
     fn feed_idle(&mut self, tl: &Timeline) -> Result<(), SinkError> {
@@ -3458,10 +3458,10 @@ impl<S: AudioSink> Audio<'_, S> {
         if st.xrun {
             return Err(SinkError::Underrun);
         }
-        let want = 2 * self.sink.period_frames();
         let queued = st.delay_frames.max(0) as u64;
-        if queued < want && !self.sink.idle_first() {
-            self.sink.idle(want - queued);
+        let top_up = idle_top_up(queued, 2 * self.sink.period_frames(), self.sink.idle_unit());
+        if top_up > 0 && !self.sink.idle_first() {
+            self.sink.idle(top_up);
         }
         loop {
             let idle = self.sink.idle_first();
@@ -3528,8 +3528,15 @@ impl<S: AudioSink> Audio<'_, S> {
                     None => least - q_us - extra,
                 };
             }
-            self.sink
-                .idle((extra.max(0) as u64).saturating_mul(u64::from(self.rate)) / 1_000_000);
+            // in the sink's idle units (a run of 64 frames on HBR, a whole burst of empty MAT
+            // frames: 20 ms), the nearest to the placement, never below the keep
+            let unit = self.sink.idle_unit().max(1);
+            let want = (extra.max(0) as u64).saturating_mul(u64::from(self.rate)) / 1_000_000;
+            let mut frames = (want + unit / 2) / unit * unit;
+            if (st.delay_frames.max(0) as u64) + frames < self.keep_frames(keep_us) {
+                frames = want.div_ceil(unit) * unit;
+            }
+            self.sink.idle(frames);
             while self.sink.idle_first() || self.sink.front_started() {
                 let idle = self.sink.idle_first();
                 let n = self.sink.write()? as u64;
@@ -4813,6 +4820,15 @@ fn present_step<P>(
         }
     }
     track(sh, display, p, wait)
+}
+
+/// The idle fill that brings a PCM holding `queued` frames back to `want` at least, in whole
+/// idle units of `unit` frames (none when it holds enough). Rounded up: rounded down, a unit of
+/// 20 ms (a burst of empty MAT frames) let the level sag a unit below `want` before the next
+/// was written, and a thread held up longer than what was left ran the PCM dry.
+pub(crate) fn idle_top_up(queued: u64, want: u64, unit: u64) -> u64 {
+    let unit = unit.max(1);
+    want.saturating_sub(queued).div_ceil(unit) * unit
 }
 
 /// Moves the frames of generations older than `generation` (a seek made them stale) from the

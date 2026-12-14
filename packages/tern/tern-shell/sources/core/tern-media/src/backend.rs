@@ -14,7 +14,9 @@ use std::time::Duration;
 pub use tern_core::audio::Output;
 use tern_core::chapters::Chapter;
 use tern_core::hdr::{ContentLight, MasteringDisplay};
+use tern_core::iec61937::{Codec, IdleFill};
 use tern_core::mode::FrameRate;
+use tern_core::noise::{IdleNoise, NOISE_SEED, NoiseFormat, PcmIdle};
 use tern_core::pcm::{self, Downmix, PcmPlan};
 use tern_core::settings::Settings;
 use tern_core::status::{Decoding, Dynamic, Failure, FailureKind, SoftwareDecoding, Threading};
@@ -40,6 +42,34 @@ pub fn open_pcm<T>(
             None => Err(e),
         },
     }
+}
+
+/// The idle fill a sink opened for `output` makes under `settings` (the setting for its
+/// kind, as its wire takes it: `audio_idle_truehd` for TrueHD, `audio_idle` for the other
+/// wires), and whether decoded audio's is noise (`audio_idle_pcm`). With keep-alive Off a sink
+/// makes no idle fill, and the silence it makes up (a lead-in, a gap's fill) stays zeros.
+pub fn idle_fill_for(settings: &Settings, output: &Output) -> (IdleFill, bool) {
+    if !settings.audio_keep_alive.is_on() {
+        return (IdleFill::Zeros, false);
+    }
+    match output {
+        Output::Pass(w) if w.codec == Codec::TrueHd => (settings.audio_idle_truehd.on(w), false),
+        Output::Pass(w) => (settings.audio_idle.on(w), false),
+        Output::Pcm(_) => (IdleFill::Zeros, settings.audio_idle_pcm == PcmIdle::Noise),
+    }
+}
+
+/// The noise a decoded sink idles on ([`PcmIdle::Noise`]), in the sample format its PCM
+/// opened with (`bytes` a sample, `bits` of them significant): `Err` with the journal's line
+/// for a format the noise has no exact level for, and the sink idles on zeros.
+pub fn pcm_noise(bytes: usize, bits: u32) -> Result<IdleNoise, String> {
+    NoiseFormat::of(bytes, bits)
+        .map(|f| IdleNoise::new(NOISE_SEED, f))
+        .ok_or_else(|| {
+            format!(
+                "low-level noise: no exact level for samples of {bits} bits in {bytes} bytes; the idle fill stays zeros"
+            )
+        })
 }
 
 /// A failure the player reports and survives (the file is closed, the screen restored).
@@ -370,9 +400,12 @@ pub trait AudioSink: Send {
     /// Decoded to fewer channels than the stream has: from and to which layouts.
     fn downmix(&self) -> Option<Downmix>;
     /// Packs (or decodes) one packet; what it completes waits in the pending bytes. When the
-    /// packet is taken, `silence` zero frames (a lead-in, or a gap's fill) go before the
-    /// bytes it produced, so what it completes plays after them; a refused packet adds none.
-    /// The zero frames queued (`silence` rounded up to the wire's runs: 64 frames on HBR).
+    /// packet is taken, `silence` frames of silence (a lead-in, or a gap's fill) go before
+    /// the bytes it produced, so what it completes plays after them; a refused packet adds
+    /// none. Silence is zeros, or what the sink's idle fill makes silence of: low-level noise
+    /// on decoded audio, empty MAT frames on TrueHD (whole bursts: rounded up for a lead-in,
+    /// to the nearest for a gap's fill). The silent frames queued (`silence` rounded up to
+    /// the wire's runs: 64 frames on HBR; to bursts as above).
     fn pack(&mut self, pkt: Self::Packet, silence: u64) -> Result<u64, MediaError>;
     fn pending_bytes(&self) -> usize;
     /// Writes pending bytes without blocking: the frames the PCM took (0 when it is full).
@@ -404,7 +437,8 @@ pub trait AudioSink: Send {
     fn can_keep_alive(&self) -> bool {
         false
     }
-    /// What its idle fill is, for the log ("pause bursts", "zeros").
+    /// What its idle fill is, for the log ("pause bursts", "zeros", "empty MAT frames",
+    /// "low-level noise").
     fn idle_name(&self) -> &'static str {
         "none"
     }
@@ -413,6 +447,11 @@ pub trait AudioSink: Send {
     /// the frames queued.
     fn idle(&mut self, _frames: u64) -> u64 {
         0
+    }
+    /// The frames [`AudioSink::idle`] queues in multiples of (a pause burst's period in
+    /// runs of 64 on HBR, a whole MAT burst of empty MAT frames, a frame of LPCM).
+    fn idle_unit(&self) -> u64 {
+        1
     }
     /// Whether the next write is idle fill (else it is the stream's own audio, or nothing).
     fn idle_first(&self) -> bool {
@@ -491,6 +530,73 @@ pub trait Backend: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tern_core::iec61937::wire_format;
+    use tern_core::settings::KeepAlive;
+
+    /// A decoded sink's noise is in the format its PCM opened with: for each format the Pi's
+    /// sink can open (`alsa::Format`: S16, S32) every sample is one of that width and none is
+    /// above the stated peak in it (S16: 1 LSB; S32: 74,390 LSB, -89.2 dBFS); for any other
+    /// (24 bits in 4 bytes or in 3) no noise, and the line the journal gets.
+    #[test]
+    fn a_sinks_noise_is_in_its_pcms_format() {
+        for (bytes, bits, peak) in [(2, 16, 1), (4, 32, 74_390)] {
+            let Ok(mut n) = pcm_noise(bytes, bits) else {
+                panic!("{bits} bits in {bytes} bytes: no noise");
+            };
+            assert_eq!((n.format().bytes(), n.format().bits()), (bytes, bits));
+            let mut out = Vec::new();
+            n.extend(&mut out, 200_000 * bytes);
+            let xs: Vec<i32> = if bytes == 2 {
+                let s = out.as_chunks::<2>().0;
+                s.iter()
+                    .map(|b| i32::from(i16::from_le_bytes(*b)))
+                    .collect()
+            } else {
+                let s = out.as_chunks::<4>().0;
+                s.iter().map(|b| i32::from_le_bytes(*b)).collect()
+            };
+            assert_eq!(xs.len(), 200_000);
+            let top = xs.iter().map(|x| x.unsigned_abs()).max().unwrap_or(0);
+            assert!(0 < top && top <= peak, "{bits} bits: {top} LSB");
+        }
+        for (bytes, bits) in [(4, 24), (3, 24)] {
+            let why = pcm_noise(bytes, bits).err();
+            assert!(
+                why.as_deref()
+                    .is_some_and(|w| w.contains("the idle fill stays zeros")),
+                "{bits} bits in {bytes} bytes: {why:?}"
+            );
+        }
+    }
+
+    /// Each wire takes the idle fill set for its kind, empty MAT frames only on TrueHD; with
+    /// keep-alive Off a sink makes up zeros only.
+    #[test]
+    fn a_sink_takes_the_idle_fill_set_for_its_kind() {
+        let s = Settings {
+            audio_idle: IdleFill::EmptyMat,
+            audio_idle_truehd: IdleFill::EmptyMat,
+            audio_idle_pcm: PcmIdle::Noise,
+            ..Settings::default()
+        };
+        let pass = |c| Output::Pass(wire_format(c, 48000).unwrap());
+        assert_eq!(
+            idle_fill_for(&s, &pass(Codec::TrueHd)),
+            (IdleFill::EmptyMat, false)
+        );
+        assert_eq!(
+            idle_fill_for(&s, &pass(Codec::Ac3)),
+            (IdleFill::PauseBursts, false)
+        );
+        let off = Settings {
+            audio_keep_alive: KeepAlive::Off,
+            ..s
+        };
+        assert_eq!(
+            idle_fill_for(&off, &pass(Codec::TrueHd)),
+            (IdleFill::Zeros, false)
+        );
+    }
 
     /// A file that can't be opened is told by FFmpeg's code: the system's error number for a
     /// file not there or not readable, FFmpeg's own codes for data it doesn't read as media.

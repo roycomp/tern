@@ -103,6 +103,7 @@ pub fn idle_fill_text(f: IdleFill) -> &'static str {
     match f {
         IdleFill::PauseBursts => "pause",
         IdleFill::Zeros => "zeros",
+        IdleFill::EmptyMat => "mat",
     }
 }
 
@@ -111,6 +112,7 @@ pub fn parse_idle_fill(v: &str) -> Option<IdleFill> {
     match v.trim().to_ascii_lowercase().as_str() {
         "pause" => Some(IdleFill::PauseBursts),
         "zeros" => Some(IdleFill::Zeros),
+        "mat" => Some(IdleFill::EmptyMat),
         _ => None,
     }
 }
