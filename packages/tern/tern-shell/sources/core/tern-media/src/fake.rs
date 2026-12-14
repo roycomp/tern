@@ -666,6 +666,9 @@ pub struct FakePcm {
     /// and the next call finds the underrun.
     pub handover_write_us: i64,
     pub handover_stalls: u32,
+    /// The status read that follows a hand-over's writes comes this long (real time) after
+    /// them: the thread held up once it has written the stream's audio.
+    pub handover_status_us: i64,
     /// Fails every call once the clock passes this (the device went away).
     pub fail_at_us: Option<i64>,
     pub opens: u32,
@@ -765,6 +768,8 @@ pub struct FakeSink {
     refused: u32,
     /// The last write was idle fill.
     after_idle: bool,
+    /// The stream's audio was written after idle fill since the last status read.
+    handover_written: bool,
 }
 
 /// What a fake rewind leaves unplayed (the Pi's sink leaves 4 ms).
@@ -908,6 +913,7 @@ impl AudioSink for FakeSink {
         drop(p);
         self.out.written(n);
         self.after_idle = idle;
+        self.handover_written |= handover;
         Ok(n as usize)
     }
     fn start(&mut self) -> Result<(), SinkError> {
@@ -929,6 +935,12 @@ impl AudioSink for FakeSink {
     }
     fn status(&mut self) -> Result<SinkStatus, SinkError> {
         self.gone()?;
+        if std::mem::take(&mut self.handover_written) {
+            let late = self.audio.pcm().handover_status_us;
+            if late > 0 {
+                std::thread::sleep(Duration::from_micros(late as u64));
+            }
+        }
         let (p, now) = self.pcm();
         // run dry, it holds only what was written after it stopped: no delay, as ALSA's
         // status gives a PCM that doesn't run
@@ -1875,6 +1887,7 @@ impl Backend for FakeBackend {
             },
             refused: 0,
             after_idle: false,
+            handover_written: false,
         })
     }
 

@@ -3806,6 +3806,65 @@ fn seeks_kept_alive_ride_out_a_writer_held_up_for_30_ms() {
     }
 }
 
+/// The thread held up 100 ms once it has written a seek's new audio behind the idle fill,
+/// longer than the idle ahead of it: the clock was published only after that, and the
+/// presenter decided the vblank the new audio's first frame played at without it, so the
+/// frame due one vblank later was dropped as late (one at most seeks to a key frame on the
+/// Pi). Published before the stream's audio is written, the clock is there in time.
+#[test]
+fn a_seeks_clock_goes_out_before_its_audio_so_no_frame_is_dropped() {
+    let mut t = Test::with_audio(24 * 40, 24, mat_refusing);
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(800)));
+    t.audio().pcm().handover_status_us = 100_000;
+    for secs in [4.0, 9.0, 14.0] {
+        seek_and_check(&mut t, secs, "held up after the hand-over's writes");
+    }
+    let c = t.p.status().counters;
+    assert!((c.dropped == 0 && c.repeated == 0) || c.late > 0, "{c:?}");
+    t.p.stop();
+    let ev = events_until(&t.rx, &PlayerEvent::Stopped, Duration::from_secs(5));
+    assert_eq!(ev.last(), Some(&PlayerEvent::Stopped), "{ev:?}");
+    let p = t.audio().pcm();
+    assert_eq!((p.underruns, p.starts, p.resets), (0, 1, 0));
+}
+
+/// One hand-over held up longer than the idle ahead of it (100 ms): the PCM runs dry while
+/// the stream's first write is converted, and takes that write after it stopped, so it never
+/// plays. The clock published for it stands again, the idle fill starts again, and the next
+/// try goes on: the sound skips that one write (at most `outbox::WRITE_MAX_US` or one whole
+/// burst) with the clock, and the picture neither drops a frame nor, ahead of a clock that
+/// ran on without sound, repeats one. On the Pi the write was a buffer's worth (up to 150 ms)
+/// and the picture then dropped three frames and one more 15 frames later. The wire is whole
+/// bursts throughout: the write lost is never half of one.
+#[test]
+fn an_underrun_at_a_seeks_hand_over_costs_one_write_and_no_frame() {
+    let mut t = Test::with_audio(24 * 40, 24, mat_refusing);
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(800)));
+    {
+        let mut p = t.audio().pcm();
+        (p.handover_write_us, p.handover_stalls) = (100_000, 1);
+    }
+    seek_and_check(&mut t, 4.0, "one hand-over held up 100 ms");
+    // past where the smoothing corrects an error (15 frames)
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(5400)));
+    let c = t.p.status().counters;
+    assert!((c.dropped == 0 && c.repeated == 0) || c.late > 0, "{c:?}");
+    assert_eq!(c.audio_underruns, 1, "{c:?}");
+    t.p.stop();
+    let ev = events_until(&t.rx, &PlayerEvent::Stopped, Duration::from_secs(5));
+    assert_eq!(ev.last(), Some(&PlayerEvent::Stopped), "{ev:?}");
+    let p = t.audio().pcm();
+    assert_eq!(p.handover_stalls, 0, "the stall came");
+    assert_eq!(
+        (p.underruns, p.recovers, p.starts, p.resets),
+        (1, 1, 2, 0),
+        "recovered once and fed again, never dropped"
+    );
+    let _ = pieces(&p, 3840, 4, 22);
+}
+
 // ---- out of frame memory (CMA full): hold back, then a new decoder ----
 
 /// A few packets the decoder has no frame memory for (FFmpeg's `ENOMEM`, fixed to come back

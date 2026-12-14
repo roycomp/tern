@@ -136,6 +136,10 @@ struct Timeline {
     /// After a seek: frames before this are decoded but not shown.
     target_us: Option<i64>,
     clock: PlaybackClock,
+    /// Times the audio took back a clock it had published (a hand-over that ran dry): the
+    /// presenter places its frames afresh on the next clock, as at a start, whether or not it
+    /// saw the clock stand in between.
+    clock_restarts: u32,
     paused: bool,
     audio_ready: bool,
     audio_ended: bool,
@@ -3482,13 +3486,18 @@ impl<S: AudioSink> Audio<'_, S> {
     /// beyond the hand-over's keep goes, a little more is added so that the first real frame
     /// plays when the clock puts the frames due on vblanks (and at least the keep is queued,
     /// [`Handover::keep_us`], so the stream's audio is written behind it before the PCM can
-    /// run dry), the stream's audio is written, and the clock is published from what the PCM
-    /// then holds: the idle ahead plays before the first real frame, so idle fill is never
-    /// media time.
+    /// run dry), the clock is published from what the PCM then holds (the idle ahead plays
+    /// before the first real frame, so idle fill is never media time), and the stream's audio
+    /// is written. The clock goes out before the stream's audio: writing a buffer of it takes
+    /// a while (alsa-lib's iec958 plugin converts each write; the thread may be preempted),
+    /// and a clock published after it came, on the Pi, after the vblank the stream's first
+    /// frame played at, so the presenter decided that vblank without it and dropped the frame
+    /// due there one vblank later. An underrun on the way stops the clock again.
     fn go_live(&mut self, tl: &Timeline, handover: Handover) {
         let mut was_running = false;
+        let mut published = false;
         let keep_us = handover.keep_us();
-        let r = (|| -> Result<(u64, u64, i64), SinkError> {
+        let r = (|| -> Result<(u64, i64, u64, i64), SinkError> {
             let (_, real) = self.sink.rewind(true, self.keep_frames(keep_us))?;
             self.a.written = self.a.written.saturating_sub(real);
             let st = self.sink.status()?;
@@ -3537,9 +3546,20 @@ impl<S: AudioSink> Audio<'_, S> {
                 self.sink.start()?;
             }
             // all the PCM holds plays before what `fill` writes next: idle, at most after the
-            // rest of a burst the rewind cut
-            let idle = self.sink.status()?.delay_frames.max(0) as u64;
-            // the stream's audio behind it at once, then the clock from all the PCM holds
+            // rest of a burst the rewind cut; the clock from it, before the stream's audio
+            let st = self.sink.status()?;
+            if st.xrun {
+                return Err(SinkError::Underrun);
+            }
+            let idle = st.delay_frames.max(0) as u64;
+            let idle_at = if st.tstamp_us > 0 {
+                st.tstamp_us
+            } else {
+                self.display.now_us()
+            };
+            self.publish(idle as i64, idle_at);
+            published = true;
+            // the stream's audio behind it, then the clock again from all the PCM holds
             self.live = false;
             self.fill()?;
             let st = self.sink.status()?;
@@ -3551,27 +3571,37 @@ impl<S: AudioSink> Audio<'_, S> {
             } else {
                 self.display.now_us()
             };
-            Ok((idle, st.delay_frames.max(0) as u64, at))
+            Ok((idle, idle_at, st.delay_frames.max(0) as u64, at))
         })();
-        let (idle, delay, at) = match r {
+        let (idle, idle_at, delay, at) = match r {
             Ok(v) => v,
-            Err(SinkError::Underrun) if self.live_fails + 1 >= LIVE_TRIES => {
-                // the same again: the keep-alive gives way, the PCM dropped as without it
-                // (at a resume with the sink reset, so nothing taken back at the pause is
-                // replayed as a new run's)
-                let n = self.sh.underruns.fetch_add(1, Ordering::Relaxed) + 1;
-                log!("audio underrun {n} as the stream's audio went on, {LIVE_TRIES} in a row");
-                // after a seek `stop_live` keeps the stream's audio, a unit partly written to
-                // go whole: a head `fill` wrote before the underrun would go out and count
-                // twice. Not in practice: `fill` stops mid-unit only on a full PCM, and an
-                // underrun before the status read after it takes the whole buffer playing
-                // out in between. A `recover` before it wouldn't help (`drop_idle` restarts
-                // the unit anyway); one instead of it would leave idle fill queued that the
-                // cold start's clock doesn't count
-                self.stop_live(tl, "the stream's audio can't go on after the idle fill");
-                return;
-            }
             Err(e) => {
+                if published {
+                    // the clock stands again until the stream's audio goes on, and the
+                    // presenter starts afresh on the next one (frames it showed by this one
+                    // came early)
+                    let before = tl.clock;
+                    self.sh.update_for(self.a.generation, |t| {
+                        t.clock = before;
+                        t.clock_restarts = t.clock_restarts.wrapping_add(1);
+                    });
+                }
+                if matches!(e, SinkError::Underrun) && self.live_fails + 1 >= LIVE_TRIES {
+                    // the same again: the keep-alive gives way, the PCM dropped as without it
+                    // (at a resume with the sink reset, so nothing taken back at the pause is
+                    // replayed as a new run's)
+                    let n = self.sh.underruns.fetch_add(1, Ordering::Relaxed) + 1;
+                    log!("audio underrun {n} as the stream's audio went on, {LIVE_TRIES} in a row");
+                    // after a seek `stop_live` keeps the stream's audio, a unit partly written
+                    // to go whole: a head `fill` wrote before the underrun would go out and
+                    // count twice. Not in practice: `fill` stops mid-unit only on a full PCM,
+                    // and an underrun before the status read after it takes the whole buffer
+                    // playing out in between. A `recover` before it wouldn't help
+                    // (`drop_idle` restarts the unit anyway); one instead of it would leave
+                    // idle fill queued that the cold start's clock doesn't count
+                    self.stop_live(tl, "the stream's audio can't go on after the idle fill");
+                    return;
+                }
                 // still kept alive (`live` is off above only for `fill`): after an underrun
                 // the next pass goes on from idle fill again. What the stream wrote before
                 // it is counted in `written`, so the clock it then publishes stays right
@@ -3595,7 +3625,7 @@ impl<S: AudioSink> Audio<'_, S> {
             // what the Pi did between the key and the sound: past this the sound system's
             // own lock on the stream is what's left
             let played = self.sh.played_at_us.load(Ordering::Acquire);
-            let lag = if played > 0 { at - played } else { 0 };
+            let lag = if played > 0 { idle_at - played } else { 0 };
             log!(
                 "resume timing: the play command {} ago; the stream's first frame on the wire {} after it; the PCM {} through the pause",
                 ms(lag),
@@ -4473,6 +4503,8 @@ struct Presenter {
     sched: Scheduler,
     tracker: FlipTracker,
     generation: u64,
+    /// `Timeline::clock_restarts` as last seen.
+    clock_restarts: u32,
     last_flip: Option<i64>,
     shown_pts: Option<i64>,
     av_offset: i64,
@@ -4505,6 +4537,7 @@ fn present_thread<P: Send + 'static>(
         sched: Scheduler::new(cfg),
         tracker: FlipTracker::new(),
         generation: sh.tl().generation,
+        clock_restarts: 0,
         last_flip: None,
         shown_pts: sh.tl().start_us,
         av_offset: 0,
@@ -4613,6 +4646,12 @@ fn present_step<P>(
         p.generation = tl.generation;
         p.shown_pts = None;
         p.last_flip = None;
+        p.clock_restarts = tl.clock_restarts;
+    }
+    if tl.clock_restarts != p.clock_restarts {
+        // the audio took its clock back: what was measured against it says nothing now
+        p.sched.reset();
+        p.clock_restarts = tl.clock_restarts;
     }
     let wait = Duration::from_micros((p.refresh_us * 3) as u64);
     if tl.start_us.is_none() {

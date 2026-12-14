@@ -1221,10 +1221,16 @@ not between a rewind and the next write (a log line may wait on the journal):
   40 ms). Idle fill follows, about two periods queued (80 ms), topped up each 20 ms.
 - a resume: the idle the PCM may give back goes; a little idle is added so that the first
   real frame plays when the clock puts the frames on vblanks, with at least 10 ms queued
-  (whole refreshes are added below that), the stream's audio is written behind it at once,
-  and the clock is published from what the PCM then holds: the idle ahead plays before the
-  first real frame, so idle fill is never media time and the sound is in step from its first
-  frame (the error is the PCM's delay report, as in any playback). From the play key to the
+  (whole refreshes are added below that), the clock is published from the idle the PCM then
+  holds (it plays before the first real frame, so idle fill is never media time), the
+  stream's audio is written behind it at once, and the clock published again from all the
+  PCM then holds: the sound is in step from its first frame (the error is the PCM's delay
+  report, as in any playback). The clock goes out before the stream's audio is written: on
+  the Pi it came after the vblank the first real frame played at when the writing took longer
+  than the idle ahead (a buffer of HBR, a busy thread), and the presenter, deciding that
+  vblank without it, dropped the frame due there one vblank later (after about half the seeks
+  to a key frame, 2026-12-14). When the PCM runs dry on the way, the clock stands again and
+  the presenter places the frames afresh on the next one. From the play key to the
   stream's sound at the output: the thread's look (up to 4 ms while paused) and the idle
   ahead (10 ms to 10 ms + a refresh), so 10 to 72 ms at 23.976, about 41 ms on average (it
   was 195 to 280 ms with the PCM dropped). The position reported steps back by the idle
