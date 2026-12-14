@@ -46,10 +46,13 @@
 //!   refuses every playback request after it ([`Refusal::NoPlayer`]). After its end no event
 //!   names it, except the refusal of a request that does; a UI may then mint the same id
 //!   again for a new session.
-//! - **Policies:** the core decides what the TV's standby does (by default it pauses the file:
-//!   a [`PlaybackEvent::Paused`] the UI didn't ask for) and stops a file the TV no longer takes
-//!   the mode of ([`End::ModeGone`]); either may come at any time, and neither is lost to a
-//!   busy player.
+//! - **Policies:** the core decides what the TV's standby and the TV switching to another
+//!   source do. By default each stops the current file, playing, paused or opening: the
+//!   standby at once ([`End::TvStandby`]), another source once the TV has stayed there for 3 s
+//!   ([`End::SourceLost`]; back on the box sooner, the file goes on). Under a policy that
+//!   pauses instead (none chosen by a UI yet), the pause is a [`PlaybackEvent::Paused`] the UI
+//!   didn't ask for. The core also stops a file the TV no longer takes the mode of
+//!   ([`End::ModeGone`]). Any of these may come at any time, and none is lost to a busy player.
 
 use std::path::PathBuf;
 
@@ -177,7 +180,8 @@ pub enum PlaybackEvent {
     /// The file plays from here: opened, the display set for it, the TV given its time to
     /// settle.
     Started { session: SessionId },
-    /// Paused (a `Pause`, or the core's policy: the TV went to standby).
+    /// Paused (a `Pause`, or a TV policy that pauses at the standby: not the core's default,
+    /// which stops).
     Paused { session: SessionId },
     /// Playing again (a `Play`).
     Resumed { session: SessionId },
@@ -267,10 +271,10 @@ pub enum End {
     Stopped,
     /// An `Open` for another session.
     Replaced,
-    /// The TV went to standby and the core's policy is to stop (its default is to pause).
+    /// The TV went to standby and the core's policy stopped the file (its default: at once).
     TvStandby,
-    /// The TV switched to another source and the core's policy is to stop (its default is to
-    /// go on).
+    /// The TV switched to another source and the core's policy stopped the file (its default:
+    /// once the TV has stayed there for 3 s).
     SourceLost,
     /// The TV changed (a hot-plug) and no longer takes the mode the file was shown in; the
     /// screen goes back to the new TV's UI mode.

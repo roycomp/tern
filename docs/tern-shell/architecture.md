@@ -495,12 +495,37 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   free one) with OSD name "Tern" (settings `TERN_CEC_DEVICE_TYPE`, `TERN_CEC_ADAPTER`,
   `TERN_CEC_VERSION`), remote keys decoded by the program (`CONFIG_MEDIA_CEC_RC` is off). It
   follows the TV: it answers what it is asked (power status, deck status, menu status,
-  Active Source on Set Stream Path to its address, Feature Abort for the rest, a
+  Active Source on the TV's Set Stream Path to its address, Feature Abort for the rest, a
   recorder's messages included) and never sends Image/Text View On or an unprompted Active
   Source. Play and Deck Control become a key's press and release (play, pause, stop, skip,
-  fast forward and rewind); `set_player_state` feeds Deck Status. The follower doesn't
-  depend on the type: `recording` (what the box claimed under Kodi) behaves the same at
-  address 1. The policy (`cec::follower`) and the decoders are pure and tested with
+  fast forward and rewind); `set_player_state` feeds Deck Status. The TV's source: the box
+  becomes it (`SourceSelected`) at the TV's Set Stream Path or Routing Change to its address,
+  a switch's Routing Information or Routing Change to it, or the first remote key that isn't
+  a power key, and answers Request Active Source only then. Once it has been the source, it
+  loses it (`SourceLost`, which stops a film once settled: "Sessions" above) at the TV's
+  standby (just before `TvStandby`), the TV's own route elsewhere (its Set Stream Path or
+  Routing Change to an address neither the box's nor above it), a switch the box is behind
+  routing to another of its inputs (its Routing Change or Routing Information; a switch is the
+  address one level up from the route, `cec::msg::parent`), another device's Active Source at
+  an address neither the box's nor above it, and the TV's own Active Source at 0.0.0.0 (its
+  tuner, its apps). Never: before it was ever the source (a film started with the TV never
+  having selected the box is never stopped by the bus); at a route to a switch above the box
+  (a receiver between box and TV: its Routing Information then says), or to the TV itself
+  (0.0.0.0: what TVs mean by it isn't known, so only the TV's Active Source counts); at a
+  switch on another of the TV's inputs (an audio system announcing its route as it wakes); at
+  a Set Stream Path not from the TV (which, to the box's own address, selects nothing and
+  isn't answered either), a 0.0.0.0 Active Source not from the TV, an Active Source with no
+  address or from a switch above the box naming itself; at its own messages heard back (from
+  its logical address); at its physical address going or changing (the kernel drops it at
+  each hot-plug pulse, which a TV or a receiver may give at the mode change of a file's start:
+  the box stays the source at the same address, placed by it while it's gone; back at another
+  address it isn't the source, and nothing is told). Back at the same address within
+  `cec::follower::HOTPLUG_PULSE` (5 s) of going, the box answers Request Active Source at once
+  if it did before (or if the TV selected it while the address was gone); after a longer gap
+  (a TV that drops hot-plug in standby and sent no Standby) it answers only once selected
+  again, so a TV coming on to its own picture doesn't have its input taken. The follower
+  doesn't depend on the type: `recording` (what the box claimed under Kodi) behaves the same
+  at address 1. The policy (`cec::follower`) and the decoders are pure and tested with
   message bytes; the adapter's calls go through `cec::adapter::CecDevice` (the node, or
   `cec::fake`, which keeps and makes claims as the kernel does); `sys` is the crate's
   binding module. The claim is made at start whether or not the TV is on: with no physical
@@ -637,10 +662,10 @@ UI needs is made first, as its own commit. Its rules:
   | `Open`, with changed settings | the player's queue takes the settings but not the open, or neither | `Refused { Busy }` (or `NoPlayer`) and no session: a file never opens with stale settings; settings not taken go with the next open |
 
   The core's own events about the current session: `Started`, `Paused` (the TV's standby,
-  by the core's policy), `Fallback { fallback, errno }` (the fallback says what failed:
+  under a policy that pauses), `Fallback { fallback, errno }` (the fallback says what failed:
   `Silent` the audio sink, `Sdr` and `UiMode` the mode), and `Ended { end }` with `End`
-  `Finished`, `Stopped`, `Replaced`, `TvStandby`, `SourceLost` (the TV policies, when set to
-  stop), `ModeGone` (a hot-plug took the file's mode) or `Failed(Failure { kind, errno })`.
+  `Finished`, `Stopped`, `Replaced`, `TvStandby`, `SourceLost` (the TV policies' stops, their
+  defaults), `ModeGone` (a hot-plug took the file's mode) or `Failed(Failure { kind, errno })`.
   Before the player exists, the stand-in answers an `Open` with `Opening` and
   `Ended { Failed(NoDisplay) }` (or `NoPlayer`) at once. Every session ends exactly once,
   on every path: the player gone ends it `Failed(NoPlayer)`, and the program quitting ends
@@ -648,18 +673,32 @@ UI needs is made first, as its own commit. Its rules:
   refused `NoPlayer`, so none begins). After a session's `Ended`, nothing names it but the
   refusal of a request that does, and a UI may mint its id again: the core matches the
   player's reports to sessions by its own count of opens, not by the UI's ids.
-  The TV's policies are the core's (`session::TvPolicy`): standby pauses a playing
-  file, another source does nothing. They are core defaults with no setting; a
-  UI may later pin one through the API (ADR-0011, points 2 and 6), which `OnTv::Stop`
-  (`TvStandby`, `SourceLost`) is there for. At the standby, whatever the policy but a stop,
-  a file left paused (by the policy's pause, or by the person before) also lets the sound
-  system sleep: after the pause the core gives the player `PlayerControl::release_audio`,
-  which closes the HDMI audio kept alive through the pause ("Audio at a pause and a seek:
-  keep-alive"); the next play opens it again. A file the policy leaves playing keeps its
-  sound, and another source releases nothing. No event says it: the session stays paused.
-  What the core does on the person's or the TV's behalf without a UI's request (the
-  standby's pause and release, a policy's stop, the stop of a file whose mode is gone), and
-  a UI's `Stop`, are never lost to a full queue: kept pending and tried again on every pass
+  The TV's policies are the core's (`session::TvPolicy`), by the user's word (2026-12-14):
+  the TV's standby stops the current file at once, playing, paused or opening
+  (`Ended { TvStandby }`), and so does the TV switching to another source once it has
+  stayed there for `shell::SOURCE_SETTLE`, 3 s (`Ended { SourceLost }`). The stop closes the
+  player's audio as any stop does, kept alive or not, so the sound system may sleep. The UI
+  hears what the TV did first (`TvEvent::Standby`, `TvEvent::SourceLost`), then the end. The
+  settling time: the TV back on the box sooner (`TvEvent::SourceSelected`: a receiver
+  re-routing, the TV passing over the box's input) leaves the file alone; the TV's standby
+  meanwhile stops it at once for the standby (the CEC follower tells the source lost just
+  before the standby); a loss whose file ended or was replaced meanwhile comes to nothing.
+  3 s holds two CEC answers at the required maximum response time of 1 s (`linux/cec.h`) and
+  the bus's own time; a film switched away from plays on unseen that long. What counts as
+  another source is the follower's (`cec::follower`; "shell-dev's crates" above). They are
+  core defaults with no setting; a UI may later pin one through the API (ADR-0011, points 2
+  and 6), as `OnTv::Pause` and `OnTv::Nothing` are there for (the earlier defaults: standby
+  paused a playing file, another source did nothing). Under a policy that leaves a file
+  paused at the standby (by its pause, or by the person before), the standby also lets the
+  sound system sleep: after the pause the core gives the player
+  `PlayerControl::release_audio`, which closes the HDMI audio kept alive through the pause
+  ("Audio at a pause and a seek: keep-alive"); the next play opens it again. A file such a
+  policy leaves playing keeps its sound, and another source releases nothing. No event says
+  it: the session stays paused.
+  What the core does on the person's or the TV's behalf without a UI's request (a TV
+  policy's stop, or under a pausing policy the standby's pause and release, the stop of a
+  file whose mode is gone), and a UI's `Stop`, are never lost to a full queue (a source
+  loss's stop is kept from the end of its settling): kept pending and tried again on every pass
   of the loop (every 50 ms) until the player takes them or the session ends (they are kept
   by the session's open, not its id, and go with its `Ended`, before the UI can answer it
   with a file under the same id; the release only after its pause is taken); a pending
@@ -745,7 +784,7 @@ UI needs is made first, as its own commit. Its rules:
 | Area | Now (step 9) | Added later |
 |---|---|---|
 | Input | `CoreEvent::Input(InputEvent::Key(KeyEvent { key, state }))`; `Key` (remote first; `Number(Digit)`), `KeyState` | the raw key and a key-map request (ADR-0011's open point 6) |
-| TV (CEC) | `CoreEvent::Tv(TvEvent::Standby, On, SourceSelected, SourceLost)`; the policies (standby pauses, another source nothing) are the core's defaults, their effect told as the session's events | a UI pinning a policy through the API (ADR-0011, points 2 and 6): when a UI needs it |
+| TV (CEC) | `CoreEvent::Tv(TvEvent::Standby, On, SourceSelected, SourceLost)`; the policies (standby stops the file, another source stops it once settled, 3 s) are the core's defaults, their effect told as the session's events | a UI pinning a policy through the API (ADR-0011, points 2 and 6): when a UI needs it |
 | Browse | `Request::Browse(BrowseRequest::List { id, dir })`; `CoreEvent::Browse(BrowseEvent::Listed { id, dir, listing })`, `id` a `ListId` the UI minted; the listing a `Listing` (`Entry { name, path, kind }`, `truncated`) or a `ListError { place, kind }`; `Root`, `RootKind` (the places in `ui::Start`); `Place::of` | cancelling a listing: when needed |
 | Playback | `Request::Playback(PlaybackRequest::Open { session, path }, Play { session }, Pause { session }, SeekBy { session, millis }, Chapter { session, step }, Stop { session }, CycleSubtitles { session }, CycleAudio { session }, SelectAudio { session, track }, SelectSubtitles { session, track }, SetSubtitles { session, mode }, Progress { session })`; `CoreEvent::Playback(PlaybackEvent::Opening, Started, Paused, Resumed, Seeking, Seeked, Fallback { fallback, errno }, Ended { end }, Media { media }, Decoding { decoding }, Output { output }, Audio { audio }, Subtitles { subtitles }, Progress { progress }, each with its session; Refused { request, refusal })`; `End`, `Failure { kind: FailureKind, errno }`, `Fallback`, `Refusal` (with `NoSuchTrack`, `NotPlayable`); the status and track types (above) | a seek's target, a file's-end policy: when needed |
 | Display | `Mode` (its settings text, `3840x2160@23.976`), `UiModeOutcome` (in the settings' snapshot); the file's mode and HDR state as the session's `Output` events (step 9); a file whose mode the TV no longer takes ends its session, `End::ModeGone`; the UI's plane (`plane::Plane`: `info`, `present` of a CPU-drawn `Frame` answered by `Presented`, `hide`; `PlaneEvent::Ready`, `Redraw`; `PlaneError`; step 8) | GPU frames (dma-buf and fence), flip times and a buffer's release as `Presented`'s fields, the video tap: step 11 |
@@ -939,8 +978,10 @@ change also redraws (the curve may have changed; a UI change the stopped present
 commit goes out). The end of a file's session (its end, a stop, a failure, the core's stop)
 returns to the list at the same entry; a failure says "Could not play <name>: <reason>" over
 it (the failure's kind and number in the text UI's words; the player's own words are in the
-journal), a core's stop "Stopped <name>: <why>". The TV's Standby pauses (the core's
-policy), and the sound system is let go (the audio kept alive through the pause released).
+journal), a core's stop "Stopped <name>: <why>". The TV's standby stops the file (the core's
+policy: "Stopped <name>: the TV went to standby"), and so does the TV staying on another
+input for 3 s ("Stopped <name>: the TV switched to another input"); the stop closes the audio,
+so the sound system is let go.
 It does not suspend the Pi: the box stays awake with the TV off, by the user's word
 (2026-12-12), until they ask for sleep with the TV again.
 
@@ -1104,8 +1145,9 @@ The keep-alive ends, the PCM dropped and prepared as a pause without it (so a re
 at the limit while paused (a limit in minutes: Always has none), at `PlayerControl::release_audio`
 (the TV's standby: the host gives it after the standby's pause, or to a file paused already; until
 the next play no pause keeps the audio alive), when the stream ends, and when the audio gives way to
-the system clock. Stop, the file's end
-and the session's end close the PCM as before. An underrun while kept alive is counted and the idle
+the system clock. Stop, the file's end and the session's end close the PCM as before (by the core's
+default the TV's standby stops the file: the release above is a pausing policy's, "Sessions"). An
+underrun while kept alive is counted and the idle
 fill starts again (one prepare); one as the stream's audio goes on after the idle fill (a resume, a
 seek's end) tries once more from the idle fill, and a second in a row ends the keep-alive there, the
 audio starting cold as without it ("keep-alive stops: the stream's audio can't go on after the idle

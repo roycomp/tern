@@ -234,17 +234,20 @@ pub fn pa_text(pa: u16) -> String {
     )
 }
 
+/// How deep `pa` sits in the HDMI tree: its leading non-zero digits (0 for the TV, 0.0.0.0;
+/// 2 for 1.2.0.0).
+fn depth(pa: u16) -> usize {
+    (0..4)
+        .take_while(|i| (pa >> (12 - 4 * i)) & 0xf != 0)
+        .count()
+}
+
 /// True when `upper` is a proper ancestor of `pa` in the HDMI tree: a switch (or the TV)
 /// between the box and the root routes to it. 0.0.0.0 is everyone's ancestor.
 pub fn is_ancestor(upper: u16, pa: u16) -> bool {
     if upper == PHYS_ADDR_INVALID || pa == PHYS_ADDR_INVALID {
         return false;
     }
-    let depth = |a: u16| {
-        (0..4)
-            .take_while(|i| (a >> (12 - 4 * i)) & 0xf != 0)
-            .count()
-    };
     let (du, dp) = (depth(upper), depth(pa));
     if du >= dp {
         return false;
@@ -254,6 +257,18 @@ pub fn is_ancestor(upper: u16, pa: u16) -> bool {
         return true;
     }
     (upper >> shift) == (pa >> shift)
+}
+
+/// The address one level up from `pa`: the switch, or the TV, whose input it is (`pa` with
+/// its last non-zero digit cleared: 1.2.0.0 for 1.2.3.0, 0.0.0.0 for 2.0.0.0). None for the
+/// TV itself (0.0.0.0) and f.f.f.f.
+pub fn parent(pa: u16) -> Option<u16> {
+    if pa == PHYS_ADDR_INVALID {
+        return None;
+    }
+    // the digits kept, from the top: all but the last non-zero one (at most 12 bits)
+    let kept = 4 * depth(pa).checked_sub(1)?;
+    Some(pa & !(0xffff_u16 >> kept))
 }
 
 // --- what Tern sends ---
@@ -602,6 +617,13 @@ mod tests {
         assert!(!is_ancestor(0x1210, 0x1200));
         assert!(!is_ancestor(0xffff, 0x1200));
         assert!(!is_ancestor(0x0000, 0x0000));
+        // the switch (or the TV) each address is an input of
+        assert_eq!(parent(0x1230), Some(0x1200));
+        assert_eq!(parent(0x1234), Some(0x1230));
+        assert_eq!(parent(0x1200), Some(0x1000));
+        assert_eq!(parent(0x2000), Some(0x0000));
+        assert_eq!(parent(0x0000), None);
+        assert_eq!(parent(0xffff), None);
     }
 
     #[test]

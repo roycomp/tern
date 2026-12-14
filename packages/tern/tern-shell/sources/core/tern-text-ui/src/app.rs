@@ -98,8 +98,8 @@ const NO_CHAPTERS_STEP: Duration = Duration::from_secs(60);
 
 /// The words for a file the core stopped because the TV no longer takes its mode.
 const MODE_GONE: &str = "the TV no longer takes its mode";
-/// The words for a file the core stopped by its TV policies (not their defaults: the TV's
-/// standby pauses, another source goes on).
+/// The words for a file the core stopped by its TV policies (their defaults: the TV's standby
+/// stops the file at once, another source once it has settled).
 const TV_STANDBY: &str = "the TV went to standby";
 const SOURCE_LOST: &str = "the TV switched to another input";
 
@@ -295,9 +295,10 @@ impl App {
     /// An event from the core: keys drive the screens; a listing fills its folder; the
     /// settings' changes replace the snapshot shown; the playback session's events move the
     /// playback screen (pausing opens the overlay; the end returns to the list, saying why
-    /// when it wasn't asked for). The core applies its own policies: the TV's standby pauses a
-    /// playing file, a file whose mode the TV no longer takes stops; the model
-    /// learns of both from the session's events. Returns what to ask of the core, in order.
+    /// when it wasn't asked for). The core applies its own policies: the TV's standby and
+    /// another source stop the file (by default), a file whose mode the TV no longer takes
+    /// stops; the model learns of them from the session's events. Returns what to ask of the
+    /// core, in order.
     pub fn handle_event(&mut self, event: CoreEvent, now: Duration) -> Vec<Request> {
         match event {
             CoreEvent::Input(InputEvent::Key(k)) => self.handle_key(k.key, k.state, now),
@@ -1208,7 +1209,7 @@ mod tests {
             self.deliver(answers);
         }
 
-        /// The TV goes to standby: the core's policy pauses a playing file.
+        /// The TV goes to standby: the core's policy (its default) stops the current file.
         fn tv_standby(&mut self) {
             let said = self.core.tv_standby();
             self.deliver(said);
@@ -1756,29 +1757,42 @@ mod tests {
         assert!(app.message.is_none());
     }
 
-    /// The core's policy pauses a playing file at the TV's standby; the model asks nothing
-    /// and shows the pause as any other.
+    /// The core's policy (its default) stops the file at the TV's standby: the model asks
+    /// nothing for what the TV did, and the session's end takes the screen back to the list
+    /// at the same entry, saying why. (Another source's stop, after its settling, is the
+    /// core's: tern-host's `another_source_stops_the_file_once_it_has_settled`; its end is
+    /// worded as in `each_end_returns_to_the_list_with_its_reason`.)
     #[test]
-    fn the_tv_going_to_standby_pauses() {
+    fn the_tv_going_to_standby_stops_and_returns_to_the_list() {
         let mut rig = Rig::new();
         into_a_film(&mut rig);
         rig.wait(OPEN_TIME);
         rig.wait(Duration::from_secs(30));
-        assert!(!rig.overlay(), "closed while playing");
-        assert!(
-            rig.event(TvEvent::Standby.into()).is_empty(),
-            "the core pauses, not the UI"
+        assert_eq!(rig.state(), Some(PlayState::Playing));
+        let at = rig.focus();
+        for tv in [
+            TvEvent::SourceLost,
+            TvEvent::SourceSelected,
+            TvEvent::On,
+            TvEvent::Standby,
+        ] {
+            assert!(
+                rig.event(tv.into()).is_empty(),
+                "{tv:?}: the core acts, not the UI"
+            );
+            assert_eq!(rig.app.screen(), Screen::Playback, "{tv:?}: until the end");
+        }
+        rig.tv_standby();
+        assert_eq!(rig.state(), None, "stopped");
+        assert_eq!(rig.app.screen(), Screen::Files);
+        assert_eq!(rig.focus(), at, "at the same entry");
+        assert_eq!(
+            rig.app.message.as_ref().map(|(m, _)| m.as_str()),
+            Some("Stopped Film 2160p HDR.mkv: the TV went to standby")
         );
+        // nothing current: the standby is told, nothing ends
         rig.tv_standby();
-        assert_eq!(rig.state(), Some(PlayState::Paused));
-        assert!(rig.overlay(), "pausing opens the overlay");
-        rig.wait(Duration::from_secs(600));
-        assert!(rig.overlay(), "and it stays while paused");
-        rig.tv_standby();
-        assert_eq!(rig.state(), Some(PlayState::Paused), "already paused");
-        assert!(rig.event(TvEvent::On.into()).is_empty());
-        assert!(rig.event(TvEvent::SourceLost.into()).is_empty());
-        assert_eq!(rig.state(), Some(PlayState::Paused));
+        assert_eq!(rig.app.screen(), Screen::Files);
     }
 
     /// Each way a session ends takes the screen back to the list, and says why when the

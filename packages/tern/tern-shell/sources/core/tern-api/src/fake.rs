@@ -214,7 +214,8 @@ impl FakeCore {
         playback(self.sessions.fallback(fallback, errno))
     }
 
-    /// The TV goes to standby: the core says so, and its policy pauses a file that plays.
+    /// The TV goes to standby: the core says so, and its policy (its default) stops the
+    /// current file, its session ending `TvStandby`.
     pub fn tv_standby(&mut self) -> Vec<CoreEvent> {
         let mut out = vec![CoreEvent::Tv(TvEvent::Standby)];
         out.extend(playback(self.sessions.tv_standby()));
@@ -610,13 +611,6 @@ mod tests {
         );
         assert_eq!(core.fallback(Fallback::Silent, None).len(), 1);
         assert_eq!(
-            core.tv_standby(),
-            [
-                CoreEvent::Tv(TvEvent::Standby),
-                CoreEvent::Playback(PlaybackEvent::Paused { session })
-            ]
-        );
-        assert_eq!(
             core.mode_gone(),
             [CoreEvent::Playback(PlaybackEvent::Ended {
                 session,
@@ -625,6 +619,28 @@ mod tests {
         );
         assert!(core.mode_gone().is_empty(), "nothing plays");
         assert!(core.finished().is_empty());
+        // the TV's standby: told, and the current file stopped; with none, told only
+        let standby = SessionId(3);
+        core.send(
+            PlaybackRequest::Open {
+                session: standby,
+                path: PathBuf::from("/storage/videos/c.mkv"),
+            }
+            .into(),
+        );
+        core.take_ready();
+        core.started();
+        assert_eq!(
+            core.tv_standby(),
+            [
+                CoreEvent::Tv(TvEvent::Standby),
+                CoreEvent::Playback(PlaybackEvent::Ended {
+                    session: standby,
+                    end: End::TvStandby
+                })
+            ]
+        );
+        assert_eq!(core.tv_standby(), [CoreEvent::Tv(TvEvent::Standby)]);
         let other = SessionId(2);
         core.send(
             PlaybackRequest::Open {

@@ -12,6 +12,18 @@
 //! Routing Change or Routing Information to its address, or from the first remote key that
 //! isn't a power key, and sends nothing then.
 //!
+//! It reports the source lost (`Event::SourceLost`, on which the core may stop a film) only
+//! once it has been the source, and only for a message that puts the TV's picture elsewhere
+//! ([`Follower::receive`]'s rules): the TV's own route away from the box (its Set Stream Path
+//! or Routing Change), a switch the box is behind routing to another of its inputs, another
+//! device's Active Source (the TV switches to it), the TV's own Active Source (0.0.0.0: its
+//! tuner or its apps), and the TV's standby. A route to the TV itself or to a switch above the
+//! box, a switch on another input of the TV, an Active Source the box can't place, its own
+//! messages heard back, and its physical address going or changing (a hot-plug pulse, the EDID
+//! read again at a mode change) never lose it. Back at the same address within
+//! [`HOTPLUG_PULSE`], the box answers Request Active Source as before if it did before; back
+//! later (a TV that drops hot-plug in standby), or at another address, only once selected again.
+//!
 //! The kernel's CEC core answers Get CEC Version, Give Physical Address, Give OSD Name, Give
 //! Device Vendor ID, Give Features and Abort itself in the follower mode Tern uses
 //! (`Documentation/userspace-api/media/cec/cec-ioc-g-mode.rst`, `cec_receive_notify` in
@@ -36,6 +48,15 @@ use super::msg::{self, Frame};
 /// Two Standby messages within this time count as one (TVs often send it both broadcast and
 /// directed, or twice as they power down).
 pub const STANDBY_REPEAT: Duration = Duration::from_secs(10);
+
+/// The longest the physical address may be gone (a hot-plug pulse: the EDID read again at a
+/// mode change, a TV or a receiver re-negotiating) for the box, the TV's confirmed source
+/// until then, to answer Request Active Source again as soon as it is back at the same
+/// address. Above HDMI's shortest pulse (100 ms) and the 2 s libcec takes as a transient, with
+/// room for a receiver; short enough that a TV off, or switched away by dropping hot-plug, and
+/// on again later doesn't get its input claimed by the answer. Longer, the box answers once
+/// selected again.
+pub const HOTPLUG_PULSE: Duration = Duration::from_secs(5);
 
 /// What the TV's power is known to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +92,20 @@ pub struct FollowerState {
 pub struct Follower {
     la: Option<u8>,
     pa: u16,
-    active: bool,
+    /// The physical address the box became the TV's source at, while it is. Kept while the
+    /// address is gone (a hot-plug pulse, the EDID read again: the kernel gives it back as it
+    /// was), dropped without a word when the box comes back at another one.
+    source_at: Option<u16>,
+    /// The source, selected at the physical address the box has: only then does it answer
+    /// Request Active Source. False while the address is gone (no logical address to answer
+    /// with); back at the same address within [`HOTPLUG_PULSE`] of `gone_at`, it is as it
+    /// was; back later (a TV that drops hot-plug in standby and sent no Standby), it waits to
+    /// be selected again rather than claim the TV's input as the TV comes on; a loss is still
+    /// heard meanwhile.
+    confirmed: bool,
+    /// While the address is gone: when the box was last the confirmed source (as the address
+    /// went, or selected since by the TV at `source_at`); none if it wasn't.
+    gone_at: Option<Duration>,
     tv: TvPower,
     last_standby: Option<Duration>,
     keys: KeyTracker,
@@ -90,7 +124,9 @@ impl Follower {
         Follower {
             la: None,
             pa: msg::PHYS_ADDR_INVALID,
-            active: false,
+            source_at: None,
+            confirmed: false,
+            gone_at: None,
             tv: TvPower::Unknown,
             last_standby: None,
             keys: KeyTracker::default(),
@@ -103,7 +139,7 @@ impl Follower {
         FollowerState {
             physical_address: self.pa,
             logical_address: self.la,
-            active_source: self.active,
+            active_source: self.active(),
             tv: self.tv,
         }
     }
@@ -111,17 +147,39 @@ impl Follower {
     /// The adapter's addresses changed (a state change event: hot plug, a new EDID, a claim
     /// finished or lost). The logical address is the lowest one claimed, as tern-cec-wake
     /// reads it; the unregistered address (15) is none.
-    pub fn set_addresses(&mut self, pa: u16, la_mask: u16) -> Output {
+    ///
+    /// Nothing is reported: no message said the TV chose another source. The box stays the
+    /// TV's source while its physical address is gone and when it comes back the same (the
+    /// kernel drops it at every hot-plug pulse, which a TV or a receiver may give at a mode
+    /// change); it answers Request Active Source again at once if it did before and the
+    /// address was gone no longer than [`HOTPLUG_PULSE`], else only once selected again. Back
+    /// at another address (moved to another input), it isn't the source there.
+    pub fn set_addresses(&mut self, pa: u16, la_mask: u16, now: Duration) {
         let la = (0..15u8).find(|la| la_mask & (1 << la) != 0);
-        let mut out = Output::default();
         if pa != self.pa || la != self.la {
-            // whatever the TV had selected, it was the old address
-            self.lose(&mut out);
             self.deck_subscriber = None;
+        }
+        if pa != self.pa {
+            if pa == msg::PHYS_ADDR_INVALID {
+                self.gone_at = self.confirmed.then_some(now);
+            } else {
+                // back the same after a pulse; else (back later, moved, or never confirmed)
+                // not until selected again
+                self.confirmed = self.pa == msg::PHYS_ADDR_INVALID
+                    && self.source_at == Some(pa)
+                    && self
+                        .gone_at
+                        .is_some_and(|t| now.saturating_sub(t) <= HOTPLUG_PULSE);
+                self.gone_at = None;
+            }
+        }
+        if pa == msg::PHYS_ADDR_INVALID {
+            self.confirmed = false;
+        } else if self.source_at.is_some_and(|at| at != pa) {
+            self.source_at = None;
         }
         self.pa = pa;
         self.la = la;
-        out
     }
 
     /// The deck state for Give Deck Status, from the player; reported to a TV that asked to
@@ -162,6 +220,9 @@ impl Follower {
         if !bcast && Some(to) != self.la {
             return out; // not for us (the kernel shouldn't pass it on)
         }
+        if Some(from) == self.la {
+            return out; // the box's own message heard back
+        }
         let from_tv = from == msg::LA_TV;
         let ops = frame.operands();
 
@@ -177,35 +238,38 @@ impl Follower {
             }
             msg::STANDBY => self.standby(from_tv || bcast, now, &mut out),
             msg::ACTIVE_SOURCE if bcast => {
-                if let Some(pa) = msg::phys_addr(ops)
-                    && pa != self.pa
-                {
-                    self.lose(&mut out);
+                if let Some(pa) = msg::phys_addr(ops) {
+                    self.active_source(pa, from_tv, &mut out);
                 }
             }
-            msg::SET_STREAM_PATH if bcast => {
+            // the TV's alone (CEC's Routing Control): another device's, to the box or
+            // elsewhere, selects nothing and isn't answered (its Active Source, if the TV
+            // follows it, is what counts)
+            msg::SET_STREAM_PATH if bcast && from_tv => {
                 if let Some(pa) = msg::phys_addr(ops) {
                     if self.is_ours(pa) {
-                        if from_tv {
-                            self.tv_on(&mut out);
-                        }
+                        self.tv_on(&mut out);
                         if let Some(la) = self.la {
                             out.frames.push(msg::active_source(la, self.pa));
                         }
-                        self.select(&mut out);
-                    } else if !msg::is_ancestor(pa, self.pa) {
-                        self.lose(&mut out);
+                        self.select(now, &mut out);
+                    } else {
+                        self.tv_route(pa, now, &mut out);
                     }
                 }
             }
             msg::ROUTING_CHANGE if bcast => {
                 if let Some(new) = ops.get(2..).and_then(msg::phys_addr) {
-                    self.route(new, from_tv, &mut out);
+                    if from_tv {
+                        self.tv_route(new, now, &mut out);
+                    } else {
+                        self.switch_route(new, false, now, &mut out);
+                    }
                 }
             }
             msg::ROUTING_INFORMATION if bcast => {
                 if let Some(pa) = msg::phys_addr(ops) {
-                    self.route(pa, from_tv, &mut out);
+                    self.switch_route(pa, from_tv, now, &mut out);
                 }
             }
             msg::REQUEST_ACTIVE_SOURCE if bcast => {
@@ -214,7 +278,7 @@ impl Follower {
                 }
                 // an AV receiver asks as the TV goes off: answer others only while the TV
                 // isn't known to be in standby
-                if self.active
+                if self.confirmed
                     && (from_tv || self.tv != TvPower::Standby)
                     && let Some(la) = self.la
                 {
@@ -263,15 +327,19 @@ impl Follower {
             msg::PLAY if !bcast => {
                 if let Some(mode) = ops.first().copied() {
                     match play_mode_key(mode) {
-                        Some(key) => self.deck_key(key, from_tv, &mut out),
+                        Some(key) => self.deck_key(key, from_tv, now, &mut out),
                         None => self.abort(frame, msg::ABORT_INVALID_OP, &mut out),
                     }
                 }
             }
             msg::DECK_CONTROL if !bcast => match ops.first().copied() {
-                Some(msg::DECK_CTL_SKIP_FWD) => self.deck_key(Key::SkipForward, from_tv, &mut out),
-                Some(msg::DECK_CTL_SKIP_REV) => self.deck_key(Key::SkipBackward, from_tv, &mut out),
-                Some(msg::DECK_CTL_STOP) => self.deck_key(Key::Stop, from_tv, &mut out),
+                Some(msg::DECK_CTL_SKIP_FWD) => {
+                    self.deck_key(Key::SkipForward, from_tv, now, &mut out)
+                }
+                Some(msg::DECK_CTL_SKIP_REV) => {
+                    self.deck_key(Key::SkipBackward, from_tv, now, &mut out)
+                }
+                Some(msg::DECK_CTL_STOP) => self.deck_key(Key::Stop, from_tv, now, &mut out),
                 Some(msg::DECK_CTL_EJECT) => self.abort(frame, msg::ABORT_REFUSED, &mut out),
                 Some(_) => self.abort(frame, msg::ABORT_INVALID_OP, &mut out),
                 None => {}
@@ -322,13 +390,45 @@ impl Follower {
         self.pa != msg::PHYS_ADDR_INVALID && pa == self.pa
     }
 
+    /// Where the box sits for the TV's routing: its physical address, or, while it has none,
+    /// the one it is the TV's source at (which the kernel gives back unless the box moved).
+    fn here(&self) -> Option<u16> {
+        if self.pa != msg::PHYS_ADDR_INVALID {
+            Some(self.pa)
+        } else {
+            self.source_at
+        }
+    }
+
+    /// Whether the box is the TV's source, as far as it knows (`source_at` is always where
+    /// the box is, or none: `set_addresses`).
+    fn active(&self) -> bool {
+        self.source_at.is_some()
+    }
+
+    /// Where a route to `to` leaves the box; none when the box has no place yet (no physical
+    /// address, never the source) or `to` is no address.
+    fn route_to(&self, to: u16) -> Option<Route> {
+        let here = self.here()?;
+        if to == msg::PHYS_ADDR_INVALID {
+            return None;
+        }
+        Some(if to == here {
+            Route::Box
+        } else if msg::is_ancestor(to, here) {
+            Route::Above
+        } else {
+            Route::Away
+        })
+    }
+
     fn remote_key(&mut self, cmd: u8, now: Duration, out: &mut Output) {
         match keys::ui_command_key(cmd) {
             Some(key) => {
                 // the TV sends keys only to its source: the first one marks the box as it,
                 // sending nothing; a power key doesn't count
                 if !key.is_power() {
-                    self.select(out);
+                    self.select(now, out);
                 }
                 let events = self.keys.press(cmd, key, now);
                 out.extend_events(events);
@@ -341,9 +441,9 @@ impl Follower {
     }
 
     /// Play and Deck Control are one-shot: a press and its release.
-    fn deck_key(&mut self, key: Key, from_tv: bool, out: &mut Output) {
+    fn deck_key(&mut self, key: Key, from_tv: bool, now: Duration, out: &mut Output) {
         if from_tv {
-            self.select(out);
+            self.select(now, out);
         }
         let released = self.keys.release();
         out.extend_events(released);
@@ -351,15 +451,56 @@ impl Follower {
         out.events.push(Event::key(key, KeyState::Released));
     }
 
-    fn route(&mut self, new: u16, from_tv: bool, out: &mut Output) {
-        if self.is_ours(new) {
-            if from_tv {
+    /// The TV's own route (its Set Stream Path, its Routing Change): it shows `to` now.
+    fn tv_route(&mut self, to: u16, now: Duration, out: &mut Output) {
+        match self.route_to(to) {
+            Some(Route::Box) => {
                 self.tv_on(out);
+                self.select(now, out);
             }
-            self.select(out);
-        } else if !msg::is_ancestor(new, self.pa) {
-            // a switch above the box would follow with Routing Information: wait for it
-            self.lose(out);
+            Some(Route::Away) => self.lose(out),
+            // a switch above the box says next which of its inputs it passes (Routing
+            // Information); the TV itself: see `Route::Above`
+            Some(Route::Above) | None => {}
+        }
+    }
+
+    /// A switch's route (its Routing Information; its Routing Change, switched by hand):
+    /// `to`'s switch passes `to` now. To the box, the box is the source; elsewhere, it isn't
+    /// only when that switch is one the box is behind. A switch on another of the TV's inputs
+    /// (an audio system announcing its route as it wakes) says nothing of what the TV shows,
+    /// and one at the TV's own level (a device on the TV naming itself) neither.
+    fn switch_route(&mut self, to: u16, from_tv: bool, now: Duration, out: &mut Output) {
+        match self.route_to(to) {
+            Some(Route::Box) => {
+                if from_tv {
+                    self.tv_on(out);
+                }
+                self.select(now, out);
+            }
+            Some(Route::Away) => {
+                let behind = msg::parent(to)
+                    .zip(self.here())
+                    .is_some_and(|(switch, here)| switch != 0 && msg::is_ancestor(switch, here));
+                if behind {
+                    self.lose(out);
+                }
+            }
+            Some(Route::Above) | None => {}
+        }
+    }
+
+    /// A device's Active Source: the TV switches to the source at `pa` (CEC's One Touch
+    /// Play). Not for the box's own address (its own Active Source), nor a switch above the
+    /// box naming itself (a receiver as it wakes, which may still pass the box: it can't be
+    /// told from the message), nor 0.0.0.0 from anyone but the TV (a device that doesn't know
+    /// its address).
+    fn active_source(&mut self, pa: u16, from_tv: bool, out: &mut Output) {
+        match self.route_to(pa) {
+            Some(Route::Away) => self.lose(out),
+            // the TV's own: its tuner, its apps
+            Some(Route::Above) if pa == 0 && from_tv => self.lose(out),
+            Some(Route::Box | Route::Above) | None => {}
         }
     }
 
@@ -387,16 +528,26 @@ impl Follower {
         }
     }
 
-    fn select(&mut self, out: &mut Output) {
-        if !self.active {
-            self.active = true;
+    fn select(&mut self, now: Duration, out: &mut Output) {
+        let Some(here) = self.here() else {
+            return;
+        };
+        if here == self.pa {
+            self.confirmed = true;
+        } else {
+            // selected while the address is gone: confirmed once it's back the same soon
+            self.gone_at = Some(now);
+        }
+        if self.source_at != Some(here) {
+            self.source_at = Some(here);
             out.events.push(Event::SourceSelected);
         }
     }
 
     fn lose(&mut self, out: &mut Output) {
-        if self.active {
-            self.active = false;
+        self.confirmed = false;
+        self.gone_at = None;
+        if self.source_at.take().is_some() {
             out.events.push(Event::SourceLost);
         }
     }
@@ -419,6 +570,21 @@ impl Follower {
             self.reply(from, out, |la| msg::feature_abort(la, from, op, reason));
         }
     }
+}
+
+/// Where a route leaves the box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    /// To the box.
+    Box,
+    /// To a switch above the box, which says next which of its inputs it passes, or to the
+    /// TV itself (0.0.0.0, everyone's ancestor). The box stays as it was. For 0.0.0.0 that is
+    /// the cautious reading: what TVs mean by a route to themselves (their own picture, or
+    /// nothing yet) isn't known to Tern, so the TV's own picture counts only by its Active
+    /// Source at 0.0.0.0.
+    Above,
+    /// Elsewhere: another input of the TV or of a switch above the box.
+    Away,
 }
 
 fn play_mode_key(mode: u8) -> Option<Key> {
@@ -459,8 +625,7 @@ mod tests {
 
     fn configured() -> Follower {
         let mut f = Follower::new();
-        let out = f.set_addresses(PA, 1 << PLAY1);
-        assert_eq!(out, Output::default());
+        f.set_addresses(PA, 1 << PLAY1, ms(0));
         f
     }
 
@@ -480,15 +645,15 @@ mod tests {
     fn addresses_from_state_changes() {
         let mut f = Follower::new();
         assert_eq!(f.state().logical_address, None);
-        f.set_addresses(0x1000, 0x0010); // Playback 1
+        f.set_addresses(0x1000, 0x0010, ms(0)); // Playback 1
         assert_eq!(f.state().logical_address, Some(4));
-        f.set_addresses(0x1000, 0x0900); // Playback 2 and 3: the lowest
+        f.set_addresses(0x1000, 0x0900, ms(0)); // Playback 2 and 3: the lowest
         assert_eq!(f.state().logical_address, Some(8));
-        f.set_addresses(0x1000, 0b10); // Recording 1 (TERN_CEC_DEVICE_TYPE=recording)
+        f.set_addresses(0x1000, 0b10, ms(0)); // Recording 1 (TERN_CEC_DEVICE_TYPE=recording)
         assert_eq!(f.state().logical_address, Some(1));
-        f.set_addresses(0x1000, 1 << 15); // unregistered only
+        f.set_addresses(0x1000, 1 << 15, ms(0)); // unregistered only
         assert_eq!(f.state().logical_address, None);
-        f.set_addresses(0xffff, 0); // unplugged
+        f.set_addresses(0xffff, 0, ms(0)); // unplugged
         assert_eq!(f.state().physical_address, 0xffff);
         assert_eq!(f.state().logical_address, None);
     }
@@ -610,7 +775,7 @@ mod tests {
     #[test]
     fn behind_a_switch() {
         let mut f = Follower::new();
-        f.set_addresses(0x1200, 1 << PLAY1); // on input 2 of a receiver at 1.0.0.0
+        f.set_addresses(0x1200, 1 << PLAY1, ms(0)); // on input 2 of a receiver at 1.0.0.0
         // the TV routes to the receiver: wait for it to say which of its inputs
         let out = rx(&mut f, &[0x0f, 0x80, 0x00, 0x00, 0x10, 0x00], ms(0));
         assert!(out.events.is_empty());
@@ -747,7 +912,7 @@ mod tests {
     #[test]
     fn nothing_is_sent_without_an_address() {
         let mut f = Follower::new();
-        f.set_addresses(0x1000, 0);
+        f.set_addresses(0x1000, 0, ms(0));
         assert!(frames(&rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(0))).is_empty());
         assert!(frames(&rx(&mut f, &[0x04, 0x8f], ms(0))).is_empty());
     }
@@ -860,7 +1025,7 @@ mod tests {
     fn every_mapped_key_arrives_at_any_address_of_either_type() {
         for la in [4u8, 8, 11, 1, 2, 9] {
             let mut f = Follower::new();
-            f.set_addresses(PA, 1 << la);
+            f.set_addresses(PA, 1 << la, ms(0));
             let mut t = 0;
             for cmd in 0..=0xffu8 {
                 let Some(k) = keys::ui_command_key(cmd) else {
@@ -885,16 +1050,404 @@ mod tests {
         }
     }
 
+    /// The physical address gone and back the same (a hot-plug pulse, the EDID read again
+    /// at a mode change; the kernel clears the logical address and claims it again): the box
+    /// is still the TV's source, and nothing is reported; back within `HOTPLUG_PULSE`, it
+    /// answers Request Active Source at once, as before the pulse. Back at another address
+    /// (moved to another input): no longer the source, nothing reported, nothing answered.
     #[test]
-    fn a_new_address_drops_the_source() {
+    fn the_address_going_and_coming_back_keeps_the_source() {
         let mut f = configured();
         rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(0));
-        let out = f.set_addresses(0xffff, 0); // unplugged
-        assert_eq!(out.events, vec![Event::SourceLost]);
-        let out = f.set_addresses(0x2000, 1 << PLAY1); // replugged into input 2
+        assert!(f.state().active_source);
+        f.set_addresses(0xffff, 0, ms(1000)); // the pulse
+        assert!(f.state().active_source, "still, while the address is gone");
+        assert!(
+            rx(&mut f, &[0x0f, 0x85], ms(1100)).frames.is_empty(),
+            "no address"
+        );
+        f.set_addresses(PA, 0, ms(1500)); // back, the claim under way
+        f.set_addresses(PA, 1 << PLAY1, ms(1600));
+        assert!(f.state().active_source);
+        let out = rx(&mut f, &[0x0f, 0x85], ms(1700));
+        assert_eq!(frames(&out), vec![vec![0x4f, 0x82, 0x10, 0x00]]);
         assert!(out.events.is_empty());
-        let out = rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(10));
+        // the logical address lost and claimed again at the same physical address
+        f.set_addresses(PA, 0, ms(2000));
+        f.set_addresses(PA, 1 << PLAY1, ms(2100));
+        assert!(f.state().active_source);
+        let out = rx(&mut f, &[0x0f, 0x85], ms(2200));
+        assert_eq!(frames(&out), vec![vec![0x4f, 0x82, 0x10, 0x00]]);
+        // a pulse of the longest kept; the TV switching away afterwards is still heard
+        f.set_addresses(0xffff, 0, ms(3000));
+        f.set_addresses(PA, 1 << PLAY1, ms(3000) + HOTPLUG_PULSE);
+        let out = rx(&mut f, &[0x0f, 0x85], ms(9000));
+        assert_eq!(frames(&out), vec![vec![0x4f, 0x82, 0x10, 0x00]]);
+        let out = rx(&mut f, &[0x0f, 0x80, 0x10, 0x00, 0x20, 0x00], ms(9100));
+        assert_eq!(out.events, vec![Event::SourceLost]);
+        assert!(rx(&mut f, &[0x0f, 0x85], ms(9200)).frames.is_empty());
+        // moved: unplugged, replugged into input 2 at once
+        let mut f = configured();
+        rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(0));
+        f.set_addresses(0xffff, 0, ms(1000));
+        f.set_addresses(0x2000, 1 << PLAY1, ms(1100));
+        assert!(!f.state().active_source);
+        let out = rx(&mut f, &[0x0f, 0x85], ms(1200));
+        assert!(out.frames.is_empty(), "not the source at its new address");
+        let out = rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(1300));
         assert!(out.frames.is_empty(), "the old address is not ours");
+        assert!(out.events.is_empty(), "nothing to lose");
+        // moved without the address going in between: the same
+        let mut f = configured();
+        rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(0));
+        f.set_addresses(0x2000, 1 << PLAY1, ms(10));
+        assert!(!f.state().active_source);
+        assert!(rx(&mut f, &[0x0f, 0x85], ms(20)).frames.is_empty());
+    }
+
+    /// The address gone longer than `HOTPLUG_PULSE` (a TV that drops hot-plug in standby and
+    /// sent no Standby, then comes on): the box is still the source as far as it knows, but
+    /// asked who is, it doesn't answer until the TV selects it again, so a TV coming on to
+    /// its own picture doesn't have its input taken; the selection itself reports nothing.
+    #[test]
+    fn back_after_a_long_gap_the_box_waits_to_be_selected_again() {
+        let mut f = configured();
+        rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(0));
+        f.set_addresses(0xffff, 0, ms(1000));
+        f.set_addresses(PA, 1 << PLAY1, ms(1001) + HOTPLUG_PULSE);
+        assert!(f.state().active_source);
+        let out = rx(&mut f, &[0x0f, 0x85], ms(10_000));
+        assert_eq!(out, Output::default());
+        let out = rx(&mut f, &[0x0f, 0x80, 0x20, 0x00, 0x10, 0x00], ms(10_100));
+        assert!(out.events.is_empty(), "selected again: nothing new");
+        let out = rx(&mut f, &[0x0f, 0x85], ms(10_200));
+        assert_eq!(frames(&out), vec![vec![0x4f, 0x82, 0x10, 0x00]]);
+    }
+
+    /// Only a box that was the confirmed source answers after a pulse: never selected, it
+    /// isn't; selected by the TV while its address is gone (the TV routes to where it was),
+    /// it is when back the same within `HOTPLUG_PULSE` of that selection, and not when back
+    /// at another address.
+    #[test]
+    fn a_pulse_keeps_only_a_confirmed_source() {
+        let mut f = configured();
+        f.set_addresses(0xffff, 0, ms(1000));
+        f.set_addresses(PA, 1 << PLAY1, ms(1100));
+        assert!(!f.state().active_source);
+        assert!(
+            rx(&mut f, &[0x0f, 0x85], ms(1200)).frames.is_empty(),
+            "never selected"
+        );
+        // selected during a long gap
+        let mut f = configured();
+        rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(0));
+        f.set_addresses(0xffff, 0, ms(1000));
+        let out = rx(&mut f, &[0x0f, 0x80, 0x20, 0x00, 0x10, 0x00], ms(60_000));
+        assert_eq!(out.frames, Vec::<Frame>::new(), "no address to answer with");
+        f.set_addresses(PA, 1 << PLAY1, ms(61_000));
+        let out = rx(&mut f, &[0x0f, 0x85], ms(61_100));
+        assert_eq!(frames(&out), vec![vec![0x4f, 0x82, 0x10, 0x00]]);
+        // the same, but back at another address
+        let mut f = configured();
+        rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(0));
+        f.set_addresses(0xffff, 0, ms(1000));
+        rx(&mut f, &[0x0f, 0x80, 0x20, 0x00, 0x10, 0x00], ms(60_000));
+        f.set_addresses(0x2000, 1 << PLAY1, ms(61_000));
+        assert!(!f.state().active_source);
+        assert!(rx(&mut f, &[0x0f, 0x85], ms(61_100)).frames.is_empty());
+        // a loss while the address is gone: nothing kept for its return
+        let mut f = configured();
+        rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(0));
+        f.set_addresses(0xffff, 0, ms(1000));
+        let out = rx(&mut f, &[0x0f, 0x80, 0x10, 0x00, 0x20, 0x00], ms(1100));
+        assert_eq!(out.events, vec![Event::SourceLost]);
+        f.set_addresses(PA, 1 << PLAY1, ms(1200));
+        assert!(!f.state().active_source);
+        assert!(rx(&mut f, &[0x0f, 0x85], ms(1300)).frames.is_empty());
+    }
+
+    /// Set Stream Path is the TV's (CEC's Routing Control): another device's, even to the
+    /// box's own address, selects nothing and isn't answered; the TV's is.
+    #[test]
+    fn only_the_tv_s_set_stream_path_selects_the_box() {
+        let mut f = configured();
+        for from in [0x5f, 0x8f, 0xff] {
+            let out = rx(&mut f, &[from, 0x86, 0x10, 0x00], ms(0));
+            assert_eq!(out, Output::default(), "{from:#04x}");
+            assert!(!f.state().active_source);
+        }
+        let out = rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(10));
+        assert_eq!(frames(&out), vec![vec![0x4f, 0x82, 0x10, 0x00]]);
+        assert_eq!(out.events, vec![Event::TvOn, Event::SourceSelected]);
+        // the source: another device's Set Stream Path to the box isn't answered again
+        let out = rx(&mut f, &[0x8f, 0x86, 0x10, 0x00], ms(20));
+        assert_eq!(out, Output::default());
+        assert!(f.state().active_source);
+    }
+
+    /// While the address is gone, the TV's messages are placed by the address the box was
+    /// the source at: its route elsewhere loses the box (a TV that drops the hot-plug of an
+    /// input it leaves), its route back to it changes nothing.
+    #[test]
+    fn while_the_address_is_gone_the_source_s_address_places_the_box() {
+        let mut f = configured();
+        rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(0));
+        f.set_addresses(0xffff, 0, ms(0));
+        let out = rx(&mut f, &[0x0f, 0x80, 0x20, 0x00, 0x10, 0x00], ms(10));
+        assert_eq!(
+            out,
+            Output::default(),
+            "back to the box: nothing new, no answer"
+        );
+        let out = rx(&mut f, &[0x0f, 0x80, 0x10, 0x00, 0x20, 0x00], ms(20));
+        assert_eq!(out.events, vec![Event::SourceLost]);
+        // never the source: nothing to place, nothing reported
+        let mut f = Follower::new();
+        f.set_addresses(0xffff, 0, ms(0));
+        for bytes in [
+            &[0x0f, 0x80, 0x10, 0x00, 0x20, 0x00][..],
+            &[0x8f, 0x82, 0x20, 0x00],
+            &[0x0f, 0x86, 0x10, 0x00],
+        ] {
+            assert_eq!(rx(&mut f, bytes, ms(30)), Output::default());
+        }
+    }
+
+    /// The box's own messages heard back (a broadcast it sent) change nothing, whatever they
+    /// carry.
+    #[test]
+    fn the_box_s_own_messages_heard_back_change_nothing() {
+        let mut f = configured();
+        rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(0));
+        for bytes in [
+            &[0x4f, 0x82, 0x10, 0x00][..], // its Active Source
+            &[0x4f, 0x82, 0x20, 0x00],     // one from before a move
+            &[0x4f, 0x80, 0x10, 0x00, 0x20, 0x00],
+            &[0x4f, 0x36],
+        ] {
+            assert_eq!(
+                rx(&mut f, bytes, ms(10)),
+                Output::default(),
+                "{}",
+                msg::hex(bytes)
+            );
+        }
+        assert!(f.state().active_source);
+    }
+
+    /// The rule for a film started before the TV ever selected the box: until the box has
+    /// been the source (the TV's route to it, a switch's, or a remote key that isn't a power
+    /// key), nothing loses it, so nothing is reported, whatever the bus says.
+    #[test]
+    fn never_selected_nothing_is_lost() {
+        let mut f = configured();
+        for (i, bytes) in [
+            &[0x0f, 0x80, 0x10, 0x00, 0x20, 0x00][..], // the TV to input 2
+            &[0x0f, 0x86, 0x30, 0x00],                 // the TV selects input 3
+            &[0x8f, 0x82, 0x20, 0x00],                 // another player's Active Source
+            &[0x0f, 0x82, 0x00, 0x00],                 // the TV's own
+            &[0x5f, 0x81, 0x11, 0x00],                 // a receiver's route
+            &[0x04, 0x44, 0x40],                       // a power key
+        ]
+        .iter()
+        .enumerate()
+        {
+            let out = rx(&mut f, bytes, ms(i as u64 * 10));
+            assert!(
+                !out.events.contains(&Event::SourceLost),
+                "{}: {:?}",
+                msg::hex(bytes),
+                out.events
+            );
+            assert!(!f.state().active_source);
+        }
+    }
+
+    /// The box selected, the messages that put the TV's picture elsewhere each lose it once.
+    #[test]
+    fn what_loses_the_source() {
+        let cases: &[(&str, &[u8])] = &[
+            (
+                "the TV's Routing Change to input 2",
+                &[0x0f, 0x80, 0x10, 0x00, 0x20, 0x00],
+            ),
+            (
+                "the TV's Set Stream Path to input 3",
+                &[0x0f, 0x86, 0x30, 0x00],
+            ),
+            ("another player's Active Source", &[0x8f, 0x82, 0x20, 0x00]),
+            (
+                "a device behind input 2's Active Source",
+                &[0x3f, 0x82, 0x21, 0x00],
+            ),
+            (
+                "the TV's own Active Source: its tuner, its apps",
+                &[0x0f, 0x82, 0x00, 0x00],
+            ),
+            ("an audio system's on input 3", &[0x5f, 0x82, 0x30, 0x00]),
+        ];
+        for (what, bytes) in cases {
+            let mut f = configured();
+            rx(&mut f, &[0x04, 0x44, 0x01], ms(0)); // a key: the box is the source
+            rx(&mut f, &[0x04, 0x45], ms(10));
+            assert!(f.state().active_source, "{what}");
+            let out = rx(&mut f, bytes, ms(20));
+            assert_eq!(out.events, vec![Event::SourceLost], "{what}");
+            assert!(out.frames.is_empty(), "{what}");
+            assert!(!f.state().active_source, "{what}");
+            let out = rx(&mut f, bytes, ms(30));
+            assert!(out.events.is_empty(), "{what}: once");
+        }
+    }
+
+    /// The box on the TV's input 1, selected: what isn't about the TV's picture leaves it
+    /// the source. The TV re-announcing its route to the box (its power-on, a mode change),
+    /// a route to the TV itself (left to its Active Source), a switch on another input (an
+    /// audio system or a receiver announcing its own route as it wakes), a Set Stream Path
+    /// from a device that isn't the TV, an Active Source the box can't place (no address,
+    /// 0.0.0.0 from a device that isn't the TV), a Routing Information from the TV.
+    #[test]
+    fn what_doesn_t_lose_the_source() {
+        let cases: &[(&str, &[u8])] = &[
+            (
+                "the TV's Routing Change to the box",
+                &[0x0f, 0x80, 0x00, 0x00, 0x10, 0x00],
+            ),
+            (
+                "the TV's Set Stream Path to the box",
+                &[0x0f, 0x86, 0x10, 0x00],
+            ),
+            (
+                "a Routing Information for the box",
+                &[0x5f, 0x81, 0x10, 0x00],
+            ),
+            (
+                "the TV's Routing Change to itself",
+                &[0x0f, 0x80, 0x10, 0x00, 0x00, 0x00],
+            ),
+            (
+                "the TV's Set Stream Path to itself",
+                &[0x0f, 0x86, 0x00, 0x00],
+            ),
+            (
+                "a receiver on input 3: its route",
+                &[0x5f, 0x81, 0x31, 0x00],
+            ),
+            ("a receiver on input 3: itself", &[0x5f, 0x81, 0x30, 0x00]),
+            (
+                "a receiver on input 3, switched",
+                &[0x5f, 0x80, 0x31, 0x00, 0x32, 0x00],
+            ),
+            (
+                "a receiver's Routing Change from nowhere",
+                &[0x5f, 0x80, 0x00, 0x00, 0x30, 0x00],
+            ),
+            (
+                "another device's Set Stream Path",
+                &[0x8f, 0x86, 0x20, 0x00],
+            ),
+            (
+                "an Active Source with no address",
+                &[0x8f, 0x82, 0xff, 0xff],
+            ),
+            (
+                "an Active Source at 0.0.0.0 not from the TV",
+                &[0x5f, 0x82, 0x00, 0x00],
+            ),
+            ("the TV's Routing Information", &[0x0f, 0x81, 0x20, 0x00]),
+            ("an Inactive Source", &[0x8f, 0x9d, 0x20, 0x00]),
+            ("a Report Physical Address", &[0x5f, 0x84, 0x30, 0x00, 0x05]),
+        ];
+        for (what, bytes) in cases {
+            let mut f = configured();
+            rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(0));
+            let out = rx(&mut f, bytes, ms(10));
+            assert!(
+                out.events.iter().all(|e| *e != Event::SourceLost),
+                "{what}: {:?}",
+                out.events
+            );
+            assert!(f.state().active_source, "{what}");
+        }
+    }
+
+    /// The box behind a receiver (on its input 1, the receiver on the TV's input 1): a route
+    /// to the receiver leads to the box as long as the receiver passes it, so the TV routing
+    /// to the receiver, the receiver re-announcing itself or the box, and the receiver's own
+    /// Active Source (which may still pass the box) leave the box the source; the receiver
+    /// switched to its input 2, or the TV to its input 2, lose it.
+    #[test]
+    fn behind_a_receiver() {
+        let selected = || {
+            let mut f = Follower::new();
+            f.set_addresses(0x1100, 1 << PLAY1, ms(0));
+            rx(&mut f, &[0x0f, 0x80, 0x20, 0x00, 0x10, 0x00], ms(0));
+            rx(&mut f, &[0x5f, 0x81, 0x11, 0x00], ms(10));
+            assert!(f.state().active_source);
+            f
+        };
+        for (what, bytes) in [
+            (
+                "the TV routes to the receiver",
+                &[0x0f, 0x80, 0x20, 0x00, 0x10, 0x00][..],
+            ),
+            ("the TV selects the receiver", &[0x0f, 0x86, 0x10, 0x00]),
+            ("the receiver names itself", &[0x5f, 0x81, 0x10, 0x00]),
+            ("the receiver names the box", &[0x5f, 0x81, 0x11, 0x00]),
+            ("the receiver's Active Source", &[0x5f, 0x82, 0x10, 0x00]),
+            (
+                "the receiver switched to the box",
+                &[0x5f, 0x80, 0x12, 0x00, 0x11, 0x00],
+            ),
+        ] {
+            let mut f = selected();
+            let out = rx(&mut f, bytes, ms(20));
+            assert!(out.events.is_empty(), "{what}: {:?}", out.events);
+            assert!(f.state().active_source, "{what}");
+        }
+        for (what, bytes) in [
+            (
+                "the receiver switched by hand",
+                &[0x5f, 0x80, 0x11, 0x00, 0x12, 0x00][..],
+            ),
+            ("the receiver says its input 2", &[0x5f, 0x81, 0x12, 0x00]),
+            (
+                "the TV to its input 2",
+                &[0x0f, 0x80, 0x10, 0x00, 0x20, 0x00],
+            ),
+            (
+                "a player on the receiver's input 2",
+                &[0x8f, 0x82, 0x12, 0x00],
+            ),
+        ] {
+            let mut f = selected();
+            let out = rx(&mut f, bytes, ms(20));
+            assert_eq!(out.events, vec![Event::SourceLost], "{what}");
+        }
+        // two switches deep (the box at 1.1.1.0): the top one naming the one between
+        let mut f = Follower::new();
+        f.set_addresses(0x1110, 1 << PLAY1, ms(0));
+        rx(&mut f, &[0x0f, 0x86, 0x11, 0x10], ms(0));
+        let out = rx(&mut f, &[0x5f, 0x81, 0x11, 0x00], ms(10));
+        assert!(out.events.is_empty());
+        let out = rx(&mut f, &[0x3f, 0x81, 0x11, 0x20], ms(20));
+        assert_eq!(
+            out.events,
+            vec![Event::SourceLost],
+            "the lower switch moved"
+        );
+    }
+
+    /// The TV's standby loses the source (before the standby itself), and the next
+    /// selection is reported again.
+    #[test]
+    fn the_standby_loses_the_source_before_it_is_told() {
+        let mut f = configured();
+        rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(0));
+        let out = rx(&mut f, &[0x0f, 0x36], ms(10));
+        assert_eq!(out.events, vec![Event::SourceLost, Event::TvStandby]);
+        let out = rx(&mut f, &[0x0f, 0x86, 0x10, 0x00], ms(60_000));
+        assert_eq!(out.events, vec![Event::TvOn, Event::SourceSelected]);
     }
 
     /// Across every message the tests above use, the box never wakes the TV or takes its

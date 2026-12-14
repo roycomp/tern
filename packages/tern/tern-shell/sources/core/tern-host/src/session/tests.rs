@@ -290,11 +290,12 @@ fn opens_the_player_takes_are_matched_in_order() {
     assert!(s.player(&PlayerEvent::Paused).is_empty());
 }
 
+/// The user's word (2026-12-14): the TV's standby and another source each stop the file.
 #[test]
 fn the_tv_policies_default_to_the_box_s() {
     let p = TvPolicy::default();
-    assert_eq!(p.standby, OnTv::Pause, "standby pauses");
-    assert_eq!(p.source_lost, OnTv::Nothing);
+    assert_eq!(p.standby, OnTv::Stop, "standby stops");
+    assert_eq!(p.source_lost, OnTv::Stop, "another source stops");
 }
 
 /// A UI may mint an ended session's id again: the old file's late news isn't taken for the

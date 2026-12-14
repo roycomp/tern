@@ -238,16 +238,14 @@ impl CecPort {
         false
     }
 
-    /// Drops the adapter (unplugged driver, unbound HDMI); the follower forgets its addresses.
-    pub fn close(&mut self, why: &str, events: &mut VecDeque<Event>) {
+    /// Drops the adapter (unplugged driver, unbound HDMI); the follower forgets its addresses
+    /// (which reports nothing: `Follower::set_addresses`).
+    pub fn close(&mut self, why: &str, now: Duration) {
         if let Some(dev) = self.device.take() {
             log!("cec: {} closed: {why}", dev.path.display());
         }
         self.retry_at = None;
-        let out = self.follower.set_addresses(msg::PHYS_ADDR_INVALID, 0);
-        for ev in out.events {
-            push_event(events, ev, "cec");
-        }
+        self.follower.set_addresses(msg::PHYS_ADDR_INVALID, 0, now);
     }
 
     /// The next time `on_timer` has work: a held remote key to release, a retry.
@@ -291,7 +289,7 @@ impl CecPort {
         if bits & (sys::EPOLLERR | sys::EPOLLHUP) != 0 {
             return Readiness::Gone;
         }
-        if bits & sys::EPOLLPRI != 0 && self.read_events(now, events) == Readiness::Gone {
+        if bits & sys::EPOLLPRI != 0 && self.read_events(now) == Readiness::Gone {
             return Readiness::Gone;
         }
         if bits & sys::EPOLLIN != 0 {
@@ -300,7 +298,7 @@ impl CecPort {
         Readiness::Open
     }
 
-    fn read_events(&mut self, now: Duration, events: &mut VecDeque<Event>) -> Readiness {
+    fn read_events(&mut self, now: Duration) -> Readiness {
         for _ in 0..BATCH {
             let Some(dev) = self.device.as_ref() else {
                 return Readiness::Gone;
@@ -329,8 +327,7 @@ impl CecPort {
                         mask_text(mask)
                     );
                     let before = self.follower.state().logical_address;
-                    let out = self.follower.set_addresses(pa, mask);
-                    self.emit(out, events);
+                    self.follower.set_addresses(pa, mask, now);
                     match (before, self.follower.state().logical_address) {
                         (None, Some(la)) => log!(
                             "cec: logical address {la} ({}) claimed at {}: the TV can send keys",

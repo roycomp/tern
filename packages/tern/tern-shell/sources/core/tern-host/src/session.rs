@@ -27,15 +27,11 @@ use tern_core::status::PlayerEvent;
 
 use crate::api;
 
-/// What the core does with a playing file when the TV does something (the box follows the
+/// What the core does with the current file when the TV does something (the box follows the
 /// TV, and never turns it on or takes its input).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OnTv {
     /// Nothing: the file goes on.
-    Nothing,
-    /// A playing file pauses.
-    Pause,
-    /// The file stops: its session ends for the TV's reason.
     #[cfg_attr(
         not(test),
         expect(
@@ -43,13 +39,26 @@ pub(crate) enum OnTv {
             reason = "no setting or UI chooses it yet (ADR-0011, point 6)"
         )
     )]
+    Nothing,
+    /// A playing file pauses.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no setting or UI chooses it yet (ADR-0011, point 6)"
+        )
+    )]
+    Pause,
+    /// The file stops: its session ends for the TV's reason.
     Stop,
 }
 
-/// The core's TV policies. Its defaults are the box's: the TV's standby pauses playback at
-/// once, the TV switching to another source does nothing. At a standby a file left paused (by
-/// the policy or before it) also gives up the HDMI audio kept alive through its pause,
-/// whatever the policy but a stop (`Shell::on_tv`). No UI sets them yet.
+/// The core's TV policies. Its defaults are the box's (the user's word, 2026-12-14): the TV's
+/// standby stops the current file at once, and so does the TV switching to another source,
+/// once it has stayed there for `shell::SOURCE_SETTLE`. The stop closes the HDMI audio, kept
+/// alive or not. Under a policy that leaves a file paused at a standby (by its pause, or by
+/// the person before), the standby also gives up the HDMI audio kept alive through the pause
+/// (`Shell::on_tv`). No UI sets them yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TvPolicy {
     pub(crate) standby: OnTv,
@@ -59,8 +68,8 @@ pub(crate) struct TvPolicy {
 impl Default for TvPolicy {
     fn default() -> TvPolicy {
         TvPolicy {
-            standby: OnTv::Pause,
-            source_lost: OnTv::Nothing,
+            standby: OnTv::Stop,
+            source_lost: OnTv::Stop,
         }
     }
 }

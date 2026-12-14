@@ -9,8 +9,8 @@
 //! counters run; the end ends) or says what the player did: the file opened
 //! ([`FakeSessions::started`]), played to its end ([`FakeSessions::finished`]), failed
 //! ([`FakeSessions::failed`]) or went on without something ([`FakeSessions::fallback`]); and
-//! what the core's policies meet: the TV's standby ([`FakeSessions::tv_standby`], which pauses
-//! a playing file, the core's default) and a TV that no longer takes the file's mode
+//! what the core's policies meet: the TV's standby ([`FakeSessions::tv_standby`], which stops
+//! the current file, the core's default) and a TV that no longer takes the file's mode
 //! ([`FakeSessions::mode_gone`]). `tern-host`'s tests hold it to the core: the same requests
 //! and the same player give the same events.
 //!
@@ -488,15 +488,10 @@ impl FakeSessions {
         }
     }
 
-    /// The TV went to standby: the core's policy pauses a file that plays.
+    /// The TV went to standby: the core's policy (its default) stops the current file,
+    /// playing, paused or opening, and its session ends so. Nothing when none is current.
     pub fn tv_standby(&mut self) -> Vec<PlaybackEvent> {
-        if !self.playing() {
-            return Vec::new();
-        }
-        match self.current() {
-            Some(session) => self.carry_out(&PlaybackRequest::Pause { session }),
-            None => Vec::new(),
-        }
+        self.end(End::TvStandby)
     }
 
     /// The TV no longer takes the file's mode: the core stops it.
@@ -1210,12 +1205,6 @@ mod tests {
         };
         assert_eq!(f.request(&chapter).len(), 2);
         assert_eq!(
-            f.tv_standby(),
-            [PlaybackEvent::Paused { session: s }],
-            "the core's policy pauses"
-        );
-        assert!(f.tv_standby().is_empty(), "paused already");
-        assert_eq!(
             f.finished(),
             [PlaybackEvent::Ended {
                 session: s,
@@ -1231,6 +1220,34 @@ mod tests {
                 refusal: Refusal::NotCurrent
             }]
         );
+    }
+
+    /// The TV's standby stops the current file, playing, paused or opening (the core's
+    /// default); with none current, nothing.
+    #[test]
+    fn the_tv_s_standby_stops_the_file() {
+        let s = SessionId(1);
+        let stopped = [PlaybackEvent::Ended {
+            session: s,
+            end: End::TvStandby,
+        }];
+        let mut f = FakeSessions::new();
+        f.request(&open(1));
+        f.started();
+        assert!(f.playing());
+        assert_eq!(f.tv_standby(), stopped, "playing");
+        assert_eq!(f.current(), None);
+        assert!(f.tv_standby().is_empty(), "nothing current");
+        let mut f = FakeSessions::new();
+        f.request(&open(1));
+        f.started();
+        f.request(&PlaybackRequest::Pause { session: s });
+        assert!(!f.playing());
+        assert_eq!(f.tv_standby(), stopped, "paused");
+        let mut f = FakeSessions::new();
+        f.request(&open(1));
+        assert_eq!(f.tv_standby(), stopped, "opening");
+        assert!(f.started().is_empty(), "its file's news goes nowhere");
     }
 
     #[test]

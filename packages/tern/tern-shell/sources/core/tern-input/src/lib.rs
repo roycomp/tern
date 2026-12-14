@@ -372,7 +372,7 @@ impl Input {
             if let Some(fd) = port.fd() {
                 let _ = self.epoll.delete(fd);
             }
-            port.close("the adapter went away", &mut self.queue);
+            port.close("the adapter went away", now);
         }
     }
 
@@ -451,7 +451,7 @@ impl Input {
                         if let Some(fd) = port.fd() {
                             let _ = self.epoll.delete(fd);
                         }
-                        port.close("its node was removed", &mut self.queue);
+                        port.close("its node was removed", now);
                     }
                 } else if change.appeared() {
                     self.open_cec(now);

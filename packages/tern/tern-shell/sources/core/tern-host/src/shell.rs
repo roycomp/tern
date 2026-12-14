@@ -14,8 +14,9 @@
 //!   screen thread (the display is open, the player made, the TV found at a connection),
 //!   the player's events (a small forwarding thread, as the player reports on an mpsc
 //!   channel), a listing that is done, the UI (a request, or its thread's end);
-//! - the deadline: a listing's, a pending pause, release or stop's retry, and the UI's hang
-//!   check while an event of an earlier pass waits unread.
+//! - the deadline: a listing's, a pending pause, release or stop's retry, the end of a source
+//!   loss's settling time, and the UI's hang check while an event of an earlier pass waits
+//!   unread.
 //!
 //! Each pass ([`Shell::turn`]) takes what is there, sends it to the front end as the API's
 //! events (`tern_api::CoreEvent`, turned from the core's own types in `api`), and carries out
@@ -27,9 +28,9 @@
 //! tells the UI of every change as the API's events. Playback is in sessions the UI opens
 //! (`session`): the loop refuses a request for any session but the current one, turns the
 //! player's events into the session's, and applies the core's policies (the TV's standby
-//! pauses a playing file and releases the audio kept alive through the pause; a file whose
-//! mode the TV no longer takes stops). The UI's plane is the display's, lent (`plane`): the
-//! loop says when it can be drawn on and when what it shows may be stale. The loop never
+//! stops the file, and so does the TV staying on another source for [`SOURCE_SETTLE`]; a file
+//! whose mode the TV no longer takes stops). The UI's plane is the display's, lent (`plane`):
+//! the loop says when it can be drawn on and when what it shows may be stale. The loop never
 //! waits on the display, a share, the SD card, the player or the UI, so the TV's CEC messages
 //! are answered at once whatever else happens.
 
@@ -189,6 +190,14 @@ pub(crate) struct ShellConfig {
 /// How often the loop tries again what the core does on the user's or the TV's behalf and
 /// the player's queue couldn't take yet ([`Pending`]).
 const PENDING_RETRY: Duration = Duration::from_millis(50);
+
+/// How long the TV must stay on another source before the core's policy for it acts: the TV
+/// coming back to the box sooner (a route's flicker) leaves the file alone. A receiver between
+/// box and TV re-routing (the TV's route to it, its Routing Information back), or a TV passing
+/// over the box's input, takes a message or two, each answered within CEC's required maximum
+/// response time of 1 s (`linux/cec.h`, `struct cec_msg`'s `reply`); 3 s holds two of them
+/// and the bus's own time, and a film switched away from plays on unseen for no longer.
+pub(crate) const SOURCE_SETTLE: Duration = Duration::from_secs(3);
 
 /// A pause, release or stop the player's queue couldn't take yet, which must not be lost:
 /// tried again on the loop until the player takes it or its session ends. The core's own
@@ -439,6 +448,9 @@ pub(crate) struct Shell<S: EventSource> {
     tv: TvPolicy,
     /// A pause or stop waiting for room in the player's queue.
     pending: Option<Pending>,
+    /// The TV left the box for another source while this open was current, at this time: its
+    /// policy acts at [`SOURCE_SETTLE`] after, unless the TV comes back to the box first.
+    source_lost: Option<(u64, Duration)>,
     input: Option<S>,
     player: Option<PlayerSlot>,
     lister: Option<Lister>,
@@ -614,6 +626,7 @@ impl<S: EventSource> Shell<S> {
             sessions: Sessions::new(),
             tv: cfg.tv,
             pending: None,
+            source_lost: None,
             input: Some(input),
             player: Some(PlayerSlot::none(
                 "no display yet (is the TV on and connected to HDMI0?)",
@@ -712,8 +725,18 @@ impl<S: EventSource> Shell<S> {
             }
             // the core's policies, once the UI knows what the TV did
             match event {
-                Event::TvStandby => self.on_tv(self.tv.standby, End::TvStandby),
-                Event::SourceLost => self.on_tv(self.tv.source_lost, End::SourceLost),
+                Event::TvStandby => {
+                    // its own policy, at once, in place of a source loss settling (the box
+                    // loses the source as the TV goes to standby)
+                    self.source_lost = None;
+                    self.on_tv(self.tv.standby, End::TvStandby);
+                }
+                Event::SourceLost => self.lose_source(now),
+                Event::SourceSelected => {
+                    if self.source_lost.take().is_some() {
+                        log!("the TV is back on the box: the file goes on");
+                    }
+                }
                 Event::TvOn => {
                     // the standby is over: a pause or release still waiting for the player
                     // goes
@@ -722,9 +745,10 @@ impl<S: EventSource> Shell<S> {
                         self.pending = None;
                     }
                 }
-                Event::SourceSelected | Event::Key { .. } => {}
+                Event::Key { .. } => {}
             }
         }
+        self.settle_source(now);
         // the UI's requests, in order; then it may draw what they changed
         let requests = match &self.front {
             Some(f) => f.link().take_requests(),
@@ -784,6 +808,9 @@ impl<S: EventSource> Shell<S> {
         }
         if self.pending.is_some() {
             consider(now + PENDING_RETRY);
+        }
+        if let Some((_, at)) = self.source_lost {
+            consider(at + SOURCE_SETTLE);
         }
         if let Some(left) = self.front.as_ref().and_then(|f| f.deadline()) {
             consider(now + left);
@@ -1097,6 +1124,43 @@ impl<S: EventSource> Shell<S> {
         }
     }
 
+    /// The TV left the box for another source at `now`: its policy for the current file waits
+    /// for [`SOURCE_SETTLE`] ([`Shell::settle_source`]). Nothing with no file, or a policy that
+    /// does nothing.
+    fn lose_source(&mut self, now: Duration) {
+        if let OnTv::Nothing = self.tv.source_lost {
+            return;
+        }
+        let Some(open) = self.sessions.current_open() else {
+            return;
+        };
+        if self.source_lost.is_some_and(|(o, _)| o == open) {
+            return;
+        }
+        log!(
+            "the TV left the box: {:?} in {SOURCE_SETTLE:?} unless it comes back",
+            self.tv.source_lost
+        );
+        self.source_lost = Some((open, now));
+    }
+
+    /// The TV has stayed away from the box for [`SOURCE_SETTLE`]: its policy acts on the file,
+    /// if it is still the one current at the loss.
+    fn settle_source(&mut self, now: Duration) {
+        let Some((open, at)) = self.source_lost else {
+            return;
+        };
+        if self.sessions.current_open() != Some(open) {
+            self.source_lost = None;
+            return;
+        }
+        if now < at + SOURCE_SETTLE {
+            return;
+        }
+        self.source_lost = None;
+        self.on_tv(self.tv.source_lost, End::SourceLost);
+    }
+
     /// The core stops the current file for `end` (a policy, a mode the TV no longer takes).
     fn stop_for(&mut self, end: End) {
         if let Some(open) = self.sessions.current_open() {
@@ -1105,11 +1169,16 @@ impl<S: EventSource> Shell<S> {
     }
 
     /// The core's own pause, release or stop: given to the player now, or kept until its
-    /// queue has room (a stop wins over a pause or a release).
+    /// queue has room. A stop waiting for the file wins over anything else for it: a pause or
+    /// a release is dropped, and a second stop leaves the first one's cause (the session ends
+    /// for what stopped it first: a UI's stop and then the TV's standby end it `Stopped`).
     fn act(&mut self, action: Pending) {
-        if let (Some(Pending::Stop(..)), Pending::Pause { .. } | Pending::Release(_)) =
-            (self.pending, action)
+        if let Some(Pending::Stop(open, end)) = self.pending
+            && open == action.open()
         {
+            if let Pending::Stop(_, also) = action {
+                log!("command: stop ({also:?}): a stop ({end:?}) already waits for the file");
+            }
             return;
         }
         match action {
