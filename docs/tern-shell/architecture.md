@@ -1187,6 +1187,9 @@ formats), `TERN_AUDIO_OFFSET_MS`, `TERN_AUDIO_LANG`, `TERN_SUBTITLES`, `TERN_SUB
 | `TERN_ELD_CHECK` | `1` | `0` sends a codec the ELD doesn't list (decoded audio follows the ELD regardless) |
 | `TERN_AUDIO_DRC` | `0` | `1` lets decoded AC-3 and E-AC-3 compress their dynamic range (FFmpeg's default, `drc_scale` 1); `0` opens them with `drc_scale` 0, the track as mastered |
 | `TERN_AUDIO_PAUSE` | `auto` | `drop` always drops on pause instead of `snd_pcm_pause` |
+| `TERN_AUDIO_KEEPALIVE` | `15` | `off`, `always`, or the most minutes one pause keeps the HDMI audio running on idle fill (1 to 600); off, `TERN_AUDIO_PAUSE` applies |
+| `TERN_AUDIO_IDLE` | `pause` | the kept-alive idle fill for AC3, E-AC3 and DTS: IEC 61937 pause bursts, or `zeros` |
+| `TERN_AUDIO_IDLE_TRUEHD` | `zeros` | the same for TrueHD: `pause` for pause bursts (an A/B test on a receiver) |
 | `TERN_AUDIO_OFFSET_MS` | `0` | positive shows the video later (a receiver's audio delay) |
 | `TERN_SYNC_WINDOW` / `TERN_SYNC_THRESHOLD_PCT` | `30` / `50` | the scheduler's averaging and correction threshold |
 | `TERN_IDLE_VBLANK` | `sequence` | `recommit` re-commits the frame instead of `CRTC_QUEUE_SEQUENCE` |

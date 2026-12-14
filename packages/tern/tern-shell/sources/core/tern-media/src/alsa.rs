@@ -122,6 +122,7 @@ unsafe extern "C" {
         dir: *mut c_int,
     ) -> c_int;
     fn snd_pcm_hw_params_can_pause(p: *const HwParams) -> c_int;
+    fn snd_pcm_hw_params_is_batch(p: *const HwParams) -> c_int;
     fn snd_pcm_sw_params_malloc(p: *mut *mut SwParams) -> c_int;
     fn snd_pcm_sw_params_free(p: *mut SwParams);
     fn snd_pcm_sw_params_current(pcm: *mut SndPcm, p: *mut SwParams) -> c_int;
@@ -150,6 +151,9 @@ unsafe extern "C" {
     fn snd_pcm_drop(pcm: *mut SndPcm) -> c_int;
     fn snd_pcm_prepare(pcm: *mut SndPcm) -> c_int;
     fn snd_pcm_pause(pcm: *mut SndPcm, enable: c_int) -> c_int;
+    fn snd_pcm_avail(pcm: *mut SndPcm) -> Sframes;
+    fn snd_pcm_rewindable(pcm: *mut SndPcm) -> Sframes;
+    fn snd_pcm_rewind(pcm: *mut SndPcm, frames: Uframes) -> Sframes;
     fn snd_pcm_recover(pcm: *mut SndPcm, err: c_int, silent: c_int) -> c_int;
     fn snd_pcm_wait(pcm: *mut SndPcm, timeout: c_int) -> c_int;
     fn snd_pcm_status_malloc(p: *mut *mut Status) -> c_int;
@@ -267,6 +271,9 @@ pub struct PcmConfig {
     pub period_frames: u64,
     pub boundary: u64,
     pub can_pause: bool,
+    /// The hardware's position moves in whole periods (`SNDRV_PCM_INFO_BATCH`): what was
+    /// written past it may already be fetched.
+    pub batch: bool,
 }
 
 /// An open playback PCM, non-blocking, interleaved, started by hand.
@@ -348,6 +355,7 @@ impl Pcm {
                 period_frames: 0,
                 boundary: 0,
                 can_pause: false,
+                batch: false,
             },
         };
         p.hw_params(rate, channels, buffer, periods)?;
@@ -419,6 +427,7 @@ impl Pcm {
             self.config.buffer_frames = bs;
             self.config.period_frames = ps;
             self.config.can_pause = snd_pcm_hw_params_can_pause(h) == 1;
+            self.config.batch = snd_pcm_hw_params_is_batch(h) == 1;
         }
         Ok(())
     }
@@ -532,6 +541,51 @@ impl Pcm {
             snd_pcm_pause(self.pcm, c_int::from(on))
         })
         .map(|_| ())
+    }
+
+    /// Frames written but not yet played that [`Pcm::rewind`] may take back now, with the
+    /// hardware's position read first (`snd_pcm_avail` syncs it through the iec958 plugin,
+    /// whose own count would otherwise be as old as the last write).
+    pub fn rewindable(&mut self) -> Result<u64, AlsaError> {
+        // SAFETY: a plain call on the open PCM.
+        let r = unsafe { snd_pcm_avail(self.pcm) };
+        if r < 0 {
+            return Err(AlsaError {
+                what: "snd_pcm_avail",
+                code: r as i32,
+            });
+        }
+        // SAFETY: a plain call on the open PCM.
+        let r = unsafe { snd_pcm_rewindable(self.pcm) };
+        if r < 0 {
+            Err(AlsaError {
+                what: "snd_pcm_rewindable",
+                code: r as i32,
+            })
+        } else {
+            Ok(r as u64)
+        }
+    }
+
+    /// Takes back up to `frames` of the last written, unplayed frames: the next write goes
+    /// where they were. The frames taken back. On the `hdmi:` device the iec958 plugin keeps
+    /// its channel-status counter in step (alsa-lib's `snd_pcm_iec958_rewind`); its forward
+    /// rewinds too, which is why there is no `forward` here.
+    pub fn rewind(&mut self, frames: u64) -> Result<u64, AlsaError> {
+        if frames == 0 {
+            return Ok(0);
+        }
+        // SAFETY: a plain call on the open PCM; alsa-lib bounds `frames` by what it can take
+        // back and returns the count.
+        let r = unsafe { snd_pcm_rewind(self.pcm, frames as Uframes) };
+        if r < 0 {
+            Err(AlsaError {
+                what: "snd_pcm_rewind",
+                code: r as i32,
+            })
+        } else {
+            Ok(r as u64)
+        }
     }
 
     /// Recovers from an underrun (`-EPIPE`) or suspend (`-ESTRPIPE`); the PCM is prepared again.

@@ -390,6 +390,59 @@ pub trait AudioSink: Send {
     fn period_frames(&self) -> u64;
     fn buffer_frames(&self) -> u64;
     fn describe(&self) -> String;
+
+    // Keep-alive: the PCM runs on through a pause or a seek, fed with idle fill in the
+    // stream's own format, so the sink never loses the stream. What is pending is a queue
+    // of units, each starting on a boundary the stream may be cut at (a burst; any frame of
+    // LPCM); idle fill and the stream's own audio are told apart, and only the latter is
+    // media time. A sink that can't keeps the defaults: the player pauses and seeks as
+    // before.
+
+    /// Whether this sink can keep its PCM alive (it can take written frames back and make
+    /// idle fill in its format).
+    fn can_keep_alive(&self) -> bool {
+        false
+    }
+    /// What its idle fill is, for the log ("pause bursts", "zeros").
+    fn idle_name(&self) -> &'static str {
+        "none"
+    }
+    /// Queues about `frames` of idle fill (whole idle periods) to go out next: before the
+    /// stream's audio that waits, after the rest of a unit already partly written. Returns
+    /// the frames queued.
+    fn idle(&mut self, _frames: u64) -> u64 {
+        0
+    }
+    /// Whether the next write is idle fill (else it is the stream's own audio, or nothing).
+    fn idle_first(&self) -> bool {
+        false
+    }
+    /// Whether the next write finishes a unit already partly written (it can't be cut).
+    fn front_started(&self) -> bool {
+        false
+    }
+    /// Frames of the stream's own audio pending (packed, not written).
+    fn real_pending_frames(&self) -> u64 {
+        0
+    }
+    /// Takes written, unplayed frames back off the PCM's end, as many as it can short of
+    /// what the hardware may already hold, to a unit boundary. The stream's own audio taken
+    /// back waits again in front of what is pending when `replay` (a pause), else is dropped
+    /// (a seek); idle fill is dropped. Returns the frames taken back and, of them, the
+    /// stream's own.
+    fn rewind(&mut self, _replay: bool) -> Result<(u64, u64), SinkError> {
+        Ok((0, 0))
+    }
+    /// Drops what is pending and starts a fresh packer, the PCM left running (a seek kept
+    /// alive).
+    fn restart_packer(&mut self) -> Result<(), MediaError> {
+        Ok(())
+    }
+    /// Ends a keep-alive whose stream hasn't gone on yet (a seek that waits): the PCM is
+    /// dropped and prepared, the idle fill goes, the stream's audio and the packer stay.
+    fn stop_idle(&mut self) -> Result<(), MediaError> {
+        self.reset()
+    }
 }
 
 /// Opens files and makes decoders and sinks for them.

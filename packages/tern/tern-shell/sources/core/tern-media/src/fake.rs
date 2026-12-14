@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use tern_core::chapters::Chapter;
-use tern_core::iec61937::Codec;
+use tern_core::iec61937::{self, Codec, IdleFill, WireFormat};
 use tern_core::mode::FrameRate;
 use tern_core::pcm::Downmix;
 use tern_core::pcm::{self, Matrix, Speaker};
@@ -38,6 +38,7 @@ use tern_display::scanout::{FrameMeta, MemoryAllocator, Pool};
 use tern_display::{ColorEncoding, ColorRange, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane};
 
 use crate::backend::*;
+use crate::outbox::Outbox;
 use crate::soft::CatchUp;
 
 pub struct FakeBackend {
@@ -473,6 +474,9 @@ pub struct FakeAudio {
     pub open_fails: bool,
     /// The PCM pauses in the hardware (else the player drops and refills).
     pub can_pause: bool,
+    /// Whether its PCM can be kept alive (rewinds, idle fill); off, it pauses and seeks as a
+    /// sink without them.
+    pub keep_alive: bool,
     /// How long the sink takes to open (ALSA's open and hw_params take a while).
     pub open_delay: Duration,
     /// The virtual PCM, shared with the test.
@@ -494,6 +498,7 @@ impl FakeAudio {
             max_pcm_channels: None,
             rate: 48000,
             packet_us: 32_000,
+            keep_alive: false,
             start_us: 0,
             end_us: None,
             gap_us: None,
@@ -608,6 +613,13 @@ pub struct FakePcm {
     /// Silences and packets in wire order.
     pub stream: Vec<Chunk>,
     pub written: u64,
+    /// The bytes written, as the wire carries them (what a rewind took back is gone).
+    pub wire: Vec<u8>,
+    pub frame_bytes: usize,
+    /// Idle frames written, and rewinds with the frames they took back.
+    pub idle_written: u64,
+    pub rewinds: u32,
+    pub rewound: u64,
     pub state: FakePcmState,
     pub rate: u32,
     pub buffer_frames: u64,
@@ -619,6 +631,12 @@ pub struct FakePcm {
 }
 
 impl FakePcm {
+    /// Frames played by `now` since the first open (the wire's bytes up to there went out).
+    pub fn played_at(&mut self, now: i64) -> u64 {
+        self.update(now);
+        self.played
+    }
+
     /// Plays what the time since the last look allows; runs dry when nothing is left.
     fn update(&mut self, now: i64) {
         let Some((since, played0)) = self.run else {
@@ -651,10 +669,16 @@ pub struct FakeSink {
     frame_bytes: usize,
     downmix: Option<Downmix>,
     name: String,
-    /// Packed frames not yet written.
-    pending: u64,
+    /// What waits and what a rewind may take back, as bytes: bursts with the packet's time
+    /// after the preamble (passthrough), or frames whose first word is the time (decoded).
+    out: Outbox,
+    wire: Option<WireFormat>,
+    idle: IdleFill,
     refused: u32,
 }
+
+/// What a fake rewind leaves unplayed (the Pi's sink leaves 4 ms).
+const FAKE_REWIND_MARGIN_US: u64 = 2_000;
 
 impl FakeSink {
     fn pcm(&self) -> (MutexGuard<'_, FakePcm>, i64) {
@@ -689,8 +713,32 @@ impl AudioSink for FakeSink {
             self.refused += 1;
             return Err(MediaError::new("no major sync yet"));
         }
-        self.pending += silence;
-        self.pending += (self.audio.packet_us as u64) * u64::from(self.rate) / 1_000_000;
+        let fb = self.frame_bytes;
+        if silence > 0 {
+            self.out.push(vec![0; silence as usize * fb], true, 1);
+        }
+        let frames = (self.audio.packet_us as u64) * u64::from(self.rate) / 1_000_000;
+        let mut b = vec![0u8; frames as usize * fb];
+        let at = match &self.wire {
+            Some(w) => {
+                let head = [
+                    iec61937::SYNC_PA,
+                    iec61937::SYNC_PB,
+                    u16::from(w.codec.burst_types()[0]),
+                    64,
+                ];
+                for (i, v) in head.iter().enumerate() {
+                    b[2 * i..2 * i + 2].copy_from_slice(&v.to_le_bytes());
+                }
+                iec61937::BURST_HEADER_BYTES
+            }
+            None => 0,
+        };
+        if b.len() >= at + 8 {
+            b[at..at + 8].copy_from_slice(&pkt.pts_us.to_le_bytes());
+        }
+        let step = if self.wire.is_some() { 0 } else { 1 };
+        self.out.push(b, true, step);
         let mut p = self.audio.pcm();
         if silence > 0 {
             p.lead_ins.push(silence);
@@ -701,20 +749,29 @@ impl AudioSink for FakeSink {
         Ok(())
     }
     fn pending_bytes(&self) -> usize {
-        self.pending as usize * self.frame_bytes
+        self.out.pending_frames() as usize * self.frame_bytes
     }
     fn write(&mut self) -> Result<usize, SinkError> {
         self.gone()?;
-        let pending = self.pending;
+        let idle = self.out.idle_first();
         let (mut p, _) = self.pcm();
         if p.state == FakePcmState::Xrun {
             return Err(SinkError::Underrun);
         }
-        let n = pending.min(p.buffer_frames - p.queued);
+        let fb = self.frame_bytes;
+        let front = self.out.front_bytes();
+        let n = ((front.len() / fb) as u64).min(p.buffer_frames - p.queued);
+        if self.audio.keep_alive {
+            p.wire.extend_from_slice(&front[..n as usize * fb]);
+        }
+        p.frame_bytes = fb;
         p.queued += n;
         p.written += n;
+        if idle {
+            p.idle_written += n;
+        }
         drop(p);
-        self.pending -= n;
+        self.out.written(n);
         Ok(n as usize)
     }
     fn start(&mut self) -> Result<(), SinkError> {
@@ -770,8 +827,9 @@ impl AudioSink for FakeSink {
         p.queued = 0;
         p.run = None;
         p.resets += 1;
+        let keep = p.buffer_frames * 2;
         drop(p);
-        self.pending = 0;
+        self.out = Outbox::new(self.frame_bytes, keep);
         self.refused = 0;
         Ok(())
     }
@@ -781,6 +839,8 @@ impl AudioSink for FakeSink {
         p.queued = 0;
         p.run = None;
         p.recovers += 1;
+        drop(p);
+        self.out.forget_written();
         Ok(())
     }
     fn wait(&mut self, timeout: Duration) {
@@ -791,6 +851,67 @@ impl AudioSink for FakeSink {
     }
     fn buffer_frames(&self) -> u64 {
         self.audio.pcm().buffer_frames
+    }
+    fn can_keep_alive(&self) -> bool {
+        self.audio.keep_alive
+    }
+    fn idle_name(&self) -> &'static str {
+        self.idle.name()
+    }
+    fn idle(&mut self, frames: u64) -> u64 {
+        let mut b = Vec::new();
+        let (n, step) = match &self.wire {
+            Some(w) => (
+                iec61937::idle_fill(w, self.idle, frames as usize, &mut b),
+                w.pause_period(),
+            ),
+            None => {
+                b.resize(frames as usize * self.frame_bytes, 0);
+                (frames as usize, 1)
+            }
+        };
+        self.out.push_idle_front(b, step);
+        n as u64
+    }
+    fn idle_first(&self) -> bool {
+        self.out.idle_first()
+    }
+    fn front_started(&self) -> bool {
+        self.out.front_started()
+    }
+    fn real_pending_frames(&self) -> u64 {
+        self.out.real_pending_frames()
+    }
+    fn rewind(&mut self, replay: bool) -> Result<(u64, u64), SinkError> {
+        self.gone()?;
+        let (mut p, _) = self.pcm();
+        let margin = u64::from(self.rate) * FAKE_REWIND_MARGIN_US / 1_000_000;
+        let n = self.out.rewind_to(p.queued.saturating_sub(margin));
+        p.queued -= n;
+        p.written -= n;
+        let keep = p.wire.len().saturating_sub(n as usize * self.frame_bytes);
+        p.wire.truncate(keep);
+        p.rewinds += 1;
+        p.rewound += n;
+        drop(p);
+        let real = self.out.take_back(n, replay);
+        self.out.drop_pending_idle();
+        Ok((n, real))
+    }
+    fn stop_idle(&mut self) -> Result<(), MediaError> {
+        let (mut p, _) = self.pcm();
+        p.state = FakePcmState::Prepared;
+        p.queued = 0;
+        p.run = None;
+        p.resets += 1;
+        drop(p);
+        self.out.drop_idle();
+        Ok(())
+    }
+    fn restart_packer(&mut self) -> Result<(), MediaError> {
+        self.out.clear_pending();
+        self.refused = 0;
+        Ok(())
     }
     fn describe(&self) -> String {
         format!(
@@ -1522,7 +1643,16 @@ impl Backend for FakeBackend {
             frame_bytes,
             name,
             downmix,
-            pending: 0,
+            out: Outbox::new(frame_bytes, u64::from(rate)),
+            wire: match output {
+                Output::Pass(w) => Some(*w),
+                Output::Pcm(_) => None,
+            },
+            idle: match output {
+                Output::Pass(w) if w.codec == Codec::TrueHd => settings.audio_idle_truehd,
+                Output::Pass(_) => settings.audio_idle,
+                Output::Pcm(_) => IdleFill::Zeros,
+            },
             refused: 0,
         })
     }

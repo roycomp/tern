@@ -12,6 +12,7 @@ pub mod backend;
 pub mod choose;
 pub mod fake;
 pub mod fflog;
+mod outbox;
 mod player;
 mod queue;
 pub mod soft;

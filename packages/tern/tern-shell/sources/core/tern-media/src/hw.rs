@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tern_core::chapters::Chapter;
-use tern_core::iec61937::{self, Codec, Eld, WireFormat};
+use tern_core::iec61937::{self, Codec, Eld, IdleFill, WireFormat};
 use tern_core::mode::FrameRate;
 use tern_core::pcm::Downmix;
 use tern_core::pcm::{self, FrameKind, PcmPlan, Priming, Speaker};
@@ -35,6 +35,7 @@ use crate::alsa::{self, PcmState};
 use crate::ass;
 use crate::backend::*;
 use crate::ff;
+use crate::outbox::Outbox;
 use crate::soft::{self, CatchUp, ColorTags, DecodeTimes, FramePath, Matrix};
 
 macro_rules! log {
@@ -357,7 +358,6 @@ impl Backend for HwBackend {
         };
         let frame_bytes = usize::from(channels.max(1)) * pcm.config.format.bytes();
         Ok(HwSink {
-            pcm,
             packer,
             params: params.clone(),
             rate,
@@ -365,8 +365,15 @@ impl Backend for HwBackend {
             downmix,
             what,
             frame_bytes,
-            pending: Vec::with_capacity(256 * 1024),
-            pos: 0,
+            // written units kept for a rewind: the PCM's buffer and a burst
+            out: Outbox::new(frame_bytes, pcm.config.buffer_frames.saturating_mul(2)),
+            idle: match &output {
+                Output::Pass(w) if w.codec == Codec::TrueHd => settings.audio_idle_truehd,
+                Output::Pass(_) => settings.audio_idle,
+                Output::Pcm(_) => IdleFill::Zeros,
+            },
+            scratch: Vec::with_capacity(64 * 1024),
+            pcm,
             last_err: None,
             hw_pause: settings.audio_pause == AudioPause::Auto,
         })
@@ -1595,8 +1602,12 @@ pub struct HwSink {
     /// The output, for the log.
     what: String,
     frame_bytes: usize,
-    pending: Vec<u8>,
-    pos: usize,
+    /// Packed and written units (`outbox`): what waits, and what a rewind may take back.
+    out: Outbox,
+    /// What a kept-alive PCM carries while the stream has nothing to play.
+    idle: IdleFill,
+    /// One packet's output before it becomes a unit.
+    scratch: Vec<u8>,
     last_err: Option<alsa::AlsaError>,
     hw_pause: bool,
 }
@@ -1605,7 +1616,31 @@ impl HwSink {
     fn frame_bytes(&self) -> usize {
         self.frame_bytes
     }
+
+    /// What a rewind leaves of the PCM's unplayed frames: `REWIND_MARGIN_US`, or a period
+    /// when the hardware's position moves in periods (a batch device).
+    fn rewind_margin(&self) -> u64 {
+        let c = &self.pcm.config;
+        if c.batch {
+            c.period_frames
+        } else {
+            u64::from(self.rate) * REWIND_MARGIN_US / 1_000_000
+        }
+    }
+
+    /// Frames between the idle fill's boundaries.
+    fn idle_step(&self) -> usize {
+        match &self.packer {
+            Packer::Spdif { wire, .. } => wire.pause_period(),
+            Packer::Pcm(_) => 1,
+        }
+    }
 }
+
+/// What a rewind leaves of the PCM's unplayed frames: what the hardware may already have
+/// fetched past the position alsa-lib reports (unverified on the Pi: the HDMI DMA's pointer
+/// granularity; the device checklist looks at it).
+const REWIND_MARGIN_US: u64 = 4_000;
 
 fn sink_err(e: alsa::AlsaError) -> SinkError {
     if e.code == -libc::EPIPE || e.code == -libc::ESTRPIPE {
@@ -1633,66 +1668,60 @@ impl AudioSink for HwSink {
     fn pack(&mut self, mut pkt: ff::Packet, silence: u64) -> Result<(), MediaError> {
         let fb = self.frame_bytes();
         let HwSink {
-            packer, pending, ..
+            packer,
+            scratch,
+            out,
+            ..
         } = self;
-        let start = pending.len();
+        scratch.clear();
         match packer {
             Packer::Spdif { spdif, .. } => {
                 spdif.write(&mut pkt).map_err(merr)?;
-                spdif.take_output(pending);
+                spdif.take_output(scratch);
             }
-            Packer::Pcm(d) => {
-                if let Err(e) = d.decode(&pkt, pending) {
-                    pending.truncate(start);
-                    return Err(e);
-                }
-            }
+            Packer::Pcm(d) => d.decode(&pkt, scratch)?,
         }
-        let mut got = start..pending.len();
         if silence > 0 {
             // before what this packet produced: what it completed plays after the zeros
             let bytes = (silence as usize).saturating_mul(fb).min(16 << 20);
-            pending.splice(got.start..got.start, std::iter::repeat_n(0u8, bytes));
-            got = got.start + bytes..got.end + bytes;
+            out.push(vec![0u8; bytes], true, 1);
         }
+        // a burst is cut only at its start; LPCM anywhere
+        let step = match packer {
+            Packer::Spdif { wire, .. } => wire.burst_bytes().map_or(0, |b| b / fb),
+            Packer::Pcm(_) => 1,
+        };
         if let Packer::Spdif {
             wire, burst_logged, ..
         } = packer
             && !*burst_logged
-            && got.len() >= iec61937::BURST_HEADER_BYTES
+            && scratch.len() >= iec61937::BURST_HEADER_BYTES
         {
             *burst_logged = true;
-            let n = wire.burst_bytes().unwrap_or(got.len()).min(got.len());
-            let first = &pending[got.start..got.start + n];
-            match iec61937::check_burst(wire, first) {
-                Ok(h) => log!("first IEC 61937 burst: {h:?}, {} bytes out", got.len()),
+            let n = wire
+                .burst_bytes()
+                .unwrap_or(scratch.len())
+                .min(scratch.len());
+            match iec61937::check_burst(wire, &scratch[..n]) {
+                Ok(h) => log!("first IEC 61937 burst: {h:?}, {} bytes out", scratch.len()),
                 Err(e) => log!(
                     "the first burst doesn't look like {}: {e:?}",
                     wire.codec.name()
                 ),
             }
         }
+        out.push(std::mem::take(scratch), true, step);
         Ok(())
     }
 
     fn pending_bytes(&self) -> usize {
-        let fb = self.frame_bytes();
-        (self.pending.len() - self.pos) / fb * fb
+        self.out.pending_frames() as usize * self.frame_bytes()
     }
 
     fn write(&mut self) -> Result<usize, SinkError> {
-        let fb = self.frame_bytes();
-        let end = self.pos + self.pending_bytes();
-        match self.pcm.write(&self.pending[self.pos..end]) {
+        match self.pcm.write(self.out.front_bytes()) {
             Ok(n) => {
-                self.pos += n * fb;
-                if self.pos == self.pending.len() {
-                    self.pending.clear();
-                    self.pos = 0;
-                } else if self.pos > 512 * 1024 {
-                    self.pending.drain(..self.pos);
-                    self.pos = 0;
-                }
+                self.out.written(n as u64);
                 Ok(n)
             }
             Err(e) => {
@@ -1749,13 +1778,16 @@ impl AudioSink for HwSink {
             }
             Packer::Pcm(d) => d.reset(),
         }
-        self.pending.clear();
-        self.pos = 0;
+        self.out = Outbox::new(
+            self.frame_bytes,
+            self.pcm.config.buffer_frames.saturating_mul(2),
+        );
         self.last_err = None;
         Ok(())
     }
 
     fn recover(&mut self) -> Result<(), MediaError> {
+        self.out.forget_written();
         match self.last_err.take() {
             Some(e) => self.pcm.recover(&e).map_err(merr),
             None => self.pcm.drop_and_prepare().map_err(merr),
@@ -1774,11 +1806,76 @@ impl AudioSink for HwSink {
         self.pcm.config.buffer_frames
     }
 
+    fn can_keep_alive(&self) -> bool {
+        true
+    }
+
+    fn idle_name(&self) -> &'static str {
+        self.idle.name()
+    }
+
+    fn idle(&mut self, frames: u64) -> u64 {
+        let (mut bytes, step) = (Vec::new(), self.idle_step());
+        let n = match &self.packer {
+            Packer::Spdif { wire, .. } => {
+                iec61937::idle_fill(wire, self.idle, frames as usize, &mut bytes)
+            }
+            Packer::Pcm(_) => {
+                bytes.resize(frames as usize * self.frame_bytes, 0);
+                frames as usize
+            }
+        };
+        self.out.push_idle_front(bytes, step);
+        n as u64
+    }
+
+    fn idle_first(&self) -> bool {
+        self.out.idle_first()
+    }
+
+    fn front_started(&self) -> bool {
+        self.out.front_started()
+    }
+
+    fn real_pending_frames(&self) -> u64 {
+        self.out.real_pending_frames()
+    }
+
+    fn rewind(&mut self, replay: bool) -> Result<(u64, u64), SinkError> {
+        let margin = self.rewind_margin();
+        let can = self.pcm.rewindable().map_err(sink_err)?;
+        let n = self.out.rewind_to(can.saturating_sub(margin));
+        let done = self.pcm.rewind(n).map_err(sink_err)?;
+        // alsa-lib took what it said it could; anything less cuts a unit, whose rest is
+        // written again after the idle (a receiver skips data without a preamble)
+        let real = self.out.take_back(done, replay);
+        self.out.drop_pending_idle();
+        Ok((done, real))
+    }
+
+    fn stop_idle(&mut self) -> Result<(), MediaError> {
+        self.pcm.drop_and_prepare().map_err(merr)?;
+        self.out.drop_idle();
+        self.last_err = None;
+        Ok(())
+    }
+
+    fn restart_packer(&mut self) -> Result<(), MediaError> {
+        match &mut self.packer {
+            Packer::Spdif { spdif, wire, .. } => {
+                *spdif = ff::Spdif::new(&self.params, wire.dtshd_rate).map_err(merr)?;
+            }
+            Packer::Pcm(d) => d.reset(),
+        }
+        self.out.clear_pending();
+        Ok(())
+    }
+
     fn describe(&self) -> String {
         let c = &self.pcm.config;
         let rate = u64::from(c.rate.max(1));
         format!(
-            "{} {} {} Hz {} ch ({}), buffer {} frames ({} ms), period {} frames ({} ms), boundary {}, hardware pause {}",
+            "{} {} {} Hz {} ch ({}), buffer {} frames ({} ms), period {} frames ({} ms), boundary {}, hardware pause {}, rewind margin {} ms (position {})",
             c.device,
             c.format.name(),
             c.rate,
@@ -1793,6 +1890,12 @@ impl AudioSink for HwSink {
                 "available"
             } else {
                 "not available"
+            },
+            self.rewind_margin() * 1000 / rate,
+            if c.batch {
+                "by periods: batch"
+            } else {
+                "by frames"
             }
         )
     }

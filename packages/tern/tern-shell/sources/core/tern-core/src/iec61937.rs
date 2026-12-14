@@ -246,6 +246,71 @@ pub fn dtshd_period(dtshd_rate: u32, core_rate: u32, samples: u32) -> (u64, bool
     )
 }
 
+/// IEC 61937-1's pause data-burst (Pc data type 3): it tells the decoder that the stream
+/// goes on after a gap and to stay muted meanwhile.
+pub const PAUSE_TYPE: u8 = 0x03;
+
+/// What the PCM carries while a stream that goes on has nothing to play (a pause, a seek):
+/// IEC 61937 pause bursts, or zeros (IEC 60958 frames with the non-audio channel status the
+/// `hdmi:` device keeps, and no burst).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdleFill {
+    PauseBursts,
+    Zeros,
+}
+
+impl IdleFill {
+    pub fn name(self) -> &'static str {
+        match self {
+            IdleFill::PauseBursts => "pause bursts",
+            IdleFill::Zeros => "zeros",
+        }
+    }
+}
+
+impl WireFormat {
+    /// The pause burst's repetition period in this wire's PCM frames: 3 IEC 60958 frames for
+    /// AC3 and DTS, 4 for E-AC3 and the HBR formats (IEC 61937-3 for AC3 and E-AC3, as
+    /// secondary summaries of it and other players have it: not checked against the
+    /// standard's tables, which weren't available). On HBR one PCM frame of 8 channels
+    /// carries the words of 4 IEC 60958 frames, so a period is one PCM frame.
+    pub fn pause_period(&self) -> usize {
+        match self.codec {
+            _ if self.hbr() => 1,
+            Codec::Ac3 | Codec::Dts => 3,
+            Codec::Eac3 | Codec::TrueHd | Codec::DtsHd { .. } => 4,
+        }
+    }
+}
+
+/// Appends idle for `wire` to `out` as the PCM's S16_LE words: `frames` rounded down to whole
+/// pause periods (the count returned). A pause burst is Pa, Pb, Pc = 3, Pd = 32 (the payload
+/// in bits: two words), the gap's length in IEC 60958 frames (each burst gives its own
+/// period: the gap goes on for as long as bursts come; unverified against the standard), a
+/// zero word, and zeros to the end of the period.
+pub fn idle_fill(wire: &WireFormat, fill: IdleFill, frames: usize, out: &mut Vec<u8>) -> usize {
+    let period = wire.pause_period();
+    let frames = frames / period * period;
+    let bytes = frames * wire.frame_bytes();
+    let start = out.len();
+    out.resize(start + bytes, 0);
+    if fill == IdleFill::Zeros {
+        return frames;
+    }
+    let burst_bytes = period * wire.frame_bytes();
+    // IEC 60958 frames in one period: two words each
+    let gap = (burst_bytes / 4) as u16;
+    for b in out[start..].chunks_exact_mut(burst_bytes) {
+        for (i, w) in [SYNC_PA, SYNC_PB, u16::from(PAUSE_TYPE), 32, gap]
+            .iter()
+            .enumerate()
+        {
+            b[2 * i..2 * i + 2].copy_from_slice(&w.to_le_bytes());
+        }
+    }
+    frames
+}
+
 /// One burst's preamble.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BurstHeader {
@@ -600,6 +665,42 @@ pub fn preference(codec: Codec) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_is_pause_bursts_at_the_codecs_period_or_zeros() {
+        let words = |b: &[u8]| -> Vec<u16> {
+            b.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|w| u16::from_le_bytes(*w))
+                .collect()
+        };
+        // AC3: 3 frames of 2 words, the burst fills its period
+        let ac3 = wire_format(Codec::Ac3, 48000).unwrap();
+        let mut out = Vec::new();
+        assert_eq!(idle_fill(&ac3, IdleFill::PauseBursts, 7, &mut out), 6);
+        assert_eq!(
+            words(&out),
+            [0xf872, 0x4e1f, 3, 32, 3, 0, 0xf872, 0x4e1f, 3, 32, 3, 0]
+        );
+        let h = parse_burst_header(&out).unwrap();
+        assert_eq!((h.data_type, h.payload_bytes()), (PAUSE_TYPE, 4));
+        // E-AC3 at 192 kHz: 4 frames, two words of padding
+        let eac3 = wire_format(Codec::Eac3, 48000).unwrap();
+        out.clear();
+        assert_eq!(idle_fill(&eac3, IdleFill::PauseBursts, 4, &mut out), 4);
+        assert_eq!(words(&out), [0xf872, 0x4e1f, 3, 32, 4, 0, 0, 0]);
+        // TrueHD on HBR: one 8-channel frame a burst
+        let thd = wire_format(Codec::TrueHd, 48000).unwrap();
+        assert_eq!(thd.pause_period(), 1);
+        out.clear();
+        assert_eq!(idle_fill(&thd, IdleFill::PauseBursts, 3, &mut out), 3);
+        assert_eq!(out.len(), 3 * 16);
+        assert_eq!(words(&out[16..32]), [0xf872, 0x4e1f, 3, 32, 4, 0, 0, 0]);
+        out.clear();
+        assert_eq!(idle_fill(&thd, IdleFill::Zeros, 5, &mut out), 5);
+        assert!(out.iter().all(|&b| b == 0) && out.len() == 80);
+    }
 
     #[test]
     fn wire_rates_and_channels_per_codec() {

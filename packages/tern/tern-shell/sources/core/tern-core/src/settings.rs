@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+pub use crate::iec61937::IdleFill;
 use crate::language;
 use crate::mode::ModeKey;
 use crate::subtitle::SubtitleMode;
@@ -61,6 +62,57 @@ pub enum AudioPause {
     Auto,
     /// Always drop and refill.
     Drop,
+}
+
+/// Whether the HDMI audio keeps running, fed with idle in the stream's own format, while a
+/// file is paused or seeks (`TERN_AUDIO_KEEPALIVE`): the sound system then never loses the
+/// stream and the sound comes back with the picture. Stop, the file's end, the session's end
+/// and the TV's standby close it as before; so does the limit while paused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeepAlive {
+    /// The PCM stops at a pause (or pauses in the hardware) and restarts cold.
+    Off,
+    /// Kept alive, at most this many minutes in one pause.
+    Minutes(u32),
+    Always,
+}
+
+impl KeepAlive {
+    pub const DEFAULT: KeepAlive = KeepAlive::Minutes(15);
+
+    pub fn is_on(self) -> bool {
+        self != KeepAlive::Off
+    }
+
+    /// How long one pause keeps it alive; `None`: as long as it lasts.
+    pub fn limit(self) -> Option<Duration> {
+        match self {
+            KeepAlive::Off => Some(Duration::ZERO),
+            KeepAlive::Minutes(m) => Some(Duration::from_secs(u64::from(m) * 60)),
+            KeepAlive::Always => None,
+        }
+    }
+
+    /// `off`, `always`, or minutes (1 to 600).
+    pub fn parse(v: &str) -> Option<KeepAlive> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" => Some(KeepAlive::Off),
+            "always" => Some(KeepAlive::Always),
+            n => n
+                .parse::<u32>()
+                .ok()
+                .filter(|m| (1..=600).contains(m))
+                .map(KeepAlive::Minutes),
+        }
+    }
+
+    pub fn name(self) -> String {
+        match self {
+            KeepAlive::Off => "off".into(),
+            KeepAlive::Minutes(m) => format!("{m} min"),
+            KeepAlive::Always => "always".into(),
+        }
+    }
 }
 
 /// What the presenter does on a refresh without a new frame.
@@ -146,6 +198,15 @@ pub struct Settings {
     /// `TERN_AUDIO_DRC`, a test variable): off, the track as mastered.
     pub audio_drc: bool,
     pub audio_pause: AudioPause,
+    /// The HDMI audio kept running through pauses and seeks (`KeepAlive`); off, `audio_pause`
+    /// says what a pause does.
+    pub audio_keep_alive: KeepAlive,
+    /// What a kept-alive AC3, E-AC3 or DTS stream carries meanwhile (`TERN_AUDIO_IDLE`).
+    pub audio_idle: IdleFill,
+    /// What a kept-alive TrueHD (MAT, HBR) stream carries meanwhile
+    /// (`TERN_AUDIO_IDLE_TRUEHD`): zeros, as the reference log recommends first; pause bursts
+    /// for the A/B test on a receiver.
+    pub audio_idle_truehd: IdleFill,
     pub audio_offset_us: i64,
     pub sync_window: usize,
     pub sync_threshold_pct: u32,
@@ -199,6 +260,9 @@ impl Default for Settings {
             eld_check: true,
             audio_drc: false,
             audio_pause: AudioPause::Auto,
+            audio_keep_alive: KeepAlive::DEFAULT,
+            audio_idle: IdleFill::PauseBursts,
+            audio_idle_truehd: IdleFill::Zeros,
             audio_offset_us: 0,
             sync_window: 30,
             sync_threshold_pct: 50,
@@ -210,7 +274,7 @@ impl Default for Settings {
 }
 
 /// Every variable [`Settings::from_lookup`] reads, for the log and the docs.
-pub const VARIABLES: [&str; 44] = [
+pub const VARIABLES: [&str; 47] = [
     "TERN_DRM_DEVICE",
     "TERN_CONNECTOR",
     "TERN_VIDEO_PLANE",
@@ -249,6 +313,9 @@ pub const VARIABLES: [&str; 44] = [
     "TERN_ELD_CHECK",
     "TERN_AUDIO_DRC",
     "TERN_AUDIO_PAUSE",
+    "TERN_AUDIO_KEEPALIVE",
+    "TERN_AUDIO_IDLE",
+    "TERN_AUDIO_IDLE_TRUEHD",
     "TERN_AUDIO_OFFSET_MS",
     "TERN_SYNC_WINDOW",
     "TERN_SYNC_THRESHOLD_PCT",
@@ -480,6 +547,17 @@ impl Settings {
             &mut s.audio_pause,
             &[("auto", AudioPause::Auto), ("drop", AudioPause::Drop)],
         );
+        if let Some(v) = r.raw("TERN_AUDIO_KEEPALIVE") {
+            match KeepAlive::parse(&v) {
+                Some(k) => s.audio_keep_alive = k,
+                None => r.warnings.push(format!(
+                    "TERN_AUDIO_KEEPALIVE={v}: not off, always or minutes (1 to 600), kept the default"
+                )),
+            }
+        }
+        let idle = [("pause", IdleFill::PauseBursts), ("zeros", IdleFill::Zeros)];
+        r.choice("TERN_AUDIO_IDLE", &mut s.audio_idle, &idle);
+        r.choice("TERN_AUDIO_IDLE_TRUEHD", &mut s.audio_idle_truehd, &idle);
         let mut offset_ms = 0i64;
         r.number("TERN_AUDIO_OFFSET_MS", &mut offset_ms, -1000, 1000);
         s.audio_offset_us = offset_ms * 1000;
@@ -524,7 +602,7 @@ impl Settings {
              frame_queue={} extra_hw_frames={} hw_device={} seek={:?} show_corrupt={} \
              video_decoder={:?} soft_threads={} deinterlace={} dma_heap={} catch_up={} \
              alsa_device={} alsa_card={} audio_buffer_ms={} audio_periods={} passthrough={} \
-             audio_lang={} subtitles={} sub_lang={} eld_check={} audio_drc={} audio_pause={:?} audio_offset_ms={} sync_window={} \
+             audio_lang={} subtitles={} sub_lang={} eld_check={} audio_drc={} audio_pause={:?} audio_keepalive={} audio_idle={} audio_idle_truehd={} audio_offset_ms={} sync_window={} \
              sync_threshold_pct={} idle_vblank={:?} ffmpeg_log={} trace_frames={}",
             self.drm_device
                 .as_ref()
@@ -592,6 +670,9 @@ impl Settings {
             self.eld_check,
             self.audio_drc,
             self.audio_pause,
+            self.audio_keep_alive.name(),
+            self.audio_idle.name(),
+            self.audio_idle_truehd.name(),
             self.audio_offset_us / 1000,
             self.sync_window,
             self.sync_threshold_pct,
@@ -611,6 +692,44 @@ impl Settings {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn keep_alive_is_off_always_or_minutes_and_15_by_default() {
+        let get = |vars: &[(&str, &str)]| {
+            let m: HashMap<String, String> = vars
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            Settings::from_lookup(|k| m.get(k).cloned())
+        };
+        let (s, w) = get(&[]);
+        assert_eq!(s.audio_keep_alive, KeepAlive::Minutes(15));
+        assert_eq!(
+            (s.audio_idle, s.audio_idle_truehd),
+            (IdleFill::PauseBursts, IdleFill::Zeros)
+        );
+        assert!(w.is_empty());
+        for (v, k) in [
+            ("off", KeepAlive::Off),
+            ("always", KeepAlive::Always),
+            ("30", KeepAlive::Minutes(30)),
+        ] {
+            assert_eq!(get(&[("TERN_AUDIO_KEEPALIVE", v)]).0.audio_keep_alive, k);
+        }
+        let (s, w) = get(&[
+            ("TERN_AUDIO_KEEPALIVE", "9999"),
+            ("TERN_AUDIO_IDLE", "zeros"),
+            ("TERN_AUDIO_IDLE_TRUEHD", "pause"),
+        ]);
+        assert_eq!(s.audio_keep_alive, KeepAlive::Minutes(15));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!(
+            (s.audio_idle, s.audio_idle_truehd),
+            (IdleFill::Zeros, IdleFill::PauseBursts)
+        );
+        assert_eq!(KeepAlive::Off.limit(), Some(Duration::ZERO));
+        assert_eq!(KeepAlive::Always.limit(), None);
+    }
 
     fn read(pairs: &[(&str, &str)]) -> (Settings, Vec<String>) {
         let map: HashMap<String, String> = pairs
