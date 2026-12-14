@@ -22,8 +22,8 @@ program, `tern-shell`, runs on LibreELEC (`docs/decisions/0008-tern-shell-no-kod
 
 The main checkout's gitignored `.libreelec/options` may set `TERN_MDBLIST_KEY`, the user's key
 for a ratings service. No Tern package uses it, so nothing should put it into the image. The
-key's value must never appear in a tool result, the log or your reply. Report its length and
-counts only.
+key's value and its length must never appear in a tool result, the log or your reply. Report
+only whether it is set, and counts of matches.
 
 - Read it only inside one Bash command, into a variable, and `unset K` at the end of that
   command: `K=$(. <main checkout>/.libreelec/options; printf %s "$TERN_MDBLIST_KEY")`,
@@ -38,7 +38,7 @@ counts only.
   binaries.
 - A file in the image that holds the key: never print its lines, whole or in part (`cat`,
   Read, `head`, an `xmllint` dump, `diff`), and mask the key's value in any comparison: print
-  only "non-empty, length N, equals the key: yes/no".
+  only "non-empty, equals the key: yes/no".
 - **Any search under `sys/`, for any pattern, prints only file names or counts**
   (`command grep -rlaF`, `-c`, or the Grep tool in files-with-matches or count mode). The key
   may contain a short search string, such as a two-letter region code, so a search that prints

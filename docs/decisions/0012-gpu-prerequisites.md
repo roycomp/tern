@@ -105,6 +105,40 @@ and whether the plan above stands.
 - The decoder reuses a frame as soon as it is handed back; a frame returned while the GPU
   still reads it would be overwritten. The hold in point 4 prevents it and must be right.
 
+## Measured on the Pi: the spike, phase 1 (2026-12-14)
+
+A 1080p frame at 60 Hz (16.7 ms a frame), each run four seconds, no frame late and no
+flip missed in any of them. GPU time a frame, average:
+
+| Run | GPU time | Spare |
+|---|---|---|
+| A clear | 1.7 ms | 15 ms |
+| A UI scene (gradient, 25 cards, 30 text quads) | 2.9 ms | 14 ms |
+| Glass over a still backdrop (blurred once), 4 panels | 4.5 ms | 12 ms |
+| Glass, backdrop blurred every frame, 16-bit float, 1 / 4 / 12 panels | 14.9 / 14.8 / 14.7 ms | 2.4 ms |
+| The same over a moving backdrop, 4 panels | 14.5 ms | 2.8 ms |
+| The same in 8-bit, 1 / 4 / 12 panels | 10.9 / 10.8 / 10.7 ms | 5 to 6.5 ms |
+
+- **Everything ADR-0012 relies on is there:** GLES 3.1 on V3D 7.1, fences, dma-buf
+  import, float render targets, timer queries; a linear 1080p buffer of the core's is
+  rendered into and shown through a scaled plane; a render-node buffer is accepted too.
+- **Panels are free; the blur is the cost.** One panel or twelve cost the same: about
+  10 ms of the 14.9 is the blur of the whole backdrop (half to an eighth and back), 16-bit
+  float costing 4 ms more than 8-bit.
+- **So:** blur only when the backdrop changes (a still menu: 4.5 ms); over video the
+  backdrop changes at the video's rate, and at 24 Hz a frame has 41.7 ms; a backdrop
+  that moves at 60 Hz (scrolling under glass, 60 Hz video) fits in 16-bit float with
+  2.4 ms to spare, which is too little to rely on: start the blur from a smaller
+  backdrop (the tap already makes a small one), or use 8-bit there. To measure in
+  phase 2.
+- **Render straight into the lent buffer** (2.9 ms; through a texture and a copy,
+  5.1 ms), and never sample it (5.6 ms for a full-screen read, 1.7 ms from a texture).
+- **Memory and start-up:** 26 MiB of process memory, 57 MiB of GPU buffers at most, none
+  of the 512 MiB CMA; eight shaders compile in 34 ms cold, 2.6 ms from Mesa's cache.
+- **Not measured:** the TV was in standby, so the run was in the mode at boot
+  (1024x768 at 60 Hz) and the 1080p frame scaled into a 4K mode was not tried; the tap
+  of real video; a late UI frame under playback. All for phase 2.
+
 ## Settled by the user (2026-12-14)
 
 1. **Glass over playing video: yes,** reacting to the content, with refraction. The step

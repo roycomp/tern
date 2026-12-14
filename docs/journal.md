@@ -1802,3 +1802,26 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   per round, its fixes checked in the main session; small fixes and docs done in the
   main session; the box checked after an update with one command.
 
+## 2026-12-14 — The spike on the Pi: phase 1's numbers
+
+- **Image `0f2b09c-spike`** (`TERN_UI=spike`): checks on the committed tree (794 tests,
+  91 s), the image in 57 s, `image-inspector` 15 of 15 (Mesa 26.3.1 with V3D and no
+  LLVM, 3.2 MB more; `tern-shell` links none of it; libavcodec as in `d4e9a57`).
+  Installed with the box idle, its journal saved first.
+- **The run:** 46.9 s, exit 0, then `tern-shell` up with no restart. The TV was in
+  standby: the mode at boot, 1024x768 at 60 Hz.
+- **The numbers** are in ADR-0012, "Measured on the Pi". In short: a UI scene 2.9 ms of
+  the 16.7; glass over a still backdrop 4.5 ms; glass with the backdrop blurred every
+  frame 14.9 ms in 16-bit float and 10.8 ms in 8-bit, the same for 1, 4 or 12 panels;
+  nothing late in any run.
+- **`image-inspector`'s brief** no longer reports the length of the key in the private
+  options, only whether it is set.
+- **Seen by the inspector:** the build machine's paths are compiled into `tern-shell`
+  and the spike (considerations.md, images for others).
+- **A slip of the main session:** the box's address was taken as the first address in
+  the private notes, which is another machine's; three logins were refused there, and
+  the host key it left in Tern's own key cache was removed. The address is now chosen
+  by the host key the cache holds.
+- **Logs:** `docs/logs/2026-12-14-image-0f2b09c-spike.md`,
+  `docs/logs/2026-12-14-pi-0f2b09c-spike-journal.log`.
+

@@ -170,6 +170,9 @@ test" became milestone 0.
   - **The settle time of 3 s** before an input change stops a film (a film switched away
     from plays on unseen that long): right, or shorter?
   - **Not detectable:** a TV that changes input without any CEC message.
+- **Build paths in the binaries (2026-12-14):** `tern-shell` and the spike carry the
+  build machine's source paths (panic messages). Remap them (`--remap-path-prefix`) in
+  the recipe before an image goes to anyone else.
 - **A resume keeps 10 ms of idle fill (2026-12-14):** under twelve busy loops on the
   build machine, 4 of 100 runs ran dry there (`REWIND_KEEP_US`). The Pi's journal shows
   no underrun at a resume. Keeping more would add that much to every resume; raise it
