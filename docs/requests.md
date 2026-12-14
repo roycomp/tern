@@ -164,3 +164,15 @@ only) and reported:
 
 - The user lifted the pause of 2026-12-13: finish the sync fixes, the audio keep-alive and
   its setting (review, commits, an image, the update on the Pi), then their listening test.
+
+## 2026-12-14 — Keep-alive defaults to Always; the metadata keys stay
+
+- The default of "Keep audio device alive" is to be Always, not 15 minutes.
+- The keys for metadata services in the private build options stay: the UI will need them.
+  (The briefs' rules for them stay as they are.)
+- Asked for the list of what is next.
+
+## 2026-12-14 — The TV's standby and a change of input stop playback
+
+- Playback is to stop when the TV goes into standby and, if possible, when the TV's input
+  changes from the box to something else.

@@ -1532,3 +1532,59 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   (considerations.md, "Audio keep-alive").
 - **Logs:** `docs/logs/2026-12-14-image-6e29104.md`, `docs/logs/2026-12-14-pi-6e29104.md`.
 
+## 2026-12-14 — Keep-alive defaults to Always
+
+- **Asked:** "the default keep alive time should be always or for ever, not just 15
+  minutes." Also: the metadata services' keys in the private build options stay, since
+  the UI will need them; the briefs' rules for them are unchanged.
+- **Done:** `KeepAlive::DEFAULT` is Always; the fake core's row, the tests that stated the
+  old default (those that exercise the limit now set it), and the text UI's six Audio
+  reference screens follow. The sample configuration lists `TERN_AUDIO_KEEPALIVE`,
+  `TERN_AUDIO_IDLE` and `TERN_AUDIO_IDLE_TRUEHD`.
+- **What it means:** no limit runs by default. The TV's standby still releases the audio, so
+  the sound system can sleep; stop, a file's end and a mode switch release as before.
+  Without a stop by the TV (CEC off; the next entry makes another input stop the file too) a
+  paused file keeps the device fed until play or stop. The paused audio thread wakes 50
+  times a second, as it did without keep-alive.
+- **Checked here:** fmt, clippy, the Pi-target clippy and 692 tests.
+- **Commit:** "tern-shell: keep-alive defaults to Always".
+- **Logs:** `docs/logs/2026-12-14-keepalive-default-always.md`, the review
+  `docs/logs/2026-12-14-review-always-and-tv-stop.md`.
+
+## 2026-12-14 — The TV's standby and another input stop playback
+
+- **Asked:** stop playback when the TV goes to standby and, if possible, when its input
+  changes from the box to something else.
+- **Changed:** the core's default TV policies stop for both: the standby at once (the
+  session ends `TvStandby`), another input once the TV has stayed there for 3 s (it ends
+  `SourceLost`; back on the box sooner, the film plays on). Neither stop can be lost (the
+  pending retry). The stop closes the audio device, so the sound system can sleep. The
+  release of audio kept alive at a standby stays, for a policy that pauses.
+- **The input change made safe to rely on** (the CEC follower): no loss before the box has
+  been the TV's source, so a film started before that is never stopped; none at a change
+  of the box's physical address (the hotplug pulse of a mode switch), from a switch on
+  another input, from a receiver above the box naming itself, or from the box's own
+  messages. A loss is the TV routing elsewhere, a switch the box sits behind changing
+  input, another device's Active Source, or the TV's own at 0.0.0.0.
+- **Why 3 s:** a route flicker is one or two messages, each answered within CEC's maximum
+  response time of 1 s.
+- **How others decide it** (reference-reader; libcec, Android's TV framework, the kernel's
+  tools): they act on the message at once and none waits; any other device's Active
+  Source is a loss for them too; a route to the TV itself is a loss only for one of them,
+  and one TV family opens its power-up with exactly that, so Tern's not stopping on it
+  stands; the same physical address coming back after a hotplug pulse changes nothing
+  for them, which Tern now follows (it goes on answering Request Active Source).
+- **Checked here:** fmt, clippy, the Pi-target clippy and 707 tests (15 new). Not on the
+  Pi: what the user's TV sends for another HDMI input, for its own apps and at standby is
+  to be read there.
+- **Also:** only the TV's own Set Stream Path selects the box; a stop already waiting for
+  a file keeps its first cause; the same address back within 5 s of a hotplug pulse
+  leaves the box answering as the source (longer, and it waits to be selected, so a TV
+  that drops hotplug in standby is not answered when it comes on).
+- **Commits:** "tern-shell: the TV's standby and another input stop playback",
+  "tern-shell: tell UI authors what the TV's standby and inputs do".
+- **Open:** considerations.md, "The TV's standby and another input stop playback".
+- **Logs:** `docs/logs/2026-12-14-tv-standby-and-input-stop.md`,
+  `docs/logs/2026-12-14-cec-source-loss-reference.md`, the review
+  `docs/logs/2026-12-14-review-always-and-tv-stop.md`.
+

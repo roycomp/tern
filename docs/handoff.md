@@ -44,21 +44,29 @@ Update or replace this file at the end of every session.
 ## Just done: the playback fixes from the first test session
 
 Committed on 2026-12-14 (journal, "Playback fixes from the first test session"): hysteresis
-in the frame decision and clocks placed on the vblank grid (the stutter after a resume),
-the audio's start on the grid (the drop at each start), the HDMI audio kept alive through
-pauses and seeks, the setting "Keep audio device alive" (15 minutes by default) and the
-release at the TV's standby. Reviewed three times; fmt, clippy and 692 tests pass. It is in
-the image on the Pi (`6e29104`), where nothing has played yet.
+in the frame decision and clocks placed on the vblank grid (the stutter after a resume), the
+audio's start on the grid (the drop at each start), the HDMI audio kept alive through pauses
+and seeks, the setting "Keep audio device alive" (Always by default, the user's choice) and
+the release at the TV's standby. Reviewed three times; fmt, clippy and 692 tests pass. It is
+in the image on the Pi (`6e29104`), where nothing has played yet.
+
+Then, the same day, at the user's word: the keep-alive's default is Always, and the TV's
+standby and a change of input stop playback (journal, "Keep-alive defaults to Always" and
+"The TV's standby and another input stop playback"). What the user's TV sends for another
+input and for its own apps is unknown until read on the Pi (considerations.md).
 
 ## Next, in order
 
-1. The user's listening test on image `6e29104` (installed, checked idle; the TV was off): a
-   resume after a pause (no stutter, the sound on time), the skip keys, the keep-alive
-   setting; then the TrueHD idle A/B if the sound is still late (considerations.md, "Audio
-   keep-alive"). Then, before any reboot or update (the box's journal is lost at one),
-   `pi-inspector` reads the journal lines listed in `docs/logs/2026-12-14-pi-6e29104.md`
-   (local).
-2. Then ADR-0011's step 11: `TERN_UI` in `tern-shell`'s `package.mk` (which front end the
+1. An image with the two changes of the day (`make image`, `image-inspector`), installed
+   on the Pi if it is idle, then `pi-inspector`.
+2. The user's test on it: a resume after a pause (no stutter, the sound on time), the skip
+   keys, the keep-alive setting (Always); the TV's standby and a change of input, each
+   with a file playing (to another HDMI input, to the TV's own apps, and back within 3 s).
+   Before any reboot or update (the box's journal is lost at one), `pi-inspector` reads
+   the journal lines listed in `docs/logs/2026-12-14-pi-6e29104.md` and the Pi checklist of
+   `docs/logs/2026-12-14-tv-standby-and-input-stop.md` (local); watching the bus while the
+   user switches inputs (`cec-ctl -M`, read-only) settles what their TV sends.
+3. Then ADR-0011's step 11: `TERN_UI` in `tern-shell`'s `package.mk` (which front end the
    binary names), and the GPU prerequisites (GPU buffers with fences, flip times, the video
    tap, Mesa in the image) as a decision of their own.
 

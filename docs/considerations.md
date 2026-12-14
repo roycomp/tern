@@ -156,24 +156,32 @@ test" became milestone 0.
   exact rate nor a multiple, 23.976 fps content could fall back to 59.94 Hz with 3:2
   cadence rather than the nearest rate. Not needed for the user's TV; for `media-dev`
   when another display calls for it.
+- **The TV's standby and another input stop playback (2026-12-14),** open after the first
+  version, and only the user's TV can settle them:
+  - **Another device's Active Source** is taken as the TV switching to it. A TV whose
+    automatic input switching is off would then stop a film it still shows. Keep, or
+    require the TV's own routing message?
+  - **A route to the TV itself** (Routing Change or Set Stream Path to 0.0.0.0) stops
+    nothing until it is known what the user's TV sends for its own apps and tuner; only
+    the TV's Active Source at 0.0.0.0 counts.
+  - **The settle time of 3 s** before an input change stops a film (a film switched away
+    from plays on unseen that long): right, or shorter?
+  - **Not detectable:** a TV that changes input without any CEC message.
 - **Audio keep-alive (2026-12-14),** open after the first version:
   - **The fill for TrueHD:** whether a sound system re-locks faster from zeros in the MAT
     carrier's format (the default) or from IEC 61937 pause bursts
     (`TERN_AUDIO_IDLE_TRUEHD=pause`) can only be heard on the user's system; their report
     decides the default.
-  - **The default of 15 minutes:** the user's to confirm ("enabled by default" was the
-    request; the length is Tern's choice).
-  - **Another input selected on the TV** releases nothing, since the TV stays on. Should
-    it release a paused file's audio as the standby does?
+  - **The default is Always** (the user, 2026-12-14). What releases the audio without a
+    key press is then a stop by the TV: its standby, or another input chosen ("The TV's
+    standby and another input", above). With CEC off, or a TV that announces neither, a
+    paused file keeps the HDMI audio fed until play or stop.
   - **An audio track switch** still reopens the device, so the sound system locks on
     again. Keeping it open across a switch to the same format needs a hand-over between
     two sinks: worth it?
   - **Not verified:** the pause bursts' repetition periods and gap against IEC 61937's own
     tables (taken from secondary summaries); whether ALSA's `iec958` plugin passes the
     device's batch flag up, which chooses the safety margin (the log says which is used).
-  - **The sample configuration** (`tern-shell.conf.sample`) does not list
-    `TERN_AUDIO_KEEPALIVE`, `TERN_AUDIO_IDLE` or `TERN_AUDIO_IDLE_TRUEHD`: add them with the
-    next change to the package.
   - **Not measurable here:** whether the picture steps when a resume could not stay on the
     kept device and the audio starts cold. The test double keeps the bytes a reset
     discards, so its reading is off by them and says nothing either way. To be read on
