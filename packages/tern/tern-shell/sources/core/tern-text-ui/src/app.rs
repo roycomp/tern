@@ -49,7 +49,9 @@ use tern_api::playback::status::{
     Chapter, Decoding, Media, Monotonic, Output, POSITION_GRAIN, Progress,
 };
 use tern_api::playback::tracks::{AudioState, SubtitleState};
-use tern_api::playback::{ChapterStep, End, PlaybackEvent, PlaybackRequest, SessionId};
+use tern_api::playback::{
+    ChapterStep, End, Failure, FailureKind, PlaybackEvent, PlaybackRequest, SessionId,
+};
 use tern_api::settings::{SettingsEvent, SettingsId, Snapshot};
 use tern_api::tv::TvEvent;
 use tern_api::{CoreEvent, Request};
@@ -102,6 +104,9 @@ const MODE_GONE: &str = "the TV no longer takes its mode";
 /// stops the file at once, another source once it has settled).
 const TV_STANDBY: &str = "the TV went to standby";
 const SOURCE_LOST: &str = "the TV switched to another input";
+/// The words for a file ended because the player got stuck (a thread of it left behind):
+/// the core restarts the program a few seconds after this end.
+pub const PLAYER_STUCK: &str = "The player got stuck: Tern is restarting";
 
 /// What a session's events said of its file (ADR-0011's step 9): what it is, how it is
 /// decoded, the display set for it, the audio and the subtitles, each the last told.
@@ -467,27 +472,41 @@ impl App {
     }
 
     /// The session ended: back to the list at the same entry (if the playback screen still
-    /// shows), saying why when the person didn't ask for it.
+    /// shows), saying why when the person didn't ask for it. The program's restart (the
+    /// player got stuck) is said wherever the person is: the list shows it.
     fn ended(&mut self, end: End, now: Duration) {
         self.session = None;
         let name = self.playing_name();
+        let restart = matches!(
+            end,
+            End::Failed(Failure {
+                kind: FailureKind::LeftBehind,
+                ..
+            })
+        );
         let message = match end {
             End::Finished | End::Stopped | End::Replaced => None,
             End::ModeGone => Some(format!("Stopped {name}: {MODE_GONE}")),
             End::TvStandby => Some(format!("Stopped {name}: {TV_STANDBY}")),
             End::SourceLost => Some(format!("Stopped {name}: {SOURCE_LOST}")),
+            End::Failed(Failure {
+                kind: FailureKind::LeftBehind,
+                ..
+            }) => Some(PLAYER_STUCK.to_string()),
             End::Failed(failure) => Some(format!(
                 "Could not play {name}: {}",
                 media::playback_failure(failure)
             )),
         };
-        if self.screen != Screen::Playback {
+        if self.screen != Screen::Playback && !restart {
             return;
         }
         if let Some(m) = message {
             self.message = Some((m, now + MESSAGE_TIMEOUT));
         }
-        self.back_to_the_list();
+        if self.screen == Screen::Playback {
+            self.back_to_the_list();
+        }
     }
 
     fn handle_key(&mut self, key: Key, state: KeyState, now: Duration) -> Vec<Request> {
@@ -1824,6 +1843,13 @@ mod tests {
                 End::Failed(failure),
                 Some("Could not play clip.mkv: the file can't be read"),
             ),
+            (
+                End::Failed(Failure {
+                    kind: FailureKind::LeftBehind,
+                    errno: None,
+                }),
+                Some("The player got stuck: Tern is restarting"),
+            ),
         ];
         for (end, said) in cases {
             let mut rig = Rig::new();
@@ -1844,6 +1870,41 @@ mod tests {
             assert_eq!(rig.focus(), 0, "at the same entry");
             // nothing is asked for it after its end
             assert!(rig.key(Key::Stop).is_empty(), "{end:?}");
+        }
+    }
+
+    /// The core ends a file because the player got stuck, and restarts the program a few
+    /// seconds later: said on the list even when the person had left the playback screen
+    /// already (their stop came after the core's), where another end says nothing.
+    #[test]
+    fn the_player_stuck_is_said_on_the_list_whatever_the_screen() {
+        let stuck = End::Failed(Failure {
+            kind: FailureKind::LeftBehind,
+            errno: None,
+        });
+        let unreadable = End::Failed(Failure {
+            kind: FailureKind::Unreadable,
+            errno: None,
+        });
+        for (end, said) in [(stuck, Some(PLAYER_STUCK)), (unreadable, None)] {
+            let mut rig = Rig::new();
+            into_a_film(&mut rig);
+            rig.wait(OPEN_TIME);
+            // the person's stop, which the core's own stop came before (so its end is the
+            // core's): not given to the fake core, which would end the session at once
+            let asked = rig
+                .app
+                .handle_event(key_event(Key::Stop, KeyState::Pressed), rig.now);
+            assert_eq!(asked, vec![stop()]);
+            assert_eq!(rig.app.screen(), Screen::Files);
+            let ended = PlaybackEvent::Ended { session: S1, end };
+            rig.deliver(vec![ended.into()]);
+            assert_eq!(rig.app.screen(), Screen::Files);
+            assert_eq!(
+                rig.app.message.as_ref().map(|(m, _)| m.as_str()),
+                said,
+                "{end:?}"
+            );
         }
     }
 

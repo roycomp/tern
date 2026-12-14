@@ -309,7 +309,8 @@ impl Sessions {
             // the core's own: the screen redraws for a mode change; a stop's end was told
             // when it was asked
             PlayerEvent::Opening | PlayerEvent::ModeChanged | PlayerEvent::Stopped => Vec::new(),
-            // a thread of the last file left behind: the core's reaction is to come
+            // a thread of the last file left behind: the file's end follows from the player,
+            // and the core's reaction (a restart) is the loop's (`Shell::left_behind`)
             PlayerEvent::LeftBehind => Vec::new(),
             // the status changed, a track request was answered: the core tells what they
             // changed from the status (`Shell::facts`)

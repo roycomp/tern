@@ -854,7 +854,25 @@ with a compile error that says so. The contract:
 | A hang | an event unread for `HANG_AFTER` (10 s), its queue full, or no return within 2 s of `Stop` | exit 4 (`UI_HUNG`); a thread that doesn't stop is left to end with the process |
 
 Both exits are failures: systemd starts the program again 2 s later (`Restart=on-failure`;
-5 starts in 300 s at most), with playback stopped (ADR-0011, point 4). A hang is found only
+5 starts in 300 s at most), with playback stopped (ADR-0011, point 4).
+
+The player getting stuck ends the program the same way, exit 5 (`PLAYER_LEFT_BEHIND`,
+`shell.rs`): a thread of a file left behind ("Threads" below) holds the decoder and its
+memory until the process ends, so later files may not play. On the player's
+`PlayerEvent::LeftBehind` the core tells the session's end as it is (`Failed(LeftBehind)` for
+a file that ended by its end or a failure; after the UI's `Stop` or `Open` that end was told
+already, `Stopped` or `Replaced`), stops a file opened since at once, typed
+(`Failed(LeftBehind)`, through the pending stop as any of its stops: a UI's stop already
+waiting for it stays its cause), and refuses an `Open` meanwhile (`NoPlayer`, quitting). Once
+no session is current it waits `RESTART_AFTER` (3 s) for the UI to show why (the text UI: "The
+player got stuck: Tern is restarting"), then ends as at a stop signal (the UI stopped, the
+player dropped, the settings that wait written) with 5, and systemd starts it 2 s later. The
+file whose thread was left behind gets `RESTART_AFTER` for its end to come from the player
+before the core stops it, and a stop the player never takes holds the restart up
+`RESTART_AT_THE_LATEST` (10 s) at most. Only the player's event leads there, once per start,
+so a start without one doesn't restart again; the unit's start limit (`StartLimitBurst=5` in
+`StartLimitIntervalSec=300`) counts these starts as it counts a crash's, so a decoder that
+stuck at five files within 5 minutes leaves the unit failed, the box up with SSH. A hang is found only
 as far as the queues show it: an event of an earlier pass still unread (the loop arms a
 deadline for it only while one waits, so an idle program doesn't wake for it), a full queue,
 or no return at the stop. A UI that hangs while nothing is sent to it shows at the next event;
@@ -1000,10 +1018,12 @@ number (`can't start the normal mode: the ui thread: … (os error 11)`); exit 1
 or SIGINT: the loop ends, the current session ends (`Stopped`, sent
 to the UI), the UI is stopped (`Stop`; its thread joined, or left after 2 s, then exit 4) and
 its plane taken back, the player is dropped (its teardown puts the display back in the UI
-mode in SDR), the screen thread and the forwarder are joined, the display is closed (SDR
+mode in SDR), the screen thread and the forwarder are joined (the forwarder left after 1 s
+while a thread the player left behind holds its channel), the display is closed (SDR
 again if anything differs), finished listings joined (one stuck on a dead share is left to
 the process's end), the input closed (grabs released); exit 0. The UI's end or hang ends the
-loop the same way, exit 3 or 4 ("The front end" above). A UI left running inside `present`
+loop the same way, exit 3 or 4, and so does the restart after a thread left behind, exit 5
+("The front end" above). A UI left running inside `present`
 keeps the display it was lent: the display's own close (its second SDR check, its "closed"
 line) then doesn't run, the player's teardown having put it in SDR already, and the process
 ends. A
@@ -1064,7 +1084,8 @@ file that ends by its end or a failure then ends `Failed` with `FailureKind::Lef
 (the text says what failed first); in `tern-api` that is
 `End::Failed(Failure { kind: FailureKind::LeftBehind, .. })` (the fake core's
 `FakeSessions::left_behind`). After a `Stop` or an `Open` the session's end was told already;
-the core hears it from the player only.
+the core hears it from the player only. The core's answer is a restart of the program, exit 5
+("The front end" above).
 
 Seeks (`seek`, `chapter`): the control thread folds the seeks and chapter steps queued behind
 one (a held key's repeats) into one seek, each counting from the target of the one before, so

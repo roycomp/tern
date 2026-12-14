@@ -40,7 +40,7 @@ use tern_input::cec::adapter::CecPort;
 use tern_input::cec::fake::{FakeAdapter, FakeKernel};
 use tern_input::cec::msg;
 use tern_media::Player;
-use tern_media::fake::FakeBackend;
+use tern_media::fake::{FakeBackend, FakeHang};
 
 use crate::front::{UI_ENDED, UI_HUNG};
 use crate::screen::ScreenReport;
@@ -365,6 +365,8 @@ struct Options {
     backend: Arc<Mutex<std::sync::Weak<FakeBackend>>>,
     /// Set once the player is made.
     made: Arc<AtomicBool>,
+    /// A decoder of the fake's that gets stuck (`FakeHang`).
+    hang: Option<Arc<FakeHang>>,
 }
 
 impl Default for Options {
@@ -387,6 +389,7 @@ impl Default for Options {
             },
             backend: Arc::new(Mutex::new(std::sync::Weak::new())),
             made: Arc::new(AtomicBool::new(false)),
+            hang: None,
         }
     }
 }
@@ -457,6 +460,7 @@ impl Rig {
         });
         let mut backend = FakeBackend::new(24 * 3600 * 10, FrameRate::new(24000, 1001));
         backend.dynamic = o.dynamic;
+        backend.hang = o.hang.clone();
         let decoders = backend.decoders.clone();
         let backend = Arc::new(backend);
         *o.backend.lock().expect("backend") = Arc::downgrade(&backend);
@@ -1014,14 +1018,16 @@ fn a_file_that_fails_says_so_on_the_list_every_time() {
 #[test]
 fn the_tv_going_to_standby_pauses_under_a_policy_that_pauses() {
     let mut r = Rig::new(pausing());
-    // on the list it changes nothing; the UI hears of it
+    // on the list it changes nothing; the UI hears of it (the UI mode's outcome, from the
+    // screen thread, may come after it)
     r.ready();
     r.event(Event::TvStandby);
     assert_eq!(r.state(), PlayerState::Idle);
-    assert_eq!(
-        r.core_events().last(),
-        Some(&CoreEvent::Tv(TvEvent::Standby))
-    );
+    let tv = r
+        .core_events()
+        .into_iter()
+        .rfind(|e| matches!(e, CoreEvent::Tv(_)));
+    assert_eq!(tv, Some(CoreEvent::Tv(TvEvent::Standby)));
     let s = r.play(0);
     r.wait(Duration::from_secs(6));
     r.event(Event::TvStandby);
@@ -3770,4 +3776,300 @@ fn a_part_that_cannot_start_stops_what_started_before_it() {
             "{thread}: the display's device is closed"
         );
     }
+}
+
+// --- a thread the player left behind: the program restarts ---
+
+/// The end the core gives a session when a thread of the player was left behind.
+fn left_behind(session: SessionId) -> PlaybackEvent {
+    PlaybackEvent::Ended {
+        session,
+        end: End::Failed(ApiFailure {
+            kind: ApiKind::LeftBehind,
+            errno: None,
+        }),
+    }
+}
+
+/// The player's failure for a file whose thread it left behind, as `tern-media` words it.
+fn failed_left_behind() -> PlayerEvent {
+    PlayerEvent::Failed(Failure::new(
+        FailureKind::LeftBehind,
+        None,
+        "no frame within 10 s of the seek; its decode thread didn't stop and was left behind",
+    ))
+}
+
+/// The file playing fails with a thread left behind: its end is told as it is, the UI reads
+/// it, and [`RESTART_AFTER`] later (not before) the loop ends with [`PLAYER_LEFT_BEHIND`],
+/// once: another thread left behind moves nothing. An open meanwhile is refused; a setting
+/// changed meanwhile is saved before the program goes, and the UI is stopped after the end.
+#[test]
+fn a_thread_left_behind_restarts_the_program_once_the_ui_heard_the_end() {
+    let mut r = Rig::new(Options::default());
+    let queue = r.queue();
+    let s = SessionId(1);
+    r.playing_on(&queue, s);
+    r.player_says(&[PlayerEvent::LeftBehind, failed_left_behind()]);
+    assert_eq!(r.news().last(), Some(&left_behind(s)));
+    assert_eq!(r.shell.sessions.current(), None);
+    assert_eq!(r.turn(), Some(RESTART_AFTER), "woken for the restart");
+    assert_eq!(r.shell.ending(), None, "not at once");
+    assert!(r.heard(&left_behind(s)), "the UI read the end");
+    // meanwhile: nothing begins, a setting is kept, another left-behind changes nothing
+    queue.room(2);
+    let open = PlaybackRequest::Open {
+        session: SessionId(2),
+        path: film("b.mkv"),
+    };
+    r.shell.ask(open.clone().into(), r.now);
+    assert_eq!(
+        r.news().last(),
+        Some(&PlaybackEvent::Refused {
+            request: open,
+            refusal: Refusal::NoPlayer
+        })
+    );
+    assert_eq!(queue.taken(), ["open"], "nothing given to the player");
+    let id = r.set(|id| ApiSettingsRequest::Set {
+        id,
+        key: SettingKey::new("audio.offset_ms"),
+        value: Value::Number(40),
+    });
+    r.until("told", |r| changed_by(r, id));
+    r.wait(RESTART_AFTER / 2);
+    r.player_says(&[PlayerEvent::LeftBehind]);
+    r.wait(RESTART_AFTER / 2 - Duration::from_millis(1));
+    assert_eq!(r.shell.ending(), None);
+    r.wait(Duration::from_millis(1));
+    assert_eq!(
+        r.shell.ending(),
+        Some(ExitCode::from(PLAYER_LEFT_BEHIND)),
+        "{RESTART_AFTER:?} after"
+    );
+    assert_eq!(r.turn(), None, "nothing more to wake for");
+    let ends = r.news().iter().filter(|e| **e == left_behind(s)).count();
+    assert_eq!(ends, 1, "the end told once");
+    // the program goes: the end read before the UI's stop, the setting saved
+    let saved = r.saved.clone();
+    let (code, took, ui) = run_until_the_ui_ends(r);
+    assert_eq!(code, ExitCode::from(PLAYER_LEFT_BEHIND));
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    let seen = ui.lock().seen.clone();
+    let end = seen
+        .iter()
+        .position(|n| *n == Next::Event(left_behind(s).into()))
+        .expect("the end read");
+    assert_eq!(seen.last(), Some(&Next::Stop));
+    assert!(end < seen.len() - 1);
+    assert!(
+        saved
+            .lock()
+            .expect("saved")
+            .last()
+            .is_some_and(|t| t.lines().any(|l| l == "audio.offset_ms=40")),
+        "the settings saved"
+    );
+}
+
+/// After a stop the UI asked, the player's left-behind comes with its `Stopped` only: the
+/// session's end was told at the stop, and is told no other way; the program restarts all
+/// the same, [`RESTART_AFTER`] after. A second stop for that session is refused as for any
+/// session that is over.
+#[test]
+fn a_thread_left_behind_after_a_stop_restarts_the_program_too() {
+    let mut r = Rig::new(Options::default());
+    let queue = r.queue();
+    let s = SessionId(1);
+    r.playing_on(&queue, s);
+    queue.room(1);
+    r.shell
+        .ask(PlaybackRequest::Stop { session: s }.into(), r.now);
+    let stopped = PlaybackEvent::Ended {
+        session: s,
+        end: End::Stopped,
+    };
+    assert_eq!(r.news().last(), Some(&stopped));
+    let told = r.news().len();
+    r.player_says(&[PlayerEvent::LeftBehind, PlayerEvent::Stopped]);
+    r.turn();
+    assert_eq!(r.news().len(), told, "nothing more told");
+    queue.room(1);
+    let stop = PlaybackRequest::Stop { session: s };
+    r.shell.ask(stop.clone().into(), r.now);
+    assert_eq!(
+        r.news().last(),
+        Some(&PlaybackEvent::Refused {
+            request: stop,
+            refusal: Refusal::NotCurrent
+        })
+    );
+    assert_eq!(queue.taken(), ["open", "stop"]);
+    r.wait(RESTART_AFTER);
+    assert_eq!(r.shell.ending(), Some(ExitCode::from(PLAYER_LEFT_BEHIND)));
+}
+
+/// A file opened after the one whose thread was left behind (the player hears of it before
+/// that open begins) is stopped by the core at once, typed: never a file playing as the
+/// program goes. The stop waits for room in the player's queue like any of the core's; a
+/// UI's stop meanwhile leaves the first cause; the restart comes [`RESTART_AFTER`] after
+/// that session's end.
+#[test]
+fn a_file_opened_after_a_thread_left_behind_is_stopped_first() {
+    let mut r = Rig::new(Options::default());
+    let queue = r.queue();
+    let (a, b) = (SessionId(1), SessionId(2));
+    r.playing_on(&queue, a);
+    queue.room(1);
+    r.shell.ask(
+        PlaybackRequest::Open {
+            session: b,
+            path: film("b.mkv"),
+        }
+        .into(),
+        r.now,
+    );
+    assert_eq!(
+        r.news().last(),
+        Some(&PlaybackEvent::Opening { session: b })
+    );
+    // a's teardown: its thread left behind, before b's open begins; no room for the stop
+    r.player_says(&[PlayerEvent::LeftBehind]);
+    r.turn();
+    assert_eq!(queue.taken(), ["open", "open"]);
+    assert!(matches!(
+        r.shell.pending,
+        Some(Pending::Stop(_, End::Failed(_)))
+    ));
+    assert_eq!(r.shell.sessions.current(), Some(b));
+    // the UI's own stop meanwhile: the core's waits already
+    r.shell
+        .ask(PlaybackRequest::Stop { session: b }.into(), r.now);
+    r.wait(RESTART_AFTER * 2);
+    assert_eq!(r.shell.ending(), None, "not while b is current");
+    queue.room(1);
+    r.wait(PENDING_RETRY);
+    assert_eq!(queue.taken(), ["open", "open", "stop"]);
+    assert_eq!(r.news().last(), Some(&left_behind(b)));
+    let ends = r
+        .news()
+        .iter()
+        .filter(|e| matches!(e, PlaybackEvent::Ended { session, .. } if *session == b))
+        .count();
+    assert_eq!(ends, 1, "b ended once");
+    // b's events from the player tell nothing more
+    let told = r.news().len();
+    r.player_says(&[PlayerEvent::Opening, PlayerEvent::Stopped]);
+    assert_eq!(r.news().len(), told);
+    r.wait(RESTART_AFTER - Duration::from_millis(1));
+    assert_eq!(r.shell.ending(), None);
+    r.wait(Duration::from_millis(1));
+    assert_eq!(r.shell.ending(), Some(ExitCode::from(PLAYER_LEFT_BEHIND)));
+}
+
+/// The UI's stop of the file opened after, on the pass that hears the left-behind: its stop
+/// is taken first, the session ends `Stopped`, once, and no second stop goes.
+#[test]
+fn a_stop_racing_the_left_behind_ends_the_session_once() {
+    let mut r = Rig::new(Options::default());
+    let queue = r.queue();
+    let (a, b) = (SessionId(1), SessionId(2));
+    r.playing_on(&queue, a);
+    queue.room(1);
+    r.shell.ask(
+        PlaybackRequest::Open {
+            session: b,
+            path: film("b.mkv"),
+        }
+        .into(),
+        r.now,
+    );
+    queue.room(2);
+    r.shell.note(Note::Player(PlayerEvent::LeftBehind));
+    r.ui.core().ask(PlaybackRequest::Stop { session: b }.into());
+    r.turn();
+    assert_eq!(queue.taken(), ["open", "open", "stop"], "one stop");
+    let ends: Vec<PlaybackEvent> = r
+        .news()
+        .into_iter()
+        .filter(|e| matches!(e, PlaybackEvent::Ended { session, .. } if *session == b))
+        .collect();
+    assert_eq!(
+        ends,
+        [PlaybackEvent::Ended {
+            session: b,
+            end: End::Stopped
+        }]
+    );
+    r.wait(RESTART_AFTER);
+    assert_eq!(r.shell.ending(), Some(ExitCode::from(PLAYER_LEFT_BEHIND)));
+}
+
+/// The file whose thread was left behind, its end not come from the player within
+/// [`RESTART_AFTER`]: the core ends it, typed. One whose stop the player never takes holds
+/// the restart up for [`RESTART_AT_THE_LATEST`] at most.
+#[test]
+fn a_file_whose_end_doesn_t_come_doesn_t_hold_the_restart_up() {
+    let mut r = Rig::new(Options::default());
+    let queue = r.queue();
+    let s = SessionId(1);
+    r.playing_on(&queue, s);
+    r.player_says(&[PlayerEvent::LeftBehind]);
+    r.turn();
+    assert_eq!(queue.taken(), ["open"], "its end comes from the player");
+    assert_eq!(r.shell.pending, None);
+    r.wait(RESTART_AFTER - Duration::from_millis(1));
+    assert_eq!(r.shell.pending, None);
+    r.wait(Duration::from_millis(1));
+    assert!(matches!(
+        r.shell.pending,
+        Some(Pending::Stop(_, End::Failed(_)))
+    ));
+    // the player takes nothing more: the restart all the same, at the latest
+    r.wait(RESTART_AT_THE_LATEST - RESTART_AFTER - Duration::from_millis(1));
+    assert_eq!(r.shell.ending(), None);
+    assert_eq!(r.shell.sessions.current(), Some(s));
+    r.wait(Duration::from_millis(1));
+    assert_eq!(r.shell.ending(), Some(ExitCode::from(PLAYER_LEFT_BEHIND)));
+    // its end comes with the program's, as at any quit
+    let (code, _, ui) = run_until_the_ui_ends(r);
+    assert_eq!(code, ExitCode::from(PLAYER_LEFT_BEHIND));
+    let stopped = PlaybackEvent::Ended {
+        session: s,
+        end: End::Stopped,
+    };
+    assert!(ui.lock().seen.contains(&Next::Event(stopped.into())));
+}
+
+/// With the real player: a decoder stuck at a seek, the UI's stop, the player's bounded wait,
+/// then its left-behind: the program restarts, and its end isn't held up by the stuck thread
+/// (which holds the player events' channel: [`FORWARDER_PATIENCE`]).
+#[test]
+fn a_decoder_stuck_at_a_seek_restarts_the_program() {
+    let hang = Arc::new(FakeHang::new(2));
+    let mut r = Rig::new(Options {
+        hang: Some(hang.clone()),
+        ..Options::default()
+    });
+    let s = r.play(0);
+    r.command(|session| PlaybackRequest::SeekBy {
+        session,
+        millis: 30_000,
+    });
+    r.until("the decoder stuck", |_| hang.entered.load(Ordering::SeqCst));
+    r.command(|session| PlaybackRequest::Stop { session });
+    r.until("the stop told", |r| {
+        r.heard(&PlaybackEvent::Ended {
+            session: s,
+            end: End::Stopped,
+        })
+    });
+    r.until("the left-behind heard", |r| r.shell.restart.is_some());
+    assert_eq!(r.shell.ending(), None);
+    r.wait(RESTART_AFTER);
+    assert_eq!(r.shell.ending(), Some(ExitCode::from(PLAYER_LEFT_BEHIND)));
+    let (code, took, _) = run_until_the_ui_ends(r);
+    assert_eq!(code, ExitCode::from(PLAYER_LEFT_BEHIND));
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    hang.release();
 }

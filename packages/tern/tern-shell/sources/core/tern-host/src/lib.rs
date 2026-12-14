@@ -94,7 +94,8 @@ fn load_settings() -> (Prefs, Settings) {
 /// loaded, the input and the TV's remote opened, the display opened (and retried) on the
 /// screen thread, `ui` started on its thread, the main loop run. Success after a stop signal;
 /// failure (1) when it can't start or its loop fails; 3 when the UI ended on its own (returned,
-/// or panicked in a build that unwinds), 4 when it hung (`front`).
+/// or panicked in a build that unwinds), 4 when it hung (`front`); 5 when the player left a
+/// thread of a file behind, for systemd to start the program afresh (`shell`).
 pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
     let signals = match stop.fd() {
         Ok(fd) => fd,

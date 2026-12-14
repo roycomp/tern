@@ -15,8 +15,8 @@
 //!   the player's events (a small forwarding thread, as the player reports on an mpsc
 //!   channel), a listing that is done, the UI (a request, or its thread's end);
 //! - the deadline: a listing's, a pending pause, release or stop's retry, the end of a source
-//!   loss's settling time, and the UI's hang check while an event of an earlier pass waits
-//!   unread.
+//!   loss's settling time, the program's restart after the player left a thread behind, and
+//!   the UI's hang check while an event of an earlier pass waits unread.
 //!
 //! Each pass ([`Shell::turn`]) takes what is there, sends it to the front end as the API's
 //! events (`tern_api::CoreEvent`, turned from the core's own types in `api`), and carries out
@@ -29,7 +29,8 @@
 //! (`session`): the loop refuses a request for any session but the current one, turns the
 //! player's events into the session's, and applies the core's policies (the TV's standby
 //! stops the file, and so does the TV staying on another source for [`SOURCE_SETTLE`]; a file
-//! whose mode the TV no longer takes stops). The UI's plane is the display's, lent (`plane`):
+//! whose mode the TV no longer takes stops; a thread the player left behind restarts the
+//! program: [`PLAYER_LEFT_BEHIND`]). The UI's plane is the display's, lent (`plane`):
 //! the loop says when it can be drawn on and when what it shows may be stale. The loop never
 //! waits on the display, a share, the SD card, the player or the UI, so the TV's CEC messages
 //! are answered at once whatever else happens.
@@ -198,6 +199,43 @@ const PENDING_RETRY: Duration = Duration::from_millis(50);
 /// response time of 1 s (`linux/cec.h`, `struct cec_msg`'s `reply`); 3 s holds two of them
 /// and the bus's own time, and a film switched away from plays on unseen for no longer.
 pub(crate) const SOURCE_SETTLE: Duration = Duration::from_secs(3);
+
+/// The exit code after the player left a thread of a file behind (`PlayerEvent::LeftBehind`:
+/// a decoder stuck inside FFmpeg). The thread holds the decoder's device and its memory until
+/// the process ends, so later files may not play: the program ends with a code of its own and
+/// systemd starts it again 2 s later (`Restart=on-failure`), as after the UI's end or hang
+/// ([`UI_ENDED`], [`UI_HUNG`]). Reached only from the player's event, so a start without one
+/// never restarts again.
+pub(crate) const PLAYER_LEFT_BEHIND: u8 = 5;
+
+/// How long the program goes on after the player left a thread behind, from the pass that
+/// finds no session current (the last file's end told): the UI shows why the file ended
+/// (the text UI's message), then the program ends with [`PLAYER_LEFT_BEHIND`]. An open asked
+/// meanwhile is refused (`NoPlayer`, the program quitting).
+pub(crate) const RESTART_AFTER: Duration = Duration::from_secs(3);
+
+/// How long the program waits at most for the session current after a thread was left
+/// behind to end: past it, the program ends all the same (its session then ends `Stopped`,
+/// as at any quit), so a player that never takes the stop can't keep it from restarting.
+pub(crate) const RESTART_AT_THE_LATEST: Duration = Duration::from_secs(10);
+
+/// How long the program's end waits for the player events' forwarder once the player is
+/// gone: it ends at once then, unless a thread the player left behind still holds the
+/// events' channel, and that thread never ends on its own (it is why the program restarts).
+const FORWARDER_PATIENCE: Duration = Duration::from_secs(1);
+
+/// The program's restart after the player left a thread behind ([`PLAYER_LEFT_BEHIND`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Restart {
+    /// The open whose file left it, when that file's session was still current: its end comes
+    /// next from the player. Any other session current is a file opened after it, which the
+    /// core stops at once.
+    behind: Option<u64>,
+    /// The loop's first pass after the player's event.
+    heard: Option<Duration>,
+    /// When the program ends: [`RESTART_AFTER`] after the first pass with no session current.
+    at: Option<Duration>,
+}
 
 /// A pause, release or stop the player's queue couldn't take yet, which must not be lost:
 /// tried again on the loop until the player takes it or its session ends. The core's own
@@ -451,6 +489,8 @@ pub(crate) struct Shell<S: EventSource> {
     /// The TV left the box for another source while this open was current, at this time: its
     /// policy acts at [`SOURCE_SETTLE`] after, unless the TV comes back to the box first.
     source_lost: Option<(u64, Duration)>,
+    /// The player left a thread behind: the program restarts.
+    restart: Option<Restart>,
     input: Option<S>,
     player: Option<PlayerSlot>,
     lister: Option<Lister>,
@@ -626,6 +666,7 @@ impl<S: EventSource> Shell<S> {
             sessions: Sessions::new(),
             tv: cfg.tv,
             pending: None,
+            restart: None,
             source_lost: None,
             input: Some(input),
             player: Some(PlayerSlot::none(
@@ -649,9 +690,11 @@ impl<S: EventSource> Shell<S> {
         })
     }
 
-    /// Runs the loop until a stop signal, or the UI's end or hang: then stops the UI and
-    /// playback (the display back in SDR), stops the threads, releases the input, and
-    /// returns success after a stop signal, [`UI_ENDED`] or [`UI_HUNG`] after the UI's.
+    /// Runs the loop until a stop signal, the UI's end or hang, or the restart after a thread
+    /// the player left behind: then stops the UI and playback (the display back in SDR),
+    /// stops the threads, writes the settings that wait, releases the input, and returns
+    /// success after a stop signal, [`UI_ENDED`] or [`UI_HUNG`] after the UI's,
+    /// [`PLAYER_LEFT_BEHIND`] for the restart.
     pub(crate) fn run(mut self, stop: &SignalFd) -> ExitCode {
         let code = loop {
             let timeout = self.turn(monotonic_now());
@@ -779,6 +822,7 @@ impl<S: EventSource> Shell<S> {
             }
         }
         self.retry_pending();
+        self.restart(now);
         let status = self.player.as_ref().map(|p| p.status()).unwrap_or_default();
         if status.state != self.seen_state {
             log!(
@@ -811,6 +855,19 @@ impl<S: EventSource> Shell<S> {
         }
         if let Some((_, at)) = self.source_lost {
             consider(at + SOURCE_SETTLE);
+        }
+        if let Some(r) = self.restart.filter(|_| self.ending.is_none()) {
+            // the end's time, or while a session is current, when the core stops it or gives
+            // up on it (a pending stop's retries wake the loop meanwhile)
+            if let Some(at) = r.at {
+                consider(at);
+            } else if let Some(heard) = r.heard {
+                for t in [heard + RESTART_AFTER, heard + RESTART_AT_THE_LATEST] {
+                    if t > now {
+                        consider(t);
+                    }
+                }
+            }
         }
         if let Some(left) = self.front.as_ref().and_then(|f| f.deadline()) {
             consider(now + left);
@@ -967,6 +1024,9 @@ impl<S: EventSource> Shell<S> {
                     self.mode_changes += 1;
                     // the overlay's curve may have changed with the output
                     self.plane_event(PlaneEvent::Redraw);
+                }
+                if ev == PlayerEvent::LeftBehind {
+                    self.left_behind();
                 }
                 // the session's events, after what the file is and how it plays (`Media`
                 // before `Started`), and a track request's answer
@@ -1161,6 +1221,69 @@ impl<S: EventSource> Shell<S> {
         self.on_tv(self.tv.source_lost, End::SourceLost);
     }
 
+    /// The player left a thread of the file it ended behind (it comes before that file's last
+    /// event, or before the next file's `Opening`): the program restarts ([`Shell::restart`]).
+    /// The file it is about is the current session's if the player's events are about it
+    /// still; once armed, the restart stays as it is.
+    fn left_behind(&mut self) {
+        if self.restart.is_some() {
+            log!("another thread left behind: the restart is under way");
+            return;
+        }
+        let behind = if self.sessions.theirs() {
+            self.sessions.current_open()
+        } else {
+            None
+        };
+        log!(
+            "a thread of the last file was left behind, holding the decoder: the program restarts \
+             once no file is current (exit {PLAYER_LEFT_BEHIND})"
+        );
+        self.restart = Some(Restart {
+            behind,
+            heard: None,
+            at: None,
+        });
+    }
+
+    /// The restart after a thread left behind, on each pass: a file opened after the one that
+    /// left it is stopped at once, typed (`Failed(LeftBehind)`), and that one too if its end
+    /// hasn't come within [`RESTART_AFTER`]; once no session is current, the program ends
+    /// [`RESTART_AFTER`] later (the UI has shown why), or at [`RESTART_AT_THE_LATEST`] whatever
+    /// is current.
+    fn restart(&mut self, now: Duration) {
+        let Some(mut r) = self.restart.filter(|_| self.ending.is_none()) else {
+            return;
+        };
+        let heard = *r.heard.get_or_insert(now);
+        if let Some(open) = self.sessions.current_open() {
+            r.at = None;
+            let stopping = matches!(self.pending, Some(Pending::Stop(o, _)) if o == open);
+            if !stopping && (r.behind != Some(open) || now >= heard + RESTART_AFTER) {
+                let failure = Failure::new(
+                    FailureKind::LeftBehind,
+                    None,
+                    "the player left a thread of the last file behind",
+                );
+                self.stop_for(End::Failed(api::failure(&failure)));
+            }
+        }
+        let late = now >= heard + RESTART_AT_THE_LATEST;
+        if self.sessions.current_open().is_some() && !late {
+            self.restart = Some(r);
+            return;
+        }
+        let at = *r.at.get_or_insert(now + RESTART_AFTER);
+        self.restart = Some(r);
+        if now >= at || late {
+            if self.sessions.current_open().is_some() {
+                log!("the last file's stop wasn't taken in time: restarting all the same");
+            }
+            log!("restarting: a thread the player left behind holds the decoder");
+            self.ending = Some(ExitCode::from(PLAYER_LEFT_BEHIND));
+        }
+    }
+
     /// The core stops the current file for `end` (a policy, a mode the TV no longer takes).
     fn stop_for(&mut self, end: End) {
         if let Some(open) = self.sessions.current_open() {
@@ -1296,6 +1419,18 @@ impl<S: EventSource> Shell<S> {
             let refusal = Refusal::NoPlayer;
             log!(
                 "command: {} refused: {refusal:?} (quitting)",
+                playback_text(&r)
+            );
+            return self.tell(PlaybackEvent::Refused {
+                request: r,
+                refusal,
+            });
+        }
+        // the program restarts (a thread left behind): no file begins
+        if self.restart.is_some() && matches!(r, PlaybackRequest::Open { .. }) {
+            let refusal = Refusal::NoPlayer;
+            log!(
+                "command: {} refused: {refusal:?} (restarting)",
                 playback_text(&r)
             );
             return self.tell(PlaybackEvent::Refused {
@@ -1590,8 +1725,10 @@ impl<S: EventSource> Shell<S> {
     /// joined, or left after [`FrontConfig::stop_within`]: what is returned) and its plane
     /// taken back, playback stopped and its threads joined (the player puts the display back
     /// in the UI mode in SDR), the screen thread stopped, the player events' forwarder
-    /// joined, the display closed (SDR once more if anything left it otherwise), listings
-    /// done or left, the input closed (the keyboards' grabs go with their descriptors).
+    /// joined (or left after [`FORWARDER_PATIENCE`], held by a thread the player left
+    /// behind), the display closed (SDR once more if anything left it otherwise), listings
+    /// done or left, the settings that wait written, the input closed (the keyboards' grabs
+    /// go with their descriptors).
     fn shutdown(&mut self) -> Option<Stopped> {
         if self.stopped {
             return None;
@@ -1626,10 +1763,20 @@ impl<S: EventSource> Shell<S> {
                 }
             }
         }
-        if let Some(t) = self.forwarder.take()
-            && t.join().is_err()
-        {
-            log!("the player events' thread panicked");
+        if let Some(t) = self.forwarder.take() {
+            // it ends once every player is gone, unless a thread a player left behind still
+            // holds the events' channel: then it is left to end with the process
+            let end = std::time::Instant::now() + FORWARDER_PATIENCE;
+            while !t.is_finished() && std::time::Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if !t.is_finished() {
+                log!(
+                    "the player events' thread is left: a thread the player left behind holds its channel"
+                );
+            } else if t.join().is_err() {
+                log!("the player events' thread panicked");
+            }
         }
         if let Some(d) = self.display.take() {
             let others = Arc::strong_count(&d) - 1;
