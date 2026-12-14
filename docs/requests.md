@@ -201,3 +201,11 @@ only) and reported:
   the fancy stuff that kodi could not do."
 - The GPU UI should not fail; the text UI is the fallback, with a home menu entry to
   restart the GPU UI. Asked whether a full reboot would be better there.
+
+## 2026-12-14 — What is next: the GUI, or more to prepare?
+
+- While testing image `d4e9a57`: "whats next. do we start work on the gui? or is there
+  more stuff to prepare before that?" Answered: the GPU test program of ADR-0012 first
+  (its numbers shape the design), started now; the library beside it.
+- The user, after a brief test of image `d4e9a57` (2026-12-14): "i had no issues in the
+  brief testing that i did just now".

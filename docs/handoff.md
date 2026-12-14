@@ -22,8 +22,8 @@ Update or replace this file at the end of every session.
 
 ## On the Pi
 
-- Installed: image `fc63503` (journal, "Image `fc63503` on the Pi"), with the playback
-  fixes, the keep-alive at Always and the TV's stops. Labels up to `2ec81e2` name commits of
+- Installed: image `d4e9a57` (journal, "Image `d4e9a57` on the Pi"), with the fixes of
+  the first test. Labels up to `2ec81e2` name commits of
   the working repository Tern grew in; the table in the journal's "A repository of its own"
   maps each to this repository's. Later labels are this repository's own commits. Updates go
   on with `tools/tern/pi.sh update`; never flash, never write on the box otherwise.
@@ -58,13 +58,12 @@ plain play. What their TV sends is in the saved journal of that test
 
 ## Next, in order
 
-1. An image with the test's fixes (FFmpeg rebuilds), `image-inspector`, the update on the
-   Pi if it is idle, `pi-inspector`. Then the user's test: hold a seek key in a 4K film;
-   skip about in a TrueHD film; pause and resume; "Idle signal for TrueHD" both ways (it
-   applies from the next file); the TV's standby and a change of input with a file
-   playing. Before any reboot or update (the box's journal is lost at one), the journal
-   is saved and read (`resume timing`, the CMA line, `cec: rx`; the strings are in
-   `docs/logs/2026-12-14-hang-dropouts-resume.md`, "Pi checklist").
+1. The user's test on image `d4e9a57` (installed, read idle; the TV was off): hold a seek
+   key in a 4K film; skip about in a TrueHD film; pause and resume; "Idle signal for
+   TrueHD" both ways (it applies from the next file); one resume in an E-AC-3 file; the
+   TV's standby and a change of input with a file playing. Before any reboot or update
+   (the box's journal is lost at one), the journal is saved and read with the command in
+   `docs/logs/2026-12-14-pi-d4e9a57.md` (local).
 2. Then ADR-0011's step 11: [ADR-0012](decisions/0012-gpu-prerequisites.md) is drafted (Mesa
    only in a GPU-UI image, lent buffers, fence-gated UI frames, the video tap, `TERN_UI`,
    the fallback to the text UI) with its three open points settled by the user (reactive

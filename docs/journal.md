@@ -1683,3 +1683,22 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   `docs/logs/2026-12-14-idle-setting-and-restart.md`, the evidence
   `docs/logs/2026-12-14-pi-fc63503-test-journal.log` and `…-test-threads.log`.
 
+## 2026-12-14 — Image `d4e9a57` on the Pi: the first test's fixes
+
+- **Built** by `make image` from `d4e9a57`, clean tree; FFmpeg rebuilt with the fourth
+  patch.
+- **Checked offline (image-inspector, 15 of 15):** against image `fc63503`: `tern-shell`
+  (2,037,080 B), `libavcodec` (the same size, soname and exported symbols; the fix seen
+  in the built source, and the built library is the image's), the sample configuration
+  and the version files. The unit restarts the program on any failing exit, so exit
+  code 5 does. Also differing, harmless: the order of lines in `passwd` and `group`, a
+  directory's mode.
+- **Installed** on the Pi with `tools/tern/pi.sh update`, the box idle and its journal
+  saved once more first.
+- **Read on the Pi (pi-inspector, read-only):** build `d4e9a57`, the binary and
+  `libavcodec` the local build's, no restarts or warnings;
+  `audio.idle_truehd=Pause bursts (default)`; CMA 512 MiB, nearly all free at idle; no
+  CPU ticks idle. The TV was off.
+- **Logs:** `docs/logs/2026-12-14-image-d4e9a57.md`, `docs/logs/2026-12-14-pi-d4e9a57.md`
+  (the strings to look for after the user's test, as one command).
+
