@@ -39,7 +39,7 @@ use std::time::Duration;
 
 use crate::language;
 use crate::mode::{ModeKey, UiModeOutcome, parse_rate, parse_size};
-use crate::settings::{HdrPolicy, Settings};
+use crate::settings::{HdrPolicy, KeepAlive, Settings};
 use crate::store::Store;
 use crate::subtitle::SubtitleMode;
 
@@ -58,6 +58,9 @@ pub const AUDIO_AUTO: &str = "audio.auto";
 pub const AUDIO_PASSTHROUGH: &str = "audio.passthrough";
 pub const AUDIO_CHANNELS: &str = "audio.channels";
 pub const AUDIO_OFFSET: &str = "audio.offset_ms";
+/// How long a pause keeps the HDMI audio running (`Settings::audio_keep_alive`): one of
+/// [`KEEP_ALIVE`].
+pub const AUDIO_KEEP_ALIVE: &str = "audio.keep_alive";
 pub const PLAYER_LANGUAGE: &str = "player.audio_language";
 pub const PLAYER_SUBTITLES: &str = "player.subtitles";
 pub const PLAYER_SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
@@ -73,6 +76,20 @@ pub const LANGUAGES: [&str; 37] = [
 
 /// The CEC device types, as the store writes them.
 pub const CEC_TYPES: [&str; 2] = ["playback", "recording"];
+
+/// The keep-alive's choices, as the store writes them: off, the most minutes one pause keeps
+/// the audio running, always. The store may hold other minutes (1 to 600, written by hand):
+/// they apply, and show as they are.
+pub const KEEP_ALIVE: [&str; 7] = ["off", "1", "5", "15", "30", "60", "always"];
+
+/// A keep-alive as the store writes it.
+fn keep_alive_text(k: KeepAlive) -> String {
+    match k {
+        KeepAlive::Off => "off".into(),
+        KeepAlive::Minutes(m) => m.to_string(),
+        KeepAlive::Always => "always".into(),
+    }
+}
 
 /// An Auto group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,7 +279,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 22] = [
+const DEFS: [Def; 23] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -351,6 +368,14 @@ const DEFS: [Def; 22] = [
         None,
         Shape::Number(-1000, 1000, 25),
         Some("TERN_AUDIO_OFFSET_MS"),
+        NEXT,
+    ),
+    // not an Auto group's: what the sink says doesn't bear on it
+    def(
+        AUDIO_KEEP_ALIVE,
+        None,
+        Shape::Choice,
+        Some("TERN_AUDIO_KEEPALIVE"),
         NEXT,
     ),
     def(
@@ -515,6 +540,7 @@ impl Prefs {
             }
             (_, PLAYER_SUBTITLES) => SubtitleMode::parse(value).is_some(),
             (_, CEC_DEVICE_TYPE) => CEC_TYPES.contains(&value.trim()),
+            (_, AUDIO_KEEP_ALIVE) => KeepAlive::parse(value).is_some(),
             _ => false,
         }
     }
@@ -758,6 +784,17 @@ impl Prefs {
             })
     }
 
+    /// How long a pause keeps the audio running: the variable's when it fixes it, else the
+    /// files' when usable, else the default.
+    fn keep_alive(&self) -> KeepAlive {
+        if self.fixed_by(AUDIO_KEEP_ALIVE).is_none()
+            && let Some(k) = self.layered(AUDIO_KEEP_ALIVE).and_then(KeepAlive::parse)
+        {
+            return k;
+        }
+        self.base.audio_keep_alive
+    }
+
     fn subtitle_mode(&self) -> SubtitleMode {
         if let Some(m) = self
             .fixed_value("TERN_SUBTITLES")
@@ -812,6 +849,9 @@ impl Prefs {
         }
         if self.fixed_by(VIDEO_SETTLE).is_none() {
             s.settle = Duration::from_millis(self.number_value(VIDEO_SETTLE).max(0) as u64);
+        }
+        if self.fixed_by(AUDIO_KEEP_ALIVE).is_none() {
+            s.audio_keep_alive = self.keep_alive();
         }
         s.ui_mode = self.ui_mode();
         s
@@ -1002,6 +1042,10 @@ impl Prefs {
             CEC_DEVICE_TYPE => (
                 CEC_TYPES.iter().map(|k| k.to_string()).collect(),
                 self.cec_device_type(),
+            ),
+            AUDIO_KEEP_ALIVE => (
+                KEEP_ALIVE.iter().map(|k| k.to_string()).collect(),
+                keep_alive_text(self.keep_alive()),
             ),
             _ => (Vec::new(), String::new()),
         }

@@ -46,7 +46,7 @@ const fn entry(
 }
 
 /// The core's settings by key, in its order.
-pub const PAGE: [Entry; 20] = [
+pub const PAGE: [Entry; 21] = [
     entry("video.resolution", "System", "Display", "Resolution"),
     entry("video.refresh_rate", "System", "Display", "Refresh rate"),
     entry("video.modes", "System", "Display", "Allowed modes"),
@@ -85,6 +85,12 @@ pub const PAGE: [Entry; 20] = [
         "System",
         "Audio",
         "Audio offset (positive: the picture later)",
+    ),
+    entry(
+        "audio.keep_alive",
+        "System",
+        "Audio",
+        "Keep audio device alive",
     ),
     entry("cec.device_type", "System", "Input", "CEC device type"),
     entry(
@@ -239,6 +245,7 @@ fn languages(value: &str) -> String {
 }
 
 const SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
+const KEEP_ALIVE: &str = "audio.keep_alive";
 
 /// One of a choice's options (or a text's suggestions) as the options list shows it.
 pub fn option_label(key: &str, option: &str) -> String {
@@ -252,6 +259,10 @@ pub fn option_label(key: &str, option: &str) -> String {
         ("player.subtitles", "on") => "On".into(),
         ("cec.device_type", "playback") => "Playback device".into(),
         ("cec.device_type", "recording") => "Recording device".into(),
+        (KEEP_ALIVE, "off") => "Off".into(),
+        (KEEP_ALIVE, "always") => "Always".into(),
+        (KEEP_ALIVE, "1") => "1 minute".into(),
+        (KEEP_ALIVE, o) if o.parse::<u32>().is_ok() => format!("{o} minutes"),
         (_, o) => o.to_string(),
     }
 }
@@ -355,6 +366,12 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         Lock::Open if ["audio.ac3", "audio.eac3", "audio.truehd", "audio.dts"].contains(&key) => {
             format!("{}; off: decoded and sent as PCM", applies_note(s.applies))
         }
+        // what it is for: the sound system holds its signal, so the sound comes back with the
+        // picture; how long in one pause is the value
+        Lock::Open if key == KEEP_ALIVE => format!(
+            "{}; keeps the sound system locked through pauses and seeks",
+            applies_note(s.applies)
+        ),
         Lock::Open
             if key == "video.match_resolution"
                 && snap

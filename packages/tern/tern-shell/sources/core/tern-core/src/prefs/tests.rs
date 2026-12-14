@@ -671,6 +671,7 @@ fn the_schema_names_every_setting_with_its_kind_and_group() {
             "audio.dtshd",
             AUDIO_CHANNELS,
             AUDIO_OFFSET,
+            AUDIO_KEEP_ALIVE,
             CEC_DEVICE_TYPE,
             PLAYER_LANGUAGE,
             PLAYER_SUBTITLES,
@@ -739,6 +740,108 @@ fn the_schema_names_every_setting_with_its_kind_and_group() {
     for var in variables() {
         assert!(var.starts_with("TERN_"), "{var}");
     }
+}
+
+/// Keep audio device alive: a choice outside the Auto groups, 15 minutes by default, kept in
+/// the store, given to the player with the next file's settings, fixed by
+/// `TERN_AUDIO_KEEPALIVE` when that is set to a value it takes.
+#[test]
+fn keep_alive_is_a_choice_of_its_own_kept_in_the_store() {
+    let mut p = prefs();
+    p.sink_detected(hdr_dolby());
+    let s = setting(&p, AUDIO_KEEP_ALIVE);
+    assert_eq!(
+        s.kind,
+        Kind::Choice {
+            options: KEEP_ALIVE.iter().map(|k| k.to_string()).collect()
+        }
+    );
+    assert_eq!(
+        (s.value, s.group, s.auto, s.lock, s.applies),
+        (
+            choice("15"),
+            None,
+            None,
+            Lock::Open,
+            Some(Applies::NextPlayback)
+        )
+    );
+    assert_eq!(p.settings().audio_keep_alive, KeepAlive::Minutes(15));
+    // open whether the Audio group's Auto is on or off, and untouched by its switch
+    assert_eq!(p.set(AUDIO_KEEP_ALIVE, &choice("60")), Ok(true));
+    assert_eq!(p.set(AUDIO_KEEP_ALIVE, &choice("60")), Ok(false));
+    assert!(p.set_auto(Group::Audio, false));
+    assert_eq!(lock(&p, AUDIO_KEEP_ALIVE), Lock::Open);
+    assert!(p.set_auto(Group::Audio, true));
+    assert_eq!(value(&p, AUDIO_KEEP_ALIVE), choice("60"));
+    assert_eq!(p.settings().audio_keep_alive, KeepAlive::Minutes(60));
+    // saved and loaded again
+    let text = p.store_text();
+    assert!(text.lines().any(|l| l == "audio.keep_alive=60"), "{text}");
+    let (q, w) = prefs_with(&[], "", &text);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(value(&q, AUDIO_KEEP_ALIVE), choice("60"));
+    assert_eq!(q.settings().audio_keep_alive, KeepAlive::Minutes(60));
+    for (v, k) in [("off", KeepAlive::Off), ("always", KeepAlive::Always)] {
+        assert_eq!(p.set(AUDIO_KEEP_ALIVE, &choice(v)), Ok(true));
+        assert_eq!(p.settings().audio_keep_alive, k);
+    }
+    // refused: other minutes, another kind; nothing changes
+    let before = p.store_text();
+    assert_eq!(
+        p.set(AUDIO_KEEP_ALIVE, &choice("45")),
+        Err(Refusal::NotAnOption)
+    );
+    assert_eq!(
+        p.set(AUDIO_KEEP_ALIVE, &Value::Number(15)),
+        Err(Refusal::WrongKind)
+    );
+    assert_eq!(p.store_text(), before);
+    // reset: the image's value, else the default
+    assert_eq!(p.reset(AUDIO_KEEP_ALIVE), Ok(true));
+    assert_eq!(value(&p, AUDIO_KEEP_ALIVE), choice("15"));
+    let (p, _) = prefs_with(&[], "audio.keep_alive=5\n", "");
+    assert_eq!(value(&p, AUDIO_KEEP_ALIVE), choice("5"));
+    // minutes written by hand apply and show as they are; a value it doesn't take is ignored
+    let (p, w) = prefs_with(&[], "", "audio.keep_alive=45\n");
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(value(&p, AUDIO_KEEP_ALIVE), choice("45"));
+    assert_eq!(p.settings().audio_keep_alive, KeepAlive::Minutes(45));
+    let (p, w) = prefs_with(&[], "", "audio.keep_alive=never\n");
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(value(&p, AUDIO_KEEP_ALIVE), choice("15"));
+    // the variable wins over the store, and fixes the setting
+    let (mut p, _) = prefs_with(
+        &[("TERN_AUDIO_KEEPALIVE", "off")],
+        "",
+        "audio.keep_alive=60\n",
+    );
+    assert_eq!(
+        lock(&p, AUDIO_KEEP_ALIVE),
+        Lock::Fixed {
+            variable: "TERN_AUDIO_KEEPALIVE",
+            value: "off".into()
+        }
+    );
+    assert_eq!(value(&p, AUDIO_KEEP_ALIVE), choice("off"));
+    assert_eq!(p.settings().audio_keep_alive, KeepAlive::Off);
+    assert_eq!(
+        p.set(AUDIO_KEEP_ALIVE, &choice("5")),
+        Err(Refusal::Fixed("TERN_AUDIO_KEEPALIVE"))
+    );
+    assert!(
+        p.describe()
+            .contains("audio.keep_alive=Off (TERN_AUDIO_KEEPALIVE)")
+    );
+    // a value the variable can't take fixes nothing: the store's applies
+    let (p, _) = prefs_with(
+        &[("TERN_AUDIO_KEEPALIVE", "9999")],
+        "",
+        "audio.keep_alive=always\n",
+    );
+    assert_eq!(lock(&p, AUDIO_KEEP_ALIVE), Lock::Open);
+    assert_eq!(p.settings().audio_keep_alive, KeepAlive::Always);
+    assert!(p.describe().contains("audio.keep_alive=Always (store)"));
 }
 
 /// Each refusal names its reason, and a refused change changes nothing.
@@ -880,13 +983,13 @@ fn a_store_written_by_today_s_code_keeps_every_value() {
 
 // --- what today's code (before ADR-0011's step 6) wrote and logged ---
 
-const DEFAULTS_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=The TV's preferred (auto), video.refresh_rate=The TV's preferred (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default)"#;
-const TV_LINE: &str = r#"detected from Test TV; video.auto=On (default), video.resolution=3840×2160 (auto), video.refresh_rate=60 Hz (auto), video.modes=All 5 (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=8 (detected), audio.offset_ms=0 ms (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default)"#;
-const ENV_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=3840×2160 (default), video.refresh_rate=60 Hz (default), video.modes=All 5 (default), video.hdr10=Off (TERN_HDR), video.hlg=Off (TERN_HDR), video.adjust_refresh_rate=Off (store), video.match_resolution=On (default), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (TERN_PASSTHROUGH), audio.ac3=On (TERN_PASSTHROUGH), audio.eac3=Off (TERN_PASSTHROUGH), audio.truehd=Off (TERN_PASSTHROUGH), audio.dts=On (TERN_PASSTHROUGH), audio.dtshd=Off (TERN_PASSTHROUGH), audio.channels=8 (detected), audio.offset_ms=0 ms (default), cec.device_type=Recording device (TERN_CEC_DEVICE_TYPE), player.audio_language=Spanish, English (TERN_AUDIO_LANG), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default)"#;
-const FORCE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=The TV's preferred (auto), video.refresh_rate=The TV's preferred (auto), video.modes=Not detected yet (auto), video.hdr10=On (forced) (TERN_HDR), video.hlg=On (forced) (TERN_HDR), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default)"#;
-const IMAGE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=The TV's preferred (auto), video.refresh_rate=The TV's preferred (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), cec.device_type=Playback device (default), player.audio_language=French, German (image), player.subtitles=Forced only (default), player.subtitle_language=French, German (image)"#;
-const EDITED_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store)"#;
-const RELOADED_LINE: &str = r#"last detected from Test TV (cached); video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store)"#;
+const DEFAULTS_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=The TV's preferred (auto), video.refresh_rate=The TV's preferred (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=15 min (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default)"#;
+const TV_LINE: &str = r#"detected from Test TV; video.auto=On (default), video.resolution=3840×2160 (auto), video.refresh_rate=60 Hz (auto), video.modes=All 5 (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=15 min (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default)"#;
+const ENV_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=3840×2160 (default), video.refresh_rate=60 Hz (default), video.modes=All 5 (default), video.hdr10=Off (TERN_HDR), video.hlg=Off (TERN_HDR), video.adjust_refresh_rate=Off (store), video.match_resolution=On (default), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (TERN_PASSTHROUGH), audio.ac3=On (TERN_PASSTHROUGH), audio.eac3=Off (TERN_PASSTHROUGH), audio.truehd=Off (TERN_PASSTHROUGH), audio.dts=On (TERN_PASSTHROUGH), audio.dtshd=Off (TERN_PASSTHROUGH), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=15 min (default), cec.device_type=Recording device (TERN_CEC_DEVICE_TYPE), player.audio_language=Spanish, English (TERN_AUDIO_LANG), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default)"#;
+const FORCE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=The TV's preferred (auto), video.refresh_rate=The TV's preferred (auto), video.modes=Not detected yet (auto), video.hdr10=On (forced) (TERN_HDR), video.hlg=On (forced) (TERN_HDR), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=15 min (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default)"#;
+const IMAGE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=The TV's preferred (auto), video.refresh_rate=The TV's preferred (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=15 min (default), cec.device_type=Playback device (default), player.audio_language=French, German (image), player.subtitles=Forced only (default), player.subtitle_language=French, German (image)"#;
+const EDITED_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=15 min (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store)"#;
+const RELOADED_LINE: &str = r#"last detected from Test TV (cached); video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=15 min (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store)"#;
 /// The store as today's code (before ADR-0011's step 6) wrote it after the edits in
 /// `a_store_written_by_today_s_code_keeps_every_value`.
 const STORE_OF_TODAY: &str = r#"# Tern's settings, written by tern-shell's settings screen: key=value, one a line.

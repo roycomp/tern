@@ -63,7 +63,7 @@ type Row = (&'static str, Option<AutoGroup>, Shape, Option<Applies>);
 
 /// The core's settings in its order: key, Auto group, shape (a number's range, step and
 /// default; a choice's options and default), when a change applies.
-const BOX: [Row; 20] = {
+const BOX: [Row; 21] = {
     use AutoGroup::{Audio, Video};
     const NEXT: Option<Applies> = Some(Applies::NextFile);
     [
@@ -106,6 +106,12 @@ const BOX: [Row; 20] = {
             "audio.offset_ms",
             None,
             Shape::Number(-1000, 1000, 25, 0),
+            NEXT,
+        ),
+        (
+            "audio.keep_alive",
+            None,
+            Shape::Choice(&["off", "1", "5", "15", "30", "60", "always"], "15"),
             NEXT,
         ),
         (
@@ -650,7 +656,7 @@ mod tests {
     #[test]
     fn with_nothing_detected_the_core_s_defaults() {
         let s = FakeSettings::new().snapshot();
-        assert_eq!(s.settings.len(), 20);
+        assert_eq!(s.settings.len(), 21);
         assert_eq!(s.detection, Detection::Nothing);
         assert!(s.groups.iter().all(|g| g.auto));
         assert_eq!(
@@ -667,6 +673,12 @@ mod tests {
             Some(&Value::Info(None))
         );
         assert_eq!(s.get("audio.offset_ms").and_then(|s| s.auto.as_ref()), None);
+        // keep-alive: 15 minutes, in no Auto group, open while Audio's Auto is on
+        let keep = s.get("audio.keep_alive").expect("keep-alive");
+        assert_eq!(
+            (&keep.value, keep.group, &keep.lock),
+            (&Value::Choice("15".into()), None, &Lock::Open)
+        );
         assert_eq!(s.ui_mode, None);
     }
 

@@ -376,6 +376,137 @@ fn the_ui_mode_is_given_when_the_choice_changes() {
     assert_eq!(out.ui_mode, Some(None));
 }
 
+/// Keep audio device alive, through the core's whole cycle: in the snapshot (a choice of its
+/// own, open with the Audio group's Auto on), set by a request and saved, loaded again from
+/// what was saved, given to the player with the next file's settings and not before; a value
+/// it doesn't take, or of another kind, refused with nothing saved.
+#[test]
+fn keep_alive_goes_from_the_page_to_the_store_and_the_next_file() {
+    use tern_core::settings::KeepAlive;
+    let mut k = keeper();
+    k.sink_detected(detected());
+    let s = k.snapshot();
+    let keep = s.get("audio.keep_alive").expect("the setting");
+    assert_eq!(
+        keep.kind,
+        tern_api::settings::Kind::Choice {
+            options: ["off", "1", "5", "15", "30", "60", "always"]
+                .map(String::from)
+                .to_vec()
+        }
+    );
+    assert_eq!(
+        (
+            &keep.value,
+            keep.group,
+            &keep.auto,
+            &keep.lock,
+            keep.applies
+        ),
+        (
+            &Value::Choice("15".into()),
+            None,
+            &None,
+            &tern_api::settings::Lock::Open,
+            Some(tern_api::settings::Applies::NextFile)
+        )
+    );
+    assert!(s.auto(AutoGroup::Audio), "open while Auto is on");
+    assert_eq!(k.for_open(), None, "the player has 15 minutes already");
+    // set: saved once, told, given with the next open only
+    let out = k.request(&set(1, "audio.keep_alive", Value::Choice("off".into())));
+    let text = out.save.expect("saved");
+    assert!(text.lines().any(|l| l == "audio.keep_alive=off"), "{text}");
+    let Some(SettingsEvent::Changed { by, changes, .. }) = out.event else {
+        panic!("a change")
+    };
+    assert_eq!(
+        (by, changes),
+        (
+            Some(SettingsId(1)),
+            vec![Change::Value("audio.keep_alive".into())]
+        )
+    );
+    assert_eq!(
+        k.for_open().map(|s| s.audio_keep_alive),
+        Some(KeepAlive::Off)
+    );
+    assert_eq!(k.for_open(), None, "given once");
+    // refused: no save, nothing changed
+    let before = k.snapshot();
+    for (r, refusal) in [
+        (
+            set(2, "audio.keep_alive", Value::Choice("45".into())),
+            Refusal::NotAnOption,
+        ),
+        (
+            set(3, "audio.keep_alive", Value::Choice(String::new())),
+            Refusal::NotAnOption,
+        ),
+        (
+            set(4, "audio.keep_alive", Value::Number(15)),
+            Refusal::WrongKind,
+        ),
+        (
+            set(5, "audio.keep_alive", Value::Switch(true)),
+            Refusal::WrongKind,
+        ),
+    ] {
+        let id = r.id();
+        assert_eq!(
+            k.request(&r),
+            Outcome {
+                event: Some(SettingsEvent::Refused { id, refusal }),
+                ..Outcome::default()
+            }
+        );
+    }
+    assert_eq!(k.snapshot(), before);
+    // the program started again on the saved store: the value holds, and the player is made
+    // with it
+    let (prefs, warnings) = Prefs::new(
+        Settings::default(),
+        &|_: &str| None,
+        Store::new(),
+        Store::parse(text.as_bytes()).0,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let k = Keeper::new(prefs);
+    assert_eq!(
+        k.snapshot().get("audio.keep_alive").map(|s| &s.value),
+        Some(&Value::Choice("off".into()))
+    );
+    assert_eq!(k.prefs().settings().audio_keep_alive, KeepAlive::Off);
+    // the variable wins over the store, and the page can't change it
+    let lookup = |n: &str| (n == "TERN_AUDIO_KEEPALIVE").then(|| "always".to_string());
+    let (base, _) = Settings::from_lookup(lookup);
+    let (prefs, _) = Prefs::new(base, &lookup, Store::new(), Store::parse(text.as_bytes()).0);
+    let mut k = Keeper::new(prefs);
+    assert_eq!(
+        k.snapshot()
+            .get("audio.keep_alive")
+            .map(|s| (&s.value, &s.lock)),
+        Some((
+            &Value::Choice("always".into()),
+            &tern_api::settings::Lock::Fixed {
+                variable: "TERN_AUDIO_KEEPALIVE".into(),
+                value: "always".into()
+            }
+        ))
+    );
+    assert_eq!(k.prefs().settings().audio_keep_alive, KeepAlive::Always);
+    assert_eq!(
+        k.request(&set(6, "audio.keep_alive", Value::Choice("5".into())))
+            .event,
+        Some(SettingsEvent::Refused {
+            id: SettingsId(6),
+            refusal: Refusal::Fixed {
+                variable: "TERN_AUDIO_KEEPALIVE".into()
+            }
+        })
+    );
+}
+
 /// The API's fake settings, which a UI's tests run against, give what the core gives: the
 /// same snapshots and the same answers, from nothing detected through a TV, every kind of
 /// change, refusals, the TV going and the display's answer.
@@ -421,6 +552,14 @@ fn the_fake_core_s_settings_are_the_core_s() {
         reset(26, "video.modes"),
         auto(27, AutoGroup::Audio, true),
         reset(28, "audio.dts"),
+        set(29, "audio.keep_alive", Value::Choice("60".into())),
+        set(30, "audio.keep_alive", Value::Choice("60".into())),
+        set(31, "audio.keep_alive", Value::Choice("45".into())),
+        set(32, "audio.keep_alive", Value::Number(15)),
+        auto(33, AutoGroup::Audio, false),
+        set(34, "audio.keep_alive", Value::Choice("always".into())),
+        auto(35, AutoGroup::Audio, true),
+        reset(36, "audio.keep_alive"),
     ];
     for r in &requests {
         assert_eq!(k.request(r).event, Some(fake.request(r)), "{r:?}");

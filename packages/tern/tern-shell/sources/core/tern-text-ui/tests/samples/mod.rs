@@ -132,7 +132,8 @@ fn settings_to(app: &mut App, fakes: &mut Fakes, label: &str, now: Duration) {
 }
 
 /// The settings: Player › Language (Tern's setting, then the inactive ones), and System ›
-/// Audio with Auto on (DTS greyed, as the TV says) and off (DTS switched on by hand).
+/// Audio with Auto on (DTS greyed, as the TV says; then Keep audio device alive, which Auto
+/// doesn't govern) and off (DTS switched on by hand).
 pub fn settings_scenes() -> Vec<Scene> {
     let now = Duration::from_secs(1000);
     let mut fakes = Fakes::new();
@@ -167,7 +168,16 @@ pub fn settings_scenes() -> Vec<Scene> {
         behind: Behind::Black,
         pq: false,
     });
-    for _ in 0..6 {
+    // Keep audio device alive: open (not greyed) under Auto, its line on when it applies
+    settings_to(&mut app, &mut fakes, "Keep audio device alive", now);
+    out.push(Scene {
+        name: "settings-audio-keepalive",
+        view: View::build(&app, now),
+        behind: Behind::Black,
+        pq: false,
+    });
+    // up to the Auto switch (the focus stops at the first row that takes it)
+    for _ in 0..12 {
         press(&mut app, &mut fakes, Key::Up, now);
     }
     press(&mut app, &mut fakes, Key::Select, now); // Auto off

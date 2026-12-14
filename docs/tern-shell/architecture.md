@@ -1046,7 +1046,8 @@ alternation on the rule before the fix.
 The Pi 5's HDMI audio has no hardware pause, and each prepare of the PCM resets it: the sink
 (receiver, TV) loses the bitstream and has to find it again (TrueHD longest: a MAT frame and
 a major sync), so after a resume the sound came 200 to 280 ms late. With keep-alive
-(`Settings::audio_keep_alive`, `TERN_AUDIO_KEEPALIVE`; default 15 minutes) the PCM runs on
+(`Settings::audio_keep_alive`: the setting Keep audio device alive, `audio.keep_alive`, from
+the next file, "Settings" below; `TERN_AUDIO_KEEPALIVE`; default 15 minutes) the PCM runs on
 through a pause and a seek, fed with idle fill in the stream's own format (the sink makes it,
 `AudioSink::idle`):
 - LPCM: zeros;
@@ -1167,7 +1168,10 @@ Turning Auto off copies the values shown into the store, where they are edited o
 turning it on removes them (the next off copies afresh). The last detection is cached in the
 store (`cache.*` keys); with no TV, the page shows it marked "last detected from <TV> · no TV
 now". Not in a group but used: Delay after change of refresh rate (`TERN_SETTLE_MS`), Audio
-offset (`TERN_AUDIO_OFFSET_MS`), Preferred audio language (`TERN_AUDIO_LANG`; one of 36
+offset (`TERN_AUDIO_OFFSET_MS`), Keep audio device alive (`audio.keep_alive`: Off, 1, 5, 15,
+30 or 60 minutes, Always; 15 by default; `TERN_AUDIO_KEEPALIVE`; "Audio at a pause and a
+seek: keep-alive" above: what the sink lists doesn't bear on it, so it stays open while the
+Audio group's Auto is on, its row after the group's), Preferred audio language (`TERN_AUDIO_LANG`; one of 36
 languages or Any, a list from the image's file shown as is), Subtitles (`player.subtitles`:
 Off, Forced only, On; `TERN_SUBTITLES`) and Preferred subtitle language
 (`player.subtitle_language`, the same 36 or "None (the audio's)"; `TERN_SUB_LANG`), both
@@ -1208,7 +1212,8 @@ Read once at start from the environment (`tern_core::settings`); bad values are 
 default kept. `tern-shell --probe` and `--play` log them all. A variable set here fixes the
 matching setting of the Settings page (above): `TERN_MODE_SWITCH`, `TERN_MATCH_RESOLUTION`,
 `TERN_SETTLE_MS`, `TERN_HDR` (both HDR10 and HLG), `TERN_PASSTHROUGH` (passthrough and the five
-formats), `TERN_AUDIO_OFFSET_MS`, `TERN_AUDIO_LANG`, `TERN_SUBTITLES`, `TERN_SUB_LANG`,
+formats), `TERN_AUDIO_OFFSET_MS`, `TERN_AUDIO_KEEPALIVE`, `TERN_AUDIO_LANG`, `TERN_SUBTITLES`,
+`TERN_SUB_LANG`,
 `TERN_CEC_DEVICE_TYPE`; the others are test knobs with no place on the page.
 
 | Variable | Default | What it changes |

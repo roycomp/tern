@@ -2207,6 +2207,8 @@ struct Queue(Arc<Mutex<QueueState>>);
 struct QueueState {
     room: usize,
     taken: Vec<&'static str>,
+    /// The settings each `configure` taken gave.
+    configured: Vec<Settings>,
     /// The player has stopped: its queue takes nothing.
     gone: bool,
 }
@@ -2218,6 +2220,10 @@ impl Queue {
 
     fn taken(&self) -> Vec<&'static str> {
         self.0.lock().expect("queue").taken.clone()
+    }
+
+    fn configured(&self) -> Vec<Settings> {
+        self.0.lock().expect("queue").configured.clone()
     }
 
     fn gone(&self) {
@@ -2267,8 +2273,12 @@ impl PlayerControl for QueuePlayer {
     fn status(&self) -> PlayerStatus {
         PlayerStatus::default()
     }
-    fn configure(&mut self, _settings: &Settings) {
-        self.send("configure")
+    fn configure(&mut self, settings: &Settings) {
+        self.send("configure");
+        if self.dropped.is_none() {
+            let mut q = self.queue.0.lock().expect("queue");
+            q.configured.push(settings.clone());
+        }
     }
     fn cycle_subtitles(&mut self) {
         self.send("cycle subtitles")
@@ -2377,6 +2387,47 @@ fn a_file_s_settings_and_its_open_go_together_or_not_at_all() {
     );
     assert_eq!(queue.taken(), ["configure", "open"]);
     assert_eq!(r.shell.sessions.current(), Some(s));
+}
+
+/// Keep audio device alive changed while a file plays: saved at once, given to the player
+/// with the next file's open, and not to the file playing (it keeps what it opened with).
+#[test]
+fn keep_alive_changed_during_a_file_reaches_the_next_file() {
+    use tern_core::settings::KeepAlive;
+    let mut r = Rig::new(Options::default());
+    let queue = r.queue();
+    r.playing_on(&queue, SessionId(1));
+    let id = r.set(|id| ApiSettingsRequest::Set {
+        id,
+        key: SettingKey::new("audio.keep_alive"),
+        value: Value::Choice("always".into()),
+    });
+    r.until("told", |r| changed_by(r, id));
+    r.until("saved", |r| {
+        r.saved
+            .lock()
+            .expect("saved")
+            .last()
+            .is_some_and(|t| t.lines().any(|l| l == "audio.keep_alive=always"))
+    });
+    assert_eq!(queue.taken(), ["open"], "nothing for the file playing");
+    // the next file: its settings, then its open
+    queue.room(2);
+    r.shell.ask(
+        PlaybackRequest::Open {
+            session: SessionId(2),
+            path: film("b.mkv"),
+        }
+        .into(),
+        r.now,
+    );
+    assert_eq!(queue.taken(), ["open", "configure", "open"]);
+    let given: Vec<KeepAlive> = queue
+        .configured()
+        .iter()
+        .map(|s| s.audio_keep_alive)
+        .collect();
+    assert_eq!(given, [KeepAlive::Always]);
 }
 
 /// The core's own pause at the TV's standby, and its stops (a TV policy's, a mode the TV no

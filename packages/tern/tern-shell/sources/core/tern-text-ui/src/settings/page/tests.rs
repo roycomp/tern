@@ -165,6 +165,7 @@ fn with_nothing_detected_the_defaults_are_todays() {
     assert_eq!(note_of(&snap, "audio.channels"), "No TV detected yet");
     assert_eq!(value_of(&snap, "video.refresh_change_delay_ms"), "2.0 s");
     assert_eq!(value_of(&snap, "audio.offset_ms"), "0 ms");
+    assert_eq!(value_of(&snap, "audio.keep_alive"), "15 minutes");
     assert_eq!(value_of(&snap, "cec.device_type"), "Playback device");
     assert_eq!(value_of(&snap, "player.audio_language"), "Any");
     assert_eq!(value_of(&snap, "player.subtitles"), "Forced only");
@@ -309,6 +310,103 @@ fn an_environment_variable_wins_and_shows_as_fixed() {
     );
     let dts = rows.iter().find(|r| r.label == "DTS").expect("DTS");
     assert_eq!(dts.style, crate::settings::Style::Greyed);
+}
+
+/// Keep audio device alive: on the Audio page after the Auto group (at the margin, open while
+/// the group's members are greyed by Auto), its value in minutes, Off or Always, and the
+/// line every audio setting has on when a change applies.
+#[test]
+fn keep_alive_reads_in_minutes_and_stays_open_under_auto() {
+    let mut s = connected();
+    let snap = s.snapshot();
+    assert_eq!(
+        words(&snap, "audio.keep_alive"),
+        (
+            "15 minutes".into(),
+            "Applies from the next video; keeps the sound system locked through pauses and seeks"
+                .into()
+        )
+    );
+    let Some(Setting {
+        kind: Kind::Choice { options },
+        ..
+    }) = snap.get("audio.keep_alive")
+    else {
+        panic!("a choice")
+    };
+    let labels: Vec<String> = options
+        .iter()
+        .map(|o| option_label("audio.keep_alive", o))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Off",
+            "1 minute",
+            "5 minutes",
+            "15 minutes",
+            "30 minutes",
+            "60 minutes",
+            "Always"
+        ]
+    );
+    // minutes the store holds that aren't offered (written by hand) read the same way
+    assert_eq!(option_label("audio.keep_alive", "45"), "45 minutes");
+    // its row: after the Auto group's members, not indented, open while they are greyed
+    let rows = crate::settings::rows(
+        &crate::settings::Place::View {
+            section: "System".into(),
+            category: "Audio".into(),
+        },
+        &snap,
+        Catalogue::builtin(),
+    );
+    let at = |label: &str| rows.iter().position(|r| r.label == label);
+    let keep = at("Keep audio device alive").expect("its row");
+    assert_eq!(
+        at("Audio offset (positive: the picture later)"),
+        Some(keep - 1)
+    );
+    assert!(at("Channels").is_some_and(|c| c < keep));
+    assert_eq!(at("Inactive"), Some(keep + 1));
+    assert!(!rows[keep].indent);
+    assert_eq!(rows[keep].style, crate::settings::Style::Normal);
+    let dts = &rows[at("DTS").expect("DTS")];
+    assert_eq!(
+        (dts.indent, dts.style),
+        (true, crate::settings::Style::Greyed)
+    );
+    // Kodi's row for it shows once, as Tern's: not among the inactive
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.label == "Keep audio device alive")
+            .count(),
+        1
+    );
+    // set by hand, and fixed by configuration
+    set(&mut s, "audio.keep_alive", Value::Choice("always".into()));
+    assert_eq!(value_of(&s.snapshot(), "audio.keep_alive"), "Always");
+    set(&mut s, "audio.keep_alive", Value::Choice("1".into()));
+    assert_eq!(value_of(&s.snapshot(), "audio.keep_alive"), "1 minute");
+    let mut snap = s.snapshot();
+    if let Some(k) = snap
+        .settings
+        .iter_mut()
+        .find(|k| k.key.as_str() == "audio.keep_alive")
+    {
+        k.lock = Lock::Fixed {
+            variable: "TERN_AUDIO_KEEPALIVE".into(),
+            value: "off".into(),
+        };
+        k.value = Value::Choice("off".into());
+    }
+    assert_eq!(
+        words(&snap, "audio.keep_alive"),
+        (
+            "Off".into(),
+            "Fixed by configuration: TERN_AUDIO_KEEPALIVE".into()
+        )
+    );
 }
 
 #[test]

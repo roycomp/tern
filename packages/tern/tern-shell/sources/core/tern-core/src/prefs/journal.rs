@@ -7,12 +7,13 @@
 //! carries no words, and a UI words the settings its own way).
 
 use super::{
-    AUDIO_OFFSET, CEC_DEVICE_TYPE, DEFS, Def, Detected, Detection, Lock, PLAYER_SUBTITLE_LANGUAGE,
-    Prefs, Shape, VIDEO_HDR10, VIDEO_HLG, VIDEO_REFRESH, VIDEO_RESOLUTION, VIDEO_SETTLE,
+    AUDIO_KEEP_ALIVE, AUDIO_OFFSET, CEC_DEVICE_TYPE, DEFS, Def, Detected, Detection, Lock,
+    PLAYER_SUBTITLE_LANGUAGE, Prefs, Shape, VIDEO_HDR10, VIDEO_HLG, VIDEO_REFRESH,
+    VIDEO_RESOLUTION, VIDEO_SETTLE,
 };
 use crate::language;
 use crate::mode::{ModeKey, parse_rate};
-use crate::settings::HdrPolicy;
+use crate::settings::{HdrPolicy, KeepAlive};
 use crate::subtitle::SubtitleMode;
 
 /// The languages' names, for the journal.
@@ -176,6 +177,12 @@ fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
                     "playback" => "Playback device".into(),
                     "recording" => "Recording device".into(),
                     _ => current,
+                },
+                AUDIO_KEEP_ALIVE => match KeepAlive::parse(&current) {
+                    Some(KeepAlive::Off) => "Off".into(),
+                    Some(KeepAlive::Minutes(m)) => format!("{m} min"),
+                    Some(KeepAlive::Always) => "Always".into(),
+                    None => current,
                 },
                 _ => SubtitleMode::parse(&current).map_or(current, |m| m.label().to_string()),
             }
