@@ -13,9 +13,9 @@ checkout), `docs/libreelec/overview.md` (build flow, options layering, "Override
 `docs/workflows/build.md` (the pinned LibreELEC, the commands, the patches),
 `docs/decisions/0008-tern-shell-no-kodi.md`, `docs/decisions/0009-libreelec-as-a-pinned-base.md`,
 `docs/decisions/0011-core-and-ui-apart.md` (point 5: the front end chosen at build time),
-and for what still applies from before,
-`docs/decisions/0002-tern-identity.md` (identity, update guard) and
-`docs/decisions/0007-sleep-with-the-tv.md` (the CEC wake). Raise open points from
+and for Tern's identity and update guard `docs/workflows/build.md` ("Update an installed
+Tern", "Splash screens"), for the CEC wake `tern-sleep`'s own description (the docstring of
+`packages/tern/tern-sleep/scripts/tern-cec-wake`). Raise open points from
 `docs/considerations.md` instead of settling them yourself.
 
 ## Kodi out of the image
@@ -28,17 +28,19 @@ and for what still applies from before,
   unbuilt: a patch there would have to be redone at every pin move, so ask the caller before
   adding one.
 - Find what Kodi used to bring that the box still needs (`make run CMD="tools/viewplan
-  <pkg>"`, `libreelec/packages/virtual/`) and what it used to start: LibreELEC's `kodi.target` carries
-  `Alias=default.target` and the kodi recipe enables it. Without Kodi, a Tern package provides
-  the default target that starts `tern-shell.service`.
+  <pkg>"`, `libreelec/packages/virtual/`) and what it used to start: LibreELEC's
+  `kodi.target` carries `Alias=default.target` and the kodi recipe enables it. Without Kodi,
+  a Tern package provides the default target that starts `tern-shell.service`.
 
 ## Tern's recipes
 
 - New packages in `packages/tern/<name>/`, added with `ADDITIONAL_PACKAGES+=" <name>"` in
   `distributions/Tern/options` (Tern section, with a comment). `package.mk` per `STANDARDS.md`:
-  SPDX header, `PKG_LICENSE` with a file in `licenses/`, `PKG_VAR+=" x"`, indentation under
-  `mkdir`, full 40-character shas. Units in the package's `system.d/`, enabled with
-  `enable_service` in `post_install`. Device scripts are busybox `sh`.
+  SPDX header (`MIT` and Tern's copyright line; a file adapted from LibreELEC keeps
+  GPL-2.0-or-later and says so, README.md "Licence"), `PKG_LICENSE` with a file in
+  `licenses/`, `PKG_VAR+=" x"`, indentation under `mkdir`, full 40-character shas. Units in
+  the package's `system.d/`, enabled with `enable_service` in `post_install`. Device scripts
+  are busybox `sh`.
 - **`tern-shell`'s build** (`packages/tern/tern-shell/`, a Cargo workspace, ADR-0008):
   LibreELEC's Rust toolchain is in `libreelec/packages/rust/`; `create_cargo_home` in
   `libreelec/config/functions` writes the cargo config every Rust build uses, and
@@ -84,10 +86,12 @@ services on (`/storage/.cache/services/`) to see what must now happen without it
 
 - Updates stay as they are: a `.tar` in `/storage/.update/`, applied by the initramfs, whose
   `Tern:` distro check (`patches/libreelec/0001-busybox-init-…`, on LibreELEC's
-  `packages/sysutils/busybox/scripts/init`) must survive (ADR-0002).
+  `packages/sysutils/busybox/scripts/init`) must survive (build.md, "Update an installed
+  Tern").
   No update server. Installing on the Pi (`tools/tern/pi.sh update`) is the main session's,
   never yours.
-- `packages/tern/tern-sleep/` sets the bootloader's HDMI CEC wake (ADR-0007's OS half). Run
+- `packages/tern/tern-sleep/` sets the bootloader's HDMI CEC wake; it never suspends the Pi
+  (`docs/considerations.md`, "Sleep with the TV"). Run
   its tests in `tests/` after a change, and check nothing in it assumes Kodi. It depends on
   `Python3`, which Kodi used to pull into the image anyway: raise whether that stays.
 
@@ -100,12 +104,13 @@ services on (`/storage/.cache/services/`) to see what must now happen without it
   `libreelec/` itself: `make` refuses to build with changes there it didn't make.
 - Defaults carry no one's setup: region, timezone, keyboard, languages, shares, services
   (requirement of 2026-12-08). Never open `docs/private.md` or the gitignored
-  `.libreelec/options`, which may hold the user's MDBList key; nothing on this branch needs it.
+  `.libreelec/options` (the developer's private options); nothing you do needs it.
 - Tern never writes to a network share (`CLAUDE.md`): every share mount is `ro`, fixed in the
   recipe with no setting that changes it (build.md, "Test media"; `tests/test-media-mount.sh`).
 - Check with the `package-builder` agent's rules: `make package PKG=<pkg>`,
   `make run CMD="tools/pkgcheck <pkg>"`, then look into `${BUILD}/install_pkg/<pkg>-*/`;
-  `shellcheck` on scripts. No full image unless the caller says the user asked; then `image-inspector`.
+  `shellcheck` on scripts. No full image unless the caller says the user asked; then
+  `image-inspector`.
 - Never `sudo`, never `git push`, never touch the user's Pi. Commit only when the caller asks.
 
 ## Report back

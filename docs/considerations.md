@@ -3,10 +3,10 @@
 Nothing here is decided. When something is settled, write an ADR in `decisions/` and trim it
 here.
 
-## Tracking upstream
+## Following LibreELEC
 
-- `master`: keep Tern's delta a small commit stack rebased onto `upstream/master`. This
-  branch: move the pin in `libreelec.pin` instead (ADR-0009, `libreelec-sync`).
+- Tern follows LibreELEC by moving the pin in `libreelec.pin` (ADR-0009, the `libreelec-sync`
+  agent). When to move it, and to which commit, is the user's call each time.
 
 ## Images people other than the user flash
 
@@ -20,7 +20,7 @@ here.
 
 ## Replacing Kodi entirely
 
-**Decided 2026-12-12 for this branch: Kodi is replaced (ADR-0008).** What follows is the
+**Decided 2026-12-12: Kodi is replaced (ADR-0008).** What follows is the
 2026-12-11 study's weighing, kept as the list of what the decision takes on; its "cheap
 test" became milestone 0.
 
@@ -35,7 +35,7 @@ test" became milestone 0.
   - the Pi-specific player code that Raspberry Pi's and LibreELEC's developers keep working
     in Kodi becomes Tern's to write and keep (the kernel and FFmpeg Pi patches still come
     with LibreELEC);
-  - most of Tern's skin and fork code is written against Kodi and doesn't carry over;
+  - the code Tern had written for Kodi (a skin, changes to Kodi itself) doesn't carry over;
   - the GPU cost of the glass stays the same.
 - **What stays whichever way:** LibreELEC as the OS (boot, updates, Pi enablement, FFmpeg,
   services), the libraries under Kodi, Tern's CEC wake tool, the logic of the ratings and of
@@ -59,12 +59,12 @@ test" became milestone 0.
 - **Default audio language:** the program has none (the best format decides); a build can
   set a starting value (`TERN_AUDIO_LANG` in its options), and the settings page changes
   it. Whether it should follow a language setting of the UI waits for the real UI.
-- **Sleep with the TV (off for now, the user 2026-12-12):** nothing on this branch
-  suspends the Pi when the TV goes off: that was Kodi's doing on `master`, and `tern-shell`
-  only pauses. The user wants the box awake with the TV off so it stays reachable. Don't
-  wire `TvStandby` to a suspend until they ask. `tern-sleep` still keeps the bootloader's
-  wake settings right; it never suspends, and rewrites the bootloader's settings only
-  when the CEC address changes.
+- **Sleep with the TV (off for now, the user 2026-12-12):** nothing in Tern suspends the
+  Pi when the TV goes off (Kodi did, before Tern replaced it); `tern-shell` only pauses. The
+  user wants the box awake with the TV off so it stays reachable. Don't wire `TvStandby` to
+  a suspend until they ask. `tern-sleep` still keeps the bootloader's wake settings right;
+  it never suspends, and rewrites the bootloader's settings only when the CEC address
+  changes.
 - **CEC device type (Playback, the user 2026-12-12; open points):** address 4, 8 or 11;
   `TERN_CEC_DEVICE_TYPE=recording` gives the earlier claim. Open after it: a TV that sends Play
   when it selects the box would start the focused file on the file list; if another player holds

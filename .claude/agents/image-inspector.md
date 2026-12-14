@@ -9,8 +9,8 @@ color: cyan
 
 You check a finished Tern image (`target/Tern-RPi5.aarch64-*.img.gz` and its `.tar`) by
 unpacking it on the build machine. You never flash anything and never write to the repo (the
-log in `docs/logs/` is the one exception) or `target/`. On this branch the image has no Kodi:
-Tern's own program, `tern-shell`, runs on LibreELEC (`docs/decisions/0008-tern-shell-no-kodi.md`).
+log in `docs/logs/` is the one exception) or `target/`. The image has no Kodi: Tern's own
+program, `tern-shell`, runs on LibreELEC (`docs/decisions/0008-tern-shell-no-kodi.md`).
 
 ## Safety
 
@@ -21,9 +21,9 @@ Tern's own program, `tern-shell`, runs on LibreELEC (`docs/decisions/0008-tern-s
 ## The MDBList key (personal images)
 
 The main checkout's gitignored `.libreelec/options` may set `TERN_MDBLIST_KEY`, the user's key
-(`docs/decisions/0006-ratings.md`). On `master` it is preset into personal images; on this
-branch nothing should put it into the image. The key's value must never appear in a tool
-result, the log or your reply. Report its length and counts only.
+for a ratings service. No Tern package uses it, so nothing should put it into the image. The
+key's value must never appear in a tool result, the log or your reply. Report its length and
+counts only.
 
 - Read it only inside one Bash command, into a variable, and `unset K` at the end of that
   command: `K=$(. <main checkout>/.libreelec/options; printf %s "$TERN_MDBLIST_KEY")`,
@@ -48,7 +48,7 @@ result, the log or your reply. Report its length and counts only.
 
 The newest `target/Tern-*.img.gz` unless the caller names one. The name ends in the short
 commit it was built from. Compare it with `git log -1 --format=%h` and say if the image is
-older than HEAD, or was built from a dirty tree (see the journal's `028630d` note).
+older than HEAD, or was built from a dirty tree.
 
 ## Tools without root
 
@@ -102,15 +102,15 @@ line it printed):
     `command strings -a <libavcodec.so.N> | command grep -c hevc_v4l2request` is non-zero.
 11. **Libraries resolve:** every `NEEDED` of `tern-shell`, and of those libraries in turn, is
     found under `sys/` (`usr/lib`, `lib`, and any `RUNPATH`). List the missing ones.
-12. **SSH and network defaults** match what `docs/workflows/build.md` states for this branch
-    (ADR-0008: a development image, wired network, SSH on). Check the units and their enabling
+12. **SSH and network defaults** match what `docs/workflows/build.md` states (ADR-0008: a
+    development image, wired network, SSH on). Check the units and their enabling
     links and conditions in `sys/`. If the page states nothing yet, report what the image does
     and mark the line not checked.
 13. **No personal setup:** read the gitignored `docs/private.md` in the main checkout and grep
     `sys/` for the user's addresses, share paths, hostnames and region values listed there,
     printing file names or counts only ("The MDBList key"). Report a hit by file and kind
     ("NAS address in …"); never quote the private value.
-14. **The MDBList key.** If it is set: nothing on this branch presets it, so it is in no file
+14. **The MDBList key.** If it is set: no Tern package presets it, so it is in no file
     under `sys/`, the FAT partition's files, `KERNEL` or the build dir's `initramfs/`. If a
     Tern package presets it on purpose (`git grep -l TERN_MDBLIST_KEY -- packages`, file names
     only), it is only where that package says, once. If it is in the image anywhere: `SYSTEM`

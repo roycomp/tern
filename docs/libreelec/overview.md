@@ -1,10 +1,10 @@
 # LibreELEC build system: how it works and where Tern ties in
 
-Surveyed 2026-12-07 on LE `master` (LE 13.0 devel, Kodi 22 "Piers"). Line numbers drift with
-upstream; search for the names if they have moved. See also `AGENTS.md` and
-`packages/README.md`.
+Surveyed 2026-12-07 on LibreELEC 13.0 devel, the commit Tern first pinned; line numbers drift
+with each new pin, so search for the names if they have moved. See also LibreELEC's
+`AGENTS.md` and `packages/README.md`.
 
-On `study/replacing-kodi` LibreELEC is not in Tern's repository (ADR-0009): the paths below
+LibreELEC is not in Tern's repository (ADR-0009): the paths below
 (`scripts/`, `config/`, `packages/`, `projects/`, `AGENTS.md`) are in the checkout
 `libreelec/`, at the commit in `libreelec.pin`, which `make prepare` or any build creates.
 Tern's `distributions/Tern/` and `packages/tern/` are copied into it at each build, and
@@ -15,7 +15,7 @@ LibreELEC's own files change only through `patches/libreelec/`
 
 `scripts/build_mt <pkg>` (`make package PKG=<pkg>` at Tern's root) resolves dependencies
 (`scripts/genbuildplan.py`). For each package it runs **get → unpack → build → install**.
-Images come from `scripts/image` (`make image`), which Tern only runs when the user asks.
+Images come from `scripts/image` (`make image`).
 
 ### Fetching sources: `scripts/get`
 
@@ -28,7 +28,7 @@ The URL picks the handler (`scripts/get:24-53`):
 | anything else | `get_archive` | curl, checked against `PKG_SHA256`, falls back to `sources.libreelec.tv/mirror`. Stored as `sources/<pkg>/<pkg>-<ver>.tar.gz` plus `.url`/`.sha256`. |
 
 The distro allows only `archive`: `GET_HANDLER_SUPPORT="archive"` in
-`distributions/LibreELEC/options:51`. Tern's Kodi local mode adds `file` in `.libreelec/options`.
+`distributions/LibreELEC/options:51`, which Tern's options start from.
 `get_archive` reuses a cached tarball if its `.sha256` matches, even if the URL changed.
 
 ### Unpack and patch: `scripts/unpack`
@@ -49,8 +49,8 @@ The distro allows only `archive`: `GET_HANDLER_SUPPORT="archive"` in
 `calculate_stamp` (`config/functions:1176`) hashes the package dir, the project/device patch
 dirs, `PKG_NEED_UNPACK` and `PKG_STAMP`. A changed hash triggers clean, re-unpack and rebuild.
 
-**Not covered:** external source trees, options files, distro-tier override files, and
-`projects/*/kodi/*.xml`. After changing those, run `./scripts/clean <pkg>`
+**Not covered:** external source trees, options files and distro-tier override files. After
+changing those, run `./scripts/clean <pkg>`
 (`make clean-package PKG=<pkg>`). The hash covers file contents and paths relative to the
 LibreELEC root, not times, so copying Tern's directories into the checkout rebuilds nothing.
 `scripts/clean <pkg>` removes the build dir and stamps (not the sysroot or ccache).
@@ -64,8 +64,7 @@ path (that is, a stable `PKG_VERSION`). The cache lives inside each build direct
 `make image` (`scripts/image mkimage`) wipes the image root (`${INSTALL}`) and all install
 stamps, then installs every package in dependency order by tar-copying its `install_pkg`
 directory and running its `post_install` against the image root. A later package can therefore
-change files of a package it depends on (on `master`, `tern-kodi-config` merges into Kodi's
-`appliance.xml` this way), and that change is redone on every image build.
+change files of a package it depends on, and that change is redone on every image build.
 
 ## Options layering (`config/options`)
 
@@ -95,12 +94,11 @@ WireGuard/OpenVPN, joystick, remote support. SSH is off by default.
 
 ### Override points
 
-| Want | Where | Conflict risk vs upstream |
+| Want | Where | Risk at a new pin |
 |---|---|---|
 | Replace a package | `projects/RPi/devices/RPi5/packages/<pkg>/` (wins over `projects/RPi/packages/`, wins over `packages/`) | low (new files) |
 | Add patches | `projects/RPi/devices/RPi5/patches/<pkg>/` | low |
 | Files in the image | `projects/RPi/devices/RPi5/filesystem/` (applied after all packages; `*.service` files are auto-enabled) | low |
-| Kodi defaults | `projects/RPi/devices/RPi5/kodi/{guisettings,sources,advancedsettings}.xml`; `appliance.xml` already exists there | low / medium |
 | Identity | `distributions/Tern/` (`version` and `options` required; selected with `DISTRO`) | none, but distro options can't beat project or device values |
 | New packages | `packages/<anything>/<pkg>/` (Tern uses `packages/tern/`); add to the image with `ADDITIONAL_PACKAGES` | none (new files) |
 | Values the project or device sets | `distributions/Tern/late-options` (read after them, see above) | none |
@@ -115,58 +113,12 @@ There is **no distro tier for packages or patches**: packages are found only in 
 `projects/<PROJECT>/packages/` and `projects/<PROJECT>/devices/<DEVICE>/packages/`, and patches
 only in the package's `patches/` and the project/device `patches/<pkg>/` directories.
 
-## Kodi in LE
+## Kodi and its add-ons
 
-- **Recipe:** `packages/mediacenter/kodi/package.mk`. Tern pins its fork here
-  ([ADR-0001](../decisions/0001-kodi-source.md)).
-- **Patches applied on RPi5:** 31 in total, about 1 300 changed lines.
-  - Generic: 1001-1016, 9501, 9901, 9902. 9902 (`HEADERS_ONLY`) is required by `kodi:host`.
-  - `cec-framework/0001`.
-  - `projects/RPi/patches/kodi/0001-0011`: DRMPRIME drop control, filters, deinterlace,
-    timestamps; about 1 070 lines.
-  - Branding patches: 1001 (RSS feed), 1013 (LE repo official), 1014 (Estuary settings tile →
-    `service.libreelec.settings`).
-- **Default config, via `xml_merge.py`** (`package.mk:412-431`): package → `projects/RPi/kodi/` →
-  `projects/RPi/devices/RPi5/kodi/`.
-  - `guisettings.xml` and `sources.xml` → `/usr/share/kodi/config/`, copied to userdata on first
-    boot only (`scripts/kodi-config`).
-  - `advancedsettings.xml` → `/usr/share/kodi/system/`.
-  - `appliance.xml` (+ `appliance-gbm.xml`) → `/usr/share/kodi/system/settings/`.
-  - The merge can't delete elements and has no distro layer. Editing these files requires
-    `./scripts/clean kodi` and a full Kodi rebuild.
-- **`appliance.xml`** is Kodi's native lever for a simpler UI. Kodi loads it last. Syntax:
-  `<settings version="1"><section id=…><category id=…><group id=…><setting id=…>`, with
-  `<visible>`, `<default>`, `<enable>`, `<level>`, `<constraints>`, `<dependencies>`. The
-  section/category/group IDs must match Kodi's `system/settings/*.xml`. Hiding a setting doesn't
-  reset a value the user already saved. `lookandfeel.skin` `<default>` sets the default skin;
-  `SKIN_DEFAULT` doesn't any more.
-- **Versioning:** LE bumps Kodi with one commit changing `PKG_VERSION`/`PKG_SHA256` (sha or tag on
-  `Piers`); patch refreshes ride in the same commit. Binary add-ons are bumped separately
-  (`tools/mkpkg/update_binary-addons`, tags like `22.3.24-Piers`).
-
-## Add-ons in the image
-
-- **Binary add-ons** (`packages/mediacenter/kodi-binary-addons/`, 177 packages:
-  inputstream/pvr/game/vfs/…) build against `kodi:host`. On RPi5 LibreELEC puts only `peripheral.joystick`
-  (`PKG_IS_ADDON="embedded"`, `JOYSTICK_SUPPORT`) in the image; Tern sets
-  `JOYSTICK_SUPPORT="no"`, so it has none. The rest are zips for LE's
-  repo (`https://addons.libreelec.tv/12.80.8/ARMv8/aarch64`).
-- **Putting any package into the image:** `ADDITIONAL_PACKAGES`. Binary add-ons install into
-  `/usr/lib/kodi/addons` and `/usr/share/kodi/addons` by themselves.
-- **Pure-Python add-ons:** no helper exists. Template:
-  `packages/addons/script/driverselect/package.mk` (manual toolchain, `makeinstall_target`
-  copies to `${INSTALL}/usr/share/kodi/addons/<id>`). `packages/addons/*` packages normally
-  assemble files only inside `addon()` for repo zips, which is useless for the image.
-- **Registration:** `/usr/share/kodi/system/addon-manifest.xml` (xmlstarlet block
-  `kodi/package.mk:446-456`).
-  - `<addon>id</addon>` makes it required: always enabled, can't be removed, and Kodi won't
-    start without it.
-  - `<addon optional="true">id</addon>` enables it on first discovery.
-  - Anything on disk but not in the manifest is added **disabled**.
-- Python modules can also live in system site-packages, with a stub add-on (Kodi's
-  `script.module.pil` and `pycryptodome` model).
-- Repo updates install into `/storage/.kodi/addons` and override image copies.
-  `repository.libreelec.tv` is baked in and made "official" by patch 1013.
+Not built: `MEDIACENTER="no"` (ADR-0008) leaves out LibreELEC's Kodi recipe
+(`packages/mediacenter/kodi/`), its patches and its add-ons (on RPi5 LibreELEC embeds only
+`peripheral.joystick`), and `DISTRO_PKG_SETTINGS=""` the settings add-on. Their files stay
+in the checkout, untouched.
 
 ## Identity, services, updates
 
@@ -176,21 +128,20 @@ only in the package's `patches/` and the project/device `patches/<pkg>/` directo
   - `packages/network/samba/config/smb.conf` (`server string`; override via distro tier)
   - `samba/default.d/samba.conf` (default login)
   - `wsdd2.service` vendor
-  - `repository.libreelec.tv`, patches 1001/1013/1014, the `service.libreelec.settings` ID
   - `paste.libreelec.tv`
   - Internal names to leave alone: `aarch64-libreelec-linux-gnu`, `/run/libreelec`
-- **Settings add-on:** `service.libreelec.settings`, an external repo tarball
-  (`packages/mediacenter/LibreELEC-settings`, `DISTRO_PKG_SETTINGS`). It contains the
-  network/services UI and the **online update logic** (`update.libreelec.tv`, `releases.json`).
+- **Settings add-on:** `service.libreelec.settings` (`packages/mediacenter/LibreELEC-settings`,
+  `DISTRO_PKG_SETTINGS`), a Kodi add-on with the network and services screens and the online
+  update logic. Tern doesn't build it (`DISTRO_PKG_SETTINGS=""`); `tern-system` installs the
+  backup-restore and factory-reset targets it brought, which the boot still needs.
 - **Updates:** initramfs `check_update` (`packages/sysutils/busybox/scripts/init`) applies
-  `/storage/.update/*.tar|*.img.gz`.
-  - The compatibility check compares only `DISTRO_ARCH`, so LE and Tern images would
-    cross-install.
-  - `/dev/.update_disabled` turns online updates off.
+  `/storage/.update/*.tar|*.img.gz`. LibreELEC's compatibility check compares only
+  `DISTRO_ARCH`, so LibreELEC and Tern images would cross-install; Tern's patch `0001` adds
+  a check of the distribution's ID.
 - **Services:**
   - systemd preset "disable all"; packages call `enable_service` in `post_install`.
   - Runtime toggles are files in `/storage/.cache/services/` (`<svc>.conf` / `<svc>.disabled`),
-    written by the settings add-on.
+    written by the settings add-on; in Tern, `tern-sshd-defaults.service` writes SSH's.
   - First boot seeds `/storage/.config` from `/usr/config` and `/storage/.cache` from
     `/usr/cache`, without overwriting.
   - To ship a service off but available: add `/usr/cache/services/<svc>.disabled`.
@@ -226,8 +177,8 @@ projects/RPi/options, bootloader/canupdate.sh, filesystem/, kodi/, packages/, pa
 projects/RPi/devices/RPi5/{options, config/{config.txt,distroconfig*.txt}, kodi/appliance.xml,
                            linux/linux.aarch64.conf}
 ```
-- No RPi5 `patches/`, `packages/` or `filesystem/` directories exist yet, so they are free for
-  Tern.
+- No RPi5 `patches/`, `packages/` or `filesystem/` directories existed at the survey; Tern
+  changes LibreELEC's files only through `patches/libreelec/` (ADR-0009).
 - Boot files are copied, not generated. `cmdline.txt` is written by `scripts/mkimage`.
 - EEPROM: `packages/tools/rpi-eeprom`.
 
@@ -239,5 +190,5 @@ projects/RPi/devices/RPi5/{options, config/{config.txt,distroconfig*.txt}, kodi/
   longer depends on them (found 2026-12-08):
   - `libcrypt-dev`: without it `heimdal:host` fails to link (`undefined reference to 'crypt'`).
   - `rpcsvc-proto` (`rpcgen`): without it `nfs-utils:target` fails to configure
-    (`Please install rpcgen`). Only needed for the full image, not for `build_mt kodi`.
+    (`Please install rpcgen`). Only needed for the full image.
 - There are no GitHub workflows. `tools/docker/` has build containers if CI is wanted later.

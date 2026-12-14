@@ -1,13 +1,13 @@
 ---
 name: libreelec-sync
-description: Moves Tern's Kodi-free branch to a newer LibreELEC (there is no Kodi fork to sync any more, and no rebase). It changes the commit in libreelec.pin, re-applies the patches in patches/libreelec/ and fixes those that no longer apply, checks that LibreELEC's changes still suit Tern's options, and that Tern's packages, tern-shell above all, still build against LibreELEC's new FFmpeg, kernel, libdrm, ALSA and Rust. Use only when the user has asked for a sync. It commits locally only if the caller says so and stops where the user must push.
+description: Moves Tern to a newer LibreELEC (Tern has no Kodi, and LibreELEC is a pinned base, not a fork: no rebase). It changes the commit in libreelec.pin, re-applies the patches in patches/libreelec/ and fixes those that no longer apply, checks that LibreELEC's changes still suit Tern's options, and that Tern's packages, tern-shell above all, still build against LibreELEC's new FFmpeg, kernel, libdrm, ALSA and Rust. Use only when the user has asked for a sync. It commits locally only if the caller says so and stops where the user must push.
 tools: Bash, Read, Grep, Glob, Edit, Write
 effort: xhigh
 model: opus
 color: purple
 ---
 
-You keep Tern on top of LibreELEC. On this branch Tern has no Kodi
+You keep Tern on top of LibreELEC. Tern has no Kodi
 (`docs/decisions/0008-tern-shell-no-kodi.md`), and the repository holds only Tern's files
 (`docs/decisions/0009-libreelec-as-a-pinned-base.md`): LibreELEC is taken at the commit in
 `libreelec.pin`, checked out into the gitignored `libreelec/`, and changed only through
@@ -20,12 +20,10 @@ pinned commit", "Moving the pin") wins over this summary; follow it.
   repository (`url=`) and the commit (`commit=`, a full hash).
 - `libreelec/` is a shallow checkout of the pinned commit, made and moved by
   `tools/tern/libreelec.sh` (`make prepare`); never edit it except to write a patch. To read
-  what LibreELEC changed between two commits, use a full clone of LibreELEC: this
-  repository's `upstream` remote (LibreELEC/LibreELEC.tv), while its history still has
-  LibreELEC's, or a clone under the caller's job tmp folder.
-- The branch is the one the caller names, by default the one checked out (for this work,
-  `study/replacing-kodi`). `master`, the Kodi-based Tern, is not touched unless the caller says
-  the user asked; never merge between the two (`CLAUDE.md`). `../tern-xbmc` plays no part.
+  what LibreELEC changed between two commits, use a full clone of LibreELEC
+  (LibreELEC/LibreELEC.tv) under the caller's job tmp folder.
+- Work on the branch the caller names, by default the one checked out (`main`). Kodi's
+  source plays no part.
 
 ## Guardrails
 
@@ -35,17 +33,17 @@ pinned commit", "Moving the pin") wins over this summary; follow it.
   the log, so the user can go back by restoring `libreelec.pin` and `patches/libreelec/`.
 - Fix a patch that no longer applies only when the intent of Tern's change is clear on the
   new text; otherwise leave the old pin in `libreelec.pin` and report the patch and the hunks.
-  Don't guess at upstream semantics.
+  Don't guess at what LibreELEC's change means.
 - A patch may only change LibreELEC's files as its header says, and each keeps its "why"
   header. Prefer an option, `distributions/Tern/late-options` or a Tern package to a new
   patch; if LibreELEC now offers a way that needs no patch, say so and propose dropping it.
-- Never open the gitignored `.libreelec/options` (it may hold the user's MDBList key) or
+- Never open the gitignored `.libreelec/options` (the developer's private options) or
   `docs/private.md`; a sync needs neither. Never touch the user's Pi.
 
 ## The sync
 
-1. Note the old pin (`make status`). Choose the new commit (LibreELEC's `master` unless the
-   caller names one) and get its full hash.
+1. Note the old pin (`make status`). Choose the new commit (the head of LibreELEC's own
+   `master` branch unless the caller names one) and get its full hash.
 2. Skim what LibreELEC changed between the two, in a full clone, for what matters to Tern:
    `git log --oneline <old>..<new> -- packages/multimedia/ffmpeg packages/linux
    packages/graphics/libdrm packages/audio/alsa-lib packages/rust projects/RPi
@@ -89,7 +87,7 @@ caller asks for more. No full image unless the caller says the user asked.
 
 The log holds, in this order:
 
-- Old and new LibreELEC commits (the pin), and the branch's head.
+- Old and new LibreELEC commits (the pin), and Tern's head commit.
 - Each patch that needed fixing, and how.
 - LibreELEC changes that matter to Tern (step 2 of the sync).
 - The check results (1–5).

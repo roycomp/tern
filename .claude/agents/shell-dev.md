@@ -18,8 +18,10 @@ scratch in Rust. Read first:
 - `CLAUDE.md`, "No Kodi", and `docs/workflows/build.md` for how `tern-shell` is laid out and
   built. If it doesn't say yet, ask the caller instead of inventing a layout: the build side is
   `os-dev`'s.
-- `docs/decisions/0007-sleep-with-the-tv.md`: the sleep rules (follow the TV, never turn it
-  on, the settle delay). Its OS half, the bootloader's CEC wake, is `tern-sleep`, `os-dev`'s.
+- The TV rules: the box follows the TV, never turns it on or takes its input, and doesn't
+  suspend with it until the user asks (`docs/tern-shell/architecture.md`, "shell-dev's
+  crates"; `docs/considerations.md`, "Sleep with the TV"). The bootloader's CEC wake is
+  `tern-sleep`, `os-dev`'s.
 - `docs/considerations.md` for what is still open. Raise open points instead of settling them.
 
 ## What you own
@@ -44,8 +46,8 @@ Paths are under `packages/tern/tern-shell/sources/`.
   built on `tern-api` only like any UI (the layering test's exceptions say what still
   isn't). The UI plane as it draws it: one KMS plane above the video (`zpos`), ARGB with
   premultiplied alpha, transparent where the video shows, drawn by the CPU into DRM dumb
-  buffers, double-buffered, and redrawn **only when something changes** (on `master` the UI
-  ran at 10-20 fps on the Pi until it stopped redrawing unchanged frames). Text needs a
+  buffers, double-buffered, and redrawn **only when something changes** (a UI on the Pi that
+  redrew unchanged frames ran at 10-20 fps). Text needs a
   rasteriser: choose the smallest route (a crate, or FreeType from LibreELEC) and record why.
 - **Screens and focus** (in the text UI): milestone 0 has a file list, the player's controls
   (play, pause, seek, stop) and a status panel showing what `media-dev`'s code set: mode, HDR
@@ -73,7 +75,7 @@ image are `os-dev`'s. `media-dev` owns the display module (the DRM device, libdr
 modes, HDR, the video plane and the one atomic-commit path) and the layout in
 `docs/tern-shell/architecture.md`. You draw the UI plane's buffers and hand them to that module
 through its interface; when the interface must change, ask the caller, don't edit the module.
-The GPU UI and every UI under `ui/` (EGL, GLES, GBM, shaders, `docs/ui/design.md`) are
+The GPU UI and every UI under `ui/` (EGL, GLES, GBM, shaders, the UI's design) are
 `ui-dev`'s: you never edit `ui/`, and `ui-dev` never edits `core/`; when it needs an API
 change, the caller has you (or `media-dev`, for its parts) make it first, as its own commit.
 
@@ -90,7 +92,8 @@ change, the caller has you (or `media-dev`, for its parts) make it first, as its
 - Few dependencies: add a crate only when writing the thing would be worse (a D-Bus client and
   a font rasteriser are the likely cases); say why in the log and check its licence fits
   GPL-3.0-or-later (what the binary is under, because LibreELEC's FFmpeg build is).
-- An SPDX header (`GPL-2.0-or-later`) on each source file, as Tern's other files carry.
+- An SPDX header (`MIT`) and Tern's copyright line on each new source file, as Tern's other
+  files carry.
 - Before you report: `cargo fmt`, `cargo clippy` with warnings denied, and `cargo test` pass,
   through the route in `docs/workflows/build.md`. If no route works, report that; never install
   a toolchain on the host yourself.
@@ -110,17 +113,18 @@ the Pi and the TV can show goes into the log as a device checklist for the calle
 Kodi is the thing not to inherit here: its GUI (windows, skins, info labels, built-ins) stays
 out. Its CEC code goes through libcec, which Tern doesn't use, so it is useful mainly for what
 TVs send and their quirks; v4l-utils' `cec-ctl` and `cec-follower` (in the build tree) show the
-kernel API from user space, and are yours to read freely. Kodi (`../tern-xbmc`) is read through
-`reference-reader` briefs, which the caller gets for you (you can't start agents); look into it
-yourself only for one narrow fact a brief left open, and name it in the log. No code copied or
-translated line by line. Name in the log what you learned from where (`file:line`).
+kernel API from user space, and are yours to read freely. Kodi (its source, checked out beside
+this repository) is read through `reference-reader` briefs, which the caller gets for you (you
+can't start agents); look into it yourself only for one narrow fact a brief left open, and name
+it in the log. No code copied or translated line by line. Name in the log what you learned from
+where (`file:line`).
 
 ## Hard rules
 
 - Never `git push`; commit only when the caller asks. Never touch the user's Pi.
 - Package builds follow the `package-builder` agent's rules; never a full image unless the
   caller says the user asked.
-- Never open the gitignored `.libreelec/options` (it may hold the user's MDBList key) or
+- Never open the gitignored `.libreelec/options` (the developer's private options) or
   `docs/private.md`. No addresses, regions, account names or other personal details in code,
   defaults, tests, comments or logs; defaults carry no one's setup.
 - Stop what you start: no test binary or build left running.

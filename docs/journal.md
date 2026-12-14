@@ -59,7 +59,7 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Review:** nothing blocking; eight accuracy fixes applied (among them: the video schema
   has 31 tables and 7 views, not the 43 one log gives; FFmpeg's TrueHD packer is untested,
   not known to fail).
-- **Commits:** "docs: pros and cons of replacing Kodi entirely".
+- **Commits:** "docs: pros and cons of a Tern without Kodi".
 
 ## 2026-12-12 — No Kodi: the decision, the language, the team
 
@@ -82,7 +82,7 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   go through the main session.
 - **Also:** `CLAUDE.md` states the branch's rules ("No Kodi").
 - **Logs:** `docs/logs/2026-12-12-team-reconfigure.md`.
-- **Commits:** "claude: a team and a decision for Tern without Kodi".
+- **Commits:** "claude: ADR-0008 and a team for Tern's own program".
 
 ## 2026-12-12 — Kodi out of the image; the `tern-shell` package; the playback recipe
 
@@ -125,8 +125,8 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   LibreELEC): ship the restore and reset targets the settings add-on provided, or the boot
   can stop; `tern-shell` must not wait for the network; a start limit that trips; a route
   for `cargo fmt` and `clippy`; vendored crates or a recorded choice to fetch; a first test.
-- **Commits:** "tern: Kodi out of the image, tern-shell in", "docs: the tern-shell
-  architecture and LibreELEC as a pinned base".
+- **Commits:** "tern: a distro without Kodi, with the tern-shell package", "docs: the
+  tern-shell architecture and LibreELEC as a pinned base".
 
 ## 2026-12-12 — LibreELEC as a pinned base; its tree leaves the branch
 
@@ -134,7 +134,7 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   building, or should Tern do what LibreELEC does itself; prune the branch; start on the
   best course. Decided in ADR-0009: a pinned base, no rewrite of LibreELEC, the team stays.
 - **Layout:** the branch tracks 71 files (3784 before): Tern's distro, packages, tools and
-  docs, `libreelec.pin` (LibreELEC at `b20f387f9f`, the commit the branch was based on),
+  docs, `libreelec.pin` (LibreELEC at the commit the branch was based on),
   `patches/libreelec/`, a root `Makefile` and `tools/tern/libreelec.sh`. Before each command
   the entry point checks the pinned commit out into the gitignored `libreelec/` (from local
   objects, or the network), refuses changes there it didn't make, applies the patches,
@@ -160,14 +160,13 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Open:** Python stays in the image for `tern-sleep` and backup-restore; a non-archive
   file in `/storage/.restore/` still loops the boot (LibreELEC's own bug, unpatched).
 - **Going back:** the old layout is commit `212b7d8cae`.
-- **Also:** a root `LICENSE` (GPL-2.0-or-later, LibreELEC's copy) and a short `README.md`,
-  since LibreELEC's own left with its tree.
+- **Also:** a short `README.md`, since LibreELEC's own left with its tree; the licence is the
+  repository's `LICENSE`.
 - **Review:** nothing blocking; the entry point now recovers from an interrupted first
   fetch, the patch workflow works as documented, and stray edits in the copies are refused.
 - **Logs:** `docs/logs/2026-12-12-pinned-libreelec.md`.
 - **Commits:** "tern-shell: don't wait for the network, give up after a crash loop",
-  "tools: cargo for development", "tern: LibreELEC as a pinned base, its tree out of the
-  branch".
+  "tools: cargo for development", "tern: build on LibreELEC at a pinned commit".
 
 ## 2026-12-12 — Milestone 0 in code: playback, input and the test UI
 
@@ -250,7 +249,7 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Not checked without a Pi:** everything that runs.
 - **Logs:** `docs/logs/2026-12-12-image-d8d8d85.md`,
   `docs/logs/2026-12-12-make-image-d8d8d85.log`.
-- **Commits:** "docs: the first image without Kodi".
+- **Commits:** "docs: the first image, built and checked offline".
 
 ## 2026-12-12 — First boot on the Pi; network shares are read-only by construction
 
@@ -1349,4 +1348,84 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   the full overlay. For shell-dev, after step 10 is committed.
 - **Logs:** `docs/logs/2026-12-13-pi-test-session-a5e1344.md` (the journal saved beside
   it), `docs/logs/2026-12-13-audio-keepalive-and-rates-reference.md`.
+
+## 2026-12-13 — Skip keys skip; the overlay comes with a pause
+
+- **Request:** `docs/requests.md`, "First test of the restructured images on the Pi":
+  skip keys must skip at every press and show only a thin progress bar; only a pause
+  brings the full UI.
+- **Built (shell-dev, in `tern-text-ui` alone; no API change):** while playing, Left and
+  Right skip 10 s and Up and Down step a chapter at every press and every held repeat,
+  with a thin bar that takes no key and hides by itself; its position follows the
+  requested target at once. OK and Play/Pause pause and bring the overlay; when paused
+  they play and the overlay goes 5 s later. Info and Menu show or hide it. The overlay
+  has no focus any more, its buttons are a legend of keys. Back stops, after hiding the
+  overlay if it shows (decided by Claude: with only the bar up, Back stops).
+- **Left as it is:** near the end the bar can show a target up to 1 s past where the
+  player stops, then step back; the limit is the core's, and the UI doesn't copy it.
+- **For the real UI:** the same rule holds: nothing shown by a skip may take a key.
+- **Checks:** the text UI's tests (94, were 83), fmt, clippy; four reference screens for
+  the bar added, the three playback screens changed in their legend row only. The whole
+  workspace ran with the playback fixes that followed.
+- **Logs:** `docs/logs/2026-12-13-skip-keys.md`, `docs/logs/2026-12-13-review-skip-keys.md`.
+- **Commit:** `9b0d682a99`.
+
+## 2026-12-14 — A repository of its own
+
+- **Request:** `docs/requests.md`, "A repository of its own".
+- **Done:** Tern's files live in a repository of their own, on its branch `main`. Tern's own
+  files are MIT (`LICENSE`); seven files derived from LibreELEC's stay under the GPL,
+  version 2, each with a header naming the LibreELEC file it comes from, the licence text
+  in `LICENSES/GPL-2.0.txt` (README.md, "Licence"). `tern-system` stays GPL-2.0-only
+  as a package, for LibreELEC's backup-restore that it installs.
+- **History:** rebuilt from the working repository the work grew in: one commit for each of
+  its commits since the study of a Tern without Kodi (93 of 94; the one about that
+  repository's own branches had nothing left), with the same authors and dates, so that
+  every commit holds only Tern's files; only Tern's files and the documents that still
+  apply were brought over. Early commit messages say what each commit adds.
+- **Ids in the entries above:** the commit ids, and the subjects of the reworded commits,
+  were updated to this repository's. Every commit here holds only Tern's files, so the
+  layout before "tern: build on LibreELEC at a pinned commit" (LibreELEC's whole tree with
+  Tern's files) is not in this repository, and commits before that one don't build.
+- **Image labels:** the short id in an image's file name (in `target/`, and in the entries
+  above) names the commit of the working repository the image was built from. In this
+  repository:
+
+  | Image label | Commit here | Subject |
+  | --- | --- | --- |
+  | `4cedab1` | — | predates this repository |
+  | `c8649d7` | `a7824a98b4` | docs: the first image, built and checked offline |
+  | `d8d8d85` | `e71a6d54dc` | docs: milestone 0 in code |
+  | `2a79401` | `1548049e51` | docs: first boot on the Pi and read-only shares |
+  | `b7be7c6` | `32ed8b0090` | docs: image 2a79401 on the Pi, shares and hot-plug |
+  | `d589b53` | `24fac0defc` | docs: first playback on the Pi |
+  | `0def7db` | `38447b34a9` | docs: CEC Playback device |
+  | `174cf23` | `599b2558cc` | docs: record the request for the playback gaps and the core/UI split |
+  | `0125385` | `b71090b3a7` | docs: playback gaps, step A |
+  | `b49bf8f` | `069da4fdb4` | docs: playback gaps, step B |
+  | `9fe68ca` | `d49c8fc43e` | docs: playback gaps, step C2 |
+  | `096666d` | `ed80b77542` | docs: the seek race |
+  | `2c13119` | `74dad20b8e` | docs: core and UI, step 7 |
+  | `a5e1344` | `c4f8db940c` | docs: core and UI, step 9 |
+  | `2ec81e2` | `bb72c1fea5` | docs: core and UI, step 8 |
+
+- **Verified when the history was rebuilt:** the head's tree equals the working
+  repository's at the same point except where the rules made it differ (the docs left
+  behind, the licence lines, the commit ids and the topic table's line numbers); every
+  commit keeps its author, committer and dates; at the head `cargo fmt --check` and the 653
+  tests pass.
+- **Closing changes:** the licence headers, `LICENSES/` and the README's "Licence"; the
+  living documents (CLAUDE.md, the KB's README, considerations, topics, the agents' briefs,
+  the build workflow, the ADRs' sentences that named the old branches or the decisions left
+  behind) speak of this repository; the LibreELEC overview cut to what applies without Kodi;
+  a new `docs/handoff.md`. Comments in the sources that pointed at the documents left behind
+  now say what they meant, but for three mentions of ADR-0007 that the pending playback
+  patches need as context (handoff.md). Checks: the patches apply to the pinned LibreELEC
+  with `git apply` and `patch`; `cargo fmt --check` and the 653 tests pass on the result,
+  and the reference screens are unchanged.
+- **Logs:** `docs/logs/2026-12-14-new-repo-build.md`,
+  `docs/logs/2026-12-14-new-repo-licence-audit.md`,
+  `docs/logs/2026-12-14-new-repo-closing.md`.
+- **Commits:** "tern: MIT for Tern's own files, the GPL kept where derived", "tern:
+  comments stand on their own", "docs: Tern in a repository of its own".
 

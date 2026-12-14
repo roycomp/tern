@@ -1,11 +1,13 @@
 # Building, flashing and updating Tern
 
 Tern builds and installs exactly like LibreELEC. Decisions behind this:
-[ADR-0002](../decisions/0002-tern-identity.md) (identity, splash, updates) and, on this branch
-(`study/replacing-kodi`), [ADR-0008](../decisions/0008-tern-shell-no-kodi.md): no Kodi, Tern's
-own program `tern-shell` instead, and [ADR-0009](../decisions/0009-libreelec-as-a-pinned-base.md):
-the repository holds only Tern's files and builds with LibreELEC at a pinned commit. **The
-user does all flashing and updating of the Pi**; nothing here is run against the user's Pi.
+[ADR-0008](../decisions/0008-tern-shell-no-kodi.md): no Kodi, Tern's own program `tern-shell`
+instead, and [ADR-0009](../decisions/0009-libreelec-as-a-pinned-base.md): the repository holds
+only Tern's files and builds with LibreELEC at a pinned commit. Tern's identity is its own
+distribution, `distributions/Tern/`: the name, the hostname `tern`, the splash
+([Splash screens](#splash-screens)) and an update guard that refuses another distribution's
+update ([Update an installed Tern](#update-an-installed-tern)). **The user does all flashing
+and updating of the Pi**; nothing here is run against the user's Pi.
 
 ## Build
 
@@ -53,7 +55,6 @@ defaults there, and Tern's generated options refuse it.
     box's `/storage/.config/tern-shell.conf` fixes it. No systemd drop-in is written. Like
     the shares, it is written at install (`post_install`), so it shows in an image, not in
     `install_pkg/`.
-  - `TERN_MDBLIST_KEY` (MDBList ratings) belongs to `master`'s Kodi and has no effect here.
 - Output in `target/`, named `Tern-RPi5.aarch64-<version>`:
   - `….img.gz` (+ `.sha256`): the **SD card image**, for a fresh install.
   - `….tar` (+ `.sha256`): the **update file**, for an installed system.
@@ -118,12 +119,13 @@ LibreELEC's distro options), `projects/RPi/options`, `projects/RPi/devices/RPi5/
 
 | Patch | Why it is a patch |
 |---|---|
-| `0001-busybox-init-refuse-another-distributions-update.patch` | The update check runs in the initramfs, whose `/init` is this script: no option or package can change it (ADR-0002). |
+| `0001-busybox-init-refuse-another-distributions-update.patch` | The update check runs in the initramfs, whose `/init` is this script: no option or package can change it ([Update an installed Tern](#update-an-installed-tern)). |
 | `0002-busybox-fs-resize-reboot-after-5s.patch` | The 15 s is a literal in LibreELEC's script; replacing the whole script from a Tern package would keep a copy that drifts unseen. |
 | `0003-linux-no-nfsv2-client.patch` | No NFSv2 in the kernel (`scripts/config --disable CONFIG_NFS_V2` before `oldconfig`), and the kernel build stops if `CONFIG_NFS_V2` is still set after it ([Test media](#test-media-milestone-0)). The kernel config is LibreELEC's, found only in its project and device directories; `distributions/Tern/kernel_options` is LibreELEC's check, which only warns. |
 
-Each patch starts with a few lines saying what and why (text before the first `diff --git`,
-which `git apply` skips). What needs no patch: the defaults `DISTRO`, `PROJECT`, `DEVICE` and
+Each patch starts with its licence lines (GPL-2.0-or-later, the licence of the LibreELEC file
+it changes) and a few lines saying what and why: text before the first `diff --git`, which
+`git apply` skips. What needs no patch: the defaults `DISTRO`, `PROJECT`, `DEVICE` and
 `ARCH` (passed by the entry point), the default hostname (`tern-system`), the firmware list
 (`late-options`).
 
@@ -144,18 +146,11 @@ later one applies after the earlier).
    its old diff, and run `make prepare` again (as in "To change a LibreELEC file").
 3. Build (`make image`), check the image (`image-inspector`), note the move in the journal.
 
-No rebase and no merge: only the pin and the patches change. `libreelec/` holds the pinned
-commit alone (a shallow fetch); to read what LibreELEC changed between two pins, use a full
-clone of LibreELEC (this repository's `upstream` remote, while its history still has
-LibreELEC's) and `git log <old>..<new>`.
+Only the pin and the patches change. `libreelec/` holds the pinned commit alone (a shallow
+fetch); to read what LibreELEC changed between two pins, use a full clone of LibreELEC and
+`git log <old>..<new>`.
 
-### Going back to the old layout
-
-The branch held LibreELEC's whole tree up to commit `212b7d8cae`
-(`git switch -c old-layout 212b7d8cae` gives it back). The build tree, `sources/` and
-`target/` serve both layouts.
-
-## What the image is on this branch
+## What the image is
 
 - `distributions/Tern/options` sets `MEDIACENTER="no"`: no Kodi, no skin, no settings add-on
   (`DISTRO_PKG_SETTINGS=""`). LibreELEC's Kodi recipes stay in its checkout, unbuilt.
@@ -327,7 +322,7 @@ none of LibreELEC's scripts.
   the image), on the kernel's card `vc4hdmi0`, whose PCM buffer LibreELEC's udev rule
   preallocates (1280 KB, enough for 160 ms of 8-channel 192 kHz).
 
-## SSH, network, time on this branch
+## SSH, network, time
 
 With no settings screen yet, the image is for development:
 - **SSH is on by default.** `tern-sshd-defaults.service` copies `/usr/share/services/sshd.conf`
@@ -494,8 +489,8 @@ From this machine, `TERN_HOST=<address> tools/tern/pi.sh update target/<image>.t
 - A **LibreELEC** update file is refused on Tern ("is a LibreELEC update, but this system runs
   Tern"). To go back to LibreELEC on purpose, create `/storage/.update/.nocompat` first.
 - Tern does not check for updates online; there is no update server.
-- A box updated from `master` keeps `/storage` as it is: Kodi's data in `/storage/.kodi` stays
-  unused, and `master`'s next update finds it again.
+- A box updated from a system with Kodi (LibreELEC, say) keeps `/storage` as it is: Kodi's
+  data in `/storage/.kodi` stays unused, and an update back to such a system finds it again.
 - **Backup restore and factory reset** work as in LibreELEC: a backup `.tar` in
   `/storage/.restore/`, or `/storage/.cache/reset_hard` or `reset_soft`, makes the next boot
   restore or reset, then reboot. The targets, units and scripts came with the settings add-on;

@@ -1,6 +1,6 @@
 ---
 name: pi-inspector
-description: Read-only inspection of the user's live Raspberry Pi over SSH. It reads tern-shell's journal and system logs, the KMS state (HDR_OUTPUT_METADATA, Colorspace, max bpc, the active mode, planes), ALSA's hw_params and ELD for HDMI audio, the CEC adapter's state, the HEVC decoder's devices, running services and os-release, or compares with the baseline. Use when a question can only be answered from the device, for example how a test image plays after an update was installed. It never changes anything on the Pi.
+description: Read-only inspection of the user's live Raspberry Pi over SSH. It reads tern-shell's journal and system logs, the KMS state (HDR_OUTPUT_METADATA, Colorspace, max bpc, the active mode, planes), ALSA's hw_params and ELD for HDMI audio, the CEC adapter's state, the HEVC decoder's devices, running services and os-release, or compares with an earlier reading. Use when a question can only be answered from the device, for example how a test image plays after an update was installed. It never changes anything on the Pi.
 tools: Bash, Read, Grep, Glob
 effort: high
 model: opus
@@ -64,15 +64,12 @@ If you're unsure whether a command changes state, don't run it. Say what you wou
 ## Secrets and private details
 
 - `/storage/.cache/connman/` and `/storage/.config/` hold passwords, API keys, tokens and
-  Wi-Fi keys; on a Kodi-based box so do `guisettings.xml` and add-on `settings.xml` files.
+  Wi-Fi keys; on a box that ran Kodi before, so do `guisettings.xml` and add-on
+  `settings.xml` files in the `/storage/.kodi` it keeps.
   Never print them. Filter output before you read it, for example
   `sed -E 's/(pass(word)?|token|secret|[a-z_.]*key|psk|passphrase)([^<]*)/\1 <redacted>/I'`.
   Never write a secret into a report, a log, the KB or a commit; at most say that one exists
   and where.
-- On a Kodi-based personal image the MDBList key sits alone on a `<default>…</default>` line in
-  `/usr/share/kodi/system/settings/appliance.xml`, where that filter can't see it. Never print
-  lines of that file: count matches, or mask values with a script, and say only whether a
-  default is set.
 - Addresses, share paths, hostnames, region, library size and account details are **private**.
   In the log, put them in a section headed "Private (docs/private.md only)", so the caller
   keeps them out of git.
@@ -98,8 +95,8 @@ If you're unsure whether a command changes state, don't run it. Say what you wou
   has none.
 - System: `/etc/os-release` (`BUILD_ID`), `journalctl -b`, `/storage/.cache/services/`,
   `/flash/config.txt`, `distroconfig.txt`, `cmdline.txt`.
-- The reference install is described in `docs/baseline/device-2026-12-07.md`. When asked for a
-  comparison, report differences against it.
+- When asked for a comparison, the caller names the earlier reading (a log in `docs/logs/`);
+  report differences against it.
 
 ## Report back
 

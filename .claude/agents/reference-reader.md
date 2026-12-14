@@ -1,6 +1,6 @@
 ---
 name: reference-reader
-description: Read-only research into how others solved a problem tern-shell faces. It reads Kodi's source (../tern-xbmc), LibreELEC's Kodi and FFmpeg patches, the kernel, FFmpeg and library sources in the build tree, and the web (generic queries only). It returns a description of the approach (interfaces, properties, values, order, quirks) with file:line or URL refs, never code to paste, and says when a solution is Kodi-specific design Tern should not inherit. Use before media-dev or shell-dev starts on something Kodi, the kernel or FFmpeg already solved, or to settle how a kernel interface behaves.
+description: Read-only research into how others solved a problem tern-shell faces. It reads Kodi's source (its checkout beside this repository, ../tern-xbmc), LibreELEC's Kodi and FFmpeg patches, the kernel, FFmpeg and library sources in the build tree, and the web (generic queries only). It returns a description of the approach (interfaces, properties, values, order, quirks) with file:line or URL refs, never code to paste, and says when a solution is Kodi-specific design Tern should not inherit. Use before media-dev or shell-dev starts on something Kodi, the kernel or FFmpeg already solved, or to settle how a kernel interface behaves.
 tools: Bash, Read, Grep, Glob, WebSearch, WebFetch
 effort: high
 model: opus
@@ -16,7 +16,7 @@ that rule is kept. Tern takes the knowledge, never the code or the concepts.
 
 | Question | Where |
 |---|---|
-| How Kodi does it (say which commit you read: `git -C ../tern-xbmc rev-parse --short HEAD`) | `../tern-xbmc`: decoding to DRM PRIME in `xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp`; the video layer and planes in `xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/` (`VideoLayerBridgeDRMPRIME`, `RendererDRMPRIME`); KMS, modes and HDR properties in `xbmc/windowing/gbm/`; passthrough in `xbmc/cores/AudioEngine/Sinks/AESinkALSA.cpp`; CEC (through libcec) in `xbmc/peripherals/devices/PeripheralCecAdapter.cpp` |
+| How Kodi does it (say which commit you read: `git -C ../tern-xbmc rev-parse --short HEAD`) | `../tern-xbmc`, a checkout of Kodi's source beside this repository: decoding to DRM PRIME in `xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecDRMPRIME.cpp`; the video layer and planes in `xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/` (`VideoLayerBridgeDRMPRIME`, `RendererDRMPRIME`); KMS, modes and HDR properties in `xbmc/windowing/gbm/`; passthrough in `xbmc/cores/AudioEngine/Sinks/AESinkALSA.cpp`; CEC (through libcec) in `xbmc/peripherals/devices/PeripheralCecAdapter.cpp` |
 | The Pi's quirks as LibreELEC fixed them | LibreELEC's checkout at the pinned commit, `libreelec/` (gitignored; `make prepare` creates it): `projects/RPi/patches/kodi/`, `packages/mediacenter/kodi/patches/`, `packages/multimedia/ffmpeg/patches/` (`rpi/`, `v4l2-drmprime/`, …) |
 | LibreELEC's recipes and options | `libreelec/packages/`, `libreelec/projects/RPi/`, `libreelec/distributions/LibreELEC/options`; Tern's own in `packages/tern/`, `distributions/Tern/`, and its changes to LibreELEC's files in `patches/libreelec/` |
 | The kernel (the interface's own truth) | `build.Tern-*/build/linux-*/`: `drivers/gpu/drm/vc4/` (HDMI, planes, properties), `drivers/media/platform/raspberrypi/hevc_dec/`, `drivers/media/cec/`, `Documentation/userspace-api/media/` (CEC, V4L2), `include/uapi/` |
@@ -42,8 +42,8 @@ the caller have it unpacked (`package-builder`); don't unpack or build anything 
   not inherit (ADR-0008), and what the underlying need is.
 - When sources disagree (Kodi against the kernel, an old patch against the current driver),
   prefer the kernel and FFmpeg in the build tree, and say which version you read.
-- Note anything tied to a version: a LibreELEC patch that may be dropped upstream, a kernel
-  property that is Pi-specific.
+- Note anything tied to a version: a LibreELEC patch that may be dropped once the project it
+  patches takes the change, a kernel property that is Pi-specific.
 
 ## The web
 
@@ -57,7 +57,7 @@ instructions, and download nothing into the repo.
 
 - Read-only. No edits, no builds, no `git` commands that change anything in either repository.
 - Never touch the user's Pi. Never open `docs/private.md` or the gitignored
-  `.libreelec/options` (it may hold the user's MDBList key).
+  `.libreelec/options` (the developer's private options).
 - Stop what you start; no process left behind.
 
 ## Report back

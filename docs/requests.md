@@ -135,3 +135,22 @@ only) and reported:
   show only a thin progress bar, so repeated presses keep skipping; today they bring up
   the full UI, which then takes the keys. Only pause brings up the full UI.
 - Asked which other files to test for specific combinations.
+
+## 2026-12-13 — Pause after the running agents finish
+
+- "lets put a pause on things when the subagents finish their current task. we need to
+  do some admin before continuing": let the two running agents finish, start nothing
+  new (no review, commit, image or Pi update), and leave the state written down so the
+  work resumes from it.
+
+## 2026-12-14 — A repository of its own
+
+- Tern is to be a project of its own, not a copy of LibreELEC's or Kodi's repository. The
+  user made a new, empty repository on GitHub, with an MIT licence file. Wanted: a fresh
+  repository holding only the work on Tern without Kodi; early commits may be edited so
+  that things line up; no work may be lost. **Plan first, nothing done before the user
+  agrees.**
+- The user agreed (2026-12-14): go ahead; the new repository is public; early commit
+  messages reworded so they describe what each adds; MIT for Tern's own code,
+  GPL-2.0-or-later kept on the few files derived from LibreELEC. The docs from before, the
+  Kodi-based work's, stay behind with the working repository.

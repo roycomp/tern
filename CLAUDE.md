@@ -6,17 +6,15 @@ Tern is a custom LibreELEC-based OS for the Raspberry Pi 5 only
 `STANDARDS.md` applies: they are in the checkout, `libreelec/AGENTS.md` and
 `libreelec/STANDARDS.md` (created by `make prepare` or any build).
 
-**This branch (`study/replacing-kodi`) has no Kodi** (the user, 2026-12-12; ADR-0008).
-LibreELEC is the only foundation; everything above it is Tern's own program, `tern-shell`,
-written from scratch in Rust. `master` is the earlier, Kodi-based Tern; don't merge between
-the two unless the user asks.
+**Tern has no Kodi** (the user, 2026-12-12; ADR-0008). LibreELEC is the only foundation;
+everything above it is Tern's own program, `tern-shell`, written from scratch in Rust.
 
-This repository holds only Tern's files (ADR-0009): `distributions/Tern/`, `packages/tern/`
-(the program is `packages/tern/tern-shell/`), `tools/tern/`, the pin `libreelec.pin`, the
-patches to LibreELEC's files `patches/libreelec/`, the `Makefile` and the docs. LibreELEC
-itself is checked out at the pinned commit into the gitignored `libreelec/`, which Tern's
-directories are copied into at each build; never edit it, change LibreELEC only through
-`patches/libreelec/`. See `docs/workflows/build.md`.
+This repository, on its branch `main`, holds only Tern's files (ADR-0009):
+`distributions/Tern/`, `packages/tern/` (the program is `packages/tern/tern-shell/`),
+`tools/tern/`, the pin `libreelec.pin`, the patches to LibreELEC's files `patches/libreelec/`,
+the `Makefile` and the docs. LibreELEC itself is checked out at the pinned commit into the
+gitignored `libreelec/`, which Tern's directories are copied into at each build; never edit
+it, change LibreELEC only through `patches/libreelec/`. See `docs/workflows/build.md`.
 
 ## Knowledge base: keep it current
 
@@ -39,7 +37,7 @@ Keep the main session's context small:
   local only (`docs/.gitignore`), so they may hold private details of the user's setup but
   never secrets; everything committed still keeps private details in `docs/private.md`. Agents
   return paths or `file:line` refs; open them here only to settle a specific question.
-- Stop everything you start (desktop Kodi, containers, background shells) once done.
+- Stop everything you start (containers, background shells, test binaries) once done.
 
 ## Working rules
 
@@ -59,9 +57,9 @@ Keep the main session's context small:
 
 - Nothing of Kodi is built into the image or linked by Tern's program. LibreELEC's own Kodi
   package files stay in its checkout (`libreelec/`), untouched and unbuilt.
-- Kodi's source (`../tern-xbmc`, and LibreELEC's Kodi patches) may be read to learn how a
-  problem was solved, through the `reference-reader` agent (a dev agent looks into it itself
-  only for one narrow fact a brief left open). Take the knowledge, not the code
-  or the concepts: no copying, no line-by-line translation, no Kodi structures (windows,
+- Kodi's source (a checkout of it beside this repository, and LibreELEC's Kodi patches) may be
+  read to learn how a problem was solved, through the `reference-reader` agent (a dev agent
+  looks into it itself only for one narrow fact a brief left open). Take the knowledge, not
+  the code or the concepts: no copying, no line-by-line translation, no Kodi structures (windows,
   skins, add-ons, info labels) unless Tern needs them for its own reasons.
 - `unsafe` Rust only in small binding modules behind safe wrappers, each block commented.

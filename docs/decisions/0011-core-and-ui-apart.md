@@ -20,9 +20,9 @@ The user wants Tern in two parts, a core and a UI:
   use itself, is tied off on the UI's side.
 
 Claude's assumption about the UI to come, not part of that request: it is drawn on the GPU
-with the liquid-glass look the user asked for on the Kodi-based branch
-(`docs/ui/design.md`), at the display's rate, and may blur or bend what is behind it, video
-included. On this branch the user has said only "a proper nice, smooth and performant ui".
+with the liquid-glass look the user asked for when Tern still ran on Kodi, at the display's
+rate, and may blur or bend what is behind it, video included. For Tern's own program the
+user has said only "a proper nice, smooth and performant ui".
 The boundary is chosen so that such a UI is possible; nothing below commits to it.
 
 Today the two are tangled (survey, section 1). The UI crate owns the settings' state and

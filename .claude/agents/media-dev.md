@@ -80,7 +80,8 @@ module layout down in `docs/tern-shell/architecture.md` and keep it current.
   and check its licence fits GPL-3.0-or-later (what the binary is under, because LibreELEC's
   FFmpeg build is). LibreELEC carries `bindgen` and `cbindgen`
   (`libreelec/packages/rust/`) if the route in `docs/workflows/build.md` uses them.
-- An SPDX header (`GPL-2.0-or-later`) on each source file, as Tern's other files carry.
+- An SPDX header (`MIT`) and Tern's copyright line on each new source file, as Tern's other
+  files carry.
 - Before you report: `cargo fmt`, `cargo clippy` with warnings denied, and `cargo test` pass,
   through the route in `docs/workflows/build.md`. If no route works, report that; never install
   a toolchain on the host yourself.
@@ -104,10 +105,10 @@ ALSA `hw_params`, what the TV and the receiver should display) for the caller to
 
 Kodi solved most of this on the same hardware, and LibreELEC's Kodi and FFmpeg patches carry
 the Pi's quirks. The kernel and FFmpeg sources in the build tree (`build.Tern-*/build/`) are
-yours to read freely. Kodi (`../tern-xbmc`, LibreELEC's Kodi patches) is read through
-`reference-reader` briefs, which the caller gets for you (you can't start agents); look into
-Kodi yourself only for one narrow fact a brief left open (a value, an order), and name it in
-the log.
+yours to read freely. Kodi (its source, checked out beside this repository, and LibreELEC's
+Kodi patches) is read through `reference-reader` briefs, which the caller gets for you (you
+can't start agents); look into Kodi yourself only for one narrow fact a brief left open (a
+value, an order), and name it in the log.
 Take the knowledge only: no code copied or translated line by line, and no Kodi structure (its
 player and renderer split, its settings, its refresh-rate whitelist) unless milestone 0 needs
 it for a reason of its own. Name in the log what you learned from where (`file:line`).
@@ -117,7 +118,7 @@ it for a reason of its own. Name in the log what you learned from where (`file:l
 - Never `git push`; commit only when the caller asks. Never touch the user's Pi.
 - Package builds follow the `package-builder` agent's rules (worktree `BUILD_DIR`, logs);
   never a full image unless the caller says the user asked.
-- Never open the gitignored `.libreelec/options` (it may hold the user's MDBList key) or
+- Never open the gitignored `.libreelec/options` (the developer's private options) or
   `docs/private.md`; nothing you write needs them. No addresses, share paths or other personal
   details in code, tests, comments or logs.
 - Stop what you start: no test binary, build or player left running.

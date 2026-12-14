@@ -1,20 +1,21 @@
-# ADR-0008: Tern's own program instead of Kodi (branch `study/replacing-kodi`)
+# ADR-0008: Tern's own program instead of Kodi
 
-- **Status:** accepted for this branch, 2026-12-12. `master` keeps Kodi.
-- **The user's decisions:** no Kodi on this branch; LibreELEC as the only foundation and
+- **Status:** accepted, 2026-12-12.
+- **The user's decisions:** no Kodi in Tern; LibreELEC as the only foundation and
   everything above it written from scratch; Kodi's source as guidance only, with no
   non-essential Kodi concept inherited; milestone 0's scope.
 - **Claude's choices within them, for the user to reverse:** Rust (the user asked to consider
   the language); one process; the source in this repository; the kernel's CEC API instead of
   libcec; LibreELEC's own Kodi package files left in the tree, unbuilt (put to the user as a
   question, since "completely removed" could also mean deleting them).
-- **Supersedes on this branch:** ADR-0001 (Kodi source), ADR-0003 (Kodi settings overlay),
-  ADR-0004 (the Kodi skin and fork additions), ADR-0005 and ADR-0006 as far as they are built
-  on Kodi. ADR-0002 (identity) and ADR-0007's OS half (the CEC wake settings) still apply.
+- **Replaces** the decisions that built Tern on Kodi (its Kodi source, settings, skin, TMDb
+  and ratings), which are not part of this repository. Two parts of them still apply, kept
+  where Tern needs them: Tern's identity (name, hostname `tern`, splash, the update guard;
+  `docs/workflows/build.md`) and the bootloader's CEC wake settings (`tern-sleep`).
 
 ## Context
 
-The user decided to remove Kodi completely on this branch and to write what replaces it from
+The user decided to remove Kodi from Tern completely and to write what replaces it from
 scratch on LibreELEC. The studies of 2026-12-11 (journal) list what Kodi does and how hard
 each part is on the Pi 5; this ADR sets how Tern takes that on.
 
@@ -26,10 +27,10 @@ each part is on the Pi 5; this ADR sets how Tern takes that on.
   image's default target (`tern-shell.service`).
 - Source in this repo, in `packages/tern/tern-shell/` (a Cargo workspace), built by
   LibreELEC's build system. No separate repository.
-- The image has no Kodi: `MEDIACENTER="no"`, and Tern's Kodi pieces (skin, settings overlay,
-  LibreELEC-settings patches, desktop Kodi tools) are removed from this branch. LibreELEC's
-  own Kodi package files stayed in the tree at first, untouched and unbuilt; ADR-0009
-  replaces that: LibreELEC's whole tree leaves the branch.
+- The image has no Kodi: `MEDIACENTER="no"`, and none of Tern's Kodi pieces (skin, settings
+  overlay, LibreELEC-settings patches, desktop Kodi tools) is kept. LibreELEC's own Kodi
+  package files stayed in its tree at first, untouched and unbuilt; ADR-0009 replaces that:
+  LibreELEC's tree is not in Tern's repository at all.
 
 ### Language: Rust
 
@@ -60,9 +61,10 @@ Kodi's source (and LibreELEC's Kodi patches) may be read to learn how a problem 
 which properties, which order, which quirks. What is taken is the knowledge, written anew in
 Tern's own structure; no code is copied or translated line by line, and no Kodi concept
 (windows, skins, add-ons, info labels, its settings model) is carried over unless Tern needs
-it for its own reasons. Licence: Tern's source is GPL-2.0-or-later, like LibreELEC's own
-files. LibreELEC builds FFmpeg as GPL-3.0-or-later, so the `tern-shell` binary that links it
-is distributed under GPL-3.0-or-later, and every crate must be compatible with that.
+it for its own reasons. Licence: Tern's own source is MIT (since 2026-12-14; the few files
+adapted from LibreELEC keep its GPL-2.0-or-later, README.md "Licence"). LibreELEC builds
+FFmpeg as GPL-3.0-or-later, so the `tern-shell` binary that links it is distributed under
+GPL-3.0-or-later, and every crate must be compatible with that.
 
 ### Milestone 0: the playback test
 
@@ -88,7 +90,7 @@ system can't take a format.
 - Everything Kodi and the settings add-on did for the OS has to be provided again in time:
   network, Wi-Fi and Bluetooth setup, the first-boot wizard, updates, time zone. Until then
   the image is for development: wired network, SSH on.
-- The work on `master` (skin, fork additions) does not carry over, except as designs and as
-  knowledge: the glass shaders, the CEC wake tool, the sleep rules, the ratings logic.
-- Following LibreELEC upstream gets simpler (no Kodi fork to rebase); the Pi-specific
-  playback code is now Tern's to write and keep.
+- The Kodi-based work (the skin, the changes to Kodi) does not carry over, except as designs
+  and as knowledge: the glass shaders, the CEC wake tool, the sleep rules, the ratings logic.
+- Following LibreELEC gets simpler (no changed Kodi to keep in step with it); the
+  Pi-specific playback code is now Tern's to write and keep.
