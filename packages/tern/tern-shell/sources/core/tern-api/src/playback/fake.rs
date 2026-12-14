@@ -22,9 +22,10 @@
 //!
 //! Its one simplification: the player is never busy and never gone, so it refuses only
 //! [`Refusal::NotCurrent`], [`Refusal::InUse`] and the track refusals (and a `Stop`, which the
-//! core keeps until a busy player takes it, ends the session at once); and it answers a
-//! request at once where the core's player answers it when it gets to it (the same events, in
-//! the same order).
+//! core keeps until a busy player takes it, ends the session at once), and an `Open` with
+//! [`Refusal::NoPlayer`] after [`FakeSessions::left_behind`] (the core restarting); and it
+//! answers a request at once where the core's player answers it when it gets to it (the same
+//! events, in the same order).
 
 use std::path::Path;
 use std::time::Duration;
@@ -90,6 +91,8 @@ struct Current {
 #[derive(Clone, Debug, Default)]
 pub struct FakeSessions {
     current: Option<Current>,
+    /// A file's thread was left behind: the core restarts the program and opens nothing more.
+    restarting: bool,
     /// The fake's `CLOCK_MONOTONIC`, moved by [`FakeSessions::advance`] and set by
     /// [`FakeSessions::set_clock`]: what [`Progress::at`] says (the fake's position is always
     /// taken now).
@@ -225,6 +228,9 @@ impl FakeSessions {
             PlaybackRequest::Open { path, .. } => {
                 if self.current() == Some(session) {
                     return refused(Refusal::InUse);
+                }
+                if self.restarting {
+                    return refused(Refusal::NoPlayer);
                 }
                 let mut out = self.end(End::Replaced);
                 self.current = Some(Current {
@@ -477,8 +483,10 @@ impl FakeSessions {
     }
 
     /// The current file ended (by its end or a failure) with a thread of it stuck and left
-    /// behind: its end is `Failed` with [`FailureKind::LeftBehind`], as the core tells it.
+    /// behind: its end is `Failed` with [`FailureKind::LeftBehind`], as the core tells it, and
+    /// an `Open` after it is refused [`Refusal::NoPlayer`] (the core restarts the program).
     pub fn left_behind(&mut self) -> Vec<PlaybackEvent> {
+        self.restarting = true;
         self.failed(Failure {
             kind: FailureKind::LeftBehind,
             errno: None,
@@ -1083,6 +1091,15 @@ mod tests {
             }]
         );
         assert_eq!(f.current(), None);
+        // and the core restarts: nothing more opens
+        let open = open(2);
+        assert_eq!(
+            f.request(&open),
+            [PlaybackEvent::Refused {
+                request: open.clone(),
+                refusal: Refusal::NoPlayer
+            }]
+        );
     }
 
     #[test]
