@@ -248,3 +248,21 @@ only) and reported:
   sound is still late after a 5 s pause, and now there is a second short gap of silence
   about a second after it returns. "make a note of this and leave it for now, we will
   tackle this at a later date."
+
+## 2026-12-14 — The UI's design language and Home; the core's GPU pieces; the library
+
+- Start the design document and the core's GPU pieces; the library "yes to all of that"
+  (scanning, matching, artwork and ratings, resume points and watched marks on the box).
+- The design, as the user gave it ("this should be a start, i will tell you more things as
+  we go"): glass for all panels, pills, buttons and panes, with G2 corners and refraction
+  of what is beneath, as liquid glass does on iOS and tvOS 26/27. Home has a top bar: left
+  to right search, movies, TV, explore, and at the far right settings and power; it boots
+  into movies. A highlighted icon expands smoothly to show its word; moving between tabs
+  changes tab; clicking acts: movies and TV open the full sortable library, search opens
+  a keyboard, explore puts the selection into the tab's main area, settings opens its own
+  view, power drops down update library, reboot, shutdown. Movies and TV have a hero view
+  (a random title about every 5 s, adjustable; logo, details, Play and Details) above rows
+  that scroll right without end: resume (if anything is in progress), recently added, top
+  of the last 12 months. TV has a combined resume/continue row first: an unfinished
+  episode with its progress bar resumes where it stopped; otherwise the last series
+  watched shows with a Continue label and plays the episode after the last one watched.

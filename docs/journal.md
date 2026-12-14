@@ -1868,3 +1868,13 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   after the play command, 0 underruns. The user parked it; considerations.md has where to
   start (major sync at resume, dropping instead of rewinding, the second gap).
 
+## 2026-12-14 — The UI's design document begins; the core's GPU pieces start
+
+- `docs/ui/design.md`: the user's design language (glass on everything, refraction, G2
+  corners) and Home (the top bar and what each icon does, the Movies and TV tabs with the
+  hero view and rows), with the points still open for them.
+- The library in the core: agreed by the user as described (scanning, matching, artwork
+  and ratings, resume points and watched marks on the box); its decision record is next.
+- The core's GPU pieces, round 1 (`media-dev`): the API for lent buffers, fences and flip
+  times (ADR-0012, sections 2 and 3), with the fake core.
+
