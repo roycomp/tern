@@ -1158,12 +1158,16 @@ the next file, "Settings" below; `TERN_AUDIO_KEEPALIVE`; default Always) the PCM
 through a pause and a seek, fed with idle fill in the stream's own format (the sink makes it,
 `AudioSink::idle`):
 - LPCM: zeros;
-- AC3, E-AC3, DTS: IEC 61937 pause bursts (`iec61937::idle_fill`: Pa, Pb, Pc 3, Pd 32 bits,
-  the gap's length, zeros to the end of the repetition period: 3 IEC 60958 frames for AC3 and
-  DTS, 4 for E-AC3; the periods are from IEC 61937-3 through a secondary source, and the gap
-  (each burst gives its own period in IEC 60958 frames; another reading counts the whole
-  gap in encoded-rate samples) is not checked against the standard either), or zeros (`TERN_AUDIO_IDLE=zeros`, to compare on a receiver);
-- TrueHD (MAT on HBR, 192 kHz x 8): pause bursts of one 8-channel frame by default, or zeros
+- AC3, E-AC3, DTS: IEC 61937 pause bursts (`iec61937::idle_fill`: the pause data-burst of
+  IEC 61937-1, Pa, Pb, Pc 3, Pd 32 bits, the gap's length and a reserved word, then zeros to
+  the end of the repetition period: 3 IEC 60958 frames for AC3 and DTS (as the kernel's
+  uniphier driver has them), 4 for E-AC3 (IEC 61937-3 through a secondary source); each
+  burst's gap is its own period counted in the stream's sample periods, 3 for AC3 and DTS, 1
+  for E-AC3, whose wire runs at four times the rate), or zeros (`TERN_AUDIO_IDLE=zeros`, to
+  compare on a receiver);
+- TrueHD (MAT on HBR, 192 kHz x 8): pause bursts, one every four 8-channel frames (16 IEC
+  60958 frames, a gap of one 48 kHz sample period each: what a long-used player sends, as
+  nothing found gives MAT's own period), by default, or zeros
   (what other players send at HBR), by the setting Idle signal for TrueHD
   (`audio.idle_truehd`, "Settings" below; `TERN_AUDIO_IDLE_TRUEHD`), so the two can be
   compared on a sound system from the sofa. Zeros were the default until 2026-12-14: on the

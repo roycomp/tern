@@ -269,17 +269,37 @@ impl IdleFill {
 }
 
 impl WireFormat {
-    /// The pause burst's repetition period in this wire's PCM frames: 3 IEC 60958 frames for
-    /// AC3 and DTS, 4 for E-AC3 and the HBR formats (IEC 61937-3 for AC3 and E-AC3, as
-    /// secondary summaries of it and other players have it: not checked against the
-    /// standard's tables, which weren't available). On HBR one PCM frame of 8 channels
-    /// carries the words of 4 IEC 60958 frames, so a period is one PCM frame.
+    /// The pause burst's repetition period in this wire's PCM frames. From the standard (IEC
+    /// 61937-1 defines the pause data-burst; the periods are in its parts for each format):
+    /// 3 IEC 60958 frames for AC3 and DTS, as the kernel's uniphier driver has them too
+    /// (`sound/soc/uniphier/aio.h`, "Repetition period of Pause data-burst"), and 4 for
+    /// E-AC3 (through secondary summaries of IEC 61937-3: the standard's tables weren't
+    /// available). From practice, as nothing here gives MAT's: on HBR (TrueHD, DTS-HD MA)
+    /// four 8-channel frames, 16 IEC 60958 frames of the link, the period a long-used player
+    /// sends TrueHD's pause bursts at; DTS-HD at 2 channels keeps 4. A burst starts each
+    /// period (see [`idle_fill`]); 4 divides [`WireFormat::rewind_align`]'s 64.
     pub fn pause_period(&self) -> usize {
         match self.codec {
-            _ if self.hbr() => 1,
             Codec::Ac3 | Codec::Dts => 3,
             Codec::Eac3 | Codec::TrueHd | Codec::DtsHd { .. } => 4,
         }
+    }
+
+    /// A pause burst's gap-length word: the gap one period stands for, in sample periods of
+    /// the paused stream (48 kHz, or 44.1 kHz for TrueHD's other family), the unit the
+    /// long-used player counts the gap in for TrueHD (its rate times the pause's length).
+    /// AC3 and DTS run the wire at the stream's rate, so a period of 3 frames is a gap of 3;
+    /// E-AC3, DTS-HD and TrueHD run it at four times the rate (on HBR each 8-channel frame at
+    /// 192 kHz carries four IEC 60958 frames), so a period of 4 frames is a gap of 1. Each
+    /// burst gives its own period, so the gaps add up to the pause as it goes on; that player
+    /// gives the whole gap in the first burst of a run instead, which an open-ended pause
+    /// can't know.
+    pub fn pause_gap(&self) -> u16 {
+        let frames_per_sample = match self.codec {
+            Codec::Ac3 | Codec::Dts => 1,
+            Codec::Eac3 | Codec::TrueHd | Codec::DtsHd { .. } => 4,
+        };
+        (self.pause_period() / frames_per_sample).max(1) as u16
     }
 
     /// Frames a rewind of this wire's PCM takes back a multiple of, and what writes, idle
@@ -303,10 +323,10 @@ impl WireFormat {
 }
 
 /// Appends idle for `wire` to `out` as the PCM's S16_LE words: `frames` rounded down to
-/// [`WireFormat::idle_step`] (whole pause periods; the count returned). A pause burst is Pa,
-/// Pb, Pc = 3, Pd = 32 (the payload in bits: two words), the gap's length in IEC 60958
-/// frames (each burst gives its own period: the gap goes on for as long as bursts come;
-/// unverified against the standard), a zero word, and zeros to the end of the period.
+/// [`WireFormat::idle_step`] (whole pause periods; the count returned). A pause burst, as
+/// IEC 61937-1 defines the pause data-burst: Pa, Pb, Pc = 3 (pause), Pd = 32 (the payload in
+/// bits: two words), the gap-length word ([`WireFormat::pause_gap`]) and a reserved zero word;
+/// then zeros to the end of the period ([`WireFormat::pause_period`]).
 pub fn idle_fill(wire: &WireFormat, fill: IdleFill, frames: usize, out: &mut Vec<u8>) -> usize {
     let period = wire.pause_period();
     let step = wire.idle_step();
@@ -318,8 +338,7 @@ pub fn idle_fill(wire: &WireFormat, fill: IdleFill, frames: usize, out: &mut Vec
         return frames;
     }
     let burst_bytes = period * wire.frame_bytes();
-    // IEC 60958 frames in one period: two words each
-    let gap = (burst_bytes / 4) as u16;
+    let gap = wire.pause_gap();
     for b in out[start..].chunks_exact_mut(burst_bytes) {
         for (i, w) in [SYNC_PA, SYNC_PB, u16::from(PAUSE_TYPE), 32, gap]
             .iter()
@@ -705,18 +724,39 @@ mod tests {
         );
         let h = parse_burst_header(&out).unwrap();
         assert_eq!((h.data_type, h.payload_bytes()), (PAUSE_TYPE, 4));
-        // E-AC3 at 192 kHz: 4 frames, two words of padding
+        // E-AC3 at 192 kHz: 4 frames, two words of padding; the gap one 48 kHz period
         let eac3 = wire_format(Codec::Eac3, 48000).unwrap();
         out.clear();
         assert_eq!(idle_fill(&eac3, IdleFill::PauseBursts, 4, &mut out), 4);
-        assert_eq!(words(&out), [0xf872, 0x4e1f, 3, 32, 4, 0, 0, 0]);
-        // TrueHD on HBR: one 8-channel frame a burst, in runs of 64 frames (the rewind rule)
+        assert_eq!(words(&out), [0xf872, 0x4e1f, 3, 32, 1, 0, 0, 0]);
+        // TrueHD on HBR: a burst every four 8-channel frames (16 IEC 60958 frames), the gap
+        // one 48 kHz period, in runs of 64 frames (the rewind rule)
         let thd = wire_format(Codec::TrueHd, 48000).unwrap();
-        assert_eq!((thd.pause_period(), thd.idle_step()), (1, 64));
+        assert_eq!(
+            (thd.pause_period(), thd.pause_gap(), thd.idle_step()),
+            (4, 1, 64)
+        );
         out.clear();
         assert_eq!(idle_fill(&thd, IdleFill::PauseBursts, 130, &mut out), 128);
         assert_eq!(out.len(), 128 * 16);
-        assert_eq!(words(&out[16..32]), [0xf872, 0x4e1f, 3, 32, 4, 0, 0, 0]);
+        let burst = [0xf872, 0x4e1f, 3, 32, 1, 0, 0, 0];
+        for b in out.as_chunks::<64>().0 {
+            assert_eq!(words(&b[..16]), burst);
+            assert!(b[16..].iter().all(|&x| x == 0));
+        }
+        // the period and the gap per format: the gap one period stands for in the stream's
+        // sample periods
+        for (codec, period_gap) in [
+            (Codec::Ac3, (3, 3)),
+            (Codec::Dts, (3, 3)),
+            (Codec::Eac3, (4, 1)),
+            (Codec::TrueHd, (4, 1)),
+            (Codec::DtsHd { hd_ma: true }, (4, 1)),
+            (Codec::DtsHd { hd_ma: false }, (4, 1)),
+        ] {
+            let w = wire_format(codec, 48000).unwrap();
+            assert_eq!((w.pause_period(), w.pause_gap()), period_gap, "{codec:?}");
+        }
         out.clear();
         assert_eq!(idle_fill(&thd, IdleFill::Zeros, 63, &mut out), 0);
         assert_eq!(idle_fill(&thd, IdleFill::Zeros, 70, &mut out), 64);

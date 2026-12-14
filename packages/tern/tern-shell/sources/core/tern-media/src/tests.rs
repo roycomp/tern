@@ -2627,7 +2627,9 @@ enum Piece {
 
 /// The wire cut into pieces, checking the IEC 61937 framing: every byte belongs to a
 /// stream burst of `burst_frames`, a pause burst of `pause_frames` (Pc 3, Pd 32 bits, the
-/// gap's length in IEC 60958 frames), or a zero frame; anything else fails the test.
+/// gap in the stream's sample periods, then zeros), or a zero frame; anything else fails
+/// the test. The gap a burst gives is its period's frames, a quarter of them on a wire at
+/// four times the stream's rate (HBR's 8 channels, E-AC3).
 fn pieces(p: &FakePcm, burst_frames: u64, pause_frames: u64, data_type: u16) -> Vec<Piece> {
     let fb = p.frame_bytes;
     let w = &p.wire;
@@ -2643,8 +2645,14 @@ fn pieces(p: &FakePcm, burst_frames: u64, pause_frames: u64, data_type: u16) -> 
             match word(i + 4) {
                 3 => {
                     assert_eq!(word(i + 6), 32, "a pause burst's Pd at frame {at}");
-                    let gap = pause_frames as usize * fb / 4;
+                    let per_sample = if fb == 16 || data_type == 21 { 4 } else { 1 };
+                    let gap = (pause_frames as usize / per_sample).max(1);
                     assert_eq!(usize::from(word(i + 8)), gap, "the gap at frame {at}");
+                    let rest = w.get(i + 10..(i + pause_frames as usize * fb).min(w.len()));
+                    assert!(
+                        rest.is_some_and(|r| r.iter().all(|&b| b == 0)),
+                        "a pause burst's period not zeros after its payload at frame {at}"
+                    );
                     out.push(Piece::Pause { at });
                     (i, at) = (i + pause_frames as usize * fb, at + pause_frames);
                 }
@@ -2708,9 +2716,9 @@ fn out_of_step(t: &Test, burst_frames: u64, data_type: u16) -> Option<i64> {
     let mut p = t.audio().pcm();
     let played = p.played_at(now);
     let rate = u64::from(p.rate);
-    // a pause burst's period: one 8-channel frame on HBR (MAT, IEC 61937 type 22, whose idle
-    // fill is pause bursts by default), three frames for AC3
-    let pause_frames = if data_type == 22 { 1 } else { 3 };
+    // a pause burst's period: four 8-channel frames on HBR (MAT, IEC 61937 type 22, whose
+    // idle fill is pause bursts by default), three frames for AC3
+    let pause_frames = if data_type == 22 { 4 } else { 3 };
     let pieces = pieces(&p, burst_frames, pause_frames, data_type);
     let heard = media_at(&pieces, played, burst_frames, rate)?;
     let at = st.position_at?.as_micros() as i64;
@@ -3296,8 +3304,8 @@ fn the_device_lost_while_kept_alive_plays_on_silent() {
     );
 }
 
-/// TrueHD (MAT on HBR) idles on pause bursts, one 8-channel frame each (the default), or on
-/// zeros, as the settings say (Idle signal for TrueHD).
+/// TrueHD (MAT on HBR) idles on pause bursts, one every four 8-channel frames (the default),
+/// or on zeros, as the settings say (Idle signal for TrueHD).
 #[test]
 fn truehd_idles_on_zeros_or_on_pause_bursts_when_asked() {
     for fill in [IdleFill::Zeros, IdleFill::PauseBursts] {
@@ -3321,7 +3329,7 @@ fn truehd_idles_on_zeros_or_on_pause_bursts_when_asked() {
         {
             let p = t.audio().pcm();
             // the fake's TrueHD burst: one 833 µs packet at 192 kHz; IEC 61937 type 22
-            let pieces = pieces(&p, 159, 1, 22);
+            let pieces = pieces(&p, 159, 4, 22);
             let pauses = pieces
                 .iter()
                 .filter(|x| matches!(x, Piece::Pause { .. }))
@@ -3616,7 +3624,7 @@ fn truehd_kept_alive_through_quick_seeks_keeps_every_mat_burst_whole() {
     assert_eq!((p.starts, p.resets), (1, 0), "never dropped");
     // whole bursts or zeros (`pieces` fails on anything else); the stream in order between
     // the jumps the seeks made
-    let pieces = pieces(&p, MAT.0, 1, MAT.1);
+    let pieces = pieces(&p, MAT.0, 4, MAT.1);
     let mut jumps = 0;
     let mut last: Option<i64> = None;
     for x in &pieces {
@@ -3628,12 +3636,8 @@ fn truehd_kept_alive_through_quick_seeks_keeps_every_mat_burst_whole() {
         }
     }
     assert!(jumps as u32 <= seeks, "{jumps} jumps for {seeks} seeks");
-    // and idle fill between them: pause bursts, TrueHD's by default (zeros when chosen)
-    assert!(
-        pieces
-            .iter()
-            .any(|x| matches!(x, Piece::Pause { .. } | Piece::Zero { .. }))
-    );
+    // and idle fill between them: pause bursts, TrueHD's by default
+    assert!(pieces.iter().any(|x| matches!(x, Piece::Pause { .. })));
 }
 
 // ---- HBR: rewinds in whole runs of 64 frames ----
@@ -3708,7 +3712,7 @@ fn hbr_rewinds_take_whole_runs_of_64_frames_and_keep_10_ms() {
             assert!(left >= 1920, "short {short}: {:?}", p.rewind_log);
         }
         // whole bursts and zeros only
-        let _ = pieces(&p, 3840, 1, 22);
+        let _ = pieces(&p, 3840, 4, 22);
         assert_eq!((p.starts, p.resets), (1, 0), "never dropped");
     }
 }
