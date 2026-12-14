@@ -109,6 +109,13 @@ point 6); a UI that wants another pins it through the API, once the API carries 
   the stop) ends it: exit 4. A UI that panics aborts the whole process (the build's
   `panic = "abort"`), with no exit code of Tern's. In each case systemd starts the program
   again 2 s later, with playback stopped.
+- The player getting stuck (a thread of a file left behind, holding the decoder) restarts
+  the program: the file's session ends `Failed` with `FailureKind::LeftBehind` (after the UI's
+  own `Stop` or `Open` its end was `Stopped` or `Replaced`, and nothing more comes), a file
+  opened since is stopped by the core with that end too, an `Open` is refused (`NoPlayer`),
+  and 3 s after the last end the UI is told `Stop` and the program exits (5); systemd starts it
+  again 2 s later. Those 3 s are the UI's to say why (the text UI: "The player got stuck:
+  Tern is restarting").
 
 ## The contract's limits
 
