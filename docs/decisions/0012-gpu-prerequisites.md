@@ -139,6 +139,32 @@ flip missed in any of them. GPU time a frame, average:
   (1024x768 at 60 Hz) and the 1080p frame scaled into a 4K mode was not tried; the tap
   of real video; a late UI frame under playback. All for phase 2.
 
+## Measured on the Pi: the spike, phase 2a (2026-12-14)
+
+Image `89d4d8c-spike`, the TV on: the mode at boot 3840x2160@60, the 1080p frame scaled by
+the plane in every run. 25 flipped runs of 4 s; the spike took 107 s and exited 0.
+
+| Glass, 4 panels over a backdrop redrawn every frame | rgba8 | rgba16f |
+|---|---|---|
+| the full blur chain (phase 1's) | 10.97 ms | 14.41 ms |
+| blur only under the panels (81% of the frame here) | 10.30 ms | 13.42 ms |
+| blur from a 1/2-size copy | 9.83 ms | 12.73 ms |
+| blur from a 1/4-size copy | 8.57 ms | 11.07 ms |
+| still backdrop, blurred once (for comparison) | | 4.51 ms |
+
+- **The frame scaled into 4K costs nothing on the GPU:** the UI scene 2.94 ms and the glass
+  8.59 / 11.02 ms in 3840x2160@60, the same as before; at 23.976 Hz the same times with 38
+  to 40 ms of slack. The commit test and the mode sets were accepted, with no missed flip.
+- **Phase 1's numbers repeat** within 0.2 ms with the TV on.
+- **One missed flip** in all the runs: rgba16f with 12 panels at 14.6 ms, slack down to
+  0.4 ms. Full-size rgba16f blurred every frame at 60 Hz has no margin, as phase 1 said.
+- **The smaller start saves less than hoped:** 2.4 ms in rgba8 and 3.3 ms in rgba16f. The
+  blur is not the whole of the 6.5 ms over a still backdrop; the redraw of the backdrop
+  and the passes that remain cost the rest. What each pass costs is not measured yet.
+- **For the design:** a backdrop that moves at 60 Hz fits in rgba8 from a 1/4-size copy
+  with 8 ms to spare, and in rgba16f from a 1/4-size copy with 5.6 ms. Still screens and
+  24 Hz video have room for the full chain in either format.
+
 ## Settled by the user (2026-12-14)
 
 1. **Glass over playing video: yes,** reacting to the content, with refraction. The step

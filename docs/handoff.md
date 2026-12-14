@@ -22,8 +22,9 @@ Update or replace this file at the end of every session.
 
 ## On the Pi
 
-- Installed: image `0f2b09c-spike` (journal, "The spike on the Pi"): the seek fixes, the
-  new idle signals and the GPU spike. Labels up to `2ec81e2` name commits of
+- Installed: image `89d4d8c-spike`: phase 2a of the spike (ADR-0012 has its numbers) on
+  top of `0f2b09c-spike` (journal, "The spike on the Pi"): the seek fixes, the new idle
+  signals and the GPU spike. Labels up to `2ec81e2` name commits of
   the working repository Tern grew in; the table in the journal's "A repository of its own"
   maps each to this repository's. Later labels are this repository's own commits. Updates go
   on with `tools/tern/pi.sh update`; never flash, never write on the box otherwise.
@@ -58,12 +59,12 @@ plain play. What their TV sends is in the saved journal of that test
 
 ## Next, in order
 
-1. Phase 2 of the spike, from phase 1's numbers (ADR-0012, "Measured on the Pi"): the
-   blur from a smaller backdrop, the 1080p frame scaled into a 4K mode with the TV on, the
-   tap of real video and a late UI frame under playback; it needs the API's first GPU
-   pieces (lent buffers with fences, flip times, the video tap). Beside it, the UI's
-   design document with the user, now that the numbers say what the look can afford.
-2. The spike image `0f2b09c-spike` is on the Pi: it plays as a text image does and boots
+1. Phase 2b of the spike (2a is measured: ADR-0012, "Measured on the Pi: the spike, phase
+   2a"): the tap of real video and a late UI frame under playback; it needs the API's
+   first GPU pieces (lent buffers with fences, flip times, the video tap). Beside it, the
+   UI's design document with the user, now that the numbers say what the look can afford.
+   Still unheard by the user: a pause inside a TrueHD playback on empty TrueHD frames.
+2. The spike image `89d4d8c-spike` is on the Pi: it plays as a text image does and boots
    47 s slower; the next text image replaces it.
    Still to try by the user: a TrueHD resume with each idle signal (it applies from the
    next file); the TV's standby and a change of input with a file playing; one resume

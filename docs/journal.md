@@ -1855,5 +1855,9 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   Phase 1's cases and lines are unchanged. The default budget is 130 s, the watchdog 145 s,
   under the unit's 180 s. 808 tests pass; fmt and clippy clean.
 - Phase 1's panels cover about 81% of the frame, so "only under the panels" can save at
-  most about 19% there; a small layout (a playback bar) is for a later run.
+  most about 19% there; a small layout (a playback bar) is for a later run.- **On the Pi** (`89d4d8c-spike`, installed with the Pi idle and the TV on; the spike exit 0
+  in 107 s, `tern-shell` active, 0 restarts): the numbers are in ADR-0012, "Measured on
+  the Pi: the spike, phase 2a". In short: scaling the 1080p frame into 4K costs nothing; the
+  blur from a 1/4-size copy brings glass over a moving backdrop to 8.6 ms (rgba8) or
+  11.1 ms (rgba16f) from 11.0 and 14.4; one missed flip in 25 runs, in full-size rgba16f.
 
