@@ -276,8 +276,9 @@ impl WireFormat {
     /// E-AC3 (through secondary summaries of IEC 61937-3: the standard's tables weren't
     /// available). From practice, as nothing here gives MAT's: on HBR (TrueHD, DTS-HD MA)
     /// four 8-channel frames, 16 IEC 60958 frames of the link, the period a long-used player
-    /// sends TrueHD's pause bursts at; DTS-HD at 2 channels keeps 4. A burst starts each
-    /// period (see [`idle_fill`]); 4 divides [`WireFormat::rewind_align`]'s 64.
+    /// sends TrueHD's pause bursts at. DTS-HD's 4 is a guess with no source (the kernel has
+    /// 3 for DTS types I to III): to settle on a sound system that takes DTS-HD. A burst
+    /// starts each period (see [`idle_fill`]); 4 divides [`WireFormat::rewind_align`]'s 64.
     pub fn pause_period(&self) -> usize {
         match self.codec {
             Codec::Ac3 | Codec::Dts => 3,

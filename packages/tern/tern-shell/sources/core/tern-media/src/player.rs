@@ -2476,7 +2476,13 @@ fn demux_thread<B: Backend>(
             sh.sleep(Duration::from_millis(20));
             continue;
         }
-        match demux.read() {
+        let read = demux.read();
+        // a demuxer left behind in a slow read comes back here, perhaps into the next
+        // file's time: nothing of it goes on
+        if sh.stopped() {
+            break;
+        }
+        match read {
             Ok(Some((meta, pkt))) => {
                 errors = 0;
                 if let Some(p) = meta.pts_us {
