@@ -1702,3 +1702,43 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Logs:** `docs/logs/2026-12-14-image-d4e9a57.md`, `docs/logs/2026-12-14-pi-d4e9a57.md`
   (the strings to look for after the user's test, as one command).
 
+## 2026-12-14 — The second test (`d4e9a57`), and ADR-0012's first step: the GPU spike
+
+- **The user's test of `d4e9a57`:** "no issues in the brief testing". The box's journal,
+  saved (local): a held chapter key went through nine chapters in seconds and playback
+  went on; no ENOMEM, nothing left behind; two resumes with the first frame on the wire
+  40 and 59 ms after the key, the PCM on idle fill throughout; no late frame. Not
+  tried: the TV's standby or another input with a file playing (the TV's Standby came
+  with nothing playing and was read rightly).
+- **Seen in that journal, with `media-dev`:** six underruns of the idle fill within about
+  40 ms of a seek (once the keep-alive gave up and dropped the PCM), and three frames
+  counted as dropped after every seek, one frame period behind the clock.
+- **The GPU spike** (`sources/ui/tern-gpu-spike`, `ui-dev`): a measuring program run once
+  at boot in an image built with `TERN_UI=spike`, before `tern-shell`. It brings EGL and
+  GLES up, renders into three linear 1080p buffers shown only once their fence has
+  signalled, and times a fill, a UI-like scene and full-screen glass (1, 4, 12 panels;
+  a moving and a still backdrop; 16-bit float and 8-bit targets), a readback, memory and
+  shader compiles. About 55 s, 105 s at most; it exits 0 whatever it finds, its results
+  as `gpu-spike:` lines in the journal. Its bindings are its own, Mesa loaded at run
+  time; no crate of the core. Phase 2 (the video tap, a late UI frame under playback)
+  needs the core's API first.
+- **`TERN_UI`** (`os-dev`): `text` by default, installing exactly what it did; `spike`
+  adds LibreELEC's `mesa` unchanged (3.0 MB compressed, 16 MB unpacked, no LLVM), the
+  program and its unit (a oneshot before `tern-shell`, three minutes at most, ordering
+  only). A spike image's names end in `-spike`.
+- **The write guard** lists the spike's read-write open of the DRM node, as it lists the
+  core's.
+- **Checked here:** the spike's 34 tests, fmt, clippy and the Pi-target clippy; the two
+  guard tests; `systemd-analyze verify` on the unit; the GL code once on the build
+  machine's own GPU, which says nothing of the Pi. Reviewed, nothing blocking.
+- **What could go wrong at boot** (the review): a GPU hang the kernel can't kill would
+  leave the screen blank with SSH up (an update mends it); every boot of a spike image
+  starts `tern-shell`, and the CEC wake tool with it, up to 105 s late: a spike image is
+  for one reading, then a text image again.
+- **Commits:** `40db089` (the spike and its guard entries), `17c83c4` (`TERN_UI`, Mesa,
+  the unit), the note for UI authors after it.
+- **Logs:** `docs/logs/2026-12-14-gpu-spike-phase1.md`,
+  `docs/logs/2026-12-14-tern-ui-option-and-mesa.md`,
+  `docs/logs/2026-12-14-review-gpu-spike.md`, the test's journal
+  `docs/logs/2026-12-14-pi-d4e9a57-test-journal.log`.
+

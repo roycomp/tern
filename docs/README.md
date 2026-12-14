@@ -100,9 +100,10 @@ brief on.
   without a hardware decoder are decoded on the CPU ("step B"). Subtitles, picture and text,
   show on a plane of their own ("steps C1 and C2").
 - **What a GPU UI needs** ([ADR-0012](decisions/0012-gpu-prerequisites.md), its three open
-  points settled by the user; nothing built): Mesa only in a GPU-UI image, buffers lent by
-  the core, only finished UI frames shown, the video tap for glass, the fallback to the text
-  UI, and a spike measured on the Pi first.
+  points settled by the user; its first step, the GPU spike and `TERN_UI`, is built and
+  awaits its run on the Pi): Mesa only in a GPU-UI image, buffers lent by the core, only
+  finished UI frames shown, the video tap for glass, the fallback to the text UI, and a
+  spike measured on the Pi first.
 - **A core and a UI apart** ([ADR-0011](decisions/0011-core-and-ui-apart.md), a draft with six
   points open for the user): the sources are split into `sources/core` and `sources/ui`, a
   test guards the line between them, and the runtime is a library, `core/tern-host`, with a

@@ -125,6 +125,9 @@ test" became milestone 0.
   compressed size Mesa adds.
 - **Named gaps a real UI will need, none provided yet:** a library with artwork and
   resume points, search, network set-up, updates, Bluetooth, sleep.
+- **Tool crates under `ui/` (2026-12-14):** the layering test treats `tern-gpu-spike`
+  as a front end, which it satisfies. A rule of its own (a `ui/` crate with a binary is
+  a tool, and nothing may depend on it) is `ui-dev`'s suggestion, to add with the GPU UI.
 - **The player thread wakes every 50 ms at idle (2026-12-13):** seen on the Pi with image
   `2c13119` (the 50 ms wait of the player thread's loop in `tern-media/src/player.rs`);
   the main loop no longer wakes at all. It costs no measurable CPU, but a thread that

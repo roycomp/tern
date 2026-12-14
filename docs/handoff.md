@@ -58,17 +58,16 @@ plain play. What their TV sends is in the saved journal of that test
 
 ## Next, in order
 
-1. The user's test on image `d4e9a57` (installed, read idle; the TV was off): hold a seek
-   key in a 4K film; skip about in a TrueHD film; pause and resume; "Idle signal for
-   TrueHD" both ways (it applies from the next file); one resume in an E-AC-3 file; the
-   TV's standby and a change of input with a file playing. Before any reboot or update
-   (the box's journal is lost at one), the journal is saved and read with the command in
-   `docs/logs/2026-12-14-pi-d4e9a57.md` (local).
-2. Then ADR-0011's step 11: [ADR-0012](decisions/0012-gpu-prerequisites.md) is drafted (Mesa
-   only in a GPU-UI image, lent buffers, fence-gated UI frames, the video tap, `TERN_UI`,
-   the fallback to the text UI) with its three open points settled by the user (reactive
-   glass over video, the UI at 1080p, the text UI as fallback). First code: the spike it
-   lists, measured on the Pi.
+1. The spike image (`TERN_UI=spike make image`, once `media-dev`'s fix for the seek
+   underruns is in), `image-inspector`, the update on the Pi when it is idle, then the
+   `gpu-spike:` lines read from its journal (`docs/logs/2026-12-14-gpu-spike-phase1.md`,
+   "Pi checklist"). A spike image boots up to 105 s slower: after the reading, a text
+   image goes back on.
+2. The numbers into ADR-0012 (the tap's default step, how many glass panels a screen can
+   carry), then phase 2 of the spike, which needs the API's first GPU pieces: lent
+   buffers with fences, flip times, the video tap.
+   Still to try by the user: the TV's standby and a change of input with a file playing;
+   one resume in an E-AC-3 file.
 3. Beside it (no GPU needed, all in the core): the library: scanning the shares
    read-only, a database on the box, names matched to metadata (the keys in the private
    build options), artwork cached on the box, resume points and watched marks, search; and
