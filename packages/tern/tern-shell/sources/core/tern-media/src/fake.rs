@@ -54,6 +54,13 @@ pub struct FakeBackend {
     pub bad_frames: Vec<u32>,
     /// The decoder fails when drained at the end (a damaged last picture).
     pub bad_end: bool,
+    /// The decoder has no frame memory (`ENOMEM`, CMA full) for these frames' packets, or
+    /// for every one from `nomem_from` on, in every decoder opened.
+    pub nomem_frames: Vec<u32>,
+    pub nomem_from: Option<u32>,
+    /// The first send of this frame's packet finds the decoder full, and the receive after
+    /// it gives `ENOMEM` (a frame thread's error, stored): the packet wasn't taken.
+    pub nomem_when_full: Option<u32>,
     /// The file's chapters.
     pub chapters: Vec<Chapter>,
     /// The sink's ELD bytes (none: the fake has no sink, as a TV in standby).
@@ -304,6 +311,9 @@ impl FakeBackend {
             audio: None,
             bad_frames: Vec::new(),
             bad_end: false,
+            nomem_frames: Vec::new(),
+            nomem_from: None,
+            nomem_when_full: None,
             chapters: Vec::new(),
             eld: None,
             codec: "hevc",
@@ -1224,6 +1234,11 @@ pub struct FakeDecoder {
     n: u64,
     bad: Vec<i64>,
     bad_end: bool,
+    nomem: Vec<i64>,
+    nomem_from: Option<i64>,
+    /// [`FakeBackend::nomem_when_full`], and whether its error waits for the next receive.
+    nomem_when_full: Option<i64>,
+    nomem_stored: bool,
     frame_us: i64,
     gop: i64,
     software: bool,
@@ -1375,6 +1390,21 @@ impl VideoDecoder for FakeDecoder {
             }
             None => self.eof = true,
             Some(_) if self.out.len() >= 2 => return Ok(false),
+            Some(p) if self.nomem_when_full == Some(p.pts_us) => {
+                self.nomem_when_full = None;
+                self.nomem_stored = true;
+                return Ok(false);
+            }
+            Some(p)
+                if self.nomem.contains(&p.pts_us)
+                    || self.nomem_from.is_some_and(|f| p.pts_us >= f) =>
+            {
+                return Err(MediaError::of(
+                    tern_core::status::FailureKind::Decoder,
+                    Some(12),
+                    "Cannot allocate memory",
+                ));
+            }
             Some(p) if self.bad.contains(&p.pts_us) => {
                 return Err(MediaError::of(
                     tern_core::status::FailureKind::NotMedia,
@@ -1387,6 +1417,13 @@ impl VideoDecoder for FakeDecoder {
         Ok(true)
     }
     fn receive(&mut self) -> Result<Received, MediaError> {
+        if std::mem::take(&mut self.nomem_stored) {
+            return Err(MediaError::of(
+                tern_core::status::FailureKind::Decoder,
+                Some(12),
+                "Cannot allocate memory",
+            ));
+        }
         let (pts, second_field) = match self.field.take() {
             Some(p) => (p, true),
             None => loop {
@@ -1668,6 +1705,14 @@ impl Backend for FakeBackend {
                 .map(|&n| i64::from(n) * frame_us)
                 .collect(),
             bad_end: self.bad_end,
+            nomem: self
+                .nomem_frames
+                .iter()
+                .map(|&n| i64::from(n) * frame_us)
+                .collect(),
+            nomem_from: self.nomem_from.map(|n| i64::from(n) * frame_us),
+            nomem_when_full: self.nomem_when_full.map(|n| i64::from(n) * frame_us),
+            nomem_stored: false,
             frame_us,
             gop: i64::from(self.gop.max(1)),
             software: self.software || !hevc,

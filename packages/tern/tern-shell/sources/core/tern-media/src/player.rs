@@ -2637,6 +2637,7 @@ fn push_frame<P>(sh: &Shared<P>, generation: u64, mut item: FrameItem) {
     }
 }
 
+#[derive(Default)]
 struct DecodeState {
     generation: u64,
     target: Option<i64>,
@@ -2644,6 +2645,16 @@ struct DecodeState {
     skipped: u64,
     frames: u64,
     errors_in_a_row: u32,
+    /// "Out of frame memory" errors in a row ([`NOMEM_REOPEN`]), and the reopens for them
+    /// since the last picture.
+    nomem: u32,
+    nomem_reopens: u32,
+    /// Pictures are held back: after an out-of-memory error until the next key frame comes
+    /// (its time then in `hold_from`); after a reopen for it no packet goes in before a key.
+    holding: bool,
+    wait_key: bool,
+    hold_from: Option<i64>,
+    held: u64,
 }
 
 /// The decoder thread's pace: time spent in the decoder per frame, the catch-up of a
@@ -2670,6 +2681,8 @@ impl Pace<'_> {
 
 /// Decoder errors in a row that end the session (one damaged packet doesn't).
 const DECODE_ERRORS: u32 = 30;
+/// "Out of frame memory" errors in a row before the decoder is closed and opened anew.
+const NOMEM_REOPEN: u32 = 8;
 
 /// The SoC's temperature, for the line at the end of a file (`None` off the Pi).
 fn cpu_temperature() -> Option<f64> {
@@ -2687,14 +2700,7 @@ fn decode_thread<B: Backend>(
     frame_us: i64,
 ) {
     let mut dec = Some(decoder);
-    let mut st = DecodeState {
-        generation: 0,
-        target: None,
-        last_pts: None,
-        skipped: 0,
-        frames: 0,
-        errors_in_a_row: 0,
-    };
+    let mut st = DecodeState::default();
     let mut pace = Pace {
         display: &display,
         gov: Governor::default(),
@@ -2705,7 +2711,7 @@ fn decode_thread<B: Backend>(
         unlogged_drops: 0,
         logged: None,
     };
-    while !sh.stopped() {
+    'items: while !sh.stopped() {
         let item = match sh.video_q.pop(STEP) {
             Pop::Item(i) => i,
             Pop::Empty => continue,
@@ -2720,10 +2726,7 @@ fn decode_thread<B: Backend>(
             st = DecodeState {
                 generation: g,
                 target: sh.tl().target_us,
-                last_pts: None,
-                skipped: 0,
-                frames: 0,
-                errors_in_a_row: 0,
+                ..DecodeState::default()
             };
             let level = pace.gov.reset();
             // a software decoder flushes (its scanout buffers stay imported); the hardware
@@ -2763,13 +2766,95 @@ fn decode_thread<B: Backend>(
                 }
             }
         }
-        let Some(d) = dec.as_mut() else { break };
-        let pkt = match &item {
-            Item::Packet { pkt, .. } => Some(pkt),
-            Item::End { .. } => None,
-        };
-        if let Err(e) = feed(&sh, d, pkt, &mut st, &settings, frame_us, &mut pace) {
+        // the item's packet, sent again when the decoder didn't take it
+        'packet: loop {
+            if sh.stopped() {
+                break 'items;
+            }
+            let Some(d) = dec.as_mut() else {
+                break 'items;
+            };
+            let (pkt, key) = match &item {
+                Item::Packet { pkt, meta, .. } => (Some(pkt), meta.key.then_some(meta.pts_us)),
+                Item::End { .. } => (None, None),
+            };
+            if st.holding {
+                match key {
+                    // its picture and those after it show; what came out before it doesn't
+                    Some(pts) => {
+                        (st.holding, st.wait_key, st.hold_from) = (false, false, pts.or(Some(0)));
+                    }
+                    // a decoder reopened for memory starts at a key frame
+                    None if st.wait_key && pkt.is_some() => break 'packet,
+                    None => {}
+                }
+            }
+            let (e, taken) = match feed(&sh, d, pkt, &mut st, &settings, frame_us, &mut pace) {
+                Ok(()) => break 'packet,
+                Err(v) => v,
+            };
             let n = sh.decode_errors.fetch_add(1, Ordering::Relaxed) + 1;
+            if pkt.is_some() && e.errno == Some(libc::ENOMEM) {
+                // out of frame memory (CMA): the decoder goes on, its pictures damaged until
+                // the next key frame, so they are held back until then. A packet it took is
+                // gone; one it didn't (the error came out of receive while it was full) goes
+                // in again, so a key frame that would end the hold isn't lost. When it goes on
+                // failing, a new decoder once (the old one's queued frames released first),
+                // then the file fails
+                st.nomem += 1;
+                if !st.holding {
+                    log!(
+                        "decode error {n}: the decoder is out of frame memory ({e}); pictures held back until the next key frame"
+                    );
+                }
+                (st.holding, st.hold_from) = (true, None);
+                if st.nomem < NOMEM_REOPEN {
+                    if taken {
+                        break 'packet;
+                    }
+                    continue 'packet;
+                }
+                if st.nomem_reopens > 0 {
+                    sh.fail(Failure::new(
+                        FailureKind::Decoder,
+                        Some(libc::ENOMEM),
+                        format!(
+                            "the video decoder ran out of frame memory {} times in a row, also after a new one",
+                            st.nomem
+                        ),
+                    ));
+                    break 'items;
+                }
+                drop(dec.take());
+                // the file may have ended while the old decoder closed: nothing more to do
+                if sh.stopped() {
+                    break 'items;
+                }
+                sh.frames.clear();
+                display.forget_buffers();
+                match backend.decoder(&params, &settings) {
+                    Ok(d) => {
+                        log!(
+                            "decoder reopened after {} out-of-memory errors in a row; it starts at the next key frame",
+                            st.nomem
+                        );
+                        dec = Some(d);
+                        (st.nomem, st.nomem_reopens, st.wait_key) = (0, 1, true);
+                    }
+                    Err(e) => {
+                        sh.fail(Failure::new(
+                            FailureKind::Decoder,
+                            e.errno.or(Some(libc::ENOMEM)),
+                            format!(
+                                "the video decoder ran out of frame memory and can't reopen: {e}"
+                            ),
+                        ));
+                        break 'items;
+                    }
+                }
+                // a key frame goes to the new decoder; anything else waits for one
+                continue 'packet;
+            }
             if pkt.is_none() {
                 // the stream is over whatever the decoder says: the video ends here
                 log!(
@@ -2778,7 +2863,7 @@ fn decode_thread<B: Backend>(
                 );
                 let generation = st.generation;
                 push_frame(&sh, generation, FrameItem::End { generation });
-                continue;
+                break 'packet;
             }
             st.errors_in_a_row += 1;
             log!(
@@ -2791,8 +2876,9 @@ fn decode_thread<B: Backend>(
                     e.errno,
                     format!("decoding failed {} times in a row: {e}", st.errors_in_a_row),
                 ));
-                break;
+                break 'items;
             }
+            break 'packet;
         }
     }
     // the file's line: how long a frame took, so the journal shows the headroom
@@ -2834,14 +2920,16 @@ fn feed<P, D: VideoDecoder<Packet = P>>(
     s: &Settings,
     frame_us: i64,
     pace: &mut Pace<'_>,
-) -> Result<(), MediaError> {
+) -> Result<(), (MediaError, bool)> {
     let mut stuck = 0;
     loop {
         let t = Instant::now();
         let sent = dec.send(pkt);
         pace.busy(t);
-        let accepted = sent?;
-        let (got, eof) = drain(sh, dec, st, s, frame_us, pace)?;
+        // an error from send: the packet is taken (and gone); from receive: taken if the
+        // send before said so
+        let accepted = sent.map_err(|e| (e, true))?;
+        let (got, eof) = drain(sh, dec, st, s, frame_us, pace).map_err(|e| (e, accepted))?;
         if pkt.is_none() {
             if eof || !accepted {
                 log!(
@@ -2866,8 +2954,9 @@ fn feed<P, D: VideoDecoder<Packet = P>>(
         if got == 0 {
             stuck += 1;
             if stuck > 2000 {
-                return Err(MediaError::new(
-                    "the decoder takes no packet and gives no frame",
+                return Err((
+                    MediaError::new("the decoder takes no packet and gives no frame"),
+                    true,
                 ));
             }
             thread::sleep(Duration::from_millis(1));
@@ -2969,6 +3058,19 @@ fn drain<P, D: VideoDecoder<Packet = P>>(
         }
         let pts = d.pts_us.or(st.last_pts.map(|p| p + frame_us)).unwrap_or(0);
         st.last_pts = Some(pts);
+        if st.holding || st.hold_from.is_some_and(|k| pts < k - frame_us / 2) {
+            st.held += 1;
+            continue;
+        }
+        if st.hold_from.take().is_some() {
+            log!(
+                "pictures again from {} after {} held back",
+                ms(pts - sh.start_us),
+                st.held
+            );
+            st.held = 0;
+        }
+        (st.nomem, st.nomem_reopens) = (0, 0);
         if let Some(t) = st.target {
             if pts < t - frame_us / 2 {
                 st.skipped += 1;

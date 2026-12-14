@@ -10,6 +10,9 @@
 
 pub mod backend;
 pub mod choose;
+// CMA's figures for the Pi's backend (`hw`), parsed apart from it to be tested on any machine
+#[cfg_attr(not(tern_hw), allow(dead_code))]
+mod cma;
 pub mod fake;
 pub mod fflog;
 mod outbox;

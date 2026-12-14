@@ -1028,9 +1028,17 @@ items. While a seek primes, the audio thread drops the packets before the target
 demuxer can read on to the video it needs.
 
 What a thread survives (each logged with its reason): the decoder skips a packet it refuses
-(counted in `decode_errors`; 30 in a row fail the file); the presenter keeps a frame the
-display can't take this refresh (a flip still pending, or `EBUSY`) for the next one (counted
-`late`), gives up on an event after a second, and fails the file only after 50 display
+(counted in `decode_errors`; 30 in a row fail the file); a hardware decoder out of frame
+memory (`ENOMEM`: CMA full; logged once with the CMA left) goes on, its pictures held back
+until the next key frame (they would be damaged): without the packet when it took it (the
+error came from `avcodec_send_packet`), with the packet sent again when it was full and didn't
+(the error came from `avcodec_receive_frame`, a frame thread's stored one), so a key frame that
+ends the hold isn't lost; after 8 such errors in a row (counted again from a picture decoded
+past the hold) it is closed (the queued frames released first) and opened anew, fed from the
+next key frame, and if that one runs out too the file fails (`Decoder`, errno `ENOMEM`); the
+presenter keeps a frame the display can't take this refresh (a flip still pending, or
+`EBUSY`) for the next one (counted `late`), gives up on an event after a second, and fails
+the file only after 50 display
 errors in a row or 3 s without any event. The audio is the clock while it plays; when it
 can't be (no packet or no data for 1 s, a gap over 2 s, a resume after a pause that dropped
 the buffer (keep-alive off, or past its limit), the sink failing) the video goes on by the system clock from where it is and the

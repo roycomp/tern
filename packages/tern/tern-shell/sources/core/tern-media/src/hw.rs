@@ -254,9 +254,19 @@ impl Backend for HwBackend {
             full_range: ff::pix_kind(i.format).is_some_and(|p| p.jpeg != 0),
             soft_name,
             fell_back: false,
+            nomem_logged: false,
             out,
         };
         if hevc && hardware.is_none() {
+            // each hardware decoder takes its frames from CMA: what is left says whether
+            // seeks leave buffers behind (the Pi ran out after a run of quick seeks)
+            if let Some((free, total)) = crate::cma::kib() {
+                log!(
+                    "HEVC decoder opens with {} of {} MiB of CMA free",
+                    free / 1024,
+                    total / 1024
+                );
+            }
             let dec = ff::Decoder::open(
                 params,
                 self.hw.as_deref(),
@@ -909,6 +919,8 @@ pub struct HwDecoder {
     soft_name: Option<String>,
     /// The hardware decoder gave software frames (get_format found no hardware path).
     fell_back: bool,
+    /// Its first "out of frame memory" was logged with the CMA left.
+    nomem_logged: bool,
     out: SoftOutput,
 }
 
@@ -1298,11 +1310,36 @@ impl SoftOutput {
     }
 }
 
+impl HwDecoder {
+    /// Logs the decoder's first "out of frame memory" (`ENOMEM`: the V4L2 decoder found no
+    /// CMA for a frame) with the CMA left; the decode thread holds pictures back and reopens.
+    fn on_error<T>(&mut self, r: Result<T, MediaError>) -> Result<T, MediaError> {
+        if let Err(e) = &r
+            && e.errno == Some(libc::ENOMEM)
+            && !self.nomem_logged
+        {
+            self.nomem_logged = true;
+            log!(
+                "the HEVC decoder is out of frame memory{}",
+                crate::cma::kib()
+                    .map(|(free, total)| format!(
+                        ": {} of {} MiB of CMA free",
+                        free / 1024,
+                        total / 1024
+                    ))
+                    .unwrap_or_default()
+            );
+        }
+        r
+    }
+}
+
 impl VideoDecoder for HwDecoder {
     type Packet = ff::Packet;
 
     fn send(&mut self, pkt: Option<&ff::Packet>) -> Result<bool, MediaError> {
-        self.dec.send(pkt).map_err(merr)
+        let r = self.dec.send(pkt).map_err(dec_err);
+        self.on_error(r)
     }
 
     fn receive(&mut self) -> Result<Received, MediaError> {
@@ -1312,7 +1349,8 @@ impl VideoDecoder for HwDecoder {
                     .soft_frame(f, interlaced, deinterlaced)
                     .map(Received::Frame);
             }
-            let mut f = match self.dec.receive().map_err(merr)? {
+            let received = self.dec.receive().map_err(dec_err);
+            let mut f = match self.on_error(received)? {
                 ff::Received::Again => return Ok(Received::Again),
                 ff::Received::Eof => {
                     // the deinterlacer's last frames, once
@@ -1332,6 +1370,16 @@ impl VideoDecoder for HwDecoder {
             };
             if let Some(d) = f.drm() {
                 return self.to_decoded(f, d).map(Received::Frame);
+            }
+            if f.info().format == ff::consts().pix_drm_prime {
+                // a hardware frame without its buffer (the V4L2 decoder found no memory for
+                // one, CMA being full): a damaged frame, skipped; not a reason to decode in
+                // software, which can't read a DRM PRIME frame anyway
+                return self.on_error(Err(MediaError::of(
+                    FailureKind::Decoder,
+                    Some(libc::ENOMEM),
+                    "the hardware decoder gave a frame without a buffer (no memory for it)",
+                )));
             }
             if self.soft_name.is_none() && !self.fell_back {
                 self.fell_back = true;

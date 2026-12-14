@@ -3568,3 +3568,78 @@ fn a_decode_thread_that_comes_back_late_leaves_the_next_file_alone() {
     let ev = events_until(&t.rx, &PlayerEvent::Stopped, Duration::from_secs(5));
     assert_eq!(ev.last(), Some(&PlayerEvent::Stopped), "{ev:?}");
 }
+
+// ---- out of frame memory (CMA full): hold back, then a new decoder ----
+
+/// A few packets the decoder has no frame memory for (FFmpeg's `ENOMEM`, fixed to come back
+/// rather than hang): the file plays on with the same decoder, the pictures from the error
+/// to the next key frame held back (they'd be damaged), the rest shown.
+#[test]
+fn an_out_of_memory_burst_holds_pictures_back_until_the_next_key_frame() {
+    let up = up_log();
+    let u = up.clone();
+    let mut t = Test::new(24 * 4, false, move |b, _| {
+        b.gop = 24;
+        b.nomem_frames = vec![30, 31, 32];
+        b.frames_up = Some(u);
+    });
+    t.p.open(Path::new("film.mkv"));
+    t.ended(Duration::from_secs(20));
+    let shown = frames_up(&up);
+    assert!(
+        !shown.iter().any(|n| (30..48).contains(n)),
+        "damaged pictures went up: {shown:?}"
+    );
+    assert!(shown.iter().any(|n| *n < 30) && shown.iter().any(|n| *n >= 48));
+    assert_eq!(t.backend.decoders.load(Ordering::Relaxed), 1, "no reopen");
+    back_in_the_ui_mode(&t.display);
+}
+
+/// The decoder without frame memory for good: after 8 errors in a row a new one, from the
+/// next key frame; when that has none either, the file fails, typed (the decoder, ENOMEM),
+/// with the screen back.
+#[test]
+fn out_of_memory_for_good_reopens_once_then_fails_typed() {
+    let mut t = Test::new(24 * 6, false, |b, _| {
+        b.gop = 24;
+        b.nomem_from = Some(30);
+    });
+    t.p.open(Path::new("film.mkv"));
+    let ev = events_until(&t.rx, &PlayerEvent::Ended, Duration::from_secs(20));
+    match ev.last() {
+        Some(PlayerEvent::Failed(f)) => {
+            assert_eq!(
+                (f.kind, f.errno),
+                (tern_core::status::FailureKind::Decoder, Some(12)),
+                "{f:?}"
+            );
+        }
+        other => panic!("{other:?} in {ev:?}"),
+    }
+    assert_eq!(t.backend.decoders.load(Ordering::Relaxed), 2, "one reopen");
+    back_in_the_ui_mode(&t.display);
+    // the player takes the next file
+    t.started("next.mkv");
+}
+
+/// The decoder full when its stored out-of-memory error comes out of receive: the packet it
+/// didn't take (here the key frame that ends the hold) goes in again, so the pictures come
+/// back at that key frame, not a GOP later.
+#[test]
+fn an_out_of_memory_error_while_full_sends_the_packet_again() {
+    let up = up_log();
+    let u = up.clone();
+    let mut t = Test::new(24 * 4, false, move |b, _| {
+        b.gop = 24;
+        b.nomem_when_full = Some(48);
+        b.frames_up = Some(u);
+    });
+    t.p.open(Path::new("film.mkv"));
+    t.ended(Duration::from_secs(20));
+    let shown = frames_up(&up);
+    assert!(
+        shown.iter().any(|n| (48..72).contains(n)),
+        "the key frame was lost: {shown:?}"
+    );
+    assert_eq!(t.backend.decoders.load(Ordering::Relaxed), 1);
+}
