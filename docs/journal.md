@@ -1588,3 +1588,23 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   `docs/logs/2026-12-14-cec-source-loss-reference.md`, the review
   `docs/logs/2026-12-14-review-always-and-tv-stop.md`.
 
+## 2026-12-14 — Image `fc63503` on the Pi: Always, and the TV's stops
+
+- **Built** by `make image` from `fc63503`, clean tree.
+- **Checked offline (image-inspector, 15 of 15):** against image `6e29104` only
+  `tern-shell` (1,971,544 B again: the code grew into the padding before the data
+  segment, which is aligned to 64 KiB and did not move), the sample configuration's three
+  commented-out audio settings and the version files differ.
+  Nothing in the image sets the audio options.
+- **Installed** on the Pi with `tools/tern/pi.sh update`; nothing had played on `6e29104`.
+- **Read on the Pi (pi-inspector, read-only):** build `fc63503`, the binary the local
+  build's, `tern-shell` active with no restarts or warnings;
+  `audio.keep_alive=Always (default)`; no CPU ticks over 30 s idle. The TV was off, so
+  the box had no CEC address and nothing could be tried.
+- **For the user's test:** the journal already has a line for every CEC message received
+  (`cec: rx …`), so what their TV sends at a standby, for another input and for its own
+  apps can be read afterwards without watching the bus; the strings to look for are in
+  the Pi log. `tern-shell` does not log its TV policies or the follower's state at
+  start: worth a line when that code is next touched.
+- **Logs:** `docs/logs/2026-12-14-image-fc63503.md`, `docs/logs/2026-12-14-pi-fc63503.md`.
+

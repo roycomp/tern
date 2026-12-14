@@ -22,11 +22,11 @@ Update or replace this file at the end of every session.
 
 ## On the Pi
 
-- Installed: image `6e29104` (journal, "Image `6e29104` on the Pi"), with the playback
-  fixes. Labels up to `2ec81e2` name commits of the working repository Tern grew in; the
-  table in the journal's "A repository of its own" maps each to this repository's. Later
-  labels are this repository's own commits. Updates go on with
-  `tools/tern/pi.sh update`; never flash, never write on the box otherwise.
+- Installed: image `fc63503` (journal, "Image `fc63503` on the Pi"), with the playback
+  fixes, the keep-alive at Always and the TV's stops. Labels up to `2ec81e2` name commits of
+  the working repository Tern grew in; the table in the journal's "A repository of its own"
+  maps each to this repository's. Later labels are this repository's own commits. Updates go
+  on with `tools/tern/pi.sh update`; never flash, never write on the box otherwise.
 - Confirmed by the user on hardware, in their test session on `a5e1344` (2026-12-13;
   journal, "The user's first test session on the restructured images"): decoded audio,
   software H.264, the seek fix, playback sessions and the typed status; 4K HDR at 24p with
@@ -47,26 +47,24 @@ Committed on 2026-12-14 (journal, "Playback fixes from the first test session"):
 in the frame decision and clocks placed on the vblank grid (the stutter after a resume), the
 audio's start on the grid (the drop at each start), the HDMI audio kept alive through pauses
 and seeks, the setting "Keep audio device alive" (Always by default, the user's choice) and
-the release at the TV's standby. Reviewed three times; fmt, clippy and 692 tests pass. It is
-in the image on the Pi (`6e29104`), where nothing has played yet.
+the release at the TV's standby. Reviewed three times.
 
 Then, the same day, at the user's word: the keep-alive's default is Always, and the TV's
 standby and a change of input stop playback (journal, "Keep-alive defaults to Always" and
 "The TV's standby and another input stop playback"). What the user's TV sends for another
-input and for its own apps is unknown until read on the Pi (considerations.md).
+input and for its own apps is unknown until read on the Pi (considerations.md). All of it is
+in the image on the Pi, where nothing has played yet; 707 tests pass.
 
 ## Next, in order
 
-1. An image with the two changes of the day (`make image`, `image-inspector`), installed
-   on the Pi if it is idle, then `pi-inspector`.
-2. The user's test on it: a resume after a pause (no stutter, the sound on time), the skip
-   keys, the keep-alive setting (Always); the TV's standby and a change of input, each
-   with a file playing (to another HDMI input, to the TV's own apps, and back within 3 s).
-   Before any reboot or update (the box's journal is lost at one), `pi-inspector` reads
-   the journal lines listed in `docs/logs/2026-12-14-pi-6e29104.md` and the Pi checklist of
-   `docs/logs/2026-12-14-tv-standby-and-input-stop.md` (local); watching the bus while the
-   user switches inputs (`cec-ctl -M`, read-only) settles what their TV sends.
-3. Then ADR-0011's step 11: `TERN_UI` in `tern-shell`'s `package.mk` (which front end the
+1. The user's test on image `fc63503` (installed, read idle; the TV was off): a resume after
+   a pause (no stutter, the sound on time), the skip keys, the keep-alive setting (Always);
+   the TV's standby and a change of input, each with a file playing (to another HDMI input,
+   to the TV's own apps, and back within 3 s). Before any reboot or update (the box's
+   journal is lost at one), `pi-inspector` reads the journal lines listed in
+   `docs/logs/2026-12-14-pi-fc63503.md` (local), among them every CEC message received
+   (`cec: rx`), which settles what their TV sends.
+2. Then ADR-0011's step 11: `TERN_UI` in `tern-shell`'s `package.mk` (which front end the
    binary names), and the GPU prerequisites (GPU buffers with fences, flip times, the video
    tap, Mesa in the image) as a decision of their own.
 
