@@ -9,7 +9,14 @@
 //! With passthrough audio the sound can't be resampled, so the audio is the master clock and
 //! the video follows it: one frame per refresh when the mode matches the frame rate, and when
 //! the smoothed error between a frame's time and the clock grows past half a frame, one frame
-//! is dropped (video behind) or shown one more refresh (video ahead).
+//! is dropped (video behind) or shown one more refresh (video ahead). A correction moves the
+//! error by a whole frame, so one made at the threshold lands on the other threshold: the
+//! opposite correction waits for the error to go a quarter of a frame further
+//! ([`SchedulerConfig::hysteresis_us`]), and jitter around the threshold can't flip one into
+//! the other. The price: when the drift turns after a correction, an error up to three
+//! quarters of a frame (31.3 ms at 23.976) stays uncorrected, the sound late after a drop and
+//! early after a repeat, inside the usual lip-sync tolerance. Where the clock starts again (a start, a resume, a seek) it is placed so that
+//! frames fall due on vblanks ([`VblankGrid`]), as far from either threshold as they can be.
 
 use std::collections::VecDeque;
 
@@ -121,21 +128,73 @@ pub struct SchedulerConfig {
     /// An error beyond which the scheduler jumps (drops all late frames, or waits) instead of
     /// correcting one frame at a time.
     pub resync_us: i64,
+    /// How much further than where the last correction left the error (`frame - threshold`,
+    /// or `threshold` if that is more) the smoothed error must go for a correction the other
+    /// way (a repeat after a drop, a drop after a repeat). Without it the next jitter past
+    /// the other threshold undoes the correction, and the two alternate for as long as the
+    /// clock sits there (seen on the Pi: 38 pairs in 95 s at -20.8 ms against 20.9 ms). An
+    /// error up to that much (3/4 of a frame by default: 31.3 ms at 23.976) can stay after a
+    /// correction when the drift turns: the sound late after a drop, early after a repeat.
+    pub hysteresis_us: i64,
 }
 
 impl SchedulerConfig {
-    /// The brief's values: averaged over 30 frames, corrected at half a frame, jumps beyond
-    /// 250 ms or three frames.
+    /// The brief's values: averaged over 30 frames, corrected at half a frame (a quarter
+    /// frame more against the last correction), jumps beyond 250 ms or three frames. A mode
+    /// within 0.3 % of a whole multiple of the frame rate that the mode choice didn't call a
+    /// match (23.976 fps on 24 Hz, 59.94 on 60) gets that cadence too: its drift is corrected
+    /// one frame at a time, as the arithmetic requires, instead of by picking frames by time
+    /// at a boundary that the clock's jitter crosses both ways.
     pub fn new(frame_us: i64, refresh_us: i64, cadence: Option<u32>) -> Self {
         let frame_us = frame_us.max(1);
+        let refresh_us = refresh_us.max(1);
         Self {
             frame_us,
-            refresh_us: refresh_us.max(1),
-            cadence,
+            refresh_us,
+            cadence: cadence.or_else(|| near_cadence(frame_us, refresh_us)),
             window: 30,
             threshold_us: frame_us / 2,
             resync_us: (3 * frame_us).max(250_000),
+            hysteresis_us: frame_us / 4,
         }
+    }
+}
+
+/// The whole number of refreshes (1 to 4) a frame lasts within 0.3 %, if any: close enough
+/// that the error drifts less than 0.15 ms a frame and the 30-frame average follows it.
+pub fn near_cadence(frame_us: i64, refresh_us: i64) -> Option<u32> {
+    (1..=4u32).find(|&n| {
+        let whole = refresh_us * i64::from(n);
+        (frame_us - whole).abs() * 1000 <= 3 * whole
+    })
+}
+
+/// The display's refreshes as the presenter last saw them: a vblank's time and the period
+/// (`CLOCK_MONOTONIC` µs). A clock that starts or restarts is placed on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VblankGrid {
+    pub at_us: i64,
+    pub period_us: i64,
+}
+
+impl VblankGrid {
+    /// How long (`0..period`) a clock that reads `media_us` at `mono_us`, and runs from there,
+    /// must be held back so that at every vblank it reads `frame_us` plus a whole number of
+    /// periods: the frames of that grid fall due exactly on vblanks, as far as they can be
+    /// from the half refresh where the frame before or after is as near. `frame_us` is a
+    /// frame near `media_us` (the one on screen): the period is whole µs, real frames a
+    /// fraction longer, so a frame hours away would place the clock off by that much.
+    pub fn wait_for(&self, mono_us: i64, media_us: i64, frame_us: i64) -> i64 {
+        let r = self.period_us.max(1);
+        (media_us - frame_us + self.at_us - mono_us).rem_euclid(r)
+    }
+
+    /// The same as the nearest shift of the clock's reading, at most half a period: positive
+    /// moves it ahead, negative holds it back.
+    pub fn shift_for(&self, mono_us: i64, media_us: i64, frame_us: i64) -> i64 {
+        let r = self.period_us.max(1);
+        let w = self.wait_for(mono_us, media_us, frame_us);
+        if w * 2 > r { r - w } else { -w }
     }
 }
 
@@ -152,6 +211,13 @@ pub enum KeepReason {
     Early,
     /// Video ahead of the clock: one refresh more to let the clock catch up.
     Correction,
+}
+
+/// Which way a correction went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Correction {
+    Drop,
+    Repeat,
 }
 
 /// What to do on the next refresh.
@@ -187,6 +253,13 @@ pub struct Scheduler {
     last_error_us: Option<i64>,
     /// `on_screen` and `refreshes_on_screen` before the last `Show`, for [`Scheduler::not_shown`].
     before_show: (bool, u32),
+    /// The last correction since the history was last forgotten: the other way needs
+    /// [`SchedulerConfig::hysteresis_us`] more.
+    last_correction: Option<Correction>,
+    /// The clock ran at the last decision.
+    had_clock: bool,
+    /// The next decision with a clock picks the frame due by time ([`Scheduler::reset`]).
+    aligning: bool,
     pub counters: SyncCounters,
 }
 
@@ -200,6 +273,9 @@ impl Scheduler {
             refreshes_on_screen: 0,
             last_error_us: None,
             before_show: (false, 0),
+            last_correction: None,
+            had_clock: false,
+            aligning: false,
             counters: SyncCounters::default(),
         }
     }
@@ -208,11 +284,13 @@ impl Scheduler {
         &self.cfg
     }
 
-    /// Forgets the error history (after a seek, a pause, a clock change); the frame on screen
-    /// and the counters stay.
+    /// Forgets the error history and the last correction (after a seek, a pause, a clock
+    /// change); the frame on screen and the counters stay.
     pub fn reset(&mut self) {
         self.errors.clear();
         self.sum = 0;
+        self.last_correction = None;
+        self.aligning = true;
     }
 
     /// Forgets the frame on screen too: the next decision shows a frame whatever the clock.
@@ -309,11 +387,19 @@ impl Scheduler {
                 return Decision::Keep(KeepReason::Empty);
             }
             let e = clock_us.map(|m| queue[0] - m);
+            self.had_clock = clock_us.is_some();
             return self.show(0, e);
         }
         let Some(m) = clock_us else {
+            self.had_clock = false;
             return self.keep(KeepReason::NoClock);
         };
+        if !self.had_clock {
+            // the clock (re)starts (a start, a resume, a refill): what was measured against
+            // it before, and the last correction, say nothing about where it is now
+            self.had_clock = true;
+            self.reset();
+        }
         if queue.is_empty() {
             if self.refreshes_on_screen >= self.max_refreshes() {
                 self.counters.repeated += 1;
@@ -329,11 +415,26 @@ impl Scheduler {
             let idx = due.saturating_sub(1);
             self.counters.dropped_resync += idx as u64;
             self.reset();
+            self.aligning = false;
             return self.show(idx, Some(queue[idx] - m));
         }
         if e0 > self.cfg.resync_us {
             // the clock hasn't reached the next frame (audio starting later, a gap)
             return self.keep(KeepReason::Early);
+        }
+        if self.aligning {
+            // the first decision on a clock that (re)started: the frame due at this refresh,
+            // whatever the one on screen was. Stepping on one frame a refresh from the frame
+            // shown before would keep whatever offset the restart left, up to a frame, until
+            // a correction many frames later.
+            let due = queue.iter().take_while(|&&p| p <= m + half_refresh).count();
+            if due == 0 {
+                return self.keep(KeepReason::Early);
+            }
+            self.aligning = false;
+            let idx = due - 1;
+            self.counters.dropped_resync += idx as u64;
+            return self.show(idx, Some(queue[idx] - m));
         }
 
         match self.cfg.cadence {
@@ -344,13 +445,25 @@ impl Scheduler {
                 let samples = self.errors.len();
                 if samples >= self.cfg.window.max(2) / 2 {
                     let avg = (self.sum + e0) / (samples as i64 + 1);
-                    if avg > self.cfg.threshold_us {
+                    let threshold = |against: Correction| {
+                        let t = self.cfg.threshold_us;
+                        if self.last_correction == Some(against) {
+                            // past where the last correction left the error, whatever the
+                            // threshold (`TERN_SYNC_THRESHOLD_PCT` may set it under half)
+                            t.max(self.cfg.frame_us - t) + self.cfg.hysteresis_us.max(0)
+                        } else {
+                            t
+                        }
+                    };
+                    if avg > threshold(Correction::Drop) {
                         self.counters.repeated += 1;
+                        self.last_correction = Some(Correction::Repeat);
                         self.shift_errors(-self.cfg.refresh_us);
                         return self.keep(KeepReason::Correction);
                     }
-                    if avg < -self.cfg.threshold_us && queue.len() >= 2 {
+                    if avg < -threshold(Correction::Repeat) && queue.len() >= 2 {
                         self.counters.dropped += 1;
+                        self.last_correction = Some(Correction::Drop);
                         self.shift_errors(self.cfg.frame_us);
                         return self.show(1, Some(queue[1] - m));
                     }
@@ -434,6 +547,9 @@ impl FlipTracker {
         self.last_time_us
     }
 }
+
+#[cfg(test)]
+mod replay;
 
 #[cfg(test)]
 mod tests {

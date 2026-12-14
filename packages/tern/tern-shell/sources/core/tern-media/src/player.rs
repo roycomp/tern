@@ -40,7 +40,7 @@ use tern_core::subfile::{self, ExternalSub};
 use tern_core::subtitle::{self, FontFile, Selection, SubtitleMode, SubtitleStream, SubtitleTrack};
 use tern_core::sync::{
     self, AudioClockSnapshot, Decision, FlipTracker, KeepReason, PlaybackClock, Scheduler,
-    SchedulerConfig,
+    SchedulerConfig, VblankGrid,
 };
 use tern_display::{Display, DisplayError, OutputRequest, OutputState};
 
@@ -160,9 +160,44 @@ struct Shared<P> {
     output_set: AtomicBool,
     /// Subtitle packets wait for the output.
     subs_waiting: AtomicBool,
+    /// The vblanks as the presenter last saw them: a clock that starts or restarts is placed
+    /// on them (`sync::VblankGrid`).
+    grid: Mutex<Option<VblankGrid>>,
+    /// A frame of the content as the presenter last showed it (generation, pts): the clock
+    /// is placed by it, not by the generation's first frame. Frames are a fraction of a µs
+    /// longer than the grid's whole-µs period, which counted from the start puts the frames
+    /// half a refresh off after 44 minutes at 23.976 (7 at 59.94).
+    anchor: Mutex<Option<(u64, i64)>>,
 }
 
 impl<P> Shared<P> {
+    /// The pts of a frame of `t`'s generation to place a clock by: the frame last shown, or
+    /// the generation's first before one is.
+    fn anchor_for(&self, t: &Timeline) -> Option<i64> {
+        match *lock(&self.anchor) {
+            Some((generation, pts)) if generation == t.generation => Some(pts),
+            _ => t.start_us,
+        }
+    }
+
+    /// A system clock just set where playback stands (a resume, a start without audio, the
+    /// audio given up), moved by at most half a refresh so that the frames of `t`'s
+    /// generation fall due on vblanks; as it is without a grid or a frame to go by. The audio
+    /// that joins it later starts when it reaches the audio's first frame, so the shift is
+    /// absorbed there and the two stay in step.
+    fn on_grid(&self, t: &Timeline, clock: PlaybackClock) -> PlaybackClock {
+        let grid = *lock(&self.grid);
+        match (clock, grid, self.anchor_for(t)) {
+            (PlaybackClock::Free { media_us, mono_us }, Some(g), Some(frame)) => {
+                PlaybackClock::Free {
+                    media_us: media_us + g.shift_for(mono_us, media_us, frame),
+                    mono_us,
+                }
+            }
+            _ => clock,
+        }
+    }
+
     fn tl(&self) -> Timeline {
         *lock(&self.tl)
     }
@@ -549,6 +584,8 @@ impl<B: Backend> Session<B> {
             audio_stop: AtomicBool::new(false),
             output_set: AtomicBool::new(false),
             subs_waiting: AtomicBool::new(false),
+            grid: Mutex::new(None),
+            anchor: Mutex::new(None),
         });
         let frame_us = info.video.as_ref().map_or(41_708, |v| v.rate.frame_us());
         let mut s = Session {
@@ -1026,11 +1063,12 @@ impl<B: Backend> Session<B> {
         cfg.window = s.sync_window.max(1);
         cfg.threshold_us = self.frame_us * i64::from(s.sync_threshold_pct) / 100;
         log!(
-            "schedule: frame {} on refresh {} ({}), correct past {} averaged over {} frames, jump past {}",
+            "schedule: frame {} on refresh {} ({}), correct past {} (the other way past {} more) averaged over {} frames, jump past {}",
             ms(self.frame_us),
             ms(refresh_us),
             match_name(kind, s.mode_switch),
             ms(cfg.threshold_us),
+            ms(cfg.hysteresis_us),
             cfg.window,
             ms(cfg.resync_us)
         );
@@ -1155,17 +1193,21 @@ impl<B: Backend> Session<B> {
             }
         }
         let now = ctx.display.now_us();
-        self.sh.update(|t| {
+        let sh = &self.sh;
+        sh.update(|t| {
             t.priming = false;
             if !has_audio || t.audio_ended {
                 let start = t.start_us.unwrap_or(0);
                 t.clock = if t.paused {
                     PlaybackClock::Paused { media_us: start }
                 } else {
-                    PlaybackClock::Free {
-                        media_us: start,
-                        mono_us: now,
-                    }
+                    sh.on_grid(
+                        t,
+                        PlaybackClock::Free {
+                            media_us: start,
+                            mono_us: now,
+                        },
+                    )
                 };
             }
         });
@@ -1174,7 +1216,8 @@ impl<B: Backend> Session<B> {
     fn pause(&mut self, ctx: &Ctx<B>, on: bool) {
         let now = ctx.display.now_us();
         let audio_runs = self.sh.has_audio.load(Ordering::Acquire);
-        self.sh.update(|t| {
+        let sh = &self.sh;
+        sh.update(|t| {
             if t.paused == on {
                 return;
             }
@@ -1183,7 +1226,7 @@ impl<B: Backend> Session<B> {
                 t.clock = if on {
                     t.clock.paused_at(now)
                 } else {
-                    t.clock.free_from(now)
+                    sh.on_grid(t, t.clock.free_from(now))
                 };
             }
         });
@@ -2791,6 +2834,9 @@ const MAX_LEAD_US: i64 = 2_000_000;
 /// A jump forward in the audio's timestamps beyond this is a gap, filled with silence so the
 /// audio clock stays on the stream's time (smaller ones are timestamp jitter).
 const GAP_US: i64 = 100_000;
+/// A start this close is slept to rather than looked for again (the fill step's looks are
+/// 2 to 5 ms apart).
+const JOIN_SLEEP_US: i64 = 6_000;
 
 struct AudioRun<P> {
     generation: u64,
@@ -2980,11 +3026,12 @@ impl<S: AudioSink> Audio<'_, S> {
         let free_clock = matches!(tl.clock, PlaybackClock::Free { .. });
         if (tl.paused && free_clock) || (!tl.paused && paused_clock) {
             let now = self.display.now_us();
-            self.sh.update_for(self.a.generation, |t| {
+            let sh = self.sh;
+            sh.update_for(self.a.generation, |t| {
                 t.clock = if t.paused {
                     t.clock.paused_at(now)
                 } else {
-                    t.clock.free_from(now)
+                    sh.on_grid(t, t.clock.free_from(now))
                 }
             });
         }
@@ -3003,15 +3050,25 @@ impl<S: AudioSink> Audio<'_, S> {
             "{why}: the video goes on by the system clock from {}; the audio joins it later",
             ms(media - self.sh.start_us)
         );
-        self.sh.update_for(self.a.generation, |t| {
+        // a clock that ran goes on as it was; one that stood (paused, not started) starts on
+        // the vblanks
+        let stood = !matches!(
+            tl.clock,
+            PlaybackClock::Audio(_) | PlaybackClock::Free { .. }
+        );
+        let sh = self.sh;
+        sh.update_for(self.a.generation, |t| {
             t.audio_ready = true;
+            let free = PlaybackClock::Free {
+                media_us: media,
+                mono_us: now,
+            };
             t.clock = if t.paused {
                 PlaybackClock::Paused { media_us: media }
+            } else if stood {
+                sh.on_grid(t, free)
             } else {
-                PlaybackClock::Free {
-                    media_us: media,
-                    mono_us: now,
-                }
+                free
             };
         });
         self.a.join = true;
@@ -3271,12 +3328,17 @@ impl<S: AudioSink> Audio<'_, S> {
             return;
         }
         let now = self.display.now_us();
-        // when joining, the PCM starts as the video's clock reaches the audio's first frame
-        let due = !self.a.join
-            || tl
-                .clock
+        // when joining, the PCM starts as the video's clock reaches the audio's first frame,
+        // to the sleep's precision rather than the next look's: the audio takes the clock
+        // over where it stands on the vblanks
+        let until_due = if self.a.join {
+            tl.clock
                 .media_time_at(now)
-                .is_none_or(|v| v + self.offset_us >= self.a.base_us);
+                .map_or(0, |v| self.a.base_us - (v + self.offset_us))
+        } else {
+            0
+        };
+        let due = until_due <= JOIN_SLEEP_US;
         let waited = self.a.since.elapsed() > Duration::from_millis(300);
         if !tl.priming
             && !tl.paused
@@ -3284,6 +3346,9 @@ impl<S: AudioSink> Audio<'_, S> {
             && (full || self.a.eof || waited)
             && due
         {
+            if until_due > 0 {
+                thread::sleep(Duration::from_micros(until_due as u64));
+            }
             match self.sink.start() {
                 Ok(()) => {
                     log!(
@@ -3430,6 +3495,16 @@ impl<S: AudioSink> Audio<'_, S> {
             return;
         }
         if self.a.hw_paused {
+            // the PCM goes on from where it stopped: it does so when the clock it gives puts
+            // the frames on the vblanks (at most a refresh later)
+            // copied out: the presenter writes the grid at each event and must not wait
+            let grid = *lock(&self.sh.grid);
+            if let (PlaybackClock::Paused { media_us }, Some(g), Some(frame)) =
+                (tl.clock, grid, self.sh.anchor_for(tl))
+            {
+                let wait = g.wait_for(self.display.now_us(), media_us, frame);
+                thread::sleep(Duration::from_micros(wait.max(0) as u64));
+            }
             match self.sink.pause(false) {
                 Ok(_) => self.a.state = AudioState::Run,
                 Err(e) => {
@@ -3638,7 +3713,7 @@ fn present_step<P>(
                     log!("the display is busy: the first frame waits a refresh");
                     requeue(sh, generation, pts_us, back);
                     display.idle_refresh()?;
-                    return track(display, p, wait);
+                    return track(sh, display, p, wait);
                 }
                 p.shown_pts = Some(pts_us);
                 p.sched.shown_outside();
@@ -3647,7 +3722,7 @@ fn present_step<P>(
                     "generation {generation}: first frame up at {}",
                     ms(pts_us - sh.start_us)
                 );
-                track(display, p, wait)?;
+                track(sh, display, p, wait)?;
             }
             _ => {
                 display.wait_event(Duration::from_millis(5))?;
@@ -3657,10 +3732,10 @@ fn present_step<P>(
         return Ok(());
     }
     if tl.priming {
-        if display.wait_event(Duration::from_millis(5))?.is_none() {
-            thread::sleep(Duration::from_millis(5));
-        }
-        return Ok(());
+        // a vblank event each refresh meanwhile: the clock that starts next is placed on the
+        // vblanks as they are now
+        display.idle_refresh()?;
+        return track(sh, display, p, wait);
     }
 
     // the refresh this commit will land on, and the media time at it
@@ -3692,7 +3767,7 @@ fn present_step<P>(
     let Some((decision, end_next, dropped, next)) = step else {
         // the last frame stays up while the audio plays out; nothing to decide or count
         display.idle_refresh()?;
-        return track(display, p, wait);
+        return track(sh, display, p, wait);
     };
     match decision {
         Decision::Show { .. } => {
@@ -3730,7 +3805,7 @@ fn present_step<P>(
                     );
                     requeue(sh, generation, pts_us, back);
                     display.idle_refresh()?;
-                    return track(display, p, wait);
+                    return track(sh, display, p, wait);
                 }
                 p.tracker.arm();
                 p.shown_pts = Some(pts_us);
@@ -3779,7 +3854,7 @@ fn present_step<P>(
             display.idle_refresh()?;
         }
     }
-    track(display, p, wait)
+    track(sh, display, p, wait)
 }
 
 /// Moves the frames of generations older than `generation` (a seek made them stale) from the
@@ -3870,7 +3945,14 @@ fn subtitle_for<P>(
     display.show_subtitle(now.map(|(_, b)| b))
 }
 
-fn track(display: &Display, p: &mut Presenter, wait: Duration) -> Result<(), DisplayError> {
+/// Waits for the display's next event: the refresh it came at is the presenter's, and the
+/// grid every clock that (re)starts is placed on ([`Shared::grid`]).
+fn track<P>(
+    sh: &Shared<P>,
+    display: &Display,
+    p: &mut Presenter,
+    wait: Duration,
+) -> Result<(), DisplayError> {
     match display.wait_event(wait)? {
         Some(ev) => {
             let missed = p.tracker.on_event(ev.sequence, ev.time_us, ev.new_frame);
@@ -3883,6 +3965,13 @@ fn track(display: &Display, p: &mut Presenter, wait: Duration) -> Result<(), Dis
             }
             p.last_flip = Some(ev.time_us);
             p.silent_since = None;
+            *lock(&sh.grid) = Some(VblankGrid {
+                at_us: ev.time_us,
+                period_us: p.refresh_us,
+            });
+            if let Some(pts) = p.shown_pts {
+                *lock(&sh.anchor) = Some((p.generation, pts));
+            }
         }
         None => {
             log!("no flip or vblank event within {} ms", wait.as_millis());
@@ -4099,6 +4188,8 @@ mod tests {
             audio_stop: AtomicBool::new(false),
             output_set: AtomicBool::new(false),
             subs_waiting: AtomicBool::new(false),
+            grid: Mutex::new(None),
+            anchor: Mutex::new(None),
         };
         sh.update_for(1, |t| {
             t.video_ended = true;

@@ -991,6 +991,47 @@ Teardown: stop flag, queues closed and frames released, threads joined (present,
 decode, demux), then the screen back to the UI mode in SDR (the PCM is closed before that
 modeset).
 
+### Frame timing and A/V sync
+
+The presenter decides each commit just after the vblank event before the one it lands on,
+against the clock's media time at that vblank (`tern_core::sync::Scheduler`). With a mode that
+matches the frame rate (or a whole multiple), and with one within 0.3 % of it that the mode
+choice didn't call a match (23.976 fps on 24 Hz, 59.94 on 60: `sync::near_cadence`), it shows
+one frame per frame period and corrects the smoothed error (30 frames,
+`TERN_SYNC_WINDOW`) past half a frame (`TERN_SYNC_THRESHOLD_PCT`) by one drop or one repeat.
+A correction moves the error by a whole frame, so one made at the threshold lands on the other
+one: the opposite correction (a repeat after a drop, a drop after a repeat) waits until the
+error has gone a quarter of a frame past where the last one left it (`max(T, F - T) + F/4`,
+`SchedulerConfig::hysteresis_us`: 31.3 ms at 23.976; a lower `TERN_SYNC_THRESHOLD_PCT` can't
+bring the alternation back). The price: when the drift turns after a correction, an error up
+to three quarters of a frame (31.3 ms at 23.976) can stay uncorrected, the sound late after a
+drop and early after a repeat, inside the usual lip-sync tolerance. Without that, a clock that sat half a frame off flipped drop and repeat for minutes
+(the Pi, 2026-12-13: 38 pairs in 95 s at -20.8 ms against 20.9 ms). An error that sits near the
+threshold without passing it does nothing, however long (at most half a frame off, or the
+three quarters above after a correction); the next restart of the clock places it again. Drift corrects one way:
+23.976 fps on 24 Hz repeats a frame every 41.7 s, the error going from -20.9 to +20.9 ms
+between. Other ratios pick frames by time.
+
+Where the clock (re)starts, it is placed on the vblanks (`sync::VblankGrid`, from the
+presenter's last event; the presenter asks for a vblank event each refresh while a seek
+primes and from its own start, so the grid is never older than a refresh or two), by the
+frame the presenter last showed (`Shared::anchor`), not the generation's first: frames are
+a fraction of a µs longer than the grid's whole-µs period, which counted from the start put
+the frames half a refresh off after 44 minutes at 23.976 (7 at 59.94):
+- a system clock set where playback stands (a resume after a pause that dropped the audio, a
+  file without audio, the audio given up after a stall) is shifted by at most half a refresh
+  so that frames fall due on vblanks; the audio that joins it starts to the sleep's precision
+  when that clock reaches its first frame, so the shift is absorbed in the join and audio and
+  video stay in step (no offset);
+- a hardware pause (other hardware; the Pi 5 has none) is released when its clock puts the
+  frames on vblanks.
+The first decision after a clock (re)starts picks by time (the frame due at that vblank, not
+the one after the frame on screen); its history and last correction are forgotten. Frames
+due on a vblank stay half a refresh from both thresholds, more than the clock's jitter (±2 ms
+in tests, ±1.25 ms seen on the Pi): `sync::replay` replays two minutes at every millisecond of
+the refresh at 23.976, 24, 25, 50, 59.94 and 60 Hz with no correction, and the session's
+alternation on the rule before the fix.
+
 ## Settings
 
 A person's settings are kept on the box and changed on the Settings page; the environment's
