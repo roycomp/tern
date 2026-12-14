@@ -206,16 +206,18 @@ pub struct Settings {
     /// What a kept-alive AC3, E-AC3 or DTS stream carries meanwhile (`TERN_AUDIO_IDLE`).
     pub audio_idle: IdleFill,
     /// What a kept-alive TrueHD (MAT, HBR) stream carries meanwhile (the setting Idle signal
-    /// for TrueHD, `audio.idle_truehd`; `TERN_AUDIO_IDLE_TRUEHD`): pause bursts by default,
-    /// since on the Pi (2026-12-14) the sound came about a second late after each resume and
-    /// skip with zeros, which the sound system seems to take for the stream's end; zeros,
-    /// what other players send at HBR, to compare on a receiver; or empty MAT frames
-    /// (`mat`), the MAT carrier kept running with no audio in it.
+    /// for TrueHD, `audio.idle_truehd`; `TERN_AUDIO_IDLE_TRUEHD`): empty MAT frames (`mat`,
+    /// the MAT carrier kept running with no audio in it) by default, since on the Pi
+    /// (2026-12-14) the sound came late after each resume and skip both with zeros (about a
+    /// second; the sound system seems to take them for the stream's end) and with pause
+    /// bursts (the default between); zeros, what other players send at HBR, or pause bursts
+    /// to compare on a receiver.
     pub audio_idle_truehd: IdleFill,
     /// What decoded audio (LPCM) idles on with keep-alive set on, and the silence its sink
-    /// makes up then, playing or not (a lead-in, a gap's fill, the decoder's priming)
-    /// (`TERN_AUDIO_IDLE_PCM`): zeros, or low-level noise at -100 dBFS (`tern_core::noise`).
-    /// Off keep-alive, zeros.
+    /// makes up then, playing or not (a lead-in, a gap's fill, the decoder's priming) (the
+    /// setting Idle signal for PCM, `audio.idle_pcm`; `TERN_AUDIO_IDLE_PCM`): low-level
+    /// noise at -100 dBFS (`tern_core::noise`) by default, what the user's sound system had
+    /// before and they asked for (2026-12-14), or zeros. Off keep-alive, zeros.
     pub audio_idle_pcm: PcmIdle,
     pub audio_offset_us: i64,
     pub sync_window: usize,
@@ -272,8 +274,8 @@ impl Default for Settings {
             audio_pause: AudioPause::Auto,
             audio_keep_alive: KeepAlive::DEFAULT,
             audio_idle: IdleFill::PauseBursts,
-            audio_idle_truehd: IdleFill::PauseBursts,
-            audio_idle_pcm: PcmIdle::Zeros,
+            audio_idle_truehd: IdleFill::EmptyMat,
+            audio_idle_pcm: PcmIdle::Noise,
             audio_offset_us: 0,
             sync_window: 30,
             sync_threshold_pct: 50,
@@ -727,8 +729,8 @@ mod tests {
         let (s, w) = get(&[]);
         assert_eq!(s.audio_keep_alive, KeepAlive::Always);
         assert_eq!(
-            (s.audio_idle, s.audio_idle_truehd),
-            (IdleFill::PauseBursts, IdleFill::PauseBursts)
+            (s.audio_idle, s.audio_idle_truehd, s.audio_idle_pcm),
+            (IdleFill::PauseBursts, IdleFill::EmptyMat, PcmIdle::Noise)
         );
         assert!(w.is_empty());
         for (v, k) in [
@@ -751,8 +753,8 @@ mod tests {
         );
         let (s, w) = get(&[("TERN_AUDIO_IDLE_TRUEHD", "Pause")]);
         assert_eq!((s.audio_idle_truehd, w.len()), (IdleFill::PauseBursts, 0));
-        // empty MAT frames for TrueHD only; noise for decoded audio, zeros by default
-        assert_eq!(s.audio_idle_pcm, PcmIdle::Zeros);
+        // empty MAT frames for TrueHD only; noise for decoded audio, by default
+        assert_eq!(s.audio_idle_pcm, PcmIdle::Noise);
         let (s, w) = get(&[
             ("TERN_AUDIO_IDLE_TRUEHD", "mat"),
             ("TERN_AUDIO_IDLE", "mat"),
@@ -765,7 +767,9 @@ mod tests {
         assert_eq!(w.len(), 1, "{w:?}");
         assert!(w[0].contains("TERN_AUDIO_IDLE=mat"), "{w:?}");
         let (s, w) = get(&[("TERN_AUDIO_IDLE_PCM", "pink")]);
-        assert_eq!((s.audio_idle_pcm, w.len()), (PcmIdle::Zeros, 1));
+        assert_eq!((s.audio_idle_pcm, w.len()), (PcmIdle::Noise, 1));
+        let (s, w) = get(&[("TERN_AUDIO_IDLE_PCM", "zeros")]);
+        assert_eq!((s.audio_idle_pcm, w.len()), (PcmIdle::Zeros, 0));
         assert_eq!(KeepAlive::Off.limit(), Some(Duration::ZERO));
         assert_eq!(KeepAlive::Always.limit(), None);
         assert_eq!(

@@ -46,7 +46,7 @@ const fn entry(
 }
 
 /// The core's settings by key, in its order.
-pub const PAGE: [Entry; 22] = [
+pub const PAGE: [Entry; 23] = [
     entry("video.resolution", "System", "Display", "Resolution"),
     entry("video.refresh_rate", "System", "Display", "Refresh rate"),
     entry("video.modes", "System", "Display", "Allowed modes"),
@@ -92,6 +92,7 @@ pub const PAGE: [Entry; 22] = [
         "Audio",
         "Keep audio device alive",
     ),
+    entry("audio.idle_pcm", "System", "Audio", "Idle signal for PCM"),
     entry(
         "audio.idle_truehd",
         "System",
@@ -252,6 +253,7 @@ fn languages(value: &str) -> String {
 
 const SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
 const KEEP_ALIVE: &str = "audio.keep_alive";
+const IDLE_PCM: &str = "audio.idle_pcm";
 const IDLE_TRUEHD: &str = "audio.idle_truehd";
 
 /// One of a choice's options (or a text's suggestions) as the options list shows it.
@@ -270,8 +272,10 @@ pub fn option_label(key: &str, option: &str) -> String {
         (KEEP_ALIVE, "always") => "Always".into(),
         (KEEP_ALIVE, "1") => "1 minute".into(),
         (KEEP_ALIVE, o) if o.parse::<u32>().is_ok() => format!("{o} minutes"),
+        (IDLE_PCM, "noise") => "Low-volume noise".into(),
+        (IDLE_PCM | IDLE_TRUEHD, "zeros") => "Silence".into(),
+        (IDLE_TRUEHD, "mat") => "Empty TrueHD frames".into(),
         (IDLE_TRUEHD, "pause") => "Pause bursts".into(),
-        (IDLE_TRUEHD, "zeros") => "Silence".into(),
         (_, o) => o.to_string(),
     }
 }
@@ -384,7 +388,7 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         // with the audio device not kept alive nothing is sent while paused: the row stays
         // open (a choice for when it is), and says so
         Lock::Open
-            if key == IDLE_TRUEHD
+            if (key == IDLE_PCM || key == IDLE_TRUEHD)
                 && snap
                     .get(KEEP_ALIVE)
                     .is_some_and(|k| k.value == Value::Choice("off".into())) =>
@@ -395,8 +399,12 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
             )
         }
         // what it is: what the sound system gets while the device is kept alive
+        Lock::Open if key == IDLE_PCM => format!(
+            "{}; noise: a hiss too quiet to hear, so the sound system never sees silence",
+            applies_note(s.applies)
+        ),
         Lock::Open if key == IDLE_TRUEHD => format!(
-            "{}; what the sound system gets while TrueHD pauses or seeks",
+            "{}; what the link carries while TrueHD is paused or seeking",
             applies_note(s.applies)
         ),
         Lock::Open

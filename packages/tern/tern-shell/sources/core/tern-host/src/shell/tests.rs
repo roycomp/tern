@@ -2646,6 +2646,46 @@ fn keep_alive_changed_during_a_file_reaches_the_next_file() {
     assert_eq!(given, [KeepAlive::Minutes(60)]);
 }
 
+/// Idle signal for PCM changed while a file plays: saved at once, given to the player with the
+/// next file's open, not to the file playing (its sink took its idle fill when it opened).
+#[test]
+fn the_pcm_idle_signal_changed_during_a_file_reaches_the_next_file() {
+    use tern_core::settings::PcmIdle;
+    let mut r = Rig::new(Options::default());
+    let queue = r.queue();
+    r.playing_on(&queue, SessionId(1));
+    let id = r.set(|id| ApiSettingsRequest::Set {
+        id,
+        key: SettingKey::new("audio.idle_pcm"),
+        value: Value::Choice("zeros".into()),
+    });
+    r.until("told", |r| changed_by(r, id));
+    r.until("saved", |r| {
+        r.saved
+            .lock()
+            .expect("saved")
+            .last()
+            .is_some_and(|t| t.lines().any(|l| l == "audio.idle_pcm=zeros"))
+    });
+    assert_eq!(queue.taken(), ["open"], "nothing for the file playing");
+    queue.room(2);
+    r.shell.ask(
+        PlaybackRequest::Open {
+            session: SessionId(2),
+            path: film("b.mkv"),
+        }
+        .into(),
+        r.now,
+    );
+    assert_eq!(queue.taken(), ["open", "configure", "open"]);
+    let given: Vec<PcmIdle> = queue
+        .configured()
+        .iter()
+        .map(|s| s.audio_idle_pcm)
+        .collect();
+    assert_eq!(given, [PcmIdle::Zeros]);
+}
+
 /// Idle signal for TrueHD changed while a file plays: saved at once, given to the player with
 /// the next file's open, not to the file playing (its sink took its idle fill when it opened).
 #[test]

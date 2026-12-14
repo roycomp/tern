@@ -7,13 +7,13 @@
 //! carries no words, and a UI words the settings its own way).
 
 use super::{
-    AUDIO_IDLE_TRUEHD, AUDIO_KEEP_ALIVE, AUDIO_OFFSET, CEC_DEVICE_TYPE, DEFS, Def, Detected,
-    Detection, Lock, PLAYER_SUBTITLE_LANGUAGE, Prefs, Shape, VIDEO_HDR10, VIDEO_HLG, VIDEO_REFRESH,
-    VIDEO_RESOLUTION, VIDEO_SETTLE, parse_idle_fill,
+    AUDIO_IDLE_PCM, AUDIO_IDLE_TRUEHD, AUDIO_KEEP_ALIVE, AUDIO_OFFSET, CEC_DEVICE_TYPE, DEFS, Def,
+    Detected, Detection, Lock, PLAYER_SUBTITLE_LANGUAGE, Prefs, Shape, VIDEO_HDR10, VIDEO_HLG,
+    VIDEO_REFRESH, VIDEO_RESOLUTION, VIDEO_SETTLE, parse_idle_fill, parse_pcm_idle,
 };
 use crate::language;
 use crate::mode::{ModeKey, parse_rate};
-use crate::settings::{HdrPolicy, IdleFill, KeepAlive};
+use crate::settings::{HdrPolicy, IdleFill, KeepAlive, PcmIdle};
 use crate::subtitle::SubtitleMode;
 
 /// The languages' names, for the journal.
@@ -182,6 +182,11 @@ fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
                     Some(KeepAlive::Off) => "Off".into(),
                     Some(KeepAlive::Minutes(m)) => format!("{m} min"),
                     Some(KeepAlive::Always) => "Always".into(),
+                    None => current,
+                },
+                AUDIO_IDLE_PCM => match parse_pcm_idle(&current) {
+                    Some(PcmIdle::Noise) => "Low-volume noise".into(),
+                    Some(PcmIdle::Zeros) => "Zeros".into(),
                     None => current,
                 },
                 AUDIO_IDLE_TRUEHD => match parse_idle_fill(&current) {

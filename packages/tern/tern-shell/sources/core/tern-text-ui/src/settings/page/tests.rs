@@ -166,7 +166,8 @@ fn with_nothing_detected_the_defaults_are_todays() {
     assert_eq!(value_of(&snap, "video.refresh_change_delay_ms"), "2.0 s");
     assert_eq!(value_of(&snap, "audio.offset_ms"), "0 ms");
     assert_eq!(value_of(&snap, "audio.keep_alive"), "Always");
-    assert_eq!(value_of(&snap, "audio.idle_truehd"), "Pause bursts");
+    assert_eq!(value_of(&snap, "audio.idle_pcm"), "Low-volume noise");
+    assert_eq!(value_of(&snap, "audio.idle_truehd"), "Empty TrueHD frames");
     assert_eq!(value_of(&snap, "cec.device_type"), "Playback device");
     assert_eq!(value_of(&snap, "player.audio_language"), "Any");
     assert_eq!(value_of(&snap, "player.subtitles"), "Forced only");
@@ -369,8 +370,9 @@ fn keep_alive_reads_in_minutes_and_stays_open_under_auto() {
         Some(keep - 1)
     );
     assert!(at("Channels").is_some_and(|c| c < keep));
-    assert_eq!(at("Idle signal for TrueHD"), Some(keep + 1));
-    assert_eq!(at("Inactive"), Some(keep + 2));
+    assert_eq!(at("Idle signal for PCM"), Some(keep + 1));
+    assert_eq!(at("Idle signal for TrueHD"), Some(keep + 2));
+    assert_eq!(at("Inactive"), Some(keep + 3));
     assert!(!rows[keep].indent);
     assert_eq!(rows[keep].style, crate::settings::Style::Normal);
     let dts = &rows[at("DTS").expect("DTS")];
@@ -411,18 +413,112 @@ fn keep_alive_reads_in_minutes_and_stays_open_under_auto() {
     );
 }
 
-/// Idle signal for TrueHD: on the Audio page right after Keep audio device alive (at the
-/// margin, open under Auto), Pause bursts or Silence, the line on when a change applies and
-/// what it is; with keep-alive Off the line says it is unused then.
+/// The rows on the Audio page from Keep audio device alive: the two idle signals, at the
+/// margin and open under Auto.
+fn idle_rows(snap: &Snapshot) -> Vec<crate::settings::Row> {
+    let rows = crate::settings::rows(
+        &crate::settings::Place::View {
+            section: "System".into(),
+            category: "Audio".into(),
+        },
+        snap,
+        Catalogue::builtin(),
+    );
+    let keep = rows
+        .iter()
+        .position(|r| r.label == "Keep audio device alive")
+        .expect("keep-alive's row");
+    rows[keep..keep + 3].to_vec()
+}
+
+/// Idle signal for PCM: on the Audio page right after Keep audio device alive (at the margin,
+/// open under Auto), Low-volume noise or Silence, the line on when a change applies and what
+/// the noise is; with keep-alive Off the line says it is unused then.
 #[test]
-fn the_truehd_idle_signal_reads_as_pause_bursts_or_silence() {
+fn the_pcm_idle_signal_reads_as_low_volume_noise_or_silence() {
+    let mut s = connected();
+    let snap = s.snapshot();
+    assert_eq!(
+        words(&snap, "audio.idle_pcm"),
+        (
+            "Low-volume noise".into(),
+            "Applies from the next video; noise: a hiss too quiet to hear, so the sound system \
+             never sees silence"
+                .into()
+        )
+    );
+    let Some(Setting {
+        kind: Kind::Choice { options },
+        ..
+    }) = snap.get("audio.idle_pcm")
+    else {
+        panic!("a choice")
+    };
+    let labels: Vec<String> = options
+        .iter()
+        .map(|o| option_label("audio.idle_pcm", o))
+        .collect();
+    assert_eq!(labels, ["Low-volume noise", "Silence"]);
+    // its row: right after keep-alive's, then TrueHD's; not indented, open
+    let rows = idle_rows(&snap);
+    let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Keep audio device alive",
+            "Idle signal for PCM",
+            "Idle signal for TrueHD"
+        ]
+    );
+    assert!(!rows[1].indent);
+    assert_eq!(rows[1].style, crate::settings::Style::Normal);
+    assert_eq!(rows[1].value, "Low-volume noise");
+    // set by hand
+    set(&mut s, "audio.idle_pcm", Value::Choice("zeros".into()));
+    assert_eq!(value_of(&s.snapshot(), "audio.idle_pcm"), "Silence");
+    // keep-alive off: the same row, a line saying it isn't used then
+    set(&mut s, "audio.keep_alive", Value::Choice("off".into()));
+    assert_eq!(
+        words(&s.snapshot(), "audio.idle_pcm"),
+        (
+            "Silence".into(),
+            "Applies from the next video; unused while Keep audio device alive is Off".into()
+        )
+    );
+    // fixed by configuration
+    let mut snap = s.snapshot();
+    if let Some(k) = snap
+        .settings
+        .iter_mut()
+        .find(|k| k.key.as_str() == "audio.idle_pcm")
+    {
+        k.lock = Lock::Fixed {
+            variable: "TERN_AUDIO_IDLE_PCM".into(),
+            value: "noise".into(),
+        };
+        k.value = Value::Choice("noise".into());
+    }
+    assert_eq!(
+        words(&snap, "audio.idle_pcm"),
+        (
+            "Low-volume noise".into(),
+            "Fixed by configuration: TERN_AUDIO_IDLE_PCM".into()
+        )
+    );
+}
+
+/// Idle signal for TrueHD: on the Audio page after Idle signal for PCM (at the margin, open
+/// under Auto), Empty TrueHD frames, Pause bursts or Silence, the line on when a change
+/// applies and what it is; with keep-alive Off the line says it is unused then.
+#[test]
+fn the_truehd_idle_signal_reads_as_empty_frames_pause_bursts_or_silence() {
     let mut s = connected();
     let snap = s.snapshot();
     assert_eq!(
         words(&snap, "audio.idle_truehd"),
         (
-            "Pause bursts".into(),
-            "Applies from the next video; what the sound system gets while TrueHD pauses or seeks"
+            "Empty TrueHD frames".into(),
+            "Applies from the next video; what the link carries while TrueHD is paused or seeking"
                 .into()
         )
     );
@@ -437,31 +533,28 @@ fn the_truehd_idle_signal_reads_as_pause_bursts_or_silence() {
         .iter()
         .map(|o| option_label("audio.idle_truehd", o))
         .collect();
-    assert_eq!(labels, ["Pause bursts", "Silence"]);
-    // its row: after keep-alive's, not indented, open while the group's members are greyed
-    let rows = crate::settings::rows(
-        &crate::settings::Place::View {
-            section: "System".into(),
-            category: "Audio".into(),
-        },
-        &snap,
-        Catalogue::builtin(),
-    );
-    let at = |label: &str| rows.iter().position(|r| r.label == label);
-    let idle = at("Idle signal for TrueHD").expect("its row");
-    assert_eq!(at("Keep audio device alive"), Some(idle - 1));
-    assert!(!rows[idle].indent);
-    assert_eq!(rows[idle].style, crate::settings::Style::Normal);
-    assert_eq!(rows[idle].value, "Pause bursts");
-    // set by hand
-    set(&mut s, "audio.idle_truehd", Value::Choice("zeros".into()));
-    assert_eq!(value_of(&s.snapshot(), "audio.idle_truehd"), "Silence");
+    assert_eq!(labels, ["Empty TrueHD frames", "Pause bursts", "Silence"]);
+    // its row: after PCM's, not indented, open while the group's members are greyed
+    let rows = idle_rows(&snap);
+    assert_eq!(rows[2].label, "Idle signal for TrueHD");
+    assert!(!rows[2].indent);
+    assert_eq!(rows[2].style, crate::settings::Style::Normal);
+    assert_eq!(rows[2].value, "Empty TrueHD frames");
+    // set by hand: each of the three
+    for (option, label) in [
+        ("pause", "Pause bursts"),
+        ("zeros", "Silence"),
+        ("mat", "Empty TrueHD frames"),
+    ] {
+        set(&mut s, "audio.idle_truehd", Value::Choice(option.into()));
+        assert_eq!(value_of(&s.snapshot(), "audio.idle_truehd"), label);
+    }
     // keep-alive off: the same row, a line saying it isn't used then
     set(&mut s, "audio.keep_alive", Value::Choice("off".into()));
     assert_eq!(
         words(&s.snapshot(), "audio.idle_truehd"),
         (
-            "Silence".into(),
+            "Empty TrueHD frames".into(),
             "Applies from the next video; unused while Keep audio device alive is Off".into()
         )
     );
@@ -485,6 +578,23 @@ fn the_truehd_idle_signal_reads_as_pause_bursts_or_silence() {
             "Fixed by configuration: TERN_AUDIO_IDLE_TRUEHD".into()
         )
     );
+}
+
+/// Every line the idle rows show fits the 1080p screen, a full one (108 glyphs at ×2).
+#[test]
+fn the_idle_rows_lines_fit_the_screen() {
+    let mut s = connected();
+    let mut lines = Vec::new();
+    for keep in ["always", "off"] {
+        set(&mut s, "audio.keep_alive", Value::Choice(keep.into()));
+        let snap = s.snapshot();
+        for key in ["audio.idle_pcm", "audio.idle_truehd"] {
+            lines.push(words(&snap, key).1);
+        }
+    }
+    for line in lines {
+        assert!(line.chars().count() <= 108, "{line}");
+    }
 }
 
 #[test]

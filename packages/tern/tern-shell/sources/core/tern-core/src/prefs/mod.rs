@@ -39,7 +39,7 @@ use std::time::Duration;
 
 use crate::language;
 use crate::mode::{ModeKey, UiModeOutcome, parse_rate, parse_size};
-use crate::settings::{HdrPolicy, IdleFill, KeepAlive, Settings};
+use crate::settings::{HdrPolicy, IdleFill, KeepAlive, PcmIdle, Settings};
 use crate::store::Store;
 use crate::subtitle::SubtitleMode;
 
@@ -61,6 +61,9 @@ pub const AUDIO_OFFSET: &str = "audio.offset_ms";
 /// How long a pause keeps the HDMI audio running (`Settings::audio_keep_alive`): one of
 /// [`KEEP_ALIVE`].
 pub const AUDIO_KEEP_ALIVE: &str = "audio.keep_alive";
+/// What kept-alive decoded audio carries while paused or seeking, and the silence its sink
+/// makes up (`Settings::audio_idle_pcm`): one of [`PCM_IDLES`].
+pub const AUDIO_IDLE_PCM: &str = "audio.idle_pcm";
 /// What a kept-alive TrueHD stream carries while paused or seeking
 /// (`Settings::audio_idle_truehd`): one of [`IDLE_FILLS`].
 pub const AUDIO_IDLE_TRUEHD: &str = "audio.idle_truehd";
@@ -95,8 +98,9 @@ fn keep_alive_text(k: KeepAlive) -> String {
 }
 
 /// The idle fills, as the store writes them (the values `TERN_AUDIO_IDLE_TRUEHD` takes):
-/// IEC 61937 pause bursts, or zeros.
-pub const IDLE_FILLS: [&str; 2] = ["pause", "zeros"];
+/// empty MAT frames, IEC 61937 pause bursts, or zeros. A store of an image before `mat`
+/// holds one of the other two, which load as they were.
+pub const IDLE_FILLS: [&str; 3] = ["mat", "pause", "zeros"];
 
 /// An idle fill as the store writes it.
 pub fn idle_fill_text(f: IdleFill) -> &'static str {
@@ -113,6 +117,28 @@ pub fn parse_idle_fill(v: &str) -> Option<IdleFill> {
         "pause" => Some(IdleFill::PauseBursts),
         "zeros" => Some(IdleFill::Zeros),
         "mat" => Some(IdleFill::EmptyMat),
+        _ => None,
+    }
+}
+
+/// Decoded audio's idle fills, as the store writes them (the values `TERN_AUDIO_IDLE_PCM`
+/// takes): low-level noise, or zeros.
+pub const PCM_IDLES: [&str; 2] = ["noise", "zeros"];
+
+/// Decoded audio's idle fill as the store writes it.
+pub fn pcm_idle_text(i: PcmIdle) -> &'static str {
+    match i {
+        PcmIdle::Noise => "noise",
+        PcmIdle::Zeros => "zeros",
+    }
+}
+
+/// Decoded audio's idle fill from the store's words (as `TERN_AUDIO_IDLE_PCM` reads them: any
+/// case).
+pub fn parse_pcm_idle(v: &str) -> Option<PcmIdle> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "noise" => Some(PcmIdle::Noise),
+        "zeros" => Some(PcmIdle::Zeros),
         _ => None,
     }
 }
@@ -305,7 +331,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 24] = [
+const DEFS: [Def; 25] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -404,7 +430,14 @@ const DEFS: [Def; 24] = [
         Some("TERN_AUDIO_KEEPALIVE"),
         NEXT,
     ),
-    // nor this: the sink's capabilities don't say which fill a sound system keeps its lock on
+    // nor these: the sink's capabilities don't say which fill a sound system stays on with
+    def(
+        AUDIO_IDLE_PCM,
+        None,
+        Shape::Choice,
+        Some("TERN_AUDIO_IDLE_PCM"),
+        NEXT,
+    ),
     def(
         AUDIO_IDLE_TRUEHD,
         None,
@@ -575,6 +608,7 @@ impl Prefs {
             (_, PLAYER_SUBTITLES) => SubtitleMode::parse(value).is_some(),
             (_, CEC_DEVICE_TYPE) => CEC_TYPES.contains(&value.trim()),
             (_, AUDIO_KEEP_ALIVE) => KeepAlive::parse(value).is_some(),
+            (_, AUDIO_IDLE_PCM) => parse_pcm_idle(value).is_some(),
             (_, AUDIO_IDLE_TRUEHD) => parse_idle_fill(value).is_some(),
             _ => false,
         }
@@ -830,6 +864,17 @@ impl Prefs {
         self.base.audio_keep_alive
     }
 
+    /// What kept-alive decoded audio carries while paused: the variable's when it fixes it,
+    /// else the files' when usable, else the default.
+    fn idle_pcm(&self) -> PcmIdle {
+        if self.fixed_by(AUDIO_IDLE_PCM).is_none()
+            && let Some(i) = self.layered(AUDIO_IDLE_PCM).and_then(parse_pcm_idle)
+        {
+            return i;
+        }
+        self.base.audio_idle_pcm
+    }
+
     /// What a kept-alive TrueHD stream carries while paused: the variable's when it fixes it,
     /// else the files' when usable, else the default.
     fn idle_truehd(&self) -> IdleFill {
@@ -898,6 +943,9 @@ impl Prefs {
         }
         if self.fixed_by(AUDIO_KEEP_ALIVE).is_none() {
             s.audio_keep_alive = self.keep_alive();
+        }
+        if self.fixed_by(AUDIO_IDLE_PCM).is_none() {
+            s.audio_idle_pcm = self.idle_pcm();
         }
         if self.fixed_by(AUDIO_IDLE_TRUEHD).is_none() {
             s.audio_idle_truehd = self.idle_truehd();
@@ -1095,6 +1143,10 @@ impl Prefs {
             AUDIO_KEEP_ALIVE => (
                 KEEP_ALIVE.iter().map(|k| k.to_string()).collect(),
                 keep_alive_text(self.keep_alive()),
+            ),
+            AUDIO_IDLE_PCM => (
+                PCM_IDLES.iter().map(|k| k.to_string()).collect(),
+                pcm_idle_text(self.idle_pcm()).to_string(),
             ),
             AUDIO_IDLE_TRUEHD => (
                 IDLE_FILLS.iter().map(|k| k.to_string()).collect(),

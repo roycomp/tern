@@ -63,7 +63,7 @@ type Row = (&'static str, Option<AutoGroup>, Shape, Option<Applies>);
 
 /// The core's settings in its order: key, Auto group, shape (a number's range, step and
 /// default; a choice's options and default), when a change applies.
-const BOX: [Row; 22] = {
+const BOX: [Row; 23] = {
     use AutoGroup::{Audio, Video};
     const NEXT: Option<Applies> = Some(Applies::NextFile);
     [
@@ -115,9 +115,15 @@ const BOX: [Row; 22] = {
             NEXT,
         ),
         (
+            "audio.idle_pcm",
+            None,
+            Shape::Choice(&["noise", "zeros"], "noise"),
+            NEXT,
+        ),
+        (
             "audio.idle_truehd",
             None,
-            Shape::Choice(&["pause", "zeros"], "pause"),
+            Shape::Choice(&["mat", "pause", "zeros"], "mat"),
             NEXT,
         ),
         (
@@ -662,7 +668,7 @@ mod tests {
     #[test]
     fn with_nothing_detected_the_core_s_defaults() {
         let s = FakeSettings::new().snapshot();
-        assert_eq!(s.settings.len(), 22);
+        assert_eq!(s.settings.len(), 23);
         assert_eq!(s.detection, Detection::Nothing);
         assert!(s.groups.iter().all(|g| g.auto));
         assert_eq!(
@@ -685,11 +691,16 @@ mod tests {
             (&keep.value, keep.group, &keep.lock),
             (&Value::Choice("always".into()), None, &Lock::Open)
         );
-        // TrueHD's idle signal: pause bursts, the same
+        // the idle signals: low-level noise for PCM, empty MAT frames for TrueHD, the same
+        let pcm = s.get("audio.idle_pcm").expect("PCM's idle signal");
+        assert_eq!(
+            (&pcm.value, pcm.group, &pcm.lock),
+            (&Value::Choice("noise".into()), None, &Lock::Open)
+        );
         let idle = s.get("audio.idle_truehd").expect("the idle signal");
         assert_eq!(
             (&idle.value, idle.group, &idle.lock),
-            (&Value::Choice("pause".into()), None, &Lock::Open)
+            (&Value::Choice("mat".into()), None, &Lock::Open)
         );
         assert_eq!(s.ui_mode, None);
     }

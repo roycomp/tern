@@ -1160,8 +1160,10 @@ a major sync), so after a resume the sound came 200 to 280 ms late. With keep-al
 the next file, "Settings" below; `TERN_AUDIO_KEEPALIVE`; default Always) the PCM runs on
 through a pause and a seek, fed with idle fill in the stream's own format (the sink makes it,
 `AudioSink::idle`):
-- LPCM: zeros, or low-level noise (`Settings::audio_idle_pcm`, `tern_core::noise::PcmIdle`:
-  `Zeros` by default or `Noise`; `TERN_AUDIO_IDLE_PCM=noise`): Gaussian-like white noise at
+- LPCM: low-level noise, or zeros (`Settings::audio_idle_pcm`, `tern_core::noise::PcmIdle`:
+  `Noise` by default since 2026-12-14, what the user's sound system had before and they asked
+  for, or `Zeros`; the setting Idle signal for PCM, `audio.idle_pcm`, "Settings" below;
+  `TERN_AUDIO_IDLE_PCM`): Gaussian-like white noise at
   -100 dBFS RMS (sigma 1e-5 of full scale: 21,475 LSB in the S32 the sink opens decoded audio
   in, 84 LSB in the 24 bits HDMI carries; in S16 it would be 0.33 LSB, rounded so that about
   one sample in eight is +-1), from Tern's own seeded generator (SplitMix64; four 16-bit parts
@@ -1183,18 +1185,19 @@ through a pause and a seek, fed with idle fill in the stream's own format (the s
   compare on a receiver);
 - TrueHD (MAT on HBR, 192 kHz x 8): pause bursts, one every four 8-channel frames (16 IEC
   60958 frames, a gap of one 48 kHz sample period each: what a long-used player sends, as
-  nothing found gives MAT's own period), by default, or zeros
-  (what other players send at HBR), by the setting Idle signal for TrueHD
-  (`audio.idle_truehd`, "Settings" below; `TERN_AUDIO_IDLE_TRUEHD`), so the two can be
-  compared on a sound system from the sofa. Zeros were the default until 2026-12-14: on the
-  Pi the sound then came about a second late after every resume and skip of a TrueHD film
-  while the box put the first MAT frame on the wire 32 to 71 ms after the key, so the sound
-  system seems to lose its lock on zeros; whether it keeps it on pause bursts is for that
-  comparison to show (nothing found says what a MAT decoder expects while paused). A third
-  choice, empty MAT frames (`IdleFill::EmptyMat`, `TERN_AUDIO_IDLE_TRUEHD=mat`), keeps the
-  MAT carrier itself running: whole IEC 61937 TrueHD bursts back to back at the stream's
-  cadence (one per 3,840 frames, 20 ms), each a MAT frame with its start, middle and end codes
-  where FFmpeg's `spdif` muxer puts them and zeros where access units would be
+  nothing found gives MAT's own period), or zeros
+  (what other players send at HBR), or empty MAT frames (below, the default), by the setting
+  Idle signal for TrueHD (`audio.idle_truehd`, "Settings" below; `TERN_AUDIO_IDLE_TRUEHD`), so
+  the three can be compared on a sound system from the sofa. Zeros were the default until
+  2026-12-14: on the Pi the sound then came about a second late after every resume and skip of
+  a TrueHD film while the box put the first MAT frame on the wire 32 to 71 ms after the key,
+  so the sound system seems to lose its lock on zeros; whether it keeps it on pause bursts is
+  for that comparison to show (nothing found says what a MAT decoder expects while paused). A
+  third choice, empty MAT frames (`IdleFill::EmptyMat`, `TERN_AUDIO_IDLE_TRUEHD=mat`; the
+  default since pause bursts too were heard late on the user's system, 2026-12-14; untried
+  there), keeps the MAT carrier itself running: whole IEC 61937 TrueHD bursts back to back at
+  the stream's cadence (one per 3,840 frames, 20 ms), each a MAT frame with its start, middle
+  and end codes where FFmpeg's `spdif` muxer puts them and zeros where access units would be
   (`iec61937::empty_mat_burst`; the layout is in its comment, FFmpeg's `spdifenc.c` the
   source). The link stays "TrueHD" and the receiver's decoder starves. Its idle unit is a
   whole burst (`WireFormat::idle_unit`), so rewinds and the switches between the stream's MAT
@@ -1214,10 +1217,10 @@ The choices are fields of the player's settings, which the core passes with each
 each a `tern_core::iec61937::IdleFill`: `Zeros`, `PauseBursts`, or for TrueHD `EmptyMat`;
 `Settings::audio_idle_pcm` for decoded audio, a `tern_core::noise::PcmIdle`); the
 environment variables override what the core sets, as for the other settings. A change of
-Idle signal for TrueHD applies from the next file, not the next pause: the sink takes its
-idle fill when it opens, and a file keeps the settings it opened with (the player's
-`Configure` reaches the next open only); taking it at a pause would need the player to
-accept settings during a file.
+Idle signal for PCM or Idle signal for TrueHD applies from the next file, not the next
+pause: the sink takes its idle fill when it opens, and a file keeps the settings it opened
+with (the player's `Configure` reaches the next open only); taking it at a pause would need
+the player to accept settings during a file.
 The idle fill goes through the `hdmi:` device like the stream (the iec958 plugin keeps the
 channel status); the kernel's own silence fill (`silence_size`) is never relied on: it writes
 subframes without channel status.
@@ -1380,17 +1383,22 @@ now". Not in a group but used: Delay after change of refresh rate (`TERN_SETTLE_
 offset (`TERN_AUDIO_OFFSET_MS`), Keep audio device alive (`audio.keep_alive`: Off, 1, 5, 15,
 30 or 60 minutes, Always; Always by default; `TERN_AUDIO_KEEPALIVE`; "Audio at a pause and a
 seek: keep-alive" above: what the sink lists doesn't bear on it, so it stays open while the
-Audio group's Auto is on, its row after the group's), Idle signal for TrueHD
-(`audio.idle_truehd`: Pause bursts or Silence, stored `pause` or `zeros`; Pause bursts by
-default; `TERN_AUDIO_IDLE_TRUEHD`; what a kept-alive TrueHD stream carries while paused or
-seeking, the other formats' idle fill staying `TERN_AUDIO_IDLE`'s; open under Auto as
-keep-alive, its row right after it, its line saying it is unused while keep-alive is Off; from
-the next file, not the next pause), Preferred audio language (`TERN_AUDIO_LANG`; one of 36
-languages or Any, a list from the image's file shown as is), Subtitles (`player.subtitles`:
-Off, Forced only, On; `TERN_SUBTITLES`) and Preferred subtitle language
-(`player.subtitle_language`, the same 36 or "None (the audio's)"; `TERN_SUB_LANG`), both
-under Player › Language where Kodi had its subtitle language, CEC device type
-(`TERN_CEC_DEVICE_TYPE`, used at the next start).
+Audio group's Auto is on, its row after the group's), Idle signal for PCM (`audio.idle_pcm`:
+Low-volume noise or Silence, stored `noise` or `zeros`; Low-volume noise by default;
+`TERN_AUDIO_IDLE_PCM`; what kept-alive decoded audio carries while paused or seeking, and the
+silence its sink makes up; its line: "noise: a hiss too quiet to hear, so the sound system
+never sees silence"), Idle signal for TrueHD (`audio.idle_truehd`: Empty TrueHD frames, Pause
+bursts or Silence, stored `mat`, `pause` or `zeros`, a store of an image before `mat` loading
+as it was; Empty TrueHD frames by default; `TERN_AUDIO_IDLE_TRUEHD`; what a kept-alive TrueHD
+stream carries while paused or seeking, the other formats' idle fill staying
+`TERN_AUDIO_IDLE`'s; its line: "what the link carries while TrueHD is paused or seeking"); the
+two open under Auto as keep-alive, their rows right after it (PCM's, then TrueHD's), their line
+saying they are unused while keep-alive is Off; from the next file, not the next pause),
+Preferred audio language (`TERN_AUDIO_LANG`; one of 36 languages or Any, a list from the
+image's file shown as is), Subtitles (`player.subtitles`: Off, Forced only, On;
+`TERN_SUBTITLES`) and Preferred subtitle language (`player.subtitle_language`, the same 36 or
+"None (the audio's)"; `TERN_SUB_LANG`), both under Player › Language where Kodi had its
+subtitle language, CEC device type (`TERN_CEC_DEVICE_TYPE`, used at the next start).
 
 When they apply: the player's settings at the next file. `PlayerControl::configure`
 (default: nothing) takes the effective `Settings`; the host's main loop gives them before an
@@ -1426,8 +1434,8 @@ Read once at start from the environment (`tern_core::settings`); bad values are 
 default kept. `tern-shell --probe` and `--play` log them all. A variable set here fixes the
 matching setting of the Settings page (above): `TERN_MODE_SWITCH`, `TERN_MATCH_RESOLUTION`,
 `TERN_SETTLE_MS`, `TERN_HDR` (both HDR10 and HLG), `TERN_PASSTHROUGH` (passthrough and the five
-formats), `TERN_AUDIO_OFFSET_MS`, `TERN_AUDIO_KEEPALIVE`, `TERN_AUDIO_IDLE_TRUEHD`,
-`TERN_AUDIO_LANG`, `TERN_SUBTITLES`, `TERN_SUB_LANG`,
+formats), `TERN_AUDIO_OFFSET_MS`, `TERN_AUDIO_KEEPALIVE`, `TERN_AUDIO_IDLE_PCM`,
+`TERN_AUDIO_IDLE_TRUEHD`, `TERN_AUDIO_LANG`, `TERN_SUBTITLES`, `TERN_SUB_LANG`,
 `TERN_CEC_DEVICE_TYPE`; the others are test knobs with no place on the page.
 
 | Variable | Default | What it changes |
@@ -1469,8 +1477,8 @@ formats), `TERN_AUDIO_OFFSET_MS`, `TERN_AUDIO_KEEPALIVE`, `TERN_AUDIO_IDLE_TRUEH
 | `TERN_AUDIO_PAUSE` | `auto` | `drop` always drops on pause instead of `snd_pcm_pause` |
 | `TERN_AUDIO_KEEPALIVE` | `always` | `off`, `always`, or the most minutes one pause keeps the HDMI audio running on idle fill (1 to 600); off, `TERN_AUDIO_PAUSE` applies |
 | `TERN_AUDIO_IDLE` | `pause` | the kept-alive idle fill for AC3, E-AC3 and DTS: IEC 61937 pause bursts, or `zeros` |
-| `TERN_AUDIO_IDLE_TRUEHD` | `pause` | the same for TrueHD: `zeros` instead of pause bursts, or `mat`, empty MAT frames (the setting Idle signal for TrueHD; zeros were the default until 2026-12-14) |
-| `TERN_AUDIO_IDLE_PCM` | `zeros` | the idle fill for decoded audio with keep-alive on (and the silence its sink makes up then, playing or not): `noise`, low-level noise at -100 dBFS |
+| `TERN_AUDIO_IDLE_TRUEHD` | `mat` | the same for TrueHD: empty MAT frames, `pause` for pause bursts, or `zeros` (the setting Idle signal for TrueHD; zeros were the default until 2026-12-14, then pause bursts) |
+| `TERN_AUDIO_IDLE_PCM` | `noise` | the idle fill for decoded audio with keep-alive on (and the silence its sink makes up then, playing or not): low-level noise at -100 dBFS, or `zeros` (the setting Idle signal for PCM; zeros were the default until 2026-12-14) |
 | `TERN_AUDIO_OFFSET_MS` | `0` | positive shows the video later (a receiver's audio delay) |
 | `TERN_SYNC_WINDOW` / `TERN_SYNC_THRESHOLD_PCT` | `30` / `50` | the scheduler's averaging and correction threshold |
 | `TERN_IDLE_VBLANK` | `sequence` | `recommit` re-commits the frame instead of `CRTC_QUEUE_SEQUENCE` |

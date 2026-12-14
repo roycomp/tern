@@ -36,9 +36,13 @@
 # TERN_AUDIO_KEEPALIVE=off
 # What a kept-alive AC3, E-AC3 or DTS stream carries: pause (bursts, the default) or zeros.
 # TERN_AUDIO_IDLE=zeros
-# The same for TrueHD: pause (bursts, the default) or zeros. The Settings page's Idle
-# signal for TrueHD (System > Audio) compares the two without this line.
-# TERN_AUDIO_IDLE_TRUEHD=zeros
+# The same for TrueHD: mat (empty TrueHD frames, the default), pause (bursts) or zeros. The
+# Settings page's Idle signal for TrueHD (System > Audio) compares them without this line.
+# TERN_AUDIO_IDLE_TRUEHD=pause
+# What kept-alive decoded audio (PCM) carries, and the silence it makes up meanwhile: noise
+# (low-volume noise at -100 dBFS, the default) or zeros. The Settings page's Idle signal for
+# PCM (System > Audio) changes it without this line.
+# TERN_AUDIO_IDLE_PCM=zeros
 # TERN_TRACE_FRAMES=1
 # The CEC device type the box claims on the TV's bus: playback (the default; logical address
 # 4, 8 or 11) or recording (1, 2 or 9, as the box claimed under Kodi). A new type moves the

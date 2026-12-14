@@ -81,6 +81,17 @@ fn settings() -> Settings {
     }
 }
 
+/// The tests' settings with TrueHD idling on pause bursts, the fill the tests that take it
+/// were written for (the default until empty MAT frames became it, 2026-12-14): their wire
+/// reader knows the fake's bursts by the time written in them, which an empty MAT frame
+/// doesn't carry, and a lead-in on pause bursts is whole runs of 64 frames, not whole frames.
+fn on_pause_bursts() -> Settings {
+    Settings {
+        audio_idle_truehd: IdleFill::PauseBursts,
+        ..settings()
+    }
+}
+
 fn setup(
     frames: u32,
 ) -> (
@@ -143,6 +154,18 @@ impl Test {
     /// With audio from `make`, on a real-time clock.
     fn with_audio(frames: u32, gop: u32, make: impl FnOnce(Clock) -> FakeAudio) -> Self {
         Test::new(frames, true, |b, clock| {
+            b.gop = gop;
+            b.audio = Some(make(clock));
+        })
+    }
+
+    /// [`Test::with_audio`] with TrueHD idling on pause bursts ([`on_pause_bursts`]).
+    fn with_audio_on_pause_bursts(
+        frames: u32,
+        gop: u32,
+        make: impl FnOnce(Clock) -> FakeAudio,
+    ) -> Self {
+        Test::new_with(frames, true, on_pause_bursts(), |b, clock| {
             b.gop = gop;
             b.audio = Some(make(clock));
         })
@@ -1169,7 +1192,7 @@ fn the_lead_in_goes_out_before_the_first_burst() {
 fn truehd_starts_at_its_first_packet_that_packs() {
     // the packer refuses packets before the first major sync; the audio's timeline starts
     // at the first one it takes, with silence before it back to the video's start
-    let mut t = Test::with_audio(48, 24, |c| FakeAudio {
+    let mut t = Test::with_audio_on_pause_bursts(48, 24, |c| FakeAudio {
         refuse_first: 30,
         ..FakeAudio::truehd(c)
     });

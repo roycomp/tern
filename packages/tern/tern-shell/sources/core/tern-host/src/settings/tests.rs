@@ -508,7 +508,7 @@ fn keep_alive_goes_from_the_page_to_the_store_and_the_next_file() {
 }
 
 /// Idle signal for TrueHD, through the core's whole cycle: in the snapshot (a choice of its
-/// own, pause bursts, open with the Audio group's Auto on), set by a request and saved, loaded
+/// own, empty MAT frames, open with the Audio group's Auto on), set by a request and saved, loaded
 /// again from what was saved, given to the player with the next file's settings and not
 /// before (the other formats' idle fill untouched); a value it doesn't take refused with
 /// nothing saved; the variable fixing it.
@@ -522,7 +522,7 @@ fn the_truehd_idle_signal_goes_from_the_page_to_the_store_and_the_next_file() {
     assert_eq!(
         idle.kind,
         tern_api::settings::Kind::Choice {
-            options: ["pause", "zeros"].map(String::from).to_vec()
+            options: ["mat", "pause", "zeros"].map(String::from).to_vec()
         }
     );
     assert_eq!(
@@ -534,7 +534,7 @@ fn the_truehd_idle_signal_goes_from_the_page_to_the_store_and_the_next_file() {
             idle.applies
         ),
         (
-            &Value::Choice("pause".into()),
+            &Value::Choice("mat".into()),
             None,
             &None,
             &tern_api::settings::Lock::Open,
@@ -542,7 +542,11 @@ fn the_truehd_idle_signal_goes_from_the_page_to_the_store_and_the_next_file() {
         )
     );
     assert!(s.auto(AutoGroup::Audio), "open while Auto is on");
-    assert_eq!(k.for_open(), None, "the player has pause bursts already");
+    assert_eq!(
+        k.for_open(),
+        None,
+        "the player has empty MAT frames already"
+    );
     // set: saved once, told, given with the next open only
     let out = k.request(&set(1, "audio.idle_truehd", Value::Choice("zeros".into())));
     let text = out.save.expect("saved");
@@ -635,6 +639,127 @@ fn the_truehd_idle_signal_goes_from_the_page_to_the_store_and_the_next_file() {
     );
 }
 
+/// Idle signal for PCM, through the core's whole cycle: in the snapshot (a choice of its own,
+/// low-level noise, open with the Audio group's Auto on), set by a request and saved, loaded
+/// again from what was saved, given to the player with the next file's settings and not
+/// before (the compressed formats' fills untouched); a value it doesn't take refused with
+/// nothing saved; the variable fixing it.
+#[test]
+fn the_pcm_idle_signal_goes_from_the_page_to_the_store_and_the_next_file() {
+    use tern_core::settings::{IdleFill, PcmIdle};
+    let mut k = keeper();
+    k.sink_detected(detected());
+    let s = k.snapshot();
+    let idle = s.get("audio.idle_pcm").expect("the setting");
+    assert_eq!(
+        idle.kind,
+        tern_api::settings::Kind::Choice {
+            options: ["noise", "zeros"].map(String::from).to_vec()
+        }
+    );
+    assert_eq!(
+        (
+            &idle.value,
+            idle.group,
+            &idle.auto,
+            &idle.lock,
+            idle.applies
+        ),
+        (
+            &Value::Choice("noise".into()),
+            None,
+            &None,
+            &tern_api::settings::Lock::Open,
+            Some(tern_api::settings::Applies::NextFile)
+        )
+    );
+    assert_eq!(k.for_open(), None, "the player has noise already");
+    // set: saved once, told, given with the next open only
+    let out = k.request(&set(1, "audio.idle_pcm", Value::Choice("zeros".into())));
+    let text = out.save.expect("saved");
+    assert!(text.lines().any(|l| l == "audio.idle_pcm=zeros"), "{text}");
+    let Some(SettingsEvent::Changed { by, changes, .. }) = out.event else {
+        panic!("a change")
+    };
+    assert_eq!(
+        (by, changes),
+        (
+            Some(SettingsId(1)),
+            vec![Change::Value("audio.idle_pcm".into())]
+        )
+    );
+    assert_eq!(
+        k.for_open()
+            .map(|s| (s.audio_idle_pcm, s.audio_idle_truehd, s.audio_idle)),
+        Some((PcmIdle::Zeros, IdleFill::EmptyMat, IdleFill::PauseBursts))
+    );
+    assert_eq!(k.for_open(), None, "given once");
+    // refused: no save, nothing changed
+    let before = k.snapshot();
+    for (r, refusal) in [
+        (
+            set(2, "audio.idle_pcm", Value::Choice("pause".into())),
+            Refusal::NotAnOption,
+        ),
+        (
+            set(3, "audio.idle_pcm", Value::Switch(false)),
+            Refusal::WrongKind,
+        ),
+    ] {
+        let id = r.id();
+        assert_eq!(
+            k.request(&r),
+            Outcome {
+                event: Some(SettingsEvent::Refused { id, refusal }),
+                ..Outcome::default()
+            }
+        );
+    }
+    assert_eq!(k.snapshot(), before);
+    // the program started again on the saved store: the value holds
+    let (prefs, warnings) = Prefs::new(
+        Settings::default(),
+        &|_: &str| None,
+        Store::new(),
+        Store::parse(text.as_bytes()).0,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let k = Keeper::new(prefs);
+    assert_eq!(
+        k.snapshot().get("audio.idle_pcm").map(|s| &s.value),
+        Some(&Value::Choice("zeros".into()))
+    );
+    assert_eq!(k.prefs().settings().audio_idle_pcm, PcmIdle::Zeros);
+    // the variable wins over the store, and the page can't change it
+    let lookup = |n: &str| (n == "TERN_AUDIO_IDLE_PCM").then(|| "noise".to_string());
+    let (base, _) = Settings::from_lookup(lookup);
+    let (prefs, _) = Prefs::new(base, &lookup, Store::new(), Store::parse(text.as_bytes()).0);
+    let mut k = Keeper::new(prefs);
+    assert_eq!(
+        k.snapshot()
+            .get("audio.idle_pcm")
+            .map(|s| (&s.value, &s.lock)),
+        Some((
+            &Value::Choice("noise".into()),
+            &tern_api::settings::Lock::Fixed {
+                variable: "TERN_AUDIO_IDLE_PCM".into(),
+                value: "noise".into()
+            }
+        ))
+    );
+    assert_eq!(k.prefs().settings().audio_idle_pcm, PcmIdle::Noise);
+    assert_eq!(
+        k.request(&set(4, "audio.idle_pcm", Value::Choice("zeros".into())))
+            .event,
+        Some(SettingsEvent::Refused {
+            id: SettingsId(4),
+            refusal: Refusal::Fixed {
+                variable: "TERN_AUDIO_IDLE_PCM".into()
+            }
+        })
+    );
+}
+
 /// The API's fake settings, which a UI's tests run against, give what the core gives: the
 /// same snapshots and the same answers, from nothing detected through a TV, every kind of
 /// change, refusals, the TV going and the display's answer.
@@ -697,6 +822,18 @@ fn the_fake_core_s_settings_are_the_core_s() {
         set(43, "audio.idle_truehd", Value::Choice("zeros".into())),
         auto(44, AutoGroup::Audio, true),
         reset(45, "audio.idle_truehd"),
+        set(46, "audio.idle_truehd", Value::Choice("mat".into())),
+        set(47, "audio.idle_truehd", Value::Choice("pause".into())),
+        set(48, "audio.idle_pcm", Value::Choice("zeros".into())),
+        set(49, "audio.idle_pcm", Value::Choice("zeros".into())),
+        set(50, "audio.idle_pcm", Value::Choice("pause".into())),
+        set(51, "audio.idle_pcm", Value::Switch(true)),
+        auto(52, AutoGroup::Audio, false),
+        set(53, "audio.idle_pcm", Value::Choice("noise".into())),
+        set(54, "audio.idle_pcm", Value::Choice("zeros".into())),
+        auto(55, AutoGroup::Audio, true),
+        reset(56, "audio.idle_pcm"),
+        reset(57, "audio.idle_truehd"),
     ];
     for r in &requests {
         assert_eq!(k.request(r).event, Some(fake.request(r)), "{r:?}");
