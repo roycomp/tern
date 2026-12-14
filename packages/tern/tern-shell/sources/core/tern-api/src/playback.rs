@@ -318,7 +318,10 @@ pub enum FailureKind {
     /// The player got stuck: a thread of the file (the video decoder) didn't stop when the
     /// file ended and holds the decoder until the program restarts. The core's end for a file
     /// that ended by its end or a failure; after a `Stop` or an `Open` the session's end was
-    /// told already, and the core hears it from the player only.
+    /// told already, and the core hears it from the player only. The core's end too for a
+    /// file opened after it, which the core stops. Either way the core then restarts the
+    /// program a few seconds later (an exit for systemd to start it again), and refuses an
+    /// `Open` meanwhile (`Refusal::NoPlayer`).
     LeftBehind,
     /// No display yet (the TV off, or not connected): nothing can play.
     NoDisplay,
