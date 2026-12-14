@@ -1679,7 +1679,16 @@ impl HwSink {
     /// Frames between the idle fill's boundaries.
     fn idle_step(&self) -> usize {
         match &self.packer {
-            Packer::Spdif { wire, .. } => wire.pause_period(),
+            Packer::Spdif { wire, .. } => wire.idle_step(),
+            Packer::Pcm(_) => 1,
+        }
+    }
+
+    /// What writes, silence and rewinds come in multiples of ([`WireFormat::rewind_align`]:
+    /// 64 frames on HBR, else 1).
+    fn align(&self) -> u64 {
+        match &self.packer {
+            Packer::Spdif { wire, .. } => wire.rewind_align(),
             Packer::Pcm(_) => 1,
         }
     }
@@ -1714,8 +1723,11 @@ impl AudioSink for HwSink {
         self.downmix
     }
 
-    fn pack(&mut self, mut pkt: ff::Packet, silence: u64) -> Result<(), MediaError> {
+    fn pack(&mut self, mut pkt: ff::Packet, silence: u64) -> Result<u64, MediaError> {
         let fb = self.frame_bytes();
+        // whole runs of `align` frames, so the write position stays on such a boundary
+        let align = self.align();
+        let silence = silence.div_ceil(align) * align;
         let HwSink {
             packer,
             scratch,
@@ -1730,10 +1742,12 @@ impl AudioSink for HwSink {
             }
             Packer::Pcm(d) => d.decode(&pkt, scratch)?,
         }
+        let mut queued = 0;
         if silence > 0 {
             // before what this packet produced: what it completed plays after the zeros
             let bytes = (silence as usize).saturating_mul(fb).min(16 << 20);
-            out.push(vec![0u8; bytes], true, 1);
+            out.push(vec![0u8; bytes], true, align as usize);
+            queued = (bytes / fb) as u64;
         }
         // a burst is cut only at its start; LPCM anywhere
         let step = match packer {
@@ -1760,7 +1774,7 @@ impl AudioSink for HwSink {
             }
         }
         out.push(std::mem::take(scratch), true, step);
-        Ok(())
+        Ok(queued)
     }
 
     fn pending_bytes(&self) -> usize {
@@ -1768,7 +1782,26 @@ impl AudioSink for HwSink {
     }
 
     fn write(&mut self) -> Result<usize, SinkError> {
-        match self.pcm.write(self.out.front_bytes()) {
+        let align = self.align();
+        let mut bytes = self.out.front_bytes().len();
+        if align > 1 {
+            // as much as the PCM takes, in whole runs of `align` frames: the write position
+            // stays where a rewind of whole runs lands on a unit's start (the units are such
+            // runs; one that isn't still goes out whole rather than stall)
+            let avail = self.pcm.avail().map_err(|e| {
+                let r = sink_err(e.clone());
+                self.last_err = Some(e);
+                r
+            })?;
+            let frames = (bytes / self.frame_bytes) as u64;
+            let n = if avail >= frames {
+                frames
+            } else {
+                avail / align * align
+            };
+            bytes = n as usize * self.frame_bytes;
+        }
+        match self.pcm.write(&self.out.front_bytes()[..bytes]) {
             Ok(n) => {
                 self.out.written(n as u64);
                 Ok(n)
@@ -1893,8 +1926,17 @@ impl AudioSink for HwSink {
     fn rewind(&mut self, replay: bool, keep: u64) -> Result<(u64, u64), SinkError> {
         let margin = self.rewind_margin().max(keep);
         let can = self.pcm.rewindable().map_err(sink_err)?;
-        let n = self.out.rewind_to(can.saturating_sub(margin));
+        // whole runs of `align` (64 frames on HBR: `WireFormat::rewind_align` says why); the
+        // rest stays to play, a unit cut by it going out whole
+        let align = self.align();
+        let n = self.out.rewind_to(can.saturating_sub(margin)) / align * align;
         let done = self.pcm.rewind(n).map_err(sink_err)?;
+        if done % align != 0 {
+            log!(
+                "the PCM took back {done} of {n} frames: alsa-lib's channel-status block moves by {} frames",
+                3 * done % 192
+            );
+        }
         // alsa-lib took what it said it could; anything less cuts a unit, whose rest is
         // written again after the idle (a receiver skips data without a preamble)
         let real = self.out.take_back(done, replay);

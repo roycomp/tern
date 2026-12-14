@@ -281,16 +281,36 @@ impl WireFormat {
             Codec::Eac3 | Codec::TrueHd | Codec::DtsHd { .. } => 4,
         }
     }
+
+    /// Frames a rewind of this wire's PCM takes back a multiple of, and what writes, idle
+    /// fill and silence come in, so the PCM's write position stays on such a boundary: 64 on
+    /// HBR, else 1. On HBR alsa-lib's iec958 plugin (the Pi's `hdmi:` device, 8 channels of
+    /// non-audio data as one stream) moves its channel-status position on by four IEC 60958
+    /// frames for each PCM frame it converts, but a rewind of n frames moves it back by only
+    /// n (modulo the 192-frame block): each rewind would shift the block's start by 3n frames.
+    /// 3n is a whole number of blocks when n is a multiple of 64. MAT and DTS-HD MA bursts
+    /// are multiples of 64 frames, so cutting at their starts keeps to it.
+    pub fn rewind_align(&self) -> u64 {
+        if self.hbr() { 64 } else { 1 }
+    }
+
+    /// Frames between the places idle fill may be cut: whole pause periods, in multiples of
+    /// [`WireFormat::rewind_align`].
+    pub fn idle_step(&self) -> usize {
+        let (p, a) = (self.pause_period(), self.rewind_align() as usize);
+        if a % p == 0 { a } else { p * a }
+    }
 }
 
-/// Appends idle for `wire` to `out` as the PCM's S16_LE words: `frames` rounded down to whole
-/// pause periods (the count returned). A pause burst is Pa, Pb, Pc = 3, Pd = 32 (the payload
-/// in bits: two words), the gap's length in IEC 60958 frames (each burst gives its own
-/// period: the gap goes on for as long as bursts come; unverified against the standard), a
-/// zero word, and zeros to the end of the period.
+/// Appends idle for `wire` to `out` as the PCM's S16_LE words: `frames` rounded down to
+/// [`WireFormat::idle_step`] (whole pause periods; the count returned). A pause burst is Pa,
+/// Pb, Pc = 3, Pd = 32 (the payload in bits: two words), the gap's length in IEC 60958
+/// frames (each burst gives its own period: the gap goes on for as long as bursts come;
+/// unverified against the standard), a zero word, and zeros to the end of the period.
 pub fn idle_fill(wire: &WireFormat, fill: IdleFill, frames: usize, out: &mut Vec<u8>) -> usize {
     let period = wire.pause_period();
-    let frames = frames / period * period;
+    let step = wire.idle_step();
+    let frames = frames / step * step;
     let bytes = frames * wire.frame_bytes();
     let start = out.len();
     out.resize(start + bytes, 0);
@@ -690,16 +710,40 @@ mod tests {
         out.clear();
         assert_eq!(idle_fill(&eac3, IdleFill::PauseBursts, 4, &mut out), 4);
         assert_eq!(words(&out), [0xf872, 0x4e1f, 3, 32, 4, 0, 0, 0]);
-        // TrueHD on HBR: one 8-channel frame a burst
+        // TrueHD on HBR: one 8-channel frame a burst, in runs of 64 frames (the rewind rule)
         let thd = wire_format(Codec::TrueHd, 48000).unwrap();
-        assert_eq!(thd.pause_period(), 1);
+        assert_eq!((thd.pause_period(), thd.idle_step()), (1, 64));
         out.clear();
-        assert_eq!(idle_fill(&thd, IdleFill::PauseBursts, 3, &mut out), 3);
-        assert_eq!(out.len(), 3 * 16);
+        assert_eq!(idle_fill(&thd, IdleFill::PauseBursts, 130, &mut out), 128);
+        assert_eq!(out.len(), 128 * 16);
         assert_eq!(words(&out[16..32]), [0xf872, 0x4e1f, 3, 32, 4, 0, 0, 0]);
         out.clear();
-        assert_eq!(idle_fill(&thd, IdleFill::Zeros, 5, &mut out), 5);
-        assert!(out.iter().all(|&b| b == 0) && out.len() == 80);
+        assert_eq!(idle_fill(&thd, IdleFill::Zeros, 63, &mut out), 0);
+        assert_eq!(idle_fill(&thd, IdleFill::Zeros, 70, &mut out), 64);
+        assert!(out.iter().all(|&b| b == 0) && out.len() == 64 * 16);
+    }
+
+    /// On HBR a rewind takes back whole runs of 64 frames: alsa-lib's iec958 plugin moves its
+    /// channel-status position 4 IEC 60958 frames a PCM frame forward but 1 back, so a rewind
+    /// of n shifts the 192-frame block by 3n, none when n is a multiple of 64. A MAT burst is
+    /// 60 such runs; the 2-channel formats have no such rule.
+    #[test]
+    fn hbr_rewinds_keep_the_channel_status_block_in_place() {
+        let thd = wire_format(Codec::TrueHd, 48000).unwrap();
+        let a = thd.rewind_align();
+        assert_eq!(a, 64);
+        assert_eq!(thd.burst_bytes().map(|b| b / thd.frame_bytes()), Some(3840));
+        assert_eq!(3840 % a, 0);
+        for n in (0..1000).map(|k| k * a) {
+            // the plugin's counter after writing w frames then rewinding n, against the right one
+            let w = 100_000u64;
+            let plugin = (4 * w + 192 - n % 192) % 192;
+            assert_eq!(plugin, 4 * (w - n) % 192, "n = {n}");
+        }
+        for c in [Codec::Ac3, Codec::Eac3, Codec::Dts] {
+            let w = wire_format(c, 48000).unwrap();
+            assert_eq!((w.rewind_align(), w.idle_step()), (1, w.pause_period()));
+        }
     }
 
     #[test]

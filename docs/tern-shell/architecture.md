@@ -1146,9 +1146,20 @@ through a pause and a seek, fed with idle fill in the stream's own format (the s
   expects of MAT while paused and zeros at HBR are what other players send then; pause bursts
   of one 8-channel frame with `TERN_AUDIO_IDLE_TRUEHD=pause`, for an A/B test of which the
   receiver locks onto faster.
+Both choices are fields of the player's settings, which the core passes with each open
+(`Settings::audio_idle` for AC3, E-AC3 and DTS, `Settings::audio_idle_truehd` for TrueHD,
+each a `tern_core::iec61937::IdleFill`: `Zeros` or `PauseBursts`); the environment variables
+override what the core sets, as for the other settings.
 The idle fill goes through the `hdmi:` device like the stream (the iec958 plugin keeps the
 channel status); the kernel's own silence fill (`silence_size`) is never relied on: it writes
 subframes without channel status.
+On HBR (TrueHD and DTS-HD MA, 8 channels) a rewind takes back a multiple of 64 frames, and
+writes, idle fill and silence come in such runs, so the write position stays on one:
+alsa-lib's iec958 plugin moves its channel-status position on by four IEC 60958 frames per
+PCM frame written but back by one per frame rewound, so a rewind of n frames would shift the
+192-frame channel-status block by 3n frames, none when n is a multiple of 64
+(`WireFormat::rewind_align`, `WireFormat::idle_step`; a MAT burst is 60 such runs). A lead-in
+before a stream is rounded up to a run (at most 0.33 ms later).
 
 The sink keeps what it packed and wrote as units that each start on a boundary the stream
 may be cut at (a burst; any LPCM frame; an idle period: `tern-media/src/outbox.rs`), and

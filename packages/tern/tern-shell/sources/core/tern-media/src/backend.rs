@@ -372,7 +372,8 @@ pub trait AudioSink: Send {
     /// Packs (or decodes) one packet; what it completes waits in the pending bytes. When the
     /// packet is taken, `silence` zero frames (a lead-in, or a gap's fill) go before the
     /// bytes it produced, so what it completes plays after them; a refused packet adds none.
-    fn pack(&mut self, pkt: Self::Packet, silence: u64) -> Result<(), MediaError>;
+    /// The zero frames queued (`silence` rounded up to the wire's runs: 64 frames on HBR).
+    fn pack(&mut self, pkt: Self::Packet, silence: u64) -> Result<u64, MediaError>;
     fn pending_bytes(&self) -> usize;
     /// Writes pending bytes without blocking: the frames the PCM took (0 when it is full).
     fn write(&mut self) -> Result<usize, SinkError>;

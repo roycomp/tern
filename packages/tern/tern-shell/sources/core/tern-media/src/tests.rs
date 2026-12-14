@@ -1185,7 +1185,8 @@ fn truehd_starts_at_its_first_packet_that_packs() {
         "{:?}",
         &pcm.packed[..3]
     );
-    let want = 30 * 833 * 192_000 / 1_000_000;
+    // in whole runs of 64 frames on HBR (the rewind rule): at most 0.33 ms more
+    let want = (30 * 833 * 192_000 / 1_000_000u64).div_ceil(64) * 64;
     assert_eq!(pcm.lead_ins.first(), Some(&want));
 }
 
@@ -3567,6 +3568,159 @@ fn a_decode_thread_that_comes_back_late_leaves_the_next_file_alone() {
     t.p.stop();
     let ev = events_until(&t.rx, &PlayerEvent::Stopped, Duration::from_secs(5));
     assert_eq!(ev.last(), Some(&PlayerEvent::Stopped), "{ev:?}");
+}
+
+/// TrueHD kept alive (MAT bursts of 20 ms, 3840 frames at 192 kHz) through a run of quick
+/// seeks, a pause and a resume: every byte on the wire is a whole MAT burst or zeros, the
+/// stream's bursts run on in order but where a seek jumped, and the PCM is never dropped.
+#[test]
+fn truehd_kept_alive_through_quick_seeks_keeps_every_mat_burst_whole() {
+    const MAT: (u64, u16) = (3840, 22);
+    let mut t = Test::with_audio(24 * 40, 24, |c| FakeAudio {
+        keep_alive: true,
+        can_pause: false,
+        packet_us: 20_000,
+        ..FakeAudio::truehd(c)
+    });
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(800)));
+    let decoders = t.backend.decoders.load(Ordering::Relaxed);
+    for _ in 0..6 {
+        t.p.seek(2.0, true);
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing
+        && s.position > Duration::from_secs(13)));
+    let seeks = t.backend.decoders.load(Ordering::Relaxed) - decoders;
+    assert!((1..=3).contains(&seeks), "{seeks} seeks for 6");
+    std::thread::sleep(Duration::from_millis(400));
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    std::thread::sleep(Duration::from_millis(300));
+    t.p.play();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing));
+    std::thread::sleep(Duration::from_millis(600));
+    let off = out_of_step(&t, MAT.0, MAT.1);
+    assert!(
+        off.is_some_and(|o| o.abs() <= 3_000),
+        "sound against picture: {off:?} µs"
+    );
+    t.p.stop();
+    let ev = events_until(&t.rx, &PlayerEvent::Stopped, Duration::from_secs(5));
+    assert_eq!(ev.last(), Some(&PlayerEvent::Stopped), "{ev:?}");
+    let p = t.audio().pcm();
+    assert_eq!((p.starts, p.resets), (1, 0), "never dropped");
+    // whole bursts or zeros (`pieces` fails on anything else); the stream in order between
+    // the jumps the seeks made
+    let pieces = pieces(&p, MAT.0, 1, MAT.1);
+    let mut jumps = 0;
+    let mut last: Option<i64> = None;
+    for x in &pieces {
+        if let Piece::Burst { pts, .. } = x {
+            if last.is_some_and(|l| pts - l != 20_000) {
+                jumps += 1;
+            }
+            last = Some(*pts);
+        }
+    }
+    assert!(jumps as u32 <= seeks, "{jumps} jumps for {seeks} seeks");
+    assert!(pieces.iter().any(|x| matches!(x, Piece::Zero { .. })));
+}
+
+// ---- HBR: rewinds in whole runs of 64 frames ----
+
+/// TrueHD as the Pi sends it: MAT bursts of 20 ms (3840 frames at 192 kHz x 8), kept alive.
+fn mat_kept_alive(c: Clock) -> FakeAudio {
+    FakeAudio {
+        keep_alive: true,
+        can_pause: false,
+        packet_us: 20_000,
+        ..FakeAudio::truehd(c)
+    }
+}
+
+/// The wire the fake's packer made of `stream`, byte for byte (TrueHD: data type 22).
+fn wire_of(stream: &[Chunk], frames_per_packet: usize, fb: usize) -> Vec<u8> {
+    let mut w = Vec::new();
+    for c in stream {
+        match *c {
+            Chunk::Silence(n) => w.resize(w.len() + n as usize * fb, 0),
+            Chunk::Packet(pts) => {
+                let start = w.len();
+                w.resize(start + frames_per_packet * fb, 0);
+                let b = &mut w[start..];
+                for (i, v) in [0xf872u16, 0x4e1f, 22, 64].iter().enumerate() {
+                    b[2 * i..2 * i + 2].copy_from_slice(&v.to_le_bytes());
+                }
+                b[8..16].copy_from_slice(&pts.to_le_bytes());
+            }
+        }
+    }
+    w
+}
+
+/// Pauses, resumes and seeks on HBR: every rewind takes back a multiple of 64 frames
+/// (alsa-lib's iec958 plugin keeps its channel-status block in place only then), still
+/// leaves at least the 10 ms it keeps, and the MAT stream stays whole and in step; also when
+/// the PCM takes back less than asked.
+#[test]
+fn hbr_rewinds_take_whole_runs_of_64_frames_and_keep_10_ms() {
+    for short in [0, 5] {
+        let mut t = Test::with_audio(24 * 30, 24, mat_kept_alive);
+        t.audio().pcm().rewind_short = short;
+        t.started("film.mkv");
+        assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(800)));
+        for _ in 0..2 {
+            t.p.pause();
+            assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+            std::thread::sleep(Duration::from_millis(150));
+            t.p.play();
+            assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing));
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        t.p.seek(2.0, true);
+        std::thread::sleep(Duration::from_millis(600));
+        t.p.seek(-1.0, true);
+        std::thread::sleep(Duration::from_millis(700));
+        let off = out_of_step(&t, 3840, 22);
+        assert!(
+            off.is_some_and(|o| o.abs() <= 3_000),
+            "short {short}: sound against picture: {off:?} µs"
+        );
+        t.p.stop();
+        let ev = events_until(&t.rx, &PlayerEvent::Stopped, Duration::from_secs(5));
+        assert_eq!(ev.last(), Some(&PlayerEvent::Stopped), "{ev:?}");
+        let p = t.audio().pcm();
+        let taken: Vec<&(u64, u64)> = p.rewind_log.iter().filter(|(n, _)| *n > 0).collect();
+        assert!(taken.len() >= 3, "short {short}: {:?}", p.rewind_log);
+        // 10 ms at 192 kHz
+        for &&(n, left) in &taken {
+            assert_eq!(n % 64, 0, "short {short}: {:?}", p.rewind_log);
+            assert!(left >= 1920, "short {short}: {:?}", p.rewind_log);
+        }
+        // whole bursts and zeros only
+        let _ = pieces(&p, 3840, 1, 22);
+        assert_eq!((p.starts, p.resets), (1, 0), "never dropped");
+    }
+}
+
+/// Plain play on HBR: what goes on the wire is what the packer made, byte for byte (the
+/// writes in runs of 64 frames change only how it is cut), with no idle fill and no rewind.
+#[test]
+fn hbr_plain_play_is_byte_exact() {
+    let mut t = Test::with_audio(24 * 4, 24, mat_kept_alive);
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(1500)));
+    let p = t.audio().pcm();
+    assert_eq!((p.rewinds, p.idle_written), (0, 0));
+    let want = wire_of(&p.stream, 3840, p.frame_bytes);
+    assert!(p.wire.len() > 3840 * 16 * 20, "{}", p.wire.len());
+    assert!(
+        want.len() >= p.wire.len() && want[..p.wire.len()] == p.wire[..],
+        "the wire differs from what was packed"
+    );
+    // each write ended on a 64-frame run, or at a unit's end
+    assert_eq!(p.wire.len() % (64 * 16), 0);
 }
 
 // ---- out of frame memory (CMA full): hold back, then a new decoder ----

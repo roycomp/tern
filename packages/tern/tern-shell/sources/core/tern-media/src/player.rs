@@ -3869,13 +3869,17 @@ impl<S: AudioSink> Audio<'_, S> {
                 }
                 // the base is set by the first packet that packs (TrueHD refuses packets
                 // before its first major sync); the lead-in goes out before its burst
-                let lead = sync::audio_lead_in_frames(pts, ref_us, self.rate, MAX_LEAD_US);
-                if let Err(e) = self.sink.pack(pkt, lead) {
-                    self.pack_error(pts, &e);
-                    return;
-                }
+                let asked = sync::audio_lead_in_frames(pts, ref_us, self.rate, MAX_LEAD_US);
+                let lead = match self.sink.pack(pkt, asked) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        self.pack_error(pts, &e);
+                        return;
+                    }
+                };
                 self.a.next_pts = Some(pts + meta.duration_us.max(0));
-                // the first frame written plays at the packet's time less the lead-in
+                // the first frame written plays at the packet's time less the lead-in queued
+                // (rounded up to the wire's runs on HBR: up to 64 frames more than asked)
                 self.a.base_us =
                     pts - (lead.saturating_mul(1_000_000) / u64::from(self.rate)) as i64;
                 self.a.written = 0;
@@ -3961,7 +3965,7 @@ impl<S: AudioSink> Audio<'_, S> {
                         );
                     }
                     match self.sink.pack(pkt, silence) {
-                        Ok(()) => {
+                        Ok(_) => {
                             let start = meta.pts_us.or(self.a.next_pts);
                             self.a.next_pts = start.map(|p| p + meta.duration_us.max(0));
                         }

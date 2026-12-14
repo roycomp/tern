@@ -697,6 +697,8 @@ pub struct FakePcm {
     pub idle_written: u64,
     pub rewinds: u32,
     pub rewound: u64,
+    /// Each rewind: the frames it took back and what it left queued.
+    pub rewind_log: Vec<(u64, u64)>,
     pub state: FakePcmState,
     pub rate: u32,
     pub buffer_frames: u64,
@@ -758,6 +760,11 @@ pub struct FakeSink {
 const FAKE_REWIND_MARGIN_US: u64 = 2_000;
 
 impl FakeSink {
+    /// What writes, silence and rewinds come in multiples of, as the Pi's sink.
+    fn align(&self) -> u64 {
+        self.wire.map_or(1, |w| w.rewind_align())
+    }
+
     fn pcm(&self) -> (MutexGuard<'_, FakePcm>, i64) {
         let now = (self.audio.clock)();
         let mut p = self.audio.pcm();
@@ -785,14 +792,17 @@ impl AudioSink for FakeSink {
     fn downmix(&self) -> Option<Downmix> {
         self.downmix
     }
-    fn pack(&mut self, pkt: FakePacket, silence: u64) -> Result<(), MediaError> {
+    fn pack(&mut self, pkt: FakePacket, silence: u64) -> Result<u64, MediaError> {
         if self.refused < self.audio.refuse_first {
             self.refused += 1;
             return Err(MediaError::new("no major sync yet"));
         }
         let fb = self.frame_bytes;
+        let align = self.align();
+        let silence = silence.div_ceil(align) * align;
         if silence > 0 {
-            self.out.push(vec![0; silence as usize * fb], true, 1);
+            self.out
+                .push(vec![0; silence as usize * fb], true, align as usize);
         }
         let frames = (self.audio.packet_us as u64) * u64::from(self.rate) / 1_000_000;
         let mut b = vec![0u8; frames as usize * fb];
@@ -823,7 +833,7 @@ impl AudioSink for FakeSink {
         }
         p.packed.push(pkt.pts_us);
         p.stream.push(Chunk::Packet(pkt.pts_us));
-        Ok(())
+        Ok(silence)
     }
     fn pending_bytes(&self) -> usize {
         self.out.pending_frames() as usize * self.frame_bytes
@@ -854,7 +864,12 @@ impl AudioSink for FakeSink {
         }
         let fb = self.frame_bytes;
         let front = self.out.front_bytes();
-        let n = ((front.len() / fb) as u64).min(p.buffer_frames - p.queued);
+        let (whole, room) = ((front.len() / fb) as u64, p.buffer_frames - p.queued);
+        let n = if room >= whole {
+            whole
+        } else {
+            room / self.align() * self.align()
+        };
         if self.audio.keep_alive {
             p.wire.extend_from_slice(&front[..n as usize * fb]);
         }
@@ -957,7 +972,7 @@ impl AudioSink for FakeSink {
         let (n, step) = match &self.wire {
             Some(w) => (
                 iec61937::idle_fill(w, self.idle, frames as usize, &mut b),
-                w.pause_period(),
+                w.idle_step(),
             ),
             None => {
                 b.resize(frames as usize * self.frame_bytes, 0);
@@ -980,11 +995,16 @@ impl AudioSink for FakeSink {
         self.gone()?;
         let (mut p, now) = self.pcm();
         let margin = (u64::from(self.rate) * FAKE_REWIND_MARGIN_US / 1_000_000).max(keep);
+        let align = self.align();
         let n = self
             .out
             .rewind_to(p.queued.saturating_sub(margin))
-            .saturating_sub(p.rewind_short);
+            .saturating_sub(p.rewind_short)
+            / align
+            * align;
         p.queued -= n;
+        let left = p.queued;
+        p.rewind_log.push((n, left));
         p.written -= n;
         let wire = p.wire.len().saturating_sub(n as usize * self.frame_bytes);
         p.wire.truncate(wire);

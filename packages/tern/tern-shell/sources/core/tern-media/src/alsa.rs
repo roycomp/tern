@@ -543,6 +543,20 @@ impl Pcm {
         .map(|_| ())
     }
 
+    /// Frames the PCM has room for now (`snd_pcm_avail`: the hardware's position read).
+    pub fn avail(&mut self) -> Result<u64, AlsaError> {
+        // SAFETY: a plain call on the open PCM.
+        let r = unsafe { snd_pcm_avail(self.pcm) };
+        if r < 0 {
+            Err(AlsaError {
+                what: "snd_pcm_avail",
+                code: r as i32,
+            })
+        } else {
+            Ok(r as u64)
+        }
+    }
+
     /// Frames written but not yet played that [`Pcm::rewind`] may take back now, with the
     /// hardware's position read first (`snd_pcm_avail` syncs it through the iec958 plugin,
     /// whose own count would otherwise be as old as the last write).
@@ -568,8 +582,10 @@ impl Pcm {
     }
 
     /// Takes back up to `frames` of the last written, unplayed frames: the next write goes
-    /// where they were. The frames taken back. On the `hdmi:` device the iec958 plugin keeps
-    /// its channel-status counter in step (alsa-lib's `snd_pcm_iec958_rewind`); its forward
+    /// where they were. The frames taken back. On the `hdmi:` device the iec958 plugin moves
+    /// its channel-status counter back by the frames taken (alsa-lib's
+    /// `snd_pcm_iec958_rewind`), which on HBR is a quarter of what writing them moved it: the
+    /// sink rewinds there in multiples of 64 frames (`WireFormat::rewind_align`). Its forward
     /// rewinds too, which is why there is no `forward` here.
     pub fn rewind(&mut self, frames: u64) -> Result<u64, AlsaError> {
         if frames == 0 {
