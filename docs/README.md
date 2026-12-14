@@ -110,7 +110,9 @@ brief on.
   next, as their own decision (step 11).
 - **On the Pi:** the user's first test session on the restructured images (2026-12-13) found
   skip keys taken by the overlay (fixed: journal, "Skip keys skip"), a stutter after a resume
-  and sound late after a resume (the fixes are in progress: [handoff.md](handoff.md)).
+  and sound late after a resume (fixed with hysteresis in the sync and an audio keep-alive,
+  2026-12-14: journal, "Playback fixes from the first test session"; not heard on the Pi
+  yet).
 - **A repository of its own** (2026-12-14): Tern's files moved from the working repository
   they grew in into this one, MIT with seven files under the GPL, version 2
   ([README](../README.md#licence); journal, "A repository of its own").

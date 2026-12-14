@@ -156,8 +156,23 @@ test" became milestone 0.
   exact rate nor a multiple, 23.976 fps content could fall back to 59.94 Hz with 3:2
   cadence rather than the nearest rate. Not needed for the user's TV; for `media-dev`
   when another display calls for it.
-- **Keep-alive fill for TrueHD (2026-12-13):** whether a sound system re-locks faster
-  from zeros in the MAT carrier's format or from IEC 61937 pause bursts can only be
-  heard on the user's system; the first version writes what is simplest and correct, and
-  the user's report decides.
+- **Audio keep-alive (2026-12-14),** open after the first version:
+  - **The fill for TrueHD:** whether a sound system re-locks faster from zeros in the MAT
+    carrier's format (the default) or from IEC 61937 pause bursts
+    (`TERN_AUDIO_IDLE_TRUEHD=pause`) can only be heard on the user's system; their report
+    decides the default.
+  - **The default of 15 minutes:** the user's to confirm ("enabled by default" was the
+    request; the length is Tern's choice).
+  - **Another input selected on the TV** releases nothing, since the TV stays on. Should
+    it release a paused file's audio as the standby does?
+  - **An audio track switch** still reopens the device, so the sound system locks on
+    again. Keeping it open across a switch to the same format needs a hand-over between
+    two sinks: worth it?
+  - **Not verified:** the pause bursts' repetition periods and gap against IEC 61937's own
+    tables (taken from secondary summaries); whether ALSA's `iec958` plugin passes the
+    device's batch flag up, which chooses the safety margin (the log says which is used).
+  - **Not measurable here:** whether the picture steps when a resume could not stay on the
+    kept device and the audio starts cold. The test double keeps the bytes a reset
+    discards, so its reading is off by them and says nothing either way. To be read on
+    the Pi.
 

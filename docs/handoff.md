@@ -19,7 +19,6 @@ Update or replace this file at the end of every session.
   from the TV and the sound system, and a core and a UI apart
   ([ADR-0011](decisions/0011-core-and-ui-apart.md): steps 1 to 10 done, the layering test
   without exceptions).
-- Committed up to `9b0d682a99`, "tern-shell: skip keys always skip and show a thin bar".
 
 ## On the Pi
 
@@ -33,55 +32,33 @@ Update or replace this file at the end of every session.
   TrueHD Atmos, 1080p SDR at 1080p24 with E-AC-3 5.1, and multichannel PCM 5.1 played.
 - Found there: a stutter after a resume (likely the sync correction, which has no
   hysteresis), sound late after a resume (no keep-alive), and skip keys taken by the
-  overlay. The skip keys are fixed and committed (journal, "Skip keys skip"), not yet in an
-  image; the other two are the work in progress below.
+  overlay. All three are fixed and committed (journal, "Skip keys skip" and "Playback fixes from
+  the first test session"), not yet in an image on the Pi.
 - Not tried there yet: subtitles, the settings screen, DTS, AV1 and VP9, interlaced video,
   50 and 60 Hz content, track switching, and the front end's own thread (`2ec81e2`) with
   anything playing.
 - An image built with the developer's own `.libreelec/options` is personal (it may name
   shares and preferences): never share it.
 
-## In progress, not in this repository yet
+## Just done: the playback fixes from the first test session
 
-The user paused the work on 2026-12-13 (requests, "Pause after the running agents finish");
-the move to this repository came next. Nothing is running. Two pieces of work exist only as
-patches in the local `docs/logs/`, on top of `9b0d682a99`, in this order:
-
-1. **The sync fixes and the audio keep-alive** (`media-dev`):
-   `docs/logs/2026-12-13-sync-and-keepalive-{1..4}-*.patch` (hysteresis in the sync
-   correction, the start's drop, the idle fill, the keep-alive); log
-   `docs/logs/2026-12-13-sync-and-keepalive.md`. Reviewed once
-   (`docs/logs/2026-12-13-review-sync-and-keepalive.md`), its seven should-fixes applied.
-2. **The keep-alive setting and the standby release** (`shell-dev`):
-   `docs/logs/2026-12-13-keepalive-setting-{1,2}-*.patch`; log
-   `docs/logs/2026-12-13-keepalive-setting.md`. Not reviewed yet; they touch `tern-core` and
-   `tern-media` too, which the brief allowed.
-
-All six apply in order to this repository's working tree as left on 2026-12-14 (`git apply`,
-checked), and passed 684 tests where they were written. After applying them:
-- the two files they create, `core/tern-core/src/sync/replay.rs` and
-  `core/tern-media/src/outbox.rs`, carry `SPDX-License-Identifier: GPL-2.0-or-later` from
-  before the move: make it `MIT`;
-- drop the "ADR-0007" mentions (a decision not in this repository) that were left so the
-  patches apply: `docs/tern-shell/architecture.md` (the TV's policies),
-  `core/tern-host/src/session.rs` (`TvPolicy`) and `sources/ui/README.md` (the TV bullet),
-  plus the one the second patch adds there; the box follows the TV and never turns it on,
-  which those places already say. The test message "ADR-0007: standby pauses" in
-  `core/tern-host/src/session/tests.rs` can go with them;
-- write the journal entry for the playback fixes and its topics row.
+Committed on 2026-12-14 (journal, "Playback fixes from the first test session"): hysteresis
+in the frame decision and clocks placed on the vblank grid (the stutter after a resume),
+the audio's start on the grid (the drop at each start), the HDMI audio kept alive through
+pauses and seeks, the setting "Keep audio device alive" (15 minutes by default) and the
+release at the TV's standby. Reviewed three times; fmt, clippy and 692 tests pass. None of
+it has run on the Pi.
 
 ## Next, in order
 
-1. The second review (`tern-reviewer`) of all six patches as applied here, and the fixes it
-   asks for.
-2. The commits (each patch its own, or as the review suggests), then the full suite
-   (`tools/tern/cargo.sh fmt --check`, `clippy`, `test --locked`).
-3. `make image`, then `image-inspector`.
-4. Install the update on the Pi if it is idle (`tools/tern/pi.sh update`), then
-   `pi-inspector` with the Pi checklists of the two logs above.
-5. The user's listening test: a resume after a pause (no stutter, the sound on time), the
-   skip keys, the keep-alive setting.
-6. Then ADR-0011's step 11: `TERN_UI` in `tern-shell`'s `package.mk` (which front end the
+1. `make image`, then `image-inspector`.
+2. Install the update on the Pi if it is idle (`tools/tern/pi.sh update`), then
+   `pi-inspector` with the Pi checklists in `docs/logs/2026-12-13-sync-and-keepalive.md`
+   and `docs/logs/2026-12-13-keepalive-setting.md` (local).
+3. The user's listening test: a resume after a pause (no stutter, the sound on time), the
+   skip keys, the keep-alive setting; then the TrueHD idle A/B if the sound is still late
+   (considerations.md, "Audio keep-alive").
+4. Then ADR-0011's step 11: `TERN_UI` in `tern-shell`'s `package.mk` (which front end the
    binary names), and the GPU prerequisites (GPU buffers with fences, flip times, the video
    tap, Mesa in the image) as a decision of their own.
 

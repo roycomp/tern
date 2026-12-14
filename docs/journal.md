@@ -1465,3 +1465,50 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   but which may still sit in the developer's private build options.
 - **Commit:** "claude: briefs name upstream Kodi's source and today's state".
 
+## 2026-12-14 — Playback fixes from the first test session: stutter, start, keep-alive
+
+- **Asked** (the test session of 2026-12-13): sound came back late after a resume; a
+  stutter early in one playback; "keep audio device alive" wanted as a setting, on by
+  default. Written on 2026-12-13, paused for the move, taken up again today.
+- **The stutter** (38 drops and 38 repeats over 95 s, from 47 s into the first play, 4.5 s
+  after a resume): the frame decision
+  had no hysteresis, and a clock restarted between two vblanks sat on the threshold.
+  Decisions now have hysteresis, and a restarted clock is placed on the vblank grid,
+  measured from the frame last shown, so it holds for a whole film.
+- **The drop 0.667 s into every start:** the audio's cold start now waits for the vblank
+  grid.
+- **Keep-alive:** the HDMI audio device stays open through pauses and seeks and is fed idle
+  in the stream's own format: zeros for LPCM and TrueHD, IEC 61937 pause bursts for AC-3,
+  E-AC-3 and DTS (`TERN_AUDIO_IDLE_TRUEHD=pause` tries pause bursts for TrueHD). A pause
+  takes back what was queued but 10 ms, to a burst's boundary. From the resume key to the
+  stream's audio leaving the device: 10 to 72 ms expected. Before, the device alone took 139
+  to 183 ms to run again, and the larger part of the delay heard (inferred at 0.6 to 0.8 s)
+  was the sound system locking on again, which keeping the device fed is meant to remove.
+  Not heard on the Pi yet.
+- **The setting:** "Keep audio device alive" on System > Audio: Off, 1 to 60 minutes or
+  Always, 15 minutes by default, kept on the box, outside the Auto group;
+  `TERN_AUDIO_KEEPALIVE` fixes it. The TV's standby releases the audio kept alive, so the
+  sound system can sleep.
+- **Checked here:** fmt, clippy and 692 tests. Not on the Pi yet: the checklists are in the
+  two logs.
+- **Open** (considerations.md, "Audio keep-alive"): the default of 15 minutes; whether the
+  TV changing to another input should release a paused file's audio; an audio track switch
+  still reopens the device; what only the Pi and the sound system can show.
+- **The second review's fixes:** an underrun just as the stream's audio goes on at a resume
+  stays on the kept device (it used to start cold with the audio taken back at the pause
+  still queued, the picture ahead of the sound until the next seek or pause), and a
+  second in a row starts cold with the sink reset; the rest of a burst that a pause cuts
+  is counted (the clock sat 21 ms behind); a test that failed once in 38 runs under load
+  waits on conditions instead of time.
+- **Commits:** "tern-shell: hysteresis in frame decisions, clocks on the vblanks";
+  "tern-shell: start the audio on the vblank grid"; "tern-shell: idle fill and rewinds in
+  the audio sinks"; "tern-shell: keep the HDMI audio alive through pauses and seeks";
+  "tern-shell: "Keep audio device alive" is a setting"; "tern-shell: the TV's standby
+  releases the audio kept alive"; "tern-shell: keep-alive holds through an underrun at a
+  resume"; "docs: the playback fixes from the first test session".
+- **Logs:** `docs/logs/2026-12-13-sync-and-keepalive.md`,
+  `docs/logs/2026-12-13-keepalive-setting.md`; the reviews
+  `docs/logs/2026-12-13-review-sync-and-keepalive.md`,
+  `docs/logs/2026-12-14-review-playback-fixes.md` and
+  `docs/logs/2026-12-14-review-playback-fixes-2.md`.
+

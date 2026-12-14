@@ -159,3 +159,8 @@ only) and reported:
 
 - After the push: check the agents' briefs so that none refers to things Tern no longer
   has or needs.
+
+## 2026-12-14 — The pause lifted: finish the playback fixes
+
+- The user lifted the pause of 2026-12-13: finish the sync fixes, the audio keep-alive and
+  its setting (review, commits, an image, the update on the Pi), then their listening test.
