@@ -2405,7 +2405,7 @@ fn keep_alive_changed_during_a_file_reaches_the_next_file() {
     let id = r.set(|id| ApiSettingsRequest::Set {
         id,
         key: SettingKey::new("audio.keep_alive"),
-        value: Value::Choice("always".into()),
+        value: Value::Choice("60".into()),
     });
     r.until("told", |r| changed_by(r, id));
     r.until("saved", |r| {
@@ -2413,7 +2413,7 @@ fn keep_alive_changed_during_a_file_reaches_the_next_file() {
             .lock()
             .expect("saved")
             .last()
-            .is_some_and(|t| t.lines().any(|l| l == "audio.keep_alive=always"))
+            .is_some_and(|t| t.lines().any(|l| l == "audio.keep_alive=60"))
     });
     assert_eq!(queue.taken(), ["open"], "nothing for the file playing");
     // the next file: its settings, then its open
@@ -2432,7 +2432,7 @@ fn keep_alive_changed_during_a_file_reaches_the_next_file() {
         .iter()
         .map(|s| s.audio_keep_alive)
         .collect();
-    assert_eq!(given, [KeepAlive::Always]);
+    assert_eq!(given, [KeepAlive::Minutes(60)]);
 }
 
 /// The core's own pause at the TV's standby, and its stops (a TV policy's, a mode the TV no

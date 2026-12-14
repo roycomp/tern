@@ -404,7 +404,7 @@ fn keep_alive_goes_from_the_page_to_the_store_and_the_next_file() {
             keep.applies
         ),
         (
-            &Value::Choice("15".into()),
+            &Value::Choice("always".into()),
             None,
             &None,
             &tern_api::settings::Lock::Open,
@@ -412,7 +412,7 @@ fn keep_alive_goes_from_the_page_to_the_store_and_the_next_file() {
         )
     );
     assert!(s.auto(AutoGroup::Audio), "open while Auto is on");
-    assert_eq!(k.for_open(), None, "the player has 15 minutes already");
+    assert_eq!(k.for_open(), None, "the player has Always already");
     // set: saved once, told, given with the next open only
     let out = k.request(&set(1, "audio.keep_alive", Value::Choice("off".into())));
     let text = out.save.expect("saved");
@@ -557,7 +557,7 @@ fn the_fake_core_s_settings_are_the_core_s() {
         set(31, "audio.keep_alive", Value::Choice("45".into())),
         set(32, "audio.keep_alive", Value::Number(15)),
         auto(33, AutoGroup::Audio, false),
-        set(34, "audio.keep_alive", Value::Choice("always".into())),
+        set(34, "audio.keep_alive", Value::Choice("15".into())),
         auto(35, AutoGroup::Audio, true),
         reset(36, "audio.keep_alive"),
     ];

@@ -300,23 +300,23 @@ fn choices_and_numbers_step_within_their_range() {
     // keep-alive: along its choices while the Audio group's Auto is on, and OK lists them
     assert!(p.core.settings().auto(AutoGroup::Audio));
     p.go_to("Keep audio device alive");
-    assert_eq!(p.focused().value, "15 minutes");
-    assert!(p.press(&[Key::Right]).1);
-    assert_eq!(p.focused().value, "30 minutes");
-    assert!(p.press(&[Key::Right, Key::Right]).1);
     assert_eq!(p.focused().value, "Always");
     assert!(!p.press(&[Key::Right]).1, "the last");
+    assert!(p.press(&[Key::Left]).1);
+    assert_eq!(p.focused().value, "60 minutes");
+    assert!(p.press(&[Key::Left, Key::Left]).1);
+    assert_eq!(p.focused().value, "15 minutes");
     p.press(&[Key::Select]);
     assert_eq!(
         title(&p.nav.levels),
         "Settings › System › Audio › Keep audio device alive"
     );
-    assert_eq!(p.focused().label, "Always");
-    assert!(p.press(&[Key::Up, Key::Up, Key::Up, Key::Select]).1);
-    assert_eq!(p.focused().value, "15 minutes");
+    assert_eq!(p.focused().label, "15 minutes");
+    assert!(p.press(&[Key::Down, Key::Down, Key::Down, Key::Select]).1);
+    assert_eq!(p.focused().value, "Always");
     assert_eq!(
         p.core.settings().get("audio.keep_alive").map(|s| &s.value),
-        Some(&Value::Choice("15".into()))
+        Some(&Value::Choice("always".into()))
     );
     p.go_to("Channels");
     let (out, _) = p.press(&[Key::Right]);

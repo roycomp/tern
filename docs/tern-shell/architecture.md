@@ -1054,7 +1054,7 @@ The Pi 5's HDMI audio has no hardware pause, and each prepare of the PCM resets 
 (receiver, TV) loses the bitstream and has to find it again (TrueHD longest: a MAT frame and
 a major sync), so after a resume the sound came 200 to 280 ms late. With keep-alive
 (`Settings::audio_keep_alive`: the setting Keep audio device alive, `audio.keep_alive`, from
-the next file, "Settings" below; `TERN_AUDIO_KEEPALIVE`; default 15 minutes) the PCM runs on
+the next file, "Settings" below; `TERN_AUDIO_KEEPALIVE`; default Always) the PCM runs on
 through a pause and a seek, fed with idle fill in the stream's own format (the sink makes it,
 `AudioSink::idle`):
 - LPCM: zeros;
@@ -1101,9 +1101,10 @@ before any idle fill:
   packer starts afresh (TrueHD: a new MAT frame), idle fill runs while the seek primes and the
   new position's audio gathers (a buffer's worth), then it goes on as at a resume.
 The keep-alive ends, the PCM dropped and prepared as a pause without it (so a receiver may sleep):
-at the limit while paused, at `PlayerControl::release_audio` (the TV's standby: the host gives it
-after the standby's pause, or to a file paused already; until the next play no pause keeps the audio
-alive), when the stream ends, and when the audio gives way to the system clock. Stop, the file's end
+at the limit while paused (a limit in minutes: Always has none), at `PlayerControl::release_audio`
+(the TV's standby: the host gives it after the standby's pause, or to a file paused already; until
+the next play no pause keeps the audio alive), when the stream ends, and when the audio gives way to
+the system clock. Stop, the file's end
 and the session's end close the PCM as before. An underrun while kept alive is counted and the idle
 fill starts again (one prepare); one as the stream's audio goes on after the idle fill (a resume, a
 seek's end) tries once more from the idle fill, and a second in a row ends the keep-alive there, the
@@ -1116,7 +1117,7 @@ device turns the audio off as any sink failure. An audio track switch still reop
 (`TERN_AUDIO_KEEPALIVE=off`) a pause and a seek go exactly as before: `TERN_AUDIO_PAUSE`, the PCM
 dropped, the audio joining the clock at the resume. The journal says when it starts and ends and why
 ("keep-alive starts: paused; ...", "keep-alive ends: resumed; the stream's audio follows N ms of
-idle fill", "keep-alive stops: paused for 15 min, the limit; the PCM is dropped"), no line per
+idle fill", "keep-alive stops: paused for N min, the limit; the PCM is dropped"), no line per
 period. While paused the audio thread wakes every 20 ms as before, now to write 40 ms of idle:
 0.4 MB/s for AC3, 3 MB/s for TrueHD's HBR into the iec958 plugin, about 1 to 3 % of one core
 (estimated; the box's idle figure without a file is unchanged).
@@ -1188,7 +1189,7 @@ turning it on removes them (the next off copies afresh). The last detection is c
 store (`cache.*` keys); with no TV, the page shows it marked "last detected from <TV> · no TV
 now". Not in a group but used: Delay after change of refresh rate (`TERN_SETTLE_MS`), Audio
 offset (`TERN_AUDIO_OFFSET_MS`), Keep audio device alive (`audio.keep_alive`: Off, 1, 5, 15,
-30 or 60 minutes, Always; 15 by default; `TERN_AUDIO_KEEPALIVE`; "Audio at a pause and a
+30 or 60 minutes, Always; Always by default; `TERN_AUDIO_KEEPALIVE`; "Audio at a pause and a
 seek: keep-alive" above: what the sink lists doesn't bear on it, so it stays open while the
 Audio group's Auto is on, its row after the group's), Preferred audio language (`TERN_AUDIO_LANG`; one of 36
 languages or Any, a list from the image's file shown as is), Subtitles (`player.subtitles`:
@@ -1272,7 +1273,7 @@ formats), `TERN_AUDIO_OFFSET_MS`, `TERN_AUDIO_KEEPALIVE`, `TERN_AUDIO_LANG`, `TE
 | `TERN_ELD_CHECK` | `1` | `0` sends a codec the ELD doesn't list (decoded audio follows the ELD regardless) |
 | `TERN_AUDIO_DRC` | `0` | `1` lets decoded AC-3 and E-AC-3 compress their dynamic range (FFmpeg's default, `drc_scale` 1); `0` opens them with `drc_scale` 0, the track as mastered |
 | `TERN_AUDIO_PAUSE` | `auto` | `drop` always drops on pause instead of `snd_pcm_pause` |
-| `TERN_AUDIO_KEEPALIVE` | `15` | `off`, `always`, or the most minutes one pause keeps the HDMI audio running on idle fill (1 to 600); off, `TERN_AUDIO_PAUSE` applies |
+| `TERN_AUDIO_KEEPALIVE` | `always` | `off`, `always`, or the most minutes one pause keeps the HDMI audio running on idle fill (1 to 600); off, `TERN_AUDIO_PAUSE` applies |
 | `TERN_AUDIO_IDLE` | `pause` | the kept-alive idle fill for AC3, E-AC3 and DTS: IEC 61937 pause bursts, or `zeros` |
 | `TERN_AUDIO_IDLE_TRUEHD` | `zeros` | the same for TrueHD: `pause` for pause bursts (an A/B test on a receiver) |
 | `TERN_AUDIO_OFFSET_MS` | `0` | positive shows the video later (a receiver's audio delay) |

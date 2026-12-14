@@ -67,18 +67,19 @@ pub enum AudioPause {
 /// Whether the HDMI audio keeps running, fed with idle in the stream's own format, while a
 /// file is paused or seeks (`TERN_AUDIO_KEEPALIVE`): the sound system then never loses the
 /// stream and the sound comes back with the picture. Stop, the file's end, the session's end
-/// and the TV's standby close it as before; so does the limit while paused.
+/// and the TV's standby close it as before; so does a limit in minutes while paused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeepAlive {
     /// The PCM stops at a pause (or pauses in the hardware) and restarts cold.
     Off,
     /// Kept alive, at most this many minutes in one pause.
     Minutes(u32),
+    /// Kept alive however long a pause lasts: no limit (the default).
     Always,
 }
 
 impl KeepAlive {
-    pub const DEFAULT: KeepAlive = KeepAlive::Minutes(15);
+    pub const DEFAULT: KeepAlive = KeepAlive::Always;
 
     pub fn is_on(self) -> bool {
         self != KeepAlive::Off
@@ -695,7 +696,7 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
-    fn keep_alive_is_off_always_or_minutes_and_15_by_default() {
+    fn keep_alive_is_off_always_or_minutes_and_always_by_default() {
         let get = |vars: &[(&str, &str)]| {
             let m: HashMap<String, String> = vars
                 .iter()
@@ -704,7 +705,7 @@ mod tests {
             Settings::from_lookup(|k| m.get(k).cloned())
         };
         let (s, w) = get(&[]);
-        assert_eq!(s.audio_keep_alive, KeepAlive::Minutes(15));
+        assert_eq!(s.audio_keep_alive, KeepAlive::Always);
         assert_eq!(
             (s.audio_idle, s.audio_idle_truehd),
             (IdleFill::PauseBursts, IdleFill::Zeros)
@@ -722,7 +723,7 @@ mod tests {
             ("TERN_AUDIO_IDLE", "zeros"),
             ("TERN_AUDIO_IDLE_TRUEHD", "pause"),
         ]);
-        assert_eq!(s.audio_keep_alive, KeepAlive::Minutes(15));
+        assert_eq!(s.audio_keep_alive, KeepAlive::Always);
         assert_eq!(w.len(), 1, "{w:?}");
         assert_eq!(
             (s.audio_idle, s.audio_idle_truehd),
@@ -730,6 +731,10 @@ mod tests {
         );
         assert_eq!(KeepAlive::Off.limit(), Some(Duration::ZERO));
         assert_eq!(KeepAlive::Always.limit(), None);
+        assert_eq!(
+            KeepAlive::Minutes(15).limit(),
+            Some(Duration::from_secs(15 * 60))
+        );
     }
 
     fn read(pairs: &[(&str, &str)]) -> (Settings, Vec<String>) {

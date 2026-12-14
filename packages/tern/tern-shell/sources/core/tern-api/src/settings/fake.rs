@@ -111,7 +111,7 @@ const BOX: [Row; 21] = {
         (
             "audio.keep_alive",
             None,
-            Shape::Choice(&["off", "1", "5", "15", "30", "60", "always"], "15"),
+            Shape::Choice(&["off", "1", "5", "15", "30", "60", "always"], "always"),
             NEXT,
         ),
         (
@@ -673,11 +673,11 @@ mod tests {
             Some(&Value::Info(None))
         );
         assert_eq!(s.get("audio.offset_ms").and_then(|s| s.auto.as_ref()), None);
-        // keep-alive: 15 minutes, in no Auto group, open while Audio's Auto is on
+        // keep-alive: always, in no Auto group, open while Audio's Auto is on
         let keep = s.get("audio.keep_alive").expect("keep-alive");
         assert_eq!(
             (&keep.value, keep.group, &keep.lock),
-            (&Value::Choice("15".into()), None, &Lock::Open)
+            (&Value::Choice("always".into()), None, &Lock::Open)
         );
         assert_eq!(s.ui_mode, None);
     }

@@ -165,7 +165,7 @@ fn with_nothing_detected_the_defaults_are_todays() {
     assert_eq!(note_of(&snap, "audio.channels"), "No TV detected yet");
     assert_eq!(value_of(&snap, "video.refresh_change_delay_ms"), "2.0 s");
     assert_eq!(value_of(&snap, "audio.offset_ms"), "0 ms");
-    assert_eq!(value_of(&snap, "audio.keep_alive"), "15 minutes");
+    assert_eq!(value_of(&snap, "audio.keep_alive"), "Always");
     assert_eq!(value_of(&snap, "cec.device_type"), "Playback device");
     assert_eq!(value_of(&snap, "player.audio_language"), "Any");
     assert_eq!(value_of(&snap, "player.subtitles"), "Forced only");
@@ -322,7 +322,7 @@ fn keep_alive_reads_in_minutes_and_stays_open_under_auto() {
     assert_eq!(
         words(&snap, "audio.keep_alive"),
         (
-            "15 minutes".into(),
+            "Always".into(),
             "Applies from the next video; keeps the sound system locked through pauses and seeks"
                 .into()
         )
@@ -384,8 +384,8 @@ fn keep_alive_reads_in_minutes_and_stays_open_under_auto() {
         1
     );
     // set by hand, and fixed by configuration
-    set(&mut s, "audio.keep_alive", Value::Choice("always".into()));
-    assert_eq!(value_of(&s.snapshot(), "audio.keep_alive"), "Always");
+    set(&mut s, "audio.keep_alive", Value::Choice("15".into()));
+    assert_eq!(value_of(&s.snapshot(), "audio.keep_alive"), "15 minutes");
     set(&mut s, "audio.keep_alive", Value::Choice("1".into()));
     assert_eq!(value_of(&s.snapshot(), "audio.keep_alive"), "1 minute");
     let mut snap = s.snapshot();
