@@ -348,7 +348,7 @@ sync_tern() {
 
 # LibreELEC reads libreelec/.libreelec/options after the project's and device's options
 # (config/options): Tern's late options first, then the developer's own .libreelec/options
-# from the repository root, read in place.
+# from the repository root, read in place; then TERN_UI's check and the image's name.
 write_options() {
   local file="${checkout}/.libreelec/options" text
 
@@ -365,6 +365,20 @@ fi
 # the developer's own options (gitignored, private), read where they are
 if [ -f \"${repo}/.libreelec/options\" ]; then
   . \"${repo}/.libreelec/options\"
+fi
+# The front end, TERN_UI (from the environment or the developer's options): the values of
+# tern-shell's package.mk, which says what each brings. Checked here too, where the error
+# shows: LibreELEC plans a build reading each package.mk with its output hidden.
+case \"\${TERN_UI:-text}\" in
+  text | spike) ;;
+  *) die \"TERN_UI: text or spike (docs/workflows/build.md, The front end)\" ;;
+esac
+# an image with another front end than text is named after it: Tern-…-spike.img.gz
+if [ \"\${TERN_UI:-text}\" != \"text\" ]; then
+  case \"-\${IMAGE_SUFFIX}-\" in
+    *\"-\${TERN_UI}-\"*) ;;
+    *) IMAGE_SUFFIX=\"\${IMAGE_SUFFIX:+\${IMAGE_SUFFIX}-}\${TERN_UI}\" ;;
+  esac
 fi"
   if [ -L "${checkout}/.libreelec" ]; then
     rm -f "${checkout}/.libreelec"

@@ -170,9 +170,9 @@ fetch); to read what LibreELEC changed between two pins, use a full clone of Lib
   makes `V4L2_SUPPORT=yes`, so `--enable-v4l2_m2m --enable-libdrm`, and `DEVICE=RPi5` adds
   `--enable-libudev --enable-v4l2-request` (the HEVC decoder); `DISPLAYSERVER="no"` adds
   `--enable-libdrm` again. `KODIPLAYER_DRIVER` is read only by Kodi's recipe.
-- Not in the image any more (they came with Kodi): Mesa (GLES), libinput, libxkbcommon,
-  libdisplay-info, libcec, curl. Add each as a `tern-shell` dependency when the program
-  needs it.
+- Not in the image any more (they came with Kodi): Mesa (GLES; only with a GPU front end,
+  see [The front end](#the-front-end-tern_ui)), libinput, libxkbcommon, libdisplay-info,
+  libcec, curl. Add each as a `tern-shell` dependency when the program needs it.
 
 ## tern-shell: build, rebuild, test
 
@@ -229,6 +229,49 @@ fetch); to read what LibreELEC changed between two pins, use a full clone of Lib
   `systemctl status tern-shell`. Each line names the part that wrote it: `tern-shell:` the
   core's runtime (`tern-shell: screen:` its screen thread), the front end its own name
   (`text-ui:`), the devices theirs (`tern-input:`, `display:`, `media:`, `player:`).
+
+## The front end (TERN_UI)
+
+`TERN_UI` names the front end `tern-shell` is built with
+([ADR-0011](../decisions/0011-core-and-ui-apart.md), point 5;
+[ADR-0012](../decisions/0012-gpu-prerequisites.md)); nothing is chosen at run time. Set it in
+the environment (`TERN_UI=spike make image`) or in the gitignored `.libreelec/options`, which
+wins over the environment; unset, it is `text`. Any other value stops the build
+(`TERN_UI: text or spike`). A change rebuilds `tern-shell` (its `PKG_STAMP`).
+
+| `TERN_UI` | What the image gets |
+|---|---|
+| `text` (default) | The core's text UI. No Mesa: not built, not installed. No `/usr/share/tern-shell/tern-ui`. |
+| `spike` | As `text`, plus the GPU test program (ADR-0012, point 6): `/usr/bin/tern-gpu-spike` (crate `sources/ui/tern-gpu-spike`; it links only libc and loads Mesa's libEGL, libGLESv2 and libgbm at run time), its unit `tern-gpu-spike.service` (enabled, `tern.target.wants`), LibreELEC's `mesa`, `/usr/share/tern-shell/tern-ui` (`TERN_UI=spike`), and `-spike` at the end of the image's and the update's names. |
+
+- **Mesa** is LibreELEC's recipe, unchanged, a dependency of `tern-shell` only for a GPU
+  front end. Tern sets no option for it: `projects/RPi/options` already has
+  `OPENGLES="mesa"`, `DISPLAYSERVER="no"`, `GRAPHIC_DRIVERS="vc4"`, which give Gallium
+  `v3d,vc4`, EGL (platforms `surfaceless`, `drm`), GBM and GLES 2/3.1, with no GLX, glvnd,
+  LLVM, X11, Wayland or Vulkan. In the image: `/usr/lib/libEGL.so.1`, `libGLESv2.so.2`,
+  `libgbm.so.1`, `libgallium-26.3.1.so` (the drivers), `/usr/lib/gbm/dri_gbm.so`,
+  `/usr/share/drirc.d/`: 16.3 MB unpacked, about 3.0 MB in the compressed system image
+  (Mesa 26.3.1). Their own libraries (libdrm, expat, zlib, zstd, libstdc++) are in every
+  image already. Building it took about a minute here (ccache warm).
+- **`tern-gpu-spike.service`** runs the spike once per boot (`Type=oneshot`,
+  `RemainAfterExit=yes`), after udev has settled and before `tern-shell.service`, which waits
+  for it to end but doesn't need it: a failure or the timeout (`TimeoutStartSec=180`, then
+  SIGTERM and SIGKILL 5 s later) never keeps `tern-shell` from starting. Its output is in
+  the journal: `journalctl -t tern-gpu-spike`. Nothing under `/storage`: `HOME`,
+  `XDG_CACHE_HOME` and Mesa's shader cache (`MESA_SHADER_CACHE_DIR`) are in
+  `/run/tern-gpu-spike` (tmpfs). Root (DRM master), only the DRM devices
+  (`DevicePolicy=closed`, `DeviceAllow=char-drm rw`), no network (`PrivateNetwork=yes`).
+- **Which front end an image has:** `/usr/share/tern-shell/tern-ui` in it (`TERN_UI=<value>`)
+  for anything but `text`, absent in a text image; and the file names in `target/`
+  (`Tern-RPi5.aarch64-…-spike.img.gz`, `…-spike.tar`; LibreELEC's `IMAGE_SUFFIX`, set by
+  the generated `libreelec/.libreelec/options`). `/etc/os-release` is the same for both.
+- **A GPU UI** (later) is one more case arm in `tern-shell`'s `package.mk`: its binaries in
+  `PKG_TERN_BINS`, `mesa` in `PKG_DEPENDS_TARGET`; and its name in the check of the
+  generated `libreelec/.libreelec/options` (`write_options` in `tools/tern/libreelec.sh`),
+  where an unknown value stops every command with the message above (LibreELEC plans a
+  build reading each `package.mk` with its output hidden). Only those binaries are built
+  (`cargo build --package …`), so a UI crate that links Mesa is never built for a text
+  image.
 
 ## Cargo for development
 

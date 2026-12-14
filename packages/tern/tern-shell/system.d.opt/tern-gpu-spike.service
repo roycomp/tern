@@ -1,0 +1,39 @@
+[Unit]
+Description=Tern GPU spike: measure the GPU once per boot (TERN_UI=spike)
+# docs/decisions/0012-gpu-prerequisites.md, point 6. Installed only in a TERN_UI=spike
+# image (tern-shell's package.mk). Before tern-shell, which then takes the display:
+# tern-shell waits for it to end, however it ends, and doesn't need it (no Requires=), so
+# neither its failure nor its timeout keeps tern-shell from starting. After udev has
+# settled, as tern-shell: the DRM card and the render node exist.
+Wants=systemd-udev-settle.service
+After=systemd-udev-settle.service
+Before=tern-shell.service
+
+[Service]
+# Once per boot: it stays active (exited) after its run, so a later start of
+# tern.target doesn't run it again while tern-shell holds the display.
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/tern-gpu-spike
+# A hard limit: at 3 minutes systemd ends it (SIGTERM, SIGKILL 5 s later), marks it
+# failed, and the boot goes on.
+TimeoutStartSec=180
+TimeoutStopSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=tern-gpu-spike
+# Nothing under /storage: Mesa's shader cache (by default in $HOME/.cache, which is
+# /storage/.cache) goes to /run/tern-gpu-spike, a tmpfs directory of its own.
+RuntimeDirectory=tern-gpu-spike
+Environment=HOME=/run/tern-gpu-spike
+Environment=XDG_CACHE_HOME=/run/tern-gpu-spike
+Environment=MESA_SHADER_CACHE_DIR=/run/tern-gpu-spike/mesa
+# As root like tern-shell (DRM master). It needs the DRM card and the render node and
+# nothing else: no other device (sound, CEC, input, video decoder), no network.
+DevicePolicy=closed
+DeviceAllow=char-drm rw
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=tern.target

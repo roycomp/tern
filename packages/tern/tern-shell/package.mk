@@ -18,6 +18,33 @@ PKG_DEPENDS_TARGET="toolchain cargo:host systemd ffmpeg libdrm alsa-lib v4l-util
 PKG_LONGDESC="Tern's own program, in place of Kodi: the display, input, CEC and audio."
 PKG_TOOLCHAIN="manual"
 
+# The front end the program is built with (docs/decisions/0011-core-and-ui-apart.md,
+# point 5; docs/workflows/build.md, "The front end"): TERN_UI, from the environment or the
+# gitignored .libreelec/options; text unless set. Each value is one case arm: the
+# workspace's binaries built and put in /usr/bin, and what the image needs for them. A new
+# value also goes into the check in tools/tern/libreelec.sh (write_options), where its
+# error shows: LibreELEC plans a build reading each package.mk with its output hidden, so
+# the die below is a backstop.
+# text: the core's text UI, nothing more in the image.
+# spike: also tern-gpu-spike, the GPU test program run once per boot by its unit
+# (docs/decisions/0012-gpu-prerequisites.md, point 6), and LibreELEC's mesa, unchanged:
+# EGL, GLES and GBM for v3d and vc4, from projects/RPi/options (OPENGLES="mesa",
+# DISPLAYSERVER="no", GRAPHIC_DRIVERS="vc4"), so no X11, Wayland or LLVM.
+PKG_TERN_UI="${TERN_UI:-text}"
+PKG_TERN_BINS="tern-shell"
+case "${PKG_TERN_UI}" in
+  text) ;;
+  spike)
+    PKG_DEPENDS_TARGET+=" mesa"
+    PKG_TERN_BINS+=" tern-gpu-spike"
+    ;;
+  *)
+    die "TERN_UI: text or spike (docs/workflows/build.md, \"The front end\")"
+    ;;
+esac
+# a change of TERN_UI rebuilds the package
+PKG_STAMP="TERN_UI=${PKG_TERN_UI}"
+
 # docs/decisions/0008-tern-shell-no-kodi.md, docs/workflows/build.md
 #
 # The Cargo workspace is sources/, which scripts/unpack copies into the build directory,
@@ -38,16 +65,39 @@ make_target() {
   export TERN_HW=1
   export TERN_SYSROOT="${SYSROOT_PREFIX}"
 
+  # only the front end's binaries (PKG_TERN_BINS, each a crate with a binary of its name):
+  # another UI's crate may link libraries this image doesn't have
+  local bin args=""
+  for bin in ${PKG_TERN_BINS}; do
+    args+=" --package ${bin}"
+  done
+
   cargo build \
     --target ${TARGET_NAME} \
     --release \
-    --locked
+    --locked \
+    ${args}
 }
 
 makeinstall_target() {
+  local bin
+
   mkdir -p ${INSTALL}/usr/bin
-    cp ${PKG_BUILD}/.${TARGET_NAME}/target/${TARGET_NAME}/release/tern-shell \
-       ${INSTALL}/usr/bin
+    for bin in ${PKG_TERN_BINS}; do
+      cp ${PKG_BUILD}/.${TARGET_NAME}/target/${TARGET_NAME}/release/${bin} \
+         ${INSTALL}/usr/bin
+    done
+
+  # Anything but text: the unit of the program it adds, and a file naming the front end,
+  # which tells the image apart from a text one (docs/workflows/build.md, "The front end")
+  if [ "${PKG_TERN_UI}" = "spike" ]; then
+    mkdir -p ${INSTALL}/usr/lib/systemd/system
+      cp ${PKG_DIR}/system.d.opt/tern-gpu-spike.service ${INSTALL}/usr/lib/systemd/system
+  fi
+  if [ "${PKG_TERN_UI}" != "text" ]; then
+    mkdir -p ${INSTALL}/usr/share/tern-shell
+      echo "TERN_UI=${PKG_TERN_UI}" >${INSTALL}/usr/share/tern-shell/tern-ui
+  fi
 
   # copied to /storage/.config/ at each boot by LibreELEC's userconfig-setup
   mkdir -p ${INSTALL}/usr/config
@@ -67,6 +117,9 @@ post_install() {
   enable_service tern.target
   enable_service tern-shell.service
   enable_service tern-sshd-defaults.service
+  if [ "${PKG_TERN_UI}" = "spike" ]; then
+    enable_service tern-gpu-spike.service
+  fi
 
   # The audio languages wanted: TERN_AUDIO_LANG in the gitignored .libreelec/options,
   # baked in as the image's default of the setting player.audio_language, in the image's
