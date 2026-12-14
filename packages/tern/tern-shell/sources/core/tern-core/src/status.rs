@@ -338,6 +338,16 @@ pub enum PlayerEvent {
     Seeked,
     /// The file was stopped by `stop`: its threads joined, the display back in the UI mode.
     Stopped,
+    /// The end of a file (a stop, an open of another, its end or its failure) gave up on its
+    /// video decode thread, which didn't stop in 3 s (stuck inside FFmpeg or the driver): the
+    /// display is back in the UI mode and the player takes the next file, but the thread
+    /// holds what it had (the decoder's device and its CMA memory) until the program
+    /// restarts. Comes before the event that ends that file (`Stopped`, `Ended`, `Failed`, or
+    /// the next file's `Opening`); a file that ends by its end or a failure then ends
+    /// `Failed` with [`FailureKind::LeftBehind`]. Only for the decode thread: another thread
+    /// late at the end (the demuxer in a slow read of a share) is left too, logged, but
+    /// holds only the read-only file and ends by itself once its call returns.
+    LeftBehind,
     /// Something failed and the file goes on without it, by the fallback.
     Fallback(Failure, Fallback),
     /// A part of the status the core tells on change changed without another event saying so
@@ -408,6 +418,10 @@ pub enum FailureKind {
     Display,
     /// No picture came in time (at the start, or after a seek).
     Stalled,
+    /// The file's video decode thread didn't stop when it ended and was left behind, holding
+    /// the decoder (its device and CMA memory) until the program restarts
+    /// ([`PlayerEvent::LeftBehind`]); what else failed is in the text.
+    LeftBehind,
     /// No display yet: the program's stand-in for the player.
     NoDisplay,
     /// The player couldn't be made: the program's stand-in for it.

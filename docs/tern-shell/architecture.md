@@ -79,10 +79,13 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   `Ended`, or `Failed(Failure { kind, errno, text })` (`kind` a `FailureKind`: `NotFound`,
   `Unreadable`, `NotMedia`, `NoVideo` (no video stream), `VideoUnsupported` (no decoder for
   its format: FFmpeg's "no decoder" codes only; any other failure to open the decoder, such
-  as the HEVC block busy, is `Decoder` with its number), `ModeRefused`, `AudioSink`, `Decoder`, `Display`, `Stalled`, `NoDisplay`,
-  `NoPlayer`, `Internal`; `errno` the system's number where there is one; `text` the
-  journal's words, also in the status's `Failed`). A command the player's queue can't take is
-  not silent: `PlayerControl::dropped` says why (`Busy`, `Stopped`) right after the call, and
+  as the HEVC block busy, is `Decoder` with its number), `ModeRefused`, `AudioSink`,
+  `Decoder`, `Display`, `Stalled`, `LeftBehind` (the file's decode thread stuck and left
+  behind at its end, holding the decoder: the program needs a restart; `LeftBehind` the
+  event comes first), `NoDisplay`, `NoPlayer`, `Internal`; `errno` the system's number where
+  there is one; `text` the journal's words, also in the status's `Failed`). A command the
+  player's queue can't take is not silent: `PlayerControl::dropped` says why (`Busy`,
+  `Stopped`) right after the call, and
   the caller reports it (the player writes no line of its own, so a retry doesn't fill the
   journal). The `Display` is shared (`Arc`): the player drives the commits while a file plays
   (`set_driven`); UI changes ride on its next commit.

@@ -476,6 +476,15 @@ impl FakeSessions {
         self.end(End::Failed(failure))
     }
 
+    /// The current file ended (by its end or a failure) with a thread of it stuck and left
+    /// behind: its end is `Failed` with [`FailureKind::LeftBehind`], as the core tells it.
+    pub fn left_behind(&mut self) -> Vec<PlaybackEvent> {
+        self.failed(Failure {
+            kind: FailureKind::LeftBehind,
+            errno: None,
+        })
+    }
+
     /// Something failed and the current file goes on without it.
     pub fn fallback(&mut self, fallback: Fallback, errno: Option<i32>) -> Vec<PlaybackEvent> {
         match self.current() {
@@ -1057,6 +1066,22 @@ mod tests {
             }]
         );
         assert!(f.advance(OPEN_TIME).is_empty());
+        assert_eq!(f.current(), None);
+    }
+
+    #[test]
+    fn a_file_whose_thread_is_left_behind_ends_failed_so() {
+        let (mut f, _) = opened("Film.mkv");
+        assert_eq!(
+            f.left_behind(),
+            [PlaybackEvent::Ended {
+                session: SessionId(1),
+                end: End::Failed(Failure {
+                    kind: FailureKind::LeftBehind,
+                    errno: None
+                })
+            }]
+        );
         assert_eq!(f.current(), None);
     }
 

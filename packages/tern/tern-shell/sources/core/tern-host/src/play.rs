@@ -166,6 +166,7 @@ pub fn play(path: &Path, exercise: Option<u64>, stop: &StopSignals) -> ExitCode 
                 | PlayerEvent::Seeking
                 | PlayerEvent::Seeked
                 | PlayerEvent::Stopped
+                | PlayerEvent::LeftBehind
                 | PlayerEvent::Changed
                 | PlayerEvent::TrackDone(_)
                 | PlayerEvent::Fallback(..) => {}

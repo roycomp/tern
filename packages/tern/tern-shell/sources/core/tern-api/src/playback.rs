@@ -315,6 +315,11 @@ pub enum FailureKind {
     Display,
     /// No picture came in time (at the start, or after a seek).
     Stalled,
+    /// The player got stuck: a thread of the file (the video decoder) didn't stop when the
+    /// file ended and holds the decoder until the program restarts. The core's end for a file
+    /// that ended by its end or a failure; after a `Stop` or an `Open` the session's end was
+    /// told already, and the core hears it from the player only.
+    LeftBehind,
     /// No display yet (the TV off, or not connected): nothing can play.
     NoDisplay,
     /// The player couldn't be made: nothing can play.

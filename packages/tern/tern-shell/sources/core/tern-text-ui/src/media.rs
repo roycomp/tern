@@ -78,6 +78,7 @@ pub fn playback_failure(f: Failure) -> String {
         FailureKind::Decoder => "the video decoder failed",
         FailureKind::Display => "the display failed",
         FailureKind::Stalled => "no picture came",
+        FailureKind::LeftBehind => "the player got stuck (Tern needs a restart)",
         FailureKind::NoDisplay => "no display yet (is the TV on and connected to HDMI0?)",
         FailureKind::NoPlayer => "no player",
         FailureKind::Internal => "Tern failed",
