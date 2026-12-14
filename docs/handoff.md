@@ -41,32 +41,53 @@ Update or replace this file at the end of every session.
 - An image built with the developer's own `.libreelec/options` is personal (it may name
   shares and preferences): never share it.
 
-## Just done: the playback fixes from the first test session
+## Just done: the faults of the first test of `fc63503`
 
-Committed on 2026-12-14 (journal, "Playback fixes from the first test session"): hysteresis
-in the frame decision and clocks placed on the vblank grid (the stutter after a resume), the
-audio's start on the grid (the drop at each start), the HDMI audio kept alive through pauses
-and seeks, the setting "Keep audio device alive" (Always by default, the user's choice) and
-the release at the TV's standby. Reviewed three times.
+The user tested image `fc63503` on 2026-12-14 (journal, "The first test of `fc63503`"): a
+held seek key hung the player, TrueHD dropped at every skip, and the sound was still late
+after a resume. Causes and fixes: seeks fold, teardown is bounded, a decoder left behind
+restarts the program, FFmpeg's decode queue is patched (`patches/libreelec/0004-…`), out
+of frame memory is handled, and the idle signal for TrueHD is a setting with pause bursts
+by default. Before it, the same day: the playback fixes from the first session, the
+keep-alive at Always, the TV's standby and a change of input stopping playback.
 
-Then, the same day, at the user's word: the keep-alive's default is Always, and the TV's
-standby and a change of input stop playback (journal, "Keep-alive defaults to Always" and
-"The TV's standby and another input stop playback"). What the user's TV sends for another
-input and for its own apps is unknown until read on the Pi (considerations.md). All of it is
-in the image on the Pi, where nothing has played yet; 707 tests pass.
+Not yet confirmed by the user on the Pi: the TV's stops (standby, another input, the TV's
+own apps), the stutter and the start's dropped frame, whether a dropout ever happens in
+plain play. What their TV sends is in the saved journal of that test
+(`docs/logs/2026-12-14-pi-fc63503-test-journal.log`, local), not yet read for it.
 
 ## Next, in order
 
-1. The user's test on image `fc63503` (installed, read idle; the TV was off): a resume after
-   a pause (no stutter, the sound on time), the skip keys, the keep-alive setting (Always);
-   the TV's standby and a change of input, each with a file playing (to another HDMI input,
-   to the TV's own apps, and back within 3 s). Before any reboot or update (the box's
-   journal is lost at one), `pi-inspector` reads the journal lines listed in
-   `docs/logs/2026-12-14-pi-fc63503.md` (local), among them every CEC message received
-   (`cec: rx`), which settles what their TV sends.
-2. Then ADR-0011's step 11: `TERN_UI` in `tern-shell`'s `package.mk` (which front end the
-   binary names), and the GPU prerequisites (GPU buffers with fences, flip times, the video
-   tap, Mesa in the image) as a decision of their own.
+1. An image with the test's fixes (FFmpeg rebuilds), `image-inspector`, the update on the
+   Pi if it is idle, `pi-inspector`. Then the user's test: hold a seek key in a 4K film;
+   skip about in a TrueHD film; pause and resume; "Idle signal for TrueHD" both ways (it
+   applies from the next file); the TV's standby and a change of input with a file
+   playing. Before any reboot or update (the box's journal is lost at one), the journal
+   is saved and read (`resume timing`, the CMA line, `cec: rx`; the strings are in
+   `docs/logs/2026-12-14-hang-dropouts-resume.md`, "Pi checklist").
+2. Then ADR-0011's step 11: [ADR-0012](decisions/0012-gpu-prerequisites.md) is drafted (Mesa
+   only in a GPU-UI image, lent buffers, fence-gated UI frames, the video tap, `TERN_UI`,
+   the fallback to the text UI) with its three open points settled by the user (reactive
+   glass over video, the UI at 1080p, the text UI as fallback). First code: the spike it
+   lists, measured on the Pi.
+3. Beside it (no GPU needed, all in the core): the library: scanning the shares
+   read-only, a database on the box, names matched to metadata (the keys in the private
+   build options), artwork cached on the box, resume points and watched marks, search; and
+   the API a UI reads it through.
+4. The UI's design document (`docs/ui/design.md`) with the user: the look, the screens, the
+   navigation, the motion.
+5. The real UI, a screen at a time, each measured on the Pi: Home, the library's grids, a
+   title's page, the player's overlay, settings, search.
+6. What the box needs without LibreELEC's settings add-on, each with its rows in settings:
+   network set-up, Bluetooth, time zone, updates, a first-boot set-up, sleep (off until
+   the user asks).
+7. Before anyone else flashes an image: no personal options or build paths in it, the
+   metadata services' terms, a LibreELEC sync.
+
+Small playback work waiting, for `media-dev` when the player is next touched: the
+position published when the clock changes and a stall told (a seek bar at 60 Hz), packets
+discarded to a key frame when a software decoder falls far behind, the output format
+logged during playback, the player thread woken only for work (considerations.md).
 
 ## Open questions
 

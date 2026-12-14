@@ -1608,3 +1608,78 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   start: worth a line when that code is next touched.
 - **Logs:** `docs/logs/2026-12-14-image-fc63503.md`, `docs/logs/2026-12-14-pi-fc63503.md`.
 
+## 2026-12-14 — What is left, and ADR-0012 drafted: what a GPU UI needs
+
+- **Asked:** while the user tested image `fc63503`, work out what is left and what comes
+  next.
+- **The order** is in the handoff ("Next, in order"): the test's faults first; then the GPU
+  prerequisites and, beside them, the library in the core; the UI's design with the user;
+  the UI a screen at a time; what the box needs without a settings add-on; what an image
+  for others needs.
+- **ADR-0012, a draft for the user:** from reference-reader's reading of the kernel, Mesa,
+  FFmpeg and the display driver (nothing measured): none of the four prerequisites is
+  blocked. Mesa comes from LibreELEC's recipe unchanged (about 3 MB, no LLVM), only in a
+  GPU-UI image; the core lends linear buffers and the UI renders into them off screen at
+  1080p; only UI buffers whose fence has signalled enter a commit, so video never waits;
+  the video tap imports the frame about to be shown and draws it once into a small
+  backdrop. The tight case is the tap at 4K 60 Hz HDR (a full-frame conversion on the GPU
+  per tap), so the tap has steps down. A spike on the Pi measures all of it before the
+  API grows.
+- **The user's answers, the same day:** glass over video yes, reacting to the content,
+  with the effects off on the playback UI as the step down; the UI at 1080p for now, a
+  smooth 60 Hz before 4K; the text UI as fallback, with an entry to restart the GPU UI.
+  They asked whether a full reboot would be better there; Claude's answer, written into
+  the ADR: a restart of the program (about two seconds), a reboot only when that fails.
+- **Logs:** `docs/logs/2026-12-14-gpu-prerequisites-reference.md`.
+
+## 2026-12-14 — The first test of `fc63503`: a hang at a held key, TrueHD dropouts, the late resume
+
+- **Reported by the user:** holding Up (chapter steps) froze the player, and nothing
+  played afterwards; skipping around in a 4K TrueHD film made the sound drop in and out
+  about once a second; the sound is still late after a resume.
+- **Evidence:** the box's whole journal and the hung program's threads, read before any
+  restart (local logs).
+- **The hang:** each seek reopens the hardware decoder, whose frame pool comes from the
+  CMA heap, and an old pool lives while one of its frames is still shown. Eleven reopens
+  in about two seconds emptied the heap. The Pi's HEVC decoder in FFmpeg then returns
+  ENOMEM from `start_frame` with the frame left on its decode queue, so the decoder can
+  never finish or close; the player joined that thread without a limit, and every later
+  command waited behind it.
+  - **In the player:** queued seeks fold into one (the last target wins), at most one
+    every 500 ms; a seek's wait gives way to a stop or an open; teardown waits 3 s, then
+    leaves a stuck thread behind and clears the screen; a stuck decode thread is told,
+    typed (`LeftBehind`), a demuxer in a slow read is only left and logged;
+    ENOMEM is "out of frame memory", not "the hardware refuses this stream": pictures
+    are held until the next key frame, eight in a row reopen the decoder once, then the
+    file ends with a typed error.
+  - **In FFmpeg:** a fourth patch (`patches/libreelec/0004-…`) takes the frame off the
+    decode queue on that path. The file is the Raspberry Pi's, MIT, and the patch keeps
+    its licence.
+  - **In the core:** a decoder left behind restarts the program, after the UI was told.
+- **The dropouts and the late resume are one thing.** The box was on time: the first
+  frame was on the wire 32 to 71 ms after the key. During a pause, and for a quarter to
+  half a second at every seek, the kept-alive device carried zeros, and the sound system
+  took most of a second to lock onto TrueHD again. One skip a second was one dropout a
+  second; 48 s of plain play logged nothing.
+  - **Changed:** the idle signal for TrueHD is a setting (System › Audio), pause bursts
+    by default, zeros as the other choice, so the user can compare on the sofa. Pause
+    bursts are untried on their sound system; their period for MAT (every four 8-channel
+    frames, the gap in the stream's sample periods) is long practice, not the standard's
+    text, which was not to hand. E-AC-3's gap changed with it (4 to 1); DTS-HD's period
+    is a guess.
+  - **Also:** on the high-bit-rate device every rewind is a multiple of 64 frames
+    (alsa-lib's IEC 958 plugin otherwise shifts its channel-status block once per
+    rewind); a stale packet can no longer enter a queue a seek has just emptied; play
+    goes live within about 4 ms of the key; a "resume timing" line in the journal.
+- **Checked here:** fmt, clippy, the Pi-target clippy and 734 tests; FFmpeg rebuilds with
+  the patch; reviewed twice, nothing blocking, the points of both fixed
+  (`docs/logs/2026-12-14-review-test-fault-fixes.md`, `…-fixes-2.md`).
+- **Commits:** `e2c671a` (the FFmpeg patch), then twelve from `112855e` "type a decode
+  thread left behind in the api" to "a demuxer left behind stops at its read".
+- **Open:** whether a dropout ever happens in plain play (asked of the user); whether
+  the sound system holds its lock on pause bursts.
+- **Logs:** `docs/logs/2026-12-14-hang-dropouts-resume.md`,
+  `docs/logs/2026-12-14-ffmpeg-decode-queue-patch.md`,
+  `docs/logs/2026-12-14-idle-setting-and-restart.md`, the evidence
+  `docs/logs/2026-12-14-pi-fc63503-test-journal.log` and `…-test-threads.log`.
+

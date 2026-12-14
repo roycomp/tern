@@ -167,11 +167,25 @@ test" became milestone 0.
   - **The settle time of 3 s** before an input change stops a film (a film switched away
     from plays on unseen that long): right, or shorter?
   - **Not detectable:** a TV that changes input without any CEC message.
+- **After the first test of `fc63503` (2026-12-14):**
+  - **Pause bursts for TrueHD** are the default idle signal, timed as long practice has
+    them (the standard's text was not to hand); whether a sound system holds its lock
+    on them is unproven. If neither fill keeps the lock, the sound system's own lock
+    time is the floor. E-AC-3's gap value changed with it: one E-AC-3 resume belongs in
+    the next test. DTS-HD's pause period (4) is a guess.
+  - **The FFmpeg fix** (`patches/libreelec/0004-…`) is worth reporting to the Raspberry
+    Pi's FFmpeg maintainers; a description is in the patch's log. The user files it.
+  - **alsa-lib's IEC 958 plugin** counts a rewind wrongly on the high-bit-rate device;
+    the player works round it (rewinds in multiples of 64 frames). A patch to alsa-lib
+    would be the fix at the source.
+  - **Every seek reopens the decoder,** and an old frame pool lives while one of its
+    frames is shown: two pools of a 4K film at once. Whether anything leaks per seek is
+    to be read from the new CMA line on the Pi.
 - **Audio keep-alive (2026-12-14),** open after the first version:
-  - **The fill for TrueHD:** whether a sound system re-locks faster from zeros in the MAT
-    carrier's format (the default) or from IEC 61937 pause bursts
-    (`TERN_AUDIO_IDLE_TRUEHD=pause`) can only be heard on the user's system; their report
-    decides the default.
+  - **The fill for TrueHD:** pause bursts are the default since the first test (zeros
+    cost the sound system most of a second to lock again); "Idle signal for TrueHD" on
+    System › Audio switches to silence. Which one the user's system holds its lock on can
+    only be heard there ("After the first test of `fc63503`", above).
   - **The default is Always** (the user, 2026-12-14). What releases the audio without a
     key press is then a stop by the TV: its standby, or another input chosen ("The TV's
     standby and another input", above). With CEC off, or a TV that announces neither, a

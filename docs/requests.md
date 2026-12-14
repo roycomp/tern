@@ -176,3 +176,28 @@ only) and reported:
 
 - Playback is to stop when the TV goes into standby and, if possible, when the TV's input
   changes from the box to something else.
+
+## 2026-12-14 — What is left, and what comes next
+
+- While the user tests image `fc63503` on the Pi: work out what is left to do and what
+  should be done next.
+
+## 2026-12-14 — Test of image `fc63503`: a hang at held Up, audio dropping, the late resume
+
+- Holding Up (chapter steps) froze the player: the list comes back, but nothing else
+  plays and the frozen picture shows.
+- Skipping around in a 4K TrueHD film: the audio then drops in and out about once a
+  second.
+- The delay before the sound at a resume is still there.
+- Read the Pi's logs for what went wrong; the box has not been restarted.
+
+## 2026-12-14 — ADR-0012's three points, answered
+
+- Glass over video: yes, with the refraction and the rest, reacting to the content under
+  it. The fallback, if needed, is the effects off on the playback UI: a transparent layer
+  with a fixed specular and reflection that does not react to what is under it.
+- The UI is rendered at 1080p for now; 4K perhaps later. "i would prefer a smooth
+  1080p60hz ui to a 4k30hz ui… the priority is smoothness and responsiveness while keeping
+  the fancy stuff that kodi could not do."
+- The GPU UI should not fail; the text UI is the fallback, with a home menu entry to
+  restart the GPU UI. Asked whether a full reboot would be better there.
