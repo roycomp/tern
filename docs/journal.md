@@ -1429,3 +1429,19 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Commits:** "tern: MIT for Tern's own files, the GPL kept where derived", "tern:
   comments stand on their own", "docs: Tern in a repository of its own".
 
+## 2026-12-14 — Image `e7c4ebe`: the first built from this repository
+
+- **Built** by `make image` from `e7c4ebe` with a clean tree, to show the build chain
+  works from this repository; not installed on the Pi (the work is paused, handoff.md).
+- **Checked (image-inspector, 15 of 15):** the same 8,081 entries as image `2ec81e2`, the
+  same 12 libraries `tern-shell` needs, no Kodi, no Mesa. Differences, all expected:
+  `tern-shell` itself (the skip keys; 1,971,544 B as before); licence comment lines in
+  `tern.target`, `tern-sshd-defaults.service`, `tern-cec-wake` and the journald drop-in;
+  the kernel image by six bytes, because the busybox `init` in its initramfs has one
+  changed comment line (patch 0001) and new build-time strings; the version files.
+- **Seen, harmless:** busybox was rebuilt for the patch, and `findfs` in the system is now
+  busybox's link instead of e2fsprogs' (which of the two installs it last is LibreELEC's
+  build order); `system-generators` has mode 775 again, as in some earlier images.
+- **Tests from this workspace:** `cargo fmt --check` and the 653 tests pass.
+- **Logs:** `docs/logs/2026-12-14-image-e7c4ebe.md`.
+
