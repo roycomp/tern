@@ -30,7 +30,7 @@ use tern_core::hdr::HdrMetadata;
 use tern_core::iec61937::Eld;
 use tern_core::mode::{self, ModeMatch, ModePolicy, ModeTiming};
 use tern_core::readonly;
-use tern_core::settings::{HdrPolicy, SeekMode, Settings};
+use tern_core::settings::{HdrPolicy, KeepAlive, SeekMode, Settings};
 use tern_core::status::{
     AudioDelivery, Counters, DisplayInfo, Dropped, Dynamic, Failure, FailureKind, Fallback,
     OutputInfo, OutputMode, PlayerControl, PlayerEvent, PlayerState, PlayerStatus, SdrReason,
@@ -156,6 +156,8 @@ struct Shared<P> {
     audio_req: Mutex<Option<Option<usize>>>,
     /// The audio thread is to end (a change of audio stream).
     audio_stop: AtomicBool,
+    /// [`Player::release_audio`]: no keep-alive until the next play.
+    audio_release: AtomicBool,
     /// The file's output is set: subtitle colours can be mapped for it.
     output_set: AtomicBool,
     /// Subtitle packets wait for the output.
@@ -237,6 +239,8 @@ enum Command {
     Open(PathBuf),
     Play,
     Pause,
+    /// The audio kept alive while paused closes now; the next play opens it again.
+    ReleaseAudio,
     Seek(f64, bool),
     Chapter(ChapterStep),
     CycleSubtitles,
@@ -266,6 +270,13 @@ struct Ctx<B: Backend> {
 }
 
 impl Player {
+    /// The HDMI audio kept alive through a pause (`Settings::audio_keep_alive`) closes now,
+    /// as the limit would close it: for the TV's standby, so the receiver may sleep too. It
+    /// stays closed until the next play; a pause after this one keeps it alive again.
+    pub fn release_audio(&mut self) {
+        self.send(Command::ReleaseAudio);
+    }
+
     /// Starts the control thread. `events` gets `Started`, `Ended`, `Failed` and
     /// `ModeChanged` as they happen.
     pub fn new<B: Backend>(
@@ -394,6 +405,7 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
             }
             Some(Command::Play) => {
                 if let Some(s) = &mut session {
+                    s.sh.audio_release.store(false, Ordering::Release);
                     s.pause(&ctx, false);
                     let _ = ctx.events.send(PlayerEvent::Resumed);
                 }
@@ -402,6 +414,11 @@ fn control_loop<B: Backend>(mut ctx: Ctx<B>, rx: Receiver<Command>) {
                 if let Some(s) = &mut session {
                     s.pause(&ctx, true);
                     let _ = ctx.events.send(PlayerEvent::Paused);
+                }
+            }
+            Some(Command::ReleaseAudio) => {
+                if let Some(s) = &session {
+                    s.sh.audio_release.store(true, Ordering::Release);
                 }
             }
             Some(Command::Seek(secs, rel)) => {
@@ -582,6 +599,7 @@ impl<B: Backend> Session<B> {
             sub_req: Mutex::new(None),
             audio_req: Mutex::new(None),
             audio_stop: AtomicBool::new(false),
+            audio_release: AtomicBool::new(false),
             output_set: AtomicBool::new(false),
             subs_waiting: AtomicBool::new(false),
             grid: Mutex::new(None),
@@ -1111,9 +1129,25 @@ impl<B: Backend> Session<B> {
                 }
                 self.sh.audio_drop.store(false, Ordering::Release);
                 self.sh.has_audio.store(true, Ordering::Release);
-                let (sh, display, offset) =
-                    (self.sh.clone(), ctx.display.clone(), s.audio_offset_us);
-                self.spawn("audio", move || audio_thread(sh, sink, display, offset))?;
+                let (sh, display, offset, keep) = (
+                    self.sh.clone(),
+                    ctx.display.clone(),
+                    s.audio_offset_us,
+                    s.audio_keep_alive,
+                );
+                if keep.is_on() && sink.can_keep_alive() {
+                    log!(
+                        "audio keep-alive: {} a pause, through seeks; idle fill {}",
+                        match keep.limit() {
+                            Some(d) => format!("at most {} min in", d.as_secs() / 60),
+                            None => "through".to_string(),
+                        },
+                        sink.idle_name()
+                    );
+                }
+                self.spawn("audio", move || {
+                    audio_thread(sh, sink, display, offset, keep)
+                })?;
             }
             Err(e) => {
                 log!("can't open the audio output ({e}); playing silent");
@@ -2837,6 +2871,9 @@ const GAP_US: i64 = 100_000;
 /// A start this close is slept to rather than looked for again (the fill step's looks are
 /// 2 to 5 ms apart).
 const JOIN_SLEEP_US: i64 = 6_000;
+/// The least idle fill queued ahead of the stream's audio when a kept-alive PCM goes on: the
+/// stream's audio is written behind it within a millisecond or two.
+const MIN_IDLE_AHEAD_US: i64 = 10_000;
 
 struct AudioRun<P> {
     generation: u64,
@@ -2903,6 +2940,12 @@ struct Audio<'a, S: AudioSink> {
     period: Duration,
     buffer_us: i64,
     a: AudioRun<S::Packet>,
+    /// `TERN_AUDIO_KEEPALIVE`: whether a pause and a seek keep the PCM running on idle fill.
+    keep: KeepAlive,
+    /// The PCM runs on idle fill now; the stream's audio waits in the sink until it goes on.
+    live: bool,
+    /// Since when it is kept alive while paused (the limit counts from there).
+    paused_since: Option<Instant>,
 }
 
 fn audio_thread<S: AudioSink>(
@@ -2910,6 +2953,7 @@ fn audio_thread<S: AudioSink>(
     sink: S,
     display: Arc<Display>,
     offset_us: i64,
+    keep: KeepAlive,
 ) where
     S::Packet: Send + 'static,
 {
@@ -2924,6 +2968,9 @@ fn audio_thread<S: AudioSink>(
         buffer_us: per_us(sink.buffer_frames()) as i64,
         sink,
         a: AudioRun::new(u64::MAX),
+        keep,
+        live: false,
+        paused_since: None,
     };
     while !sh.stopped() && !sh.audio_stop.load(Ordering::Acquire) {
         let tl = sh.tl();
@@ -2960,11 +3007,251 @@ impl<S: AudioSink> Audio<'_, S> {
     fn new_generation(&mut self, tl: &Timeline) {
         let dead = self.a.state == AudioState::Dead;
         let first = self.a.generation == u64::MAX;
+        // a running PCM stays alive through the seek (or a paused one kept alive)
+        let running = self.live || matches!(self.a.state, AudioState::Run | AudioState::Drain);
         self.a = AudioRun::new(tl.generation);
         if dead {
             self.a.state = AudioState::Dead;
+        } else if !first && running && self.may_keep_alive(tl) {
+            if let Err(e) = self.seek_live(tl) {
+                self.live_error(tl, e);
+            }
         } else if !first && let Err(e) = self.sink.reset() {
+            self.live = false;
             self.die(tl, &format!("the sink can't be reset: {e}"));
+        }
+    }
+
+    /// Whether a pause or a seek now keeps the PCM alive.
+    fn may_keep_alive(&self, tl: &Timeline) -> bool {
+        self.keep.is_on()
+            && self.sink.can_keep_alive()
+            && !(tl.paused && self.sh.audio_release.load(Ordering::Acquire))
+    }
+
+    /// A seek kept alive: the old position's audio goes (what the PCM still may give back,
+    /// and what waits), a fresh packer starts, and idle fill runs until the new position's
+    /// audio is ready.
+    fn seek_live(&mut self, tl: &Timeline) -> Result<(), SinkError> {
+        self.sink.rewind(false)?;
+        self.sink
+            .restart_packer()
+            .map_err(|e| SinkError::Fatal(e.to_string()))?;
+        if !self.live {
+            log!(
+                "keep-alive starts: a seek; the PCM runs on with {}",
+                self.sink.idle_name()
+            );
+            self.live = true;
+        }
+        self.feed_idle(tl)
+    }
+
+    /// Kept alive: about two periods of idle fill queued in the PCM (after the rest of a
+    /// unit partly written, which can't be cut), and the PCM started again after an underrun.
+    /// The limit while paused and [`Player::release_audio`] end it here.
+    fn feed_idle(&mut self, tl: &Timeline) -> Result<(), SinkError> {
+        if !tl.paused {
+            self.paused_since = None;
+        } else if self.paused_since.is_none() {
+            self.paused_since = Some(Instant::now());
+        }
+        let over = match (self.paused_since, self.keep.limit()) {
+            (Some(t), Some(limit)) => t.elapsed() >= limit,
+            _ => false,
+        };
+        let released = tl.paused && self.sh.audio_release.load(Ordering::Acquire);
+        if over || released {
+            let why = if released {
+                "released while paused (the TV's standby)".to_string()
+            } else {
+                format!(
+                    "paused for {} min, the limit",
+                    self.keep.limit().map_or(0, |d| d.as_secs() / 60)
+                )
+            };
+            self.stop_live(tl, &why);
+            return Ok(());
+        }
+        let st = self.sink.status()?;
+        if st.xrun {
+            return Err(SinkError::Underrun);
+        }
+        let want = 2 * self.sink.period_frames();
+        let queued = st.delay_frames.max(0) as u64;
+        if queued < want && !self.sink.idle_first() {
+            self.sink.idle(want - queued);
+        }
+        loop {
+            let idle = self.sink.idle_first();
+            if !idle && !self.sink.front_started() {
+                break;
+            }
+            let n = self.sink.write()? as u64;
+            if !idle {
+                self.a.written += n;
+            }
+            if n == 0 {
+                break;
+            }
+        }
+        if !st.running {
+            self.sink.start()?;
+        }
+        Ok(())
+    }
+
+    /// The stream's audio goes on after the idle fill: what idle the PCM may give back goes,
+    /// a little more is added so that the first real frame plays when the clock puts the
+    /// frames due on vblanks (and at least `MIN_IDLE_AHEAD_US` is queued, so the stream's
+    /// audio is written behind it before the PCM can run dry), the stream's audio is written,
+    /// and the clock is published from what the PCM then holds: the idle ahead plays before
+    /// the first real frame, so idle fill is never media time.
+    fn go_live(&mut self, tl: &Timeline, why: &str) {
+        let r = (|| -> Result<(u64, u64, i64), SinkError> {
+            let (_, real) = self.sink.rewind(true)?;
+            self.a.written = self.a.written.saturating_sub(real);
+            let st = self.sink.status()?;
+            if st.xrun {
+                return Err(SinkError::Underrun);
+            }
+            let at = if st.tstamp_us > 0 {
+                st.tstamp_us
+            } else {
+                self.display.now_us()
+            };
+            let q_us = self.frames_us(st.delay_frames.max(0) as u64);
+            let media = self.media_end() - self.offset_us;
+            let grid = *lock(&self.sh.grid);
+            let mut extra = match (grid, self.sh.anchor_for(tl)) {
+                (Some(g), Some(frame)) => g.wait_for(at + q_us, media, frame),
+                _ => 0,
+            };
+            if q_us + extra < MIN_IDLE_AHEAD_US {
+                // whole refreshes keep the placement
+                extra += match grid {
+                    Some(g) => {
+                        let r = g.period_us.max(1);
+                        (MIN_IDLE_AHEAD_US - q_us - extra + r - 1) / r * r
+                    }
+                    None => MIN_IDLE_AHEAD_US - q_us - extra,
+                };
+            }
+            self.sink
+                .idle((extra.max(0) as u64).saturating_mul(u64::from(self.rate)) / 1_000_000);
+            while self.sink.idle_first() || self.sink.front_started() {
+                if self.sink.write()? == 0 {
+                    break;
+                }
+            }
+            if !st.running {
+                self.sink.start()?;
+            }
+            // nothing of the stream is in the PCM yet: all it holds plays before it
+            let idle = self.sink.status()?.delay_frames.max(0) as u64;
+            // the stream's audio behind it at once, then the clock from all the PCM holds
+            self.live = false;
+            self.fill()?;
+            let st = self.sink.status()?;
+            let at = if st.tstamp_us > 0 {
+                st.tstamp_us
+            } else {
+                self.display.now_us()
+            };
+            Ok((idle, st.delay_frames.max(0) as u64, at))
+        })();
+        let (idle, delay, at) = match r {
+            Ok(v) => v,
+            Err(e) => {
+                self.live_error(tl, e);
+                return;
+            }
+        };
+        self.publish(delay as i64, at);
+        log!(
+            "keep-alive ends: {why}; the stream's audio follows {} of idle fill",
+            ms(self.frames_us(idle))
+        );
+        self.live = false;
+        self.paused_since = None;
+        self.a.since_prepare = self.a.since_prepare.max(1);
+        self.a.join = false;
+        self.a.state = AudioState::Run;
+    }
+
+    /// A pause kept alive: the stream's audio the PCM may give back goes back into the sink
+    /// (to a burst's start), and the clock stands where the audio left in the PCM ends (at
+    /// most the rewind's margin and a burst after the pause); idle fill follows it.
+    fn pause_live(&mut self, tl: &Timeline) {
+        let r = self.sink.rewind(true);
+        let (back, real) = match r {
+            Ok(v) => v,
+            Err(e) => {
+                self.live_error(tl, e);
+                return;
+            }
+        };
+        self.a.written = self.a.written.saturating_sub(real);
+        let media = self.media_end() - self.offset_us;
+        let now = self.display.now_us();
+        let left = tl.clock.media_time_at(now).map_or(0, |v| media - v);
+        self.sh.update_for(self.a.generation, |t| {
+            t.clock = PlaybackClock::Paused { media_us: media }
+        });
+        self.live = true;
+        self.paused_since = Some(Instant::now());
+        self.a.state = AudioState::Paused;
+        log!(
+            "keep-alive starts: paused; {} of the stream's audio taken back, {} still to play, then {}",
+            ms(self.frames_us(back.min(real))),
+            ms(left),
+            self.sink.idle_name()
+        );
+        if let Err(e) = self.feed_idle(tl) {
+            self.live_error(tl, e);
+        }
+    }
+
+    /// The keep-alive ends without the stream going on (the limit, a release, an end): the
+    /// PCM is dropped as a pause without keep-alive drops it. Paused, the audio then joins
+    /// the clock at the next play; while a seek fills, what is packed stays and is written
+    /// to the stopped PCM as before.
+    fn stop_live(&mut self, tl: &Timeline, why: &str) {
+        self.live = false;
+        self.paused_since = None;
+        log!("keep-alive stops: {why}; the PCM is dropped");
+        if self.a.state == AudioState::Paused {
+            match self.sink.reset() {
+                Ok(()) => {
+                    self.a.since_prepare = 0;
+                    self.a.hw_paused = false;
+                }
+                Err(e) => self.die(tl, &format!("the sink can't be reset: {e}")),
+            }
+        } else {
+            match self.sink.stop_idle() {
+                Ok(()) => self.a.since_prepare = 0,
+                Err(e) => self.die(tl, &format!("the sink can't be reset: {e}")),
+            }
+        }
+    }
+
+    /// A write or status that failed while kept alive: an underrun starts the idle fill
+    /// again (counted, as any underrun); anything else ends the audio.
+    fn live_error(&mut self, tl: &Timeline, e: SinkError) {
+        match e {
+            SinkError::Underrun => {
+                let n = self.sh.underruns.fetch_add(1, Ordering::Relaxed) + 1;
+                log!("audio underrun {n} while kept alive: the idle fill starts again");
+                if let Err(e) = self.sink.recover() {
+                    self.live = false;
+                    self.die(tl, &format!("can't recover: {e}"));
+                }
+            }
+            SinkError::Fatal(e) => {
+                self.live = false;
+                self.die(tl, &format!("the sink failed while kept alive: {e}"));
+            }
         }
     }
 
@@ -2997,6 +3284,7 @@ impl<S: AudioSink> Audio<'_, S> {
 
     /// The sink failed: audio off for this file, its packets no longer read.
     fn die(&mut self, tl: &Timeline, why: &str) {
+        self.live = false;
         self.end(tl, why);
         self.a.state = AudioState::Dead;
         // from now on the session runs as if the file had no audio (later seeks too)
@@ -3040,6 +3328,10 @@ impl<S: AudioSink> Audio<'_, S> {
     /// Nothing to play for a while: the video goes on by the system clock and the audio
     /// joins it at its next packet.
     fn free_run(&mut self, tl: &Timeline, why: &str) {
+        if self.live {
+            // the audio joins the clock from a stopped PCM, as without keep-alive
+            self.stop_live(tl, why);
+        }
         let now = self.display.now_us();
         let media = match tl.clock {
             PlaybackClock::Paused { media_us } => media_us,
@@ -3077,7 +3369,13 @@ impl<S: AudioSink> Audio<'_, S> {
 
     fn pack_error(&mut self, pts: i64, e: &MediaError) {
         self.a.pack_errors += 1;
-        if self.a.pack_errors <= 10 || self.a.pack_errors.is_power_of_two() {
+        // TrueHD refuses every packet before its next major sync after a start (30 to 118
+        // on the Pi): the first says why and the start's line counts them all; later ones
+        // are errors of the stream, logged as before
+        let waiting = self.a.state == AudioState::Wait;
+        if self.a.pack_errors == 1
+            || (!waiting && (self.a.pack_errors <= 10 || self.a.pack_errors.is_power_of_two()))
+        {
             log!(
                 "audio packet at {} not packed ({} so far): {e}",
                 ms(pts - self.sh.start_us),
@@ -3117,6 +3415,12 @@ impl<S: AudioSink> Audio<'_, S> {
     fn wait(&mut self, tl: &Timeline) {
         if tl.priming {
             self.a.since = Instant::now();
+        }
+        if self.live
+            && let Err(e) = self.feed_idle(tl)
+        {
+            self.live_error(tl, e);
+            return;
         }
         if self.a.join {
             self.follow_pause(tl);
@@ -3232,14 +3536,20 @@ impl<S: AudioSink> Audio<'_, S> {
     /// is queued (`Ok(false)`).
     fn fill(&mut self) -> Result<bool, SinkError> {
         loop {
-            if self.sink.pending_bytes() > 0 {
+            let idle = self.sink.idle_first();
+            if self.sink.pending_bytes() > 0 && (!self.live || idle || self.sink.front_started()) {
                 let n = self.sink.write()? as u64;
-                self.a.written += n;
-                self.a.since_prepare += n;
+                if !idle {
+                    self.a.written += n;
+                    self.a.since_prepare += n;
+                }
                 if n == 0 {
                     return Ok(true);
                 }
                 continue;
+            }
+            if self.live && self.sink.real_pending_frames() >= self.sink.buffer_frames() {
+                return Ok(true);
             }
             if self.a.eof || self.a.held.is_some() {
                 return Ok(false);
@@ -3297,6 +3607,10 @@ impl<S: AudioSink> Audio<'_, S> {
     }
 
     fn fill_step(&mut self, tl: &Timeline) {
+        if self.live {
+            self.fill_live(tl);
+            return;
+        }
         if tl.priming {
             self.a.since = Instant::now();
         }
@@ -3413,6 +3727,58 @@ impl<S: AudioSink> Audio<'_, S> {
             .sleep(Duration::from_millis(if full { 2 } else { 5 }));
     }
 
+    /// Filling while kept alive: the PCM runs on idle fill, the stream's audio waits in the
+    /// sink (a buffer's worth) and goes on when the video can: [`Audio::go_live`].
+    fn fill_live(&mut self, tl: &Timeline) {
+        if tl.priming {
+            self.a.since = Instant::now();
+        }
+        if let Err(e) = self.feed_idle(tl) {
+            self.live_error(tl, e);
+            return;
+        }
+        if !self.live {
+            return;
+        }
+        let full = match self.fill() {
+            Ok(f) => f,
+            Err(e) => {
+                self.live_error(tl, e);
+                return;
+            }
+        };
+        if full || self.a.eof {
+            self.sh
+                .update_for(self.a.generation, |t| t.audio_ready = true);
+        }
+        let real = self.sink.real_pending_frames();
+        if self.a.eof && real == 0 {
+            self.stop_live(tl, "the stream ends");
+            self.end(tl, "drained to the end");
+            return;
+        }
+        let waited = self.a.since.elapsed() > Duration::from_millis(300);
+        if !tl.priming && !tl.paused && real > 0 && (full || self.a.eof || waited) {
+            self.go_live(tl, "the new position's audio is ready");
+            return;
+        }
+        if !tl.priming && real == 0 && self.a.since.elapsed() > AUDIO_PATIENCE {
+            let why = format!(
+                "no audio data for {} ms",
+                self.a.since.elapsed().as_millis()
+            );
+            self.free_run(tl, &why);
+            if let Err(e) = self.sink.reset() {
+                self.die(tl, &format!("the sink can't be reset: {e}"));
+                return;
+            }
+            self.a.state = AudioState::Wait;
+            return;
+        }
+        self.sh
+            .sleep(Duration::from_millis(if full { 2 } else { 5 }));
+    }
+
     fn publish(&self, delay_frames: i64, tstamp_us: i64) {
         let tstamp = if tstamp_us > 0 {
             tstamp_us
@@ -3471,6 +3837,10 @@ impl<S: AudioSink> Audio<'_, S> {
     }
 
     fn pause_now(&mut self, tl: &Timeline) {
+        if self.may_keep_alive(tl) {
+            self.pause_live(tl);
+            return;
+        }
         let now = self.display.now_us();
         match self.sink.pause(true) {
             Ok(true) => self.a.hw_paused = true,
@@ -3549,6 +3919,19 @@ impl<S: AudioSink> Audio<'_, S> {
     }
 
     fn paused(&mut self, tl: &Timeline) {
+        if self.live {
+            if tl.paused {
+                if let Err(e) = self.feed_idle(tl) {
+                    self.live_error(tl, e);
+                }
+                self.sh
+                    .sleep((self.period / 2).min(Duration::from_millis(20)));
+            } else {
+                self.go_live(tl, "resumed");
+                log!("audio resumed");
+            }
+            return;
+        }
         if tl.paused {
             self.sh.sleep(Duration::from_millis(20));
             return;
@@ -4250,6 +4633,7 @@ mod tests {
             sub_req: Mutex::new(None),
             audio_req: Mutex::new(None),
             audio_stop: AtomicBool::new(false),
+            audio_release: AtomicBool::new(false),
             output_set: AtomicBool::new(false),
             subs_waiting: AtomicBool::new(false),
             grid: Mutex::new(None),

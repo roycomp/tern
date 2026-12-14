@@ -22,7 +22,7 @@ use tern_core::chapters::{Chapter, ChapterStep};
 use tern_core::iec61937::Codec;
 use tern_core::mode::{FrameRate, ModeKey, ModeTiming, TYPE_PREFERRED};
 use tern_core::pcm::{Downmix, Layout};
-use tern_core::settings::Settings;
+use tern_core::settings::{IdleFill, KeepAlive, Settings};
 use tern_core::status::{
     AudioDelivery, Conversion, Decoding, Dynamic, PlayerControl, PlayerEvent, PlayerState,
     SoftwareDecoding, TrackKind, TrackRefusal,
@@ -32,7 +32,7 @@ use tern_display::fake::{FakeDevice, FakeState};
 use tern_display::{Display, DisplayConfig};
 
 use crate::Player;
-use crate::fake::{Chunk, FakeAudio, FakeBackend, FlushHold};
+use crate::fake::{Chunk, FakeAudio, FakeBackend, FakePcm, FakePcmState, FlushHold};
 use crate::soft::CatchUp;
 
 fn mode(w: u16, h: u16, clock_khz: u32, htotal: u16, vtotal: u16, preferred: bool) -> ModeTiming {
@@ -107,7 +107,15 @@ impl Test {
     /// A 23.976 fps file of `frames`; `real_time` runs the display's clock with the system's;
     /// `edit` changes the backend (its audio gets the display's clock).
     fn new(frames: u32, real_time: bool, edit: impl FnOnce(&mut FakeBackend, Clock)) -> Self {
-        let s = settings();
+        Test::new_with(frames, real_time, settings(), edit)
+    }
+
+    fn new_with(
+        frames: u32,
+        real_time: bool,
+        s: Settings,
+        edit: impl FnOnce(&mut FakeBackend, Clock),
+    ) -> Self {
         let (dev, fake) = FakeDevice::pi5(modes(), 0, None);
         if real_time {
             fake.lock().unwrap().follow_real_time();
@@ -2603,4 +2611,358 @@ fn track_commands_are_answered_in_order() {
     // no file: no tracks
     t.p.select_audio(first);
     assert_eq!(track_done(&t), Some(Err(TrackRefusal::NoSuchTrack)));
+}
+
+// ---- keep-alive: the PCM runs on through pauses and seeks ----
+
+/// One piece of a kept-alive wire: a burst of the stream (with the packet's time the fake
+/// writes after the preamble), a pause burst, or a zero frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Piece {
+    Burst { at: u64, pts: i64 },
+    Pause { at: u64 },
+    Zero { at: u64 },
+}
+
+/// The wire cut into pieces, checking the IEC 61937 framing: every byte belongs to a
+/// stream burst of `burst_frames`, a pause burst of `pause_frames` (Pc 3, Pd 32 bits, the
+/// gap's length in IEC 60958 frames), or a zero frame; anything else fails the test.
+fn pieces(p: &FakePcm, burst_frames: u64, pause_frames: u64, data_type: u16) -> Vec<Piece> {
+    let fb = p.frame_bytes;
+    let w = &p.wire;
+    let word = |i: usize| u16::from_le_bytes([w[i], w[i + 1]]);
+    let (mut i, mut at, mut out) = (0usize, 0u64, Vec::new());
+    while i + fb <= w.len() {
+        if i + 10 <= w.len() && word(i) == 0xf872 && word(i + 2) == 0x4e1f {
+            match word(i + 4) {
+                3 => {
+                    assert_eq!(word(i + 6), 32, "a pause burst's Pd at frame {at}");
+                    let gap = pause_frames as usize * fb / 4;
+                    assert_eq!(usize::from(word(i + 8)), gap, "the gap at frame {at}");
+                    out.push(Piece::Pause { at });
+                    (i, at) = (i + pause_frames as usize * fb, at + pause_frames);
+                }
+                t if t == data_type => {
+                    let Some(b) = w.get(i + 8..i + 16) else {
+                        break;
+                    };
+                    let pts = i64::from_le_bytes(b.try_into().unwrap_or_default());
+                    out.push(Piece::Burst { at, pts });
+                    (i, at) = (i + burst_frames as usize * fb, at + burst_frames);
+                }
+                t => panic!("a burst of type {t} at frame {at}"),
+            }
+        } else {
+            assert!(
+                w[i..i + fb].iter().all(|&b| b == 0),
+                "neither a burst nor silence at frame {at}"
+            );
+            out.push(Piece::Zero { at });
+            (i, at) = (i + fb, at + 1);
+        }
+    }
+    out
+}
+
+/// The stream's time at wire frame `frame`, when a burst of the stream plays there.
+fn media_at(pieces: &[Piece], frame: u64, burst_frames: u64, rate: u64) -> Option<i64> {
+    pieces.iter().rev().find_map(|p| match *p {
+        Piece::Burst { at, pts } if at <= frame && frame < at + burst_frames => {
+            Some(pts + ((frame - at) * 1_000_000 / rate) as i64)
+        }
+        _ => None,
+    })
+}
+
+/// Where the wire plays now against the clock the player published: the sound and the
+/// picture in step, within `ms` (`None`: idle or silence plays now).
+fn out_of_step(t: &Test, burst_frames: u64, data_type: u16) -> Option<i64> {
+    let st = t.p.status();
+    let now = (t.audio().clock)();
+    let mut p = t.audio().pcm();
+    let played = p.played_at(now);
+    let rate = u64::from(p.rate);
+    let pieces = pieces(&p, burst_frames, 3, data_type);
+    let heard = media_at(&pieces, played, burst_frames, rate)?;
+    let at = st.position_at?.as_micros() as i64;
+    let seen = st.position.as_micros() as i64 + (now - at);
+    Some(heard - seen)
+}
+
+fn kept_alive(c: Clock) -> FakeAudio {
+    FakeAudio {
+        keep_alive: true,
+        can_pause: false,
+        ..FakeAudio::ac3(c)
+    }
+}
+
+/// AC3: 1536 frames a burst, IEC 61937 data type 1.
+const AC3: (u64, u16) = (1536, 1);
+
+#[test]
+fn a_pause_kept_alive_sends_pause_bursts_and_resumes_in_step() {
+    let mut t = Test::with_audio(24 * 8, 24, kept_alive);
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(1200)));
+    let before = t.p.status().position;
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    std::thread::sleep(Duration::from_millis(600));
+    let paused = t.p.status().position;
+    // the picture stops where the sound does: the rewind's margin and a burst after the key
+    // at most, and the time the key takes to reach the audio thread
+    assert!(
+        paused >= before && paused - before < Duration::from_millis(2 + 32 + 30),
+        "{before:?} {paused:?}"
+    );
+    {
+        let p = t.audio().pcm();
+        assert!(
+            p.idle_written > 0 && p.rewinds >= 1,
+            "{} {}",
+            p.idle_written,
+            p.rewinds
+        );
+        // no stream audio plays past the pause: the last burst before the idle ends there
+        let pieces = pieces(&p, AC3.0, 3, AC3.1);
+        let last = pieces.iter().rev().find_map(|x| match x {
+            Piece::Burst { pts, .. } => Some(*pts),
+            _ => None,
+        });
+        assert_eq!(last.map(|v| v + 32_000), Some(paused.as_micros() as i64));
+    }
+    t.p.play();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing
+        && s.position > paused + Duration::from_millis(400)));
+    let off = out_of_step(&t, AC3.0, AC3.1);
+    assert!(
+        off.is_some_and(|o| o.abs() <= 3_000),
+        "sound against picture: {off:?} µs"
+    );
+    t.ended(Duration::from_secs(15));
+    let p = t.audio().pcm();
+    assert_eq!(
+        (p.starts, p.resets, p.empty_starts),
+        (1, 0, 0),
+        "never dropped"
+    );
+    // each burst of the stream once, in order, across the pause; pause bursts between
+    let pieces = pieces(&p, AC3.0, 3, AC3.1);
+    let pts: Vec<i64> = pieces
+        .iter()
+        .filter_map(|x| match x {
+            Piece::Burst { pts, .. } => Some(*pts),
+            _ => None,
+        })
+        .collect();
+    assert!(pts.windows(2).all(|w| w[1] - w[0] == 32_000), "{pts:?}");
+    assert!(pieces.iter().any(|x| matches!(x, Piece::Pause { .. })));
+    assert_eq!(t.p.status().counters.audio_underruns, 0);
+}
+
+#[test]
+fn a_seek_kept_alive_keeps_the_pcm_and_the_sound_in_step() {
+    let mut t = Test::with_audio(24 * 8, 24, kept_alive);
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(1000)));
+    t.p.seek(4.0, false);
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing
+        && s.position > Duration::from_millis(4400)));
+    let off = out_of_step(&t, AC3.0, AC3.1);
+    assert!(
+        off.is_some_and(|o| o.abs() <= 3_000),
+        "after the seek: {off:?} µs"
+    );
+    // and paused, a seek, then play
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    t.p.seek(2.0, false);
+    std::thread::sleep(Duration::from_millis(400));
+    t.p.play();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing
+        && s.position > Duration::from_millis(2400)
+        && s.position < Duration::from_millis(4000)));
+    let off = out_of_step(&t, AC3.0, AC3.1);
+    assert!(
+        off.is_some_and(|o| o.abs() <= 3_000),
+        "after a paused seek: {off:?} µs"
+    );
+    // no frame dropped or repeated through it all (the end holds the last frame while the
+    // fake's audio plays on: counted before)
+    let c = t.p.status().counters;
+    assert!((c.dropped == 0 && c.repeated == 0) || c.late > 0, "{c:?}");
+    t.ended(Duration::from_secs(15));
+    let p = t.audio().pcm();
+    assert_eq!(
+        (p.starts, p.resets, p.empty_starts),
+        (1, 0, 0),
+        "never dropped"
+    );
+    let pieces = pieces(&p, AC3.0, 3, AC3.1);
+    // the stream's bursts run on in order but at the seeks, where pause bursts come between
+    let mut jumps = 0;
+    let mut last: Option<i64> = None;
+    for x in &pieces {
+        if let Piece::Burst { pts, .. } = x {
+            if last.is_some_and(|l| pts - l != 32_000) {
+                jumps += 1;
+            }
+            last = Some(*pts);
+        }
+    }
+    assert!((1..=2).contains(&jumps), "{jumps}");
+}
+
+#[test]
+fn the_keep_alive_limit_drops_the_pcm_as_before() {
+    let s = Settings {
+        audio_keep_alive: KeepAlive::Minutes(0),
+        ..settings()
+    };
+    let mut t = Test::new_with(24 * 6, true, s, |b, c| {
+        b.gop = 24;
+        b.audio = Some(kept_alive(c));
+    });
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(800)));
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    std::thread::sleep(Duration::from_millis(300));
+    {
+        let p = t.audio().pcm();
+        assert_eq!(p.resets, 1, "dropped at the limit");
+        assert_eq!(p.state, FakePcmState::Prepared);
+    }
+    t.p.play();
+    t.ended(Duration::from_secs(15));
+    let p = t.audio().pcm();
+    assert_eq!(p.starts, 2, "started again at play");
+}
+
+/// Keep-alive off: a pause and a seek go as before, on a sink that could keep alive and on
+/// one that can't: no idle fill, no rewind, the same drops and starts.
+#[test]
+fn keep_alive_off_pauses_and_seeks_as_before() {
+    let run = |keep: bool| {
+        let s = Settings {
+            audio_keep_alive: KeepAlive::Off,
+            ..settings()
+        };
+        let mut t = Test::new_with(24 * 6, true, s, |b, c| {
+            b.gop = 24;
+            b.audio = Some(FakeAudio {
+                keep_alive: keep,
+                ..kept_alive(c)
+            });
+        });
+        t.started("film.mkv");
+        assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(800)));
+        t.p.pause();
+        assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+        std::thread::sleep(Duration::from_millis(200));
+        t.p.play();
+        assert!(wait_for(&t.p, |s| s.state == PlayerState::Playing
+            && s.position > Duration::from_millis(1500)));
+        t.p.seek(4.0, false);
+        t.ended(Duration::from_secs(15));
+        let p = t.audio().pcm();
+        // the stream's bursts only (the wire is kept by a sink that could keep alive)
+        assert!(
+            !keep
+                || pieces(&p, AC3.0, 3, AC3.1)
+                    .iter()
+                    .all(|x| !matches!(x, Piece::Pause { .. }))
+        );
+        (p.starts, p.resets, p.rewinds, p.idle_written, p.hw_pauses)
+    };
+    let (with, without) = (run(true), run(false));
+    assert_eq!(with, without);
+    assert_eq!((with.2, with.3), (0, 0), "{with:?}");
+    assert_eq!((with.0, with.1), (3, 2), "{with:?}");
+}
+
+#[test]
+fn an_underrun_while_kept_alive_starts_the_idle_fill_again() {
+    let mut t = Test::with_audio(24 * 6, 24, kept_alive);
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(800)));
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    let now = (t.audio().clock)();
+    t.audio().pcm().xrun_at_us = Some(now + 100_000);
+    std::thread::sleep(Duration::from_millis(400));
+    {
+        let p = t.audio().pcm();
+        assert_eq!((p.underruns, p.recovers, p.starts), (1, 1, 2));
+        assert_eq!(p.state, FakePcmState::Running, "fed again");
+    }
+    t.p.play();
+    t.ended(Duration::from_secs(15));
+    assert_eq!(t.p.status().counters.audio_underruns, 1);
+    let p = t.audio().pcm();
+    assert_eq!(p.resets, 0);
+}
+
+#[test]
+fn the_device_lost_while_kept_alive_plays_on_silent() {
+    let mut t = Test::with_audio(24 * 6, 24, kept_alive);
+    t.started("film.mkv");
+    assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(800)));
+    t.p.pause();
+    assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+    let now = (t.audio().clock)();
+    t.audio().pcm().fail_at_us = Some(now + 100_000);
+    std::thread::sleep(Duration::from_millis(300));
+    t.p.play();
+    t.ended(Duration::from_secs(15));
+    let st = t.p.status();
+    assert!(
+        st.audio.as_ref().is_some_and(|a| a.failed.is_some()),
+        "{:?}",
+        st.audio
+    );
+}
+
+/// TrueHD (MAT on HBR) idles on zeros unless the A/B switch asks for pause bursts, one
+/// 8-channel frame each.
+#[test]
+fn truehd_idles_on_zeros_or_on_pause_bursts_when_asked() {
+    for fill in [IdleFill::Zeros, IdleFill::PauseBursts] {
+        let s = Settings {
+            audio_idle_truehd: fill,
+            ..settings()
+        };
+        let mut t = Test::new_with(24 * 4, true, s, |b, c| {
+            b.gop = 24;
+            b.audio = Some(FakeAudio {
+                keep_alive: true,
+                can_pause: false,
+                ..FakeAudio::truehd(c)
+            });
+        });
+        t.started("film.mkv");
+        assert!(wait_for(&t.p, |s| s.position > Duration::from_millis(800)));
+        t.p.pause();
+        assert!(wait_for(&t.p, |s| s.state == PlayerState::Paused));
+        std::thread::sleep(Duration::from_millis(300));
+        {
+            let p = t.audio().pcm();
+            // the fake's TrueHD burst: one 833 µs packet at 192 kHz; IEC 61937 type 22
+            let pieces = pieces(&p, 159, 1, 22);
+            let pauses = pieces
+                .iter()
+                .filter(|x| matches!(x, Piece::Pause { .. }))
+                .count();
+            assert_eq!(
+                pauses > 0,
+                fill == IdleFill::PauseBursts,
+                "{fill:?}: {pauses}"
+            );
+            assert!(p.idle_written > 0);
+        }
+        t.p.play();
+        t.ended(Duration::from_secs(15));
+        assert_eq!(t.audio().pcm().resets, 0);
+    }
 }

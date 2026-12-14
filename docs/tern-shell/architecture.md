@@ -455,7 +455,8 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   one count per minute; 50 lines a minute in all; the counts are flushed when a file
   closes; the caps hold at `warning` and quieter, a more verbose `TERN_FFMPEG_LOG` shows
   every line), `queue`
-  (bounded queue with timeouts), `fake` (a backend without devices: numbered frames, HEVC
+  (bounded queue with timeouts), `outbox` (what an audio sink packed and wrote, as units
+  cut only at a burst's start, for the keep-alive's rewinds), `fake` (a backend without devices: numbered frames, HEVC
   in hardware or any codec in software into a `scanout` pool, a decode cost per frame, the
   catch-up levers, interlaced frames deinterlaced two for one, HEVC the hardware refuses,
   damaged packets on demand, subtitle streams of timed cues (pictures through tern-core's
@@ -981,7 +982,7 @@ display can't take this refresh (a flip still pending, or `EBUSY`) for the next 
 `late`), gives up on an event after a second, and fails the file only after 50 display
 errors in a row or 3 s without any event. The audio is the clock while it plays; when it
 can't be (no packet or no data for 1 s, a gap over 2 s, a resume after a pause that dropped
-the buffer, the sink failing) the video goes on by the system clock from where it is and the
+the buffer (keep-alive off, or past its limit), the sink failing) the video goes on by the system clock from where it is and the
 audio joins it at its next packet with silence before it. Shorter gaps in the audio's
 timestamps (over 100 ms) are filled with silence. After an underrun the PCM is prepared and
 started again only once data is in it. A failed sink turns the audio off for the file (the
@@ -1039,6 +1040,66 @@ due on a vblank stay half a refresh from both thresholds, more than the clock's 
 in tests, ±1.25 ms seen on the Pi): `sync::replay` replays two minutes at every millisecond of
 the refresh at 23.976, 24, 25, 50, 59.94 and 60 Hz with no correction, and the session's
 alternation on the rule before the fix.
+
+### Audio at a pause and a seek: keep-alive
+
+The Pi 5's HDMI audio has no hardware pause, and each prepare of the PCM resets it: the sink
+(receiver, TV) loses the bitstream and has to find it again (TrueHD longest: a MAT frame and
+a major sync), so after a resume the sound came 200 to 280 ms late. With keep-alive
+(`Settings::audio_keep_alive`, `TERN_AUDIO_KEEPALIVE`; default 15 minutes) the PCM runs on
+through a pause and a seek, fed with idle fill in the stream's own format (the sink makes it,
+`AudioSink::idle`):
+- LPCM: zeros;
+- AC3, E-AC3, DTS: IEC 61937 pause bursts (`iec61937::idle_fill`: Pa, Pb, Pc 3, Pd 32 bits,
+  the gap's length, zeros to the end of the repetition period: 3 IEC 60958 frames for AC3 and
+  DTS, 4 for E-AC3; the periods are from IEC 61937-3 through a secondary source, and the gap
+  (each burst gives its own period in IEC 60958 frames; another reading counts the whole
+  gap in encoded-rate samples) is not checked against the standard either), or zeros (`TERN_AUDIO_IDLE=zeros`, to compare on a receiver);
+- TrueHD (MAT on HBR, 192 kHz x 8): zeros, as the reference log recommends first; pause
+  bursts of one 8-channel frame with `TERN_AUDIO_IDLE_TRUEHD=pause`, for an A/B test of which
+  the receiver locks onto faster.
+The idle fill goes through the `hdmi:` device like the stream (the iec958 plugin keeps the
+channel status); the kernel's own silence fill (`silence_size`) is never relied on: it writes
+subframes without channel status.
+
+The sink keeps what it packed and wrote as units that each start on a boundary the stream
+may be cut at (a burst; any LPCM frame; an idle period: `tern-media/src/outbox.rs`), and
+takes written frames back with `snd_pcm_rewind` (never `snd_pcm_forward`: on the iec958
+plugin it rewinds), short of a margin the hardware may already hold (4 ms, or a period when
+alsa reports a batch device whose position moves in periods; the "audio sink:" line says
+which), to a boundary. A unit is never torn: when the PCM takes back less than asked, the
+cut unit stays first, partly written, and goes out whole before any idle fill:
+- a pause: the stream's audio still in the PCM goes back into the sink, to play at the
+  resume; what can't come back (the margin and the rest of a burst begun, at most 4 ms + 32 ms
+  for AC3, 20 ms for TrueHD) plays out, and the clock stands where it ends, so the picture and
+  the sound stop together (the audio thread sees the pause within its wait for the PCM, up to
+  a period: 40 ms). Idle fill follows, about two periods queued (80 ms), topped up each
+  20 ms.
+- a resume: the idle the PCM may give back goes; a little idle is added so that the first
+  real frame plays when the clock puts the frames on vblanks, with at least 10 ms queued
+  (whole refreshes are added below that), the stream's audio is written behind it at once,
+  and the clock is published from what the PCM then holds: the idle ahead plays before the
+  first real frame, so idle fill is never media time and the sound is in step from its first
+  frame (the error is the PCM's delay report, as in any playback). From the play key to the
+  stream's sound at the output: the thread's look (up to 20 ms) and the idle ahead (10 ms to
+  10 ms + a refresh), so 10 to 72 ms at 23.976, about 41 ms on average (it was 195 to 280 ms
+  with the PCM dropped). The position reported steps back by the idle ahead for that time.
+- a seek (playing or paused): the old position's audio goes (taken back and dropped), the
+  packer starts afresh (TrueHD: a new MAT frame), idle fill runs while the seek primes and the
+  new position's audio gathers (a buffer's worth), then it goes on as at a resume.
+The keep-alive ends, the PCM dropped and prepared as a pause without it (so a receiver may
+sleep): at the limit while paused, at `Player::release_audio` (the host calls it on the TV's
+standby; being wired in tern-host), when the stream ends, and when the audio gives way to the system clock. Stop,
+the file's end and the session's end close the PCM as before. An underrun while kept alive
+is counted and the idle fill starts again (one prepare); a lost device turns the audio off as
+any sink failure. An audio track switch still reopens the sink. Off (`TERN_AUDIO_KEEPALIVE=off`)
+a pause and a seek go exactly as before: `TERN_AUDIO_PAUSE`, the PCM dropped, the audio
+joining the clock at the resume. The journal says when it starts and ends and why
+("keep-alive starts: paused; ...", "keep-alive ends: resumed; the stream's audio follows
+N ms of idle fill", "keep-alive stops: paused for 15 min, the limit; the PCM is dropped"),
+no line per period. While paused the audio thread wakes every 20 ms as before, now to write
+40 ms of idle: 0.4 MB/s for AC3, 3 MB/s for TrueHD's HBR into the iec958 plugin, about 1 to
+3 % of one core (estimated; the box's idle figure without a file is unchanged).
 
 ## Settings
 
