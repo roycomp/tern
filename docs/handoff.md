@@ -58,16 +58,17 @@ plain play. What their TV sends is in the saved journal of that test
 
 ## Next, in order
 
-1. The spike image (`TERN_UI=spike make image`, once `media-dev`'s fix for the seek
-   underruns is in), `image-inspector`, the update on the Pi when it is idle, then the
-   `gpu-spike:` lines read from its journal (`docs/logs/2026-12-14-gpu-spike-phase1.md`,
-   "Pi checklist"). A spike image boots up to 105 s slower: after the reading, a text
-   image goes back on.
+1. The spike image (`TERN_UI=spike make image`; it also carries the seek fixes and the new
+   idle signals: noise for PCM, empty TrueHD frames), `image-inspector`, the update on the
+   Pi when it is idle, then the `gpu-spike:` lines read from its journal
+   (`docs/logs/2026-12-14-gpu-spike-phase1.md`, "Pi checklist"). A spike image boots up to
+   105 s slower: after the reading, a text image goes back on.
 2. The numbers into ADR-0012 (the tap's default step, how many glass panels a screen can
    carry), then phase 2 of the spike, which needs the API's first GPU pieces: lent
    buffers with fences, flip times, the video tap.
-   Still to try by the user: the TV's standby and a change of input with a file playing;
-   one resume in an E-AC-3 file.
+   Still to try by the user: a TrueHD resume with each idle signal (it applies from the
+   next file); the TV's standby and a change of input with a file playing; one resume
+   in an E-AC-3 file.
 3. Beside it (no GPU needed, all in the core): the library: scanning the shares
    read-only, a database on the box, names matched to metadata (the keys in the private
    build options), artwork cached on the box, resume points and watched marks, search; and

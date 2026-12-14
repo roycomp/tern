@@ -1742,3 +1742,63 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   `docs/logs/2026-12-14-review-gpu-spike.md`, the test's journal
   `docs/logs/2026-12-14-pi-d4e9a57-test-journal.log`.
 
+## 2026-12-14 — Seeks that ran the idle fill dry; noise for PCM and empty MAT frames for TrueHD
+
+- **From the journal of the second test:** the idle fill ran dry six times within about
+  40 ms of a seek, and three frames were dropped after each of those failed hand-overs
+  (single frames after other seeks).
+  - **Cause:** at the hand-over the player kept 10 ms of idle fill and then wrote the
+    whole lead-in, about 150 ms, in one write; alsa-lib's IEC 958 plugin converts a whole
+    write before any of it counts (about 6 ms on the Pi), so the device ran dry. The
+    frames were the same fault seen from the clock: a write that landed after the PCM
+    had run dry skipped the clock about 150 ms on.
+  - **Fix:** a seek keeps 40 ms ahead, writes are capped at 10 ms, the clock is
+    published before the fill, and the presenter realigns if a clock is taken back.
+- **The user, remembering:** the sound was still late after a TrueHD resume, with pause
+  bursts (the journal: pause bursts through the pause, the first frame on the wire 59 ms
+  after the key). They asked for low-volume noise as a keep-alive option, as they had it
+  before.
+- **What a long-used player sends through a paused TrueHD passthrough**
+  (reference-reader): plain zeros, never bursts; its low-volume noise applies to PCM
+  output only (Gaussian, about −100 dBFS, never mixed under real audio); at a pause it
+  lets the queued audio play out and never rewinds. So its wire explains no faster
+  lock; a prompt restart there was most likely with PCM output.
+- **Added:**
+  - **Low-volume noise for PCM** (`audio.idle_pcm`, the default; "Silence" the other
+    choice): noise at −100 dBFS wherever the PCM sink makes up silence, never added to
+    real audio, never on a compressed wire.
+  - **Empty TrueHD frames** as a third idle signal for TrueHD, and the default now
+    (zeros and pause bursts were both heard late): whole MAT frames with no access
+    units, so the link stays in TrueHD. Whether a sound system accepts them is unknown.
+- **The review** (nothing blocking; fixed before the commits): a 10 ms write cap split
+  each MAT burst in two, so an underrun could send half a burst without its preamble:
+  a write on an IEC 61937 wire is whole bursts now; the noise's sample width was a
+  literal, not the opened format's: it is written as S16 or S32 as opened, zeros for
+  anything else, with a peak test per format; the seek tests run under pause bursts and
+  under empty MAT frames.
+- **Checked:** 794 tests. The timing tests looped 100 times under twelve busy loops
+  failed 5 times, all an underrun at a 10 ms margin under that load (four at a resume,
+  whose rewind keeps 10 ms; considerations.md).
+- **Commits:** `604cfe3` (seeks keep 40 ms; short writes), `64ddb01` (the clock before
+  the fill), `17de6b0` (the two idle fills), `6e82c06` (the rows and defaults).
+- **If nothing holds the lock:** decoding TrueHD on the box (prompt, no Atmos), or a
+  lead-in at resume (the picture held while the sound system locks, so both start
+  together and nothing is lost). Open with the user (considerations.md).
+- **Logs:** `docs/logs/2026-12-14-seek-underruns-and-drops.md`,
+  `docs/logs/2026-12-14-kodi-truehd-pause-reference.md`,
+  `docs/logs/2026-12-14-idle-setting-and-restart.md`.
+
+## 2026-12-14 — Where a round's time goes
+
+- **The user:** iterations take far too long; is it the builds or the test suite?
+- **Measured:** the test suite 95 s, the lints 4 s, an image build 55 s. Neither.
+- **Where it went:** the playback round took about five hours of agent time. The briefs
+  asked for the timing tests looped 100 times under artificial load, for each staged
+  patch to be built and tested as a tree of its own, and put several pieces of work
+  into one agent; then a review, a round of fixes and the loops again.
+- **From now on:** no looped runs under load unless a timing fault is being chased (a
+  changed timing test: 10 plain runs); one commit per round unless the pieces are
+  independent; one fix per agent, in parallel where files don't overlap; one review pass
+  per round, its fixes checked in the main session; small fixes and docs done in the
+  main session; the box checked after an update with one command.
+

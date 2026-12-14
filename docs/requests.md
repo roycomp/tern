@@ -209,3 +209,15 @@ only) and reported:
   (its numbers shape the design), started now; the library beside it.
 - The user, after a brief test of image `d4e9a57` (2026-12-14): "i had no issues in the
   brief testing that i did just now".
+
+## 2026-12-14 — The sound still late after a TrueHD resume: low-volume noise for the keep-alive
+
+- From the test of `d4e9a57`, remembered afterwards: "the audio still being slow to
+  restart on truehd". Wanted: "sending super low volume noise as an option for the
+  keepalive setting. this is what i used on kodi and it seemed to work well."
+
+## 2026-12-14 — Iterations take too long
+
+- "iteration times are taking far too long i think. what is taking so long, is it the
+  build times or the test suite? we need to cut down on how long it takes between
+  prompts."

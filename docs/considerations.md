@@ -170,6 +170,23 @@ test" became milestone 0.
   - **The settle time of 3 s** before an input change stops a film (a film switched away
     from plays on unseen that long): right, or shorter?
   - **Not detectable:** a TV that changes input without any CEC message.
+- **A resume keeps 10 ms of idle fill (2026-12-14):** under twelve busy loops on the
+  build machine, 4 of 100 runs ran dry there (`REWIND_KEEP_US`). The Pi's journal shows
+  no underrun at a resume. Keeping more would add that much to every resume; raise it
+  only if the Pi's journal ever shows one.
+- **TrueHD's late sound after a resume (2026-12-14), open with the user:**
+  - Zeros and pause bursts were both heard late on their sound system; empty TrueHD
+    frames are untried. The box is on time each time (40 to 70 ms to the wire).
+  - Asked of the user: with the player they used before, did the sound system show
+    TrueHD or Atmos, or multichannel PCM? Its noise option only works with PCM.
+  - If no idle signal holds the lock: **decode TrueHD on the box** (prompt, loses
+    Atmos; the per-format passthrough rows do it today) or **a lead-in at resume** (on
+    play, the sound starts a set time early and the picture holds that long, so both
+    start together and no dialogue is lost; resume feels that much slower). The lead-in
+    would be a setting, off by default.
+  - Real TrueHD frames of silence would hold a decoder for certain, but FFmpeg's
+    encoder is experimental, 5.1 at most and without Atmos, and LibreELEC doesn't build
+    it: the stream's layout would change at every pause. Not pursued.
 - **After the first test of `fc63503` (2026-12-14):**
   - **Pause bursts for TrueHD** are the default idle signal, timed as long practice has
     them (the standard's text was not to hand); whether a sound system holds its lock
