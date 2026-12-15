@@ -15,8 +15,10 @@
 //! [`C_WORDS`], and in `use` lines a glob of `fs` or `libc`, an alias of `fs`, `File` or
 //! `OpenOptions`, a `libc` or `fs` writer imported by name, and `process::Command`.
 //! `avformat_open_input` counts too: FFmpeg gets a descriptor or memory, never a path, and
-//! its two calls are in csrc/ffshim.c. `every_kind_of_write_is_caught` runs the scanner over
-//! a sample of each.
+//! its two calls are in csrc/ffshim.c. So do SQLite's openers (`sqlite3_open*`), the flags
+//! that open a database read-write or create it, and tern-library's safe opener
+//! (`Connection::open_writable`): the library's database is the program's one SQLite file.
+//! `every_kind_of_write_is_caught` runs the scanner over a sample of each.
 //!
 //! What it doesn't see: a write mode passed as a variable to an allowed `OpenOptions` site
 //! (tern-input's private `open_device(path, write)`); an alias made outside a `use` line
@@ -89,6 +91,37 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         "fs::rename",
         1,
         "store::save: the temporary file over the store (atomic)",
+    ),
+    // the library's database (ADR-0013): a SQLite file on the box's own card, opened by
+    // tern-library's binding (its prototype, its stand-in without SQLite, its one call, and the
+    // two flags that make it read-write and created), and asked for in one place, the store's
+    // Library::open, which refuses a relative path and anything under /storage/network by the
+    // path's text and by its folder's real path, and a database that is a symbolic link
+    // (SQLITE_OPEN_NOFOLLOW): store.rs's top comment
+    (
+        "core/tern-library/src/sqlite.rs",
+        "sqlite3_open_v2",
+        3,
+        "the binding: the C prototype, the stand-in for a build without SQLite, the call in \
+         Connection::open_writable",
+    ),
+    (
+        "core/tern-library/src/sqlite.rs",
+        "SQLITE_OPEN_READWRITE",
+        2,
+        "the binding: the flag's definition and Connection::open_writable",
+    ),
+    (
+        "core/tern-library/src/sqlite.rs",
+        "SQLITE_OPEN_CREATE",
+        2,
+        "the binding: the flag's definition and Connection::open_writable",
+    ),
+    (
+        "core/tern-library/src/store.rs",
+        "Connection::open_writable",
+        1,
+        "Library::open: the library's database, after refusing the shares (check_path)",
     ),
     (
         "core/tern-display/src/drm.rs",
@@ -202,6 +235,12 @@ const RUST_WORDS: &[&str] = &[
     "O_TRUNC",
     "O_APPEND",
     "O_TMPFILE",
+    // SQLite's openers and the flags that make a database writable (tern-library's binding)
+    "sqlite3_open",
+    "sqlite3_open_v2",
+    "sqlite3_open16",
+    "SQLITE_OPEN_READWRITE",
+    "SQLITE_OPEN_CREATE",
 ];
 
 /// Paths that write (whitespace ignored); also the same names imported from `fs` in a `use`.
@@ -213,6 +252,8 @@ const RUST_PATHS: &[&str] = &[
     "File::create_new",
     "File::options",
     "process::Command",
+    // tern-library's safe opener of a SQLite database, read-write
+    "Connection::open_writable",
 ];
 
 /// OpenOptions modes that write (whitespace ignored).
@@ -295,6 +336,11 @@ const C_WORDS: &[&str] = &[
     "avformat_alloc_output_context2",
     "AVIO_FLAG_WRITE",
     "AVIO_FLAG_READ_WRITE",
+    "sqlite3_open",
+    "sqlite3_open_v2",
+    "sqlite3_open16",
+    "SQLITE_OPEN_READWRITE",
+    "SQLITE_OPEN_CREATE",
     "O_WRONLY",
     "O_RDWR",
     "O_CREAT",
@@ -851,6 +897,17 @@ fn every_kind_of_write_is_caught() {
             "avformat_open_input",
         ),
         ("avio_open2(&mut pb, u, 2, i, o);", "avio_open2"),
+        (
+            "unsafe { ffi::sqlite3_open_v2(n, &mut db, f, v) };",
+            "sqlite3_open_v2",
+        ),
+        ("unsafe { sqlite3_open(n, &mut db) };", "sqlite3_open"),
+        ("let f = SQLITE_OPEN_READWRITE;", "SQLITE_OPEN_READWRITE"),
+        ("let f = SQLITE_OPEN_CREATE;", "SQLITE_OPEN_CREATE"),
+        (
+            "let c = sqlite::Connection::open_writable(p)?;",
+            "Connection::open_writable",
+        ),
     ];
     let libc_calls: Vec<(String, String)> = LIBC
         .iter()

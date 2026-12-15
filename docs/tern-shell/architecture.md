@@ -26,6 +26,7 @@ step 10, and a line added to its empty list fails by itself. Crates, with their 
 | `tern-input` | `shell-dev` | USB keyboards (evdev) and the TV remote (kernel CEC on HDMI0) | none (ioctls) |
 | `tern-api` | `shell-dev` keeps it; its playback, track, display and plane parts are `media-dev`'s contract with every UI | the boundary between the core and its UIs: requests, events, their data ("The API" below) | none |
 | `tern-text-ui` | `shell-dev` | the text UI: screens, focus, drawing into a pixel buffer | none |
+| `tern-library` | `shell-dev` | the library ([ADR-0013](../decisions/0013-the-library.md); "The library" below): recognising files from their paths, the box's database of places, files and the user's state, the scanner | SQLite |
 | `tern-host` | `shell-dev`, but `play.rs` (`media-dev`'s) | the core's runtime: start-up, wiring, the main loop, the screen thread, the front end's thread and its plane, the lister threads, `--play` and `--probe` | |
 | `tern-shell` | binary; see below | its arguments, the front end it names (a Cargo feature each, `text` by default), and the call into `tern-host` | |
 
@@ -1609,11 +1610,44 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
 - The guard: `core/tern-core/tests/no_writes.rs` scans the program's sources (comments,
   strings and test code left out) for file-system writes and fails `cargo test` on any not on
   its allow-list, exactly: the DRM, evdev and CEC device nodes (read-write by necessity), the
-  read-only opener, the examples' PNG writer (`tern-text-ui` `snapshot::write_png`), the shim's two
+  read-only opener, the library's SQLite database (`tern-library`: the binding's opener and
+  its read-write and create flags, and the store's one call, which refuses `/storage/network`
+  by the path's text and its folder's real path and a database that is a link), the
+  examples' PNG writer (`tern-text-ui` `snapshot::write_png`), the shim's two
   FFmpeg I/O contexts, and the settings store (`tern-core` `store.rs`, one entry per call: its
   directory, its temporary file, the rename; a fixed path on the box's card that refuses
   `/storage/network` and follows no symbolic link). A new writer that can't reach a share goes
   on the list with its reason; its limits are in the file's top comment.
+
+## The library
+
+`core/tern-library` ([ADR-0013](../decisions/0013-the-library.md), step 1: the library from
+names alone; not yet used by the host or reachable through `tern-api`). Its top comments hold
+the details.
+
+- `recognise`: pure rules from a path relative to its place to `Film { title, year, edition,
+  part, ids }`, `Episode { show, year, season, episodes, title_hint, date, ids }` or `Unknown
+  { name }`; the folder layout first (season folders, a film's own folder, part folders),
+  then the name; ids in names (`[tmdbid-680]`, `{tmdb-680}`, `(tmdb-680)`, `[tmdb=680]`, imdb
+  and tvdb alike); extras, samples, disc structures and NAS housekeeping kept out. No
+  three-digit or absolute numbering is guessed. A place's kind (`Auto`, `Films`, `Shows`) is
+  the per-place setting. `RULES` versions the rules: files recognised by older ones are
+  recognised again at the next scan.
+- `store`: one SQLite file on the box, `/storage/.config/tern-shell/library.sqlite` (the
+  host's to pass; beside the settings store), WAL, versioned schema with migrations
+  (`places`, `files`, `recognised`, `user_state`), Tern's `application_id`, every statement
+  prepared once. The user's state hangs on a file's row, which the scanner keeps through a
+  rescan, a change of size or time, a move or rename within the place (matched by size and
+  modified time), and a time missing; rows go only through `drop_missing`. Queries: in
+  progress, recently added, films by title, shows with their episodes, the unrecognised.
+- `scan`: walks a place through `tern_core::browse::list_in` and `readonly::metadata` (a
+  `Source` trait; tests use a fake), compares with the store (unchanged files cost no write),
+  writes in batches of 500 per transaction, cancellable; a place whose folder can't be
+  listed changes nothing, and nothing below a folder that couldn't be listed is marked
+  missing.
+- `sqlite`: the binding module (the crate's only `unsafe`), the system's `libsqlite3` (the
+  image's 3.54; the build script links it, and on a build machine without it the binding's
+  stand-ins refuse to open and the tests that need a database skip).
 
 ## Rules
 

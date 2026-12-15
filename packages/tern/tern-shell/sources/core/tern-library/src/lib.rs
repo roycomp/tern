@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! Tern's library (docs/decisions/0013-the-library.md), step 1: the library from names alone.
+//!
+//! - [`recognise`]: what a file is from its path in a place (a film, an episode, or unknown),
+//!   by rules, pure functions;
+//! - [`store`]: the box's SQLite database of places, files, what each was recognised as, and
+//!   the user's state per file (resume point, watched, last played, play count), with the
+//!   queries the UI's rows need;
+//! - [`scan`]: a place walked through the core's read-only listing, compared with the store,
+//!   and the differences written in batches;
+//! - `sqlite`: the binding to the system's SQLite, the crate's only `unsafe` (its binding
+//!   module).
+//!
+//! Nothing here writes to a share: media folders are only listed and `stat`ed through
+//! `tern_core::readonly`, and the database's path is refused under the shares
+//! (docs/tern-shell/architecture.md, "Read-only media" and "The library").
+
+pub mod recognise;
+pub mod scan;
+pub mod sqlite;
+pub mod store;
+
+#[cfg(test)]
+pub(crate) mod testutil {
+    use std::path::PathBuf;
+
+    /// A scratch database file under the system's temp folder, removed (with its WAL and
+    /// shared-memory files) on drop.
+    pub struct Scratch(pub PathBuf);
+
+    impl Scratch {
+        pub fn new(tag: &str) -> Scratch {
+            let p = std::env::temp_dir()
+                .join(format!("tern-library-{tag}-{}.sqlite", std::process::id()));
+            let s = Scratch(p);
+            s.remove();
+            s
+        }
+
+        fn remove(&self) {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let mut p = self.0.clone().into_os_string();
+                p.push(suffix);
+                let _ = std::fs::remove_file(PathBuf::from(p));
+            }
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            self.remove();
+        }
+    }
+
+    /// Whether SQLite is missing here, said once per test that needs it.
+    pub fn no_sqlite() -> bool {
+        if !crate::sqlite::available() {
+            eprintln!("SQLite isn't linked on this machine: test skipped");
+            return true;
+        }
+        false
+    }
+}

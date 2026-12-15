@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The store on scratch files under the system's temp folder: its schema, its refusals,
+//! the user's state and the rows' queries.
+
+use super::*;
+use crate::recognise::recognise;
+use crate::sqlite::Connection;
+use crate::testutil::{Scratch, no_sqlite};
+
+fn open(s: &Scratch) -> Library {
+    Library::open(&s.0).expect("open")
+}
+
+/// A file added and recognised as its path says, first seen at `seen`.
+fn add(lib: &mut Library, place: PlaceId, rel: &str, mtime_s: i64, seen: i64) -> FileId {
+    let id = lib
+        .add_file(place, rel.as_bytes(), 1000, mtime_s * 1_000_000_000, seen)
+        .expect("add");
+    lib.put_recognised(id, &recognise(rel, PlaceKind::Auto))
+        .expect("recognised");
+    id
+}
+
+#[test]
+fn a_new_library_has_the_schema_wal_and_tern_s_id() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("store-new");
+    let mut lib = open(&s);
+    assert_eq!(lib.schema_version(), Ok(MIGRATIONS.len() as i64));
+    assert_eq!(lib.journal_mode().as_deref(), Ok("wal"));
+    assert_eq!(lib.pragma_int("PRAGMA application_id"), Ok(APPLICATION_ID));
+    assert_eq!(lib.pragma_int("PRAGMA foreign_keys"), Ok(1));
+    drop(lib);
+    // opened again: nothing to migrate, nothing written
+    let mut lib = open(&s);
+    assert_eq!(lib.total_changes(), 0);
+    assert_eq!(lib.schema_version(), Ok(MIGRATIONS.len() as i64));
+}
+
+#[test]
+fn refuses_shares_relative_paths_links_and_strangers() {
+    if no_sqlite() {
+        return;
+    }
+    for p in [
+        "library.sqlite",
+        "/storage/network/films/library.sqlite",
+        "/storage/network/library.sqlite",
+        "/tmp/../tmp/library.sqlite",
+    ] {
+        match Library::open(Path::new(p)) {
+            Err(Error::Refused { .. }) => {}
+            other => panic!("{p}: {:?}", other.err()),
+        }
+    }
+    let missing = std::env::temp_dir().join("tern-library-no-such-folder/library.sqlite");
+    assert!(matches!(
+        Library::open(&missing),
+        Err(Error::Refused { .. })
+    ));
+    // the database file a symbolic link: not followed
+    let target = Scratch::new("store-link-target");
+    let link = Scratch::new("store-link");
+    std::os::unix::fs::symlink(&target.0, &link.0).expect("link");
+    assert!(matches!(Library::open(&link.0), Err(Error::Sqlite(_))));
+    assert!(!target.0.exists(), "nothing made through the link");
+    // another program's database
+    let other = Scratch::new("store-other");
+    Connection::open_writable(&other.0)
+        .expect("open")
+        .execute_batch("CREATE TABLE notes (t TEXT);")
+        .expect("table");
+    assert_eq!(
+        Library::open(&other.0).err(),
+        Some(Error::NotOurs { application_id: 0 })
+    );
+    // a newer program's library is left alone
+    let newer = Scratch::new("store-newer");
+    drop(open(&newer));
+    Connection::open_writable(&newer.0)
+        .expect("open")
+        .execute_batch("PRAGMA user_version = 99;")
+        .expect("version");
+    assert_eq!(
+        Library::open(&newer.0).err(),
+        Some(Error::TooNew {
+            found: 99,
+            known: MIGRATIONS.len() as i64
+        })
+    );
+}
+
+#[test]
+fn places_are_kept_once_with_their_kind() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("store-places");
+    let mut lib = open(&s);
+    let a = lib.place(Path::new("/storage/videos")).expect("place");
+    let before = lib.total_changes();
+    assert_eq!(lib.place(Path::new("/storage/videos")), Ok(a));
+    assert_eq!(
+        lib.total_changes(),
+        before,
+        "an existing place costs no write"
+    );
+    let b = lib.place(Path::new("/var/media/drive")).expect("place");
+    assert_ne!(a, b);
+    let f = add(&mut lib, b, "Harbour Lights S01E01.mkv", 10, 10);
+    assert_eq!(lib.place_kind(b), Ok(PlaceKind::Auto));
+    lib.set_place_kind(b, PlaceKind::Shows).expect("kind");
+    assert_eq!(lib.place_kind(b), Ok(PlaceKind::Shows));
+    // its files are recognised again at the next scan
+    let known = lib.known_files(b).expect("known");
+    assert_eq!(known.len(), 1);
+    assert_eq!((known[0].id, known[0].rules), (f, Some(0)));
+    let places = lib.places().expect("places");
+    assert_eq!(
+        places.iter().map(|p| p.root.clone()).collect::<Vec<_>>(),
+        [
+            PathBuf::from("/storage/videos"),
+            PathBuf::from("/var/media/drive")
+        ]
+    );
+}
+
+#[test]
+fn resume_points_and_watched_marks() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("store-state");
+    let mut lib = open(&s);
+    let p = lib.place(Path::new("/storage/videos")).expect("place");
+    let a = add(&mut lib, p, "Ten Lanterns (1999).mkv", 100, 100);
+    let b = add(&mut lib, p, "Quiet Meadow (2004).mkv", 100, 100);
+    assert_eq!(lib.state(a), Ok(State::default()));
+    lib.save_progress(a, 61_000, Some(5_400_000), 1000)
+        .expect("save");
+    lib.save_progress(b, 5_000, None, 2000).expect("save");
+    let rows = lib.in_progress(10).expect("rows");
+    assert_eq!(rows.iter().map(|i| i.file).collect::<Vec<_>>(), [b, a]);
+    assert_eq!(rows[1].state.position_ms, 61_000);
+    assert_eq!(
+        rows[1].path,
+        PathBuf::from("/storage/videos/Ten Lanterns (1999).mkv")
+    );
+    // a later save keeps the duration it doesn't know
+    lib.save_progress(a, 62_000, None, 3000).expect("save");
+    assert_eq!(
+        lib.state(a),
+        Ok(State {
+            position_ms: 62_000,
+            duration_ms: Some(5_400_000),
+            watched: false,
+            last_played: Some(3000),
+            play_count: 0
+        })
+    );
+    // finished: back to the start, watched, counted; out of the resume row
+    lib.set_watched(a, true, 4000).expect("watched");
+    let st = lib.state(a).expect("state");
+    assert_eq!((st.position_ms, st.watched, st.play_count), (0, true, 1));
+    assert_eq!(
+        lib.in_progress(10)
+            .expect("rows")
+            .iter()
+            .map(|i| i.file)
+            .collect::<Vec<_>>(),
+        [b]
+    );
+    lib.set_watched(a, true, 5000).expect("again");
+    assert_eq!(lib.state(a).expect("state").play_count, 2);
+    lib.set_watched(a, false, 6000).expect("unwatched");
+    let st = lib.state(a).expect("state");
+    assert_eq!((st.watched, st.play_count), (false, 2));
+    assert_eq!(lib.in_progress(1).expect("rows").len(), 1, "the limit");
+    // found by its full path
+    assert_eq!(
+        lib.file_at(Path::new("/storage/videos/Quiet Meadow (2004).mkv")),
+        Ok(Some(b))
+    );
+    assert_eq!(lib.file_at(Path::new("/storage/videos/none.mkv")), Ok(None));
+    assert_eq!(lib.file_at(Path::new("/elsewhere/x.mkv")), Ok(None));
+}
+
+#[test]
+fn rows_films_shows_and_the_unrecognised() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("store-rows");
+    let mut lib = open(&s);
+    let p = lib.place(Path::new("/storage/videos")).expect("place");
+    let q = lib.place(Path::new("/var/media/drive")).expect("place");
+    // a first scan dates by modified time; a later file by the scan's time
+    let old = add(&mut lib, p, "Ten Lanterns (1999) - cd1.avi", 300, 300);
+    let old2 = add(&mut lib, p, "Ten Lanterns (1999) - cd2.avi", 300, 300);
+    let mid = add(&mut lib, p, "Quiet Meadow (2004).mkv", 500, 500);
+    let ed = add(
+        &mut lib,
+        q,
+        "quiet meadow (2004) - Director's Cut.mkv",
+        50,
+        50,
+    );
+    let e2 = add(
+        &mut lib,
+        p,
+        "Harbour Lights/Season 1/Harbour Lights S01E02.mkv",
+        400,
+        400,
+    );
+    let e1 = add(
+        &mut lib,
+        q,
+        "Harbour Lights/Season 1/Harbour Lights S01E01.mkv",
+        100,
+        9000,
+    );
+    let s0 = add(
+        &mut lib,
+        p,
+        "Harbour Lights/Specials/Harbour Lights S00E01.mkv",
+        10,
+        10,
+    );
+    let x = add(&mut lib, p, "[Grp] [1080p].mkv", 20, 20);
+    let gone = add(&mut lib, p, "Paper Comets (1999).mkv", 600, 600);
+    lib.set_missing(gone, 700).expect("missing");
+
+    let recent: Vec<FileId> = lib
+        .recently_added(4)
+        .expect("rows")
+        .iter()
+        .map(|i| i.file)
+        .collect();
+    assert_eq!(recent, [e1, mid, e2, old2]);
+
+    let films = lib.films().expect("films");
+    let titles: Vec<(String, Option<u16>, Vec<FileId>)> = films
+        .iter()
+        .map(|f| {
+            (
+                f.title.clone(),
+                f.year,
+                f.files.iter().map(|i| i.file).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            ("Quiet Meadow".to_string(), Some(2004), vec![mid, ed]),
+            ("Ten Lanterns".to_string(), Some(1999), vec![old, old2]),
+        ]
+    );
+    let Recognised::Film(f) = &films[1].files[1].what else {
+        panic!("a film");
+    };
+    assert_eq!(f.part, Some(2));
+
+    let shows = lib.shows().expect("shows");
+    assert_eq!(shows.len(), 1);
+    assert_eq!(shows[0].name, "Harbour Lights");
+    assert_eq!(
+        shows[0].episodes.iter().map(|i| i.file).collect::<Vec<_>>(),
+        [s0, e1, e2]
+    );
+    assert_eq!(
+        shows[0].episodes[1].path,
+        PathBuf::from("/var/media/drive/Harbour Lights/Season 1/Harbour Lights S01E01.mkv")
+    );
+
+    let others = lib.unrecognised().expect("others");
+    assert_eq!(others.iter().map(|i| i.file).collect::<Vec<_>>(), [x]);
+
+    // dropped after staying gone: the file and its state
+    lib.save_progress(gone, 1000, None, 650).expect("save");
+    assert_eq!(lib.drop_missing(700), Ok(0), "not before its time");
+    assert_eq!(lib.drop_missing(701), Ok(1));
+    assert_eq!(lib.state(gone), Ok(State::default()));
+    assert_eq!(lib.known_files(p).expect("known").len(), 6);
+}
+
+#[test]
+fn what_is_kept_reads_back_the_same() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("store-roundtrip");
+    let mut lib = open(&s);
+    let p = lib.place(Path::new("/storage/videos")).expect("place");
+    for rel in [
+        "Silver Thread (2015) [imdbid-tt0000680] {tmdb-680} - Final Cut.mkv",
+        "Harbour Lights (2005) [tvdbid-79001]/Season 1/Harbour Lights S01E01-E03 Pilot.mkv",
+        "Evening Bulletin/Evening Bulletin 2021-03-15 Guests.mkv",
+        "[Grp] [1080p].mkv",
+    ] {
+        let id = add(&mut lib, p, rel, 1, 1);
+        let item = lib
+            .recently_added(100)
+            .expect("rows")
+            .into_iter()
+            .find(|i| i.file == id)
+            .expect("the file");
+        assert_eq!(item.what, recognise(rel, PlaceKind::Auto), "{rel}");
+    }
+}
+
+#[test]
+fn a_failed_transaction_leaves_nothing() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("store-rollback");
+    let mut lib = open(&s);
+    let p = lib.place(Path::new("/storage/videos")).expect("place");
+    let r = lib.transaction(|lib| {
+        lib.add_file(p, b"a.mkv", 1, 1, 1)?;
+        // the same path again: refused, so the whole transaction goes
+        lib.add_file(p, b"a.mkv", 1, 1, 1)?;
+        Ok(())
+    });
+    assert!(matches!(r, Err(Error::Sqlite(_))), "{r:?}");
+    assert!(lib.known_files(p).expect("known").is_empty());
+    assert!(!lib.conn.in_transaction());
+}
+
+#[test]
+fn the_library_can_move_to_the_scanner_s_thread() {
+    fn send<T: Send>() {}
+    send::<Library>();
+    send::<crate::sqlite::Statement>();
+}

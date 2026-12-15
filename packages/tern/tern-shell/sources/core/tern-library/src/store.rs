@@ -1,0 +1,872 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The library's store: one SQLite database on the box's own storage ([`DEFAULT_PATH`], beside
+//! the settings store), never on a share.
+//!
+//! Tables (schema version 1, [`MIGRATIONS`]):
+//! - `places`: a place's root folder on the box (bytes, as the file system has it) and what
+//!   it holds ([`PlaceKind`]: from its content, or said by the user);
+//! - `files`: a video file in a place: its path relative to the root (bytes), size, modified
+//!   time (ns), when a scan first saw it (`first_seen`, s) and since when it is missing
+//!   (`missing_since`, s; NULL while there);
+//! - `recognised`: what a file was recognised as ([`Recognised`]), with the rules' version;
+//! - `user_state`: the user's state per file: resume position, duration, watched, last
+//!   played, play count.
+//!
+//! **The user's state survives** because it hangs on the file's row (`files.id`), and the
+//! scanner keeps that row: a rescan finds the same place and path (a changed size or time
+//! updates the row, it doesn't replace it); a file moved or renamed within its place is the
+//! row of a path that went away with the same size and modified time (a rename keeps the
+//! time), given the new path (`scan`); a file gone is only marked missing, and comes back
+//! to its row when it reappears, at its old path or another; only [`Library::drop_missing`]
+//! deletes, after a time the caller chooses. A file moved to another place is a new file.
+//!
+//! The database: WAL (readers don't wait for the scanner's writes), `synchronous = NORMAL`
+//! (with WAL a power cut loses at most the last commits, never the file), foreign keys on,
+//! `trusted_schema` off, temp tables in memory, the WAL trimmed to 4 MiB after checkpoints;
+//! its `application_id` is Tern's, and a file with another is refused; a schema newer than
+//! this program's is refused, not touched. Every statement is prepared once and kept.
+//!
+//! [`Library::open`] refuses a relative path, one under the shares (`/storage/network`) by
+//! its text or by its folder's real path, and a database file that is a symbolic link
+//! (`SQLITE_OPEN_NOFOLLOW`); the folder must exist (the settings store makes
+//! `/storage/.config/tern-shell`). SQLite itself makes the database's `-wal` and `-shm` files
+//! beside it.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fmt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+
+use crate::recognise::{Date, Episode, Film, Ids, PlaceKind, RULES, Recognised};
+use crate::sqlite::{self, Connection, Statement, Value};
+
+/// Where the program keeps the library: beside the settings store
+/// (`tern_core::store::STORE_PATH`), on the box's own card. A parameter of [`Library::open`];
+/// the host passes this one.
+pub const DEFAULT_PATH: &str = "/storage/.config/tern-shell/library.sqlite";
+
+/// `PRAGMA application_id`: "Tern" in ASCII.
+pub const APPLICATION_ID: i64 = 0x5465_726E;
+
+/// The schema, one step per version: version `n` is the first `n` steps.
+pub const MIGRATIONS: &[&str] = &[
+    // 1: places, files, recognised, user_state
+    "CREATE TABLE places (
+        id INTEGER PRIMARY KEY,
+        root BLOB NOT NULL UNIQUE,
+        kind INTEGER NOT NULL DEFAULT 0 CHECK (kind IN (0, 1, 2))
+    ) STRICT;
+    CREATE TABLE files (
+        id INTEGER PRIMARY KEY,
+        place INTEGER NOT NULL REFERENCES places (id) ON DELETE CASCADE,
+        path BLOB NOT NULL,
+        size INTEGER NOT NULL,
+        mtime INTEGER NOT NULL,
+        first_seen INTEGER NOT NULL,
+        missing_since INTEGER,
+        UNIQUE (place, path)
+    ) STRICT;
+    CREATE INDEX files_by_stat ON files (place, size, mtime);
+    CREATE INDEX files_by_first_seen ON files (first_seen DESC, mtime DESC);
+    CREATE TABLE recognised (
+        file INTEGER PRIMARY KEY REFERENCES files (id) ON DELETE CASCADE,
+        rules INTEGER NOT NULL,
+        kind INTEGER NOT NULL CHECK (kind IN (0, 1, 2)),
+        title TEXT NOT NULL,
+        year INTEGER,
+        edition TEXT,
+        part INTEGER,
+        season INTEGER,
+        episode INTEGER,
+        episodes TEXT NOT NULL DEFAULT '',
+        title_hint TEXT,
+        air_date TEXT,
+        tmdb INTEGER,
+        imdb TEXT,
+        tvdb INTEGER
+    ) STRICT;
+    CREATE INDEX recognised_by_title ON recognised (kind, title COLLATE NOCASE, year);
+    CREATE TABLE user_state (
+        file INTEGER PRIMARY KEY REFERENCES files (id) ON DELETE CASCADE,
+        position_ms INTEGER NOT NULL DEFAULT 0,
+        duration_ms INTEGER,
+        watched INTEGER NOT NULL DEFAULT 0 CHECK (watched IN (0, 1)),
+        last_played INTEGER,
+        play_count INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+    CREATE INDEX user_state_by_last_played ON user_state (last_played DESC);",
+];
+
+/// The connection's settings, at every open.
+const PRAGMAS: &str = "PRAGMA foreign_keys = ON;
+    PRAGMA trusted_schema = OFF;
+    PRAGMA synchronous = NORMAL;
+    PRAGMA temp_store = MEMORY;
+    PRAGMA journal_size_limit = 4194304;";
+
+/// How long a statement waits for another connection's write lock.
+const BUSY_MS: i32 = 5000;
+
+/// Why the library can't be opened or used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    Sqlite(sqlite::Error),
+    /// Not a place for the library: a relative path, under the shares, a missing folder.
+    Refused {
+        path: PathBuf,
+        why: &'static str,
+    },
+    /// The file is another program's SQLite database.
+    NotOurs {
+        application_id: i64,
+    },
+    /// Made by a newer program: version `found`, this one knows `known`.
+    TooNew {
+        found: i64,
+        known: i64,
+    },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Sqlite(e) => write!(f, "{e}"),
+            Error::Refused { path, why } => write!(f, "{}: {why}", path.display()),
+            Error::NotOurs { application_id } => {
+                write!(
+                    f,
+                    "another program's database (application id {application_id:#x})"
+                )
+            }
+            Error::TooNew { found, known } => {
+                write!(
+                    f,
+                    "library schema {found} is newer than this program's {known}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<sqlite::Error> for Error {
+    fn from(e: sqlite::Error) -> Error {
+        Error::Sqlite(e)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PlaceId(pub i64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FileId(pub i64);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub id: PlaceId,
+    pub root: PathBuf,
+    pub kind: PlaceKind,
+}
+
+/// A file as the store knows it, for the scanner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownFile {
+    pub id: FileId,
+    /// Relative to the place's root, as the file system has it.
+    pub rel: Vec<u8>,
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub missing: bool,
+    /// The rules' version it was recognised with; `None` if it wasn't.
+    pub rules: Option<i64>,
+}
+
+/// The user's state for a file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    /// Where to resume, ms; 0 from the start.
+    pub position_ms: i64,
+    pub duration_ms: Option<i64>,
+    pub watched: bool,
+    /// When it last played (s since the epoch).
+    pub last_played: Option<i64>,
+    pub play_count: i64,
+}
+
+/// A file of the library with what it is and the user's state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub file: FileId,
+    /// The file's full path on the box (the place's root and the relative path).
+    pub path: PathBuf,
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub first_seen: i64,
+    pub what: Recognised,
+    pub state: State,
+}
+
+/// A film's files (versions, editions, parts), by title and year.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilmTitle {
+    pub title: String,
+    pub year: Option<u16>,
+    pub files: Vec<Item>,
+}
+
+/// A show's episode files in order (season, episode, date).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Show {
+    pub name: String,
+    pub year: Option<u16>,
+    pub episodes: Vec<Item>,
+}
+
+fn to_i64(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+fn to_u64(v: i64) -> u64 {
+    u64::try_from(v).unwrap_or(0)
+}
+
+/// The library's database.
+pub struct Library {
+    conn: Connection,
+    stmts: HashMap<&'static str, Statement>,
+}
+
+/// The columns every [`Item`] is read from, and the joins; a query adds its `WHERE` and
+/// `ORDER BY`.
+macro_rules! item_query {
+    ($rest:literal) => {
+        concat!(
+            "SELECT f.id, p.root, f.path, f.size, f.mtime, f.first_seen, \
+             r.kind, r.title, r.year, r.edition, r.part, r.season, r.episodes, r.title_hint, \
+             r.air_date, r.tmdb, r.imdb, r.tvdb, \
+             s.position_ms, s.duration_ms, s.watched, s.last_played, s.play_count \
+             FROM files f JOIN places p ON p.id = f.place \
+             LEFT JOIN recognised r ON r.file = f.id \
+             LEFT JOIN user_state s ON s.file = f.id ",
+            $rest
+        )
+    };
+}
+
+fn small<T: TryFrom<i64>>(v: Option<i64>) -> Option<T> {
+    v.and_then(|v| T::try_from(v).ok())
+}
+
+fn read_item(r: &sqlite::Row<'_>) -> sqlite::Result<Item> {
+    let root = r.blob(1)?;
+    let rel = r.blob(2)?;
+    let mut full = root;
+    if !full.ends_with(b"/") {
+        full.push(b'/');
+    }
+    full.extend_from_slice(&rel);
+    let path = PathBuf::from(OsString::from_vec(full));
+    let ids = Ids {
+        tmdb: small(r.opt_int(15)?),
+        imdb: r.opt_text(16)?,
+        tvdb: small(r.opt_int(17)?),
+    };
+    let title = r.text(7)?;
+    let what = match r.opt_int(6)? {
+        Some(1) => Recognised::Film(Film {
+            title,
+            year: small(r.opt_int(8)?),
+            edition: r.opt_text(9)?,
+            part: small(r.opt_int(10)?),
+            ids,
+        }),
+        Some(2) => Recognised::Episode(Episode {
+            show: title,
+            year: small(r.opt_int(8)?),
+            season: small(r.opt_int(11)?),
+            episodes: r
+                .text(12)?
+                .split(',')
+                .filter_map(|n| n.parse().ok())
+                .collect(),
+            title_hint: r.opt_text(13)?,
+            date: r.opt_text(14)?.as_deref().and_then(Date::from_iso),
+            ids,
+        }),
+        Some(_) => Recognised::Unknown { name: title },
+        // not recognised yet: its file's name
+        None => Recognised::Unknown {
+            name: String::from_utf8_lossy(rel.rsplit(|&b| b == b'/').next().unwrap_or(&rel))
+                .into_owned(),
+        },
+    };
+    Ok(Item {
+        file: FileId(r.int(0)?),
+        path,
+        size: to_u64(r.int(3)?),
+        mtime_ns: r.int(4)?,
+        first_seen: r.int(5)?,
+        what,
+        state: State {
+            position_ms: r.int(18)?,
+            duration_ms: r.opt_int(19)?,
+            watched: r.int(20)? != 0,
+            last_played: r.opt_int(21)?,
+            play_count: r.int(22)?,
+        },
+    })
+}
+
+/// Whether `path` may hold the library: absolute, no `.` or `..`, not under the shares by
+/// its text nor by its folder's real path, its folder there.
+fn check_path(path: &Path) -> Result<()> {
+    let refuse = |why| Error::Refused {
+        path: path.to_path_buf(),
+        why,
+    };
+    if !tern_core::store::writable_path(path) {
+        return Err(refuse(
+            "a relative path or one under the shares: not a place for the library \
+             (Tern never writes to a network share)",
+        ));
+    }
+    let dir = path.parent().ok_or_else(|| refuse("no folder"))?;
+    let real = std::fs::canonicalize(dir).map_err(|_| refuse("its folder isn't there"))?;
+    if real.starts_with(tern_core::store::NETWORK_SHARES) {
+        return Err(refuse(
+            "its folder leads under the shares (Tern never writes to a network share)",
+        ));
+    }
+    Ok(())
+}
+
+impl Library {
+    /// Opens (or makes) the library at `path`, brings its schema up to date, and sets the
+    /// connection up (the module's top comment).
+    pub fn open(path: &Path) -> Result<Library> {
+        check_path(path)?;
+        let conn = Connection::open_writable(path)?;
+        conn.set_busy_timeout(BUSY_MS)?;
+        conn.execute_batch(PRAGMAS)?;
+        let mut lib = Library {
+            conn,
+            stmts: HashMap::new(),
+        };
+        let app = lib.pragma_int("PRAGMA application_id")?;
+        let version = lib.schema_version()?;
+        if app != APPLICATION_ID && (app != 0 || version != 0 || lib.has_tables()?) {
+            return Err(Error::NotOurs {
+                application_id: app,
+            });
+        }
+        let known = i64::try_from(MIGRATIONS.len()).unwrap_or(i64::MAX);
+        if version > known {
+            return Err(Error::TooNew {
+                found: version,
+                known,
+            });
+        }
+        // WAL before the first write; it stays set in the file
+        let _ = lib.pragma_text("PRAGMA journal_mode = WAL")?;
+        lib.migrate(version)?;
+        Ok(lib)
+    }
+
+    fn pragma_int(&mut self, sql: &'static str) -> Result<i64> {
+        Ok(self.stmt(sql)?.query_one(&[], |r| r.int(0))?.unwrap_or(0))
+    }
+
+    fn pragma_text(&mut self, sql: &'static str) -> Result<String> {
+        Ok(self
+            .stmt(sql)?
+            .query_one(&[], |r| r.text(0))?
+            .unwrap_or_default())
+    }
+
+    fn has_tables(&mut self) -> Result<bool> {
+        Ok(self.pragma_int("SELECT count(*) FROM sqlite_schema")? > 0)
+    }
+
+    /// The schema's version (`PRAGMA user_version`).
+    pub fn schema_version(&mut self) -> Result<i64> {
+        self.pragma_int("PRAGMA user_version")
+    }
+
+    /// The journal mode in use (`wal`, unless the file system refused it).
+    pub fn journal_mode(&mut self) -> Result<String> {
+        self.pragma_text("PRAGMA journal_mode")
+    }
+
+    fn migrate(&mut self, from: i64) -> Result<()> {
+        let from = usize::try_from(from).unwrap_or(0);
+        for (n, step) in MIGRATIONS.iter().enumerate().skip(from) {
+            self.transaction(|lib| {
+                lib.conn.execute_batch(step)?;
+                // a pragma takes no parameter: the number is the program's own
+                lib.conn
+                    .execute_batch(&format!("PRAGMA user_version = {}", n + 1))?;
+                if n == 0 {
+                    lib.conn
+                        .execute_batch(&format!("PRAGMA application_id = {APPLICATION_ID}"))?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The statement for `sql`, prepared the first time.
+    fn stmt(&mut self, sql: &'static str) -> Result<&mut Statement> {
+        if !self.stmts.contains_key(sql) {
+            let s = self.conn.prepare(sql)?;
+            self.stmts.insert(sql, s);
+        }
+        self.stmts.get_mut(sql).ok_or(Error::Sqlite(sqlite::Error {
+            code: sqlite::SQLITE_MISUSE,
+            message: "statement cache".to_string(),
+        }))
+    }
+
+    /// Runs `f` in one write transaction: committed if it returns `Ok`, rolled back if not.
+    /// Not nested.
+    pub fn transaction<T>(&mut self, f: impl FnOnce(&mut Library) -> Result<T>) -> Result<T> {
+        self.conn.begin()?;
+        match f(self) {
+            Ok(v) => match self.conn.commit() {
+                Ok(()) => Ok(v),
+                Err(e) => {
+                    let _ = self.conn.rollback();
+                    Err(e.into())
+                }
+            },
+            Err(e) => {
+                let _ = self.conn.rollback();
+                Err(e)
+            }
+        }
+    }
+
+    /// Rows changed since the library was opened (for tests and the log).
+    pub fn total_changes(&self) -> i64 {
+        self.conn.total_changes()
+    }
+
+    // ---- places ----
+
+    /// The place whose root is `root`, added if new.
+    pub fn place(&mut self, root: &Path) -> Result<PlaceId> {
+        let bytes = root.as_os_str().as_bytes();
+        if let Some(id) = self
+            .stmt("SELECT id FROM places WHERE root = ?1")?
+            .query_one(&[Value::Blob(bytes)], |r| r.int(0))?
+        {
+            return Ok(PlaceId(id));
+        }
+        self.stmt("INSERT INTO places (root) VALUES (?1)")?
+            .execute(&[Value::Blob(bytes)])?;
+        Ok(PlaceId(self.conn.last_insert_rowid()))
+    }
+
+    pub fn places(&mut self) -> Result<Vec<Place>> {
+        Ok(self
+            .stmt("SELECT id, root, kind FROM places ORDER BY id")?
+            .query(&[], |r| {
+                Ok(Place {
+                    id: PlaceId(r.int(0)?),
+                    root: PathBuf::from(OsString::from_vec(r.blob(1)?)),
+                    kind: PlaceKind::from_code(r.int(2)?),
+                })
+            })?)
+    }
+
+    /// Says what a place holds (the per-place setting); files are recognised again at the
+    /// next scan.
+    pub fn set_place_kind(&mut self, place: PlaceId, kind: PlaceKind) -> Result<()> {
+        self.transaction(|lib| {
+            let changed = lib
+                .stmt("UPDATE places SET kind = ?2 WHERE id = ?1 AND kind != ?2")?
+                .execute(&[Value::Int(place.0), Value::Int(kind.code())])?;
+            if changed > 0 {
+                lib.stmt(
+                    "UPDATE recognised SET rules = 0 \
+                     WHERE file IN (SELECT id FROM files WHERE place = ?1)",
+                )?
+                .execute(&[Value::Int(place.0)])?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn place_kind(&mut self, place: PlaceId) -> Result<PlaceKind> {
+        Ok(PlaceKind::from_code(
+            self.stmt("SELECT kind FROM places WHERE id = ?1")?
+                .query_one(&[Value::Int(place.0)], |r| r.int(0))?
+                .unwrap_or(0),
+        ))
+    }
+
+    // ---- the scanner's ----
+
+    /// Every file of `place`, there or missing.
+    pub fn known_files(&mut self, place: PlaceId) -> Result<Vec<KnownFile>> {
+        Ok(self
+            .stmt(
+                "SELECT f.id, f.path, f.size, f.mtime, f.missing_since IS NOT NULL, r.rules \
+                 FROM files f LEFT JOIN recognised r ON r.file = f.id WHERE f.place = ?1",
+            )?
+            .query(&[Value::Int(place.0)], |r| {
+                Ok(KnownFile {
+                    id: FileId(r.int(0)?),
+                    rel: r.blob(1)?,
+                    size: to_u64(r.int(2)?),
+                    mtime_ns: r.int(3)?,
+                    missing: r.int(4)? != 0,
+                    rules: r.opt_int(5)?,
+                })
+            })?)
+    }
+
+    pub(crate) fn add_file(
+        &mut self,
+        place: PlaceId,
+        rel: &[u8],
+        size: u64,
+        mtime_ns: i64,
+        first_seen: i64,
+    ) -> Result<FileId> {
+        self.stmt(
+            "INSERT INTO files (place, path, size, mtime, first_seen) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?
+        .execute(&[
+            Value::Int(place.0),
+            Value::Blob(rel),
+            Value::Int(to_i64(size)),
+            Value::Int(mtime_ns),
+            Value::Int(first_seen),
+        ])?;
+        Ok(FileId(self.conn.last_insert_rowid()))
+    }
+
+    /// A file seen again: its size and time, and there.
+    pub(crate) fn update_file(&mut self, id: FileId, size: u64, mtime_ns: i64) -> Result<()> {
+        self.stmt("UPDATE files SET size = ?2, mtime = ?3, missing_since = NULL WHERE id = ?1")?
+            .execute(&[
+                Value::Int(id.0),
+                Value::Int(to_i64(size)),
+                Value::Int(mtime_ns),
+            ])?;
+        Ok(())
+    }
+
+    /// A missing file seen again, unchanged.
+    pub(crate) fn update_back(&mut self, id: FileId) -> Result<()> {
+        self.stmt("UPDATE files SET missing_since = NULL WHERE id = ?1")?
+            .execute(&[Value::Int(id.0)])?;
+        Ok(())
+    }
+
+    /// A file found at a new path in its place.
+    pub(crate) fn move_file(
+        &mut self,
+        id: FileId,
+        rel: &[u8],
+        size: u64,
+        mtime_ns: i64,
+    ) -> Result<()> {
+        self.stmt(
+            "UPDATE files SET path = ?2, size = ?3, mtime = ?4, missing_since = NULL WHERE id = ?1",
+        )?
+        .execute(&[
+            Value::Int(id.0),
+            Value::Blob(rel),
+            Value::Int(to_i64(size)),
+            Value::Int(mtime_ns),
+        ])?;
+        Ok(())
+    }
+
+    pub(crate) fn set_missing(&mut self, id: FileId, since: i64) -> Result<()> {
+        self.stmt("UPDATE files SET missing_since = ?2 WHERE id = ?1 AND missing_since IS NULL")?
+            .execute(&[Value::Int(id.0), Value::Int(since)])?;
+        Ok(())
+    }
+
+    /// Keeps what `file` was recognised as.
+    pub(crate) fn put_recognised(&mut self, file: FileId, what: &Recognised) -> Result<()> {
+        let empty = Ids::default();
+        #[allow(clippy::type_complexity)]
+        let (kind, title, year, edition, part, season, episodes, hint, date, ids): (
+            i64,
+            &str,
+            Option<u16>,
+            Option<&str>,
+            Option<u8>,
+            Option<u16>,
+            &[u16],
+            Option<&str>,
+            Option<Date>,
+            &Ids,
+        ) = match what {
+            Recognised::Film(f) => (
+                1,
+                &f.title,
+                f.year,
+                f.edition.as_deref(),
+                f.part,
+                None,
+                &[],
+                None,
+                None,
+                &f.ids,
+            ),
+            Recognised::Episode(e) => (
+                2,
+                &e.show,
+                e.year,
+                None,
+                None,
+                e.season,
+                &e.episodes,
+                e.title_hint.as_deref(),
+                e.date,
+                &e.ids,
+            ),
+            Recognised::Unknown { name } => {
+                (0, name, None, None, None, None, &[], None, None, &empty)
+            }
+        };
+        let joined = episodes
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let iso = date.map(|d| d.iso());
+        let int = |v: Option<i64>| v.map_or(Value::Null, Value::Int);
+        fn text(v: Option<&str>) -> Value<'_> {
+            v.map_or(Value::Null, Value::Text)
+        }
+        let params = [
+            Value::Int(file.0),
+            Value::Int(RULES),
+            Value::Int(kind),
+            Value::Text(title),
+            int(year.map(i64::from)),
+            text(edition),
+            int(part.map(i64::from)),
+            int(season.map(i64::from)),
+            int(episodes.first().map(|&n| i64::from(n))),
+            Value::Text(&joined),
+            text(hint),
+            text(iso.as_deref()),
+            int(ids.tmdb.map(i64::from)),
+            text(ids.imdb.as_deref()),
+            int(ids.tvdb.map(i64::from)),
+        ];
+        self.stmt(
+            "INSERT OR REPLACE INTO recognised (file, rules, kind, title, year, edition, part, \
+             season, episode, episodes, title_hint, air_date, tmdb, imdb, tvdb) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        )?
+        .execute(&params)?;
+        Ok(())
+    }
+
+    /// Deletes the files missing since before `before` (s), with their state; how many.
+    pub fn drop_missing(&mut self, before: i64) -> Result<usize> {
+        self.transaction(|lib| {
+            Ok(lib
+                .stmt("DELETE FROM files WHERE missing_since IS NOT NULL AND missing_since < ?1")?
+                .execute(&[Value::Int(before)])?)
+        })
+    }
+
+    // ---- the user's state ----
+
+    /// The file at `path` (a place's root and below), if the library has it.
+    pub fn file_at(&mut self, path: &Path) -> Result<Option<FileId>> {
+        for place in self.places()? {
+            let Ok(rel) = path.strip_prefix(&place.root) else {
+                continue;
+            };
+            let found = self
+                .stmt("SELECT id FROM files WHERE place = ?1 AND path = ?2")?
+                .query_one(
+                    &[
+                        Value::Int(place.id.0),
+                        Value::Blob(rel.as_os_str().as_bytes()),
+                    ],
+                    |r| r.int(0),
+                )?;
+            if let Some(id) = found {
+                return Ok(Some(FileId(id)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Where `file` stopped (at a pause, a stop, every so often while it plays), at `now`.
+    pub fn save_progress(
+        &mut self,
+        file: FileId,
+        position_ms: i64,
+        duration_ms: Option<i64>,
+        now: i64,
+    ) -> Result<()> {
+        self.stmt(
+            "INSERT INTO user_state (file, position_ms, duration_ms, last_played) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT (file) DO UPDATE SET position_ms = excluded.position_ms, \
+             duration_ms = coalesce(excluded.duration_ms, duration_ms), \
+             last_played = excluded.last_played",
+        )?
+        .execute(&[
+            Value::Int(file.0),
+            Value::Int(position_ms.max(0)),
+            duration_ms.map_or(Value::Null, Value::Int),
+            Value::Int(now),
+        ])?;
+        Ok(())
+    }
+
+    /// Marks `file` watched (played to its end: back to the start, one more play, at `now`)
+    /// or not.
+    pub fn set_watched(&mut self, file: FileId, watched: bool, now: i64) -> Result<()> {
+        if watched {
+            self.stmt(
+                "INSERT INTO user_state (file, position_ms, watched, last_played, play_count) \
+                 VALUES (?1, 0, 1, ?2, 1) \
+                 ON CONFLICT (file) DO UPDATE SET position_ms = 0, watched = 1, \
+                 last_played = excluded.last_played, play_count = play_count + 1",
+            )?
+            .execute(&[Value::Int(file.0), Value::Int(now)])?;
+        } else {
+            self.stmt(
+                "INSERT INTO user_state (file, watched) VALUES (?1, 0) \
+                 ON CONFLICT (file) DO UPDATE SET watched = 0",
+            )?
+            .execute(&[Value::Int(file.0)])?;
+        }
+        Ok(())
+    }
+
+    /// The user's state for `file` (the default if none yet).
+    pub fn state(&mut self, file: FileId) -> Result<State> {
+        Ok(self
+            .stmt(
+                "SELECT position_ms, duration_ms, watched, last_played, play_count \
+                 FROM user_state WHERE file = ?1",
+            )?
+            .query_one(&[Value::Int(file.0)], |r| {
+                Ok(State {
+                    position_ms: r.int(0)?,
+                    duration_ms: r.opt_int(1)?,
+                    watched: r.int(2)? != 0,
+                    last_played: r.opt_int(3)?,
+                    play_count: r.int(4)?,
+                })
+            })?
+            .unwrap_or_default())
+    }
+
+    // ---- what the rows need ----
+
+    /// Files started and not finished, the last played first: the resume row.
+    pub fn in_progress(&mut self, limit: usize) -> Result<Vec<Item>> {
+        Ok(self
+            .stmt(item_query!(
+                "WHERE f.missing_since IS NULL AND s.position_ms > 0 AND s.watched = 0 \
+                 ORDER BY s.last_played DESC, f.id DESC LIMIT ?1"
+            ))?
+            .query(&[Value::Int(to_i64(limit as u64))], read_item)?)
+    }
+
+    /// The files added last: by when a scan first saw them, then by their modified time (a
+    /// place's first scan dates its files by their times: `scan`).
+    pub fn recently_added(&mut self, limit: usize) -> Result<Vec<Item>> {
+        Ok(self
+            .stmt(item_query!(
+                "WHERE f.missing_since IS NULL \
+                 ORDER BY f.first_seen DESC, f.mtime DESC, f.id DESC LIMIT ?1"
+            ))?
+            .query(&[Value::Int(to_i64(limit as u64))], read_item)?)
+    }
+
+    /// Every film, by title (without regard to case) and year, its files together.
+    pub fn films(&mut self) -> Result<Vec<FilmTitle>> {
+        let items = self
+            .stmt(item_query!(
+                "WHERE f.missing_since IS NULL AND r.kind = 1 \
+                 ORDER BY r.title COLLATE NOCASE, r.year, r.edition, r.part, f.path"
+            ))?
+            .query(&[], read_item)?;
+        let mut out: Vec<FilmTitle> = Vec::new();
+        for item in items {
+            let Recognised::Film(f) = &item.what else {
+                continue;
+            };
+            let (title, year) = (f.title.clone(), f.year);
+            match out.last_mut() {
+                Some(last)
+                    if last.year == year && last.title.to_lowercase() == title.to_lowercase() =>
+                {
+                    last.files.push(item)
+                }
+                _ => out.push(FilmTitle {
+                    title,
+                    year,
+                    files: vec![item],
+                }),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Every show, by name (without regard to case) and year, its episodes in order.
+    pub fn shows(&mut self) -> Result<Vec<Show>> {
+        let items = self
+            .stmt(item_query!(
+                "WHERE f.missing_since IS NULL AND r.kind = 2 \
+                 ORDER BY r.title COLLATE NOCASE, r.year, r.season, r.episode, r.air_date, f.path"
+            ))?
+            .query(&[], read_item)?;
+        let mut out: Vec<Show> = Vec::new();
+        for item in items {
+            let Recognised::Episode(e) = &item.what else {
+                continue;
+            };
+            let (name, year) = (e.show.clone(), e.year);
+            match out.last_mut() {
+                Some(last)
+                    if last.year == year && last.name.to_lowercase() == name.to_lowercase() =>
+                {
+                    last.episodes.push(item)
+                }
+                _ => out.push(Show {
+                    name,
+                    year,
+                    episodes: vec![item],
+                }),
+            }
+        }
+        Ok(out)
+    }
+
+    /// The files not recognised, by name: in the library under their own names.
+    pub fn unrecognised(&mut self) -> Result<Vec<Item>> {
+        Ok(self
+            .stmt(item_query!(
+                "WHERE f.missing_since IS NULL AND (r.kind = 0 OR r.kind IS NULL) \
+                 ORDER BY r.title COLLATE NOCASE, f.path"
+            ))?
+            .query(&[], read_item)?)
+    }
+}
+
+#[cfg(test)]
+mod tests;

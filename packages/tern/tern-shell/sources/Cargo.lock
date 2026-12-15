@@ -63,6 +63,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-library"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tern-core",
+]
+
+[[package]]
 name = "tern-media"
 version = "0.1.0"
 dependencies = [

@@ -2030,5 +2030,11 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   with verified https and the JPEG, PNG and WebP decoders; no libcurl, no C JSON library.
 - **ADR-0013** proposed: `core/tern-library`, TMDB and MDBList, the user's own keys, a
   SQLite database and a picture cache on the box, no new crates, the API a UI sees, and
-  the order of work. Open points for the user are at its end.
+  the order of work. Open points for the user are at its end.- **Step 1a** (`shell-dev`): `core/tern-library`: the recogniser (a table of 117 made-up
+  names), a binding to the image's SQLite (the crate's only `unsafe`), the store (schema
+  v1: places, files, recognised, user_state; WAL; migrations) and the scanner over the
+  core's read-only listing. State is keyed by a file's row, which a rename within a place
+  keeps (same size and time). An offline place writes nothing. The write guard counts
+  SQLite's opens; the store refuses a path under the shares. 1070 tests pass. Not yet used
+  by the host: nothing of it runs on the box.
 
