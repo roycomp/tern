@@ -19,11 +19,12 @@ use std::time::Duration;
 
 use tern_api::plane::Transfer;
 
-use tern_api::library::{self as lib, Kind as Shelf};
+use tern_api::library::{self as lib, Kind as Shelf, PictureId};
 
 use crate::home::{Content, Focus, Home, Item, Overlay, PowerItem, ROWS, ShelfState, Tab};
 use crate::library::words;
-use crate::scene::{Backdrop, GlyphQuad, Kind, Layer, Scene, Shape, VIEW_H, VIEW_W};
+use crate::pictures::Pictures;
+use crate::scene::{Backdrop, Fit, GlyphQuad, Kind, Layer, PicKey, Scene, Shape, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts, Icon, IconSize};
 use crate::view::View;
 
@@ -42,14 +43,34 @@ const FADE: (f32, f32) = (132.0, 176.0);
 /// The hero.
 const HERO_TOP: f32 = 196.0;
 const BUTTON_H: f32 = 64.0;
-/// The rows: the first's top, the distance between rows; a tile and the distance between
-/// tiles.
-const ROW_TOP: f32 = 472.0;
-const ROW_STEP: f32 = 272.0;
+/// The hero's place for its title's logo (fitted inside, at its bottom left), its text
+/// title's baseline instead, its facts', its overview's two lines', its buttons' top.
+const LOGO: [f32; 4] = [MARGIN, 214.0, 640.0, 160.0];
+const HERO_TITLE: f32 = 356.0;
+const HERO_FACTS: f32 = 420.0;
+const HERO_OVERVIEW: f32 = 462.0;
+const OVERVIEW_LINE: f32 = 34.0;
+const OVERVIEW_W: f32 = 1040.0;
+const HERO_BUTTONS: f32 = 522.0;
+/// The hero's backdrop: darkened toward the bottom (the rows) and the left (the words).
+const BACKDROP_FOOT: f32 = 0.55;
+const BACKDROP_SIDE: f32 = 0.40;
+/// The library's rows: the first's top; a column (a poster and the gap after it), a
+/// poster, a wide tile (two columns, 16:9: the TV's Resume); a row's title band above its
+/// tiles, the room under a row of posters for the focused one's caption, and between rows.
+const ROW_TOP: f32 = 620.0;
+pub const COL: f32 = 250.0;
+pub const POSTER_W: f32 = 224.0;
+pub const POSTER_H: f32 = 336.0;
+pub const WIDE_W: f32 = 2.0 * COL - (COL - POSTER_W);
+pub const WIDE_H: f32 = 267.0;
+const TILE_TOP: f32 = 50.0;
+const CAPTION: f32 = 62.0;
+const ROW_GAP: f32 = 18.0;
+/// The folder browser's and Explore's tiles (16:9, no artwork) and their pitch.
 const TILE_W: f32 = 320.0;
 const TILE_H: f32 = 180.0;
 pub const PITCH: f32 = TILE_W + 28.0;
-const TILE_TOP: f32 = 50.0;
 /// The page scrolls so the focused row's tiles end this far above the frame's bottom.
 const BOTTOM_ROOM: f32 = 48.0;
 /// The focused tile grows by this much.
@@ -207,13 +228,48 @@ fn item_icon(item: Item) -> Icon {
     }
 }
 
+/// A library tile's size: a poster, or a wide tile of `span` columns.
+pub fn tile_size(span: usize) -> (f32, f32) {
+    if span > 1 {
+        (WIDE_W, WIDE_H)
+    } else {
+        (POSTER_W, POSTER_H)
+    }
+}
+
+/// The room under a row's tiles: a poster's caption (a wide tile has its words on it).
+fn under(span: usize) -> f32 {
+    if span > 1 { ROW_GAP } else { CAPTION }
+}
+
+/// Each row's top, the first at [`ROW_TOP`]: a row is as tall as its tiles.
+pub fn row_tops(rows: &[crate::home::Row]) -> Vec<f32> {
+    let mut y = ROW_TOP;
+    rows.iter()
+        .map(|r| {
+            let top = y;
+            y += TILE_TOP + tile_size(r.span).1 + under(r.span) + ROW_GAP;
+            top
+        })
+        .collect()
+}
+
 /// The page's scroll for the focus: none on the bar and the hero; on a row, enough for its
-/// tiles (the focused one grown) to end [`BOTTOM_ROOM`] above the bottom.
+/// tiles (the focused one grown) and a poster's caption to end [`BOTTOM_ROOM`] above the
+/// bottom.
 pub fn page_scroll(home: &Home) -> f32 {
     match home.focus {
         Focus::Row { row, .. } if home.tab.shelf().is_some() => {
+            let Some(c) = home.shown() else {
+                return 0.0;
+            };
+            let tops = row_tops(&c.rows);
+            let (Some(top), Some(r)) = (tops.get(row), c.rows.get(row)) else {
+                return 0.0;
+            };
+            let h = tile_size(r.span).1;
             let bottom =
-                ROW_TOP + row as f32 * ROW_STEP + TILE_TOP + TILE_H * (1.0 + TILE_GROW * 0.5);
+                top + TILE_TOP + h * (1.0 + TILE_GROW * 0.5) + under(r.span) - BOTTOM_ROOM * 0.5;
             (bottom - (VIEW_H - BOTTOM_ROOM)).max(0.0)
         }
         Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Place(_) => 0.0,
@@ -234,7 +290,12 @@ pub fn grid_scroll(home: &Home) -> f32 {
 pub fn full_scroll(home: &Home) -> f32 {
     home.all
         .as_ref()
-        .map_or(0.0, |a| browser::grid_scroll_for(a.focus))
+        .map_or(0.0, |a| full::grid_scroll_for(a.focus))
+}
+
+/// A show's episode list's scroll for its focus (`crate::view`).
+pub fn episodes_scroll(focus: usize) -> f32 {
+    show::list_scroll(focus)
 }
 
 /// An item's width now: the icon's, and its word's as it opens.
@@ -409,26 +470,281 @@ pub(crate) fn tile(layer: &mut Layer, fonts: &Fonts, name: &str, x: f32, y: f32,
     tile_of(layer, fonts, &face, x, y, focus);
 }
 
-/// A library item's tile: its two lines, its pattern seeded by its id (stable while it is in
-/// the library), a bar for a resume point, a mark once watched.
-pub(crate) fn item_tile(
+/// What a frame's pictures are drawn from: the store (`crate::pictures`) at the frame's
+/// time, for how far each has faded in.
+#[derive(Clone, Copy)]
+pub struct Art<'a> {
+    pub pics: &'a Pictures,
+    pub now: Duration,
+}
+
+impl Art<'_> {
+    /// How far `key` has faded in (0: not there yet; a picture shape is still put where it
+    /// goes, so the store asks for it).
+    pub fn fade(&self, key: PicKey) -> f32 {
+        self.pics.fade(key, self.now)
+    }
+}
+
+/// A library picture over `rect` (corner `r`), asked at `ask`, fitted as `fit` says, at
+/// `opacity` times how far it has faded in; how far that is.
+#[allow(clippy::too_many_arguments)]
+fn picture(
+    layer: &mut Layer,
+    art: Art,
+    id: PictureId,
+    ask: (f32, f32),
+    fit: Fit,
+    rect: [f32; 4],
+    r: f32,
+    opacity: f32,
+) -> f32 {
+    let [x, y, w, h] = rect;
+    let s = Shape::picture(id, ask, fit, x, y, w, h, r);
+    let Some(key) = s.pic.map(|p| p.key) else {
+        return 0.0;
+    };
+    let f = art.fade(key);
+    layer.shapes.push(s.opacity(f * opacity));
+    f
+}
+
+/// A poster's size asked of the core: the focused one's, so it stays sharp grown.
+const POSTER_ASK: (f32, f32) = (POSTER_W * (1.0 + TILE_GROW), POSTER_H * (1.0 + TILE_GROW));
+/// A wide tile's.
+const WIDE_ASK: (f32, f32) = (WIDE_W * (1.0 + TILE_GROW), WIDE_H * (1.0 + TILE_GROW));
+/// A poster's corner (a smaller tile than the browser's, a smaller corner).
+const R_POSTER: f32 = 26.0;
+/// The glass's rim round a tile's picture.
+const RIM: f32 = 6.0;
+
+/// A library tile's glass, its shadow and glow, and the generated pattern seeded by its
+/// item's id (the placeholder under its picture): the picture's place, grown by `focus`
+/// about the tile's `[x, y, w, h]`, and its corner.
+fn tile_ground(
+    layer: &mut Layer,
+    item: &lib::Item,
+    rect: [f32; 4],
+    r: f32,
+    focus: f32,
+) -> ([f32; 4], f32) {
+    let [x, y, w, h] = rect;
+    let grow = 1.0 + TILE_GROW * focus;
+    let (gw, gh) = (w * grow, h * grow);
+    let (gx, gy) = (x - (gw - w) * 0.5, y - (gh - h) * 0.5);
+    let r = r * grow;
+    layer.shapes.push(shadow(
+        [gx, gy, gw, gh],
+        r,
+        26.0,
+        12.0,
+        grey(0.0, 0.32 + 0.18 * focus),
+    ));
+    if focus > 0.01 {
+        layer.shapes.push(shadow(
+            [gx, gy, gw, gh],
+            r,
+            22.0,
+            0.0,
+            grey(1.0, 0.16 * focus),
+        ));
+    }
+    layer.shapes.push(glass(gx, gy, gw, gh, r, focus, TINT));
+    let inset = RIM * grow;
+    let inner = [gx + inset, gy + inset, gw - 2.0 * inset, gh - 2.0 * inset];
+    let (colour, hue2, seed) = art_colours(&item.id.0.to_le_bytes());
+    layer.shapes.push(
+        Shape::new(Kind::Art, inner[0], inner[1], inner[2], inner[3], r - inset)
+            .params(hue2, seed)
+            .color(colour),
+    );
+    (inner, r - inset)
+}
+
+/// A tile's resume bar and watched mark, over the picture's place `inner`.
+fn tile_state(layer: &mut Layer, fonts: &Fonts, item: &lib::Item, inner: [f32; 4], grow: f32) {
+    let [x, y, w, h] = inner;
+    if let Some(done) = words::progress(&item.state) {
+        let bh = BAR_H * grow;
+        let pad = 14.0 * grow;
+        layer.shapes.push(
+            Shape::new(
+                Kind::Progress,
+                x + pad,
+                y + h - 10.0 * grow - bh,
+                w - 2.0 * pad,
+                bh,
+                bh * 0.5,
+            )
+            .params(done, 0.0)
+            .color(grey(1.0, 0.95)),
+        );
+    }
+    if item.state.watched {
+        mark(layer, fonts, "Watched", x - 6.0, y - 6.0);
+    }
+}
+
+/// A library item as a poster (2:3): its picture over the generated pattern (the poster's,
+/// a show's for an episode), the name on the pattern until the picture is there (or when
+/// there is none), its resume bar and watched mark; under it, while focused, its caption
+/// (its name, and its year, an episode's number or a show's episodes).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn poster_tile(
     layer: &mut Layer,
     fonts: &Fonts,
+    art: Art,
     item: &lib::Item,
     x: f32,
     y: f32,
-    f: f32,
+    focus: f32,
 ) {
-    let (title, detail) = words::tile_lines(item);
-    let seed = item.id.0.to_le_bytes();
-    let face = TileFace {
-        title: &title,
-        detail: detail.as_deref(),
-        seed: &seed,
-        progress: words::progress(&item.state),
-        watched: item.state.watched,
+    let grow = 1.0 + TILE_GROW * focus;
+    let (inner, r) = tile_ground(layer, item, [x, y, POSTER_W, POSTER_H], R_POSTER, focus);
+    let shown = match item.artwork.as_deref().and_then(|a| a.poster) {
+        Some(id) => picture(layer, art, id, POSTER_ASK, Fit::Cover, inner, r, 1.0),
+        None => 0.0,
     };
-    tile_of(layer, fonts, &face, x, y, f);
+    let (title, detail) = words::caption(item);
+    // the name on the pattern, giving way to the poster as it fades in
+    let words_a = 1.0 - shown;
+    if words_a > 0.01 {
+        let pad = 16.0 * grow;
+        let width = inner[2] - 2.0 * pad;
+        let lines = fonts.wrap(Face::Small, &title, width, 3);
+        let line_h = 27.0;
+        let mut base = inner[1] + inner[3]
+            - pad
+            - 18.0 * grow
+            - (lines.len().saturating_sub(1)) as f32 * line_h;
+        if detail.is_some() {
+            base -= line_h;
+        }
+        for l in &lines {
+            text(
+                layer,
+                fonts,
+                Face::Small,
+                l,
+                inner[0] + pad,
+                base,
+                grey(1.0, 0.96 * words_a),
+            );
+            base += line_h;
+        }
+        if let Some(d) = &detail {
+            let d = fonts.fit(Face::Small, d, width);
+            text(
+                layer,
+                fonts,
+                Face::Small,
+                &d,
+                inner[0] + pad,
+                base,
+                grey(1.0, 0.70 * words_a),
+            );
+        }
+    }
+    tile_state(layer, fonts, item, inner, grow);
+    if focus > 0.01 {
+        let left = x - POSTER_W * (grow - 1.0) * 0.5;
+        let below = y + POSTER_H * (1.0 + (grow - 1.0) * 0.5) + 32.0;
+        let room = 2.0 * COL - (COL - POSTER_W);
+        let t = fonts.fit(Face::Label, &title, room);
+        text(
+            layer,
+            fonts,
+            Face::Label,
+            &t,
+            left + 4.0,
+            below,
+            grey(1.0, focus),
+        );
+        if let Some(d) = detail {
+            let d = fonts.fit(Face::Small, &d, room);
+            text(
+                layer,
+                fonts,
+                Face::Small,
+                &d,
+                left + 4.0,
+                below + 27.0,
+                grey(1.0, 0.68 * focus),
+            );
+        }
+    }
+}
+
+/// An episode as a wide tile (16:9, two columns: the TV's Resume): its still, else its
+/// show's backdrop, darkened at its foot under its show and its number and title; its resume
+/// bar and watched mark.
+pub(crate) fn wide_tile(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    art: Art,
+    item: &lib::Item,
+    x: f32,
+    y: f32,
+    focus: f32,
+) {
+    let grow = 1.0 + TILE_GROW * focus;
+    let (inner, r) = tile_ground(layer, item, [x, y, WIDE_W, WIDE_H], R_TILE, focus);
+    let still = item.artwork.as_deref().and_then(|a| a.still.or(a.backdrop));
+    if let Some(id) = still {
+        let at = layer.shapes.len();
+        picture(layer, art, id, WIDE_ASK, Fit::Cover, inner, r, 1.0);
+        if let Some(s) = layer.shapes.get_mut(at) {
+            *s = s.params(0.85, 0.0);
+        }
+    }
+    let (show, line) = words::caption(item);
+    let pad = 20.0 * grow;
+    let width = inner[2] - 2.0 * pad;
+    let bar = words::progress(&item.state).is_some();
+    let mut base = inner[1] + inner[3] - pad - if bar { 22.0 * grow } else { 4.0 };
+    if let Some(l) = &line {
+        let l = fonts.fit(Face::Small, l, width);
+        text(
+            layer,
+            fonts,
+            Face::Small,
+            &l,
+            inner[0] + pad,
+            base,
+            grey(1.0, 0.78),
+        );
+        base -= 30.0;
+    }
+    let show = fonts.fit(Face::Label, &show, width);
+    text(
+        layer,
+        fonts,
+        Face::Label,
+        &show,
+        inner[0] + pad,
+        base,
+        WHITE,
+    );
+    tile_state(layer, fonts, item, inner, grow);
+}
+
+/// A library item's tile in a row of `span` columns: a poster, or a wide tile.
+#[allow(clippy::too_many_arguments)]
+fn row_tile(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    art: Art,
+    item: &lib::Item,
+    span: usize,
+    x: f32,
+    y: f32,
+    focus: f32,
+) {
+    if span > 1 {
+        wide_tile(layer, fonts, art, item, x, y, focus);
+    } else {
+        poster_tile(layer, fonts, art, item, x, y, focus);
+    }
 }
 
 /// The height of a tile's progress bar, and its room above the tile's foot.
@@ -607,23 +923,91 @@ fn capital(s: &str) -> String {
     }
 }
 
-/// The hero: the item's title, its details, Play (Resume, for an item in progress) and
-/// Details.
-fn hero(layer: &mut Layer, fonts: &Fonts, view: &View, item: &lib::Item) {
-    let top = HERO_TOP;
-    let title = fonts.fit(Face::Title, &words::hero_title(item), 1300.0);
-    text(layer, fonts, Face::Title, &title, MARGIN, top + 60.0, WHITE);
-    let details = fonts.fit(Face::Body, &words::hero_details(item), 1300.0);
+/// The hero's words for `item` at opacity `a`: its title's logo (else its title in large
+/// type, the two cross-fading as the logo comes), its facts, two lines of its overview.
+fn hero_words(layer: &mut Layer, fonts: &Fonts, art: Art, item: &lib::Item, a: f32) {
+    if a <= 0.01 {
+        return;
+    }
+    let logo = item.artwork.as_deref().and_then(|w| w.logo);
+    let shown = match logo {
+        Some(id) => picture(
+            layer,
+            art,
+            id,
+            (LOGO[2], LOGO[3]),
+            Fit::Contain { x: 0.0, y: 1.0 },
+            LOGO,
+            0.0,
+            a,
+        ),
+        None => 0.0,
+    };
+    if shown < 0.99 {
+        let title = fonts.fit(Face::Title, &words::hero_title(item), 1300.0);
+        let ink = scale(WHITE, a * (1.0 - shown));
+        text(layer, fonts, Face::Title, &title, MARGIN, HERO_TITLE, ink);
+    }
+    let facts = fonts.fit(Face::Body, &words::hero_facts(item), 1500.0);
     text(
         layer,
         fonts,
         Face::Body,
-        &details,
+        &facts,
         MARGIN,
-        top + 112.0,
-        grey(1.0, 0.72),
+        HERO_FACTS,
+        grey(1.0, 0.80 * a),
     );
-    let by = top + 164.0;
+    if let Some(o) = words::overview(item) {
+        for (n, l) in fonts.wrap(Face::Body, o, OVERVIEW_W, 2).iter().enumerate() {
+            text(
+                layer,
+                fonts,
+                Face::Body,
+                l,
+                MARGIN,
+                HERO_OVERVIEW + n as f32 * OVERVIEW_LINE,
+                grey(1.0, 0.68 * a),
+            );
+        }
+    }
+}
+
+/// The hero: its words (cross-fading from the hero before it as it changes, `mix` 0 to 1),
+/// then Play (Resume, for an item in progress) and Details; the next hero's logo asked
+/// ahead, unseen.
+#[allow(clippy::too_many_arguments)]
+fn hero(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    view: &View,
+    art: Art,
+    item: &lib::Item,
+    was: Option<&lib::Item>,
+    mix: f32,
+    upcoming: Option<&lib::Item>,
+) {
+    match was.filter(|_| mix < 0.5) {
+        Some(w) => hero_words(layer, fonts, art, w, 1.0 - 2.0 * mix),
+        None if was.is_some() => hero_words(layer, fonts, art, item, (2.0 * mix - 1.0).min(1.0)),
+        None => hero_words(layer, fonts, art, item, 1.0),
+    }
+    if let Some(id) = upcoming
+        .and_then(|u| u.artwork.as_deref())
+        .and_then(|w| w.logo)
+    {
+        picture(
+            layer,
+            art,
+            id,
+            (LOGO[2], LOGO[3]),
+            Fit::Contain { x: 0.0, y: 1.0 },
+            LOGO,
+            0.0,
+            0.0,
+        );
+    }
+    let by = HERO_BUTTONS;
     let play = if item.state.resume.is_some() && !item.state.watched {
         "Resume"
     } else {
@@ -649,7 +1033,78 @@ fn hero(layer: &mut Layer, fonts: &Fonts, view: &View, item: &lib::Item) {
     );
 }
 
-fn shelf(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, k: usize, c: &Content) {
+/// An item of shelf `k`'s rows by its id.
+fn row_item(c: &Content, id: Option<lib::ItemId>) -> Option<&lib::Item> {
+    let id = id?;
+    c.rows.iter().flat_map(|r| &r.items).find(|i| i.id == id)
+}
+
+/// A full-screen backdrop over the background: darkened at the foot and the left.
+fn backdrop(id: PictureId, opacity: f32) -> Shape {
+    Shape::picture(
+        id,
+        (VIEW_W, VIEW_H),
+        Fit::Cover,
+        0.0,
+        0.0,
+        VIEW_W,
+        VIEW_H,
+        0.0,
+    )
+    .params(BACKDROP_FOOT, BACKDROP_SIDE)
+    .opacity(opacity)
+}
+
+/// How far a backdrop has faded in.
+fn backdrop_fade(art: Art, id: PictureId) -> f32 {
+    backdrop(id, 1.0).pic.map_or(0.0, |p| art.fade(p.key))
+}
+
+fn backdrop_of(item: Option<&lib::Item>) -> Option<PictureId> {
+    item?.artwork.as_deref()?.backdrop
+}
+
+/// What lies over Home's background for shelf `k`: its hero's backdrop, cross-fading from
+/// the one before it (`view.hero_mix`); while the new one isn't there yet the old fades to
+/// the background, and the new fades in when it comes. All at opacity `a`; the next hero's
+/// asked ahead, unseen.
+fn hero_backdrop(home: &Home, view: &View, art: Art, k: usize, a: f32) -> Vec<Shape> {
+    let Some(c) = home.content.get(k) else {
+        return Vec::new();
+    };
+    let mix = view.hero_mix[k].value.clamp(0.0, 1.0);
+    let now = backdrop_of(row_item(c, c.hero));
+    let was = backdrop_of(row_item(c, view.hero_was[k])).filter(|w| Some(*w) != now);
+    let mut out = Vec::new();
+    // how far each has faded in (the store's)
+    let fade = |id: PictureId| backdrop_fade(art, id);
+    let f = now.map_or(0.0, fade);
+    // the old under the new at full strength while the new comes, so nothing between them
+    // shows; with no new one yet, the old fades out to the background
+    if let Some(w) = was
+        && mix < 0.999
+    {
+        out.push(backdrop(w, a * fade(w) * (1.0 - mix * (1.0 - f))));
+    }
+    if let Some(n) = now {
+        let change = if was.is_some() { mix } else { 1.0 };
+        out.push(backdrop(n, a * f * change));
+    }
+    if let Some(id) = backdrop_of(home.upcoming_hero(k).and_then(|u| row_item(c, Some(u)))) {
+        out.push(backdrop(id, 0.0));
+    }
+    out
+}
+
+fn shelf(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    home: &Home,
+    view: &View,
+    art: Art,
+    k: usize,
+    c: &Content,
+) {
     if let Some((title, detail)) = empty_words(c.kind, c.state(home.scan.as_ref())) {
         let top = HERO_TOP;
         text(layer, fonts, Face::Title, &title, MARGIN, top + 60.0, WHITE);
@@ -671,14 +1126,25 @@ fn shelf(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, k: usize, c
         return;
     }
     if let Some(item) = home.hero() {
-        hero(layer, fonts, view, item);
+        let was = row_item(c, view.hero_was[k]).filter(|w| w.id != item.id);
+        let upcoming = row_item(c, home.upcoming_hero(k));
+        hero(
+            layer,
+            fonts,
+            view,
+            art,
+            item,
+            was,
+            view.hero_mix[k].value.clamp(0.0, 1.0),
+            upcoming,
+        );
     }
     let focused = match home.focus {
         Focus::Row { row, col } if home.overlay.is_none() => Some((row, col)),
         Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Place(_) => None,
     };
-    for (r, row) in c.rows.iter().enumerate().take(ROWS) {
-        let ry = ROW_TOP + r as f32 * ROW_STEP;
+    let tops = row_tops(&c.rows);
+    for (r, (row, ry)) in c.rows.iter().zip(tops).enumerate().take(ROWS) {
         text(
             layer,
             fonts,
@@ -690,24 +1156,28 @@ fn shelf(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, k: usize, c
         );
         let scroll = view.rows[k][r].value;
         let ty = ry + TILE_TOP;
+        let pitch = COL * row.span as f32;
+        let (tw, _) = tile_size(row.span);
         let mut last: Option<(usize, f32)> = None;
         for (col, item) in row.items.iter().enumerate() {
-            let x = MARGIN + col as f32 * PITCH - scroll;
-            if x + TILE_W < -PITCH || x > VIEW_W + PITCH {
+            let x = MARGIN + col as f32 * pitch - scroll;
+            if x + tw < -pitch || x > VIEW_W + pitch {
                 continue;
             }
             let f = view.tile((k, r, col));
             // the focused tile (or the one fading) last, over its neighbours
             if focused == Some((r, col)) || (f > 0.01 && last.is_none()) {
                 if let Some((lc, lx)) = last.replace((col, x)) {
-                    item_tile(layer, fonts, &row.items[lc], lx, ty, view.tile((k, r, lc)));
+                    let lf = view.tile((k, r, lc));
+                    row_tile(layer, fonts, art, &row.items[lc], row.span, lx, ty, lf);
                 }
                 continue;
             }
-            item_tile(layer, fonts, item, x, ty, f);
+            row_tile(layer, fonts, art, item, row.span, x, ty, f);
         }
         if let Some((lc, lx)) = last {
-            item_tile(layer, fonts, &row.items[lc], lx, ty, view.tile((k, r, lc)));
+            let lf = view.tile((k, r, lc));
+            row_tile(layer, fonts, art, &row.items[lc], row.span, lx, ty, lf);
         }
     }
 }
@@ -844,8 +1314,25 @@ fn toast(fonts: &Fonts, view: &View, over_video: bool, lift: f32) -> Option<Laye
     Some(l)
 }
 
-/// The frame for Home and its view at `now`, on an output of `transfer`.
+/// The frame for Home and its view at `now`, on an output of `transfer`, with no library
+/// picture on the GPU (the tests' frame).
+#[cfg(test)]
 pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: Transfer) -> Scene {
+    scene_with(home, view, fonts, &Pictures::new(), now, transfer)
+}
+
+/// The frame for Home and its view at `now`, on an output of `transfer`, its library
+/// pictures as `pics` has them (`crate::pictures`: the scene names them; the store resolves
+/// them to textures before it is drawn).
+pub fn scene_with(
+    home: &Home,
+    view: &View,
+    fonts: &Fonts,
+    pics: &Pictures,
+    now: Duration,
+    transfer: Transfer,
+) -> Scene {
+    let art = Art { pics, now };
     if let Some(item) = home.going_down {
         // the core took a reboot or a shutdown: only that, over the background
         let mut l = Layer::new();
@@ -857,24 +1344,15 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
             360.0,
             340.0,
         );
-        return Scene {
-            backdrop: Backdrop::Background,
-            layers: vec![l],
-            transfer,
-            frost: home.frost(),
-        };
+        return Scene::new(Backdrop::Background, vec![l], transfer, home.frost());
     }
     if home.playing.is_some() {
         let mut layers = player::layers(fonts, home, view, now);
         layers.extend(toast(fonts, view, true, player::TOAST_LIFT));
-        return Scene {
-            backdrop: Backdrop::Clear,
-            layers,
-            transfer,
-            frost: home.frost(),
-        };
+        return Scene::new(Backdrop::Clear, layers, transfer, home.frost());
     }
-    // the browser or a full list comes in over the tab, which fades out under it
+    // the browser or a full list comes in over the tab, which fades out under it; a show's
+    // episodes over the full list
     let b = if home.browser.is_some() {
         view.browser.value.clamp(0.0, 1.0)
     } else {
@@ -885,6 +1363,11 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
     } else {
         0.0
     };
+    let e = if home.show.is_some() {
+        view.show.value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let mut content = Layer {
         alpha: view.content.value * (1.0 - b) * (1.0 - a),
         fade: Some(FADE),
@@ -892,10 +1375,15 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
     };
     // the content slides up a little as it comes in, and with the page's scroll
     let shift = 24.0 * (1.0 - view.content.value) - view.page.value;
+    let mut background = Vec::new();
     match home.tab.shelf() {
         Some(k) => {
             if let Some(c) = home.content.get(k) {
-                shelf(&mut content, fonts, home, view, k, c);
+                shelf(&mut content, fonts, home, view, art, k, c);
+                if c.state(home.scan.as_ref()) == ShelfState::Rows {
+                    let over = view.content.value * (1.0 - b) * (1.0 - a);
+                    background = hero_backdrop(home, view, art, k, over);
+                }
             }
         }
         None if home.tab == Tab::Explore && !home.places.is_empty() => {
@@ -917,6 +1405,11 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
     for g in &mut content.glyphs {
         g.y = (g.y + shift).round();
     }
+    if let Some(v) = home.show.as_ref().filter(|_| e > 0.0)
+        && let Some(id) = backdrop_of(Some(&v.item))
+    {
+        background.push(backdrop(id, e * backdrop_fade(art, id)));
+    }
     let mut top = Layer::new();
     bar(&mut top, fonts, view);
     // Settings is a view of its own: Home's page fades out beneath it, so nothing of the
@@ -927,7 +1420,10 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
         layers.extend(browser::layers(fonts, home, view, b));
     }
     if a > 0.0 {
-        layers.extend(full::layers(fonts, home, view, a));
+        layers.extend(full::layers(fonts, home, view, art, a * (1.0 - e)));
+    }
+    if e > 0.0 {
+        layers.extend(show::layers(fonts, home, view, art, e));
     }
     for l in &mut layers {
         l.alpha *= 1.0 - s;
@@ -952,6 +1448,7 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
     layers.extend(toast(fonts, view, false, 0.0));
     Scene {
         backdrop: Backdrop::Background,
+        background,
         layers,
         transfer,
         frost: home.frost(),
@@ -962,5 +1459,6 @@ mod browser;
 mod full;
 mod player;
 mod settings_pane;
+mod show;
 #[cfg(test)]
 mod tests;

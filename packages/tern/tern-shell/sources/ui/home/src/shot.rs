@@ -3,17 +3,20 @@
 
 //! A frame of Home as a PNG, on the build machine (its own GL, through the same bindings and
 //! renderer as the box), for a person to look at the look: `examples/shot.rs`. Stand-in
-//! titles, made up; nothing of anyone's media. Not part of the program's path: the front end
-//! never calls it.
+//! titles, made up; nothing of anyone's media; the library's pictures from the caller (the
+//! example gives the API's fake's generated ones). Not part of the program's path: the front
+//! end never calls it.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use tern_api::Request;
 use tern_api::browse::{Entry, EntryKind, Listing, Root, RootKind};
 use tern_api::input::Key;
 use tern_api::library::{
-    self as lib, Item, ItemId, LibraryError, MatchState, NotYet, ScanCounts, Title, UserState,
+    self as lib, Artwork, Date, Details, Image, Item, ItemId, LibraryError, LibraryEvent,
+    LibraryRequest, MatchState, NotYet, PictureId, ScanCounts, Season, ShowId, Title, UserState,
 };
 use tern_api::plane::Transfer;
 use tern_api::playback::status::{Counters, Monotonic, PlayState, Progress};
@@ -22,6 +25,8 @@ use tern_api::settings::Snapshot;
 
 use crate::home::{Action, Home};
 use crate::layout;
+use crate::paint::Painter;
+use crate::pictures::Pictures;
 use crate::render::Renderer;
 use crate::scene::{Backdrop, Kind, Layer, Scene, Shape, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts, Icon, IconSize};
@@ -87,6 +92,16 @@ pub enum Shot {
     GlassRef,
     /// Not Home: the second set-up (`glass_reference_2`).
     GlassRef2,
+    /// The library with its artwork: the Movies tab's rows of posters, the focus on one.
+    ArtRow,
+    /// The hero: its backdrop behind Home, its logo, facts and overview, Play focused.
+    ArtHero,
+    /// The TV tab's Resume as wide stills, the focus on one.
+    ArtTv,
+    /// A show's seasons and episodes, opened from the TV's full list.
+    ArtShow,
+    /// The full list of films as posters.
+    ArtAll,
 }
 
 impl Shot {
@@ -108,6 +123,11 @@ impl Shot {
             "settings-adjust" => Some(Shot::SettingsAdjust),
             "glass-ref" => Some(Shot::GlassRef),
             "glass-ref2" => Some(Shot::GlassRef2),
+            "art-row" => Some(Shot::ArtRow),
+            "art-hero" => Some(Shot::ArtHero),
+            "art-tv" => Some(Shot::ArtTv),
+            "art-show" => Some(Shot::ArtShow),
+            "art-all" => Some(Shot::ArtAll),
             _ => None,
         }
     }
@@ -189,6 +209,157 @@ fn episodes() -> Vec<Item> {
                 details: None,
                 show_details: None,
             }
+        })
+        .collect()
+}
+
+/// What the made-up films are about (made up).
+const ABOUT: [&str; 3] = [
+    "A harbour town's last glassblower teaches an apprentice who would rather leave, until \
+     the winter storms shut the only road out and the furnace must be kept alight.",
+    "Two lighthouse keepers on opposite shores signal to each other for thirty years and \
+     never meet.",
+    "A mapmaker is asked to draw a city that doesn't exist yet, and finds it on the old \
+     charts.",
+];
+
+/// The made-up films with what TMDB would say of them and the API's fake's pictures (its
+/// posters 11, 21, 31; backdrops 12, 22, 32; logos 13 and 33): every sixth unmatched, so
+/// the generated pattern shows where there is no picture.
+fn art_films() -> Vec<Item> {
+    let mut items = films();
+    for (i, item) in items.iter_mut().enumerate() {
+        if i % 6 == 5 {
+            item.matched = MatchState::Unmatched;
+            continue;
+        }
+        let k = (i % 3) as u64;
+        item.matched = MatchState::Matched;
+        item.artwork = Some(Box::new(Artwork {
+            poster: Some(PictureId(11 + 10 * k)),
+            backdrop: Some(PictureId(12 + 10 * k)),
+            logo: [
+                Some(PictureId(13)),
+                Some(PictureId(33)),
+                Some(PictureId(13)),
+            ][k as usize],
+            still: None,
+        }));
+        let (title, _) = crate::library::words::tile_lines(item);
+        item.details = Some(Box::new(Details {
+            title,
+            year: item.year,
+            overview: Some(ABOUT[i % ABOUT.len()].to_string()),
+            runtime: Some(Duration::from_secs((92 + i as u64 * 7 % 40) * 60)),
+            genres: [
+                ["Drama", "Romance"],
+                ["Mystery", "Drama"],
+                ["Adventure", "Family"],
+            ][k as usize]
+                .iter()
+                .map(|g| g.to_string())
+                .collect(),
+            certification: Some(["12", "PG-13", "U"][k as usize].to_string()),
+            ..Details::default()
+        }));
+    }
+    items
+}
+
+/// The made-up show: its id, what TMDB would say of it, the fake's pictures (poster 51,
+/// backdrop 52, logo 53).
+const SHOW: ShowId = ShowId(1);
+
+fn show_details() -> Details {
+    Details {
+        title: "Kites over Kyoto".to_string(),
+        year: Some(2021),
+        overview: Some(
+            "A kite maker's daughter comes home to run the family workshop for one last \
+             festival season."
+                .to_string(),
+        ),
+        runtime: Some(Duration::from_secs(48 * 60)),
+        genres: vec!["Drama".to_string(), "Comedy".to_string()],
+        certification: Some("12".to_string()),
+        ..Details::default()
+    }
+}
+
+fn show_art(still: Option<u64>) -> Option<Box<Artwork>> {
+    Some(Box::new(Artwork {
+        poster: Some(PictureId(51)),
+        backdrop: Some(PictureId(52)),
+        logo: Some(PictureId(53)),
+        still: still.map(PictureId),
+    }))
+}
+
+/// The made-up episodes, matched: each with its still (the fake's 54 and 55) and its own
+/// details, the show's beside them; `from` its first id, `season` its season.
+fn art_episodes(from: u64, season: u16) -> Vec<Item> {
+    let mut items = episodes();
+    for (i, item) in items.iter_mut().enumerate() {
+        item.id = ItemId(from + i as u64);
+        if let Title::Episode { season: s, .. } = &mut item.title {
+            *s = Some(season);
+        }
+        if season > 1 {
+            item.state = UserState::default();
+        }
+        item.show = Some(SHOW);
+        item.matched = MatchState::Matched;
+        item.artwork = show_art(Some(54 + i as u64 % 2));
+        let name = match &item.title {
+            Title::Episode { hint, .. } => {
+                hint.clone().unwrap_or_else(|| format!("Chapter {}", i + 1))
+            }
+            Title::Film { .. } | Title::Show { .. } | Title::Unknown { .. } => String::new(),
+        };
+        item.details = Some(Box::new(Details {
+            title: name,
+            overview: Some(ABOUT[i % ABOUT.len()].to_string()),
+            runtime: Some(Duration::from_secs((44 + i as u64 % 4) * 60)),
+            date: Some(Date {
+                year: 2021,
+                month: 4,
+                day: 1 + 7 * (i as u8 % 4),
+            }),
+            ..Details::default()
+        }));
+        item.show_details = Some(Box::new(show_details()));
+    }
+    items
+}
+
+/// The show as the TV's full list has it.
+fn art_show() -> Item {
+    Item {
+        id: ItemId(5000),
+        title: Title::Show {
+            name: "Kites over Kyoto".to_string(),
+            episodes: 16,
+            seasons: 2,
+        },
+        year: Some(2021),
+        state: UserState::default(),
+        artwork: show_art(None),
+        show: Some(SHOW),
+        matched: MatchState::Matched,
+        details: Some(Box::new(show_details())),
+        show_details: None,
+    }
+}
+
+/// Its seasons, as the core would answer `Episodes`.
+fn art_seasons() -> Vec<Season> {
+    [1u16, 2]
+        .into_iter()
+        .map(|n| Season {
+            number: Some(n),
+            name: Some(format!("Season {n}")),
+            poster: Some(PictureId(51)),
+            episodes: art_episodes(100 * u64::from(n) + 1000, n),
         })
         .collect()
 }
@@ -278,6 +449,11 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::LibraryRow
         | Shot::LibraryAll
         | Shot::LibraryScanning
+        | Shot::ArtRow
+        | Shot::ArtHero
+        | Shot::ArtTv
+        | Shot::ArtShow
+        | Shot::ArtAll
         | Shot::Row
         | Shot::Bar
         | Shot::Power
@@ -361,16 +537,22 @@ fn picture() -> Layer {
     l
 }
 
+/// The library's pictures for a shot: picture, largest width and height (as
+/// `LibraryRequest::Picture` asks), the decoded picture or none.
+pub type PictureSource<'a> = &'a dyn Fn(PictureId, u16, u16) -> Option<Image>;
+
 /// Home as `shot` says, with the core's `settings`, its glass `frost` percent frosted (the
-/// default when `None`), and for the player's shots `playback`, what the core tells of the
-/// file Home opens (session 1), drawn at 1920x1080: a PNG file's bytes (the example writes
-/// them; the library writes no file).
+/// default when `None`), for the player's shots `playback`, what the core tells of the file
+/// Home opens (session 1), and the library's pictures from `pictures`, drawn at 1920x1080:
+/// a PNG file's bytes (the example writes them; the library writes no file) and a line on
+/// the pictures uploaded (how many, each one's time, the textures' memory).
 pub fn png(
     shot: Shot,
     frost: Option<u8>,
     settings: Snapshot,
     playback: &[PlaybackEvent],
-) -> Result<Vec<u8>, String> {
+    pictures: PictureSource,
+) -> Result<(Vec<u8>, String), String> {
     let fonts = Fonts::load()?;
     let reference = match shot {
         Shot::GlassRef => Some(glass_reference as fn(&Fonts, f32, Transfer) -> Scene),
@@ -388,11 +570,17 @@ pub fn png(
         | Shot::Settings
         | Shot::SettingsChoice
         | Shot::SettingsSystem
-        | Shot::SettingsAdjust => None,
+        | Shot::SettingsAdjust
+        | Shot::ArtRow
+        | Shot::ArtHero
+        | Shot::ArtTv
+        | Shot::ArtShow
+        | Shot::ArtAll => None,
     };
     if let Some(make) = reference {
         let p = frost.unwrap_or(crate::frost::DEFAULT_PERCENT);
-        return draw(&fonts, &make(&fonts, f32::from(p) / 100.0, Transfer::Sdr));
+        return draw(&fonts, &make(&fonts, f32::from(p) / 100.0, Transfer::Sdr))
+            .map(|b| (b, String::new()));
     }
     let mut home = Home::with_settings(settings);
     if let Some(p) = frost {
@@ -414,6 +602,12 @@ pub fn png(
             new: 412,
             ..ScanCounts::default()
         });
+    } else if matches!(
+        shot,
+        Shot::ArtRow | Shot::ArtHero | Shot::ArtTv | Shot::ArtShow | Shot::ArtAll
+    ) {
+        stock(&mut home, lib::Kind::Films, art_films());
+        stock(&mut home, lib::Kind::Shows, art_episodes(100, 1));
     } else {
         stock(&mut home, lib::Kind::Films, films());
         stock(&mut home, lib::Kind::Shows, episodes());
@@ -422,8 +616,11 @@ pub fn png(
     let keys: &[Key] = match shot {
         Shot::Row => &[Key::Down, Key::Right],
         Shot::LibraryRow => &[Key::Down, Key::Down, Key::Right, Key::Right],
-        Shot::LibraryAll => &[Key::Up, Key::Select],
-        Shot::LibraryScanning => &[],
+        Shot::LibraryAll | Shot::ArtAll => &[Key::Up, Key::Select],
+        Shot::LibraryScanning | Shot::ArtHero => &[],
+        Shot::ArtRow => &[Key::Down, Key::Down, Key::Right, Key::Right],
+        Shot::ArtTv => &[Key::Up, Key::Right, Key::Down, Key::Down, Key::Right],
+        Shot::ArtShow => &[Key::Up, Key::Right, Key::Select],
         Shot::Bar => &[Key::Up],
         Shot::Power => &[
             Key::Up,
@@ -500,12 +697,44 @@ pub fn png(
             now = play(&mut home, shot, playback, now);
         }
         Shot::Browser => browse(&mut home, now),
-        Shot::LibraryAll => {
-            home.all_answered(lib::Kind::Films, lib::Sort::Title, Ok(all_films()));
+        Shot::LibraryAll | Shot::ArtAll => {
+            let list = if shot == Shot::ArtAll {
+                let mut items = art_films();
+                items.sort_by_key(|i| crate::library::words::tile_lines(i).0.to_lowercase());
+                lib::List {
+                    items,
+                    truncated: false,
+                }
+            } else {
+                all_films()
+            };
+            home.all_answered(lib::Kind::Films, lib::Sort::Title, Ok(list));
             for k in [Key::Down, Key::Right, Key::Right] {
                 home.key(k, false, now);
             }
         }
+        Shot::ArtShow => {
+            let mut items = vec![art_show()];
+            items.extend(art_films().into_iter().take(4).map(|mut i| {
+                // others on the shelf: not matched as shows
+                i.artwork = None;
+                i
+            }));
+            home.all_answered(
+                lib::Kind::Shows,
+                lib::Sort::Title,
+                Ok(lib::List {
+                    items,
+                    truncated: false,
+                }),
+            );
+            home.key(Key::Select, false, now);
+            home.episodes_answered(SHOW, Ok(art_seasons()));
+            for k in [Key::Down, Key::Down] {
+                home.key(k, false, now);
+            }
+        }
+        Shot::ArtRow | Shot::ArtHero | Shot::ArtTv => {}
         Shot::LibraryRow
         | Shot::LibraryScanning
         | Shot::Row
@@ -521,11 +750,88 @@ pub fn png(
     let mut view = View::new(&home);
     view.sync(&home, now);
     view.settle();
-    let mut scene = layout::scene(&home, &view, &fonts, now, Transfer::Sdr);
+    let (mut r, _) = Renderer::new(&fonts)?;
+    let pics = fetch(&home, &view, &fonts, now, pictures, &mut r)?;
+    // the pictures' fades over
+    let at = if pics.textures() > 0 {
+        now + Duration::from_secs(5)
+    } else {
+        now
+    };
+    let mut scene = layout::scene_with(&home, &view, &fonts, &pics, at, Transfer::Sdr);
+    let mut pics = pics;
+    pics.resolve(&mut scene);
     if home.playing.is_some() {
         scene.layers.insert(0, picture());
     }
-    draw(&fonts, &scene)
+    let size = (VIEW_W as u32, VIEW_H as u32);
+    let px = r.offscreen(&scene, size)?;
+    let stats = pics.take_stats();
+    let mut ms = stats.upload_ms.clone();
+    ms.sort_by(f64::total_cmp);
+    let line = format!(
+        "pictures: {} uploaded, cpu ms each min {:.2} median {:.2} max {:.2}; {:.1} MB in {} \
+         textures",
+        stats.uploads,
+        ms.first().copied().unwrap_or(0.0),
+        ms.get(ms.len() / 2).copied().unwrap_or(0.0),
+        ms.last().copied().unwrap_or(0.0),
+        pics.bytes() as f64 / (1024.0 * 1024.0),
+        pics.textures(),
+    );
+    Ok((crate::png::encode(size.0, size.1, &px)?, line))
+}
+
+/// The pictures the frame shows asked as the front asks them, answered from `source` and
+/// uploaded into `r`, until every one is there (or has none).
+fn fetch(
+    home: &Home,
+    view: &View,
+    fonts: &Fonts,
+    now: Duration,
+    source: PictureSource,
+    r: &mut Renderer,
+) -> Result<Pictures, String> {
+    let mut pics = Pictures::new();
+    for _ in 0..16 {
+        let mut scene = layout::scene_with(home, view, fonts, &pics, now, Transfer::Sdr);
+        pics.resolve(&mut scene);
+        pics.pump(now);
+        let asked = pics.take_requests();
+        if asked.is_empty() && !pics.has_uploads() {
+            break;
+        }
+        for q in asked {
+            if let Request::Library(LibraryRequest::Picture {
+                id,
+                picture,
+                max_width,
+                max_height,
+            }) = q
+            {
+                let image = source(picture, max_width, max_height).ok_or(LibraryError::NoPicture);
+                pics.on_event(&LibraryEvent::Picture { id, picture, image }, now);
+            }
+        }
+        let mut failed = None;
+        while pics.has_uploads() {
+            pics.upload(now, |tex, image| {
+                let t0 = std::time::Instant::now();
+                match r.upload(tex, image) {
+                    // the upload's time on the CPU, as the front measures it
+                    Ok(()) => Ok(t0.elapsed().as_secs_f64() * 1000.0),
+                    Err(e) => {
+                        failed = Some(e.clone());
+                        Err(e)
+                    }
+                }
+            });
+        }
+        if let Some(e) = failed {
+            return Err(format!("uploading a picture: {e}"));
+        }
+    }
+    Ok(pics)
 }
 
 /// A scene drawn at 1920x1080, as a PNG file's bytes.
@@ -677,6 +983,7 @@ pub fn glass_reference(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene {
     ref_pill(&mut top, REF_PILL);
     Scene {
         backdrop: Backdrop::Background,
+        background: Vec::new(),
         layers: vec![ground, top],
         transfer,
         frost,
@@ -718,6 +1025,7 @@ pub fn glass_reference_2(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene
     ref_pill(&mut top, REF2_PILL);
     Scene {
         backdrop: Backdrop::Background,
+        background: Vec::new(),
         layers: vec![ground, top],
         transfer,
         frost,

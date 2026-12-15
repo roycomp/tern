@@ -8,6 +8,7 @@
 
 use std::os::fd::OwnedFd;
 
+use tern_api::library::Image;
 use tern_api::plane::gpu::{BufferId, BufferSet};
 
 use crate::scene::Scene;
@@ -39,6 +40,12 @@ pub trait Painter {
 
     /// The GPU times (ms) of frames finished since the last call; never waits.
     fn gpu_times(&mut self) -> Vec<f64>;
+
+    /// A library picture (premultiplied RGBA) made texture `tex` (`crate::pictures`).
+    fn upload(&mut self, tex: u32, image: &Image) -> Result<(), String>;
+
+    /// Texture `tex` let go (none of that number: nothing).
+    fn free(&mut self, tex: u32);
 }
 
 /// The painter where there is no GL: it draws nothing, so nothing is submitted; Home still
@@ -64,4 +71,10 @@ impl Painter for NoGl {
     fn gpu_times(&mut self) -> Vec<f64> {
         Vec::new()
     }
+
+    fn upload(&mut self, _: u32, _: &Image) -> Result<(), String> {
+        Err("no GL".to_string())
+    }
+
+    fn free(&mut self, _: u32) {}
 }

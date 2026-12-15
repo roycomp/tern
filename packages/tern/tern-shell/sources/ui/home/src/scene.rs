@@ -33,6 +33,10 @@ pub enum Kind {
     Art,
     /// A progress bar: `a` the part done (0 to 1).
     Progress,
+    /// A picture of the library's ([`Shape::pic`]: its texture and the part of it shown),
+    /// clipped by the shape's rounded outline, multiplied by the colour (white: as it is);
+    /// darkened toward its foot by `a` and toward its left by `b` (words over it).
+    Picture,
 }
 
 impl Kind {
@@ -44,8 +48,40 @@ impl Kind {
             Kind::Fill => 2.0,
             Kind::Art => 3.0,
             Kind::Progress => 4.0,
+            Kind::Picture => 5.0,
         }
     }
+}
+
+/// How a picture fills its shape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fit {
+    /// All of the shape, the picture cut at its sides or ends to keep its aspect (a poster,
+    /// a still, a backdrop).
+    Cover,
+    /// Inside the shape, its aspect kept, the shape made the picture's size; placed at the
+    /// shape's left (`x` 0), middle (0.5) or right (1), and top (`y` 0) to bottom (1). A
+    /// logo.
+    Contain { x: f32, y: f32 },
+}
+
+/// A library picture asked at a size (pixels of the 1080p frame; the store asks the core
+/// for it at the buffers' scale): what a shape of [`Kind::Picture`] shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PicKey {
+    pub picture: tern_api::library::PictureId,
+    pub w: u16,
+    pub h: u16,
+}
+
+/// A shape's picture: which, how it fits, and once the store has it on the GPU its texture
+/// (`crate::pictures`; 0 before) and the part of it shown (`u0, v0, u1, v1`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pic {
+    pub key: PicKey,
+    pub fit: Fit,
+    pub tex: u32,
+    pub uv: [f32; 4],
 }
 
 /// A shape on the frame.
@@ -63,6 +99,8 @@ pub struct Shape {
     pub color: [f32; 4],
     /// The whole shape's opacity (a piece of glass fading in).
     pub opacity: f32,
+    /// A [`Kind::Picture`]'s picture.
+    pub pic: Option<Pic>,
 }
 
 impl Shape {
@@ -78,6 +116,36 @@ impl Shape {
             b: 0.0,
             color: [1.0; 4],
             opacity: 1.0,
+            pic: None,
+        }
+    }
+
+    /// A library picture over `x, y, w, h` (corner `radius`), asked at `size` (the largest
+    /// it is drawn at, a focused tile's), fitted as `fit` says; white, opaque until set.
+    #[allow(clippy::too_many_arguments)]
+    pub fn picture(
+        picture: tern_api::library::PictureId,
+        size: (f32, f32),
+        fit: Fit,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+    ) -> Shape {
+        let key = PicKey {
+            picture,
+            w: size.0.round().clamp(1.0, f32::from(u16::MAX)) as u16,
+            h: size.1.round().clamp(1.0, f32::from(u16::MAX)) as u16,
+        };
+        Shape {
+            pic: Some(Pic {
+                key,
+                fit,
+                tex: 0,
+                uv: [0.0, 0.0, 1.0, 1.0],
+            }),
+            ..Shape::new(Kind::Picture, x, y, w, h, radius)
         }
     }
 
@@ -155,23 +223,40 @@ pub enum Backdrop {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
     pub backdrop: Backdrop,
+    /// Pictures over Home's background, part of it (a hero's backdrop, cross-fading): drawn
+    /// after it, and into what the glass samples (`crate::render`'s blurred background),
+    /// so the glass bends them as it does the background. Only over
+    /// [`Backdrop::Background`].
+    pub background: Vec<Shape>,
     pub layers: Vec<Layer>,
     pub transfer: Transfer,
     /// The glass's frost, 0.0 (nearly clear) to 1.0 (the full look): `crate::frost`.
     pub frost: f32,
 }
 
-#[cfg(test)]
 impl Scene {
+    /// A frame of these layers over `backdrop`, with nothing over the background.
+    pub fn new(backdrop: Backdrop, layers: Vec<Layer>, transfer: Transfer, frost: f32) -> Scene {
+        Scene {
+            backdrop,
+            background: Vec::new(),
+            layers,
+            transfer,
+            frost,
+        }
+    }
+
+    #[cfg(test)]
     pub fn shapes(&self) -> impl Iterator<Item = &Shape> {
         self.layers.iter().flat_map(|l| l.shapes.iter())
     }
 }
 
 /// Floats per shape vertex: position 2, place in the quad 2 (0 to 1), size 2, params 4
-/// (radius, kind, a, b), colour 4, opacity 1.
-pub const SHAPE_FLOATS: usize = 15;
-pub const SHAPE_ATTRIBUTES: [(u32, i32); 6] = [(0, 2), (1, 2), (2, 2), (3, 4), (4, 4), (5, 1)];
+/// (radius, kind, a, b), colour 4, opacity 1, a picture's texture coordinates 2.
+pub const SHAPE_FLOATS: usize = 17;
+pub const SHAPE_ATTRIBUTES: [(u32, i32); 7] =
+    [(0, 2), (1, 2), (2, 2), (3, 4), (4, 4), (5, 1), (6, 2)];
 /// Floats per glyph vertex: position 2, atlas coordinates 2, colour 4.
 pub const GLYPH_FLOATS: usize = 8;
 pub const GLYPH_ATTRIBUTES: [(u32, i32); 3] = [(0, 2), (1, 2), (2, 4)];
@@ -190,6 +275,7 @@ pub fn shape_vertices(shapes: &[Shape], out: &mut Vec<f32>) {
     out.clear();
     out.reserve(shapes.len() * 6 * SHAPE_FLOATS);
     for s in shapes {
+        let [u0, v0, u1, v1] = s.pic.map_or([0.0, 0.0, 1.0, 1.0], |p| p.uv);
         for (lx, ly) in CORNERS {
             out.extend_from_slice(&[
                 s.x + lx * s.w,
@@ -207,6 +293,8 @@ pub fn shape_vertices(shapes: &[Shape], out: &mut Vec<f32>) {
                 s.color[2],
                 s.color[3],
                 s.opacity,
+                u0 + lx * (u1 - u0),
+                v0 + ly * (v1 - v0),
             ]);
         }
     }
@@ -254,7 +342,30 @@ mod tests {
         let last = &v[v.len() - SHAPE_FLOATS..];
         assert_eq!(&last[..6], &[110.0, 70.0, 1.0, 1.0, 100.0, 50.0]);
         assert_eq!(&last[6..10], &[12.0, 0.0, 0.5, 1.0]);
-        assert_eq!(&last[10..], &[0.1, 0.2, 0.3, 0.4, 0.5]);
+        assert_eq!(&last[10..15], &[0.1, 0.2, 0.3, 0.4, 0.5]);
+        assert_eq!(
+            &last[15..],
+            &[1.0, 1.0],
+            "no picture: the quad's own corners"
+        );
+        let mut p = Shape::picture(
+            tern_api::library::PictureId(7),
+            (100.0, 150.0),
+            Fit::Cover,
+            0.0,
+            0.0,
+            100.0,
+            150.0,
+            10.0,
+        );
+        if let Some(pic) = p.pic.as_mut() {
+            pic.uv = [0.25, 0.0, 0.75, 1.0];
+        }
+        shape_vertices(&[p], &mut v);
+        let first = &v[..SHAPE_FLOATS];
+        assert_eq!(&first[15..], &[0.25, 0.0]);
+        let last = &v[v.len() - SHAPE_FLOATS..];
+        assert_eq!(&last[15..], &[0.75, 1.0]);
     }
 
     #[test]

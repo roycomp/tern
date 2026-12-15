@@ -93,7 +93,9 @@ layout(location = 2) in vec2 a_size;
 layout(location = 3) in vec4 a_params;
 layout(location = 4) in vec4 a_color;
 layout(location = 5) in float a_opacity;
+layout(location = 6) in vec2 a_uv;
 uniform vec2 u_view;
+out vec2 v_uv;
 out vec2 v_local;
 out vec2 v_size;
 flat out vec4 v_params;
@@ -107,6 +109,7 @@ void main() {
     v_color = a_color;
     v_opacity = a_opacity;
     v_y = a_pos.y;
+    v_uv = a_uv;
     gl_Position = vec4(a_pos / u_view * 2.0 - 1.0, 0.0, 1.0);
 }
 ";
@@ -122,7 +125,11 @@ flat in vec4 v_params;
 in vec4 v_color;
 flat in float v_opacity;
 in float v_y;
+in vec2 v_uv;
 uniform sampler2D u_blur;
+// a picture's draw binds its picture where the glass's capture would be (unit 0): a picture
+// is drawn on its own (`crate::levels`), never with glass
+uniform sampler2D u_pic;
 uniform vec2 u_view;
 uniform vec2 u_fb;
 uniform float u_alpha;
@@ -133,7 +140,7 @@ out vec4 o_color;
     common!(),
 );
 
-/// The shapes: glass, shadows, fills, the stand-in art, progress (`scene::Kind`): its
+/// The shapes: glass, shadows, fills, the stand-in art, progress, pictures (`scene::Kind`): its
 /// declarations, the lens's numbers (`crate::lens`) and its body.
 pub fn shape_fs() -> String {
     [SHAPE_FS_HEAD, &crate::lens::glsl(), SHAPE_FS_BODY].concat()
@@ -315,11 +322,20 @@ void main() {
         col *= 0.93 + 0.07 * sin((v_local.x * 2.0 - v_local.y) * 5.0 + b * 6.283);
         col = mix(col, col * 0.30, smoothstep(0.30, 1.0, v_local.y));
         c = vec4(col, 1.0) * cover(d);
-    } else {
+    } else if (kind == 4) {
         // a progress bar: the part done full, the rest faint
         float d = g2box(p, size * 0.5, v_params.x, n);
         float done = step(v_local.x, a);
         c = v_color * cover(d) * mix(0.25, 1.0, done);
+    } else {
+        // a picture (premultiplied, as the core decodes it), clipped by the same outline as
+        // the rest, darkened toward its foot (a) and its left (b) for words over it
+        float d = g2box(p, size * 0.5, v_params.x, n);
+        vec4 t = texture(u_pic, v_uv);
+        float foot = a * smoothstep(0.30, 1.0, v_local.y);
+        float side = b * (1.0 - smoothstep(0.0, 0.6, v_local.x));
+        t.rgb *= 1.0 - clamp(foot + side, 0.0, 0.92);
+        c = t * v_color * cover(d);
     }
     float f = u_alpha * v_opacity;
     if (u_fade.y > u_fade.x) {
@@ -407,6 +423,7 @@ mod tests {
         assert!(UP_FS.contains("u_weight") && UP_FS.contains("o_color ="));
         let shape_fs = shape_fs();
         assert!(shape_fs.contains("uniform float u_frost;"));
+        assert!(shape_fs.contains("uniform sampler2D u_pic;") && SHAPE_VS.contains("v_uv = a_uv;"));
         for fs in [BACKGROUND_FS, shape_fs.as_str(), TEXT_FS] {
             assert!(fs.starts_with("#version 300 es\nprecision highp float;\n"));
             assert!(fs.contains("o_color ="));
@@ -415,7 +432,13 @@ mod tests {
             assert_eq!(fs.matches('(').count(), fs.matches(')').count());
         }
         // every kind of shape has its branch
-        for k in ["kind == 0", "kind == 1", "kind == 2", "kind == 3"] {
+        for k in [
+            "kind == 0",
+            "kind == 1",
+            "kind == 2",
+            "kind == 3",
+            "kind == 4",
+        ] {
             assert!(shape_fs.contains(k), "{k}");
         }
         // the vertex layout matches the scene's

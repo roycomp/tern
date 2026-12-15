@@ -8,7 +8,7 @@
 //! tools/tern/cargo.sh run -p tern-home-ui --example shot -- \
 //!     [row|bar|power|player-overlay|player-audio|player-skip|browser|library-row|library-all|
 //!      library-scanning|settings|settings-choice|settings-system|settings-adjust|glass-ref|
-//!      glass-ref2] [out.png] [frost percent]
+//!      glass-ref2|art-row|art-hero|art-tv|art-show|art-all] [out.png] [frost percent]
 //! ```
 //!
 //! By default the Movies tab with the focus on a tile, the glass at the setting's default
@@ -16,13 +16,16 @@
 //! are the API's fake core's, with a made-up TV connected; the file the player shows is the
 //! fake's made-up 4K HDR film, with the 1080p one's audio and subtitle tracks to choose from.
 //! `glass-ref` and `glass-ref2` aren't Home: the set-ups the glass's look is drawn after
-//! (`shot::glass_reference`, `glass_reference_2`).
+//! (`shot::glass_reference`, `glass_reference_2`). The `art-` scenes show the library's
+//! pictures: the fake's generated ones, each backdrop given a few bright shapes so the glass
+//! has something to bend.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use tern_api::display::Mode;
 use tern_api::fake::FakeCore;
+use tern_api::library::{Image, PictureId};
 use tern_api::playback::fake::{sample_audio, sample_decoding, sample_media, sample_output};
 use tern_api::playback::tracks::{ChosenBy, SubtitleSelection, SubtitleState};
 use tern_api::playback::{PlaybackEvent, SessionId};
@@ -102,6 +105,61 @@ fn playback() -> Vec<PlaybackEvent> {
     ]
 }
 
+/// The fake's generated picture `id` at the size asked; a backdrop (16:9, wider than 600)
+/// given light discs and a band, so what lies under the glass has edges to bend, a poster or
+/// a still a disc and the band (a logo as it is).
+fn picture(id: PictureId, max_w: u16, max_h: u16) -> Option<Image> {
+    let core = FakeCore::new();
+    let img = core.library().picture(id, max_w, max_h).ok()?;
+    let (w, h) = (img.width as usize, img.height as usize);
+    // logos have see-through parts: left alone
+    if img.rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 255) {
+        return Some(img);
+    }
+    let backdrop = w >= 600 && (w * 9).abs_diff(h * 16) <= 32;
+    let mut px = img.rgba.as_ref().clone();
+    let discs: &[(f32, f32, f32, [u8; 3])] = if backdrop {
+        &[
+            (0.72, 0.30, 0.11, [250, 214, 150]),
+            (0.86, 0.62, 0.07, [170, 220, 255]),
+            // under the bar and the hero's buttons
+            (0.17, 0.06, 0.06, [255, 236, 200]),
+            (0.13, 0.52, 0.05, [200, 240, 255]),
+        ]
+    } else {
+        &[(0.62, 0.32, 0.22, [250, 226, 180])]
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+            let i = (y * w + x) * 4;
+            let mut put = |c: [u8; 3], a: f32| {
+                for k in 0..3 {
+                    let was = f32::from(px[i + k]);
+                    px[i + k] = (was + (f32::from(c[k]) - was) * a).round() as u8;
+                }
+            };
+            let aspect = w as f32 / h as f32;
+            for &(cx, cy, r, c) in discs {
+                let d = ((u - cx) * aspect).hypot(v - cy) / r;
+                if d < 1.0 {
+                    put(c, (1.0 - d * d).min(1.0) * 0.85);
+                }
+            }
+            // a pale band across, like a horizon
+            let band = (v - 0.58 - 0.12 * (u * 6.0).sin() * 0.3).abs();
+            if band < 0.012 {
+                put([235, 235, 240], 0.7);
+            }
+        }
+    }
+    Some(Image {
+        width: img.width,
+        height: img.height,
+        rgba: std::sync::Arc::new(px),
+    })
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let name = args.first().map_or("row", String::as_str);
@@ -109,7 +167,8 @@ fn main() -> ExitCode {
         eprintln!(
             "usage: shot [row|bar|power|player-overlay|player-audio|player-skip|browser|\
              library-row|library-all|library-scanning|settings|settings-choice|settings-system|\
-             settings-adjust|glass-ref|glass-ref2] [out.png] [frost percent]"
+             settings-adjust|glass-ref|glass-ref2|art-row|art-hero|art-tv|art-show|art-all] \
+             [out.png] [frost percent]"
         );
         return ExitCode::from(2);
     };
@@ -125,9 +184,11 @@ fn main() -> ExitCode {
         .get(1)
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join(format!("tern-home-{name}.png")));
-    let written = png(shot, frost, settings(), &playback()).and_then(|bytes| {
-        std::fs::write(&out, bytes).map_err(|e| format!("writing the picture: {e}"))
-    });
+    let written =
+        png(shot, frost, settings(), &playback(), &picture).and_then(|(bytes, uploads)| {
+            eprintln!("{uploads}");
+            std::fs::write(&out, bytes).map_err(|e| format!("writing the picture: {e}"))
+        });
     match written {
         Ok(()) => {
             println!("{}", out.display());

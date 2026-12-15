@@ -56,12 +56,14 @@ fn arts(scene: &Scene) -> Vec<&Shape> {
     scene.shapes().filter(|s| s.kind == Kind::Art).collect()
 }
 
-/// The focused tile's art: the one grown.
+/// The focused tile's art: the one grown (the widest of those not at a resting width: a
+/// poster's, a wide tile's, a folder's).
 fn focused_art(scene: &Scene) -> Option<&Shape> {
+    let rest = [POSTER_W, WIDE_W, TILE_W].map(|w| w - 2.0 * RIM);
     arts(scene)
         .into_iter()
+        .filter(|s| rest.iter().all(|w| (s.w - w).abs() > 0.5))
         .max_by(|a, b| a.w.total_cmp(&b.w))
-        .filter(|s| s.w > TILE_W)
 }
 
 #[test]
@@ -661,4 +663,80 @@ fn the_clock_reads_as_people_write_it() {
     assert_eq!(clock(Duration::from_secs(5)), "0:05");
     assert_eq!(clock(Duration::from_secs(41 * 60 + 12)), "41:12");
     assert_eq!(clock(Duration::from_secs(2 * 3600 + 7 * 60)), "2:07:00");
+}
+
+/// Films with the fake's poster and backdrop (11, 12); their pictures fetched from the fake
+/// library and uploaded (to nothing) as the front does, until none is missing.
+fn with_pictures(h: &Home, v: &View, f: &Fonts) -> crate::pictures::Pictures {
+    use tern_api::library::{LibraryEvent, LibraryRequest};
+    let lib = tern_api::library::fake::FakeLibrary::new();
+    let mut p = crate::pictures::Pictures::new();
+    for _ in 0..10 {
+        let mut s = scene_with(h, v, f, &p, NOW, Transfer::Sdr);
+        p.resolve(&mut s);
+        p.pump(NOW);
+        for q in p.take_requests() {
+            if let tern_api::Request::Library(LibraryRequest::Picture {
+                id,
+                picture,
+                max_width,
+                max_height,
+            }) = q
+            {
+                let image = lib.picture(picture, max_width, max_height);
+                p.on_event(&LibraryEvent::Picture { id, picture, image }, NOW);
+            }
+        }
+        while p.has_uploads() {
+            p.upload(NOW, |_, _| Ok(0.0));
+        }
+    }
+    p
+}
+
+#[test]
+fn posters_fill_their_tiles_inside_the_same_corners_and_the_hero_s_backdrop_the_frame() {
+    let f = fonts();
+    let mut items = films(1, 12);
+    for i in &mut items {
+        i.artwork = Some(Box::new(tern_api::library::Artwork {
+            poster: Some(tern_api::library::PictureId(11)),
+            backdrop: Some(tern_api::library::PictureId(12)),
+            logo: None,
+            still: None,
+        }));
+    }
+    let mut h = Home::with_settings(tern_api::fake::FakeCore::new().settings());
+    stock(&mut h, Shelf::Films, Vec::new(), items, None);
+    h.key(Key::Down, false, NOW);
+    let v = settled(&h);
+    let p = with_pictures(&h, &v, &f);
+    let later = NOW + Duration::from_secs(5);
+    let mut s = scene_with(&h, &v, &f, &p, later, Transfer::Sdr);
+    let mut p = p;
+    p.resolve(&mut s);
+    // the backdrop behind everything, the whole frame, dimmed toward its foot
+    let back: Vec<&Shape> = s.background.iter().filter(|b| b.pic.is_some()).collect();
+    assert_eq!(back.len(), 1);
+    assert_eq!(
+        (back[0].x, back[0].y, back[0].w, back[0].h),
+        (0.0, 0.0, VIEW_W, VIEW_H)
+    );
+    assert!(back[0].a > 0.0, "dimmed at the foot");
+    // each poster over its tile's art, in its corners, its picture cut to 2:3
+    let arts = arts(&s);
+    let posters: Vec<&Shape> = s.shapes().filter(|x| x.pic.is_some()).collect();
+    assert!(posters.len() >= VISIBLE, "{}", posters.len());
+    for pic in posters {
+        let under = arts
+            .iter()
+            .find(|a| (a.x - pic.x).abs() < 0.01 && (a.y - pic.y).abs() < 0.01)
+            .expect("the tile's art under it");
+        assert_eq!((under.w, under.h, under.radius), (pic.w, pic.h, pic.radius));
+        let uv = pic.pic.map(|q| q.uv).unwrap_or_default();
+        assert!(uv[2] > uv[0] && uv[3] > uv[1]);
+    }
+    // the focused one grown, its caption under it: the column of the first row
+    let a = focused_art(&s).expect("a grown tile");
+    assert!(a.w > POSTER_W - 2.0 * RIM);
 }

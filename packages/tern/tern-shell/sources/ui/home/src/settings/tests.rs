@@ -713,3 +713,39 @@ fn a_change_made_elsewhere_is_followed_with_the_focus_kept() {
             .any(|x| x.detail.starts_with("last from Example TV"))
     );
 }
+
+#[test]
+fn tmdb_s_notice_stands_under_the_library_s_settings_and_a_key_shows_only_its_end() {
+    let mut r = Rig::new();
+    let at = r
+        .view
+        .sections()
+        .iter()
+        .position(|s| s.name == words::place("library.tmdb_key").0)
+        .expect("the library's section");
+    r.view.section = at;
+    let rows = r.rows();
+    let notice = rows
+        .iter()
+        .position(|x| x.kind == RowKind::Notice)
+        .expect("the notice");
+    assert_eq!(rows[notice].label, tern_api::library::TMDB_NOTICE);
+    assert!(!rows[notice].focusable());
+    // after the library's last row, once
+    let last = rows
+        .iter()
+        .rposition(|x| matches!(&x.id, RowId::Setting(k) if k.starts_with("library.")))
+        .expect("the library's rows");
+    assert_eq!(notice, last + 1);
+    assert_eq!(rows.iter().filter(|x| x.kind == RowKind::Notice).count(), 1);
+    // a key: set or not, never itself
+    let key = rows
+        .iter()
+        .find(|x| x.id == setting("library.tmdb_key"))
+        .expect("the key's row");
+    assert!(
+        key.value == "Not set" || key.value.starts_with("Set"),
+        "{}",
+        key.value
+    );
+}

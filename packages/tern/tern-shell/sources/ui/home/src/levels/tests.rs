@@ -17,6 +17,7 @@ const NOW: Duration = Duration::from_secs(30);
 fn scene(layers: Vec<Layer>) -> Scene {
     Scene {
         backdrop: Backdrop::Background,
+        background: Vec::new(),
         layers,
         transfer: Transfer::Sdr,
         frost: 0.5,
@@ -135,7 +136,8 @@ fn glass_beside_others_shares_their_level_and_its_own_shadow_is_never_beneath_it
         [Draw {
             layer: 0,
             what: What::Shapes { start: 0, end: 1 },
-            level: 0
+            level: 0,
+            tex: 0
         }]
     );
 }

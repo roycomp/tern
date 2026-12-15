@@ -44,6 +44,7 @@ fn ids(u: &Update) -> Option<(Kind, Row, Result<Vec<ItemId>, LibraryError>)> {
                 .map_err(|e| *e),
         )),
         Update::All { .. }
+        | Update::Episodes { .. }
         | Update::Item(_)
         | Update::ListChanged(_)
         | Update::Scanning(_)
@@ -217,4 +218,43 @@ fn a_scan_s_end_asks_every_row_again_and_a_closed_list_is_forgotten() {
             refusal: LibraryError::NoSuchItem
         }]
     );
+}
+
+#[test]
+fn a_show_s_episodes_are_asked_answered_and_an_older_answer_dropped() {
+    use tern_api::library::fake::SHOW;
+    let mut core = FakeCore::new();
+    let mut l = Library::new();
+    round(&mut l, &mut core);
+    l.ask_episodes(SHOW);
+    let got = round(&mut l, &mut core);
+    let Some(Update::Episodes { show, seasons }) = got.first() else {
+        panic!("the episodes: {got:?}");
+    };
+    assert_eq!(*show, SHOW);
+    let seasons = seasons.as_ref().expect("the fake's show");
+    assert_eq!(seasons[0].episodes.len(), 3);
+    // asked twice: only the last answer is kept; closed: none
+    l.ask_episodes(SHOW);
+    let older = l.take_requests();
+    l.ask_episodes(SHOW);
+    for r in older {
+        core.send(r);
+    }
+    let got = round(&mut l, &mut core);
+    assert_eq!(got.len(), 1, "{got:?}");
+    l.ask_episodes(SHOW);
+    l.forget_episodes();
+    assert!(round(&mut l, &mut core).is_empty());
+    // a picture's refusal isn't the library's
+    let refused = LibraryEvent::Refused {
+        request: LibraryRequest::Picture {
+            id: QueryId(1 << 41),
+            picture: tern_api::library::PictureId(11),
+            max_width: 10,
+            max_height: 10,
+        },
+        refusal: LibraryError::Backlog,
+    };
+    assert!(l.on_event(refused, Duration::ZERO).is_empty());
 }

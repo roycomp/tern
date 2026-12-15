@@ -2,22 +2,24 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The full library of a shelf (docs/ui/design.md, "The full library"), as decisions: every
-//! film or every episode the core has, as a grid of tiles, five a row, under a sort chooser
-//! in a capsule (Title, Year, Date added; Rating and Runtime shown, not chosen, until the
-//! core can sort by them). It opens on OK on the Movies or TV icon, sorted as it was last.
+//! film or every show the core has (a show one tile, its episodes behind it), as a grid of
+//! posters, seven a row, under a sort chooser
+//! in a capsule (Title, Year, Date added, Runtime; Rating shown, not chosen, until the core
+//! can sort by it). It opens on OK on the Movies or TV icon, sorted as it was last.
 //!
 //! Keys: in the grid Left and Right move along a row, Up and Down by a row keeping the
 //! column (into a shorter last row at its last tile), the page and channel keys by three
 //! rows; Up from the first row reaches the chooser, where Left and Right move between the
 //! sorts that can be chosen and OK chooses (the list is asked again in that order), Down
-//! returns to the grid where it was. OK or Play on a tile plays it. Back, from either, closes
-//! the list.
+//! returns to the grid where it was. OK or Play on a tile plays it, except OK on a show, which
+//! opens its seasons and episodes (`crate::show`; Play plays its next episode). Back, from
+//! either, closes the list.
 
 use tern_api::input::Key;
 use tern_api::library::{Item, Kind, LibraryError, List, Sort};
 
-/// Tiles a row of the grid holds (the folder browser's too).
-pub const COLUMNS: usize = crate::browser::COLUMNS;
+/// Posters a row of the grid holds (the rows' columns).
+pub const COLUMNS: usize = crate::home::VISIBLE;
 /// The page keys move by three rows.
 const PAGE: usize = 3 * COLUMNS;
 /// The sorts, in the chooser's order.
@@ -32,8 +34,8 @@ pub const SORTS: [Sort; 5] = [
 /// Whether the chooser offers a sort (the core answers the others "not yet").
 pub fn offered(s: Sort) -> bool {
     match s {
-        Sort::Title | Sort::Year | Sort::DateAdded => true,
-        Sort::Rating | Sort::Runtime => false,
+        Sort::Title | Sort::Year | Sort::DateAdded | Sort::Runtime => true,
+        Sort::Rating => false,
     }
 }
 
@@ -57,6 +59,8 @@ pub enum Step {
     /// Ask the list (again) in this order.
     Ask(Kind, Sort),
     Play(Item),
+    /// Open a show's seasons and episodes.
+    Open(Item),
     Close,
 }
 
@@ -254,6 +258,9 @@ impl AllView {
                     return Step::Nothing;
                 }
                 if let Some(i) = self.items.get(at) {
+                    if key == Key::Select && i.kind() == tern_api::library::ItemKind::Show {
+                        return Step::Open(i.clone());
+                    }
                     return Step::Play(i.clone());
                 }
             }
@@ -316,28 +323,30 @@ mod tests {
 
     #[test]
     fn the_grid_keeps_its_columns_up_and_down_and_stops_at_its_edges() {
-        let mut v = opened(12);
+        let c = COLUMNS;
+        let n = 2 * c + 2;
+        let mut v = opened(n as u64);
         v.key(Key::Left, false);
         assert_eq!(v.focus, 0);
-        for _ in 0..9 {
+        for _ in 0..c + 4 {
             v.key(Key::Right, true);
         }
-        assert_eq!(v.focus, 4, "a row's end");
+        assert_eq!(v.focus, c - 1, "a row's end");
         v.key(Key::Down, false);
-        assert_eq!(v.focus, 9, "the same column");
+        assert_eq!(v.focus, 2 * c - 1, "the same column");
         v.key(Key::Down, false);
-        assert_eq!(v.focus, 11, "a shorter last row: its last tile");
+        assert_eq!(v.focus, n - 1, "a shorter last row: its last tile");
         v.key(Key::Up, false);
-        assert_eq!(v.focus, 6);
+        assert_eq!(v.focus, n - 1 - c);
         v.key(Key::PageUp, false);
         assert_eq!(v.focus, 0);
         v.key(Key::ChannelDown, true);
-        assert_eq!(v.focus, 11);
+        assert_eq!(v.focus, n - 1);
         assert_eq!(v.key(Key::Select, true), Step::Nothing, "OK once only");
         let Step::Play(i) = v.key(Key::Select, false) else {
             panic!("a tile plays");
         };
-        assert_eq!(i.id, ItemId(12));
+        assert_eq!(i.id, ItemId(n as u64));
         assert!(matches!(v.key(Key::Play, false), Step::Play(_)));
         assert_eq!(v.key(Key::Back, false), Step::Close);
     }
@@ -349,10 +358,13 @@ mod tests {
         v.key(Key::Right, false);
         v.key(Key::Up, false);
         assert_eq!(v.chooser, Some(Sort::Title));
-        // Right to Year, Date added; never Rating or Runtime
+        // Right to Year, Date added, Runtime (now the core has the titles' details); never
+        // Rating
         for _ in 0..5 {
             v.key(Key::Right, false);
         }
+        assert_eq!(v.chooser, Some(Sort::Runtime));
+        v.key(Key::Left, false);
         assert_eq!(v.chooser, Some(Sort::DateAdded));
         v.key(Key::Left, false);
         assert_eq!(v.chooser, Some(Sort::Year));
@@ -377,7 +389,20 @@ mod tests {
         assert_eq!((v.chooser, v.focus), (None, 1));
         v.key(Key::Up, false);
         assert_eq!(v.key(Key::Back, false), Step::Close);
-        assert!(!offered(Sort::Rating) && !offered(Sort::Runtime));
+        assert!(!offered(Sort::Rating) && offered(Sort::Runtime));
+    }
+
+    #[test]
+    fn ok_on_a_show_opens_it_and_play_plays_its_next_episode() {
+        let lib = tern_api::library::fake::FakeLibrary::new();
+        let (mut v, _) = AllView::open(Kind::Shows, Sort::Title);
+        let list = List {
+            items: vec![lib.show()],
+            truncated: false,
+        };
+        assert!(v.answered(Kind::Shows, Sort::Title, Ok(list)));
+        assert_eq!(v.key(Key::Select, false), Step::Open(lib.show()));
+        assert_eq!(v.key(Key::Play, false), Step::Play(lib.show()));
     }
 
     #[test]

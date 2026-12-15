@@ -28,6 +28,10 @@ struct Log {
     drops: usize,
     frames: Vec<(BufferId, Transfer, bool)>,
     frosts: Vec<f32>,
+    /// Pictures uploaded (texture, width, height), textures freed; the last frame's scene.
+    uploads: Vec<(u32, u32, u32)>,
+    freed: Vec<u32>,
+    scene: Option<Scene>,
 }
 
 struct Recorder(Rc<RefCell<Log>>);
@@ -52,6 +56,7 @@ impl Painter for Recorder {
         let mut log = self.0.borrow_mut();
         log.frames.push((buffer, scene.transfer, clear));
         log.frosts.push(scene.frost);
+        log.scene = Some(scene.clone());
         drop(log);
         Ok(Rendered {
             fence: fence().ok(),
@@ -62,6 +67,16 @@ impl Painter for Recorder {
 
     fn gpu_times(&mut self) -> Vec<f64> {
         vec![2.0]
+    }
+
+    fn upload(&mut self, tex: u32, image: &tern_api::library::Image) -> Result<(), String> {
+        let mut log = self.0.borrow_mut();
+        log.uploads.push((tex, image.width, image.height));
+        Ok(())
+    }
+
+    fn free(&mut self, tex: u32) {
+        self.0.borrow_mut().freed.push(tex);
     }
 }
 
@@ -967,4 +982,87 @@ fn statistics_read_as_people_expect() {
     assert_eq!(stats(&[]), "n/a");
     let v: Vec<f64> = (1..=100).map(f64::from).collect();
     assert_eq!(stats(&v), "avg 50.50, p99 99.00");
+}
+
+#[test]
+fn the_library_s_pictures_are_asked_uploaded_two_a_frame_faded_in_and_then_rest() {
+    let mut r = Rig::new();
+    r.rest();
+    // Right on Details steps the hero on: to one with a backdrop (the fake's are random)
+    let backdrop = |r: &Rig| {
+        r.front
+            .home
+            .hero()
+            .and_then(|i| i.artwork.as_deref())
+            .and_then(|a| a.backdrop)
+    };
+    r.key(Key::Right);
+    for _ in 0..10 {
+        if backdrop(&r).is_some() {
+            break;
+        }
+        r.key(Key::Right);
+    }
+    assert!(backdrop(&r).is_some(), "a hero with a backdrop");
+    r.rest();
+    // the fake's posters, backdrop and logo were asked at the buffers' size and came
+    let asked: Vec<(u16, u16)> = r
+        .core
+        .requests()
+        .iter()
+        .filter_map(|q| {
+            if let Request::Library(LibraryRequest::Picture {
+                max_width,
+                max_height,
+                ..
+            }) = q
+            {
+                Some((*max_width, *max_height))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(!asked.is_empty());
+    assert!(
+        asked.contains(&(1920, 1080)),
+        "the hero's backdrop: {asked:?}"
+    );
+    let log = r.log.borrow();
+    assert!(!log.uploads.is_empty());
+    // never more than two a frame: as many frames as uploads, halved, at least
+    assert!(log.frames.len() * 2 >= log.uploads.len());
+    // the last frame draws them: the backdrop behind, posters in the rows
+    let scene = log.scene.as_ref().expect("a frame");
+    assert!(
+        scene
+            .background
+            .iter()
+            .any(|s| s.pic.is_some_and(|p| p.tex != 0))
+    );
+    let posters = scene
+        .layers
+        .iter()
+        .flat_map(|l| &l.shapes)
+        .filter(|s| s.pic.is_some())
+        .count();
+    assert!(posters >= 2, "{posters}");
+    drop(log);
+    // resting: no frame drawn for nothing
+    let n = r.frames();
+    for _ in 0..30 {
+        r.frame();
+    }
+    assert_eq!(r.frames(), n);
+    // the smoothness line says what was uploaded
+    r.display.advance(Duration::from_secs(11));
+    r.key(Key::Down);
+    r.rest();
+    let lines = r.front.take_lines();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("pictures") && l.contains("uploaded") && l.contains("MB")),
+        "{lines:?}"
+    );
 }

@@ -2,9 +2,14 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The library's words: what an item is called on a tile, in the hero and in a message; its
-//! state; why the library didn't do something; a scan's counts.
+//! state; what TMDB says of it (its facts and overview, in TMDB's words once matched); why the
+//! library didn't do something; a scan's counts.
 
-use tern_api::library::{Item, Kind, LibraryError, NotYet, ScanCounts, Sort, Title, UserState};
+use std::time::Duration;
+
+use tern_api::library::{
+    Details, Item, Kind, LibraryError, NotYet, ScanCounts, Season, Sort, Title, UserState,
+};
 
 use crate::player::words::{clock, refusal as playback_refusal};
 
@@ -76,8 +81,14 @@ fn episode_line(
     }
 }
 
+/// TMDB's name of a matched item (a film's, an episode's own), when it has one.
+fn tmdb_title(d: Option<&Details>) -> Option<&str> {
+    d.map(|d| d.title.as_str()).filter(|t| !t.trim().is_empty())
+}
+
 /// A tile's two lines: a film's name and its year; a show and the episode's number and title;
-/// a file not recognised by its name alone.
+/// a file not recognised by its name alone. Once matched, TMDB's names (the library's
+/// language): a film's title, an episode's and its show's.
 pub fn tile_lines(item: &Item) -> (String, Option<String>) {
     match &item.title {
         Title::Film {
@@ -85,7 +96,11 @@ pub fn tile_lines(item: &Item) -> (String, Option<String>) {
             edition,
             part,
         } => (
-            film_name(title, edition.as_deref(), *part),
+            film_name(
+                tmdb_title(item.details.as_deref()).unwrap_or(title),
+                edition.as_deref(),
+                *part,
+            ),
             item.year.map(|y| y.to_string()),
         ),
         Title::Episode {
@@ -95,13 +110,139 @@ pub fn tile_lines(item: &Item) -> (String, Option<String>) {
             hint,
             aired,
         } => (
-            show.clone(),
-            episode_line(*season, episodes, hint.as_deref(), *aired),
+            tmdb_title(item.show_details.as_deref())
+                .unwrap_or(show)
+                .to_string(),
+            episode_line(
+                *season,
+                episodes,
+                tmdb_title(item.details.as_deref()).or(hint.as_deref()),
+                *aired,
+            ),
         ),
         // a show (step 2's TV list): its name and how many episodes
-        Title::Show { name, episodes, .. } => (name.clone(), Some(format!("{episodes} episodes"))),
+        Title::Show { name, episodes, .. } => (
+            tmdb_title(item.details.as_deref())
+                .unwrap_or(name)
+                .to_string(),
+            Some(episodes_word(*episodes)),
+        ),
         Title::Unknown { name } => (name.clone(), None),
     }
+}
+
+/// `1 episode`, `12 episodes`.
+pub fn episodes_word(n: u32) -> String {
+    format!("{n} {}", if n == 1 { "episode" } else { "episodes" })
+}
+
+/// A length as a listing says it: `1 h 52 min`, `45 min`.
+pub fn runtime(d: Duration) -> String {
+    let m = (d.as_secs() + 30) / 60;
+    match (m / 60, m % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// What TMDB says of the title an item belongs to (a film's own; an episode's show's), and
+/// of the item itself (a film's; an episode's own).
+fn about(item: &Item) -> (Option<&Details>, Option<&Details>) {
+    match item.title {
+        Title::Episode { .. } => (item.show_details.as_deref(), item.details.as_deref()),
+        Title::Film { .. } | Title::Show { .. } | Title::Unknown { .. } => {
+            (item.details.as_deref(), item.details.as_deref())
+        }
+    }
+}
+
+/// The hero's line under its title: an episode's number and title, then the year, the
+/// length, the certification and the genres (TMDB's, once matched; the rating comes with
+/// ratings), and where the user is, apart by dots.
+pub fn hero_facts(item: &Item) -> String {
+    let (title, own) = about(item);
+    let mut parts = Vec::new();
+    if let Title::Episode { .. } = item.title
+        && let (_, Some(line)) = tile_lines(item)
+    {
+        parts.push(line);
+    }
+    if let Some(y) = title.and_then(|d| d.year).or(item.year) {
+        parts.push(y.to_string());
+    }
+    if let Some(r) = own
+        .and_then(|d| d.runtime)
+        .or(title.and_then(|d| d.runtime))
+    {
+        parts.push(runtime(r));
+    }
+    if let Some(c) = title
+        .and_then(|d| d.certification.as_deref())
+        .filter(|c| !c.trim().is_empty())
+    {
+        parts.push(c.to_string());
+    }
+    if let Some(d) = title
+        && !d.genres.is_empty()
+    {
+        parts.push(
+            d.genres
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    }
+    parts.extend(state(&item.state));
+    if parts.is_empty() {
+        return "Not recognised: shown by its file's name".to_string();
+    }
+    parts.join("  \u{b7}  ")
+}
+
+/// The overview the hero shows: an episode's own, else its show's; a film's.
+pub fn overview(item: &Item) -> Option<&str> {
+    let (title, own) = about(item);
+    own.and_then(|d| d.overview.as_deref())
+        .or(title.and_then(|d| d.overview.as_deref()))
+        .filter(|o| !o.trim().is_empty())
+}
+
+/// A season's name in its chooser: TMDB's, else `Season 2`, `Specials`, `Other episodes`.
+pub fn season_name(s: &Season) -> String {
+    if let Some(n) = s.name.as_deref().filter(|n| !n.trim().is_empty()) {
+        return n.to_string();
+    }
+    match s.number {
+        Some(0) => "Specials".to_string(),
+        Some(n) => format!("Season {n}"),
+        None => "Other episodes".to_string(),
+    }
+}
+
+/// An episode's line in a show's list: its number and title (TMDB's once matched).
+pub fn episode_heading(item: &Item) -> String {
+    tile_lines(item).1.unwrap_or_else(|| tile_lines(item).0)
+}
+
+/// What an episode's list row says under its heading: its length and its air date.
+pub fn episode_facts(item: &Item) -> String {
+    let d = item.details.as_deref();
+    let mut parts = Vec::new();
+    if let Some(r) = d.and_then(|d| d.runtime).or(item.state.duration) {
+        parts.push(runtime(r));
+    }
+    let aired = d.and_then(|d| d.date).or(match &item.title {
+        Title::Episode { aired, .. } => *aired,
+        Title::Film { .. } | Title::Show { .. } | Title::Unknown { .. } => None,
+    });
+    if let Some(a) = aired {
+        parts.push(date(a));
+    }
+    parts.extend(state(&item.state));
+    parts.join("  \u{b7}  ")
 }
 
 /// An item's name in one line, for the player and messages: `Ten Lanterns (1999)`,
@@ -142,6 +283,12 @@ pub fn hero_title(item: &Item) -> String {
     tile_lines(item).0
 }
 
+/// What the caption under a focused poster says: its name, and under it its year, an
+/// episode's number and title, or a show's episodes.
+pub fn caption(item: &Item) -> (String, Option<String>) {
+    tile_lines(item)
+}
+
 /// Where the user is with an item, if anywhere: `Resumes at 40:00`, `Watched`.
 pub fn state(s: &UserState) -> Option<String> {
     if s.watched {
@@ -152,24 +299,6 @@ pub fn state(s: &UserState) -> Option<String> {
         Some(d) if !d.is_zero() => format!("Resumes at {} of {}", clock(r), clock(d)),
         Some(_) | None => format!("Resumes at {}", clock(r)),
     })
-}
-
-/// The hero's line under its title: the episode, the year, the state, apart by dots.
-pub fn hero_details(item: &Item) -> String {
-    let mut parts = Vec::new();
-    if let Title::Episode { .. } = item.title
-        && let (_, Some(line)) = tile_lines(item)
-    {
-        parts.push(line);
-    }
-    if let Some(y) = item.year {
-        parts.push(y.to_string());
-    }
-    parts.extend(state(&item.state));
-    if parts.is_empty() {
-        return "Not recognised: shown by its file's name".to_string();
-    }
-    parts.join("  \u{b7}  ")
 }
 
 /// How far into an item the user is (0 to 1), for a tile's bar: only with a resume point and
@@ -209,8 +338,8 @@ pub fn items_word(kind: Kind, n: usize) -> String {
     let word = match (kind, n) {
         (Kind::Films, 1) => "film",
         (Kind::Films, _) => "films",
-        (Kind::Shows, 1) => "episode",
-        (Kind::Shows, _) => "episodes",
+        (Kind::Shows, 1) => "show",
+        (Kind::Shows, _) => "shows",
     };
     format!("{n} {word}")
 }
@@ -355,7 +484,7 @@ mod tests {
             None,
         );
         assert_eq!(tile_lines(&unknown), ("[Grp] [1080p]".to_string(), None));
-        assert!(hero_details(&unknown).contains("file's name"));
+        assert!(hero_facts(&unknown).contains("file's name"));
     }
 
     #[test]
@@ -374,6 +503,38 @@ mod tests {
         s.watched = true;
         assert_eq!(state(&s).as_deref(), Some("Watched"));
         assert_eq!(state(&UserState::default()), None);
+    }
+
+    #[test]
+    fn tmdb_s_facts_read_in_one_line_and_its_names_win_once_matched() {
+        let lib = tern_api::library::fake::FakeLibrary::new();
+        let items = lib.items();
+        let film = &items[0];
+        assert_eq!(
+            hero_facts(film),
+            "1999  \u{b7}  1 h 52 min  \u{b7}  12  \u{b7}  Drama, Romance  \u{b7}  Resumes at 40:00 of 2:11:07"
+        );
+        assert!(overview(film).is_some_and(|o| o.starts_with("A lamplighter")));
+        let episode = &items[5];
+        let (show, line) = tile_lines(episode);
+        assert_eq!(show, "Harbour Lights");
+        assert_eq!(line.as_deref(), Some("S01E02 \u{b7} The Keeper"));
+        assert!(
+            hero_facts(episode)
+                .starts_with("S01E02 \u{b7} The Keeper  \u{b7}  2015  \u{b7}  45 min")
+        );
+        assert_eq!(overview(episode), Some("Made up for the fake library."));
+        assert_eq!(tile_lines(&lib.show()).1.as_deref(), Some("3 episodes"));
+        assert_eq!(runtime(Duration::from_secs(3600)), "1 h");
+        assert_eq!(runtime(Duration::from_secs(45 * 60 + 10)), "45 min");
+        let s = Season {
+            number: Some(0),
+            name: None,
+            poster: None,
+            episodes: Vec::new(),
+        };
+        assert_eq!(season_name(&s), "Specials");
+        assert!(episode_facts(episode).starts_with("45 min  \u{b7}  14 March 2015"));
     }
 
     #[test]
@@ -400,7 +561,7 @@ mod tests {
             scanned(&done),
             "Library updated: 8 videos, 2 new, 1 missing, 1 place offline"
         );
-        assert_eq!(items_word(Kind::Shows, 1), "1 episode");
+        assert_eq!(items_word(Kind::Shows, 1), "1 show");
         assert_eq!(items_word(Kind::Films, 3), "3 films");
     }
 }

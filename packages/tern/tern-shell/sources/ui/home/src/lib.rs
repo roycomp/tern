@@ -18,7 +18,9 @@
 //! decisions and words), `all` (a shelf's full list's), `browser` (the folder browser's),
 //! `settings` (Settings' decisions, words and the old settings' catalogue), `frost` (the
 //! glass's one setting and how it is drawn), `library` (the core's library asked and
-//! followed, its words), `folders` (the browser's listings), `view` and `motion` (what
+//! followed, its words), `pictures` (the library's pictures: asked, uploaded a few a frame,
+//! kept within a budget, as data), `show` (a show's seasons and episodes, as decisions),
+//! `folders` (the browser's listings), `view` and `motion` (what
 //! glides, on springs), `layout` (where
 //! everything goes, as data: `scene`), `levels` (what each piece of glass has beneath it:
 //! the captures it samples, as data), `text` (the baked fonts and icons, the atlas), `front` (the
@@ -46,6 +48,7 @@ mod levels;
 mod library;
 mod motion;
 mod paint;
+mod pictures;
 mod player;
 mod png;
 mod render;
@@ -54,6 +57,7 @@ mod settings;
 mod shaders;
 #[doc(hidden)]
 pub mod shot;
+mod show;
 #[allow(unsafe_code, dead_code)]
 mod sys;
 #[cfg(test)]

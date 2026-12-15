@@ -192,6 +192,9 @@ pub struct Draw {
     /// What the glass among its shapes samples: 0 the background's blur, k the k-th
     /// capture.
     pub level: usize,
+    /// A picture's texture (`crate::pictures`), bound where the glass's capture would be: a
+    /// picture is a draw of its own. 0: none.
+    pub tex: u32,
 }
 
 /// A capture: the frame's first `draws` draw calls, over `region` (its glass and as far
@@ -404,6 +407,7 @@ pub fn plan(scene: &Scene) -> Plan {
                     end: r.end,
                 },
                 level: r.level.unwrap_or(0),
+                tex: 0,
             });
         }
     };
@@ -414,6 +418,20 @@ pub fn plan(scene: &Scene) -> Plan {
         }
         match *item {
             Item::Shape { layer, index } => {
+                // a picture: a draw of its own, its texture bound
+                if let Some(tex) = frame.shape(i).and_then(|(_, s)| s.pic).map(|p| p.tex) {
+                    flush(&mut run, &mut draws);
+                    draws.push(Draw {
+                        layer,
+                        what: What::Shapes {
+                            start: index,
+                            end: index + 1,
+                        },
+                        level: 0,
+                        tex,
+                    });
+                    continue;
+                }
                 let glass = frame.shape(i).is_some_and(|(_, s)| samples(s));
                 let lvl = glass.then_some(level[i]);
                 let fits = run.as_ref().is_some_and(|r| {
@@ -442,6 +460,7 @@ pub fn plan(scene: &Scene) -> Plan {
                     layer,
                     what: What::Glyphs,
                     level: 0,
+                    tex: 0,
                 });
             }
         }
@@ -494,6 +513,8 @@ pub fn signature(scene: &Scene, plan: &Plan, k: usize, region: Rect, lower: &[u6
     let mut h = DefaultHasher::new();
     scene.frost.to_bits().hash(&mut h);
     region.hash_into(&mut h);
+    // what lies over the background is beneath every capture
+    background_into(scene, &mut h);
     let upto = plan.captures.get(k).map_or(0, |c| c.draws);
     for d in plan.draws.iter().take(upto) {
         let l = &scene.layers[d.layer];
@@ -523,6 +544,7 @@ pub fn signature(scene: &Scene, plan: &Plan, k: usize, region: Rect, lower: &[u6
                         v.to_bits().hash(&mut h);
                     }
                     s.opacity.to_bits().hash(&mut h);
+                    pic_into(s, &mut h);
                     if samples(s) && d.level > 0 {
                         lower.get(d.level - 1).hash(&mut h);
                     }
@@ -545,6 +567,37 @@ pub fn signature(scene: &Scene, plan: &Plan, k: usize, region: Rect, lower: &[u6
             }
         }
     }
+    h.finish()
+}
+
+/// A picture's texture and the part of it shown, into a signature.
+fn pic_into(s: &Shape, h: &mut impl Hasher) {
+    if let Some(p) = s.pic {
+        p.tex.hash(h);
+        for v in p.uv {
+            v.to_bits().hash(h);
+        }
+    }
+}
+
+/// The pictures over the background (and their opacity, their place), into a signature:
+/// what the background's blur holds besides the frost.
+pub fn background_into(scene: &Scene, h: &mut impl Hasher) {
+    for s in &scene.background {
+        for v in [s.x, s.y, s.w, s.h, s.radius, s.a, s.b, s.opacity] {
+            v.to_bits().hash(h);
+        }
+        for v in s.color {
+            v.to_bits().hash(h);
+        }
+        pic_into(s, h);
+    }
+}
+
+/// The background's signature: what it was blurred for, besides the frost.
+pub fn background_signature(scene: &Scene) -> u64 {
+    let mut h = DefaultHasher::new();
+    background_into(scene, &mut h);
     h.finish()
 }
 

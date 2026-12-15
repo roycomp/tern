@@ -10,11 +10,15 @@
 //! plays the plane shows only the player's overlay, its thin bar and messages, and is taken
 //! off when they are gone.
 //!
+//! The library's pictures (`crate::pictures`) are uploaded at the start of a frame, at most
+//! two a frame, each timed; a frame is drawn while pictures wait to be uploaded or fade in.
+//!
 //! Every ten seconds in which frames were drawn, a `gpu-home:` line says how smooth they were:
 //! frames drawn and shown, GPU time (average and 99th percentile), frames the core showed
-//! late, flips missed while moving.
+//! late, flips missed while moving; and the pictures uploaded (each one's time on the CPU,
+//! the most in one frame), the textures' memory and how many were let go.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tern_api::browse::BrowseEvent;
 use tern_api::input::{InputEvent, KeyState};
@@ -34,6 +38,7 @@ use crate::home::{Action, Home};
 use crate::layout;
 use crate::library::{Library, Update};
 use crate::paint::Painter;
+use crate::pictures::Pictures;
 use crate::settings::Ask;
 use crate::text::Fonts;
 use crate::view::View;
@@ -72,6 +77,9 @@ pub struct Front {
     pub home: Home,
     pub view: View,
     library: Library,
+    pictures: Pictures,
+    /// A picture the last frame drew was still fading in.
+    fading: bool,
     folders: Folders,
     fonts: Fonts,
     painter: Box<dyn Painter>,
@@ -123,6 +131,8 @@ impl Front {
             home,
             view,
             library: Library::new(),
+            pictures: Pictures::new(),
+            fading: false,
             folders: Folders::new(),
             fonts,
             painter,
@@ -149,6 +159,7 @@ impl Front {
     pub fn take_requests(&mut self) -> Vec<Request> {
         let mut r = std::mem::take(&mut self.requests);
         r.extend(self.library.take_requests());
+        r.extend(self.pictures.take_requests());
         r.extend(self.folders.take_requests());
         r
     }
@@ -156,6 +167,7 @@ impl Front {
     pub fn take_lines(&mut self) -> Vec<String> {
         let mut l = std::mem::take(&mut self.lines);
         l.extend(self.library.take_lines());
+        l.extend(self.pictures.take_lines());
         l
     }
 
@@ -192,6 +204,8 @@ impl Front {
                 }
                 Action::AskAll { kind, sort } => self.library.ask_all(kind, sort),
                 Action::CloseAll => self.library.forget_all(),
+                Action::AskEpisodes(show) => self.library.ask_episodes(show),
+                Action::CloseEpisodes => self.library.forget_episodes(),
                 Action::Power(r) => {
                     self.say(&format!("power: {r:?} asked"));
                     self.requests.push(Request::Power(r));
@@ -271,6 +285,10 @@ impl Front {
                 }
             }
             CoreEvent::Library(e) => {
+                if self.pictures.on_event(&e, now) {
+                    // a picture to upload: a frame for it
+                    self.dirty = true;
+                }
                 for u in self.library.on_event(e, now) {
                     self.on_library(u, now);
                 }
@@ -299,6 +317,11 @@ impl Front {
                 }
             }
             Update::All { kind, sort, list } => self.home.all_answered(kind, sort, list),
+            Update::Episodes { show, seasons } => {
+                if !self.home.episodes_answered(show, seasons) {
+                    return;
+                }
+            }
             Update::Item(item) => {
                 if !self.home.item_changed(&item) {
                     return;
@@ -307,6 +330,9 @@ impl Front {
             Update::ListChanged(kind) => {
                 if let Some((k, sort)) = self.home.all_open().filter(|(k, _)| *k == kind) {
                     self.library.ask_all(k, sort);
+                    if let Some(show) = self.home.show_open() {
+                        self.library.ask_episodes(show);
+                    }
                 }
                 return;
             }
@@ -323,6 +349,9 @@ impl Front {
                 self.home.scanned(counts, now);
                 if let Some((kind, sort)) = self.home.all_open() {
                     self.library.ask_all(kind, sort);
+                }
+                if let Some(show) = self.home.show_open() {
+                    self.library.ask_episodes(show);
                 }
             }
             Update::Refused { request, refusal } => {
@@ -474,6 +503,10 @@ impl Front {
                     .buffers
                     .first()
                     .map(|b| format!("{}x{}", b.info.width, b.info.height));
+                let scale = set
+                    .buffers
+                    .first()
+                    .map_or(1.0, |b| b.info.width as f32 / crate::scene::VIEW_W);
                 match self.painter.import_set(set) {
                     Ok(()) => {
                         self.set = Some(id);
@@ -488,6 +521,10 @@ impl Front {
                         ));
                         if self.output.is_none() {
                             self.output = gpu.output();
+                        }
+                        // the pictures asked at the buffers' size (again, if it changed)
+                        for tex in self.pictures.set_scale(scale) {
+                            self.painter.free(tex);
                         }
                     }
                     Err(e) => {
@@ -523,7 +560,9 @@ impl Front {
     }
 
     fn wants_frame(&self) -> bool {
-        self.dirty || self.view.animating()
+        // pictures to upload or fading in, while Home shows (never over a file playing)
+        let pictures = self.home.playing.is_none() && (self.fading || self.pictures.has_uploads());
+        self.dirty || self.view.animating() || pictures
     }
 
     /// How long the loop may wait before it must look again.
@@ -539,6 +578,9 @@ impl Front {
             wait = wait.min(at.saturating_sub(now));
         }
         if let Some(at) = self.library.next_deadline() {
+            wait = wait.min(at.saturating_sub(now));
+        }
+        if let Some(at) = self.pictures.next_deadline() {
             wait = wait.min(at.saturating_sub(now));
         }
         wait.max(Duration::from_millis(1))
@@ -571,6 +613,7 @@ impl Front {
             self.dirty = true;
         }
         self.library.tick(now);
+        self.pictures.pump(now);
         if !actions.is_empty() {
             self.act(actions);
         }
@@ -623,7 +666,27 @@ impl Front {
             self.view.restart(at.saturating_sub(period));
         }
         self.view.step(at);
-        let scene = layout::scene(&self.home, &self.view, &self.fonts, at, self.transfer());
+        // a couple of pictures to the GPU, timed, before the frame that shows them
+        let painter = &mut self.painter;
+        self.pictures.upload(at, |tex, image| {
+            let t0 = Instant::now();
+            painter.upload(tex, image)?;
+            Ok(t0.elapsed().as_secs_f64() * 1000.0)
+        });
+        let mut scene = layout::scene_with(
+            &self.home,
+            &self.view,
+            &self.fonts,
+            &self.pictures,
+            at,
+            self.transfer(),
+        );
+        self.pictures.resolve(&mut scene);
+        for tex in self.pictures.evict() {
+            self.painter.free(tex);
+        }
+        self.pictures.pump(now);
+        self.fading = self.pictures.animating(at);
         let rendered = match self.painter.render(buffer, &scene) {
             Ok(r) => r,
             Err(e) => {
@@ -693,9 +756,20 @@ impl Front {
         let period = self.output.map_or(String::from("unknown"), |o| {
             format!("{:.3} ms", o.period.as_secs_f64() * 1000.0)
         });
+        let p = self.pictures.take_stats();
+        let pictures = format!(
+            "; pictures {} uploaded (cpu {} ms, at most {} a frame), {:.1} MB in {} textures, \
+             {} let go",
+            p.uploads,
+            stats(&p.upload_ms),
+            p.most_in_a_frame,
+            self.pictures.bytes() as f64 / (1024.0 * 1024.0),
+            self.pictures.textures(),
+            p.evicted,
+        );
         self.lines.push(format!(
             "gpu-home: {:.1} s: {} frames drawn, {} shown, {} late (core {}), {} flips missed \
-             while moving; gpu {} ms; cpu {} ms; refresh period {period}",
+             while moving; gpu {} ms; cpu {} ms; refresh period {period}{pictures}",
             now.saturating_sub(began).as_secs_f64(),
             w.drawn,
             w.shown,

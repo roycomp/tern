@@ -4,13 +4,16 @@
 //! What moves on screen, apart from what Home decided: a spring for each value that glides
 //! (a bar item widening, the focus's glow, a row's and the page's scroll, a tab's content
 //! coming in, a menu, a message, the player's overlay, bar and lists, the folder browser, a
-//! shelf's full list and its sort chooser).
+//! shelf's full list and its sort chooser, a show's episodes and its season chooser, the
+//! hero's change from one title to the next).
 //! [`View::sync`] gives them their targets
 //! from Home after each change; [`View::step`] moves them to a frame's time. Home redraws
 //! while any of them moves ([`View::animating`]) and not at all once they rest.
 
 use std::collections::HashMap;
 use std::time::Duration;
+
+use tern_api::library::ItemId;
 
 use crate::home::{Focus, HeroButton, Home, Item, Overlay, ROWS, Tab};
 use crate::layout;
@@ -23,6 +26,8 @@ pub type TileId = (usize, usize, usize);
 pub const BROWSER: usize = 2;
 pub const PLACES: usize = 3;
 pub const FULL: usize = 4;
+/// A show's episodes: (`EPISODES`, the season's index, the episode's).
+pub const EPISODES: usize = 5;
 
 /// The player's springs: the overlay, the thin bar, each control's focus, a list opening and
 /// its lens and scroll (in items).
@@ -223,6 +228,17 @@ pub struct View {
     pub full_grid: Spring,
     pub sort_lens: Spring,
     pub sort_focus: Spring,
+    /// A show's episodes coming in (0 to 1); its list's scroll (pixels); the season
+    /// chooser's lens (the season's index) and whether the chooser has the focus (0 to 1).
+    pub show: Spring,
+    pub show_list: Spring,
+    pub season_lens: Spring,
+    pub season_focus: Spring,
+    /// Each shelf's hero: the one shown, the one before it, and how far the change from it
+    /// has come (0 to 1: the backdrop and the words cross-fade).
+    pub hero_now: [Option<ItemId>; 2],
+    pub hero_was: [Option<ItemId>; 2],
+    pub hero_mix: [Spring; 2],
     /// Settings' motion.
     pub set: SetSprings,
     shown_tab: Tab,
@@ -261,6 +277,13 @@ impl View {
             full_grid: Spring::new(0.0, speed::MOVE),
             sort_lens: Spring::new(0.0, speed::MOVE),
             sort_focus: Spring::new(0.0, speed::FADE),
+            show: Spring::new(0.0, speed::FADE),
+            show_list: Spring::new(0.0, speed::MOVE),
+            season_lens: Spring::new(0.0, speed::MOVE),
+            season_focus: Spring::new(0.0, speed::FADE),
+            hero_now: [None; 2],
+            hero_was: [None; 2],
+            hero_mix: [Spring::new(1.0, speed::FADE); 2],
             set: SetSprings::new(),
             shown_tab: home.tab,
             shown_depth: 0,
@@ -294,7 +317,12 @@ impl View {
                 &mut self.full_grid,
                 &mut self.sort_lens,
                 &mut self.sort_focus,
+                &mut self.show,
+                &mut self.show_list,
+                &mut self.season_lens,
+                &mut self.season_focus,
             ])
+            .chain(&mut self.hero_mix)
             .chain(self.play.all_mut())
             .chain(self.set.all_mut());
         for s in all {
@@ -331,7 +359,14 @@ impl View {
         self.page.to(layout::page_scroll(home));
         for (k, c) in home.content.iter().enumerate() {
             for (r, row) in c.rows.iter().enumerate().take(ROWS) {
-                self.rows[k][r].to(row.first as f32 * layout::PITCH);
+                self.rows[k][r].to((row.first * row.span) as f32 * layout::COL);
+            }
+            if c.hero != self.hero_now[k] {
+                // a new hero: the change from the one shown begins
+                self.hero_was[k] = self.hero_now[k];
+                self.hero_now[k] = c.hero;
+                self.hero_mix[k].snap(0.0);
+                self.hero_mix[k].to(1.0);
             }
         }
         let browsing = home.browser.as_ref().and_then(|b| {
@@ -341,7 +376,11 @@ impl View {
         let listing = home.all.as_ref().and_then(|a| {
             (a.chooser.is_none() && !a.items.is_empty()).then_some((FULL, 0, a.focus))
         });
+        let episodes = home.show.as_ref().and_then(|v| {
+            (!v.chooser && !v.episodes().is_empty()).then_some((EPISODES, v.season, v.focus))
+        });
         let focused = browsing
+            .or(episodes)
             .or(listing)
             .or(match (home.focus, home.tab.shelf()) {
                 (Focus::Row { row, col }, Some(k)) if home.overlay.is_none() => Some((k, row, col)),
@@ -415,6 +454,25 @@ impl View {
                 self.sort_focus.to(0.0);
             }
         }
+        match &home.show {
+            Some(v) => {
+                let scroll = layout::episodes_scroll(v.focus);
+                if self.show.target == 0.0 {
+                    // opened: it comes in where it is
+                    self.show.snap(0.0);
+                    self.show_list.snap(scroll);
+                    self.season_lens.snap(v.season as f32);
+                }
+                self.show.to(1.0);
+                self.show_list.to(scroll);
+                self.season_lens.to(v.season as f32);
+                target(&mut self.season_focus, v.chooser);
+            }
+            None => {
+                self.show.to(0.0);
+                self.season_focus.to(0.0);
+            }
+        }
     }
 
     /// The clock the springs last moved at, set: the next step moves them from `at`.
@@ -448,7 +506,12 @@ impl View {
                 &mut self.full_grid,
                 &mut self.sort_lens,
                 &mut self.sort_focus,
+                &mut self.show,
+                &mut self.show_list,
+                &mut self.season_lens,
+                &mut self.season_focus,
             ])
+            .chain(&mut self.hero_mix)
             .chain(self.play.all_mut())
             .chain(self.set.all_mut());
         for s in all {
@@ -478,7 +541,12 @@ impl View {
                 &self.full_grid,
                 &self.sort_lens,
                 &self.sort_focus,
+                &self.show,
+                &self.show_list,
+                &self.season_lens,
+                &self.season_focus,
             ])
+            .chain(&self.hero_mix)
             .chain(self.play.all())
             .chain(self.set.all());
         all.into_iter().any(|s| !s.settled())

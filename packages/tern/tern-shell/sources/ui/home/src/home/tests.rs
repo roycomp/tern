@@ -152,7 +152,7 @@ fn the_focus_keeps_its_column_on_screen_between_rows() {
     press(&mut h, &[Key::Right; 8]);
     assert_eq!(h.focus, Focus::Row { row: 0, col: 8 });
     assert_eq!(h.content[0].rows[0].first, 8 + 1 - VISIBLE);
-    // the row below hasn't scrolled: the same place on screen is its fifth
+    // the row below hasn't scrolled: the same place on screen is its last
     press(&mut h, &[Key::Down]);
     assert_eq!(
         h.focus,
@@ -167,7 +167,7 @@ fn the_focus_keeps_its_column_on_screen_between_rows() {
         h.focus,
         Focus::Row {
             row: 0,
-            col: h.content[0].rows[0].first + 2
+            col: h.content[0].rows[0].first + VISIBLE - 3
         }
     );
 }
@@ -384,14 +384,14 @@ fn ok_on_movies_or_tv_opens_the_full_list_and_back_returns() {
         Kind::Films,
         Sort::Title,
         Ok(lib::List {
-            items: films(1, 7),
+            items: films(1, 9),
             truncated: false,
         }),
     );
     // the keys are the list's: Down is its second row, OK plays
     press(&mut h, &[Key::Down]);
     let a = press(&mut h, &[Key::Select]);
-    assert_eq!(played(&a).map(|p| p.1), Some(ItemId(6)));
+    assert_eq!(played(&a).map(|p| p.1), Some(ItemId(8)));
     h.playing = None;
     // another order, kept for the next opening
     let a = press(&mut h, &[Key::Up, Key::Up, Key::Right, Key::Select]);
@@ -763,4 +763,122 @@ fn titles_drop_a_videos_extension_only() {
     assert_eq!(title_of(&v), "A Film.2019");
     let d = Entry::new(Path::new("/m"), OsStr::new("Show.Name"), EntryKind::Folder);
     assert_eq!(title_of(&d), "Show.Name");
+}
+
+#[test]
+fn the_hero_changes_every_eight_seconds_unless_it_has_the_focus() {
+    let mut h = home_with(12, 0);
+    let first = h.hero().map(|i| i.id);
+    assert!(first.is_some());
+    assert_eq!(h.focus, Focus::Hero(HeroButton::Play));
+    // focused: it holds, however long
+    h.tick(NOW + Duration::from_secs(60));
+    assert_eq!(h.hero().map(|i| i.id), first);
+    assert_eq!(h.next_deadline(NOW + Duration::from_secs(60)), None);
+    // the focus on a row: eight seconds from the last time it held
+    h.key(Key::Down, false, NOW + Duration::from_secs(60));
+    let at = NOW + Duration::from_secs(60) + HERO_EVERY;
+    assert_eq!(h.next_deadline(NOW + Duration::from_secs(61)), Some(at));
+    let (changed, _) = h.tick(at - Duration::from_millis(1));
+    assert!(!changed);
+    let (changed, _) = h.tick(at);
+    assert!(changed);
+    let second = h.hero().map(|i| i.id);
+    assert!(second.is_some() && second != first);
+    assert_eq!(h.content[0].history.len(), 2);
+    // never more than ten remembered; each one of Recently added
+    let mut t = at;
+    for _ in 0..20 {
+        t += HERO_EVERY;
+        h.tick(t);
+    }
+    let c = &h.content[0];
+    assert_eq!(c.history.len(), HERO_HISTORY);
+    assert_eq!(c.at, HERO_HISTORY - 1);
+    assert!(c.history.windows(2).all(|w| w[0] != w[1]));
+    assert!(c.history.iter().all(|id| (1..=12).contains(&id.0)));
+}
+
+#[test]
+fn left_on_play_and_right_on_details_step_through_the_heroes_shown() {
+    let mut h = home_with(12, 0);
+    press(&mut h, &[Key::Down]);
+    let mut t = NOW;
+    for _ in 0..4 {
+        t += HERO_EVERY;
+        h.tick(t);
+    }
+    let shown = h.content[0].history.clone();
+    assert_eq!(shown.len(), 5);
+    press(&mut h, &[Key::Up]);
+    assert_eq!(h.focus, Focus::Hero(HeroButton::Play));
+    // back two
+    press(&mut h, &[Key::Left, Key::Left]);
+    assert_eq!(h.hero().map(|i| i.id), Some(shown[2]));
+    assert_eq!(h.focus, Focus::Hero(HeroButton::Play));
+    // to Details, then forward again through the same ones
+    press(&mut h, &[Key::Right]);
+    assert_eq!(h.focus, Focus::Hero(HeroButton::Details));
+    assert_eq!(h.hero().map(|i| i.id), Some(shown[2]));
+    press(&mut h, &[Key::Right, Key::Right]);
+    assert_eq!(h.hero().map(|i| i.id), Some(shown[4]));
+    assert_eq!(h.content[0].history, shown, "nothing new picked yet");
+    // past the last: a new pick, remembered
+    press(&mut h, &[Key::Right]);
+    assert_eq!(h.content[0].history.len(), 6);
+    assert!(!shown.contains(&h.content[0].history[5]));
+    // to the first and no further
+    press(&mut h, &[Key::Left]);
+    press(&mut h, &[Key::Left; 8]);
+    assert_eq!(h.hero().map(|i| i.id), Some(shown[0]));
+    // held while focused
+    h.tick(t + Duration::from_secs(100));
+    assert_eq!(h.hero().map(|i| i.id), Some(shown[0]));
+}
+
+#[test]
+fn ok_on_a_show_opens_its_episodes_and_back_closes_them() {
+    use tern_api::library::fake::{FakeLibrary, SHOW};
+    let lib = FakeLibrary::new();
+    let mut h = home_with(3, 3);
+    press(&mut h, &[Key::Up, Key::Right, Key::Select]);
+    assert_eq!(h.all_open(), Some((Kind::Shows, Sort::Title)));
+    h.all_answered(
+        Kind::Shows,
+        Sort::Title,
+        Ok(lib::List {
+            items: vec![lib.show()],
+            truncated: false,
+        }),
+    );
+    let a = press(&mut h, &[Key::Select]);
+    assert_eq!(a, vec![Action::AskEpisodes(SHOW)]);
+    assert_eq!(h.show_open(), Some(SHOW));
+    let episodes: Vec<lib::Item> = lib
+        .items()
+        .into_iter()
+        .filter(|i| i.show == Some(SHOW))
+        .collect();
+    let half_seen = episodes
+        .iter()
+        .find(|i| i.state.resume.is_some())
+        .map(|i| i.id);
+    assert!(h.episodes_answered(
+        SHOW,
+        Ok(vec![lib::Season {
+            number: Some(1),
+            name: None,
+            poster: None,
+            episodes,
+        }])
+    ));
+    // the next to watch has the focus: the one half seen; OK plays it
+    let a = press(&mut h, &[Key::Select]);
+    assert_eq!(played(&a).map(|p| p.1), half_seen);
+    h.playing = None;
+    // Back: the full list again, then the bar
+    assert_eq!(press(&mut h, &[Key::Back]), vec![Action::CloseEpisodes]);
+    assert_eq!(h.show_open(), None);
+    assert_eq!(h.all_open(), Some((Kind::Shows, Sort::Title)));
+    assert_eq!(press(&mut h, &[Key::Back]), vec![Action::CloseAll]);
 }

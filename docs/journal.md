@@ -2113,5 +2113,11 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   refresh unmatches only on 404; pictures older than the refresh age are stale; no retry
   kicked by picture requests while TMDB is down; the matcher compares whole words. Sound
   as found: what leaves the box, certificate checking fails closed, the cache's paths, the
-  decoder's bounds. 1048 tests pass without Home, which `ui-dev` has in hand.
+  decoder's bounds. 1048 tests pass without Home, which `ui-dev` has in hand.- **Home's artwork** (`ui-dev`; `docs/logs/2026-12-15-home-artwork.md`): a picture store
+  (asks at the size drawn, at most 2 uploads a frame, an LRU of 192 MB, fades); posters on
+  tiles and stills for episodes; the hero with the backdrop as Home's background, the
+  logo, details and rotation (8 s, holding while focused, Left/Right through the last
+  10); shows as one tile opening into seasons and episodes; TMDB's notice in Settings.
+  Not yet: Details, Continue, ratings. For the Pi: upload times, the re-blur during the
+  hero's cross-fade.
 

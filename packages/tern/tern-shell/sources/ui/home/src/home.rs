@@ -18,9 +18,19 @@
 //!
 //! The rows follow the core's library (`crate::library`): asked again when it says they
 //! changed, the focus kept on its row and its item when a row comes or goes (Resume, after a
-//! file is started or finished). OK (or Play) on a tile or the hero's Play plays the item by
-//! its id: the core opens its file from where it stopped. OK on the Movies or TV icon opens
-//! the shelf's full list. OK on a place on the Explore tab opens it in the folder browser
+//! file is started or finished). A row of posters keeps [`VISIBLE`] columns on screen; the
+//! TV's Resume shows its episodes as wide tiles two columns each ([`Row::span`]), the focus
+//! keeping its place on screen from row to row in columns. OK (or Play) on a tile or the
+//! hero's Play plays the item by its id: the core opens its file from where it stopped.
+//!
+//! The hero shows one of the recently added, a new one picked at random every [`HERO_EVERY`]
+//! while the focus isn't on it (and Home shows the tab, nothing over it); while Play or
+//! Details has the focus it holds, and Left on Play and Right on Details step back and on
+//! through the last [`HERO_HISTORY`] shown (on from the last: a new one).
+//!
+//! OK on the Movies or TV icon opens
+//! the shelf's full list; on TV, OK on a show there opens its seasons and episodes
+//! (`crate::show`). OK on a place on the Explore tab opens it in the folder browser
 //! (`crate::browser`), so every file is still reached as in the text UI. A file plays under
 //! the player's keys (`crate::player`); when it ends Home is back where it was, the full list
 //! or the browser included.
@@ -42,6 +52,7 @@ use crate::browser::{Browser, Step};
 use crate::library::{ROW_ORDER, shelf_of, words};
 use crate::player::Player;
 use crate::settings::{Ask, Nav, SettingsView};
+use crate::show::ShowView;
 
 /// The items of the top bar, left to right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -220,8 +231,23 @@ pub enum Overlay {
 /// Rows a shelf shows at most, and tiles a row at most.
 pub const ROWS: usize = ROW_ORDER.len();
 pub const ROW_TILES: usize = crate::library::ROW_LIMIT as usize;
-/// Whole tiles a row shows at once: the focus moves across them before the row scrolls.
-pub const VISIBLE: usize = 5;
+/// Whole posters a row shows at once (columns): the focus moves across them before the row
+/// scrolls.
+pub const VISIBLE: usize = 7;
+/// The hero changes this often while the focus isn't on it.
+pub const HERO_EVERY: Duration = Duration::from_secs(8);
+/// The titles the hero's Left steps back through.
+pub const HERO_HISTORY: usize = 10;
+
+/// How many columns a tile of a shelf's row takes: the TV's Resume shows its episodes wide
+/// (16:9, two columns), every other row posters (one).
+pub fn span(kind: Kind, which: lib::Row) -> usize {
+    match (kind, which) {
+        (Kind::Shows, lib::Row::Resume) => 2,
+        (Kind::Films, _)
+        | (Kind::Shows, lib::Row::RecentlyAdded | lib::Row::TopOfYear | lib::Row::Continue) => 1,
+    }
+}
 
 /// A row of tiles.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,6 +260,15 @@ pub struct Row {
     pub first: usize,
     /// The tile the focus was on last.
     pub col: usize,
+    /// The columns each tile takes ([`span`]).
+    pub span: usize,
+}
+
+impl Row {
+    /// Whole tiles it shows at once.
+    pub fn visible(&self) -> usize {
+        (VISIBLE / self.span.max(1)).max(1)
+    }
 }
 
 /// What the core answered for one of a shelf's rows.
@@ -268,6 +303,14 @@ pub struct Content {
     pub answers: [Answer; ROWS],
     pub rows: Vec<Row>,
     pub hero: Option<ItemId>,
+    /// The heroes shown last, the oldest first (at most [`HERO_HISTORY`]), and which of them
+    /// shows.
+    pub history: Vec<ItemId>,
+    pub at: usize,
+    /// When the hero last changed, or last held the focus: it changes [`HERO_EVERY`] later.
+    pub since: Duration,
+    /// Heroes picked so far (each pick's number mixes into the next).
+    picks: u64,
 }
 
 impl Content {
@@ -277,6 +320,10 @@ impl Content {
             answers: [Answer::Waiting, Answer::Waiting, Answer::Waiting],
             rows: Vec::new(),
             hero: None,
+            history: Vec::new(),
+            at: 0,
+            since: Duration::ZERO,
+            picks: 0,
         }
     }
 
@@ -320,6 +367,10 @@ pub enum Action {
     AskAll { kind: Kind, sort: Sort },
     /// The full list closed: nothing more is asked for it.
     CloseAll,
+    /// Ask a show's seasons and episodes.
+    AskEpisodes(lib::ShowId),
+    /// The show's episodes closed.
+    CloseEpisodes,
     /// The glass's frost set in Settings, percent: asked of the core (`ui.glass_frost`).
     Frost(u8),
     /// Another change in Settings, asked of the core.
@@ -342,6 +393,9 @@ pub struct Home {
     pub browser: Option<Browser>,
     /// A shelf's full list, when open: it takes the keys and shows instead of the tab.
     pub all: Option<AllView>,
+    /// A show's seasons and episodes, opened from the TV's full list: it takes the keys and
+    /// shows instead of the list.
+    pub show: Option<ShowView>,
     /// The order each shelf's full list was last shown in.
     all_sort: [Sort; 2],
     /// A scan runs: its counts so far.
@@ -499,6 +553,7 @@ impl Home {
             places: Vec::new(),
             browser: None,
             all: None,
+            show: None,
             all_sort: [Sort::Title; 2],
             scan: None,
             scan_asked: false,
@@ -597,16 +652,19 @@ impl Home {
                             .unwrap_or(w.col)
                     });
                     let col = col.min(n - 1);
+                    let span = span(c.kind, *which);
+                    let visible = (VISIBLE / span).max(1);
                     let first = was
                         .map_or(0, |w| w.first)
                         .min(col)
-                        .max((col + 1).saturating_sub(VISIBLE));
+                        .max((col + 1).saturating_sub(visible));
                     Some(Row {
                         which: *which,
                         title: row_title(*which),
                         items: items.iter().take(ROW_TILES).cloned().collect(),
                         first,
                         col,
+                        span,
                     })
                 }
                 Answer::Items(_) | Answer::Waiting | Answer::Failed(_) => None,
@@ -627,6 +685,17 @@ impl Home {
         };
         let c = &mut self.content[k];
         c.rows = rows;
+        // the heroes shown that are still there; the one shown last among them
+        c.history.retain(|id| recent.contains(id));
+        if let Some(h) = hero
+            && c.hero != Some(h)
+        {
+            c.history.retain(|id| *id != h);
+            c.history.push(h);
+        }
+        c.at = hero
+            .and_then(|h| c.history.iter().position(|id| *id == h))
+            .unwrap_or(c.history.len().saturating_sub(1));
         c.hero = hero;
         // the focus where it was, as far as it still is
         if self.tab.shelf() == Some(k) {
@@ -672,6 +741,9 @@ impl Home {
         }
         if let Some(a) = self.all.as_mut() {
             changed |= a.item_changed(item);
+        }
+        if let Some(v) = self.show.as_mut() {
+            changed |= v.item_changed(item);
         }
         changed
     }
@@ -809,6 +881,112 @@ impl Home {
         self.hero().is_some()
     }
 
+    /// The ids of shelf `k`'s recently added.
+    fn recent(&self, k: usize) -> Vec<ItemId> {
+        self.content[k]
+            .rows
+            .iter()
+            .find(|r| r.which == lib::Row::RecentlyAdded)
+            .map(|r| r.items.iter().map(|i| i.id).collect())
+            .unwrap_or_default()
+    }
+
+    /// The hero shelf `k` picks next: one of its recently added at random, neither the one
+    /// shown nor (while there are others) one shown lately.
+    pub fn next_hero(&self, k: usize) -> Option<ItemId> {
+        let c = self.content.get(k)?;
+        let recent = self.recent(k);
+        let fresh: Vec<ItemId> = recent
+            .iter()
+            .copied()
+            .filter(|id| !c.history.contains(id))
+            .collect();
+        let pool: Vec<ItemId> = if fresh.is_empty() {
+            recent
+                .into_iter()
+                .filter(|id| Some(*id) != c.hero)
+                .collect()
+        } else {
+            fresh
+        };
+        if pool.is_empty() {
+            return None;
+        }
+        let pick = mix(self.seed ^ ((k as u64 + 1) << 32) ^ (c.picks + 1)) % pool.len() as u64;
+        pool.get(pick as usize).copied()
+    }
+
+    /// The hero shelf `k` shows after Right on Details or the next change: the one after it
+    /// in what was shown, else the next pick (for the backdrop to be fetched ahead).
+    pub fn upcoming_hero(&self, k: usize) -> Option<ItemId> {
+        let c = self.content.get(k)?;
+        c.history
+            .get(c.at + 1)
+            .copied()
+            .or_else(|| self.next_hero(k))
+    }
+
+    /// Shelf `k`'s hero moved on at `now`: the next in what was shown, else a new pick.
+    fn hero_on(&mut self, k: usize, now: Duration) -> bool {
+        let next = self.content[k].history.get(self.content[k].at + 1).copied();
+        let (id, new) = match next {
+            Some(id) => (id, false),
+            None => match self.next_hero(k) {
+                Some(id) => (id, true),
+                None => return false,
+            },
+        };
+        let c = &mut self.content[k];
+        if new {
+            c.picks += 1;
+            c.history.push(id);
+            while c.history.len() > HERO_HISTORY {
+                c.history.remove(0);
+            }
+            c.at = c.history.len() - 1;
+        } else {
+            c.at += 1;
+        }
+        c.hero = Some(id);
+        c.since = now;
+        true
+    }
+
+    /// Shelf `k`'s hero back to the one shown before it, at `now`.
+    fn hero_back(&mut self, k: usize, now: Duration) -> bool {
+        let c = &mut self.content[k];
+        if c.at == 0 || c.history.is_empty() {
+            return false;
+        }
+        c.at = (c.at - 1).min(c.history.len() - 1);
+        c.hero = c.history.get(c.at).copied();
+        c.since = now;
+        true
+    }
+
+    /// Whether the hero of the tab shown changes by itself now: Home shows the tab with
+    /// nothing over it, the focus isn't on the hero, and there is another to show.
+    fn hero_rotates(&self) -> bool {
+        self.playing.is_none()
+            && self.going_down.is_none()
+            && self.overlay.is_none()
+            && self.all.is_none()
+            && self.show.is_none()
+            && self.browser.is_none()
+            && !matches!(self.focus, Focus::Hero(_))
+            && self
+                .tab
+                .shelf()
+                .is_some_and(|k| self.has_hero() && self.recent(k).len() > 1)
+    }
+
+    /// When the hero of the tab shown next changes by itself.
+    fn hero_deadline(&self) -> Option<Duration> {
+        let k = self.tab.shelf()?;
+        self.hero_rotates()
+            .then(|| self.content[k].since + HERO_EVERY)
+    }
+
     fn focus_valid(&self, f: Focus) -> bool {
         match f {
             Focus::Bar(_) => true,
@@ -855,6 +1033,14 @@ impl Home {
             changed |= moved;
             out.extend(asks.into_iter().map(Action::Playback));
         }
+        if let Some(k) = self.tab.shelf() {
+            if !self.hero_rotates() {
+                // held (focused, or nothing of the tab shows): the time counts from now on
+                self.content[k].since = now;
+            } else if now >= self.content[k].since + HERO_EVERY {
+                changed |= self.hero_on(k, now);
+            }
+        }
         (changed, out)
     }
 
@@ -863,10 +1049,10 @@ impl Home {
     pub fn next_deadline(&self, now: Duration) -> Option<Duration> {
         let toast = self.toast.as_ref().map(|t| t.until);
         let player = self.playing.as_ref().and_then(|p| p.next_deadline(now));
-        match (toast, player) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [toast, player, self.hero_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn new_session(&mut self) -> SessionId {
@@ -970,6 +1156,10 @@ impl Home {
         if let Some(b) = self.browser.as_mut() {
             let step = b.key(key, repeat);
             return self.browser_step(step, now);
+        }
+        if let Some(v) = self.show.as_mut() {
+            let step = v.key(key, repeat);
+            return self.show_step(step, now);
         }
         if let Some(a) = self.all.as_mut() {
             let step = a.key(key, repeat);
@@ -1079,11 +1269,49 @@ impl Home {
                 vec![Action::AskAll { kind, sort }]
             }
             S::Play(item) => self.play_item(&item, now),
+            S::Open(item) => match ShowView::open(item) {
+                Some((v, step)) => {
+                    self.show = Some(v);
+                    self.show_step(step, now)
+                }
+                None => Vec::new(),
+            },
             S::Close => {
                 self.all = None;
+                self.show = None;
                 vec![Action::CloseAll]
             }
         }
+    }
+
+    /// What a key in a show's episodes asked, carried out.
+    fn show_step(&mut self, step: crate::show::Step, now: Duration) -> Vec<Action> {
+        use crate::show::Step as S;
+        match step {
+            S::Nothing => Vec::new(),
+            S::Ask(show) => vec![Action::AskEpisodes(show)],
+            S::Play(item) => self.play_item(&item, now),
+            S::Close => {
+                self.show = None;
+                vec![Action::CloseEpisodes]
+            }
+        }
+    }
+
+    /// A show's seasons and episodes came: kept if that show is open.
+    pub fn episodes_answered(
+        &mut self,
+        show: lib::ShowId,
+        seasons: Result<Vec<lib::Season>, LibraryError>,
+    ) -> bool {
+        self.show
+            .as_mut()
+            .is_some_and(|v| v.answered(show, seasons))
+    }
+
+    /// The show open, if one is.
+    pub fn show_open(&self) -> Option<lib::ShowId> {
+        self.show.as_ref().map(|v| v.show)
     }
 
     /// Opens a shelf's full list, in the order it was last shown in.
@@ -1213,10 +1441,11 @@ impl Home {
             && let Some(r) = self.shown_mut().and_then(|c| c.rows.get_mut(row))
         {
             r.col = col;
+            let visible = r.visible();
             if col < r.first {
                 r.first = col;
-            } else if col >= r.first + VISIBLE {
-                r.first = col + 1 - VISIBLE;
+            } else if col >= r.first + visible {
+                r.first = col + 1 - visible;
             }
         }
     }
@@ -1227,6 +1456,17 @@ impl Home {
 
     fn key_hero(&mut self, cmd: Cmd, b: HeroButton, now: Duration) -> Vec<Action> {
         match cmd {
+            // Left from Play steps back through the heroes shown, Right from Details on
+            Cmd::Left if b == HeroButton::Play => {
+                if let Some(k) = self.tab.shelf() {
+                    self.hero_back(k, now);
+                }
+            }
+            Cmd::Right if b == HeroButton::Details => {
+                if let Some(k) = self.tab.shelf() {
+                    self.hero_on(k, now);
+                }
+            }
             Cmd::Left => self.set_content_focus(Focus::Hero(HeroButton::Play)),
             Cmd::Right => self.set_content_focus(Focus::Hero(HeroButton::Details)),
             Cmd::Up | Cmd::Back => self.focus_bar(),
@@ -1257,9 +1497,11 @@ impl Home {
         let Some(r) = rows.get(row) else {
             return Vec::new();
         };
-        // the column on screen, kept from row to row
-        let on_screen = col.saturating_sub(r.first);
-        let into = |to: &Row| (to.first + on_screen).min(to.items.len().saturating_sub(1));
+        // the column on screen, kept from row to row (a wide tile takes two)
+        let on_screen = col.saturating_sub(r.first) * r.span.max(1);
+        let into = |to: &Row| {
+            (to.first + on_screen / to.span.max(1)).min(to.items.len().saturating_sub(1))
+        };
         match cmd {
             Cmd::Left => {
                 if col > 0 {

@@ -102,17 +102,33 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   waits for ratings), is left out without a word. When the core says a row changed (a file
   started or finished, a scan) it is asked again; the focus stays on its row and its item,
   and if its row went, on the row now in its place.
-- **A tile** shows the item's name in two lines: a film's title (with its edition and part)
-  and its year; an episode's show, then its number (`S01E02`, or the date of a dated one)
-  and the title its file name hints at; a file not recognised, its name. An item with a
-  resume point and a known length has a thin white progress bar along the tile's foot; a
-  watched one a small dark **Watched** capsule at its top left. No artwork yet: the
-  generated pattern, seeded by the item's id, so a title keeps its look.
-- **The hero** shows one item picked at random among the recently added at each start
-  (rotation comes later), kept while it stays in the library: its title (a film's name, an
-  episode's show), then its episode, year and state ("Resumes at 40:00 of 2:12:00",
-  "Watched") apart by dots. Its first button reads **Resume** for an item in progress, else
-  **Play**; Details says it comes later.
+- **A tile** is a **poster** (2:3, 224 x 336 at 1080p) for films and for episodes outside
+  Resume (the show's poster): seven a row, on one column pitch (250) shared by every row so
+  columns line up. The poster fills the tile's glass inside the same G2 corners (clipped by
+  the same distance field as the glass) and fades in over 150 ms over the generated
+  pattern, which stays as the placeholder (seeded by the item's id, so a title keeps its
+  look). Where there is no poster (not matched, none on TMDB, not fetched yet) the pattern
+  carries the item's name in two lines, as before. **Only the focused tile has a caption**
+  under it: its title (TMDB's once matched; else the name from the file) and its year or
+  episode. A resume point with a known length: a thin white progress bar along the tile's
+  foot; watched: a small dark **Watched** capsule at its top left.
+- **TV's Resume** shows **wide tiles** (16:9, two columns wide, 474 x 267): the episode's
+  still, else the show's backdrop, darkened toward the foot under the show's name, the
+  episode (`S01E02 · title`) and the progress bar. The focus moves by what is on screen
+  (one wide tile is two columns of the row below).
+- **The hero** shows one of the recently added, picked at random, and a new one every 8 s
+  while the focus is elsewhere (a constant for now); while Play or Details has the focus it
+  holds. Left on Play steps back through the last ten shown, Right on Details forward again
+  (past the last: a new pick, remembered). Its **backdrop fills the screen behind Home**
+  (the generated background only where there is none), slightly dimmed at the foot for the
+  rows and at the left for the words, cross-fading over about half a second when the hero
+  changes; the glass refracts it (it is drawn into the background the glass blurs). The
+  next hero's backdrop and logo are fetched ahead. On it: the title's **logo** (TMDB's, in
+  a 640 x 160 box at its bottom left) or, without one, the title in large type; then year ·
+  runtime · certification · up to three genres (an episode's number and title first, the
+  state last: "Resumes at 40:00 of 2:12:00", "Watched"), the rating's place left empty
+  until ratings come; then two lines of the overview. Its first button reads **Resume** for
+  an item in progress, else **Play**; Details says it comes later.
 - **OK** (or Play) on a tile, or the hero's Play, plays the item by its id: the core opens
   its file from its resume point, less 5 s. A refusal (its file missing, its share offline,
   the player busy) is a message in words, and Home stays where it was.
@@ -131,6 +147,26 @@ The same as Movies, except the first row, **Resume / Continue**, which joins two
 - **Nothing unfinished:** the series watched last shows with its poster, fanart or image
   and a **Continue** label; OK plays the episode after the last one watched.
 
+As built (2026-12-15): Resume is the core's (episodes stopped partway) as wide stills (see
+Movies); Continue comes later.
+
+### A show's seasons and episodes
+
+Opened by OK on a show in the full TV list (Play there plays its next episode at once).
+Over the show's backdrop: its logo (else its name, large) and year · runtime ·
+certification · genres; under them the **season chooser**, a glass capsule of the seasons
+like the sort chooser (the one shown on a faint fill, a lens of brighter glass while it has
+the focus); under it the season's **episodes** as a list, each its still (16:9, with its
+resume bar and watched mark) and beside it `S01E02 · title`, its length · air date · state,
+and two lines of its overview; the focused one on a capsule of brighter glass.
+
+- Opens on the episode to watch next (the one half seen, else the first not watched) in its
+  season.
+- **Keys:** Up and Down move through the episodes (the page keys by three); Up from the
+  first reaches the chooser, where Left and Right change the season at once and Down or OK
+  return to the list; OK or Play plays the focused episode. Back returns to the full list.
+- While asked: "Loading…"; a refusal says why, and OK asks again.
+
 ## The full library (Movies, TV)
 
 Opened by OK on the Movies or TV icon. Sortable by title, year, date added, rating and
@@ -140,8 +176,11 @@ As built (2026-12-15): under the bar in place of the tab, the shelf's name in la
 and how many it holds ("18 films"); at the right on the same line, the sort chooser, a glass
 capsule of **Title, Year, Date added, Rating, Runtime** (the order shown in full ink on a
 faint fill; Rating and Runtime dimmed, not chosen, until the core can sort by them). Under
-them every item as a grid of the rows' tiles, five a row, in the same glass, scrolling to
-keep the focused one whole and fading under the head. It opens sorted as it was last.
+them every item as a grid of the rows' posters, seven a row in the rows' columns, the
+focused one's caption under it, scrolling to keep the focused one whole and fading under
+the head. TV's holds **one tile a show** (its poster); OK opens the show (below, "A show's
+seasons and episodes"). It opens sorted as it was last; Runtime can be chosen now, Rating
+waits for ratings.
 
 - **Keys:** Left and Right along a row; Up and Down by a row in the same column (into a
   shorter last row at its last tile); the page and channel keys by three rows; OK or Play
@@ -233,14 +272,36 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   adjusting). A change the core refuses goes back and says why.
 - **Glass frost** (Interface, Skin): a number like any other, adjusted in steps of 10 %, the
   glass following at once.
+- **The library's keys** (TMDB, MDBList) show as "Set (…last 4)" or "Not set", as the core
+  gives them, never the key. Under the library's rows, in small dim type, the notice TMDB's
+  terms ask for ("This product uses the TMDB API but is not endorsed or certified by
+  TMDB.").
+
+## Pictures
+
+Home asks the core for each picture at the size it draws it (the 1080p size times the
+buffers' scale: twice at 4K), at most eight asked at once, the latest wanted first. Each is
+uploaded to the GPU at the start of a frame, **at most two a frame**, so a row scrolling
+never waits on many; each upload is timed and the `gpu-home:` line says how many, their
+times, the most in one frame, the textures' memory and how many were let go. Textures are
+kept within **192 MB**, the least recently drawn let go first (never one drawn in this
+frame). "Being fetched" waits for the core's word that it is ready; "none" isn't asked
+again until the item changes (matched again); "busy" is asked again a second later. The
+pictures come premultiplied and are drawn so.
 
 ## Open, for the user
 
-- **Hero:** how many recent titles Left steps back through (the earlier skin kept ten);
-  for now one random recently added item, no rotation.
-- **TV's first row:** "Resume / Continue" as designed needs seasons and episodes (ADR-0013,
-  step 4); until then the TV tab's first row is Resume (episodes stopped partway).
-- **The full TV library:** every episode for now; one tile a show needs the shows' step.
+- **Hero:** ten titles back, a new one every 8 s (the design said about 5 s and a setting):
+  to confirm, and whether the time becomes a setting. Behind the full list and a show the
+  background is the generated one (the full list) or the show's backdrop.
+- **TV's first row:** "Resume / Continue" as designed: Continue (the next episode of the
+  series watched last) is not built yet; Resume shows episodes stopped partway.
+- **TV's Recently added and Top rows** show episodes as their show's poster, so a show's
+  new episodes look alike: one tile a show, or the episode's still, to choose.
+- **TMDB's logo:** the notice is in words only; TMDB's terms also ask for its logo where its
+  data is credited (not baked yet).
+- **TMDB text in other scripts:** the baked fonts cover Latin; titles and overviews in
+  other scripts would show missing glyphs.
 - **Watched mark and progress bar:** a word in a capsule and a white bar, to be confirmed
   (Phosphor's check icon isn't baked).
 - **Power:** Sleep, when suspend is wired again?

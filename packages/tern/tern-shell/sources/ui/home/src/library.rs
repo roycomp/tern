@@ -6,15 +6,17 @@
 //! what it answers (an older one, still on its way, is dropped), and asked again when the core
 //! says it changed (`RowChanged`, after a scan) or was too busy to answer (`Busy`, `Backlog`:
 //! again [`RETRY_AFTER`] later). What the answers mean to the screen is Home's (`crate::home`);
-//! this only keeps the bookkeeping, and says what came ([`Update`]). Nothing it says names a
-//! file or a folder: the library hands out items, never paths.
+//! this only keeps the bookkeeping, and says what came ([`Update`]). A show's seasons and
+//! episodes are asked the same way; the pictures are the picture store's (`crate::pictures`).
+//! Nothing it says names a file or a folder: the library hands out items, never paths.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use tern_api::Request;
 use tern_api::library::{
-    Item, Kind, LibraryError, LibraryEvent, LibraryRequest, List, QueryId, Row, ScanCounts, Sort,
+    Item, Kind, LibraryError, LibraryEvent, LibraryRequest, List, QueryId, Row, ScanCounts, Season,
+    ShowId, Sort,
 };
 
 pub mod words;
@@ -42,6 +44,8 @@ pub fn shelf_of(kind: Kind) -> usize {
 enum Asked {
     Row(Kind, Row),
     All(Kind, Sort),
+    /// A show's seasons and episodes.
+    Episodes(ShowId),
 }
 
 impl Asked {
@@ -54,6 +58,7 @@ impl Asked {
                 limit: ROW_LIMIT,
             },
             Asked::All(kind, sort) => LibraryRequest::All { id, kind, sort },
+            Asked::Episodes(show) => LibraryRequest::Episodes { id, show },
         }
     }
 
@@ -61,6 +66,7 @@ impl Asked {
         match r {
             LibraryRequest::Row { row, kind, .. } => Some(Asked::Row(*kind, *row)),
             LibraryRequest::All { kind, sort, .. } => Some(Asked::All(*kind, *sort)),
+            LibraryRequest::Episodes { show, .. } => Some(Asked::Episodes(*show)),
             LibraryRequest::Play { .. }
             | LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
@@ -68,7 +74,6 @@ impl Asked {
             | LibraryRequest::Places { .. }
             | LibraryRequest::SetPlace { .. }
             | LibraryRequest::Picture { .. }
-            | LibraryRequest::Episodes { .. }
             | LibraryRequest::Details { .. } => None,
         }
     }
@@ -88,6 +93,11 @@ pub enum Update {
         kind: Kind,
         sort: Sort,
         list: Result<List, LibraryError>,
+    },
+    /// A show's seasons and episodes, or why there are none.
+    Episodes {
+        show: ShowId,
+        seasons: Result<Vec<Season>, LibraryError>,
     },
     /// One item as it is now.
     Item(Item),
@@ -167,12 +177,25 @@ impl Library {
         self.ask(Asked::All(kind, sort));
     }
 
-    /// The full list closed: nothing more is asked for it, and an answer on its way is
-    /// dropped.
+    /// A show's seasons and episodes.
+    pub fn ask_episodes(&mut self, show: ShowId) {
+        self.ask(Asked::Episodes(show));
+    }
+
+    /// The full list closed: nothing more is asked for it (nor for a show's episodes), and
+    /// an answer on its way is dropped.
     pub fn forget_all(&mut self) {
         self.retry.retain(|(w, _)| matches!(w, Asked::Row(..)));
         self.latest.retain(|w, _| matches!(w, Asked::Row(..)));
         self.asked.retain(|_, w| matches!(w, Asked::Row(..)));
+    }
+
+    /// A show's episodes closed: an answer on its way is dropped.
+    pub fn forget_episodes(&mut self) {
+        let keep = |w: &Asked| !matches!(w, Asked::Episodes(_));
+        self.retry.retain(|(w, _)| keep(w));
+        self.latest.retain(|w, _| keep(w));
+        self.asked.retain(|_, w| keep(w));
     }
 
     /// The requests to send.
@@ -248,6 +271,18 @@ impl Library {
                     list => vec![Update::All { kind, sort, list }],
                 }
             }
+            LibraryEvent::Episodes { id, show, seasons } => {
+                let Some(what) = self.answered(id) else {
+                    return Vec::new();
+                };
+                match seasons {
+                    Err(e) if passes(e) => {
+                        self.later(what, e, now);
+                        Vec::new()
+                    }
+                    seasons => vec![Update::Episodes { show, seasons }],
+                }
+            }
             LibraryEvent::Item { item } | LibraryEvent::ItemChanged { item } => {
                 vec![Update::Item(item)]
             }
@@ -269,7 +304,9 @@ impl Library {
                 Some(what) => {
                     // a row or a list the core never saw: asked again, if still wanted
                     let id = match &request {
-                        LibraryRequest::Row { id, .. } | LibraryRequest::All { id, .. } => *id,
+                        LibraryRequest::Row { id, .. }
+                        | LibraryRequest::All { id, .. }
+                        | LibraryRequest::Episodes { id, .. } => *id,
                         LibraryRequest::Play { .. }
                         | LibraryRequest::SetWatched { .. }
                         | LibraryRequest::ClearResume { .. }
@@ -277,7 +314,6 @@ impl Library {
                         | LibraryRequest::Places { .. }
                         | LibraryRequest::SetPlace { .. }
                         | LibraryRequest::Picture { .. }
-                        | LibraryRequest::Episodes { .. }
                         | LibraryRequest::Details { .. } => return Vec::new(),
                     };
                     if self.answered(id).is_some() {
@@ -285,14 +321,16 @@ impl Library {
                     }
                     Vec::new()
                 }
+                // a picture's refusal is the picture store's (`crate::pictures`)
+                None if matches!(request, LibraryRequest::Picture { .. }) => Vec::new(),
                 None => vec![Update::Refused { request, refusal }],
             },
-            // Home asks for no places, pictures, episodes or details (yet)
+            // the pictures are the store's (`crate::pictures`); Home asks for no places or
+            // details (yet)
             LibraryEvent::Places { .. }
             | LibraryEvent::Place { .. }
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. }
-            | LibraryEvent::Episodes { .. }
             | LibraryEvent::Details { .. } => Vec::new(),
         }
     }
