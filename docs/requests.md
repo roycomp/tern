@@ -318,3 +318,9 @@ only) and reported:
 
 - In Settings, with a row on the right highlighted, Left goes back to the sections list
   on the left and Right does nothing; neither cycles the setting.
+
+## 2026-12-15 — The library
+
+- "ok lets work on point 1": the library in the core (scanning the shares, matching
+  films and episodes, artwork and ratings, resume points and watched marks, all kept on
+  the box), starting with its decision record; then Home's hero and rows on it.

@@ -2020,3 +2020,15 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   list, and starts and ends the adjusting of a number (Left and Right step it meanwhile,
   with a brighter slider as the cue). 1039 tests pass.
 
+## 2026-12-15 — The library: research and its decision record
+
+- **Research** (`reference-reader`; `docs/logs/2026-12-15-library-research.md`): TMDB can
+  supply everything about a title (one request a film; logos; episodes); MDBList only
+  ratings, with the user's own key, 1,000 requests a day free, batches of 200; fanart.tv
+  not needed. Terms: TMDB's cache at most 6 months and a notice; MDBList's 7 days and
+  "Data via MDBList". The image has SQLite 3.54, OpenSSL with CA certificates and an FFmpeg
+  with verified https and the JPEG, PNG and WebP decoders; no libcurl, no C JSON library.
+- **ADR-0013** proposed: `core/tern-library`, TMDB and MDBList, the user's own keys, a
+  SQLite database and a picture cache on the box, no new crates, the API a UI sees, and
+  the order of work. Open points for the user are at its end.
+
