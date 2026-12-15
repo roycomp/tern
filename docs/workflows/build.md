@@ -237,13 +237,14 @@ fetch); to read what LibreELEC changed between two pins, use a full clone of Lib
 [ADR-0012](../decisions/0012-gpu-prerequisites.md)); nothing is chosen at run time. Set it in
 the environment (`TERN_UI=spike make image`) or in the gitignored `.libreelec/options`, which
 wins over the environment; unset, it is `text`. Any other value stops the build
-(`TERN_UI: text, spike or probe`). A change rebuilds `tern-shell` (its `PKG_STAMP`).
+(`TERN_UI: text, spike, probe or home`). A change rebuilds `tern-shell` (its `PKG_STAMP`).
 
 | `TERN_UI` | What the image gets |
 |---|---|
 | `text` (default) | The core's text UI. No Mesa: not built, not installed. No `/usr/share/tern-shell/tern-ui`. |
 | `spike` | As `text`, plus the GPU test program (ADR-0012, point 6): `/usr/bin/tern-gpu-spike` (crate `sources/ui/tern-gpu-spike`; it links only libc and loads Mesa's libEGL, libGLESv2 and libgbm at run time), its unit `tern-gpu-spike.service` (enabled, `tern.target.wants`), LibreELEC's `mesa`, `/usr/share/tern-shell/tern-ui` (`TERN_UI=spike`), and `-spike` at the end of the image's and the update's names. |
 | `probe` | As `text` (the text `tern-shell` is the one `tern-shell.service` runs), plus `tern-shell` built a second time with the GPU probe front end (`--no-default-features --features probe`, crate `sources/ui/probe`), `/usr/bin/tern-shell-probe`, its unit `tern-gpu-probe.service` (enabled, `tern.target.wants`), LibreELEC's `mesa`, `/usr/share/tern-shell/tern-ui` (`TERN_UI=probe`), and `-probe` at the end of the names. |
+| `home` | `tern-shell` with Home (crate `sources/ui/home`, the GPU front end) as its only front end (`--no-default-features --features home`): no text UI in the image. `/usr/bin/tern-shell` loads Mesa's libEGL and libGLESv2 at run time (it links neither). LibreELEC's `mesa`, the drop-in `tern-shell.service.d/home.conf` (Mesa's shader cache), `/usr/share/tern-shell/tern-ui` (`TERN_UI=home`), and `-home` at the end of the names. No spike or probe unit. |
 
 - **Mesa** is LibreELEC's recipe, unchanged, a dependency of `tern-shell` only for a GPU
   front end. Tern sets no option for it: `projects/RPi/options` already has
@@ -270,12 +271,19 @@ wins over the environment; unset, it is `text`. Any other value stops the build
   a failure or the timeout never keeps `tern-shell` from starting. Mesa's cache in
   `/run/tern-gpu-probe`; no sandbox (it is `tern-shell`). Its lines: `journalctl -t
   tern-gpu-probe`, or `journalctl -b -o cat | grep gpu-probe:`.
+- **`tern-shell.service.d/home.conf`** (only in a `home` image, from `system.d.opt/`): sets
+  `MESA_SHADER_CACHE_DIR=/storage/.cache/tern-shell` for `tern-shell.service`, so Mesa keeps
+  its compiled shaders (`mesa_shader_cache*/` in it, made by Mesa) on the box's own
+  partition across boots and compiles them at the first start only; never on a share. The
+  text image's unit is unchanged. A factory reset or a restore clears it with the rest of
+  `/storage/.cache`.
 - **Which front end an image has:** `/usr/share/tern-shell/tern-ui` in it (`TERN_UI=<value>`)
   for anything but `text`, absent in a text image; and the file names in `target/`
   (`Tern-RPi5.aarch64-…-spike.img.gz`, `…-spike.tar`; LibreELEC's `IMAGE_SUFFIX`, set by
   the generated `libreelec/.libreelec/options`). `/etc/os-release` is the same for both.
-- **A GPU UI** (later) is one more case arm in `tern-shell`'s `package.mk`: its binaries in
-  `PKG_TERN_BINS`, `mesa` in `PKG_DEPENDS_TARGET`; and its name in the check of the
+- **Another GPU UI** is one more case arm in `tern-shell`'s `package.mk`, as `home`: its
+  `tern-shell` feature in `PKG_TERN_FEATURES` (or its own binaries in `PKG_TERN_BINS`),
+  `mesa` in `PKG_DEPENDS_TARGET`; and its name in the check of the
   generated `libreelec/.libreelec/options` (`write_options` in `tools/tern/libreelec.sh`),
   where an unknown value stops every command with the message above (LibreELEC plans a
   build reading each `package.mk` with its output hidden). Only those binaries are built

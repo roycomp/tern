@@ -33,8 +33,13 @@ PKG_TOOLCHAIN="manual"
 # probe: the text tern-shell as usual, and tern-shell built a second time with the GPU
 # probe front end (sources/ui/probe), /usr/bin/tern-shell-probe, run once per boot before
 # tern-shell by its unit; mesa as for spike.
+# home: tern-shell built with Home (sources/ui/home) as its only front end, no text UI; mesa
+# as for spike; a drop-in for tern-shell.service that keeps Mesa's shader cache in
+# /storage/.cache/tern-shell.
 PKG_TERN_UI="${TERN_UI:-text}"
 PKG_TERN_BINS="tern-shell"
+# cargo's feature arguments, for a front end other than the default (text)
+PKG_TERN_FEATURES=""
 case "${PKG_TERN_UI}" in
   text) ;;
   spike)
@@ -44,8 +49,12 @@ case "${PKG_TERN_UI}" in
   probe)
     PKG_DEPENDS_TARGET+=" mesa"
     ;;
+  home)
+    PKG_DEPENDS_TARGET+=" mesa"
+    PKG_TERN_FEATURES="--no-default-features --features home"
+    ;;
   *)
-    die "TERN_UI: text, spike or probe (docs/workflows/build.md, \"The front end\")"
+    die "TERN_UI: text, spike, probe or home (docs/workflows/build.md, \"The front end\")"
     ;;
 esac
 # a change of TERN_UI rebuilds the package
@@ -96,7 +105,8 @@ make_target() {
     --target ${TARGET_NAME} \
     --release \
     --locked \
-    ${args}
+    ${args} \
+    ${PKG_TERN_FEATURES}
 }
 
 makeinstall_target() {
@@ -112,8 +122,9 @@ makeinstall_target() {
          ${INSTALL}/usr/bin
     fi
 
-  # Anything but text: the unit of the program it adds, and a file naming the front end,
-  # which tells the image apart from a text one (docs/workflows/build.md, "The front end")
+  # Anything but text: the unit of the program it adds (home: a drop-in for tern-shell.service),
+  # and a file naming the front end, which tells the image apart from a text one
+  # (docs/workflows/build.md, "The front end")
   if [ "${PKG_TERN_UI}" = "spike" ]; then
     mkdir -p ${INSTALL}/usr/lib/systemd/system
       cp ${PKG_DIR}/system.d.opt/tern-gpu-spike.service ${INSTALL}/usr/lib/systemd/system
@@ -121,6 +132,11 @@ makeinstall_target() {
   if [ "${PKG_TERN_UI}" = "probe" ]; then
     mkdir -p ${INSTALL}/usr/lib/systemd/system
       cp ${PKG_DIR}/system.d.opt/tern-gpu-probe.service ${INSTALL}/usr/lib/systemd/system
+  fi
+  if [ "${PKG_TERN_UI}" = "home" ]; then
+    mkdir -p ${INSTALL}/usr/lib/systemd/system/tern-shell.service.d
+      cp ${PKG_DIR}/system.d.opt/tern-shell.service.d/home.conf \
+         ${INSTALL}/usr/lib/systemd/system/tern-shell.service.d
   fi
   if [ "${PKG_TERN_UI}" != "text" ]; then
     mkdir -p ${INSTALL}/usr/share/tern-shell

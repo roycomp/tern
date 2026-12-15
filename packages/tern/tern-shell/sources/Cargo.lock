@@ -84,6 +84,7 @@ name = "tern-shell"
 version = "0.1.0"
 dependencies = [
  "tern-api",
+ "tern-home-ui",
  "tern-host",
  "tern-probe-ui",
  "tern-text-ui",

@@ -59,6 +59,11 @@ plain play. What their TV sends is in the saved journal of that test
 
 ## Next, in order
 
+0. Home v1 (`ui/home`, journal 2026-12-15) builds into an image with `TERN_UI=home`; it has
+   not run on the Pi (the user unplugged the HDMI; install when they say it is back). Font
+   and icon set proposed to the user (Inter, Phosphor): their choice is awaited. The
+   library's decision record is next, with TMDB beside MDBList to be verified.
+
 1. From the probe's run (ADR-0012, "Measured on the Pi: the probe, phase 2b"): find why
    nearly every UI frame is counted late (`Target::Next`'s accounting or the probe's
    pacing), and where the 20 ms of a UI frame that takes a new 4K picture goes; run the

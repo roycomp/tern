@@ -1951,5 +1951,8 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   shapes in the shader. A font family and an icon set are the user's to choose.
 - 57 tests in the crate, 951 in all. Screenshots from the build machine's GL were looked
   at in the main session. Not on the Pi yet; `TERN_UI=home` is wired next (`os-dev`).
-- Asked of the API: reboot and shut-down requests; what `late_by` means with `Target::Next`.
+- Asked of the API: reboot and shut-down requests; what `late_by` means with `Target::Next`.- **`TERN_UI=home`** (`os-dev`): the binary's `home` feature and front-end entry; the
+  recipe builds `tern-shell` with Home as its only front end and adds Mesa; a drop-in for
+  `tern-shell.service` keeps Mesa's shader cache under `/storage/.cache/tern-shell`. A home
+  image has no text UI: if GL fails the screen stays black (the fallback is still to do).
 

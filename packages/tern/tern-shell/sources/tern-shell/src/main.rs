@@ -64,6 +64,7 @@ macro_rules! front_ends {
 front_ends! {
     "text" => tern_text_ui::TextUi::new(),
     "probe" => tern_probe_ui::ProbeUi::new(),
+    "home" => tern_home_ui::HomeUi::new(),
 }
 
 const USAGE: &str = "usage: tern-shell [--play <file> [--exercise <seconds>] | --probe]";
