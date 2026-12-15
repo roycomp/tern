@@ -74,12 +74,13 @@ impl Mode {
 /// the mode chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UiModeOutcome {
-    /// None was asked for (the Video group's Auto is on): the TV's preferred mode.
+    /// None was asked for (the Video group's Auto is on): Auto's mode, the TV's best up to
+    /// 1080p60.
     Auto,
     /// The mode asked for is the UI mode (on screen now, or once the file playing ends).
     Applied(Mode),
-    /// The TV connected doesn't list the mode asked for: the screen uses `used`, the TV's
-    /// preferred mode (none when the display couldn't say which).
+    /// The TV connected doesn't list the mode asked for: the screen uses `used`, Auto's mode
+    /// (none when the display couldn't say which).
     NotOffered { wanted: Mode, used: Option<Mode> },
     /// The switch to the mode asked for was refused (by the kernel: the TV can't take it from
     /// the box): the screen stays in `kept` (none when the display couldn't say which).

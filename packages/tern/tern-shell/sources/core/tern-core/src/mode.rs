@@ -653,23 +653,80 @@ pub fn choose_size_only(
 
 /// The UI mode among a connector's `modes` for the settings' choice (`wish`; none while the
 /// Video group's Auto is on): a mode whose [`ModeKey`] is the wish (of several timings, the
-/// preferred one, then one not of a wide aspect, then the first listed), else the sink's
-/// preferred mode, else the first. `None` when there are no modes; else the index and
-/// whether the wish was found.
+/// preferred one, then one not of a wide aspect, then the first listed), else Auto's UI mode
+/// ([`auto_ui_index`]). `None` when there are no modes; else the index and whether the wish
+/// was found.
 pub fn ui_mode_for(modes: &[ModeTiming], wish: Option<ModeKey>) -> Option<(usize, bool)> {
     if modes.is_empty() {
         return None;
     }
     if let Some(k) = wish
-        && let Some((i, _)) = modes
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| ModeKey::of(m) == Some(k))
-            .max_by_key(|(i, m)| (m.preferred(), !m.wide_aspect(), std::cmp::Reverse(*i)))
+        && let Some(i) = index_of_key(modes, k)
     {
         return Some((i, true));
     }
-    Some((preferred_index(modes), false))
+    Some((auto_ui_index(modes), false))
+}
+
+/// The timing among `modes` whose key is `k`: of several, the preferred one, then one not of
+/// a wide aspect, then the first listed.
+fn index_of_key(modes: &[ModeTiming], k: ModeKey) -> Option<usize> {
+    modes
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| ModeKey::of(m) == Some(k))
+        .max_by_key(|(i, m)| (m.preferred(), !m.wide_aspect(), std::cmp::Reverse(*i)))
+        .map(|(i, _)| i)
+}
+
+/// The largest UI mode the Video group's Auto takes (ADR-0010): 1920x1080 at 60 Hz. A larger
+/// size or a faster rate is the UI mode only when chosen with Auto off; a file's own mode
+/// (`choose_mode`, `choose_size_only`) is never held to it.
+pub const AUTO_UI_CAP: ModeKey = ModeKey {
+    width: 1920,
+    height: 1080,
+    millihertz: 60_000,
+};
+
+impl ModeKey {
+    /// Whether Auto may take it as the UI mode: no wider, no taller and no faster than
+    /// [`AUTO_UI_CAP`] (59.94 Hz is within it, 60.001 Hz is not).
+    pub fn within_auto_cap(&self) -> bool {
+        self.width <= AUTO_UI_CAP.width
+            && self.height <= AUTO_UI_CAP.height
+            && self.millihertz <= AUTO_UI_CAP.millihertz
+    }
+}
+
+/// Auto's UI mode among the modes a TV offers (`keys`, its `preferred` one): of those within
+/// [`AUTO_UI_CAP`], the largest (by area, then height), then the fastest; so 1080p60 when
+/// offered, else 1080p at its highest rate up to 60 Hz, else the largest smaller size. With
+/// none within the cap (a TV listing only 2160p or 120 Hz modes), the TV's preferred mode,
+/// else the first. `None` only when there are no keys.
+pub fn auto_ui_key(keys: &[ModeKey], preferred: Option<ModeKey>) -> Option<ModeKey> {
+    keys.iter()
+        .filter(|k| k.within_auto_cap())
+        .max_by_key(|k| {
+            let area = u32::from(k.width) * u32::from(k.height);
+            (area, k.height, k.millihertz)
+        })
+        .copied()
+        .or(preferred)
+        .or_else(|| keys.first().copied())
+}
+
+/// Auto's UI mode among a connector's `modes` ([`auto_ui_key`] over their keys: progressive,
+/// not stereo, a known rate), as an index: of several timings of that key, the preferred
+/// one, then one not of a wide aspect, then the first listed. With no mode within the cap,
+/// the sink's preferred mode ([`preferred_index`]); 0 when empty.
+pub fn auto_ui_index(modes: &[ModeTiming]) -> usize {
+    let keys: Vec<ModeKey> = modes.iter().filter_map(ModeKey::of).collect();
+    keys.iter()
+        .any(ModeKey::within_auto_cap)
+        .then(|| auto_ui_key(&keys, None))
+        .flatten()
+        .and_then(|k| index_of_key(modes, k))
+        .unwrap_or_else(|| preferred_index(modes))
 }
 
 /// The sink's preferred mode (the first so flagged), else the first listed; 0 when empty.
@@ -681,12 +738,12 @@ pub fn preferred_index(modes: &[ModeTiming]) -> usize {
 /// settings screen and the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiModeOutcome {
-    /// None asked for (the Video group's Auto is on): the TV's preferred mode (at start, the
-    /// mode the screen was already in).
+    /// None asked for (the Video group's Auto is on): Auto's UI mode ([`auto_ui_index`]: the
+    /// best the TV offers up to 1080p60).
     Auto,
     /// The chosen mode is the UI mode (on screen now, or after the file playing).
     Applied(ModeKey),
-    /// The connected TV doesn't list it: the UI uses `used`, the TV's preferred mode.
+    /// The connected TV doesn't list it: the UI uses `used`, Auto's UI mode.
     NotOffered {
         wanted: ModeKey,
         used: Option<ModeKey>,
@@ -716,11 +773,11 @@ impl fmt::Display for UiModeOutcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let or_unknown = |k: &Option<ModeKey>| k.map_or("an unknown mode".into(), |k| k.label());
         match self {
-            UiModeOutcome::Auto => f.write_str("the TV's preferred mode (Auto)"),
+            UiModeOutcome::Auto => f.write_str("Auto's mode (the TV's best up to 1080p60)"),
             UiModeOutcome::Applied(k) => write!(f, "{} as chosen", k.label()),
             UiModeOutcome::NotOffered { wanted, used } => write!(
                 f,
-                "{} is not offered by this TV: its preferred mode {} instead",
+                "{} is not offered by this TV: Auto's mode {} instead",
                 wanted.label(),
                 or_unknown(used)
             ),
@@ -1305,18 +1362,21 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_ui_mode_is_the_wish_else_the_preferred_mode() {
+    fn the_ui_mode_is_the_wish_else_auto_s_mode() {
         let m = tv_modes();
         let key = |i: usize| ModeKey::of(&m[i]).expect("a progressive mode");
-        assert_eq!(ui_mode_for(&m, None), Some((0, false)));
+        // Auto: 1080p60, not the preferred 2160p60
+        assert_eq!(ui_mode_for(&m, None), Some((8, false)));
         assert_eq!(ui_mode_for(&m, Some(key(10))), Some((10, true)));
         assert_eq!(ui_mode_for(&m, Some(key(7))), Some((7, true)), "23.976");
-        // not offered (1080p25), or a size the TV lacks: its preferred mode
+        // chosen with Auto off: above the cap too
+        assert_eq!(ui_mode_for(&m, Some(key(0))), Some((0, true)));
+        // not offered (1080p25), or a size the TV lacks: Auto's mode
         let absent = ModeKey::parse("1920x1080@25").expect("a key");
-        assert_eq!(ui_mode_for(&m, Some(absent)), Some((0, false)));
+        assert_eq!(ui_mode_for(&m, Some(absent)), Some((8, false)));
         let absent = ModeKey::parse("2560x1440@60").expect("a key");
-        assert_eq!(ui_mode_for(&m, Some(absent)), Some((0, false)));
-        // no preferred mode: the first; no modes at all: none
+        assert_eq!(ui_mode_for(&m, Some(absent)), Some((8, false)));
+        // no preferred mode: the same; no modes at all: none
         let plain: Vec<ModeTiming> = m
             .iter()
             .map(|x| ModeTiming {
@@ -1324,7 +1384,7 @@ pub(crate) mod tests {
                 ..x.clone()
             })
             .collect();
-        assert_eq!(ui_mode_for(&plain, Some(absent)), Some((0, false)));
+        assert_eq!(ui_mode_for(&plain, Some(absent)), Some((8, false)));
         assert_eq!(preferred_index(&plain), 0);
         assert_eq!(ui_mode_for(&[], None), None);
         // one rate listed twice: the 16:9 timing over the 64:27 one, the preferred over both
@@ -1340,6 +1400,116 @@ pub(crate) mod tests {
         assert_eq!(ui_mode_for(&twins, Some(key(8))), Some((9, true)));
         twins[8].type_ |= TYPE_PREFERRED;
         assert_eq!(ui_mode_for(&twins, Some(key(8))), Some((8, true)));
+    }
+
+    /// Auto's UI mode is held to 1080p60 (ADR-0010): never a larger size or a faster rate,
+    /// whatever the TV prefers; below it, 1080p at its fastest rate up to 60 Hz, then the
+    /// largest smaller size.
+    #[test]
+    fn auto_s_ui_mode_is_the_best_up_to_1080p60() {
+        // a TV preferring 2160p120 that also offers 1080p120 and 1080p60
+        let tv = vec![
+            cea(3840, 2160, 1188000, 4400, 2250, true), // 0: 2160p120
+            cea(3840, 2160, 594000, 4400, 2250, false), // 1: 2160p60
+            cea(1920, 1080, 297000, 2200, 1125, false), // 2: 1080p120
+            cea(1920, 1080, 148352, 2200, 1125, false), // 3: 1080p59.94
+            cea(1920, 1080, 148500, 2200, 1125, false), // 4: 1080p60
+            cea(1280, 720, 74250, 1650, 750, false),    // 5: 720p60
+        ];
+        assert_eq!(tv[0].refresh_millihertz(), 120_000);
+        assert_eq!(tv[2].refresh_millihertz(), 120_000);
+        assert_eq!(auto_ui_index(&tv), 4);
+        assert_eq!(ui_mode_for(&tv, None), Some((4, false)));
+        // the settings page's Auto values come from the keys, to the same mode
+        let keys: Vec<ModeKey> = tv.iter().filter_map(ModeKey::of).collect();
+        assert_eq!(auto_ui_key(&keys, ModeKey::of(&tv[0])), ModeKey::of(&tv[4]));
+        // chosen with Auto off, 2160p120 is the UI mode
+        let k120 = ModeKey::of(&tv[0]);
+        assert_eq!(ui_mode_for(&tv, k120), Some((0, true)));
+        // a TV with 720p only: its 720p60, not its 720p50 nor 576p50
+        let hd_ready = vec![
+            cea(1280, 720, 74250, 1980, 750, false), // 720p50
+            cea(720, 576, 27000, 864, 625, false),   // 576p50
+            cea(1280, 720, 74250, 1650, 750, true),  // 720p60
+        ];
+        assert_eq!(auto_ui_index(&hd_ready), 2);
+        // a TV with 1080p at 50 Hz and below only: 1080p50, the size before the rate
+        let fifty = vec![
+            cea(1280, 720, 74250, 1650, 750, true),     // 720p60
+            cea(1920, 1080, 74250, 2750, 1125, false),  // 1080p24
+            cea(1920, 1080, 148500, 2640, 1125, false), // 1080p50
+        ];
+        assert_eq!(auto_ui_index(&fifty), 2);
+        let keys: Vec<ModeKey> = fifty.iter().filter_map(ModeKey::of).collect();
+        assert_eq!(
+            auto_ui_key(&keys, None).map(|k| k.to_string()).as_deref(),
+            Some("1920x1080@50.000")
+        );
+        // 1080i60 is never taken: 720p60 over it
+        let interlaced = vec![
+            ModeTiming {
+                flags: FLAG_INTERLACE,
+                ..cea(1920, 1080, 74250, 2200, 1125, true)
+            },
+            cea(1280, 720, 74250, 1650, 750, false),
+        ];
+        assert_eq!(auto_ui_index(&interlaced), 1);
+        // nothing within the cap: the TV's preferred mode, else the first
+        let uhd = vec![
+            cea(3840, 2160, 594000, 4400, 2250, false),
+            cea(3840, 2160, 1188000, 4400, 2250, true),
+        ];
+        assert_eq!(auto_ui_index(&uhd), 1);
+        let keys: Vec<ModeKey> = uhd.iter().filter_map(ModeKey::of).collect();
+        assert_eq!(auto_ui_key(&keys, None), keys.first().copied());
+        assert_eq!(auto_ui_key(&[], None), None);
+        // the cap's edges
+        assert!(AUTO_UI_CAP.within_auto_cap());
+        let over = |w, h, millihertz| {
+            !ModeKey {
+                width: w,
+                height: h,
+                millihertz,
+            }
+            .within_auto_cap()
+        };
+        assert!(over(1920, 1080, 60_001) && over(2560, 1080, 60_000) && over(1920, 1200, 60_000));
+        assert!(!over(1920, 1080, 59_940) && !over(1680, 1050, 60_000));
+    }
+
+    /// Playback is not held to Auto's cap: from the 1080p60 UI mode Auto takes on a 4K TV, a
+    /// film still gets its exact mode by the same rules (its size, its rate: 23.976 is not
+    /// 24), and with the refresh rate not adjusted, its size at the UI mode's rate.
+    #[test]
+    fn playback_modes_are_not_held_to_auto_s_cap() {
+        let m = tv_modes();
+        let ui = auto_ui_index(&m);
+        assert_eq!(ui, 8, "1080p60, the TV preferring 2160p60");
+        let p = ModePolicy::default();
+        let film = |rate, w, h| {
+            let c = choose_mode(&m, ui, rate, (w, h), &p);
+            (c.index, c.kind)
+        };
+        assert_eq!(film(R23976, 3840, 2160), (7, ModeMatch::ContentSize));
+        assert_eq!(film(R24, 3840, 2160), (6, ModeMatch::ContentSize));
+        assert_eq!(film(R50, 3840, 2160), (2, ModeMatch::ContentSize));
+        assert_eq!(film(R5994, 3840, 2160), (1, ModeMatch::ContentSize));
+        assert_eq!(film(R60, 3840, 2160), (0, ModeMatch::ContentSize));
+        assert_eq!(film(R23976, 1920, 1080), (12, ModeMatch::Exact));
+        assert_eq!(film(R25, 1920, 1080), (10, ModeMatch::Multiple(2)));
+        let c = choose_size_only(&m, ui, R60, (3840, 2160), &p);
+        assert_eq!((c.index, c.kind), (0, ModeMatch::ContentSize));
+        // the same choices as from the TV's preferred 2160p60 before the cap
+        for (rate, size) in [
+            (R23976, (3840, 2160)),
+            (R24, (3840, 2160)),
+            (R60, (3840, 2160)),
+        ] {
+            assert_eq!(
+                choose_mode(&m, ui, rate, size, &p).index,
+                choose_mode(&m, 0, rate, size, &p).index
+            );
+        }
     }
 
     #[test]

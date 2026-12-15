@@ -1295,7 +1295,8 @@ fn the_tv_waking_after_a_boot_in_standby_brings_its_mode_and_the_remote() {
     }
     r.cec().set_phys_addr(0x1000);
     r.hotplugs.push(Some(CONNECTOR));
-    let preferred = tv_4k()[6].clone();
+    // Auto's mode: 1080p60, not the preferred 2160p60
+    let preferred = tv_4k()[0].clone();
     r.until("the TV's mode", |r| {
         r.shown().hotplugs == 1 && r.output_mode().as_ref() == Some(&preferred)
     });
@@ -1311,7 +1312,7 @@ fn the_tv_waking_after_a_boot_in_standby_brings_its_mode_and_the_remote() {
     // UI to draw again
     assert_eq!(
         r.last(OVERLAY, prop::OVERLAY_BASE + prop::CRTC_W),
-        Some(3840)
+        Some(1920)
     );
     assert!(r.ui_plane().unwrap_or(0) > 0);
     assert_eq!(r.shell.plane_counts().frames, 1);
@@ -1474,7 +1475,8 @@ fn a_tv_that_wakes_without_a_hotplug_is_found_within_one_look() {
     r.cec().set_phys_addr(0x1000);
     let woke = Instant::now();
     let looks = r.shown().rechecks;
-    let preferred = tv_4k()[6].clone();
+    // Auto's mode: 1080p60, not the preferred 2160p60
+    let preferred = tv_4k()[0].clone();
     r.until("the TV's mode", |r| {
         r.output_mode().as_ref() == Some(&preferred)
     });
@@ -1661,7 +1663,7 @@ fn the_chosen_ui_mode_holds_at_start_after_a_film_and_across_tvs() {
         Some(3840)
     );
 
-    // a TV without 2160p: its preferred mode, and the page says why
+    // a TV without 2160p: Auto's mode, and the page says why
     let hd_only: Vec<ModeTiming> = modes()[..4].to_vec();
     {
         let mut f = r.fake.lock().expect("fake");
@@ -1672,7 +1674,7 @@ fn the_chosen_ui_mode_holds_at_start_after_a_film_and_across_tvs() {
         };
     }
     hotplugs.push(Some(CONNECTOR));
-    r.until("the other TV's preferred mode", |r| {
+    r.until("the other TV's Auto mode", |r| {
         r.output_mode().as_ref() == Some(&hd_only[0])
     });
     r.until("the outcome", |r| {

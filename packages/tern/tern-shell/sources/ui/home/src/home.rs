@@ -14,18 +14,25 @@
 //! bar to the Movies tab. Settings has keys of its own (`crate::settings`). A tab whose share
 //! couldn't be reached is asked again when it is moved onto and at OK on its bar item. Every
 //! key a screen doesn't use does nothing.
+//!
+//! OK on a folder tile opens it in the folder browser (`crate::browser`), as does OK on a
+//! place on the Explore tab (the places as tiles, until there is something to explore), so
+//! every file is reached as in the text UI; Play on a folder tile plays its first video. A
+//! file plays under the player's keys (`crate::player`); when it ends Home is back where it
+//! was, the browser included.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use tern_api::browse::{Entry, EntryKind, ListErrorKind};
+use tern_api::browse::{Entry, EntryKind, ListError, ListErrorKind, Listing, Root, RootKind};
 use tern_api::input::Key;
-use tern_api::playback::status::{PlayState, Progress};
-use tern_api::playback::{End, FailureKind, PlaybackEvent, PlaybackRequest, SessionId};
+use tern_api::playback::{PlaybackEvent, PlaybackRequest, SessionId};
 use tern_api::power::{PowerEvent, PowerRefusal, PowerRequest};
 use tern_api::settings::{Detection, Refusal, Snapshot};
 
+use crate::browser::{Browser, Step};
 use crate::library::{Shelf, retries};
+use crate::player::Player;
 use crate::settings::{Ask, Nav, SettingsView};
 
 /// The items of the top bar, left to right.
@@ -137,7 +144,12 @@ pub enum HeroButton {
 pub enum Focus {
     Bar(Item),
     Hero(HeroButton),
-    Row { row: usize, col: usize },
+    Row {
+        row: usize,
+        col: usize,
+    },
+    /// A place on the Explore tab.
+    Place(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -222,22 +234,6 @@ pub struct Content {
     pub rows: Vec<Row>,
 }
 
-/// A file playing (or opening): what the pill shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Playing {
-    pub session: SessionId,
-    pub title: String,
-    pub state: PlayState,
-    pub duration: Option<Duration>,
-    pub progress: Option<Progress>,
-    /// The pill shows until then (and while opening or paused).
-    pub pill_until: Duration,
-    /// When the position was asked last.
-    pub asked_at: Option<Duration>,
-    /// A Stop was asked: nothing more is.
-    pub stopping: bool,
-}
-
 /// A message at the bottom, for a few seconds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toast {
@@ -261,23 +257,23 @@ pub enum Action {
     /// A shelf's folder asked again now, if its listing failed in a way that may pass (the
     /// share not mounted yet, the server not reachable yet).
     Retry(usize),
+    /// List this folder for the browser.
+    Browse(PathBuf),
 }
 
-/// How long the pill shows after a key or the start.
-pub const PILL_FOR: Duration = Duration::from_secs(4);
 /// How long a message shows.
 pub const TOAST_FOR: Duration = Duration::from_millis(3500);
-/// How often the position is asked while the pill shows.
-pub const PROGRESS_EVERY: Duration = Duration::from_secs(1);
-/// A seek's step.
-const SEEK_MS: i64 = 10_000;
 
 pub struct Home {
     pub tab: Tab,
     pub focus: Focus,
     pub overlay: Option<Overlay>,
     pub content: [Content; 2],
-    pub playing: Option<Playing>,
+    /// The places, for the Explore tab.
+    pub places: Vec<Root>,
+    /// The folder browser, when open: it takes the keys and shows instead of the tab.
+    pub browser: Option<Browser>,
+    pub playing: Option<Player>,
     pub toast: Option<Toast>,
     /// The glass's frost, percent (0 nearly clear, 100 the full look): `crate::frost`.
     pub frost_percent: u8,
@@ -343,26 +339,6 @@ fn rows_of(tab: Tab, entries: &[Entry]) -> Vec<Row> {
         })
         .filter(|r| !r.entries.is_empty())
         .collect()
-}
-
-/// A failure's words, as the user reads them.
-fn failure_text(kind: FailureKind) -> &'static str {
-    match kind {
-        FailureKind::NotFound => "This file is no longer there",
-        FailureKind::Unreadable => "This file can't be read",
-        FailureKind::NotMedia => "This isn't a video Tern can play",
-        FailureKind::NoVideo => "This file has no picture",
-        FailureKind::VideoUnsupported => "This video's format isn't supported",
-        FailureKind::ModeRefused => "The TV refused this video's picture mode",
-        FailureKind::AudioSink => "The sound output failed",
-        FailureKind::Decoder => "The video decoder failed",
-        FailureKind::Display => "The display failed",
-        FailureKind::Stalled => "The video stalled",
-        FailureKind::LeftBehind => "The player got stuck: Tern is restarting",
-        FailureKind::NoDisplay => "No TV is connected",
-        FailureKind::NoPlayer => "The player isn't available",
-        FailureKind::Internal => "Something went wrong in Tern",
-    }
 }
 
 /// Why a folder can't be shown, in words.
@@ -474,6 +450,8 @@ impl Home {
             focus: Focus::Bar(Item::Movies),
             overlay: None,
             content: [empty(), empty()],
+            places: Vec::new(),
+            browser: None,
             playing: None,
             toast: None,
             frost_percent: crate::frost::DEFAULT_PERCENT,
@@ -586,14 +564,21 @@ impl Home {
                 .shown()
                 .and_then(|c| c.rows.get(row))
                 .is_some_and(|r| col < r.entries.len()),
+            Focus::Place(i) => self.tab == Tab::Explore && i < self.places.len(),
         }
     }
 
-    /// Whether the pill shows over the video now.
-    pub fn pill_visible(&self, now: Duration) -> bool {
-        self.playing.as_ref().is_some_and(|p| {
-            matches!(p.state, PlayState::Opening | PlayState::Paused) || now < p.pill_until
-        })
+    /// The places the core offers, for the Explore tab.
+    pub fn set_places(&mut self, roots: &[Root]) {
+        self.places = roots.to_vec();
+        if !self.focus_valid(self.focus) {
+            self.focus = Focus::Bar(self.tab.item());
+        }
+    }
+
+    /// Whether anything shows over the video now (the player's overlay or its bar).
+    pub fn player_shows(&self, now: Duration) -> bool {
+        self.playing.as_ref().is_some_and(|p| p.shows(now))
     }
 
     fn toast(&mut self, text: &str, now: Duration) {
@@ -603,8 +588,8 @@ impl Home {
         });
     }
 
-    /// The time moved on: a message or the pill that ran out goes (whether anything did), and
-    /// the position is asked for while the pill shows.
+    /// The time moved on: a message, the player's overlay or bar that ran out goes (whether
+    /// anything did), and the player's progress is asked for when due.
     pub fn tick(&mut self, now: Duration) -> (bool, Vec<Action>) {
         let mut changed = false;
         if self.toast.as_ref().is_some_and(|t| now >= t.until) {
@@ -612,33 +597,23 @@ impl Home {
             changed = true;
         }
         let mut out = Vec::new();
-        let visible = self.pill_visible(now);
-        if let Some(p) = self.playing.as_mut()
-            && visible
-            && !p.stopping
-            && p.asked_at.is_none_or(|a| now >= a + PROGRESS_EVERY)
-        {
-            p.asked_at = Some(now);
-            out.push(Action::Playback(PlaybackRequest::Progress {
-                session: p.session,
-            }));
+        if let Some(p) = self.playing.as_mut() {
+            let (moved, asks) = p.tick(now);
+            changed |= moved;
+            out.extend(asks.into_iter().map(Action::Playback));
         }
         (changed, out)
     }
 
-    /// When something next runs out (a message, the pill), for the loop's wait.
+    /// When something next runs out (a message, the player's overlay or bar, its next
+    /// progress), for the loop's wait.
     pub fn next_deadline(&self, now: Duration) -> Option<Duration> {
-        let mut at: Option<Duration> = self.toast.as_ref().map(|t| t.until);
-        if let Some(p) = &self.playing {
-            if p.pill_until > now {
-                at = Some(at.map_or(p.pill_until, |a| a.min(p.pill_until)));
-            }
-            if self.pill_visible(now) && !p.stopping {
-                let ask = p.asked_at.map_or(now, |a| a + PROGRESS_EVERY);
-                at = Some(at.map_or(ask, |a| a.min(ask)));
-            }
+        let toast = self.toast.as_ref().map(|t| t.until);
+        let player = self.playing.as_ref().and_then(|p| p.next_deadline(now));
+        match (toast, player) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
-        at
     }
 
     /// Plays `entry` (a video at once; a folder's first video once it is listed).
@@ -653,22 +628,40 @@ impl Home {
         }
     }
 
-    /// Opens a file as a new session: the pill shows it opening.
+    /// Opens a file as a new session: the player's overlay shows it opening.
     pub fn open(&mut self, path: PathBuf, title: String, now: Duration) -> Vec<Action> {
         let session = SessionId(self.next_session);
         self.next_session += 1;
         self.overlay = None;
-        self.playing = Some(Playing {
-            session,
-            title,
-            state: PlayState::Opening,
-            duration: None,
-            progress: None,
-            pill_until: now + PILL_FOR,
-            asked_at: None,
-            stopping: false,
-        });
+        self.playing = Some(Player::open(session, path.clone(), title, now));
         vec![Action::Playback(PlaybackRequest::Open { session, path })]
+    }
+
+    /// Opens the folder browser on `dir`, from `from` (the breadcrumb's first word).
+    fn browse(&mut self, from: &str, dir: PathBuf, name: String) -> Vec<Action> {
+        let (b, step) = Browser::open(from, dir, name);
+        self.browser = Some(b);
+        self.browser_step(step, Duration::ZERO)
+    }
+
+    /// What a browser's key asked, carried out.
+    fn browser_step(&mut self, step: Step, now: Duration) -> Vec<Action> {
+        match step {
+            Step::Nothing => Vec::new(),
+            Step::List(dir) => vec![Action::Browse(dir)],
+            Step::Play(e) => self.open(e.path.clone(), title_of(&e), now),
+            Step::Close => {
+                self.browser = None;
+                Vec::new()
+            }
+        }
+    }
+
+    /// A listing for the browser came: it fills its folder if that is still open.
+    pub fn browser_listed(&mut self, dir: &std::path::Path, listing: Result<Listing, ListError>) {
+        if let Some(b) = self.browser.as_mut() {
+            b.listed(dir, listing);
+        }
     }
 
     /// A folder's listing to play from came back with no video in it.
@@ -712,10 +705,15 @@ impl Home {
         if self.going_down.is_some() {
             return Vec::new();
         }
-        let cmd = Cmd::of(key);
-        if self.playing.is_some() {
-            return self.key_playing(cmd, repeat, now);
+        if let Some(p) = self.playing.as_mut() {
+            let out = p.key(key, repeat, now);
+            return self.player_out(out, now);
         }
+        if let Some(b) = self.browser.as_mut() {
+            let step = b.key(key, repeat);
+            return self.browser_step(step, now);
+        }
+        let cmd = Cmd::of(key);
         // keys that act once: never on a held key's repeats
         if repeat && !cmd.repeats() {
             return Vec::new();
@@ -729,7 +727,48 @@ impl Home {
             Focus::Bar(item) => self.key_bar(cmd, item, now),
             Focus::Hero(b) => self.key_hero(cmd, b, now),
             Focus::Row { row, col } => self.key_row(cmd, row, col, now),
+            Focus::Place(i) => self.key_place(cmd, i),
         }
+    }
+
+    /// A place's word, on its tile and in the breadcrumb.
+    pub fn place_word(kind: RootKind) -> &'static str {
+        match kind {
+            RootKind::Shares => "Network shares",
+            RootKind::Videos => "Videos",
+            RootKind::Usb => "USB drives",
+        }
+    }
+
+    fn key_place(&mut self, cmd: Cmd, i: usize) -> Vec<Action> {
+        match cmd {
+            Cmd::Left => {
+                if i > 0 {
+                    self.focus = Focus::Place(i - 1);
+                }
+            }
+            Cmd::Right => {
+                if i + 1 < self.places.len() {
+                    self.focus = Focus::Place(i + 1);
+                }
+            }
+            Cmd::Up | Cmd::Back => self.focus_bar(),
+            Cmd::Ok => {
+                if let Some(r) = self.places.get(i) {
+                    let word = Home::place_word(r.kind);
+                    return self.browse("Explore", r.path.clone(), word.to_string());
+                }
+            }
+            Cmd::Down
+            | Cmd::PlayPause
+            | Cmd::Play
+            | Cmd::Pause
+            | Cmd::Stop
+            | Cmd::Forward
+            | Cmd::Rewind
+            | Cmd::Other => {}
+        }
+        Vec::new()
     }
 
     fn key_settings(&mut self, cmd: Cmd, now: Duration) -> Vec<Action> {
@@ -878,6 +917,10 @@ impl Home {
     /// Down from the bar: where the focus was in the tab's content, else its hero, else its
     /// first row.
     fn enter_content(&mut self) {
+        if self.tab == Tab::Explore && !self.places.is_empty() {
+            self.focus = Focus::Place(0);
+            return;
+        }
         let Some(k) = self.tab.shelf() else {
             return;
         };
@@ -979,7 +1022,16 @@ impl Home {
                 }
             }
             Cmd::Back => self.focus_bar(),
-            Cmd::Ok | Cmd::Play | Cmd::PlayPause => {
+            // OK opens a folder in the browser; Play plays its first video
+            Cmd::Ok => match r.entries.get(col) {
+                Some(e) if e.kind == EntryKind::Folder => {
+                    let from = self.tab.item().word();
+                    return self.browse(from, e.path.clone(), e.name.clone());
+                }
+                Some(e) => return self.play(e, now),
+                None => {}
+            },
+            Cmd::Play | Cmd::PlayPause => {
                 if let Some(e) = r.entries.get(col) {
                     return self.play(e, now);
                 }
@@ -989,43 +1041,20 @@ impl Home {
         Vec::new()
     }
 
-    fn key_playing(&mut self, cmd: Cmd, repeat: bool, now: Duration) -> Vec<Action> {
-        let Some(p) = self.playing.as_mut() else {
-            return Vec::new();
-        };
-        p.pill_until = now + PILL_FOR;
-        if p.stopping || (repeat && !cmd.repeats()) {
-            return Vec::new();
+    /// What the player asked: its requests sent, its message shown; at its end Home is
+    /// back where it was.
+    fn player_out(&mut self, out: crate::player::Out, now: Duration) -> Vec<Action> {
+        if let Some(t) = &out.toast {
+            self.toast(t, now);
         }
-        let session = p.session;
-        let request = match cmd {
-            Cmd::Back | Cmd::Stop => {
-                p.stopping = true;
-                Some(PlaybackRequest::Stop { session })
-            }
-            Cmd::Ok | Cmd::PlayPause => match p.state {
-                PlayState::Playing => Some(PlaybackRequest::Pause { session }),
-                PlayState::Paused => Some(PlaybackRequest::Play { session }),
-                PlayState::Opening => None,
-            },
-            Cmd::Pause => Some(PlaybackRequest::Pause { session }),
-            Cmd::Play => Some(PlaybackRequest::Play { session }),
-            Cmd::Left | Cmd::Rewind => Some(PlaybackRequest::SeekBy {
-                session,
-                millis: -SEEK_MS,
-            }),
-            Cmd::Right | Cmd::Forward => Some(PlaybackRequest::SeekBy {
-                session,
-                millis: SEEK_MS,
-            }),
-            Cmd::Up | Cmd::Down | Cmd::Other => None,
-        };
-        // the pill shows the new position soon
-        p.asked_at = None;
-        request.map(Action::Playback).into_iter().collect()
+        if out.ended {
+            self.playing = None;
+        }
+        out.requests.into_iter().map(Action::Playback).collect()
     }
 
-    /// A playback event of the core's; what to ask next.
+    /// A playback event of the core's; what to ask next. Only the session playing is
+    /// followed: an old one's end (after a Stop, Home is back already) is its own business.
     pub fn on_playback(&mut self, e: PlaybackEvent, now: Duration) -> Vec<Action> {
         let Some(p) = self.playing.as_mut() else {
             return Vec::new();
@@ -1033,61 +1062,8 @@ impl Home {
         if e.session() != p.session {
             return Vec::new();
         }
-        match e {
-            PlaybackEvent::Opening { .. } => {}
-            PlaybackEvent::Started { .. } | PlaybackEvent::Resumed { .. } => {
-                p.state = PlayState::Playing;
-                p.pill_until = now + PILL_FOR;
-                p.asked_at = None;
-            }
-            PlaybackEvent::Paused { .. } => {
-                p.state = PlayState::Paused;
-                p.asked_at = None;
-            }
-            PlaybackEvent::Seeking { .. } | PlaybackEvent::Seeked { .. } => p.asked_at = None,
-            PlaybackEvent::Media { media, .. } => p.duration = media.duration,
-            PlaybackEvent::Progress { progress, .. } => {
-                if progress.state != PlayState::Opening {
-                    p.state = progress.state;
-                }
-                p.progress = Some(progress);
-            }
-            PlaybackEvent::Ended { end, .. } => {
-                self.playing = None;
-                let text = match end {
-                    End::Finished | End::Stopped | End::Replaced => None,
-                    End::TvStandby => Some("Stopped: the TV went to standby"),
-                    End::SourceLost => Some("Stopped: the TV switched to another input"),
-                    End::ModeGone => Some("Stopped: the TV no longer takes this picture mode"),
-                    End::Failed(f) => Some(failure_text(f.kind)),
-                };
-                if let Some(t) = text {
-                    self.toast(t, now);
-                }
-            }
-            PlaybackEvent::Refused { request, .. } => {
-                if matches!(request, PlaybackRequest::Open { .. }) {
-                    self.playing = None;
-                    self.toast("This file can't be played now", now);
-                }
-            }
-            PlaybackEvent::Fallback { .. }
-            | PlaybackEvent::Decoding { .. }
-            | PlaybackEvent::Output { .. }
-            | PlaybackEvent::Audio { .. }
-            | PlaybackEvent::Subtitles { .. } => {}
-        }
-        Vec::new()
-    }
-
-    /// The position now: the last answer moved on by the time since, while it advances.
-    pub fn position(&self, now: Duration) -> Option<Duration> {
-        let p = self.playing.as_ref()?.progress?;
-        let mut at = p.position;
-        if p.advancing {
-            at += now.saturating_sub(p.at.as_duration());
-        }
-        Some(at)
+        let out = p.on_event(e, now);
+        self.player_out(out, now)
     }
 }
 

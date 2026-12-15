@@ -93,6 +93,14 @@ fn the_ui_mode_goes_to_the_display_and_its_outcome_to_the_page() {
     auto(&mut s, AutoGroup::Video, false);
     let uhd = mode("3840x2160@60.000");
     let hd = mode("1920x1080@60.000");
+    // Auto off copied Auto's 1080p60; above it only by hand
+    assert_eq!(s.snapshot().ui_mode, Some(hd));
+    set(
+        &mut s,
+        "video.resolution",
+        Value::Choice("3840x2160".into()),
+    );
+    assert_eq!(s.snapshot().ui_mode, Some(uhd));
     assert_eq!(
         note_of(&s.snapshot(), "video.resolution"),
         "Applies at once"
@@ -111,13 +119,13 @@ fn the_ui_mode_goes_to_the_display_and_its_outcome_to_the_page() {
     let note = note_of(&s.snapshot(), "video.resolution");
     assert_eq!(
         note,
-        "This TV doesn't offer 3840×2160 @ 60 Hz: the screen uses its preferred mode, 1920×1080 @ 60 Hz"
+        "This TV doesn't offer 3840×2160 @ 60 Hz: the screen uses Auto's mode, 1920×1080 @ 60 Hz"
     );
     s.ui_mode_applied(UiModeOutcome::NotOffered {
         wanted: uhd,
         used: None,
     });
-    assert!(note_of(&s.snapshot(), "video.resolution").ends_with("uses its preferred mode"));
+    assert!(note_of(&s.snapshot(), "video.resolution").ends_with("uses Auto's mode"));
     // a refusal: the same
     s.ui_mode_applied(UiModeOutcome::Refused {
         wanted: uhd,
@@ -159,8 +167,8 @@ fn with_nothing_detected_the_defaults_are_todays() {
         "Set by Auto: no TV detected yet, so Tern's default"
     );
     assert_eq!(value_of(&snap, "video.modes"), "Not detected yet");
-    assert_eq!(value_of(&snap, "video.resolution"), "The TV's preferred");
-    assert_eq!(value_of(&snap, "video.refresh_rate"), "The TV's preferred");
+    assert_eq!(value_of(&snap, "video.resolution"), "Best up to 1080p60");
+    assert_eq!(value_of(&snap, "video.refresh_rate"), "Best up to 1080p60");
     assert_eq!(value_of(&snap, "audio.channels"), "Not detected yet");
     assert_eq!(note_of(&snap, "audio.channels"), "No TV detected yet");
     assert_eq!(value_of(&snap, "video.refresh_change_delay_ms"), "2.0 s");

@@ -17,10 +17,12 @@ pub const VIEW_H: f32 = 1080.0;
 /// What a shape is; the shape shader draws each kind its own way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// Glass: the blurred backdrop bent at the rim, tinted by the colour (rgb, strength in
-    /// alpha), a rim light and a specular, all as frosted as the scene says. `a`: focus (0 to
-    /// 1); `b`: 1 for glass with nothing to sample beneath (over video: a still translucent
-    /// layer, the design's fallback).
+    /// Glass: what is drawn beneath it, blurred, bent at the rim, tinted by the colour (rgb,
+    /// strength in alpha), a rim light and a specular, all as frosted as the scene says;
+    /// beneath it is everything drawn before it in the frame, lower glass included
+    /// (`crate::levels`). `a`: focus (0 to 1; a focused capsule's capture covers the glass it
+    /// sits on); `b`: 1 for glass with nothing to sample beneath (over video: a still
+    /// translucent layer, the design's fallback).
     Glass,
     /// A soft shadow or glow of the rounded shape inside the quad, `a` pixels of blur.
     Shadow,

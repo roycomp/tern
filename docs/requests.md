@@ -302,3 +302,14 @@ only) and reported:
   settings. "the ui should show everything that the core ui did btw, just in a nicer way.
   this should have been a given."
 - The shares can't be opened from Home: it says unavailable.
+
+## 2026-12-15 — Auto mode capped at 1080p60; glass that layers; the player's features back
+
+- Answers: keep listing the inactive settings in Home for now; categories as headings in
+  one list is fine; green for a switch that is on is fine.
+- "the tv res should auto set only up to 1080p60hz, and auto settings should be on by
+  default. if the user wants more, they need to manually set them."
+- Glass panels don't layer: a panel on top of another only distorts the background and
+  ignores the panel beneath. They should affect each other. "check if that is true."
+- "the player is missing all the features from the text coreui that we arranged. bring it
+  back."

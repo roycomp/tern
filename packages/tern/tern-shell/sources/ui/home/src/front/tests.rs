@@ -330,11 +330,11 @@ fn the_places_fill_the_tabs_ok_plays_and_back_stops() {
     assert!(opened);
     let e = r.core.started();
     r.events(e);
-    // the pill over the video: drawn over clear, then the plane taken off when it goes
+    // the overlay over the video: drawn over clear, then the plane taken off when it goes
     r.frame();
     assert_eq!(r.log.borrow().frames.last().map(|f| f.2), Some(true));
     r.display
-        .advance(crate::home::PILL_FOR + Duration::from_secs(1));
+        .advance(crate::player::OVERLAY_FOR + Duration::from_secs(1));
     for _ in 0..40 {
         r.frame();
     }
@@ -374,6 +374,156 @@ fn a_folder_tile_plays_its_first_video() {
     ]);
     r.events(e);
     assert!(r.front.home.playing.is_some());
+}
+
+#[test]
+fn a_folder_opens_in_the_browser_its_video_plays_and_the_end_returns_there() {
+    let mut r = Rig::new();
+    r.stock();
+    // the TV tab's folder tile (Down past the hero to the first row), OK: listed
+    r.key(Key::Up);
+    r.key(Key::Right);
+    r.key(Key::Down);
+    r.key(Key::Down);
+    r.key(Key::Select);
+    r.turn();
+    assert!(r.front.home.playing.is_none());
+    assert_eq!(
+        r.core.waiting().last().map(|d| d.ends_with("Show")),
+        Some(true)
+    );
+    let e = r.core.answer(&[
+        ("Season 1", EntryKind::Folder),
+        ("Pilot.mkv", EntryKind::Video),
+    ]);
+    r.events(e);
+    let b = r.front.home.browser.as_ref().expect("the browser");
+    assert_eq!(b.crumbs(), vec!["TV", "Show"]);
+    assert_eq!(b.level().map(|l| l.entries.len()), Some(2));
+    // into the season: listed, then a video plays
+    r.key(Key::Select);
+    r.turn();
+    let e = r.core.answer(&[("E01.mkv", EntryKind::Video)]);
+    r.events(e);
+    r.frame();
+    r.key(Key::Select);
+    r.turn();
+    assert!(r.front.home.playing.is_some());
+    let e = r.core.started();
+    r.events(e);
+    // the TV goes to standby: the core stops the file; Home is back in the browser, saying why
+    let e = r.core.tv_standby();
+    r.events(e);
+    assert!(r.front.home.playing.is_none());
+    assert!(
+        r.front
+            .home
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("standby"))
+    );
+    assert_eq!(
+        r.front.home.browser.as_ref().map(|b| b.crumbs()),
+        Some(vec!["TV", "Show", "Season 1"])
+    );
+    for _ in 0..3 {
+        r.frame();
+    }
+    assert!(!r.front.hidden());
+    assert_eq!(r.log.borrow().frames.last().map(|f| f.2), Some(false));
+    // Back up the folders and out to where the browser opened
+    r.key(Key::Back);
+    r.key(Key::Back);
+    assert!(r.front.home.browser.is_none());
+    assert_eq!(
+        r.front.home.focus,
+        crate::home::Focus::Row { row: 0, col: 0 }
+    );
+}
+
+#[test]
+fn explore_shows_the_places_and_each_opens_in_the_browser() {
+    let mut r = Rig::new();
+    r.stock();
+    r.key(Key::Up);
+    for _ in 0..2 {
+        r.key(Key::Right);
+    }
+    assert_eq!(r.front.home.tab, crate::home::Tab::Explore);
+    r.key(Key::Down);
+    assert_eq!(r.front.home.focus, crate::home::Focus::Place(0));
+    r.key(Key::Select);
+    r.turn();
+    let root = FakeCore::roots()[0].path.clone();
+    assert_eq!(r.core.waiting().last(), Some(&root));
+    let e = r.core.answer(&[("films", EntryKind::Folder)]);
+    r.events(e);
+    assert_eq!(
+        r.front
+            .home
+            .browser
+            .as_ref()
+            .and_then(|b| b.level())
+            .map(|l| l.entries.len()),
+        Some(1)
+    );
+    r.frame();
+    r.key(Key::Back);
+    assert!(r.front.home.browser.is_none());
+    assert_eq!(r.front.home.focus, crate::home::Focus::Place(0));
+}
+
+#[test]
+fn ok_pauses_with_the_overlay_drawn_and_a_skip_draws_only_the_bar() {
+    let mut r = Rig::new();
+    r.stock();
+    r.key(Key::Down);
+    r.key(Key::Select);
+    r.turn();
+    let e = r.core.started();
+    r.events(e);
+    r.display
+        .advance(crate::player::OVERLAY_FOR + Duration::from_secs(1));
+    for _ in 0..40 {
+        r.frame();
+    }
+    assert!(r.front.hidden(), "nothing over the video");
+    // a skip: drawn again (the bar), no pause asked
+    r.key(Key::Right);
+    r.turn();
+    assert!(!r.front.hidden());
+    assert!(r.front.home.player_shows(r.now()));
+    assert!(
+        !r.core
+            .requests()
+            .iter()
+            .any(|q| matches!(q, Request::Playback(PlaybackRequest::Pause { .. })))
+    );
+    assert!(r.core.requests().iter().any(|q| matches!(
+        q,
+        Request::Playback(PlaybackRequest::SeekBy { millis: 10_000, .. })
+    )));
+    // OK: paused at once, the overlay up and staying
+    r.key(Key::Select);
+    r.turn();
+    assert!(
+        r.core
+            .requests()
+            .iter()
+            .any(|q| matches!(q, Request::Playback(PlaybackRequest::Pause { .. })))
+    );
+    r.display.advance(Duration::from_secs(30));
+    for _ in 0..5 {
+        r.frame();
+    }
+    assert!(!r.front.hidden());
+    assert!(
+        r.front
+            .home
+            .playing
+            .as_ref()
+            .is_some_and(|p| p.overlay_visible(r.now()))
+    );
 }
 
 #[test]

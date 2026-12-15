@@ -10,13 +10,21 @@
 //!    lost: the background drawn at a quarter of the frame's size and blurred as the frost
 //!    says (`crate::frost::BlurPlan`: the dual filter, the spike's down passes and Home's own
 //!    up pass, down to 1/16 and back up to 1/4 at most, fewer passes for less frost, never
-//!    more): what the glass samples. The background never moves, so this is ADR-0012's
-//!    "glass over a still backdrop" (4.5 ms measured), never a blur a frame. Glass over
-//!    playing video plugs in here: the tapped picture drawn into the quarter-size target in
-//!    place of the background, as the probe does (`ui/probe/src/gles.rs`), and blurred at each
-//!    new picture; v1 draws its glass over video as the design's still fallback instead.
-//! 2. into the lent buffer: the background (or transparent while a file plays), then each
-//!    layer's shapes and its glyphs, blended premultiplied.
+//!    more): what glass with only the background beneath samples (level 0). The background
+//!    never moves, so this is ADR-0012's "glass over a still backdrop" (4.5 ms measured),
+//!    never a blur a frame. Glass over playing video plugs in here: the tapped picture drawn
+//!    into the quarter-size target in place of the background, as the probe does
+//!    (`ui/probe/src/gles.rs`), and blurred at each new picture; v1 draws its glass over video
+//!    as the design's still fallback instead.
+//! 2. the captures the frame's glass needs (`crate::levels`: glass over other glass, words or
+//!    tiles samples what is beneath it), each only if what it holds changed: the draws beneath
+//!    drawn again into a target of their own, scissored to the capture's region, at half the
+//!    frame's size (filtered down to a quarter) for little frost or straight at a quarter for
+//!    more, then blurred there as the background is, through the same passes, scissored. All
+//!    before the frame: its own render pass is never broken to read what it drew.
+//! 3. into the lent buffer: the background (or transparent while a file plays), then the
+//!    draws in order, each layer's shapes and its glyphs, blended premultiplied, the glass of
+//!    each level sampling its texture.
 //!
 //! Each frame is timed on the GPU (a timer query, read when it is ready, never waited for)
 //! and ends with a native fence for the core.
@@ -31,9 +39,10 @@ use tern_api::plane::gpu::{BufferId, BufferSet};
 
 use crate::frost::blur_plan;
 use crate::glass;
+use crate::levels::{self, Draw, Fresh, Kept, MAX_CAPTURES, Plan, Rect, SHARP_FROST, What};
 use crate::paint::{Painter, Rendered};
 use crate::scene::{
-    Backdrop, GLYPH_ATTRIBUTES, Layer, SHAPE_ATTRIBUTES, Scene, VIEW_H, VIEW_W, glyph_vertices,
+    Backdrop, GLYPH_ATTRIBUTES, SHAPE_ATTRIBUTES, Scene, VIEW_H, VIEW_W, glyph_vertices,
     shape_vertices,
 };
 use crate::shaders;
@@ -133,6 +142,13 @@ impl Blur {
     }
 }
 
+/// A capture's target (`crate::levels`): what the glass of its level samples, at a quarter of
+/// the frame's size, and what it holds.
+struct Level {
+    target: Target,
+    kept: Option<Kept>,
+}
+
 /// A lent buffer, imported: the render target over its dma-buf.
 struct Slot {
     id: BufferId,
@@ -149,10 +165,15 @@ pub struct Renderer {
     down: Prog,
     up: Prog,
     atlas: Texture,
+    /// Per draw call of the frame (`levels::Plan::draws`), by its index.
     shape_meshes: Vec<Mesh>,
     glyph_meshes: Vec<Mesh>,
     scratch: Vec<f32>,
     blur: Option<Blur>,
+    /// Where a capture is drawn at half the frame's size before it is filtered down.
+    half: Option<Target>,
+    /// The captures' targets, made at the start: as many captures as there are.
+    levels: Vec<Level>,
     slots: Vec<Slot>,
     free_queries: Vec<Query>,
     pending: VecDeque<Query>,
@@ -208,6 +229,8 @@ impl Renderer {
             glyph_meshes: Vec::new(),
             scratch: Vec::new(),
             blur: None,
+            half: None,
+            levels: Vec::new(),
             slots: Vec::new(),
             free_queries: Vec::new(),
             pending: VecDeque::new(),
@@ -220,13 +243,49 @@ impl Renderer {
             "the background blurred into {} targets (again only when the frost changes)",
             r.blur.as_ref().map_or("no", |b| b.format.name())
         ));
+        lines.push(match r.make_levels() {
+            Ok(()) => format!(
+                "glass over glass: up to {} captures, each made again only when what is \
+                 beneath it changes",
+                r.levels.len()
+            ),
+            Err(e) => format!(
+                "glass over glass: {} captures of {MAX_CAPTURES} ({e}); glass above them \
+                 samples the background's blur",
+                r.levels.len()
+            ),
+        });
         Ok((r, lines))
     }
 
-    /// `src` filtered into all of `dst`, the taps `step` source texels apart. With a
-    /// `weight` under 1 (an up pass), blended over what `dst` held by that much.
-    fn pass(&self, prog: &Prog, src: &Texture, dst: &Target, step: f32, weight: f32) {
+    /// The captures' targets: one at half the frame's size to draw in, and one at a quarter
+    /// for each capture. Those made stay if one fails.
+    fn make_levels(&mut self) -> Result<(), String> {
+        let format = self.blur.as_ref().map_or(TexFormat::Rgba8, |b| b.format);
+        let (w, h) = (VIEW_W as u32, VIEW_H as u32);
+        self.half = Some(Target::new(&self.gl, (w / 2, h / 2), TexFormat::Rgba8)?);
+        while self.levels.len() < MAX_CAPTURES {
+            let target = Target::new(&self.gl, (w.div_ceil(4), h.div_ceil(4)), format)?;
+            self.levels.push(Level { target, kept: None });
+        }
+        Ok(())
+    }
+
+    /// `src` filtered into `dst` (only over `region` when one is given), the taps `step`
+    /// source texels apart. With a `weight` under 1 (an up pass), blended over what `dst` held
+    /// by that much.
+    fn pass(
+        &self,
+        prog: &Prog,
+        src: &Texture,
+        dst: &Target,
+        step: f32,
+        weight: f32,
+        region: Option<&Rect>,
+    ) {
         dst.fbo.bind();
+        self.gl
+            .scissor(region.map(|r| r.pixels((dst.tex.width, dst.tex.height))));
         let blend = weight < 1.0;
         if blend {
             self.gl.blend(true);
@@ -247,7 +306,41 @@ impl Renderer {
         }
     }
 
-    /// The blurred background for `frost`, made again only when the frost changed.
+    /// The blur for `frost` made in `quarter` (holding a picture at a quarter of the frame's
+    /// size), through `eighth` and `sixteenth`; only over `region` when one is given.
+    fn blur_in(
+        &self,
+        quarter: &Target,
+        eighth: &Target,
+        sixteenth: &Target,
+        frost: f32,
+        region: Option<&Rect>,
+    ) {
+        let plan = blur_plan(frost);
+        match plan.levels {
+            0 => {}
+            1 => {
+                self.pass(&self.down, &quarter.tex, eighth, 1.0, 1.0, region);
+                self.pass(&self.up, &eighth.tex, quarter, UP_STEP, plan.weight, region);
+            }
+            _ => {
+                self.pass(&self.down, &quarter.tex, eighth, 1.0, 1.0, region);
+                self.pass(&self.down, &eighth.tex, sixteenth, 1.0, 1.0, region);
+                self.pass(
+                    &self.up,
+                    &sixteenth.tex,
+                    eighth,
+                    UP_STEP,
+                    plan.weight,
+                    region,
+                );
+                self.pass(&self.up, &eighth.tex, quarter, UP_STEP, 1.0, region);
+            }
+        }
+    }
+
+    /// The blurred background for `frost`, made again only when the frost changed (and with
+    /// it every capture).
     fn ensure_blur(&mut self, frost: f32) -> Result<(), String> {
         if self.blur.as_ref().is_some_and(|b| b.frost == frost) {
             return Ok(());
@@ -261,69 +354,136 @@ impl Renderer {
         // the blur keeps sRGB values: the glass puts them through the output's curve
         self.background.program.set_int(self.background.transfer, 0);
         self.gl.draw_fullscreen();
-        let plan = blur_plan(frost);
-        match plan.levels {
-            0 => {}
-            1 => {
-                self.pass(&self.down, &b.quarter.tex, &b.eighth, 1.0, 1.0);
-                self.pass(&self.up, &b.eighth.tex, &b.quarter, UP_STEP, plan.weight);
-            }
-            _ => {
-                self.pass(&self.down, &b.quarter.tex, &b.eighth, 1.0, 1.0);
-                self.pass(&self.down, &b.eighth.tex, &b.sixteenth, 1.0, 1.0);
-                self.pass(&self.up, &b.sixteenth.tex, &b.eighth, UP_STEP, plan.weight);
-                self.pass(&self.up, &b.eighth.tex, &b.quarter, UP_STEP, 1.0);
-            }
-        }
+        self.blur_in(&b.quarter, &b.eighth, &b.sixteenth, frost, None);
         self.blur = Some(Blur { frost, ..b });
+        for l in &mut self.levels {
+            l.kept = None;
+        }
         Ok(())
     }
 
-    fn layer(&mut self, i: usize, layer: &Layer, fb: (u32, u32), transfer: i32, frost: f32) {
-        let fade = layer.fade.unwrap_or((0.0, 0.0));
-        while self.shape_meshes.len() <= i {
+    /// Each draw call's vertices into its meshes.
+    fn upload(&mut self, scene: &Scene, plan: &Plan) {
+        while self.shape_meshes.len() < plan.draws.len() {
             self.shape_meshes
                 .push(Mesh::new(&self.gl, &SHAPE_ATTRIBUTES));
             self.glyph_meshes
                 .push(Mesh::new(&self.gl, &GLYPH_ATTRIBUTES));
         }
-        if !layer.shapes.is_empty() {
-            shape_vertices(&layer.shapes, &mut self.scratch);
-            self.shape_meshes[i].upload(&self.scratch);
-            if let Some(b) = &self.blur {
-                b.quarter.tex.bind();
+        for (d, draw) in plan.draws.iter().enumerate() {
+            let layer = &scene.layers[draw.layer];
+            match draw.what {
+                What::Shapes { start, end } => {
+                    shape_vertices(&layer.shapes[start..end], &mut self.scratch);
+                    self.shape_meshes[d].upload(&self.scratch);
+                }
+                What::Glyphs => {
+                    glyph_vertices(
+                        &layer.glyphs,
+                        (self.atlas.width, self.atlas.height),
+                        &mut self.scratch,
+                    );
+                    self.glyph_meshes[d].upload(&self.scratch);
+                }
             }
-            let p = &self.shape;
-            p.program.bind();
-            p.program.set_vec2(p.view, VIEW_W, VIEW_H);
-            p.program.set_vec2(p.fb, fb.0 as f32, fb.1 as f32);
-            p.program.set_int(p.transfer, transfer);
-            p.program.set_float(p.alpha, layer.alpha);
-            p.program.set_vec2(p.fade, fade.0, fade.1);
-            p.program.set_float(p.frost, frost);
-            self.shape_meshes[i].draw();
         }
-        if !layer.glyphs.is_empty() {
-            glyph_vertices(
-                &layer.glyphs,
-                (self.atlas.width, self.atlas.height),
-                &mut self.scratch,
-            );
-            self.glyph_meshes[i].upload(&self.scratch);
-            self.atlas.bind();
-            let p = &self.text;
-            p.program.bind();
-            p.program.set_vec2(p.view, VIEW_W, VIEW_H);
-            p.program.set_int(p.transfer, transfer);
-            p.program.set_float(p.alpha, layer.alpha);
-            p.program.set_vec2(p.fade, fade.0, fade.1);
-            self.glyph_meshes[i].draw();
+    }
+
+    /// Draw call `d` into the bound target (`fb` its size in pixels).
+    fn draw_one(&self, d: usize, draw: &Draw, scene: &Scene, fb: (u32, u32), transfer: i32) {
+        let layer = &scene.layers[draw.layer];
+        let fade = layer.fade.unwrap_or((0.0, 0.0));
+        match draw.what {
+            What::Shapes { .. } => {
+                let beneath = match draw.level {
+                    0 => self.blur.as_ref().map(|b| &b.quarter.tex),
+                    k => self.levels.get(k - 1).map(|l| &l.target.tex),
+                };
+                if let Some(t) = beneath {
+                    t.bind();
+                }
+                let p = &self.shape;
+                p.program.bind();
+                p.program.set_vec2(p.view, VIEW_W, VIEW_H);
+                p.program.set_vec2(p.fb, fb.0 as f32, fb.1 as f32);
+                p.program.set_int(p.transfer, transfer);
+                p.program.set_float(p.alpha, layer.alpha);
+                p.program.set_vec2(p.fade, fade.0, fade.1);
+                p.program.set_float(p.frost, scene.frost);
+                if let Some(m) = self.shape_meshes.get(d) {
+                    m.draw();
+                }
+            }
+            What::Glyphs => {
+                self.atlas.bind();
+                let p = &self.text;
+                p.program.bind();
+                p.program.set_vec2(p.view, VIEW_W, VIEW_H);
+                p.program.set_int(p.transfer, transfer);
+                p.program.set_float(p.alpha, layer.alpha);
+                p.program.set_vec2(p.fade, fade.0, fade.1);
+                if let Some(m) = self.glyph_meshes.get(d) {
+                    m.draw();
+                }
+            }
         }
+    }
+
+    /// Capture `k` of `plan` made over `region`: the draws beneath it drawn again (in sRGB,
+    /// as the background's blur is kept), filtered and blurred as the frost says, into its
+    /// level's target.
+    fn capture(&self, k: usize, plan: &Plan, scene: &Scene, region: &Rect) {
+        let (Some(b), Some(half), Some(level), Some(c)) = (
+            self.blur.as_ref(),
+            self.half.as_ref(),
+            self.levels.get(k),
+            plan.captures.get(k),
+        ) else {
+            return;
+        };
+        let sharp = scene.frost <= SHARP_FROST;
+        let base = if sharp { half } else { &level.target };
+        let size = (base.tex.width, base.tex.height);
+        base.fbo.bind_invalidated();
+        self.gl.scissor(Some(region.pixels(size)));
+        self.background.program.bind();
+        self.background.program.set_int(self.background.transfer, 0);
+        self.gl.draw_fullscreen();
+        self.gl.blend(true);
+        for (d, draw) in plan.draws.iter().enumerate().take(c.draws) {
+            self.draw_one(d, draw, scene, size, 0);
+        }
+        self.gl.blend(false);
+        if sharp {
+            self.pass(&self.down, &half.tex, &level.target, 1.0, 1.0, Some(region));
+        }
+        self.blur_in(
+            &level.target,
+            &b.eighth,
+            &b.sixteenth,
+            scene.frost,
+            Some(region),
+        );
+        self.gl.scissor(None);
     }
 
     /// The scene into the target bound by `bind` (`fb` its size in pixels).
     fn draw(&mut self, target: &Framebuffer, scene: &Scene) -> Result<(), String> {
         self.ensure_blur(scene.frost)?;
+        let mut plan = levels::plan(scene);
+        plan.truncate(self.levels.len());
+        self.upload(scene, &plan);
+        let mut sigs: Vec<u64> = Vec::with_capacity(plan.captures.len());
+        for k in 0..plan.captures.len() {
+            match levels::fresh(self.levels[k].kept, scene, &plan, k, &sigs) {
+                Fresh::Keep(sig) => sigs.push(sig),
+                Fresh::Capture(c) => {
+                    self.capture(k, &plan, scene, &c.region);
+                    self.levels[k].kept = Some(c);
+                    sigs.push(c.sig);
+                }
+            }
+        }
         let transfer = match scene.transfer {
             Transfer::Sdr => 0,
             Transfer::Pq => 1,
@@ -345,10 +505,8 @@ impl Renderer {
             }
         }
         self.gl.blend(true);
-        for (i, layer) in scene.layers.iter().enumerate() {
-            if !layer.is_empty() && layer.alpha > 0.0 {
-                self.layer(i, layer, fb, transfer, scene.frost);
-            }
+        for (d, draw) in plan.draws.iter().enumerate() {
+            self.draw_one(d, draw, scene, fb, transfer);
         }
         self.gl.blend(false);
         Ok(())

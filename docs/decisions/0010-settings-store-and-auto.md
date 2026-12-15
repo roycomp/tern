@@ -45,7 +45,11 @@ settings are shown greyed with the detected values and follow every TV connectio
 TV, the last detection (cached in the store) is shown, marked as such. Turning Auto off
 copies the values shown into the store, where they become editable one by one; turning it on
 again drops them, and the next off copies afresh. Video: the UI's resolution and refresh
-rate (the TV's preferred mode), the allowed modes (one switch per progressive
+rate (the best the TV offers up to 1920x1080 at 60 Hz, never larger or faster even when the
+TV prefers it: the largest size within that, then the fastest rate, so 1080p60, else 1080p
+at its fastest rate below 60 Hz, else a smaller size; with nothing within it, the TV's
+preferred mode; the user, 2026-12-15: more only by hand, with Auto off; a file's own mode is
+never capped), the allowed modes (one switch per progressive
 resolution@rate the TV lists, all on), HDR10 and HLG output (on exactly when the EDID lists
 the EOTF), refresh-rate and resolution matching (on). Audio: passthrough (on when the sink
 takes any bitstream), Dolby Digital, Dolby Digital Plus, Dolby TrueHD, DTS, DTS-HD (on

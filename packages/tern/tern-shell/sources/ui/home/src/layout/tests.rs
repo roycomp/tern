@@ -164,40 +164,132 @@ fn the_scene_follows_the_transfer_and_has_the_background() {
     }
 }
 
+/// A file playing at 10:00 of 1:30:00, as the fake core tells it.
+fn playing(h: &mut Home) {
+    h.key(Key::Select, false, NOW);
+    let session = SessionId(1);
+    let mut media = tern_api::playback::fake::sample_media("Film 2160p.mkv");
+    media.duration = Some(Duration::from_secs(5400));
+    for e in [
+        PlaybackEvent::Media {
+            session,
+            media: Box::new(media),
+        },
+        PlaybackEvent::Started { session },
+        PlaybackEvent::Progress {
+            session,
+            progress: tern_api::playback::status::Progress {
+                state: tern_api::playback::status::PlayState::Playing,
+                position: Duration::from_secs(600),
+                at: tern_api::playback::status::Monotonic::from_duration(NOW),
+                advancing: true,
+                chapter: None,
+                counters: Default::default(),
+                av_offset_micros: 0,
+            },
+        },
+    ] {
+        h.on_playback(e, NOW);
+    }
+}
+
+/// White fills a bar's part done is drawn with, by width.
+fn fills(s: &Scene) -> Vec<f32> {
+    s.shapes()
+        .filter(|s| s.kind == Kind::Fill && s.color == WHITE)
+        .map(|s| s.w)
+        .collect()
+}
+
 #[test]
-fn while_playing_only_the_pill_shows_and_then_nothing() {
+fn while_playing_the_overlay_shows_then_nothing_and_a_skip_shows_only_the_bar() {
     let f = fonts();
     let mut h = home(10);
-    h.key(Key::Select, false, NOW);
-    h.on_playback(
-        PlaybackEvent::Started {
-            session: SessionId(1),
-        },
-        NOW,
-    );
-    if let Some(p) = h.playing.as_mut() {
-        p.duration = Some(Duration::from_secs(5400));
-        p.progress = Some(tern_api::playback::status::Progress {
-            state: tern_api::playback::status::PlayState::Playing,
-            position: Duration::from_secs(600),
-            at: tern_api::playback::status::Monotonic::from_duration(NOW),
-            advancing: true,
-            chapter: None,
-            counters: Default::default(),
-            av_offset_micros: 0,
-        });
-    }
+    playing(&mut h);
     let v = settled(&h);
     let s = scene(&h, &v, &f, NOW, Transfer::Pq);
     assert_eq!(s.backdrop, Backdrop::Clear);
-    assert_eq!(s.layers.len(), 1);
-    assert!(s.shapes().any(|s| s.kind == Kind::Progress));
-    let later = NOW + crate::home::PILL_FOR * 2;
+    assert_eq!(s.layers.len(), 1, "the overlay");
+    // 10 of 90 minutes done, on the panel's bar
+    let w = VIEW_W - 2.0 * MARGIN - 80.0;
+    assert!(
+        fills(&s).iter().any(|x| (x - w / 9.0).abs() < 1.0),
+        "{:?}",
+        fills(&s)
+    );
+    // every piece of glass over video samples nothing beneath (the fallback)
+    assert!(
+        s.shapes()
+            .filter(|s| s.kind == Kind::Glass)
+            .all(|s| s.b == 1.0)
+    );
+    let later = NOW + crate::player::OVERLAY_FOR * 2;
+    h.tick(later);
     let mut v = v;
     v.sync(&h, later);
     v.settle();
     let s = scene(&h, &v, &f, later, Transfer::Pq);
     assert!(s.layers.iter().all(Layer::is_empty));
+    // Right: the thin bar alone, at 10:10 + the time since
+    h.key(Key::Right, false, later);
+    v.sync(&h, later);
+    v.settle();
+    let s = scene(&h, &v, &f, later, Transfer::Pq);
+    assert_eq!(s.layers.len(), 1, "the bar");
+    assert!(!s.layers[0].glyphs.is_empty(), "its times");
+    let glass: Vec<&Shape> = s.shapes().filter(|s| s.kind == Kind::Glass).collect();
+    assert_eq!(glass.len(), 1, "one capsule");
+    assert!((glass[0].radius - glass[0].h * 0.5).abs() < 0.01);
+}
+
+#[test]
+fn the_overlay_and_its_lists_fit_the_frame_at_1080p_and_scale_to_2160p() {
+    let f = fonts();
+    let mut h = home(10);
+    playing(&mut h);
+    h.key(Key::Select, false, NOW);
+    for k in [Key::Right, Key::Right] {
+        h.key(k, false, NOW);
+    }
+    assert_eq!(
+        h.playing.as_ref().map(|p| p.control),
+        Some(crate::player::Control::Chapters)
+    );
+    h.key(Key::Select, false, NOW);
+    let v = settled(&h);
+    let s = scene(&h, &v, &f, NOW, Transfer::Sdr);
+    assert_eq!(
+        s.layers.len(),
+        2,
+        "the overlay and the list in its own layer"
+    );
+    for l in &s.layers {
+        for sh in l.shapes.iter().filter(|s| s.kind != Kind::Shadow) {
+            assert!(sh.x >= 0.0 && sh.x + sh.w <= VIEW_W, "{sh:?}");
+            assert!(sh.y >= 0.0 && sh.y + sh.h <= VIEW_H, "{sh:?}");
+        }
+        // glyphs on whole pixels: at 2160p each lands on whole pixels too (twice)
+        for g in &l.glyphs {
+            assert_eq!(g.x, g.x.round());
+            assert_eq!(g.y, g.y.round());
+        }
+    }
+    // the list's glass above the panel's
+    let panel_top = s.layers[0]
+        .shapes
+        .iter()
+        .find(|s| s.kind == Kind::Glass)
+        .map(|s| s.y);
+    let list_bottom = s.layers[1]
+        .shapes
+        .iter()
+        .find(|s| s.kind == Kind::Glass)
+        .map(|s| s.y + s.h);
+    assert!(
+        list_bottom
+            .zip(panel_top)
+            .is_some_and(|(b, t)| b < t + 344.0)
+    );
 }
 
 #[test]
@@ -212,7 +304,11 @@ fn the_power_menu_and_settings_are_layers_over_home() {
         .layers
         .len();
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
-    assert_eq!(s.layers.len(), base + 3, "a scrim, the pane and its rows");
+    assert_eq!(
+        s.layers.len(),
+        base + 2,
+        "the page faded out; a scrim, the pane and its rows"
+    );
     h.key(Key::Back, false, NOW);
     h.key(Key::Right, false, NOW);
     h.key(Key::Select, false, NOW);

@@ -281,10 +281,24 @@ impl FakeSettings {
         }
     }
 
-    /// The TV's preferred mode, as Auto has it.
+    /// The mode Auto has, as the core picks it (`tern_core::mode::auto_ui_key`): the TV's
+    /// largest (by area, then height), then fastest, up to 1920x1080 at 60 Hz; with none
+    /// within that, its preferred mode, else the first listed.
     fn preferred(&self) -> Option<Mode> {
         let tv = self.tv.as_ref()?;
-        tv.preferred.or_else(|| tv.modes.first().copied())
+        tv.modes
+            .iter()
+            .filter(|m| m.width <= 1920 && m.height <= 1080 && m.millihertz <= 60_000)
+            .max_by_key(|m| {
+                (
+                    u32::from(m.width) * u32::from(m.height),
+                    m.height,
+                    m.millihertz,
+                )
+            })
+            .copied()
+            .or(tv.preferred)
+            .or_else(|| tv.modes.first().copied())
     }
 
     /// The resolution and rate chosen (Auto's, else the user's over Auto's).
@@ -860,8 +874,12 @@ mod tests {
             group: AutoGroup::Video,
             on: false,
         });
+        // Auto's mode copied: up to 1080p60, though the TV prefers 2160p60
+        assert_eq!(s.snapshot().ui_mode, Some(mode(1920, 1080, 60_000)));
+        s.request(&set("video.resolution", Value::Choice("3840x2160".into())));
         assert_eq!(s.snapshot().ui_mode, Some(mode(3840, 2160, 60_000)));
         s.request(&set("video.refresh_rate", Value::Choice("23.976".into())));
+        assert_eq!(s.snapshot().ui_mode, Some(mode(3840, 2160, 23_976)));
         // 1080p has no 23.976: the preferred rate, 60
         s.request(&set("video.resolution", Value::Choice("1920x1080".into())));
         assert_eq!(s.snapshot().ui_mode, Some(mode(1920, 1080, 60_000)));

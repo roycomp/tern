@@ -776,11 +776,12 @@ impl Prefs {
             .unwrap_or_default()
     }
 
-    /// The UI mode the settings ask for: `None` while Auto is on (the display takes the TV's
-    /// preferred mode), else the Resolution and Refresh rate as set (a part not set: the
-    /// detected preferred mode's). The display takes it as it is (`tern_display`'s
-    /// `Display::set_ui_mode`): a mode the connected TV doesn't list falls back there to the
-    /// TV's preferred mode, and [`Prefs::ui_mode_applied`] brings the outcome back.
+    /// The UI mode the settings ask for: `None` while Auto is on (the display takes Auto's
+    /// mode, `tern_core::mode::auto_ui_index`: the TV's best up to 1080p60), else the
+    /// Resolution and Refresh rate as set (a part not set: Auto's). The display takes it as
+    /// it is (`tern_display`'s `Display::set_ui_mode`): a mode the connected TV doesn't list
+    /// falls back there to Auto's mode, and [`Prefs::ui_mode_applied`] brings the outcome
+    /// back.
     pub fn ui_mode(&self) -> Option<ModeKey> {
         if self.auto(Group::Video) {
             return None;
@@ -802,15 +803,16 @@ impl Prefs {
         self.ui_outcome
     }
 
-    /// The preferred mode's resolution and rate: Auto's.
-    fn preferred(d: Option<&Detected>) -> Option<((u16, u16), u32)> {
-        let preferred = d.and_then(|d| d.preferred.or_else(|| d.modes.first().copied()));
-        preferred.map(|p| ((p.width, p.height), p.millihertz))
+    /// Auto's resolution and rate: the best the TV offers up to 1920x1080 at 60 Hz
+    /// ([`crate::mode::auto_ui_key`]), as the display picks it from the same modes.
+    fn auto_mode(d: Option<&Detected>) -> Option<((u16, u16), u32)> {
+        let k = d.and_then(|d| crate::mode::auto_ui_key(&d.modes, d.preferred))?;
+        Some(((k.width, k.height), k.millihertz))
     }
 
-    /// The resolution and rate shown: Auto's (the preferred mode's) or the files'.
+    /// The resolution and rate shown: Auto's or the files'.
     fn ui_choice(&self, d: Option<&Detected>) -> Option<((u16, u16), u32)> {
-        let auto = Self::preferred(d);
+        let auto = Self::auto_mode(d);
         if self.auto(Group::Video) {
             return auto;
         }
@@ -1026,13 +1028,13 @@ impl Prefs {
 
     /// What Auto gives a member: the detection's value, else the default.
     fn auto_value(&self, d: &Def, detected: Option<&Detected>) -> Value {
-        let preferred = Self::preferred(detected);
+        let auto = Self::auto_mode(detected);
         match (d.shape, d.key) {
             (Shape::Switch, key) => Value::Switch(self.auto_bool(key, detected)),
             (_, VIDEO_RESOLUTION) => {
-                Value::Choice(preferred.map_or(String::new(), |((w, h), _)| format!("{w}x{h}")))
+                Value::Choice(auto.map_or(String::new(), |((w, h), _)| format!("{w}x{h}")))
             }
-            (_, VIDEO_REFRESH) => Value::Choice(preferred.map_or(String::new(), |(_, r)| {
+            (_, VIDEO_REFRESH) => Value::Choice(auto.map_or(String::new(), |(_, r)| {
                 ModeKey {
                     width: 0,
                     height: 0,

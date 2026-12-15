@@ -36,7 +36,7 @@ use std::sync::Arc;
 use tern_core::edid::{self, Edid};
 use tern_core::hdr::HdrMetadata;
 use tern_core::mode::{
-    ModeKey, ModeTiming, Rect, UiModeOutcome, fit_rect, preferred_index, ui_mode_for,
+    ModeKey, ModeTiming, Rect, UiModeOutcome, auto_ui_index, fit_rect, ui_mode_for,
 };
 use tern_core::settings::{IdleVblank, Settings, VideoPlane};
 use tern_core::status::{DisplayInfo, Dynamic};
@@ -59,8 +59,9 @@ pub struct DisplayConfig {
     pub connector: String,
     pub video_plane: VideoPlane,
     pub ui_size: (u32, u32),
-    /// The UI mode the settings ask for (`Settings::ui_mode`); `None`: the mode on screen at
-    /// open, the TV's preferred mode at a new connection. [`Display::set_ui_mode`] changes it.
+    /// The UI mode the settings ask for (`Settings::ui_mode`); `None`: Auto's mode (the TV's
+    /// best up to 1080p60, `tern_core::mode::auto_ui_index`), at the take-over and at each new
+    /// connection. [`Display::set_ui_mode`] changes it.
     pub ui_mode: Option<ModeKey>,
     pub sdr_colorspace: String,
     pub sdr_max_bpc: u8,
@@ -175,7 +176,7 @@ pub enum Hotplug {
     /// EDID are kept; the screen doesn't fall back to the kernel's no-EDID modes.
     NoSink { connection: Connection },
     /// A new sink, or a new EDID: its modes are the display's now, and `ui` the UI mode (the
-    /// settings' choice if it lists it, else its preferred mode). `switched`: the screen went
+    /// settings' choice if it lists it, else Auto's mode). `switched`: the screen went
     /// to it at once (the file list); else a file plays and the UI mode comes with its end.
     NewSink { ui: ModeTiming, switched: bool },
     /// A new sink whose modes lack the mode the playing file is shown in: the file should
@@ -202,7 +203,7 @@ pub enum HotplugPlan {
 
 /// What a hot-plug changes. `known`: the connector as last taken; `found`: as probed now;
 /// `output`: the mode on screen; `playing`: a file's output is set (its mode is the file's);
-/// `wish`: the UI mode the settings ask for (none: the TV's preferred).
+/// `wish`: the UI mode the settings ask for (none: Auto's, the best up to 1080p60).
 ///
 /// - No EDID (or not connected, or no modes): nothing changes. A TV in standby or switched
 ///   off often keeps hot plug up but answers no EDID, and the kernel then lists its
@@ -210,7 +211,7 @@ pub enum HotplugPlan {
 ///   each time the TV sleeps.
 /// - The same EDID and modes: nothing changes.
 /// - A new EDID: its modes are taken, and the UI mode is the settings' choice when the sink
-///   lists it, else its preferred mode (else the first; `tern_core::mode::ui_mode_for`). On
+///   lists it, else Auto's mode (`tern_core::mode::ui_mode_for`, `auto_ui_index`). On
 ///   the file list the screen goes there if it isn't already; while a file plays it stays in
 ///   the file's mode as long as the new modes have it, and the UI mode comes with the file's
 ///   end.
@@ -881,7 +882,9 @@ impl Display {
                 modes,
                 ui_mode,
                 ui_wish,
-                ui_outcome: ui_wish.is_none().then_some(UiModeOutcome::Auto),
+                // resolved at the take-over (Auto's mode too: the mode the screen was left
+                // in may be above Auto's cap)
+                ui_outcome: None,
                 sink_modes: has_edid,
                 output,
                 file_output: false,
@@ -925,8 +928,8 @@ impl Display {
 
     /// Takes the screen over at start, in one modeset: the output back to SDR (a crash may
     /// have left HDR on), the console's planes off, and the UI mode the settings ask for
-    /// (else the mode the screen is in). A chosen mode the kernel refuses leaves the mode the
-    /// screen was in, and the outcome says so.
+    /// (with Auto on, Auto's mode: the TV's best up to 1080p60). A mode the kernel refuses
+    /// leaves the mode the screen was in, and the outcome says so.
     pub(crate) fn take_over(&self) -> Result<(), DisplayError> {
         let mut g = self.lock();
         let start = g.ui_mode;
@@ -960,10 +963,10 @@ impl Display {
         }
     }
 
-    /// The UI mode the settings ask for (`tern_core::prefs::Prefs::ui_mode`; `None`: the
-    /// TV's preferred mode), taken at once: the screen switches to it now when no file plays
+    /// The UI mode the settings ask for (`tern_core::prefs::Prefs::ui_mode`; `None`: Auto's
+    /// mode, the TV's best up to 1080p60), taken at once: the screen switches to it now when no file plays
     /// (one SDR modeset, the UI plane refitted), else at the file's end. A mode the TV
-    /// doesn't list gives its preferred mode; a switch the kernel refuses keeps the mode on
+    /// doesn't list gives Auto's mode; a switch the kernel refuses keeps the mode on
     /// screen, and is not tried again until the choice changes or another TV comes. With no
     /// TV's modes yet (a start with the TV off), it is kept for the first TV. Returns what
     /// became of it, as [`Display::ui_mode_outcome`] does.
@@ -977,7 +980,7 @@ impl Display {
         if !g.sink_modes {
             log!(
                 "UI mode {}: kept for when a TV is there",
-                wish.map_or("the TV's preferred".to_string(), |k| k.label())
+                wish.map_or("Auto's".to_string(), |k| k.label())
             );
             return None;
         }
@@ -1029,7 +1032,7 @@ impl Display {
     }
 
     /// The index in [`Display::modes`] of the mode the UI uses (the one found at start, or
-    /// the preferred mode of a sink a hot-plug brought).
+    /// Auto's mode of a sink a hot-plug brought).
     pub fn ui_mode_index(&self) -> usize {
         self.lock().ui_mode
     }
@@ -1192,15 +1195,15 @@ impl Display {
                 g.settle_pending(self.event_fd);
                 let req = g.ui_request();
                 if let Err(e) = g.modeset(&req, None) {
-                    // a chosen mode refused: the sink's preferred mode at once instead
-                    let preferred = preferred_index(&g.modes);
+                    // a chosen mode refused: Auto's mode at once instead
+                    let preferred = auto_ui_index(&g.modes);
                     if g.ui_wish.is_some() && preferred != ui {
                         g.ui_mode = preferred;
                         let req = g.ui_request();
                         if g.modeset(&req, None).is_ok() {
                             g.ui_outcome = Some(g.refused_outcome(preferred));
                             log!(
-                                "hot-plug: switching to the chosen UI mode {ui_mode} failed ({e}); the TV's preferred mode {} instead",
+                                "hot-plug: switching to the chosen UI mode {ui_mode} failed ({e}); Auto's mode {} instead",
                                 g.ui_timing()
                             );
                             g.refused = None;
@@ -1346,14 +1349,14 @@ impl Display {
     /// file (one modeset when anything differs). Frames and their framebuffers are released.
     ///
     /// A UI mode the kernel refuses here (the settings' choice, taken during the file for a
-    /// TV that came meanwhile) gives way to the TV's preferred mode.
+    /// TV that came meanwhile) gives way to Auto's mode.
     pub fn restore_ui(&self) -> Result<(), DisplayError> {
         let mut g = self.lock();
         g.settle_pending(self.event_fd);
         if g.differs_from_ui() {
             let req = g.ui_request();
             if let Err(e) = g.modeset(&req, None) {
-                let (chosen, preferred) = (g.ui_mode, preferred_index(&g.modes));
+                let (chosen, preferred) = (g.ui_mode, auto_ui_index(&g.modes));
                 if preferred == chosen || g.modes.get(preferred).is_none() {
                     return Err(e);
                 }
@@ -1366,7 +1369,7 @@ impl Display {
                 }
                 g.ui_outcome = Some(g.refused_outcome(preferred));
                 log!(
-                    "the UI mode {refused} was refused ({e}); the TV's preferred mode {} instead",
+                    "the UI mode {refused} was refused ({e}); Auto's mode {} instead",
                     g.ui_timing()
                 );
             }

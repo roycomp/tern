@@ -5,8 +5,8 @@
 //! the browse API (ADR-0011, point 2: the core lists, read-only; the UI never opens a folder
 //! itself). The places are listed first; their folders, in order (each network share, then
 //! the SD card's videos, then each USB drive), are the candidates: the Movies tab shows the
-//! first one's entries, the TV tab the second's. A folder tile's OK lists it here too, to play
-//! the first video in it.
+//! first one's entries, the TV tab the second's. A folder tile's Play lists it here too, to
+//! play the first video in it, and the folder browser's folders are listed here.
 //!
 //! A shelf's folder whose listing failed in a way that may pass (a share not mounted yet, its
 //! server not reachable yet: the network comes up after Home) is asked again by itself, 2, 4
@@ -40,10 +40,12 @@ pub enum Shelf {
 enum Purpose {
     Root(usize),
     Shelf(usize),
-    /// A folder tile's OK: its first video plays.
+    /// A folder tile's Play: its first video plays.
     Play {
         title: String,
     },
+    /// A folder opened in the browser.
+    Browse(PathBuf),
 }
 
 /// What a listing changed, for the front.
@@ -56,6 +58,11 @@ pub enum Listed {
     Play {
         title: String,
         video: Option<Entry>,
+    },
+    /// A folder opened in the browser was listed (or failed).
+    Folder {
+        dir: PathBuf,
+        listing: Result<Listing, ListError>,
     },
 }
 
@@ -239,9 +246,14 @@ impl Library {
         }
     }
 
-    /// A folder tile's OK: list it to play its first video.
+    /// A folder tile's Play: list it to play its first video.
     pub fn play_folder(&mut self, dir: PathBuf, title: String) {
         self.list(dir, Purpose::Play { title });
+    }
+
+    /// A folder opened in the browser: list it.
+    pub fn browse(&mut self, dir: PathBuf) {
+        self.list(dir.clone(), Purpose::Browse(dir));
     }
 
     /// An answer of the core's, at `now`.
@@ -306,6 +318,11 @@ impl Library {
                         .find(|e| e.kind == EntryKind::Video)
                 });
                 Listed::Play { title, video }
+            }
+            Purpose::Browse(dir) => {
+                // a late result after a time-out is dropped: the folder shows the time-out
+                self.asked.remove(&id);
+                Listed::Folder { dir, listing }
             }
         }
     }

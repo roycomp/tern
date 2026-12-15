@@ -237,7 +237,7 @@ pub struct Snapshot {
     pub groups: Vec<GroupState>,
     pub detection: Detection,
     /// The UI mode the settings ask the display for; none while the Video group's Auto is on
-    /// (the TV's preferred mode).
+    /// (Auto's mode: the TV's best up to 1080p60).
     pub ui_mode: Option<Mode>,
     /// What the display last made of it; none before its first answer.
     pub ui_mode_outcome: Option<UiModeOutcome>,

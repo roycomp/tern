@@ -7,14 +7,17 @@
 //! lends, and hands each frame back with its fence; it lists the places through the browse
 //! API and plays through the playback API. v1: the top bar, the Movies and TV tabs with a
 //! stand-in for the library (the places' folders), placeholders for Search and Explore,
-//! Settings (every setting the core has, through the settings API), the Power menu, playback
-//! with a pill over the video.
+//! Settings (every setting the core has, through the settings API), the Power menu, the
+//! folder browser, playback with the text UI's behaviour in glass (an overlay with the file's
+//! facts and controls, lists for the audio, subtitles and chapters, the thin bar of a skip).
 //!
-//! The parts: `home` (the decisions: tabs, focus, keys, playback, messages), `settings`
+//! The parts: `home` (the decisions: tabs, focus, keys, messages), `player` (playback's
+//! decisions and words), `browser` (the folder browser's), `settings`
 //! (Settings' decisions, words and the old settings' catalogue), `frost` (the
 //! glass's one setting and how it is drawn), `library` (the
 //! stand-in's listings), `view` and `motion` (what glides, on springs), `layout` (where
-//! everything goes, as data: `scene`), `text` (the baked fonts and icons, the atlas), `front` (the
+//! everything goes, as data: `scene`), `levels` (what each piece of glass has beneath it:
+//! the captures it samples, as data), `text` (the baked fonts and icons, the atlas), `front` (the
 //! loop's decisions: events, frames, pacing, the smoothness line), `paint` (what is asked of
 //! the GPU), `render` and `shaders` (GL, the only GL user besides the bindings), `shot` (a
 //! frame to a PNG on the build machine); and the GPU spike's (`ui/tern-gpu-spike`), included
@@ -23,6 +26,7 @@
 
 #![deny(unsafe_code)]
 
+mod browser;
 mod front;
 mod frost;
 // the spike's shaders, shared by path: Home uses the blur passes and the full-screen triangle
@@ -31,9 +35,11 @@ mod frost;
 mod glass;
 mod home;
 mod layout;
+mod levels;
 mod library;
 mod motion;
 mod paint;
+mod player;
 mod png;
 mod render;
 mod scene;

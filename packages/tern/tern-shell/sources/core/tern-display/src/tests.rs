@@ -585,7 +585,7 @@ fn modesets(s: &Arc<Mutex<FakeState>>) -> (Option<Vec<u8>>, usize) {
 }
 
 #[test]
-fn the_tv_waking_brings_its_modes_and_the_list_goes_to_its_preferred_mode() {
+fn the_tv_waking_brings_its_modes_and_the_list_goes_to_auto_s_mode() {
     // a boot with the TV in standby: no EDID, the kernel's 1024x768 running
     let (dev, s) = FakeDevice::pi5(no_edid_modes(), 0, None);
     let d = Display::with_device(Box::new(dev), config()).unwrap();
@@ -610,24 +610,24 @@ fn the_tv_waking_brings_its_modes_and_the_list_goes_to_its_preferred_mode() {
     );
     assert_eq!(modesets(&s).1, 0);
 
-    // the TV wakes: its EDID and modes; the screen goes to its preferred 2160p60 at once,
-    // the UI plane refitted in the same commit
+    // the TV wakes: its EDID and modes; the screen goes to Auto's 1080p60 at once (not its
+    // preferred 2160p60: Auto stops at 1080p60), the UI plane refitted in the same commit
     st(&s).sink = sink(Connection::Connected, tv_modes(), Some(edid(1)));
     assert_eq!(
         d.hotplug().unwrap(),
         Hotplug::NewSink {
-            ui: tv_modes()[1].clone(),
+            ui: tv_modes()[0].clone(),
             switched: true
         }
     );
     let (mode, n) = modesets(&s);
     assert_eq!(n, 1);
-    assert_eq!(mode, Some(modeinfo_bytes(&tv_modes()[1]).to_vec()));
-    assert_eq!(d.output().mode, tv_modes()[1]);
+    assert_eq!(mode, Some(modeinfo_bytes(&tv_modes()[0]).to_vec()));
+    assert_eq!(d.output().mode, tv_modes()[0]);
     assert_eq!(d.output().dynamic, Dynamic::Sdr);
-    assert_eq!(d.mode_list(), (tv_modes(), 1));
+    assert_eq!(d.mode_list(), (tv_modes(), 0));
     assert_eq!(d.sink_edid().map(|e| e.manufacturer.len()), Some(3));
-    assert_eq!(fitted(&s), (Some(3840), Some(2160)));
+    assert_eq!(fitted(&s), (Some(1920), Some(1080)));
     {
         let state = st(&s);
         let (c, _) = state.commits.last().unwrap();
@@ -650,8 +650,8 @@ fn the_tv_waking_brings_its_modes_and_the_list_goes_to_its_preferred_mode() {
         assert_eq!(d.hotplug().unwrap(), Hotplug::NoSink { connection });
     }
     assert_eq!(st(&s).commits.len(), commits);
-    assert_eq!(d.output().mode, tv_modes()[1]);
-    assert_eq!(d.mode_list(), (tv_modes(), 1));
+    assert_eq!(d.output().mode, tv_modes()[0]);
+    assert_eq!(d.mode_list(), (tv_modes(), 0));
     assert!(d.sink_edid().is_some(), "the last TV's EDID kept");
 
     // awake again, the same TV: nothing to do
@@ -744,7 +744,7 @@ fn a_probe_that_fails_or_a_switch_refused_changes_nothing() {
         d.hotplug().unwrap(),
         Hotplug::NewSink { switched: true, .. }
     ));
-    assert_eq!(d.output().mode, tv_modes()[1]);
+    assert_eq!(d.output().mode, tv_modes()[0]);
 }
 
 #[test]
@@ -762,21 +762,38 @@ fn the_hotplug_plan() {
     let asleep = conn(Connection::Connected, no_edid_modes(), None);
     let tv = conn(Connection::Connected, tv_modes(), Some(edid(1)));
     let lowres = &no_edid_modes()[0];
-    // asleep at start, the TV wakes
+    // asleep at start, the TV wakes: Auto's 1080p60
     assert_eq!(
         plan_hotplug(&asleep, &tv, lowres, false, None),
         HotplugPlan::Adopt {
-            ui: 1,
+            ui: 0,
             switch: true
         }
     );
     assert_eq!(
         plan_hotplug(&asleep, &tv, lowres, true, None),
-        HotplugPlan::PlayingModeGone { ui: 1 }
+        HotplugPlan::PlayingModeGone { ui: 0 }
     );
-    // already in its preferred mode
+    // already in it
+    assert_eq!(
+        plan_hotplug(&asleep, &tv, &tv_modes()[0], false, None),
+        HotplugPlan::Adopt {
+            ui: 0,
+            switch: false
+        }
+    );
+    // in its preferred 2160p60: down to 1080p60
     assert_eq!(
         plan_hotplug(&asleep, &tv, &tv_modes()[1], false, None),
+        HotplugPlan::Adopt {
+            ui: 0,
+            switch: true
+        }
+    );
+    // chosen with Auto off: 2160p60 stays
+    let uhd = ModeKey::of(&tv_modes()[1]);
+    assert_eq!(
+        plan_hotplug(&asleep, &tv, &tv_modes()[1], false, uhd),
         HotplugPlan::Adopt {
             ui: 1,
             switch: false
@@ -803,12 +820,21 @@ fn the_hotplug_plan() {
         plan_hotplug(&tv, &no_modes, lowres, false, None),
         HotplugPlan::NoSink
     );
-    // no preferred mode: the first
-    let mut plain = tv_modes();
-    plain[1].type_ = 0x40;
-    let unsure = conn(Connection::Connected, plain, Some(edid(2)));
+    // nothing within Auto's cap: the preferred mode, else the first
+    let uhd_only = vec![tv_modes()[2].clone(), tv_modes()[1].clone()];
+    let big = conn(Connection::Connected, uhd_only.clone(), Some(edid(2)));
     assert_eq!(
-        plan_hotplug(&tv, &unsure, &tv_modes()[0], false, None),
+        plan_hotplug(&tv, &big, &tv_modes()[0], false, None),
+        HotplugPlan::Adopt {
+            ui: 1,
+            switch: true
+        }
+    );
+    let mut plain = uhd_only;
+    plain[1].type_ = 0x40;
+    let unsure = conn(Connection::Connected, plain, Some(edid(3)));
+    assert_eq!(
+        plan_hotplug(&tv, &unsure, &tv_modes()[2], false, None),
         HotplugPlan::Adopt {
             ui: 0,
             switch: false
@@ -828,17 +854,17 @@ fn without_a_hotplug_the_tv_is_found_by_looking_for_its_edid() {
     }
     assert_eq!(looks(&s), (3, 0));
     assert_eq!(modesets(&s).1, 0);
-    // the TV wakes: the next look probes once and switches to its preferred mode
+    // the TV wakes: the next look probes once and switches to Auto's mode
     st(&s).sink = sink(Connection::Connected, tv_modes(), Some(edid(1)));
     assert_eq!(
         d.recheck().unwrap(),
         Some(Hotplug::NewSink {
-            ui: tv_modes()[1].clone(),
+            ui: tv_modes()[0].clone(),
             switched: true
         })
     );
     assert_eq!(looks(&s), (4, 1));
-    assert_eq!(d.output().mode, tv_modes()[1]);
+    assert_eq!(d.output().mode, tv_modes()[0]);
     // an EDID: no more looking
     assert_eq!(d.edid_recheck(), None);
     assert_eq!(d.recheck().unwrap(), None);
@@ -848,7 +874,7 @@ fn without_a_hotplug_the_tv_is_found_by_looking_for_its_edid() {
     st(&s).sink = sink(Connection::Connected, no_edid_modes(), None);
     assert!(matches!(d.hotplug().unwrap(), Hotplug::NoSink { .. }));
     assert_eq!(d.edid_recheck(), Some(Duration::from_millis(5000)));
-    assert_eq!(d.output().mode, tv_modes()[1]);
+    assert_eq!(d.output().mode, tv_modes()[0]);
     // the same TV back: its EDID and modes are the known ones; looking stops
     st(&s).sink = sink(Connection::Connected, tv_modes(), Some(edid(1)));
     assert_eq!(d.recheck().unwrap(), Some(Hotplug::Unchanged));
@@ -920,7 +946,7 @@ fn a_refused_switch_is_tried_again_at_the_next_look() {
         d.recheck().unwrap(),
         Some(Hotplug::NewSink { switched: true, .. })
     ));
-    assert_eq!(d.output().mode, tv_modes()[1]);
+    assert_eq!(d.output().mode, tv_modes()[0]);
     assert_eq!(d.edid_recheck(), None);
     // the same after a refused switch on a hot-plug
     let (dev, s) = FakeDevice::pi5(no_edid_modes(), 0, None);
@@ -1016,24 +1042,27 @@ fn taken(s: &Arc<Mutex<FakeState>>) -> usize {
 }
 
 #[test]
-fn a_chosen_ui_mode_applies_at_once_and_one_not_offered_gives_the_preferred_mode() {
+fn a_chosen_ui_mode_applies_at_once_and_one_not_offered_gives_auto_s_mode() {
     let (d, s) = open_tv(None);
-    assert_eq!(d.ui_mode_outcome(), Some(UiModeOutcome::Auto));
+    assert_eq!(d.ui_mode_outcome(), None, "resolved at the take-over");
     assert_eq!(d.output().mode, tv_modes()[1]);
-    // 1080p60 chosen: one SDR modeset to it
-    let p1080 = key_of(&tv_modes()[0]);
-    assert_eq!(
-        d.set_ui_mode(Some(p1080)),
-        Some(UiModeOutcome::Applied(p1080))
-    );
+    // Auto: 1080p60, not the TV's preferred 2160p60 the screen was left in
+    d.take_over().unwrap();
+    assert_eq!(d.ui_mode_outcome(), Some(UiModeOutcome::Auto));
     assert_eq!(d.output().mode, tv_modes()[0]);
     assert_eq!(d.ui_mode_index(), 0);
-    assert_eq!(modesets(&s).1, 1);
+    let sets = modesets(&s).1;
+    // 2160p60 chosen (Auto off: anything the TV offers): one SDR modeset to it
+    let p4k = key_of(&tv_modes()[1]);
+    assert_eq!(d.set_ui_mode(Some(p4k)), Some(UiModeOutcome::Applied(p4k)));
+    assert_eq!(d.output().mode, tv_modes()[1]);
+    assert_eq!(d.ui_mode_index(), 1);
+    assert_eq!(modesets(&s).1, sets + 1);
     assert_eq!(made(&s, CONNECTOR, prop::HDR_OUTPUT_METADATA), Some(0));
     // the same choice again: nothing
-    d.set_ui_mode(Some(p1080));
-    assert_eq!(modesets(&s).1, 1);
-    // 720p50, which this TV doesn't list: its preferred mode
+    d.set_ui_mode(Some(p4k));
+    assert_eq!(modesets(&s).1, sets + 1);
+    // 720p50, which this TV doesn't list: Auto's mode
     let p720 = ModeKey {
         width: 1280,
         height: 720,
@@ -1043,14 +1072,14 @@ fn a_chosen_ui_mode_applies_at_once_and_one_not_offered_gives_the_preferred_mode
         d.set_ui_mode(Some(p720)),
         Some(UiModeOutcome::NotOffered {
             wanted: p720,
-            used: Some(key_of(&tv_modes()[1])),
+            used: Some(key_of(&tv_modes()[0])),
         })
     );
-    assert_eq!(d.output().mode, tv_modes()[1]);
-    assert_eq!(modesets(&s).1, 2);
-    // Auto again: the preferred mode, already on screen
+    assert_eq!(d.output().mode, tv_modes()[0]);
+    assert_eq!(modesets(&s).1, sets + 2);
+    // Auto again: its mode, already on screen
     assert_eq!(d.set_ui_mode(None), Some(UiModeOutcome::Auto));
-    assert_eq!(modesets(&s).1, 2);
+    assert_eq!(modesets(&s).1, sets + 2);
 }
 
 #[test]
@@ -1079,7 +1108,7 @@ fn a_refused_ui_mode_keeps_the_screen_and_is_not_tried_again() {
 }
 
 #[test]
-fn the_chosen_ui_mode_at_start_else_the_mode_running_or_the_preferred_one() {
+fn the_chosen_ui_mode_at_start_else_auto_s_mode() {
     let p1080 = key_of(&tv_modes()[0]);
     // chosen and listed: the take-over switches to it
     let (d, _s) = open_tv(Some(p1080));
@@ -1099,7 +1128,7 @@ fn the_chosen_ui_mode_at_start_else_the_mode_running_or_the_preferred_one() {
             kept: Some(key_of(&tv_modes()[1])),
         })
     );
-    // not listed, 1080p23.976 running: the TV's preferred mode
+    // not listed, 1080p23.976 running: Auto's mode, 1080p60
     let (dev, _s) = FakeDevice::pi5(tv_modes(), 3, Some(edid(1)));
     let p50 = ModeKey {
         millihertz: 50000,
@@ -1111,16 +1140,24 @@ fn the_chosen_ui_mode_at_start_else_the_mode_running_or_the_preferred_one() {
     };
     let d = Display::with_device(Box::new(dev), cfg).unwrap();
     d.take_over().unwrap();
-    assert_eq!(d.output().mode, tv_modes()[1]);
+    assert_eq!(d.output().mode, tv_modes()[0]);
     assert!(matches!(
         d.ui_mode_outcome(),
         Some(UiModeOutcome::NotOffered { .. })
     ));
-    // Auto: the mode the screen is in, as before
-    let (dev, _s) = FakeDevice::pi5(tv_modes(), 3, Some(edid(1)));
-    let d = Display::with_device(Box::new(dev), config()).unwrap();
+    // Auto: 1080p60 whatever the screen was left in, 1080p23.976 or the preferred 2160p60
+    for running in [3, 1, 0] {
+        let (dev, _s) = FakeDevice::pi5(tv_modes(), running, Some(edid(1)));
+        let d = Display::with_device(Box::new(dev), config()).unwrap();
+        d.take_over().unwrap();
+        assert_eq!(d.output().mode, tv_modes()[0], "from {running}");
+        assert_eq!(d.ui_mode_outcome(), Some(UiModeOutcome::Auto));
+    }
+    // Auto's mode refused at the take-over: the mode running stays
+    let (d, s) = open_tv(None);
+    st(&s).refuse_modes.push((1920, 1080, 148500));
     d.take_over().unwrap();
-    assert_eq!(d.output().mode, tv_modes()[3]);
+    assert_eq!(d.output().mode, tv_modes()[1]);
     assert_eq!(d.ui_mode_outcome(), Some(UiModeOutcome::Auto));
 }
 
@@ -1143,7 +1180,7 @@ fn the_chosen_ui_mode_waits_for_a_tv_and_follows_each_connection() {
     );
     assert_eq!(d.output().mode, tv_modes()[0]);
     assert_eq!(d.ui_mode_outcome(), Some(UiModeOutcome::Applied(p1080)));
-    // a sink without 1080p60: its preferred mode
+    // a sink without 1080p60 nor anything else within Auto's cap: its preferred mode
     let uhd_only = vec![tv_modes()[2].clone(), tv_modes()[1].clone()];
     st(&s).sink = sink(Connection::Connected, uhd_only.clone(), Some(edid(2)));
     assert_eq!(
@@ -1167,30 +1204,33 @@ fn the_chosen_ui_mode_waits_for_a_tv_and_follows_each_connection() {
         Hotplug::NewSink { switched: true, .. }
     ));
     assert_eq!(d.output().mode, tv_modes()[0]);
-    // a TV that lists 1080p60 but whose switch is refused: its preferred mode at once
-    st(&s).sink = sink(Connection::Connected, tv_modes(), Some(edid(3)));
-    st(&s).refuse_modes.push((1920, 1080, 148500));
-    d.set_ui_mode(None);
-    assert_eq!(d.output().mode, tv_modes()[1], "Auto: the preferred mode");
-    d.set_ui_mode(Some(p1080));
-    assert_eq!(d.output().mode, tv_modes()[1]);
+    // Auto: 1080p60, already on screen
+    assert_eq!(d.set_ui_mode(None), Some(UiModeOutcome::Auto));
+    assert_eq!(d.output().mode, tv_modes()[0]);
+    // a TV that lists 2160p60 but whose switch to it is refused: the screen stays
+    let p4k = key_of(&tv_modes()[1]);
+    st(&s).refuse_modes.push((3840, 2160, 594000));
+    d.set_ui_mode(Some(p4k));
+    assert_eq!(d.output().mode, tv_modes()[0]);
     assert!(matches!(
         d.ui_mode_outcome(),
         Some(UiModeOutcome::Refused { .. })
     ));
+    // a new sink whose switch to the chosen 2160p60 is refused: Auto's mode at once
     st(&s).sink = sink(Connection::Connected, tv_modes(), Some(edid(4)));
     st(&s).commits.clear();
-    // the screen is in 2160p60 (refused before); hot-plug to the chosen mode is refused
-    // again, and the preferred mode is where it stays
     assert!(matches!(
         d.hotplug().unwrap(),
         Hotplug::NewSink { switched: true, .. }
     ));
-    assert_eq!(d.output().mode, tv_modes()[1]);
-    assert!(matches!(
+    assert_eq!(d.output().mode, tv_modes()[0]);
+    assert_eq!(
         d.ui_mode_outcome(),
-        Some(UiModeOutcome::Refused { .. })
-    ));
+        Some(UiModeOutcome::Refused {
+            wanted: p4k,
+            kept: Some(p1080),
+        })
+    );
 }
 
 #[test]
@@ -1204,40 +1244,63 @@ fn a_ui_mode_chosen_during_playback_comes_at_the_file_s_end() {
     )
     .unwrap();
     d.set_driven(true);
-    let p1080 = key_of(&tv_modes()[0]);
+    let p4k = key_of(&tv_modes()[1]);
     let sets = modesets(&s).1;
-    assert_eq!(
-        d.set_ui_mode(Some(p1080)),
-        Some(UiModeOutcome::Applied(p1080))
-    );
+    assert_eq!(d.set_ui_mode(Some(p4k)), Some(UiModeOutcome::Applied(p4k)));
     assert_eq!(modesets(&s).1, sets, "nothing during the file");
     assert_eq!(d.output().dynamic, Dynamic::Hdr10);
     d.set_driven(false);
     d.restore_ui().unwrap();
-    assert_eq!(d.output().mode, tv_modes()[0]);
+    assert_eq!(d.output().mode, tv_modes()[1]);
     assert_eq!(d.output().dynamic, Dynamic::Sdr);
     assert_eq!(made(&s, CONNECTOR, prop::HDR_OUTPUT_METADATA), Some(0));
     // the next film starts from the chosen mode: the player's list has it as the UI mode
-    assert_eq!(d.mode_list().1, 0);
-    // a file's end whose UI mode the kernel refuses: the TV's preferred mode
+    assert_eq!(d.mode_list().1, 1);
+    // a file's end whose UI mode the kernel refuses: Auto's mode
     d.set_output(
         &hdr10_request_on(&tv_modes()[2]),
         Some(frame(12, &released, true)),
     )
     .unwrap();
-    st(&s).refuse_modes.push((1920, 1080, 148500));
+    st(&s).refuse_modes.push((3840, 2160, 594000));
     d.restore_ui().unwrap();
-    assert_eq!(d.output().mode, tv_modes()[1]);
+    assert_eq!(d.output().mode, tv_modes()[0]);
     assert_eq!(d.output().dynamic, Dynamic::Sdr);
     assert_eq!(
         d.ui_mode_outcome(),
         Some(UiModeOutcome::Refused {
-            wanted: p1080,
-            kept: Some(key_of(&tv_modes()[1])),
+            wanted: p4k,
+            kept: Some(key_of(&tv_modes()[0])),
         })
     );
     drop(d);
     assert_eq!(released.load(Ordering::SeqCst), 2);
+}
+
+/// Auto's cap is the UI mode's only: from Auto's 1080p60, a file's own mode (2160p23.976 in
+/// HDR10) is set as the player asks, and its end goes back to 1080p60 in SDR.
+#[test]
+fn a_file_s_mode_is_not_held_to_auto_s_cap() {
+    let (d, s) = open_tv(None);
+    d.take_over().unwrap();
+    assert_eq!(d.output().mode, tv_modes()[0]);
+    let released = Arc::new(AtomicUsize::new(0));
+    d.set_output(
+        &hdr10_request_on(&tv_modes()[2]),
+        Some(frame(21, &released, true)),
+    )
+    .unwrap();
+    assert_eq!(d.output().mode, tv_modes()[2]);
+    assert_eq!(d.output().dynamic, Dynamic::Hdr10);
+    assert!(made(&s, CONNECTOR, prop::HDR_OUTPUT_METADATA).is_some_and(|b| b != 0));
+    // the player's list: the TV's modes, 1080p60 as the UI mode to choose from
+    assert_eq!(d.mode_list(), (tv_modes(), 0));
+    d.restore_ui().unwrap();
+    assert_eq!(d.output().mode, tv_modes()[0]);
+    assert_eq!(d.output().dynamic, Dynamic::Sdr);
+    assert_eq!(d.ui_mode_outcome(), Some(UiModeOutcome::Auto));
+    drop(d);
+    assert_eq!(released.load(Ordering::SeqCst), 1);
 }
 
 fn hdr10_request_on(mode: &ModeTiming) -> OutputRequest {

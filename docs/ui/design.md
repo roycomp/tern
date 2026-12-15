@@ -11,7 +11,11 @@ smoothness and responsiveness come before effects.
 - **Refraction:** glass bends and blurs whatever is beneath it, with a rim light and a
   specular highlight, as liquid glass does on iOS and tvOS 26 and 27. Over video too; if
   that can't be kept smooth, the fallback is a still transparent layer with a painted
-  highlight that doesn't react to what is beneath.
+  highlight that doesn't react to what is beneath. Glass on glass affects the glass
+  beneath it: a menu over a pane, a focused capsule on a bar or a list, a list over the
+  Settings pane bend and frost the lower glass and what is on it, not just the background
+  (at 0 % frost the lower panel shows through, bent; at 100 % it is frosted like the
+  rest).
 - **Corners:** G2 (curvature-continuous) curves on every rounded shape, never a plain arc.
 - **Capsules:** a bar, pill, button or row that is long and low has ends rounded over
   from top to bottom with no flat side, and still G2: the curvature falls to zero where an
@@ -93,7 +97,50 @@ which change as the user types.
 
 ## Explore
 
-A placeholder for now.
+A placeholder for now. Until it has something to explore, it shows the places (network
+shares, the SD card's videos, USB drives) as a row of tiles; OK opens one in the folder
+browser, so every file is reachable as in the text UI.
+
+## The folder browser
+
+OK on a folder tile (or on a place on Explore) opens it under the bar in place of the tab:
+the path as a breadcrumb (where it began, the folders above, then the folder's name in
+large type) and the folder's entries as a grid of tiles, five a row, scrolling to keep the
+focus whole and fading out under the breadcrumb; a folder's tile carries a small "Folder"
+capsule. OK on a folder opens it below; OK or Play on a video plays it; Back goes up a
+folder, and from the first back to the tile it was opened from. A listing that fails says
+why; OK asks again. When the file ends, Home is back in the browser where it was. Play on a
+folder tile (not OK) still plays its first video.
+
+## The player
+
+Over the video, glass is for now the still translucent fallback (no tap sampled), dark
+enough that white text reads over a bright picture. The keys are the text UI's, as the user
+arranged them (2026-12-13):
+
+- **OK** (or Play/Pause) while playing pauses at once and brings up the overlay; it stays
+  while paused. Info shows or hides it without pausing; it goes 5 s after the last key while
+  playing (never while a list is open).
+- **Left/Right** with nothing up skip 10 s back and on, **Up/Down** step chapters (or 60 s in
+  a file without chapters), fast forward and rewind 10 s, skip keys 60 s: each brings up only
+  the thin bar (a glass capsule with a white fill, the times over it, the chapter after a
+  chapter step) for 3 s, never the overlay, so presses keep skipping; the bar shows where the
+  skips go at once.
+- **The overlay:** a glass panel at the bottom: the title and the state, the chapter, the
+  file's facts in two columns (video: codec, size, rate, depth, HDR kind; audio: language,
+  format, channels, passed through or decoded and why; subtitles; the TV's mode; the
+  decoder; the frames shown, dropped and repeated, A/V), the progress with its times, and the
+  controls Play/Pause, Audio, Subtitles, Chapters, Stop (those the file has), moved along
+  with Left/Right. OK acts; Audio, Subtitles and Chapters open a list above the button (Up/Down
+  move, OK chooses, Back closes; what plays is marked with a dot, what can't play is dimmed
+  and says why). Subtitles' list starts with Off, then Forced only, then each track. Choosing
+  applies through the core and the overlay follows its answer. The remote's audio and
+  subtitle keys (green, yellow) step the tracks and show the overlay on that button.
+- **Back** closes a list, then the overlay; with nothing up it stops the file and Home is back
+  where it was. Stop stops at once.
+- **Messages** at the top of the frame: why a file stopped (the TV's standby, another input,
+  a mode the TV no longer takes), why it couldn't play, a fallback (no sound, SDR, the TV's
+  usual mode), a track the core refused.
 
 ## Settings
 
@@ -123,6 +170,9 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
 
 - **Hero:** how many recent titles Left steps back through (the earlier skin kept ten).
 - **Power:** Sleep, when suspend is wired again?
-- **Detail page, player overlay:** not described yet.
+- **Detail page:** not described yet.
+- **Player:** the overlay's layout and the browser are Home's own (2026-12-15), to be
+  confirmed; the controls are words (Phosphor's icons for audio, subtitles, chapters and stop
+  aren't baked yet); Explore stands in as the places until it has its own content.
 - **Settings:** text entry (a language list beyond the suggestions), and whether the old
   settings should stay listed under Inactive.

@@ -1993,3 +1993,27 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   round at the tip, curvature zero where it meets the straight side.
 - 998 tests pass. Screenshots looked at in the main session.
 
+## 2026-12-15 — Auto's UI mode capped at 1080p60; glass that layers; Home's player and browser
+
+- **Auto's UI mode** (`media-dev`; the user's rule): with Auto on, the mode the box idles
+  in is the best the TV offers up to 1920x1080 at 60 Hz (largest size first, then the
+  fastest rate); more is the user's to set by hand. Auto was already on by default; a
+  stored Off stays Off. A file's own mode is not capped (tested: 2160p23.976 HDR from a
+  1080p60 UI mode, and back). On a 4K TV this adds one modeset at start.
+- **From the Pi** (`2473624-home`, the user navigating, the output at 120 Hz): GPU 5.6 to
+  6.7 ms a frame on average, p99 13 ms, against 8.33 ms; 20 to 256 flips missed per 10 s
+  while moving. At 60 Hz these frames nearly all fit.
+- **Glass that layers** (`ui-dev`): confirmed that every glass sampled only the blurred
+  background. Now a glass over other drawing samples a capture of what was drawn before
+  it (`ui/home/src/levels.rs`), over its own region, kept until something beneath
+  changes; level 0 is as before. Estimated, not measured: about 1 ms for a menu, 4 to 6 ms
+  a frame while the Settings pane opens.
+- **The player and the browser in Home** (`ui-dev`): the text UI's playback behaviour in
+  glass (OK pauses with the full overlay; Left/Right skip with the thin bar; Up/Down
+  chapters; Back stops; audio, subtitle and chapter lists; the stream's facts) and a
+  folder browser. With the overlay up Left/Right move along its controls.
+- **In the main session:** Home's page fades out under Settings (at a low frost its words
+  showed through the pane); Home's wording follows Auto's new rule.
+- 1037 tests pass. The user's answers: inactive settings stay listed for now; categories
+  as headings and a green switch are fine.
+

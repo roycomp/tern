@@ -243,7 +243,8 @@ pub fn mode_item(item: &str) -> String {
     Mode::parse(item).map_or_else(|| item.to_string(), |m| mode(&m))
 }
 
-fn language(code: &str) -> Option<&'static str> {
+/// A language's name by its ISO 639-2/T code, for the ones the core offers.
+pub fn language(code: &str) -> Option<&'static str> {
     LANGUAGES.iter().find(|(c, _)| *c == code).map(|(_, n)| *n)
 }
 
@@ -349,9 +350,9 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
         Value::Choice(_)
             if (key == RESOLUTION || key == REFRESH) && snap.detection == Detection::Nothing =>
         {
-            "The TV's preferred".to_string()
+            "Best up to 1080p60".to_string()
         }
-        Value::Choice(c) if c.is_empty() => "The TV's preferred".to_string(),
+        Value::Choice(c) if c.is_empty() => "Best up to 1080p60".to_string(),
         Value::Choice(c) => option(key, c),
     }
 }
@@ -433,8 +434,8 @@ fn ui_mode_note(when: &str, snap: &Snapshot) -> String {
             "This TV doesn't offer {}: the screen uses {}",
             mode(&w),
             used.map_or_else(
-                || "its preferred mode".to_string(),
-                |k| format!("its preferred mode, {}", mode(&k))
+                || "Auto's mode".to_string(),
+                |k| format!("Auto's mode, {}", mode(&k))
             )
         ),
         Some(UiModeOutcome::Refused { wanted: w, kept }) if Some(w) == wanted => format!(

@@ -165,7 +165,7 @@ fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
         }
         (Shape::Text(_), _) => languages(&p.language_value()),
         (Shape::Choice, VIDEO_RESOLUTION | VIDEO_REFRESH) if detected.is_none() => {
-            "The TV's preferred".into()
+            "Best up to 1080p60".into()
         }
         (Shape::Choice, key) => {
             let (options, current) = p.choice(key, detected);

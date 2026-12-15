@@ -3,7 +3,8 @@
 
 //! What moves on screen, apart from what Home decided: a spring for each value that glides
 //! (a bar item widening, the focus's glow, a row's and the page's scroll, a tab's content
-//! coming in, a menu, a message, the playback pill). [`View::sync`] gives them their targets
+//! coming in, a menu, a message, the player's overlay, bar and lists, the folder browser).
+//! [`View::sync`] gives them their targets
 //! from Home after each change; [`View::step`] moves them to a frame's time. Home redraws
 //! while any of them moves ([`View::animating`]) and not at all once they rest.
 
@@ -13,9 +14,90 @@ use std::time::Duration;
 use crate::home::{Focus, HeroButton, Home, Item, Overlay, ROWS, Tab};
 use crate::layout;
 use crate::motion::{Spring, speed};
+use crate::player::{Control, ListKind};
 
-/// A tile: its shelf, row and column.
+/// A tile: its shelf, row and column; the browser's are (`BROWSER`, its folder's depth, its
+/// index), the places' (`PLACES`, 0, their index).
 pub type TileId = (usize, usize, usize);
+pub const BROWSER: usize = 2;
+pub const PLACES: usize = 3;
+
+/// The player's springs: the overlay, the thin bar, each control's focus, a list opening and
+/// its lens and scroll (in items).
+pub struct PlaySprings {
+    pub overlay: Spring,
+    pub bar: Spring,
+    pub controls: [Spring; 5],
+    pub popup: Spring,
+    pub pop_lens: Spring,
+    pub pop_scroll: Spring,
+    /// The list the springs last followed (a new one snaps them).
+    popup_kind: Option<ListKind>,
+}
+
+impl PlaySprings {
+    fn new() -> PlaySprings {
+        PlaySprings {
+            overlay: Spring::new(0.0, speed::FADE),
+            bar: Spring::new(0.0, speed::FADE),
+            controls: springs(speed::WIDEN),
+            popup: Spring::new(0.0, speed::FADE),
+            pop_lens: Spring::new(0.0, speed::MOVE),
+            pop_scroll: Spring::new(0.0, speed::MOVE),
+            popup_kind: None,
+        }
+    }
+
+    fn all_mut(&mut self) -> impl Iterator<Item = &mut Spring> {
+        self.controls.iter_mut().chain([
+            &mut self.overlay,
+            &mut self.bar,
+            &mut self.popup,
+            &mut self.pop_lens,
+            &mut self.pop_scroll,
+        ])
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Spring> {
+        self.controls.iter().chain([
+            &self.overlay,
+            &self.bar,
+            &self.popup,
+            &self.pop_lens,
+            &self.pop_scroll,
+        ])
+    }
+
+    fn sync(&mut self, home: &Home, now: Duration) {
+        let Some(p) = &home.playing else {
+            // Home is back: nothing of the player fades over it
+            for s in self.all_mut() {
+                s.snap(0.0);
+            }
+            self.popup_kind = None;
+            return;
+        };
+        let overlay = p.overlay_visible(now);
+        target(&mut self.overlay, overlay);
+        target(&mut self.bar, p.bar_visible(now) && !overlay);
+        for c in Control::ALL {
+            target(&mut self.controls[c.index()], overlay && p.control == c);
+        }
+        let kind = p.popup.map(|q| q.kind);
+        target(&mut self.popup, kind.is_some());
+        if let Some(q) = p.popup {
+            let n = p.items(q.kind, now).len();
+            let scroll = layout::popup_scroll(n, q.focus, self.pop_scroll.target);
+            if kind != self.popup_kind {
+                self.pop_lens.snap(q.focus as f32);
+                self.pop_scroll.snap(scroll);
+            }
+            self.pop_lens.to(q.focus as f32);
+            self.pop_scroll.to(scroll);
+        }
+        self.popup_kind = kind;
+    }
+}
 
 /// Settings' springs: the lenses (the focus's glass) gliding in the column, the rows and a
 /// list; the rows', the column's and a list's scroll; which side has the focus; a list
@@ -128,10 +210,16 @@ pub struct View {
     pub toast: Spring,
     /// The last message, kept while it fades out.
     pub toast_text: String,
-    pub pill: Spring,
+    /// The player's motion.
+    pub play: PlaySprings,
+    /// The folder browser coming in (0 to 1), and again at each folder; its grid's scroll.
+    pub browser: Spring,
+    pub grid: Spring,
     /// Settings' motion.
     pub set: SetSprings,
     shown_tab: Tab,
+    /// The browser's depth the springs last followed (0: closed).
+    shown_depth: usize,
     last: Option<Duration>,
 }
 
@@ -158,9 +246,12 @@ impl View {
             settings: Spring::new(0.0, speed::FADE),
             toast: Spring::new(0.0, speed::FADE),
             toast_text: String::new(),
-            pill: Spring::new(0.0, speed::FADE),
+            play: PlaySprings::new(),
+            browser: Spring::new(0.0, speed::FADE),
+            grid: Spring::new(0.0, speed::MOVE),
             set: SetSprings::new(),
             shown_tab: home.tab,
+            shown_depth: 0,
             last: None,
         };
         v.sync(home, Duration::ZERO);
@@ -185,8 +276,10 @@ impl View {
                 &mut self.menu,
                 &mut self.settings,
                 &mut self.toast,
-                &mut self.pill,
+                &mut self.browser,
+                &mut self.grid,
             ])
+            .chain(self.play.all_mut())
             .chain(self.set.all_mut());
         for s in all {
             s.snap(s.target);
@@ -197,7 +290,7 @@ impl View {
     pub fn sync(&mut self, home: &Home, now: Duration) {
         let in_bar = match home.focus {
             Focus::Bar(i) => Some(i),
-            Focus::Hero(_) | Focus::Row { .. } => None,
+            Focus::Hero(_) | Focus::Row { .. } | Focus::Place(_) => None,
         };
         let menu_open = matches!(home.overlay, Some(Overlay::Power(_)));
         for item in Item::ALL {
@@ -224,10 +317,15 @@ impl View {
                 self.rows[k][r].to(row.first as f32 * layout::PITCH);
             }
         }
-        let focused = match (home.focus, home.tab.shelf()) {
+        let browsing = home.browser.as_ref().and_then(|b| {
+            let depth = b.levels.len();
+            b.level().map(|l| (BROWSER, depth, l.focus))
+        });
+        let focused = browsing.or(match (home.focus, home.tab.shelf()) {
             (Focus::Row { row, col }, Some(k)) if home.overlay.is_none() => Some((k, row, col)),
-            (Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_), _) => None,
-        };
+            (Focus::Place(i), _) if home.overlay.is_none() => Some((PLACES, 0, i)),
+            (Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Place(_), _) => None,
+        });
         for (id, s) in self.tiles.iter_mut() {
             target(s, Some(*id) == focused);
         }
@@ -263,11 +361,18 @@ impl View {
             }
             None => self.toast.to(0.0),
         }
-        if home.playing.is_some() {
-            target(&mut self.pill, home.pill_visible(now));
-        } else {
-            self.pill.snap(0.0);
+        self.play.sync(home, now);
+        let depth = home.browser.as_ref().map_or(0, |b| b.levels.len());
+        if depth != self.shown_depth {
+            // a folder opened or left: it comes in where it is, its grid at its place
+            self.shown_depth = depth;
+            if depth > 0 {
+                self.browser.snap(0.0);
+                self.grid.snap(layout::grid_scroll(home));
+            }
         }
+        target(&mut self.browser, depth > 0);
+        self.grid.to(layout::grid_scroll(home));
     }
 
     /// The clock the springs last moved at, set: the next step moves them from `at`.
@@ -295,8 +400,10 @@ impl View {
                 &mut self.menu,
                 &mut self.settings,
                 &mut self.toast,
-                &mut self.pill,
+                &mut self.browser,
+                &mut self.grid,
             ])
+            .chain(self.play.all_mut())
             .chain(self.set.all_mut());
         for s in all {
             s.step(dt);
@@ -319,8 +426,10 @@ impl View {
                 &self.menu,
                 &self.settings,
                 &self.toast,
-                &self.pill,
+                &self.browser,
+                &self.grid,
             ])
+            .chain(self.play.all())
             .chain(self.set.all());
         all.into_iter().any(|s| !s.settled())
     }

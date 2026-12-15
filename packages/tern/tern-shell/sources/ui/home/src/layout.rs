@@ -5,8 +5,10 @@
 //! (docs/ui/design.md; the look in docs/logs/2026-12-15-home-v1.md until docs/ui/design.md
 //! takes it). Top to bottom: the bar (Search, Movies, TV, Explore at the left; Settings and
 //! Power at the right), then the tab: on Movies and TV the hero (a title, its details, Play
-//! and Details) and three rows of tiles; on Search and Explore a pane. Over them the Power
-//! menu, Settings, a message. While a file plays only the playback pill, over the video.
+//! and Details) and three rows of tiles; on Search a pane, on Explore the places. The folder
+//! browser in place of the tab when it is open (`browser`). Over them the Power menu,
+//! Settings, a message. While a file plays only the player (`player`: its overlay, a list,
+//! the thin bar) and messages, over the video.
 //!
 //! The content scrolls under the bar's band, fading out before it reaches the bar, so the
 //! glass of the bar only ever has the background beneath it (the background is blurred once,
@@ -15,7 +17,6 @@
 use std::time::Duration;
 
 use tern_api::plane::Transfer;
-use tern_api::playback::status::PlayState;
 
 use crate::home::{
     Content, Focus, Home, Item, Overlay, PowerItem, ROWS, Tab, list_error_text, title_of,
@@ -214,8 +215,18 @@ pub fn page_scroll(home: &Home) -> f32 {
                 ROW_TOP + row as f32 * ROW_STEP + TILE_TOP + TILE_H * (1.0 + TILE_GROW * 0.5);
             (bottom - (VIEW_H - BOTTOM_ROOM)).max(0.0)
         }
-        Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) => 0.0,
+        Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Place(_) => 0.0,
     }
+}
+
+/// Where a player's list starts, in items (`crate::view`).
+pub fn popup_scroll(n: usize, focus: usize, current: f32) -> f32 {
+    player::popup_scroll(n, focus, current)
+}
+
+/// The browser grid's scroll for its focus (`crate::view`).
+pub fn grid_scroll(home: &Home) -> f32 {
+    browser::grid_scroll(home)
 }
 
 /// An item's width now: the icon's, and its word's as it opens.
@@ -519,7 +530,7 @@ fn shelf(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, k: usize, c
     );
     let focused = match home.focus {
         Focus::Row { row, col } if home.overlay.is_none() => Some((row, col)),
-        Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) => None,
+        Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Place(_) => None,
     };
     for (r, row) in c.rows.iter().enumerate().take(ROWS) {
         let ry = ROW_TOP + r as f32 * ROW_STEP;
@@ -655,76 +666,6 @@ fn power_menu(fonts: &Fonts, home: &Home, view: &View) -> Option<Layer> {
     Some(menu)
 }
 
-/// The pill over the video: what plays, its state, its position.
-fn pill(fonts: &Fonts, home: &Home, view: &View, now: Duration) -> Option<Layer> {
-    let p = home.playing.as_ref()?;
-    let t = view.pill.value;
-    if t <= 0.01 {
-        return None;
-    }
-    let (w, h) = (1120.0, 100.0);
-    let x = (VIEW_W - w) * 0.5;
-    let y = VIEW_H - 64.0 - h + 16.0 * (1.0 - t);
-    let mut l = Layer {
-        alpha: t,
-        ..Layer::new()
-    };
-    // over video: the still fallback (no tap sampled yet, docs/logs: where it plugs in)
-    l.shapes.push(
-        Shape::new(Kind::Glass, x, y, w, h, h * 0.5)
-            .params(0.0, 1.0)
-            .color([0.06, 0.07, 0.09, 0.55]),
-    );
-    let state = match p.state {
-        PlayState::Paused => Icon::Play,
-        PlayState::Playing | PlayState::Opening => Icon::Pause,
-    };
-    icon(
-        &mut l,
-        fonts,
-        state,
-        true,
-        IconSize::Pill,
-        x + 56.0,
-        y + h * 0.5,
-        WHITE,
-    );
-    let tx = x + 100.0;
-    let time = match (p.state, home.position(now), p.duration) {
-        (PlayState::Opening, _, _) => "Opening\u{2026}".to_string(),
-        (_, Some(at), Some(d)) => format!("{} / {}", clock(at.min(d)), clock(d)),
-        (_, Some(at), None) => clock(at),
-        (_, None, _) => String::new(),
-    };
-    let time_w = fonts.measure(Face::Body, &time);
-    let right = x + w - 44.0;
-    let title = fonts.fit(Face::Label, &p.title, right - time_w - 32.0 - tx);
-    text(&mut l, fonts, Face::Label, &title, tx, y + 44.0, WHITE);
-    text(
-        &mut l,
-        fonts,
-        Face::Body,
-        &time,
-        right - time_w,
-        y + 44.0,
-        grey(1.0, 0.8),
-    );
-    if let (Some(at), Some(d)) = (home.position(now), p.duration)
-        && !d.is_zero()
-        && p.state != PlayState::Opening
-    {
-        {
-            let done = (at.as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0);
-            l.shapes.push(
-                Shape::new(Kind::Progress, tx, y + 64.0, right - tx, 8.0, 4.0)
-                    .params(done, 0.0)
-                    .color(WHITE),
-            );
-        }
-    }
-    Some(l)
-}
-
 /// A position as h:mm:ss or m:ss.
 pub fn clock(d: Duration) -> String {
     let s = d.as_secs();
@@ -793,11 +734,8 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
         };
     }
     if home.playing.is_some() {
-        let lift = if view.pill.value > 0.01 { 130.0 } else { 0.0 };
-        let layers = [pill(fonts, home, view, now), toast(fonts, view, true, lift)]
-            .into_iter()
-            .flatten()
-            .collect();
+        let mut layers = player::layers(fonts, home, view, now);
+        layers.extend(toast(fonts, view, true, player::TOAST_LIFT));
         return Scene {
             backdrop: Backdrop::Clear,
             layers,
@@ -805,8 +743,14 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
             frost: home.frost(),
         };
     }
+    // the browser comes in over the tab, which fades out under it
+    let b = if home.browser.is_some() {
+        view.browser.value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let mut content = Layer {
-        alpha: view.content.value,
+        alpha: view.content.value * (1.0 - b),
         fade: Some(FADE),
         ..Layer::new()
     };
@@ -817,6 +761,9 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
             if let Some(c) = home.content.get(k) {
                 shelf(&mut content, fonts, home, view, k, c);
             }
+        }
+        None if home.tab == Tab::Explore && !home.places.is_empty() => {
+            browser::places(&mut content, fonts, home, view);
         }
         None => {
             let (title, body) = match home.tab {
@@ -836,8 +783,18 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
     }
     let mut top = Layer::new();
     bar(&mut top, fonts, view);
-    let mut layers = vec![content, top];
+    // Settings is a view of its own: Home's page fades out beneath it, so nothing of the
+    // page shows through the pane's glass (at a low frost its words would)
     let s = view.settings.value;
+    let mut layers = vec![content];
+    if b > 0.0 {
+        layers.extend(browser::layers(fonts, home, view, b));
+    }
+    for l in &mut layers {
+        l.alpha *= 1.0 - s;
+    }
+    layers.retain(|l| l.alpha > 0.01);
+    layers.push(top);
     if s > 0.01 {
         let mut scrim = Layer::new();
         scrim
@@ -862,6 +819,8 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
     }
 }
 
+mod browser;
+mod player;
 mod settings_pane;
 #[cfg(test)]
 mod tests;

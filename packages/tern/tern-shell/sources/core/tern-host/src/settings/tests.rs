@@ -307,7 +307,7 @@ fn each_connection_detects_again() {
 /// differently (as before step 6): with no TV there is none to set.
 #[test]
 fn the_tv_going_gives_the_display_no_mode() {
-    // Auto off with no size of the user's: the mode is the TV's preferred while it is there
+    // Auto off with no size of the user's: the mode is Auto's (up to 1080p60) while it is there
     let (prefs, _) = Prefs::new(
         Settings::default(),
         &|_: &str| None,
@@ -320,14 +320,14 @@ fn the_tv_going_gives_the_display_no_mode() {
     tv.sink = "Test\u{7}TV".into();
     let out = k.sink_detected(tv);
     assert_eq!(out.save, None, "no cache");
-    assert_eq!(out.ui_mode, Some(Some(mode("3840x2160@60.000"))));
+    assert_eq!(out.ui_mode, Some(Some(mode("1920x1080@60.000"))));
     let out = k.sink_lost();
     assert_eq!(k.prefs().ui_mode(), None, "it reads differently now");
     assert_eq!(out.ui_mode, None, "but the display isn't told");
     assert!(out.event.is_some(), "the UI is");
-    assert_eq!(k.ui_mode(), Some(mode("3840x2160@60.000")));
+    assert_eq!(k.ui_mode(), Some(mode("1920x1080@60.000")));
     // the display's answer gives no mode either
-    let out = k.ui_mode_applied(UiModeOutcome::Applied(mode("3840x2160@60.000")));
+    let out = k.ui_mode_applied(UiModeOutcome::Applied(mode("1920x1080@60.000")));
     assert_eq!(out.ui_mode, None);
     // the next detection gives it again only if it differs from the one given
     assert_eq!(k.sink_detected(detected()).ui_mode, None);
@@ -339,22 +339,23 @@ fn the_ui_mode_is_given_when_the_choice_changes() {
     let mut k = keeper();
     assert_eq!(k.ui_mode(), None);
     assert_eq!(k.sink_detected(detected()).ui_mode, None, "Auto: no wish");
-    let uhd = mode("3840x2160@60");
+    // Auto off: its mode, up to 1080p60 (the TV prefers 2160p60), copied
+    let hd = mode("1920x1080@60");
     let out = k.request(&auto(1, AutoGroup::Video, false));
     assert!(out.save.is_some());
-    assert_eq!(out.ui_mode, Some(Some(uhd)));
-    let hd = mode("1920x1080@60");
+    assert_eq!(out.ui_mode, Some(Some(hd)));
+    let uhd = mode("3840x2160@60");
     let out = k.request(&set(
         2,
         "video.resolution",
-        Value::Choice("1920x1080".into()),
+        Value::Choice("3840x2160".into()),
     ));
     assert!(out.save.is_some());
-    assert_eq!(out.ui_mode, Some(Some(hd)));
+    assert_eq!(out.ui_mode, Some(Some(uhd)));
     // the display's refusal changes nothing to give; a UI is told of it
     let out = k.ui_mode_applied(UiModeOutcome::Refused {
-        wanted: hd,
-        kept: Some(uhd),
+        wanted: uhd,
+        kept: Some(hd),
     });
     assert_eq!(out.ui_mode, None);
     let Some(SettingsEvent::Changed {
@@ -370,8 +371,8 @@ fn the_ui_mode_is_given_when_the_choice_changes() {
     ));
     // the same TV again: nothing new
     assert_eq!(k.sink_detected(detected()).ui_mode, None);
-    assert_eq!(k.ui_mode(), Some(hd));
-    // Auto on: the TV's preferred
+    assert_eq!(k.ui_mode(), Some(uhd));
+    // Auto on: Auto's mode, the display's
     let out = k.request(&auto(3, AutoGroup::Video, true));
     assert_eq!(out.ui_mode, Some(None));
 }

@@ -7,7 +7,8 @@
 //! and the period, so motion follows the display's own clock), submitted with its fence, and
 //! the next drawn once the core says it is on screen (`Shown`) or gone (`Released`). Frames
 //! are drawn only while something changed or moves; at rest nothing is drawn. While a file
-//! plays the plane shows only the pill and messages, and is taken off when they are gone.
+//! plays the plane shows only the player's overlay, its thin bar and messages, and is taken
+//! off when they are gone.
 //!
 //! Every ten seconds in which frames were drawn, a `gpu-home:` line says how smooth they were:
 //! frames drawn and shown, GPU time (average and 99th percentile), frames the core showed
@@ -107,6 +108,7 @@ fn line(body: &str) -> String {
 impl Front {
     pub fn new(start: &Start, painter: Box<dyn Painter>, fonts: Fonts) -> Front {
         let mut home = Home::with_settings(start.settings.clone());
+        home.set_places(&start.roots);
         // the frost the core keeps (a core without the setting: Home's default, in memory)
         let core_frost = frost::frost(&start.settings);
         if let Some(f) = core_frost {
@@ -215,6 +217,7 @@ impl Front {
                 Action::Retry(k) => {
                     self.library.retry_now(k, now);
                 }
+                Action::Browse(dir) => self.library.browse(dir),
                 Action::Frost(p) => {
                     // a core without the setting: kept in memory only
                     if self.core_frost.is_some() {
@@ -265,6 +268,10 @@ impl Front {
                     Listed::Nothing => {}
                     Listed::Shelves => {
                         self.home.set_shelves(&self.library.shelves);
+                        self.dirty = true;
+                    }
+                    Listed::Folder { dir, listing } => {
+                        self.home.browser_listed(&dir, listing);
                         self.dirty = true;
                     }
                     Listed::Play { title, video } => {
@@ -541,7 +548,7 @@ impl Front {
         self.window.gpu.extend(times);
         // a file plays with nothing over it: the plane off
         let nothing_over = self.home.playing.is_some()
-            && !self.home.pill_visible(now)
+            && !self.home.player_shows(now)
             && self.home.toast.is_none()
             && !self.view.animating();
         if nothing_over {

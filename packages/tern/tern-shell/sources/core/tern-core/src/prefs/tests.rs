@@ -163,8 +163,20 @@ fn a_tv_without_pq_gets_hdr_off() {
 fn the_ui_mode_goes_to_the_display_and_its_outcome_to_the_page() {
     let mut p = prefs();
     p.sink_detected(hdr_dolby());
-    assert_eq!(p.settings().ui_mode, None, "Auto: the TV's preferred mode");
+    assert_eq!(
+        p.settings().ui_mode,
+        None,
+        "Auto: the display's, up to 1080p60"
+    );
     assert!(p.set_auto(Group::Video, false));
+    let hd = key("1920x1080@60.000");
+    assert_eq!(
+        p.ui_mode(),
+        Some(hd),
+        "Auto's mode copied, not the preferred 2160p60"
+    );
+    // with Auto off, anything the TV offers: its 2160p60
+    assert_eq!(p.set(VIDEO_RESOLUTION, &choice("3840x2160")), Ok(true));
     let uhd = key("3840x2160@60.000");
     assert_eq!(p.ui_mode(), Some(uhd));
     assert_eq!(p.settings().ui_mode, Some(uhd));
@@ -173,7 +185,6 @@ fn the_ui_mode_goes_to_the_display_and_its_outcome_to_the_page() {
     p.ui_mode_applied(UiModeOutcome::Applied(uhd));
     assert_eq!(p.ui_mode_outcome(), Some(UiModeOutcome::Applied(uhd)));
     // a TV without it: the stored choice stays
-    let hd = key("1920x1080@60.000");
     let not_offered = UiModeOutcome::NotOffered {
         wanted: uhd,
         used: Some(hd),
@@ -253,18 +264,25 @@ fn video_auto_off_copies_the_mode_and_the_switches() {
     let mut p = prefs();
     p.sink_detected(hdr_dolby());
     assert!(p.set_auto(Group::Video, false));
-    assert_eq!(p.store().get(VIDEO_RESOLUTION), Some("3840x2160"));
+    // Auto's mode, capped at 1080p60 (the TV prefers 2160p60)
+    assert_eq!(p.store().get(VIDEO_RESOLUTION), Some("1920x1080"));
     assert_eq!(p.store().get(VIDEO_REFRESH), Some("60.000"));
     assert_eq!(p.store().get(VIDEO_HDR10), Some("on"));
     assert_eq!(p.store().get(VIDEO_MODES_OFF), Some(""));
     assert_eq!(
         p.ui_mode().map(|k| k.to_string()).as_deref(),
-        Some("3840x2160@60.000")
+        Some("1920x1080@60.000")
     );
     let Kind::Choice { options } = setting(&p, VIDEO_RESOLUTION).kind else {
         panic!("a choice")
     };
     assert_eq!(options, ["3840x2160", "1920x1080"]);
+    // by hand, above the cap: 2160p, at its preferred 60
+    assert_eq!(p.set(VIDEO_RESOLUTION, &choice("3840x2160")), Ok(true));
+    assert_eq!(
+        p.ui_mode().map(|k| k.to_string()).as_deref(),
+        Some("3840x2160@60.000")
+    );
     // the resolution goes to 1080p, whose rates are offered; 60 stays
     assert_eq!(p.set(VIDEO_RESOLUTION, &choice("1920x1080")), Ok(true));
     assert_eq!(
@@ -374,7 +392,7 @@ fn an_environment_variable_wins_and_shows_as_fixed() {
     assert_eq!(p.describe(), ENV_LINE);
     let (base, _) = Settings::from_lookup(lookup(&env));
     let expected = Settings {
-        ui_mode: Some(key("3840x2160@60.000")),
+        ui_mode: Some(key("1920x1080@60.000")),
         mode_switch: false,
         ..base
     };
@@ -743,8 +761,8 @@ fn the_schema_names_every_setting_with_its_kind_and_group() {
     assert_eq!(items[0], "3840x2160@60.000");
     // while Auto is on a member shows Auto's value; off, the same value is the user's
     let before = setting(&p, VIDEO_RESOLUTION);
-    assert_eq!(before.value, choice("3840x2160"));
-    assert_eq!(before.auto, Some(choice("3840x2160")));
+    assert_eq!(before.value, choice("1920x1080"), "Auto: up to 1080p60");
+    assert_eq!(before.auto, Some(choice("1920x1080")));
     p.set_auto(Group::Video, false);
     let after = setting(&p, VIDEO_RESOLUTION);
     assert_eq!((after.value, after.lock), (before.value, Lock::Open));
@@ -1186,7 +1204,9 @@ fn a_store_written_by_today_s_code_keeps_every_value() {
         if i == 2 {
             assert!(p.set_auto(Group::Video, false));
         }
-        assert_eq!(p.set(key, value), Ok(true), "{key}");
+        // Auto off copied its 1920x1080 already
+        let stored = *key != VIDEO_RESOLUTION;
+        assert_eq!(p.set(key, value), Ok(stored), "{key}");
     }
     let mode_off = Value::List(vec![("1920x1080@23.976".into(), false)]);
     let more: [(&str, Value); 9] = [
@@ -1210,11 +1230,11 @@ fn a_store_written_by_today_s_code_keeps_every_value() {
 
 // --- what today's code (before ADR-0011's step 6) wrote and logged ---
 
-const DEFAULTS_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=The TV's preferred (auto), video.refresh_rate=The TV's preferred (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=50 % (default)"#;
-const TV_LINE: &str = r#"detected from Test TV; video.auto=On (default), video.resolution=3840×2160 (auto), video.refresh_rate=60 Hz (auto), video.modes=All 5 (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=50 % (default)"#;
-const ENV_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=3840×2160 (default), video.refresh_rate=60 Hz (default), video.modes=All 5 (default), video.hdr10=Off (TERN_HDR), video.hlg=Off (TERN_HDR), video.adjust_refresh_rate=Off (store), video.match_resolution=On (default), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (TERN_PASSTHROUGH), audio.ac3=On (TERN_PASSTHROUGH), audio.eac3=Off (TERN_PASSTHROUGH), audio.truehd=Off (TERN_PASSTHROUGH), audio.dts=On (TERN_PASSTHROUGH), audio.dtshd=Off (TERN_PASSTHROUGH), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (TERN_CEC_DEVICE_TYPE), player.audio_language=Spanish, English (TERN_AUDIO_LANG), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=50 % (default)"#;
-const FORCE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=The TV's preferred (auto), video.refresh_rate=The TV's preferred (auto), video.modes=Not detected yet (auto), video.hdr10=On (forced) (TERN_HDR), video.hlg=On (forced) (TERN_HDR), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=50 % (default)"#;
-const IMAGE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=The TV's preferred (auto), video.refresh_rate=The TV's preferred (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=French, German (image), player.subtitles=Forced only (default), player.subtitle_language=French, German (image), ui.glass_frost=50 % (default)"#;
+const DEFAULTS_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=50 % (default)"#;
+const TV_LINE: &str = r#"detected from Test TV; video.auto=On (default), video.resolution=1920×1080 (auto), video.refresh_rate=60 Hz (auto), video.modes=All 5 (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=50 % (default)"#;
+const ENV_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (default), video.refresh_rate=60 Hz (default), video.modes=All 5 (default), video.hdr10=Off (TERN_HDR), video.hlg=Off (TERN_HDR), video.adjust_refresh_rate=Off (store), video.match_resolution=On (default), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (TERN_PASSTHROUGH), audio.ac3=On (TERN_PASSTHROUGH), audio.eac3=Off (TERN_PASSTHROUGH), audio.truehd=Off (TERN_PASSTHROUGH), audio.dts=On (TERN_PASSTHROUGH), audio.dtshd=Off (TERN_PASSTHROUGH), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (TERN_CEC_DEVICE_TYPE), player.audio_language=Spanish, English (TERN_AUDIO_LANG), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=50 % (default)"#;
+const FORCE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (forced) (TERN_HDR), video.hlg=On (forced) (TERN_HDR), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=50 % (default)"#;
+const IMAGE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=French, German (image), player.subtitles=Forced only (default), player.subtitle_language=French, German (image), ui.glass_frost=50 % (default)"#;
 const EDITED_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=50 % (default)"#;
 const RELOADED_LINE: &str = r#"last detected from Test TV (cached); video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=50 % (default)"#;
 /// The store as today's code (before ADR-0011's step 6) wrote it after the edits in
@@ -1339,4 +1359,63 @@ fn glass_frost_is_a_percentage_of_its_own_kept_in_the_store() {
     let (p, _) = prefs_with(&[("TERN_UI_GLASS_FROST", "200")], "", "");
     assert_eq!(lock(&p, UI_GLASS_FROST), Lock::Open);
     assert_eq!(p.settings().ui_glass_frost, 50);
+}
+
+/// Auto is on in both groups for a fresh store (the built-in default, no image default
+/// needed); a stored Off stays Off, whatever the image's defaults say.
+#[test]
+fn auto_is_on_by_default_and_a_stored_off_stays_off() {
+    let p = prefs();
+    assert!(p.auto(Group::Video) && p.auto(Group::Audio));
+    assert_eq!(value(&p, VIDEO_RESOLUTION), choice(""), "nothing detected");
+    assert_eq!(p.ui_mode(), None);
+    let off = "video.auto=off\naudio.auto=off\n";
+    let (p, w) = prefs_with(&[], "video.auto=on\naudio.auto=on\n", off);
+    assert!(w.is_empty(), "{w:?}");
+    assert!(!p.auto(Group::Video) && !p.auto(Group::Audio));
+    assert!(p.store_text().ends_with(off), "kept as stored");
+    // an image saying off is a default too: a fresh store takes it, a stored on wins
+    let (p, _) = prefs_with(&[], "video.auto=off\n", "");
+    assert!(!p.auto(Group::Video) && p.auto(Group::Audio));
+    let (p, _) = prefs_with(&[], "video.auto=off\n", "video.auto=on\n");
+    assert!(p.auto(Group::Video));
+}
+
+/// The greyed Auto rows show the mode the display takes with Auto on: the TV's best up to
+/// 1920x1080 at 60 Hz, never its larger or faster preferred mode.
+#[test]
+fn auto_s_resolution_and_rate_are_the_best_up_to_1080p60() {
+    let shown = |modes: Vec<ModeTiming>| {
+        let mut p = prefs();
+        p.sink_detected(detect(&modes, &edid(true, sads_dolby())));
+        assert_eq!(p.ui_mode(), None, "the display's own choice");
+        let s = setting(&p, VIDEO_RESOLUTION);
+        assert_eq!(
+            (s.lock, s.value.clone()),
+            (Lock::Auto, s.auto.clone().expect("auto"))
+        );
+        (value(&p, VIDEO_RESOLUTION), value(&p, VIDEO_REFRESH))
+    };
+    // a TV preferring 2160p120, with 1080p120 and 1080p60
+    let fast = vec![
+        mode(3840, 2160, 1188000, 4400, 2250, true),
+        mode(3840, 2160, 594000, 4400, 2250, false),
+        mode(1920, 1080, 297000, 2200, 1125, false),
+        mode(1920, 1080, 148500, 2200, 1125, false),
+    ];
+    assert_eq!(shown(fast), (choice("1920x1080"), choice("60.000")));
+    // the 4K TV preferring 2160p60
+    assert_eq!(shown(tv_modes()), (choice("1920x1080"), choice("60.000")));
+    // a TV with only 720p
+    let hd_ready = vec![
+        mode(1280, 720, 74250, 1980, 750, false),
+        mode(1280, 720, 74250, 1650, 750, true),
+    ];
+    assert_eq!(shown(hd_ready), (choice("1280x720"), choice("60.000")));
+    // a TV whose 1080p goes to 50 Hz only: 1080p50, not 720p60
+    let fifty = vec![
+        mode(1280, 720, 74250, 1650, 750, true),
+        mode(1920, 1080, 148500, 2640, 1125, false),
+    ];
+    assert_eq!(shown(fifty), (choice("1920x1080"), choice("50.000")));
 }

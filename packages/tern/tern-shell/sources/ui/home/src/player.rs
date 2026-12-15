@@ -1,0 +1,998 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! Playback as decisions, no drawing: a file's session (opened under an id of Home's), what
+//! its events said of the file, where it stands, and what each key means over the video. The
+//! behaviour is the text UI's (`core/tern-text-ui`, the keys the user arranged on
+//! 2026-12-13), in glass, with the overlay's controls Home adds:
+//!
+//! - **Skips**, whatever shows but a list: Left and Right 10 s back and on while nothing or
+//!   only the thin bar shows, Up the next chapter and Down this one's start (or the one
+//!   before, in its first 5 s), 60 s each way in a file without chapters (the core's rule);
+//!   fast forward and rewind 10 s, skip forward and back 60 s, at every press and held (a held
+//!   key at most every [`SEEK_REPEAT`]). A skip brings up only the thin bar, never the
+//!   overlay, for [`BAR_FOR`] after the last; the position it shows is where the skips go, at
+//!   once, until the core's progress shows them landed.
+//! - **The overlay** (the title, the state, the chapter, the file's facts, the progress, the
+//!   controls): OK or Play/Pause while playing pauses and brings it up; it stays while paused
+//!   or while a list is open, and goes [`OVERLAY_FOR`] after the last key while playing. Its
+//!   controls are Play/Pause, Audio, Subtitles, Chapters and Stop (those the file has),
+//!   reached with Left and Right; OK acts: Play/Pause toggles, Stop stops, the others open a
+//!   list above the button (Up and Down move, OK chooses, Back closes it). Info or Menu shows
+//!   or hides it without pausing; the subtitle and audio keys (or yellow and green) step the
+//!   tracks and show it on the button they changed. Opening a file shows it ("Opening…").
+//! - **Back** closes a list, then the overlay; with nothing up (the bar or not) it stops the
+//!   file and Home is back where it was. Stop stops at once.
+//!
+//! Choosing applies through the core (`tern_api::playback`), and what shows follows its
+//! events: a track's state, the chapter, the position. The core's own stops (the TV's
+//! standby, another input, a mode the TV no longer takes) and failures end the session with
+//! a message ([`words::end_message`]); Home goes back to where it was.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use tern_api::input::Key;
+use tern_api::playback::status::{
+    Chapter, Decoding, Media, Monotonic, Output, POSITION_GRAIN, PlayState, Progress,
+};
+use tern_api::playback::tracks::{
+    AudioState, Playable, SubtitleMode, SubtitleSelection, SubtitleState, TrackId,
+};
+use tern_api::playback::{ChapterStep, PlaybackEvent, PlaybackRequest, SessionId};
+
+pub mod words;
+
+/// The overlay stays this long after the last key while the file plays.
+pub const OVERLAY_FOR: Duration = Duration::from_secs(5);
+/// The thin bar stays this long after the last skip, or after its seek landed.
+pub const BAR_FOR: Duration = Duration::from_secs(3);
+/// A skip's steps: Left and Right, fast forward and rewind; skip forward and back.
+pub const SEEK_SMALL_MS: i64 = 10_000;
+pub const SEEK_BIG_MS: i64 = 60_000;
+/// A held skip key seeks at most this often, so the player isn't flooded.
+pub const SEEK_REPEAT: Duration = Duration::from_millis(300);
+/// The progress is asked for this often while the overlay or the bar shows the file playing.
+pub const SAMPLE_EVERY: Duration = Duration::from_secs(1);
+/// After an event that moved the clock, the progress is asked once more this much later: the
+/// answer right after may predate it by up to the player's grain.
+pub const SETTLE: Duration = POSITION_GRAIN.saturating_add(Duration::from_millis(50));
+/// Skips whose seeks haven't all been answered this long after the last are given up on.
+pub const SKIP_TRUST: Duration = Duration::from_secs(12);
+/// The core's chapter rule (shown only; the core carries it out): a step back within this
+/// much of a chapter's start goes to the one before; a position this much short of a
+/// chapter's start counts as in it; a step in a file with fewer than two chapters.
+const CHAPTER_RESTART: Duration = Duration::from_secs(5);
+const CHAPTER_SLACK: Duration = Duration::from_millis(500);
+const NO_CHAPTERS_STEP_MS: i64 = 60_000;
+
+/// What the session's events said of the file, each the last told.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    pub media: Option<Box<Media>>,
+    pub decoding: Option<Decoding>,
+    pub output: Option<Box<Output>>,
+    pub audio: Option<AudioState>,
+    pub subtitles: Option<SubtitleState>,
+}
+
+/// The overlay's controls, left to right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Control {
+    PlayPause,
+    Audio,
+    Subtitles,
+    Chapters,
+    Stop,
+}
+
+impl Control {
+    pub const ALL: [Control; 5] = [
+        Control::PlayPause,
+        Control::Audio,
+        Control::Subtitles,
+        Control::Chapters,
+        Control::Stop,
+    ];
+
+    pub fn index(self) -> usize {
+        match self {
+            Control::PlayPause => 0,
+            Control::Audio => 1,
+            Control::Subtitles => 2,
+            Control::Chapters => 3,
+            Control::Stop => 4,
+        }
+    }
+
+    /// The list it opens.
+    fn list(self) -> Option<ListKind> {
+        match self {
+            Control::Audio => Some(ListKind::Audio),
+            Control::Subtitles => Some(ListKind::Subtitles),
+            Control::Chapters => Some(ListKind::Chapters),
+            Control::PlayPause | Control::Stop => None,
+        }
+    }
+}
+
+/// A list over the overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ListKind {
+    Audio,
+    Subtitles,
+    Chapters,
+}
+
+impl ListKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            ListKind::Audio => "Audio",
+            ListKind::Subtitles => "Subtitles",
+            ListKind::Chapters => "Chapters",
+        }
+    }
+
+    pub fn control(self) -> Control {
+        match self {
+            ListKind::Audio => Control::Audio,
+            ListKind::Subtitles => Control::Subtitles,
+            ListKind::Chapters => Control::Chapters,
+        }
+    }
+}
+
+/// An open list and its focused item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Popup {
+    pub kind: ListKind,
+    pub focus: usize,
+}
+
+/// What an item of a list does when chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Audio(TrackId),
+    SubtitlesOff,
+    SubtitlesForced,
+    Subtitles(TrackId),
+    Chapter(usize),
+}
+
+/// An item of a list, as shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub label: String,
+    pub detail: String,
+    /// What plays (or the chapter the position is in).
+    pub current: bool,
+    /// It can be chosen.
+    pub enabled: bool,
+    /// Why not, when it can't.
+    pub why_not: Option<String>,
+    pub pick: Pick,
+}
+
+/// A skip: a seek's distance, a chapter step, or a chapter's start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Skip {
+    By(i64),
+    Chapter(ChapterStep),
+    To(Duration),
+}
+
+/// Skips asked whose seeks the core hasn't shown landed yet: where they go, so the bar and
+/// the overlay show it at once, and the next skip goes on from there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Skips {
+    target: Duration,
+    in_flight: u32,
+    asked: Duration,
+    /// Once all have landed: a progress from this time on shows where they went.
+    trusted_from: Option<Duration>,
+}
+
+/// What a key or an event asks of Home: requests for the core, a message, the end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Out {
+    pub requests: Vec<PlaybackRequest>,
+    pub toast: Option<String>,
+    /// The session is over (Home shows again).
+    pub ended: bool,
+}
+
+impl Out {
+    fn ask(r: PlaybackRequest) -> Out {
+        Out {
+            requests: vec![r],
+            ..Out::default()
+        }
+    }
+
+    fn say(text: impl Into<String>) -> Out {
+        Out {
+            toast: Some(text.into()),
+            ..Out::default()
+        }
+    }
+}
+
+/// A file playing (or opening), and the overlay over it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Player {
+    pub session: SessionId,
+    pub title: String,
+    pub path: PathBuf,
+    /// Where it stands, as its events said (opening until `Started`).
+    pub phase: PlayState,
+    pub facts: Facts,
+    /// The last progress and when it came.
+    sampled: Option<(Progress, Duration)>,
+    /// The overlay is up (it shows while [`Player::overlay_visible`]).
+    overlay_open: bool,
+    overlay_from: Duration,
+    /// The overlay's focused control.
+    pub control: Control,
+    pub popup: Option<Popup>,
+    bar_from: Option<Duration>,
+    /// The last skip was a chapter step: the bar says the chapter.
+    pub bar_chapter: bool,
+    skips: Option<Skips>,
+    last_seek: Option<Duration>,
+    resample: bool,
+    settle: Option<Duration>,
+}
+
+impl Player {
+    /// A file asked to open at `now`: the overlay shows it opening.
+    pub fn open(session: SessionId, path: PathBuf, title: String, now: Duration) -> Player {
+        Player {
+            session,
+            title,
+            path,
+            phase: PlayState::Opening,
+            facts: Facts::default(),
+            sampled: None,
+            overlay_open: true,
+            overlay_from: now,
+            control: Control::PlayPause,
+            popup: None,
+            bar_from: None,
+            bar_chapter: false,
+            skips: None,
+            last_seek: None,
+            resample: false,
+            settle: None,
+        }
+    }
+
+    // --- what shows ---
+
+    /// Whether the overlay shows at `now`: brought up in the last [`OVERLAY_FOR`], or while
+    /// opening, paused or a list is open.
+    pub fn overlay_visible(&self, now: Duration) -> bool {
+        self.overlay_open
+            && (self.phase != PlayState::Playing
+                || self.popup.is_some()
+                || now.saturating_sub(self.overlay_from) < OVERLAY_FOR)
+    }
+
+    /// Whether the thin bar is up at `now` (the overlay, when it shows too, has it instead).
+    pub fn bar_visible(&self, now: Duration) -> bool {
+        self.bar_from
+            .is_some_and(|t| now.saturating_sub(t) < BAR_FOR)
+    }
+
+    /// Whether anything shows over the video.
+    pub fn shows(&self, now: Duration) -> bool {
+        self.overlay_visible(now) || self.bar_visible(now)
+    }
+
+    /// The file's duration, once the core said it.
+    pub fn duration(&self) -> Option<Duration> {
+        self.facts.media.as_deref().and_then(|m| m.duration)
+    }
+
+    fn chapters(&self) -> &[Chapter] {
+        self.facts
+            .media
+            .as_deref()
+            .map_or(&[], |m| m.chapters.as_slice())
+    }
+
+    /// The last progress the core gave.
+    pub fn progress(&self) -> Option<&Progress> {
+        self.sampled.as_ref().map(|(p, _)| p)
+    }
+
+    /// Where playback is at `now`: where the skips asked go, until the core shows them landed;
+    /// else the core's last progress, moved on while it plays (the link's clock is the
+    /// player's). None before the first answer.
+    pub fn position(&self, now: Duration) -> Option<Duration> {
+        if let Some(s) = self.skips {
+            return Some(s.target);
+        }
+        let (p, _) = self.sampled.as_ref()?;
+        Some(p.position_at(Monotonic::from_duration(now), self.duration()))
+    }
+
+    /// The chapter the position shown is in (an index into the file's chapters).
+    pub fn chapter(&self, now: Duration) -> Option<u32> {
+        match self.skips {
+            Some(s) => chapter_index(self.chapters(), s.target).and_then(|i| u32::try_from(i).ok()),
+            None => match self.position(now) {
+                Some(at) => chapter_index(self.chapters(), at).and_then(|i| u32::try_from(i).ok()),
+                None => self.progress().and_then(|p| p.chapter),
+            },
+        }
+    }
+
+    /// The overlay's controls for this file: those it has something for.
+    pub fn controls(&self) -> Vec<Control> {
+        let m = self.facts.media.as_deref();
+        Control::ALL
+            .into_iter()
+            .filter(|c| match c {
+                Control::PlayPause | Control::Stop => true,
+                Control::Audio => m.is_some_and(|m| !m.audio.is_empty()),
+                Control::Subtitles => m.is_some_and(|m| !m.subtitles.is_empty()),
+                Control::Chapters => m.is_some_and(|m| m.chapters.len() >= 2),
+            })
+            .collect()
+    }
+
+    /// A list's items, as the core's facts are now.
+    pub fn items(&self, kind: ListKind, now: Duration) -> Vec<Item> {
+        let Some(m) = self.facts.media.as_deref() else {
+            return Vec::new();
+        };
+        match kind {
+            ListKind::Audio => {
+                let playing = self.facts.audio.and_then(|a| a.track);
+                m.audio
+                    .iter()
+                    .map(|t| {
+                        let (label, detail) = words::audio_item(t);
+                        let why_not = words::unplayable(t);
+                        Item {
+                            label,
+                            detail,
+                            current: playing == Some(t.id),
+                            enabled: !matches!(t.playable, Playable::No { .. }),
+                            why_not,
+                            pick: Pick::Audio(t.id),
+                        }
+                    })
+                    .collect()
+            }
+            ListKind::Subtitles => {
+                let sel = self.facts.subtitles.map(|s| s.selection);
+                let mut out = vec![
+                    Item {
+                        label: "Off".to_string(),
+                        detail: String::new(),
+                        current: sel == Some(SubtitleSelection::Off),
+                        enabled: true,
+                        why_not: None,
+                        pick: Pick::SubtitlesOff,
+                    },
+                    Item {
+                        label: "Forced only".to_string(),
+                        detail: "Signs and foreign parts, in the audio's language".to_string(),
+                        current: matches!(sel, Some(SubtitleSelection::Forced(_))),
+                        enabled: true,
+                        why_not: None,
+                        pick: Pick::SubtitlesForced,
+                    },
+                ];
+                out.extend(m.subtitles.iter().map(|t| {
+                    let (label, detail) = words::subtitle_item(t);
+                    Item {
+                        label,
+                        detail,
+                        current: sel == Some(SubtitleSelection::Track(t.id)),
+                        enabled: t.playable,
+                        why_not: (!t.playable)
+                            .then(|| "Tern can't show this subtitle format".to_string()),
+                        pick: Pick::Subtitles(t.id),
+                    }
+                }));
+                out
+            }
+            ListKind::Chapters => {
+                let at = self.chapter(now).and_then(|c| usize::try_from(c).ok());
+                m.chapters
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| Item {
+                        label: format!("{}  {}", i + 1, words::chapter_name(m, i)),
+                        detail: words::clock(c.start),
+                        current: at == Some(i),
+                        enabled: m.duration.is_none_or(|d| c.start <= d),
+                        why_not: None,
+                        pick: Pick::Chapter(i),
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    // --- keys ---
+
+    /// A key pressed (`repeat`: a held key's repeat) at `now`.
+    pub fn key(&mut self, key: Key, repeat: bool, now: Duration) -> Out {
+        // show what the key did at once
+        self.resample = true;
+        if let Some(p) = self.popup {
+            return self.key_list(key, repeat, p, now);
+        }
+        let panel = self.overlay_visible(now);
+        if !panel && self.overlay_open {
+            // timed out: gone, its list with it
+            self.overlay_open = false;
+        }
+        // only the moves and the skips act on a held key's repeats
+        if repeat && !held_acts(key) {
+            return Out::default();
+        }
+        let small = SEEK_SMALL_MS;
+        match key {
+            Key::Left if panel => {
+                self.overlay_from = now;
+                self.step_control(-1);
+                Out::default()
+            }
+            Key::Right if panel => {
+                self.overlay_from = now;
+                self.step_control(1);
+                Out::default()
+            }
+            Key::Left | Key::Rewind => self.skip(Skip::By(-small), repeat, now),
+            Key::Right | Key::FastForward => self.skip(Skip::By(small), repeat, now),
+            Key::SkipBackward => self.skip(Skip::By(-SEEK_BIG_MS), repeat, now),
+            Key::SkipForward => self.skip(Skip::By(SEEK_BIG_MS), repeat, now),
+            Key::Up => self.skip(Skip::Chapter(ChapterStep::Next), repeat, now),
+            Key::Down => self.skip(Skip::Chapter(ChapterStep::Previous), repeat, now),
+            Key::Select if panel => {
+                self.overlay_from = now;
+                self.act(self.control, now)
+            }
+            // OK pauses or resumes, the overlay up on Play/Pause
+            Key::Select | Key::PlayPause => {
+                self.show(Control::PlayPause, now);
+                self.toggle()
+            }
+            Key::Pause => {
+                self.show(Control::PlayPause, now);
+                Out::ask(PlaybackRequest::Pause {
+                    session: self.session,
+                })
+            }
+            Key::Play => {
+                if self.phase != PlayState::Playing {
+                    self.show(Control::PlayPause, now);
+                }
+                Out::ask(PlaybackRequest::Play {
+                    session: self.session,
+                })
+            }
+            Key::Stop => self.stop(),
+            Key::Back | Key::Exit => {
+                if panel {
+                    self.overlay_open = false;
+                    Out::default()
+                } else {
+                    self.stop()
+                }
+            }
+            Key::Info | Key::Menu => {
+                if panel {
+                    self.overlay_open = false;
+                } else {
+                    self.show(Control::PlayPause, now);
+                }
+                Out::default()
+            }
+            Key::Subtitle | Key::Yellow => {
+                self.show(Control::Subtitles, now);
+                Out::ask(PlaybackRequest::CycleSubtitles {
+                    session: self.session,
+                })
+            }
+            Key::Audio | Key::Green => {
+                self.show(Control::Audio, now);
+                Out::ask(PlaybackRequest::CycleAudio {
+                    session: self.session,
+                })
+            }
+            Key::Number(_)
+            | Key::Red
+            | Key::Blue
+            | Key::ChannelUp
+            | Key::ChannelDown
+            | Key::PageUp
+            | Key::PageDown
+            | Key::Power => Out::default(),
+        }
+    }
+
+    /// A key with a list open: Up and Down move, OK chooses, Back closes it; the transport
+    /// keys keep their meaning.
+    fn key_list(&mut self, key: Key, repeat: bool, p: Popup, now: Duration) -> Out {
+        self.overlay_from = now;
+        if repeat && !held_acts(key) {
+            return Out::default();
+        }
+        let n = self.items(p.kind, now).len();
+        match key {
+            Key::Up => {
+                self.popup = Some(Popup {
+                    focus: p.focus.saturating_sub(1),
+                    ..p
+                });
+                Out::default()
+            }
+            Key::Down => {
+                self.popup = Some(Popup {
+                    focus: (p.focus + 1).min(n.saturating_sub(1)),
+                    ..p
+                });
+                Out::default()
+            }
+            Key::Rewind => self.skip(Skip::By(-SEEK_SMALL_MS), repeat, now),
+            Key::FastForward => self.skip(Skip::By(SEEK_SMALL_MS), repeat, now),
+            Key::SkipBackward => self.skip(Skip::By(-SEEK_BIG_MS), repeat, now),
+            Key::SkipForward => self.skip(Skip::By(SEEK_BIG_MS), repeat, now),
+            Key::Select => self.choose(p, now),
+            Key::Back | Key::Exit | Key::Left | Key::Right => {
+                self.popup = None;
+                Out::default()
+            }
+            Key::PlayPause => self.toggle(),
+            Key::Pause => Out::ask(PlaybackRequest::Pause {
+                session: self.session,
+            }),
+            Key::Play => Out::ask(PlaybackRequest::Play {
+                session: self.session,
+            }),
+            Key::Stop => self.stop(),
+            Key::Info
+            | Key::Menu
+            | Key::Subtitle
+            | Key::Yellow
+            | Key::Audio
+            | Key::Green
+            | Key::Number(_)
+            | Key::Red
+            | Key::Blue
+            | Key::ChannelUp
+            | Key::ChannelDown
+            | Key::PageUp
+            | Key::PageDown
+            | Key::Power => Out::default(),
+        }
+    }
+
+    /// The overlay up (or kept up) on `control`.
+    fn show(&mut self, control: Control, now: Duration) {
+        if !self.overlay_open {
+            self.popup = None;
+        }
+        self.overlay_open = true;
+        self.overlay_from = now;
+        if self.controls().contains(&control) {
+            self.control = control;
+        }
+    }
+
+    fn step_control(&mut self, by: isize) {
+        let cs = self.controls();
+        let at = cs.iter().position(|c| *c == self.control).unwrap_or(0);
+        let to = (at as isize + by).clamp(0, cs.len() as isize - 1) as usize;
+        if let Some(c) = cs.get(to) {
+            self.control = *c;
+        }
+    }
+
+    /// OK on a control.
+    fn act(&mut self, c: Control, now: Duration) -> Out {
+        match c {
+            Control::PlayPause => self.toggle(),
+            Control::Stop => self.stop(),
+            Control::Audio | Control::Subtitles | Control::Chapters => {
+                let Some(kind) = c.list() else {
+                    return Out::default();
+                };
+                let items = self.items(kind, now);
+                let focus = items.iter().position(|i| i.current).unwrap_or(0);
+                self.popup = Some(Popup { kind, focus });
+                Out::default()
+            }
+        }
+    }
+
+    /// OK on a list's item: chosen through the core; the list closes, the overlay stays.
+    fn choose(&mut self, p: Popup, now: Duration) -> Out {
+        let items = self.items(p.kind, now);
+        let Some(item) = items.get(p.focus) else {
+            return Out::default();
+        };
+        if !item.enabled {
+            return Out::say(
+                item.why_not
+                    .clone()
+                    .unwrap_or_else(|| "That can't be chosen here".to_string()),
+            );
+        }
+        self.popup = None;
+        let session = self.session;
+        if item.current && !matches!(item.pick, Pick::Chapter(_)) {
+            return Out::default();
+        }
+        match item.pick {
+            Pick::Audio(track) => Out::ask(PlaybackRequest::SelectAudio { session, track }),
+            Pick::Subtitles(track) => Out::ask(PlaybackRequest::SelectSubtitles { session, track }),
+            Pick::SubtitlesOff => Out::ask(PlaybackRequest::SetSubtitles {
+                session,
+                mode: SubtitleMode::Off,
+            }),
+            Pick::SubtitlesForced => Out::ask(PlaybackRequest::SetSubtitles {
+                session,
+                mode: SubtitleMode::ForcedOnly,
+            }),
+            Pick::Chapter(i) => match self.chapters().get(i).map(|c| c.start) {
+                Some(start) => self.skip(Skip::To(start), false, now),
+                None => Out::default(),
+            },
+        }
+    }
+
+    /// Play or pause, by what the session's events said.
+    fn toggle(&self) -> Out {
+        let session = self.session;
+        Out::ask(if self.phase == PlayState::Playing {
+            PlaybackRequest::Pause { session }
+        } else {
+            PlaybackRequest::Play { session }
+        })
+    }
+
+    /// Stop: Home shows again at once; the core ends the session (its end is not shown).
+    fn stop(&mut self) -> Out {
+        Out {
+            requests: vec![PlaybackRequest::Stop {
+                session: self.session,
+            }],
+            toast: None,
+            ended: true,
+        }
+    }
+
+    /// A skip: asked of the core (a held key at most every [`SEEK_REPEAT`]), the thin bar up
+    /// (unless the overlay shows: it has the bar), and where it goes shown at once.
+    fn skip(&mut self, skip: Skip, repeat: bool, now: Duration) -> Out {
+        if !self.overlay_visible(now) {
+            self.bar_from = Some(now);
+        }
+        self.bar_chapter = matches!(skip, Skip::Chapter(_) | Skip::To(_));
+        if repeat
+            && self
+                .last_seek
+                .is_some_and(|t| now.saturating_sub(t) < SEEK_REPEAT)
+        {
+            return Out::default();
+        }
+        self.last_seek = Some(now);
+        let from = self.skip_from(now);
+        let end = self.duration();
+        let target = match skip {
+            Skip::By(m) => moved_by(from, m, end),
+            Skip::Chapter(step) => chapter_target(self.chapters(), from, step, end),
+            Skip::To(at) => end.map_or(at, |e| at.min(e)),
+        };
+        let s = self.skips.get_or_insert(Skips {
+            target,
+            in_flight: 0,
+            asked: now,
+            trusted_from: None,
+        });
+        s.target = target;
+        s.in_flight += 1;
+        s.asked = now;
+        s.trusted_from = None;
+        let session = self.session;
+        Out::ask(match skip {
+            Skip::By(millis) => PlaybackRequest::SeekBy { session, millis },
+            Skip::Chapter(step) => PlaybackRequest::Chapter { session, step },
+            // the API seeks by a distance: from where the skips go, to the chapter's start
+            Skip::To(at) => PlaybackRequest::SeekBy {
+                session,
+                millis: signed_millis(at) - signed_millis(from),
+            },
+        })
+    }
+
+    /// Where a skip asked now goes from: where the skips on their way go, else where
+    /// playback is.
+    fn skip_from(&mut self, now: Duration) -> Duration {
+        if let Some(s) = self.skips {
+            if now.saturating_sub(s.asked) < SKIP_TRUST {
+                return s.target;
+            }
+            self.skips = None;
+        }
+        self.position(now).unwrap_or(Duration::ZERO)
+    }
+
+    /// A skip the core refused: one less on its way, a seek's distance taken back.
+    fn skip_refused(&mut self, millis: Option<i64>, now: Duration) {
+        let end = self.duration();
+        if let Some(s) = &mut self.skips {
+            s.in_flight = s.in_flight.saturating_sub(1);
+            if let Some(m) = millis {
+                s.target = moved_by(s.target, -m, end);
+            }
+            if s.in_flight == 0 {
+                s.trusted_from = Some(now);
+            }
+        }
+        self.resample = true;
+    }
+
+    fn clock_moved(&mut self, now: Duration) {
+        self.resample = true;
+        self.settle = Some(now + SETTLE);
+    }
+
+    // --- the core's events ---
+
+    /// An event of this session's (the caller checks the id).
+    pub fn on_event(&mut self, e: PlaybackEvent, now: Duration) -> Out {
+        match e {
+            PlaybackEvent::Started { .. } | PlaybackEvent::Resumed { .. } => {
+                self.phase = PlayState::Playing;
+                self.clock_moved(now);
+            }
+            PlaybackEvent::Paused { .. } => {
+                // a pause (a key, or a TV policy that pauses) brings the overlay up
+                if !self.overlay_open {
+                    self.control = Control::PlayPause;
+                }
+                self.phase = PlayState::Paused;
+                self.overlay_open = true;
+                self.overlay_from = now;
+                self.clock_moved(now);
+            }
+            PlaybackEvent::Seeked { .. } => {
+                if let Some(s) = &mut self.skips {
+                    s.in_flight = s.in_flight.saturating_sub(1);
+                    if s.in_flight == 0 {
+                        s.trusted_from = Some(now + SETTLE);
+                    }
+                }
+                if self.bar_visible(now) {
+                    self.bar_from = Some(now);
+                }
+                self.clock_moved(now);
+            }
+            PlaybackEvent::Ended { end, .. } => {
+                return Out {
+                    requests: Vec::new(),
+                    toast: words::end_message(&self.title, end),
+                    ended: true,
+                };
+            }
+            PlaybackEvent::Refused { request, refusal } => match request {
+                PlaybackRequest::Open { .. } => {
+                    return Out {
+                        requests: Vec::new(),
+                        toast: Some(format!(
+                            "Couldn't play {}: {}",
+                            self.title,
+                            words::refusal(refusal)
+                        )),
+                        ended: true,
+                    };
+                }
+                PlaybackRequest::SeekBy { millis, .. } => self.skip_refused(Some(millis), now),
+                PlaybackRequest::Chapter { .. } => self.skip_refused(None, now),
+                PlaybackRequest::SelectAudio { .. } | PlaybackRequest::SelectSubtitles { .. } => {
+                    return Out::say(words::track_refused(refusal));
+                }
+                // a refused transport or cycle changes nothing on screen; a refused progress
+                // is asked again at its time
+                PlaybackRequest::Play { .. }
+                | PlaybackRequest::Pause { .. }
+                | PlaybackRequest::Stop { .. }
+                | PlaybackRequest::CycleSubtitles { .. }
+                | PlaybackRequest::CycleAudio { .. }
+                | PlaybackRequest::SetSubtitles { .. }
+                | PlaybackRequest::Progress { .. } => {}
+            },
+            PlaybackEvent::Fallback { fallback, .. } => {
+                return Out::say(words::fallback(fallback));
+            }
+            PlaybackEvent::Opening { .. } | PlaybackEvent::Seeking { .. } => {}
+            PlaybackEvent::Media { media, .. } => self.facts.media = Some(media),
+            PlaybackEvent::Decoding { decoding, .. } => self.facts.decoding = Some(decoding),
+            PlaybackEvent::Output { output, .. } => self.facts.output = Some(output),
+            PlaybackEvent::Audio { audio, .. } => self.facts.audio = Some(audio),
+            PlaybackEvent::Subtitles { subtitles, .. } => self.facts.subtitles = Some(subtitles),
+            PlaybackEvent::Progress { progress, .. } => {
+                if progress.state != PlayState::Opening && self.phase != PlayState::Opening {
+                    self.phase = progress.state;
+                }
+                self.sampled = Some((progress, now));
+                self.resample = false;
+                if self
+                    .skips
+                    .is_some_and(|s| s.in_flight == 0 && s.trusted_from.is_some_and(|t| now >= t))
+                {
+                    self.skips = None;
+                }
+            }
+        }
+        // a list whose control went (the facts changed) closes
+        if let Some(p) = self.popup
+            && !self.controls().contains(&p.kind.control())
+        {
+            self.popup = None;
+        }
+        if !self.controls().contains(&self.control) {
+            self.control = Control::PlayPause;
+        }
+        Out::default()
+    }
+
+    // --- time ---
+
+    /// The time moved on: what timed out goes (whether anything did), and the progress is
+    /// asked when a key or an event made it stale, once more [`SETTLE`] after an event that
+    /// moved the clock, and every [`SAMPLE_EVERY`] while something shows the file playing.
+    pub fn tick(&mut self, now: Duration) -> (bool, Vec<PlaybackRequest>) {
+        let mut changed = false;
+        if self.overlay_open && !self.overlay_visible(now) {
+            self.overlay_open = false;
+            self.popup = None;
+            changed = true;
+        }
+        if self.bar_from.is_some() && !self.bar_visible(now) {
+            self.bar_from = None;
+            changed = true;
+        }
+        if self
+            .skips
+            .is_some_and(|s| now.saturating_sub(s.asked) >= SKIP_TRUST)
+        {
+            self.skips = None;
+            changed = true;
+        }
+        let showing = self.shows(now);
+        let ticking = showing && self.phase == PlayState::Playing;
+        let settled = self.settle.is_some_and(|t| now >= t);
+        if settled {
+            self.settle = None;
+        }
+        let due = self.resample
+            || settled
+            || match &self.sampled {
+                Some((_, at)) => ticking && (now >= *at + SAMPLE_EVERY || now < *at),
+                None => showing,
+            };
+        if due {
+            self.resample = false;
+            (
+                changed,
+                vec![PlaybackRequest::Progress {
+                    session: self.session,
+                }],
+            )
+        } else {
+            (changed, Vec::new())
+        }
+    }
+
+    /// When to look again with nothing coming: the overlay or the bar timing out, the next
+    /// progress to ask.
+    pub fn next_deadline(&self, now: Duration) -> Option<Duration> {
+        let mut next: Option<Duration> = None;
+        let mut consider = |t: Duration| next = Some(next.map_or(t, |n: Duration| n.min(t)));
+        if let Some(t) = self.settle {
+            consider(t.max(now));
+        }
+        let overlay = self.overlay_visible(now);
+        if overlay && self.phase == PlayState::Playing && self.popup.is_none() {
+            consider(self.overlay_from + OVERLAY_FOR);
+        }
+        if let Some(t) = self.bar_from
+            && self.bar_visible(now)
+        {
+            consider(t + BAR_FOR);
+        }
+        if let Some(s) = self.skips {
+            consider(s.asked + SKIP_TRUST);
+        }
+        if self.shows(now) && self.phase == PlayState::Playing {
+            let at = self
+                .sampled
+                .as_ref()
+                .map_or(now, |(_, at)| *at + SAMPLE_EVERY);
+            consider(at.max(now));
+        }
+        next
+    }
+}
+
+/// Whether a held key's repeats act: the moves and the skips; the rest act at a press only.
+fn held_acts(key: Key) -> bool {
+    matches!(
+        key,
+        Key::Up
+            | Key::Down
+            | Key::Left
+            | Key::Right
+            | Key::Rewind
+            | Key::FastForward
+            | Key::SkipBackward
+            | Key::SkipForward
+    )
+}
+
+fn signed_millis(d: Duration) -> i64 {
+    i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// `from` moved by `millis` (back when negative), within the file.
+fn moved_by(from: Duration, millis: i64, end: Option<Duration>) -> Duration {
+    let by = Duration::from_millis(millis.unsigned_abs());
+    let to = if millis < 0 {
+        from.saturating_sub(by)
+    } else {
+        from.saturating_add(by)
+    };
+    end.map_or(to, |e| to.min(e))
+}
+
+/// The chapter `at` is in, by the core's rule: none with fewer than two chapters, or before
+/// the first; a position just short of a chapter's start counts as in it.
+fn chapter_index(chapters: &[Chapter], at: Duration) -> Option<usize> {
+    if chapters.len() < 2 {
+        return None;
+    }
+    let at = at.saturating_add(CHAPTER_SLACK);
+    chapters.iter().rposition(|c| c.start <= at)
+}
+
+/// Where a chapter step from `at` goes, by the core's rule (shown only): the next chapter's
+/// start; this one's, or the one before's in this one's first 5 s; the file's start before the
+/// first; nowhere from the last; 60 s each way with fewer than two chapters.
+fn chapter_target(
+    chapters: &[Chapter],
+    at: Duration,
+    step: ChapterStep,
+    end: Option<Duration>,
+) -> Duration {
+    if chapters.len() < 2 {
+        return match step {
+            ChapterStep::Next => moved_by(at, NO_CHAPTERS_STEP_MS, end),
+            ChapterStep::Previous => moved_by(at, -NO_CHAPTERS_STEP_MS, end),
+        };
+    }
+    let start = |i: usize| chapters.get(i).map(|c| c.start);
+    let to = match (step, chapter_index(chapters, at)) {
+        (ChapterStep::Next, None) => start(0),
+        (ChapterStep::Next, Some(c)) => start(c + 1),
+        (ChapterStep::Previous, None) => Some(Duration::ZERO),
+        (ChapterStep::Previous, Some(c)) => start(c).map(|s| {
+            if at.saturating_sub(s) < CHAPTER_RESTART && c > 0 {
+                start(c - 1).unwrap_or(s)
+            } else {
+                s
+            }
+        }),
+    };
+    to.filter(|t| end.is_none_or(|e| *t <= e)).unwrap_or(at)
+}
+
+#[cfg(test)]
+mod tests;

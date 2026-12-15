@@ -213,10 +213,15 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
 - The UI mode (`Display::set_ui_mode`, `tern_core::mode::ui_mode_for`): the settings' Resolution
   and Refresh rate while the Video group's Auto is off (`Settings::ui_mode`, taken at open; at
   each change, from the core's settings keeper, `tern_host`'s `settings`, through the screen
-  thread), else the TV's preferred mode. Taken at the take-over, at every new sink (hot-plug or
-  look), at once when it changes and no file plays (one SDR modeset, the UI plane refitted), and
-  at a file's end. A mode the connected TV doesn't list gives its preferred mode; a switch the
-  kernel refuses keeps the mode on screen (at a hot-plug or a file's end: the preferred mode)
+  thread), else Auto's mode (`tern_core::mode::auto_ui_index`, ADR-0010): the TV's best up
+  to 1920x1080 at 60 Hz (`AUTO_UI_CAP`; the largest size within it, then the fastest rate;
+  with nothing within it, the TV's preferred mode), never its larger or faster preferred mode.
+  The cap is the UI mode's only: `choose_mode` and `choose_size_only` still give a file its
+  own mode (2160p, 23.976 Hz, HDR). Taken at the take-over (with Auto too, so a console left
+  in 2160p comes down to 1080p60), at every new sink (hot-plug or look), at once when it
+  changes and no file plays (one SDR modeset, the UI plane refitted), and at a file's end. A
+  mode the connected TV doesn't list gives Auto's mode; a switch the kernel refuses keeps the
+  mode on screen (at a hot-plug or a file's end: Auto's mode)
   and isn't tried again until the choice or the TV changes. What became of it (`UiModeOutcome`)
   goes back to the core's settings (`Note::UiMode`), which tell the UI
   (`Snapshot::ui_mode_outcome`), where the Resolution and Refresh rate rows say it; the stored
@@ -437,7 +442,7 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   kernel's probe: EDID and mode list) and `plan_hotplug` decide: no EDID, not connected or
   no modes (the TV in standby or unplugged) keeps everything (mode, mode list, EDID: the box
   never falls back to the kernel's no-EDID modes once it had a TV's); the same EDID and modes
-  change nothing; a new sink's list is adopted with its preferred mode (else its first) as
+  change nothing; a new sink's list is adopted with the settings' mode, else Auto's, as
   the UI mode, switched to at once when idle (one tested SDR modeset that refits the UI
   plane: its 1920x1080 buffers are scaled, so nothing is re-created; a refused switch leaves
   everything as it was), left alone while a file plays if its mode is still listed
@@ -454,8 +459,7 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   hot-plug. Without a usable DDC bus each look is a probe (one kernel log line each; said
   once in the journal). The journal has one line when looking starts and the display's
   lines when it finds the TV; none per look. The player reads the mode list and UI mode in one call
-  (`mode_list`). The UI mode with a TV's preferred 2160p60 stays that mode
-  (docs/considerations.md).
+  (`mode_list`).
 - `tern-media`: `backend` (traits: `Demuxer`, `VideoDecoder`, `AudioSink`,
   `SubtitleDecoder`, `Backend`), `subs` (subtitles: above), `text` (the text thread),
   `player` (the threads below), `choose` (the HDR decision), `soft` (software video's
@@ -806,7 +810,7 @@ and change every setting without knowing a key in advance, and no word:
 
 | Type | Holds |
 |---|---|
-| `Snapshot` | `settings: Vec<Setting>` in the core's order (each Auto group's members together); `groups: Vec<GroupState { group, auto }>`; `detection` (`Detection::Live { sink }`, `Cached { sink }`: the last one, no TV now, `Nothing`; the sink's name may be empty); `ui_mode: Option<Mode>` (the mode the settings ask for; none: the TV's preferred); `ui_mode_outcome: Option<UiModeOutcome>` (what the display made of it) |
+| `Snapshot` | `settings: Vec<Setting>` in the core's order (each Auto group's members together); `groups: Vec<GroupState { group, auto }>`; `detection` (`Detection::Live { sink }`, `Cached { sink }`: the last one, no TV now, `Nothing`; the sink's name may be empty); `ui_mode: Option<Mode>` (the mode the settings ask for; none: Auto's, the TV's best up to 1080p60); `ui_mode_outcome: Option<UiModeOutcome>` (what the display made of it) |
 | `Setting` | `key: SettingKey` (the store's key, stable: `audio.dts`); `kind`; `group: Option<AutoGroup>` (`Video`, `Audio`); `value: Value`, as stored; `auto: Option<Value>` (a member's value as Auto has it: the detection's, else Tern's default; kept while Auto is off, so a UI can show both); `lock`; `applies: Option<Applies>` (`Now`, `NextFile`, `NextStart`; none for information). Every setting in it is one Tern acts on: the inactive rows of what Tern lacks are a UI's own content, not the core's |
 | `Kind` | `Switch`; `Choice { options }` (values as stored; the resolution's and rate's from the TV, empty with none detected); `Number { min, max, step, unit }` (`Unit::Milliseconds`); `Text { rule, suggestions }` (`TextRule::Languages`: ISO 639 codes, comma-separated, kept in their ISO 639-2/T form, `any` for none; the codes offered); `List { items }` (the allowed modes, as `Mode` text); `Info` (read from the TV) |
 | `Value` | `Switch(bool)`, `Choice(String)`, `Number(i64)`, `Text(String)`, `List(Vec<ListItem { item, on }>)`, `Info(Option<i64>)` (none: nothing ever detected) |
@@ -1413,7 +1417,7 @@ Auto groups (the user's design): Video and Audio each have an **Auto** switch, o
 
 | Group | Member | Auto value | Feeds |
 |---|---|---|---|
-| Video | Resolution, Refresh rate | the TV's preferred mode | `Prefs::ui_mode()`, `Settings::ui_mode`: the display's UI mode, at once |
+| Video | Resolution, Refresh rate | the TV's best up to 1080p60 (`mode::auto_ui_key`; the display picks the same, `auto_ui_index`) | `Prefs::ui_mode()`, `Settings::ui_mode`: the display's UI mode, at once |
 | Video | Allowed modes, one switch per progressive resolution@rate the TV lists | all on | `Settings::modes_off`, `ModePolicy::excluded` |
 | Video | HDR10 (PQ), HLG output | on exactly when the EDID lists the EOTF | `Settings::hdr10_output`, `hlg_output` (off: SDR for that video) |
 | Video | Adjust refresh rate to the video | on | `Settings::mode_switch` |
@@ -1511,7 +1515,7 @@ page.
 | `TERN_MODE_MAX_MULTIPLE` | `4` | the highest refresh multiple of the frame rate accepted |
 | `TERN_MODE_OTHER_SIZE` | `1` | a mode of another size may be taken for an exact rate |
 | `TERN_MODE_TOLERANCE_PPM` | `500` | how close a refresh must be (23.976 and 24 differ by 1000) |
-| `TERN_MATCH_RESOLUTION` | `1` | the mode takes the content's resolution (720p, 1080p, 2160p; 4096x2160 for content wider than 3840) when the sink has it at the rate; `0` keeps the UI mode's size (the TV's preferred) |
+| `TERN_MATCH_RESOLUTION` | `1` | the mode takes the content's resolution (720p, 1080p, 2160p; 4096x2160 for content wider than 3840) when the sink has it at the rate; `0` keeps the UI mode's size (with Auto on, up to 1080p) |
 | `TERN_SETTLE_MS` | `2000` | wait after a modeset before the clock starts |
 | `TERN_EDID_RECHECK_MS` | `5000` | while the connector has no EDID (and no file plays), how often to look for the TV; `0` relies on hot-plug events only |
 | `TERN_HDR` | `auto` | `force` ignores the EDID, `off` keeps SDR |

@@ -327,7 +327,7 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
         Value::Text(t) if key == SUBTITLE_LANGUAGE && t == "any" => option_label(key, t),
         Value::Text(t) => languages(t),
         Value::Choice(_) if is_mode_part(key) && snap.detection == Detection::Nothing => {
-            "The TV's preferred".into()
+            "Best up to 1080p60".into()
         }
         Value::Choice(c) => match &s.kind {
             // a resolution this TV doesn't list (set for another): as it is stored
@@ -464,8 +464,8 @@ fn ui_mode_note(s: &Setting, snap: &Snapshot) -> String {
         Some(UiModeOutcome::NotOffered { wanted: w, used }) if Some(w) == wanted => format!(
             "This TV doesn't offer {}: the screen uses {}",
             mode_label(&w),
-            used.map_or("its preferred mode".into(), |k| format!(
-                "its preferred mode, {}",
+            used.map_or("Auto's mode".into(), |k| format!(
+                "Auto's mode, {}",
                 mode_label(&k)
             ))
         ),

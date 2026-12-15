@@ -4,7 +4,8 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-use tern_api::playback::{Failure, Refusal};
+use tern_api::playback::status::{PlayState, Progress};
+use tern_api::playback::{End, Failure, FailureKind, Refusal};
 
 use super::*;
 
@@ -40,7 +41,8 @@ fn opened(actions: &[Action]) -> Option<(SessionId, PathBuf)> {
         | Action::Power(_)
         | Action::Frost(_)
         | Action::Setting(_)
-        | Action::Retry(_) => None,
+        | Action::Retry(_)
+        | Action::Browse(_) => None,
     })
 }
 
@@ -191,40 +193,29 @@ fn ok_on_a_tile_plays_it_and_back_stops_and_returns() {
     let (session, path) = opened(&a).expect("an open");
     assert!(path.ends_with("Film 001.mkv") || path.file_name().is_some());
     assert_eq!(
-        h.playing.as_ref().map(|p| p.state),
+        h.playing.as_ref().map(|p| p.phase),
         Some(PlayState::Opening)
     );
-    assert!(h.pill_visible(NOW));
+    // the overlay says it opens
+    assert!(h.player_shows(NOW));
     h.on_playback(PlaybackEvent::Started { session }, NOW);
     assert_eq!(
-        h.playing.as_ref().map(|p| p.state),
+        h.playing.as_ref().map(|p| p.phase),
         Some(PlayState::Playing)
     );
-    // the pill goes after a while
-    assert!(!h.pill_visible(NOW + PILL_FOR + Duration::from_millis(1)));
-    // a key brings it back: OK pauses
-    let a = h.key(Key::Select, false, NOW + PILL_FOR * 2);
-    assert!(matches!(
-        a.as_slice(),
-        [Action::Playback(PlaybackRequest::Pause { .. })]
-    ));
-    assert!(h.pill_visible(NOW + PILL_FOR * 2));
-    let later = NOW + PILL_FOR * 2;
-    let a = h.key(Key::Right, false, later);
-    assert!(matches!(
-        a.as_slice(),
-        [Action::Playback(PlaybackRequest::SeekBy {
-            millis: SEEK_MS,
-            ..
-        })]
-    ));
+    // the overlay goes after a while
+    let later = NOW + crate::player::OVERLAY_FOR + Duration::from_millis(1);
+    h.tick(later);
+    assert!(!h.player_shows(later));
+    // Back with nothing up: stop asked, Home back at once where it was
     let a = h.key(Key::Back, false, later);
     assert!(matches!(
         a.as_slice(),
         [Action::Playback(PlaybackRequest::Stop { .. })]
     ));
-    // a second Back while stopping asks nothing more
-    assert!(h.key(Key::Back, false, later).is_empty());
+    assert!(h.playing.is_none());
+    assert_eq!(h.focus, focus);
+    // the stopped session's end is its own business
     h.on_playback(
         PlaybackEvent::Ended {
             session,
@@ -232,7 +223,6 @@ fn ok_on_a_tile_plays_it_and_back_stops_and_returns() {
         },
         later,
     );
-    assert!(h.playing.is_none());
     assert!(h.toast.is_none());
     assert_eq!(h.focus, focus);
 }
@@ -257,10 +247,22 @@ fn a_folder_tile_asks_for_its_listing() {
         EntryKind::Folder,
     )];
     h.set_shelves(&[Shelf::Ready(dirs), Shelf::Empty]);
-    let a = press(&mut h, &[Key::Down, Key::Select]);
+    // Play on a folder tile plays its first video
+    let a = press(&mut h, &[Key::Down, Key::Play]);
     assert!(matches!(a.as_slice(), [Action::PlayFolder { title, .. }] if title == "Show"));
     h.no_video_in("Show", NOW);
     assert!(h.toast.is_some());
+    // OK opens it in the browser, Back closes it where it was
+    let a = press(&mut h, &[Key::Select]);
+    assert_eq!(a, vec![Action::Browse(PathBuf::from("/s/Show"))]);
+    assert_eq!(
+        h.browser.as_ref().map(|b| b.crumbs()),
+        Some(vec!["Movies", "Show"])
+    );
+    let focus = h.focus;
+    press(&mut h, &[Key::Back]);
+    assert!(h.browser.is_none());
+    assert_eq!(h.focus, focus);
 }
 
 #[test]
@@ -305,7 +307,7 @@ fn a_failure_or_a_refusal_ends_playback_with_a_message() {
 }
 
 #[test]
-fn progress_is_asked_for_while_playing_and_the_position_moves() {
+fn progress_is_asked_for_while_the_overlay_shows_and_the_position_moves() {
     let mut h = home_with(4, 0);
     let (session, _) = opened(&press(&mut h, &[Key::Select])).expect("open");
     h.on_playback(PlaybackEvent::Started { session }, NOW);
@@ -314,22 +316,28 @@ fn progress_is_asked_for_while_playing_and_the_position_moves() {
         a.as_slice(),
         [Action::Playback(PlaybackRequest::Progress { .. })]
     ));
-    // asked: not again within the period
+    // asked: not again within the period (an answer came)
+    h.on_playback(
+        PlaybackEvent::Progress {
+            session,
+            progress: Progress {
+                state: PlayState::Playing,
+                position: Duration::from_secs(60),
+                at: tern_api::playback::status::Monotonic::from_duration(NOW),
+                advancing: true,
+                chapter: None,
+                counters: Default::default(),
+                av_offset_micros: 0,
+            },
+        },
+        NOW,
+    );
     let (_, a) = h.tick(NOW + Duration::from_millis(10));
     assert!(a.is_empty());
-    if let Some(p) = h.playing.as_mut() {
-        p.progress = Some(Progress {
-            state: PlayState::Playing,
-            position: Duration::from_secs(60),
-            at: tern_api::playback::status::Monotonic::from_duration(NOW),
-            advancing: true,
-            chapter: None,
-            counters: Default::default(),
-            av_offset_micros: 0,
-        });
-    }
     assert_eq!(
-        h.position(NOW + Duration::from_secs(2)),
+        h.playing
+            .as_ref()
+            .and_then(|p| p.position(NOW + Duration::from_secs(2))),
         Some(Duration::from_secs(62))
     );
 }
