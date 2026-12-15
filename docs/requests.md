@@ -353,3 +353,21 @@ only) and reported:
 - A small debug overlay, with a settings toggle, showing CPU and GPU render times, CPU
   and GPU usage, "and anything else that might be useful."
 - The agents hit the weekly Opus limit mid-task; the user (2026-12-15): the main session finishes both pieces itself ("yes do option 2").
+
+## 2026-12-15 — Home's rows: series posters, the hero follows the focus, Continue beside Recently added
+
+After trying image `bac9910-home`:
+- TV's Recently added shows the series' poster or logo once, not each episode.
+- On both pages the hero shows whatever tile is highlighted once the focus is on a
+  poster under it.
+- Films in progress sit to the left of Recently added in the same row, separated by a
+  gap, Recently added moved right. Several: a short row of three, the rightmost half
+  faded to say "scroll right". Going far enough right enters Recently added, which then
+  takes the whole width as now, with a small left arrow by its title; Back also returns
+  to the Continue section. The same for TV when an episode is half done.
+- TV's Continue is in recently-watched order, mixing episodes in progress and the next
+  episode after the last one watched of a series; only the series' poster is shown, with
+  a small sNNeNN tag at the bottom of the poster.
+- On both pages the rows sit lower, only their top 20 % visible; moving down to a row
+  brings it up to where it is now. Small up and down arrows at the row's left whenever
+  there are rows above or below.

@@ -77,6 +77,29 @@ is an icon.
 once, and when the scan ends a message says what it found ("Library updated: 412 videos, 12
 new, 1 missing"). The core's own scans (at start, daily) say nothing.
 
+### The rows, as the user set them (2026-12-15)
+
+This replaces what the two sections below say where they differ; it is not built yet.
+
+- **The hero follows the focus:** while the focus is on a poster, the hero shows that
+  title (its backdrop, logo and details). On the bar or the hero's buttons it rotates and
+  holds as before.
+- **Continue sits beside Recently added, in one row.** With something in progress, a
+  **Continue** section is at the row's left, then a gap, then **Recently added**, moved
+  right. More than three in progress: three show, the third half faded to say "more to
+  the right". Moving right through Continue reaches Recently added, which then takes the
+  whole width as it does alone, with a small left arrow by its title; Left from its first
+  tile, or Back, returns to Continue. Nothing in progress: Recently added alone.
+- **TV shows only series:** every TV tile is the series' poster, never an episode's
+  still. Recently added lists a series once (by its newest episode). **Continue** is in
+  recently-watched order, one tile per series: the episode in progress (with its progress
+  bar), or the next episode after the last one watched; a small `S01E02` tag sits at the
+  foot of the poster. OK plays that episode.
+- **Rows peek:** while the focus is on the bar or the hero, the rows sit low with only
+  their top fifth showing. Moving down to a row brings it up to where it sits today.
+  Small up and down arrows at the row's left show when there are rows above or below.
+- Posters are plain square images, no glass (the user, 2026-12-15).
+
 ### The Movies tab
 
 Top to bottom:
