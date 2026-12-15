@@ -5,6 +5,25 @@ progress and what comes next. The history is in [journal.md](journal.md), what t
 for is in [requests.md](requests.md), and the decisions are in [decisions/](decisions/).
 Update or replace this file at the end of every session.
 
+## In progress when the agents stopped (2026-12-15, evening)
+
+Two agents hit the account's weekly limit for Opus mid-task;
+their work is **uncommitted in the tree, compiles (`cargo check`), and is unfinished and
+untested**. Resume each by message rather than starting again, or finish it by hand:
+
+- `shell-dev` (core): the settings `ui.glass_blur` (switch, On) and `ui.debug_overlay`
+  (switch, Off); the library fetcher's pace and progress lines (on the Pi it matched only
+  a handful of titles in five minutes and logged nothing); the recogniser's leading
+  numbers ("1. Title"). It had reached "the host tests".
+- `ui-dev` (Home): posters and stills as plain square images without glass; the blur
+  switch really skipping the blur; the debug overlay (`ui/home/src/overlay.rs`,
+  `stats.rs`, `system.rs`; `ground.rs` is the background's blur kept between frames); the
+  frame cost (12 to 20 ms of GPU a frame at rest on the Pi with a backdrop behind Home).
+  It had reached "the overlay module".
+- Briefs: `docs/requests.md`, "Posters without glass; a blur toggle; a debug overlay".
+- On the Pi: `128cf05-home` (artwork; slow frames; slow matching). The Pi's journal of
+  its start: `docs/logs/2026-12-15-pi-128cf05-home-journal-start.log`.
+
 ## Tern today
 
 - A media-centre OS for the Raspberry Pi 5: LibreELEC at a pinned commit

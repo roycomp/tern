@@ -344,3 +344,11 @@ only) and reported:
 - Crates: "if there are some particularly useful or well optimized rust libs available
   then i guess we can use those. otherwise write things yourself. if there is something
   that exist that really gives an advantage over doing it yourself then yes use that."
+
+## 2026-12-15 — Posters without glass; a blur toggle; a debug overlay
+
+- After the first image with artwork (slow frames on the Pi): no glass effect on film and
+  episode posters: "just a normal sharp edged and sharp cornered 2d image is fine."
+- A setting that turns the background blur off completely, to test its cost.
+- A small debug overlay, with a settings toggle, showing CPU and GPU render times, CPU
+  and GPU usage, "and anything else that might be useful."
