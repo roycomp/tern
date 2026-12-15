@@ -21,8 +21,8 @@ use crate::home::{Action, Home};
 use crate::layout;
 use crate::library::Shelf;
 use crate::render::Renderer;
-use crate::scene::{Kind, Layer, Shape, VIEW_H, VIEW_W};
-use crate::text::Fonts;
+use crate::scene::{Backdrop, Kind, Layer, Scene, Shape, VIEW_H, VIEW_W};
+use crate::text::{Face, Fonts, Icon, IconSize};
 use crate::view::View;
 
 /// Made-up titles for the stand-in rows.
@@ -73,6 +73,11 @@ pub enum Shot {
     SettingsSystem,
     /// Settings on Interface, the glass frost being adjusted (OK on it, Right once).
     SettingsAdjust,
+    /// Not Home: the glass's reference set-up (`glass_reference`), to hold beside the look
+    /// it is drawn after.
+    GlassRef,
+    /// Not Home: the second set-up (`glass_reference_2`).
+    GlassRef2,
 }
 
 impl Shot {
@@ -89,6 +94,8 @@ impl Shot {
             "settings-choice" => Some(Shot::SettingsChoice),
             "settings-system" => Some(Shot::SettingsSystem),
             "settings-adjust" => Some(Shot::SettingsAdjust),
+            "glass-ref" => Some(Shot::GlassRef),
+            "glass-ref2" => Some(Shot::GlassRef2),
             _ => None,
         }
     }
@@ -157,6 +164,8 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::SettingsChoice
         | Shot::SettingsSystem
         | Shot::SettingsAdjust
+        | Shot::GlassRef
+        | Shot::GlassRef2
         | Shot::Browser => &[Key::Select],
     };
     for k in keys {
@@ -246,6 +255,25 @@ pub fn png(
     playback: &[PlaybackEvent],
 ) -> Result<Vec<u8>, String> {
     let fonts = Fonts::load()?;
+    let reference = match shot {
+        Shot::GlassRef => Some(glass_reference as fn(&Fonts, f32, Transfer) -> Scene),
+        Shot::GlassRef2 => Some(glass_reference_2 as fn(&Fonts, f32, Transfer) -> Scene),
+        Shot::Row
+        | Shot::Bar
+        | Shot::Power
+        | Shot::Playing
+        | Shot::PlayerAudio
+        | Shot::PlayerSkip
+        | Shot::Browser
+        | Shot::Settings
+        | Shot::SettingsChoice
+        | Shot::SettingsSystem
+        | Shot::SettingsAdjust => None,
+    };
+    if let Some(make) = reference {
+        let p = frost.unwrap_or(crate::frost::DEFAULT_PERCENT);
+        return draw(&fonts, &make(&fonts, f32::from(p) / 100.0, Transfer::Sdr));
+    }
     let mut home = Home::with_settings(settings);
     if let Some(p) = frost {
         home.take_frost(crate::frost::Frost {
@@ -266,7 +294,12 @@ pub fn png(
             Key::Right,
             Key::Select,
         ],
-        Shot::Playing | Shot::PlayerAudio | Shot::PlayerSkip | Shot::Browser => &[],
+        Shot::Playing
+        | Shot::PlayerAudio
+        | Shot::PlayerSkip
+        | Shot::Browser
+        | Shot::GlassRef
+        | Shot::GlassRef2 => &[],
         // Player's rows, the focus on the subtitles
         Shot::Settings => &[
             Key::Up,
@@ -334,7 +367,9 @@ pub fn png(
         | Shot::Settings
         | Shot::SettingsChoice
         | Shot::SettingsSystem
-        | Shot::SettingsAdjust => {}
+        | Shot::SettingsAdjust
+        | Shot::GlassRef
+        | Shot::GlassRef2 => {}
     }
     let mut view = View::new(&home);
     view.sync(&home, now);
@@ -343,8 +378,204 @@ pub fn png(
     if home.playing.is_some() {
         scene.layers.insert(0, picture());
     }
-    let (mut r, _) = Renderer::new(&fonts)?;
+    draw(&fonts, &scene)
+}
+
+/// A scene drawn at 1920x1080, as a PNG file's bytes.
+fn draw(fonts: &Fonts, scene: &Scene) -> Result<Vec<u8>, String> {
+    let (mut r, _) = Renderer::new(fonts)?;
     let size = (VIEW_W as u32, VIEW_H as u32);
-    let px = r.offscreen(&scene, size)?;
+    let px = r.offscreen(scene, size)?;
     crate::png::encode(size.0, size.1, &px)
 }
+
+/// The first reference set-up's places, pixels of the 1080p frame: where the black band
+/// ends and the blue begins; the dark panel of glass (x, y, w, h, corner); the capsule.
+pub const REF_SPLIT: f32 = 512.0;
+pub const REF_PANEL: [f32; 5] = [520.0, 390.0, 728.0, 158.0, 158.0 / 3.0];
+pub const REF_PILL: [f32; 4] = [1250.0, 452.0, 300.0, 80.0];
+/// The blue band's colour, the black's is black.
+pub const REF_BLUE: [f32; 4] = [0.21, 0.40, 0.67, 1.0];
+/// The second's: the panel; the disc under its left end (centre x, y, diameter); the capsule
+/// and the disc under its left end; the discs' orange.
+pub const REF2_PANEL: [f32; 5] = [409.0, 330.0, 726.0, 159.0, 159.0 / 3.0];
+pub const REF2_DISC: [f32; 3] = [485.0, 414.0, 72.0];
+pub const REF2_PILL: [f32; 4] = [1250.0, 640.0, 300.0, 80.0];
+pub const REF2_PILL_DISC: [f32; 3] = [1290.0, 680.0, 56.0];
+pub const REF2_ORANGE: [f32; 4] = [0.93, 0.43, 0.27, 1.0];
+
+fn grey(v: f32, a: f32) -> [f32; 4] {
+    [v * a, v * a, v * a, a]
+}
+
+/// A disc of `color`, centre `cx`, `cy`, `size` across.
+fn disc(cx: f32, cy: f32, size: f32, color: [f32; 4]) -> Shape {
+    Shape::new(
+        Kind::Fill,
+        cx - size * 0.5,
+        cy - size * 0.5,
+        size,
+        size,
+        size * 0.5,
+    )
+    .color(color)
+}
+
+/// The references' dark panel of glass (`[x, y, w, h, corner]`) with its soft shadow, a name
+/// and a slider on it.
+fn ref_panel(layer: &mut Layer, fonts: &Fonts, rect: [f32; 5]) {
+    let [x, y, w, h, r] = rect;
+    layer.shapes.push(
+        Shape::new(Kind::Shadow, x - 24.0, y - 18.0, w + 48.0, h + 48.0, r)
+            .params(24.0, 0.0)
+            .color(grey(0.0, 0.18)),
+    );
+    layer.shapes.push(
+        Shape::new(Kind::Glass, x, y, w, h, r)
+            .params(0.0, 0.0)
+            .color([0.55, 0.55, 0.56, 0.40]),
+    );
+    let (sx, sy, sw) = (x + 76.0, y + h - 66.0, w - 160.0);
+    layer
+        .shapes
+        .push(Shape::new(Kind::Fill, sx, sy, sw, 9.0, 4.5).color(grey(1.0, 0.16)));
+    layer
+        .shapes
+        .push(Shape::new(Kind::Fill, sx, sy, sw * 0.44, 9.0, 4.5).color(grey(1.0, 1.0)));
+    layout::text(
+        layer,
+        fonts,
+        Face::Heading,
+        "Desktop Speakers",
+        x + 40.0,
+        y + 58.0,
+        grey(1.0, 1.0),
+    );
+}
+
+/// A capsule of Home's own glass (`[x, y, w, h]`) with its shadow.
+fn ref_pill(layer: &mut Layer, rect: [f32; 4]) {
+    let [px, py, pw, ph] = rect;
+    layer.shapes.push(
+        Shape::new(
+            Kind::Shadow,
+            px - 20.0,
+            py - 12.0,
+            pw + 40.0,
+            ph + 40.0,
+            ph * 0.5,
+        )
+        .params(20.0, 0.0)
+        .color(grey(0.0, 0.30)),
+    );
+    layer.shapes.push(
+        Shape::new(Kind::Glass, px, py, pw, ph, ph * 0.5)
+            .params(0.0, 0.0)
+            .color([0.86, 0.91, 1.0, 0.10]),
+    );
+}
+
+/// The first look the glass is drawn after (a reference the user gave, 2026-12-15): a black
+/// band over a blue one, a dark search field with its words on the black, a dark panel of
+/// glass lying over the field and the bands' meeting, its words and a slider on it; and, to
+/// the right, a capsule of Home's own glass over the meeting and a line of words. Nothing of
+/// Home's: a set-up to compare the glass with the reference.
+pub fn glass_reference(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene {
+    let mut ground = Layer::new();
+    ground
+        .shapes
+        .push(Shape::new(Kind::Fill, 0.0, 0.0, VIEW_W, REF_SPLIT, 0.0).color(grey(0.0, 1.0)));
+    ground.shapes.push(
+        Shape::new(Kind::Fill, 0.0, REF_SPLIT, VIEW_W, VIEW_H - REF_SPLIT, 0.0).color(REF_BLUE),
+    );
+    // the search field and the round button before it, as in the reference
+    let (fy, fh) = (384.0, 108.0);
+    ground
+        .shapes
+        .push(Shape::new(Kind::Fill, 280.0, fy, fh, fh, fh * 0.5).color(grey(0.125, 1.0)));
+    ground
+        .shapes
+        .push(Shape::new(Kind::Fill, 408.0, fy, 1080.0, fh, fh * 0.5).color(grey(0.125, 1.0)));
+    let words = grey(0.72, 1.0);
+    layout::icon(
+        &mut ground,
+        fonts,
+        Icon::Search,
+        false,
+        IconSize::Pill,
+        462.0,
+        fy + fh * 0.5,
+        words,
+    );
+    layout::text(
+        &mut ground,
+        fonts,
+        Face::Title,
+        "What do you want to play?",
+        510.0,
+        fy + fh * 0.5 + 19.0,
+        words,
+    );
+    layout::text(
+        &mut ground,
+        fonts,
+        Face::Heading,
+        "Kites over Kyoto",
+        1290.0,
+        REF_SPLIT + 10.0,
+        grey(0.9, 1.0),
+    );
+    let mut top = Layer::new();
+    ref_panel(&mut top, fonts, REF_PANEL);
+    ref_pill(&mut top, REF_PILL);
+    Scene {
+        backdrop: Backdrop::Background,
+        layers: vec![ground, top],
+        transfer,
+        frost,
+    }
+}
+
+/// The second (the user's, 2026-12-15): on a dark page, a black header with a round orange
+/// avatar (a dark ring round it, a letter on it); the dark panel's left end lies over the
+/// avatar, so the rim wraps its orange round the end. And a capsule of Home's glass with an
+/// orange disc under its left end.
+pub fn glass_reference_2(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene {
+    let mut ground = Layer::new();
+    ground.shapes.push(
+        Shape::new(Kind::Fill, 0.0, 0.0, VIEW_W, VIEW_H, 0.0).color([0.08, 0.075, 0.06, 1.0]),
+    );
+    ground
+        .shapes
+        .push(Shape::new(Kind::Fill, 0.0, 0.0, 540.0, 488.0, 0.0).color(grey(0.0, 1.0)));
+    ground
+        .shapes
+        .push(Shape::new(Kind::Fill, 0.0, 488.0, 524.0, 592.0, 0.0).color(grey(0.07, 1.0)));
+    let [cx, cy, size] = REF2_DISC;
+    ground.shapes.push(disc(cx, cy, 110.0, grey(0.125, 1.0)));
+    ground.shapes.push(disc(cx, cy, size, REF2_ORANGE));
+    let a = fonts.measure(Face::Heading, "A");
+    layout::text(
+        &mut ground,
+        fonts,
+        Face::Heading,
+        "A",
+        (cx - a * 0.5).round(),
+        cy + 11.0,
+        grey(0.0, 1.0),
+    );
+    let [dx, dy, dsize] = REF2_PILL_DISC;
+    ground.shapes.push(disc(dx, dy, dsize, REF2_ORANGE));
+    let mut top = Layer::new();
+    ref_panel(&mut top, fonts, REF2_PANEL);
+    ref_pill(&mut top, REF2_PILL);
+    Scene {
+        backdrop: Backdrop::Background,
+        layers: vec![ground, top],
+        transfer,
+        frost,
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -111,8 +111,9 @@ void main() {
 }
 ";
 
-/// The shapes: glass, shadows, fills, the stand-in art, progress (`scene::Kind`).
-pub const SHAPE_FS: &str = concat!(
+/// The shapes' declarations and shared functions, before the lens's constants
+/// (`crate::lens`).
+const SHAPE_FS_HEAD: &str = concat!(
     "#version 300 es
 precision highp float;
 in vec2 v_local;
@@ -130,6 +131,16 @@ uniform float u_frost;
 out vec4 o_color;
 ",
     common!(),
+);
+
+/// The shapes: glass, shadows, fills, the stand-in art, progress (`scene::Kind`): its
+/// declarations, the lens's numbers (`crate::lens`) and its body.
+pub fn shape_fs() -> String {
+    [SHAPE_FS_HEAD, &crate::lens::glsl(), SHAPE_FS_BODY].concat()
+}
+
+/// The shapes' body, after the lens's constants.
+const SHAPE_FS_BODY: &str =
     "// a rounded box with superellipse (L4) corners centred at the origin: its signed distance
 // (pixels, negative inside) and its outward normal
 float g2box(vec2 p, vec2 half_size, float r, out vec2 n) {
@@ -183,6 +194,23 @@ vec3 hsv(float h, float s, float v) {
     vec3 k = clamp(abs(fract(h + vec3(0.0, 2.0, 1.0) / 3.0) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
     return v * mix(vec3(1.0), k, s);
 }
+// the lens's bevel (crate::lens): its width for a shape, its slope `inside` pixels in
+float lens_bevel(vec2 size) {
+    return max(min(0.5 * min(size.x, size.y) * LENS_BEVEL, LENS_BEVEL_MAX), 0.0);
+}
+float lens_slope(float inside, float bevel) {
+    float u = 1.0 - clamp(inside / max(bevel, 1e-3), 0.0, 1.0);
+    float ease = smoothstep(0.0, LENS_EASE, u);
+    return min(u / sqrt(max(1.0 - u * u, 1e-6)) * ease, LENS_SLOPE_MAX);
+}
+// the way the lens bends at `p`, outward: from the shape's core (its long middle line, a
+// point for a square), so a rounded end bends round its own centre, all along the rim with
+// no break at a corner; on the core itself the outline's normal
+vec2 lens_away(vec2 p, vec2 half_size, vec2 n) {
+    float m = min(half_size.x, half_size.y);
+    vec2 away = p - clamp(p, -(half_size - vec2(m)), half_size - vec2(m));
+    return dot(away, away) > 1e-6 ? normalize(away) : n;
+}
 void main() {
     int kind = int(v_params.y + 0.5);
     float a = v_params.z;
@@ -192,48 +220,80 @@ void main() {
     vec2 n;
     vec4 c = vec4(0.0);
     if (kind == 0) {
-        // glass
+        // glass: a slab with its rim rounded over (crate::lens)
         float d = g2box(p, size * 0.5, v_params.x, n);
         float k = cover(d);
         float inside = max(-d, 0.0);
-        float small = min(size.x, size.y) * 0.5;
-        float bevel = min(24.0, small * 0.8);
-        float e = 1.0 - smoothstep(0.0, bevel, inside);
-        vec2 light_dir = normalize(vec2(-0.45, -0.89));
-        float facing = dot(n, light_dir);
+        float bevel = lens_bevel(size);
+        float slope = lens_slope(inside, bevel);
+        // the bevel's normal: the outline's, tilted outward by the slope; lit from the top
+        // left, in front: brighter where it faces the light, darker where it turns away
+        vec3 nrm = normalize(vec3(n * slope, 1.0));
+        vec3 light_dir = normalize(vec3(-0.45, -0.89, 1.2));
+        float shade = dot(nrm, light_dir) - light_dir.z;
+        float sheen = (1.0 - nrm.z) * (1.0 - nrm.z);
+        float facing = dot(n, light_dir.xy / length(light_dir.xy));
         // the rim of light: a pixel or two, brightest where the edge faces the light, and on
         // the far side too, as a lens catches it
         float line = exp(-inside / (1.1 + 0.4 * a));
-        float rim = line * (0.16 + 0.50 * max(facing, 0.0) + 0.22 * max(-facing, 0.0));
+        float rim = line * (0.18 + 0.50 * max(facing, 0.0) + 0.30 * max(-facing, 0.0));
         rim *= 1.0 + 0.8 * a;
-        // a broad soft specular inside the lit edge
-        float spec = e * e * pow(max(facing, 0.0), 2.0) * (0.10 + 0.10 * a);
+        float lit = LENS_LIGHT * (1.0 + a) * max(shade, 0.0) + LENS_SHEEN * sheen;
+        float dark = 1.0 + LENS_SHADE * min(shade, 0.0);
         vec3 col;
         // the frost: at 1 Home's full look; towards 0 the tint, the lift and the sheen fade
-        // (the backdrop's blur with them, `frost.rs`), the bend, rim and specular stay
+        // (the backdrop's blur with them, `frost.rs`), the bend, rim and bevel stay
         float fr = clamp(u_frost, 0.0, 1.0);
         if (b > 0.5) {
             // nothing to sample beneath: a still translucent layer with its painted light,
             // kept dark enough for its words over a bright picture
-            col = v_color.rgb + vec3(rim + spec * 0.6);
-            float alpha = mix(v_color.a * mix(0.45, 1.0, fr), 1.0, min(1.0, rim + spec));
+            col = (v_color.rgb + vec3(rim + lit * 0.6)) * dark;
+            float alpha = mix(v_color.a * mix(0.45, 1.0, fr), 1.0, min(1.0, rim + lit));
             c = vec4(col * alpha, alpha) * k;
         } else {
-            // the backdrop, bent outward near the rim and a little magnified within; its
-            // colours parted slightly where it bends most
+            // what is beneath, through the lens: on the flat nearly in place, a touch
+            // magnified (one sample); through the bevel bent inward, past the middle towards
+            // the far side, and always soft (four samples spread round the bent point, the
+            // wider the further it is bent, so what the rim mirrors is a glow, never crisp
+            // or speckled, even unfrosted). Every sample stays inside the shape's box, the
+            // region its capture holds.
             float scale = u_fb.x / u_view.x;
-            vec2 bend = -n * e * e * min(28.0, small * 0.6) - p * 0.035;
-            vec2 at = gl_FragCoord.xy + bend * scale;
-            vec2 split = -n * e * e * 2.5 * scale;
-            col.r = texture(u_blur, (at + split) / u_fb).r;
-            col.g = texture(u_blur, at / u_fb).g;
-            col.b = texture(u_blur, (at - split) / u_fb).b;
-            col = mix(col, v_color.rgb, v_color.a * mix(0.15, 1.0, fr));
+            float shift = min(LENS_DEPTH * bevel * slope, LENS_REACH * min(size.x, size.y));
+            vec2 lim = max(size * 0.5 - vec2(LENS_INSET), vec2(0.0));
+            vec2 way = lens_away(p, size * 0.5, n);
+            vec2 q = p * (1.0 - LENS_MAGNIFY) - way * shift;
+            vec2 o = gl_FragCoord.xy - p * scale;
+            // the softness eases in from a little inside the bevel, so the band it bends in
+            // has a soft inner edge
+            float zone = clamp(1.0 - inside / (LENS_SOFT_ZONE * max(bevel, 1e-3)), 0.0, 1.0);
+            float soft = LENS_SOFT * zone * zone * (3.0 - 2.0 * zone) + LENS_SOFT_SHIFT * shift;
+            if (soft > 0.0) {
+                // four taps round the bent point, each from the level of detail as coarse as
+                // the softness (the texture's levels: `render.rs`), so together a smooth blur
+                float lod = clamp(log2(max(soft / LENS_TEXEL, 1.0)), 0.0, LENS_LOD_MAX);
+                vec2 u1 = (way + vec2(-way.y, way.x)) * (0.35 * soft);
+                vec2 u2 = vec2(-u1.y, u1.x);
+                col = textureLod(u_blur, (o + clamp(q + u1, -lim, lim) * scale) / u_fb, lod).rgb;
+                col += textureLod(u_blur, (o + clamp(q - u1, -lim, lim) * scale) / u_fb, lod).rgb;
+                col += textureLod(u_blur, (o + clamp(q + u2, -lim, lim) * scale) / u_fb, lod).rgb;
+                col += textureLod(u_blur, (o + clamp(q - u2, -lim, lim) * scale) / u_fb, lod).rgb;
+                col *= 0.25;
+            } else {
+                col = textureLod(u_blur, (o + clamp(q, -lim, lim) * scale) / u_fb, 0.0).rgb;
+            }
+            // the material: what shows through a little more vivid, as frosted as the glass;
+            // the bevel gathers its light (more vivid, brighter, less tinted), so what it
+            // bends in keeps its colour while the flat is frosted
+            float gather = min(slope / LENS_RIM_SLOPE, 1.0);
+            col = max(mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col,
+                1.0 + LENS_SATURATE * fr + LENS_RIM_VIVID * gather), vec3(0.0));
+            col *= 1.0 + LENS_RIM_GAIN * gather;
+            col = mix(col, v_color.rgb,
+                v_color.a * mix(0.15, 1.0, fr) * (1.0 - LENS_RIM_CLEAR * gather));
             col = col * (1.0 + (0.05 + 0.10 * a) * mix(0.3, 1.0, fr))
                 + (0.022 + 0.03 * a) * mix(0.2, 1.0, fr);
-            col += vec3(rim + spec);
             col += (1.0 - v_local.y) * 0.035 * mix(0.25, 1.0, fr);
-            col *= 1.0 - 0.10 * e * max(-facing, 0.0);
+            col = col * dark + vec3(rim + lit);
             c = vec4(col, 1.0) * k;
         }
     } else if (kind == 1) {
@@ -267,8 +327,7 @@ void main() {
     }
     o_color = out_color(c * f);
 }
-"
-);
+";
 
 /// The blur's up pass (the dual filter's: eight taps half a source texel out, `u_step`), its
 /// result weighted by `u_weight` so that, blended over the target, it is mixed with what the
@@ -346,8 +405,9 @@ mod tests {
             assert!(vs.contains("gl_Position ="));
         }
         assert!(UP_FS.contains("u_weight") && UP_FS.contains("o_color ="));
-        assert!(SHAPE_FS.contains("uniform float u_frost;"));
-        for fs in [BACKGROUND_FS, SHAPE_FS, TEXT_FS] {
+        let shape_fs = shape_fs();
+        assert!(shape_fs.contains("uniform float u_frost;"));
+        for fs in [BACKGROUND_FS, shape_fs.as_str(), TEXT_FS] {
             assert!(fs.starts_with("#version 300 es\nprecision highp float;\n"));
             assert!(fs.contains("o_color ="));
             assert!(fs.contains("uniform int u_transfer;"));
@@ -356,7 +416,7 @@ mod tests {
         }
         // every kind of shape has its branch
         for k in ["kind == 0", "kind == 1", "kind == 2", "kind == 3"] {
-            assert!(SHAPE_FS.contains(k), "{k}");
+            assert!(shape_fs.contains(k), "{k}");
         }
         // the vertex layout matches the scene's
         for (loc, _) in crate::scene::SHAPE_ATTRIBUTES {

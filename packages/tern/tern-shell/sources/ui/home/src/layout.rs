@@ -75,7 +75,7 @@ fn grey(v: f32, a: f32) -> [f32; 4] {
 }
 
 /// Text at `x`, its baseline at `y`; its width. Glyphs land on whole pixels.
-fn text(
+pub(crate) fn text(
     layer: &mut Layer,
     fonts: &Fonts,
     face: Face,
@@ -168,7 +168,7 @@ fn shadow(rect: [f32; 4], r: f32, spread: f32, drop: f32, color: [f32; 4]) -> Sh
 /// An icon centred on (`cx`, `cy`), in its regular or fill weight; it lands on whole
 /// pixels, as text does.
 #[allow(clippy::too_many_arguments)]
-fn icon(
+pub(crate) fn icon(
     layer: &mut Layer,
     fonts: &Fonts,
     icon: Icon,

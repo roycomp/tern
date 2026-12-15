@@ -2053,3 +2053,18 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   dependency of the package. 1109 tests pass. Open: the resume start is an open then a
   seek; a place's kind is kept in the library's database, not the settings.
 
+## 2026-12-15 — The glass as a lens
+
+- The user gave two pairs of screenshots as the look to match (kept locally,
+  `docs/logs/2026-12-15-glass-reference/`): a panel's rim shows what lies under its far
+  side, content wraps round an end's rim, the rim keeps its colour, the middle is frosted.
+  Home's glass bent outward at the rim, the wrong way.
+- `ui-dev`, two passes (`docs/logs/2026-12-15-glass-look.md`): `ui/home/src/lens.rs` holds
+  the lens's numbers, scaled to the shape; the rim band bends inward past the middle,
+  eased in, always soft (the sampled textures carry mip levels, rebuilt only when the blur
+  or a capture is remade); 1 sample in the flat middle, 4 in the rim (3 everywhere
+  before). Shot scenes `glass-ref` and `glass-ref2` and pixel tests on them. Still
+  different: the rim softer than the reference at 50 %, its blue band narrower.
+- For the Pi: whether V3D builds mip levels for the 16-bit float textures (a start line
+  says so if not), and frame times. 1118 tests pass.
+

@@ -474,7 +474,8 @@ pub fn plan(scene: &Scene) -> Plan {
         }
         wides[k - 1] = wides[k - 1].union(&w);
     }
-    let grow = reach(scene.frost);
+    // as far as the blur gathers, and at least as far as the rim's coarsest taps do
+    let grow = reach(scene.frost).max(crate::lens::GATHER);
     let captures = (0..cuts.len())
         .map(|k| Capture {
             draws: cut_at[k],

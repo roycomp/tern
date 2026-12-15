@@ -35,6 +35,7 @@ mod frost;
 mod glass;
 mod home;
 mod layout;
+mod lens;
 mod levels;
 mod library;
 mod motion;

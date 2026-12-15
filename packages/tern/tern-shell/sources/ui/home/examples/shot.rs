@@ -7,13 +7,15 @@
 //! ```text
 //! tools/tern/cargo.sh run -p tern-home-ui --example shot -- \
 //!     [row|bar|power|player-overlay|player-audio|player-skip|browser|settings|settings-choice|
-//!      settings-system|settings-adjust] [out.png] [frost percent]
+//!      settings-system|settings-adjust|glass-ref|glass-ref2] [out.png] [frost percent]
 //! ```
 //!
 //! By default the Movies tab with the focus on a tile, the glass at the setting's default
 //! frost, written to the system's temporary folder as `tern-home-<scene>.png`. The settings
 //! are the API's fake core's, with a made-up TV connected; the file the player shows is the
 //! fake's made-up 4K HDR film, with the 1080p one's audio and subtitle tracks to choose from.
+//! `glass-ref` and `glass-ref2` aren't Home: the set-ups the glass's look is drawn after
+//! (`shot::glass_reference`, `glass_reference_2`).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -105,7 +107,7 @@ fn main() -> ExitCode {
     let Some(shot) = Shot::parse(name) else {
         eprintln!(
             "usage: shot [row|bar|power|player-overlay|player-audio|player-skip|browser|settings|\
-             settings-choice|settings-system] [out.png] [frost percent]"
+             settings-choice|settings-system|settings-adjust|glass-ref|glass-ref2] [out.png] [frost percent]"
         );
         return ExitCode::from(2);
     };

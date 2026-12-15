@@ -48,7 +48,7 @@ use crate::scene::{
 use crate::shaders;
 use crate::sys::egl::{Context, Display, DmaPlane, Egl};
 use crate::sys::gl::{
-    self, Framebuffer, Gl, Mesh, Program, Query, Renderbuffer, TexFormat, Texture, Uniform,
+    self, Framebuffer, Gl, Mesh, Program, Query, Renderbuffer, Sampler, TexFormat, Texture, Uniform,
 };
 use crate::sys::readback::Readback;
 use crate::text::Fonts;
@@ -103,9 +103,22 @@ struct Target {
     fbo: Framebuffer,
 }
 
+/// The levels of detail of what the glass samples (`crate::lens::LOD_MAX` below its own).
+const LEVELS: u32 = crate::lens::LOD_MAX as u32 + 1;
+
 impl Target {
     fn new(gl: &Rc<Gl>, size: (u32, u32), format: TexFormat) -> Result<Target, String> {
-        let tex = Texture::new(gl, size, format)?;
+        Target::with_levels(gl, size, format, 1)
+    }
+
+    /// With `levels` levels of detail, drawn into at level 0.
+    fn with_levels(
+        gl: &Rc<Gl>,
+        size: (u32, u32),
+        format: TexFormat,
+        levels: u32,
+    ) -> Result<Target, String> {
+        let tex = Texture::with_levels(gl, size, format, levels)?;
         let fbo = Framebuffer::of_texture(gl, &tex)
             .map_err(|e| format!("{} {}x{}: {e}", format.name(), size.0, size.1))?;
         Ok(Target { tex, fbo })
@@ -130,7 +143,7 @@ impl Blur {
             let (w, h) = (VIEW_W as u32, VIEW_H as u32);
             let size = |d: u32| (w.div_ceil(d), h.div_ceil(d));
             Ok(Blur {
-                quarter: Target::new(gl, size(4), format)?,
+                quarter: Target::with_levels(gl, size(4), format, LEVELS)?,
                 eighth: Target::new(gl, size(8), format)?,
                 sixteenth: Target::new(gl, size(16), format)?,
                 format,
@@ -164,6 +177,9 @@ pub struct Renderer {
     text: Prog,
     down: Prog,
     up: Prog,
+    /// What the glass reads its texture with: through its levels of detail (the rim's soft
+    /// taps); none where the levels can't be made (the rim then reads level 0).
+    trilinear: Option<Sampler>,
     atlas: Texture,
     /// Per draw call of the frame (`levels::Plan::draws`), by its index.
     shape_meshes: Vec<Mesh>,
@@ -193,7 +209,12 @@ impl Renderer {
             Prog::build(&gl, name, vs, fs, samplers)
         };
         let background = build("background", glass::FULL_VS, shaders::BACKGROUND_FS, &[])?;
-        let shape = build("shape", shaders::SHAPE_VS, shaders::SHAPE_FS, &["u_blur"])?;
+        let shape = build(
+            "shape",
+            shaders::SHAPE_VS,
+            &shaders::shape_fs(),
+            &["u_blur"],
+        )?;
         let text = build("text", shaders::TEXT_VS, shaders::TEXT_FS, &["u_atlas"])?;
         let down = build("blur down", glass::FULL_VS, glass::DOWN_FS, &["u_src"])?;
         let up = build("blur up", glass::FULL_VS, shaders::UP_FS, &["u_src"])?;
@@ -224,6 +245,7 @@ impl Renderer {
             text,
             down,
             up,
+            trilinear: Some(Sampler::trilinear(&gl)),
             atlas,
             shape_meshes: Vec::new(),
             glyph_meshes: Vec::new(),
@@ -238,7 +260,16 @@ impl Renderer {
             gl,
         };
         // the setting's default; the first frame makes it again if the frost differs
+        r.gl.take_error();
         r.ensure_blur(f32::from(crate::frost::DEFAULT_PERCENT) / 100.0)?;
+        if let Some(e) = r.gl.take_error() {
+            // the levels of detail couldn't be made (a format the driver can't make them
+            // for): the glass reads level 0 alone
+            r.trilinear = None;
+            lines.push(format!(
+                "the glass's levels of detail: GL error {e:#06x}; its rim reads level 0"
+            ));
+        }
         lines.push(format!(
             "the background blurred into {} targets (again only when the frost changes)",
             r.blur.as_ref().map_or("no", |b| b.format.name())
@@ -265,7 +296,8 @@ impl Renderer {
         let (w, h) = (VIEW_W as u32, VIEW_H as u32);
         self.half = Some(Target::new(&self.gl, (w / 2, h / 2), TexFormat::Rgba8)?);
         while self.levels.len() < MAX_CAPTURES {
-            let target = Target::new(&self.gl, (w.div_ceil(4), h.div_ceil(4)), format)?;
+            let target =
+                Target::with_levels(&self.gl, (w.div_ceil(4), h.div_ceil(4)), format, LEVELS)?;
             self.levels.push(Level { target, kept: None });
         }
         Ok(())
@@ -355,6 +387,7 @@ impl Renderer {
         self.background.program.set_int(self.background.transfer, 0);
         self.gl.draw_fullscreen();
         self.blur_in(&b.quarter, &b.eighth, &b.sixteenth, frost, None);
+        b.quarter.tex.make_mipmaps();
         self.blur = Some(Blur { frost, ..b });
         for l in &mut self.levels {
             l.kept = None;
@@ -411,7 +444,13 @@ impl Renderer {
                 p.program.set_vec2(p.fade, fade.0, fade.1);
                 p.program.set_float(p.frost, scene.frost);
                 if let Some(m) = self.shape_meshes.get(d) {
+                    if let Some(s) = &self.trilinear {
+                        s.bind(true);
+                    }
                     m.draw();
+                    if let Some(s) = &self.trilinear {
+                        s.bind(false);
+                    }
                 }
             }
             What::Glyphs => {
@@ -465,6 +504,7 @@ impl Renderer {
             Some(region),
         );
         self.gl.scissor(None);
+        level.target.tex.make_mipmaps();
     }
 
     /// The scene into the target bound by `bind` (`fb` its size in pixels).

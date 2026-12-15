@@ -16,6 +16,22 @@ smoothness and responsiveness come before effects.
   Settings pane bend and frost the lower glass and what is on it, not just the background
   (at 0 % frost the lower panel shows through, bent; at 100 % it is frosted like the
   rest).
+- **The lens** (after two references the user gave, 2026-12-15): each piece of glass is a
+  thick slab whose rim is rounded over, a bevel about a third of half its smaller side wide
+  (34 px at most), following its own outline, capsule ends and G2 corners included.
+  Through the flat middle what is beneath shows nearly in place, a touch magnified, frosted
+  and tinted; through the bevel the view bends steeply inward, past the middle towards the
+  far side, easing in from the flat, so the rim shows what lies under the opposite part of
+  the glass, mirrored: the top edge a thin line of what is under the bottom, the bottom edge
+  what is above, then back to what is right behind. A rounded end bends round its own
+  centre, so what lies under it is wrapped round the end as one unbroken band, brightest at
+  the rim. The rim is always soft, a glow even through clear glass, never crisp mirrored
+  words. The bevel gathers light: what it bends in keeps its colour and is a little
+  brighter, while the flat is frosted; dark beneath leaves the rim neutral with only its thin
+  light line (brightest top left). Words beneath go through the same lens. The bevel's tilt
+  is lit from the top left, darker where it turns away, and a soft shadow lies under the
+  glass. The numbers are in `ui/home/src/lens.rs`; `shot glass-ref` and `glass-ref2` draw the
+  references' set-ups.
 - **Corners:** G2 (curvature-continuous) curves on every rounded shape, never a plain arc.
 - **Capsules:** a bar, pill, button or row that is long and low has ends rounded over
   from top to bottom with no flat side, and still G2: the curvature falls to zero where an

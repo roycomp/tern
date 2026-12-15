@@ -57,6 +57,7 @@ const TEXTURE_MAG_FILTER: GLenum = 0x2800;
 const TEXTURE_WRAP_S: GLenum = 0x2802;
 const TEXTURE_WRAP_T: GLenum = 0x2803;
 const LINEAR: GLint = 0x2601;
+const LINEAR_MIPMAP_LINEAR: GLint = 0x2703;
 const CLAMP_TO_EDGE: GLint = 0x812F;
 const RGBA: GLenum = 0x1908;
 const RGBA8: GLenum = 0x8058;
@@ -127,6 +128,11 @@ functions! {
         glActiveTexture = c"glActiveTexture": fn(GLenum);
         glTexParameteri = c"glTexParameteri": fn(GLenum, GLenum, GLint);
         glTexStorage2D = c"glTexStorage2D": fn(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
+        glGenerateMipmap = c"glGenerateMipmap": fn(GLenum);
+        glGenSamplers = c"glGenSamplers": fn(GLsizei, *mut GLuint);
+        glDeleteSamplers = c"glDeleteSamplers": fn(GLsizei, *const GLuint);
+        glBindSampler = c"glBindSampler": fn(GLuint, GLuint);
+        glSamplerParameteri = c"glSamplerParameteri": fn(GLuint, GLenum, GLint);
         glTexSubImage2D = c"glTexSubImage2D":
             fn(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, *const c_void);
         glPixelStorei = c"glPixelStorei": fn(GLenum, GLint);
@@ -543,7 +549,21 @@ impl Texture {
 
     /// GPU memory of the driver's own layout (UIF on V3D), sampled at no extra cost.
     pub fn new(gl: &Rc<Gl>, size: (u32, u32), format: TexFormat) -> Result<Texture, String> {
+        Texture::with_levels(gl, size, format, 1)
+    }
+
+    /// As [`Texture::new`], with `levels` levels of detail (at least 1): level 0 is drawn
+    /// into, the others made from it by [`Texture::make_mipmaps`]. Its own filtering stays
+    /// linear on level 0, so whatever samples it plainly is unchanged; a [`Sampler`] that asks
+    /// for the levels reads them.
+    pub fn with_levels(
+        gl: &Rc<Gl>,
+        size: (u32, u32),
+        format: TexFormat,
+        levels: u32,
+    ) -> Result<Texture, String> {
         let (w, h) = (size_i32(size.0)?, size_i32(size.1)?);
+        let levels = size_i32(levels.max(1))?;
         gl.take_error();
         let t = Texture::create(gl, size, None);
         let internal = match format {
@@ -551,7 +571,7 @@ impl Texture {
             TexFormat::Rgba16f => RGBA16F,
         };
         // SAFETY: current context, the texture bound; plain values.
-        unsafe { (gl.f.glTexStorage2D)(TEXTURE_2D, 1, internal, w, h) };
+        unsafe { (gl.f.glTexStorage2D)(TEXTURE_2D, levels, internal, w, h) };
         t.params();
         match gl.take_error() {
             None => Ok(t),
@@ -651,10 +671,67 @@ impl Texture {
     }
 }
 
+impl Texture {
+    /// Its levels of detail made again from level 0 (a texture of [`Texture::with_levels`]).
+    #[allow(dead_code)] // Home's (ui/home)
+    pub fn make_mipmaps(&self) {
+        self.bind();
+        // SAFETY: current context, the texture bound on its own target; a plain value.
+        unsafe { (self.gl.f.glGenerateMipmap)(self.target) };
+    }
+}
+
 impl Drop for Texture {
     fn drop(&mut self) {
         // SAFETY: current context; one valid name.
         unsafe { (self.gl.f.glDeleteTextures)(1, &self.id) };
+    }
+}
+
+/// A sampler object for texture unit 0: what a draw reads a texture with while it is bound,
+/// in place of the texture's own filtering. Unbound, the texture's own applies again.
+#[allow(dead_code)] // Home's (ui/home)
+pub struct Sampler {
+    gl: Rc<Gl>,
+    id: GLuint,
+}
+
+#[allow(dead_code)] // Home's (ui/home)
+impl Sampler {
+    /// Linear within and between levels of detail (trilinear), clamped at the edges: for a
+    /// texture of [`Texture::with_levels`] whose levels are made.
+    pub fn trilinear(gl: &Rc<Gl>) -> Sampler {
+        let mut id = 0;
+        // SAFETY: current context; `id` is a valid out-pointer for one name; then plain
+        // values on that name.
+        unsafe {
+            (gl.f.glGenSamplers)(1, &mut id);
+            (gl.f.glSamplerParameteri)(id, TEXTURE_MIN_FILTER, LINEAR_MIPMAP_LINEAR);
+            (gl.f.glSamplerParameteri)(id, TEXTURE_MAG_FILTER, LINEAR);
+            (gl.f.glSamplerParameteri)(id, TEXTURE_WRAP_S, CLAMP_TO_EDGE);
+            (gl.f.glSamplerParameteri)(id, TEXTURE_WRAP_T, CLAMP_TO_EDGE);
+        }
+        Sampler {
+            gl: Rc::clone(gl),
+            id,
+        }
+    }
+
+    /// Bound to unit 0 (`bound` true) or taken off it.
+    pub fn bind(&self, bound: bool) {
+        // SAFETY: current context; unit 0 and the sampler's own name, or 0 (none).
+        unsafe { (self.gl.f.glBindSampler)(0, if bound { self.id } else { 0 }) };
+    }
+
+    fn delete(&self) {
+        // SAFETY: current context; one valid name (GL unbinds it from a unit it is on).
+        unsafe { (self.gl.f.glDeleteSamplers)(1, &self.id) };
+    }
+}
+
+impl Drop for Sampler {
+    fn drop(&mut self) {
+        self.delete();
     }
 }
 
