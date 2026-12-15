@@ -281,3 +281,5 @@ only) and reported:
   the shares' folders and files as placeholder tiles, beside the library's decision record.
 - "for metadata we will use MDBlist only? or do we also need tmdb for artwork, fanart and
   descriptions?"
+- The user (2026-12-15): Up from the first row going to the hero's buttons, then the bar,
+  is right. Font and icon set: suggest some, "clean and minimal similar to ios".

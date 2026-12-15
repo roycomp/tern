@@ -13,6 +13,8 @@ smoothness and responsiveness come before effects.
   that can't be kept smooth, the fallback is a still transparent layer with a painted
   highlight that doesn't react to what is beneath.
 - **Corners:** G2 (curvature-continuous) curves on every rounded shape, never a plain arc.
+- **Type and icons:** clean and minimal, in the manner of iOS (the user, 2026-12-15); the
+  family and the icon set are being chosen. Both must be openly licensed.
 - **Control:** the TV remote's direction keys, OK and Back over CEC, or a USB keyboard and
   mouse. No gamepads.
 
@@ -54,6 +56,8 @@ Top to bottom:
    provider chosen in Settings.
 
 Each row scrolls to the right through about 50 titles.
+
+Up from the first row goes to the hero's buttons, and from there to the top bar.
 
 ### The TV tab
 
