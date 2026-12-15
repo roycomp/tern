@@ -2186,3 +2186,15 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - The hero's logo, facts, overview and buttons are drawn `View::peek` lower
   (`layout::hero`, `hero_words`): just above the rows while they peek, and up with them
   when the focus goes down to a row. 1245 tests pass.
+
+## 2026-12-15 — The series view: a bar of seasons at the top
+
+- The bar of seasons sits where Home's bars are, which fade out under a series
+  (`layout/show.rs` `season_bar`): glass with a dark tint, the season shown fixed at its
+  middle, the names scrolling under it and fading towards the ends.
+- The series' head (logo, name, facts) is gone, and Home's hero and rows no longer show
+  behind (`content` fades with the series view): only the fanart is the background.
+- Every episode sits on a slight dark panel; the focused one on brighter glass as before.
+- Specials (season 0) come last (`ShowView::answered`). Left and Right on an episode change
+  the season, the focus staying in the list.
+- 1245 tests pass; render `tern-home-art-show.png` in `docs/logs/2026-12-15-home-v1-shots/`.

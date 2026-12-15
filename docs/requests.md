@@ -375,3 +375,11 @@ After trying image `bac9910-home`:
 ## 2026-12-15 — The hero moves with the rows
 
 - "the hero cluster should move with the recently added row. it should be further down just above the row and then move up with it."
+
+## 2026-12-15 — The series view
+
+- Specials last in the bar of seasons; the bar darkens what is behind it a little; it
+  scrolls left and right with the selector staying still; it sits at the top of the screen
+  in place of Home's two bars; the series' hero cluster goes from the view, only the fanart
+  stays as the background; each episode panel gets the same slight dark tint.
+- The user, mid-round: "moving right and left while on an episode should move between seasons".

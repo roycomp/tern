@@ -1582,7 +1582,7 @@ pub fn scene_with(
         0.0
     };
     let mut content = Layer {
-        alpha: view.content.value * (1.0 - b) * (1.0 - a),
+        alpha: view.content.value * (1.0 - b) * (1.0 - a) * (1.0 - e),
         fade: Some(FADE),
         ..Layer::new()
     };
@@ -1623,7 +1623,11 @@ pub fn scene_with(
     {
         background.push(backdrop(id, e * backdrop_fade(art, id)));
     }
-    let mut top = Layer::new();
+    // a show's bar of seasons takes the place of Home's bars
+    let mut top = Layer {
+        alpha: 1.0 - e,
+        ..Layer::new()
+    };
     bar(&mut top, fonts, view);
     // Settings is a view of its own: Home's page fades out beneath it, so nothing of the
     // page shows through the pane's glass (at a low frost its words would)
@@ -1642,7 +1646,9 @@ pub fn scene_with(
         l.alpha *= 1.0 - s;
     }
     layers.retain(|l| l.alpha > 0.01);
-    layers.push(top);
+    if top.alpha > 0.01 {
+        layers.push(top);
+    }
     if s > 0.01 {
         let mut scrim = Layer::new();
         scrim

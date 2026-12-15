@@ -13,25 +13,23 @@
 use crate::all::Loading;
 use crate::home::Home;
 use crate::library::words;
-use crate::scene::{Fit, Layer, VIEW_H, VIEW_W};
+use crate::scene::{Layer, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts};
 use crate::view::{EPISODES, View};
 
-use super::full::{capsule_layer, choices};
+use super::full::{CHOICE_H, CHOICE_PAD, CHOOSER_H};
 use super::{
-    Art, HERO_TOP, LENS, MARGIN, TILE_GROW, WHITE, glass, grey, picture, plain_ground,
-    plain_picture, shadow, text, tile_state,
+    Art, LENS, MARGIN, TILE_GROW, TINT, WHITE, glass, grey, plain_ground, plain_picture, shadow,
+    text, tile_state,
 };
+use crate::scene::{Kind, Shape};
 
-/// The head: the logo's place (fitted inside, at its bottom left), the name's baseline
-/// instead, the line under it.
-const LOGO: [f32; 4] = [MARGIN, HERO_TOP + 6.0, 560.0, 110.0];
-const NAME: f32 = HERO_TOP + 100.0;
-const FACTS: f32 = HERO_TOP + 152.0;
-/// The season chooser's middle.
-const CHOOSER_Y: f32 = HERO_TOP + 214.0;
+/// The bar of seasons: its middle (where Home's bars are), and the dark tint over its glass
+/// and under each episode, for the words to read on any fanart.
+const BAR_Y: f32 = 80.0;
+const DARK: f32 = 0.34;
 /// The list: its first row's top, a row's pitch and height; it fades out above its top.
-const LIST_TOP: f32 = HERO_TOP + 276.0;
+const LIST_TOP: f32 = 166.0;
 const PITCH: f32 = 186.0;
 const ROW_H: f32 = 168.0;
 const FADE: (f32, f32) = (LIST_TOP - 22.0, LIST_TOP + 4.0);
@@ -57,50 +55,6 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
         alpha: a,
         ..Layer::new()
     };
-    let logo = v.item.artwork.as_deref().and_then(|w| w.logo);
-    let shown = match logo {
-        Some(id) => picture(
-            &mut head,
-            art,
-            id,
-            (LOGO[2], LOGO[3]),
-            Fit::Contain { x: 0.0, y: 1.0 },
-            LOGO,
-            0.0,
-            1.0,
-        ),
-        None => 0.0,
-    };
-    if shown < 0.99 {
-        let name = fonts.fit(
-            Face::Title,
-            &words::hero_title(&v.item),
-            VIEW_W - 2.0 * MARGIN,
-        );
-        text(
-            &mut head,
-            fonts,
-            Face::Title,
-            &name,
-            MARGIN,
-            NAME,
-            grey(1.0, 1.0 - shown),
-        );
-    }
-    let facts = fonts.fit(
-        Face::Body,
-        &words::hero_facts(&v.item),
-        VIEW_W - 2.0 * MARGIN,
-    );
-    text(
-        &mut head,
-        fonts,
-        Face::Body,
-        &facts,
-        MARGIN,
-        FACTS,
-        grey(1.0, 0.78),
-    );
     let notice = match &v.loading {
         Loading::Pending => Some(("Loading\u{2026}".to_string(), String::new())),
         Loading::Failed(e) => Some((
@@ -137,20 +91,11 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
         );
         return vec![head];
     }
-    // the season chooser
+    // the bar of seasons, where Home's bars were
     let names: Vec<String> = v.seasons.iter().map(words::season_name).collect();
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let (spots, rect) = choices(fonts, &names, Some(MARGIN), CHOOSER_Y);
-    let ink: Vec<f32> = (0..names.len())
-        .map(|n| if n == v.season { 1.0 } else { 0.72 })
-        .collect();
-    let chooser = capsule_layer(
+    let chooser = season_bar(
         fonts,
-        &spots,
-        rect,
         &names,
-        &ink,
-        v.season,
         (view.season_lens.value, view.season_focus.value),
         a,
     );
@@ -192,8 +137,12 @@ fn episode(
     y: f32,
     f: f32,
 ) {
+    let (x, w) = (MARGIN - 18.0, VIEW_W - 2.0 * MARGIN + 36.0);
+    // a slight dark panel under every episode, for its words
+    layer.shapes.push(
+        Shape::new(Kind::Fill, x, y - 12.0, w, ROW_H, 44.0).color(grey(0.0, DARK * (1.0 - f))),
+    );
     if f > 0.01 {
-        let (x, w) = (MARGIN - 18.0, VIEW_W - 2.0 * MARGIN + 36.0);
         layer.shapes.push(shadow(
             [x, y - 12.0, w, ROW_H],
             44.0,
@@ -258,4 +207,83 @@ fn episode(
             grey(1.0, 0.62),
         );
     }
+}
+
+/// The bar of seasons across the top: glass with a dark tint; the season shown stays at its
+/// middle (a faint fill, a lens of brighter glass while the bar has the focus, `lens.1`) and
+/// the names scroll under it (`lens.0`: the season's index, between two as it glides),
+/// fading out towards the bar's ends.
+fn season_bar(fonts: &Fonts, names: &[String], lens: (f32, f32), a: f32) -> Layer {
+    let mut l = Layer {
+        alpha: a,
+        ..Layer::new()
+    };
+    let (x0, w, h) = (MARGIN, VIEW_W - 2.0 * MARGIN, CHOOSER_H);
+    let y = BAR_Y - h * 0.5;
+    l.shapes
+        .push(shadow([x0, y, w, h], h * 0.5, 22.0, 8.0, grey(0.0, 0.30)));
+    l.shapes.push(glass(x0, y, w, h, h * 0.5, 0.0, TINT));
+    l.shapes
+        .push(Shape::new(Kind::Fill, x0, y, w, h, h * 0.5).color(grey(0.0, DARK)));
+    if names.is_empty() {
+        return l;
+    }
+    let widths: Vec<f32> = names
+        .iter()
+        .map(|n| fonts.measure(Face::Label, n) + 2.0 * CHOICE_PAD)
+        .collect();
+    let mut starts = Vec::with_capacity(widths.len());
+    let mut x = 0.0;
+    for cw in &widths {
+        starts.push(x);
+        x += cw;
+    }
+    let last = names.len() - 1;
+    let (at, f) = lens;
+    let t = at.clamp(0.0, last as f32);
+    let i = t.floor() as usize;
+    let j = (i + 1).min(last);
+    let u = t - i as f32;
+    let cur_x = starts[i] + (starts[j] - starts[i]) * u;
+    let cur_w = widths[i] + (widths[j] - widths[i]) * u;
+    let mid = VIEW_W * 0.5;
+    let shift = mid - (cur_x + cur_w * 0.5);
+    let cy = y + (h - CHOICE_H) * 0.5;
+    let lx = mid - cur_w * 0.5;
+    l.shapes.push(
+        Shape::new(Kind::Fill, lx, cy, cur_w, CHOICE_H, CHOICE_H * 0.5)
+            .color(grey(1.0, 0.12 * (1.0 - f))),
+    );
+    if f > 0.01 {
+        l.shapes.push(shadow(
+            [lx, cy, cur_w, CHOICE_H],
+            CHOICE_H * 0.5,
+            14.0,
+            4.0,
+            grey(0.0, 0.25 * f),
+        ));
+        l.shapes
+            .push(glass(lx, cy, cur_w, CHOICE_H, CHOICE_H * 0.5, f, LENS).opacity(f));
+    }
+    let now = t.round() as usize;
+    for (n, name) in names.iter().enumerate() {
+        let nx = shift + starts[n];
+        // a name fades out as it nears an end of the bar
+        let room = (nx - (x0 + 12.0)).min(x0 + w - 12.0 - (nx + widths[n]));
+        let near = (room / 48.0).clamp(0.0, 1.0);
+        if near <= 0.01 {
+            continue;
+        }
+        let ink = if n == now { 1.0 } else { 0.72 };
+        text(
+            &mut l,
+            fonts,
+            Face::Label,
+            name,
+            (nx + CHOICE_PAD).round(),
+            cy + CHOICE_H * 0.5 + 9.0,
+            grey(1.0, ink * near),
+        );
+    }
+    l
 }

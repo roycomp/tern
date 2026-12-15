@@ -337,3 +337,13 @@ pictures come premultiplied and are drawn so.
   aren't baked yet); Explore stands in as the places until it has its own content.
 - **Settings:** text entry (a language list beyond the suggestions), and whether the old
   settings should stay listed under Inactive.
+
+### A series (the user, 2026-12-15)
+
+- The bar of seasons is at the top of the screen in place of Home's two bars. It darkens
+  what is behind it a little; the selector stays still and the seasons scroll left and
+  right under it; Specials come last.
+- Only the fanart is the background: no hero cluster.
+- Each episode is on a panel with the same slight dark tint.
+- Left and Right on an episode move between seasons.
+

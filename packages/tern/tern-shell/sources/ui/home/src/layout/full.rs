@@ -34,9 +34,9 @@ pub fn grid_scroll_for(focus: usize) -> f32 {
 }
 
 /// The chooser: its height, a choice's height inside it, the room round a choice's word.
-const CHOOSER_H: f32 = 72.0;
-const CHOICE_H: f32 = 56.0;
-const CHOICE_PAD: f32 = 28.0;
+pub(super) const CHOOSER_H: f32 = 72.0;
+pub(super) const CHOICE_H: f32 = 56.0;
+pub(super) const CHOICE_PAD: f32 = 28.0;
 /// The head's baseline (the shelf's name).
 const HEAD_BASE: f32 = HERO_TOP + 70.0;
 

@@ -97,7 +97,9 @@ impl ShowView {
         let was = self.episodes().get(self.focus).map(|i| i.id);
         let first = self.loading == Loading::Pending && self.seasons.is_empty();
         match seasons {
-            Ok(s) => {
+            Ok(mut s) => {
+                // the specials (season 0) after the seasons
+                s.sort_by_key(|season| season.number == Some(0));
                 self.seasons = s;
                 self.loading = Loading::Ready;
             }
@@ -231,6 +233,19 @@ impl ShowView {
                     self.focus = at + 1;
                 }
             }
+            // Left and Right on an episode change the season, the focus staying in the list
+            Key::Left => {
+                if self.season > 0 {
+                    self.season -= 1;
+                    self.focus = 0;
+                }
+            }
+            Key::Right => {
+                if self.season + 1 < self.seasons.len() {
+                    self.season += 1;
+                    self.focus = 0;
+                }
+            }
             Key::PageUp | Key::ChannelUp => self.focus = at.saturating_sub(PAGE),
             Key::PageDown | Key::ChannelDown => {
                 if n > 0 {
@@ -249,9 +264,7 @@ impl ShowView {
                     return Step::Play(i.clone());
                 }
             }
-            Key::Left
-            | Key::Right
-            | Key::Back
+            Key::Back
             | Key::Exit
             | Key::Pause
             | Key::Stop
