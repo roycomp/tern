@@ -121,10 +121,17 @@ core carries a small library for a UI's tests.
 4. TV: seasons and episodes, the resume / continue row, next episode.
 5. The full library view with sorting, search, the detail page.
 
+## Settled by the user, 2026-12-15
+
+- **Keys** are entered in Settings, and an image may carry them from the build's options
+  (`TERN_TMDB_KEY`, `TERN_MDBLIST_KEY`) as the starting values: the user's own image does.
+  A key is never shown in full on screen or written to a log.
+- **Crates:** Tern's own code by default; a crate where it gives a real advantage over
+  writing it. For step 2 none is needed (FFmpeg does HTTPS and pictures, the binding does
+  SQLite, the two services' JSON is small); the question is asked again per need.
+
 ## Open, for the user
 
-- **Keys:** build-time only for now, or entered in Settings from the start?
-- **Crates:** keep to none (proposed), or allow a few for JSON, SQLite and TLS?
 - **Language** of titles and descriptions: English, or a setting?
 - **Adult titles** from TMDB's search: left out (proposed).
 - **How often** the timed scan runs: daily (proposed).

@@ -335,3 +335,12 @@ only) and reported:
   behind; text beneath is rendered the same way. "Replicate this as best you can."
 - A second pair of screenshots (same folder, `2-*.png`): the panel's left end over an
   orange round avatar. "Take careful note of the behaviour again."
+
+## 2026-12-15 — The library's keys and crates
+
+- Asked whether TMDB and MDBList are in use yet (no: step 1 works from names alone).
+- The user added a TMDB key to the private build options. Keys are to be enterable in
+  Settings, and prepopulated at build time for the user's own image.
+- Crates: "if there are some particularly useful or well optimized rust libs available
+  then i guess we can use those. otherwise write things yourself. if there is something
+  that exist that really gives an advantage over doing it yourself then yes use that."
