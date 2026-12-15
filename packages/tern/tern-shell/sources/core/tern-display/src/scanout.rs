@@ -23,7 +23,9 @@ use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::device::{ColorEncoding, ColorRange, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane};
+use crate::device::{
+    ColorEncoding, ColorRange, Holdable, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane,
+};
 use crate::formats::{Layout, MOD_LINEAR};
 use crate::sys::{self, Mapping};
 
@@ -411,6 +413,9 @@ pub struct Frame {
 impl PrimeFrame for Frame {
     fn desc(&self) -> &PrimeDesc {
         &self.desc
+    }
+    fn holdable(&self) -> Holdable {
+        Holdable::Software
     }
 }
 

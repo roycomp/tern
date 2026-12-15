@@ -538,7 +538,7 @@ fn colour_range(r: colour::Range) -> api_status::ColourRange {
     }
 }
 
-fn colour_tags(t: colour::ColourTags) -> api_status::ColourTags {
+pub(crate) fn colour_tags(t: colour::ColourTags) -> api_status::ColourTags {
     api_status::ColourTags {
         primaries: primaries(t.primaries),
         transfer: transfer(t.transfer),
@@ -768,16 +768,21 @@ pub(crate) fn output(o: &status::OutputInfo) -> api_status::Output {
         colorimetry: o.colorimetry.clone().filter(|c| !c.is_empty()),
         // the driver doesn't say (yet)
         encoding: None,
-        metadata: o.metadata.map(|h| api_status::HdrMetadata {
-            eotf: eotf(h.eotf),
-            primaries: h.primaries,
-            white_point: h.white_point,
-            max_luminance: h.max_mastering_luminance,
-            min_luminance: h.min_mastering_luminance,
-            max_cll: h.max_cll,
-            max_fall: h.max_fall,
-        }),
+        metadata: o.metadata.map(hdr_metadata),
         sdr: o.sdr.map(sdr_reason),
+    }
+}
+
+/// HDR static metadata as the API gives it.
+pub(crate) fn hdr_metadata(h: hdr::HdrMetadata) -> api_status::HdrMetadata {
+    api_status::HdrMetadata {
+        eotf: eotf(h.eotf),
+        primaries: h.primaries,
+        white_point: h.white_point,
+        max_luminance: h.max_mastering_luminance,
+        min_luminance: h.min_mastering_luminance,
+        max_cll: h.max_cll,
+        max_fall: h.max_fall,
     }
 }
 

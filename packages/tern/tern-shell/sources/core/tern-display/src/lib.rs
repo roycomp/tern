@@ -27,12 +27,16 @@ mod tests;
 
 pub use device::{
     ColorEncoding, ColorRange, Connection, ConnectorInfo, ConnectorProbe, CrtcInfo, Device,
-    DrmEvent, DumbBuffer, PlaneInfo, PlaneType, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane,
-    Prop, PropKind, Props, Topology, parse_events,
+    DrmEvent, DumbBuffer, Holdable, PlaneInfo, PlaneType, PrimeDesc, PrimeFrame, PrimeObject,
+    PrimePlane, Prop, PropKind, Props, Topology, parse_events,
 };
 pub use display::gpu::{
     GpuBuffer, GpuCounters, GpuEvent, GpuFlip, GpuLendError, GpuOutput, GpuRelease, GpuSet,
     GpuSubmitError, GpuTarget,
+};
+pub use display::tap::{
+    TAP_HOLD, TapFrame, TapNews, TapObject, TapRefused, TapUnavailable, VideoColour,
+    tap_extra_frames,
 };
 pub use display::{
     Display, DisplayConfig, DisplayError, FlipInfo, Hotplug, HotplugPlan, OutputRequest,

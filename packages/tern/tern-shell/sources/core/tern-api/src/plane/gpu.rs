@@ -65,6 +65,7 @@ use std::os::fd::OwnedFd;
 use std::time::Duration;
 
 use crate::display::Mode;
+use crate::plane::tap::{TapError, TapEvent, TapFrame, TapId};
 use crate::plane::{PlaneError, Transfer};
 
 /// A buffer set's id: a new one each time the core makes the plane's buffers again (a mode
@@ -248,6 +249,8 @@ pub enum GpuEvent {
     /// The set is gone: drop every import of it, lend again ([`GpuPlane::lend`]). Its
     /// buffers waiting or on screen are not released one by one.
     Revoked { set: SetId, why: Revoke },
+    /// The video tap's news ([`crate::plane::tap`]), while it is on.
+    Video(TapEvent),
 }
 
 /// The GPU path's counts since the plane was made, for the UI's own overlay and the
@@ -297,6 +300,27 @@ pub trait GpuPlane: Send {
 
     /// The counts so far.
     fn counters(&self) -> GpuCounters;
+
+    /// Asks for the video tap (`on`) or gives it up ([`crate::plane::tap`]); whether it is on
+    /// now. Off by default, and where the core doesn't offer it. It goes with the set: asked
+    /// for with a set lent (none: `false`), off when the set is given back or revoked (asked
+    /// for again with the next one). Turned off, the pictures held are revoked.
+    fn set_tap(&mut self, on: bool) -> bool {
+        let _ = on;
+        false
+    }
+
+    /// Lends the video picture on screen ([`crate::plane::tap`]). Never waits.
+    fn tap(&mut self) -> Result<TapFrame, TapError> {
+        Err(TapError::Off)
+    }
+
+    /// Gives a tapped picture back, with the fence of the last GPU work that reads it (none:
+    /// done reading); the core holds it until that has signalled, then lets the decoder have
+    /// it. A tap revoked or unknown is ignored. Never waits.
+    fn untap(&mut self, tap: TapId, fence: Option<OwnedFd>) {
+        let _ = (tap, fence);
+    }
 }
 
 #[cfg(test)]

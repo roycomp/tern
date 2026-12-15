@@ -26,8 +26,9 @@
 //! own and talks to it through two bounded queues, its events one way ([`ui::Next`]) and the
 //! UI's requests the other, in these shapes unchanged; the front end draws on the one handle
 //! that isn't data, its plane ([`plane::Plane`]). The plane's own types that carry a buffer
-//! or a descriptor (a CPU [`plane::Frame`]; on the GPU path a lent [`plane::gpu::BufferSet`]
-//! and a [`plane::gpu::Submit`] with its fence) are the one exception to the rule above: they
+//! or a descriptor (a CPU [`plane::Frame`]; on the GPU path a lent [`plane::gpu::BufferSet`],
+//! a [`plane::gpu::Submit`] with its fence and a tapped [`plane::tap::TapFrame`]) are the one
+//! exception to the rule above: they
 //! pass between the UI and its plane, never through the link.
 //!
 //! The fakes (`fake::FakeCore`, which stands in for the core in a UI's tests, and its parts,
@@ -178,6 +179,14 @@ mod tests {
         plain::<plane::gpu::Output>();
         plain::<plane::gpu::GpuEvent>();
         plain::<plane::gpu::GpuCounters>();
+        plain::<plane::tap::TapId>();
+        plain::<plane::tap::PictureId>();
+        plain::<plane::tap::TapPlane>();
+        plain::<plane::tap::TapCrop>();
+        plain::<plane::tap::TapColour>();
+        plain::<plane::tap::Unavailable>();
+        plain::<plane::tap::TapError>();
+        plain::<plane::tap::TapEvent>();
         let session = playback::SessionId(1);
         let r: Request = PlaybackRequest::Play { session }.into();
         assert_eq!(r, Request::Playback(PlaybackRequest::Play { session }));

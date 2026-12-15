@@ -51,6 +51,7 @@ macro_rules! log {
 }
 
 pub(crate) mod gpu;
+pub(crate) mod tap;
 
 /// What the display needs of the settings.
 #[derive(Clone, Debug)]
@@ -380,10 +381,23 @@ struct UiSlot {
 
 /// A frame on the video plane with its framebuffer.
 struct Shown {
-    /// Held, never read: dropping it gives the buffer back to the decoder.
-    #[allow(dead_code)]
-    frame: Box<dyn PrimeFrame>,
+    /// Dropping it gives the buffer back to the decoder (unless a tap holds it too).
+    frame: tap::Held,
     fb: u32,
+    /// Its number among the frames shown, and the flip it went on screen at (for the tap).
+    picture: u64,
+    at: Option<gpu::GpuFlip>,
+}
+
+impl Shown {
+    fn new(frame: Box<dyn PrimeFrame>, fb: u32, picture: u64) -> Shown {
+        Shown {
+            frame: tap::Held::Own(frame),
+            fb,
+            picture,
+            at: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -585,6 +599,11 @@ struct Inner {
     gpu_counters: gpu::GpuCounters,
     /// Wakes a GPU front end waiting in [`Display::gpu_next`].
     gpu_wake: Arc<Condvar>,
+    /// The video tap while it is on ([`tap`]), its counts on both paths, and the stream's
+    /// colour for it.
+    tap: Option<tap::Tap>,
+    tap_counts: tap::TapCounts,
+    video_colour: Option<tap::VideoColour>,
 }
 
 pub struct Display {
@@ -887,6 +906,9 @@ impl Display {
                 flips: gpu::FlipClock::new(gpu::period_ns(&mode_now)),
                 gpu_counters: gpu::GpuCounters::default(),
                 gpu_wake: Arc::new(Condvar::new()),
+                tap: None,
+                tap_counts: tap::TapCounts::default(),
+                video_colour: None,
             }),
             event_fd,
             conn_id,
@@ -1371,6 +1393,7 @@ impl Display {
         let mut g = self.lock();
         g.drain(self.event_fd.is_some());
         g.give_up_stale();
+        g.tap_collect();
         if g.flip.is_some() {
             return Ok(Some(frame));
         }
@@ -1400,7 +1423,8 @@ impl Display {
         }
         match result {
             Ok(()) => {
-                g.pending = Some(Shown { frame, fb });
+                let picture = g.tap_counts.next_picture();
+                g.pending = Some(Shown::new(frame, fb, picture));
                 g.flip = Some(Pending {
                     flip: true,
                     new_frame: true,
@@ -1429,6 +1453,7 @@ impl Display {
         let mut g = self.lock();
         g.drain(self.event_fd.is_some());
         g.give_up_stale();
+        g.tap_collect();
         if g.flip.is_some() {
             return Ok(());
         }
@@ -1527,6 +1552,7 @@ impl Display {
     /// so their memory can go); the one on screen goes once it is replaced.
     pub fn forget_buffers(&self) {
         let mut g = self.lock();
+        g.tap_revoke_all("the decoder reopens");
         g.imported.retire_all();
         let in_use = g.framebuffers_shown();
         let Inner { dev, imported, .. } = &mut *g;
@@ -2000,9 +2026,12 @@ impl Inner {
 
     fn complete(&mut self, p: Pending) {
         if p.flip {
-            if let Some(new) = self.pending.take() {
-                // the frame replaced on screen goes back to the decoder here
+            if let Some(mut new) = self.pending.take() {
+                // the frame replaced on screen goes back to the decoder here (or when the last
+                // tap of it lets go)
+                new.at = self.flips.last();
                 self.on_screen = Some(new);
+                self.tap_flipped();
             }
             self.ui_flipped();
             self.sub_flipped();
@@ -2388,6 +2417,11 @@ impl Inner {
     /// Drops every frame and framebuffer of the decoder. Only after the plane is off or shows
     /// something else.
     fn release_video(&mut self) {
+        self.tap_revoke_all("the decoder's frames are let go");
+        if self.pending.is_some() || self.on_screen.is_some() {
+            self.tap_stopped();
+        }
+        self.video_colour = None;
         self.pending = None;
         self.on_screen = None;
         self.imported.retire_all();
@@ -2597,12 +2631,17 @@ impl Inner {
             self.gpu_output_changed();
         }
         match (first, fb) {
-            (Some(frame), Some(fb)) => self.pending = Some(Shown { frame, fb }),
+            (Some(frame), Some(fb)) => {
+                let picture = self.tap_counts.next_picture();
+                self.pending = Some(Shown::new(frame, fb, picture));
+            }
             _ => {
                 // the plane is off: what it showed can go at the flip
                 if let Some(old) = self.on_screen.take() {
                     self.pending = None;
                     drop(old);
+                    self.tap_revoke_all("the video plane is off");
+                    self.tap_stopped();
                 }
             }
         }

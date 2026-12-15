@@ -28,6 +28,7 @@
 //! loop never does.
 
 pub mod gpu;
+pub mod tap;
 
 /// The GPU plane's fake, for a UI's tests: behind the `fake` feature (`crate::fake`).
 #[cfg(any(test, feature = "fake"))]

@@ -199,6 +199,32 @@ impl Range {
 }
 
 impl ColourTags {
+    /// Each tag of these, or `assumed`'s where these leave it unspecified.
+    pub fn or(self, assumed: ColourTags) -> ColourTags {
+        ColourTags {
+            primaries: if self.primaries == Primaries::Unspecified {
+                assumed.primaries
+            } else {
+                self.primaries
+            },
+            transfer: if self.transfer == Transfer::Unspecified {
+                assumed.transfer
+            } else {
+                self.transfer
+            },
+            matrix: if self.matrix == Matrix::Unspecified {
+                assumed.matrix
+            } else {
+                self.matrix
+            },
+            range: if self.range == Range::Unspecified {
+                assumed.range
+            } else {
+                self.range
+            },
+        }
+    }
+
     /// The tags from FFmpeg's numbers for a stream (`AVCodecParameters`' `color_primaries`,
     /// `color_trc`, `color_space`, `color_range`).
     pub fn from_codes(primaries: i32, transfer: i32, matrix: i32, range: i32) -> ColourTags {
@@ -243,6 +269,24 @@ impl ColourTags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_file_s_tags_first_the_assumed_where_it_says_nothing() {
+        let file = ColourTags {
+            transfer: Transfer::Pq,
+            ..ColourTags::default()
+        };
+        let t = file.or(ColourTags::assumed(3840, 2160, 10, true));
+        assert_eq!(t.transfer, Transfer::Pq);
+        assert_eq!(t.primaries, Primaries::Bt2020);
+        assert_eq!(t.matrix, Matrix::Bt2020Ncl);
+        assert_eq!(t.range, Range::Limited);
+        let full = ColourTags {
+            range: Range::Full,
+            ..file
+        };
+        assert_eq!(full.or(ColourTags::default()).range, Range::Full);
+    }
 
     #[test]
     fn tags_by_their_code_points_unspecified_apart() {

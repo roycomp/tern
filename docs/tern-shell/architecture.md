@@ -414,7 +414,8 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
   (`ImportedFrames`, one per dma-buf, keyed by inode), the UI surface; every request with an
   event carries a tag, so a late event of a request given up on completes nothing; its child
   `display::gpu`: the UI buffers lent as dma-bufs to a GPU front end, fence-gated, the flip
-  count, the GPU path's events), `formats`
+  count, the GPU path's events; and `display::tap`: the video frame on screen lent to it,
+  held until its fence, revoked with the decoder's frames), `formats`
   (fourccs, SAND modifiers, `IN_FORMATS`, the software frames' buffer layouts), `scanout` (the
   software frames' buffers: DMA heap, pool, `PrimeFrame`), `uevent` (the kernel's DRM hot-plug
   events: `HotplugMonitor`, a netlink socket on the kernel's uevent group, and the parser),
@@ -795,7 +796,7 @@ UI needs is made first, as its own commit. Its rules:
 | TV (CEC) | `CoreEvent::Tv(TvEvent::Standby, On, SourceSelected, SourceLost)`; the policies (standby stops the file, another source stops it once settled, 3 s) are the core's defaults, their effect told as the session's events | a UI pinning a policy through the API (ADR-0011, points 2 and 6): when a UI needs it |
 | Browse | `Request::Browse(BrowseRequest::List { id, dir })`; `CoreEvent::Browse(BrowseEvent::Listed { id, dir, listing })`, `id` a `ListId` the UI minted; the listing a `Listing` (`Entry { name, path, kind }`, `truncated`) or a `ListError { place, kind }`; `Root`, `RootKind` (the places in `ui::Start`); `Place::of` | cancelling a listing: when needed |
 | Playback | `Request::Playback(PlaybackRequest::Open { session, path }, Play { session }, Pause { session }, SeekBy { session, millis }, Chapter { session, step }, Stop { session }, CycleSubtitles { session }, CycleAudio { session }, SelectAudio { session, track }, SelectSubtitles { session, track }, SetSubtitles { session, mode }, Progress { session })`; `CoreEvent::Playback(PlaybackEvent::Opening, Started, Paused, Resumed, Seeking, Seeked, Fallback { fallback, errno }, Ended { end }, Media { media }, Decoding { decoding }, Output { output }, Audio { audio }, Subtitles { subtitles }, Progress { progress }, each with its session; Refused { request, refusal })`; `End`, `Failure { kind: FailureKind, errno }`, `Fallback`, `Refusal` (with `NoSuchTrack`, `NotPlayable`); the status and track types (above) | a seek's target, a file's-end policy: when needed |
-| Display | `Mode` (its settings text, `3840x2160@23.976`), `UiModeOutcome` (in the settings' snapshot); the file's mode and HDR state as the session's `Output` events (step 9); a file whose mode the TV no longer takes ends its session, `End::ModeGone`; the UI's plane (`plane::Plane`: `info`, `present` of a CPU-drawn `Frame` answered by `Presented`, `hide`; `PlaneEvent::Ready`, `Redraw`; `PlaneError`; step 8); its GPU path (`Plane::gpu`, `plane::gpu::GpuPlane`: `lend` a `BufferSet` of `LentBuffer { info: BufferInfo { id: BufferId { set, index }, width, height, format, modifier, offset, pitch }, fd }`, `submit(Submit { buffer, fence, target: Target::Next / Flip { sequence } })` refused by `SubmitError` (`NotReady`, `Revoked`, `Unknown`, `InUse`), `next` a `GpuEvent` (`Shown { buffer, flip: Flip { sequence, at, period }, late_by }`, `Released { buffer, why: Release }`, `Output(Output { mode, period, transfer })`, `Revoked { set, why: Revoke }`), `output`, `last_flip`, `counters`; ADR-0012 points 2 and 3: the host offers it, `tern-display`'s `display::gpu` under it) | the video tap: ADR-0012 point 4 |
+| Display | `Mode` (its settings text, `3840x2160@23.976`), `UiModeOutcome` (in the settings' snapshot); the file's mode and HDR state as the session's `Output` events (step 9); a file whose mode the TV no longer takes ends its session, `End::ModeGone`; the UI's plane (`plane::Plane`: `info`, `present` of a CPU-drawn `Frame` answered by `Presented`, `hide`; `PlaneEvent::Ready`, `Redraw`; `PlaneError`; step 8); its GPU path (`Plane::gpu`, `plane::gpu::GpuPlane`: `lend` a `BufferSet` of `LentBuffer { info: BufferInfo { id: BufferId { set, index }, width, height, format, modifier, offset, pitch }, fd }`, `submit(Submit { buffer, fence, target: Target::Next / Flip { sequence } })` refused by `SubmitError` (`NotReady`, `Revoked`, `Unknown`, `InUse`), `next` a `GpuEvent` (`Shown { buffer, flip: Flip { sequence, at, period }, late_by }`, `Released { buffer, why: Release }`, `Output(Output { mode, period, transfer })`, `Revoked { set, why: Revoke }`), `output`, `last_flip`, `counters`; ADR-0012 points 2 and 3: the host offers it, `tern-display`'s `display::gpu` under it); the video tap (`plane::tap`, ADR-0012 point 4: `GpuPlane::set_tap`, `tap` a `TapFrame { tap, picture, fourcc, modifier, width, height, crop, pixel_aspect, objects: [TapObject { fd, size }], planes: [TapPlane { object, offset, pitch }], colour: TapColour { tags, hdr }, shown }` refused by `TapError` (`Off`, `NoPicture`, `Unavailable(Software / NoRoom)`, `Limit`, `NotReady`, `Failed`), `untap(tap, fence)`; `GpuEvent::Video(TapEvent)`: `Picture { picture, flip }`, `Stopped`, `Unavailable`, `Revoked { tap }`; at most `MAX_TAPS` held; `tern-display`'s `display::tap` under it) | |
 | Settings | `Request::Settings(SettingsRequest::Set { id, key, value }, Auto { id, group, on }, Reset { id, key })`; `CoreEvent::Settings(SettingsEvent::Changed { by, changes, settings }, Unchanged { id }, Refused { id, refusal })`, `id` a `SettingsId` the UI minted; the `Snapshot` (below) (the start's in `ui::Start`) | the policies' settings (standby, a file's end): with their steps; a key map: ADR-0011's open point 6 |
 | Power | none | logind's suspend, power off, reboot and sleep's events: not yet planned (the box doesn't suspend: [considerations](../considerations.md), "Sleep with the TV") |
 | Lifecycle | `ui::Ui` (`name`, `run(start, core, plane)`), `ui::Start { roots, settings }`, `ui::Next` (`Event`, `Plane`, `Stop`), `ui::channel` (`Link`, the core's end; `Core`, the UI's: `next`, `ask`, `catch_up`, `now`), the bounds `EVENTS`, `REQUESTS`, `STOPS_BEYOND`, `STOP_WITHIN`, `HANG_AFTER` (step 8) | a UI's tie-offs at start (ADR-0011, point 2): when a UI pins something |
@@ -947,6 +948,26 @@ modesets, the events' times across one; the host adds what earlier displays reac
 ids rise and sequences never go back across a display's reopening, and revokes the set when
 the display it was lent from goes. The plane's end gives the buffers back to the CPU path.
 Without a lent set every new branch is skipped: the commits and their timing are as before.
+
+The video tap (`tern_api::plane::tap`, ADR-0012 point 4; `tern-display`'s `display::tap`):
+off by default, asked for with a set lent (`set_tap`) and ending with it. On, the UI hears of
+each video picture flipped on (`Video(Picture)`, with the flip), and may `tap` the one on
+screen: duplicates of the decoder frame's dma-bufs (the UI's to close), its DRM fourcc and
+modifier (P030 or NV12 in SAND128 on the box), planes and crop as its framebuffer was made,
+the matrix and range the video plane converts it with, the stream's primaries, transfer and
+HDR metadata (the player gives them, `Display::set_video_colour`, the file's tags or the
+assumed ones). The screen's hold and the taps share the frame (`Held::Shared`, made so on
+the first tap of it; untapped frames stay `Own`, as before); a tapped frame goes back to the
+decoder when the last of them lets go: `untap` with the UI's fence, polled with a zero
+timeout at each refresh, or a revoke (the decoder closing or reopening, the plane off, the
+tap off, the display closing). At most `TAP_HOLD` (2) held, given-back ones still fenced
+counted; a hardware decoder opened while the tap is on has as many `extra_hw_frames` more
+(rpi-ffmpeg's V4L2 request decoder makes reordering + threads + `extra_hw_frames` capture
+slots), about 33 MB of CMA at 2160p P030, 6 MB at 1080p NV12; a decoder opened before has no
+room, and its frames are `Unavailable(NoRoom)` until the next one opens (the next file or a
+decoder reopening). Software-decoded frames (the scanout pool's few buffers) are
+`Unavailable(Software)`. With the tap off nothing changes on the commit path: the pictures
+are counted and their flips noted, nothing more.
 
 ## The normal mode
 

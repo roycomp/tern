@@ -40,7 +40,7 @@ use crate::browse::{
     Root, RootKind,
 };
 use crate::display::UiModeOutcome;
-pub use crate::plane::fake::{FakeDisplay, FakePlane};
+pub use crate::plane::fake::{FakeDisplay, FakePlane, FakeVideo};
 pub use crate::playback::fake::FakeSessions;
 pub use crate::playback::fake::{DEFAULT_DURATION, OPEN_TIME};
 use crate::playback::status::{Counters, Monotonic, Progress};

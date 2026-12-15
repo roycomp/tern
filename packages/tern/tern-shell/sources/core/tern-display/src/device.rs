@@ -271,10 +271,26 @@ pub struct PrimeDesc {
     pub range: ColorRange,
 }
 
+/// Whether a frame may be held past its time on screen for the video tap, and why not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holdable {
+    /// Its decoder has buffers to spare for it ([`crate::TAP_HOLD`] more).
+    Yes,
+    /// A software frame: its buffer is from the scanout pool, which the decoder waits on.
+    Software,
+    /// Its decoder has no buffer to spare (opened before the tap was asked for).
+    NoRoom,
+}
+
 /// A frame the display can show. It owns the decoder's buffer: dropping it gives the buffer
-/// back. The display keeps it until the flip that replaces it on screen has completed.
+/// back. The display keeps it until the flip that replaces it on screen has completed (and,
+/// for the video tap, while a UI holds it).
 pub trait PrimeFrame: Send {
     fn desc(&self) -> &PrimeDesc;
+    /// Whether it may be held for the video tap; no, unless its maker says so.
+    fn holdable(&self) -> Holdable {
+        Holdable::NoRoom
+    }
 }
 
 /// A CPU-drawable buffer with its framebuffer, for the UI plane (ARGB8888, linear).

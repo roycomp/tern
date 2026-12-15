@@ -21,6 +21,7 @@
 
 use std::cell::Cell;
 use std::collections::VecDeque;
+use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -29,10 +30,14 @@ use tern_api::plane::gpu::{
     BufferId, BufferInfo, BufferSet, Flip, Format, GpuCounters, GpuEvent, GpuPlane, LentBuffer,
     Modifier, Output, Release, Revoke, SetId, Submit, SubmitError, Target,
 };
+use tern_api::plane::tap::{
+    PictureId, TapColour, TapCrop, TapError, TapEvent, TapFrame, TapId, TapObject, TapPlane,
+    Unavailable,
+};
 use tern_api::plane::{Frame, Plane, PlaneError, PlaneInfo, Presented, Transfer};
 use tern_display::{
     Display, DisplayError, GpuEvent as DisplayEvent, GpuFlip, GpuLendError, GpuOutput, GpuRelease,
-    GpuSubmitError, GpuTarget, UiTransfer,
+    GpuSubmitError, GpuTarget, TapNews, TapRefused, TapUnavailable, UiTransfer,
 };
 use tern_input::monotonic_now;
 
@@ -92,6 +97,11 @@ struct Bound {
     seq_base: u64,
     /// The display's set, once lent.
     lent: Option<u64>,
+    /// Added to the display's tap and picture ids.
+    tap_base: u64,
+    picture_base: u64,
+    /// The taps the UI holds (the UI's ids), revoked if the display goes.
+    taps: Vec<u64>,
 }
 
 /// The GPU path's ids across displays (the module's comment).
@@ -106,6 +116,9 @@ struct GpuIds {
     before: GpuCounters,
     /// Revocations to tell before anything else.
     revoked: VecDeque<GpuEvent>,
+    /// The highest tap and picture ids the UI was given.
+    last_tap: u64,
+    last_picture: Cell<u64>,
 }
 
 /// The front end's plane: the display in the slot, its buffers `size` (the settings'
@@ -139,6 +152,12 @@ impl HostPlane {
         };
         if !same {
             if let Some(b) = self.gpu.bound.take() {
+                // the taps first: their frames went with the display
+                for tap in b.taps {
+                    self.gpu
+                        .revoked
+                        .push_back(GpuEvent::Video(TapEvent::Revoked { tap: TapId(tap) }));
+                }
                 if let Some(set) = b.lent {
                     log!("GPU path: the display went; the UI's buffer set is revoked");
                     self.gpu.revoked.push_back(GpuEvent::Revoked {
@@ -154,6 +173,9 @@ impl HostPlane {
                     set_base: self.gpu.last_set,
                     seq_base: self.gpu.last_seq.get(),
                     lent: None,
+                    tap_base: self.gpu.last_tap,
+                    picture_base: self.gpu.last_picture.get(),
+                    taps: Vec::new(),
                 });
             }
         }
@@ -180,8 +202,16 @@ impl HostPlane {
         }
     }
 
+    fn picture(&self, base: u64, picture: u64) -> PictureId {
+        let id = base + picture;
+        if id > self.gpu.last_picture.get() {
+            self.gpu.last_picture.set(id);
+        }
+        PictureId(id)
+    }
+
     /// A display's event as the UI's.
-    fn event(&self, e: DisplayEvent) -> GpuEvent {
+    fn event(&mut self, e: DisplayEvent) -> GpuEvent {
         let (set_base, seq_base) = self
             .gpu
             .bound
@@ -207,12 +237,38 @@ impl HostPlane {
                 why: release_of(why),
             },
             DisplayEvent::Output(o) => GpuEvent::Output(output_of(&o)),
+            DisplayEvent::Video(news) => GpuEvent::Video(match news {
+                TapNews::Picture { picture, flip } => {
+                    let picture_base = self.gpu.bound.as_ref().map_or(0, |b| b.picture_base);
+                    TapEvent::Picture {
+                        picture: self.picture(picture_base, picture),
+                        flip: self.flip(seq_base, flip),
+                    }
+                }
+                TapNews::Stopped => TapEvent::Stopped,
+                TapNews::Unavailable(why) => TapEvent::Unavailable(unavailable_of(why)),
+                TapNews::Revoked { tap } => {
+                    let tap_base = self.gpu.bound.as_ref().map_or(0, |b| b.tap_base);
+                    let tap = tap_base + tap;
+                    if let Some(b) = self.gpu.bound.as_mut() {
+                        b.taps.retain(|&t| t != tap);
+                    }
+                    TapEvent::Revoked { tap: TapId(tap) }
+                }
+            }),
         }
     }
 
     #[cfg(test)]
     fn count(&self, f: impl FnOnce(&mut PlaneCounts)) {
         f(&mut self.counts.lock().unwrap_or_else(|p| p.into_inner()));
+    }
+}
+
+fn unavailable_of(u: TapUnavailable) -> Unavailable {
+    match u {
+        TapUnavailable::Software => Unavailable::Software,
+        TapUnavailable::NoRoom => Unavailable::NoRoom,
     }
 }
 
@@ -468,6 +524,98 @@ impl GpuPlane for HostPlane {
         }
         add(self.gpu.before, counters_of(self.gpu.seen.get()))
     }
+
+    fn set_tap(&mut self, on: bool) -> bool {
+        let Some(display) = self.bind() else {
+            return false;
+        };
+        // the tap goes with the set: only on the display the set was lent from
+        if on && self.gpu.bound.as_ref().is_none_or(|b| b.lent.is_none()) {
+            return false;
+        }
+        let now = display.tap_set(on);
+        if !on && let Some(b) = self.gpu.bound.as_mut() {
+            // the display tells each hold it revoked; none is held after
+            b.taps.clear();
+        }
+        now
+    }
+
+    fn tap(&mut self) -> Result<TapFrame, TapError> {
+        let display = self.bind().ok_or(TapError::NotReady)?;
+        let t = display.tap().map_err(|e| match e {
+            TapRefused::Off => TapError::Off,
+            TapRefused::NoPicture => TapError::NoPicture,
+            TapRefused::Unavailable(why) => TapError::Unavailable(unavailable_of(why)),
+            TapRefused::Limit => TapError::Limit,
+            TapRefused::Failed(err) => TapError::Failed {
+                errno: err.raw_os_error(),
+            },
+        })?;
+        let Some(b) = self.gpu.bound.as_ref() else {
+            // the display bound above: not reached; the hold goes back
+            display.untap(t.tap, None);
+            return Err(TapError::NotReady);
+        };
+        let (tap_base, picture_base, seq_base) = (b.tap_base, b.picture_base, b.seq_base);
+        let tap = TapId(tap_base + t.tap);
+        self.gpu.last_tap = self.gpu.last_tap.max(tap.0);
+        if let Some(b) = self.gpu.bound.as_mut() {
+            b.taps.push(tap.0);
+        }
+        Ok(TapFrame {
+            tap,
+            picture: self.picture(picture_base, t.picture),
+            fourcc: t.format,
+            modifier: t.modifier,
+            width: t.width,
+            height: t.height,
+            crop: TapCrop {
+                left: t.crop_left,
+                top: t.crop_top,
+                width: t.crop_width,
+                height: t.crop_height,
+            },
+            pixel_aspect: t.sar,
+            objects: t
+                .objects
+                .into_iter()
+                .map(|o| TapObject {
+                    fd: o.fd,
+                    size: o.size,
+                })
+                .collect(),
+            planes: t
+                .planes
+                .iter()
+                .map(|p| TapPlane {
+                    object: u32::try_from(p.object).unwrap_or(u32::MAX),
+                    offset: p.offset,
+                    pitch: p.pitch,
+                })
+                .collect(),
+            colour: TapColour {
+                tags: crate::api::colour_tags(t.colour),
+                hdr: t.hdr.map(crate::api::hdr_metadata),
+            },
+            shown: self.flip(seq_base, t.shown),
+        })
+    }
+
+    fn untap(&mut self, tap: TapId, fence: Option<OwnedFd>) {
+        let Some(display) = self.bind() else {
+            return;
+        };
+        let Some(b) = self.gpu.bound.as_mut() else {
+            return;
+        };
+        // a tap of a display before this one: its frames went with it
+        if tap.0 <= b.tap_base {
+            return;
+        }
+        b.taps.retain(|&t| t != tap.0);
+        display.untap(tap.0 - b.tap_base, fence);
+    }
 }
 
 impl Drop for HostPlane {
@@ -664,6 +812,121 @@ mod tests {
             other => panic!("not shown: {other:?}"),
         }
         assert_eq!(gpu.counters().submitted, 2);
+    }
+
+    /// A decoder's frame with room for the tap, its dma-buf a pipe's read end.
+    struct Picture {
+        desc: tern_display::PrimeDesc,
+        _fd: OwnedFd,
+    }
+
+    impl tern_display::PrimeFrame for Picture {
+        fn desc(&self) -> &tern_display::PrimeDesc {
+            &self.desc
+        }
+        fn holdable(&self) -> tern_display::Holdable {
+            tern_display::Holdable::Yes
+        }
+    }
+
+    fn picture() -> Box<dyn tern_display::PrimeFrame> {
+        use std::os::fd::AsRawFd;
+        use tern_display::formats;
+        let (read, _write) = std::io::pipe().expect("a pipe");
+        let fd: OwnedFd = read.into();
+        Box::new(Picture {
+            desc: tern_display::PrimeDesc {
+                objects: vec![tern_display::PrimeObject {
+                    fd: fd.as_raw_fd(),
+                    size: 3_200_000,
+                    modifier: formats::sand128_col_height(1088),
+                }],
+                format: formats::NV12,
+                planes: vec![
+                    tern_display::PrimePlane {
+                        object: 0,
+                        offset: 0,
+                        pitch: 1920,
+                    },
+                    tern_display::PrimePlane {
+                        object: 0,
+                        offset: 1088 * 128,
+                        pitch: 1920,
+                    },
+                ],
+                width: 1920,
+                height: 1080,
+                crop_left: 0,
+                crop_top: 0,
+                sar: (1, 1),
+                encoding: tern_display::ColorEncoding::Bt709,
+                range: tern_display::ColorRange::Limited,
+            },
+            _fd: fd,
+        })
+    }
+
+    fn drain(gpu: &mut dyn GpuPlane) -> Vec<GpuEvent> {
+        std::iter::from_fn(|| gpu.next(Some(Duration::ZERO))).collect()
+    }
+
+    #[test]
+    fn the_tap_lends_the_frame_on_screen_and_the_display_going_revokes_it() {
+        let slot = PlaneSlot::default();
+        let display = fake_display();
+        slot.set(display.clone());
+        let mut plane = HostPlane::new(slot.clone(), (64, 36));
+        // the API's bound is the display's (and so the decoder's frames more)
+        assert_eq!(tern_api::plane::tap::MAX_TAPS, tern_display::TAP_HOLD);
+        let gpu = plane.gpu().expect("the GPU path");
+        assert!(!gpu.set_tap(true), "no set lent: no tap");
+        gpu.lend().expect("lent");
+        assert!(gpu.set_tap(true));
+        assert_eq!(drain(gpu), vec![GpuEvent::Video(TapEvent::Stopped)]);
+        assert_eq!(gpu.tap().map(|t| t.tap), Err(TapError::NoPicture));
+        let req = tern_display::OutputRequest {
+            mode: display.output().mode,
+            dynamic: tern_core::status::Dynamic::Sdr,
+            hdr: None,
+            max_bpc: 8,
+            colorspace: "Default".into(),
+        };
+        display.set_output(&req, Some(picture())).expect("set");
+        display
+            .wait_event(Duration::from_millis(100))
+            .expect("an event");
+        let first = match drain(gpu).as_slice() {
+            [GpuEvent::Video(TapEvent::Picture { picture, .. })] => *picture,
+            other => panic!("{other:?}"),
+        };
+        let t = gpu.tap().expect("a picture");
+        assert_eq!(t.picture, first);
+        assert_eq!(t.fourcc, tern_display::formats::NV12);
+        assert_eq!(t.planes[1].offset, 1088 * 128);
+        assert_eq!(
+            t.colour.tags.matrix,
+            tern_api::playback::status::Matrix::Bt709
+        );
+        assert_eq!(t.crop.width, 1920);
+        // the display goes with the tap held: revoked, then the set
+        drop(display);
+        slot.set(fake_display());
+        let gpu = plane.gpu().expect("the GPU path");
+        let told = drain(gpu);
+        assert_eq!(
+            told.first(),
+            Some(&GpuEvent::Video(TapEvent::Revoked { tap: t.tap }))
+        );
+        assert!(matches!(
+            told.get(1),
+            Some(GpuEvent::Revoked {
+                why: Revoke::Closed,
+                ..
+            })
+        ));
+        // the tap goes with the set; given back after: harmless
+        gpu.untap(t.tap, None);
+        assert_eq!(gpu.tap().map(|t| t.tap), Err(TapError::Off));
     }
 
     #[test]

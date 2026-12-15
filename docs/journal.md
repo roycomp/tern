@@ -1900,3 +1900,21 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Only the Pi can show:** that a dumb buffer's dma-buf poll reflects V3D's write fence,
   that implicit sync never stalls the video commit, and the flip times' accuracy.
 
+## 2026-12-15 — The video tap (ADR-0012, section 4)
+
+- **What** (`media-dev`): on the GPU plane, `set_tap`, `tap` and `untap`, and the event
+  `GpuEvent::Video`: a UI is lent the decoder frame on screen (its dma-buf planes, format,
+  modifier, crop, colour description and HDR metadata) to sample under glass. Off by
+  default; the fake core implements it.
+- **Bounds:** a UI holds at most 2 frames; a decoder opened with the tap on gets 2 more
+  frames (about 33 MB of CMA at 2160p); a setting of 0 extra frames is left alone. Turned
+  on mid-file it reports no room until the next decoder opens; software video is not
+  offered. A revoke drops the frame at once, never waiting on the UI.
+- **Unchanged playback with the tap off:** a test compares every commit and release.
+- **Review** (one pass): two fixes, made in the main session: the 0-frames setting, and
+  only the latest picture event kept in the queue so a stalled UI can't lose a revoke.
+  859 tests pass.
+- **Only the Pi can show:** whether V3D imports the decoder's P030/NV12 SAND128 dma-bufs
+  at all, the cost of sampling a 4K frame, PQ to SDR for the UI's layer, and that neither
+  the presenter nor the decoder stalls while the GPU reads a held frame.
+

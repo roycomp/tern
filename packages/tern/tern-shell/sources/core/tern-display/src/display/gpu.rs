@@ -153,6 +153,8 @@ pub enum GpuEvent {
     },
     /// The output changed (mode, refresh, curve); the set is kept.
     Output(GpuOutput),
+    /// The video tap's news, while it is on ([`super::tap`]).
+    Video(super::tap::TapNews),
 }
 
 /// The GPU path's counts on this display.
@@ -304,13 +306,19 @@ impl FlipClock {
 
 impl Inner {
     /// Tells the UI, while a set is lent.
-    fn gpu_push(&mut self, event: GpuEvent) {
+    pub(super) fn gpu_push(&mut self, event: GpuEvent) {
         let Some(lent) = self.gpu.as_mut() else {
             return;
         };
         if matches!(event, GpuEvent::Output(_)) {
             // only the latest output matters
             lent.events.retain(|e| !matches!(e, GpuEvent::Output(_)));
+        }
+        if matches!(event, GpuEvent::Video(super::tap::TapNews::Picture { .. })) {
+            // one comes at every flip: only the latest matters, and a UI that stalls must
+            // not lose a `Revoked` to a queue full of them
+            lent.events
+                .retain(|e| !matches!(e, GpuEvent::Video(super::tap::TapNews::Picture { .. })));
         }
         if lent.events.len() >= MAX_EVENTS {
             log!("GPU path: the UI reads no events; the oldest is dropped");
@@ -807,6 +815,8 @@ impl Display {
     /// replaces it. The UI's own descriptors of the buffers are its own to close.
     pub fn gpu_return(&self) {
         let mut g = self.lock();
+        // the tap goes with the set: its holds let go, untold (no one to tell)
+        g.tap_off(false);
         if g.gpu.take().is_none() {
             return;
         }

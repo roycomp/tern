@@ -20,6 +20,11 @@
 //!
 //! The clock moves only when the test says ([`FakeDisplay::advance`]); [`GpuPlane::next`]
 //! waits in real time for what another thread's test does.
+//!
+//! The video tap ([`crate::plane::tap`]): the test plays a video ([`FakeDisplay::play`], a
+//! [`FakeVideo`]) and puts its pictures up ([`FakeDisplay::next_picture`]); a UI with the tap
+//! on hears of each and may hold [`MAX_TAPS`] of them (a pipe's read end stands in for the
+//! dma-buf); stopping the video, or the display closing, revokes them.
 
 use std::collections::VecDeque;
 use std::os::fd::OwnedFd;
@@ -31,7 +36,14 @@ use crate::plane::gpu::{
     BufferId, BufferInfo, BufferSet, Flip, Format, GpuCounters, GpuEvent, GpuPlane, LentBuffer,
     Modifier, Output, Release, Revoke, SetId, Submit, SubmitError, Target,
 };
+use crate::plane::tap::{
+    MAX_TAPS, PictureId, TapColour, TapCrop, TapError, TapEvent, TapFrame, TapId, TapObject,
+    TapPlane, Unavailable,
+};
 use crate::plane::{Frame, Plane, PlaneError, PlaneInfo, Presented, Transfer};
+use crate::playback::status::{
+    ColourRange, ColourTags, Eotf, HdrMetadata, Matrix, Primaries, Transfer as Curve,
+};
 
 /// The UI plane's size on the box (`TERN_UI_SIZE`'s default).
 pub const UI_SIZE: (u32, u32) = (1920, 1080);
@@ -59,6 +71,66 @@ pub fn output(mode: Mode, transfer: Transfer) -> Output {
 pub fn fence() -> std::io::Result<OwnedFd> {
     let (read, _write) = std::io::pipe()?;
     Ok(OwnedFd::from(read))
+}
+
+/// The video a test plays under the UI, for the tap: what each picture of it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FakeVideo {
+    pub fourcc: u32,
+    pub modifier: u64,
+    pub width: u32,
+    pub height: u32,
+    pub colour: TapColour,
+    /// Why it can't be tapped, if it can't.
+    pub unavailable: Option<Unavailable>,
+}
+
+impl FakeVideo {
+    /// HEVC from the Pi's decoder: `P030` (10 bits, PQ, BT.2020, with HDR metadata) or `NV12`
+    /// (8 bits, BT.709), in the 128-byte column layout, `width` × `height`.
+    pub fn hevc(width: u32, height: u32, ten_bit: bool) -> FakeVideo {
+        let (fourcc, tags, hdr) = if ten_bit {
+            (
+                u32::from_le_bytes(*b"P030"),
+                ColourTags {
+                    primaries: Primaries::Bt2020,
+                    transfer: Curve::Pq,
+                    matrix: Matrix::Bt2020Ncl,
+                    range: ColourRange::Limited,
+                },
+                Some(HdrMetadata {
+                    eotf: Eotf::Pq,
+                    primaries: [(35400, 14600), (8500, 39850), (6550, 2300)],
+                    white_point: (15635, 16450),
+                    max_luminance: 1000,
+                    min_luminance: 50,
+                    max_cll: 1000,
+                    max_fall: 400,
+                }),
+            )
+        } else {
+            (
+                u32::from_le_bytes(*b"NV12"),
+                ColourTags {
+                    primaries: Primaries::Bt709,
+                    transfer: Curve::Bt709,
+                    matrix: Matrix::Bt709,
+                    range: ColourRange::Limited,
+                },
+                None,
+            )
+        };
+        FakeVideo {
+            fourcc,
+            // DRM_FORMAT_MOD_BROADCOM_SAND128 (fourcc_mod_broadcom_code(4, 0)); its column
+            // height is the core's to fill in, not the fake's
+            modifier: (0x07 << 56) | 4,
+            width,
+            height,
+            colour: TapColour { tags, hdr },
+            unavailable: None,
+        }
+    }
 }
 
 /// A submission waiting for its flip.
@@ -96,6 +168,14 @@ struct State {
     /// Frames drawn on the CPU path, and its one buffer.
     cpu_frames: u64,
     cpu: Vec<u8>,
+    /// The video tap: asked for, the video playing and its picture, the taps held.
+    tap_on: bool,
+    video: Option<FakeVideo>,
+    picture: Option<(PictureId, Flip)>,
+    pictures: u64,
+    held: Vec<TapId>,
+    taps: u64,
+    told_unavailable: bool,
 }
 
 impl State {
@@ -106,8 +186,39 @@ impl State {
         self.events.push_back(event);
     }
 
+    /// The tap's news, while it is on.
+    fn tell(&mut self, event: TapEvent) {
+        if self.tap_on {
+            self.push(GpuEvent::Video(event));
+        }
+    }
+
+    /// Every tap held is revoked.
+    fn revoke_taps(&mut self) {
+        for tap in std::mem::take(&mut self.held) {
+            self.tell(TapEvent::Revoked { tap });
+        }
+    }
+
+    /// What the tap sees now, told (turning it on, a new video).
+    fn tell_state(&mut self) {
+        match (self.video, self.picture) {
+            (Some(v), _) if v.unavailable.is_some() => {
+                if let Some(why) = v.unavailable {
+                    self.told_unavailable = true;
+                    self.tell(TapEvent::Unavailable(why));
+                }
+            }
+            (Some(_), Some((picture, flip))) => self.tell(TapEvent::Picture { picture, flip }),
+            (Some(_), None) | (None, _) => self.tell(TapEvent::Stopped),
+        }
+    }
+
     /// The current set ends: told when it was lent; its buffers are no one's.
     fn revoke(&mut self, why: Revoke) {
+        // the tap goes with the set, its holds first
+        self.revoke_taps();
+        self.tap_on = false;
         if self.lent {
             let set = self.set;
             self.push(GpuEvent::Revoked { set, why });
@@ -219,6 +330,13 @@ impl FakeDisplay {
             refuse: None,
             cpu_frames: 0,
             cpu: Vec::new(),
+            tap_on: false,
+            video: None,
+            picture: None,
+            pictures: 0,
+            held: Vec::new(),
+            taps: 0,
+            told_unavailable: false,
         };
         FakeDisplay {
             shared: Arc::new(Shared {
@@ -346,6 +464,65 @@ impl FakeDisplay {
     /// Frames given on the CPU path ([`Plane::present`]) and shown.
     pub fn cpu_frames(&self) -> u64 {
         self.shared.lock().cpu_frames
+    }
+
+    /// A video starts playing under the UI (none on screen yet: [`FakeDisplay::next_picture`]
+    /// puts each up). The taps held of an earlier one are revoked.
+    pub fn play(&self, video: FakeVideo) {
+        self.shared.change(|s| {
+            s.revoke_taps();
+            s.video = Some(video);
+            s.picture = None;
+            s.told_unavailable = false;
+            if video.unavailable.is_some() {
+                s.tell_state();
+            }
+        });
+    }
+
+    /// The video's next picture goes on screen at the last flip (or now): told to a UI with
+    /// the tap on. Its id.
+    pub fn next_picture(&self) -> Option<PictureId> {
+        self.shared.change(|s| {
+            let video = s.video?;
+            s.pictures += 1;
+            let picture = PictureId(s.pictures);
+            let flip = s.last_flip.unwrap_or(Flip {
+                sequence: s.sequence,
+                at: s.now,
+                period: s.output.period,
+            });
+            s.picture = Some((picture, flip));
+            match video.unavailable {
+                Some(why) if !s.told_unavailable => {
+                    s.told_unavailable = true;
+                    s.tell(TapEvent::Unavailable(why));
+                }
+                Some(_) => {}
+                None => s.tell(TapEvent::Picture { picture, flip }),
+            }
+            Some(picture)
+        })
+    }
+
+    /// The video stops: told, and every tap held revoked.
+    pub fn stop_video(&self) {
+        self.shared.change(|s| {
+            s.revoke_taps();
+            s.video = None;
+            s.picture = None;
+            s.tell(TapEvent::Stopped);
+        });
+    }
+
+    /// Whether the UI has the tap on.
+    pub fn tap_on(&self) -> bool {
+        self.shared.lock().tap_on
+    }
+
+    /// The taps the UI holds.
+    pub fn held_taps(&self) -> Vec<TapId> {
+        self.shared.lock().held.clone()
     }
 }
 
@@ -477,6 +654,90 @@ impl GpuPlane for FakePlane {
     fn counters(&self) -> GpuCounters {
         self.shared.lock().counters
     }
+
+    fn set_tap(&mut self, on: bool) -> bool {
+        self.shared.change(|s| {
+            if s.tap_on == on {
+                return on;
+            }
+            if on {
+                if !s.lent || !s.open {
+                    return false;
+                }
+                s.tap_on = true;
+                s.told_unavailable = false;
+                s.tell_state();
+            } else {
+                s.revoke_taps();
+                s.tap_on = false;
+            }
+            on
+        })
+    }
+
+    fn tap(&mut self) -> Result<TapFrame, TapError> {
+        let fd = descriptor().map_err(|_| TapError::Failed { errno: None })?;
+        let mut s = self.shared.lock();
+        if !s.open {
+            return Err(TapError::NotReady);
+        }
+        if !s.tap_on {
+            return Err(TapError::Off);
+        }
+        let (Some(video), Some((picture, shown))) = (s.video, s.picture) else {
+            return Err(TapError::NoPicture);
+        };
+        if let Some(why) = video.unavailable {
+            return Err(TapError::Unavailable(why));
+        }
+        if s.held.len() >= MAX_TAPS as usize {
+            return Err(TapError::Limit);
+        }
+        s.taps += 1;
+        let tap = TapId(s.taps);
+        s.held.push(tap);
+        // one dma-buf, luma then chroma, as the Pi's decoder gives them
+        let pitch = video.width;
+        Ok(TapFrame {
+            tap,
+            picture,
+            fourcc: video.fourcc,
+            modifier: video.modifier,
+            width: video.width,
+            height: video.height,
+            crop: TapCrop {
+                left: 0,
+                top: 0,
+                width: video.width,
+                height: video.height,
+            },
+            pixel_aspect: (1, 1),
+            objects: vec![TapObject {
+                fd,
+                size: u64::from(video.width) * u64::from(video.height) * 2,
+            }],
+            planes: vec![
+                TapPlane {
+                    object: 0,
+                    offset: 0,
+                    pitch,
+                },
+                TapPlane {
+                    object: 0,
+                    offset: pitch * video.height,
+                    pitch,
+                },
+            ],
+            colour: video.colour,
+            shown,
+        })
+    }
+
+    fn untap(&mut self, tap: TapId, fence: Option<OwnedFd>) {
+        // the fake can't wait on the fence: the picture is given back at once
+        drop(fence);
+        self.shared.lock().held.retain(|&t| t != tap);
+    }
 }
 
 impl Plane for FakePlane {
@@ -556,6 +817,92 @@ mod tests {
             },
             Transfer::Sdr,
         )
+    }
+
+    #[test]
+    fn the_tap_is_off_until_asked_and_tells_each_picture() {
+        let display = FakeDisplay::new(film());
+        let mut plane = display.plane();
+        plane.lend().expect("lent");
+        display.play(FakeVideo::hevc(3840, 2160, true));
+        display.next_picture();
+        // off: nothing told, nothing lent
+        assert!(drain(&mut plane).is_empty());
+        assert_eq!(plane.tap().map(|t| t.tap), Err(TapError::Off));
+        assert!(plane.set_tap(true));
+        assert!(display.tap_on());
+        let first = match drain(&mut plane).as_slice() {
+            [GpuEvent::Video(TapEvent::Picture { picture, .. })] => *picture,
+            other => panic!("{other:?}"),
+        };
+        let t = plane.tap().expect("a picture");
+        assert_eq!(t.picture, first);
+        assert_eq!(t.fourcc, u32::from_le_bytes(*b"P030"));
+        assert_eq!(t.planes.len(), 2);
+        assert!(t.colour.hdr.is_some());
+        assert_eq!(t.colour.tags.transfer, Curve::Pq);
+        let second = display.next_picture().expect("a picture");
+        assert!(second > first);
+        assert!(matches!(
+            drain(&mut plane).as_slice(),
+            [GpuEvent::Video(TapEvent::Picture { picture, .. })] if *picture == second
+        ));
+        plane.untap(t.tap, fence().ok());
+        assert!(display.held_taps().is_empty());
+    }
+
+    #[test]
+    fn at_most_max_taps_are_held_and_a_stop_revokes_them() {
+        let display = FakeDisplay::new(film());
+        let mut plane = display.plane();
+        plane.lend().expect("lent");
+        plane.set_tap(true);
+        assert_eq!(plane.tap().map(|t| t.tap), Err(TapError::NoPicture));
+        display.play(FakeVideo::hevc(1920, 1080, false));
+        display.next_picture();
+        let held: Vec<TapId> = (0..MAX_TAPS)
+            .map(|_| plane.tap().expect("a picture").tap)
+            .collect();
+        assert_eq!(plane.tap().map(|t| t.tap), Err(TapError::Limit));
+        drain(&mut plane);
+        display.stop_video();
+        let told = drain(&mut plane);
+        for tap in &held {
+            assert!(told.contains(&GpuEvent::Video(TapEvent::Revoked { tap: *tap })));
+        }
+        assert_eq!(told.last(), Some(&GpuEvent::Video(TapEvent::Stopped)));
+        // given back after: harmless
+        plane.untap(held[0], None);
+        assert!(display.held_taps().is_empty());
+        // software video can't be tapped, told once
+        display.play(FakeVideo {
+            unavailable: Some(Unavailable::Software),
+            ..FakeVideo::hevc(1920, 1080, false)
+        });
+        display.next_picture();
+        display.next_picture();
+        assert_eq!(
+            drain(&mut plane),
+            vec![GpuEvent::Video(TapEvent::Unavailable(
+                Unavailable::Software
+            ))]
+        );
+        assert_eq!(
+            plane.tap().map(|t| t.tap),
+            Err(TapError::Unavailable(Unavailable::Software))
+        );
+        // off: revoked, nothing more told
+        display.play(FakeVideo::hevc(1920, 1080, false));
+        display.next_picture();
+        let t = plane.tap().expect("a picture").tap;
+        drain(&mut plane);
+        assert!(!plane.set_tap(false));
+        assert_eq!(
+            drain(&mut plane),
+            vec![GpuEvent::Video(TapEvent::Revoked { tap: t })]
+        );
+        display.next_picture();
+        assert!(drain(&mut plane).is_empty());
     }
 
     /// 3840x2160 at 23.976 Hz, PQ.
@@ -753,7 +1100,9 @@ mod tests {
                         assert_eq!(why, Release::OffScreen);
                         free.push_back(buffer);
                     }
-                    GpuEvent::Output(_) | GpuEvent::Revoked { .. } => panic!("{e:?}"),
+                    GpuEvent::Output(_) | GpuEvent::Revoked { .. } | GpuEvent::Video(_) => {
+                        panic!("{e:?}")
+                    }
                 }
             }
         }

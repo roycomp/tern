@@ -42,7 +42,7 @@ use tern_core::sync::{
     self, AudioClockSnapshot, Decision, FlipTracker, KeepReason, PlaybackClock, Scheduler,
     SchedulerConfig, VblankGrid,
 };
-use tern_display::{Display, DisplayError, OutputRequest, OutputState};
+use tern_display::{Display, DisplayError, OutputRequest, OutputState, VideoColour};
 
 use crate::backend::*;
 use crate::choose;
@@ -1073,6 +1073,16 @@ impl<B: Backend> Session<B> {
             },
         };
         let (asked, asked_dynamic) = (OutputMode::of(&req.mode), req.dynamic);
+        // the stream's colour, for a UI's video tap (the output's may differ: HDR refused)
+        ctx.display.set_video_colour(Some(VideoColour {
+            tags: video.colour.or(tern_core::colour::ColourTags::assumed(
+                video.width,
+                video.height,
+                video.bit_depth,
+                video.dynamic != Dynamic::Sdr,
+            )),
+            hdr: HdrMetadata::new(video.dynamic, mastering.as_ref(), light.as_ref()),
+        }));
         let out = set_output(ctx, req, first.frame)?;
         self.sh.output_set.store(true, Ordering::Release);
         self.sh.cues.set_ready(true);

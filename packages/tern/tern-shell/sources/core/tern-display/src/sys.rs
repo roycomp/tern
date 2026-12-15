@@ -60,6 +60,19 @@ pub fn poll_any_ready(fds: &[RawFd], timeout: Duration) -> io::Result<bool> {
     Ok(n > 0 && pfds.iter().any(|p| p.revents & ready != 0))
 }
 
+/// A duplicate of `fd` (close-on-exec), the caller's own: a dma-buf lent on while its owner
+/// keeps its own. The caller keeps `fd` open for the call.
+pub fn dup_fd(fd: RawFd) -> io::Result<OwnedFd> {
+    // SAFETY: F_DUPFD_CLOEXEC reads no memory; an fd that isn't open only makes it fail with
+    // EBADF.
+    let new = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+    if new < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `new` was just made by the kernel for this process and nothing else owns it.
+    Ok(unsafe { OwnedFd::from_raw_fd(new) })
+}
+
 /// `CLOCK_MONOTONIC` in microseconds: the clock DRM events (with `DRM_CAP_TIMESTAMP_MONOTONIC`)
 /// and ALSA's monotonic timestamps use.
 pub fn monotonic_us() -> i64 {

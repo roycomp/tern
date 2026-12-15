@@ -59,12 +59,14 @@ plain play. What their TV sends is in the saved journal of that test
 
 ## Next, in order
 
-1. Phase 2b of the spike (2a is measured: ADR-0012, "Measured on the Pi: the spike, phase
-   2a"): the tap of real video and a late UI frame under playback; it needs the API's
-   first GPU pieces (lent buffers with fences, flip times, the video tap). Beside it, the
-   UI's design document with the user, now that the numbers say what the look can afford.
-   TrueHD's late sound after a resume is parked by the user (considerations.md): empty
-   TrueHD frames didn't fix it and added a second short gap.
+1. Phase 2b of the spike, on the core's GPU plane and video tap (journal, 2026-12-15;
+   both committed, neither run on the Pi): does V3D import the decoder's frames, the cost
+   of sampling 4K video under glass, a late UI frame under playback, a frame without a
+   fence. It needs a front end that uses `GpuPlane` (`ui-dev`) and an image. Beside it:
+   the UI's design (`docs/ui/design.md`; detail page, player overlay and Settings not
+   described yet), the library's decision record, and a call to hand the plane back to
+   the text path (the fallback UI).
+   TrueHD's late sound after a resume is parked by the user (considerations.md).
 2. The spike image `89d4d8c-spike` is on the Pi: it plays as a text image does and boots
    47 s slower; the next text image replaces it.
    Still to try by the user: a TrueHD resume with each idle signal (it applies from the

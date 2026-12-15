@@ -65,5 +65,6 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | TrueHD's late sound after a resume: empty TrueHD frames tried and not the fix; parked by the user | `journal.md:1864` 2026-12-14 — TrueHD's late resume: not fixed by empty TrueHD frames, parked | [considerations.md](considerations.md)<br>`docs/logs/2026-12-14-pi-89d4d8c-spike-truehd-pause-journal.log` |
 | The UI's design: glass, refraction, G2 corners; Home's top bar, hero view and rows; open points | `journal.md:1871` 2026-12-14 — The UI's design document begins | [ui/design.md](ui/design.md) |
 | The GPU plane: lent buffers, fences, flip times; the API and the core's implementation; its review | `journal.md:1881` 2026-12-15 — The core's GPU plane | [ADR-0012](decisions/0012-gpu-prerequisites.md)<br>`docs/logs/2026-12-14-gpu-plane-core.md`<br>`docs/logs/2026-12-15-review-gpu-plane.md` |
+| The video tap: the decoder frame on screen lent to the UI for glass; bounds, review | `journal.md:1903` 2026-12-15 — The video tap | [ADR-0012](decisions/0012-gpu-prerequisites.md)<br>`docs/logs/2026-12-15-video-tap.md`<br>`docs/logs/2026-12-15-review-video-tap.md` |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.

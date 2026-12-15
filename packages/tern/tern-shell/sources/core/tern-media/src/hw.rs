@@ -30,7 +30,9 @@ use tern_core::subtitle::{
 };
 use tern_display::formats::{self, Layout};
 use tern_display::scanout::{Allocator as _, DmaHeap, FrameMeta, Pool};
-use tern_display::{Display, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane};
+use tern_display::{
+    Display, Holdable, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane, TAP_HOLD, tap_extra_frames,
+};
 
 use crate::alsa::{self, PcmState};
 use crate::ass;
@@ -246,11 +248,17 @@ impl Backend for HwBackend {
             (25, 1)
         };
         let out = SoftOutput::new(self, settings, rate);
+        // a UI with the video tap on may hold TAP_HOLD frames past their time on screen: the
+        // hardware decoder has as many more (rpi-ffmpeg's v4l2_request_hevc.c makes
+        // reordering + threads + extra_hw_frames capture slots, a fixed pool)
+        let tap_room = hevc && hardware.is_none() && self.display.tap_wanted();
+        let extra = tap_extra_frames(settings.extra_hw_frames, tap_room);
         let common = |dec, soft_name: Option<String>, threads| HwDecoder {
             dec,
             tb: (i.tb_num, i.tb_den),
             threads,
-            extra: settings.extra_hw_frames,
+            extra,
+            tap_room,
             sar: (i.sar_num, i.sar_den),
             full_range: ff::pix_kind(i.format).is_some_and(|p| p.jpeg != 0),
             soft_name,
@@ -268,13 +276,11 @@ impl Backend for HwBackend {
                     total / 1024
                 );
             }
-            let dec = ff::Decoder::open(
-                params,
-                self.hw.as_deref(),
-                settings.decode_threads,
-                settings.extra_hw_frames,
-            )
-            .map_err(dec_err)?;
+            if tap_room {
+                log!("HEVC decoder: {TAP_HOLD} frames more for the video tap");
+            }
+            let dec = ff::Decoder::open(params, self.hw.as_deref(), settings.decode_threads, extra)
+                .map_err(dec_err)?;
             return Ok(common(dec, None, settings.decode_threads));
         }
         if let Some(why) = hardware {
@@ -920,6 +926,8 @@ pub struct HwDecoder {
     tb: (i32, i32),
     threads: u32,
     extra: u32,
+    /// Opened with [`TAP_HOLD`] frames more for the video tap.
+    tap_room: bool,
     sar: (i32, i32),
     /// The stream's format is a full-range `yuvj` one: its frames are full range whatever
     /// their `color_range` says (FFmpeg sets both for HEVC, hevcdec.c and decode.c).
@@ -939,11 +947,20 @@ struct HwFrame {
     #[allow(dead_code)] // held for its buffer, never read
     frame: ff::Frame,
     desc: PrimeDesc,
+    /// Its decoder has frames to spare for the video tap.
+    tap_room: bool,
 }
 
 impl PrimeFrame for HwFrame {
     fn desc(&self) -> &PrimeDesc {
         &self.desc
+    }
+    fn holdable(&self) -> Holdable {
+        if self.tap_room {
+            Holdable::Yes
+        } else {
+            Holdable::NoRoom
+        }
     }
 }
 
@@ -1023,7 +1040,11 @@ impl HwDecoder {
             light: frame.content_light(),
             interlaced: i.flags & c.frame_flag_interlaced != 0,
             deinterlaced: false,
-            frame: Box::new(HwFrame { frame, desc }),
+            frame: Box::new(HwFrame {
+                frame,
+                desc,
+                tap_room: self.tap_room,
+            }),
         })
     }
 
