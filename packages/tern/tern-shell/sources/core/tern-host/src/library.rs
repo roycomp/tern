@@ -70,6 +70,10 @@ pub(crate) const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 /// How long the program's end waits for the scanner to stop (it stops between two folders);
 /// one stuck in the kernel on a dead share is left to end with the process.
 const SCANNER_PATIENCE: Duration = Duration::from_secs(2);
+/// How long the program's end waits for the worker to write what waits (the last records);
+/// one held by a share (the `stat` of a file played between two scans, on a dead server) is
+/// left to end with the process, and what still waits for it is lost.
+const WORKER_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
 /// Makes the read-only file system for a thread (the core's listing and `stat`; a fake in
 /// tests).
@@ -166,7 +170,7 @@ impl Shared {
 
 /// The library's two threads, and the loop's way to them. Dropped: the worker carries out
 /// what waits (the last records among it) and ends, joined; the scanner stops between two
-/// folders, joined, or left if a share holds it in the kernel.
+/// folders, joined; either is left after a while if a share holds it in the kernel.
 pub(crate) struct LibraryHost {
     jobs: Option<SyncSender<Job>>,
     worker: Option<JoinHandle<()>>,
@@ -257,22 +261,26 @@ impl Drop for LibraryHost {
         self.shared.set(|w| w.stop = true);
         // the worker carries out what waits, then ends
         drop(self.jobs.take());
-        if let Some(t) = self.worker.take()
-            && t.join().is_err()
-        {
-            log!("library: the worker panicked");
+        if let Some(t) = self.worker.take() {
+            join_within(t, WORKER_PATIENCE, "worker");
         }
         if let Some(t) = self.scanner.take() {
-            let end = std::time::Instant::now() + SCANNER_PATIENCE;
-            while !t.is_finished() && std::time::Instant::now() < end {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            if !t.is_finished() {
-                log!("library: the scanner is left: a share holds it in the kernel");
-            } else if t.join().is_err() {
-                log!("library: the scanner panicked");
-            }
+            join_within(t, SCANNER_PATIENCE, "scanner");
         }
+    }
+}
+
+/// Joins the library's thread `name` if it ends within `patience`; else leaves it (a share
+/// holds it in the kernel) to end with the process.
+fn join_within(t: JoinHandle<()>, patience: Duration, name: &str) {
+    let end = std::time::Instant::now() + patience;
+    while !t.is_finished() && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if !t.is_finished() {
+        log!("library: the {name} is left: a share holds it in the kernel");
+    } else if t.join().is_err() {
+        log!("library: the {name} panicked");
     }
 }
 

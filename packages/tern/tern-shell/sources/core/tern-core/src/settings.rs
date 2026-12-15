@@ -220,7 +220,7 @@ pub struct Settings {
     /// before and they asked for (2026-12-14), or zeros. Off keep-alive, zeros.
     pub audio_idle_pcm: PcmIdle,
     /// How frosted a UI's glass is, in percent (the setting Frosted glass,
-    /// `ui.glass_frost`; `TERN_UI_GLASS_FROST`): 0 almost clear, 100 the most frosted, 50 by
+    /// `ui.glass_frost`; `TERN_UI_GLASS_FROST`): 0 almost clear, 100 the most frosted, 30 by
     /// default. A look for the front ends that draw glass; the core and the player don't use
     /// it.
     pub ui_glass_frost: u8,
@@ -281,7 +281,7 @@ impl Default for Settings {
             audio_idle: IdleFill::PauseBursts,
             audio_idle_truehd: IdleFill::EmptyMat,
             audio_idle_pcm: PcmIdle::Noise,
-            ui_glass_frost: 50,
+            ui_glass_frost: 30,
             audio_offset_us: 0,
             sync_window: 30,
             sync_threshold_pct: 50,
@@ -820,19 +820,19 @@ mod tests {
         assert_eq!(names.len(), VARIABLES.len());
     }
 
-    /// Frosted glass: 0 to 100 percent, 50 by default; anything else keeps the default.
+    /// Frosted glass: 0 to 100 percent, 30 by default; anything else keeps the default.
     #[test]
-    fn glass_frost_is_a_percentage_50_by_default() {
+    fn glass_frost_is_a_percentage_30_by_default() {
         let (s, w) = read(&[]);
-        assert_eq!((s.ui_glass_frost, w.len()), (50, 0));
-        assert!(s.describe().contains(" ui_glass_frost=50 "));
-        for (v, n) in [("0", 0), ("100", 100), (" 30 ", 30)] {
+        assert_eq!((s.ui_glass_frost, w.len()), (30, 0));
+        assert!(s.describe().contains(" ui_glass_frost=30 "));
+        for (v, n) in [("0", 0), ("100", 100), (" 40 ", 40)] {
             let (s, w) = read(&[("TERN_UI_GLASS_FROST", v)]);
             assert_eq!((s.ui_glass_frost, w.len()), (n, 0), "{v}");
         }
         for v in ["101", "-10", "half", "50%"] {
             let (s, w) = read(&[("TERN_UI_GLASS_FROST", v)]);
-            assert_eq!((s.ui_glass_frost, w.len()), (50, 1), "{v}");
+            assert_eq!((s.ui_glass_frost, w.len()), (30, 1), "{v}");
         }
     }
 

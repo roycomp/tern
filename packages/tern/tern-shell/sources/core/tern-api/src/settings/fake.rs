@@ -144,7 +144,7 @@ const BOX: [Row; 24] = {
         (
             "ui.glass_frost",
             None,
-            Shape::Number(0, 100, 10, 50, Unit::Percent),
+            Shape::Number(0, 100, 10, 30, Unit::Percent),
             Some(Applies::Now),
         ),
     ]
@@ -723,11 +723,11 @@ mod tests {
             (&idle.value, idle.group, &idle.lock),
             (&Value::Choice("mat".into()), None, &Lock::Open)
         );
-        // a UI's look: frosted glass, 50 %, at once
+        // a UI's look: frosted glass, 30 %, at once
         let frost = s.get("ui.glass_frost").expect("frosted glass");
         assert_eq!(
             (&frost.value, frost.group, &frost.lock, frost.applies),
-            (&Value::Number(50), None, &Lock::Open, Some(Applies::Now))
+            (&Value::Number(30), None, &Lock::Open, Some(Applies::Now))
         );
         assert_eq!(
             frost.kind,
@@ -778,7 +778,7 @@ mod tests {
             id: SettingsId(2),
             key: "ui.glass_frost".into(),
         });
-        assert_eq!(value(&s, "ui.glass_frost"), Value::Number(50));
+        assert_eq!(value(&s, "ui.glass_frost"), Value::Number(30));
     }
 
     #[test]

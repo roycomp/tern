@@ -176,7 +176,7 @@ fn with_nothing_detected_the_defaults_are_todays() {
     assert_eq!(value_of(&snap, "audio.keep_alive"), "Always");
     assert_eq!(value_of(&snap, "audio.idle_pcm"), "Low-volume noise");
     assert_eq!(value_of(&snap, "audio.idle_truehd"), "Empty TrueHD frames");
-    assert_eq!(value_of(&snap, "ui.glass_frost"), "50 %");
+    assert_eq!(value_of(&snap, "ui.glass_frost"), "30 %");
     assert_eq!(value_of(&snap, "cec.device_type"), "Playback device");
     assert_eq!(value_of(&snap, "player.audio_language"), "Any");
     assert_eq!(value_of(&snap, "player.subtitles"), "Forced only");
@@ -595,7 +595,7 @@ fn the_truehd_idle_signal_reads_as_empty_frames_pause_bursts_or_silence() {
 fn the_glass_frost_reads_as_a_percentage_with_no_effect_here() {
     let mut s = connected();
     let (shown, line) = words(&s.snapshot(), "ui.glass_frost");
-    assert_eq!(shown, "50 %");
+    assert_eq!(shown, "30 %");
     assert_eq!(
         line,
         "For interfaces that draw glass (100: the most frosted); no effect in this text one"

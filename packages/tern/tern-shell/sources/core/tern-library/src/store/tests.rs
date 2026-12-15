@@ -176,9 +176,25 @@ fn resume_points_and_watched_marks() {
     );
     lib.set_watched(a, true, 5000).expect("again");
     assert_eq!(lib.state(a).expect("state").play_count, 2);
+    // played again: a position of the start keeps the mark, a resume point takes it away
+    lib.save_progress(a, 0, None, 5100).expect("save");
+    assert!(lib.state(a).expect("state").watched);
+    lib.save_progress(a, 2_400_000, None, 5200).expect("save");
+    let st = lib.state(a).expect("state");
+    assert_eq!((st.position_ms, st.watched), (2_400_000, false));
+    assert_eq!(
+        lib.in_progress(10)
+            .expect("rows")
+            .iter()
+            .map(|i| i.file)
+            .collect::<Vec<_>>(),
+        [a, b],
+        "back in the resume row, at its front"
+    );
+    lib.set_watched(a, true, 5300).expect("watched");
     lib.set_watched(a, false, 6000).expect("unwatched");
     let st = lib.state(a).expect("state");
-    assert_eq!((st.watched, st.play_count), (false, 2));
+    assert_eq!((st.watched, st.play_count), (false, 3));
     assert_eq!(lib.in_progress(1).expect("rows").len(), 1, "the limit");
     // found by its full path
     assert_eq!(
@@ -426,15 +442,156 @@ fn rows_by_kind_lists_and_adoption() {
         (films, Path::new("Films/Paper Boat (2009).mkv"))
     );
     let boat = lib
-        .adopt(films, &rel, 10, 1, 4000)
+        .adopt(films, &rel, 10, 1, 4000, &mut |_| true)
         .expect("adopt")
         .expect("adopted");
-    assert_eq!(lib.adopt(films, &rel, 10, 1, 4000), Ok(Some(boat)), "once");
+    assert_eq!(
+        lib.adopt(films, &rel, 10, 1, 4000, &mut |_| true),
+        Ok(Some(boat)),
+        "once"
+    );
     assert_eq!(lib.kind_of(boat), Ok(Some(Kind::Films)));
     assert_eq!(lib.place_of(Path::new("/elsewhere/x.mkv")), Ok(None));
     // a sample folder's file isn't the library's
     assert_eq!(
-        lib.adopt(films, Path::new("Films/Sample/x.mkv"), 10, 1, 4000),
+        lib.adopt(
+            films,
+            Path::new("Films/Sample/x.mkv"),
+            10,
+            1,
+            4000,
+            &mut |_| true
+        ),
         Ok(None)
     );
+}
+
+/// A file moved or renamed in its place and played from the browser before a scan: its old
+/// row (and the user's state on it), as a scan would pair it; a row whose file is still there,
+/// or two that can't be told apart, are not taken.
+#[test]
+fn a_moved_file_played_before_a_scan_keeps_its_row() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("store-adopt-moved");
+    let mut lib = open(&s);
+    let p = lib.place(Path::new("/storage/videos")).expect("place");
+    let mtime = 7 * 1_000_000_000;
+    let old = lib
+        .add_file(p, b"Films/Ten Lanterns.mkv", 500, mtime, 100)
+        .expect("add");
+    lib.save_progress(old, 600_000, None, 200).expect("save");
+    // the old path still has its file: a new row
+    let asked = std::cell::RefCell::new(Vec::new());
+    let mut still = |p: &Path| {
+        asked.borrow_mut().push(p.to_path_buf());
+        true
+    };
+    let copy = lib
+        .adopt(
+            p,
+            Path::new("Copies/Ten Lanterns.mkv"),
+            500,
+            mtime,
+            300,
+            &mut still,
+        )
+        .expect("adopt")
+        .expect("adopted");
+    assert_ne!(copy, old);
+    assert_eq!(
+        asked.borrow().as_slice(),
+        [PathBuf::from("/storage/videos/Films/Ten Lanterns.mkv")]
+    );
+    // gone from its path (and the copy still there): the old row, moved, its state kept
+    let mut gone = |p: &Path| !p.ends_with("Films/Ten Lanterns.mkv");
+    let moved = lib
+        .adopt(
+            p,
+            Path::new("Films/Ten Lanterns (1999).mkv"),
+            500,
+            mtime,
+            400,
+            &mut gone,
+        )
+        .expect("adopt");
+    assert_eq!(moved, Some(old));
+    assert_eq!(
+        lib.file_at(Path::new("/storage/videos/Films/Ten Lanterns (1999).mkv")),
+        Ok(Some(old))
+    );
+    assert_eq!(lib.state(old).expect("state").position_ms, 600_000);
+    let (item, _) = lib.item(old).expect("read").expect("the item");
+    assert!(matches!(item.what, Recognised::Film(ref f) if f.year == Some(1999)));
+    // two missing rows of the same size and time, neither named as it: a new row
+    let a = lib.add_file(p, b"x/a.mkv", 9, 1, 100).expect("add");
+    let b = lib.add_file(p, b"x/b.mkv", 9, 1, 100).expect("add");
+    lib.set_missing(a, 150).expect("missing");
+    lib.set_missing(b, 150).expect("missing");
+    let c = lib
+        .adopt(p, Path::new("y/c.mkv"), 9, 1, 500, &mut |_| true)
+        .expect("adopt")
+        .expect("adopted");
+    assert!(c != a && c != b);
+    // ...but the one named as it is taken
+    let b2 = lib
+        .adopt(p, Path::new("z/b.mkv"), 9, 1, 500, &mut |_| true)
+        .expect("adopt");
+    assert_eq!(b2, Some(b));
+}
+
+/// A library of schema 2 (ids reusable) brought to 3: every file keeps its id, what it was
+/// recognised as and the user's state (the table made anew deletes nothing that refers to
+/// it); then an id dropped is never given again.
+#[test]
+fn schema_3_keeps_every_file_and_never_reuses_an_id() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("store-v2");
+    {
+        let conn = Connection::open_writable(&s.0).expect("open");
+        conn.execute_batch(MIGRATIONS[0]).expect("step 1");
+        conn.execute_batch(MIGRATIONS[1]).expect("step 2");
+        conn.execute_batch(&format!(
+            "PRAGMA user_version = 2; PRAGMA application_id = {APPLICATION_ID};
+             INSERT INTO places (id, root) VALUES (1, CAST('/storage/videos' AS BLOB));
+             INSERT INTO files (id, place, path, size, mtime, first_seen)
+                 VALUES (4, 1, CAST('a.mkv' AS BLOB), 1, 1, 1),
+                        (9, 1, CAST('b.mkv' AS BLOB), 2, 2, 2);
+             INSERT INTO recognised (file, rules, kind, title) VALUES (9, 1, 1, 'B');
+             INSERT INTO user_state (file, position_ms, watched) VALUES (9, 600000, 0);"
+        ))
+        .expect("a schema 2 library");
+    }
+    let mut lib = open(&s);
+    assert_eq!(lib.schema_version(), Ok(3));
+    assert_eq!(lib.pragma_int("PRAGMA foreign_keys"), Ok(1));
+    assert_eq!(
+        lib.file_at(Path::new("/storage/videos/b.mkv")),
+        Ok(Some(FileId(9)))
+    );
+    assert_eq!(lib.state(FileId(9)).expect("state").position_ms, 600_000);
+    assert!(lib.item(FileId(9)).expect("read").is_some());
+    // the highest id dropped: a new file gets the next one, not it
+    lib.set_missing(FileId(9), 10).expect("missing");
+    assert_eq!(lib.drop_missing(20), Ok(1));
+    assert_eq!(
+        lib.state(FileId(9)),
+        Ok(State::default()),
+        "its state went with it"
+    );
+    let next = lib
+        .add_file(PlaceId(1), b"c.mkv", 3, 3, 30)
+        .expect("a new file");
+    assert_eq!(next, FileId(10));
+    // a library made new, the same
+    let fresh = Scratch::new("store-v3");
+    let mut lib = open(&fresh);
+    let p = lib.place(Path::new("/storage/videos")).expect("place");
+    let a = lib.add_file(p, b"a.mkv", 1, 1, 1).expect("add");
+    lib.set_missing(a, 10).expect("missing");
+    lib.drop_missing(20).expect("dropped");
+    assert!(lib.add_file(p, b"b.mkv", 1, 1, 1).expect("add") > a);
 }

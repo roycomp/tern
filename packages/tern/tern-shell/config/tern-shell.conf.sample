@@ -43,9 +43,9 @@
 # (low-volume noise at -100 dBFS, the default) or zeros. The Settings page's Idle signal for
 # PCM (System > Audio) changes it without this line.
 # TERN_AUDIO_IDLE_PCM=zeros
-# How frosted a UI's glass is, 0 (almost clear) to 100 (the most); 50 by default. The
+# How frosted a UI's glass is, 0 (almost clear) to 100 (the most); 30 by default. The
 # Settings page's Frosted glass (Interface > Skin) changes it without this line.
-# TERN_UI_GLASS_FROST=50
+# TERN_UI_GLASS_FROST=30
 # TERN_TRACE_FRAMES=1
 # The CEC device type the box claims on the TV's bus: playback (the default; logical address
 # 4, 8 or 11) or recording (1, 2 or 9, as the box claimed under Kodi). A new type moves the

@@ -46,15 +46,20 @@
 //!
 //! For every file played (through the library or the browser), the core keeps where it
 //! stopped: at a pause, at a stop (the UI's, the TV's policies'), every [`SAVE_EVERY`] of
-//! playback, and at the end. A file is watched once played past [`WATCHED_SHARE`] of it or
-//! into its last [`WATCHED_LAST`], whichever comes first, or to its end; a watched file has no
-//! resume point. A position in the first [`NO_RESUME_BEFORE`] leaves none either
-//! ([`Recording::of`]).
+//! playback, and at the end. A file is watched once played past [`WATCHED_SHARE`] of it (or,
+//! for a file longer than [`WATCHED_LAST_ABOVE`], into its last [`WATCHED_LAST`], whichever
+//! comes first), or to its end; a watched file has no resume point. A position in the first
+//! [`NO_RESUME_BEFORE`] leaves none either, nor does any position in a file shorter than
+//! [`RESUME_FROM_LENGTH`] ([`Recording::of`]); but only a stop the user asked of the file (a
+//! `Stop`, another file opened) takes a resume point away so: the records while it plays and
+//! the ends it didn't ask (a failure, the TV's policies, the display mode gone) keep the one it
+//! had ([`Recording::at`]). A new resume point of a watched file (played again, stopped part of
+//! the way) takes its watched mark away: it is being watched again.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::playback::{Refusal, SessionId};
+use crate::playback::{End, Refusal, SessionId};
 
 /// The fake library, for a UI's tests: behind the `fake` feature (`crate::fake`).
 #[cfg(any(test, feature = "fake"))]
@@ -356,10 +361,16 @@ pub const RESUME_BACK: Duration = Duration::from_secs(5);
 pub const SAVE_EVERY: Duration = Duration::from_secs(30);
 /// A file played past this share of it (in percent) is watched...
 pub const WATCHED_SHARE: u32 = 90;
-/// ...or into its last this much, whichever comes first.
+/// ...or, if it is longer than [`WATCHED_LAST_ABOVE`], into its last this much, whichever
+/// comes first.
 pub const WATCHED_LAST: Duration = Duration::from_secs(180);
+/// Only a file longer than this is watched by [`WATCHED_LAST`] (in a short one the last 3
+/// minutes are much of it).
+pub const WATCHED_LAST_ABOVE: Duration = Duration::from_secs(20 * 60);
 /// A position before this leaves no resume point.
 pub const NO_RESUME_BEFORE: Duration = Duration::from_secs(60);
+/// A file shorter than this has no resume point at all (it plays from its start again).
+pub const RESUME_FROM_LENGTH: Duration = Duration::from_secs(5 * 60);
 
 /// What the core records for a file stopped at a position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -374,12 +385,16 @@ pub enum Recording {
 
 impl Recording {
     /// The core's rule (the module's comment) for `position` of a file of `duration` (none, or
-    /// zero, when the file doesn't say: never watched by position then).
+    /// zero, when the file doesn't say: never watched by position then, and resumable by its
+    /// position alone).
     pub fn of(position: Duration, duration: Option<Duration>) -> Recording {
-        if let Some(d) = duration.filter(|d| !d.is_zero())
-            && position >= watched_from(d)
-        {
-            return Recording::Watched;
+        if let Some(d) = duration.filter(|d| !d.is_zero()) {
+            if position >= watched_from(d) {
+                return Recording::Watched;
+            }
+            if d < RESUME_FROM_LENGTH {
+                return Recording::NoResume;
+            }
         }
         if position < NO_RESUME_BEFORE {
             Recording::NoResume
@@ -389,11 +404,33 @@ impl Recording {
     }
 }
 
-/// Where a file of `duration` counts as watched: [`WATCHED_SHARE`] of it, or its last
-/// [`WATCHED_LAST`], whichever comes first.
+impl Recording {
+    /// What the core records (the module's comment) at a record while the file plays (`end`
+    /// none: a pause, every [`SAVE_EVERY`]) or at its `end`, for `position` of a file of
+    /// `duration`: [`Recording::of`], except that only a stop the user asked records
+    /// [`Recording::NoResume`] (none else: nothing is recorded).
+    pub fn at(end: Option<End>, position: Duration, duration: Option<Duration>) -> Option<Self> {
+        let user_stop = match end {
+            Some(End::Finished) => return Some(Recording::Watched),
+            Some(End::Stopped | End::Replaced) => true,
+            Some(End::TvStandby | End::SourceLost | End::ModeGone | End::Failed(_)) | None => false,
+        };
+        match Recording::of(position, duration) {
+            Recording::NoResume if !user_stop => None,
+            r => Some(r),
+        }
+    }
+}
+
+/// Where a file of `duration` counts as watched: [`WATCHED_SHARE`] of it, or, for a file
+/// longer than [`WATCHED_LAST_ABOVE`], its last [`WATCHED_LAST`] if that comes first.
 pub fn watched_from(duration: Duration) -> Duration {
     let share = duration * WATCHED_SHARE / 100;
-    share.min(duration.saturating_sub(WATCHED_LAST))
+    if duration > WATCHED_LAST_ABOVE {
+        share.min(duration.saturating_sub(WATCHED_LAST))
+    } else {
+        share
+    }
 }
 
 /// Where a file resumed at `resume` starts playing.
@@ -411,21 +448,74 @@ mod tests {
         let s = Duration::from_secs;
         // 90 % of two hours is 6480 s, before its last 3 minutes (7020 s)
         assert_eq!(watched_from(s(7200)), s(6480));
-        // ten minutes: its last 3 minutes come first
-        assert_eq!(watched_from(s(600)), s(420));
-        // shorter than 3 minutes: watched from the start
-        assert_eq!(watched_from(s(100)), Duration::ZERO);
+        // 25 minutes (longer than 20): its last 3 minutes (1320 s) come before 90 % (1350 s)
+        assert_eq!(watched_from(s(1500)), s(1320));
+        // 20 minutes exactly, or ten: 90 % only, whatever the last 3 minutes say
+        assert_eq!(watched_from(s(1200)), s(1080));
+        assert_eq!(watched_from(s(1201)), s(1021));
+        assert_eq!(watched_from(s(600)), s(540));
+        // two minutes: 90 % still, not watched from the start
+        assert_eq!(watched_from(s(120)), s(108));
         assert_eq!(Recording::of(s(30), film), Recording::NoResume);
         assert_eq!(Recording::of(s(59), film), Recording::NoResume);
         assert_eq!(Recording::of(s(60), film), Recording::Resume(s(60)));
         assert_eq!(Recording::of(s(6479), film), Recording::Resume(s(6479)));
         assert_eq!(Recording::of(s(6480), film), Recording::Watched);
-        assert_eq!(Recording::of(s(430), Some(s(600))), Recording::Watched);
+        // ten minutes: 430 s is in its last 3 minutes, but it's no longer than 20: resumable
+        assert_eq!(
+            Recording::of(s(430), Some(s(600))),
+            Recording::Resume(s(430))
+        );
+        assert_eq!(Recording::of(s(540), Some(s(600))), Recording::Watched);
+        assert_eq!(Recording::of(s(1330), Some(s(1500))), Recording::Watched);
+        // shorter than 5 minutes: never a resume point, watched at 90 %
+        assert_eq!(Recording::of(s(200), Some(s(299))), Recording::NoResume);
+        assert_eq!(Recording::of(s(270), Some(s(299))), Recording::Watched);
+        assert_eq!(Recording::of(s(10), Some(s(100))), Recording::NoResume);
+        // five minutes exactly: resumable past the first minute
+        assert_eq!(
+            Recording::of(s(200), Some(s(300))),
+            Recording::Resume(s(200))
+        );
         // no duration: never watched by its position
         assert_eq!(Recording::of(s(9000), None), Recording::Resume(s(9000)));
         assert_eq!(
             Recording::of(s(9000), Some(Duration::ZERO)),
             Recording::Resume(s(9000))
+        );
+        // at a record or an end: a resume point goes only at a stop the user asked
+        let early = s(30);
+        assert_eq!(Recording::at(None, early, film), None);
+        assert_eq!(
+            Recording::at(Some(End::Stopped), early, film),
+            Some(Recording::NoResume)
+        );
+        assert_eq!(
+            Recording::at(Some(End::Replaced), early, film),
+            Some(Recording::NoResume)
+        );
+        let failed = End::Failed(crate::playback::Failure {
+            kind: crate::playback::FailureKind::Unreadable,
+            errno: Some(5),
+        });
+        for end in [End::TvStandby, End::SourceLost, End::ModeGone, failed] {
+            assert_eq!(Recording::at(Some(end), early, film), None, "{end:?}");
+            assert_eq!(
+                Recording::at(Some(end), s(900), film),
+                Some(Recording::Resume(s(900)))
+            );
+            assert_eq!(
+                Recording::at(Some(end), s(7000), film),
+                Some(Recording::Watched)
+            );
+        }
+        assert_eq!(
+            Recording::at(Some(End::Finished), early, film),
+            Some(Recording::Watched)
+        );
+        assert_eq!(
+            Recording::at(None, s(900), film),
+            Some(Recording::Resume(s(900)))
         );
         assert_eq!(start_at(s(600)), s(595));
         assert_eq!(start_at(s(3)), Duration::ZERO);

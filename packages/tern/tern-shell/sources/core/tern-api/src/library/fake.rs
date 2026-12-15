@@ -9,7 +9,7 @@
 //! answered with the item and the rows they change; a scan answered at once with its counts.
 //! As the fake player plays an item's file (through the library or by its path), its position
 //! is recorded at a pause, every [`SAVE_EVERY`](super::SAVE_EVERY), and at its end, by
-//! [`Recording::of`].
+//! [`Recording::at`]; a resume point recorded takes the watched mark away.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -369,10 +369,13 @@ impl FakeLibrary {
                     session: *session,
                     path,
                 };
+                let before = sessions.progress().map(|p| p.position);
                 let mut out = sessions.request(&open);
                 if let [PlaybackEvent::Refused { refusal, .. }] = out.as_slice() {
                     return refused(LibraryError::Playback(*refusal));
                 }
+                // the file it replaces recorded where it was, before the new one is followed
+                let recorded = self.played(&out, before, None);
                 let start = resume.map(start_at).filter(|s| !s.is_zero());
                 if let Some(start) = start {
                     let millis = i64::try_from(start.as_millis()).unwrap_or(i64::MAX);
@@ -382,7 +385,9 @@ impl FakeLibrary {
                     }));
                 }
                 self.begin(*session, *item, start.is_some());
-                out.into_iter().map(CoreEvent::from).collect()
+                let mut out: Vec<CoreEvent> = out.into_iter().map(CoreEvent::from).collect();
+                out.extend(recorded);
+                out
             }
             LibraryRequest::SetWatched { item, watched } => {
                 let Some(e) = self.entry_mut(*item) else {
@@ -545,9 +550,8 @@ impl FakeLibrary {
         if !p.started || p.seeking || p.watched {
             return Vec::new();
         }
-        let recording = match end {
-            Some(End::Finished) => Recording::Watched,
-            Some(_) | None => Recording::of(at, p.duration),
+        let Some(recording) = Recording::at(end, at, p.duration) else {
+            return Vec::new();
         };
         self.plays += 1;
         let plays = self.plays;
@@ -564,7 +568,11 @@ impl FakeLibrary {
         e.played = plays;
         e.item.state.duration = p.duration.or(was.duration);
         match recording {
-            Recording::Resume(at) => e.item.state.resume = Some(at),
+            // watched again: no longer watched
+            Recording::Resume(at) => {
+                e.item.state.resume = Some(at);
+                e.item.state.watched = false;
+            }
             Recording::NoResume => e.item.state.resume = None,
             Recording::Watched => {
                 e.item.state.resume = None;
@@ -578,7 +586,8 @@ impl FakeLibrary {
             .into(),
         ];
         // in or out of the row, or to its front
-        if first || was.resume.is_some() != e.item.state.resume.is_some() {
+        let in_row = |s: &UserState| s.resume.is_some() && !s.watched;
+        if first || in_row(&was) != in_row(&e.item.state) {
             out.push(
                 LibraryEvent::RowChanged {
                     row: Row::Resume,
@@ -751,5 +760,83 @@ mod tests {
         assert_eq!(stopped.len(), 1);
         assert_eq!(stopped[0].state.resume, None);
         assert!(!stopped[0].state.watched);
+    }
+
+    /// The core's rules in the fake too: a watched film played again and stopped part of the
+    /// way has a resume point and is no longer watched; a file that fails in its first minute
+    /// keeps the point it had; a film another item's `Play` replaces is recorded where it was.
+    #[test]
+    fn a_rewatch_a_failure_and_a_replaced_film_are_recorded_as_the_core_does() {
+        use crate::Request;
+        use crate::fake::{FakeCore, OPEN_TIME};
+        use crate::playback::{Failure, FailureKind};
+        let mut core = FakeCore::new();
+        let play = |core: &mut FakeCore, session, item| {
+            core.send(Request::Library(LibraryRequest::Play { session, item }));
+            core.send(PlaybackRequest::Play { session }.into());
+            core.take_ready();
+            core.advance(OPEN_TIME);
+        };
+        // Quiet Meadow, watched, played again for 20 minutes and stopped
+        let meadow = ItemId(2);
+        assert!(core.library().item(meadow).is_some_and(|i| i.state.watched));
+        play(&mut core, SessionId(1), meadow);
+        let mut told = core.advance(Duration::from_secs(20 * 60));
+        core.send(
+            PlaybackRequest::Stop {
+                session: SessionId(1),
+            }
+            .into(),
+        );
+        told.extend(core.take_ready());
+        let state = core.library().item(meadow).map(|i| i.state);
+        assert!(
+            state.is_some_and(|s| !s.watched && s.resume >= Some(Duration::from_secs(1200))),
+            "{state:?}"
+        );
+        assert!(
+            told.contains(
+                &LibraryEvent::RowChanged {
+                    row: Row::Resume,
+                    kind: Kind::Films
+                }
+                .into()
+            )
+        );
+
+        // Ten Lanterns, resumable at 40 min, opened from the browser (from its start) and
+        // failing 20 s in: its point stays
+        let lanterns = ItemId(1);
+        let path = core.library().path(lanterns).expect("a file");
+        let session = SessionId(2);
+        core.send(PlaybackRequest::Open { session, path }.into());
+        core.send(PlaybackRequest::Play { session }.into());
+        core.take_ready();
+        core.advance(OPEN_TIME);
+        core.advance(Duration::from_secs(20));
+        core.failed(Failure {
+            kind: FailureKind::Unreadable,
+            errno: Some(5),
+        });
+        assert_eq!(
+            core.library().item(lanterns).and_then(|i| i.state.resume),
+            Some(Duration::from_secs(40 * 60))
+        );
+
+        // Orbit Station 2049 played, then Paper Boat's Play replaces it: recorded where it
+        // was, not only at its last timed record
+        let orbit = ItemId(4);
+        play(&mut core, SessionId(3), orbit);
+        core.advance(Duration::from_secs(60));
+        core.advance(Duration::from_secs(10));
+        let at = core.progress().map(|p| p.position).expect("playing");
+        core.send(Request::Library(LibraryRequest::Play {
+            session: SessionId(4),
+            item: ItemId(3),
+        }));
+        assert_eq!(
+            core.library().item(orbit).and_then(|i| i.state.resume),
+            Some(at)
+        );
     }
 }

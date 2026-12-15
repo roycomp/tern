@@ -377,7 +377,7 @@ fn choices_and_numbers_step_within_their_range() {
     assert_eq!(p.focused().note, "Applies when Tern starts again");
 }
 
-/// Frosted glass: Tern's one row under Interface › Skin, above Kodi's look and feel, 50 % by
+/// Frosted glass: Tern's one row under Interface › Skin, above Kodi's look and feel, 30 % by
 /// default; Left and Right step it by 10 within 0 to 100, each change kept by the core.
 #[test]
 fn the_glass_frost_steps_by_ten_under_interface_skin() {
@@ -392,7 +392,7 @@ fn the_glass_frost_steps_by_ten_under_interface_skin() {
     assert_eq!(labels, ["Active", "Frosted glass", "Inactive"]);
     assert_eq!(
         (rows[1].value.as_str(), rows[1].style, rows[1].indent),
-        ("50 %", Style::Normal, false)
+        ("30 %", Style::Normal, false)
     );
     let mut p = Page::new();
     p.go_to("Interface");
@@ -401,7 +401,7 @@ fn the_glass_frost_steps_by_ten_under_interface_skin() {
     p.press(&[Key::Select]);
     p.go_to("Frosted glass");
     assert!(p.press(&[Key::Right]).1);
-    assert_eq!(p.focused().value, "60 %");
+    assert_eq!(p.focused().value, "40 %");
     for _ in 0..10 {
         p.press(&[Key::Right]);
     }

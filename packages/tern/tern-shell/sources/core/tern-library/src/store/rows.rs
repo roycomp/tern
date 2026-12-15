@@ -173,8 +173,11 @@ impl Library {
 
     /// A file of `place` the scans haven't found yet (played from the browser between two
     /// scans), added as a scan adds it, at `now`: recognised by the place's kind. Its row is
-    /// the one a later scan finds (by its path); one the library has already is that one. Not
-    /// for what a scan keeps out (extras), which is refused (`None`).
+    /// the one a later scan finds (by its path); one the library has already is that one. A
+    /// file moved or renamed in its place since the last scan is its old row, as a scan pairs
+    /// it ([`Library::moved_from`]): `there` says whether a file is still at a path (asked
+    /// only of a row the scans haven't marked missing, and only before the store is written).
+    /// Not for what a scan keeps out (extras), which is refused (`None`).
     pub fn adopt(
         &mut self,
         place: PlaceId,
@@ -182,6 +185,7 @@ impl Library {
         size: u64,
         mtime_ns: i64,
         now: i64,
+        there: &mut dyn FnMut(&Path) -> bool,
     ) -> Result<Option<FileId>> {
         let text = rel.to_string_lossy();
         if recognise::is_excluded(&text) {
@@ -190,17 +194,93 @@ impl Library {
         let kind = self.place_kind(place)?;
         let what = recognise::recognise(&text, kind);
         let bytes = rel.as_os_str().as_bytes().to_vec();
+        if let Some(id) = self.file_in(place, &bytes)? {
+            return Ok(Some(id));
+        }
+        let moved = self.moved_from(place, &bytes, size, mtime_ns, there)?;
         self.transaction(|lib| {
-            let known = lib
-                .stmt("SELECT id FROM files WHERE place = ?1 AND path = ?2")?
-                .query_one(&[Value::Int(place.0), Value::Blob(&bytes)], |r| r.int(0))?;
-            if let Some(id) = known {
-                return Ok(Some(FileId(id)));
+            // a scan may have written it meanwhile
+            if let Some(id) = lib.file_in(place, &bytes)? {
+                return Ok(Some(id));
             }
-            let id = lib.add_file(place, &bytes, size, mtime_ns, now)?;
+            let id = match moved {
+                Some(old) => {
+                    lib.move_file(old, &bytes, size, mtime_ns)?;
+                    old
+                }
+                None => lib.add_file(place, &bytes, size, mtime_ns, now)?,
+            };
             lib.put_recognised(id, &what)?;
             Ok(Some(id))
         })
+    }
+
+    /// The row of `place` a file found at `rel` was moved or renamed from, as a scan pairs
+    /// a move (`scan::plan`): the rows with the same size and modified time whose file is gone
+    /// (marked missing, or no longer at its path by `there`); of those, the one with the same
+    /// file name if only one has it, else the only one. None: a new file (two that can't be
+    /// told apart are left: a guess would give one file another's state).
+    pub fn moved_from(
+        &mut self,
+        place: PlaceId,
+        rel: &[u8],
+        size: u64,
+        mtime_ns: i64,
+        there: &mut dyn FnMut(&Path) -> bool,
+    ) -> Result<Option<FileId>> {
+        let rows = self
+            .stmt(
+                "SELECT f.id, f.path, f.missing_since IS NOT NULL, p.root FROM files f \
+                 JOIN places p ON p.id = f.place \
+                 WHERE f.place = ?1 AND f.size = ?2 AND f.mtime = ?3 AND f.path != ?4",
+            )?
+            .query(
+                &[
+                    Value::Int(place.0),
+                    Value::Int(to_i64(size)),
+                    Value::Int(mtime_ns),
+                    Value::Blob(rel),
+                ],
+                |r| Ok((FileId(r.int(0)?), r.blob(1)?, r.int(2)? != 0, r.blob(3)?)),
+            )?;
+        let gone: Vec<(FileId, Vec<u8>)> = rows
+            .into_iter()
+            .filter(|(_, path, missing, root)| {
+                *missing || {
+                    let full = PathBuf::from(OsString::from_vec(root.clone()))
+                        .join(OsString::from_vec(path.clone()));
+                    !there(&full)
+                }
+            })
+            .map(|(id, path, _, _)| (id, path))
+            .collect();
+        let name = |p: &[u8]| p.rsplit(|&b| b == b'/').next().unwrap_or(p).to_vec();
+        let mine = name(rel);
+        let same: Vec<FileId> = gone
+            .iter()
+            .filter(|(_, p)| name(p) == mine)
+            .map(|(id, _)| *id)
+            .collect();
+        Ok(match (same.as_slice(), gone.as_slice()) {
+            ([id], _) => Some(*id),
+            ([], [(id, _)]) => Some(*id),
+            _ => None,
+        })
+    }
+
+    /// The row of `place` at `rel`, if there is one.
+    pub(crate) fn file_in(&mut self, place: PlaceId, rel: &[u8]) -> Result<Option<FileId>> {
+        Ok(self
+            .stmt("SELECT id FROM files WHERE place = ?1 AND path = ?2")?
+            .query_one(&[Value::Int(place.0), Value::Blob(rel)], |r| r.int(0))?
+            .map(FileId))
+    }
+
+    /// The path of the row `id` below its place's root.
+    pub(crate) fn path_in_place(&mut self, id: FileId) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .stmt("SELECT path FROM files WHERE id = ?1")?
+            .query_one(&[Value::Int(id.0)], |r| r.blob(0))?)
     }
 
     /// Every place, with what it holds and how many files.

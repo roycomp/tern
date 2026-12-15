@@ -2068,3 +2068,18 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - For the Pi: whether V3D builds mip levels for the 16-bit float textures (a start line
   says so if not), and frame times. 1118 tests pass.
 
+## 2026-12-15 — The library: the review of step 1b and its fixes
+
+- **Review** (`tern-reviewer`, one pass; `docs/logs/2026-12-15-review-library-1b.md`):
+  nothing blocking; the library never delays playback and writes only under the box's
+  own configuration folder. Fixed by `shell-dev`, each with a test: a replaced file keeps
+  its last record; a refused library Play no longer seeks the file playing; a new resume
+  record clears "watched", the same in the core and the fake; in a file's first minute
+  only a stop or another file opened clears a resume point (a failure, standby or the
+  30 s record leave it); the worker's join is bounded; waiting requests are answered;
+  item ids are never reused (schema step 3).
+- Rules by Claude: watched past 90 %, or in the last 3 minutes only for files over 20
+  minutes; no resume point for files under 5 minutes. The glass frost's default is 30
+  (it matches the user's references). 990 tests pass without Home, which `ui-dev` has in
+  hand.
+

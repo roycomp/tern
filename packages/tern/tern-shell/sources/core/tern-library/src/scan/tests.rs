@@ -850,3 +850,109 @@ fn what_a_place_holds_is_counted_after_a_whole_scan() {
     assert_eq!(lib.place(Path::new("/storage/network/media/")), Ok(place));
     assert_eq!(lib.place(Path::new("/storage/network//media")), Ok(place));
 }
+
+/// A scan's plan made before a file played from the browser was adopted (`Library::adopt`),
+/// written after it: the row adopted (new, or the old row moved there) is that file; nothing
+/// fails on the path being taken, and the row moved isn't marked missing.
+#[test]
+fn a_plan_made_before_a_file_was_adopted_takes_its_row() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("scan-adopted");
+    let mut lib = Library::open(&s.0).expect("open");
+    let mut fake = media();
+    run(&mut lib, &mut fake, 10_000);
+    let place = lib.place(Path::new(ROOT)).expect("place");
+    let st = Stat {
+        size: 4000,
+        mtime_ns: 600 * 1_000_000_000,
+    };
+    let there = &mut |_: &Path| true;
+
+    // new to the plan, adopted meanwhile
+    let boat = "Films/Paper Boat (2009).mkv";
+    let adopted = lib
+        .adopt(place, Path::new(boat), st.size, st.mtime_ns, 11_000, there)
+        .expect("adopt")
+        .expect("adopted");
+    let plan = Plan {
+        new: vec![(boat.as_bytes().to_vec(), st)],
+        ..Plan::default()
+    };
+    let r = apply(&mut lib, place, &plan, 12_000, false, &STILL).expect("apply");
+    assert_eq!((r.new, r.changed), (0, 1), "{r:?}");
+    assert_eq!(id_of(&mut lib, boat), Some(adopted));
+
+    // moved in the plan, but adopted meanwhile as a new row: the adopted row is the file
+    let meadow = "Films/Quiet Meadow (2004).mkv";
+    let old = id_of(&mut lib, meadow).expect("known");
+    let moved_to = "Films/Quiet Meadow (2004)/Quiet Meadow.mkv";
+    let fresh = lib
+        .adopt(
+            place,
+            Path::new(moved_to),
+            5000,
+            500 * 1_000_000_000,
+            13_000,
+            there,
+        )
+        .expect("adopt")
+        .expect("adopted");
+    assert_ne!(
+        fresh, old,
+        "its old path said to be there still: not paired"
+    );
+    let plan = Plan {
+        moved: vec![(
+            old,
+            moved_to.as_bytes().to_vec(),
+            Stat {
+                size: 5000,
+                mtime_ns: 500 * 1_000_000_000,
+            },
+        )],
+        ..Plan::default()
+    };
+    apply(&mut lib, place, &plan, 14_000, false, &STILL).expect("apply");
+    assert_eq!(id_of(&mut lib, moved_to), Some(fresh));
+    assert!(
+        lib.item(old)
+            .expect("read")
+            .is_some_and(|(_, missing)| missing)
+    );
+
+    // missing in the plan (and new at its other path), but adopted there meanwhile as the
+    // old row moved: there, not missing
+    let e1 = "Shows/Harbour Lights/Season 1/Harbour Lights S01E01.mkv";
+    let ep = id_of(&mut lib, e1).expect("known");
+    let e1_moved = "Shows/Harbour Lights/S1/Harbour Lights S01E01.mkv";
+    let ep_st = Stat {
+        size: 900,
+        mtime_ns: 100 * 1_000_000_000,
+    };
+    let gone = &mut |p: &Path| !p.ends_with(e1);
+    let paired = lib
+        .adopt(
+            place,
+            Path::new(e1_moved),
+            ep_st.size,
+            ep_st.mtime_ns,
+            15_000,
+            gone,
+        )
+        .expect("adopt");
+    assert_eq!(paired, Some(ep));
+    let plan = Plan {
+        new: vec![(e1_moved.as_bytes().to_vec(), ep_st)],
+        missing: vec![ep],
+        ..Plan::default()
+    };
+    let r = apply(&mut lib, place, &plan, 16_000, false, &STILL).expect("apply");
+    assert_eq!((r.new, r.missing), (0, 0), "{r:?}");
+    assert!(
+        lib.item(ep)
+            .expect("read")
+            .is_some_and(|(_, missing)| !missing)
+    );
+}

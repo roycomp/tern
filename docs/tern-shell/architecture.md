@@ -1467,7 +1467,7 @@ image's file shown as is), Subtitles (`player.subtitles`: Off, Forced only, On;
 "None (the audio's)"; `TERN_SUB_LANG`), both under Player › Language where Kodi had its
 subtitle language, CEC device type (`TERN_CEC_DEVICE_TYPE`, used at the next start).
 A UI's look: Frosted glass (`ui.glass_frost`, `Settings::ui_glass_frost`: a percentage 0 to 100
-by 10, 100 the most frosted, 50 by default; `TERN_UI_GLASS_FROST`; `Unit::Percent`, applies at
+by 10, 100 the most frosted, 30 by default; `TERN_UI_GLASS_FROST`; `Unit::Percent`, applies at
 once: a UI that draws glass reads it from `Start::settings` and follows
 `SettingsEvent::Changed`; the text UI shows it under Interface › Skin, its line saying it has
 no effect there).
@@ -1517,7 +1517,7 @@ page.
 | `TERN_CONNECTOR` | `HDMI-A-1` | the connector (HDMI0) |
 | `TERN_VIDEO_PLANE` | `primary` | `overlay` puts the video on an overlay below the UI |
 | `TERN_UI_SIZE` | `1920x1080` | the UI buffers' size (scaled by the plane) |
-| `TERN_UI_GLASS_FROST` | `50` | how frosted a UI's glass is, 0 (almost clear) to 100 (the setting Frosted glass) |
+| `TERN_UI_GLASS_FROST` | `30` | how frosted a UI's glass is, 0 (almost clear) to 100 (the setting Frosted glass) |
 | `TERN_MODE_SWITCH` | `1` | `0` keeps the UI mode for every file |
 | `TERN_MODE_MAX_MULTIPLE` | `4` | the highest refresh multiple of the frame rate accepted |
 | `TERN_MODE_OTHER_SIZE` | `1` | a mode of another size may be taken for an exact rate |
@@ -1690,11 +1690,17 @@ a share.
 - Where a file stopped (any file played, through the library or the browser): the recorder
   (`library::recorder`, a state machine over the session's events and the player's position
   as the loop reads it) records at a pause, at the session's end (the position read just
-  before the stop or the next open), every 30 s of playback, and at the end (watched); a
-  file is watched past 90 % or in its last 3 minutes, whichever comes first; a position in
-  the first minute leaves no resume point; nothing is recorded before the file has started
-  or while the core's seek to the resume point is on its way. A file played from the
-  browser that no scan has found yet is added to its place then.
+  before the stop or the next open, recorded as the next one begins), every 30 s of
+  playback, and at the end (watched); a file is watched past 90 % (or, longer than 20
+  minutes, in its last 3 minutes if that comes first); a file shorter than 5 minutes has no
+  resume point, and a position in the first minute takes one away only at a stop the user
+  asked (a `Stop`, another file opened: a failure, the TV's policies or a pause there keep
+  the one it had); a new resume point takes a watched mark away (watched again); nothing is
+  recorded before the file has started or while the core's seek to the resume point is on
+  its way. A file played from the browser that no scan has found yet is added to its place
+  then (a file moved or renamed in its place since: its old row, as a scan pairs it). File
+  ids are never used again (`AUTOINCREMENT`, schema 3). The program's end waits 5 s for the
+  worker and 2 s for the scanner, then leaves one a share holds.
 
 ## Rules
 

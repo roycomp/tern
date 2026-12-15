@@ -10,7 +10,10 @@
 //! - Nothing before the file has started, nor while the seek to an item's resume point is on
 //!   its way (the position then is the file's start, which would wipe the point).
 //! - At a pause, at the session's end (the position last read: the loop reads it again just
-//!   before it stops or replaces a file), and every [`SAVE_EVERY`] while it plays.
+//!   before it stops or replaces a file), and every [`SAVE_EVERY`] while it plays; a file
+//!   replaced by another is recorded as the other begins ([`Recorder::begin`]).
+//! - What is recorded: [`Recording::at`] (a position in the first minute takes a resume point
+//!   away only at a stop the user asked).
 //! - Played to its end, or past the watched mark ([`Recording::of`]): watched, once; nothing
 //!   more for the session after that.
 
@@ -57,8 +60,22 @@ pub(crate) struct Recorder {
 }
 
 impl Recorder {
-    /// A session opened `path` (as `item`, through the library).
-    pub(crate) fn begin(&mut self, session: SessionId, path: PathBuf, item: Option<ItemId>) {
+    /// A session opened `path` (as `item`, through the library), at the loop's `now`; the
+    /// record of the session it replaces, if one is to be made (its position read just before
+    /// the open): that session's `Ended` reaches the recorder only after this one began.
+    pub(crate) fn begin(
+        &mut self,
+        session: SessionId,
+        path: PathBuf,
+        item: Option<ItemId>,
+        now: Duration,
+    ) -> Option<Save> {
+        let other = self.track.as_ref().is_some_and(|t| t.session != session);
+        let replaced = if other {
+            self.save(Some(End::Replaced), now)
+        } else {
+            None
+        };
         self.track = Some(Track {
             session,
             path,
@@ -72,6 +89,7 @@ impl Recorder {
             saved: false,
             watched: false,
         });
+        replaced
     }
 
     /// The core asked the player to seek to the item's resume point.
@@ -158,6 +176,7 @@ impl Recorder {
         }
         let recording = match end {
             Some(End::Finished) => Recording::Watched,
+            // a stop the user asked may take the resume point away; nothing else does
             Some(
                 End::Stopped
                 | End::Replaced
@@ -166,7 +185,7 @@ impl Recorder {
                 | End::ModeGone
                 | End::Failed(_),
             )
-            | None => Recording::of(t.position?, t.duration),
+            | None => Recording::at(end, t.position?, t.duration)?,
         };
         let first = !t.saved;
         t.saved = true;
@@ -195,7 +214,10 @@ mod tests {
 
     fn started(item: Option<ItemId>) -> Recorder {
         let mut r = Recorder::default();
-        r.begin(S, PathBuf::from("/storage/videos/a.mkv"), item);
+        assert_eq!(
+            r.begin(S, PathBuf::from("/storage/videos/a.mkv"), item, secs(0)),
+            None
+        );
         assert_eq!(
             r.event(&PlaybackEvent::Opening { session: S }, secs(0)),
             None
@@ -247,7 +269,7 @@ mod tests {
     #[test]
     fn nothing_before_the_start_nor_before_the_resume_seek_lands() {
         let mut r = Recorder::default();
-        r.begin(S, PathBuf::from("/x.mkv"), Some(ItemId(4)));
+        r.begin(S, PathBuf::from("/x.mkv"), Some(ItemId(4)), secs(0));
         r.seeking(S);
         // stopped while opening: nothing
         let end = PlaybackEvent::Ended {
@@ -256,7 +278,7 @@ mod tests {
         };
         assert_eq!(r.event(&end, secs(1)), None);
         let mut r = Recorder::default();
-        r.begin(S, PathBuf::from("/x.mkv"), Some(ItemId(4)));
+        r.begin(S, PathBuf::from("/x.mkv"), Some(ItemId(4)), secs(0));
         r.seeking(S);
         r.event(&PlaybackEvent::Started { session: S }, secs(1));
         // the file's start, before the seek lands: not taken
@@ -324,6 +346,19 @@ mod tests {
             )
             .expect("failed");
         assert_eq!(s.recording, Recording::Resume(secs(900)));
+        // a failure, or an end the TV's policies made, in the first minute: the resume point
+        // the file had stays (nothing recorded); a pause or a timed record there neither
+        for end in [failed, End::TvStandby, End::SourceLost, End::ModeGone] {
+            let mut r = started(None);
+            r.observe(S, secs(20), FILM);
+            assert_eq!(r.tick(secs(31)), None, "{end:?}");
+            assert_eq!(
+                r.event(&PlaybackEvent::Paused { session: S }, secs(32)),
+                None
+            );
+            let ended = PlaybackEvent::Ended { session: S, end };
+            assert_eq!(r.event(&ended, secs(33)), None, "{end:?}");
+        }
         // another session's events are not this one's
         let mut r = started(None);
         assert_eq!(
@@ -335,5 +370,41 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// A file replaced by another: recorded where it was as the other begins (its `Ended`
+    /// comes after, for a session no longer followed); a file still opening, nothing.
+    #[test]
+    fn a_replaced_file_is_recorded_as_the_next_begins() {
+        let mut r = started(Some(ItemId(7)));
+        r.observe(S, secs(900), FILM);
+        let s = r
+            .begin(SessionId(4), PathBuf::from("/y.mkv"), None, secs(10))
+            .expect("the replaced file's record");
+        assert_eq!(
+            (s.recording, s.item, s.path),
+            (
+                Recording::Resume(secs(900)),
+                Some(ItemId(7)),
+                PathBuf::from("/storage/videos/a.mkv")
+            )
+        );
+        let ended = PlaybackEvent::Ended {
+            session: S,
+            end: End::Replaced,
+        };
+        assert_eq!(r.event(&ended, secs(11)), None);
+        // the new one is followed; replaced before it started: nothing
+        assert_eq!(
+            r.begin(SessionId(5), PathBuf::from("/z.mkv"), None, secs(12)),
+            None
+        );
+        // replaced in its first minute, as the user's stop: the point goes
+        let mut r = started(None);
+        r.observe(S, secs(30), FILM);
+        let s = r
+            .begin(SessionId(4), PathBuf::from("/y.mkv"), None, secs(10))
+            .expect("a record");
+        assert_eq!(s.recording, Recording::NoResume);
     }
 }

@@ -54,6 +54,13 @@ impl Fs {
         self.0.lock().expect("the fake disk")
     }
 
+    fn rename(&self, from: &str, to: &str) {
+        let mut disk = self.lock();
+        if let Some(st) = disk.files.remove(Path::new(from)) {
+            disk.files.insert(PathBuf::from(to), st);
+        }
+    }
+
     fn listed(&self, dir: &str) -> u32 {
         self.lock().lists.get(Path::new(dir)).copied().unwrap_or(0)
     }
@@ -558,6 +565,60 @@ fn marks_records_and_plays_of_items() {
     let item = r.item_told(lanterns);
     assert!(item.state.watched);
     assert_eq!(item.state.resume, None);
+    // watched again, stopped part of the way: a resume point, no longer watched, in the row
+    r.host.save(Save {
+        path: path.clone(),
+        item: Some(lanterns),
+        recording: Recording::Resume(Duration::from_secs(1200)),
+        duration: Some(Duration::from_secs(5400)),
+        first: false,
+    });
+    let item = r.item_told(lanterns);
+    assert_eq!(
+        (item.state.watched, item.state.resume),
+        (false, Some(Duration::from_secs(1200)))
+    );
+    assert!(r.comes(Duration::from_secs(5), |n| matches!(
+        n,
+        LibraryNote::Event(
+            LibraryEvent::RowChanged {
+                row: Row::Resume,
+                kind: Kind::Films
+            },
+            _
+        )
+    )));
+    assert_eq!(
+        r.resolve(lanterns),
+        Ok((path.clone(), Some(Duration::from_secs(1200))))
+    );
+
+    // a file moved since the last scan and played from the browser: its own row, moved
+    let boat = films
+        .iter()
+        .find(|i| matches!(&i.title, Title::Film { title, .. } if title == "Paper Boat"))
+        .expect("the film")
+        .id;
+    fs.rename(
+        "/media/videos/Paper Boat (2009).mkv",
+        "/media/videos/Paper Boat (2009)/Paper Boat (2009).mkv",
+    );
+    r.host.save(Save {
+        path: PathBuf::from("/media/videos/Paper Boat (2009)/Paper Boat (2009).mkv"),
+        item: None,
+        recording: Recording::Resume(Duration::from_secs(700)),
+        duration: None,
+        first: true,
+    });
+    let moved = r.item_told(boat);
+    assert_eq!(moved.state.resume, Some(Duration::from_secs(700)));
+    assert_eq!(
+        r.resolve(boat),
+        Ok((
+            PathBuf::from("/media/videos/Paper Boat (2009)/Paper Boat (2009).mkv"),
+            Some(Duration::from_secs(700))
+        ))
+    );
 
     // a file played from the browser before a scan found it: added to its place
     fs.add("/media/videos/Orbit Station (2019).mkv", 2_000_000_000);
@@ -704,4 +765,79 @@ fn the_files_missing_for_30_days_go_after_a_round() {
     rescan(&mut r);
     fs.add(BOAT, 3_000_000_000);
     assert_eq!(rescan(&mut r).new, 1);
+}
+
+/// A share that holds a `stat` in the kernel (a dead server): the fake's `stat` waits while
+/// `held`, saying it began.
+struct Stuck {
+    fs: Fs,
+    held: Arc<std::sync::atomic::AtomicBool>,
+    entered: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Source for Stuck {
+    fn list(&mut self, dir: &Path) -> Listing {
+        self.fs.list(dir)
+    }
+
+    fn stat(&mut self, file: &Path) -> io::Result<Stat> {
+        use std::sync::atomic::Ordering;
+        if self.held.load(Ordering::SeqCst) {
+            self.entered.store(true, Ordering::SeqCst);
+        }
+        while self.held.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.fs.stat(file)
+    }
+}
+
+/// The program's end doesn't wait long for a worker a share holds: it is left (and ends once
+/// the share lets go).
+#[test]
+fn the_end_leaves_a_worker_a_share_holds() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let held = Arc::new(AtomicBool::new(false));
+    let entered = Arc::new(AtomicBool::new(false));
+    let mut cfg = config(&scratch, &fs);
+    let (f, h, e) = (fs.clone(), held.clone(), entered.clone());
+    cfg.source = Arc::new(move || {
+        Box::new(Stuck {
+            fs: f.clone(),
+            held: h.clone(),
+            entered: e.clone(),
+        }) as Box<dyn Source + Send>
+    });
+    let mut r = Rig::start(cfg);
+    r.scanned();
+    // a file played from the browser that no scan found: the worker's `stat` hangs
+    fs.add("/media/videos/Orbit Station (2019).mkv", 2_000_000_000);
+    held.store(true, Ordering::SeqCst);
+    r.host.save(Save {
+        path: PathBuf::from("/media/videos/Orbit Station (2019).mkv"),
+        item: None,
+        recording: Recording::Resume(Duration::from_secs(300)),
+        duration: None,
+        first: true,
+    });
+    let end = Instant::now() + Duration::from_secs(10);
+    while !entered.load(Ordering::SeqCst) {
+        assert!(Instant::now() < end, "the worker never asked");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let Rig { host, .. } = r;
+    let t = Instant::now();
+    drop(host);
+    assert!(
+        t.elapsed() < WORKER_PATIENCE + Duration::from_secs(2),
+        "{:?}",
+        t.elapsed()
+    );
+    // the share lets go: the thread left ends on its own
+    held.store(false, Ordering::SeqCst);
 }

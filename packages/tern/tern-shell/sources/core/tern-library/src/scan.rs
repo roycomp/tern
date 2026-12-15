@@ -487,6 +487,14 @@ pub fn apply(
         unchanged: plan.unchanged,
         ..Report::default()
     };
+    // where the walk found files the plan didn't know: a row there now was added (or moved
+    // there) meanwhile, by a file played from the browser (`Library::adopt`)
+    let found: HashSet<&[u8]> = plan
+        .new
+        .iter()
+        .map(|(r, _)| r.as_slice())
+        .chain(plan.moved.iter().map(|(_, r, _)| r.as_slice()))
+        .collect();
     for batch in ops.chunks(BATCH) {
         ctl.step();
         if ctl.cancelled() {
@@ -506,16 +514,33 @@ pub fn apply(
                         lib.update_back(id)?;
                         counts.back += 1;
                     }
-                    Op::Moved(id, rel, st) => {
-                        lib.move_file(id, rel, st.size, st.mtime_ns)?;
-                        lib.put_recognised(id, &recognised(rel, kind))?;
-                        counts.moved += 1;
-                    }
+                    Op::Moved(id, rel, st) => match lib.file_in(place, rel)? {
+                        // adopted meanwhile as a new row: that row is the file now, and
+                        // the old one's file is gone
+                        Some(there) if there != id => {
+                            lib.update_file(there, st.size, st.mtime_ns)?;
+                            lib.put_recognised(there, &recognised(rel, kind))?;
+                            lib.set_missing(id, now)?;
+                            counts.changed += 1;
+                        }
+                        Some(_) | None => {
+                            lib.move_file(id, rel, st.size, st.mtime_ns)?;
+                            lib.put_recognised(id, &recognised(rel, kind))?;
+                            counts.moved += 1;
+                        }
+                    },
                     Op::Rerecognise(id, rel) => {
                         lib.put_recognised(id, &recognised(rel, kind))?;
                         counts.rerecognised += 1;
                     }
                     Op::New(rel, st) => {
+                        // adopted meanwhile: that row is the file
+                        if let Some(there) = lib.file_in(place, rel)? {
+                            lib.update_file(there, st.size, st.mtime_ns)?;
+                            lib.put_recognised(there, &recognised(rel, kind))?;
+                            counts.changed += 1;
+                            continue;
+                        }
                         let dated = if first_scan {
                             st.mtime_ns.div_euclid(1_000_000_000).min(now)
                         } else {
@@ -526,6 +551,12 @@ pub fn apply(
                         counts.new += 1;
                     }
                     Op::Missing(id) => {
+                        // moved meanwhile to where the walk found a file: there
+                        if let Some(path) = lib.path_in_place(id)?
+                            && found.contains(path.as_slice())
+                        {
+                            continue;
+                        }
                         lib.set_missing(id, now)?;
                         counts.missing += 1;
                     }

@@ -319,7 +319,9 @@ impl Worker {
             );
         }
         let after = lib.state(file).unwrap_or_default();
-        let row = s.first || (before.position_ms > 0) != (after.position_ms > 0);
+        // in the resume row: a point, and not watched (a point takes the mark away)
+        let in_row = |st: &tern_library::store::State| st.position_ms > 0 && !st.watched;
+        let row = s.first || in_row(&before) != in_row(&after);
         self.changed(lib, file, row);
     }
 
@@ -340,7 +342,18 @@ impl Worker {
         let Ok(st) = self.source.stat(&s.path) else {
             return Ok(None);
         };
-        lib.adopt(place.id, &rel, st.size, st.mtime_ns, (self.wall)())
+        // a row whose file isn't at its path any more may be this one, moved: only a file
+        // that is surely not there (any other answer keeps the row as it is)
+        let source = &mut self.source;
+        let mut there = |p: &std::path::Path| !matches!(source.stat(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        lib.adopt(
+            place.id,
+            &rel,
+            st.size,
+            st.mtime_ns,
+            (self.wall)(),
+            &mut there,
+        )
     }
 }
 

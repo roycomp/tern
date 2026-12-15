@@ -167,7 +167,16 @@ fn an_item_plays_from_where_it_stopped_less_5_s() {
         .expect("seeking");
     assert!(opening < seeking);
 
-    // a Play under the session that plays: the Open's refusal, as the Play's
+    // a Play under the session that plays: the Open's refusal, as the Play's; and the file
+    // that plays isn't sought to the item's resume point
+    let seeks = |r: &Rig| {
+        r.shell
+            .told()
+            .iter()
+            .filter(|e| **e == PlaybackEvent::Seeking { session: s2 })
+            .count()
+    };
+    assert_eq!(seeks(&r), 1);
     r.ask(LibraryRequest::Play { session: s2, item });
     r.until("the refusal", |r| {
         r.library_told().contains(&LibraryEvent::Refused {
@@ -175,6 +184,11 @@ fn an_item_plays_from_where_it_stopped_less_5_s() {
             refusal: LibraryError::Playback(Refusal::InUse),
         })
     });
+    for _ in 0..20 {
+        r.turn();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(seeks(&r), 1, "no seek of the file playing");
 
     // an item the core doesn't know: looked up, refused; the request after it waited for it
     // and is refused as its session never began
@@ -237,4 +251,136 @@ fn a_file_played_from_the_browser_is_recorded_too() {
             matches!(e, LibraryEvent::Item { item } if item.state.resume.is_some_and(|at| at >= Duration::from_secs(1200)))
         })
     });
+}
+
+/// A file replaced by another open is recorded where it was (its session's end comes after
+/// the new one began, and the record is made as the new one begins).
+#[test]
+fn a_file_replaced_by_another_keeps_where_it_was() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[
+        ("/media/videos/Films/a.mkv", 4_000_000_000),
+        ("/media/videos/Films/b.mkv", 3_000_000_000),
+    ]);
+    let mut r = Rig::new(Options {
+        library: Some(config_for_shell(&scratch, &fs)),
+        ..Options::default()
+    });
+    r.ready();
+    r.until("the first scan", |r| {
+        r.library_told()
+            .iter()
+            .any(|e| matches!(e, LibraryEvent::Scanned { .. }))
+    });
+    assert_eq!(r.row(1, Row::RecentlyAdded).map(|i| i.len()), Ok(2));
+    // the item of a.mkv, by the file the loop keeps for it
+    let a = r
+        .shell
+        .items
+        .iter()
+        .find(|(_, (path, _))| *path == film("a.mkv"))
+        .map(|(id, _)| *id)
+        .expect("a.mkv's item");
+    let s = r.open(film("a.mkv"));
+    r.until("playing", |r| {
+        r.heard(&PlaybackEvent::Started { session: s })
+    });
+    r.command(|session| PlaybackRequest::SeekBy {
+        session,
+        millis: 1_200_000,
+    });
+    r.until("the seek", |r| {
+        r.heard(&PlaybackEvent::Seeked { session: s })
+    });
+    r.until("past the point", |r| {
+        r.position() >= Duration::from_secs(1200)
+    });
+    // no pause, no 30 s: only the replacement records it
+    let b = r.open(film("b.mkv"));
+    r.until("the next file", |r| {
+        r.heard(&PlaybackEvent::Started { session: b })
+    });
+    r.until("a.mkv's record", |r| {
+        r.item_now(a)
+            .and_then(|i| i.state.resume)
+            .is_some_and(|at| at >= Duration::from_secs(1200))
+    });
+}
+
+/// The requests waiting for an item being looked up are refused `NotCurrent` when another
+/// file opens first, or another look-up replaces it: none goes unanswered.
+#[test]
+fn requests_waiting_for_a_look_up_are_answered_when_it_is_replaced() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[("/media/videos/Films/a.mkv", 4_000_000_000)]);
+    let mut r = Rig::new(Options {
+        library: Some(config_for_shell(&scratch, &fs)),
+        ..Options::default()
+    });
+    r.ready();
+    r.until("the first scan", |r| {
+        r.library_told()
+            .iter()
+            .any(|e| matches!(e, LibraryEvent::Scanned { .. }))
+    });
+    let core = r.ui.core();
+    // an item not seen in this run, then a file opened by its path before it is found
+    let s1 = SessionId(11);
+    core.ask(
+        LibraryRequest::Play {
+            session: s1,
+            item: ItemId(999),
+        }
+        .into(),
+    );
+    core.ask(PlaybackRequest::Play { session: s1 }.into());
+    // another look-up replaces the first
+    let s2 = SessionId(12);
+    core.ask(
+        LibraryRequest::Play {
+            session: s2,
+            item: ItemId(998),
+        }
+        .into(),
+    );
+    core.ask(PlaybackRequest::Pause { session: s2 }.into());
+    let s3 = SessionId(13);
+    core.ask(
+        PlaybackRequest::Open {
+            session: s3,
+            path: film("a.mkv"),
+        }
+        .into(),
+    );
+    r.turn();
+    r.until("both waiting requests refused", |r| {
+        r.heard(&PlaybackEvent::Refused {
+            request: PlaybackRequest::Play { session: s1 },
+            refusal: Refusal::NotCurrent,
+        }) && r.heard(&PlaybackEvent::Refused {
+            request: PlaybackRequest::Pause { session: s2 },
+            refusal: Refusal::NotCurrent,
+        })
+    });
+    // the look-ups' answers come: their Plays refused, the file opened plays on
+    r.until("the Plays refused", |r| {
+        let told = r.library_told();
+        [(s1, ItemId(999)), (s2, ItemId(998))]
+            .iter()
+            .all(|&(session, item)| {
+                told.iter().any(|e| {
+                    matches!(e, LibraryEvent::Refused {
+                    request: LibraryRequest::Play { session: s, item: i },
+                    ..
+                } if *s == session && *i == item)
+                })
+            })
+    });
+    assert_eq!(r.shell.sessions.current(), Some(s3));
 }

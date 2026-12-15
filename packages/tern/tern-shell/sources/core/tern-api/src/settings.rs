@@ -51,7 +51,7 @@
 //! [`SettingsEvent::Changed`] (a [`Change::Value`] under its key) and sets it with
 //! [`SettingsRequest::Set`]. A UI that doesn't draw them may show them or not.
 //! - `ui.glass_frost`: how frosted glass is, in percent ([`Unit::Percent`], 0 to 100 by 10):
-//!   100 the most frosted, 0 almost clear; 50 by default (`TERN_UI_GLASS_FROST` fixes it).
+//!   100 the most frosted, 0 almost clear; 30 by default (`TERN_UI_GLASS_FROST` fixes it).
 
 use crate::display::{Mode, UiModeOutcome};
 

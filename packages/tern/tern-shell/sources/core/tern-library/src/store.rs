@@ -4,14 +4,14 @@
 //! The library's store: one SQLite database on the box's own storage ([`DEFAULT_PATH`], beside
 //! the settings store), never on a share.
 //!
-//! Tables (schema version 2, [`MIGRATIONS`]):
+//! Tables (schema version 3, [`MIGRATIONS`]):
 //! - `places`: a place's root folder on the box (bytes, as the file system has it, its
 //!   components normalised: no trailing or doubled `/`), what it holds as the user said
 //!   ([`PlaceKind`], `kind`), what its files mostly are (`detected`, counted after each whole
 //!   scan), and whether a whole scan has been through it (`scanned`);
-//! - `files`: a video file in a place: its path relative to the root (bytes), size, modified
-//!   time (ns), when a scan first saw it (`first_seen`, s) and since when it is missing
-//!   (`missing_since`, s; NULL while there);
+//! - `files`: a video file in a place (its id never used again for another: `AUTOINCREMENT`):
+//!   its path relative to the root (bytes), size, modified time (ns), when a scan first saw it
+//!   (`first_seen`, s) and since when it is missing (`missing_since`, s; NULL while there);
 //! - `recognised`: what a file was recognised as ([`Recognised`]), with the rules' version;
 //! - `user_state`: the user's state per file: resume position, duration, watched, last
 //!   played, play count.
@@ -105,6 +105,25 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE places ADD COLUMN scanned INTEGER NOT NULL DEFAULT 0 CHECK (scanned IN (0, 1));
     ALTER TABLE places ADD COLUMN detected INTEGER NOT NULL DEFAULT 0
         CHECK (detected IN (0, 1, 2));",
+    // 3: a file's id never used again (`AUTOINCREMENT`): an id a UI kept names no other file
+    // after its file's row was dropped. The table made anew and its rows copied, ids kept
+    // (SQLite's way to change a table: foreign keys off around it, checked before commit).
+    "CREATE TABLE files_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        place INTEGER NOT NULL REFERENCES places (id) ON DELETE CASCADE,
+        path BLOB NOT NULL,
+        size INTEGER NOT NULL,
+        mtime INTEGER NOT NULL,
+        first_seen INTEGER NOT NULL,
+        missing_since INTEGER,
+        UNIQUE (place, path)
+    ) STRICT;
+    INSERT INTO files_new (id, place, path, size, mtime, first_seen, missing_since)
+        SELECT id, place, path, size, mtime, first_seen, missing_since FROM files;
+    DROP TABLE files;
+    ALTER TABLE files_new RENAME TO files;
+    CREATE INDEX files_by_stat ON files (place, size, mtime);
+    CREATE INDEX files_by_first_seen ON files (first_seen DESC, mtime DESC);",
 ];
 
 /// The connection's settings, at every open.
@@ -416,11 +435,36 @@ impl Library {
         self.pragma_text("PRAGMA journal_mode")
     }
 
+    /// Brings the schema from version `from` to [`MIGRATIONS`]' last, each step in a
+    /// transaction of its own. Foreign keys are off meanwhile (a step may make a table anew,
+    /// whose drop would otherwise delete what refers to it), and every step is checked
+    /// against them before it commits.
     fn migrate(&mut self, from: i64) -> Result<()> {
         let from = usize::try_from(from).unwrap_or(0);
+        if from >= MIGRATIONS.len() {
+            return Ok(());
+        }
+        // a pragma that does nothing inside a transaction: before it
+        self.conn.execute_batch("PRAGMA foreign_keys = OFF")?;
+        let done = self.migrate_steps(from);
+        let on = self.conn.execute_batch("PRAGMA foreign_keys = ON");
+        done?;
+        Ok(on?)
+    }
+
+    fn migrate_steps(&mut self, from: usize) -> Result<()> {
         for (n, step) in MIGRATIONS.iter().enumerate().skip(from) {
             self.transaction(|lib| {
                 lib.conn.execute_batch(step)?;
+                let broken = lib
+                    .stmt("PRAGMA foreign_key_check")?
+                    .query(&[], |r| r.text(0))?;
+                if let Some(table) = broken.first() {
+                    return Err(Error::Sqlite(sqlite::Error {
+                        code: sqlite::SQLITE_CONSTRAINT,
+                        message: format!("schema step {}: a broken reference in {table}", n + 1),
+                    }));
+                }
                 // a pragma takes no parameter: the number is the program's own
                 lib.conn
                     .execute_batch(&format!("PRAGMA user_version = {}", n + 1))?;
@@ -771,7 +815,9 @@ impl Library {
         Ok(None)
     }
 
-    /// Where `file` stopped (at a pause, a stop, every so often while it plays), at `now`.
+    /// Where `file` stopped (at a pause, a stop, every so often while it plays), at `now`. A
+    /// resume point (`position_ms` above 0) takes a watched mark away: the file is being
+    /// watched again.
     pub fn save_progress(
         &mut self,
         file: FileId,
@@ -784,6 +830,7 @@ impl Library {
              VALUES (?1, ?2, ?3, ?4) \
              ON CONFLICT (file) DO UPDATE SET position_ms = excluded.position_ms, \
              duration_ms = coalesce(excluded.duration_ms, duration_ms), \
+             watched = CASE WHEN excluded.position_ms > 0 THEN 0 ELSE watched END, \
              last_played = excluded.last_played",
         )?
         .execute(&[

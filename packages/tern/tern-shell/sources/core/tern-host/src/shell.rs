@@ -1559,7 +1559,7 @@ impl<S: EventSource> Shell<S> {
             }
             if matches!(r, PlaybackRequest::Open { .. }) {
                 log!("library: item {} replaced before it was found", item.0);
-                self.looking_up = None;
+                self.give_up_lookup();
             }
         }
         // the program is ending: its last session has ended, and no other begins
@@ -1755,7 +1755,13 @@ impl<S: EventSource> Shell<S> {
                                     .library_open
                                     .filter(|(s, _)| s == session)
                                     .map(|(_, i)| i);
-                                self.recorder.begin(*session, path.clone(), item);
+                                // the file it replaces, where it was (read before the
+                                // open): its end reaches the recorder only after this
+                                let replaced =
+                                    self.recorder.begin(*session, path.clone(), item, now);
+                                if let Some(save) = replaced {
+                                    self.record(save);
+                                }
                             }
                         }
                     }
@@ -1946,7 +1952,12 @@ impl<S: EventSource> Shell<S> {
                 None => {
                     log!("library: item {} not seen in this run: looked up", item.0);
                     match lib.ask(r.clone()) {
-                        Ok(()) => self.looking_up = Some((session, item, Vec::new())),
+                        Ok(()) => {
+                            // an earlier look-up is replaced: its `Play` is refused when its
+                            // answer comes, the requests waiting for it now
+                            self.give_up_lookup();
+                            self.looking_up = Some((session, item, Vec::new()));
+                        }
                         Err(e) => self.library_refused(r, e),
                     }
                 }
@@ -2013,12 +2024,16 @@ impl<S: EventSource> Shell<S> {
         now: Duration,
     ) {
         log!("library: playing item {}", item.0);
+        let before = self.sessions.current_open();
         self.library_open = Some((session, item));
         self.playback(PlaybackRequest::Open { session, path }, now);
         self.library_open = None;
         let start = resume.map(start_at).filter(|s| !s.is_zero());
-        // opened (not refused, nor failed at once by the stand-in for a player)
-        let Some(start) = start.filter(|_| self.sessions.current() == Some(session)) else {
+        // a new open began under the session (not refused, as a `Play` under the session that
+        // plays is, nor failed at once by the stand-in for a player)
+        let opened =
+            self.sessions.current_open() != before && self.sessions.current() == Some(session);
+        let Some(start) = start.filter(|_| opened) else {
             return;
         };
         let Some(player) = self.player.as_mut().filter(|p| p.stand_in().is_none()) else {
@@ -2033,6 +2048,21 @@ impl<S: EventSource> Shell<S> {
             None => self.recorder.seeking(session),
             Some(Dropped::Busy) => log!("the player is busy: the item plays from its start"),
             Some(Dropped::Stopped) => self.player_gone(),
+        }
+    }
+
+    /// The item being looked up for a `Play` is given up (another file opens first): the
+    /// requests waiting for its session are refused `NotCurrent`, as the session never
+    /// began (its `Play` is refused when the look-up's answer comes).
+    fn give_up_lookup(&mut self) {
+        let Some((_, _, waiting)) = self.looking_up.take() else {
+            return;
+        };
+        for request in waiting {
+            self.tell(PlaybackEvent::Refused {
+                request,
+                refusal: Refusal::NotCurrent,
+            });
         }
     }
 

@@ -762,7 +762,7 @@ fn the_pcm_idle_signal_goes_from_the_page_to_the_store_and_the_next_file() {
 }
 
 /// Frosted glass, a UI's look, through the core's whole cycle: in the snapshot (a percentage
-/// of its own, 50, open, at once), set by a request and saved, told to the UI as a change of
+/// of its own, 30, open, at once), set by a request and saved, told to the UI as a change of
 /// its value (no UI mode asked of the display), loaded again from what was saved; out of
 /// range refused with nothing saved; the variable fixing it.
 #[test]
@@ -786,7 +786,7 @@ fn the_glass_frost_goes_from_a_ui_to_the_store_and_back_to_it() {
                 step: 10,
                 unit: Unit::Percent
             },
-            &Value::Number(50),
+            &Value::Number(30),
             None,
             &Lock::Open,
             Some(Applies::Now)
