@@ -96,9 +96,10 @@ fn tiles_are_drawn_only_near_the_screen() {
     let f = fonts();
     let h = home(ROW_TILES * 3);
     let scene = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
-    // three rows, the visible five and a neighbour or two each, never fifty
+    // two rows (what is in progress leads the first), the visible and a neighbour or two
+    // each, never fifty
     let n = arts(&scene).len();
-    assert!((3 * VISIBLE..=3 * (VISIBLE + 3)).contains(&n), "{n}");
+    assert!((2 * VISIBLE..=2 * (VISIBLE + 3)).contains(&n), "{n}");
 }
 
 #[test]

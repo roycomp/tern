@@ -21,7 +21,9 @@ use tern_api::plane::Transfer;
 
 use tern_api::library::{self as lib, Kind as Shelf, PictureId};
 
-use crate::home::{Content, Focus, Home, Item, Overlay, PowerItem, ROWS, ShelfState, Tab};
+use crate::home::{
+    Content, Focus, Home, Item, LEAD_WINDOW, Overlay, PowerItem, ROWS, ShelfState, Tab,
+};
 use crate::library::words;
 use crate::pictures::Pictures;
 use crate::scene::{Backdrop, Fit, GlyphQuad, Kind, Layer, PicKey, Scene, Shape, VIEW_H, VIEW_W};
@@ -273,6 +275,89 @@ pub fn page_scroll(home: &Home) -> f32 {
             (bottom - (VIEW_H - BOTTOM_ROOM)).max(0.0)
         }
         Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Place(_) => 0.0,
+    }
+}
+
+/// How far the rows sit below their place while the focus is above them: only their top
+/// fifth shows at the bottom of the screen.
+pub const ROWS_PEEK: f32 = VIEW_H - (TILE_TOP + POSTER_H) * 0.2 - ROW_TOP;
+
+/// The rows' drop for the focus (`crate::view`): none on a row, [`ROWS_PEEK`] above them.
+pub fn rows_peek(home: &Home) -> f32 {
+    match home.focus {
+        Focus::Row { .. } => 0.0,
+        Focus::Bar(_) | Focus::Hero(_) | Focus::Place(_) => ROWS_PEEK,
+    }
+}
+
+/// An episode's item as its series' tile: the series' name alone, no state of the episode.
+fn series_face(item: &lib::Item) -> lib::Item {
+    let mut face = item.clone();
+    if let lib::Title::Episode { show, .. } = &item.title {
+        face.title = lib::Title::Episode {
+            show: show.clone(),
+            season: None,
+            episodes: Vec::new(),
+            hint: None,
+            aired: None,
+        };
+        face.details = None;
+        face.state = lib::UserState::default();
+    }
+    face
+}
+
+/// The room between what is in progress and a row's own tiles.
+const LEAD_GAP: f32 = 70.0;
+
+/// A row's scroll (`crate::view`): through the window on what is in progress first, then
+/// along the whole strip, its own tiles' first at the left margin.
+pub fn row_scroll(row: &crate::home::Row) -> f32 {
+    let pitch = COL * row.span as f32;
+    if row.lead == 0 {
+        return row.first as f32 * pitch;
+    }
+    let inner_max = row.lead.saturating_sub(LEAD_WINDOW) as f32 * pitch;
+    if row.past_lead() {
+        let own = row.lead.min(LEAD_WINDOW) as f32 * pitch + LEAD_GAP;
+        inner_max + own + (row.first - row.lead) as f32 * pitch
+    } else {
+        (row.first as f32 * pitch).min(inner_max)
+    }
+}
+
+/// A tile dimmed towards its right edge: more lies that way.
+fn fade(layer: &mut Layer, x: f32, y: f32, w: f32, h: f32) {
+    let steps = 12;
+    let sw = w / steps as f32;
+    for n in 0..steps {
+        let a = 0.75 * (n + 1) as f32 / steps as f32;
+        layer.shapes.push(
+            Shape::new(Kind::Fill, x + n as f32 * sw, y, sw + 0.5, h, 0.0).color(grey(0.0, a)),
+        );
+    }
+}
+
+/// A small arrow of bars pointing left, its tip at (`x`, `cy`).
+fn arrow_left(layer: &mut Layer, x: f32, cy: f32, alpha: f32) {
+    for n in 0..6 {
+        let h = 2.0 + 3.0 * n as f32;
+        layer.shapes.push(
+            Shape::new(Kind::Fill, x + 2.0 * n as f32, cy - h * 0.5, 2.0, h, 0.0)
+                .color(grey(1.0, 0.85 * alpha)),
+        );
+    }
+}
+
+/// A small arrow of bars, pointing up or down, its tip at (`cx`, `y`).
+fn arrow(layer: &mut Layer, cx: f32, y: f32, up: bool, alpha: f32) {
+    for n in 0..6 {
+        let w = 2.0 + 3.0 * n as f32;
+        let dy = 2.0 * n as f32;
+        let by = if up { y + dy } else { y - dy - 2.0 };
+        layer.shapes.push(
+            Shape::new(Kind::Fill, cx - w * 0.5, by, w, 2.0, 0.0).color(grey(1.0, 0.8 * alpha)),
+        );
     }
 }
 
@@ -1173,41 +1258,121 @@ fn shelf(
         Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Place(_) => None,
     };
     let tops = row_tops(&c.rows);
+    let peek = view.peek.value;
     for (r, (row, ry)) in c.rows.iter().zip(tops).enumerate().take(ROWS) {
-        text(
-            layer,
-            fonts,
-            Face::Heading,
-            row.title,
-            MARGIN,
-            ry + 32.0,
-            WHITE,
-        );
+        let ry = ry + peek;
+        // the focused row: arrows at its left while there are rows above or below
+        if let Some((fr, _)) = focused
+            && fr == r
+        {
+            let lit = 1.0 - (peek / ROWS_PEEK).clamp(0.0, 1.0);
+            let cx = MARGIN - 44.0;
+            let mid = ry + TILE_TOP + POSTER_H * 0.5;
+            if r > 0 {
+                arrow(layer, cx, mid - 26.0, true, lit);
+            }
+            if r + 1 < c.rows.len() {
+                arrow(layer, cx, mid + 26.0, false, lit);
+            }
+        }
         let scroll = view.rows[k][r].value;
-        let tag = c.kind == lib::Kind::Shows && row.which == lib::Row::Continue;
-        let ty = ry + TILE_TOP;
         let pitch = COL * row.span as f32;
         let (tw, _) = tile_size(row.span);
-        let mut last: Option<(usize, f32)> = None;
-        for (col, item) in row.items.iter().enumerate() {
-            let x = MARGIN + col as f32 * pitch - scroll;
+        let ty = ry + TILE_TOP;
+        // what is in progress leads the row in a window of its own; the row's own tiles
+        // start past it, and take the whole width once the row is scrolled that far
+        let lead = row.lead;
+        let window = lead.min(LEAD_WINDOW) as f32 * pitch;
+        let inner_max = lead.saturating_sub(LEAD_WINDOW) as f32 * pitch;
+        let inner = scroll.min(inner_max);
+        let strip = (scroll - inner_max).max(0.0);
+        let own_x = if lead > 0 { window + LEAD_GAP } else { 0.0 };
+        let past = if lead > 0 {
+            (strip / own_x).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if lead > 0 && past < 1.0 {
+            text(
+                layer,
+                fonts,
+                Face::Heading,
+                "Continue",
+                MARGIN - strip,
+                ry + 32.0,
+                grey(1.0, 1.0 - past),
+            );
+        }
+        if row.items.len() > lead {
+            // its title stays at the left once its tiles are there, an arrow before it:
+            // more lies to the left
+            let tx = (MARGIN + own_x - strip).max(MARGIN);
+            if past > 0.0 {
+                arrow_left(layer, MARGIN + 6.0, ry + 22.0, past);
+            }
+            text(
+                layer,
+                fonts,
+                Face::Heading,
+                row.title,
+                tx + 26.0 * past,
+                ry + 32.0,
+                WHITE,
+            );
+        }
+        let tag = c.kind == lib::Kind::Shows;
+        let place = |col: usize| -> Option<(f32, bool)> {
+            if col < lead {
+                let u = col as f32 * pitch - inner;
+                // past the window: not shown; its last place faded while more follow
+                if u >= window - 1.0 {
+                    return None;
+                }
+                let faded = lead >= LEAD_WINDOW
+                    && u > window - pitch * 1.5
+                    && row.items.len() > lead
+                    && focused != Some((r, col));
+                Some((MARGIN + u - strip, faded))
+            } else {
+                Some((MARGIN + own_x + (col - lead) as f32 * pitch - strip, false))
+            }
+        };
+        let draw = |layer: &mut Layer, col: usize, x: f32, faded: bool| {
+            let f = view.tile((k, r, col));
+            let tagged = tag && col < lead;
+            // a series' tile: its poster and name, not the episode it stands for
+            let series;
+            let item = if tag && !tagged {
+                series = series_face(&row.items[col]);
+                &series
+            } else {
+                &row.items[col]
+            };
+            row_tile(layer, fonts, art, item, row.span, tagged, x, ty, f);
+            if faded {
+                fade(layer, x, ty, tw, tile_size(row.span).1);
+            }
+        };
+        let mut last: Option<(usize, f32, bool)> = None;
+        for col in 0..row.items.len() {
+            let Some((x, faded)) = place(col) else {
+                continue;
+            };
             if x + tw < -pitch || x > VIEW_W + pitch {
                 continue;
             }
-            let f = view.tile((k, r, col));
             // the focused tile (or the one fading) last, over its neighbours
+            let f = view.tile((k, r, col));
             if focused == Some((r, col)) || (f > 0.01 && last.is_none()) {
-                if let Some((lc, lx)) = last.replace((col, x)) {
-                    let lf = view.tile((k, r, lc));
-                    row_tile(layer, fonts, art, &row.items[lc], row.span, tag, lx, ty, lf);
+                if let Some((lc, lx, lf)) = last.replace((col, x, faded)) {
+                    draw(layer, lc, lx, lf);
                 }
                 continue;
             }
-            row_tile(layer, fonts, art, item, row.span, tag, x, ty, f);
+            draw(layer, col, x, faded);
         }
-        if let Some((lc, lx)) = last {
-            let lf = view.tile((k, r, lc));
-            row_tile(layer, fonts, art, &row.items[lc], row.span, tag, lx, ty, lf);
+        if let Some((lc, lx, lf)) = last {
+            draw(layer, lc, lx, lf);
         }
     }
 }

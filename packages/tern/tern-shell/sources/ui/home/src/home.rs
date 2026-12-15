@@ -265,12 +265,53 @@ pub struct Row {
     pub col: usize,
     /// The columns each tile takes ([`span`]).
     pub span: usize,
+    /// How many of its first items are what is in progress (Continue), ahead of its own.
+    pub lead: usize,
 }
+
+/// The tiles of what is in progress a row shows beside its own: the third one faded.
+pub const LEAD_WINDOW: usize = 3;
 
 impl Row {
     /// Whole tiles it shows at once.
     pub fn visible(&self) -> usize {
         (VISIBLE / self.span.max(1)).max(1)
+    }
+
+    /// Whether it shows its own items alone, what is in progress scrolled away to the left.
+    pub fn past_lead(&self) -> bool {
+        self.lead > 0 && self.first >= self.lead
+    }
+
+    /// The first tile of the window on what is in progress, at most.
+    fn lead_last_first(&self) -> usize {
+        self.lead.saturating_sub(LEAD_WINDOW)
+    }
+
+    /// Scrolled so that tile `col` shows. Among what is in progress the window is
+    /// [`LEAD_WINDOW`] tiles, the focus kept off its faded third unless that is the last;
+    /// among its own the whole width.
+    pub fn show(&mut self, col: usize) {
+        if col < self.lead {
+            let room = if col + 1 == self.lead {
+                LEAD_WINDOW
+            } else {
+                LEAD_WINDOW - 1
+            };
+            self.first = self
+                .first
+                .min(col)
+                .max((col + 1).saturating_sub(room))
+                .min(self.lead_last_first());
+        } else {
+            let visible = self.visible();
+            self.first = self
+                .first
+                .max(self.lead)
+                .min(col)
+                .max((col + 1).saturating_sub(visible))
+                .max(self.lead);
+        }
     }
 }
 
@@ -654,41 +695,67 @@ impl Home {
     fn make_rows(&mut self, k: usize) {
         let c = &self.content[k];
         let old = c.rows.clone();
-        let rows: Vec<Row> = row_order(c.kind)
+        let order = row_order(c.kind);
+        // what is in progress leads the recently added, in one row
+        let lead: Vec<lib::Item> = match &c.answers[0] {
+            Answer::Items(items) => items.iter().take(ROW_TILES).cloned().collect(),
+            Answer::Waiting | Answer::Failed(_) => Vec::new(),
+        };
+        let rows: Vec<Row> = order
             .iter()
             .zip(&c.answers)
-            .filter_map(|(which, a)| match a {
-                Answer::Items(items) if !items.is_empty() => {
-                    let was = old.iter().find(|r| r.which == *which);
-                    let n = items.len().min(ROW_TILES);
-                    let col = was.map_or(0, |w| {
-                        let id = w.items.get(w.col).map(|i| i.id);
-                        id.and_then(|id| items.iter().position(|i| i.id == id))
-                            .unwrap_or(w.col)
-                    });
-                    let col = col.min(n - 1);
-                    let span = span(c.kind, *which);
-                    let visible = (VISIBLE / span).max(1);
-                    let first = was
-                        .map_or(0, |w| w.first)
-                        .min(col)
-                        .max((col + 1).saturating_sub(visible));
-                    Some(Row {
-                        which: *which,
-                        title: row_title(*which),
-                        items: items.iter().take(ROW_TILES).cloned().collect(),
-                        first,
-                        col,
-                        span,
-                    })
+            .skip(1)
+            .filter_map(|(which, a)| {
+                let lead = if *which == lib::Row::RecentlyAdded {
+                    lead.as_slice()
+                } else {
+                    &[]
+                };
+                let own: &[lib::Item] = match a {
+                    Answer::Items(items) => &items[..items.len().min(ROW_TILES)],
+                    Answer::Waiting | Answer::Failed(_) => &[],
+                };
+                if lead.is_empty() && own.is_empty() {
+                    return None;
                 }
-                Answer::Items(_) | Answer::Waiting | Answer::Failed(_) => None,
+                let items: Vec<lib::Item> = lead.iter().chain(own).cloned().collect();
+                let n = lead.len();
+                let was = old.iter().find(|r| r.which == *which);
+                // the focus on its item, in the part of the row it was in
+                let col = was.map_or(0, |w| {
+                    let id = w.items.get(w.col).map(|i| i.id);
+                    let at = |from: usize, to: usize| {
+                        id.and_then(|id| {
+                            items[from..to]
+                                .iter()
+                                .position(|i| i.id == id)
+                                .map(|p| p + from)
+                        })
+                    };
+                    if w.col >= w.lead {
+                        at(n, items.len()).unwrap_or(w.col - w.lead + n)
+                    } else {
+                        at(0, n).unwrap_or(w.col)
+                    }
+                });
+                let col = col.min(items.len() - 1);
+                let mut row = Row {
+                    which: *which,
+                    title: row_title(*which),
+                    items,
+                    first: was.map_or(0, |w| w.first),
+                    col,
+                    span: span(c.kind, *which),
+                    lead: n,
+                };
+                row.show(col);
+                Some(row)
             })
             .collect();
         let recent: Vec<ItemId> = rows
             .iter()
             .find(|r| r.which == lib::Row::RecentlyAdded)
-            .map(|r| r.items.iter().map(|i| i.id).collect())
+            .map(|r| r.items.iter().skip(r.lead).map(|i| i.id).collect())
             .unwrap_or_default();
         let shown = |h: ItemId| rows.iter().any(|r| r.items.iter().any(|i| i.id == h));
         let hero = match c.hero {
@@ -915,7 +982,7 @@ impl Home {
             .rows
             .iter()
             .find(|r| r.which == lib::Row::RecentlyAdded)
-            .map(|r| r.items.iter().map(|i| i.id).collect())
+            .map(|r| r.items.iter().skip(r.lead).map(|i| i.id).collect())
             .unwrap_or_default()
     }
 
@@ -1513,12 +1580,7 @@ impl Home {
             && let Some(r) = self.shown_mut().and_then(|c| c.rows.get_mut(row))
         {
             r.col = col;
-            let visible = r.visible();
-            if col < r.first {
-                r.first = col;
-            } else if col >= r.first + visible {
-                r.first = col + 1 - visible;
-            }
+            r.show(col);
         }
     }
 
@@ -1572,7 +1634,14 @@ impl Home {
         // the column on screen, kept from row to row (a wide tile takes two)
         let on_screen = col.saturating_sub(r.first) * r.span.max(1);
         let into = |to: &Row| {
-            (to.first + on_screen / to.span.max(1)).min(to.items.len().saturating_sub(1))
+            let col = to.first + on_screen / to.span.max(1);
+            // beside what is in progress, the focus lands among it
+            let end = if to.lead > 0 && !to.past_lead() {
+                to.lead
+            } else {
+                to.items.len()
+            };
+            col.min(end.saturating_sub(1))
         };
         match cmd {
             Cmd::Left => {
@@ -1604,12 +1673,17 @@ impl Home {
                     });
                 }
             }
+            // from the row's own items, Back returns to what is in progress
+            Cmd::Back if r.lead > 0 && col >= r.lead => {
+                self.set_content_focus(Focus::Row { row, col: 0 });
+            }
             Cmd::Back => self.focus_bar(),
             Cmd::Ok | Cmd::Play | Cmd::PlayPause => {
                 if let Some(i) = r.items.get(col) {
                     // TV's recently added are series: OK opens the series, Play plays
                     let series = cmd == Cmd::Ok
                         && r.which == lib::Row::RecentlyAdded
+                        && col >= r.lead
                         && self.shown().is_some_and(|c| c.kind == Kind::Shows);
                     if series && let Some((v, step)) = ShowView::open(i.clone()) {
                         self.show = Some(v);

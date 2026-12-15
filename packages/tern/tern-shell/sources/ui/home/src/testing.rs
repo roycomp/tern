@@ -49,7 +49,7 @@ pub fn stock(
     recent: Vec<Item>,
     top: Option<Vec<Item>>,
 ) {
-    h.rows_answered(kind, Row::Resume, Ok(resume));
+    h.rows_answered(kind, crate::library::row_order(kind)[0], Ok(resume));
     h.rows_answered(kind, Row::RecentlyAdded, Ok(recent));
     h.rows_answered(
         kind,

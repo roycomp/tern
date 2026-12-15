@@ -343,11 +343,11 @@ fn the_library_fills_the_tabs_ok_plays_an_item_and_back_stops() {
     r.stock();
     let rows = &r.front.home.content[0].rows;
     let which: Vec<LibRow> = rows.iter().map(|r| r.which).collect();
-    assert_eq!(which, vec![LibRow::Resume, LibRow::RecentlyAdded]);
+    assert_eq!(which, vec![LibRow::RecentlyAdded]);
+    assert_eq!(rows[0].lead, 2);
     // the last played first; the films' items, the last added first
     let ids = |row: &crate::home::Row| row.items.iter().map(|i| i.id.0).collect::<Vec<_>>();
-    assert_eq!(ids(&rows[0]), vec![4, 1]);
-    assert_eq!(ids(&rows[1]), vec![8, 4, 3, 2, 1]);
+    assert_eq!(ids(&rows[0]), vec![4, 1, 8, 4, 3, 2, 1]);
     assert!(!r.front.home.content[1].rows.is_empty());
     assert!(r.front.home.hero().is_some());
     // Down to Resume, OK: the core plays the item from where it stopped
@@ -416,12 +416,12 @@ fn an_item_played_to_its_end_leaves_resume_and_is_marked_watched() {
     let resume: Vec<u64> = c
         .rows
         .iter()
-        .find(|row| row.which == LibRow::Resume)
-        .map(|row| row.items.iter().map(|i| i.id.0).collect())
+        .find(|row| row.which == LibRow::RecentlyAdded)
+        .map(|row| row.items.iter().take(row.lead).map(|i| i.id.0).collect())
         .unwrap_or_default();
     assert_eq!(resume, vec![4], "gone from Resume");
     let recent = c.rows.iter().find(|row| row.which == LibRow::RecentlyAdded);
-    let ten = recent.and_then(|row| row.items.iter().find(|i| i.id == ItemId(1)));
+    let ten = recent.and_then(|row| row.items.iter().skip(row.lead).find(|i| i.id == ItemId(1)));
     assert!(ten.is_some_and(|i| i.state.watched && i.state.resume.is_none()));
 }
 

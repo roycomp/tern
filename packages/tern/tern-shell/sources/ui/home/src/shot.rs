@@ -372,8 +372,22 @@ fn stock(home: &mut Home, kind: lib::Kind, items: Vec<Item>) {
         .filter(|i| i.state.resume.is_some() && !i.state.watched)
         .cloned()
         .collect();
-    let recent: Vec<Item> = items.into_iter().rev().collect();
-    home.rows_answered(kind, lib::Row::Resume, Ok(resume));
+    // TV's recently added: one per series, as the core answers
+    let mut seen = std::collections::HashSet::new();
+    let recent: Vec<Item> = items
+        .into_iter()
+        .rev()
+        .filter(|i| match &i.title {
+            lib::Title::Episode { show, .. } if kind == lib::Kind::Shows => {
+                seen.insert(show.clone())
+            }
+            lib::Title::Film { .. }
+            | lib::Title::Episode { .. }
+            | lib::Title::Show { .. }
+            | lib::Title::Unknown { .. } => true,
+        })
+        .collect();
+    home.rows_answered(kind, crate::library::row_order(kind)[0], Ok(resume));
     home.rows_answered(kind, lib::Row::RecentlyAdded, Ok(recent));
     home.rows_answered(
         kind,

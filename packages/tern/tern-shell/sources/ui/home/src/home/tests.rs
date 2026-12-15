@@ -141,7 +141,7 @@ fn the_focus_keeps_its_column_on_screen_between_rows() {
     stock(
         &mut h,
         Kind::Films,
-        started(films(1, ROW_TILES), 30),
+        Vec::new(),
         films(100, ROW_TILES),
         Some(films(200, ROW_TILES)),
     );
@@ -178,11 +178,11 @@ fn a_row_stops_at_its_ends_and_holds_fifty_at_most() {
     stock(
         &mut h,
         Kind::Films,
-        started(films(1, 80), 30),
+        Vec::new(),
         films(100, 80),
         Some(films(200, 80)),
     );
-    assert_eq!(h.content[0].rows.len(), ROWS);
+    assert_eq!(h.content[0].rows.len(), 2);
     assert!(h.content[0].rows.iter().all(|r| r.items.len() == ROW_TILES));
     press(&mut h, &[Key::Down, Key::Left]);
     assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
@@ -200,7 +200,7 @@ fn a_row_stops_at_its_ends_and_holds_fifty_at_most() {
     assert_eq!(h.content[0].rows[0].first, ROW_TILES - VISIBLE);
     // the last row stops Down
     press(&mut h, &[Key::Down, Key::Down, Key::Down]);
-    assert!(matches!(h.focus, Focus::Row { row: 2, .. }));
+    assert!(matches!(h.focus, Focus::Row { row: 1, .. }));
 }
 
 #[test]
@@ -209,10 +209,12 @@ fn rows_come_and_go_with_the_library_and_the_focus_keeps_its_item() {
     press(&mut h, &[Key::Down, Key::Right, Key::Right]);
     assert_eq!(h.focus, Focus::Row { row: 0, col: 2 });
     let on = ItemId(3);
-    // something is started: Resume comes above; the focus stays on its item, a row down
+    // something is started: it leads the row; the focus stays on its item, further along
     h.rows_answered(Kind::Films, lib::Row::Resume, Ok(started(films(50, 2), 10)));
-    assert_eq!(h.content[0].rows[0].which, lib::Row::Resume);
-    assert_eq!(h.focus, Focus::Row { row: 1, col: 2 });
+    assert_eq!(h.content[0].rows[0].which, lib::Row::RecentlyAdded);
+    assert_eq!(h.content[0].rows[0].lead, 2);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 4 });
+    assert!(h.content[0].rows[0].past_lead());
     // its item moves to the front of the row: followed
     let mut recent = films(1, 8);
     recent.rotate_right(6);
@@ -222,11 +224,13 @@ fn rows_come_and_go_with_the_library_and_the_focus_keeps_its_item() {
         panic!("{f:?}");
     };
     assert_eq!(h.content[0].rows[row].items[col].id, on);
-    // Resume emptied while on it: the row now in its place
-    press(&mut h, &[Key::Up]);
+    // what is in progress emptied while on it: the row's own first
+    press(&mut h, &[Key::Back]);
     assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
+    assert!(!h.content[0].rows[0].past_lead());
     h.rows_answered(Kind::Films, lib::Row::Resume, Ok(Vec::new()));
-    assert!(matches!(h.focus, Focus::Row { row: 0, .. }));
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
+    assert_eq!(h.content[0].rows[0].lead, 0);
     assert!(h.focus_valid(h.focus));
     // the column fits a shorter row
     h.rows_answered(Kind::Films, lib::Row::Resume, Ok(started(films(50, 1), 10)));
@@ -908,4 +912,45 @@ fn the_hero_shows_the_tile_the_focus_rests_on() {
     press(&mut h, &[Key::Up]);
     assert_eq!(h.focus, Focus::Hero(HeroButton::Play));
     assert_eq!(h.hero().map(|i| i.id), Some(tile));
+}
+
+#[test]
+fn what_is_in_progress_leads_the_recently_added_in_a_window_of_three() {
+    let mut h = Home::with_settings(tern_api::fake::FakeCore::new().settings());
+    stock(
+        &mut h,
+        Kind::Films,
+        started(films(1, 5), 5),
+        films(100, 20),
+        None,
+    );
+    let row = |h: &Home| h.content[0].rows[0].clone();
+    assert_eq!((row(&h).lead, row(&h).items.len()), (5, 25));
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
+    // along what is in progress: the focus stays off the faded third until the last
+    press(&mut h, &[Key::Right, Key::Right]);
+    assert_eq!((row(&h).first, row(&h).col), (1, 2));
+    press(&mut h, &[Key::Right, Key::Right]);
+    assert_eq!((row(&h).first, row(&h).col), (2, 4));
+    assert!(!row(&h).past_lead());
+    // one more: the row's own, across the whole width
+    press(&mut h, &[Key::Right]);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 5 });
+    assert!(row(&h).past_lead());
+    assert_eq!(row(&h).first, 5);
+    // Left at its first goes back; so does Back from anywhere in it
+    press(&mut h, &[Key::Left]);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 4 });
+    assert!(!row(&h).past_lead());
+    press(&mut h, &[Key::Right; 6]);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 10 });
+    press(&mut h, &[Key::Back]);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
+    assert_eq!(row(&h).first, 0);
+    // Back among what is in progress: the bar, as from any row
+    press(&mut h, &[Key::Back]);
+    assert_eq!(h.focus, Focus::Bar(Item::Movies));
+    // the hero's picks are of the recently added alone
+    assert!(h.content[0].history.iter().all(|id| id.0 >= 100));
 }

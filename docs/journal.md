@@ -2160,3 +2160,23 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - Still to do: Continue beside Recently added in one row; the rows peeking with arrows.
   1244 tests pass.
 
+## 2026-12-15 — Home's rows, second part: Continue beside Recently added; the rows peek
+
+- **One row for what is in progress and what is new** (`home::Row::lead`, `Row::show`,
+  `layout::row_scroll`): Continue's tiles lead the Recently added row in a window of three
+  (`LEAD_WINDOW`), the third dimmed towards its edge while more follow, then a gap and
+  "Recently added". Right past the last of them scrolls the row's own tiles to the whole
+  width, with a small arrow before the title; Left at their first, or Back anywhere among
+  them, returns to Continue; Back there goes to the bar. The hero's own picks stay among
+  the recently added.
+- **TV:** the lead tiles are the series' posters with an `S01E02` tag and play that
+  episode; the row's own tiles are series by name alone (`layout::series_face`), OK opens
+  the series.
+- **The rows peek:** with the focus on the bar or the hero the rows sit low, their top
+  fifth showing (`layout::ROWS_PEEK`, `View::peek`); Down brings them up. The focused row
+  has small arrows at its left while there are rows above or below.
+- Tests rewritten for the merged row, one new (`what_is_in_progress_leads_...`); 1245
+  pass. Renders in `docs/logs/2026-12-15-home-v1-shots/` (`tern-home-art-{hero,row,tv}`).
+- Not done: the arrows are drawn from bars, not icons; a series tile's hero still shows
+  its newest episode's facts; hero rotation is still 8 s, not a setting.
+

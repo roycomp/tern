@@ -206,6 +206,9 @@ pub struct View {
     pub hero: [Spring; 2],
     /// The page's scroll, down.
     pub page: Spring,
+    /// How far the rows sit below their place: [`layout::ROWS_PEEK`] while the focus is
+    /// on the bar or the hero, none once it is on a row.
+    pub peek: Spring,
     /// Each row's scroll, right, by shelf.
     pub rows: [[Spring; ROWS]; 2],
     /// The tiles' focus, kept while one glows or fades.
@@ -263,6 +266,7 @@ impl View {
             bar_active: springs(speed::FADE),
             hero: springs(speed::MOVE),
             page: Spring::new(0.0, speed::MOVE),
+            peek: Spring::new(layout::ROWS_PEEK, speed::MOVE),
             rows: [springs(speed::MOVE), springs(speed::MOVE)],
             tiles: HashMap::new(),
             content: Spring::new(1.0, speed::FADE),
@@ -307,6 +311,7 @@ impl View {
             .chain(self.tiles.values_mut())
             .chain([
                 &mut self.page,
+                &mut self.peek,
                 &mut self.content,
                 &mut self.menu,
                 &mut self.settings,
@@ -357,9 +362,10 @@ impl View {
             home.focus == Focus::Hero(HeroButton::Details),
         );
         self.page.to(layout::page_scroll(home));
+        self.peek.to(layout::rows_peek(home));
         for (k, c) in home.content.iter().enumerate() {
             for (r, row) in c.rows.iter().enumerate().take(ROWS) {
-                self.rows[k][r].to((row.first * row.span) as f32 * layout::COL);
+                self.rows[k][r].to(layout::row_scroll(row));
             }
             if c.hero != self.hero_now[k] {
                 // a new hero: the change from the one shown begins
@@ -496,6 +502,7 @@ impl View {
             .chain(self.tiles.values_mut())
             .chain([
                 &mut self.page,
+                &mut self.peek,
                 &mut self.content,
                 &mut self.menu,
                 &mut self.settings,
@@ -531,6 +538,7 @@ impl View {
             .chain(self.tiles.values())
             .chain([
                 &self.page,
+                &self.peek,
                 &self.content,
                 &self.menu,
                 &self.settings,
