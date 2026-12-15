@@ -32,6 +32,7 @@ use crate::home::{Action, Home, title_of};
 use crate::layout;
 use crate::library::{Library, Listed};
 use crate::paint::Painter;
+use crate::settings::Ask;
 use crate::text::Fonts;
 use crate::view::View;
 
@@ -105,7 +106,7 @@ fn line(body: &str) -> String {
 
 impl Front {
     pub fn new(start: &Start, painter: Box<dyn Painter>, fonts: Fonts) -> Front {
-        let mut home = Home::new();
+        let mut home = Home::with_settings(start.settings.clone());
         // the frost the core keeps (a core without the setting: Home's default, in memory)
         let core_frost = frost::frost(&start.settings);
         if let Some(f) = core_frost {
@@ -146,7 +147,23 @@ impl Front {
     }
 
     pub fn take_lines(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.lines)
+        let mut l = std::mem::take(&mut self.lines);
+        l.extend(self.library.take_lines());
+        l
+    }
+
+    fn settings_id(&mut self) -> SettingsId {
+        let id = SettingsId(self.next_settings_id);
+        self.next_settings_id += 1;
+        id
+    }
+
+    /// The shelf of the tab shown, while Home shows it (not over a file).
+    fn visible_shelf(&self) -> Option<usize> {
+        if self.home.playing.is_some() {
+            return None;
+        }
+        self.home.tab.shelf()
     }
 
     pub fn say(&mut self, body: &str) {
@@ -164,20 +181,44 @@ impl Front {
         self.output.map_or(Transfer::Sdr, |o| o.transfer)
     }
 
-    fn act(&mut self, actions: Vec<Action>) {
+    fn act(&mut self, actions: Vec<Action>, now: Duration) {
         for a in actions {
             match a {
                 Action::Playback(r) => self.requests.push(r.into()),
                 Action::PlayFolder { dir, title } => self.library.play_folder(dir, title),
-                Action::Power(item) => self.say(&format!(
-                    "power: {} chosen; the API has no power request yet",
-                    item.word()
-                )),
+                Action::Power(r) => {
+                    self.say(&format!("power: {r:?} asked"));
+                    self.requests.push(Request::Power(r));
+                }
+                Action::Setting(ask) => {
+                    let id = self.settings_id();
+                    let request = match &ask {
+                        Ask::Set { key, value } => SettingsRequest::Set {
+                            id,
+                            key: key.clone(),
+                            value: value.clone(),
+                        },
+                        Ask::Auto { group, on } => SettingsRequest::Auto {
+                            id,
+                            group: *group,
+                            on: *on,
+                        },
+                        Ask::Frost(p) => SettingsRequest::Set {
+                            id,
+                            key: SettingKey::new(frost::KEY),
+                            value: Value::Number(i64::from(*p)),
+                        },
+                    };
+                    self.home.settings.asked(id, &ask);
+                    self.requests.push(Request::Settings(request));
+                }
+                Action::Retry(k) => {
+                    self.library.retry_now(k, now);
+                }
                 Action::Frost(p) => {
                     // a core without the setting: kept in memory only
                     if self.core_frost.is_some() {
-                        let id = SettingsId(self.next_settings_id);
-                        self.next_settings_id += 1;
+                        let id = self.settings_id();
                         self.frost_asked.push(id);
                         self.requests.push(Request::Settings(SettingsRequest::Set {
                             id,
@@ -211,14 +252,16 @@ impl Front {
     fn on_event(&mut self, e: CoreEvent, now: Duration) {
         match e {
             CoreEvent::Input(InputEvent::Key(k)) => match k.state {
+                // the box going down: no key acts, nothing is drawn again for one
+                KeyState::Pressed | KeyState::Repeated if self.home.going_down.is_some() => {}
                 KeyState::Pressed | KeyState::Repeated => {
                     let actions = self.home.key(k.key, k.state == KeyState::Repeated, now);
-                    self.act(actions);
+                    self.act(actions, now);
                 }
                 KeyState::Released => {}
             },
             CoreEvent::Browse(BrowseEvent::Listed { id, listing, .. }) => {
-                match self.library.on_listed(id, listing) {
+                match self.library.on_listed(id, listing, now) {
                     Listed::Nothing => {}
                     Listed::Shelves => {
                         self.home.set_shelves(&self.library.shelves);
@@ -228,7 +271,7 @@ impl Front {
                         match video {
                             Some(v) => {
                                 let actions = self.home.open(v.path.clone(), title_of(&v), now);
-                                self.act(actions);
+                                self.act(actions, now);
                             }
                             None => self.home.no_video_in(&title, now),
                         }
@@ -238,9 +281,14 @@ impl Front {
             }
             CoreEvent::Playback(p) => {
                 let actions = self.home.on_playback(p, now);
-                self.act(actions);
+                self.act(actions, now);
             }
             CoreEvent::Settings(e) => self.on_settings(e, now),
+            CoreEvent::Power(p) => {
+                self.say(&format!("power: {p:?}"));
+                self.home.on_power(p, now);
+                self.dirty = true;
+            }
             // the core's own policies answer the TV
             CoreEvent::Tv(_) => {}
         }
@@ -276,12 +324,22 @@ impl Front {
                     None => self.frost_asked.is_empty(),
                 };
                 self.follow_frost(&settings, last);
+                self.home.follow_settings(settings, by);
+                self.dirty = true;
             }
             SettingsEvent::Unchanged { id } => {
-                self.frost_answered(id);
+                if self.frost_answered(id).is_none() {
+                    self.home.settings.answered(id);
+                }
             }
             SettingsEvent::Refused { id, refusal } => {
                 let Some(last) = self.frost_answered(id) else {
+                    if self.home.settings.answered(id) {
+                        // what was shown goes back to the core's; why, for a moment
+                        self.say(&format!("a setting's change refused: {refusal:?}"));
+                        self.home.setting_refused(&refusal, now);
+                        self.dirty = true;
+                    }
                     return;
                 };
                 let fixed = matches!(refusal, Refusal::Fixed { .. } | Refusal::ReadOnly);
@@ -441,6 +499,9 @@ impl Front {
         if let Some(at) = self.lend_at {
             wait = wait.min(at.saturating_sub(now));
         }
+        if let Some(at) = self.library.next_deadline(self.visible_shelf()) {
+            wait = wait.min(at.saturating_sub(now));
+        }
         wait.max(Duration::from_millis(1))
     }
 
@@ -470,8 +531,10 @@ impl Front {
         if changed {
             self.dirty = true;
         }
+        let visible = self.visible_shelf();
+        self.library.tick(now, visible);
         if !actions.is_empty() {
-            self.act(actions);
+            self.act(actions, now);
         }
         self.view.sync(&self.home, now);
         let times = self.painter.gpu_times();

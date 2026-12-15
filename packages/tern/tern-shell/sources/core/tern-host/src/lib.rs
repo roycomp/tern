@@ -16,8 +16,9 @@
 //! API's and back); `front` the front end's thread and the core's end of its link; `plane`
 //! the UI's plane as the front end gets it (the display's UI surface, lent); `screen` the
 //! thread that opens the display, follows the TV and sets the UI mode; `wake` the loop's
-//! wake-up pipe; `lister` the threads that list folders (`tern_core::browse`) with a deadline;
-//! `settings` the settings' keeper (the core holds the settings: a UI asks for changes and is
+//! wake-up pipe; `power` the reboot and the power-off a UI asks for (`systemctl`); `lister`
+//! the threads that list folders (`tern_core::browse`) with a deadline; `settings` the
+//! settings' keeper (the core holds the settings: a UI asks for changes and is
 //! told of them); `persist` the settings store's writer thread; `panic_guard` what a panic
 //! does to the display. The front end is the binary's choice (`tern_api::ui::Ui`): this crate
 //! depends on none.
@@ -29,6 +30,7 @@ mod panic_guard;
 mod persist;
 mod plane;
 mod play;
+mod power;
 mod screen;
 mod session;
 mod settings;
@@ -160,6 +162,7 @@ pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
         })),
         tv: session::TvPolicy::default(),
         front: front::FrontConfig::default(),
+        power: Some(power::systemctl()),
     };
     match shell::Shell::start(input, open, make, ui, cfg) {
         Ok(shell) => shell.run(&signals),

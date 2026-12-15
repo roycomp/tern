@@ -4,9 +4,11 @@
 //! The file list's words for browsing: the places' names, and what the list says when a
 //! folder can't be listed. The places, the listings and their failures are the core's
 //! (`tern_api::browse`, listed on tern-host's lister threads), as data: the words are here.
+//! So are the power screen's (`tern_api::power`): its rows, and the core's answers.
 
 use tern_api::browse::{ListError, ListErrorKind, RootKind};
 use tern_api::playback::{Failure, FailureKind, Refusal};
+use tern_api::power::{PowerRefusal, PowerRequest};
 
 /// A place's name, in the top list and at the head of a folder's title ("Network share ›
 /// Films").
@@ -87,6 +89,46 @@ pub fn playback_failure(f: Failure) -> String {
         Some(errno) => format!("{what} ({})", std::io::Error::from_raw_os_error(errno)),
         None => what.to_string(),
     }
+}
+
+/// A power row's name and what it does (the power screen's label and detail).
+pub fn power_row(r: PowerRequest) -> (&'static str, &'static str) {
+    match r {
+        PowerRequest::Reboot => ("Reboot", "Start the box again"),
+        PowerRequest::ShutDown => ("Shut down", "Turn the box off"),
+    }
+}
+
+/// What the list says once the core has taken a power request.
+pub fn power_under_way(r: PowerRequest) -> String {
+    match r {
+        PowerRequest::Reboot => "Rebooting…",
+        PowerRequest::ShutDown => "Shutting down…",
+    }
+    .to_string()
+}
+
+/// What the list says when the core refused a power request: "Could not reboot: <why>".
+pub fn power_refused(r: PowerRequest, refusal: PowerRefusal) -> String {
+    let what = match r {
+        PowerRequest::Reboot => "reboot",
+        PowerRequest::ShutDown => "shut down",
+    };
+    let why = match refusal {
+        PowerRefusal::Backlog => "too much asked at once; try again".to_string(),
+        PowerRefusal::Busy => "the box is already going down".to_string(),
+        PowerRefusal::Unavailable { errno: None } => "this Tern can't".to_string(),
+        PowerRefusal::Unavailable { errno: Some(errno) } => {
+            format!("the system can't be asked ({})", system_words(errno))
+        }
+        PowerRefusal::Failed {
+            status: Some(status),
+        } => {
+            format!("the system refused (status {status})")
+        }
+        PowerRefusal::Failed { status: None } => "the system didn't answer".to_string(),
+    };
+    format!("Could not {what}: {why}")
 }
 
 /// What the list says, after its keys, of a folder the core cut at its cap, `shown` being
@@ -220,6 +262,26 @@ mod tests {
         assert_eq!(
             playback_refusal(Refusal::Backlog),
             "too much asked at once; try again"
+        );
+    }
+
+    #[test]
+    fn the_power_words() {
+        assert_eq!(power_row(PowerRequest::Reboot).0, "Reboot");
+        assert_eq!(power_under_way(PowerRequest::ShutDown), "Shutting down…");
+        assert_eq!(
+            power_refused(
+                PowerRequest::Reboot,
+                PowerRefusal::Failed { status: Some(1) }
+            ),
+            "Could not reboot: the system refused (status 1)"
+        );
+        assert!(
+            power_refused(
+                PowerRequest::ShutDown,
+                PowerRefusal::Unavailable { errno: Some(2) }
+            )
+            .starts_with("Could not shut down: the system can't be asked (")
         );
     }
 }

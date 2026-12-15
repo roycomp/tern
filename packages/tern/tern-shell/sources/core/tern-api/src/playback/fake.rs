@@ -23,7 +23,8 @@
 //! Its one simplification: the player is never busy and never gone, so it refuses only
 //! [`Refusal::NotCurrent`], [`Refusal::InUse`] and the track refusals (and a `Stop`, which the
 //! core keeps until a busy player takes it, ends the session at once), and an `Open` with
-//! [`Refusal::NoPlayer`] after [`FakeSessions::left_behind`] (the core restarting); and it
+//! [`Refusal::NoPlayer`] after [`FakeSessions::left_behind`] (the core restarting) or
+//! [`FakeSessions::going_down`] (a reboot or a shutdown asked); and it
 //! answers a request at once where the core's player answers it when it gets to it (the same
 //! events, in the same order).
 
@@ -91,8 +92,11 @@ struct Current {
 #[derive(Clone, Debug, Default)]
 pub struct FakeSessions {
     current: Option<Current>,
-    /// A file's thread was left behind: the core restarts the program and opens nothing more.
+    /// A file's thread was left behind (the core restarts the program), or the box is going
+    /// down: the core opens nothing more.
     restarting: bool,
+    /// A reboot or a shutdown is asked: the core opens nothing more, unless it is refused.
+    going_down: bool,
     /// The fake's `CLOCK_MONOTONIC`, moved by [`FakeSessions::advance`] and set by
     /// [`FakeSessions::set_clock`]: what [`Progress::at`] says (the fake's position is always
     /// taken now).
@@ -229,7 +233,7 @@ impl FakeSessions {
                 if self.current() == Some(session) {
                     return refused(Refusal::InUse);
                 }
-                if self.restarting {
+                if self.restarting || self.going_down {
                     return refused(Refusal::NoPlayer);
                 }
                 let mut out = self.end(End::Replaced);
@@ -491,6 +495,19 @@ impl FakeSessions {
             kind: FailureKind::LeftBehind,
             errno: None,
         })
+    }
+
+    /// A reboot or a shutdown was asked: the current file stops as at a UI's `Stop` (its
+    /// session ends [`End::Stopped`]), and an `Open` after it is refused
+    /// [`Refusal::NoPlayer`] (the box is going down).
+    pub fn going_down(&mut self) -> Vec<PlaybackEvent> {
+        self.going_down = true;
+        self.end(End::Stopped)
+    }
+
+    /// The reboot or shutdown was refused: files open again.
+    pub fn staying_up(&mut self) {
+        self.going_down = false;
     }
 
     /// Something failed and the current file goes on without it.

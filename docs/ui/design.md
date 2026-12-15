@@ -13,8 +13,9 @@ smoothness and responsiveness come before effects.
   that can't be kept smooth, the fallback is a still transparent layer with a painted
   highlight that doesn't react to what is beneath.
 - **Corners:** G2 (curvature-continuous) curves on every rounded shape, never a plain arc.
-- **Capsules:** a bar, pill, button or row that is long and low has ends that are true
-  half circles, round from top to bottom with no flat side.
+- **Capsules:** a bar, pill, button or row that is long and low has ends rounded over
+  from top to bottom with no flat side, and still G2: the curvature falls to zero where an
+  end meets the straight side, which a true half circle's does not. No G1 joins anywhere.
 - **Type and icons:** clean and minimal, in the manner of iOS (the user, 2026-12-15).
   - **Type:** the user asked for Segoe UI Light or Semilight; Segoe UI can't be shipped,
     so Home uses Selawik, Microsoft's open family metric-compatible with it (SIL OFL 1.1,
@@ -96,13 +97,32 @@ A placeholder for now.
 
 ## Settings
 
-A glass pane over Home, opened by OK on the Settings icon; Back or OK closes it. For now it
-holds one control:
+A glass pane over Home, opened by OK on the Settings icon. It shows every setting the core
+has (through `tern-api`'s settings, nothing else), and the old Kodi and LibreELEC settings
+Tern has nothing for yet, where they used to be (Home's copy of the settings catalogue).
 
-- **Glass frost:** Left and Right change it in steps of 10 %, the glass following at once.
+- **Layout:** the sections as a column on the left (each with its count of active
+  settings; sections with none dimmed); the chosen section's rows on the right, scrolling
+  under a fade: **Active** first, by category (an Auto group under its heading with where
+  its values come from, its switch first, its members indented), then **Inactive**, the old
+  settings dimmed with their old default. Rows are capsules; the focus is a lens of brighter
+  glass that glides; the line under the rows says what the focused row does or why it can't
+  be changed.
+- **Keys:** in the column Up/Down choose a section, Right or OK go into its rows, Back or Left
+  close Settings. In the rows Up/Down move; a switch: OK toggles, Left off, Right on; a
+  number: Left/Right step (a slider shows where it is); a choice: Left/Right step, OK opens a
+  small glass list (OK picks, Back closes); the allowed modes: OK opens their list of
+  switches. Back returns to the column.
+- **Locks:** a row held by Auto, fixed by the box's configuration or read from the TV is
+  greyed and takes no change; a key on it says why for a moment. A change the core refuses
+  goes back and says why.
+- **Glass frost** (Interface, Skin): Left and Right in steps of 10 %, the glass following
+  at once.
 
 ## Open, for the user
 
 - **Hero:** how many recent titles Left steps back through (the earlier skin kept ten).
 - **Power:** Sleep, when suspend is wired again?
-- **Detail page, player overlay, the rest of Settings:** not described yet.
+- **Detail page, player overlay:** not described yet.
+- **Settings:** text entry (a language list beyond the suggestions), and whether the old
+  settings should stay listed under Inactive.

@@ -17,6 +17,96 @@ use crate::motion::{Spring, speed};
 /// A tile: its shelf, row and column.
 pub type TileId = (usize, usize, usize);
 
+/// Settings' springs: the lenses (the focus's glass) gliding in the column, the rows and a
+/// list; the rows', the column's and a list's scroll; which side has the focus; a list
+/// opening.
+pub struct SetSprings {
+    /// The column's lens: the section's index.
+    pub col_lens: Spring,
+    pub col_scroll: Spring,
+    /// The rows' lens: the focused row's top, in the list's pixels.
+    pub row_lens: Spring,
+    pub scroll: Spring,
+    /// 0: the column has the focus; 1: the rows.
+    pub side: Spring,
+    pub popup: Spring,
+    /// A list's lens: the item's index; its scroll, in items.
+    pub pop_lens: Spring,
+    pub pop_scroll: Spring,
+    /// The section and the list the springs last followed (a new one snaps them).
+    section: usize,
+    popup_key: Option<String>,
+}
+
+impl SetSprings {
+    fn new() -> SetSprings {
+        SetSprings {
+            col_lens: Spring::new(0.0, speed::MOVE),
+            col_scroll: Spring::new(0.0, speed::MOVE),
+            row_lens: Spring::new(0.0, speed::MOVE),
+            scroll: Spring::new(0.0, speed::MOVE),
+            side: Spring::new(0.0, speed::FADE),
+            popup: Spring::new(0.0, speed::FADE),
+            pop_lens: Spring::new(0.0, speed::MOVE),
+            pop_scroll: Spring::new(0.0, speed::MOVE),
+            section: 0,
+            popup_key: None,
+        }
+    }
+
+    fn all_mut(&mut self) -> [&mut Spring; 8] {
+        [
+            &mut self.col_lens,
+            &mut self.col_scroll,
+            &mut self.row_lens,
+            &mut self.scroll,
+            &mut self.side,
+            &mut self.popup,
+            &mut self.pop_lens,
+            &mut self.pop_scroll,
+        ]
+    }
+
+    fn all(&self) -> [&Spring; 8] {
+        [
+            &self.col_lens,
+            &self.col_scroll,
+            &self.row_lens,
+            &self.scroll,
+            &self.side,
+            &self.popup,
+            &self.pop_lens,
+            &self.pop_scroll,
+        ]
+    }
+
+    /// The targets for Settings as it is now.
+    fn sync(&mut self, home: &Home) {
+        let t = layout::settings_targets(home, self.scroll.target, self.col_scroll.target);
+        self.col_lens.to(t.col_lens);
+        self.col_scroll.to(t.col_scroll);
+        self.scroll.to(t.scroll);
+        self.row_lens.to(t.row_lens);
+        self.side.to(t.side);
+        let s = &home.settings;
+        if s.section != self.section {
+            // another section's rows: shown in place, nothing glides across
+            self.section = s.section;
+            self.scroll.snap(t.scroll);
+            self.row_lens.snap(t.row_lens);
+        }
+        let key = s.popup.as_ref().map(|p| p.key.clone());
+        target(&mut self.popup, key.is_some());
+        if key.is_some() && key != self.popup_key {
+            self.pop_lens.snap(t.pop_lens);
+            self.pop_scroll.snap(t.pop_scroll);
+        }
+        self.popup_key = key;
+        self.pop_lens.to(t.pop_lens);
+        self.pop_scroll.to(t.pop_scroll);
+    }
+}
+
 pub struct View {
     /// Each bar item's word, shown (1) or not (0).
     pub bar_open: [Spring; 6],
@@ -39,6 +129,8 @@ pub struct View {
     /// The last message, kept while it fades out.
     pub toast_text: String,
     pub pill: Spring,
+    /// Settings' motion.
+    pub set: SetSprings,
     shown_tab: Tab,
     last: Option<Duration>,
 }
@@ -67,6 +159,7 @@ impl View {
             toast: Spring::new(0.0, speed::FADE),
             toast_text: String::new(),
             pill: Spring::new(0.0, speed::FADE),
+            set: SetSprings::new(),
             shown_tab: home.tab,
             last: None,
         };
@@ -93,7 +186,8 @@ impl View {
                 &mut self.settings,
                 &mut self.toast,
                 &mut self.pill,
-            ]);
+            ])
+            .chain(self.set.all_mut());
         for s in all {
             s.snap(s.target);
         }
@@ -150,7 +244,18 @@ impl View {
             self.content.to(1.0);
         }
         target(&mut self.menu, menu_open);
-        target(&mut self.settings, home.overlay == Some(Overlay::Settings));
+        let open = home.overlay == Some(Overlay::Settings);
+        let was_closed = self.settings.target == 0.0 && self.settings.value <= 0.01;
+        target(&mut self.settings, open);
+        if open || self.settings.value > 0.01 {
+            self.set.sync(home);
+            if open && was_closed {
+                // Settings opens where it is, nothing gliding into place
+                for s in self.set.all_mut() {
+                    s.snap(s.target);
+                }
+            }
+        }
         match &home.toast {
             Some(t) => {
                 self.toast_text.clone_from(&t.text);
@@ -191,7 +296,8 @@ impl View {
                 &mut self.settings,
                 &mut self.toast,
                 &mut self.pill,
-            ]);
+            ])
+            .chain(self.set.all_mut());
         for s in all {
             s.step(dt);
         }
@@ -214,7 +320,8 @@ impl View {
                 &self.settings,
                 &self.toast,
                 &self.pill,
-            ]);
+            ])
+            .chain(self.set.all());
         all.into_iter().any(|s| !s.settled())
     }
 

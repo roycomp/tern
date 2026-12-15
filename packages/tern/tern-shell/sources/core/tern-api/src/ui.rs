@@ -47,6 +47,7 @@ use crate::browse::{BrowseEvent, BrowseRequest, ListError, ListErrorKind, Place,
 use crate::input::{InputEvent, KeyEvent, KeyState};
 use crate::plane::{Plane, PlaneEvent};
 use crate::playback::{PlaybackEvent, PlaybackRequest, Refusal};
+use crate::power::{PowerEvent, PowerRefusal};
 use crate::settings::{self, SettingsEvent, Snapshot};
 use crate::{CoreEvent, Request};
 
@@ -247,6 +248,11 @@ fn refused(request: Request, shares: Option<&Path>) -> CoreEvent {
         Request::Settings(r) => SettingsEvent::Refused {
             id: r.id(),
             refusal: settings::Refusal::Backlog,
+        }
+        .into(),
+        Request::Power(request) => PowerEvent::Refused {
+            request,
+            refusal: PowerRefusal::Backlog,
         }
         .into(),
         Request::Browse(BrowseRequest::List { id, dir }) => {
@@ -711,6 +717,7 @@ mod tests {
             }
             .into(),
         );
+        core.ask(crate::power::PowerRequest::Reboot.into());
         assert_eq!(
             wakes.load(Ordering::SeqCst),
             REQUESTS,
@@ -744,6 +751,13 @@ mod tests {
                             place: Place::Share,
                             kind: ListErrorKind::Backlog
                         })
+                    }
+                    .into()
+                ),
+                Next::Event(
+                    PowerEvent::Refused {
+                        request: crate::power::PowerRequest::Reboot,
+                        refusal: PowerRefusal::Backlog
                     }
                     .into()
                 ),

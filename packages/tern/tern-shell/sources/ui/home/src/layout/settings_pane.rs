@@ -1,0 +1,599 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! Settings' pane, on the 1080p frame: a glass pane over Home with the sections as a column on
+//! the left and the chosen section's rows on the right, scrolling under a fade at the top and
+//! fading out at the bottom, above the line that says what the focused row does. Rows are
+//! capsules; the focus is a lens of brighter glass that glides from row to row. A choice's
+//! options or the allowed modes open as a small glass list beside the row.
+
+use crate::home::Home;
+use crate::scene::{Kind, Layer, Shape, VIEW_W};
+use crate::settings::{Control, Pane, Row, RowKind};
+use crate::text::{Face, Fonts};
+use crate::view::View;
+
+use super::{LENS, MARGIN, R_PANE, TINT, WHITE, glass, grey, scale, shadow, text};
+
+/// The pane: its top when shown, its height.
+pub const PANE_Y: f32 = 150.0;
+const PANE_H: f32 = 880.0;
+const PANE_X: f32 = MARGIN;
+const PANE_W: f32 = VIEW_W - 2.0 * MARGIN;
+const PAD: f32 = 36.0;
+/// The titles' band at the top.
+const HEAD_H: f32 = 116.0;
+/// The column of sections.
+const COL_X: f32 = PANE_X + PAD;
+const COL_W: f32 = 440.0;
+const COL_ITEM: f32 = 56.0;
+const COL_PITCH: f32 = 60.0;
+const COL_TOP: f32 = PANE_Y + HEAD_H;
+const COL_BOTTOM: f32 = PANE_Y + PANE_H - PAD;
+/// The rows.
+pub const LIST_X: f32 = COL_X + COL_W + PAD;
+pub const LIST_W: f32 = PANE_X + PANE_W - PAD - LIST_X;
+pub const LIST_TOP: f32 = PANE_Y + HEAD_H;
+pub const LIST_BOTTOM: f32 = PANE_Y + PANE_H - 84.0;
+const LIST_H: f32 = LIST_BOTTOM - LIST_TOP;
+/// A row's capsule and the room it takes.
+pub const ROW_H: f32 = 58.0;
+const ROW_PITCH: f32 = 64.0;
+const INDENT: f32 = 32.0;
+/// The room kept below the focused row when the list scrolls.
+const EDGE: f32 = 24.0;
+/// A list over the rows.
+const POP_W: f32 = 560.0;
+const POP_ITEM: f32 = 56.0;
+pub const POP_MAX: usize = 8;
+const POP_PAD: f32 = 10.0;
+const POP_HEAD: f32 = 52.0;
+/// A switch's track.
+const SWITCH_W: f32 = 64.0;
+const SWITCH_H: f32 = 36.0;
+/// A switch that is on: a calm green.
+const ON: [f32; 4] = [0.20, 0.72, 0.42, 1.0];
+
+/// What the springs aim for.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Targets {
+    pub col_lens: f32,
+    pub col_scroll: f32,
+    pub row_lens: f32,
+    pub scroll: f32,
+    pub side: f32,
+    pub pop_lens: f32,
+    pub pop_scroll: f32,
+}
+
+/// The room a row takes in the list.
+fn height(r: &Row) -> f32 {
+    match r.kind {
+        RowKind::Heading => 64.0,
+        RowKind::Category => 46.0,
+        RowKind::Group => 46.0,
+        RowKind::Setting | RowKind::Auto | RowKind::Old => ROW_PITCH,
+    }
+}
+
+/// Each row's top in the list, and the list's height.
+pub fn tops(rows: &[Row]) -> (Vec<f32>, f32) {
+    let mut y = 0.0;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        out.push(y);
+        y += height(r);
+    }
+    (out, y)
+}
+
+/// The list's scroll for the focus on row `at`: kept from `current` while the row shows
+/// whole; the headings just above it come into view with it.
+pub fn scroll_for(rows: &[Row], at: usize, current: f32) -> f32 {
+    let (tops, total) = tops(rows);
+    let Some(&top) = tops.get(at) else {
+        return 0.0;
+    };
+    let first = rows.iter().position(Row::focusable).unwrap_or(0);
+    let mut above = top;
+    let mut j = at;
+    while j > 0 && !rows[j - 1].focusable() {
+        j -= 1;
+        above = tops[j];
+    }
+    if at == first {
+        above = 0.0;
+    }
+    let bottom = top + ROW_PITCH;
+    let mut s = current;
+    if above < s {
+        s = above;
+    }
+    if bottom - s > LIST_H - EDGE {
+        s = bottom - LIST_H + EDGE;
+    }
+    s.clamp(0.0, (total - LIST_H + EDGE).max(0.0))
+}
+
+/// The first item a list of `n` shows for the focus on `at`, kept from `current` while it
+/// shows.
+fn window(n: usize, at: usize, current: f32, max: usize) -> f32 {
+    let mut s = current.round().max(0.0) as usize;
+    if at < s {
+        s = at;
+    }
+    if at >= s + max {
+        s = at + 1 - max;
+    }
+    s.min(n.saturating_sub(max)) as f32
+}
+
+/// The springs' targets for Settings as it is; `scroll` and `col_scroll` their last.
+pub fn targets(home: &Home, scroll: f32, col_scroll: f32) -> Targets {
+    let s = &home.settings;
+    let rows = s.rows(home.frost_now());
+    let (tops, _) = tops(&rows);
+    let sections = s.sections().len();
+    let col_rows = ((COL_BOTTOM - COL_TOP) / COL_PITCH).floor().max(1.0) as usize;
+    let mut t = Targets {
+        col_lens: s.section as f32,
+        col_scroll: window(sections, s.section, col_scroll, col_rows),
+        row_lens: tops.get(s.row).copied().unwrap_or(0.0),
+        scroll: scroll_for(&rows, s.row, scroll),
+        side: match s.pane {
+            Pane::Sections => 0.0,
+            Pane::Rows => 1.0,
+        },
+        ..Targets::default()
+    };
+    if let Some(list) = s.popup_list() {
+        t.pop_lens = list.focus as f32;
+        t.pop_scroll = window(list.items.len(), list.focus, 0.0, POP_MAX);
+    }
+    t
+}
+
+/// Text cut to `max` pixels, at `x`.
+#[allow(clippy::too_many_arguments)]
+fn fitted(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    face: Face,
+    s: &str,
+    x: f32,
+    y: f32,
+    max: f32,
+    color: [f32; 4],
+) -> f32 {
+    let s = fonts.fit(face, s, max.max(0.0));
+    text(layer, fonts, face, &s, x, y, color)
+}
+
+/// Text ending at `right`; its width.
+fn right_aligned(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    face: Face,
+    s: &str,
+    right: f32,
+    y: f32,
+    color: [f32; 4],
+) -> f32 {
+    let w = fonts.measure(face, s);
+    text(layer, fonts, face, s, (right - w).round(), y, color);
+    w
+}
+
+/// A switch whose track ends at `right`, centred on `cy`.
+fn switch(shapes: &mut Vec<Shape>, on: bool, right: f32, cy: f32, a: f32) {
+    let (x, y) = (right - SWITCH_W, cy - SWITCH_H * 0.5);
+    let track = if on {
+        scale(ON, a)
+    } else {
+        grey(1.0, 0.20 * a)
+    };
+    shapes.push(Shape::new(Kind::Fill, x, y, SWITCH_W, SWITCH_H, SWITCH_H * 0.5).color(track));
+    let k = SWITCH_H - 6.0;
+    let kx = if on { right - 3.0 - k } else { x + 3.0 };
+    shapes.push(shadow(
+        [kx, cy - k * 0.5, k, k],
+        k * 0.5,
+        4.0,
+        1.0,
+        grey(0.0, 0.30 * a),
+    ));
+    shapes.push(Shape::new(Kind::Fill, kx, cy - k * 0.5, k, k, k * 0.5).color(grey(1.0, a)));
+}
+
+/// A slider whose track ends at `right`, `done` along it, centred on `cy`.
+fn slider(shapes: &mut Vec<Shape>, done: f32, x: f32, w: f32, cy: f32, a: f32) {
+    let ink = grey(1.0, a);
+    shapes.push(
+        Shape::new(Kind::Progress, x, cy - 3.0, w, 6.0, 3.0)
+            .params(done, 0.0)
+            .color(ink),
+    );
+    let k = 24.0;
+    let kx = x + w * done - k * 0.5;
+    shapes.push(shadow(
+        [kx, cy - k * 0.5, k, k],
+        k * 0.5,
+        6.0,
+        2.0,
+        grey(0.0, 0.35 * a),
+    ));
+    shapes.push(Shape::new(Kind::Fill, kx, cy - k * 0.5, k, k, k * 0.5).color(ink));
+}
+
+/// The pane's layers at `y` (its top as it slides in), each at opacity `a`.
+pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<Layer> {
+    let s = &home.settings;
+    let live = home.frost_now();
+    let rows = s.rows(live);
+    let sections = s.sections();
+    let springs = &view.set;
+    let dy = y - PANE_Y;
+    let side = springs.side.value.clamp(0.0, 1.0);
+
+    // the pane, the titles, the column and the line under the rows
+    let mut pane = Layer {
+        alpha: a,
+        ..Layer::new()
+    };
+    pane.shapes.push(shadow(
+        [PANE_X, y, PANE_W, PANE_H],
+        R_PANE,
+        40.0,
+        16.0,
+        grey(0.0, 0.35),
+    ));
+    pane.shapes
+        .push(glass(PANE_X, y, PANE_W, PANE_H, R_PANE, 0.0, TINT));
+    text(
+        &mut pane,
+        fonts,
+        Face::Title,
+        "Settings",
+        COL_X + 20.0,
+        y + 84.0,
+        WHITE,
+    );
+    if let Some(sec) = sections.get(s.section) {
+        fitted(
+            &mut pane,
+            fonts,
+            Face::Title,
+            &sec.name,
+            LIST_X + 20.0,
+            y + 84.0,
+            LIST_W - 40.0,
+            WHITE,
+        );
+    }
+    let col_scroll = springs.col_scroll.value;
+    let item_y = |i: f32| COL_TOP + dy + (i - col_scroll) * COL_PITCH;
+    // the chosen section: a faint capsule; the lens over it while the column has the focus
+    let chosen = item_y(s.section as f32);
+    pane.shapes.push(
+        Shape::new(Kind::Fill, COL_X, chosen, COL_W, COL_ITEM, COL_ITEM * 0.5)
+            .color(grey(1.0, 0.10 * side)),
+    );
+    if side < 0.99 {
+        let ly = item_y(springs.col_lens.value);
+        pane.shapes.push(shadow(
+            [COL_X, ly, COL_W, COL_ITEM],
+            COL_ITEM * 0.5,
+            14.0,
+            4.0,
+            grey(0.0, 0.25 * (1.0 - side)),
+        ));
+        pane.shapes.push(
+            glass(COL_X, ly, COL_W, COL_ITEM, COL_ITEM * 0.5, 1.0 - side, LENS).opacity(1.0 - side),
+        );
+    }
+    for (i, sec) in sections.iter().enumerate() {
+        let iy = item_y(i as f32);
+        if iy < COL_TOP + dy - 1.0 || iy + COL_ITEM > COL_BOTTOM + dy + 1.0 {
+            continue;
+        }
+        let ink = if sec.active > 0 {
+            WHITE
+        } else {
+            grey(1.0, 0.55)
+        };
+        let base = iy + COL_ITEM * 0.5 + 9.0;
+        let count = if sec.active > 0 {
+            sec.active.to_string()
+        } else {
+            String::new()
+        };
+        let cw = right_aligned(
+            &mut pane,
+            fonts,
+            Face::Small,
+            &count,
+            COL_X + COL_W - 26.0,
+            base - 1.0,
+            grey(1.0, 0.6),
+        );
+        fitted(
+            &mut pane,
+            fonts,
+            Face::Label,
+            &sec.name,
+            COL_X + 26.0,
+            base,
+            COL_W - 52.0 - cw - 12.0,
+            ink,
+        );
+    }
+    let note = match s.pane {
+        Pane::Rows => s.note(&rows),
+        Pane::Sections => {
+            "Up and Down choose a section, Right shows its settings, Back returns to Home"
+                .to_string()
+        }
+    };
+    fitted(
+        &mut pane,
+        fonts,
+        Face::Body,
+        &note,
+        LIST_X + 20.0,
+        y + PANE_H - 34.0,
+        LIST_W - 40.0,
+        grey(1.0, 0.72),
+    );
+
+    // the rows, scrolling: faded out under the titles' band and above the line
+    let mut list = Layer {
+        alpha: a,
+        fade: Some((LIST_TOP + dy - 6.0, LIST_TOP + dy + 14.0)),
+        ..Layer::new()
+    };
+    let scroll = springs.scroll.value;
+    let (tops, _) = tops(&rows);
+    let top_of = |t: f32| LIST_TOP + dy + t - scroll;
+    // the bottom's fade: whole above the edge, gone a row below it
+    let fade_at =
+        |bottom: f32| (1.0 - (bottom - LIST_BOTTOM - dy) / (ROW_PITCH * 0.5)).clamp(0.0, 1.0);
+    let mut controls: Vec<Shape> = Vec::new();
+    let mut lens_x = LIST_X;
+    for (r, t) in rows.iter().zip(&tops) {
+        let ry = top_of(*t);
+        let rh = height(r);
+        if ry + rh < LIST_TOP + dy - 20.0 || ry > LIST_BOTTOM + dy + ROW_PITCH {
+            continue;
+        }
+        let f = fade_at(ry + rh);
+        if f <= 0.0 {
+            continue;
+        }
+        match r.kind {
+            RowKind::Heading => {
+                let ink = if r.label == "Inactive" {
+                    grey(1.0, 0.62)
+                } else {
+                    WHITE
+                };
+                text(
+                    &mut list,
+                    fonts,
+                    Face::Heading,
+                    &r.label,
+                    LIST_X + 8.0,
+                    ry + 44.0,
+                    scale(ink, f),
+                );
+            }
+            RowKind::Category => {
+                text(
+                    &mut list,
+                    fonts,
+                    Face::Label,
+                    &r.label,
+                    LIST_X + 10.0,
+                    ry + 34.0,
+                    grey(1.0, 0.88 * f),
+                );
+            }
+            RowKind::Group => {
+                let w = text(
+                    &mut list,
+                    fonts,
+                    Face::Small,
+                    &r.label,
+                    LIST_X + 28.0,
+                    ry + 32.0,
+                    grey(1.0, 0.62 * f),
+                );
+                if !r.detail.is_empty() {
+                    fitted(
+                        &mut list,
+                        fonts,
+                        Face::Small,
+                        &r.detail,
+                        LIST_X + 28.0 + w + 12.0,
+                        ry + 32.0,
+                        LIST_W - w - 60.0,
+                        grey(1.0, 0.45 * f),
+                    );
+                }
+            }
+            RowKind::Setting | RowKind::Auto | RowKind::Old => {
+                let x = LIST_X + if r.indent { INDENT } else { 0.0 };
+                let w = LIST_X + LIST_W - x;
+                let cy = ry + 3.0 + ROW_H * 0.5;
+                let focused = s.pane == Pane::Rows && rows.get(s.row).is_some_and(|x| x.id == r.id);
+                if focused {
+                    lens_x = x;
+                }
+                let fill = if r.kind == RowKind::Old { 0.035 } else { 0.07 };
+                list.shapes.push(
+                    Shape::new(Kind::Fill, x, ry + 3.0, w, ROW_H, ROW_H * 0.5)
+                        .color(grey(1.0, fill * f)),
+                );
+                let ink_a = if r.dim { 0.48 } else { 1.0 } * f;
+                let right = x + w - 26.0;
+                let base = cy + 9.0;
+                let used = match r.control {
+                    Control::Switch(on) => {
+                        switch(&mut controls, on, right, cy, ink_a);
+                        SWITCH_W
+                    }
+                    Control::Slider(done) => {
+                        let vw = right_aligned(
+                            &mut list,
+                            fonts,
+                            Face::Label,
+                            &r.value,
+                            right,
+                            base,
+                            grey(1.0, 0.8 * ink_a),
+                        );
+                        let tw = 260.0;
+                        let tx = right - vw.max(70.0) - 28.0 - tw;
+                        slider(&mut controls, done, tx, tw, cy, ink_a);
+                        right - tx
+                    }
+                    Control::Text | Control::Opens | Control::None => {
+                        let a = if r.control == Control::Opens {
+                            0.86
+                        } else {
+                            0.66
+                        };
+                        let value = fonts.fit(Face::Label, &r.value, w * 0.45);
+                        right_aligned(
+                            &mut list,
+                            fonts,
+                            Face::Label,
+                            &value,
+                            right,
+                            base,
+                            grey(1.0, a * ink_a),
+                        )
+                    }
+                };
+                fitted(
+                    &mut list,
+                    fonts,
+                    Face::Label,
+                    &r.label,
+                    x + 28.0,
+                    base,
+                    w - 28.0 - 26.0 - used - 28.0,
+                    grey(1.0, ink_a),
+                );
+            }
+        }
+    }
+    if side > 0.01 && rows.iter().any(Row::focusable) {
+        let ly = top_of(springs.row_lens.value) + 3.0;
+        let lw = LIST_X + LIST_W - lens_x;
+        // the focused row is always whole (the scroll keeps it so): its lens never fades
+        let la = side;
+        list.shapes.push(shadow(
+            [lens_x, ly, lw, ROW_H],
+            ROW_H * 0.5,
+            14.0,
+            4.0,
+            grey(0.0, 0.25 * la),
+        ));
+        list.shapes
+            .push(glass(lens_x, ly, lw, ROW_H, ROW_H * 0.5, la, LENS).opacity(la));
+    }
+    list.shapes.extend(controls);
+    let mut out = vec![pane, list];
+    out.extend(popup(fonts, home, view, &rows, dy, a));
+    out
+}
+
+/// A list open over the rows, beside the focused row.
+fn popup(fonts: &Fonts, home: &Home, view: &View, rows: &[Row], dy: f32, a: f32) -> Option<Layer> {
+    let t = view.set.popup.value;
+    let list = home.settings.popup_list()?;
+    if t <= 0.01 {
+        return None;
+    }
+    let springs = &view.set;
+    let n = list.items.len();
+    let shown = n.min(POP_MAX);
+    let h = POP_HEAD + shown as f32 * POP_ITEM + 2.0 * POP_PAD;
+    let (tops, _) = tops(rows);
+    let row_y =
+        LIST_TOP + dy + tops.get(home.settings.row).copied().unwrap_or(0.0) - springs.scroll.value;
+    let x = LIST_X + LIST_W - POP_W - 12.0;
+    let below = row_y + ROW_PITCH + 6.0;
+    let mut y = if below + h <= PANE_Y + dy + PANE_H - 16.0 {
+        below
+    } else {
+        row_y - h - 6.0
+    };
+    y = y.max(PANE_Y + dy + 16.0) + 8.0 * (1.0 - t);
+    let mut l = Layer {
+        alpha: a * t,
+        ..Layer::new()
+    };
+    l.shapes
+        .push(shadow([x, y, POP_W, h], 36.0, 34.0, 16.0, grey(0.0, 0.45)));
+    l.shapes
+        .push(glass(x, y, POP_W, h, 36.0, 0.0, [0.10, 0.11, 0.14, 0.55]));
+    fitted(
+        &mut l,
+        fonts,
+        Face::Small,
+        &list.title,
+        x + 30.0,
+        y + 36.0,
+        POP_W - 60.0,
+        grey(1.0, 0.62),
+    );
+    let first = springs.pop_scroll.value;
+    let item_y = |i: f32| y + POP_HEAD + POP_PAD + (i - first) * POP_ITEM;
+    let ink_a = if list.dim { 0.5 } else { 1.0 };
+    let ly = item_y(springs.pop_lens.value);
+    l.shapes.push(glass(
+        x + POP_PAD,
+        ly,
+        POP_W - 2.0 * POP_PAD,
+        POP_ITEM,
+        POP_ITEM * 0.5,
+        1.0,
+        LENS,
+    ));
+    let mut controls = Vec::new();
+    for (i, item) in list.items.iter().enumerate() {
+        let iy = item_y(i as f32);
+        let top = y + POP_HEAD + POP_PAD;
+        if iy < top - 0.5 || iy + POP_ITEM > top + shown as f32 * POP_ITEM + 0.5 {
+            continue;
+        }
+        let cy = iy + POP_ITEM * 0.5;
+        if list.switches {
+            switch(
+                &mut controls,
+                item.on,
+                x + POP_W - POP_PAD - 20.0,
+                cy,
+                ink_a,
+            );
+        } else if item.on {
+            // the choice held: a dot before it
+            controls.push(
+                Shape::new(Kind::Fill, x + 30.0, cy - 6.0, 12.0, 12.0, 6.0).color(grey(1.0, ink_a)),
+            );
+        }
+        fitted(
+            &mut l,
+            fonts,
+            Face::Body,
+            &item.label,
+            x + 58.0,
+            cy + 9.0,
+            POP_W - 58.0 - 30.0 - if list.switches { SWITCH_W + 20.0 } else { 0.0 },
+            grey(1.0, ink_a),
+        );
+    }
+    l.shapes.extend(controls);
+    Some(l)
+}

@@ -45,6 +45,7 @@ pub mod fake;
 pub mod input;
 pub mod plane;
 pub mod playback;
+pub mod power;
 pub mod settings;
 pub mod tv;
 pub mod ui;
@@ -52,12 +53,13 @@ pub mod ui;
 pub use browse::{BrowseEvent, BrowseRequest};
 pub use input::InputEvent;
 pub use playback::{PlaybackEvent, PlaybackRequest};
+pub use power::{PowerEvent, PowerRequest};
 pub use settings::{SettingsEvent, SettingsRequest};
 pub use tv::TvEvent;
 
 /// What a UI asks of the core, by area. None is answered at once: the outcome comes as a
 /// [`CoreEvent`] (a listing, a setting changed or refused, what a playback session did or why
-/// a request for it was refused).
+/// a request for it was refused, a power request taken or refused).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Request {
     /// The media places and their folders.
@@ -66,6 +68,8 @@ pub enum Request {
     Playback(PlaybackRequest),
     /// The settings: a value, an Auto group's switch, a reset.
     Settings(SettingsRequest),
+    /// The box's power: a reboot or a shutdown, only ever on a UI's request.
+    Power(PowerRequest),
 }
 
 impl From<BrowseRequest> for Request {
@@ -86,6 +90,12 @@ impl From<SettingsRequest> for Request {
     }
 }
 
+impl From<PowerRequest> for Request {
+    fn from(r: PowerRequest) -> Request {
+        Request::Power(r)
+    }
+}
+
 /// What the core tells a UI, by area.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CoreEvent {
@@ -99,6 +109,8 @@ pub enum CoreEvent {
     Settings(SettingsEvent),
     /// What a playback session did, or why a request for it was refused.
     Playback(PlaybackEvent),
+    /// The answer to a power request: the box is going down, or why it isn't.
+    Power(PowerEvent),
 }
 
 impl From<InputEvent> for CoreEvent {
@@ -128,6 +140,12 @@ impl From<SettingsEvent> for CoreEvent {
 impl From<PlaybackEvent> for CoreEvent {
     fn from(e: PlaybackEvent) -> CoreEvent {
         CoreEvent::Playback(e)
+    }
+}
+
+impl From<PowerEvent> for CoreEvent {
+    fn from(e: PowerEvent) -> CoreEvent {
+        CoreEvent::Power(e)
     }
 }
 
@@ -187,6 +205,9 @@ mod tests {
         plain::<plane::tap::Unavailable>();
         plain::<plane::tap::TapError>();
         plain::<plane::tap::TapEvent>();
+        plain::<power::PowerRequest>();
+        plain::<power::PowerEvent>();
+        plain::<power::PowerRefusal>();
         let session = playback::SessionId(1);
         let r: Request = PlaybackRequest::Play { session }.into();
         assert_eq!(r, Request::Playback(PlaybackRequest::Play { session }));
@@ -220,5 +241,10 @@ mod tests {
         assert_eq!(e, CoreEvent::Settings(SettingsEvent::Unchanged { id }));
         let e: CoreEvent = PlaybackEvent::Started { session }.into();
         assert_eq!(e, CoreEvent::Playback(PlaybackEvent::Started { session }));
+        let r: Request = PowerRequest::Reboot.into();
+        assert_eq!(r, Request::Power(PowerRequest::Reboot));
+        let request = PowerRequest::ShutDown;
+        let e: CoreEvent = PowerEvent::Accepted { request }.into();
+        assert_eq!(e, CoreEvent::Power(PowerEvent::Accepted { request }));
     }
 }

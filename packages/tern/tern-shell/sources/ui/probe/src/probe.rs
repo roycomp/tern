@@ -460,7 +460,7 @@ impl Probe {
 
     fn on_event(&mut self, e: CoreEvent, now: Duration, gpu: &mut dyn GpuPlane) {
         match e {
-            CoreEvent::Input(_) | CoreEvent::Settings(_) => {}
+            CoreEvent::Input(_) | CoreEvent::Settings(_) | CoreEvent::Power(_) => {}
             CoreEvent::Tv(tv) => self.say(&format!("tv: {tv:?}")),
             CoreEvent::Browse(BrowseEvent::Listed { id, listing, .. }) => {
                 self.walk.on_listed(id, &listing);

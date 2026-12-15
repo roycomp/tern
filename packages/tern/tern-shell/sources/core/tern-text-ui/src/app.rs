@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The barebones UI's model and update: three screens, the file list, playback and the
-//! settings (their screen's model is [`crate::settings`]), and their focus. The core's events
+//! The barebones UI's model and update: four screens, the file list, playback, the settings
+//! (their screen's model is [`crate::settings`]) and power, and their focus. The core's events
 //! (keys, the TV, listings, the display, the settings, a playback session's:
 //! `tern_api::CoreEvent`) go in; requests to the core
 //! (`tern_api::Request`: the player, listings, a setting's change) come out. The settings are
@@ -18,7 +18,12 @@
 //! holds to this code):
 //! - File list: Up and Down move (Page and Channel keys by a page), OK or Right opens a folder
 //!   or plays a file, Back or Left goes up a folder, up to the three places; below them,
-//!   "Settings" opens the settings, whose Back at the top returns here.
+//!   "Settings" opens the settings, whose Back at the top returns here, and "Power" its
+//!   screen.
+//! - Power: Up and Down choose between rebooting and shutting the box down, OK asks the core
+//!   for it (`tern_api::power`; a file playing is stopped by the core first), Back, Left or
+//!   Exit return to the list. Opening the screen and OK on a row are two presses, so no
+//!   single key ends the box. The core's answer shows as a message over the list.
 //! - Playback, the skips (the user, 2026-12-13): at every press, held ones too (a held key at
 //!   most every [`SEEK_REPEAT_INTERVAL`]), whatever shows, Left and Right seek 10 s, Up goes
 //!   to the next chapter and Down to the start of this one (or the one before, in its first
@@ -52,6 +57,7 @@ use tern_api::playback::tracks::{AudioState, SubtitleState};
 use tern_api::playback::{
     ChapterStep, End, Failure, FailureKind, PlaybackEvent, PlaybackRequest, SessionId,
 };
+use tern_api::power::{PowerEvent, PowerRequest};
 use tern_api::settings::{SettingsEvent, SettingsId, Snapshot};
 use tern_api::tv::TvEvent;
 use tern_api::{CoreEvent, Request};
@@ -59,8 +65,12 @@ use tern_api::{CoreEvent, Request};
 use crate::media;
 use crate::settings::{Catalogue, Nav};
 
-/// The top list's last row, below the places.
+/// The top list's row below the places.
 pub const SETTINGS_LABEL: &str = "Settings";
+/// The top list's last row, below the settings.
+pub const POWER_LABEL: &str = "Power";
+/// The power screen's rows, in order.
+pub const POWER_ROWS: [PowerRequest; 2] = [PowerRequest::Reboot, PowerRequest::ShutDown];
 
 /// Rows the file list shows at once (at 1080p, 56 px each).
 pub const ROWS_VISIBLE: usize = 14;
@@ -133,6 +143,7 @@ pub enum Screen {
     Files,
     Playback,
     Settings,
+    Power,
 }
 
 /// A skip: Left and Right, the seek keys, a chapter step.
@@ -227,6 +238,10 @@ pub struct App {
     last_list: u64,
     /// The last settings request id minted ([`SettingsId`]).
     last_settings: u64,
+    /// The power screen's focused row ([`POWER_ROWS`]).
+    pub(crate) power_focus: usize,
+    /// The power request asked and not refused: none other is asked meanwhile.
+    pub(crate) power_asked: Option<PowerRequest>,
 }
 
 impl App {
@@ -257,6 +272,8 @@ impl App {
             settings: Nav::new(),
             last_list: 0,
             last_settings: 0,
+            power_focus: 0,
+            power_asked: None,
         }
     }
 
@@ -265,9 +282,9 @@ impl App {
         &self.values
     }
 
-    /// The top list's rows: the places, then the settings.
+    /// The top list's rows: the places, then the settings and power.
     pub(crate) fn top_rows(&self) -> usize {
-        self.roots.len() + 1
+        self.roots.len() + 2
     }
 
     pub fn screen(&self) -> Screen {
@@ -330,7 +347,26 @@ impl App {
             CoreEvent::Tv(
                 TvEvent::Standby | TvEvent::On | TvEvent::SourceSelected | TvEvent::SourceLost,
             ) => Vec::new(),
+            CoreEvent::Power(e) => {
+                self.power_answer(e, now);
+                Vec::new()
+            }
         }
+    }
+
+    /// The core's answer to a power request: said over the list (the playback screen, if it
+    /// showed, has gone with the file's end). Refused, the request may be asked again.
+    fn power_answer(&mut self, e: PowerEvent, now: Duration) {
+        let message = match e {
+            PowerEvent::Accepted { request } => media::power_under_way(request),
+            PowerEvent::Refused { request, refusal } => {
+                if self.power_asked == Some(request) {
+                    self.power_asked = None;
+                }
+                media::power_refused(request, refusal)
+            }
+        };
+        self.message = Some((message, now + MESSAGE_TIMEOUT));
     }
 
     /// An event of a playback session: only the one the playback screen opened is taken (an
@@ -519,6 +555,7 @@ impl App {
             Screen::Files => self.files_key(key, state, now),
             Screen::Playback => self.playback_key(key, state, now),
             Screen::Settings => self.settings_key(key),
+            Screen::Power => self.power_key(key, state),
         }
     }
 
@@ -593,6 +630,54 @@ impl App {
         }
     }
 
+    // --- power ---
+
+    /// A key on the power screen: Up and Down choose, OK asks the core (once: not again
+    /// until it is refused), Back returns to the list.
+    fn power_key(&mut self, key: Key, state: KeyState) -> Vec<Request> {
+        let pressed = state == KeyState::Pressed;
+        match key {
+            Key::Up => self.power_focus = self.power_focus.saturating_sub(1),
+            Key::Down => self.power_focus = (self.power_focus + 1).min(POWER_ROWS.len() - 1),
+            Key::Select if pressed && self.power_asked.is_none() => {
+                if let Some(&request) = POWER_ROWS.get(self.power_focus) {
+                    self.power_asked = Some(request);
+                    return vec![request.into()];
+                }
+            }
+            Key::Back | Key::Left | Key::Exit if pressed => self.screen = Screen::Files,
+            // nothing else here: no play key, no Right, ends the box
+            Key::Select
+            | Key::Right
+            | Key::Back
+            | Key::Left
+            | Key::Exit
+            | Key::PageUp
+            | Key::PageDown
+            | Key::ChannelUp
+            | Key::ChannelDown
+            | Key::Play
+            | Key::PlayPause
+            | Key::Stop
+            | Key::Pause
+            | Key::FastForward
+            | Key::Rewind
+            | Key::SkipForward
+            | Key::SkipBackward
+            | Key::Number(_)
+            | Key::Red
+            | Key::Green
+            | Key::Yellow
+            | Key::Blue
+            | Key::Menu
+            | Key::Info
+            | Key::Subtitle
+            | Key::Audio
+            | Key::Power => {}
+        }
+        Vec::new()
+    }
+
     fn move_focus(&mut self, by: isize) {
         let (count, focus) = match self.levels.last() {
             Some(level) => (level.entries.len(), level.focus),
@@ -618,6 +703,9 @@ impl App {
                 if self.root_focus == self.roots.len() {
                     self.screen = Screen::Settings;
                     self.settings = Nav::new();
+                } else if self.root_focus == self.roots.len() + 1 {
+                    self.screen = Screen::Power;
+                    self.power_focus = 0;
                 }
                 return Vec::new();
             };
@@ -1130,7 +1218,7 @@ mod tests {
             .iter()
             .filter_map(|r| match r {
                 Request::Browse(BrowseRequest::List { dir, .. }) => Some(dir.clone()),
-                Request::Playback(_) | Request::Settings(_) => None,
+                Request::Playback(_) | Request::Settings(_) | Request::Power(_) => None,
             })
             .collect()
     }
@@ -1345,6 +1433,85 @@ mod tests {
         assert_eq!(rig.app.screen(), Screen::Files);
     }
 
+    /// Power, the top list's last row: two presses to ask (the screen, then OK on a row), one
+    /// request until it is refused, the core's answer said over the list; Back returns.
+    #[test]
+    fn power_opens_from_the_top_list_and_asks_once() {
+        use tern_api::power::{PowerRefusal, PowerRequest};
+        let mut rig = Rig::new();
+        for _ in 0..4 {
+            rig.key(Key::Down);
+        }
+        // Right opens it as it opens a place or the settings, asking nothing
+        assert_eq!(rig.key(Key::Right), Vec::new());
+        assert_eq!(rig.app.screen(), Screen::Power);
+        rig.key(Key::Down);
+        // Back returns, and the screen opens again on its first row
+        assert!(rig.key(Key::Back).is_empty());
+        assert_eq!(rig.app.screen(), Screen::Files);
+        assert_eq!(rig.focus(), 4, "Power still focused");
+        assert_eq!(
+            rig.key(Key::Select),
+            Vec::new(),
+            "the screen opens, asks nothing"
+        );
+        assert_eq!(rig.app.screen(), Screen::Power);
+        assert_eq!(rig.app.power_focus, 0);
+        // no play key, Right or held OK asks anything
+        for key in [Key::Play, Key::PlayPause, Key::Right, Key::Power, Key::Up] {
+            assert!(rig.key(key).is_empty(), "{key:?}");
+        }
+        assert!(
+            rig.event(InputEvent::key(Key::Select, KeyState::Repeated).into())
+                .is_empty()
+        );
+        // refused by the system: said, and may be asked again
+        let refusal = PowerRefusal::Failed { status: Some(1) };
+        rig.core.refuse_power(Some(refusal));
+        let reboot: Request = PowerRequest::Reboot.into();
+        assert_eq!(rig.key(Key::Select), vec![reboot.clone()]);
+        let said = rig.app.message.as_ref().map(|(m, _)| m.as_str());
+        assert_eq!(
+            said,
+            Some("Could not reboot: the system refused (status 1)")
+        );
+        assert_eq!(rig.app.screen(), Screen::Power);
+        // Shut down, accepted: said, and OK asks nothing more
+        rig.core.refuse_power(None);
+        rig.key(Key::Down);
+        rig.key(Key::Down);
+        assert_eq!(rig.app.power_focus, 1, "two rows");
+        assert_eq!(
+            rig.key(Key::Select),
+            vec![Request::Power(PowerRequest::ShutDown)]
+        );
+        assert_eq!(rig.core.power(), Some(PowerRequest::ShutDown));
+        let said = rig.app.message.as_ref().map(|(m, _)| m.as_str());
+        assert_eq!(said, Some("Shutting down…"));
+        assert!(rig.key(Key::Select).is_empty(), "asked once");
+        assert_eq!(rig.key(Key::Exit), Vec::new());
+        assert_eq!(rig.app.screen(), Screen::Files);
+    }
+
+    /// A file playing when the power request goes: the core stops it first, and the model
+    /// takes the session's end as a `Stop`'s (no message of a failure).
+    #[test]
+    fn power_with_a_file_playing_ends_its_session_quietly() {
+        use tern_api::power::PowerRequest;
+        let mut rig = Rig::new();
+        into_a_film(&mut rig);
+        rig.wait(OPEN_TIME);
+        assert_eq!(rig.state(), Some(PlayState::Playing));
+        // as another UI (or a later screen) would ask it, the playback screen up
+        rig.core.send(PowerRequest::Reboot.into());
+        let said = rig.core.take_ready();
+        rig.deliver(said);
+        assert_eq!(rig.app.screen(), Screen::Files);
+        assert_eq!(rig.state(), None);
+        let said = rig.app.message.as_ref().map(|(m, _)| m.as_str());
+        assert_eq!(said, Some("Rebooting…"));
+    }
+
     #[test]
     fn settings_open_from_the_top_list_and_back_returns_there() {
         let mut rig = Rig::new();
@@ -1417,14 +1584,15 @@ mod tests {
         let mut rig = Rig::new();
         rig.key(Key::Up);
         assert_eq!(rig.focus(), 0, "stops at the top");
-        for _ in 0..4 {
+        for _ in 0..5 {
             rig.key(Key::Down);
         }
         assert_eq!(
             rig.focus(),
-            3,
-            "stops at the bottom (three places, then Settings)"
+            4,
+            "stops at the bottom (three places, then Settings and Power)"
         );
+        rig.key(Key::Up);
         rig.key(Key::Up);
         rig.key(Key::Select);
         let many: Vec<String> = (1..=40).map(|i| format!("Episode {i}.mkv")).collect();
@@ -1932,7 +2100,9 @@ mod tests {
         into_a_film(&mut rig);
         let refused = |request: Request, refusal| match request {
             Request::Playback(request) => PlaybackEvent::Refused { request, refusal }.into(),
-            Request::Browse(_) | Request::Settings(_) => panic!("not a playback request"),
+            Request::Browse(_) | Request::Settings(_) | Request::Power(_) => {
+                panic!("not a playback request")
+            }
         };
         use tern_api::playback::Refusal;
         rig.deliver(vec![refused(play(), Refusal::Busy)]);

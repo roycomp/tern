@@ -265,7 +265,10 @@ impl Harness {
                 self.display.stop_video();
                 self.video = None;
             }
-            Request::Playback(_) | Request::Browse(_) | Request::Settings(_) => {}
+            Request::Playback(_)
+            | Request::Browse(_)
+            | Request::Settings(_)
+            | Request::Power(_) => {}
         }
     }
 

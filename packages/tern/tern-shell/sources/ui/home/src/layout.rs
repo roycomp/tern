@@ -20,7 +20,7 @@ use tern_api::playback::status::PlayState;
 use crate::home::{
     Content, Focus, Home, Item, Overlay, PowerItem, ROWS, Tab, list_error_text, title_of,
 };
-use crate::library::Shelf;
+use crate::library::{Shelf, retries};
 use crate::scene::{Backdrop, GlyphQuad, Kind, Layer, Scene, Shape, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts, Icon, IconSize};
 use crate::view::View;
@@ -459,6 +459,10 @@ fn empty_words(shelf: &Shelf) -> (&'static str, &'static str) {
             "Nothing here yet",
             "Add a network share or plug in a USB drive to see it here.",
         ),
+        Shelf::Failed(kind) if retries(*kind) => (
+            list_error_text(*kind),
+            "Tern keeps trying by itself. OK on the tab's icon tries now.",
+        ),
         Shelf::Failed(kind) => (
             list_error_text(*kind),
             "Tern will look again at the next start.",
@@ -566,6 +570,11 @@ fn shelf(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, k: usize, c
     }
 }
 
+/// The targets of Settings' springs (`crate::view`): `scroll` and `col_scroll` their last.
+pub fn settings_targets(home: &Home, scroll: f32, col_scroll: f32) -> settings_pane::Targets {
+    settings_pane::targets(home, scroll, col_scroll)
+}
+
 fn pane(layer: &mut Layer, fonts: &Fonts, title: &str, body: &str, y: f32, h: f32) {
     let w = VIEW_W - 2.0 * MARGIN;
     layer.shapes.push(shadow(
@@ -593,104 +602,6 @@ fn pane(layer: &mut Layer, fonts: &Fonts, title: &str, body: &str, y: f32, h: f3
         VIEW_W * 0.5,
         y + h * 0.42 + 64.0,
         grey(1.0, 0.75),
-    );
-}
-
-/// Settings' pane, its top at `y`: one control for now, the glass's frost, focused; dimmed,
-/// unfocused and saying why when the box's configuration fixes it.
-fn settings(layer: &mut Layer, fonts: &Fonts, home: &Home, y: f32) {
-    let w = VIEW_W - 2.0 * MARGIN;
-    let h = 840.0;
-    layer.shapes.push(shadow(
-        [MARGIN, y, w, h],
-        R_PANE,
-        40.0,
-        16.0,
-        grey(0.0, 0.35),
-    ));
-    layer.shapes.push(glass(MARGIN, y, w, h, R_PANE, 0.0, TINT));
-    text(
-        layer,
-        fonts,
-        Face::Title,
-        "Settings",
-        MARGIN + 80.0,
-        y + 120.0,
-        WHITE,
-    );
-    // the control: its name, a track filled to the value with a knob on it, the value
-    let (cx, cw, ch) = (MARGIN + 56.0, w - 112.0, 96.0);
-    let cy = y + 180.0;
-    layer.shapes.push(shadow(
-        [cx, cy, cw, ch],
-        ch * 0.5,
-        14.0,
-        4.0,
-        grey(0.0, 0.25),
-    ));
-    let fixed = home.frost_fixed;
-    let (lens, ink) = if fixed {
-        (
-            glass(cx, cy, cw, ch, ch * 0.5 * R_PILL, 0.0, TINT),
-            grey(1.0, 0.5),
-        )
-    } else {
-        (glass(cx, cy, cw, ch, ch * 0.5 * R_PILL, 1.0, LENS), WHITE)
-    };
-    layer.shapes.push(lens);
-    let mid = cy + ch * 0.5;
-    text(
-        layer,
-        fonts,
-        Face::Label,
-        "Glass frost",
-        cx + 44.0,
-        mid + 9.0,
-        ink,
-    );
-    let p = home.frost_percent;
-    let value = format!("{p}%");
-    let vw = fonts.measure(Face::Label, &value);
-    text(
-        layer,
-        fonts,
-        Face::Label,
-        &value,
-        cx + cw - 44.0 - vw,
-        mid + 9.0,
-        ink,
-    );
-    let (tx, tw) = (cx + 360.0, cw - 360.0 - 180.0);
-    let done = f32::from(p) / 100.0;
-    layer.shapes.push(
-        Shape::new(Kind::Progress, tx, mid - 4.0, tw, 8.0, 4.0)
-            .params(done, 0.0)
-            .color(ink),
-    );
-    let knob = 28.0;
-    let kx = tx + tw * done - knob * 0.5;
-    layer.shapes.push(shadow(
-        [kx, mid - knob * 0.5, knob, knob],
-        knob * 0.5,
-        8.0,
-        2.0,
-        grey(0.0, 0.35),
-    ));
-    layer
-        .shapes
-        .push(Shape::new(Kind::Fill, kx, mid - knob * 0.5, knob, knob, knob * 0.5).color(ink));
-    text(
-        layer,
-        fonts,
-        Face::Body,
-        if fixed {
-            "This box's configuration sets the glass frost. Back returns to Home."
-        } else {
-            "Left and Right set how frosted the glass is. Back returns to Home."
-        },
-        cx + 44.0,
-        cy + ch + 56.0,
-        grey(1.0, 0.72),
     );
 }
 
@@ -863,6 +774,24 @@ fn toast(fonts: &Fonts, view: &View, over_video: bool, lift: f32) -> Option<Laye
 
 /// The frame for Home and its view at `now`, on an output of `transfer`.
 pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: Transfer) -> Scene {
+    if let Some(item) = home.going_down {
+        // the core took a reboot or a shutdown: only that, over the background
+        let mut l = Layer::new();
+        pane(
+            &mut l,
+            fonts,
+            item.going(),
+            "Tern is closing; the screen goes dark in a moment.",
+            360.0,
+            340.0,
+        );
+        return Scene {
+            backdrop: Backdrop::Background,
+            layers: vec![l],
+            transfer,
+            frost: home.frost(),
+        };
+    }
     if home.playing.is_some() {
         let lift = if view.pill.value > 0.01 { 130.0 } else { 0.0 };
         let layers = [pill(fonts, home, view, now), toast(fonts, view, true, lift)]
@@ -914,13 +843,14 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
         scrim
             .shapes
             .push(Shape::new(Kind::Fill, 0.0, 0.0, VIEW_W, VIEW_H, 0.0).color(grey(0.0, 0.45 * s)));
-        let mut l = Layer {
-            alpha: s,
-            ..Layer::new()
-        };
-        settings(&mut l, fonts, home, 150.0 + 20.0 * (1.0 - s));
         layers.push(scrim);
-        layers.push(l);
+        layers.extend(settings_pane::layers(
+            fonts,
+            home,
+            view,
+            settings_pane::PANE_Y + 20.0 * (1.0 - s),
+            s,
+        ));
     }
     layers.extend(power_menu(fonts, home, view));
     layers.extend(toast(fonts, view, false, 0.0));
@@ -932,5 +862,6 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
     }
 }
 
+mod settings_pane;
 #[cfg(test)]
 mod tests;

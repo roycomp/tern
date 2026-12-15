@@ -89,6 +89,7 @@ fn page_name(p: Screen) -> &'static str {
         Screen::Files => "file list",
         Screen::Playback => "playback",
         Screen::Settings => "settings",
+        Screen::Power => "power",
     }
 }
 

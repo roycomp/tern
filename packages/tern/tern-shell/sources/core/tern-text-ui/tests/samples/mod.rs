@@ -299,6 +299,7 @@ pub fn scenes() -> Vec<Scene> {
     press(&mut app, &mut fakes, Key::Select, later); // pause, the overlay opens
     out.extend(settings_scenes());
     out.extend(bar_scenes());
+    out.extend(power_scenes());
     out.push(Scene {
         name: "playback",
         view: View::build(&app, later),
@@ -306,6 +307,24 @@ pub fn scenes() -> Vec<Scene> {
         pq: true,
     });
     out
+}
+
+/// The power screen, from the top list's last row, Shut down focused.
+pub fn power_scenes() -> Vec<Scene> {
+    let now = Duration::from_secs(1000);
+    let mut fakes = Fakes::new();
+    let mut app = App::new(FakeCore::roots(), fakes.core.settings());
+    for _ in 0..4 {
+        press(&mut app, &mut fakes, Key::Down, now);
+    }
+    press(&mut app, &mut fakes, Key::Select, now);
+    press(&mut app, &mut fakes, Key::Down, now);
+    vec![Scene {
+        name: "power",
+        view: View::build(&app, now),
+        behind: Behind::Black,
+        pq: false,
+    }]
 }
 
 /// Time passes: the fake player moves on, and the model hears what it did.

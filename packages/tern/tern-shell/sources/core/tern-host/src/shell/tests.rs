@@ -367,6 +367,8 @@ struct Options {
     made: Arc<AtomicBool>,
     /// A decoder of the fake's that gets stuck (`FakeHang`).
     hang: Option<Arc<FakeHang>>,
+    /// How the box is rebooted or shut down (a recorder: [`power_recorder`]); none by default.
+    power: Option<PowerFn>,
 }
 
 impl Default for Options {
@@ -390,6 +392,7 @@ impl Default for Options {
             backend: Arc::new(Mutex::new(std::sync::Weak::new())),
             made: Arc::new(AtomicBool::new(false)),
             hang: None,
+            power: None,
         }
     }
 }
@@ -549,6 +552,7 @@ impl Rig {
             })),
             tv: o.tv,
             front: o.front,
+            power: o.power,
         };
         let ui = TestUi::default();
         let shell = match Shell::start(input, open, make, Box::new(ui.clone()), cfg) {
@@ -3433,6 +3437,7 @@ fn the_ui_starts_with_the_places_and_the_settings_and_hears_each_kind_in_order()
         Next::Event(CoreEvent::Browse(_)) => "browse",
         Next::Event(CoreEvent::Settings(_)) => "settings",
         Next::Event(CoreEvent::Playback(_)) => "playback",
+        Next::Event(CoreEvent::Power(_)) => "power",
         Next::Plane(PlaneEvent::Ready) => "ready",
         Next::Plane(PlaneEvent::Redraw) => "redraw",
         Next::Stop => "stop",
@@ -4112,4 +4117,170 @@ fn a_decoder_stuck_at_a_seek_restarts_the_program() {
     assert_eq!(code, ExitCode::from(PLAYER_LEFT_BEHIND));
     assert!(took < Duration::from_secs(5), "{took:?}");
     hang.release();
+}
+
+/// What the system was asked for (nothing ever really runs): each request, in order.
+type Asked = Arc<Mutex<Vec<PowerRequest>>>;
+
+/// A stand-in for `systemctl`: records each request and gives `answer`.
+fn power_recorder(answer: Result<(), PowerRefusal>) -> (PowerFn, Asked) {
+    let asked = Asked::default();
+    let theirs = asked.clone();
+    let power: PowerFn = Box::new(move |r| {
+        theirs.lock().expect("asked").push(r);
+        answer
+    });
+    (power, asked)
+}
+
+impl Rig {
+    /// The power answers the UI has read, in order.
+    fn power_told(&self) -> Vec<PowerEvent> {
+        self.core_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                CoreEvent::Power(p) => Some(p),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// A UI's reboot: the playing file stops as at a `Stop` (waiting for a busy player to take
+/// it), no file opens meanwhile, then the system is asked once and the UI told `Accepted`
+/// after the file's end; every later request is `Busy`.
+#[test]
+fn a_power_request_stops_the_file_then_asks_the_system_once() {
+    let (power, asked) = power_recorder(Ok(()));
+    let mut r = Rig::new(Options {
+        power: Some(power),
+        ..Options::default()
+    });
+    let queue = r.queue();
+    let s = SessionId(1);
+    r.playing_on(&queue, s);
+    let open = r.shell.sessions.current_open().expect("an open");
+    let reboot = PowerRequest::Reboot;
+    r.shell.ask(reboot.into(), r.now);
+    assert_eq!(r.shell.pending, Some(Pending::Stop(open, End::Stopped)));
+    assert!(
+        asked.lock().expect("asked").is_empty(),
+        "not before the stop"
+    );
+    // nothing opens while the box is going down, and a second request is Busy
+    let told = r.news().len();
+    let t = SessionId(2);
+    let open_t = PlaybackRequest::Open {
+        session: t,
+        path: film("b.mkv"),
+    };
+    r.shell.ask(open_t.clone().into(), r.now);
+    assert_eq!(
+        r.news()[told..],
+        [PlaybackEvent::Refused {
+            request: open_t,
+            refusal: Refusal::NoPlayer
+        }]
+    );
+    r.shell.ask(PowerRequest::ShutDown.into(), r.now);
+    assert_eq!(
+        r.power_told(),
+        [PowerEvent::Refused {
+            request: PowerRequest::ShutDown,
+            refusal: PowerRefusal::Busy
+        }]
+    );
+    // the player takes the stop: the session ends, then the system is asked
+    queue.room(5);
+    r.wait(PENDING_RETRY);
+    assert_eq!(queue.taken(), ["open", "stop"]);
+    assert_eq!(*asked.lock().expect("asked"), [reboot]);
+    let events = r.core_events();
+    let ended = events.iter().position(|e| {
+        *e == CoreEvent::Playback(PlaybackEvent::Ended {
+            session: s,
+            end: End::Stopped,
+        })
+    });
+    let accepted = events
+        .iter()
+        .position(|e| *e == CoreEvent::Power(PowerEvent::Accepted { request: reboot }));
+    assert!(
+        matches!((ended, accepted), (Some(e), Some(a)) if e < a),
+        "{events:?}"
+    );
+    // asked once, and never again
+    r.wait(POWER_STOP_WAIT * 2);
+    r.shell.ask(reboot.into(), r.now);
+    assert_eq!(*asked.lock().expect("asked"), [reboot]);
+    assert_eq!(
+        r.power_told().last(),
+        Some(&PowerEvent::Refused {
+            request: reboot,
+            refusal: PowerRefusal::Busy
+        })
+    );
+}
+
+/// A stop the player never takes holds the request back [`POWER_STOP_WAIT`] at most.
+#[test]
+fn a_power_request_waits_for_a_stuck_stop_a_while_only() {
+    let (power, asked) = power_recorder(Ok(()));
+    let mut r = Rig::new(Options {
+        power: Some(power),
+        ..Options::default()
+    });
+    let queue = r.queue();
+    r.playing_on(&queue, SessionId(1));
+    r.shell.ask(PowerRequest::ShutDown.into(), r.now);
+    let next = r.turn().expect("a deadline");
+    assert!(next <= POWER_STOP_WAIT, "{next:?}");
+    r.wait(POWER_STOP_WAIT - Duration::from_millis(1));
+    assert!(asked.lock().expect("asked").is_empty());
+    r.wait(Duration::from_millis(1));
+    assert_eq!(*asked.lock().expect("asked"), [PowerRequest::ShutDown]);
+    assert_eq!(
+        r.power_told(),
+        [PowerEvent::Accepted {
+            request: PowerRequest::ShutDown
+        }]
+    );
+}
+
+/// The system's refusal is the UI's, typed, and the request may be asked again; with no way
+/// to ask, `Unavailable`. Nothing but a UI's request asks: not the TV's standby, not the
+/// program's end.
+#[test]
+fn a_power_request_refused_is_told_and_nothing_else_asks() {
+    let failed = PowerRefusal::Failed { status: Some(1) };
+    let (power, asked) = power_recorder(Err(failed));
+    let mut r = Rig::new(Options {
+        power: Some(power),
+        ..Options::default()
+    });
+    r.event(Event::TvStandby);
+    r.wait(SOURCE_SETTLE * 2);
+    assert!(asked.lock().expect("asked").is_empty());
+    let off = PowerRequest::ShutDown;
+    r.shell.ask(off.into(), r.now);
+    assert_eq!(r.shell.powering, None, "refused: nothing under way");
+    r.shell.ask(off.into(), r.now);
+    assert_eq!(*asked.lock().expect("asked"), [off, off]);
+    let refused = PowerEvent::Refused {
+        request: off,
+        refusal: failed,
+    };
+    assert_eq!(r.power_told(), [refused, refused]);
+    drop(r);
+    assert_eq!(asked.lock().expect("asked").len(), 2, "not at the end");
+
+    let mut r = Rig::new(Options::default());
+    r.shell.ask(PowerRequest::Reboot.into(), r.now);
+    assert_eq!(
+        r.power_told(),
+        [PowerEvent::Refused {
+            request: PowerRequest::Reboot,
+            refusal: PowerRefusal::Unavailable { errno: None }
+        }]
+    );
 }

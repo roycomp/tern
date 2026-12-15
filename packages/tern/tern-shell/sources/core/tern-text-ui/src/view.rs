@@ -11,7 +11,7 @@ use std::time::Duration;
 use tern_api::browse::EntryKind;
 use tern_api::playback::status::{Counters, Monotonic, PlayState, Progress};
 
-use crate::app::{App, Loading, ROWS_VISIBLE, SETTINGS_LABEL, Screen};
+use crate::app::{App, Loading, POWER_LABEL, POWER_ROWS, ROWS_VISIBLE, SETTINGS_LABEL, Screen};
 use crate::format;
 use crate::media;
 use crate::settings::{self, Catalogue, SETTINGS_ROWS, Style};
@@ -111,6 +111,8 @@ impl View {
         match app.screen() {
             Screen::Files => View::Files(files_view(app)),
             Screen::Settings => View::Settings(settings_view(app)),
+            // a short list, drawn as the file list is
+            Screen::Power => View::Files(power_view(app)),
             // the overlay has the bar's facts: it goes over it
             Screen::Playback if app.overlay_visible(now) => View::Playback(Some(overlay(app))),
             Screen::Playback if app.bar_visible(now) => View::Bar(bar(app)),
@@ -136,6 +138,11 @@ fn files_view(app: &App) -> FilesView {
             label: SETTINGS_LABEL.to_string(),
             detail: "Video, audio, language…".to_string(),
             focused: app.root_focus == app.roots.len(),
+        });
+        rows.push(Row {
+            label: POWER_LABEL.to_string(),
+            detail: "Reboot, shut down".to_string(),
+            focused: app.root_focus == app.roots.len() + 1,
         });
         return FilesView {
             title: "Tern".to_string(),
@@ -198,6 +205,30 @@ fn files_view(app: &App) -> FilesView {
         notice,
         message,
         hint,
+    }
+}
+
+/// The power screen: its two rows, and the core's answer over them once it came.
+fn power_view(app: &App) -> FilesView {
+    let rows = POWER_ROWS
+        .iter()
+        .enumerate()
+        .map(|(i, &r)| {
+            let (label, detail) = media::power_row(r);
+            Row {
+                label: label.to_string(),
+                detail: detail.to_string(),
+                focused: i == app.power_focus,
+            }
+        })
+        .collect();
+    FilesView {
+        title: format!("Tern › {POWER_LABEL}"),
+        rows,
+        scroll: None,
+        notice: None,
+        message: app.message.as_ref().map(|(m, _)| m.clone()),
+        hint: "↑↓ move · OK do it · Back return".to_string(),
     }
 }
 
@@ -473,8 +504,9 @@ mod tests {
         let now = Duration::from_secs(1);
         let top = files(rig.view(now));
         assert_eq!(top.title, "Tern");
-        assert_eq!(top.rows.len(), 4);
+        assert_eq!(top.rows.len(), 5);
         assert_eq!(top.rows[3].label, "Settings");
+        assert_eq!(top.rows[4].label, "Power");
         assert!(top.rows[0].focused);
         assert_eq!(top.rows[0].detail, "/storage/network");
         rig.press(Key::Select, now);

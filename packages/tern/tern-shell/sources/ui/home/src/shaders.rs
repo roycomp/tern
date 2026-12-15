@@ -12,7 +12,7 @@
 //! primaries and put at ITU-R BT.2408's reference white (203 cd/m², 75% HLG), so the UI
 //! neither glares nor greys out over HDR video.
 //!
-//! Corners are superellipses (an L4 norm; a capsule's ends are half circles; `g2box`): where a
+//! Corners are superellipses (an L4 norm; a capsule's ends are one round curve each; `g2box`): where a
 //! corner meets a straight side its curvature is zero, as the side's is, so the outline is curvature-continuous (G2), never the
 //! visible kink of a circular arc. Its gradient is exact, so the glass's normal (for the bend
 //! and the light) is smooth all round the rim.
@@ -135,16 +135,42 @@ out vec4 o_color;
 float g2box(vec2 p, vec2 half_size, float r, out vec2 n) {
     float least = min(half_size.x, half_size.y);
     r = min(r, least);
-    // the corner's norm: L4 for a corner small beside its box (a squircle); 2 once the
-    // corner takes the whole short side, so a capsule's ends are true half circles, round
-    // from top to bottom with no flat side (the user, 2026-12-15: rounder matters more
-    // there than the curvature's continuity)
-    float e = mix(4.0, 2.0, smoothstep(0.6, 0.95, r / max(least, 1.0)));
     vec2 s = vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+    if (r > 0.95 * least) {
+        // a capsule: each end is one curve, (u/a)^m + (v/r)^2 = 1, u along the capsule and
+        // v across it. Across (power 2) the tip is round like a circle's, with no flat
+        // side; along (m > 2) the curvature falls to zero where the end meets the straight
+        // side, so the outline stays curvature-continuous (G2), which a half circle is not.
+        // The end is a little longer than a half circle's so it looks as round.
+        bool wide = half_size.x >= half_size.y;
+        float len = wide ? half_size.x : half_size.y;
+        float u = wide ? abs(p.x) : abs(p.y);
+        float v = wide ? abs(p.y) : abs(p.x);
+        // a box as long as it is wide is a circle (no straight side to meet): m = 2
+        float m = mix(2.0, 2.7, smoothstep(r, 1.3 * r, len));
+        float a = min(1.18 * r, len);
+        float cu = u - (len - a);
+        vec2 g;
+        float d;
+        if (cu > 0.0) {
+            float t = cu / a;
+            float f = sqrt(pow(t, m) + (v / r) * (v / r));
+            d = (f - 1.0) * r;
+            g = vec2(0.5 * m * pow(t, m - 1.0) / a, v / (r * r));
+        } else {
+            d = v - r;
+            g = vec2(0.0, 1.0);
+        }
+        g = wide ? g : g.yx;
+        n = normalize(s * max(g, vec2(1e-6)));
+        return d;
+    }
+    // a corner small beside its box: a superellipse (L4), curvature zero at both joins
     vec2 q = abs(p) - (half_size - vec2(r));
     if (q.x > 0.0 && q.y > 0.0) {
-        float l = pow(pow(q.x, e) + pow(q.y, e), 1.0 / e);
-        n = normalize(s * pow(q, vec2(e - 1.0)));
+        vec2 q2 = q * q;
+        float l = sqrt(sqrt(q2.x * q2.x + q2.y * q2.y));
+        n = normalize(s * q2 * q);
         return l - r;
     }
     n = q.x > q.y ? vec2(s.x, 0.0) : vec2(0.0, s.y);

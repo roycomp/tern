@@ -15,6 +15,7 @@ use tern_api::input::Key;
 use tern_api::plane::Transfer;
 use tern_api::playback::status::{Counters, Monotonic, PlayState, Progress};
 use tern_api::playback::{PlaybackEvent, SessionId};
+use tern_api::settings::Snapshot;
 
 use crate::home::Home;
 use crate::layout;
@@ -57,8 +58,12 @@ pub enum Shot {
     Power,
     /// A file playing: the pill over (here) black.
     Playing,
-    /// Settings open, its frost control.
+    /// Settings open on Player: its active rows, the inactive ones under them.
     Settings,
+    /// Settings with the subtitles' choice open.
+    SettingsChoice,
+    /// Settings on System: the Auto groups, switches and numbers.
+    SettingsSystem,
 }
 
 impl Shot {
@@ -69,6 +74,8 @@ impl Shot {
             "power" => Some(Shot::Power),
             "playing" => Some(Shot::Playing),
             "settings" => Some(Shot::Settings),
+            "settings-choice" => Some(Shot::SettingsChoice),
+            "settings-system" => Some(Shot::SettingsSystem),
             _ => None,
         }
     }
@@ -90,11 +97,12 @@ fn entries(skip: usize) -> Vec<Entry> {
         .collect()
 }
 
-/// Home as `shot` says, its glass `frost` percent frosted (the default when `None`), drawn
-/// at 1920x1080: a PNG file's bytes (the example writes them; the library writes no file).
-pub fn png(shot: Shot, frost: Option<u8>) -> Result<Vec<u8>, String> {
+/// Home as `shot` says, with the core's `settings`, its glass `frost` percent frosted (the
+/// default when `None`), drawn at 1920x1080: a PNG file's bytes (the example writes them; the
+/// library writes no file).
+pub fn png(shot: Shot, frost: Option<u8>, settings: Snapshot) -> Result<Vec<u8>, String> {
     let fonts = Fonts::load()?;
-    let mut home = Home::new();
+    let mut home = Home::with_settings(settings);
     if let Some(p) = frost {
         home.take_frost(crate::frost::Frost {
             percent: p,
@@ -115,7 +123,45 @@ pub fn png(shot: Shot, frost: Option<u8>) -> Result<Vec<u8>, String> {
             Key::Select,
         ],
         Shot::Playing => &[Key::Select],
-        Shot::Settings => &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Select],
+        // Player's rows, the focus on the subtitles
+        Shot::Settings => &[
+            Key::Up,
+            Key::Right,
+            Key::Right,
+            Key::Right,
+            Key::Select,
+            Key::Right,
+            Key::Down,
+        ],
+        Shot::SettingsChoice => &[
+            Key::Up,
+            Key::Right,
+            Key::Right,
+            Key::Right,
+            Key::Select,
+            Key::Right,
+            Key::Down,
+            Key::Select,
+        ],
+        Shot::SettingsSystem => &[
+            Key::Up,
+            Key::Right,
+            Key::Right,
+            Key::Right,
+            Key::Select,
+            Key::Down,
+            Key::Down,
+            Key::Down,
+            Key::Down,
+            Key::Right,
+            Key::Down,
+            Key::Down,
+            Key::Down,
+            Key::Down,
+            Key::Down,
+            Key::Down,
+            Key::Down,
+        ],
     };
     for k in keys {
         home.key(*k, false, now);

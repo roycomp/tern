@@ -17,6 +17,8 @@ use tern_api::plane::gpu::BufferSet;
 use tern_api::playback::PlaybackRequest;
 use tern_api::settings::Lock;
 
+use crate::library::Shelf;
+
 use super::*;
 use crate::paint::Rendered;
 use crate::scene::Scene;
@@ -177,6 +179,19 @@ impl Rig {
         self.events(e);
     }
 }
+
+/// From Home: the gear, Settings, Interface, onto its first row (the glass frost).
+const TO_FROST: [Key; 9] = [
+    Key::Up,
+    Key::Right,
+    Key::Right,
+    Key::Right,
+    Key::Select,
+    Key::Down,
+    Key::Down,
+    Key::Down,
+    Key::Right,
+];
 
 #[test]
 fn it_lends_on_ready_draws_once_and_rests() {
@@ -362,8 +377,12 @@ fn a_folder_tile_plays_its_first_video() {
 }
 
 #[test]
-fn power_is_said_not_done_and_the_smoothness_line_comes_every_ten_seconds() {
+fn a_refused_power_request_is_said_and_the_smoothness_line_comes_every_ten_seconds() {
     let mut r = Rig::new();
+    r.core
+        .refuse_power(Some(tern_api::power::PowerRefusal::Unavailable {
+            errno: None,
+        }));
     r.frame();
     r.front.take_lines();
     r.key(Key::Up);
@@ -377,11 +396,21 @@ fn power_is_said_not_done_and_the_smoothness_line_comes_every_ten_seconds() {
     ] {
         r.key(k);
     }
+    r.turn();
     let lines = r.front.take_lines();
     assert!(
         lines
             .iter()
-            .any(|l| l.starts_with("home-ui: power: Reboot"))
+            .any(|l| l.starts_with("home-ui: power: Reboot asked")),
+        "{lines:?}"
+    );
+    assert!(lines.iter().any(|l| l.contains("Refused")), "{lines:?}");
+    assert!(
+        r.front
+            .home
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.text == "Tern can't reboot this box")
     );
     // frames for ten seconds, a line at the end
     let mut stats = Vec::new();
@@ -411,7 +440,7 @@ fn the_frost_starts_at_the_default_and_settings_changes_it_live() {
         r.frame();
     }
     assert_eq!(r.log.borrow().frosts.last(), Some(&0.5));
-    for k in [Key::Up, Key::Right, Key::Right, Key::Right, Key::Select] {
+    for k in TO_FROST {
         r.key(k);
         r.frame();
     }
@@ -492,14 +521,7 @@ fn a_frost_fixed_by_the_configuration_is_shown_and_never_asked() {
         (r.front.home.frost_percent, r.front.home.frost_fixed),
         (20, true)
     );
-    for k in [
-        Key::Up,
-        Key::Right,
-        Key::Right,
-        Key::Right,
-        Key::Select,
-        Key::Right,
-    ] {
+    for k in TO_FROST.into_iter().chain([Key::Right, Key::Left]) {
         r.key(k);
         r.frame();
     }
@@ -515,7 +537,7 @@ fn a_frost_fixed_by_the_configuration_is_shown_and_never_asked() {
 #[test]
 fn a_refused_frost_goes_back_and_says_why() {
     let mut r = Rig::new();
-    for k in [Key::Up, Key::Right, Key::Right, Key::Right, Key::Select] {
+    for k in TO_FROST {
         r.key(k);
         r.frame();
     }
@@ -554,6 +576,107 @@ fn a_refused_frost_goes_back_and_says_why() {
         refusal: Refusal::Backlog,
     })]);
     assert_eq!(r.front.home.frost_percent, 50);
+}
+
+#[test]
+fn a_power_request_taken_draws_its_state_once_and_takes_no_more_keys() {
+    use tern_api::power::PowerRequest;
+    let mut r = Rig::new();
+    r.frame();
+    for k in [
+        Key::Up,
+        Key::Right,
+        Key::Right,
+        Key::Right,
+        Key::Right,
+        Key::Select,
+        Key::Down,
+        Key::Select,
+    ] {
+        r.key(k);
+        r.frame();
+    }
+    assert_eq!(
+        r.core.requests().last(),
+        Some(&Request::Power(PowerRequest::ShutDown))
+    );
+    assert_eq!(
+        r.front.home.going_down,
+        Some(crate::home::PowerItem::ShutDown)
+    );
+    for _ in 0..60 {
+        r.frame();
+    }
+    let rested = r.frames();
+    let asked = r.core.requests().len();
+    for k in [Key::Left, Key::Select, Key::Back] {
+        r.key(k);
+        r.frame();
+    }
+    assert_eq!(r.frames(), rested, "nothing moves, nothing is drawn");
+    assert_eq!(r.core.requests().len(), asked, "nothing more asked");
+}
+
+#[test]
+fn a_share_not_mounted_at_boot_is_asked_again_and_its_tab_fills_in() {
+    use tern_api::browse::{ListError, ListErrorKind, Place};
+    let mut r = Rig::new();
+    r.turn();
+    for _ in 0..2 {
+        let e = r.core.answer::<&str>(&[]);
+        r.events(e);
+    }
+    let e = r
+        .core
+        .answer(&[("films", EntryKind::Folder), ("series", EntryKind::Folder)]);
+    r.events(e);
+    r.turn();
+    // both shares' mounts fail: the network isn't up yet
+    let fail = || ListError {
+        place: Place::Share,
+        kind: ListErrorKind::NotMounted,
+    };
+    for _ in 0..2 {
+        let e = r.core.fail(fail());
+        r.events(e);
+    }
+    r.frame();
+    assert_eq!(
+        r.front.home.content[0].shelf,
+        Shelf::Failed(ListErrorKind::NotMounted)
+    );
+    assert!(r.core.waiting().is_empty());
+    // the loop wakes for the retry
+    assert!(r.front.wait(r.now()) <= Duration::from_secs(2));
+    r.display.advance(Duration::from_secs(2));
+    r.turn();
+    assert_eq!(r.core.waiting().len(), 2, "both asked again");
+    let names: Vec<(String, EntryKind)> = (0..3)
+        .map(|i| (format!("Film {i}.mkv"), EntryKind::Video))
+        .collect();
+    // the TV share still fails; the Movies one answers: its tab fills in
+    let e = r.core.fail(fail());
+    r.events(e);
+    let e = r.core.answer(&names);
+    r.events(e);
+    r.frame();
+    assert!(!r.front.home.content[0].rows.is_empty());
+    // moving onto TV asks it at once, before its 4 s are up
+    for k in [Key::Up, Key::Right] {
+        r.key(k);
+    }
+    r.turn();
+    assert_eq!(r.core.waiting().len(), 1);
+    let e = r.core.answer(&[("Show", EntryKind::Folder)]);
+    r.events(e);
+    assert!(!r.front.home.content[1].rows.is_empty());
+    let lines = r.front.take_lines();
+    assert!(lines.iter().any(|l| l.contains("asked again")), "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .all(|l| !l.contains("films") && !l.contains("series"))
+    );
 }
 
 #[test]

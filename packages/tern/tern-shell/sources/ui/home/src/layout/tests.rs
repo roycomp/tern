@@ -19,7 +19,7 @@ fn fonts() -> Fonts {
 }
 
 fn home(n: usize) -> Home {
-    let mut h = Home::new();
+    let mut h = Home::with_settings(tern_api::fake::FakeCore::new().settings());
     let e = (0..n)
         .map(|i| {
             tern_api::browse::Entry::new(
@@ -212,7 +212,7 @@ fn the_power_menu_and_settings_are_layers_over_home() {
         .layers
         .len();
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
-    assert_eq!(s.layers.len(), base + 2, "a scrim and the pane");
+    assert_eq!(s.layers.len(), base + 3, "a scrim, the pane and its rows");
     h.key(Key::Back, false, NOW);
     h.key(Key::Right, false, NOW);
     h.key(Key::Select, false, NOW);
@@ -276,13 +276,34 @@ fn the_bar_draws_its_icons_regular_and_the_focused_one_filled() {
     assert_eq!(alphas.len(), 2, "{alphas:?}");
 }
 
+/// The layer of Settings' rows: the one with a slider.
+fn sliders(s: &Scene) -> Vec<Shape> {
+    s.layers
+        .iter()
+        .flat_map(|l| l.shapes.iter())
+        .filter(|s| s.kind == Kind::Progress)
+        .copied()
+        .collect()
+}
+
 #[test]
 fn the_scene_carries_the_frost_and_settings_shows_it() {
     let f = fonts();
     let mut h = home(10);
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
     assert_eq!(s.frost, 0.5);
-    for k in [Key::Up, Key::Right, Key::Right, Key::Right, Key::Select] {
+    // Settings, Interface, onto the glass frost
+    for k in [
+        Key::Up,
+        Key::Right,
+        Key::Right,
+        Key::Right,
+        Key::Select,
+        Key::Down,
+        Key::Down,
+        Key::Down,
+        Key::Right,
+    ] {
         h.key(k, false, NOW);
     }
     for (keys, want) in [(&[Key::Right][..], 0.6), (&[Key::Left; 7][..], 0.0)] {
@@ -291,44 +312,36 @@ fn the_scene_carries_the_frost_and_settings_shows_it() {
         }
         let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
         assert_eq!(s.frost, want);
-        let pane = s.layers.last().expect("the pane");
-        let track: Vec<&Shape> = pane
-            .shapes
-            .iter()
-            .filter(|s| s.kind == Kind::Progress)
-            .collect();
-        assert_eq!(track.len(), 1);
-        assert_eq!(track[0].a, want);
-        // its glass and the control's, focused
-        assert!(
-            pane.shapes
-                .iter()
-                .any(|s| s.kind == Kind::Glass && s.a == 1.0)
+        let track = sliders(&s);
+        assert_eq!(
+            track.len(),
+            1,
+            "the frost's slider, the one number in Interface"
         );
+        assert_eq!(track[0].a, want);
+        assert_eq!(track[0].color[3], 1.0, "changeable: full ink");
+        // the focus's lens over its row
         assert!(
-            pane.glyphs.len() > 40,
-            "the name, the value and the line under"
+            s.shapes()
+                .any(|s| s.kind == Kind::Glass && s.a == 1.0 && s.h == 58.0)
         );
     }
-    // fixed by the box's configuration: no focused glass, the line says why
+    // fixed by the box's configuration: the slider dimmed
     h.take_frost(crate::frost::Frost {
         percent: 70,
         fixed: true,
     });
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
-    let pane = s.layers.last().expect("the pane");
-    assert!(
-        !pane
-            .shapes
-            .iter()
-            .any(|s| s.kind == Kind::Glass && s.a == 1.0)
-    );
+    let track = sliders(&s);
+    assert_eq!(track[0].a, 0.7);
+    assert!(track[0].color[3] < 0.6);
     assert_eq!(s.frost, 0.7);
     h.take_frost(crate::frost::Frost {
         percent: 0,
         fixed: false,
     });
     // over a playing file the frost goes with the scene too
+    h.key(Key::Back, false, NOW);
     h.key(Key::Back, false, NOW);
     h.key(Key::Left, false, NOW);
     h.key(Key::Left, false, NOW);
@@ -337,6 +350,86 @@ fn the_scene_carries_the_frost_and_settings_shows_it() {
     assert!(h.playing.is_some());
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
     assert_eq!((s.backdrop, s.frost), (Backdrop::Clear, 0.0));
+}
+
+#[test]
+fn settings_rows_scroll_to_keep_the_focus_whole_in_the_pane_at_every_row() {
+    use crate::layout::settings_pane::{LIST_BOTTOM, LIST_TOP, ROW_H};
+    let f = fonts();
+    let mut h = home(10);
+    for k in [Key::Up, Key::Right, Key::Right, Key::Right, Key::Select] {
+        h.key(k, false, NOW);
+    }
+    // System: the longest, with both Auto groups and many old rows
+    while h.settings.sections()[h.settings.section].name != "System" {
+        h.key(Key::Down, false, NOW);
+    }
+    h.key(Key::Right, false, NOW);
+    let mut v = settled(&h);
+    let rows = h.settings.rows(h.frost_now());
+    let mut seen = 0;
+    let mut last = usize::MAX;
+    while h.settings.row != last {
+        last = h.settings.row;
+        v.sync(&h, NOW);
+        v.settle();
+        let s = scene(&h, &v, &f, NOW, Transfer::Sdr);
+        // the lens: the focused row's glass, whole between the band and the line
+        let lens = s
+            .shapes()
+            .find(|s| s.kind == Kind::Glass && s.h == ROW_H && s.a > 0.99)
+            .copied()
+            .expect("the lens");
+        assert!(lens.y >= LIST_TOP - 0.5, "row {last}: {}", lens.y);
+        assert!(
+            lens.y + lens.h <= LIST_BOTTOM + 0.5,
+            "row {last}: {}",
+            lens.y
+        );
+        seen += 1;
+        h.key(Key::Down, false, NOW);
+    }
+    assert_eq!(seen, rows.iter().filter(|r| r.focusable()).count());
+    // back at the top, the "Active" heading shows again
+    for _ in 0..seen {
+        h.key(Key::Up, false, NOW);
+    }
+    v.sync(&h, NOW);
+    v.settle();
+    assert_eq!(v.set.scroll.value, 0.0);
+}
+
+#[test]
+fn a_choice_opens_a_list_beside_its_row() {
+    let f = fonts();
+    let mut h = home(10);
+    for k in [
+        Key::Up,
+        Key::Right,
+        Key::Right,
+        Key::Right,
+        Key::Select,
+        Key::Right,
+    ] {
+        h.key(k, false, NOW);
+    }
+    // Player's rows: the audio language first, then the subtitles
+    h.key(Key::Down, false, NOW);
+    let before = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr).layers.len();
+    h.key(Key::Select, false, NOW);
+    assert!(h.settings.popup.is_some());
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert_eq!(s.layers.len(), before + 1, "the list over the rows");
+    let list = s.layers.last().expect("the list");
+    // its glass, its lens, the dot of the choice held
+    assert!(list.shapes.iter().filter(|s| s.kind == Kind::Glass).count() >= 2);
+    assert!(
+        list.shapes
+            .iter()
+            .any(|s| s.kind == Kind::Fill && s.w == 12.0)
+    );
+    h.key(Key::Back, false, NOW);
+    assert!(h.settings.popup.is_none());
 }
 
 #[test]

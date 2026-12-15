@@ -6,10 +6,12 @@
 //! (`tern_api::plane::gpu`), renders with GLES on the Pi 5's V3D into the buffers the core
 //! lends, and hands each frame back with its fence; it lists the places through the browse
 //! API and plays through the playback API. v1: the top bar, the Movies and TV tabs with a
-//! stand-in for the library (the places' folders), placeholders for Search, Explore and
-//! Settings, the Power menu, playback with a pill over the video.
+//! stand-in for the library (the places' folders), placeholders for Search and Explore,
+//! Settings (every setting the core has, through the settings API), the Power menu, playback
+//! with a pill over the video.
 //!
-//! The parts: `home` (the decisions: tabs, focus, keys, playback, messages), `frost` (the
+//! The parts: `home` (the decisions: tabs, focus, keys, playback, messages), `settings`
+//! (Settings' decisions, words and the old settings' catalogue), `frost` (the
 //! glass's one setting and how it is drawn), `library` (the
 //! stand-in's listings), `view` and `motion` (what glides, on springs), `layout` (where
 //! everything goes, as data: `scene`), `text` (the baked fonts and icons, the atlas), `front` (the
@@ -35,6 +37,7 @@ mod paint;
 mod png;
 mod render;
 mod scene;
+mod settings;
 mod shaders;
 #[doc(hidden)]
 pub mod shot;

@@ -23,7 +23,7 @@ fn videos(n: usize) -> Vec<Entry> {
 }
 
 fn home_with(movies: usize, tv: usize) -> Home {
-    let mut h = Home::new();
+    let mut h = Home::with_settings(tern_api::fake::FakeCore::new().settings());
     h.set_shelves(&[Shelf::Ready(videos(movies)), Shelf::Ready(videos(tv))]);
     h
 }
@@ -35,9 +35,12 @@ fn press(h: &mut Home, keys: &[Key]) -> Vec<Action> {
 fn opened(actions: &[Action]) -> Option<(SessionId, PathBuf)> {
     actions.iter().find_map(|a| match a {
         Action::Playback(PlaybackRequest::Open { session, path }) => Some((*session, path.clone())),
-        Action::Playback(_) | Action::PlayFolder { .. } | Action::Power(_) | Action::Frost(_) => {
-            None
-        }
+        Action::Playback(_)
+        | Action::PlayFolder { .. }
+        | Action::Power(_)
+        | Action::Frost(_)
+        | Action::Setting(_)
+        | Action::Retry(_) => None,
     })
 }
 
@@ -332,7 +335,7 @@ fn progress_is_asked_for_while_playing_and_the_position_moves() {
 }
 
 #[test]
-fn the_power_menu_skips_what_is_disabled_and_says_power_is_not_there_yet() {
+fn the_power_menu_skips_what_is_disabled_and_asks_the_core() {
     let mut h = home_with(4, 0);
     press(
         &mut h,
@@ -346,7 +349,10 @@ fn the_power_menu_skips_what_is_disabled_and_says_power_is_not_there_yet() {
     press(&mut h, &[Key::Down]);
     assert_eq!(h.overlay, Some(Overlay::Power(PowerItem::ShutDown)));
     let a = press(&mut h, &[Key::Select]);
-    assert!(matches!(a.as_slice(), [Action::Power(PowerItem::ShutDown)]));
+    assert_eq!(
+        a,
+        vec![Action::Power(tern_api::power::PowerRequest::ShutDown)]
+    );
     assert_eq!(h.overlay, None);
     assert_eq!(h.focus, Focus::Bar(Item::Power));
     // Back closes it; Up from its first closes it too
@@ -358,17 +364,83 @@ fn the_power_menu_skips_what_is_disabled_and_says_power_is_not_there_yet() {
 }
 
 #[test]
+fn a_power_request_taken_says_so_and_stops_the_keys_one_refused_says_why() {
+    use tern_api::power::{PowerEvent, PowerRefusal, PowerRequest};
+    let mut h = home_with(4, 0);
+    let to_power = [Key::Up, Key::Right, Key::Right, Key::Right, Key::Right];
+    press(&mut h, &to_power);
+    // two presses: the menu, OK on its first row
+    let a = press(&mut h, &[Key::Select, Key::Select]);
+    assert_eq!(a, vec![Action::Power(PowerRequest::Reboot)]);
+    let request = PowerRequest::Reboot;
+    for (refusal, words) in [
+        (PowerRefusal::Busy, "already on its way"),
+        (PowerRefusal::Backlog, "try again"),
+        (PowerRefusal::Unavailable { errno: None }, "can't reboot"),
+        (PowerRefusal::Failed { status: Some(1) }, "didn't reboot"),
+    ] {
+        h.on_power(PowerEvent::Refused { request, refusal }, NOW);
+        assert!(
+            h.toast.as_ref().is_some_and(|t| t.text.contains(words)),
+            "{refusal:?}"
+        );
+        assert_eq!(h.going_down, None);
+    }
+    // refused: Home goes on
+    press(&mut h, &[Key::Left]);
+    assert_eq!(h.focus, Focus::Bar(Item::Settings));
+    h.on_power(
+        PowerEvent::Accepted {
+            request: PowerRequest::ShutDown,
+        },
+        NOW,
+    );
+    assert_eq!(h.going_down, Some(PowerItem::ShutDown));
+    assert_eq!(PowerItem::ShutDown.going(), "Shutting down\u{2026}");
+    assert!(h.toast.is_none());
+    for k in [Key::Select, Key::Back, Key::Right, Key::Play, Key::Down] {
+        assert!(h.key(k, false, NOW).is_empty());
+    }
+    assert_eq!((h.focus, h.overlay), (Focus::Bar(Item::Settings), None));
+}
+
+#[test]
+fn a_tab_whose_share_was_not_reached_asks_again_on_ok_and_when_moved_onto() {
+    let mut h = home_with(0, 0);
+    let failed = Shelf::Failed(ListErrorKind::NotMounted);
+    h.set_shelves(&[failed.clone(), failed]);
+    assert_eq!(h.focus, Focus::Bar(Item::Movies));
+    assert_eq!(press(&mut h, &[Key::Select]), vec![Action::Retry(0)]);
+    assert_eq!(press(&mut h, &[Key::Right]), vec![Action::Retry(1)]);
+    assert_eq!(press(&mut h, &[Key::Select]), vec![Action::Retry(1)]);
+    // a failure that stays: the usual words, nothing asked
+    h.set_shelves(&[Shelf::Failed(ListErrorKind::NotADirectory), Shelf::Empty]);
+    assert!(press(&mut h, &[Key::Left]).is_empty());
+    assert!(press(&mut h, &[Key::Select]).is_empty());
+    assert!(h.toast.is_some());
+}
+
+#[test]
 fn settings_opens_a_pane_that_back_closes() {
     let mut h = home_with(4, 0);
     press(&mut h, &[Key::Up, Key::Right, Key::Right, Key::Right]);
     assert_eq!(h.focus, Focus::Bar(Item::Settings));
     press(&mut h, &[Key::Select]);
     assert_eq!(h.overlay, Some(Overlay::Settings));
-    press(&mut h, &[Key::Left, Key::Down]);
+    // into a section's rows and back: Back goes up a level, then out
+    press(&mut h, &[Key::Down, Key::Right, Key::Down]);
+    assert_eq!(h.overlay, Some(Overlay::Settings));
+    press(&mut h, &[Key::Back]);
     assert_eq!(h.overlay, Some(Overlay::Settings));
     press(&mut h, &[Key::Back]);
     assert_eq!((h.overlay, h.focus), (None, Focus::Bar(Item::Settings)));
+    // Left in the column leaves too
+    press(&mut h, &[Key::Select, Key::Left]);
+    assert_eq!(h.overlay, None);
 }
+
+/// From Settings' column: Interface, onto its first row, the glass frost.
+const TO_FROST: [Key; 4] = [Key::Down, Key::Down, Key::Down, Key::Right];
 
 #[test]
 fn in_settings_left_and_right_set_the_frost_in_tens() {
@@ -380,6 +452,7 @@ fn in_settings_left_and_right_set_the_frost_in_tens() {
     assert_eq!(h.frost_percent, 50);
     press(&mut h, &[Key::Select]);
     assert_eq!(h.overlay, Some(Overlay::Settings));
+    press(&mut h, &TO_FROST);
     assert_eq!(press(&mut h, &[Key::Right]), vec![Action::Frost(60)]);
     assert_eq!(h.frost(), 0.6);
     // a held key steps on
@@ -395,18 +468,19 @@ fn in_settings_left_and_right_set_the_frost_in_tens() {
     }
     assert_eq!((h.frost_percent, h.frost()), (0, 0.0));
     assert!(press(&mut h, &[Key::Left]).is_empty(), "nothing under 0");
-    // Up, Down and the play keys leave it; Back closes Settings and keeps it
-    press(&mut h, &[Key::Right, Key::Up, Key::Down, Key::PlayPause]);
+    // Up (the first row) and the play keys leave it; Back twice closes Settings and keeps it
+    press(&mut h, &[Key::Right, Key::Up, Key::PlayPause]);
     assert_eq!(h.frost_percent, 10);
     assert_eq!(h.overlay, Some(Overlay::Settings));
-    press(&mut h, &[Key::Back]);
+    press(&mut h, &[Key::Back, Key::Back]);
     assert_eq!((h.overlay, h.frost_percent), (None, 10));
     // the core's own value (read at the start, or changed elsewhere) is taken as it is
     let core = |percent, fixed| crate::frost::Frost { percent, fixed };
     assert!(h.take_frost(core(55, false)));
     assert_eq!(h.frost_percent, 55);
     assert!(!h.take_frost(core(55, false)));
-    press(&mut h, &[Key::Select]);
+    // opened again on the section and row it was left on
+    press(&mut h, &[Key::Select, Key::Right]);
     assert_eq!(press(&mut h, &[Key::Left]), vec![Action::Frost(50)]);
     // fixed by the box's configuration: shown, never changed
     assert!(h.take_frost(core(30, true)));

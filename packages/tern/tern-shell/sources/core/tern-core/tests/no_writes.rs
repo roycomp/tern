@@ -129,6 +129,14 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         2,
         "evdev and CEC device nodes (import and open_device)",
     ),
+    // a UI's reboot or shutdown, and nothing else: systemd's own tool by its absolute path,
+    // its verb fixed, no shell; it writes no file of Tern's
+    (
+        "core/tern-host/src/power.rs",
+        "process::Command",
+        1,
+        "systemctl --no-block reboot|poweroff, at a UI's power request only",
+    ),
     (
         "core/tern-text-ui/src/snapshot.rs",
         "create_dir_all",

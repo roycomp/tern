@@ -30,7 +30,9 @@
 //! player's events into the session's, and applies the core's policies (the TV's standby
 //! stops the file, and so does the TV staying on another source for [`SOURCE_SETTLE`]; a file
 //! whose mode the TV no longer takes stops; a thread the player left behind restarts the
-//! program: [`PLAYER_LEFT_BEHIND`]). The UI's plane is the display's, lent (`plane`):
+//! program: [`PLAYER_LEFT_BEHIND`]). A UI's power request (`tern_api::power`, and only that)
+//! stops the current file as a `Stop` does, then asks the system for the reboot or the
+//! power-off (`power`). The UI's plane is the display's, lent (`plane`):
 //! the loop says when it can be drawn on and when what it shows may be stale. The loop never
 //! waits on the display, a share, the SD card, the player or the UI, so the TV's CEC messages
 //! are answered at once whatever else happens.
@@ -49,6 +51,7 @@ use tern_api::playback::status::PlayState;
 use tern_api::playback::{
     ChapterStep as ApiChapterStep, End, PlaybackEvent, PlaybackRequest, Refusal,
 };
+use tern_api::power::{PowerEvent, PowerRefusal, PowerRequest};
 use tern_api::settings::{SettingsEvent, SettingsRequest};
 use tern_api::ui::{self, Start, Ui};
 use tern_api::{CoreEvent, Request};
@@ -71,6 +74,7 @@ use crate::front::{Ended, Front, FrontConfig, Health, Stopped, UI_ENDED, UI_HUNG
 use crate::lister::{ListFn, Lister, Notify};
 use crate::persist::{SaveFn, Saver};
 use crate::plane::{HostPlane, PlaneSlot};
+use crate::power::PowerFn;
 use crate::screen::{MakePlayer, OnDisplay, OpenDisplay, Screen, ScreenConfig};
 use crate::session::{OnTv, Sessions, TvPolicy};
 use crate::settings::{Keeper, Outcome};
@@ -186,6 +190,9 @@ pub(crate) struct ShellConfig {
     pub(crate) tv: TvPolicy,
     /// The bounds the UI is held to.
     pub(crate) front: FrontConfig,
+    /// How the box is rebooted or shut down at a UI's request (`power::systemctl` on the
+    /// box); none: such a request is refused `Unavailable`.
+    pub(crate) power: Option<PowerFn>,
 }
 
 /// How often the loop tries again what the core does on the user's or the TV's behalf and
@@ -223,6 +230,21 @@ pub(crate) const RESTART_AT_THE_LATEST: Duration = Duration::from_secs(10);
 /// gone: it ends at once then, unless a thread the player left behind still holds the
 /// events' channel, and that thread never ends on its own (it is why the program restarts).
 const FORWARDER_PATIENCE: Duration = Duration::from_secs(1);
+
+/// How long a power request waits for the current file's stop to be taken by the player
+/// (usually at once) before the system is asked all the same: the program's own end stops
+/// the file anyway, at the system's stop signal.
+pub(crate) const POWER_STOP_WAIT: Duration = Duration::from_secs(3);
+
+/// A UI's power request under way: waiting for the file's stop, then asked of the system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Powering {
+    pub(crate) request: PowerRequest,
+    /// When the UI asked.
+    since: Duration,
+    /// The system has taken it: the box is going down (every later request is `Busy`).
+    pub(crate) accepted: bool,
+}
 
 /// The program's restart after the player left a thread behind ([`PLAYER_LEFT_BEHIND`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -491,6 +513,9 @@ pub(crate) struct Shell<S: EventSource> {
     source_lost: Option<(u64, Duration)>,
     /// The player left a thread behind: the program restarts.
     restart: Option<Restart>,
+    /// How the box is rebooted or shut down, and the request under way, if any.
+    power: Option<PowerFn>,
+    pub(crate) powering: Option<Powering>,
     input: Option<S>,
     player: Option<PlayerSlot>,
     lister: Option<Lister>,
@@ -655,6 +680,9 @@ impl<S: EventSource> Shell<S> {
         let plane = HostPlane::new(slot.clone(), ui_size);
         #[cfg(test)]
         let plane_counts = plane.counts.clone();
+        if cfg.power.is_none() {
+            log!("no way to reboot or shut down: a UI's power request is refused");
+        }
         let front = Front::start(ui, start, link, Box::new(plane), waker, cfg.front)
             .map_err(failed("the ui thread"))?;
         log!("front end: {}", front.name());
@@ -667,6 +695,8 @@ impl<S: EventSource> Shell<S> {
             tv: cfg.tv,
             pending: None,
             restart: None,
+            power: cfg.power,
+            powering: None,
             source_lost: None,
             input: Some(input),
             player: Some(PlayerSlot::none(
@@ -822,6 +852,7 @@ impl<S: EventSource> Shell<S> {
             }
         }
         self.retry_pending();
+        self.power_due(now);
         self.restart(now);
         let status = self.player.as_ref().map(|p| p.status()).unwrap_or_default();
         if status.state != self.seen_state {
@@ -852,6 +883,9 @@ impl<S: EventSource> Shell<S> {
         }
         if self.pending.is_some() {
             consider(now + PENDING_RETRY);
+        }
+        if let Some(p) = self.powering.filter(|p| !p.accepted) {
+            consider(p.since + POWER_STOP_WAIT);
         }
         if let Some((_, at)) = self.source_lost {
             consider(at + SOURCE_SETTLE);
@@ -1426,6 +1460,19 @@ impl<S: EventSource> Shell<S> {
                 refusal,
             });
         }
+        // the box is going down (a UI's power request): no file begins
+        if self.powering.is_some() && matches!(r, PlaybackRequest::Open { .. }) {
+            let refusal = Refusal::NoPlayer;
+            log!(
+                "command: {} refused: {refusal:?} (a {} is under way)",
+                playback_text(&r),
+                crate::power::verb(self.powering.map_or(PowerRequest::Reboot, |p| p.request))
+            );
+            return self.tell(PlaybackEvent::Refused {
+                request: r,
+                refusal,
+            });
+        }
         // the program restarts (a thread left behind): no file begins
         if self.restart.is_some() && matches!(r, PlaybackRequest::Open { .. }) {
             let refusal = Refusal::NoPlayer;
@@ -1643,8 +1690,76 @@ impl<S: EventSource> Shell<S> {
         }
     }
 
+    /// A UI's power request: refused `Busy` while one is under way (or was accepted), and
+    /// `Unavailable` with no way to ask the system; else the current file stops as at a UI's
+    /// `Stop` (no file opens from now on), and the system is asked once the stop is taken
+    /// ([`Shell::power_due`]). The only way the core reboots or shuts the box down.
+    fn power_request(&mut self, request: PowerRequest, now: Duration) {
+        let verb = crate::power::verb(request);
+        let refuse = |shell: &mut Self, refusal: PowerRefusal| {
+            log!("command: {verb} refused: {refusal:?}");
+            shell.send(PowerEvent::Refused { request, refusal }.into());
+        };
+        if self.powering.is_some() {
+            return refuse(self, PowerRefusal::Busy);
+        }
+        if self.power.is_none() {
+            return refuse(self, PowerRefusal::Unavailable { errno: None });
+        }
+        log!("command: {verb} (asked by the UI): the file stops first");
+        self.powering = Some(Powering {
+            request,
+            since: now,
+            accepted: false,
+        });
+        self.stop_for(End::Stopped);
+        self.power_due(now);
+    }
+
+    /// The power request under way, on each pass: once no file is current (its stop taken),
+    /// or [`POWER_STOP_WAIT`] after the request whatever is, the system is asked, and the UI
+    /// told its answer. Accepted, the request stays (the box goes down; the program's end
+    /// comes as systemd's stop signal); refused, it goes, and files open again.
+    fn power_due(&mut self, now: Duration) {
+        let Some(p) = self.powering.filter(|p| !p.accepted) else {
+            return;
+        };
+        if self.sessions.current_open().is_some() {
+            if now < p.since + POWER_STOP_WAIT {
+                return;
+            }
+            log!(
+                "the file's stop wasn't taken in time: {} all the same",
+                crate::power::verb(p.request)
+            );
+        }
+        let request = p.request;
+        let verb = crate::power::verb(request);
+        let answer = match self.power.as_mut() {
+            Some(power) => power(request),
+            None => Err(PowerRefusal::Unavailable { errno: None }),
+        };
+        let event = match answer {
+            Ok(()) => {
+                log!("{verb}: the system has taken it");
+                self.powering = Some(Powering {
+                    accepted: true,
+                    ..p
+                });
+                PowerEvent::Accepted { request }
+            }
+            Err(refusal) => {
+                log!("{verb} refused by the system: {refusal:?}");
+                self.powering = None;
+                PowerEvent::Refused { request, refusal }
+            }
+        };
+        self.send(event.into());
+    }
+
     /// One request from the front end: a folder to the lister, the player's to the player
-    /// (by its session: [`Shell::playback`]), the settings' to the keeper.
+    /// (by its session: [`Shell::playback`]), the settings' to the keeper, a power request
+    /// to [`Shell::power_request`].
     fn request(&mut self, request: Request, now: Duration) {
         match request {
             Request::Browse(BrowseRequest::List { id, dir }) => {
@@ -1655,6 +1770,7 @@ impl<S: EventSource> Shell<S> {
             }
             Request::Settings(r) => self.settings_request(&r),
             Request::Playback(r) => self.playback(r, now),
+            Request::Power(r) => self.power_request(r, now),
         }
     }
 

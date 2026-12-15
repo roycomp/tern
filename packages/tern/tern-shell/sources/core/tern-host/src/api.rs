@@ -1513,7 +1513,8 @@ mod tests {
             CoreEvent::Input(_)
             | CoreEvent::Tv(_)
             | CoreEvent::Settings(_)
-            | CoreEvent::Playback(_) => None,
+            | CoreEvent::Playback(_)
+            | CoreEvent::Power(_) => None,
         };
         assert_eq!(strip(first), strip(second));
     }

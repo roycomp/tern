@@ -1973,3 +1973,23 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   baked as outlines.
 - 969 tests pass. Screenshots at 100, 50 and 0 % looked at in the main session.
 
+## 2026-12-15 — Home: Settings and Power for real, shares asked again, G2 capsules
+
+- **Why the shares were unavailable** (the Pi's journal, `2473624-home`): Home listed them
+  4 s after boot, before the network was up; the mount failed and Home never asked again.
+  Now a listing that fails as not mounted or unreachable is asked again after 2, 4, 8 s,
+  then every 10 s while its tab shows, and at once when the user moves onto the tab.
+- **Power** (`shell-dev`): `Request::Power(Reboot | ShutDown)`, answered `Accepted` or
+  `Refused`; the core stops the file as a Stop does, then runs `systemctl --no-block
+  reboot|poweroff` (it has no D-Bus code). The text UI has a Power screen; Home's dropdown
+  sends the request. No confirmation step and no CEC message at shutdown (Claude's
+  choices, told to the user).
+- **Settings in Home** (`ui-dev`): every setting the core offers, as the text UI shows
+  them: sections at the left, the section's rows at the right, active above inactive,
+  changeable with the same limits as the text UI. Home keeps its own copy of the catalogue
+  of inactive settings (two copies now, which can drift).
+- **Capsules:** the user wants ends round from top to bottom and no G1 join anywhere. An
+  end is now one curve, (u/a)^m + (v/r)^2 = 1 with m = 2.7 along the capsule and a = 1.18 r:
+  round at the tip, curvature zero where it meets the straight side.
+- 998 tests pass. Screenshots looked at in the main session.
+

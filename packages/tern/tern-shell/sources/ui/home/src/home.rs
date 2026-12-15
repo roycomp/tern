@@ -11,8 +11,9 @@
 //! (each row remembers which of its tiles shows first); Up from the hero reaches the bar, Down
 //! from the bar returns to where the focus was. Moving along the bar changes the tab. Back
 //! goes one step out everywhere (a menu, Settings, the tab's content, playback), and from the
-//! bar to the Movies tab. In Settings, Left and Right set the glass's frost in steps of 10 %.
-//! Every key a screen doesn't use does nothing.
+//! bar to the Movies tab. Settings has keys of its own (`crate::settings`). A tab whose share
+//! couldn't be reached is asked again when it is moved onto and at OK on its bar item. Every
+//! key a screen doesn't use does nothing.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -21,8 +22,11 @@ use tern_api::browse::{Entry, EntryKind, ListErrorKind};
 use tern_api::input::Key;
 use tern_api::playback::status::{PlayState, Progress};
 use tern_api::playback::{End, FailureKind, PlaybackEvent, PlaybackRequest, SessionId};
+use tern_api::power::{PowerEvent, PowerRefusal, PowerRequest};
+use tern_api::settings::{Detection, Refusal, Snapshot};
 
-use crate::library::Shelf;
+use crate::library::{Shelf, retries};
+use crate::settings::{Ask, Nav, SettingsView};
 
 /// The items of the top bar, left to right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -158,6 +162,24 @@ impl PowerItem {
         }
     }
 
+    /// What it asks of the core (Update library: nothing, it waits for the library).
+    pub fn request(self) -> Option<PowerRequest> {
+        match self {
+            PowerItem::UpdateLibrary => None,
+            PowerItem::Reboot => Some(PowerRequest::Reboot),
+            PowerItem::ShutDown => Some(PowerRequest::ShutDown),
+        }
+    }
+
+    /// The state shown once the core has taken it.
+    pub fn going(self) -> &'static str {
+        match self {
+            PowerItem::UpdateLibrary => "Updating the library\u{2026}",
+            PowerItem::Reboot => "Rebooting\u{2026}",
+            PowerItem::ShutDown => "Shutting down\u{2026}",
+        }
+    }
+
     /// Update library waits for the library.
     pub fn enabled(self) -> bool {
         match self {
@@ -172,8 +194,7 @@ impl PowerItem {
 pub enum Overlay {
     /// The Power menu, its focused item.
     Power(PowerItem),
-    /// Settings, a view of its own: one control for now, the glass's frost (Left and Right
-    /// change it).
+    /// Settings, a view of its own: every setting the core has (`crate::settings`).
     Settings,
 }
 
@@ -231,10 +252,15 @@ pub enum Action {
     Playback(PlaybackRequest),
     /// List this folder and play its first video.
     PlayFolder { dir: PathBuf, title: String },
-    /// A power item chosen (the API has no power request yet).
-    Power(PowerItem),
+    /// A power request asked of the core (the Power menu's Reboot or Shut down).
+    Power(PowerRequest),
     /// The glass's frost set in Settings, percent: asked of the core (`ui.glass_frost`).
     Frost(u8),
+    /// Another change in Settings, asked of the core.
+    Setting(Ask),
+    /// A shelf's folder asked again now, if its listing failed in a way that may pass (the
+    /// share not mounted yet, the server not reachable yet).
+    Retry(usize),
 }
 
 /// How long the pill shows after a key or the start.
@@ -257,6 +283,10 @@ pub struct Home {
     pub frost_percent: u8,
     /// The frost is fixed by the box's configuration: the control shows it, unchangeable.
     pub frost_fixed: bool,
+    /// Settings' view: the core's settings, its focus, the changes on their way.
+    pub settings: SettingsView,
+    /// The core took a reboot or a shutdown: Home says so and takes no more keys.
+    pub going_down: Option<PowerItem>,
     /// Where the focus was in each shelf's content, for Down from the bar.
     last_content: [Option<Focus>; 2],
     next_session: u64,
@@ -424,6 +454,17 @@ impl Cmd {
 impl Home {
     /// Tern boots into Home with the Movies tab open, the focus on its hero.
     pub fn new() -> Home {
+        Home::with_settings(Snapshot {
+            settings: Vec::new(),
+            groups: Vec::new(),
+            detection: Detection::Nothing,
+            ui_mode: None,
+            ui_mode_outcome: None,
+        })
+    }
+
+    /// Home with the core's settings as they are at the start.
+    pub fn with_settings(settings: Snapshot) -> Home {
         let empty = || Content {
             shelf: Shelf::Looking,
             rows: Vec::new(),
@@ -437,6 +478,8 @@ impl Home {
             toast: None,
             frost_percent: crate::frost::DEFAULT_PERCENT,
             frost_fixed: false,
+            settings: SettingsView::new(settings),
+            going_down: None,
             last_content: [None; 2],
             next_session: 1,
         }
@@ -491,6 +534,29 @@ impl Home {
             "The glass frost couldn't be changed"
         };
         self.toast(text, now);
+    }
+
+    /// The frost as Home draws it, for Settings' control.
+    pub fn frost_now(&self) -> crate::frost::Frost {
+        crate::frost::Frost {
+            percent: self.frost_percent,
+            fixed: self.frost_fixed,
+        }
+    }
+
+    /// The core's settings now, and whether they answer one of Settings' changes.
+    pub fn follow_settings(
+        &mut self,
+        settings: Snapshot,
+        by: Option<tern_api::settings::SettingsId>,
+    ) {
+        let live = self.frost_now();
+        self.settings.follow(settings, by, live);
+    }
+
+    /// A change of Settings' the core refused: why, in words, for a moment.
+    pub fn setting_refused(&mut self, refusal: &Refusal, now: Duration) {
+        self.toast(&crate::settings::refused(refusal), now);
     }
 
     /// The content of the tab shown, for a tab with rows.
@@ -610,8 +676,42 @@ impl Home {
         self.toast(&format!("No video directly in {title}"), now);
     }
 
+    /// The core's answer to a power request: taken (the box goes down: said, and no key
+    /// acts any more), or refused (why, for a moment).
+    pub fn on_power(&mut self, e: PowerEvent, now: Duration) {
+        let item = match e.request() {
+            PowerRequest::Reboot => PowerItem::Reboot,
+            PowerRequest::ShutDown => PowerItem::ShutDown,
+        };
+        match e {
+            PowerEvent::Accepted { .. } => {
+                self.going_down = Some(item);
+                self.overlay = None;
+                self.toast = None;
+            }
+            PowerEvent::Refused { refusal, .. } => {
+                let what = match item {
+                    PowerItem::ShutDown => "shut down",
+                    PowerItem::Reboot | PowerItem::UpdateLibrary => "reboot",
+                };
+                let text = match refusal {
+                    PowerRefusal::Backlog => "Tern is busy: try again in a moment".to_string(),
+                    PowerRefusal::Busy => "A reboot or shutdown is already on its way".to_string(),
+                    PowerRefusal::Unavailable { .. } => format!("Tern can't {what} this box"),
+                    PowerRefusal::Failed { .. } => {
+                        format!("The box didn't {what}: try again")
+                    }
+                };
+                self.toast(&text, now);
+            }
+        }
+    }
+
     /// A key pressed (or repeated: `repeat`); what to ask of the front.
     pub fn key(&mut self, key: Key, repeat: bool, now: Duration) -> Vec<Action> {
+        if self.going_down.is_some() {
+            return Vec::new();
+        }
         let cmd = Cmd::of(key);
         if self.playing.is_some() {
             return self.key_playing(cmd, repeat, now);
@@ -622,42 +722,49 @@ impl Home {
         }
         match self.overlay {
             Some(Overlay::Power(item)) => return self.key_power(cmd, item, now),
-            Some(Overlay::Settings) => {
-                match cmd {
-                    Cmd::Back | Cmd::Ok => {
-                        self.overlay = None;
-                        self.focus = Focus::Bar(Item::Settings);
-                    }
-                    Cmd::Left | Cmd::Right if self.frost_fixed => {}
-                    Cmd::Left | Cmd::Right => {
-                        let p = if cmd == Cmd::Left {
-                            crate::frost::less(self.frost_percent)
-                        } else {
-                            crate::frost::more(self.frost_percent)
-                        };
-                        if p != self.frost_percent {
-                            self.frost_percent = p;
-                            return vec![Action::Frost(p)];
-                        }
-                    }
-                    Cmd::Up
-                    | Cmd::Down
-                    | Cmd::PlayPause
-                    | Cmd::Play
-                    | Cmd::Pause
-                    | Cmd::Stop
-                    | Cmd::Forward
-                    | Cmd::Rewind
-                    | Cmd::Other => {}
-                }
-                return Vec::new();
-            }
+            Some(Overlay::Settings) => return self.key_settings(cmd, now),
             None => {}
         }
         match self.focus {
             Focus::Bar(item) => self.key_bar(cmd, item, now),
             Focus::Hero(b) => self.key_hero(cmd, b, now),
             Focus::Row { row, col } => self.key_row(cmd, row, col, now),
+        }
+    }
+
+    fn key_settings(&mut self, cmd: Cmd, now: Duration) -> Vec<Action> {
+        let nav = match cmd {
+            Cmd::Up => Nav::Up,
+            Cmd::Down => Nav::Down,
+            Cmd::Left => Nav::Left,
+            Cmd::Right => Nav::Right,
+            Cmd::Ok => Nav::Ok,
+            Cmd::Back => Nav::Back,
+            Cmd::PlayPause
+            | Cmd::Play
+            | Cmd::Pause
+            | Cmd::Stop
+            | Cmd::Forward
+            | Cmd::Rewind
+            | Cmd::Other => return Vec::new(),
+        };
+        let live = self.frost_now();
+        let out = self.settings.key(nav, live);
+        if out.leave {
+            self.overlay = None;
+            self.focus = Focus::Bar(Item::Settings);
+        }
+        if let Some(t) = &out.toast {
+            self.toast(t, now);
+        }
+        match out.ask {
+            Some(Ask::Frost(p)) => {
+                // drawn at once; the core keeps it (`crate::front`)
+                self.frost_percent = p;
+                vec![Action::Frost(p)]
+            }
+            Some(ask) => vec![Action::Setting(ask)],
+            None => Vec::new(),
         }
     }
 
@@ -677,8 +784,13 @@ impl Home {
             Cmd::Back | Cmd::Left | Cmd::Right => self.close_power(),
             Cmd::Ok => {
                 self.close_power();
-                self.toast(&format!("{} isn't available yet", item.word()), now);
-                return vec![Action::Power(item)];
+                return match item.request() {
+                    Some(r) => vec![Action::Power(r)],
+                    None => {
+                        self.toast(&format!("{} isn't available yet", item.word()), now);
+                        Vec::new()
+                    }
+                };
             }
             Cmd::PlayPause
             | Cmd::Play
@@ -709,6 +821,10 @@ impl Home {
                     self.focus = Focus::Bar(next);
                     if let Some(tab) = next.tab() {
                         self.tab = tab;
+                        // moved onto a tab whose share wasn't reached: asked again now
+                        if let Some(k) = self.failed_shelf() {
+                            return vec![Action::Retry(k)];
+                        }
                     }
                 }
             }
@@ -720,9 +836,16 @@ impl Home {
                         .find(|i| i.enabled())
                         .map(Overlay::Power);
                 }
-                Item::Settings => self.overlay = Some(Overlay::Settings),
+                Item::Settings => {
+                    self.settings.open();
+                    self.overlay = Some(Overlay::Settings);
+                }
                 Item::Search => self.toast("Search comes in a later version", now),
                 Item::Movies | Item::Tv => {
+                    // a share not reached yet: OK asks again now
+                    if let Some(k) = self.failed_shelf() {
+                        return vec![Action::Retry(k)];
+                    }
                     self.toast("The full library comes in a later version", now)
                 }
                 Item::Explore => self.enter_content(),
@@ -741,6 +864,15 @@ impl Home {
             | Cmd::Other => {}
         }
         Vec::new()
+    }
+
+    /// The shelf of the tab shown, when its listing failed in a way that may pass.
+    fn failed_shelf(&self) -> Option<usize> {
+        let k = self.tab.shelf()?;
+        match self.content.get(k)?.shelf {
+            Shelf::Failed(kind) if retries(kind) => Some(k),
+            Shelf::Failed(_) | Shelf::Looking | Shelf::Empty | Shelf::Ready(_) => None,
+        }
     }
 
     /// Down from the bar: where the focus was in the tab's content, else its hero, else its

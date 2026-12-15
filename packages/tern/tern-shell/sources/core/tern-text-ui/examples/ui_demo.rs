@@ -320,7 +320,7 @@ impl Demo {
             eprintln!("ui_demo: request: {r:?}");
             let listing = match &r {
                 Request::Browse(BrowseRequest::List { dir, .. }) => Some(dir.clone()),
-                Request::Playback(_) | Request::Settings(_) => None,
+                Request::Playback(_) | Request::Settings(_) | Request::Power(_) => None,
             };
             self.fake.send(r);
             let mut answers = self.fake.take_ready();

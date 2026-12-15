@@ -23,6 +23,11 @@
 //! ([`FakeSettings`]): the box's settings, nothing detected until a test connects a TV
 //! ([`FakeCore::connect`]).
 //!
+//! A power request is answered at once too ([`FakeCore::take_ready`]), as the core answers
+//! it: the current file stopped first, then `Accepted`, or the refusal a test chose
+//! ([`FakeCore::refuse_power`]); once one is accepted, every later one is refused `Busy`. The
+//! fake never asks the system for anything.
+//!
 //! The UI's plane on the GPU path has a fake display of its own ([`FakeDisplay`], whose
 //! [`FakePlane`] a GPU front end is given): the plane's buffers lent with real descriptors,
 //! flips on a clock the test moves, fences the test signals, a mode change that revokes the
@@ -45,6 +50,7 @@ pub use crate::playback::fake::FakeSessions;
 pub use crate::playback::fake::{DEFAULT_DURATION, OPEN_TIME};
 use crate::playback::status::{Counters, Monotonic, Progress};
 use crate::playback::{Failure, Fallback, PlaybackEvent, SessionId};
+use crate::power::{PowerEvent, PowerRefusal, PowerRequest};
 use crate::settings::Snapshot;
 pub use crate::settings::fake::{FakeSettings, FakeTv};
 use crate::tv::TvEvent;
@@ -71,6 +77,10 @@ pub struct FakeCore {
     ready: Vec<CoreEvent>,
     settings: FakeSettings,
     sessions: FakeSessions,
+    /// The power request accepted, if one was.
+    power: Option<PowerRequest>,
+    /// What the next power requests get instead of `Accepted`.
+    power_refusal: Option<PowerRefusal>,
 }
 
 impl FakeCore {
@@ -126,8 +136,44 @@ impl FakeCore {
                 let answer = self.settings.request(r);
                 self.ready.push(answer.into());
             }
+            Request::Power(r) => self.power_request(*r),
         }
         self.requests.push(request);
+    }
+
+    /// A power request, as the core answers it: refused `Busy` once one was accepted; else the
+    /// current file stopped (its session ends `Stopped`), then `Accepted`, or the refusal set
+    /// by [`FakeCore::refuse_power`] (files open again then).
+    fn power_request(&mut self, request: PowerRequest) {
+        if self.power.is_some() {
+            let refusal = PowerRefusal::Busy;
+            self.ready
+                .push(PowerEvent::Refused { request, refusal }.into());
+            return;
+        }
+        let stopped = self.sessions.going_down();
+        self.ready.extend(playback(stopped));
+        let answer = match self.power_refusal {
+            Some(refusal) => {
+                self.sessions.staying_up();
+                PowerEvent::Refused { request, refusal }
+            }
+            None => {
+                self.power = Some(request);
+                PowerEvent::Accepted { request }
+            }
+        };
+        self.ready.push(answer.into());
+    }
+
+    /// What the next power requests are refused with (none: they are accepted, the default).
+    pub fn refuse_power(&mut self, refusal: Option<PowerRefusal>) {
+        self.power_refusal = refusal;
+    }
+
+    /// The power request accepted, if one was: the box would be going down.
+    pub fn power(&self) -> Option<PowerRequest> {
+        self.power
     }
 
     /// The settings as the core would send them now.
@@ -321,7 +367,8 @@ pub fn listed_dir(event: &CoreEvent) -> Option<&Path> {
         CoreEvent::Input(_)
         | CoreEvent::Tv(_)
         | CoreEvent::Settings(_)
-        | CoreEvent::Playback(_) => None,
+        | CoreEvent::Playback(_)
+        | CoreEvent::Power(_) => None,
     }
 }
 
@@ -332,7 +379,8 @@ pub fn listed_id(event: &CoreEvent) -> Option<ListId> {
         CoreEvent::Input(_)
         | CoreEvent::Tv(_)
         | CoreEvent::Settings(_)
-        | CoreEvent::Playback(_) => None,
+        | CoreEvent::Playback(_)
+        | CoreEvent::Power(_) => None,
     }
 }
 
@@ -365,7 +413,8 @@ mod tests {
                 CoreEvent::Input(_)
                 | CoreEvent::Tv(_)
                 | CoreEvent::Settings(_)
-                | CoreEvent::Playback(_) => panic!("not a listing: {e:?}"),
+                | CoreEvent::Playback(_)
+                | CoreEvent::Power(_) => panic!("not a listing: {e:?}"),
             })
             .collect()
     }
@@ -668,5 +717,87 @@ mod tests {
             })]
         );
         assert_eq!(core.session(), None);
+    }
+
+    /// A power request: the file stopped first, then the answer; one accepted, the rest
+    /// `Busy`; a refusal lets files open again.
+    #[test]
+    fn a_power_request_stops_the_file_then_is_answered() {
+        let mut core = FakeCore::new();
+        let open = |core: &mut FakeCore, session| {
+            core.send(
+                PlaybackRequest::Open {
+                    session,
+                    path: PathBuf::from("/storage/videos/a.mkv"),
+                }
+                .into(),
+            );
+            core.take_ready()
+        };
+        let s = SessionId(1);
+        open(&mut core, s);
+        let refusal = PowerRefusal::Failed { status: Some(1) };
+        core.refuse_power(Some(refusal));
+        let request = PowerRequest::ShutDown;
+        core.send(request.into());
+        assert_eq!(
+            core.take_ready(),
+            [
+                CoreEvent::Playback(PlaybackEvent::Ended {
+                    session: s,
+                    end: End::Stopped
+                }),
+                CoreEvent::Power(PowerEvent::Refused { request, refusal })
+            ]
+        );
+        assert_eq!(core.power(), None);
+        // refused: files open again
+        let t = SessionId(2);
+        assert_eq!(
+            open(&mut core, t),
+            [CoreEvent::Playback(PlaybackEvent::Opening { session: t })]
+        );
+        core.refuse_power(None);
+        let request = PowerRequest::Reboot;
+        core.send(request.into());
+        assert_eq!(
+            core.take_ready(),
+            [
+                CoreEvent::Playback(PlaybackEvent::Ended {
+                    session: t,
+                    end: End::Stopped
+                }),
+                CoreEvent::Power(PowerEvent::Accepted { request })
+            ]
+        );
+        assert_eq!(core.power(), Some(request));
+        // accepted: no file opens, and another request is Busy
+        let u = SessionId(3);
+        let refused = open(&mut core, u);
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [CoreEvent::Playback(PlaybackEvent::Refused {
+                    refusal: Refusal::NoPlayer,
+                    ..
+                })]
+            ),
+            "{refused:?}"
+        );
+        core.send(PowerRequest::ShutDown.into());
+        assert_eq!(
+            core.take_ready(),
+            [CoreEvent::Power(PowerEvent::Refused {
+                request: PowerRequest::ShutDown,
+                refusal: PowerRefusal::Busy
+            })]
+        );
+        assert_eq!(
+            core.requests()
+                .iter()
+                .filter(|r| matches!(r, Request::Power(_)))
+                .count(),
+            3
+        );
     }
 }
