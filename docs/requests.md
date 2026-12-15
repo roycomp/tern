@@ -292,3 +292,13 @@ only) and reported:
   first screenshots is the maximum; the minimum is almost transparent with barely any frost.
 - The font: Segoe UI Light or Semilight. The icons: Phosphor.
 - The HDMI is plugged back in and the TV is on: build and install Home.
+
+## 2026-12-15 — Home: truly round capsules, Settings and Power for real, shares unavailable
+
+- The capsules still have a side edge: their ends are to be fully rounded from top to
+  bottom.
+- Populate Settings and the Power menu and connect them to the core, with the active and
+  inactive settings shown; first of all, so the user can reboot at will and look at the
+  settings. "the ui should show everything that the core ui did btw, just in a nicer way.
+  this should have been a given."
+- The shares can't be opened from Home: it says unavailable.

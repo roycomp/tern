@@ -13,8 +13,8 @@ smoothness and responsiveness come before effects.
   that can't be kept smooth, the fallback is a still transparent layer with a painted
   highlight that doesn't react to what is beneath.
 - **Corners:** G2 (curvature-continuous) curves on every rounded shape, never a plain arc.
-- **Capsules:** a bar, pill, button or row that is long and low has fully round ends, not
-  a rounded rectangle's.
+- **Capsules:** a bar, pill, button or row that is long and low has ends that are true
+  half circles, round from top to bottom with no flat side.
 - **Type and icons:** clean and minimal, in the manner of iOS (the user, 2026-12-15).
   - **Type:** the user asked for Segoe UI Light or Semilight; Segoe UI can't be shipped,
     so Home uses Selawik, Microsoft's open family metric-compatible with it (SIL OFL 1.1,
