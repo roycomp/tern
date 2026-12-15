@@ -987,6 +987,7 @@ pub fn glass_reference(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene {
         layers: vec![ground, top],
         transfer,
         frost,
+        blur: true,
     }
 }
 
@@ -1029,6 +1030,7 @@ pub fn glass_reference_2(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene
         layers: vec![ground, top],
         transfer,
         frost,
+        blur: true,
     }
 }
 

@@ -19,8 +19,8 @@ use crate::view::{EPISODES, View};
 
 use super::full::{capsule_layer, choices};
 use super::{
-    Art, HERO_TOP, LENS, MARGIN, R_TILE, TILE_GROW, WHITE, glass, grey, picture, shadow, text,
-    tile_ground, tile_state,
+    Art, HERO_TOP, LENS, MARGIN, TILE_GROW, WHITE, glass, grey, picture, plain_ground,
+    plain_picture, shadow, text, tile_state,
 };
 
 /// The head: the logo's place (fitted inside, at its bottom left), the name's baseline
@@ -207,11 +207,12 @@ fn episode(
     }
     let grow = 1.0 + TILE_GROW * f;
     let sy = y + (ROW_H - 24.0 - STILL_H) * 0.5;
-    let (inner, r) = tile_ground(layer, item, [MARGIN, sy, STILL_W, STILL_H], R_TILE * 0.8, f);
+    let place = plain_ground(layer, item, [MARGIN, sy, STILL_W, STILL_H], f);
+    let inner = place.0;
     let still = item.artwork.as_deref().and_then(|w| w.still.or(w.backdrop));
     if let Some(id) = still {
         let ask = (STILL_W * (1.0 + TILE_GROW), STILL_H * (1.0 + TILE_GROW));
-        picture(layer, art, id, ask, Fit::Cover, inner, r, 1.0);
+        plain_picture(layer, art, id, ask, place, 0.0);
     }
     tile_state(layer, fonts, item, inner, grow);
     let heading = fonts.fit(Face::Heading, &words::episode_heading(item), WORDS_W);

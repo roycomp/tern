@@ -697,6 +697,8 @@ fn the_schema_names_every_setting_with_its_kind_and_group() {
             PLAYER_SUBTITLES,
             PLAYER_SUBTITLE_LANGUAGE,
             UI_GLASS_FROST,
+            UI_GLASS_BLUR,
+            UI_DEBUG_OVERLAY,
             LIBRARY_TMDB_KEY,
             LIBRARY_MDBLIST_KEY,
             LIBRARY_LANGUAGE,
@@ -1236,13 +1238,13 @@ fn a_store_written_by_today_s_code_keeps_every_value() {
 
 // --- what today's code (before ADR-0011's step 6) wrote and logged ---
 
-const DEFAULTS_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
-const TV_LINE: &str = r#"detected from Test TV; video.auto=On (default), video.resolution=1920×1080 (auto), video.refresh_rate=60 Hz (auto), video.modes=All 5 (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
-const ENV_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (default), video.refresh_rate=60 Hz (default), video.modes=All 5 (default), video.hdr10=Off (TERN_HDR), video.hlg=Off (TERN_HDR), video.adjust_refresh_rate=Off (store), video.match_resolution=On (default), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (TERN_PASSTHROUGH), audio.ac3=On (TERN_PASSTHROUGH), audio.eac3=Off (TERN_PASSTHROUGH), audio.truehd=Off (TERN_PASSTHROUGH), audio.dts=On (TERN_PASSTHROUGH), audio.dtshd=Off (TERN_PASSTHROUGH), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (TERN_CEC_DEVICE_TYPE), player.audio_language=Spanish, English (TERN_AUDIO_LANG), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
-const FORCE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (forced) (TERN_HDR), video.hlg=On (forced) (TERN_HDR), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
-const IMAGE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=French, German (image), player.subtitles=Forced only (default), player.subtitle_language=French, German (image), ui.glass_frost=30 % (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
-const EDITED_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=30 % (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
-const RELOADED_LINE: &str = r#"last detected from Test TV (cached); video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=30 % (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
+const DEFAULTS_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
+const TV_LINE: &str = r#"detected from Test TV; video.auto=On (default), video.resolution=1920×1080 (auto), video.refresh_rate=60 Hz (auto), video.modes=All 5 (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
+const ENV_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (default), video.refresh_rate=60 Hz (default), video.modes=All 5 (default), video.hdr10=Off (TERN_HDR), video.hlg=Off (TERN_HDR), video.adjust_refresh_rate=Off (store), video.match_resolution=On (default), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (TERN_PASSTHROUGH), audio.ac3=On (TERN_PASSTHROUGH), audio.eac3=Off (TERN_PASSTHROUGH), audio.truehd=Off (TERN_PASSTHROUGH), audio.dts=On (TERN_PASSTHROUGH), audio.dtshd=Off (TERN_PASSTHROUGH), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (TERN_CEC_DEVICE_TYPE), player.audio_language=Spanish, English (TERN_AUDIO_LANG), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
+const FORCE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (forced) (TERN_HDR), video.hlg=On (forced) (TERN_HDR), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
+const IMAGE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=French, German (image), player.subtitles=Forced only (default), player.subtitle_language=French, German (image), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
+const EDITED_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
+const RELOADED_LINE: &str = r#"last detected from Test TV (cached); video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
 /// The store as today's code (before ADR-0011's step 6) wrote it after the edits in
 /// `a_store_written_by_today_s_code_keeps_every_value`.
 const STORE_OF_TODAY: &str = r#"# Tern's settings, written by tern-shell's settings screen: key=value, one a line.
@@ -1597,4 +1599,76 @@ fn library_language_adult_and_cache() {
     assert_eq!(w.len(), 1);
     assert_eq!(parse_locale(" pt-br "), Some("pt-BR".into()));
     assert_eq!(secret_shown(Some("")), (false, String::new()));
+}
+
+/// Background blur (on) and the debug overlay (off): switches of their own, open under either
+/// group's Auto, applying at once, kept in the store, in the settings as `ui_glass_blur` and
+/// `ui_debug_overlay`, each fixed by its variable.
+#[test]
+fn glass_blur_and_debug_overlay_are_switches_kept_in_the_store() {
+    let mut p = prefs();
+    p.sink_detected(hdr_dolby());
+    for (key, default) in [(UI_GLASS_BLUR, true), (UI_DEBUG_OVERLAY, false)] {
+        let s = setting(&p, key);
+        assert_eq!(
+            (s.kind, s.value, s.group, s.auto, s.lock, s.applies),
+            (
+                Kind::Switch,
+                on(default),
+                None,
+                None,
+                Lock::Open,
+                Some(Applies::Now)
+            ),
+            "{key}"
+        );
+    }
+    assert!(p.settings().ui_glass_blur && !p.settings().ui_debug_overlay);
+    assert_eq!(p.set(UI_GLASS_BLUR, &on(false)), Ok(true));
+    assert_eq!(p.set(UI_GLASS_BLUR, &on(false)), Ok(false));
+    assert_eq!(p.set(UI_DEBUG_OVERLAY, &on(true)), Ok(true));
+    assert!(p.set_auto(Group::Video, false));
+    assert_eq!(lock(&p, UI_GLASS_BLUR), Lock::Open);
+    assert!(!p.settings().ui_glass_blur && p.settings().ui_debug_overlay);
+    assert_eq!(
+        p.set(UI_DEBUG_OVERLAY, &Value::Number(1)),
+        Err(Refusal::WrongKind)
+    );
+    // saved and loaded again
+    let text = p.store_text();
+    assert!(text.lines().any(|l| l == "ui.glass_blur=off"), "{text}");
+    assert!(text.lines().any(|l| l == "ui.debug_overlay=on"), "{text}");
+    let (q, w) = prefs_with(&[], "", &text);
+    assert!(w.is_empty(), "{w:?}");
+    assert!(!q.settings().ui_glass_blur && q.settings().ui_debug_overlay);
+    assert!(q.describe().contains("ui.glass_blur=Off (store)"));
+    assert!(q.describe().contains("ui.debug_overlay=On (store)"));
+    // reset: the defaults
+    assert_eq!(p.reset(UI_GLASS_BLUR), Ok(true));
+    assert_eq!(p.reset(UI_DEBUG_OVERLAY), Ok(true));
+    assert!(p.settings().ui_glass_blur && !p.settings().ui_debug_overlay);
+    // the variables win over the store, and fix the settings
+    let (mut p, _) = prefs_with(
+        &[("TERN_UI_GLASS_BLUR", "0"), ("TERN_UI_DEBUG_OVERLAY", "1")],
+        "",
+        "ui.glass_blur=on\nui.debug_overlay=off\n",
+    );
+    assert_eq!(
+        lock(&p, UI_GLASS_BLUR),
+        Lock::Fixed {
+            variable: "TERN_UI_GLASS_BLUR",
+            value: "0".into()
+        }
+    );
+    assert_eq!(value(&p, UI_GLASS_BLUR), on(false));
+    assert_eq!(value(&p, UI_DEBUG_OVERLAY), on(true));
+    assert!(!p.settings().ui_glass_blur && p.settings().ui_debug_overlay);
+    assert_eq!(
+        p.set(UI_DEBUG_OVERLAY, &on(false)),
+        Err(Refusal::Fixed("TERN_UI_DEBUG_OVERLAY"))
+    );
+    // a value the variable can't take fixes nothing
+    let (p, _) = prefs_with(&[("TERN_UI_GLASS_BLUR", "maybe")], "", "");
+    assert_eq!(lock(&p, UI_GLASS_BLUR), Lock::Open);
+    assert!(p.settings().ui_glass_blur);
 }

@@ -345,6 +345,42 @@ void main() {
 }
 ";
 
+/// A plain picture (a poster, a still, a logo, a backdrop; a sheet of the ground or its
+/// blurred copy, `crate::ground`): square, no outline to clip by, so no distance field: its
+/// texture (premultiplied) times the colour, darkened toward its foot (`a`) and its left
+/// (`b`) for words over it, at the shape's and the layer's opacity. With the shapes' vertex
+/// layout ([`SHAPE_VS`]); a program of its own, small, so the GPU runs it with all its threads
+/// (the shapes' program, with the glass in it, holds more registers).
+pub const PLAIN_FS: &str = concat!(
+    "#version 300 es
+precision highp float;
+in vec2 v_local;
+in vec2 v_size;
+flat in vec4 v_params;
+in vec4 v_color;
+flat in float v_opacity;
+in float v_y;
+in vec2 v_uv;
+uniform sampler2D u_pic;
+uniform float u_alpha;
+uniform vec2 u_fade;
+out vec4 o_color;
+",
+    common!(),
+    "void main() {
+    vec4 t = texture(u_pic, v_uv);
+    float dark = v_params.z * smoothstep(0.30, 1.0, v_local.y)
+        + v_params.w * (1.0 - smoothstep(0.0, 0.6, v_local.x));
+    t.rgb *= 1.0 - clamp(dark, 0.0, 0.92);
+    float f = u_alpha * v_opacity;
+    if (u_fade.y > u_fade.x) {
+        f *= smoothstep(u_fade.x, u_fade.y, v_y);
+    }
+    o_color = out_color(t * v_color * f);
+}
+"
+);
+
 /// The blur's up pass (the dual filter's: eight taps half a source texel out, `u_step`), its
 /// result weighted by `u_weight` so that, blended over the target, it is mixed with what the
 /// target held: the frost's step between two blur levels (`crate::frost::BlurPlan`). At 1,
@@ -424,7 +460,8 @@ mod tests {
         let shape_fs = shape_fs();
         assert!(shape_fs.contains("uniform float u_frost;"));
         assert!(shape_fs.contains("uniform sampler2D u_pic;") && SHAPE_VS.contains("v_uv = a_uv;"));
-        for fs in [BACKGROUND_FS, shape_fs.as_str(), TEXT_FS] {
+        assert!(PLAIN_FS.contains("uniform sampler2D u_pic;") && !PLAIN_FS.contains("g2box"));
+        for fs in [BACKGROUND_FS, shape_fs.as_str(), TEXT_FS, PLAIN_FS] {
             assert!(fs.starts_with("#version 300 es\nprecision highp float;\n"));
             assert!(fs.contains("o_color ="));
             assert!(fs.contains("uniform int u_transfer;"));

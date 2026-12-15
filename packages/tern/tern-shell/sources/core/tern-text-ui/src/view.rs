@@ -236,7 +236,7 @@ fn power_view(app: &App) -> FilesView {
         .collect();
     rows.push(Row {
         label: UPDATE_LIBRARY_LABEL.to_string(),
-        detail: shelves::scan_detail(app.shelves.scan.as_ref()),
+        detail: shelves::scan_detail(app.shelves.scan.as_ref(), app.shelves.matching.as_ref()),
         focused: app.power_focus == POWER_ROWS.len(),
     });
     FilesView {

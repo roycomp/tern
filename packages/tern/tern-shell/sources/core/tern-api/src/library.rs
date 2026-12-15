@@ -52,7 +52,10 @@
 //! name. A match brings the item's [`Details`] (for an episode, the episode's own and its
 //! show's) and its [`Artwork`]: [`PictureId`]s, each fetched once into the box's picture
 //! cache. A match or a new detail is said by [`LibraryEvent::ItemChanged`] (and the rows and
-//! lists it is in, as changed). Matching and fetching step back while a file plays.
+//! lists it is in, as changed). Matching and fetching step back while a file plays. The whole
+//! library is matched without a UI asking, the posters as it goes and the other pictures
+//! after; where it stands comes as [`LibraryEvent::Matching`] (counts, and whether it runs,
+//! is done, has no key or waits for the network), for a UI's "Matching 120 of 140".
 //!
 //! - **Pictures:** [`LibraryRequest::Picture`] asks for one decoded, at most `max_width` by
 //!   `max_height` (its aspect kept, never enlarged), answered once by [`LibraryEvent::Picture`]:
@@ -416,6 +419,49 @@ pub struct ScanCounts {
     pub missing: u64,
 }
 
+/// One kind's titles as matching with TMDB has them (films, or shows: each show one).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct MatchCounts {
+    /// Titles with a file on the box that TMDB is asked about.
+    pub total: u32,
+    /// Matched to a TMDB title.
+    pub matched: u32,
+    /// Tried, and no answer was clear (tried again weekly).
+    pub unmatched: u32,
+    /// Waiting their turn: never tried, or due again (a matched one due again counts among
+    /// the matched too). "Matching 120 of 140" is `total - to_do` of `total`.
+    pub to_do: u32,
+}
+
+/// What matching with TMDB does now ([`MatchProgress::activity`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MatchActivity {
+    /// A round runs: titles matched and pictures fetched (it steps back while a file
+    /// plays).
+    Running,
+    /// Nothing left to do until new files come or something is due again.
+    Done,
+    /// No TMDB key is set: nothing is matched.
+    NoKey,
+    /// TMDB refused the key: nothing more until it changes.
+    KeyRefused,
+    /// TMDB can't be reached (the network isn't up yet, or TMDB fails): the next round in
+    /// `retry_in`, sooner once a share mounts.
+    Offline { retry_in: Duration },
+}
+
+/// Where matching with TMDB stands ([`LibraryEvent::Matching`]): counts only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MatchProgress {
+    pub activity: MatchActivity,
+    pub films: MatchCounts,
+    pub shows: MatchCounts,
+    /// Pictures in the box's cache.
+    pub pictures: u32,
+    /// Pictures of matched titles still to fetch (posters, backdrops, logos).
+    pub pictures_to_fetch: u32,
+}
+
 /// What a UI asks of the library.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LibraryRequest {
@@ -519,6 +565,9 @@ pub enum LibraryEvent {
     /// An item's details or artwork came (it was matched, or matched again): the item as it
     /// is now.
     ItemChanged { item: Item },
+    /// Where matching with TMDB stands: at most once a second while a round runs, and at
+    /// each round's end (merged while they wait: only the latest matters).
+    Matching { progress: MatchProgress },
 }
 
 /// The notice TMDB's terms require where its data is shown (a UI's About), with TMDB's logo.

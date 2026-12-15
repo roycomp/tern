@@ -23,7 +23,8 @@
 //!
 //! - `library-tmdb` ([`fetcher`]): matching and fetching from TMDB, paced, stepping back while
 //!   a file plays, woken after each scan and when the library's settings change; its news go
-//!   to the loop as `ItemChanged` and `PictureReady`.
+//!   to the loop as `ItemChanged`, `PictureReady` and `Matching` (its counts, also in the
+//!   journal); TMDB unreachable, tried again after [`FETCH_RETRY`].
 //! - `library-pictures` ([`pictures`]): a UI's `Picture` requests from a bounded queue
 //!   ([`PICTURE_JOBS`]), read from the box's picture cache ([`PICTURES_PATH`]) and decoded.
 //!
@@ -76,6 +77,25 @@ pub(crate) const RETRY: [Duration; 6] = [
     Duration::from_secs(30 * 60),
     Duration::from_secs(60 * 60),
 ];
+/// The waits before TMDB is tried again after a round found it unreachable; the last
+/// repeats. Short first, while the network comes up at boot; a share mounted or a request
+/// answered starts them again.
+pub(crate) const FETCH_RETRY: [Duration; 11] = [
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(2 * 60),
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(15 * 60),
+    Duration::from_secs(30 * 60),
+    Duration::from_secs(60 * 60),
+];
+/// Matching's counts go to the journal at most this often while a round runs (and at the
+/// end of a round that matched something or failed).
+pub(crate) const MATCH_LOG_EVERY: Duration = Duration::from_secs(60);
 /// Library requests and records waiting for the worker at most.
 pub(crate) const JOBS: usize = 64;
 /// Pictures waiting to be decoded at most (past it: `Busy`).
@@ -112,6 +132,10 @@ pub(crate) struct LibraryConfig {
     pub(crate) wall: WallClock,
     pub(crate) daily: Duration,
     pub(crate) retry: Vec<Duration>,
+    /// The TMDB thread's waits after a round found TMDB unreachable ([`FETCH_RETRY`]).
+    pub(crate) fetch_retry: Vec<Duration>,
+    /// Matching's journal line at most this often while a round runs ([`MATCH_LOG_EVERY`]).
+    pub(crate) match_log_every: Duration,
     pub(crate) keep_missing: Duration,
     pub(crate) progress_every: Duration,
     /// The picture cache's folder.
@@ -130,6 +154,8 @@ impl LibraryConfig {
             wall: Arc::new(wall_now),
             daily: DAILY,
             retry: RETRY.to_vec(),
+            fetch_retry: FETCH_RETRY.to_vec(),
+            match_log_every: MATCH_LOG_EVERY,
             keep_missing: KEEP_MISSING,
             progress_every: PROGRESS_EVERY,
             pictures: PathBuf::from(PICTURES_PATH),
@@ -251,7 +277,9 @@ impl LibraryHost {
             notify: notify.clone(),
             shared: fetch.clone(),
             recheck: cfg.daily,
-            retry: cfg.retry.clone(),
+            retry: cfg.fetch_retry.clone(),
+            progress_every: cfg.progress_every,
+            log_every: cfg.match_log_every,
         };
         // a failed start of a thread stops those started (the host's drop)
         host.fetcher = Some(threads::spawn("library-tmdb", move || {

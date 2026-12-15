@@ -62,11 +62,15 @@ impl Painter for Recorder {
             fence: fence().ok(),
             cpu_ms: 1.0,
             gl_error: None,
+            stats: crate::paint::FrameStats::default(),
         })
     }
 
-    fn gpu_times(&mut self) -> Vec<f64> {
-        vec![2.0]
+    fn gpu_times(&mut self) -> Vec<crate::paint::GpuTime> {
+        vec![crate::paint::GpuTime {
+            total: 2.0,
+            passes: None,
+        }]
     }
 
     fn upload(&mut self, tex: u32, image: &tern_api::library::Image) -> Result<(), String> {

@@ -13,11 +13,22 @@
 //! The library's pictures (`crate::pictures`) are uploaded at the start of a frame, at most
 //! two a frame, each timed; a frame is drawn while pictures wait to be uploaded or fade in.
 //!
+//! A frame that would hold exactly what the last one drawn held is not drawn (`Scene` is
+//! compared as data): whatever made Home look again (an item changed off screen, a setting
+//! that changes nothing seen), a still Home draws nothing. A frame is aimed at the first flip
+//! it can make: its GPU time is reckoned from the last frames' (their largest, and the CPU's),
+//! and a frame that can't be finished before the next flip is drawn for the one after
+//! (`Target::Flip`), its motion timed for it, so the core counts late only a frame that broke
+//! its own reckoning.
+//!
 //! Every ten seconds in which frames were drawn, a `gpu-home:` line says how smooth they were:
-//! frames drawn and shown, GPU time (average and 99th percentile), frames the core showed
-//! late, flips missed while moving; and the pictures uploaded (each one's time on the CPU,
-//! the most in one frame), the textures' memory and how many were let go.
+//! frames drawn and shown, frames not drawn as nothing changed, GPU time (average and 99th
+//! percentile), frames the core showed late, flips missed while moving; and the pictures
+//! uploaded (each one's time on the CPU, the most in one frame), the textures' memory and how
+//! many were let go. The debug overlay (`crate::overlay`), while the core's switch has it on,
+//! shows the last second of the same and more, over everything.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use tern_api::browse::BrowseEvent;
@@ -32,14 +43,20 @@ use tern_api::settings::{
 use tern_api::ui::{Next, Start};
 use tern_api::{CoreEvent, Request};
 
+use tern_api::library::MatchProgress;
+
 use crate::folders::Folders;
 use crate::frost::{self, Frost};
 use crate::home::{Action, Home};
 use crate::layout;
 use crate::library::{Library, Update};
-use crate::paint::Painter;
-use crate::pictures::Pictures;
+use crate::overlay::{self, Facts};
+use crate::paint::{FrameStats, Painter};
+use crate::pictures::{self, Pictures};
+use crate::scene::{Layer, Scene};
 use crate::settings::Ask;
+use crate::stats::Frames;
+use crate::system::{Sampler, System};
 use crate::text::Fonts;
 use crate::view::View;
 
@@ -51,6 +68,10 @@ const FRAME_WAIT: Duration = Duration::from_millis(4);
 const IDLE_WAIT: Duration = Duration::from_millis(250);
 /// The smoothness line's period.
 pub const REPORT_EVERY: Duration = Duration::from_secs(10);
+/// A frame aimed at a flip is to be finished this long before it (the core's commit).
+const COMMIT_MARGIN: Duration = Duration::from_micros(1500);
+/// The last frames' GPU times the reckoning looks at.
+const RECKON_FRAMES: usize = 4;
 
 /// A frame submitted and not yet shown.
 #[derive(Clone, Copy, Debug)]
@@ -71,6 +92,17 @@ struct Window {
     gpu: Vec<f64>,
     cpu: Vec<f64>,
     core_late_at_start: u64,
+    /// Frames due that would have held the same as the last: not drawn.
+    alike: u64,
+}
+
+/// The debug overlay while it shows: the box's sampler, its last reading, its layer, when its
+/// words are made again.
+struct Overlay {
+    sampler: Option<Sampler>,
+    system: Option<System>,
+    layer: Layer,
+    next: Duration,
 }
 
 pub struct Front {
@@ -108,6 +140,22 @@ pub struct Front {
     next_settings_id: u64,
     lines: Vec<String>,
     said: Vec<&'static str>,
+    /// The last frame drawn's scene: one due that would hold the same isn't drawn (none: the
+    /// next is drawn whatever it holds).
+    last_scene: Option<Scene>,
+    /// The last second of frames (the overlay's).
+    frames: Frames,
+    overlay: Option<Overlay>,
+    /// What the last frame asked of the GPU, and the pictures uploaded for it.
+    last_stats: FrameStats,
+    last_uploads: u32,
+    /// The UI's buffers' size.
+    buffer_size: Option<(u32, u32)>,
+    /// Where matching with TMDB stands, as the core last said.
+    matching: Option<MatchProgress>,
+    /// The last frames' GPU times (ms), newest last: the reckoning's.
+    recent_gpu: VecDeque<f64>,
+    last_cpu_ms: f64,
 }
 
 /// A line for the journal: Home's own (`home-ui: `).
@@ -153,6 +201,15 @@ impl Front {
             next_settings_id: 1,
             lines: Vec::new(),
             said: Vec::new(),
+            last_scene: None,
+            frames: Frames::new(),
+            overlay: None,
+            last_stats: FrameStats::default(),
+            last_uploads: 0,
+            buffer_size: None,
+            matching: None,
+            recent_gpu: VecDeque::new(),
+            last_cpu_ms: 0.0,
         }
     }
 
@@ -256,13 +313,17 @@ impl Front {
             Next::Event(e) => self.on_event(e, now),
             Next::Plane(PlaneEvent::Ready) => {
                 self.dirty = true;
+                self.last_scene = None;
                 if self.set.is_none()
                     && let Some(gpu) = plane.gpu()
                 {
                     self.lend(now, gpu);
                 }
             }
-            Next::Plane(PlaneEvent::Redraw) => self.dirty = true,
+            Next::Plane(PlaneEvent::Redraw) => {
+                self.dirty = true;
+                self.last_scene = None;
+            }
             Next::Stop => {}
         }
     }
@@ -341,6 +402,11 @@ impl Front {
                     return;
                 }
             }
+            Update::Matching(progress) => {
+                // the overlay's only: its words take it at their next making
+                self.matching = Some(progress);
+                return;
+            }
             Update::Scanned(counts) => {
                 self.say(&format!(
                     "library: scanned, {} files ({} new, {} missing), {} places offline",
@@ -392,6 +458,13 @@ impl Front {
                     None => self.frost_asked.is_empty(),
                 };
                 self.follow_frost(&settings, last);
+                if self.home.take_switches(&settings) {
+                    self.say(&format!(
+                        "glass blur {}, debug overlay {}",
+                        if self.home.blur { "on" } else { "off" },
+                        if self.home.debug_overlay { "on" } else { "off" }
+                    ));
+                }
                 self.home.follow_settings(settings, by);
                 self.dirty = true;
             }
@@ -438,9 +511,12 @@ impl Front {
                     if late_by > 0 {
                         self.window.late += 1;
                     }
+                    let mut missed = 0;
                     if let (true, Some(prev)) = (f.continued, self.last_shown) {
-                        self.window.missed += flip.sequence.saturating_sub(prev + 1);
+                        missed = flip.sequence.saturating_sub(prev + 1);
+                        self.window.missed += missed;
                     }
+                    self.frames.shown(now, late_by > 0, missed);
                     self.last_shown = Some(flip.sequence);
                 }
             }
@@ -452,6 +528,7 @@ impl Front {
                     self.in_flight = None;
                     // never shown: drawn again
                     self.dirty = true;
+                    self.last_scene = None;
                 }
                 match why {
                     Release::OffScreen | Release::Hidden | Release::Replaced => {}
@@ -464,6 +541,7 @@ impl Front {
             GpuEvent::Output(o) => {
                 if self.output != Some(o) {
                     self.output = Some(o);
+                    self.last_scene = None;
                     self.say(&format!(
                         "output: {} (period {:.3} ms), {:?}",
                         o.mode.text(),
@@ -499,10 +577,8 @@ impl Front {
                 let id = set.set;
                 let bufs: Vec<(BufferId, bool)> =
                     set.buffers.iter().map(|b| (b.info.id, true)).collect();
-                let size = set
-                    .buffers
-                    .first()
-                    .map(|b| format!("{}x{}", b.info.width, b.info.height));
+                let buffer_size = set.buffers.first().map(|b| (b.info.width, b.info.height));
+                let size = buffer_size.map(|(w, h)| format!("{w}x{h}"));
                 let scale = set
                     .buffers
                     .first()
@@ -513,6 +589,8 @@ impl Front {
                         self.bufs = bufs;
                         self.in_flight = None;
                         self.dirty = true;
+                        self.last_scene = None;
+                        self.buffer_size = buffer_size;
                         self.say(&format!(
                             "set {}: {} buffers {} lent and imported",
                             id.0,
@@ -583,11 +661,16 @@ impl Front {
         if let Some(at) = self.pictures.next_deadline() {
             wait = wait.min(at.saturating_sub(now));
         }
+        if let Some(o) = &self.overlay {
+            wait = wait.min(o.next.saturating_sub(now));
+        }
         wait.max(Duration::from_millis(1))
     }
 
-    /// When the next flip is due: the last flip and the period, else now.
-    fn next_flip(&self, now: Duration, gpu: &dyn GpuPlane) -> (Duration, Duration) {
+    /// The next flip after now: its place in the flips (none before the first flip is
+    /// known), when it is due (the last flip and the period, else a period from now), and
+    /// the period.
+    fn next_flip(&self, now: Duration, gpu: &dyn GpuPlane) -> (Option<u64>, Duration, Duration) {
         let flip = gpu.last_flip().or(self.last_flip);
         let period = self
             .output
@@ -599,9 +682,105 @@ impl Front {
             Some(f) if now >= f.at => {
                 let k = (now - f.at).as_nanos() / period.as_nanos().max(1) + 1;
                 let ahead = period.as_nanos() * k;
-                (f.at + Duration::from_nanos(ahead as u64), period)
+                (
+                    Some(f.sequence + k as u64),
+                    f.at + Duration::from_nanos(ahead as u64),
+                    period,
+                )
             }
-            Some(_) | None => (now + period, period),
+            Some(f) => (Some(f.sequence + 1), f.at.max(now) + period, period),
+            None => (None, now + period, period),
+        }
+    }
+
+    /// How long a frame takes from now until the GPU has finished it: the last frames'
+    /// largest GPU time and the last's CPU time; none known, nothing.
+    fn reckoning(&self) -> Duration {
+        let gpu = self.recent_gpu.iter().copied().fold(0.0f64, f64::max);
+        if gpu <= 0.0 {
+            return Duration::ZERO;
+        }
+        Duration::from_secs_f64((gpu + self.last_cpu_ms.max(0.0)) / 1000.0)
+    }
+
+    /// The flip a frame begun now is drawn for: the first it can be finished for (the
+    /// reckoning and the commit's margin before it), at most three on; its target, when it
+    /// is due, the period.
+    fn aim(&self, now: Duration, gpu: &dyn GpuPlane) -> (Target, Duration, Duration) {
+        let (seq, mut at, period) = self.next_flip(now, gpu);
+        let ready = now + self.reckoning() + COMMIT_MARGIN;
+        let mut on = 0;
+        while at < ready && on < 3 && self.reckoning() > Duration::ZERO {
+            at += period;
+            on += 1;
+        }
+        let target = match seq {
+            Some(s) => Target::Flip { sequence: s + on },
+            None => Target::Next,
+        };
+        (target, at, period)
+    }
+
+    /// The debug overlay as the core's switch has it: begun (its sampler started, the GPU
+    /// timed by pass) or ended; its words made again when due, Home drawn when they changed.
+    fn sync_overlay(&mut self, now: Duration) {
+        match (self.home.debug_overlay, self.overlay.is_some()) {
+            (true, false) => {
+                let sampler = match Sampler::start() {
+                    Ok(s) => Some(s),
+                    Err(e) => {
+                        self.once("sampler", &e);
+                        None
+                    }
+                };
+                self.overlay = Some(Overlay {
+                    sampler,
+                    system: None,
+                    layer: Layer::new(),
+                    next: now,
+                });
+                self.painter.time_passes(true);
+            }
+            (false, true) => {
+                // the sampler's thread joined here
+                self.overlay = None;
+                self.painter.time_passes(false);
+                self.dirty = true;
+            }
+            (true, true) | (false, false) => {}
+        }
+        let Some(o) = self.overlay.as_mut() else {
+            return;
+        };
+        if now < o.next {
+            return;
+        }
+        o.next = (o.next + overlay::EVERY).max(now);
+        if let Some(s) = o.sampler.as_ref().and_then(Sampler::latest) {
+            o.system = Some(s);
+        }
+        let system = o.system.clone();
+        let facts = Facts {
+            summary: self.frames.summary(now),
+            output: self.output,
+            buffers: self.buffer_size,
+            frame: self.last_stats,
+            uploads: self.last_uploads,
+            picture_bytes: self.pictures.bytes(),
+            picture_budget: pictures::BUDGET_BYTES,
+            textures: self.pictures.textures(),
+            frost: self.home.frost_percent,
+            blur: self.home.blur,
+            system: system.as_ref(),
+            scan: self.home.scan,
+            matching: self.matching,
+        };
+        let layer = overlay::layer(&self.fonts, &overlay::lines(&facts));
+        if let Some(o) = self.overlay.as_mut()
+            && o.layer != layer
+        {
+            o.layer = layer;
+            self.dirty = true;
         }
     }
 
@@ -618,17 +797,28 @@ impl Front {
             self.act(actions);
         }
         self.view.sync(&self.home, now);
-        let times = self.painter.gpu_times();
-        self.window.gpu.extend(times);
-        // a file plays with nothing over it: the plane off
+        for t in self.painter.gpu_times() {
+            self.window.gpu.push(t.total);
+            self.frames.gpu(now, t);
+            self.recent_gpu.push_back(t.total);
+            if self.recent_gpu.len() > RECKON_FRAMES {
+                self.recent_gpu.pop_front();
+            }
+        }
+        self.sync_overlay(now);
+        // a file plays with nothing over it (the overlay off): the plane off
         let nothing_over = self.home.playing.is_some()
             && !self.home.player_shows(now)
             && self.home.toast.is_none()
+            && self.overlay.is_none()
             && !self.view.animating();
         if nothing_over {
             if !self.hidden {
                 match plane.hide() {
-                    Ok(()) => self.hidden = true,
+                    Ok(()) => {
+                        self.hidden = true;
+                        self.last_scene = None;
+                    }
                     Err(e) => self.once("hide", &format!("the plane couldn't be taken off: {e:?}")),
                 }
             }
@@ -659,7 +849,7 @@ impl Front {
         let Some(buffer) = self.bufs.iter().find(|(_, ours)| *ours).map(|(b, _)| *b) else {
             return;
         };
-        let (at, period) = self.next_flip(now, gpu);
+        let (target, at, period) = self.aim(now, gpu);
         let continued = !self.resting;
         if self.resting {
             // the motion starts now: its first frame a period in
@@ -668,9 +858,11 @@ impl Front {
         self.view.step(at);
         // a couple of pictures to the GPU, timed, before the frame that shows them
         let painter = &mut self.painter;
+        let mut uploads = 0;
         self.pictures.upload(at, |tex, image| {
             let t0 = Instant::now();
             painter.upload(tex, image)?;
+            uploads += 1;
             Ok(t0.elapsed().as_secs_f64() * 1000.0)
         });
         let mut scene = layout::scene_with(
@@ -687,6 +879,19 @@ impl Front {
         }
         self.pictures.pump(now);
         self.fading = self.pictures.animating(at);
+        if let Some(o) = &self.overlay {
+            // drawn last, over everything
+            scene.layers.push(o.layer.clone());
+        }
+        if self.last_scene.as_ref() == Some(&scene) {
+            // nothing would change on screen: no frame
+            self.dirty = false;
+            self.resting = !self.view.animating();
+            if self.window.began.is_some() {
+                self.window.alike += 1;
+            }
+            return;
+        }
         let rendered = match self.painter.render(buffer, &scene) {
             Ok(r) => r,
             Err(e) => {
@@ -700,7 +905,7 @@ impl Front {
         let submit = Submit {
             buffer,
             fence: rendered.fence,
-            target: Target::Next,
+            target,
         };
         match gpu.submit(submit) {
             Ok(()) => {
@@ -717,6 +922,11 @@ impl Front {
                 }
                 self.window.drawn += 1;
                 self.window.cpu.push(rendered.cpu_ms);
+                self.frames.drawn(now, rendered.cpu_ms);
+                self.last_cpu_ms = rendered.cpu_ms;
+                self.last_stats = rendered.stats;
+                self.last_uploads = uploads;
+                self.last_scene = Some(scene);
             }
             Err(SubmitError::InUse) => {
                 // the core's until its Released (the CPU path's last frame at the start)
@@ -768,11 +978,13 @@ impl Front {
             p.evicted,
         );
         self.lines.push(format!(
-            "gpu-home: {:.1} s: {} frames drawn, {} shown, {} late (core {}), {} flips missed \
-             while moving; gpu {} ms; cpu {} ms; refresh period {period}{pictures}",
+            "gpu-home: {:.1} s: {} frames drawn, {} shown, {} alike not drawn, {} late (core {}), \
+             {} flips missed while moving; gpu {} ms; cpu {} ms; refresh period \
+             {period}{pictures}",
             now.saturating_sub(began).as_secs_f64(),
             w.drawn,
             w.shown,
+            w.alike,
             w.late,
             core_late.map_or("n/a".to_string(), |l| l.to_string()),
             w.missed,

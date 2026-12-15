@@ -464,6 +464,7 @@ impl Pictures {
             | LibraryEvent::ListChanged { .. }
             | LibraryEvent::Scanning { .. }
             | LibraryEvent::Scanned { .. }
+            | LibraryEvent::Matching { .. }
             | LibraryEvent::Refused { .. }
             | LibraryEvent::Episodes { .. }
             | LibraryEvent::Details { .. } => false,

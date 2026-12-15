@@ -22,6 +22,44 @@ pub struct Rendered {
     pub cpu_ms: f64,
     /// A GL error raised while drawing it (the first).
     pub gl_error: Option<u32>,
+    /// What it asked of the GPU (the debug overlay's).
+    pub stats: FrameStats,
+}
+
+/// What a frame asked of the GPU, counted as it was drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameStats {
+    /// Draw calls, the blur's and the captures' passes included.
+    pub draw_calls: u32,
+    /// Shapes drawn into the frame (not counting the captures' redraws).
+    pub shapes: u32,
+    /// Pieces of glass among them.
+    pub glass: u32,
+    /// Captures made again (`crate::levels`).
+    pub captures: u32,
+    /// Blur passes (the sheets' blurred copies, the captures').
+    pub blur_passes: u32,
+    /// Sheets' blurred copies made, the ground's level 0 laid again (`crate::ground`).
+    pub sheets: u32,
+    /// Bytes of the renderer's own textures (its targets, the sheets' copies), the pictures
+    /// apart.
+    pub target_bytes: u64,
+}
+
+/// The GPU's time for a frame (ms): all of it, and where the overlay asks for it, by pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GpuTime {
+    pub total: f64,
+    pub passes: Option<Passes>,
+}
+
+/// A frame's GPU time by pass (ms): the ground (the generated background, the sheets'
+/// blurred copies, level 0), the captures, the frame itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Passes {
+    pub ground: f64,
+    pub captures: f64,
+    pub frame: f64,
 }
 
 /// The GPU side of Home. Every call is on the thread that made it (the `ui` thread).
@@ -38,8 +76,14 @@ pub trait Painter {
     /// Draws `scene` into `buffer`.
     fn render(&mut self, buffer: BufferId, scene: &Scene) -> Result<Rendered, String>;
 
-    /// The GPU times (ms) of frames finished since the last call; never waits.
-    fn gpu_times(&mut self) -> Vec<f64>;
+    /// The GPU times of frames finished since the last call; never waits.
+    fn gpu_times(&mut self) -> Vec<GpuTime>;
+
+    /// Whether to time each frame by pass (the overlay's breakdown: a little more for the
+    /// GPU to do, so only while it shows).
+    fn time_passes(&mut self, on: bool) {
+        let _ = on;
+    }
 
     /// A library picture (premultiplied RGBA) made texture `tex` (`crate::pictures`).
     fn upload(&mut self, tex: u32, image: &Image) -> Result<(), String>;
@@ -68,7 +112,7 @@ impl Painter for NoGl {
         Err("no GL".to_string())
     }
 
-    fn gpu_times(&mut self) -> Vec<f64> {
+    fn gpu_times(&mut self) -> Vec<GpuTime> {
         Vec::new()
     }
 

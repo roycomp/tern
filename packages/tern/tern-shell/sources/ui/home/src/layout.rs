@@ -513,52 +513,68 @@ fn picture(
 const POSTER_ASK: (f32, f32) = (POSTER_W * (1.0 + TILE_GROW), POSTER_H * (1.0 + TILE_GROW));
 /// A wide tile's.
 const WIDE_ASK: (f32, f32) = (WIDE_W * (1.0 + TILE_GROW), WIDE_H * (1.0 + TILE_GROW));
-/// A poster's corner (a smaller tile than the browser's, a smaller corner).
-const R_POSTER: f32 = 26.0;
-/// The glass's rim round a tile's picture.
-const RIM: f32 = 6.0;
+/// The thin white outline round a focused poster or still, pixels of the 1080p frame (grown
+/// with it).
+const OUTLINE: f32 = 3.0;
 
-/// A library tile's glass, its shadow and glow, and the generated pattern seeded by its
-/// item's id (the placeholder under its picture): the picture's place, grown by `focus`
-/// about the tile's `[x, y, w, h]`, and its corner.
-fn tile_ground(
+/// A library tile's ground, plain (posters and stills are no glass: docs/ui/design.md):
+/// square, grown by `focus` about the tile's `[x, y, w, h]`, a thin white outline round it
+/// while focused, and the generated pattern seeded by its item's id (the placeholder under
+/// its picture). The picture's place, and where the pattern is among the layer's shapes (for
+/// [`plain_picture`], which takes it away once the picture hides it).
+fn plain_ground(
     layer: &mut Layer,
     item: &lib::Item,
     rect: [f32; 4],
-    r: f32,
     focus: f32,
-) -> ([f32; 4], f32) {
+) -> ([f32; 4], usize) {
     let [x, y, w, h] = rect;
     let grow = 1.0 + TILE_GROW * focus;
     let (gw, gh) = (w * grow, h * grow);
     let (gx, gy) = (x - (gw - w) * 0.5, y - (gh - h) * 0.5);
-    let r = r * grow;
-    layer.shapes.push(shadow(
-        [gx, gy, gw, gh],
-        r,
-        26.0,
-        12.0,
-        grey(0.0, 0.32 + 0.18 * focus),
-    ));
     if focus > 0.01 {
-        layer.shapes.push(shadow(
-            [gx, gy, gw, gh],
-            r,
-            22.0,
-            0.0,
-            grey(1.0, 0.16 * focus),
-        ));
+        let o = OUTLINE * grow;
+        layer.shapes.push(
+            Shape::new(Kind::Fill, gx - o, gy - o, gw + 2.0 * o, gh + 2.0 * o, 0.0)
+                .color(grey(1.0, 0.92 * focus.min(1.0))),
+        );
     }
-    layer.shapes.push(glass(gx, gy, gw, gh, r, focus, TINT));
-    let inset = RIM * grow;
-    let inner = [gx + inset, gy + inset, gw - 2.0 * inset, gh - 2.0 * inset];
     let (colour, hue2, seed) = art_colours(&item.id.0.to_le_bytes());
+    let at = layer.shapes.len();
     layer.shapes.push(
-        Shape::new(Kind::Art, inner[0], inner[1], inner[2], inner[3], r - inset)
+        Shape::new(Kind::Art, gx, gy, gw, gh, 0.0)
             .params(hue2, seed)
             .color(colour),
     );
-    (inner, r - inset)
+    ([gx, gy, gw, gh], at)
+}
+
+/// A tile's picture over its plain ground (`plain_ground`'s place and pattern `art_at`),
+/// darkened toward its foot by `foot`: square, opaque once faded in, when the pattern under
+/// it is left out (nothing drawn twice). How far it has faded in.
+fn plain_picture(
+    layer: &mut Layer,
+    art: Art,
+    id: PictureId,
+    ask: (f32, f32),
+    place: ([f32; 4], usize),
+    foot: f32,
+) -> f32 {
+    let (inner, art_at) = place;
+    let at = layer.shapes.len();
+    let shown = picture(layer, art, id, ask, Fit::Cover, inner, 0.0, 1.0);
+    if let Some(s) = layer.shapes.get_mut(at) {
+        *s = s.params(foot, 0.0);
+    }
+    if shown >= 0.999
+        && layer
+            .shapes
+            .get(art_at)
+            .is_some_and(|s| s.kind == Kind::Art)
+    {
+        layer.shapes.remove(art_at);
+    }
+    shown
 }
 
 /// A tile's resume bar and watched mark, over the picture's place `inner`.
@@ -600,9 +616,10 @@ pub(crate) fn poster_tile(
     focus: f32,
 ) {
     let grow = 1.0 + TILE_GROW * focus;
-    let (inner, r) = tile_ground(layer, item, [x, y, POSTER_W, POSTER_H], R_POSTER, focus);
+    let place = plain_ground(layer, item, [x, y, POSTER_W, POSTER_H], focus);
+    let inner = place.0;
     let shown = match item.artwork.as_deref().and_then(|a| a.poster) {
-        Some(id) => picture(layer, art, id, POSTER_ASK, Fit::Cover, inner, r, 1.0),
+        Some(id) => plain_picture(layer, art, id, POSTER_ASK, place, 0.0),
         None => 0.0,
     };
     let (title, detail) = words::caption(item);
@@ -688,14 +705,11 @@ pub(crate) fn wide_tile(
     focus: f32,
 ) {
     let grow = 1.0 + TILE_GROW * focus;
-    let (inner, r) = tile_ground(layer, item, [x, y, WIDE_W, WIDE_H], R_TILE, focus);
+    let place = plain_ground(layer, item, [x, y, WIDE_W, WIDE_H], focus);
+    let inner = place.0;
     let still = item.artwork.as_deref().and_then(|a| a.still.or(a.backdrop));
     if let Some(id) = still {
-        let at = layer.shapes.len();
-        picture(layer, art, id, WIDE_ASK, Fit::Cover, inner, r, 1.0);
-        if let Some(s) = layer.shapes.get_mut(at) {
-            *s = s.params(0.85, 0.0);
-        }
+        plain_picture(layer, art, id, WIDE_ASK, place, 0.85);
     }
     let (show, line) = words::caption(item);
     let pad = 20.0 * grow;
@@ -1344,12 +1358,16 @@ pub fn scene_with(
             360.0,
             340.0,
         );
-        return Scene::new(Backdrop::Background, vec![l], transfer, home.frost());
+        let mut scene = Scene::new(Backdrop::Background, vec![l], transfer, home.frost());
+        scene.blur = home.blur;
+        return scene;
     }
     if home.playing.is_some() {
         let mut layers = player::layers(fonts, home, view, now);
         layers.extend(toast(fonts, view, true, player::TOAST_LIFT));
-        return Scene::new(Backdrop::Clear, layers, transfer, home.frost());
+        let mut scene = Scene::new(Backdrop::Clear, layers, transfer, home.frost());
+        scene.blur = home.blur;
+        return scene;
     }
     // the browser or a full list comes in over the tab, which fades out under it; a show's
     // episodes over the full list
@@ -1452,6 +1470,7 @@ pub fn scene_with(
         layers,
         transfer,
         frost: home.frost(),
+        blur: home.blur,
     }
 }
 

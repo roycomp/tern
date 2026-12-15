@@ -7,18 +7,22 @@
 //! 2. the groups to match (never tried, unmatched a week, matched long ago or in another
 //!    language: `store::meta`): a film by the id in its name, else by its title and year
 //!    ([`super::matcher::pick`]); a show by its name; then the title's details in one
-//!    request, and for a show the seasons of its episodes on the box;
+//!    request, and for a show the seasons of its episodes on the box; after each, one
+//!    matched title's poster (the shelves fill as matching goes);
 //! 3. the seasons new episodes need;
 //! 4. the posters, backdrops and logos of the matched titles (never fetched, or fetched 150
 //!    days ago: `store::meta::REFRESH_AFTER`), into the cache, which is then held under its
 //!    size by dropping what was used longest ago.
 //!
+//! The whole library goes through in one round: nothing waits for a UI to ask.
+//!
 //! Before all that, any picture fetched 180 days ago is dropped (TMDB's 6 months), and a
 //! refresh of a title answered with neither its details nor a 404 keeps the match (tried
 //! again a day later).
 //!
-//! **Pace** ([`Pace`]): at most one request every [`MIN_GAP`] (4 a second, far below TMDB's
-//! limit); a `429` waits its `Retry-After` (else [`BACKOFF_429`], doubling) and asks again,
+//! **Pace** ([`Pace`]): a request starts at most [`MIN_GAP`] after the last one started (4
+//! a second, far below TMDB's limit; a request that takes longer than that is followed at
+//! once, so the time a request takes isn't added to the gap); a `429` waits its `Retry-After` (else [`BACKOFF_429`], doubling) and asks again,
 //! up to [`TRIES_429`] times; a failure of the network or a server error ends the round
 //! ([`Outcome::Offline`]), and the caller waits before the next. While a file plays, the
 //! round waits before each request ([`Control::playing`]).
@@ -76,6 +80,11 @@ pub trait Control {
     fn interrupted(&self) -> bool;
     /// Told as it happens, with the store (to read what changed).
     fn tell(&mut self, lib: &mut Library, news: News);
+    /// Called between two steps of a round (a group, a season, a picture), with the
+    /// counts so far: for the journal's and a UI's progress. Nothing by default.
+    fn progress(&mut self, lib: &mut Library, pace: &Pace) {
+        let _ = (lib, pace);
+    }
 }
 
 /// How a round ended.
@@ -96,10 +105,17 @@ pub enum Outcome {
     Store(String),
 }
 
-/// The pace of requests.
+/// The pace of requests, and their counts since the thread began (for the journal).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Pace {
+    /// When the last request started.
     last: Option<Instant>,
+    /// Requests sent.
+    pub requests: u64,
+    /// Requests TMDB answered (any status).
+    pub answered: u64,
+    /// Requests that failed: no answer, a server error, a `429`.
+    pub failures: u64,
 }
 
 /// A round's step that stops it.
@@ -149,16 +165,25 @@ impl Fetcher<'_> {
     }
 
     fn work(&mut self, ctx: &Context, ctl: &mut dyn Control) -> Step<()> {
+        // after a group, a poster's turn
+        let mut poster = false;
         loop {
             if ctl.interrupted() {
                 return Err(Halt::Outcome(Outcome::Interrupted));
             }
+            ctl.progress(self.lib, self.pace);
             let pics = self.lib.pictures_to_fetch(ctl.wall(), 1)?;
             if let Some(p) = pics.first().filter(|p| p.wanted) {
                 self.picture(p, ctl)?;
                 continue;
             }
             let now = ctl.wall();
+            if std::mem::take(&mut poster)
+                && let Some(p) = self.lib.poster_to_fetch(now)?
+            {
+                self.picture(&p, ctl)?;
+                continue;
+            }
             if let Some(task) = self
                 .lib
                 .groups_to_match(now, &ctx.language, 1)?
@@ -166,6 +191,7 @@ impl Fetcher<'_> {
                 .next()
             {
                 self.group(ctx, &task, ctl)?;
+                poster = true;
                 continue;
             }
             let since = now - store::meta::REFRESH_AFTER.as_secs() as i64;
@@ -215,8 +241,20 @@ impl Fetcher<'_> {
         let mut wait = BACKOFF_429;
         for _ in 0..TRIES_429 {
             self.turn(ctl)?;
-            let got = self.net.get(req);
+            // the gap counts from the start: a slow answer (a new TLS connection each
+            // time) isn't waited for twice
             self.pace.last = Some(ctl.now());
+            self.pace.requests += 1;
+            let got = self.net.get(req);
+            match &got {
+                Ok(r) => {
+                    self.pace.answered += 1;
+                    if r.status == 429 || r.status >= 500 {
+                        self.pace.failures += 1;
+                    }
+                }
+                Err(_) => self.pace.failures += 1,
+            }
             match got {
                 Ok(r) if r.status == 429 => {
                     let d = r.retry_after.unwrap_or(wait).min(MAX_WAIT_429);

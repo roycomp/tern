@@ -377,8 +377,9 @@ fn choices_and_numbers_step_within_their_range() {
     assert_eq!(p.focused().note, "Applies when Tern starts again");
 }
 
-/// Frosted glass: Tern's one row under Interface › Skin, above Kodi's look and feel, 30 % by
-/// default; Left and Right step it by 10 within 0 to 100, each change kept by the core.
+/// Frosted glass, then Background blur and Debug overlay: Tern's rows under Interface › Skin,
+/// above Kodi's look and feel; the glass 30 % by default, Left and Right step it by 10 within 0
+/// to 100, each change kept by the core.
 #[test]
 fn the_glass_frost_steps_by_ten_under_interface_skin() {
     let rows = rows_of(
@@ -388,8 +389,17 @@ fn the_glass_frost_steps_by_ten_under_interface_skin() {
         },
         &FakeCore::new().settings(),
     );
-    let labels: Vec<&str> = rows.iter().take(3).map(|r| r.label.as_str()).collect();
-    assert_eq!(labels, ["Active", "Frosted glass", "Inactive"]);
+    let labels: Vec<&str> = rows.iter().take(5).map(|r| r.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Active",
+            "Frosted glass",
+            "Background blur",
+            "Debug overlay",
+            "Inactive"
+        ]
+    );
     assert_eq!(
         (rows[1].value.as_str(), rows[1].style, rows[1].indent),
         ("30 %", Style::Normal, false)

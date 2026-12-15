@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use tern_api::Request;
 use tern_api::library::{
-    Item, Kind, LibraryError, LibraryEvent, LibraryRequest, List, QueryId, Row, ScanCounts, Season,
-    ShowId, Sort,
+    Item, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MatchProgress, QueryId, Row,
+    ScanCounts, Season, ShowId, Sort,
 };
 
 pub mod words;
@@ -105,6 +105,8 @@ pub enum Update {
     ListChanged(Kind),
     Scanning(ScanCounts),
     Scanned(ScanCounts),
+    /// Where matching with TMDB stands (the debug overlay's).
+    Matching(MatchProgress),
     /// A request of Home's own the core didn't carry out (a play, a scan).
     Refused {
         request: LibraryRequest,
@@ -294,6 +296,7 @@ impl Library {
             }
             LibraryEvent::ListChanged { kind } => vec![Update::ListChanged(kind)],
             LibraryEvent::Scanning { counts } => vec![Update::Scanning(counts)],
+            LibraryEvent::Matching { progress } => vec![Update::Matching(progress)],
             LibraryEvent::Scanned { counts } => {
                 // what the scan changed is said as rows changed too; asked once more here,
                 // so a shelf filled by the first scan shows whatever the core said

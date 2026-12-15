@@ -318,6 +318,58 @@ pub struct GroupTask {
     pub need: Need,
 }
 
+/// A group with a file there (`g` the group).
+macro_rules! group_there {
+    () => {
+        "EXISTS (SELECT 1 FROM recognised r JOIN files f ON f.id = r.file \
+     WHERE r.grp = g.id AND f.missing_since IS NULL)"
+    };
+}
+/// A group TMDB is to be asked about now (`g` the group, `t` its title or nulls; `?1` unmatched
+/// before then are due, `?2` titles fetched before then, `?3` the language, `?5` a failed
+/// refresh before then is due).
+macro_rules! group_due {
+    () => {
+        "(g.state = 0 OR (g.state = 2 AND coalesce(g.tried, 0) < ?1) \
+     OR (g.state = 1 AND (t.id IS NULL OR ((t.fetched < ?2 OR t.language != ?3) \
+     AND (coalesce(g.tried, 0) <= t.fetched OR g.tried < ?5)))))"
+    };
+}
+/// A picture to fetch now (`p` the picture; `?1` the tries, `?3` fetched before then is
+/// stale): a UI wants it, or it is a matched title's with a file there, never fetched or
+/// stale.
+macro_rules! picture_due {
+    () => {
+        "p.failures < ?1 AND ((p.file IS NULL AND p.wanted = 1) \
+     OR ((p.file IS NULL AND p.fetched IS NULL OR p.file IS NOT NULL AND p.fetched < ?3) \
+     AND EXISTS (SELECT 1 FROM titles t JOIN groups g ON g.title = t.id \
+     WHERE p.id IN (t.poster, t.backdrop, t.logo) AND EXISTS ( \
+     SELECT 1 FROM recognised r JOIN files f ON f.id = r.file \
+     WHERE r.grp = g.id AND f.missing_since IS NULL))))"
+    };
+}
+
+/// One kind's groups with a file there, as matching has them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KindTally {
+    pub total: u32,
+    pub matched: u32,
+    pub unmatched: u32,
+    /// Due now: never tried, unmatched a week, or a matched one to fetch again.
+    pub to_do: u32,
+}
+
+/// Where matching stands ([`Library::match_tally`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MatchTally {
+    pub films: KindTally,
+    pub shows: KindTally,
+    /// Pictures in the cache.
+    pub pictures: u32,
+    /// Pictures due ([`Library::pictures_to_fetch`]'s).
+    pub pictures_to_fetch: u32,
+}
+
 /// A picture's row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PictureRow {
@@ -405,16 +457,14 @@ impl Library {
         let refresh = now - to_i64(REFRESH_AFTER.as_secs());
         let refresh_retry = now - to_i64(RETRY_REFRESH.as_secs());
         Ok(self
-            .stmt(
+            .stmt(concat!(
                 "SELECT g.id, g.kind, g.name, g.year, g.tmdb_hint, g.imdb_hint, g.state, t.tmdb \
-                 FROM groups g LEFT JOIN titles t ON t.id = g.title \
-                 WHERE EXISTS (SELECT 1 FROM recognised r JOIN files f ON f.id = r.file \
-                 WHERE r.grp = g.id AND f.missing_since IS NULL) \
-                 AND (g.state = 0 OR (g.state = 2 AND coalesce(g.tried, 0) < ?1) \
-                 OR (g.state = 1 AND (t.id IS NULL OR ((t.fetched < ?2 OR t.language != ?3) \
-                 AND (coalesce(g.tried, 0) <= t.fetched OR g.tried < ?5))))) \
-                 ORDER BY g.state, g.id LIMIT ?4",
-            )?
+                 FROM groups g LEFT JOIN titles t ON t.id = g.title WHERE ",
+                group_there!(),
+                " AND ",
+                group_due!(),
+                " ORDER BY g.state, g.id LIMIT ?4"
+            ))?
             .query(
                 &[
                     Value::Int(retry),
@@ -847,16 +897,11 @@ impl Library {
     pub fn pictures_to_fetch(&mut self, now: i64, limit: usize) -> Result<Vec<PictureRow>> {
         let stale = now - to_i64(REFRESH_AFTER.as_secs());
         Ok(self
-            .stmt(
-                "SELECT id, path, size, file, failures, wanted FROM pictures p \
-                 WHERE failures < ?1 AND ((file IS NULL AND wanted = 1) \
-                 OR ((file IS NULL AND fetched IS NULL OR file IS NOT NULL AND fetched < ?3) \
-                 AND EXISTS (SELECT 1 FROM titles t JOIN groups g ON g.title = t.id \
-                 WHERE p.id IN (t.poster, t.backdrop, t.logo) AND EXISTS ( \
-                 SELECT 1 FROM recognised r JOIN files f ON f.id = r.file \
-                 WHERE r.grp = g.id AND f.missing_since IS NULL)))) \
-                 ORDER BY wanted DESC, id LIMIT ?2",
-            )?
+            .stmt(concat!(
+                "SELECT id, path, size, file, failures, wanted FROM pictures p WHERE ",
+                picture_due!(),
+                " ORDER BY wanted DESC, id LIMIT ?2"
+            ))?
             .query(
                 &[
                     Value::Int(PICTURE_TRIES),
@@ -865,6 +910,94 @@ impl Library {
                 ],
                 read_picture,
             )?)
+    }
+
+    /// The next poster of a matched title to fetch at `now` (not one a UI asked for: those
+    /// are [`Library::pictures_to_fetch`]'s first), as [`Library::pictures_to_fetch`] takes
+    /// them: the shelves show posters, so they come right after each match.
+    pub fn poster_to_fetch(&mut self, now: i64) -> Result<Option<PictureRow>> {
+        let stale = now - to_i64(REFRESH_AFTER.as_secs());
+        Ok(self
+            .stmt(concat!(
+                "SELECT id, path, size, file, failures, wanted FROM pictures p WHERE ",
+                picture_due!(),
+                " AND EXISTS (SELECT 1 FROM titles t2 WHERE t2.poster = p.id) \
+                 ORDER BY id LIMIT ?2"
+            ))?
+            .query(
+                &[Value::Int(PICTURE_TRIES), Value::Int(1), Value::Int(stale)],
+                read_picture,
+            )?
+            .into_iter()
+            .next())
+    }
+
+    /// Where matching stands at `now` in `language` (counts only, for the journal and a
+    /// UI): the films' and shows' groups with a file there, matched, unmatched and due
+    /// ([`Library::groups_to_match`]'s), and the pictures in the cache and due
+    /// ([`Library::pictures_to_fetch`]'s).
+    pub fn match_tally(&mut self, now: i64, language: &str) -> Result<MatchTally> {
+        let retry = now - to_i64(RETRY_UNMATCHED.as_secs());
+        let refresh = now - to_i64(REFRESH_AFTER.as_secs());
+        let refresh_retry = now - to_i64(RETRY_REFRESH.as_secs());
+        let rows = self
+            .stmt(concat!(
+                "SELECT g.kind, count(*), coalesce(sum(g.state = 1), 0), \
+                 coalesce(sum(g.state = 2), 0), coalesce(sum(",
+                group_due!(),
+                "), 0) FROM groups g LEFT JOIN titles t ON t.id = g.title WHERE ",
+                group_there!(),
+                " AND ?4 = ?4 GROUP BY g.kind"
+            ))?
+            .query(
+                &[
+                    Value::Int(retry),
+                    Value::Int(refresh),
+                    Value::Text(language),
+                    Value::Int(0),
+                    Value::Int(refresh_retry),
+                ],
+                |r| {
+                    let n = |i| {
+                        r.int(i)
+                            .map(|v| u32::try_from(v.max(0)).unwrap_or(u32::MAX))
+                    };
+                    Ok((
+                        TitleKind::from_code(r.int(0)?),
+                        KindTally {
+                            total: n(1)?,
+                            matched: n(2)?,
+                            unmatched: n(3)?,
+                            to_do: n(4)?,
+                        },
+                    ))
+                },
+            )?;
+        let mut tally = MatchTally::default();
+        for (kind, t) in rows {
+            match kind {
+                TitleKind::Film => tally.films = t,
+                TitleKind::Show => tally.shows = t,
+            }
+        }
+        let count = |v: Option<i64>| u32::try_from(v.unwrap_or(0).max(0)).unwrap_or(u32::MAX);
+        tally.pictures = count(
+            self.stmt("SELECT count(*) FROM pictures WHERE file IS NOT NULL")?
+                .query_one(&[], |r| r.int(0))?,
+        );
+        let stale = now - to_i64(REFRESH_AFTER.as_secs());
+        tally.pictures_to_fetch = count(
+            self.stmt(concat!(
+                "SELECT count(*) FROM pictures p WHERE ",
+                picture_due!(),
+                " AND ?2 = ?2"
+            ))?
+            .query_one(
+                &[Value::Int(PICTURE_TRIES), Value::Int(0), Value::Int(stale)],
+                |r| r.int(0),
+            )?,
+        );
+        Ok(tally)
     }
 
     /// The files fetched before `now` less [`PICTURE_KEPT_AT_MOST`], whatever they are

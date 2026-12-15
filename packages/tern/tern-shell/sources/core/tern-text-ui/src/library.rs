@@ -29,8 +29,8 @@ use std::time::Duration;
 use tern_api::Request;
 use tern_api::input::Key;
 use tern_api::library::{
-    Item, ItemId, ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest, MatchState, NotYet,
-    QueryId, Row, ScanCounts, ShowId, Sort, Title,
+    Item, ItemId, ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest, MatchActivity,
+    MatchProgress, MatchState, NotYet, QueryId, Row, ScanCounts, ShowId, Sort, Title,
 };
 
 use crate::app::{ROWS_VISIBLE, scroll_top};
@@ -202,6 +202,8 @@ pub struct Shelves {
     pub actions: Option<(Item, usize)>,
     /// The scan's counts as last told, and whether it was done then.
     pub scan: Option<(ScanCounts, bool)>,
+    /// Where matching with TMDB stands, as last told.
+    pub matching: Option<MatchProgress>,
     last_query: u64,
 }
 
@@ -442,6 +444,10 @@ impl Shelves {
             }
             LibraryEvent::Scanned { counts } => {
                 self.scan = Some((counts, true));
+                Vec::new()
+            }
+            LibraryEvent::Matching { progress } => {
+                self.matching = Some(progress);
                 Vec::new()
             }
             // the places aren't this screen's; a refusal is the app's to say; this interface
@@ -723,8 +729,33 @@ pub fn library_failure(e: &LibraryError) -> String {
     }
 }
 
-/// The power screen's "Update library" detail: the last scan's counts.
-pub fn scan_detail(scan: Option<&(ScanCounts, bool)>) -> String {
+/// The power screen's "Update library" detail: the last scan's counts, then where
+/// matching stands while it has something to say.
+pub fn scan_detail(scan: Option<&(ScanCounts, bool)>, matching: Option<&MatchProgress>) -> String {
+    let scan = scan_only(scan);
+    match matching.and_then(matching_detail) {
+        Some(m) => format!("{scan}; {m}"),
+        None => scan,
+    }
+}
+
+/// Where matching stands, in a few words; none when there is nothing to say (done with
+/// nothing unmatched, no key).
+pub fn matching_detail(m: &MatchProgress) -> Option<String> {
+    let total = m.films.total + m.shows.total;
+    let done = total.saturating_sub(m.films.to_do + m.shows.to_do);
+    match m.activity {
+        MatchActivity::Running => Some(format!("matching {done} of {total}")),
+        MatchActivity::Offline { retry_in } => Some(format!(
+            "TMDB can't be reached: tried again in {} s",
+            retry_in.as_secs().max(1)
+        )),
+        MatchActivity::KeyRefused => Some("TMDB refused the key".to_string()),
+        MatchActivity::Done | MatchActivity::NoKey => None,
+    }
+}
+
+fn scan_only(scan: Option<&(ScanCounts, bool)>) -> String {
     match scan {
         None => "Scan the places for new files".to_string(),
         Some((c, false)) => format!(
@@ -982,20 +1013,59 @@ mod tests {
         assert_eq!(item_label(&ep), "Harbour Lights S01E02 · Low Tide");
         assert_eq!(item_detail(&ep), "12:00 of 45:00");
         assert_eq!(
-            scan_detail(Some(&(
-                ScanCounts {
-                    places: 2,
-                    places_done: 2,
-                    offline: 1,
-                    files: 10,
-                    new: 3,
-                    missing: 0,
-                    ..ScanCounts::default()
-                },
-                true
-            ))),
+            scan_detail(
+                Some(&(
+                    ScanCounts {
+                        places: 2,
+                        places_done: 2,
+                        offline: 1,
+                        files: 10,
+                        new: 3,
+                        missing: 0,
+                        ..ScanCounts::default()
+                    },
+                    true
+                )),
+                None
+            ),
             "Done: 10 files, 3 new, 0 missing, 1 offline"
         );
+        // matching, after the scan's counts while it has something to say
+        let counts = |total, to_do| tern_api::library::MatchCounts {
+            total,
+            matched: total - to_do,
+            unmatched: 0,
+            to_do,
+        };
+        let mut m = MatchProgress {
+            activity: MatchActivity::Running,
+            films: counts(140, 20),
+            shows: counts(30, 30),
+            pictures: 40,
+            pictures_to_fetch: 500,
+        };
+        let done = Some(&(
+            ScanCounts {
+                files: 10,
+                ..ScanCounts::default()
+            },
+            true,
+        ));
+        assert_eq!(
+            scan_detail(done, Some(&m)),
+            "Done: 10 files, 0 new, 0 missing; matching 120 of 170"
+        );
+        m.activity = MatchActivity::Offline {
+            retry_in: std::time::Duration::from_secs(8),
+        };
+        assert_eq!(
+            matching_detail(&m).as_deref(),
+            Some("TMDB can't be reached: tried again in 8 s")
+        );
+        for quiet in [MatchActivity::Done, MatchActivity::NoKey] {
+            m.activity = quiet;
+            assert_eq!(scan_detail(None, Some(&m)), "Scan the places for new files");
+        }
     }
 
     #[test]

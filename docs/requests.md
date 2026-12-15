@@ -352,3 +352,4 @@ only) and reported:
 - A setting that turns the background blur off completely, to test its cost.
 - A small debug overlay, with a settings toggle, showing CPU and GPU render times, CPU
   and GPU usage, "and anything else that might be useful."
+- The agents hit the weekly Opus limit mid-task; the user (2026-12-15): the main session finishes both pieces itself ("yes do option 2").

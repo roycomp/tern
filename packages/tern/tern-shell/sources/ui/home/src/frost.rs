@@ -20,6 +20,27 @@ pub const KEY: &str = "ui.glass_frost";
 pub const DEFAULT_PERCENT: u8 = 30;
 /// A step of the control in Settings (the setting's own step).
 pub const STEP_PERCENT: u8 = 10;
+/// The core's switch for the glass's blur (`ui.glass_blur`, on by default): off, no blur is
+/// made at all (no blurred copy, no levels of detail, no capture blurred) and the glass
+/// samples the sharp scene; its bend, rim, tint and light stay.
+pub const BLUR_KEY: &str = "ui.glass_blur";
+/// The core's switch for the debug overlay (`ui.debug_overlay`, off by default):
+/// `crate::overlay`.
+pub const OVERLAY_KEY: &str = "ui.debug_overlay";
+
+/// A switch of the core's settings; none when they lack it (or hold it as something other
+/// than a switch): Home then keeps its own default.
+pub fn switch(settings: &Snapshot, key: &str) -> Option<bool> {
+    match &settings.get(key)?.value {
+        Value::Switch(on) => Some(*on),
+        Value::Choice(_)
+        | Value::Number(_)
+        | Value::Text(_)
+        | Value::List(_)
+        | Value::Info(_)
+        | Value::Secret { .. } => None,
+    }
+}
 
 /// The setting as the core has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +167,24 @@ mod tests {
         assert_eq!(percent(-1.0), 0);
         assert_eq!(percent(0.55), 55);
         assert_eq!(percent(2.0), 100);
+    }
+
+    #[test]
+    fn it_reads_the_cores_switches_and_keeps_its_default_without_them() {
+        let mut snap = tern_api::fake::FakeCore::new().settings();
+        assert_eq!(switch(&snap, BLUR_KEY), Some(true));
+        assert_eq!(switch(&snap, OVERLAY_KEY), Some(false));
+        assert_eq!(switch(&snap, KEY), None, "a number isn't a switch");
+        if let Some(s) = snap
+            .settings
+            .iter_mut()
+            .find(|s| s.key.as_str() == BLUR_KEY)
+        {
+            s.value = Value::Switch(false);
+        }
+        assert_eq!(switch(&snap, BLUR_KEY), Some(false));
+        snap.settings.retain(|s| s.key.as_str() != BLUR_KEY);
+        assert_eq!(switch(&snap, BLUR_KEY), None);
     }
 
     #[test]

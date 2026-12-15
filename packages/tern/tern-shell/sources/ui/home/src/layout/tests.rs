@@ -59,7 +59,8 @@ fn arts(scene: &Scene) -> Vec<&Shape> {
 /// The focused tile's art: the one grown (the widest of those not at a resting width: a
 /// poster's, a wide tile's, a folder's).
 fn focused_art(scene: &Scene) -> Option<&Shape> {
-    let rest = [POSTER_W, WIDE_W, TILE_W].map(|w| w - 2.0 * RIM);
+    // a library tile's pattern is the tile; a folder's is inside its glass
+    let rest = [POSTER_W, WIDE_W, TILE_W - 2.0 * 7.0];
     arts(scene)
         .into_iter()
         .filter(|s| rest.iter().all(|w| (s.w - w).abs() > 0.5))
@@ -695,7 +696,7 @@ fn with_pictures(h: &Home, v: &View, f: &Fonts) -> crate::pictures::Pictures {
 }
 
 #[test]
-fn posters_fill_their_tiles_inside_the_same_corners_and_the_hero_s_backdrop_the_frame() {
+fn posters_are_plain_square_pictures_and_the_hero_s_backdrop_the_frame() {
     let f = fonts();
     let mut items = films(1, 12);
     for i in &mut items {
@@ -723,20 +724,45 @@ fn posters_fill_their_tiles_inside_the_same_corners_and_the_hero_s_backdrop_the_
         (0.0, 0.0, VIEW_W, VIEW_H)
     );
     assert!(back[0].a > 0.0, "dimmed at the foot");
-    // each poster over its tile's art, in its corners, its picture cut to 2:3
-    let arts = arts(&s);
+    // each poster a plain square picture, cut to 2:3, with no glass, shadow or pattern
+    // under it once it is in: nothing drawn twice
     let posters: Vec<&Shape> = s.shapes().filter(|x| x.pic.is_some()).collect();
     assert!(posters.len() >= VISIBLE, "{}", posters.len());
-    for pic in posters {
-        let under = arts
-            .iter()
-            .find(|a| (a.x - pic.x).abs() < 0.01 && (a.y - pic.y).abs() < 0.01)
-            .expect("the tile's art under it");
-        assert_eq!((under.w, under.h, under.radius), (pic.w, pic.h, pic.radius));
+    for pic in &posters {
+        assert_eq!(pic.radius, 0.0);
         let uv = pic.pic.map(|q| q.uv).unwrap_or_default();
         assert!(uv[2] > uv[0] && uv[3] > uv[1]);
+        let r = crate::levels::Rect::new(pic.x, pic.y, pic.w, pic.h);
+        let under: Vec<&Shape> = s
+            .shapes()
+            .filter(|x| {
+                matches!(x.kind, Kind::Glass | Kind::Shadow | Kind::Art)
+                    && crate::levels::Rect::new(x.x, x.y, x.w, x.h).overlaps(&r)
+            })
+            .collect();
+        assert!(under.is_empty(), "{under:?} under {pic:?}");
     }
-    // the focused one grown, its caption under it: the column of the first row
-    let a = focused_art(&s).expect("a grown tile");
-    assert!(a.w > POSTER_W - 2.0 * RIM);
+    // the focused one grown, square, in a thin white outline
+    let grown = posters
+        .iter()
+        .find(|p| p.w > POSTER_W + 1.0)
+        .expect("a grown poster");
+    let outline = s
+        .shapes()
+        .find(|x| {
+            x.kind == Kind::Fill
+                && x.w > grown.w
+                && (x.x + x.w * 0.5 - grown.x - grown.w * 0.5).abs() < 0.5
+        })
+        .expect("its outline");
+    assert_eq!(outline.radius, 0.0);
+    assert!((outline.w - grown.w - 2.0 * 3.0 * (grown.w / POSTER_W)).abs() < 0.01);
+    assert_eq!(outline.color[0], outline.color[3], "white, premultiplied");
+    // and no glass in the rows at all, but the hero's buttons and the bar's
+    assert!(
+        s.shapes()
+            .filter(|x| x.kind == Kind::Glass)
+            .all(|g| g.y < 620.0 - 24.0),
+        "glass only above the rows"
+    );
 }

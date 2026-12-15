@@ -41,12 +41,14 @@ mod frost;
 #[allow(dead_code)]
 #[path = "../../tern-gpu-spike/src/shaders.rs"]
 mod glass;
+mod ground;
 mod home;
 mod layout;
 mod lens;
 mod levels;
 mod library;
 mod motion;
+mod overlay;
 mod paint;
 mod pictures;
 mod player;
@@ -58,8 +60,10 @@ mod shaders;
 #[doc(hidden)]
 pub mod shot;
 mod show;
+mod stats;
 #[allow(unsafe_code, dead_code)]
 mod sys;
+mod system;
 #[cfg(test)]
 mod testing;
 mod text;

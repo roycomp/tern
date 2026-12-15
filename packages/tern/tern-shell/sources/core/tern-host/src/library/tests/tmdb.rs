@@ -6,7 +6,9 @@
 //! made-up titles) after a scan, and pictures fetched, cached and decoded for a UI.
 
 use super::*;
-use tern_api::library::{Image, ItemKind, MatchState, NotYet, PictureId, Season, ShowId};
+use tern_api::library::{
+    Image, ItemKind, MatchActivity, MatchCounts, MatchState, NotYet, PictureId, Season, ShowId,
+};
 use tern_library::pictures::{Decoder, Format, Rgba};
 use tern_library::tmdb::http::{NetError, Request, Response, Transport};
 
@@ -359,7 +361,7 @@ fn a_picture_asked_while_tmdb_is_down_waits_for_the_retry() {
     let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let asked = Arc::new(Mutex::new(0usize));
     let mut cfg = config(&scratch, &fs);
-    cfg.retry = vec![Duration::from_secs(60)];
+    cfg.fetch_retry = vec![Duration::from_secs(60)];
     let (d, a) = (down.clone(), asked.clone());
     cfg.transport = Arc::new(move || {
         Some(Box::new(DownTmdb {
@@ -420,6 +422,81 @@ fn a_picture_asked_while_tmdb_is_down_waits_for_the_retry() {
         asked_past(&asked, failed, Duration::from_secs(5)),
         "new settings"
     );
+}
+
+/// TMDB unreachable at start (the network isn't up yet): kicks wait for the retry, but a
+/// share mounted (listed by a scan) starts a round at once; the whole library is matched
+/// without a UI asking, and where matching stands is told in counts.
+#[test]
+fn a_share_mounted_starts_matching_at_once_after_tmdb_was_down() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let asked = Arc::new(Mutex::new(0usize));
+    let mut cfg = config(&scratch, &fs);
+    cfg.fetch_retry = vec![Duration::from_secs(60)];
+    let (d, a) = (down.clone(), asked.clone());
+    cfg.transport = Arc::new(move || {
+        Some(Box::new(DownTmdb {
+            up: FakeTmdb(Arc::new(Mutex::new(Vec::new()))),
+            down: d.clone(),
+            asked: a.clone(),
+        }) as Box<dyn Transport>)
+    });
+    let mut r = Rig::start(cfg);
+    r.host.set_prefs(prefs());
+    r.scanned();
+    let offline = r.seen("matching offline", |n| match n {
+        LibraryNote::Event(LibraryEvent::Matching { progress }, _) => match progress.activity {
+            MatchActivity::Offline { retry_in } => Some(retry_in),
+            _ => None,
+        },
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    assert_eq!(offline, Duration::from_secs(60));
+    let failed = settled(&asked);
+    assert!(failed > 0);
+    // the network comes up: nothing asked until the retry, nor for a kick...
+    down.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(!asked_past(&asked, failed, Duration::from_millis(700)));
+    // ...but a share listed starts a round at once, through the whole library
+    r.heard.clear();
+    r.host.scan();
+    assert!(
+        asked_past(&asked, failed, Duration::from_secs(5)),
+        "a round"
+    );
+    let done = r.seen("matching done", |n| match n {
+        LibraryNote::Event(LibraryEvent::Matching { progress }, _)
+            if progress.activity == MatchActivity::Done =>
+        {
+            Some(*progress)
+        }
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    assert_eq!(
+        (done.films, done.shows),
+        (
+            MatchCounts {
+                total: 2,
+                matched: 1,
+                unmatched: 1,
+                to_do: 0
+            },
+            MatchCounts {
+                total: 1,
+                matched: 1,
+                unmatched: 0,
+                to_do: 0
+            }
+        )
+    );
+    // the matched titles' pictures fetched without a UI asking
+    assert!(done.pictures >= 2, "{done:?}");
+    assert_eq!(done.pictures_to_fetch, 0);
 }
 
 /// A picture is never decoded larger than a 4K screen, whatever is asked (0: its own size).

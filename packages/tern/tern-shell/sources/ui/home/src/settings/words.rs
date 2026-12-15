@@ -48,7 +48,7 @@ const fn at(
     }
 }
 
-const PLACES: [Place; 29] = [
+const PLACES: [Place; 31] = [
     at("video.resolution", "System", "Display", "Resolution"),
     at("video.refresh_rate", "System", "Display", "Refresh rate"),
     at("video.modes", "System", "Display", "Allowed modes"),
@@ -115,6 +115,8 @@ const PLACES: [Place; 29] = [
         shown: Shown::Percent,
         ..at("ui.glass_frost", "Interface", "Skin", "Glass frost")
     },
+    at("ui.glass_blur", "Interface", "Skin", "Background blur"),
+    at("ui.debug_overlay", "Interface", "Skin", "Debug overlay"),
     // the library's (TMDB), where the old library settings were
     at("library.tmdb_key", "Media", "Library", "TMDB key"),
     at("library.mdblist_key", "Media", "Library", "MDBList key"),
@@ -438,6 +440,15 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         IDLE_TRUEHD => format!("{when}; what the link carries while TrueHD is paused"),
         "audio.offset_ms" => format!("{when}; positive: the picture later"),
         "ui.glass_frost" => "Applies at once; 100: the most frosted, 0: almost clear".to_string(),
+        "ui.glass_blur" => {
+            "Applies at once; Off: the glass bends what is behind it without blurring it, \
+             which costs the GPU less"
+                .to_string()
+        }
+        "ui.debug_overlay" => {
+            "Applies at once; frame times, the GPU's work and the box's load in a corner"
+                .to_string()
+        }
         "video.match_resolution"
             if snap
                 .get("video.adjust_refresh_rate")

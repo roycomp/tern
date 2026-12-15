@@ -224,6 +224,13 @@ pub struct Settings {
     /// default. A look for the front ends that draw glass; the core and the player don't use
     /// it.
     pub ui_glass_frost: u8,
+    /// Whether a UI's glass blurs what is behind it (the setting Background blur,
+    /// `ui.glass_blur`; `TERN_UI_GLASS_BLUR`): on by default; off, glass is drawn with no blur
+    /// of what is behind it. A look for the front ends that draw glass.
+    pub ui_glass_blur: bool,
+    /// Whether a UI draws its debug overlay (the setting Debug overlay, `ui.debug_overlay`;
+    /// `TERN_UI_DEBUG_OVERLAY`): off by default. The front end decides what it shows.
+    pub ui_debug_overlay: bool,
     pub audio_offset_us: i64,
     pub sync_window: usize,
     pub sync_threshold_pct: u32,
@@ -282,6 +289,8 @@ impl Default for Settings {
             audio_idle_truehd: IdleFill::EmptyMat,
             audio_idle_pcm: PcmIdle::Noise,
             ui_glass_frost: 30,
+            ui_glass_blur: true,
+            ui_debug_overlay: false,
             audio_offset_us: 0,
             sync_window: 30,
             sync_threshold_pct: 50,
@@ -293,7 +302,7 @@ impl Default for Settings {
 }
 
 /// Every variable [`Settings::from_lookup`] reads, for the log and the docs.
-pub const VARIABLES: [&str; 49] = [
+pub const VARIABLES: [&str; 51] = [
     "TERN_DRM_DEVICE",
     "TERN_CONNECTOR",
     "TERN_VIDEO_PLANE",
@@ -337,6 +346,8 @@ pub const VARIABLES: [&str; 49] = [
     "TERN_AUDIO_IDLE_TRUEHD",
     "TERN_AUDIO_IDLE_PCM",
     "TERN_UI_GLASS_FROST",
+    "TERN_UI_GLASS_BLUR",
+    "TERN_UI_DEBUG_OVERLAY",
     "TERN_AUDIO_OFFSET_MS",
     "TERN_SYNC_WINDOW",
     "TERN_SYNC_THRESHOLD_PCT",
@@ -590,6 +601,8 @@ impl Settings {
             &[("zeros", PcmIdle::Zeros), ("noise", PcmIdle::Noise)],
         );
         r.number("TERN_UI_GLASS_FROST", &mut s.ui_glass_frost, 0, 100);
+        r.flag("TERN_UI_GLASS_BLUR", &mut s.ui_glass_blur);
+        r.flag("TERN_UI_DEBUG_OVERLAY", &mut s.ui_debug_overlay);
         let mut offset_ms = 0i64;
         r.number("TERN_AUDIO_OFFSET_MS", &mut offset_ms, -1000, 1000);
         s.audio_offset_us = offset_ms * 1000;
@@ -634,7 +647,7 @@ impl Settings {
              frame_queue={} extra_hw_frames={} hw_device={} seek={:?} show_corrupt={} \
              video_decoder={:?} soft_threads={} deinterlace={} dma_heap={} catch_up={} \
              alsa_device={} alsa_card={} audio_buffer_ms={} audio_periods={} passthrough={} \
-             audio_lang={} subtitles={} sub_lang={} eld_check={} audio_drc={} audio_pause={:?} audio_keepalive={} audio_idle={} audio_idle_truehd={} audio_idle_pcm={} ui_glass_frost={} audio_offset_ms={} sync_window={} \
+             audio_lang={} subtitles={} sub_lang={} eld_check={} audio_drc={} audio_pause={:?} audio_keepalive={} audio_idle={} audio_idle_truehd={} audio_idle_pcm={} ui_glass_frost={} ui_glass_blur={} ui_debug_overlay={} audio_offset_ms={} sync_window={} \
              sync_threshold_pct={} idle_vblank={:?} ffmpeg_log={} trace_frames={}",
             self.drm_device
                 .as_ref()
@@ -707,6 +720,8 @@ impl Settings {
             self.audio_idle_truehd.name(),
             self.audio_idle_pcm.name(),
             self.ui_glass_frost,
+            self.ui_glass_blur,
+            self.ui_debug_overlay,
             self.audio_offset_us / 1000,
             self.sync_window,
             self.sync_threshold_pct,
@@ -834,6 +849,33 @@ mod tests {
             let (s, w) = read(&[("TERN_UI_GLASS_FROST", v)]);
             assert_eq!((s.ui_glass_frost, w.len()), (30, 1), "{v}");
         }
+    }
+
+    /// Background blur on and the debug overlay off by default; each a switch.
+    #[test]
+    fn glass_blur_and_debug_overlay_are_switches() {
+        let (s, w) = read(&[]);
+        assert_eq!(
+            (s.ui_glass_blur, s.ui_debug_overlay, w.len()),
+            (true, false, 0)
+        );
+        assert!(
+            s.describe()
+                .contains(" ui_glass_blur=true ui_debug_overlay=false ")
+        );
+        let (s, w) = read(&[("TERN_UI_GLASS_BLUR", "0"), ("TERN_UI_DEBUG_OVERLAY", "on")]);
+        assert_eq!(
+            (s.ui_glass_blur, s.ui_debug_overlay, w.len()),
+            (false, true, 0)
+        );
+        let (s, w) = read(&[
+            ("TERN_UI_GLASS_BLUR", "blurry"),
+            ("TERN_UI_DEBUG_OVERLAY", "2"),
+        ]);
+        assert_eq!(
+            (s.ui_glass_blur, s.ui_debug_overlay, w.len()),
+            (true, false, 2)
+        );
     }
 
     #[test]

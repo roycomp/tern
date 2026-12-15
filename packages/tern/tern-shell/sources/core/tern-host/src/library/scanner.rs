@@ -164,8 +164,12 @@ impl Scanner {
                 .collect();
             todo.sort();
             if !todo.is_empty() || requested {
-                self.round(&mut lib, &todo, &mut due);
-                self.fetch.kick();
+                // a share listed: the network is up, TMDB may be tried at once
+                if self.round(&mut lib, &todo, &mut due) {
+                    self.fetch.network_up();
+                } else {
+                    self.fetch.kick();
+                }
             }
             self.shared.set(|w| w.full_round = false);
             // until the next place is due, a scan is asked, or the end
@@ -195,7 +199,14 @@ impl Scanner {
 
     /// One round over `todo`: each place scanned, its next time set; the counts told as it
     /// goes and at its end; the missing files kept too long dropped; the rows changed told.
-    fn round(&mut self, lib: &mut Library, todo: &[PathBuf], due: &mut HashMap<PathBuf, Due>) {
+    /// Returns whether a share was listed (its mount worked).
+    fn round(
+        &mut self,
+        lib: &mut Library,
+        todo: &[PathBuf],
+        due: &mut HashMap<PathBuf, Due>,
+    ) -> bool {
+        let mut share_listed = false;
         let mut counts = ScanCounts {
             places: u32::try_from(todo.len()).unwrap_or(u32::MAX),
             ..ScanCounts::default()
@@ -217,7 +228,7 @@ impl Scanner {
             };
             let result = scan::scan(lib, self.source.as_mut(), place, (self.wall)(), &pace);
             if pace.cancelled() {
-                return;
+                return share_listed;
             }
             let entry = due.entry(place.clone()).or_insert(Due {
                 at: Instant::now(),
@@ -226,6 +237,10 @@ impl Scanner {
             match result {
                 Ok(r) => {
                     log!("library: scanned {}: {}", place.display(), report(&r));
+                    share_listed |= self
+                        .roots
+                        .iter()
+                        .any(|root| root.kind == RootKind::Shares && place.starts_with(&root.path));
                     add(&mut counts, &r);
                     changed |=
                         r.new + r.changed + r.moved + r.back + r.missing + r.rerecognised > 0;
@@ -294,6 +309,7 @@ impl Scanner {
                 ));
             }
         }
+        share_listed
     }
 }
 

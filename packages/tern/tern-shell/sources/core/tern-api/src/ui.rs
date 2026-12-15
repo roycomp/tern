@@ -184,7 +184,8 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
         return false;
     };
     match (old, new) {
-        (LibraryEvent::Scanning { .. }, LibraryEvent::Scanning { .. }) => true,
+        (LibraryEvent::Scanning { .. }, LibraryEvent::Scanning { .. })
+        | (LibraryEvent::Matching { .. }, LibraryEvent::Matching { .. }) => true,
         (LibraryEvent::RowChanged { .. }, LibraryEvent::RowChanged { .. })
         | (LibraryEvent::ListChanged { .. }, LibraryEvent::ListChanged { .. }) => old == new,
         (LibraryEvent::Item { item: a }, LibraryEvent::Item { item: b })
@@ -207,7 +208,8 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
             | LibraryEvent::PictureReady { .. }
             | LibraryEvent::Episodes { .. }
             | LibraryEvent::Details { .. }
-            | LibraryEvent::ItemChanged { .. },
+            | LibraryEvent::ItemChanged { .. }
+            | LibraryEvent::Matching { .. },
             _,
         ) => false,
     }
@@ -704,6 +706,41 @@ mod tests {
                 // the plane's news: the redraw after the readiness it was sent after
                 Next::Plane(PlaneEvent::Ready),
                 Next::Plane(PlaneEvent::Redraw),
+            ]
+        );
+    }
+
+    /// Matching's progress: only the latest waits, where it was sent.
+    #[test]
+    fn matching_progress_merges_while_it_waits() {
+        use crate::library::{MatchActivity, MatchCounts, MatchProgress};
+        let (link, core, _, _) = link();
+        let at = |matched: u32, activity| -> CoreEvent {
+            LibraryEvent::Matching {
+                progress: MatchProgress {
+                    activity,
+                    films: MatchCounts {
+                        total: 140,
+                        matched,
+                        unmatched: 0,
+                        to_do: 140 - matched,
+                    },
+                    shows: MatchCounts::default(),
+                    pictures: 0,
+                    pictures_to_fetch: 0,
+                },
+            }
+            .into()
+        };
+        link.send(at(10, MatchActivity::Running)).expect("room");
+        link.send(TvEvent::On.into()).expect("room");
+        link.send(at(20, MatchActivity::Running)).expect("room");
+        link.send(at(140, MatchActivity::Done)).expect("room");
+        assert_eq!(
+            drain(&core),
+            vec![
+                Next::Event(TvEvent::On.into()),
+                Next::Event(at(140, MatchActivity::Done)),
             ]
         );
     }

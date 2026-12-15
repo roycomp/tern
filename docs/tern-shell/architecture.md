@@ -809,7 +809,7 @@ UI needs is made first, as its own commit. Its rules:
 | Display | `Mode` (its settings text, `3840x2160@23.976`), `UiModeOutcome` (in the settings' snapshot); the file's mode and HDR state as the session's `Output` events (step 9); a file whose mode the TV no longer takes ends its session, `End::ModeGone`; the UI's plane (`plane::Plane`: `info`, `present` of a CPU-drawn `Frame` answered by `Presented`, `hide`; `PlaneEvent::Ready`, `Redraw`; `PlaneError`; step 8); its GPU path (`Plane::gpu`, `plane::gpu::GpuPlane`: `lend` a `BufferSet` of `LentBuffer { info: BufferInfo { id: BufferId { set, index }, width, height, format, modifier, offset, pitch }, fd }`, `submit(Submit { buffer, fence, target: Target::Next / Flip { sequence } })` refused by `SubmitError` (`NotReady`, `Revoked`, `Unknown`, `InUse`), `next` a `GpuEvent` (`Shown { buffer, flip: Flip { sequence, at, period }, late_by }`, `Released { buffer, why: Release }`, `Output(Output { mode, period, transfer })`, `Revoked { set, why: Revoke }`), `output`, `last_flip`, `counters`; ADR-0012 points 2 and 3: the host offers it, `tern-display`'s `display::gpu` under it); the video tap (`plane::tap`, ADR-0012 point 4: `GpuPlane::set_tap`, `tap` a `TapFrame { tap, picture, fourcc, modifier, width, height, crop, pixel_aspect, objects: [TapObject { fd, size }], planes: [TapPlane { object, offset, pitch }], colour: TapColour { tags, hdr }, shown }` refused by `TapError` (`Off`, `NoPicture`, `Unavailable(Software / NoRoom)`, `Limit`, `NotReady`, `Failed`), `untap(tap, fence)`; `GpuEvent::Video(TapEvent)`: `Picture { picture, flip }`, `Stopped`, `Unavailable`, `Revoked { tap }`; at most `MAX_TAPS` held; `tern-display`'s `display::tap` under it) | |
 | Settings | `Request::Settings(SettingsRequest::Set { id, key, value }, Auto { id, group, on }, Reset { id, key })`; `CoreEvent::Settings(SettingsEvent::Changed { by, changes, settings }, Unchanged { id }, Refused { id, refusal })`, `id` a `SettingsId` the UI minted; the `Snapshot` (below) (the start's in `ui::Start`) | the policies' settings (standby, a file's end): with their steps; a key map: ADR-0011's open point 6 |
 | Power | `Request::Power(PowerRequest::Reboot / ShutDown)`; `CoreEvent::Power(PowerEvent::Accepted { request }, Refused { request, refusal })`, `PowerRefusal` (`Backlog`, `Busy`, `Unavailable { errno }`, `Failed { status }`): only on a UI's request, the current file stopped first as a `Stop` (no file opens after), then `/usr/bin/systemctl --no-block reboot` or `poweroff` (no shell; `tern-host`'s `power`; no D-Bus client in the core yet) | suspend and sleep's events (logind's delay inhibitor, `PrepareForSleep`): not yet planned (the box doesn't suspend: [considerations](../considerations.md), "Sleep with the TV") |
-| Library | `Request::Library(LibraryRequest::Row { id, row, kind, limit }, All { id, kind, sort }, Play { session, item }, SetWatched { item, watched }, ClearResume { item }, Scan, Places { id }, SetPlace { place, setting }, Picture { id, picture, max_width, max_height }, Episodes { id, show }, Details { id, item })`; `CoreEvent::Library(LibraryEvent::Row { id, row, kind, items }, All { id, kind, sort, list }, Places { id, places }, Place { place }, Item { item }, RowChanged { row, kind }, ListChanged { kind }, Scanning { counts }, Scanned { counts }, Refused { request, refusal }, Picture { id, picture, image: Result<Image, LibraryError> }, PictureReady { picture }, Episodes { id, show, seasons }, Details { id, item, details }, ItemChanged { item })`; `Item { id, title: Title::Film / Episode / Show { name, episodes, seasons } / Unknown, year, state: UserState { resume, duration, watched }, artwork: Option<Box<Artwork { poster, backdrop, logo, still }>>, show: Option<ShowId>, matched: MatchState (Pending / Matched / Unmatched / NotAsked), details: Option<Box<Details>>, show_details: Option<Box<Details>> }`; `Details { title, original_title, year, overview, runtime, genres, certification, cast: Vec<CastMember { name, character }>, directors, date, tmdb_id, imdb_id }`; `Season { number, name, poster, episodes }`; `Image { width, height, rgba: Arc<Vec<u8>> }` (RGBA, premultiplied, rows packed); `TMDB_NOTICE`; `LibraryError` (`NotYet(Ratings / Details / Episodes / Picture)`, `NoLibrary`, `Store { code }`, `Busy`, `NoSuchItem`, `Missing`, `Playback(Refusal)`, `Backlog`, `NoPicture`); a `Play` opens the item's file as a session at its resume point less 5 s (a UI never sees a library path; a show's item plays its next episode); the recording rules (`Recording::of`) and their constants; `tern_api::library`'s top comment is the contract (steps 1b and 2 of [ADR-0013](../decisions/0013-the-library.md)) | `TopOfYear` and `Continue` rows, the `Rating` sort (`NotYet`) |
+| Library | `Request::Library(LibraryRequest::Row { id, row, kind, limit }, All { id, kind, sort }, Play { session, item }, SetWatched { item, watched }, ClearResume { item }, Scan, Places { id }, SetPlace { place, setting }, Picture { id, picture, max_width, max_height }, Episodes { id, show }, Details { id, item })`; `CoreEvent::Library(LibraryEvent::Row { id, row, kind, items }, All { id, kind, sort, list }, Places { id, places }, Place { place }, Item { item }, RowChanged { row, kind }, ListChanged { kind }, Scanning { counts }, Scanned { counts }, Refused { request, refusal }, Picture { id, picture, image: Result<Image, LibraryError> }, PictureReady { picture }, Episodes { id, show, seasons }, Details { id, item, details }, ItemChanged { item }, Matching { progress: MatchProgress })`; `MatchProgress { activity: MatchActivity (Running / Done / NoKey / KeyRefused / Offline { retry_in }), films, shows: MatchCounts { total, matched, unmatched, to_do }, pictures, pictures_to_fetch }`; `Item { id, title: Title::Film / Episode / Show { name, episodes, seasons } / Unknown, year, state: UserState { resume, duration, watched }, artwork: Option<Box<Artwork { poster, backdrop, logo, still }>>, show: Option<ShowId>, matched: MatchState (Pending / Matched / Unmatched / NotAsked), details: Option<Box<Details>>, show_details: Option<Box<Details>> }`; `Details { title, original_title, year, overview, runtime, genres, certification, cast: Vec<CastMember { name, character }>, directors, date, tmdb_id, imdb_id }`; `Season { number, name, poster, episodes }`; `Image { width, height, rgba: Arc<Vec<u8>> }` (RGBA, premultiplied, rows packed); `TMDB_NOTICE`; `LibraryError` (`NotYet(Ratings / Details / Episodes / Picture)`, `NoLibrary`, `Store { code }`, `Busy`, `NoSuchItem`, `Missing`, `Playback(Refusal)`, `Backlog`, `NoPicture`); a `Play` opens the item's file as a session at its resume point less 5 s (a UI never sees a library path; a show's item plays its next episode); the recording rules (`Recording::of`) and their constants; `tern_api::library`'s top comment is the contract (steps 1b and 2 of [ADR-0013](../decisions/0013-the-library.md)) | `TopOfYear` and `Continue` rows, the `Rating` sort (`NotYet`) |
 | Lifecycle | `ui::Ui` (`name`, `run(start, core, plane)`), `ui::Start { roots, settings }`, `ui::Next` (`Event`, `Plane`, `Stop`), `ui::channel` (`Link`, the core's end; `Core`, the UI's: `next`, `ask`, `catch_up`, `now`), the bounds `EVENTS`, `REQUESTS`, `STOPS_BEYOND`, `STOP_WITHIN`, `HANG_AFTER` (step 8) | a UI's tie-offs at start (ADR-0011, point 2): when a UI pins something |
 
 The settings' surface (`tern_api::settings`, step 6). The core sends what a UI needs to show
@@ -1470,7 +1470,11 @@ A UI's look: Frosted glass (`ui.glass_frost`, `Settings::ui_glass_frost`: a perc
 by 10, 100 the most frosted, 30 by default; `TERN_UI_GLASS_FROST`; `Unit::Percent`, applies at
 once: a UI that draws glass reads it from `Start::settings` and follows
 `SettingsEvent::Changed`; the text UI shows it under Interface › Skin, its line saying it has
-no effect there).
+no effect there), Background blur (`ui.glass_blur`, `Settings::ui_glass_blur`: a switch, on by
+default; off, glass is drawn with no blur of what is behind it; `TERN_UI_GLASS_BLUR`) and Debug
+overlay (`ui.debug_overlay`, `Settings::ui_debug_overlay`: a switch, off by default; what it
+shows is the front end's; `TERN_UI_DEBUG_OVERLAY`), both applying at once and shown by the text
+UI beside Frosted glass with the same note.
 
 When they apply: the player's settings at the next file. `PlayerControl::configure`
 (default: nothing) takes the effective `Settings`; the host's main loop gives them before an
@@ -1508,7 +1512,8 @@ matching setting of the Settings page (above): `TERN_MODE_SWITCH`, `TERN_MATCH_R
 `TERN_SETTLE_MS`, `TERN_HDR` (both HDR10 and HLG), `TERN_PASSTHROUGH` (passthrough and the five
 formats), `TERN_AUDIO_OFFSET_MS`, `TERN_AUDIO_KEEPALIVE`, `TERN_AUDIO_IDLE_PCM`,
 `TERN_AUDIO_IDLE_TRUEHD`, `TERN_AUDIO_LANG`, `TERN_SUBTITLES`, `TERN_SUB_LANG`,
-`TERN_CEC_DEVICE_TYPE`, `TERN_UI_GLASS_FROST`; the others are test knobs with no place on the
+`TERN_CEC_DEVICE_TYPE`, `TERN_UI_GLASS_FROST`, `TERN_UI_GLASS_BLUR`, `TERN_UI_DEBUG_OVERLAY`;
+the others are test knobs with no place on the
 page.
 
 | Variable | Default | What it changes |
@@ -1518,6 +1523,8 @@ page.
 | `TERN_VIDEO_PLANE` | `primary` | `overlay` puts the video on an overlay below the UI |
 | `TERN_UI_SIZE` | `1920x1080` | the UI buffers' size (scaled by the plane) |
 | `TERN_UI_GLASS_FROST` | `30` | how frosted a UI's glass is, 0 (almost clear) to 100 (the setting Frosted glass) |
+| `TERN_UI_GLASS_BLUR` | `1` | `0`: a UI's glass is drawn with no blur of what is behind it (the setting Background blur) |
+| `TERN_UI_DEBUG_OVERLAY` | `0` | `1`: a UI draws its debug overlay (the setting Debug overlay) |
 | `TERN_MODE_SWITCH` | `1` | `0` keeps the UI mode for every file |
 | `TERN_MODE_MAX_MULTIPLE` | `4` | the highest refresh multiple of the frame rate accepted |
 | `TERN_MODE_OTHER_SIZE` | `1` | a mode of another size may be taken for an exact rate |
@@ -1637,9 +1644,13 @@ matching, details, pictures) is under "Step 2" at the end of this section.
   { name }`; the folder layout first (season folders, a film's own folder, part folders),
   then the name; ids in names (`[tmdbid-680]`, `{tmdb-680}`, `(tmdb-680)`, `[tmdb=680]`, imdb
   and tvdb alike); extras, samples, disc structures and NAS housekeeping kept out. No
-  three-digit or absolute numbering is guessed. A place's kind (`Auto`, `Films`, `Shows`) is
-  the per-place setting. `RULES` versions the rules: files recognised by older ones are
-  recognised again at the next scan.
+  three-digit or absolute numbering is guessed. A list or track number leading a name (`1. `,
+  `01 - `, `03) `: at most 3 digits, a separator, a space) is an index: a film's folder then
+  names it (unless the file's own name carries a year), and in a season folder, or a show's
+  folder in a place of shows, it is the episode's number; a title's own number stays (`10
+  Cloverfield Way`, `3-Iron Gate`, `1898`). A place's kind (`Auto`, `Films`, `Shows`) is
+  the per-place setting. `RULES` (2 since the index rule) versions the rules: files
+  recognised by older ones are recognised again at the next scan.
 - `store`: one SQLite file on the box, `/storage/.config/tern-shell/library.sqlite` (the
   host's to pass; beside the settings store), WAL, versioned schema with migrations
   (`places`, `files`, `recognised`, `user_state`), Tern's `application_id`, every statement
@@ -1759,9 +1770,22 @@ a share.
 
 - `library-tmdb` (`fetcher`): rounds once the store is open, after each scan, when the
   library's settings change (a change ends the round under way between two requests), and at
-  the latest a day after the last; after a failure the scanner's waits (1, 2, 5, 15, 30, 60
-  min). Its news go to the loop as they come: `ItemChanged` for each item of a group matched
-  or not (and the show's item), `PictureReady`. No key: nothing asked, said once in the log.
+  the latest a day after the last. A round goes through the whole library without a UI
+  asking: the pictures a UI asked for first, then each group to match followed by its
+  title's poster, the seasons, then the other posters, backdrops and logos; a request starts
+  at most every 250 ms (from the last one's start: a slow answer isn't waited for twice).
+  TMDB unreachable: tried again after `FETCH_RETRY` (2, 4, 8, 15, 30 s, then 1, 2, 5, 15, 30,
+  60 min: the network comes up after the program at boot); a share listed by a scan (its
+  mount worked), new settings, or a round that had an answer before failing start the waits
+  again, the first two with a round at once. Its news go to the loop as they come:
+  `ItemChanged` for each item of a group matched or not (and the show's item),
+  `PictureReady`, and `Matching { progress: MatchProgress { activity, films, shows,
+  pictures, pictures_to_fetch } }` (counts; `MatchActivity::Running`, `Done`, `NoKey`,
+  `KeyRefused`, `Offline { retry_in }`) at most once a second while a round runs and at its
+  end. The journal gets counts only, never a title: a line a minute while a round runs and at
+  the end of one that matched or failed ("library: TMDB: films … matched, … unmatched, … to
+  do of …; shows …; pictures … cached, … to fetch; … requests, … failed this round; next
+  round …"). No key: nothing asked, said once in the log.
 - `library-pictures` (`pictures`): the UI's `Picture` requests from a bounded queue (32; past
   it `Busy`): a cached picture read and decoded at the size asked, premultiplied, answered
   `Picture { image: Ok(Image) }`; one not cached yet `NotYet(Picture)` (marked wanted, the TMDB

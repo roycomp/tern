@@ -2214,6 +2214,7 @@ impl<S: EventSource> Shell<S> {
             | LibraryEvent::RowChanged { .. }
             | LibraryEvent::Scanning { .. }
             | LibraryEvent::Scanned { .. }
+            | LibraryEvent::Matching { .. }
             | LibraryEvent::Refused { .. } => {}
         }
     }

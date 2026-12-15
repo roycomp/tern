@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! What lies under the layers, as data: Home's generated background and the pictures over it
+//! (a hero's or a show's backdrop, cross-fading), as full-screen *sheets* the renderer lays
+//! one over the other, each at its opacity. What an opaque sheet covers is left out: under a
+//! backdrop shown in full nothing else is drawn, the generated background included.
+//!
+//! The renderer keeps what each sheet costs to make: the generated background drawn once at
+//! the frame's size, and for the glass each sheet's blurred copy, made once per sheet (and
+//! frost), never a frame. What the glass samples (level 0, `crate::levels`) is then the one
+//! sheet's blurred copy as it is, or, while two cross-fade, their blurred copies laid one over
+//! the other at the sheets' opacities: the blur is linear, so for opaque sheets that is
+//! exactly the blur of the frame's ground, at the cost of a pass at a quarter of the frame's
+//! size instead of a blur a frame. A backdrop asked ahead (unseen) has its blurred copy made
+//! as soon as it is on the GPU ([`Ground::ahead`]), so the cross-fade finds it ready.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use crate::scene::{Backdrop, Scene, Shape, VIEW_H, VIEW_W};
+
+/// A sheet of the ground.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sheet {
+    /// Home's generated background.
+    Generated,
+    /// The scene's background picture of this index (`Scene::background`).
+    Picture(usize),
+}
+
+/// The ground of a frame: its sheets, bottom first, each with its opacity (the first's is 1),
+/// and the pictures to have ready (unseen yet).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ground {
+    pub sheets: Vec<(Sheet, f32)>,
+    pub ahead: Vec<usize>,
+}
+
+/// Opacity this close to 1 is full.
+const FULL: f32 = 0.999;
+
+/// Whether `s` covers the whole frame.
+fn covers(s: &Shape) -> bool {
+    s.x <= 0.0 && s.y <= 0.0 && s.x + s.w >= VIEW_W && s.y + s.h >= VIEW_H
+}
+
+/// The scene's ground; `opaque` says whether a picture's texture is opaque all over. None
+/// over video (the backdrop is clear).
+pub fn ground(scene: &Scene, opaque: impl Fn(u32) -> bool) -> Ground {
+    let mut g = Ground {
+        sheets: Vec::new(),
+        ahead: Vec::new(),
+    };
+    if scene.backdrop == Backdrop::Clear {
+        return g;
+    }
+    g.sheets.push((Sheet::Generated, 1.0));
+    for (i, s) in scene.background.iter().enumerate() {
+        let Some(tex) = s.pic.map(|p| p.tex).filter(|t| *t != 0) else {
+            continue;
+        };
+        if s.opacity <= 0.0 {
+            g.ahead.push(i);
+            continue;
+        }
+        if s.opacity >= FULL && covers(s) && opaque(tex) {
+            // nothing under it shows
+            g.sheets.clear();
+            g.sheets.push((Sheet::Picture(i), 1.0));
+        } else {
+            g.sheets.push((Sheet::Picture(i), s.opacity));
+        }
+    }
+    g
+}
+
+/// A sheet's own look, whatever its opacity: what its blurred copy is made of.
+pub fn sheet_key(scene: &Scene, sheet: Sheet) -> u64 {
+    let mut h = DefaultHasher::new();
+    match sheet {
+        Sheet::Generated => 0u8.hash(&mut h),
+        Sheet::Picture(i) => {
+            1u8.hash(&mut h);
+            if let Some(s) = scene.background.get(i) {
+                for v in [s.x, s.y, s.w, s.h, s.a, s.b] {
+                    v.to_bits().hash(&mut h);
+                }
+                for v in s.color {
+                    v.to_bits().hash(&mut h);
+                }
+                if let Some(p) = s.pic {
+                    p.tex.hash(&mut h);
+                    for v in p.uv {
+                        v.to_bits().hash(&mut h);
+                    }
+                }
+            }
+        }
+    }
+    h.finish()
+}
+
+impl Ground {
+    /// The ground's look: its sheets and their opacities (what the glass's level 0 is made
+    /// of).
+    pub fn signature(&self, scene: &Scene) -> u64 {
+        let mut h = DefaultHasher::new();
+        for (sheet, o) in &self.sheets {
+            sheet_key(scene, *sheet).hash(&mut h);
+            o.to_bits().hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// One sheet in full: the glass samples its blurred copy as it is, no pass made.
+    pub fn single(&self) -> Option<Sheet> {
+        match self.sheets.as_slice() {
+            [(s, _)] => Some(*s),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::Fit;
+    use tern_api::library::PictureId;
+    use tern_api::plane::Transfer;
+
+    fn backdrop(tex: u32, opacity: f32) -> Shape {
+        let mut s = Shape::picture(
+            PictureId(u64::from(tex)),
+            (VIEW_W, VIEW_H),
+            Fit::Cover,
+            0.0,
+            0.0,
+            VIEW_W,
+            VIEW_H,
+            0.0,
+        )
+        .params(0.55, 0.4)
+        .opacity(opacity);
+        if let Some(p) = s.pic.as_mut() {
+            p.tex = tex;
+        }
+        s
+    }
+
+    fn scene(background: Vec<Shape>) -> Scene {
+        let mut s = Scene::new(Backdrop::Background, Vec::new(), Transfer::Sdr, 0.3);
+        s.background = background;
+        s
+    }
+
+    #[test]
+    fn an_opaque_backdrop_in_full_hides_everything_under_it() {
+        let s = scene(vec![backdrop(4, 1.0)]);
+        let g = ground(&s, |_| true);
+        assert_eq!(g.sheets, vec![(Sheet::Picture(0), 1.0)]);
+        assert_eq!(g.single(), Some(Sheet::Picture(0)));
+        // one with see-through parts: the generated background stays under it
+        let g = ground(&s, |_| false);
+        assert_eq!(
+            g.sheets,
+            vec![(Sheet::Generated, 1.0), (Sheet::Picture(0), 1.0)]
+        );
+        assert_eq!(g.single(), None);
+    }
+
+    #[test]
+    fn a_cross_fade_is_two_sheets_and_the_next_is_made_ahead() {
+        // the old in full under the new coming in, the next hero's asked ahead
+        let s = scene(vec![backdrop(4, 1.0), backdrop(5, 0.4), backdrop(6, 0.0)]);
+        let g = ground(&s, |_| true);
+        assert_eq!(
+            g.sheets,
+            vec![(Sheet::Picture(0), 1.0), (Sheet::Picture(1), 0.4)]
+        );
+        assert_eq!(g.ahead, vec![2]);
+        // the new in full: the old is left out
+        let s = scene(vec![backdrop(4, 1.0), backdrop(5, 1.0)]);
+        assert_eq!(ground(&s, |_| true).sheets, vec![(Sheet::Picture(1), 1.0)]);
+    }
+
+    #[test]
+    fn a_picture_not_on_the_gpu_and_the_video_add_no_sheet() {
+        let s = scene(vec![backdrop(0, 1.0)]);
+        assert_eq!(ground(&s, |_| true).sheets, vec![(Sheet::Generated, 1.0)]);
+        let mut clear = scene(vec![backdrop(4, 1.0)]);
+        clear.backdrop = Backdrop::Clear;
+        assert!(ground(&clear, |_| true).sheets.is_empty());
+        // a picture smaller than the frame never hides what is under it
+        let mut small = backdrop(4, 1.0);
+        small.w = 600.0;
+        let g = ground(&scene(vec![small]), |_| true);
+        assert_eq!(g.sheets.len(), 2);
+    }
+
+    #[test]
+    fn a_sheet_keeps_its_key_as_it_fades_and_the_ground_does_not() {
+        let a = scene(vec![backdrop(4, 1.0), backdrop(5, 0.3)]);
+        let b = scene(vec![backdrop(4, 1.0), backdrop(5, 0.6)]);
+        assert_eq!(
+            sheet_key(&a, Sheet::Picture(1)),
+            sheet_key(&b, Sheet::Picture(1))
+        );
+        assert_ne!(
+            sheet_key(&a, Sheet::Picture(0)),
+            sheet_key(&a, Sheet::Picture(1))
+        );
+        let (ga, gb) = (ground(&a, |_| true), ground(&b, |_| true));
+        assert_ne!(ga.signature(&a), gb.signature(&b));
+        assert_eq!(ga.signature(&a), ground(&a, |_| true).signature(&a));
+    }
+}

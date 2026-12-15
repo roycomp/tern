@@ -49,6 +49,7 @@ fn ids(u: &Update) -> Option<(Kind, Row, Result<Vec<ItemId>, LibraryError>)> {
         | Update::ListChanged(_)
         | Update::Scanning(_)
         | Update::Scanned(_)
+        | Update::Matching(_)
         | Update::Refused { .. } => None,
     }
 }

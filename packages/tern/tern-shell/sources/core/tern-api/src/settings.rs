@@ -52,6 +52,10 @@
 //! [`SettingsRequest::Set`]. A UI that doesn't draw them may show them or not.
 //! - `ui.glass_frost`: how frosted glass is, in percent ([`Unit::Percent`], 0 to 100 by 10):
 //!   100 the most frosted, 0 almost clear; 30 by default (`TERN_UI_GLASS_FROST` fixes it).
+//! - `ui.glass_blur`: Background blur, a [`Kind::Switch`], on by default: off, glass is drawn
+//!   with no blur of what is behind it (`TERN_UI_GLASS_BLUR` fixes it).
+//! - `ui.debug_overlay`: Debug overlay, a [`Kind::Switch`], off by default: on, a UI draws
+//!   what it shows for debugging (its choice) (`TERN_UI_DEBUG_OVERLAY` fixes it).
 //!
 //! # The library's
 //!

@@ -51,8 +51,12 @@ const ALIGN: f32 = 16.0;
 pub const SHARP_FROST: f32 = 0.3;
 
 /// How far around a point the blur for `frost` gathers, in pixels of the frame: the blur's
-/// passes' taps added up (`crate::frost::BlurPlan`), rounded up.
-pub fn reach(frost: f32) -> f32 {
+/// passes' taps added up (`crate::frost::BlurPlan`), rounded up; with the blur off
+/// (`Scene::blur`), no further than a texel's filtering.
+pub fn reach(frost: f32, blur: bool) -> f32 {
+    if !blur {
+        return 8.0;
+    }
     match blur_plan(frost).levels {
         0 => 8.0,
         1 => 32.0,
@@ -347,7 +351,7 @@ pub fn plan(scene: &Scene) -> Plan {
     let n = frame.items.len();
     let mut spans: Vec<Span> = Vec::new();
     if scene.backdrop == Backdrop::Background {
-        let touch = TOUCH.min(reach(scene.frost));
+        let touch = TOUCH.min(reach(scene.frost, scene.blur));
         for i in 0..n {
             let Some((layer, s)) = frame.shape(i) else {
                 continue;
@@ -418,7 +422,14 @@ pub fn plan(scene: &Scene) -> Plan {
         }
         match *item {
             Item::Shape { layer, index } => {
-                // a picture: a draw of its own, its texture bound
+                // a picture: a draw of its own, its texture bound; none while it is unseen
+                // (asked ahead, or not faded in yet)
+                if frame
+                    .shape(i)
+                    .is_some_and(|(_, s)| s.pic.is_some() && s.opacity <= 0.0)
+                {
+                    continue;
+                }
                 if let Some(tex) = frame.shape(i).and_then(|(_, s)| s.pic).map(|p| p.tex) {
                     flush(&mut run, &mut draws);
                     draws.push(Draw {
@@ -494,7 +505,7 @@ pub fn plan(scene: &Scene) -> Plan {
         wides[k - 1] = wides[k - 1].union(&w);
     }
     // as far as the blur gathers, and at least as far as the rim's coarsest taps do
-    let grow = reach(scene.frost).max(crate::lens::GATHER);
+    let grow = reach(scene.frost, scene.blur).max(crate::lens::GATHER);
     let captures = (0..cuts.len())
         .map(|k| Capture {
             draws: cut_at[k],
@@ -512,6 +523,7 @@ pub fn plan(scene: &Scene) -> Plan {
 pub fn signature(scene: &Scene, plan: &Plan, k: usize, region: Rect, lower: &[u64]) -> u64 {
     let mut h = DefaultHasher::new();
     scene.frost.to_bits().hash(&mut h);
+    scene.blur.hash(&mut h);
     region.hash_into(&mut h);
     // what lies over the background is beneath every capture
     background_into(scene, &mut h);
@@ -592,13 +604,6 @@ pub fn background_into(scene: &Scene, h: &mut impl Hasher) {
         }
         pic_into(s, h);
     }
-}
-
-/// The background's signature: what it was blurred for, besides the frost.
-pub fn background_signature(scene: &Scene) -> u64 {
-    let mut h = DefaultHasher::new();
-    background_into(scene, &mut h);
-    h.finish()
 }
 
 /// What a capture holds: made over `region`, of a frame whose signature over it was `sig`.

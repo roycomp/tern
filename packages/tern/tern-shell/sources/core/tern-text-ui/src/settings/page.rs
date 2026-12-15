@@ -52,7 +52,7 @@ const fn entry(
 }
 
 /// The core's settings by key, in its order.
-pub const PAGE: [Entry; 29] = [
+pub const PAGE: [Entry; 31] = [
     entry("video.resolution", "System", "Display", "Resolution"),
     entry("video.refresh_rate", "System", "Display", "Refresh rate"),
     entry("video.modes", "System", "Display", "Allowed modes"),
@@ -124,6 +124,8 @@ pub const PAGE: [Entry; 29] = [
         shown: Shown::Percent,
         ..entry("ui.glass_frost", "Interface", "Skin", "Frosted glass")
     },
+    entry("ui.glass_blur", "Interface", "Skin", "Background blur"),
+    entry("ui.debug_overlay", "Interface", "Skin", "Debug overlay"),
     // the library's (TMDB), under Kodi's Media › Library
     entry("library.tmdb_key", "Media", "Library", "TMDB key"),
     entry("library.mdblist_key", "Media", "Library", "MDBList key"),
@@ -286,6 +288,8 @@ const KEEP_ALIVE: &str = "audio.keep_alive";
 const IDLE_PCM: &str = "audio.idle_pcm";
 const IDLE_TRUEHD: &str = "audio.idle_truehd";
 const GLASS_FROST: &str = "ui.glass_frost";
+const GLASS_BLUR: &str = "ui.glass_blur";
+const DEBUG_OVERLAY: &str = "ui.debug_overlay";
 const LIBRARY_LANGUAGE: &str = "library.language";
 
 /// One of a choice's options (or a text's suggestions) as the options list shows it.
@@ -484,6 +488,13 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         Lock::Open if key == GLASS_FROST => {
             "For interfaces that draw glass (100: the most frosted); no effect in this text one"
                 .into()
+        }
+        Lock::Open if key == GLASS_BLUR => {
+            "For interfaces that draw glass (off: no blur behind it); no effect in this text one"
+                .into()
+        }
+        Lock::Open if key == DEBUG_OVERLAY => {
+            "For interfaces with a debug overlay; no effect in this text one".into()
         }
         Lock::Open
             if key == "video.match_resolution"

@@ -39,6 +39,13 @@
 //!    Director's Cut` after the year, a known one among the tags (`EXTENDED`, `Unrated`,
 //!    `(Final Cut)`, …); a part from `cd1`, `dvd2`, `part3`, `pt4`, `disc1`, `disk2`, or a
 //!    letter a-d after those words.
+//!    A **list or track number** leading the file's name (`1. `, `01 - `, `03) `: at most
+//!    three digits, then `.`, `-`, `–`, `)` or `_`, then a space; [`leading_index`]) is an
+//!    index, never the title's: it goes, and in a folder the folder names the film (its
+//!    title, year and ids) unless the file's own name carries a year. A title's own number
+//!    stays (`10 Cloverfield Way`, `3-Iron Gate`, `1898`, the dotted `10.Lane.2016`). In a TV
+//!    context such a number is the episode's (step 2: a season folder, or in a place said to
+//!    hold shows, a show's folder).
 //! 4. Otherwise **unknown**, under the file's name without its extension.
 //!
 //! [`is_excluded`] keeps what isn't a title out of the library: extras folders (`Extras`,
@@ -54,9 +61,11 @@
 //! identifiers), Kodi's default rules as described in docs/logs/2026-12-15-library-research.md,
 //! section D.
 
+/// (2: a list or track number leading a film's name is an index, not its title's.)
+///
 /// The rules' version, kept beside each file's result: a file recognised by older rules is
 /// recognised again at the next scan.
-pub const RULES: i64 = 1;
+pub const RULES: i64 = 2;
 
 /// What a place holds: its content decides ([`PlaceKind::Auto`]), or the user said.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1149,6 +1158,27 @@ fn find_leading_number(c: &[char]) -> Option<Hit> {
     Some(Hit::numbered(i, end, None, vec![to_u16(v)?]))
 }
 
+/// A list or track number leading a name (`1. Title`, `01 - Title`, `3) Title`): at most
+/// three digits, then (after spaces) `.`, `-`, `–`, `)` or `_`, then a space. The rest, from
+/// its first word; none when the name doesn't start so (`10 Cloverfield Way`, `3-Iron Gate`,
+/// `1898`, `10.Lane.2016`) or nothing follows.
+pub fn leading_index(name: &str) -> Option<&str> {
+    let s = name.trim_start();
+    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || digits > 3 {
+        return None;
+    }
+    let mut rest = s[digits..].trim_start_matches(' ').chars();
+    if !matches!(rest.next()?, '.' | '-' | '–' | ')' | '_') {
+        return None;
+    }
+    let tail = rest.as_str();
+    if !tail.starts_with(' ') {
+        return None;
+    }
+    Some(tail.trim_start()).filter(|t| !t.is_empty())
+}
+
 /// ` - 03` (in a season folder only).
 fn find_dash_number(c: &[char]) -> Option<Hit> {
     for i in 1..c.len() {
@@ -1225,6 +1255,12 @@ pub fn recognise(rel: &str, kind: PlaceKind) -> Recognised {
                     .is_some()
                     .then(|| find_leading_number(&chars).or_else(|| find_dash_number(&chars)))
                     .flatten()
+            })
+            .or_else(|| {
+                // a show's folder in a place of shows: a list number is the episode's
+                (kind == PlaceKind::Shows && !folders.is_empty() && leading_index(&rest).is_some())
+                    .then(|| find_leading_number(&chars))
+                    .flatten()
             });
         if chars.len() == orig.len()
             && let Some(hit) = hit
@@ -1273,12 +1309,15 @@ pub fn recognise(rel: &str, kind: PlaceKind) -> Recognised {
             return unknown();
         }
     }
-    let own = parse_name(stem);
+    // a list or track number leading the name is an index: it goes, and the folder (if
+    // any) names the film
+    let indexed = leading_index(stem);
+    let own = parse_name(indexed.unwrap_or(stem));
     let parent = folders.last().map(|f| parse_name(f));
     let mut named = match parent {
         Some(p)
             if own.year.is_none()
-                && (p.year.is_some() || !p.ids.is_empty())
+                && (p.year.is_some() || !p.ids.is_empty() || indexed.is_some())
                 && !p.title.is_empty() =>
         {
             Named {

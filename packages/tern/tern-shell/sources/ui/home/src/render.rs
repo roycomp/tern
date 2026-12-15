@@ -6,36 +6,45 @@
 //! context current on the `ui` thread, the lent buffers imported once each as render targets,
 //! and a frame:
 //!
-//! 1. once, and again only when the frost or what lies over the background changes (a key
-//!    in Settings; the hero's backdrop coming in or cross-fading): the background (Home's
-//!    generated one, then the pictures over it, `Scene::background`) drawn at a quarter of
-//!    the frame's size and blurred as the frost
-//!    says (`crate::frost::BlurPlan`: the dual filter, the spike's down passes and Home's own
-//!    up pass, down to 1/16 and back up to 1/4 at most, fewer passes for less frost, never
-//!    more): what glass with only the background beneath samples (level 0). The background
-//!    never moves, so this is ADR-0012's "glass over a still backdrop" (4.5 ms measured),
-//!    never a blur a frame. Glass over playing video plugs in here: the tapped picture drawn
-//!    into the quarter-size target in place of the background, as the probe does
-//!    (`ui/probe/src/gles.rs`), and blurred at each new picture; v1 draws its glass over video
-//!    as the design's still fallback instead.
-//! 2. the captures the frame's glass needs (`crate::levels`: glass over other glass, words or
-//!    tiles samples what is beneath it), each only if what it holds changed: the draws beneath
-//!    drawn again into a target of their own, scissored to the capture's region, at half the
-//!    frame's size (filtered down to a quarter) for little frost or straight at a quarter for
-//!    more, then blurred there as the background is, through the same passes, scissored. All
-//!    before the frame: its own render pass is never broken to read what it drew.
-//! 3. into the lent buffer: the background and the pictures over it (or transparent while a
-//!    file plays), then the draws in order, each layer's shapes and its glyphs, blended
-//!    premultiplied, the glass of each level sampling its texture, a picture its own.
+//! 1. **The ground** (`crate::ground`): Home's generated background and the backdrops over
+//!    it, as sheets. The generated background is drawn once at the frame's size and kept;
+//!    a backdrop is its picture, uploaded at the frame's size, drawn as it is (one texture
+//!    read a pixel, nothing under an opaque one). For the glass, each sheet's blurred copy is
+//!    made once (at a quarter of the frame's size, blurred as the frost says,
+//!    `crate::frost::BlurPlan`: the dual filter, the spike's down passes and Home's own up
+//!    pass) and again only when the frost changes: a backdrop's as soon as its picture is on
+//!    the GPU, ahead of its cross-fade. What glass with only the ground beneath samples
+//!    (level 0) is that copy, or while two sheets cross-fade their copies laid over each
+//!    other at the quarter size (one pass, its levels of detail made again), never a blur a
+//!    frame. With the blur off (`Scene::blur`, the `ui.glass_blur` switch) nothing is
+//!    blurred and no levels of detail are made: level 0 is the ground laid at half the
+//!    frame's size, again only when it changes. Glass over playing video plugs in here: the
+//!    tapped picture as a sheet, as the probe does (`ui/probe/src/gles.rs`); v1 draws its
+//!    glass over video as the design's still fallback instead.
+//! 2. **The captures** the frame's glass needs (`crate::levels`: glass over other glass or
+//!    words samples what is beneath it), each only if what it holds changed: the ground and
+//!    the draws beneath drawn again into a target of their own, scissored to the capture's
+//!    region, at half the frame's size (filtered down to a quarter) for little frost or
+//!    straight at a quarter for more, then blurred there as the sheets are, scissored; with
+//!    the blur off at half the frame's size, unblurred. All before the frame: its own render
+//!    pass is never broken to read what it drew.
+//! 3. **Into the lent buffer:** the ground (or transparent while a file plays), then the
+//!    draws in order, each layer's shapes and its glyphs, blended premultiplied, the glass of
+//!    each level sampling its texture, a picture its own (a square picture through a small
+//!    program of its own, `shaders::PLAIN_FS`).
 //!
 //! The library's pictures are textures of their own (`crate::pictures` decides which, and
 //! when: at most two uploaded a frame, the rest let go past their budget), uploaded from the
 //! core's premultiplied RGBA as they are and sampled with plain linear filtering: each is
-//! asked at the size it is drawn at.
+//! asked at the size it is drawn at. Whether one is opaque all over is noted as it is
+//! uploaded (what an opaque backdrop covers isn't drawn).
 //!
-//! Each frame is timed on the GPU (a timer query, read when it is ready, never waited for)
-//! and ends with a native fence for the core.
+//! Each frame is timed on the GPU (a timer query, read when it is ready, never waited for),
+//! by pass while the debug overlay asks (`Painter::time_passes`: V3D's timer flushes its work
+//! at each query, so only then), counted ([`FrameStats`]), and ends with a native fence for
+//! the core.
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::os::fd::AsFd;
 use std::rc::Rc;
@@ -47,11 +56,12 @@ use tern_api::plane::gpu::{BufferId, BufferSet};
 
 use crate::frost::blur_plan;
 use crate::glass;
+use crate::ground::{self, Ground, Sheet, sheet_key};
 use crate::levels::{self, Draw, Fresh, Kept, MAX_CAPTURES, Plan, Rect, SHARP_FROST, What};
-use crate::paint::{Painter, Rendered};
+use crate::paint::{FrameStats, GpuTime, Painter, Passes, Rendered};
 use crate::scene::{
-    Backdrop, GLYPH_ATTRIBUTES, SHAPE_ATTRIBUTES, Scene, Shape, VIEW_H, VIEW_W, glyph_vertices,
-    shape_vertices,
+    Backdrop, GLYPH_ATTRIBUTES, Kind, SHAPE_ATTRIBUTES, Scene, Shape, VIEW_H, VIEW_W,
+    glyph_vertices, shape_vertices,
 };
 use crate::shaders;
 use crate::sys::egl::{Context, Display, DmaPlane, Egl};
@@ -61,12 +71,15 @@ use crate::sys::gl::{
 use crate::sys::readback::Readback;
 use crate::text::Fonts;
 
-/// Timer queries kept for frames whose time hasn't come back yet.
+/// Frames whose GPU time hasn't come back yet, at most.
 const QUERIES: usize = 8;
 const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const CLEAR: [f32; 4] = [0.0; 4];
 /// The blur's up passes reach half a source texel (the spike's phase 1 step).
 const UP_STEP: f32 = 0.5;
+/// The sheets' blurred copies kept at most (each 1.4 MB): the cross-fade's two, the next
+/// hero's, the generated background's, and a few back.
+const PLATES: usize = 6;
 
 /// A program and the uniforms Home sets.
 struct Prog {
@@ -109,6 +122,8 @@ impl Prog {
 struct Target {
     tex: Texture,
     fbo: Framebuffer,
+    /// Its bytes, its levels of detail included.
+    bytes: u64,
 }
 
 /// The levels of detail of what the glass samples (`crate::lens::LOD_MAX` below its own).
@@ -129,47 +144,53 @@ impl Target {
         let tex = Texture::with_levels(gl, size, format, levels)?;
         let fbo = Framebuffer::of_texture(gl, &tex)
             .map_err(|e| format!("{} {}x{}: {e}", format.name(), size.0, size.1))?;
-        Ok(Target { tex, fbo })
+        let texel: u64 = match format {
+            TexFormat::Rgba8 => 4,
+            TexFormat::Rgba16f => 8,
+        };
+        let base = u64::from(size.0) * u64::from(size.1) * texel;
+        let bytes = if levels > 1 { base * 4 / 3 } else { base };
+        Ok(Target { tex, fbo, bytes })
     }
 }
 
-/// The blurred background: the quarter-size background, 1/8 and 1/16 going down; coming back
-/// up each pass writes into the level it reaches, so the quarter-size target ends holding
-/// what the glass samples.
-struct Blur {
-    quarter: Target,
+/// The frame's size divided by `d`, rounded up.
+fn part(d: u32) -> (u32, u32) {
+    ((VIEW_W as u32).div_ceil(d), (VIEW_H as u32).div_ceil(d))
+}
+
+/// The blur's own targets, going down: 1/8 and 1/16 of the frame.
+struct Scratch {
     eighth: Target,
     sixteenth: Target,
-    format: TexFormat,
-    /// The frost it was made for.
+}
+
+/// A sheet's blurred copy (`crate::ground`): at a quarter of the frame's size, with its levels
+/// of detail, for a frost; the frame it was last used in.
+struct Plate {
+    key: u64,
     frost: f32,
-    /// What lay over the background (`levels::background_signature`).
-    over: u64,
+    target: Target,
+    used: u64,
 }
 
-impl Blur {
-    fn new(gl: &Rc<Gl>) -> Result<Blur, String> {
-        let make = |format: TexFormat| -> Result<Blur, String> {
-            let (w, h) = (VIEW_W as u32, VIEW_H as u32);
-            let size = |d: u32| (w.div_ceil(d), h.div_ceil(d));
-            Ok(Blur {
-                quarter: Target::with_levels(gl, size(4), format, LEVELS)?,
-                eighth: Target::new(gl, size(8), format)?,
-                sixteenth: Target::new(gl, size(16), format)?,
-                format,
-                frost: f32::NAN,
-                over: 0,
-            })
-        };
-        // 16-bit float keeps the dark gradients from banding; 8-bit where it can't be drawn
-        make(TexFormat::Rgba16f).or_else(|_| make(TexFormat::Rgba8))
-    }
+/// What glass with only the ground beneath samples (level 0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Zero {
+    /// One sheet's blurred copy, by its key.
+    Plate(u64),
+    /// The cross-fading sheets' copies laid over each other.
+    Mixed,
+    /// The blur off: the ground at half the frame's size.
+    Sharp,
 }
 
-/// A capture's target (`crate::levels`): what the glass of its level samples, at a quarter of
-/// the frame's size, and what it holds.
+/// A capture's targets (`crate::levels`): what the glass of its level samples, at a quarter
+/// of the frame's size (blurred), or with the blur off at half (made when first needed); what
+/// it holds.
 struct Level {
     target: Target,
+    sharp: Option<Target>,
     kept: Option<Kept>,
 }
 
@@ -180,11 +201,40 @@ struct Slot {
     _rb: Renderbuffer,
 }
 
+/// A library picture on the GPU.
+struct Picture {
+    tex: Texture,
+    /// Opaque all over (no pixel's alpha under 255).
+    opaque: bool,
+}
+
+/// A frame's timer queries: the whole frame, or each pass.
+enum Timing {
+    Total(Query),
+    Passes([Query; 3]),
+}
+
+/// The counts of a frame as it is drawn (cells: the drawing methods take `&self`).
+#[derive(Default)]
+struct Counts {
+    draws: Cell<u32>,
+    shapes: Cell<u32>,
+    glass: Cell<u32>,
+    captures: Cell<u32>,
+    passes: Cell<u32>,
+    sheets: Cell<u32>,
+}
+
+fn add(c: &Cell<u32>, n: u32) {
+    c.set(c.get().saturating_add(n));
+}
+
 pub struct Renderer {
     display: Rc<Display>,
     gl: Rc<Gl>,
     background: Prog,
     shape: Prog,
+    plain: Prog,
     text: Prog,
     down: Prog,
     up: Prog,
@@ -192,22 +242,40 @@ pub struct Renderer {
     /// taps); none where the levels can't be made (the rim then reads level 0).
     trilinear: Option<Sampler>,
     atlas: Texture,
+    /// What the blurred targets are made of: 16-bit float, else 8-bit.
+    format: TexFormat,
     /// Per draw call of the frame (`levels::Plan::draws`), by its index.
     shape_meshes: Vec<Mesh>,
-    /// Per picture over the background.
+    /// Per picture over the background, as the scene has it.
     back_meshes: Vec<Mesh>,
+    /// A quad over the whole frame (its texture from corner to corner): a sheet's copy laid.
+    full: Mesh,
+    /// A sheet's picture at full opacity, for its blurred copy.
+    one: Mesh,
     /// The library's pictures, by the store's numbers (`crate::pictures`).
-    pictures: HashMap<u32, Texture>,
+    pictures: HashMap<u32, Picture>,
     glyph_meshes: Vec<Mesh>,
     scratch: Vec<f32>,
-    blur: Option<Blur>,
+    /// The generated background at the frame's size, made once a size.
+    generated: Option<Target>,
+    blur: Option<Scratch>,
+    plates: Vec<Plate>,
+    /// Level 0 while sheets cross-fade (their copies laid), and what it holds.
+    mixed: Option<(Target, u64)>,
+    /// Level 0 with the blur off, and what it holds.
+    sharp0: Option<(Target, u64)>,
+    zero: Option<Zero>,
     /// Where a capture is drawn at half the frame's size before it is filtered down.
     half: Option<Target>,
     /// The captures' targets, made at the start: as many captures as there are.
     levels: Vec<Level>,
     slots: Vec<Slot>,
     free_queries: Vec<Query>,
-    pending: VecDeque<Query>,
+    pending: VecDeque<Timing>,
+    /// Each frame timed by pass (the overlay's).
+    by_pass: bool,
+    frame_no: u64,
+    counts: Counts,
 }
 
 impl Renderer {
@@ -230,6 +298,7 @@ impl Renderer {
             &shaders::shape_fs(),
             &["u_blur", "u_pic"],
         )?;
+        let plain = build("plain", shaders::SHAPE_VS, shaders::PLAIN_FS, &["u_pic"])?;
         let text = build("text", shaders::TEXT_VS, shaders::TEXT_FS, &["u_atlas"])?;
         let down = build("blur down", glass::FULL_VS, glass::DOWN_FS, &["u_src"])?;
         let up = build("blur up", glass::FULL_VS, shaders::UP_FS, &["u_src"])?;
@@ -241,7 +310,7 @@ impl Renderer {
         )
         .map_err(|e| format!("the text's atlas: {e}"))?;
         let mut lines = vec![format!(
-            "gl: EGL {}.{} surfaceless, {}, renderer {}; 5 programs in {compiled:.1} ms; \
+            "gl: EGL {}.{} surfaceless, {}, renderer {}; 6 programs in {compiled:.1} ms; \
              timer queries {}; native fences {}",
             display.version.0,
             display.version.1,
@@ -254,49 +323,80 @@ impl Renderer {
                 "no"
             },
         )];
+        // 16-bit float keeps the dark gradients from banding; 8-bit where it can't be drawn;
+        // the levels of detail tried once
+        gl.take_error();
+        let (format, probe) = match Target::with_levels(&gl, part(4), TexFormat::Rgba16f, LEVELS) {
+            Ok(t) => (TexFormat::Rgba16f, t),
+            Err(_) => (
+                TexFormat::Rgba8,
+                Target::with_levels(&gl, part(4), TexFormat::Rgba8, LEVELS)?,
+            ),
+        };
+        probe.fbo.bind();
+        gl.clear(BLACK);
+        probe.tex.make_mipmaps();
+        let mut trilinear = Some(Sampler::trilinear(&gl));
+        if let Some(e) = gl.take_error() {
+            // the levels of detail couldn't be made (a format the driver can't make them
+            // for): the glass reads level 0 alone
+            trilinear = None;
+            lines.push(format!(
+                "the glass's levels of detail: GL error {e:#06x}; its rim reads level 0"
+            ));
+        }
+        drop(probe);
+        let blur = Scratch {
+            eighth: Target::new(&gl, part(8), format)?,
+            sixteenth: Target::new(&gl, part(16), format)?,
+        };
+        let mut full = Mesh::new(&gl, &SHAPE_ATTRIBUTES);
+        let mut quad = Vec::new();
+        shape_vertices(
+            &[Shape::new(Kind::Picture, 0.0, 0.0, VIEW_W, VIEW_H, 0.0)],
+            &mut quad,
+        );
+        full.upload(&quad);
+        let one = Mesh::new(&gl, &SHAPE_ATTRIBUTES);
+        lines.push(format!(
+            "the ground: the generated background drawn once, each sheet blurred once into {} \
+             targets (again only when the frost changes), cross-fades laid from them",
+            format.name()
+        ));
         let mut r = Renderer {
             background,
             shape,
+            plain,
             text,
             down,
             up,
-            trilinear: Some(Sampler::trilinear(&gl)),
+            trilinear,
             atlas,
+            format,
             shape_meshes: Vec::new(),
             back_meshes: Vec::new(),
+            full,
+            one,
             pictures: HashMap::new(),
             glyph_meshes: Vec::new(),
             scratch: Vec::new(),
-            blur: None,
+            generated: None,
+            blur: Some(blur),
+            plates: Vec::new(),
+            mixed: None,
+            sharp0: None,
+            zero: None,
             half: None,
             levels: Vec::new(),
             slots: Vec::new(),
             free_queries: Vec::new(),
             pending: VecDeque::new(),
+            by_pass: false,
+            frame_no: 0,
+            counts: Counts::default(),
             display,
             gl,
         };
-        // the setting's default; the first frame makes it again if the frost differs
-        r.gl.take_error();
-        let first = Scene::new(
-            Backdrop::Background,
-            Vec::new(),
-            Transfer::Sdr,
-            f32::from(crate::frost::DEFAULT_PERCENT) / 100.0,
-        );
-        r.ensure_blur(&first)?;
-        if let Some(e) = r.gl.take_error() {
-            // the levels of detail couldn't be made (a format the driver can't make them
-            // for): the glass reads level 0 alone
-            r.trilinear = None;
-            lines.push(format!(
-                "the glass's levels of detail: GL error {e:#06x}; its rim reads level 0"
-            ));
-        }
-        lines.push(format!(
-            "the background blurred into {} targets (again only when the frost changes)",
-            r.blur.as_ref().map_or("no", |b| b.format.name())
-        ));
         lines.push(match r.make_levels() {
             Ok(()) => format!(
                 "glass over glass: up to {} captures, each made again only when what is \
@@ -305,7 +405,7 @@ impl Renderer {
             ),
             Err(e) => format!(
                 "glass over glass: {} captures of {MAX_CAPTURES} ({e}); glass above them \
-                 samples the background's blur",
+                 samples the ground",
                 r.levels.len()
             ),
         });
@@ -315,13 +415,14 @@ impl Renderer {
     /// The captures' targets: one at half the frame's size to draw in, and one at a quarter
     /// for each capture. Those made stay if one fails.
     fn make_levels(&mut self) -> Result<(), String> {
-        let format = self.blur.as_ref().map_or(TexFormat::Rgba8, |b| b.format);
-        let (w, h) = (VIEW_W as u32, VIEW_H as u32);
-        self.half = Some(Target::new(&self.gl, (w / 2, h / 2), TexFormat::Rgba8)?);
+        self.half = Some(Target::new(&self.gl, part(2), TexFormat::Rgba8)?);
         while self.levels.len() < MAX_CAPTURES {
-            let target =
-                Target::with_levels(&self.gl, (w.div_ceil(4), h.div_ceil(4)), format, LEVELS)?;
-            self.levels.push(Level { target, kept: None });
+            let target = Target::with_levels(&self.gl, part(4), self.format, LEVELS)?;
+            self.levels.push(Level {
+                target,
+                sharp: None,
+                kept: None,
+            });
         }
         Ok(())
     }
@@ -356,94 +457,277 @@ impl Renderer {
         prog.program.set_float(prog.weight, weight.clamp(0.0, 1.0));
         src.bind();
         self.gl.draw_fullscreen();
+        add(&self.counts.draws, 1);
+        add(&self.counts.passes, 1);
         if blend {
             self.gl.blend(false);
         }
     }
 
     /// The blur for `frost` made in `quarter` (holding a picture at a quarter of the frame's
-    /// size), through `eighth` and `sixteenth`; only over `region` when one is given.
-    fn blur_in(
-        &self,
-        quarter: &Target,
-        eighth: &Target,
-        sixteenth: &Target,
-        frost: f32,
-        region: Option<&Rect>,
-    ) {
+    /// size), through the scratch targets; only over `region` when one is given.
+    fn blur_in(&self, quarter: &Target, frost: f32, region: Option<&Rect>) {
+        let Some(b) = self.blur.as_ref() else {
+            return;
+        };
         let plan = blur_plan(frost);
         match plan.levels {
             0 => {}
             1 => {
-                self.pass(&self.down, &quarter.tex, eighth, 1.0, 1.0, region);
-                self.pass(&self.up, &eighth.tex, quarter, UP_STEP, plan.weight, region);
-            }
-            _ => {
-                self.pass(&self.down, &quarter.tex, eighth, 1.0, 1.0, region);
-                self.pass(&self.down, &eighth.tex, sixteenth, 1.0, 1.0, region);
+                self.pass(&self.down, &quarter.tex, &b.eighth, 1.0, 1.0, region);
                 self.pass(
                     &self.up,
-                    &sixteenth.tex,
-                    eighth,
+                    &b.eighth.tex,
+                    quarter,
                     UP_STEP,
                     plan.weight,
                     region,
                 );
-                self.pass(&self.up, &eighth.tex, quarter, UP_STEP, 1.0, region);
+            }
+            _ => {
+                self.pass(&self.down, &quarter.tex, &b.eighth, 1.0, 1.0, region);
+                self.pass(&self.down, &b.eighth.tex, &b.sixteenth, 1.0, 1.0, region);
+                self.pass(
+                    &self.up,
+                    &b.sixteenth.tex,
+                    &b.eighth,
+                    UP_STEP,
+                    plan.weight,
+                    region,
+                );
+                self.pass(&self.up, &b.eighth.tex, quarter, UP_STEP, 1.0, region);
             }
         }
     }
 
-    /// The blurred background for the scene's frost and what lies over its background,
-    /// made again only when either changed (and with it every capture).
-    fn ensure_blur(&mut self, scene: &Scene) -> Result<(), String> {
-        let frost = scene.frost;
-        let over = levels::background_signature(scene);
-        if self
-            .blur
-            .as_ref()
-            .is_some_and(|b| b.frost == frost && b.over == over)
-        {
-            return Ok(());
-        }
-        let b = match self.blur.take() {
-            Some(b) => b,
-            None => Blur::new(&self.gl)?,
-        };
-        b.quarter.fbo.bind_invalidated();
-        // the blur keeps sRGB values: the glass puts them through the output's curve
-        let size = (b.quarter.tex.width, b.quarter.tex.height);
-        self.background_pass(scene, size, 0);
-        self.blur_in(&b.quarter, &b.eighth, &b.sixteenth, frost, None);
-        b.quarter.tex.make_mipmaps();
-        self.blur = Some(Blur { frost, over, ..b });
-        for l in &mut self.levels {
-            l.kept = None;
-        }
-        Ok(())
-    }
-
-    /// Home's background into the bound target (`fb` its size), then the pictures over it,
-    /// through the curve `transfer` says (0: sRGB as it is, what the blur keeps).
-    fn background_pass(&self, scene: &Scene, fb: (u32, u32), transfer: i32) {
+    /// Home's generated background into the bound target, through the curve `transfer` says
+    /// (0: sRGB as it is).
+    fn generated_pass(&self, transfer: i32) {
         self.background.program.bind();
         self.background
             .program
             .set_int(self.background.transfer, transfer);
         self.gl.draw_fullscreen();
-        if scene.background.is_empty() {
-            return;
+        add(&self.counts.draws, 1);
+    }
+
+    /// The generated background at the frame's size `fb`, made once a size.
+    fn ensure_generated(&mut self, fb: (u32, u32)) -> Result<(), String> {
+        if self
+            .generated
+            .as_ref()
+            .is_some_and(|g| (g.tex.width, g.tex.height) == fb)
+        {
+            return Ok(());
         }
-        self.gl.blend(true);
-        for (s, mesh) in scene.background.iter().zip(&self.back_meshes) {
-            let Some(t) = s.pic.and_then(|p| self.pictures.get(&p.tex)) else {
-                continue;
-            };
-            t.bind();
-            self.shape_uniforms(fb, transfer, 1.0, (0.0, 0.0), scene.frost);
-            mesh.draw();
+        self.generated = None;
+        let g = Target::new(&self.gl, fb, TexFormat::Rgba8)?;
+        g.fbo.bind_invalidated();
+        self.generated_pass(0);
+        add(&self.counts.sheets, 1);
+        self.generated = Some(g);
+        Ok(())
+    }
+
+    /// The plain program bound with a draw's uniforms.
+    fn plain_uniforms(&self, transfer: i32, alpha: f32, fade: (f32, f32)) {
+        let p = &self.plain;
+        p.program.bind();
+        p.program.set_vec2(p.view, VIEW_W, VIEW_H);
+        p.program.set_int(p.transfer, transfer);
+        p.program.set_float(p.alpha, alpha);
+        p.program.set_vec2(p.fade, fade.0, fade.1);
+    }
+
+    /// The ground's sheets laid into the bound target, sharp: the generated background, the
+    /// pictures as they are (each at its opacity), through `transfer`. The first replaces
+    /// what the target held.
+    fn lay_sharp(&self, scene: &Scene, ground: &Ground, transfer: i32) {
+        for (n, (sheet, o)) in ground.sheets.iter().enumerate() {
+            self.gl.blend(n > 0);
+            match *sheet {
+                Sheet::Generated => {
+                    if let Some(g) = &self.generated {
+                        g.tex.bind();
+                        self.plain_uniforms(transfer, *o, (0.0, 0.0));
+                        self.full.draw();
+                        add(&self.counts.draws, 1);
+                    }
+                }
+                Sheet::Picture(i) => {
+                    let pic = scene
+                        .background
+                        .get(i)
+                        .and_then(|s| s.pic)
+                        .and_then(|p| self.pictures.get(&p.tex));
+                    if let (Some(p), Some(mesh)) = (pic, self.back_meshes.get(i)) {
+                        p.tex.bind();
+                        self.plain_uniforms(transfer, 1.0, (0.0, 0.0));
+                        mesh.draw();
+                        add(&self.counts.draws, 1);
+                    }
+                }
+            }
         }
         self.gl.blend(false);
+    }
+
+    /// Sheet `sheet`'s blurred copy for the scene's frost, made unless kept. False when there
+    /// is no room for it (every copy in use this frame).
+    fn ensure_plate(&mut self, scene: &Scene, sheet: Sheet) -> Result<bool, String> {
+        let key = sheet_key(scene, sheet);
+        let frame = self.frame_no;
+        if let Some(p) = self
+            .plates
+            .iter_mut()
+            .find(|p| p.key == key && p.frost.to_bits() == scene.frost.to_bits())
+        {
+            p.used = frame;
+            return Ok(true);
+        }
+        let at = if self.plates.len() < PLATES {
+            let target = Target::with_levels(&self.gl, part(4), self.format, LEVELS)?;
+            self.plates.push(Plate {
+                key,
+                frost: f32::NAN,
+                target,
+                used: frame,
+            });
+            self.plates.len() - 1
+        } else {
+            // the least recently used, never one this frame uses
+            match self
+                .plates
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.used < frame)
+                .min_by_key(|(_, p)| p.used)
+                .map(|(i, _)| i)
+            {
+                Some(i) => i,
+                None => return Ok(false),
+            }
+        };
+        if let Sheet::Picture(i) = sheet
+            && let Some(s) = scene.background.get(i)
+        {
+            shape_vertices(&[s.opacity(1.0)], &mut self.scratch);
+            self.one.upload(&self.scratch);
+        }
+        let t = &self.plates[at].target;
+        t.fbo.bind_invalidated();
+        match sheet {
+            Sheet::Generated => self.generated_pass(0),
+            Sheet::Picture(i) => {
+                self.gl.clear(CLEAR);
+                let pic = scene
+                    .background
+                    .get(i)
+                    .and_then(|s| s.pic)
+                    .and_then(|p| self.pictures.get(&p.tex));
+                if let Some(p) = pic {
+                    p.tex.bind();
+                    self.plain_uniforms(0, 1.0, (0.0, 0.0));
+                    self.gl.blend(true);
+                    self.one.draw();
+                    self.gl.blend(false);
+                    add(&self.counts.draws, 1);
+                }
+            }
+        }
+        self.blur_in(t, scene.frost, None);
+        t.tex.make_mipmaps();
+        add(&self.counts.sheets, 1);
+        let p = &mut self.plates[at];
+        p.key = key;
+        p.frost = scene.frost;
+        p.used = frame;
+        Ok(true)
+    }
+
+    /// Level 0 for the scene's ground (the module's description, step 1).
+    fn ensure_zero(&mut self, scene: &Scene, ground: &Ground) -> Result<(), String> {
+        self.zero = None;
+        if ground.sheets.is_empty() {
+            return Ok(());
+        }
+        let sig = {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            ground.signature(scene).hash(&mut h);
+            scene.frost.to_bits().hash(&mut h);
+            h.finish()
+        };
+        if !scene.blur {
+            if self.sharp0.as_ref().is_none_or(|(_, s)| *s != sig) {
+                let t = match self.sharp0.take() {
+                    Some((t, _)) => t,
+                    None => Target::new(&self.gl, part(2), TexFormat::Rgba8)?,
+                };
+                t.fbo.bind_invalidated();
+                self.lay_sharp(scene, ground, 0);
+                add(&self.counts.sheets, 1);
+                self.sharp0 = Some((t, sig));
+            }
+            self.zero = Some(Zero::Sharp);
+            return Ok(());
+        }
+        let sheets: Vec<Sheet> = ground.sheets.iter().map(|s| s.0).collect();
+        let mut ready = true;
+        for s in &sheets {
+            ready &= self.ensure_plate(scene, *s)?;
+        }
+        // the next backdrop's, ahead of its cross-fade
+        for i in &ground.ahead {
+            self.ensure_plate(scene, Sheet::Picture(*i))?;
+        }
+        if !ready {
+            return Ok(());
+        }
+        if let Some(s) = ground.single() {
+            self.zero = Some(Zero::Plate(sheet_key(scene, s)));
+            return Ok(());
+        }
+        if self.mixed.as_ref().is_none_or(|(_, s)| *s != sig) {
+            let t = match self.mixed.take() {
+                Some((t, _)) => t,
+                None => Target::with_levels(&self.gl, part(4), self.format, LEVELS)?,
+            };
+            t.fbo.bind_invalidated();
+            for (n, (sheet, o)) in ground.sheets.iter().enumerate() {
+                let key = sheet_key(scene, *sheet);
+                let Some(p) = self.plates.iter().find(|p| p.key == key) else {
+                    continue;
+                };
+                self.gl.blend(n > 0);
+                p.target.tex.bind();
+                self.plain_uniforms(0, *o, (0.0, 0.0));
+                self.full.draw();
+                add(&self.counts.draws, 1);
+            }
+            self.gl.blend(false);
+            t.tex.make_mipmaps();
+            add(&self.counts.sheets, 1);
+            self.mixed = Some((t, sig));
+        }
+        self.zero = Some(Zero::Mixed);
+        Ok(())
+    }
+
+    /// What glass with only the ground beneath samples (any sheet's copy where none could be
+    /// made for this frame).
+    fn zero_tex(&self) -> Option<&Texture> {
+        let made = match self.zero {
+            Some(Zero::Plate(key)) => self
+                .plates
+                .iter()
+                .find(|p| p.key == key)
+                .map(|p| &p.target.tex),
+            Some(Zero::Mixed) => self.mixed.as_ref().map(|(t, _)| &t.tex),
+            Some(Zero::Sharp) => self.sharp0.as_ref().map(|(t, _)| &t.tex),
+            None => None,
+        };
+        made.or_else(|| self.plates.first().map(|p| &p.target.tex))
     }
 
     /// The shape program bound with a draw's uniforms.
@@ -500,39 +784,72 @@ impl Renderer {
         }
     }
 
-    /// Draw call `d` into the bound target (`fb` its size in pixels).
-    fn draw_one(&self, d: usize, draw: &Draw, scene: &Scene, fb: (u32, u32), transfer: i32) {
+    /// Draw call `d` into the bound target (`fb` its size in pixels); `frame`: into the
+    /// frame itself (counted), not a capture.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_one(
+        &self,
+        d: usize,
+        draw: &Draw,
+        scene: &Scene,
+        fb: (u32, u32),
+        transfer: i32,
+        frame: bool,
+    ) {
         let layer = &scene.layers[draw.layer];
         let fade = layer.fade.unwrap_or((0.0, 0.0));
+        let Some(mesh) = (match draw.what {
+            What::Shapes { .. } => self.shape_meshes.get(d),
+            What::Glyphs => self.glyph_meshes.get(d),
+        }) else {
+            return;
+        };
         match draw.what {
-            What::Shapes { .. } if draw.tex != 0 => {
-                // a picture: its own texture where the glass's would be, read plainly
-                let Some(t) = self.pictures.get(&draw.tex) else {
+            What::Shapes { start, end } if draw.tex != 0 => {
+                // a picture: its own texture where the glass's would be, read plainly; square,
+                // through the plain program
+                let Some(p) = self.pictures.get(&draw.tex) else {
                     return;
                 };
-                t.bind();
-                self.shape_uniforms(fb, transfer, layer.alpha, fade, scene.frost);
-                if let Some(m) = self.shape_meshes.get(d) {
-                    m.draw();
+                p.tex.bind();
+                let square = layer.shapes[start..end].iter().all(|s| s.radius <= 0.0);
+                if square {
+                    self.plain_uniforms(transfer, layer.alpha, fade);
+                } else {
+                    self.shape_uniforms(fb, transfer, layer.alpha, fade, scene.frost);
+                }
+                mesh.draw();
+                if frame {
+                    add(&self.counts.shapes, (end - start) as u32);
                 }
             }
-            What::Shapes { .. } => {
+            What::Shapes { start, end } => {
                 let beneath = match draw.level {
-                    0 => self.blur.as_ref().map(|b| &b.quarter.tex),
-                    k => self.levels.get(k - 1).map(|l| &l.target.tex),
+                    0 => self.zero_tex(),
+                    k => self.levels.get(k - 1).and_then(|l| {
+                        if scene.blur {
+                            Some(&l.target.tex)
+                        } else {
+                            l.sharp.as_ref().map(|t| &t.tex)
+                        }
+                    }),
                 };
                 if let Some(t) = beneath {
                     t.bind();
                 }
                 self.shape_uniforms(fb, transfer, layer.alpha, fade, scene.frost);
-                if let Some(m) = self.shape_meshes.get(d) {
-                    if let Some(s) = &self.trilinear {
-                        s.bind(true);
-                    }
-                    m.draw();
-                    if let Some(s) = &self.trilinear {
-                        s.bind(false);
-                    }
+                if let Some(s) = &self.trilinear {
+                    s.bind(true);
+                }
+                mesh.draw();
+                if let Some(s) = &self.trilinear {
+                    s.bind(false);
+                }
+                if frame {
+                    let shapes = &layer.shapes[start..end];
+                    add(&self.counts.shapes, shapes.len() as u32);
+                    let glass = shapes.iter().filter(|s| s.kind == Kind::Glass).count();
+                    add(&self.counts.glass, glass as u32);
                 }
             }
             What::Glyphs => {
@@ -543,77 +860,118 @@ impl Renderer {
                 p.program.set_int(p.transfer, transfer);
                 p.program.set_float(p.alpha, layer.alpha);
                 p.program.set_vec2(p.fade, fade.0, fade.1);
-                if let Some(m) = self.glyph_meshes.get(d) {
-                    m.draw();
-                }
+                mesh.draw();
             }
         }
+        add(&self.counts.draws, 1);
     }
 
-    /// Capture `k` of `plan` made over `region`: the draws beneath it drawn again (in sRGB,
-    /// as the background's blur is kept), filtered and blurred as the frost says, into its
-    /// level's target.
-    fn capture(&self, k: usize, plan: &Plan, scene: &Scene, region: &Rect) {
-        let (Some(b), Some(half), Some(level), Some(c)) = (
-            self.blur.as_ref(),
-            self.half.as_ref(),
-            self.levels.get(k),
-            plan.captures.get(k),
-        ) else {
+    /// Capture `k` of `plan` made over `region`: the ground and the draws beneath it drawn
+    /// again (in sRGB, as the sheets' copies are kept), filtered and blurred as the frost
+    /// says, into its level's target; with the blur off, at half the frame's size as they
+    /// are.
+    fn capture(&self, k: usize, plan: &Plan, scene: &Scene, ground: &Ground, region: &Rect) {
+        let (Some(half), Some(level), Some(c)) =
+            (self.half.as_ref(), self.levels.get(k), plan.captures.get(k))
+        else {
             return;
         };
         let sharp = scene.frost <= SHARP_FROST;
-        let base = if sharp { half } else { &level.target };
+        let base = match (scene.blur, level.sharp.as_ref()) {
+            (false, Some(t)) => t,
+            (false, None) => return,
+            (true, _) if sharp => half,
+            (true, _) => &level.target,
+        };
+        add(&self.counts.captures, 1);
         let size = (base.tex.width, base.tex.height);
         base.fbo.bind_invalidated();
         self.gl.scissor(Some(region.pixels(size)));
-        self.background_pass(scene, size, 0);
+        self.lay_sharp(scene, ground, 0);
         self.gl.blend(true);
         for (d, draw) in plan.draws.iter().enumerate().take(c.draws) {
-            self.draw_one(d, draw, scene, size, 0);
+            self.draw_one(d, draw, scene, size, 0, false);
         }
         self.gl.blend(false);
+        if !scene.blur {
+            self.gl.scissor(None);
+            return;
+        }
         if sharp {
             self.pass(&self.down, &half.tex, &level.target, 1.0, 1.0, Some(region));
         }
-        self.blur_in(
-            &level.target,
-            &b.eighth,
-            &b.sixteenth,
-            scene.frost,
-            Some(region),
-        );
+        self.blur_in(&level.target, scene.frost, Some(region));
         self.gl.scissor(None);
         level.target.tex.make_mipmaps();
     }
 
-    /// The scene into the target bound by `bind` (`fb` its size in pixels).
-    fn draw(&mut self, target: &Framebuffer, scene: &Scene) -> Result<(), String> {
+    /// A timer query begun, where there is one to be had.
+    fn begin_query(&mut self) -> Option<Query> {
+        let q = match self.free_queries.pop() {
+            Some(q) => q,
+            None => Query::new(&self.gl)?,
+        };
+        q.begin();
+        Some(q)
+    }
+
+    /// The scene into `target`; with `by_pass`, each of its three passes timed (the
+    /// queries, in order, as many as there were to be had).
+    fn draw(
+        &mut self,
+        target: &Framebuffer,
+        scene: &Scene,
+        by_pass: bool,
+    ) -> Result<Vec<Query>, String> {
+        self.frame_no += 1;
+        let mut timed = Vec::new();
         let mut plan = levels::plan(scene);
         plan.truncate(self.levels.len());
+        let fb = (target.width, target.height);
+        let q = if by_pass { self.begin_query() } else { None };
         self.upload(scene, &plan);
-        self.ensure_blur(scene)?;
+        let ground = ground::ground(scene, |t| self.pictures.get(&t).is_some_and(|p| p.opaque));
+        if ground.sheets.iter().any(|s| s.0 == Sheet::Generated) {
+            self.ensure_generated(fb)?;
+        }
+        self.ensure_zero(scene, &ground)?;
+        if let Some(q) = q {
+            q.end();
+            timed.push(q);
+        }
+        let q = if by_pass { self.begin_query() } else { None };
+        if !scene.blur {
+            for k in 0..plan.captures.len().min(self.levels.len()) {
+                if self.levels[k].sharp.is_none() {
+                    self.levels[k].sharp = Some(Target::new(&self.gl, part(2), TexFormat::Rgba8)?);
+                }
+            }
+        }
         let mut sigs: Vec<u64> = Vec::with_capacity(plan.captures.len());
         for k in 0..plan.captures.len() {
             match levels::fresh(self.levels[k].kept, scene, &plan, k, &sigs) {
                 Fresh::Keep(sig) => sigs.push(sig),
                 Fresh::Capture(c) => {
-                    self.capture(k, &plan, scene, &c.region);
+                    self.capture(k, &plan, scene, &ground, &c.region);
                     self.levels[k].kept = Some(c);
                     sigs.push(c.sig);
                 }
             }
         }
+        if let Some(q) = q {
+            q.end();
+            timed.push(q);
+        }
+        let q = if by_pass { self.begin_query() } else { None };
         let transfer = match scene.transfer {
             Transfer::Sdr => 0,
             Transfer::Pq => 1,
             Transfer::Hlg => 2,
         };
-        let fb = (target.width, target.height);
         match scene.backdrop {
             Backdrop::Background => {
                 target.bind_invalidated();
-                self.background_pass(scene, fb, transfer);
+                self.lay_sharp(scene, &ground, transfer);
             }
             Backdrop::Clear => {
                 target.bind();
@@ -622,27 +980,54 @@ impl Renderer {
         }
         self.gl.blend(true);
         for (d, draw) in plan.draws.iter().enumerate() {
-            self.draw_one(d, draw, scene, fb, transfer);
+            self.draw_one(d, draw, scene, fb, transfer, true);
         }
         self.gl.blend(false);
-        Ok(())
+        if let Some(q) = q {
+            q.end();
+            timed.push(q);
+        }
+        Ok(timed)
     }
 
-    fn query(&mut self) -> Option<Query> {
-        if let Some(q) = self.free_queries.pop() {
-            return Some(q);
+    /// The counts of the frame just drawn, and the bytes of the renderer's own textures.
+    fn take_stats(&self) -> FrameStats {
+        let c = &self.counts;
+        FrameStats {
+            draw_calls: c.draws.take(),
+            shapes: c.shapes.take(),
+            glass: c.glass.take(),
+            captures: c.captures.take(),
+            blur_passes: c.passes.take(),
+            sheets: c.sheets.take(),
+            target_bytes: self.target_bytes(),
         }
-        if self.pending.len() >= QUERIES {
-            return None;
-        }
-        Query::new(&self.gl)
+    }
+
+    fn target_bytes(&self) -> u64 {
+        let one = |t: Option<&Target>| t.map_or(0, |t| t.bytes);
+        one(self.generated.as_ref())
+            + self
+                .blur
+                .as_ref()
+                .map_or(0, |b| b.eighth.bytes + b.sixteenth.bytes)
+            + self.plates.iter().map(|p| p.target.bytes).sum::<u64>()
+            + one(self.mixed.as_ref().map(|m| &m.0))
+            + one(self.sharp0.as_ref().map(|m| &m.0))
+            + one(self.half.as_ref())
+            + self
+                .levels
+                .iter()
+                .map(|l| l.target.bytes + one(l.sharp.as_ref()))
+                .sum::<u64>()
     }
 
     /// The scene drawn into a texture of its own and read back: RGBA8, rows top first. For
     /// the build machine's screenshot.
     pub fn offscreen(&mut self, scene: &Scene, size: (u32, u32)) -> Result<Vec<u8>, String> {
         let target = Target::new(&self.gl, size, TexFormat::Rgba8)?;
-        self.draw(&target.fbo, scene)?;
+        self.draw(&target.fbo, scene, false)?;
+        self.take_stats();
         target.fbo.bind();
         let read = Readback::load(self.display.egl(), &self.gl)?;
         let px = read.rgba(size.0, size.1)?;
@@ -650,6 +1035,55 @@ impl Renderer {
             None => Ok(px),
             Some(e) => Err(format!("GL error {e:#06x} drawing the frame")),
         }
+    }
+
+    /// Each of `scenes` drawn in turn into a texture of `size`, timed by pass and counted as
+    /// on the box, and read back at the end (which waits for the GPU): each frame's GPU time
+    /// and counts. For the build machine's measurements; `crate::shot` does not call it yet.
+    #[allow(dead_code)]
+    pub fn measure(
+        &mut self,
+        scenes: &[Scene],
+        size: (u32, u32),
+    ) -> Result<Vec<(GpuTime, FrameStats, f64)>, String> {
+        let target = Target::new(&self.gl, size, TexFormat::Rgba8)?;
+        let mut out = Vec::new();
+        let mut timings = Vec::new();
+        for scene in scenes {
+            let t0 = Instant::now();
+            let timed = self.draw(&target.fbo, scene, true)?;
+            let cpu = t0.elapsed().as_secs_f64() * 1000.0;
+            out.push((GpuTime::default(), self.take_stats(), cpu));
+            timings.push(timed);
+        }
+        target.fbo.bind();
+        let read = Readback::load(self.display.egl(), &self.gl)?;
+        read.rgba(1, 1)?;
+        // the build machine's tool only: waits for the GPU's times, a second at most
+        for _ in 0..200 {
+            if timings.iter().flatten().all(|q| q.result_ns().is_some()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for (o, qs) in out.iter_mut().zip(timings) {
+            let ms: Vec<f64> = qs
+                .iter()
+                .map(|q| q.result_ns().map_or(f64::NAN, |ns| ns as f64 / 1e6))
+                .collect();
+            if let [g, c, f] = ms[..] {
+                o.0 = GpuTime {
+                    total: g + c + f,
+                    passes: Some(Passes {
+                        ground: g,
+                        captures: c,
+                        frame: f,
+                    }),
+                };
+            }
+            self.free_queries.extend(qs);
+        }
+        Ok(out)
     }
 }
 
@@ -698,34 +1132,75 @@ impl Painter for Renderer {
         let Some(index) = self.slots.iter().position(|s| s.id == buffer) else {
             return Err("the buffer isn't imported".to_string());
         };
-        let query = self.query();
-        if let Some(q) = &query {
-            q.begin();
-        }
+        // timed only while few frames wait for their times
+        let timed = self.pending.len() < QUERIES;
+        let by_pass = timed && self.by_pass;
+        let whole = if timed && !by_pass {
+            self.begin_query()
+        } else {
+            None
+        };
         // the slot is taken out while it is drawn into, and put back
         let slot = self.slots.swap_remove(index);
-        let drawn = self.draw(&slot.fbo, scene);
+        let drawn = self.draw(&slot.fbo, scene, by_pass);
         self.slots.push(slot);
-        if let Some(q) = query {
+        if let Some(q) = whole {
             q.end();
-            self.pending.push_back(q);
+            self.pending.push_back(Timing::Total(q));
         }
-        drawn?;
+        let mut qs = drawn?;
+        if qs.len() == 3 {
+            let mut it = qs.drain(..);
+            if let (Some(a), Some(b), Some(c)) = (it.next(), it.next(), it.next()) {
+                self.pending.push_back(Timing::Passes([a, b, c]));
+            }
+        }
+        self.free_queries.append(&mut qs);
+        let stats = self.take_stats();
         let fence = self.display.fence(&self.gl)?;
         Ok(Rendered {
             fence: Some(fence),
             cpu_ms: t0.elapsed().as_secs_f64() * 1000.0,
             gl_error: self.gl.take_error(),
+            stats,
         })
     }
 
-    fn gpu_times(&mut self) -> Vec<f64> {
+    fn gpu_times(&mut self) -> Vec<GpuTime> {
         let mut out = Vec::new();
-        while let Some(ns) = self.pending.front().and_then(|q| q.result_ns()) {
-            if let Some(q) = self.pending.pop_front() {
-                out.push(ns as f64 / 1e6);
-                self.free_queries.push(q);
+        loop {
+            let ready = match self.pending.front() {
+                Some(Timing::Total(q)) => q.result_ns().map(|ns| GpuTime {
+                    total: ns as f64 / 1e6,
+                    passes: None,
+                }),
+                Some(Timing::Passes([a, b, c])) => {
+                    match (a.result_ns(), b.result_ns(), c.result_ns()) {
+                        (Some(a), Some(b), Some(c)) => {
+                            let p = Passes {
+                                ground: a as f64 / 1e6,
+                                captures: b as f64 / 1e6,
+                                frame: c as f64 / 1e6,
+                            };
+                            Some(GpuTime {
+                                total: p.ground + p.captures + p.frame,
+                                passes: Some(p),
+                            })
+                        }
+                        _ => None,
+                    }
+                }
+                None => None,
+            };
+            let Some(t) = ready else {
+                break;
+            };
+            match self.pending.pop_front() {
+                Some(Timing::Total(q)) => self.free_queries.push(q),
+                Some(Timing::Passes(qs)) => self.free_queries.extend(qs),
+                None => {}
             }
+            out.push(t);
         }
         // the GPU's timer was disturbed (EXT_disjoint_timer_query): not to be trusted
         if self.gl.timer_disjoint() {
@@ -734,10 +1209,21 @@ impl Painter for Renderer {
         out
     }
 
+    fn time_passes(&mut self, on: bool) {
+        self.by_pass = on;
+    }
+
     fn upload(&mut self, tex: u32, image: &Image) -> Result<(), String> {
         self.gl.take_error();
         let t = Texture::with_pixels(&self.gl, (image.width, image.height), &image.rgba)?;
-        self.pictures.insert(tex, t);
+        let opaque = image
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .fold(255u8, |m, p| m & p[3])
+            == 255;
+        self.pictures.insert(tex, Picture { tex: t, opaque });
         Ok(())
     }
 

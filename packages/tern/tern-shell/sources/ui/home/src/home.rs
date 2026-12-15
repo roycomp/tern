@@ -412,6 +412,10 @@ pub struct Home {
     pub frost_percent: u8,
     /// The frost is fixed by the box's configuration: the control shows it, unchangeable.
     pub frost_fixed: bool,
+    /// The glass blurs what is beneath it (`ui.glass_blur`; on without the setting).
+    pub blur: bool,
+    /// The debug overlay shows (`ui.debug_overlay`; off without the setting).
+    pub debug_overlay: bool,
     /// Settings' view: the core's settings, its focus, the changes on their way.
     pub settings: SettingsView,
     /// The core took a reboot or a shutdown: Home says so and takes no more keys.
@@ -545,6 +549,9 @@ impl Home {
 
     /// Home with the core's settings as they are at the start.
     pub fn with_settings(settings: Snapshot) -> Home {
+        use crate::frost::{BLUR_KEY, OVERLAY_KEY, switch};
+        let blur = switch(&settings, BLUR_KEY).unwrap_or(true);
+        let debug_overlay = switch(&settings, OVERLAY_KEY).unwrap_or(false);
         Home {
             tab: Tab::Movies,
             focus: Focus::Bar(Item::Movies),
@@ -563,6 +570,8 @@ impl Home {
             toast: None,
             frost_percent: crate::frost::DEFAULT_PERCENT,
             frost_fixed: false,
+            blur,
+            debug_overlay,
             settings: SettingsView::new(settings),
             going_down: None,
             last_content: [None; 2],
@@ -824,6 +833,18 @@ impl Home {
         let changed = (p, f.fixed) != (self.frost_percent, self.frost_fixed);
         self.frost_percent = p;
         self.frost_fixed = f.fixed;
+        changed
+    }
+
+    /// The core's switches for the look (`ui.glass_blur`, `ui.debug_overlay`) as it keeps
+    /// them: whether either changed. A switch the core lacks keeps Home's default.
+    pub fn take_switches(&mut self, settings: &Snapshot) -> bool {
+        use crate::frost::{BLUR_KEY, OVERLAY_KEY, switch};
+        let blur = switch(settings, BLUR_KEY).unwrap_or(true);
+        let overlay = switch(settings, OVERLAY_KEY).unwrap_or(false);
+        let changed = (blur, overlay) != (self.blur, self.debug_overlay);
+        self.blur = blur;
+        self.debug_overlay = overlay;
         changed
     }
 

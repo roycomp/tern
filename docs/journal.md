@@ -2121,3 +2121,23 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   Not yet: Details, Continue, ratings. For the Pi: upload times, the re-blur during the
   hero's cross-fade.
 
+## 2026-12-15 — Plain posters, a blur switch, a debug overlay; the fetcher's pace
+
+- **From the Pi** (`128cf05-home`, the first image with artwork): the keys in no journal
+  line; TMDB reached once the network was up; but GPU 12 to 20 ms a frame nearly at rest
+  with a backdrop behind Home (8 to 10 before), and only a handful of titles matched in
+  five minutes with nothing logged; a file named "1. Title" recognised with its number.
+- **The user:** posters and stills as plain square images, no glass; a setting that turns
+  the background blur off; a debug overlay with a switch.
+- `shell-dev` and `ui-dev` began it and stopped at the account's weekly limit; the main
+  session finished it (the user's choice), which came to two lint fixes: their tests
+  already passed. **Core:** `ui.glass_blur` (On) and `ui.debug_overlay` (Off); the fetcher
+  goes through the whole library, its waits after a failure start short (2, 4, 8, 15,
+  30 s) and start again when a share mounts, a journal line of counts a minute and
+  `LibraryEvent::Matching` for a UI; leading numbers in names. **Home:** posters and
+  stills plain; the blur switch skips the blur; the background's blur kept between frames
+  (`ground.rs`); the overlay (`overlay.rs`, `stats.rs`, `system.rs`): frame times CPU and
+  GPU by pass, counts, pictures, the box's CPU, GPU, temperature and memory, the mode,
+  the library's progress. 1242 tests pass. **Not checked by anyone:** the overlay has not
+  been seen drawn; the agents left no notes of what they had not reached.
+

@@ -35,6 +35,8 @@ struct FakeTmdb {
     queued: Vec<Result<Response, NetError>>,
     /// Override the answer for targets starting so.
     special: Vec<(&'static str, u16)>,
+    /// How long each request takes, in the test's milliseconds.
+    takes: u64,
 }
 
 fn ok(body: &[u8]) -> Response {
@@ -60,6 +62,7 @@ impl Transport for FakeTmdb {
             req.target.clone(),
             self.clock.ms(),
         ));
+        self.clock.0.fetch_add(self.takes, Ordering::SeqCst);
         if !self.queued.is_empty() {
             return self.queued.remove(0);
         }
@@ -194,6 +197,7 @@ fn world(tag: &str, names: &[&str]) -> World {
             asked: asked.clone(),
             queued: Vec::new(),
             special: Vec::new(),
+            takes: 0,
         },
         cache,
         clock,
@@ -495,4 +499,110 @@ fn a_failed_refresh_keeps_the_match_unless_not_found() {
     assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
     assert!(!matched(&mut w));
     assert!(ctl.news.iter().any(|n| matches!(n, News::Unmatched { .. })));
+}
+
+/// The gap counts from a request's start: one that takes longer than [`MIN_GAP`] is
+/// followed at once (4 a second at most, whatever a request takes); a quick one waits out
+/// the rest of the gap.
+#[test]
+fn the_pace_counts_from_each_request_s_start() {
+    if no_sqlite() {
+        return;
+    }
+    for (takes, gap) in [(400, 400), (100, 250), (250, 250)] {
+        let mut w = world(&format!("gap-{takes}"), NAMES);
+        w.net.takes = takes;
+        let mut ctl = FakeControl::new(w.clock.clone());
+        assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+        let asked = w.asked();
+        assert!(asked.len() > 5);
+        for pair in asked.windows(2) {
+            assert_eq!(pair[1].2 - pair[0].2, gap, "{takes}: {pair:?}");
+        }
+        // counted: every request answered, none failed
+        assert_eq!(w.pace.requests, asked.len() as u64);
+        assert_eq!((w.pace.answered, w.pace.failures), (w.pace.requests, 0));
+    }
+}
+
+/// A matched title's poster comes right after it (the shelves fill as matching goes), the
+/// backdrops and logos after every group; a UI's own ask before either.
+#[test]
+fn a_poster_follows_each_match_and_the_rest_comes_after() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world("posters", NAMES);
+    let mut ctl = FakeControl::new(w.clock.clone());
+    assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+    let asked = w.asked();
+    let targets: Vec<&str> = asked.iter().map(|(_, t, _)| t.as_str()).collect();
+    let at = |p: &str| {
+        targets
+            .iter()
+            .position(|t| t.starts_with(p))
+            .unwrap_or_else(|| panic!("{p} in {targets:?}"))
+    };
+    let film = at("/3/movie/501?");
+    assert_eq!(asked[film + 1].0, IMAGE_HOST, "{targets:?}");
+    assert!(targets[film + 1].contains("/posteren"), "{targets:?}");
+    // then the next group's search, before any backdrop or logo
+    assert!(targets[film + 2].starts_with("/3/search/movie?query=Quiet%20Meadow"));
+    let last_group = at("/3/tv/701/season/1?");
+    let backdrop = at("/t/p/w1280/");
+    assert!(backdrop > last_group, "{targets:?}");
+}
+
+/// Where matching stands, in counts: before a round every group is to do; after it, the
+/// film matched, the other unmatched, the show matched, the pictures cached.
+#[test]
+fn the_tally_counts_groups_and_pictures() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world("tally", NAMES);
+    let before = w.lib.match_tally(NOW, "en-US").expect("tally");
+    let all = |total, to_do| store::meta::KindTally {
+        total,
+        matched: 0,
+        unmatched: 0,
+        to_do,
+    };
+    assert_eq!(
+        before,
+        store::meta::MatchTally {
+            films: all(2, 2),
+            shows: all(1, 1),
+            pictures: 0,
+            pictures_to_fetch: 0,
+        }
+    );
+    let mut ctl = FakeControl::new(w.clock.clone());
+    assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+    let after = w.lib.match_tally(ctl.wall(), "en-US").expect("tally");
+    assert_eq!(
+        (after.films, after.shows),
+        (
+            store::meta::KindTally {
+                total: 2,
+                matched: 1,
+                unmatched: 1,
+                to_do: 0
+            },
+            store::meta::KindTally {
+                total: 1,
+                matched: 1,
+                unmatched: 0,
+                to_do: 0
+            }
+        )
+    );
+    let fetched = w.asked().iter().filter(|(h, _, _)| h == IMAGE_HOST).count();
+    assert_eq!(
+        (after.pictures as usize, after.pictures_to_fetch),
+        (fetched, 0)
+    );
+    // in another language every matched title is due again
+    let fr = w.lib.match_tally(ctl.wall(), "fr-FR").expect("tally");
+    assert_eq!((fr.films.to_do, fr.shows.to_do), (1, 1));
 }

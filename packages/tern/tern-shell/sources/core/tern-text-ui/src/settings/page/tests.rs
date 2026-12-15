@@ -630,6 +630,40 @@ fn the_glass_frost_reads_as_a_percentage_with_no_effect_here() {
     assert_eq!(value(&other, &snap), "70 %");
 }
 
+/// Background blur and the debug overlay: switches under Interface › Skin beside Frosted
+/// glass, on and off by default, each line saying it does nothing here.
+#[test]
+fn the_glass_blur_and_the_debug_overlay_are_switches_with_no_effect_here() {
+    let mut s = connected();
+    let snap = s.snapshot();
+    assert_eq!(
+        words(&snap, "ui.glass_blur"),
+        (
+            "On".into(),
+            "For interfaces that draw glass (off: no blur behind it); no effect in this text one"
+                .into()
+        )
+    );
+    assert_eq!(
+        words(&snap, "ui.debug_overlay"),
+        (
+            "Off".into(),
+            "For interfaces with a debug overlay; no effect in this text one".into()
+        )
+    );
+    for key in ["ui.glass_blur", "ui.debug_overlay"] {
+        assert!(words(&snap, key).1.chars().count() <= 108, "{key}");
+        assert_eq!(place(key), ("Interface", "Skin"));
+    }
+    assert_eq!(label("ui.glass_blur"), "Background blur");
+    assert_eq!(label("ui.debug_overlay"), "Debug overlay");
+    set(&mut s, "ui.glass_blur", Value::Switch(false));
+    set(&mut s, "ui.debug_overlay", Value::Switch(true));
+    let snap = s.snapshot();
+    assert_eq!(value_of(&snap, "ui.glass_blur"), "Off");
+    assert_eq!(value_of(&snap, "ui.debug_overlay"), "On");
+}
+
 /// Every line the idle rows show fits the 1080p screen, a full one (108 glyphs at ×2).
 #[test]
 fn the_idle_rows_lines_fit_the_screen() {

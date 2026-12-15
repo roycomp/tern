@@ -81,6 +81,11 @@ pub const CEC_DEVICE_TYPE: &str = "cec.device_type";
 /// How frosted a UI's glass is, in percent (`Settings::ui_glass_frost`): a look for the front
 /// ends that draw glass, which read it from the settings and follow its changes.
 pub const UI_GLASS_FROST: &str = "ui.glass_frost";
+/// Whether a UI's glass blurs what is behind it (`Settings::ui_glass_blur`): on by default;
+/// off, glass is drawn with no blur.
+pub const UI_GLASS_BLUR: &str = "ui.glass_blur";
+/// Whether a UI draws its debug overlay (`Settings::ui_debug_overlay`): off by default.
+pub const UI_DEBUG_OVERLAY: &str = "ui.debug_overlay";
 /// The library's TMDB key (docs/decisions/0013-the-library.md, section 3): an API key (v3,
 /// 32 hexadecimal digits) or a read access token (v4, a JWT); a secret.
 pub const LIBRARY_TMDB_KEY: &str = "library.tmdb_key";
@@ -470,7 +475,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 31] = [
+const DEFS: [Def; 33] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -618,6 +623,20 @@ const DEFS: [Def; 31] = [
         None,
         Shape::Number(0, 100, 10, Unit::Percent),
         Some("TERN_UI_GLASS_FROST"),
+        Some(Applies::Now),
+    ),
+    def(
+        UI_GLASS_BLUR,
+        None,
+        Shape::Switch,
+        Some("TERN_UI_GLASS_BLUR"),
+        Some(Applies::Now),
+    ),
+    def(
+        UI_DEBUG_OVERLAY,
+        None,
+        Shape::Switch,
+        Some("TERN_UI_DEBUG_OVERLAY"),
         Some(Applies::Now),
     ),
     // the library's (docs/decisions/0013-the-library.md): taken at once by its threads; no
@@ -920,7 +939,7 @@ impl Prefs {
             (k, None) if k.starts_with("audio.") => {
                 Settings::default().passes(&k["audio.".len()..]) || k == AUDIO_PASSTHROUGH
             }
-            (LIBRARY_ADULT, _) => false,
+            (LIBRARY_ADULT | UI_DEBUG_OVERLAY, _) => false,
             _ => true,
         }
     }
@@ -932,6 +951,8 @@ impl Prefs {
             VIDEO_HDR10 | VIDEO_HLG => b.hdr != HdrPolicy::Off,
             VIDEO_ADJUST_REFRESH => b.mode_switch,
             VIDEO_MATCH_RESOLUTION => b.match_resolution,
+            UI_GLASS_BLUR => b.ui_glass_blur,
+            UI_DEBUG_OVERLAY => b.ui_debug_overlay,
             AUDIO_PASSTHROUGH => !b.passthrough.is_empty(),
             k if k.starts_with("audio.") => b.passes(&k["audio.".len()..]),
             _ => false,
@@ -1179,6 +1200,12 @@ impl Prefs {
         if self.fixed_by(UI_GLASS_FROST).is_none() {
             s.ui_glass_frost = u8::try_from(self.number_value(UI_GLASS_FROST).clamp(0, 100))
                 .unwrap_or(self.base.ui_glass_frost);
+        }
+        if self.fixed_by(UI_GLASS_BLUR).is_none() {
+            s.ui_glass_blur = self.bool_value(UI_GLASS_BLUR);
+        }
+        if self.fixed_by(UI_DEBUG_OVERLAY).is_none() {
+            s.ui_debug_overlay = self.bool_value(UI_DEBUG_OVERLAY);
         }
         if self.fixed_by(AUDIO_IDLE_PCM).is_none() {
             s.audio_idle_pcm = self.idle_pcm();

@@ -173,6 +173,8 @@ pub(crate) fn config(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
         wall: Arc::new(|| 1_800_000_000),
         daily: Duration::from_secs(3600),
         retry: vec![Duration::from_millis(40), Duration::from_millis(80)],
+        fetch_retry: vec![Duration::from_millis(40), Duration::from_millis(80)],
+        match_log_every: Duration::ZERO,
         keep_missing: KEEP_MISSING,
         progress_every: Duration::ZERO,
         pictures: scratch.0.join("pictures"),

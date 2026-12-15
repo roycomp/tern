@@ -77,7 +77,7 @@ type Row = (&'static str, Option<AutoGroup>, Shape, Option<Applies>);
 
 /// The core's settings in its order: key, Auto group, shape (a number's range, step, default
 /// and unit; a choice's options and default), when a change applies.
-const BOX: [Row; 29] = {
+const BOX: [Row; 31] = {
     use AutoGroup::{Audio, Video};
     const NEXT: Option<Applies> = Some(Applies::NextFile);
     [
@@ -160,6 +160,8 @@ const BOX: [Row; 29] = {
             Shape::Number(0, 100, 10, 30, Unit::Percent),
             Some(Applies::Now),
         ),
+        ("ui.glass_blur", None, Shape::Switch, Some(Applies::Now)),
+        ("ui.debug_overlay", None, Shape::Switch, Some(Applies::Now)),
         ("library.tmdb_key", None, Shape::Secret, Some(Applies::Now)),
         (
             "library.mdblist_key",
@@ -339,7 +341,7 @@ impl FakeSettings {
             (Some(tv), _, Some(name)) => tv.formats.iter().any(|f| f == name),
             (None, "audio.passthrough", _) => true,
             (None, _, Some(name)) => DEFAULT_FORMATS.contains(&name),
-            (_, "library.adult", _) => false,
+            (_, "library.adult" | "ui.debug_overlay", _) => false,
             _ => true,
         }
     }
@@ -800,7 +802,7 @@ mod tests {
     #[test]
     fn with_nothing_detected_the_core_s_defaults() {
         let s = FakeSettings::new().snapshot();
-        assert_eq!(s.settings.len(), 29);
+        assert_eq!(s.settings.len(), 31);
         assert_eq!(s.detection, Detection::Nothing);
         assert!(s.groups.iter().all(|g| g.auto));
         assert_eq!(
@@ -890,6 +892,39 @@ mod tests {
             key: "ui.glass_frost".into(),
         });
         assert_eq!(value(&s, "ui.glass_frost"), Value::Number(30));
+    }
+
+    /// Background blur (on) and the debug overlay (off): switches a UI reads, sets and
+    /// follows, at once; a reset goes back to the default.
+    #[test]
+    fn a_ui_reads_and_sets_the_glass_blur_and_the_debug_overlay() {
+        let mut s = FakeSettings::new();
+        let snap = s.snapshot();
+        for (key, on) in [("ui.glass_blur", true), ("ui.debug_overlay", false)] {
+            let k = snap.get(key).expect("the setting");
+            assert_eq!(
+                (&k.kind, &k.value, k.group, &k.lock, k.applies),
+                (
+                    &Kind::Switch,
+                    &Value::Switch(on),
+                    None,
+                    &Lock::Open,
+                    Some(Applies::Now)
+                ),
+                "{key}"
+            );
+            let SettingsEvent::Changed { changes, .. } = s.request(&set(key, Value::Switch(!on)))
+            else {
+                panic!("a change")
+            };
+            assert_eq!(changes, [super::super::Change::Value(key.into())]);
+            assert_eq!(value(&s, key), Value::Switch(!on));
+            s.request(&SettingsRequest::Reset {
+                id: SettingsId(2),
+                key: key.into(),
+            });
+            assert_eq!(value(&s, key), Value::Switch(on));
+        }
     }
 
     #[test]

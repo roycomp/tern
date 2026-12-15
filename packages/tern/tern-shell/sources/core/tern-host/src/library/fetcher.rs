@@ -9,23 +9,32 @@
 //! A round runs once the store is open, then whenever it is woken ([`FetchShared::kick`]:
 //! after a scan, a picture asked for that isn't there, the key, the language or the adult
 //! switch changed) and at the latest [`super::DAILY`] after the last (the weekly retries and
-//! the 150-day refresh come due without anything else happening). A round that found TMDB
-//! unreachable (or rate-limiting past its tries) is tried again after the scanner's waits
-//! ([`super::RETRY`]), each longer, which only a change of the settings cuts short: a
-//! picture asked or a scan meanwhile waits for it; a key TMDB refuses waits for another. A change of the settings ends the round under way
-//! (between two requests) and starts the next with them. While a file plays, it waits
-//! before each request. With no TMDB key, or a build without FFmpeg (no transport), nothing
-//! is asked of anyone.
+//! the 150-day refresh come due without anything else happening). A round goes through the
+//! whole library (`tern_library::tmdb::fetch`). A round that found TMDB unreachable (or
+//! rate-limiting past its tries) is tried again after [`super::FETCH_RETRY`]'s waits, short
+//! first (2, 4, 8, 15, 30 s: the network comes up after the program at boot), each longer;
+//! a share mounted ([`FetchShared::network_up`]) or a change of the settings cuts the wait
+//! short and starts the waits again, as does a round that had an answer before it failed; a
+//! picture asked or a scan of the SD card meanwhile waits for it. A key TMDB refuses waits
+//! for another. A change of the settings ends the round under way (between two requests)
+//! and starts the next with them. While a file plays, it waits before each request. With no
+//! TMDB key, or a build without FFmpeg (no transport), nothing is asked of anyone.
+//!
+//! **Progress:** counts only, never a title: a journal line at most every
+//! [`super::MATCH_LOG_EVERY`] while a round runs and at the end of a round that matched or
+//! failed (films and shows matched, unmatched and to do; pictures cached and to fetch;
+//! requests and failures; the wait before the next round), and `LibraryEvent::Matching` for
+//! a UI at most every `progress_every` while a round runs and at each round's end.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use tern_api::library::LibraryEvent;
+use tern_api::library::{LibraryEvent, MatchActivity};
 use tern_core::prefs::LibraryPrefs;
 use tern_library::pictures::Cache;
 use tern_library::store::Library;
-use tern_library::store::meta::TitleKind;
+use tern_library::store::meta::{MatchTally, TitleKind};
 use tern_library::tmdb::api::{Context, Key};
 use tern_library::tmdb::fetch::{Control, Fetcher, News, Outcome, Pace};
 use tern_library::tmdb::http::Transport;
@@ -46,6 +55,8 @@ struct FetchWish {
     /// Counts the settings' changes: a round under older ones ends.
     generation: u64,
     kick: bool,
+    /// A share mounted: the network is up, the waits after failures start again.
+    network_up: bool,
     playing: bool,
     stop: bool,
 }
@@ -63,6 +74,15 @@ impl FetchShared {
     /// A round now (or after the one under way).
     pub(super) fn kick(&self) {
         self.set(|w| w.kick = true);
+    }
+
+    /// A share was listed (its mount worked): the network is up. A round now, even while
+    /// waiting after TMDB was unreachable, and the waits start again from the first.
+    pub(super) fn network_up(&self) {
+        self.set(|w| {
+            w.kick = true;
+            w.network_up = true;
+        });
     }
 
     pub(super) fn stop(&self) {
@@ -105,6 +125,10 @@ pub(super) struct FetchThread {
     pub(super) shared: Arc<FetchShared>,
     pub(super) recheck: Duration,
     pub(super) retry: Vec<Duration>,
+    /// A UI's `Matching` at most this often while a round runs.
+    pub(super) progress_every: Duration,
+    /// The journal's line at most this often while a round runs.
+    pub(super) log_every: Duration,
 }
 
 /// The round's world, on the thread.
@@ -113,6 +137,89 @@ struct Ctl<'a> {
     generation: u64,
     wall: &'a WallClock,
     notify: &'a Notify,
+    language: &'a str,
+    report: &'a mut Report,
+}
+
+/// What the progress has said, across rounds.
+struct Report {
+    progress_every: Duration,
+    log_every: Duration,
+    /// The last `Matching` told, and the last journal line.
+    told: Option<Instant>,
+    logged: Option<Instant>,
+    /// This round's: when it began, groups tried (matched or not), and the counts when it
+    /// began.
+    began: Instant,
+    tried: u64,
+    start: Pace,
+}
+
+impl Report {
+    /// The counts now, for a UI and the journal; none if the store fails.
+    fn tally(lib: &mut Library, wall: i64, language: &str) -> Option<MatchTally> {
+        lib.match_tally(wall, language).ok()
+    }
+
+    /// Told while the round runs: `Matching` (and a journal line) when due.
+    fn running(
+        &mut self,
+        lib: &mut Library,
+        pace: &Pace,
+        wall: i64,
+        language: &str,
+        notify: &Notify,
+    ) {
+        let now = Instant::now();
+        let tell = self
+            .told
+            .is_none_or(|t| now.saturating_duration_since(t) >= self.progress_every);
+        // a line a while into the round, and each while after
+        let since = self.logged.map_or(self.began, |l| l.max(self.began));
+        let log = now.saturating_duration_since(since) >= self.log_every;
+        if !tell && !log {
+            return;
+        }
+        let Some(t) = Self::tally(lib, wall, language) else {
+            return;
+        };
+        if tell {
+            self.told = Some(now);
+            notify(LibraryNote::Event(
+                LibraryEvent::Matching {
+                    progress: conv::match_progress(&t, MatchActivity::Running),
+                },
+                Vec::new(),
+            ));
+        }
+        if log {
+            self.logged = Some(now);
+            log!(
+                "library: TMDB: {}; next round: this one runs",
+                line(&t, pace, &self.start)
+            );
+        }
+    }
+}
+
+/// The journal's counts: never a title.
+fn line(t: &MatchTally, pace: &Pace, start: &Pace) -> String {
+    format!(
+        "films {} matched, {} unmatched, {} to do of {}; shows {} matched, {} unmatched, {} to do \
+         of {}; pictures {} cached, {} to fetch; {} requests, {} failed this round",
+        t.films.matched,
+        t.films.unmatched,
+        t.films.to_do,
+        t.films.total,
+        t.shows.matched,
+        t.shows.unmatched,
+        t.shows.to_do,
+        t.shows.total,
+        t.pictures,
+        t.pictures_to_fetch,
+        pace.requests - start.requests,
+        pace.failures - start.failures,
+    )
 }
 
 impl Control for Ctl<'_> {
@@ -152,7 +259,16 @@ impl Control for Ctl<'_> {
     }
 
     fn tell(&mut self, lib: &mut Library, news: News) {
+        if matches!(news, News::Matched { .. } | News::Unmatched { .. }) {
+            self.report.tried += 1;
+        }
         tell(self.notify, lib, news);
+    }
+
+    fn progress(&mut self, lib: &mut Library, pace: &Pace) {
+        let wall = (self.wall)();
+        self.report
+            .running(lib, pace, wall, self.language, self.notify);
     }
 }
 
@@ -178,6 +294,15 @@ impl FetchThread {
             return;
         };
         let mut pace = Pace::default();
+        let mut report = Report {
+            progress_every: self.progress_every,
+            log_every: self.log_every,
+            told: None,
+            logged: None,
+            began: Instant::now(),
+            tried: 0,
+            start: pace,
+        };
         let mut offline = 0usize;
         let mut told_key = None::<bool>;
         // the settings the last round ran with
@@ -203,6 +328,9 @@ impl FetchThread {
                 if w.stop {
                     return;
                 }
+                if std::mem::take(&mut w.network_up) {
+                    offline = 0;
+                }
                 w.kick = false;
                 (w.prefs.clone(), w.generation)
             };
@@ -217,11 +345,17 @@ impl FetchThread {
                     log!("library: no TMDB key: nothing is matched");
                 }
             }
+            report.began = Instant::now();
+            report.tried = 0;
+            report.start = pace;
+            report.told = None;
             let mut ctl = Ctl {
                 shared: &self.shared,
                 generation,
                 wall: &self.wall,
                 notify: &self.notify,
+                language: &prefs.language,
+                report: &mut report,
             };
             let outcome = Fetcher {
                 lib: &mut lib,
@@ -232,27 +366,90 @@ impl FetchThread {
                 pace: &mut pace,
             }
             .round(&mut ctl);
-            match outcome {
-                Outcome::Done | Outcome::NoKey | Outcome::Interrupted => offline = 0,
+            // an answer this round: the network works, the waits start again
+            let answered = pace.answered > report.start.answered;
+            let activity = match &outcome {
+                Outcome::Done | Outcome::NoKey | Outcome::Interrupted => {
+                    offline = 0;
+                    None
+                }
                 Outcome::Stopped => return,
                 Outcome::BadKey => {
                     log!("library: TMDB refused the key: nothing more until it changes");
                     offline = 0;
-                    // waits for a kick with a new key: no recheck of a refused one
-                    self.wait_for_change(generation);
+                    Some(MatchActivity::KeyRefused)
                 }
                 Outcome::Offline(why) => {
-                    offline += 1;
+                    offline = if answered { 1 } else { offline + 1 };
                     log!(
                         "library: TMDB can't be reached ({why}): tried again in {} s",
                         self.wait(offline).as_secs()
                     );
+                    Some(MatchActivity::Offline {
+                        retry_in: self.wait(offline),
+                    })
                 }
                 Outcome::Store(why) => {
                     offline += 1;
                     log!("library: the store failed while matching: {why}");
+                    Some(MatchActivity::Offline {
+                        retry_in: self.wait(offline),
+                    })
                 }
+            };
+            let activity = activity.unwrap_or(match outcome {
+                Outcome::NoKey => MatchActivity::NoKey,
+                Outcome::Interrupted => MatchActivity::Running,
+                _ => MatchActivity::Done,
+            });
+            self.round_end(&mut lib, &prefs, &pace, &mut report, activity);
+            if outcome == Outcome::BadKey {
+                // waits for a kick with a new key: no recheck of a refused one
+                self.wait_for_change(generation);
             }
+        }
+    }
+
+    /// A round's end: `Matching` for a UI, and the journal's line when the round matched
+    /// something, failed, or a line is due.
+    fn round_end(
+        &self,
+        lib: &mut Library,
+        prefs: &LibraryPrefs,
+        pace: &Pace,
+        report: &mut Report,
+        activity: MatchActivity,
+    ) {
+        let Some(t) = Report::tally(lib, (self.wall)(), &prefs.language) else {
+            return;
+        };
+        (self.notify)(LibraryNote::Event(
+            LibraryEvent::Matching {
+                progress: conv::match_progress(&t, activity),
+            },
+            Vec::new(),
+        ));
+        let now = Instant::now();
+        let asked = pace.requests > report.start.requests;
+        let due = report
+            .logged
+            .is_none_or(|l| now.saturating_duration_since(l) >= report.log_every);
+        let failed = !matches!(activity, MatchActivity::Done | MatchActivity::Running);
+        if asked && (report.tried > 0 || failed || due) {
+            report.logged = Some(now);
+            let next = match activity {
+                MatchActivity::Offline { retry_in } => format!("in {} s", retry_in.as_secs()),
+                MatchActivity::KeyRefused => "when the key changes".to_string(),
+                MatchActivity::Running => "at once, with the new settings".to_string(),
+                MatchActivity::Done | MatchActivity::NoKey => format!(
+                    "when something new comes, else in {} h",
+                    self.recheck.as_secs() / 3600
+                ),
+            };
+            log!(
+                "library: TMDB: {}; next round {next}",
+                line(&t, pace, &report.start)
+            );
         }
     }
 
@@ -287,9 +484,10 @@ impl FetchThread {
 /// Whether the wait before the next round ends now: at the end; when kicked, unless the
 /// last round failed (TMDB down, answering `429`, or the store) and the settings are the
 /// same: then a kick (a picture asked, a scan) waits for the round due after the failure's
-/// wait, and only new settings (another key, the language) start one at once.
+/// wait, and only new settings (another key, the language) or a share mounted (the network
+/// is up) start one at once.
 fn wakes(w: &FetchWish, offline: usize, last: Option<u64>) -> bool {
-    w.stop || (w.kick && (offline == 0 || last != Some(w.generation)))
+    w.stop || w.network_up || (w.kick && (offline == 0 || last != Some(w.generation)))
 }
 
 /// A round's news, as it comes: the items of a group matched (or not), the picture there.
@@ -326,5 +524,67 @@ fn tell(notify: &Notify, lib: &mut Library, news: News) {
             },
             Vec::new(),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// After a failure only new settings or a share mounted wake the thread early; a kick
+    /// (a picture asked, a scan of the SD card) waits for the retry.
+    #[test]
+    fn what_ends_the_wait_after_a_failure() {
+        let w = |kick, network_up, generation| FetchWish {
+            kick,
+            network_up,
+            generation,
+            ..FetchWish::default()
+        };
+        assert!(wakes(&w(true, false, 1), 0, Some(1)), "no failure: a kick");
+        assert!(
+            !wakes(&w(true, false, 1), 1, Some(1)),
+            "failed: a kick waits"
+        );
+        assert!(wakes(&w(true, false, 2), 1, Some(1)), "new settings");
+        assert!(wakes(&w(true, true, 1), 3, Some(1)), "a share mounted");
+        assert!(!wakes(&w(false, false, 1), 0, Some(1)), "nothing");
+    }
+
+    /// The waits after TMDB was unreachable: short while the network comes up, then longer.
+    #[test]
+    fn the_retries_start_short() {
+        let secs: Vec<u64> = crate::library::FETCH_RETRY
+            .iter()
+            .map(Duration::as_secs)
+            .collect();
+        assert_eq!(&secs[..5], [2, 4, 8, 15, 30]);
+        assert!(secs.windows(2).all(|p| p[0] < p[1]), "{secs:?}");
+    }
+
+    /// The journal's line: counts only.
+    #[test]
+    fn the_journal_line_is_counts() {
+        let k = |total, matched, unmatched, to_do| tern_library::store::meta::KindTally {
+            total,
+            matched,
+            unmatched,
+            to_do,
+        };
+        let t = MatchTally {
+            films: k(140, 25, 5, 110),
+            shows: k(30, 2, 0, 28),
+            pictures: 14,
+            pictures_to_fetch: 380,
+        };
+        let start = Pace::default();
+        let mut pace = start;
+        pace.requests = 300;
+        pace.failures = 2;
+        assert_eq!(
+            line(&t, &pace, &start),
+            "films 25 matched, 5 unmatched, 110 to do of 140; shows 2 matched, 0 unmatched, 28 \
+             to do of 30; pictures 14 cached, 380 to fetch; 300 requests, 2 failed this round"
+        );
     }
 }

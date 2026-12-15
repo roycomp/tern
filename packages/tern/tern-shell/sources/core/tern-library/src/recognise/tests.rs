@@ -618,7 +618,82 @@ fn table() -> Vec<(&'static str, PlaceKind, Want)> {
             Films,
             film("Harbour Lights", Some(2005)).into(),
         ),
-        // ---- failures: unknown, under its own name ----
+        // ---- a list or track number leading a name: an index, the folder the title ----
+        (
+            "Ten Lanterns/1. Ten Lanterns.mkv",
+            Auto,
+            film("Ten Lanterns", None).into(),
+        ),
+        (
+            "Ten Lanterns/1. The Lake at Night.mkv",
+            Auto,
+            film("Ten Lanterns", None).into(),
+        ),
+        (
+            "Ten Lanterns (1999)/01 - The Lake at Night.mkv",
+            Auto,
+            film("Ten Lanterns", Some(1999)).into(),
+        ),
+        (
+            "Ten Lanterns (1999)/03. Ten Lanterns (1999).mkv",
+            Auto,
+            film("Ten Lanterns", Some(1999)).into(),
+        ),
+        (
+            "Ten Lanterns/03. Ten Lanterns (1999) 1080p.mkv",
+            Auto,
+            film("Ten Lanterns", Some(1999)).into(),
+        ),
+        (
+            "Ten Lanterns {tmdb-321}/2) Ten Lanterns.mkv",
+            Auto,
+            film("Ten Lanterns", None).tmdb(321).into(),
+        ),
+        // a collection's files with their own years are their own films
+        (
+            "Paper Boat Trilogy/2. Paper Boat Returns (2014).mkv",
+            Auto,
+            film("Paper Boat Returns", Some(2014)).into(),
+        ),
+        // at a place's top: the index goes
+        (
+            "01 - Quiet Meadow.mkv",
+            Auto,
+            film("Quiet Meadow", None).into(),
+        ),
+        (
+            "1. Quiet Meadow (2004).mkv",
+            Films,
+            film("Quiet Meadow", Some(2004)).into(),
+        ),
+        // a title's own number stays
+        (
+            "10 Cloverfield Way (2016).mkv",
+            Auto,
+            film("10 Cloverfield Way", Some(2016)).into(),
+        ),
+        (
+            "3-Iron Gate (2004).mkv",
+            Auto,
+            film("3-Iron Gate", Some(2004)).into(),
+        ),
+        (
+            "10.Cloverfield.Way.2016.1080p.mkv",
+            Auto,
+            film("10 Cloverfield Way", Some(2016)).into(),
+        ),
+        // in a season folder, or a show's folder in a place of shows: the episode's number
+        (
+            "Harbour Lights/Season 2/03. Low Tide.mkv",
+            Auto,
+            ep("Harbour Lights", Some(2), &[3]).hint("Low Tide").into(),
+        ),
+        (
+            "Harbour Lights/01 - Pilot.mkv",
+            Shows,
+            ep("Harbour Lights", None, &[1]).hint("Pilot").into(),
+        ),
+        // ---- failures: unknown, under its own name ----        // ---- failures: unknown, under its own name ----
         // absolute numbering is a per-show choice, never a guess
         (
             "Harbour Lights/Harbour Lights - 137 [Grp].mkv",

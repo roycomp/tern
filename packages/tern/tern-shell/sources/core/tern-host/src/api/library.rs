@@ -55,6 +55,26 @@ pub(crate) fn show_of_item(i: ItemId) -> Option<GroupId> {
         .flatten()
 }
 
+/// Matching's counts for a UI, with what it does now.
+pub(crate) fn match_progress(
+    t: &meta::MatchTally,
+    activity: api::MatchActivity,
+) -> api::MatchProgress {
+    let counts = |k: &meta::KindTally| api::MatchCounts {
+        total: k.total,
+        matched: k.matched,
+        unmatched: k.unmatched,
+        to_do: k.to_do,
+    };
+    api::MatchProgress {
+        activity,
+        films: counts(&t.films),
+        shows: counts(&t.shows),
+        pictures: t.pictures,
+        pictures_to_fetch: t.pictures_to_fetch,
+    }
+}
+
 pub(crate) fn picture_id(p: meta::PictureId) -> api::PictureId {
     api::PictureId(u64::try_from(p.0).unwrap_or(0))
 }

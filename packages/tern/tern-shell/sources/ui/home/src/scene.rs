@@ -232,6 +232,9 @@ pub struct Scene {
     pub transfer: Transfer,
     /// The glass's frost, 0.0 (nearly clear) to 1.0 (the full look): `crate::frost`.
     pub frost: f32,
+    /// Whether the glass blurs what is beneath it (`ui.glass_blur`, `crate::frost::BLUR_KEY`):
+    /// off, it samples the sharp scene and no blur is made at all.
+    pub blur: bool,
 }
 
 impl Scene {
@@ -243,6 +246,7 @@ impl Scene {
             layers,
             transfer,
             frost,
+            blur: true,
         }
     }
 
