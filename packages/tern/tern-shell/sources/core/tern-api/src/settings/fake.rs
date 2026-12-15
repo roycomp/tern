@@ -10,6 +10,9 @@
 //! Its one simplification: a text's rule (languages) is checked by shape only (each entry
 //! `any` or two or three letters) and kept in lower case, where the core reads the codes
 //! (ISO 639) and keeps their ISO 639-2/T form; give it codes in that form.
+//!
+//! The library's keys start unset (no image keys file); a key set is kept and shown as the
+//! core shows it: set, and its last 4 characters from 12 on.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -57,14 +60,24 @@ enum Shape {
     Channels,
     Choice(&'static [&'static str], &'static str),
     Languages,
+    /// A key (`library.tmdb_key`).
+    Secret,
+    /// TMDB's language (`library.language`), with its default.
+    Locale(&'static str),
 }
+
+/// The library's languages offered, as the core offers them.
+pub const LIBRARY_LANGUAGES: [&str; 16] = [
+    "en-US", "en-GB", "de-DE", "fr-FR", "es-ES", "it-IT", "nl-NL", "pt-PT", "pt-BR", "sv-SE",
+    "da-DK", "nb-NO", "fi-FI", "pl-PL", "ja-JP", "ko-KR",
+];
 
 /// A setting: its key, Auto group, shape, when a change applies.
 type Row = (&'static str, Option<AutoGroup>, Shape, Option<Applies>);
 
 /// The core's settings in its order: key, Auto group, shape (a number's range, step, default
 /// and unit; a choice's options and default), when a change applies.
-const BOX: [Row; 24] = {
+const BOX: [Row; 29] = {
     use AutoGroup::{Audio, Video};
     const NEXT: Option<Applies> = Some(Applies::NextFile);
     [
@@ -147,8 +160,63 @@ const BOX: [Row; 24] = {
             Shape::Number(0, 100, 10, 30, Unit::Percent),
             Some(Applies::Now),
         ),
+        ("library.tmdb_key", None, Shape::Secret, Some(Applies::Now)),
+        (
+            "library.mdblist_key",
+            None,
+            Shape::Secret,
+            Some(Applies::Now),
+        ),
+        (
+            "library.language",
+            None,
+            Shape::Locale("en-US"),
+            Some(Applies::Now),
+        ),
+        ("library.adult", None, Shape::Switch, Some(Applies::Now)),
+        (
+            "library.picture_cache_mb",
+            None,
+            Shape::Number(64, 16_384, 64, 1024, Unit::Megabytes),
+            Some(Applies::Now),
+        ),
     ]
 };
+
+/// A key as the core shows it: set, and its last 4 characters from 12 on.
+fn shown(key: Option<&String>) -> Value {
+    match key.filter(|k| !k.is_empty()) {
+        None => Value::Secret {
+            set: false,
+            last4: String::new(),
+        },
+        Some(k) if k.len() < 12 || !k.is_ascii() => Value::Secret {
+            set: true,
+            last4: String::new(),
+        },
+        Some(k) => Value::Secret {
+            set: true,
+            last4: k[k.len() - 4..].to_string(),
+        },
+    }
+}
+
+/// `ll` or `ll-CC` in its canonical case, as the core takes `library.language`.
+fn locale(v: &str) -> Option<String> {
+    let v = v.trim();
+    let (lang, region) = match v.split_once('-') {
+        Some((l, r)) => (l, Some(r)),
+        None => (v, None),
+    };
+    let alpha2 = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic());
+    if !alpha2(lang) || region.is_some_and(|r| !alpha2(r)) {
+        return None;
+    }
+    Some(match region {
+        Some(r) => format!("{}-{}", lang.to_ascii_lowercase(), r.to_ascii_uppercase()),
+        None => lang.to_ascii_lowercase(),
+    })
+}
 
 const RESOLUTION: &str = "video.resolution";
 const REFRESH: &str = "video.refresh_rate";
@@ -167,6 +235,8 @@ pub struct FakeSettings {
     /// The modes switched off by the user; none: not written.
     modes_off: Option<BTreeSet<String>>,
     outcome: Option<UiModeOutcome>,
+    /// The library's keys as set, by key (never in a snapshot).
+    secrets: BTreeMap<&'static str, String>,
 }
 
 impl FakeSettings {
@@ -269,6 +339,7 @@ impl FakeSettings {
             (Some(tv), _, Some(name)) => tv.formats.iter().any(|f| f == name),
             (None, "audio.passthrough", _) => true,
             (None, _, Some(name)) => DEFAULT_FORMATS.contains(&name),
+            (_, "library.adult", _) => false,
             _ => true,
         }
     }
@@ -445,6 +516,21 @@ impl FakeSettings {
                 };
                 (kind, Value::Text(v.clone()), Value::Text(v))
             }
+            Shape::Secret => {
+                let v = shown(self.secrets.get(key));
+                (Kind::Secret, v.clone(), v)
+            }
+            Shape::Locale(default) => {
+                let v = match user {
+                    Some(Value::Text(v)) => v,
+                    _ => default.to_string(),
+                };
+                let kind = Kind::Text {
+                    rule: TextRule::Locale,
+                    suggestions: LIBRARY_LANGUAGES.iter().map(|l| l.to_string()).collect(),
+                };
+                (kind, Value::Text(v.clone()), Value::Text(v))
+            }
         };
         let lock = match (shape, group) {
             (Shape::Channels, _) => Lock::ReadOnly,
@@ -507,6 +593,23 @@ impl FakeSettings {
                 }
                 self.user.insert(key, value.clone());
             }
+            (Kind::Secret, Value::Text(t)) => {
+                let t = t.trim();
+                if t.len() > 1024 || !t.bytes().all(|b| b.is_ascii_graphic()) {
+                    return Err(Refusal::Invalid);
+                }
+                self.secrets.insert(key, t.to_string());
+            }
+            (
+                Kind::Text {
+                    rule: TextRule::Locale,
+                    ..
+                },
+                Value::Text(t),
+            ) => {
+                let l = locale(t).ok_or(Refusal::Invalid)?;
+                self.user.insert(key, Value::Text(l));
+            }
             (Kind::Text { .. }, Value::Text(t)) => {
                 let mut codes: Vec<String> = Vec::new();
                 for entry in t.split(',').map(str::trim).filter(|e| !e.is_empty()) {
@@ -549,7 +652,8 @@ impl FakeSettings {
                 | Kind::Number { .. }
                 | Kind::Text { .. }
                 | Kind::List { .. }
-                | Kind::Info,
+                | Kind::Info
+                | Kind::Secret,
                 _,
             ) => return Err(Refusal::WrongKind),
         }
@@ -625,7 +729,12 @@ impl FakeSettings {
                     }
                 }
                 Shape::Modes => self.modes_off = Some(BTreeSet::new()),
-                Shape::Number(..) | Shape::Channels | Shape::Choice(..) | Shape::Languages => {}
+                Shape::Number(..)
+                | Shape::Channels
+                | Shape::Choice(..)
+                | Shape::Languages
+                | Shape::Secret
+                | Shape::Locale(_) => {}
             }
         }
         self.auto_off.insert(group);
@@ -635,6 +744,8 @@ impl FakeSettings {
         let row = self.open(key)?;
         if row.0 == MODES {
             self.modes_off = None;
+        } else if row.2 == Shape::Secret {
+            self.secrets.remove(row.0);
         } else {
             self.user.remove(row.0);
         }
@@ -689,7 +800,7 @@ mod tests {
     #[test]
     fn with_nothing_detected_the_core_s_defaults() {
         let s = FakeSettings::new().snapshot();
-        assert_eq!(s.settings.len(), 24);
+        assert_eq!(s.settings.len(), 29);
         assert_eq!(s.detection, Detection::Nothing);
         assert!(s.groups.iter().all(|g| g.auto));
         assert_eq!(

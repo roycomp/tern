@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The store's TMDB part on scratch files: groups (by the migration and by new files),
+//! when a group needs TMDB, titles with their people, seasons and episodes, shows grouped,
+//! and the pictures' cache rows.
+
+use super::*;
+use crate::recognise::{PlaceKind, recognise};
+use crate::sqlite::Connection;
+use crate::store::{FileId, Kind, MIGRATIONS, Order, PlaceId};
+use crate::testutil::{Scratch, no_sqlite};
+use std::path::Path;
+
+const DAY: i64 = 24 * 3600;
+const NOW: i64 = 1_900_000_000;
+
+fn add(lib: &mut Library, place: PlaceId, rel: &str, seen: i64) -> FileId {
+    let id = lib
+        .add_file(place, rel.as_bytes(), 1000, 0, seen)
+        .expect("add");
+    lib.put_recognised(id, &recognise(rel, PlaceKind::Auto))
+        .expect("recognised");
+    id
+}
+
+fn pic(path: &str, size: &'static str) -> Option<PictureRef> {
+    Some(PictureRef {
+        path: path.into(),
+        size,
+    })
+}
+
+fn film_record(tmdb: i64) -> TitleRecord {
+    TitleRecord {
+        tmdb,
+        imdb: Some("tt0000501".into()),
+        title: "The Paper Boat".into(),
+        original_title: Some("Le Bateau de Papier".into()),
+        year: Some(2011),
+        date: Some("2011-04-02".into()),
+        overview: Some("A boat sails.".into()),
+        runtime: Some(104),
+        genres: vec!["Drama".into(), "Adventure".into()],
+        certification: Some("PG".into()),
+        poster: pic("/p.jpg", "w342"),
+        backdrop: pic("/b.jpg", "w1280"),
+        logo: None,
+        cast: (0..12)
+            .map(|i| (100 + i, format!("Actor {i}"), Some(format!("Role {i}"))))
+            .collect(),
+        directors: vec![(200, "Dara Quill".into())],
+    }
+}
+
+fn task_names(lib: &mut Library, now: i64, lang: &str) -> Vec<(String, Need)> {
+    lib.groups_to_match(now, lang, 100)
+        .expect("tasks")
+        .into_iter()
+        .map(|t| (t.name, t.need))
+        .collect()
+}
+
+#[test]
+fn the_migration_groups_what_was_recognised_as_rust_does() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("meta-migrate");
+    let names = [
+        "The Paper Boat (2011)/The Paper Boat (2011) 1080p.mkv",
+        "The Paper Boat (2011)/the paper boat (2011) 2160p.mkv",
+        "Quiet Meadow {tmdb-77}.mkv",
+        "Harbour Lights/Season 1/Harbour Lights S01E01.mkv",
+        "Harbour Lights/Season 1/Harbour Lights S01E02.mkv",
+        "Old Song [imdbid-tt0000042].mkv",
+        "random clip.txt.mkv",
+    ];
+    // a version 3 library, as step 1 left it
+    {
+        let conn = Connection::open_writable(&s.0).expect("open");
+        for step in &MIGRATIONS[..3] {
+            conn.execute_batch(step).expect("step");
+        }
+        conn.execute_batch(&format!(
+            "PRAGMA user_version = 3; PRAGMA application_id = {};",
+            crate::store::APPLICATION_ID
+        ))
+        .expect("pragmas");
+        conn.execute_batch("INSERT INTO places (id, root) VALUES (1, X'2F6D');")
+            .expect("place");
+        for (i, n) in names.iter().enumerate() {
+            let (kind, title, year, season, episode, tmdb, imdb) =
+                match recognise(n, PlaceKind::Auto) {
+                    crate::recognise::Recognised::Film(f) => {
+                        (1, f.title, f.year, None, None, f.ids.tmdb, f.ids.imdb)
+                    }
+                    crate::recognise::Recognised::Episode(e) => (
+                        2,
+                        e.show,
+                        e.year,
+                        e.season,
+                        e.episodes.first().copied(),
+                        e.ids.tmdb,
+                        e.ids.imdb,
+                    ),
+                    crate::recognise::Recognised::Unknown { name } => {
+                        (0, name, None, None, None, None, None)
+                    }
+                };
+            let opt = |v: Option<String>| v.map_or("NULL".into(), |v| format!("'{v}'"));
+            let num = |v: Option<u32>| v.map_or("NULL".into(), |v| v.to_string());
+            conn.execute_batch(&format!(
+                "INSERT INTO files (id, place, path, size, mtime, first_seen) \
+                 VALUES ({id}, 1, X'{hex}', 1, 0, 0); \
+                 INSERT INTO recognised (file, rules, kind, title, year, season, episode, tmdb, imdb) \
+                 VALUES ({id}, 1, {kind}, '{title}', {year}, {season}, {episode}, {tmdb}, {imdb});",
+                id = i + 1,
+                hex = n.bytes().map(|b| format!("{b:02X}")).collect::<String>(),
+                title = title.replace('\'', "''"),
+                year = num(year.map(u32::from)),
+                season = num(season.map(u32::from)),
+                episode = num(episode.map(u32::from)),
+                tmdb = num(tmdb),
+                imdb = opt(imdb),
+            ))
+            .expect("rows");
+        }
+    }
+    let mut lib = Library::open(&s.0).expect("migrated");
+    assert_eq!(lib.schema_version(), Ok(MIGRATIONS.len() as i64));
+    // the groups the SQL made are those Rust makes for the same names
+    let mut want: Vec<String> = names
+        .iter()
+        .filter_map(|n| group_key(&recognise(n, PlaceKind::Auto)))
+        .map(|k| k.key)
+        .collect();
+    want.sort();
+    want.dedup();
+    let mut got = lib
+        .stmt("SELECT key FROM groups ORDER BY key")
+        .expect("stmt")
+        .query(&[], |r| r.text(0))
+        .expect("keys");
+    got.sort();
+    assert_eq!(got, want);
+    // a film, a film by its TMDB id, one by its IMDb id, a show, and the odd name (a film)
+    assert_eq!(got.len(), 5, "{got:?}");
+    // a file added after the migration lands in the same group
+    let before = lib.files_of_group(GroupId(1)).expect("files").len();
+    let new = add(
+        &mut lib,
+        PlaceId(1),
+        "The Paper Boat (2011)/The.Paper.Boat.2011.720p.mkv",
+        5,
+    );
+    let g = lib.item(new).expect("item").map(|(i, _)| i.group);
+    let paper = lib
+        .stmt("SELECT grp FROM recognised WHERE file = 1")
+        .expect("stmt")
+        .query_one(&[], |r| r.int(0))
+        .expect("grp");
+    assert_eq!(g.flatten().map(|(g, _)| g.0), paper);
+    assert!(
+        lib.files_of_group(GroupId(paper.unwrap_or(0)))
+            .expect("files")
+            .len()
+            > before.min(2)
+    );
+    let tasks = lib.groups_to_match(NOW, "en-US", 10).expect("tasks");
+    let quiet = tasks
+        .iter()
+        .find(|t| t.tmdb == Some(77))
+        .expect("the id kept");
+    assert_eq!(quiet.need, Need::Match);
+    assert!(tasks.iter().any(|t| t.imdb.as_deref() == Some("tt0000042")));
+}
+
+#[test]
+fn when_a_group_needs_tmdb() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("meta-when");
+    let mut lib = Library::open(&s.0).expect("open");
+    let place = lib.place(Path::new("/m")).expect("place");
+    add(&mut lib, place, "The Paper Boat (2011).mkv", 1);
+    add(&mut lib, place, "Quiet Meadow (2004).mkv", 2);
+    let tasks = lib.groups_to_match(NOW, "en-US", 10).expect("tasks");
+    assert_eq!(tasks.len(), 2);
+    let (paper, quiet) = (tasks[0].id, tasks[1].id);
+    assert_eq!(
+        (tasks[0].name.as_str(), tasks[0].year),
+        ("The Paper Boat", Some(2011))
+    );
+
+    let title = lib
+        .put_title(TitleKind::Film, &film_record(501), "en-US", NOW)
+        .expect("title");
+    lib.set_matched(paper, title, NOW).expect("matched");
+    lib.set_unmatched(quiet, NOW).expect("unmatched");
+    assert!(task_names(&mut lib, NOW + DAY, "en-US").is_empty());
+    // unmatched: again after a week
+    assert_eq!(
+        task_names(&mut lib, NOW + 7 * DAY + 1, "en-US"),
+        [("Quiet Meadow".to_string(), Need::Match)]
+    );
+    // matched: again after 150 days, or in another language
+    let refresh = NOW + 150 * DAY + 1;
+    assert!(
+        task_names(&mut lib, refresh, "en-US")
+            .contains(&("The Paper Boat".into(), Need::Refresh { tmdb: 501 }))
+    );
+    assert!(
+        task_names(&mut lib, NOW + DAY, "fr-FR")
+            .contains(&("The Paper Boat".into(), Need::Refresh { tmdb: 501 }))
+    );
+    assert_eq!(lib.group_state(paper), Ok(Some(MatchCode::Matched)));
+    assert_eq!(lib.title_of_group(paper), Ok(Some(title)));
+    assert_eq!(lib.title_of_group(quiet), Ok(None));
+}
+
+#[test]
+fn titles_people_and_items() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("meta-titles");
+    let mut lib = Library::open(&s.0).expect("open");
+    let place = lib.place(Path::new("/m")).expect("place");
+    let file = add(&mut lib, place, "The Paper Boat (2011).mkv", 1);
+    let group = lib.groups_to_match(NOW, "en-US", 1).expect("tasks")[0].id;
+    let id = lib
+        .put_title(TitleKind::Film, &film_record(501), "en-US", NOW)
+        .expect("title");
+    lib.set_matched(group, id, NOW).expect("matched");
+    let (item, _) = lib.item(file).expect("read").expect("there");
+    assert_eq!(item.group, Some((group, MatchCode::Matched)));
+    let t = item.title.expect("its title");
+    assert_eq!(
+        (t.tmdb, t.title.as_str(), t.year, t.runtime),
+        (501, "The Paper Boat", Some(2011), Some(104))
+    );
+    assert_eq!(t.genres, ["Drama", "Adventure"]);
+    assert_eq!(t.certification.as_deref(), Some("PG"));
+    assert_eq!(t.cast.len(), CAST_KEPT, "the top billed only");
+    assert_eq!(
+        t.cast[0],
+        Credit {
+            name: "Actor 0".into(),
+            character: Some("Role 0".into())
+        }
+    );
+    assert_eq!(t.directors, ["Dara Quill"]);
+    assert!(t.poster.is_some() && t.backdrop.is_some() && t.logo.is_none());
+    // fetched again: replaced, its credits rewritten, the same id
+    let mut again = film_record(501);
+    again.cast.truncate(1);
+    again.title = "The Paper Boat (Restored)".into();
+    assert_eq!(
+        lib.put_title(TitleKind::Film, &again, "en-US", NOW + 1),
+        Ok(id)
+    );
+    let rows = lib.list(Kind::Films, Order::Title, 10).expect("list");
+    let t = rows[0].title.as_ref().expect("title");
+    assert_eq!(
+        (t.title.as_str(), t.cast.len()),
+        ("The Paper Boat (Restored)", 1)
+    );
+    // a show of the same TMDB number is another title
+    let show = lib
+        .put_title(TitleKind::Show, &film_record(501), "en-US", NOW)
+        .expect("show");
+    assert_ne!(show, id);
+}
+
+#[test]
+fn shows_grouped_their_seasons_and_episodes() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("meta-shows");
+    let mut lib = Library::open(&s.0).expect("open");
+    let place = lib.place(Path::new("/m")).expect("place");
+    for (n, seen) in [("S01E01", 1), ("S01E02", 2), ("S02E01", 3)] {
+        add(
+            &mut lib,
+            place,
+            &format!("Harbour Lights/Harbour Lights {n}.mkv"),
+            seen,
+        );
+    }
+    add(&mut lib, place, "Night Ferry/Night Ferry S01E01.mkv", 9);
+    let shows = lib.show_list(Order::Title, 10).expect("shows");
+    assert_eq!(
+        shows
+            .iter()
+            .map(|s| (s.name.as_str(), s.episodes, s.seasons))
+            .collect::<Vec<_>>(),
+        [("Harbour Lights", 3, 2), ("Night Ferry", 1, 1)]
+    );
+    let added = lib.show_list(Order::Added, 10).expect("shows");
+    assert_eq!(added[0].name, "Night Ferry");
+    let g = shows[0].group;
+    assert_eq!(
+        lib.seasons_needed(g, "en-US", 0),
+        Ok(vec![]),
+        "not matched yet"
+    );
+    let t = lib
+        .put_title(
+            TitleKind::Show,
+            &TitleRecord {
+                tmdb: 701,
+                title: "Harbour Lights".into(),
+                ..TitleRecord::default()
+            },
+            "en-US",
+            NOW,
+        )
+        .expect("title");
+    lib.set_matched(g, t, NOW).expect("matched");
+    assert_eq!(lib.seasons_needed(g, "en-US", NOW - DAY), Ok(vec![1, 2]));
+    assert_eq!(
+        lib.shows_needing_seasons("en-US", NOW - DAY, 10),
+        Ok(vec![(g, 701)])
+    );
+    lib.put_season(
+        t,
+        &SeasonRecord {
+            number: 1,
+            name: Some("Season 1".into()),
+            poster: pic("/s1.jpg", "w342"),
+            episodes: vec![EpisodeRecord {
+                number: 2,
+                name: Some("Tide".into()),
+                runtime: Some(44),
+                still: pic("/e2.jpg", "w300"),
+                ..EpisodeRecord::default()
+            }],
+            ..SeasonRecord::default()
+        },
+        "en-US",
+        NOW,
+    )
+    .expect("season");
+    assert_eq!(lib.seasons_needed(g, "en-US", NOW - DAY), Ok(vec![2]));
+    assert_eq!(lib.seasons_needed(g, "fr-FR", NOW - DAY), Ok(vec![1, 2]));
+    assert_eq!(
+        lib.seasons_needed(g, "en-US", NOW + 1),
+        Ok(vec![1, 2]),
+        "old"
+    );
+    let eps = lib.episodes_of(g).expect("episodes");
+    assert_eq!(eps.len(), 3);
+    assert_eq!(eps[0].episode, None, "E01 not in TMDB's season");
+    let e2 = eps[1].episode.as_ref().expect("E02's");
+    assert_eq!((e2.name.as_deref(), e2.runtime), (Some("Tide"), Some(44)));
+    assert!(e2.still.is_some());
+    assert_eq!(
+        eps[1].title.as_ref().map(|t| t.tmdb),
+        Some(701),
+        "the show's details"
+    );
+    let seasons = lib.seasons_of(t).expect("seasons");
+    assert_eq!(seasons.len(), 1);
+    assert_eq!(
+        (seasons[0].number, seasons[0].name.as_deref()),
+        (1, Some("Season 1"))
+    );
+    let one = lib.show(g).expect("show").expect("there");
+    assert_eq!(one.title.map(|t| t.tmdb), Some(701));
+    assert_eq!(lib.show(GroupId(999)), Ok(None));
+}
+
+#[test]
+fn pictures_wanted_fetched_and_dropped_oldest_first() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("meta-pictures");
+    let mut lib = Library::open(&s.0).expect("open");
+    let place = lib.place(Path::new("/m")).expect("place");
+    add(&mut lib, place, "The Paper Boat (2011).mkv", 1);
+    let g = lib.groups_to_match(NOW, "en-US", 1).expect("tasks")[0].id;
+    let rec = film_record(501);
+    let t = lib
+        .put_title(TitleKind::Film, &rec, "en-US", NOW)
+        .expect("title");
+    // not matched: its pictures aren't fetched
+    assert_eq!(lib.pictures_to_fetch(10).map(|v| v.len()), Ok(0));
+    lib.set_matched(g, t, NOW).expect("matched");
+    let todo = lib.pictures_to_fetch(10).expect("todo");
+    assert_eq!(
+        todo.iter()
+            .map(|p| (p.path.as_str(), p.size.as_str()))
+            .collect::<Vec<_>>(),
+        [("/p.jpg", "w342"), ("/b.jpg", "w1280")]
+    );
+    let (poster, backdrop) = (todo[0].id, todo[1].id);
+    // asked for: first
+    lib.want_picture(backdrop).expect("want");
+    let first = &lib.pictures_to_fetch(1).expect("todo")[0];
+    assert_eq!((first.id, first.wanted), (backdrop, true));
+    lib.picture_fetched(backdrop, "aa/aa00000000000001", 700, NOW)
+        .expect("fetched");
+    lib.picture_fetched(poster, "bb/bb00000000000002", 500, NOW + 10)
+        .expect("fetched");
+    assert_eq!(lib.pictures_bytes(), Ok(1200));
+    assert_eq!(lib.groups_of_picture(poster), Ok(vec![g]));
+    assert_eq!(lib.pictures_to_fetch(10).map(|v| v.len()), Ok(0));
+    // used recently: kept; the backdrop is older and goes
+    lib.touch_picture(backdrop, NOW + 2 * 3600).expect("touch");
+    lib.touch_picture(backdrop, NOW + 2 * 3600 + 5)
+        .expect("not written again");
+    assert_eq!(lib.evict_pictures(2000), Ok(vec![]));
+    let gone = lib.evict_pictures(700).expect("evict");
+    assert_eq!(gone, vec![(poster, "bb/bb00000000000002".to_string())]);
+    assert_eq!(lib.pictures_bytes(), Ok(700));
+    // dropped: fetched again only when asked
+    assert_eq!(lib.pictures_to_fetch(10).map(|v| v.len()), Ok(0));
+    lib.want_picture(poster).expect("want");
+    assert_eq!(lib.pictures_to_fetch(10).map(|v| v.len()), Ok(1));
+    // failures: not wanted any more, and given up after three
+    for _ in 0..PICTURE_TRIES {
+        lib.want_picture(poster).expect("want");
+        lib.picture_failed(poster).expect("failed");
+    }
+    lib.want_picture(poster).expect("want");
+    assert_eq!(lib.pictures_to_fetch(10).map(|v| v.len()), Ok(0));
+    let row = lib.picture(poster).expect("row").expect("there");
+    assert_eq!((row.file, row.failures), (None, PICTURE_TRIES));
+    assert_eq!(lib.picture(PictureId(999)), Ok(None));
+}

@@ -23,6 +23,10 @@ pub fn films(from: u64, n: usize) -> Vec<Item> {
             year: Some(1990 + (i % 30) as u16),
             state: UserState::default(),
             artwork: None,
+            show: None,
+            matched: tern_api::library::MatchState::NotAsked,
+            details: None,
+            show_details: None,
         })
         .collect()
 }

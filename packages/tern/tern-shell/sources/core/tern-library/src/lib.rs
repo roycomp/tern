@@ -10,17 +10,24 @@
 //!   queries the UI's rows need;
 //! - [`scan`]: a place walked through the core's read-only listing, compared with the store,
 //!   and the differences written in batches;
-//! - `sqlite`: the binding to the system's SQLite, the crate's only `unsafe` (its binding
-//!   module).
+//! - [`tmdb`]: matching to TMDB, its details and pictures (step 2), and [`pictures`]: the
+//!   box's picture cache and decoding for a UI;
+//! - `sqlite`: the binding to the system's SQLite, and `ff` (the Pi's build only): FFmpeg's
+//!   TLS for HTTPS and its decoders for pictures; the crate's only `unsafe` (its binding
+//!   modules).
 //!
 //! Nothing here writes to a share: media folders are only listed and `stat`ed through
 //! `tern_core::readonly`, and the database's path is refused under the shares
 //! (docs/tern-shell/architecture.md, "Read-only media" and "The library").
 
+#[cfg(tern_hw)]
+pub mod ff;
+pub mod pictures;
 pub mod recognise;
 pub mod scan;
 pub mod sqlite;
 pub mod store;
+pub mod tmdb;
 
 #[cfg(test)]
 pub(crate) mod testutil {

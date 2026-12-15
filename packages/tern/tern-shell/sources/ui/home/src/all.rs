@@ -297,6 +297,10 @@ mod tests {
                     year: None,
                     state: UserState::default(),
                     artwork: None,
+                    show: None,
+                    matched: tern_api::library::MatchState::NotAsked,
+                    details: None,
+                    show_details: None,
                 })
                 .collect(),
             truncated: false,

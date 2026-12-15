@@ -98,6 +98,8 @@ pub fn tile_lines(item: &Item) -> (String, Option<String>) {
             show.clone(),
             episode_line(*season, episodes, hint.as_deref(), *aired),
         ),
+        // a show (step 2's TV list): its name and how many episodes
+        Title::Show { name, episodes, .. } => (name.clone(), Some(format!("{episodes} episodes"))),
         Title::Unknown { name } => (name.clone(), None),
     }
 }
@@ -126,6 +128,10 @@ pub fn full_title(item: &Item) -> String {
         } => match episode_code(*season, episodes).or_else(|| aired.map(date)) {
             Some(n) => format!("{show} {n}"),
             None => show.clone(),
+        },
+        Title::Show { name, .. } => match item.year {
+            Some(y) => format!("{name} ({y})"),
+            None => name.clone(),
         },
         Title::Unknown { name } => name.clone(),
     }
@@ -187,6 +193,8 @@ pub fn refusal(e: LibraryError) -> &'static str {
         LibraryError::NotYet(NotYet::Episodes) => {
             "that needs seasons and episodes, which come later"
         }
+        LibraryError::NotYet(NotYet::Picture) => "its picture is still being fetched",
+        LibraryError::NoPicture => "there is no picture of it",
         LibraryError::NoLibrary => "the library isn't available on this box",
         LibraryError::Store { .. } => "the library couldn't be read",
         LibraryError::Busy | LibraryError::Backlog => "Tern is busy, try again in a moment",
@@ -272,6 +280,10 @@ mod tests {
             year,
             state: UserState::default(),
             artwork: None,
+            show: None,
+            matched: tern_api::library::MatchState::NotAsked,
+            details: None,
+            show_details: None,
         }
     }
 

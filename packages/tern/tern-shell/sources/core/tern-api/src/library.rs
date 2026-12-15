@@ -42,6 +42,37 @@
 //!   [`LibraryRequest::SetPlace`] says outright what a place holds (its files are recognised
 //!   again at the next scan, which the core starts at once).
 //!
+//! # Details and pictures (step 2: TMDB)
+//!
+//! With a TMDB key (the setting `library.tmdb_key`), the core matches what it recognised to
+//! TMDB's titles, after each scan and whenever the key or the language changes: a film by an
+//! id in its name, else by its title and year; a show by its name. It never guesses: a title
+//! with no clear answer stays [`MatchState::Unmatched`] (tried again weekly). Only the title
+//! and year (or the show's name) parsed from a name leave the box, never a path or a file's
+//! name. A match brings the item's [`Details`] (for an episode, the episode's own and its
+//! show's) and its [`Artwork`]: [`PictureId`]s, each fetched once into the box's picture
+//! cache. A match or a new detail is said by [`LibraryEvent::ItemChanged`] (and the rows and
+//! lists it is in, as changed). Matching and fetching step back while a file plays.
+//!
+//! - **Pictures:** [`LibraryRequest::Picture`] asks for one decoded, at most `max_width` by
+//!   `max_height` (its aspect kept, never enlarged), answered once by [`LibraryEvent::Picture`]:
+//!   an [`Image`] (RGBA, 8 bits a channel, **premultiplied alpha**, rows packed), or
+//!   [`LibraryError::NotYet`]`(`[`NotYet::Picture`]`)` while it is being fetched (a
+//!   [`LibraryEvent::PictureReady`] follows when it is there: ask again), or
+//!   [`LibraryError::NoPicture`] when there is none to be had (unknown, failed, not a
+//!   picture). Decoding runs on a thread of its own; a UI uploads what it gets and never
+//!   opens a file.
+//! - **Shows grouped:** [`LibraryRequest::All`] of [`Kind::Shows`] answers one item per show
+//!   ([`Title::Show`], with its episode count; its [`Item::show`] the show), then the files of
+//!   that shelf not recognised as episodes. [`LibraryRequest::Episodes`] answers a show's
+//!   seasons and their episodes in order ([`LibraryEvent::Episodes`]). A show's item plays its
+//!   next episode (the one in progress, else the first not watched, else the first); marks on
+//!   it apply to every episode of it on the box.
+//! - **A title's page:** [`LibraryRequest::Details`] answers one item as it is now, with all
+//!   its details ([`LibraryEvent::Details`]).
+//! - **The notice** TMDB's terms require, for a UI's About: [`TMDB_NOTICE`] (with TMDB's logo,
+//!   less prominent than the UI's own marks).
+//!
 //! # What the core records
 //!
 //! For every file played (through the library or the browser), the core keeps where it
@@ -57,6 +88,7 @@
 //! the way) takes its watched mark away: it is being watched again.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::playback::{End, Refusal, SessionId};
@@ -119,9 +151,16 @@ pub enum Sort {
 pub enum ItemKind {
     Film,
     Episode,
+    /// A show, its episodes together ([`LibraryRequest::All`] of [`Kind::Shows`]).
+    Show,
     /// Not recognised: shown under its file's name.
     Unknown,
 }
+
+/// A show on the box: its episodes as one ([`Title::Show`], [`LibraryRequest::Episodes`]).
+/// Stable as an [`ItemId`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ShowId(pub u64);
 
 /// A day (an episode's air date, as its file names it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -150,6 +189,12 @@ pub enum Title {
         hint: Option<String>,
         aired: Option<Date>,
     },
+    /// A show: its name, and how many of its episodes the box has, in how many seasons.
+    Show {
+        name: String,
+        episodes: u32,
+        seasons: u16,
+    },
     /// Not recognised: the file's name without its extension.
     Unknown { name: String },
 }
@@ -166,14 +211,90 @@ pub struct UserState {
     pub watched: bool,
 }
 
-/// A picture's handle, for a later step (none yet: no item has artwork).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ArtworkId(pub u64);
+/// A picture of the library (a poster, a backdrop, a logo, a still), asked for with
+/// [`LibraryRequest::Picture`]. Stable while the core runs and across its restarts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PictureId(pub u64);
 
-/// An item's pictures (a later step's; none yet).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// An item's pictures, each none when TMDB has none. An episode has its show's poster,
+/// backdrop and logo, and its own still.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Artwork {
-    pub id: ArtworkId,
+    /// 2:3, about 342 pixels wide as fetched.
+    pub poster: Option<PictureId>,
+    /// 16:9, about 1280 wide.
+    pub backdrop: Option<PictureId>,
+    /// The title's name as a picture, with alpha; about 500 wide.
+    pub logo: Option<PictureId>,
+    /// An episode's frame, 16:9, about 300 wide.
+    pub still: Option<PictureId>,
+}
+
+/// Where an item is with TMDB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MatchState {
+    /// Not tried yet: waiting its turn, or no TMDB key is set.
+    Pending,
+    /// Matched: its details and artwork are TMDB's.
+    Matched,
+    /// Tried, and no answer was clear enough (never a guess): tried again weekly.
+    Unmatched,
+    /// Not something TMDB is asked about (a file not recognised).
+    NotAsked,
+}
+
+/// One of a title's people.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CastMember {
+    pub name: String,
+    /// The part played, as TMDB words it; none when it doesn't say.
+    pub character: Option<String>,
+}
+
+/// What TMDB says of a film, a show or an episode, in the library's language (TMDB's text,
+/// not the UI's words).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Details {
+    pub title: String,
+    /// The title in its own language, when it differs.
+    pub original_title: Option<String>,
+    /// A film's release year, a show's first year.
+    pub year: Option<u16>,
+    pub overview: Option<String>,
+    /// A film's or an episode's length (for a show: a typical episode's).
+    pub runtime: Option<Duration>,
+    pub genres: Vec<String>,
+    /// The certification in the library language's country (`PG-13`, `12`), as TMDB has it.
+    pub certification: Option<String>,
+    /// The top-billed cast, in billing order (at most [`MAX_CAST`]).
+    pub cast: Vec<CastMember>,
+    /// A film's directors; a show's creators.
+    pub directors: Vec<String>,
+    /// An episode's first air date, a film's release date, a show's first air date.
+    pub date: Option<Date>,
+    pub tmdb_id: Option<u64>,
+    pub imdb_id: Option<String>,
+}
+
+/// One of a show's seasons on the box, with its episodes in order.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Season {
+    /// Its number (0: specials); none for episodes known by date only.
+    pub number: Option<u16>,
+    /// TMDB's name of it ("Season 1", "Specials"), once matched.
+    pub name: Option<String>,
+    pub poster: Option<PictureId>,
+    pub episodes: Vec<Item>,
+}
+
+/// A decoded picture: `width` by `height` pixels, RGBA 8 bits a channel, premultiplied alpha
+/// (each colour already multiplied by its alpha), rows of `width * 4` bytes top to bottom.
+/// Shared, so the event's clones copy no pixels.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<Vec<u8>>,
 }
 
 /// One item of a row or a list.
@@ -184,8 +305,16 @@ pub struct Item {
     /// A film's year, or its show's.
     pub year: Option<u16>,
     pub state: UserState,
-    /// None yet (step 2 brings pictures).
-    pub artwork: Option<Artwork>,
+    /// Its pictures, once matched (none before, and none for what TMDB isn't asked about).
+    /// Boxed, as the details are: an item stays small to move in events.
+    pub artwork: Option<Box<Artwork>>,
+    /// An episode's show, a show's own (none for a film or a file not recognised).
+    pub show: Option<ShowId>,
+    pub matched: MatchState,
+    /// What TMDB says of it, once matched: a film's, a show's, an episode's own.
+    pub details: Option<Box<Details>>,
+    /// An episode's show's, once matched.
+    pub show_details: Option<Box<Details>>,
 }
 
 impl Item {
@@ -194,6 +323,7 @@ impl Item {
         match self.title {
             Title::Film { .. } => ItemKind::Film,
             Title::Episode { .. } => ItemKind::Episode,
+            Title::Show { .. } => ItemKind::Show,
             Title::Unknown { .. } => ItemKind::Unknown,
         }
     }
@@ -216,6 +346,8 @@ pub enum NotYet {
     Details,
     /// A show's seasons and episodes (step 4).
     Episodes,
+    /// A picture being fetched: [`LibraryEvent::PictureReady`] says when it is there.
+    Picture,
 }
 
 /// Why a library request has no answer but this.
@@ -230,8 +362,11 @@ pub enum LibraryError {
     Store { code: i32 },
     /// Too many library requests wait for the store; ask again.
     Busy,
-    /// No item has this id.
+    /// No item has this id (nor show, for [`LibraryRequest::Episodes`]).
     NoSuchItem,
+    /// No picture to be had: an id the core doesn't know, a fetch that failed for good, or a
+    /// file that isn't a picture it decodes.
+    NoPicture,
     /// The item's file is missing (its place offline, or the file gone since the last scan).
     Missing,
     /// The `Open` the `Play` became was refused, as a `PlaybackRequest::Open` would be.
@@ -308,6 +443,17 @@ pub enum LibraryRequest {
         place: PlaceId,
         setting: PlaceSetting,
     },
+    /// A picture, decoded to fit `max_width` by `max_height` (0: no limit that way).
+    Picture {
+        id: QueryId,
+        picture: PictureId,
+        max_width: u16,
+        max_height: u16,
+    },
+    /// A show's seasons and episodes on the box.
+    Episodes { id: QueryId, show: ShowId },
+    /// One item as it is now, with all its details (a title's page).
+    Details { id: QueryId, item: ItemId },
 }
 
 /// What the library tells a UI.
@@ -349,7 +495,36 @@ pub enum LibraryEvent {
         request: LibraryRequest,
         refusal: LibraryError,
     },
+    /// The answer to [`LibraryRequest::Picture`].
+    Picture {
+        id: QueryId,
+        picture: PictureId,
+        image: Result<Image, LibraryError>,
+    },
+    /// A picture answered [`NotYet::Picture`] is there now: ask again.
+    PictureReady { picture: PictureId },
+    /// The answer to [`LibraryRequest::Episodes`].
+    Episodes {
+        id: QueryId,
+        show: ShowId,
+        seasons: Result<Vec<Season>, LibraryError>,
+    },
+    /// The answer to [`LibraryRequest::Details`].
+    Details {
+        id: QueryId,
+        item: ItemId,
+        details: Result<Item, LibraryError>,
+    },
+    /// An item's details or artwork came (it was matched, or matched again): the item as it
+    /// is now.
+    ItemChanged { item: Item },
 }
+
+/// The notice TMDB's terms require where its data is shown (a UI's About), with TMDB's logo.
+pub const TMDB_NOTICE: &str =
+    "This product uses the TMDB API but is not endorsed or certified by TMDB.";
+/// The most cast members an item's [`Details`] carries.
+pub const MAX_CAST: usize = 10;
 
 /// The most items a row carries, whatever its `limit`.
 pub const MAX_ROW: u16 = 200;
@@ -529,6 +704,10 @@ mod tests {
             year: None,
             state: UserState::default(),
             artwork: None,
+            show: None,
+            matched: MatchState::NotAsked,
+            details: None,
+            show_details: None,
         };
         let film = item(Title::Film {
             title: "Ten Lanterns".into(),
@@ -547,6 +726,15 @@ mod tests {
         assert_eq!(
             item(Title::Unknown { name: "x".into() }).kind(),
             ItemKind::Unknown
+        );
+        assert_eq!(
+            item(Title::Show {
+                name: "Harbour Lights".into(),
+                episodes: 3,
+                seasons: 1
+            })
+            .kind(),
+            ItemKind::Show
         );
     }
 }

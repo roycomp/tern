@@ -51,6 +51,10 @@ use std::path::{Component, Path, PathBuf};
 pub const STORE_PATH: &str = "/storage/.config/tern-shell/settings.conf";
 /// The image's defaults (a build fills it; read-only, optional).
 pub const IMAGE_DEFAULTS_PATH: &str = "/usr/share/tern-shell/defaults.conf";
+/// The image's library keys (`library.tmdb_key=…`, `library.mdblist_key=…`), written at
+/// build time from the developer's options when set (read-only, optional): the keys' layer
+/// under the store (`prefs::Prefs::with_keys`).
+pub const KEYS_PATH: &str = "/usr/share/tern-shell/keys.conf";
 /// Where the network shares are mounted (docs/tern-shell/architecture.md, "Read-only media"):
 /// [`save`] refuses anything below it. The folder the file list browses as the shares'.
 pub const NETWORK_SHARES: &str = crate::browse::NETWORK_SHARE;
@@ -312,6 +316,12 @@ fn refuse(path: &Path, why: &str) -> io::Error {
 /// Refuses a path [`writable_path`] refuses, a directory reached through a symbolic link,
 /// and a store that is a link or not a regular file (the module's top comment).
 pub fn save(path: &Path, text: &str) -> io::Result<()> {
+    save_bytes(path, text.as_bytes())
+}
+
+/// Writes `bytes` to `path` as [`save`] writes a store, with the same checks: for the
+/// library's picture cache (`tern-library`'s `pictures`), on the box's own card.
+pub fn save_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if !writable_path(path) {
         return Err(refuse(path, "a relative path or one under the shares"));
     }
@@ -322,7 +332,7 @@ pub fn save(path: &Path, text: &str) -> io::Result<()> {
         io::ErrorKind::PermissionDenied => e,
         _ => io::Error::new(e.kind(), format!("{}: {e}", dir.display())),
     })?;
-    write_in(&held, name, text).map_err(|e| match e.kind() {
+    write_in(&held, name, bytes).map_err(|e| match e.kind() {
         io::ErrorKind::PermissionDenied => e,
         _ => io::Error::new(e.kind(), format!("{}: {e}", path.display())),
     })
@@ -336,6 +346,28 @@ pub fn make_dir(dir: &Path) -> io::Result<()> {
         return Err(refuse(dir, "a relative path or one under the shares"));
     }
     hold_dir(dir).map(drop)
+}
+
+/// Removes the file `path` on the box's own storage (a picture the cache drops), with
+/// [`save`]'s checks: refused under the shares (by the path's text and by its folder's real
+/// path) and through a symbolic link on the way; a link itself is removed, never its target.
+/// A file already gone is no error.
+pub fn remove(path: &Path) -> io::Result<()> {
+    if !writable_path(path) {
+        return Err(refuse(path, "a relative path or one under the shares"));
+    }
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "no directory"));
+    };
+    if std::fs::symlink_metadata(dir).is_err() {
+        return Ok(());
+    }
+    let held = hold_dir(dir)?;
+    match std::fs::remove_file(inside(&held, name)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// A directory opened for what is done inside it: never through a link at its last step.
@@ -407,7 +439,7 @@ fn hold_dir(dir: &Path) -> io::Result<File> {
 
 /// The store `name` written inside the directory `held`: the temporary file, its flush, the
 /// rename, the directory's flush.
-fn write_in(held: &File, name: &OsStr, text: &str) -> io::Result<()> {
+fn write_in(held: &File, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
     let target = inside(held, name);
     let mut tmp_name = name.to_os_string();
     tmp_name.push(".tmp");
@@ -436,7 +468,7 @@ fn write_in(held: &File, name: &OsStr, text: &str) -> io::Result<()> {
             .create_new(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&tmp)?;
-        file.write_all(text.as_bytes())?;
+        file.write_all(bytes)?;
         file.sync_all()?;
     }
     std::fs::rename(&tmp, &target)?;
@@ -694,7 +726,7 @@ mod tests {
         let moved = dir.join("moved");
         std::fs::rename(&store_dir, &moved).expect("moved");
         symlink(&elsewhere, &store_dir).expect("link");
-        write_in(&held, OsStr::new("settings.conf"), "a=1\n").expect("written");
+        write_in(&held, OsStr::new("settings.conf"), b"a=1\n").expect("written");
         assert_eq!(std::fs::read_dir(&elsewhere).expect("list").count(), 0);
         assert_eq!(
             std::fs::read_to_string(moved.join("settings.conf")).expect("store"),
@@ -760,6 +792,34 @@ mod tests {
         );
         assert_eq!(back.get("audio.dts"), Some("off"));
         assert!(!dir.join("sub").join("settings.conf.tmp").exists());
+        std::fs::remove_dir_all(&dir).expect("cleaned up");
+    }
+
+    #[test]
+    fn bytes_are_saved_and_removed_on_the_box_only() {
+        let dir = scratch(line!());
+        let path = dir.join("pictures").join("ab").join("x.img");
+        save_bytes(&path, &[0xff, 0xd8, 0xff, 0]).expect("saved");
+        assert_eq!(std::fs::read(&path).ok(), Some(vec![0xff, 0xd8, 0xff, 0]));
+        remove(&path).expect("removed");
+        assert!(!path.exists());
+        remove(&path).expect("gone already: no error");
+        remove(&dir.join("nowhere").join("x")).expect("no folder: nothing to do");
+        for bad in [
+            "/storage/network/share/x.img",
+            "relative/x.img",
+            "/storage/.cache/../network/x",
+        ] {
+            assert!(save_bytes(Path::new(bad), b"x").is_err(), "{bad}");
+            assert!(remove(Path::new(bad)).is_err(), "{bad}");
+        }
+        // a link to elsewhere on the way: refused, nothing removed through it
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).expect("made");
+        std::fs::write(real.join("keep"), b"k").expect("written");
+        std::os::unix::fs::symlink(&real, dir.join("link")).expect("linked");
+        assert!(remove(&dir.join("link").join("keep")).is_err());
+        assert!(real.join("keep").exists());
         std::fs::remove_dir_all(&dir).expect("cleaned up");
     }
 }

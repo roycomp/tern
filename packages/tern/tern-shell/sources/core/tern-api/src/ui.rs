@@ -187,7 +187,11 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
         (LibraryEvent::Scanning { .. }, LibraryEvent::Scanning { .. }) => true,
         (LibraryEvent::RowChanged { .. }, LibraryEvent::RowChanged { .. })
         | (LibraryEvent::ListChanged { .. }, LibraryEvent::ListChanged { .. }) => old == new,
-        (LibraryEvent::Item { item: a }, LibraryEvent::Item { item: b }) => a.id == b.id,
+        (LibraryEvent::Item { item: a }, LibraryEvent::Item { item: b })
+        | (LibraryEvent::ItemChanged { item: a }, LibraryEvent::ItemChanged { item: b }) => {
+            a.id == b.id
+        }
+        (LibraryEvent::PictureReady { .. }, LibraryEvent::PictureReady { .. }) => old == new,
         (
             LibraryEvent::Row { .. }
             | LibraryEvent::All { .. }
@@ -198,7 +202,12 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
             | LibraryEvent::ListChanged { .. }
             | LibraryEvent::Scanning { .. }
             | LibraryEvent::Scanned { .. }
-            | LibraryEvent::Refused { .. },
+            | LibraryEvent::Refused { .. }
+            | LibraryEvent::Picture { .. }
+            | LibraryEvent::PictureReady { .. }
+            | LibraryEvent::Episodes { .. }
+            | LibraryEvent::Details { .. }
+            | LibraryEvent::ItemChanged { .. },
             _,
         ) => false,
     }
@@ -225,7 +234,8 @@ impl State {
     /// - a key's repeat, the same key's repeat when that is the last key event waiting (a
     ///   slow UI doesn't run on after the key is let go);
     /// - the library's scan progress, its progress waiting; a row or a list said changed, the
-    ///   same news waiting; an item's state, the same item's waiting.
+    ///   same news waiting; an item's state, the same item's waiting; an item's details, the
+    ///   same item's waiting; a picture there, the same picture's waiting.
     ///
     /// The merged one keeps the first send's place in the count and its time, so a UI that
     /// never reads ages as it would have. Nothing else is merged or dropped. Full after that:
@@ -329,6 +339,21 @@ fn library_backlog(request: LibraryRequest) -> CoreEvent {
         LibraryRequest::Places { id } => LibraryEvent::Places {
             id,
             places: Err(refusal),
+        },
+        LibraryRequest::Picture { id, picture, .. } => LibraryEvent::Picture {
+            id,
+            picture,
+            image: Err(refusal),
+        },
+        LibraryRequest::Episodes { id, show } => LibraryEvent::Episodes {
+            id,
+            show,
+            seasons: Err(refusal),
+        },
+        LibraryRequest::Details { id, item } => LibraryEvent::Details {
+            id,
+            item,
+            details: Err(refusal),
         },
         LibraryRequest::Play { .. }
         | LibraryRequest::SetWatched { .. }

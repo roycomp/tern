@@ -1,0 +1,970 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! What TMDB says, in the store (docs/decisions/0013-the-library.md, step 2): the groups
+//! matched as one, the titles, seasons, episodes and people they were matched to, and the
+//! pictures with the cache's file of each. The tables are in the store's module comment.
+//!
+//! **A group** is what is matched as one: a film's files with the same title and year (or
+//! the same id in their names), a show's episodes with the same name and year (or id). Its key
+//! ([`group_key`]) is made at recognition, the same in SQL for the migration
+//! (`group_key_sql!`). A group starts [`MatchCode::Pending`]; a match makes it
+//! [`MatchCode::Matched`] with its title, a search with no clear answer
+//! [`MatchCode::Unmatched`] (tried again after [`RETRY_UNMATCHED`]); a matched title is fetched
+//! again after [`REFRESH_AFTER`] (TMDB's terms: nothing kept longer than 6 months) or when the
+//! library's language changes.
+//!
+//! **A picture** is a TMDB path at one size; its row is made when a title names it, its file
+//! when it is fetched. The cache's total is held under its cap by dropping the files used
+//! longest ago ([`Library::evict_pictures`]); the row stays, so the picture can be fetched
+//! again when asked.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use super::{FileId, Item, Library, Result, read_item, to_i64};
+use crate::recognise::Recognised;
+use crate::sqlite::{Row, Value};
+
+/// A matched title is fetched again this long after it was (TMDB keeps the cache to 6
+/// months; 150 days leaves a margin).
+pub const REFRESH_AFTER: Duration = Duration::from_secs(150 * 24 * 3600);
+/// A title with no clear answer is asked again this long after.
+pub const RETRY_UNMATCHED: Duration = Duration::from_secs(7 * 24 * 3600);
+/// A picture whose fetch failed this many times isn't fetched again until its title is.
+pub const PICTURE_TRIES: i64 = 3;
+/// The cast kept for a title, in billing order.
+pub const CAST_KEPT: usize = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GroupId(pub i64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PictureId(pub i64);
+
+/// Where a group is with TMDB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MatchCode {
+    Pending,
+    Matched,
+    Unmatched,
+}
+
+impl MatchCode {
+    pub fn code(self) -> i64 {
+        match self {
+            MatchCode::Pending => 0,
+            MatchCode::Matched => 1,
+            MatchCode::Unmatched => 2,
+        }
+    }
+
+    pub fn from_code(c: i64) -> MatchCode {
+        match c {
+            1 => MatchCode::Matched,
+            2 => MatchCode::Unmatched,
+            _ => MatchCode::Pending,
+        }
+    }
+}
+
+/// A film (1) or a show (2), as the groups and titles keep it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TitleKind {
+    Film,
+    Show,
+}
+
+impl TitleKind {
+    pub fn code(self) -> i64 {
+        match self {
+            TitleKind::Film => 1,
+            TitleKind::Show => 2,
+        }
+    }
+
+    pub fn from_code(c: i64) -> TitleKind {
+        if c == 2 {
+            TitleKind::Show
+        } else {
+            TitleKind::Film
+        }
+    }
+}
+
+/// A recognised file's group: its key and what is asked of TMDB for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupKey {
+    pub kind: TitleKind,
+    pub key: String,
+    /// The title or show name parsed from the name: what a search sends.
+    pub name: String,
+    pub year: Option<u16>,
+    pub tmdb: Option<u32>,
+    pub imdb: Option<String>,
+}
+
+/// The group a recognised film or episode is in; none for a file not recognised. The key is
+/// `kind|tmdb:<id>`, else `kind|imdb:<id>`, else `kind|<title in ASCII lower case>|<year>`:
+/// what `group_key_sql!` makes of the same columns.
+pub fn group_key(what: &Recognised) -> Option<GroupKey> {
+    let (kind, name, year, ids) = match what {
+        Recognised::Film(f) => (TitleKind::Film, &f.title, f.year, &f.ids),
+        Recognised::Episode(e) => (TitleKind::Show, &e.show, e.year, &e.ids),
+        Recognised::Unknown { .. } => return None,
+    };
+    let rest = match (&ids.tmdb, &ids.imdb) {
+        (Some(id), _) => format!("tmdb:{id}"),
+        (None, Some(id)) => format!("imdb:{id}"),
+        (None, None) => format!(
+            "{}|{}",
+            name.to_ascii_lowercase(),
+            year.map(|y| y.to_string()).unwrap_or_default()
+        ),
+    };
+    Some(GroupKey {
+        kind,
+        key: format!("{}|{rest}", kind.code()),
+        name: name.clone(),
+        year,
+        tmdb: ids.tmdb,
+        imdb: ids.imdb.clone(),
+    })
+}
+
+/// One of a title's people.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Credit {
+    pub name: String,
+    pub character: Option<String>,
+}
+
+/// A film or show as TMDB has it, read back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TitleMeta {
+    pub id: i64,
+    pub kind: TitleKind,
+    pub tmdb: i64,
+    pub imdb: Option<String>,
+    pub title: String,
+    pub original_title: Option<String>,
+    pub year: Option<u16>,
+    /// `YYYY-MM-DD`: a film's release, a show's first air date.
+    pub date: Option<String>,
+    pub overview: Option<String>,
+    /// Minutes.
+    pub runtime: Option<u32>,
+    pub genres: Vec<String>,
+    pub certification: Option<String>,
+    pub poster: Option<PictureId>,
+    pub backdrop: Option<PictureId>,
+    pub logo: Option<PictureId>,
+    /// Filled by [`Library::with_credits`].
+    pub cast: Vec<Credit>,
+    pub directors: Vec<String>,
+}
+
+/// An episode as TMDB has it, read back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EpisodeMeta {
+    pub name: Option<String>,
+    pub overview: Option<String>,
+    pub date: Option<String>,
+    pub runtime: Option<u32>,
+    pub still: Option<PictureId>,
+}
+
+/// The title's columns as the queries name them (`t.`): what [`read_title`] reads.
+macro_rules! title_cols {
+    () => {
+        "t.id, t.tmdb, t.imdb, t.title, t.original_title, t.year, t.date, t.overview, \
+         t.runtime, t.genres, t.certification, t.poster, t.backdrop, t.logo, t.kind"
+    };
+}
+
+fn small<T: TryFrom<i64>>(v: Option<i64>) -> Option<T> {
+    v.and_then(|v| T::try_from(v).ok())
+}
+
+/// The title from [`title_cols`] at column `at`; none when it is NULL (not matched).
+pub(crate) fn read_title(r: &Row<'_>, at: usize) -> crate::sqlite::Result<Option<TitleMeta>> {
+    let Some(id) = r.opt_int(at)? else {
+        return Ok(None);
+    };
+    let genres = r.text(at + 9)?;
+    Ok(Some(TitleMeta {
+        id,
+        tmdb: r.int(at + 1)?,
+        imdb: r.opt_text(at + 2)?,
+        title: r.text(at + 3)?,
+        original_title: r.opt_text(at + 4)?,
+        year: small(r.opt_int(at + 5)?),
+        date: r.opt_text(at + 6)?,
+        overview: r.opt_text(at + 7)?,
+        runtime: small(r.opt_int(at + 8)?),
+        genres: genres
+            .split('\n')
+            .filter(|g| !g.is_empty())
+            .map(str::to_string)
+            .collect(),
+        certification: r.opt_text(at + 10)?,
+        poster: r.opt_int(at + 11)?.map(PictureId),
+        backdrop: r.opt_int(at + 12)?.map(PictureId),
+        logo: r.opt_int(at + 13)?.map(PictureId),
+        kind: TitleKind::from_code(r.int(at + 14)?),
+        cast: Vec::new(),
+        directors: Vec::new(),
+    }))
+}
+
+/// The episode's columns (name, overview, date, runtime, still) at `at`; none when not
+/// fetched.
+pub(crate) fn read_episode(r: &Row<'_>, at: usize) -> crate::sqlite::Result<Option<EpisodeMeta>> {
+    let e = EpisodeMeta {
+        name: r.opt_text(at)?,
+        overview: r.opt_text(at + 1)?,
+        date: r.opt_text(at + 2)?,
+        runtime: small(r.opt_int(at + 3)?),
+        still: r.opt_int(at + 4)?.map(PictureId),
+    };
+    Ok(
+        (e.name.is_some() || e.overview.is_some() || e.date.is_some() || e.still.is_some())
+            .then_some(e),
+    )
+}
+
+/// A picture TMDB names: its path (`/abc.jpg`) and the size to fetch it at (`w342`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PictureRef {
+    pub path: String,
+    pub size: &'static str,
+}
+
+/// A member of a cast: TMDB's person id, the name, the character played.
+pub type CastRecord = (i64, String, Option<String>);
+/// A director (or a show's creator): TMDB's person id, the name.
+pub type PersonRecord = (i64, String);
+
+/// A title to keep, as TMDB's answer gave it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TitleRecord {
+    pub tmdb: i64,
+    pub imdb: Option<String>,
+    pub title: String,
+    pub original_title: Option<String>,
+    pub year: Option<u16>,
+    pub date: Option<String>,
+    pub overview: Option<String>,
+    pub runtime: Option<u32>,
+    pub genres: Vec<String>,
+    pub certification: Option<String>,
+    pub poster: Option<PictureRef>,
+    pub backdrop: Option<PictureRef>,
+    pub logo: Option<PictureRef>,
+    /// The top-billed cast: TMDB's person id, name, character.
+    pub cast: Vec<CastRecord>,
+    /// Directors (a show: its creators): person id, name.
+    pub directors: Vec<PersonRecord>,
+}
+
+/// A season to keep, with its episodes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SeasonRecord {
+    pub number: u16,
+    pub name: Option<String>,
+    pub overview: Option<String>,
+    pub date: Option<String>,
+    pub poster: Option<PictureRef>,
+    pub episodes: Vec<EpisodeRecord>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EpisodeRecord {
+    pub number: u16,
+    pub name: Option<String>,
+    pub overview: Option<String>,
+    pub date: Option<String>,
+    pub runtime: Option<u32>,
+    pub still: Option<PictureRef>,
+}
+
+/// What the matcher does with a group now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Need {
+    /// Search for it (never matched, or unmatched and due again).
+    Match,
+    /// Fetch its title again, by its id (old, or in another language).
+    Refresh { tmdb: i64 },
+}
+
+/// A group the matcher has work for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupTask {
+    pub id: GroupId,
+    pub kind: TitleKind,
+    pub name: String,
+    pub year: Option<u16>,
+    pub tmdb: Option<u32>,
+    pub imdb: Option<String>,
+    pub need: Need,
+}
+
+/// A picture's row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PictureRow {
+    pub id: PictureId,
+    pub path: String,
+    pub size: String,
+    /// The cache's file name, once fetched (and not dropped since).
+    pub file: Option<String>,
+    pub failures: i64,
+    /// A UI asked for it.
+    pub wanted: bool,
+}
+
+/// A show on the box, its episodes as one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShowEntry {
+    pub group: GroupId,
+    pub name: String,
+    pub year: Option<u16>,
+    pub state: MatchCode,
+    pub episodes: u32,
+    pub seasons: u16,
+    /// When its newest episode was first seen.
+    pub added: i64,
+    pub title: Option<TitleMeta>,
+}
+
+/// A season of a show as TMDB has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeasonMeta {
+    pub number: u16,
+    pub name: Option<String>,
+    pub poster: Option<PictureId>,
+}
+
+fn read_picture(r: &Row<'_>) -> crate::sqlite::Result<PictureRow> {
+    Ok(PictureRow {
+        id: PictureId(r.int(0)?),
+        path: r.text(1)?,
+        size: r.text(2)?,
+        file: r.opt_text(3)?,
+        failures: r.int(4)?,
+        wanted: r.int(5)? != 0,
+    })
+}
+
+impl Library {
+    // ---- groups ----
+
+    /// The group of `k`, made if new.
+    pub(crate) fn group_for(&mut self, k: &GroupKey) -> Result<GroupId> {
+        if let Some(id) = self
+            .stmt("SELECT id FROM groups WHERE key = ?1")?
+            .query_one(&[Value::Text(&k.key)], |r| r.int(0))?
+        {
+            return Ok(GroupId(id));
+        }
+        let int = |v: Option<i64>| v.map_or(Value::Null, Value::Int);
+        self.stmt(
+            "INSERT INTO groups (kind, key, name, year, tmdb_hint, imdb_hint) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?
+        .execute(&[
+            Value::Int(k.kind.code()),
+            Value::Text(&k.key),
+            Value::Text(&k.name),
+            int(k.year.map(i64::from)),
+            int(k.tmdb.map(i64::from)),
+            k.imdb.as_deref().map_or(Value::Null, Value::Text),
+        ])?;
+        Ok(GroupId(self.conn.last_insert_rowid()))
+    }
+
+    /// The groups with a file there that need TMDB now, at most `limit`: those never tried
+    /// first, then those unmatched since before `now` less [`RETRY_UNMATCHED`], then the
+    /// matched ones fetched before `now` less [`REFRESH_AFTER`] or in another language than
+    /// `language`.
+    pub fn groups_to_match(
+        &mut self,
+        now: i64,
+        language: &str,
+        limit: usize,
+    ) -> Result<Vec<GroupTask>> {
+        let retry = now - to_i64(RETRY_UNMATCHED.as_secs());
+        let refresh = now - to_i64(REFRESH_AFTER.as_secs());
+        Ok(self
+            .stmt(
+                "SELECT g.id, g.kind, g.name, g.year, g.tmdb_hint, g.imdb_hint, g.state, t.tmdb \
+                 FROM groups g LEFT JOIN titles t ON t.id = g.title \
+                 WHERE EXISTS (SELECT 1 FROM recognised r JOIN files f ON f.id = r.file \
+                 WHERE r.grp = g.id AND f.missing_since IS NULL) \
+                 AND (g.state = 0 OR (g.state = 2 AND coalesce(g.tried, 0) < ?1) \
+                 OR (g.state = 1 AND (t.id IS NULL OR t.fetched < ?2 OR t.language != ?3))) \
+                 ORDER BY g.state, g.id LIMIT ?4",
+            )?
+            .query(
+                &[
+                    Value::Int(retry),
+                    Value::Int(refresh),
+                    Value::Text(language),
+                    Value::Int(to_i64(limit as u64)),
+                ],
+                |r| {
+                    let state = MatchCode::from_code(r.int(6)?);
+                    let need = match (state, r.opt_int(7)?) {
+                        (MatchCode::Matched, Some(tmdb)) => Need::Refresh { tmdb },
+                        (MatchCode::Matched | MatchCode::Pending | MatchCode::Unmatched, _) => {
+                            Need::Match
+                        }
+                    };
+                    Ok(GroupTask {
+                        id: GroupId(r.int(0)?),
+                        kind: TitleKind::from_code(r.int(1)?),
+                        name: r.text(2)?,
+                        year: small(r.opt_int(3)?),
+                        tmdb: small(r.opt_int(4)?),
+                        imdb: r.opt_text(5)?,
+                        need,
+                    })
+                },
+            )?)
+    }
+
+    /// The group is matched to the title `title`, at `now`.
+    pub fn set_matched(&mut self, group: GroupId, title: i64, now: i64) -> Result<()> {
+        self.stmt("UPDATE groups SET state = 1, title = ?2, tried = ?3 WHERE id = ?1")?
+            .execute(&[Value::Int(group.0), Value::Int(title), Value::Int(now)])?;
+        Ok(())
+    }
+
+    /// No clear answer for the group, at `now`: tried again after [`RETRY_UNMATCHED`].
+    pub fn set_unmatched(&mut self, group: GroupId, now: i64) -> Result<()> {
+        self.stmt("UPDATE groups SET state = 2, title = NULL, tried = ?2 WHERE id = ?1")?
+            .execute(&[Value::Int(group.0), Value::Int(now)])?;
+        Ok(())
+    }
+
+    /// The group's match state.
+    pub fn group_state(&mut self, group: GroupId) -> Result<Option<MatchCode>> {
+        Ok(self
+            .stmt("SELECT state FROM groups WHERE id = ?1")?
+            .query_one(&[Value::Int(group.0)], |r| r.int(0))?
+            .map(MatchCode::from_code))
+    }
+
+    /// The files of the group there now.
+    pub fn files_of_group(&mut self, group: GroupId) -> Result<Vec<FileId>> {
+        Ok(self
+            .stmt(
+                "SELECT f.id FROM recognised r JOIN files f ON f.id = r.file \
+                 WHERE r.grp = ?1 AND f.missing_since IS NULL ORDER BY f.id",
+            )?
+            .query(&[Value::Int(group.0)], |r| r.int(0).map(FileId))?)
+    }
+
+    /// The group's title, if matched.
+    pub fn title_of_group(&mut self, group: GroupId) -> Result<Option<i64>> {
+        Ok(self
+            .stmt("SELECT title FROM groups WHERE id = ?1 AND state = 1")?
+            .query_one(&[Value::Int(group.0)], |r| r.opt_int(0))?
+            .flatten())
+    }
+
+    // ---- titles ----
+
+    /// Keeps a title of `kind` fetched in `language` at `now` (made, or the one with its TMDB
+    /// id replaced), with its pictures' rows and its people; returns its id.
+    pub fn put_title(
+        &mut self,
+        kind: TitleKind,
+        t: &TitleRecord,
+        language: &str,
+        now: i64,
+    ) -> Result<i64> {
+        self.transaction(|lib| {
+            let poster = lib.picture_ref(t.poster.as_ref())?;
+            let backdrop = lib.picture_ref(t.backdrop.as_ref())?;
+            let logo = lib.picture_ref(t.logo.as_ref())?;
+            let int = |v: Option<i64>| v.map_or(Value::Null, Value::Int);
+            fn text(v: &Option<String>) -> Value<'_> {
+                v.as_deref().map_or(Value::Null, Value::Text)
+            }
+            let genres = t.genres.join("\n");
+            let pic = |p: Option<PictureId>| int(p.map(|p| p.0));
+            lib.stmt(
+                "INSERT INTO titles (kind, tmdb, imdb, title, original_title, year, date, \
+                 overview, runtime, genres, certification, poster, backdrop, logo, language, \
+                 fetched) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, \
+                 ?15, ?16) \
+                 ON CONFLICT (kind, tmdb) DO UPDATE SET imdb = excluded.imdb, \
+                 title = excluded.title, original_title = excluded.original_title, \
+                 year = excluded.year, date = excluded.date, overview = excluded.overview, \
+                 runtime = excluded.runtime, genres = excluded.genres, \
+                 certification = excluded.certification, poster = excluded.poster, \
+                 backdrop = excluded.backdrop, logo = excluded.logo, \
+                 language = excluded.language, fetched = excluded.fetched",
+            )?
+            .execute(&[
+                Value::Int(kind.code()),
+                Value::Int(t.tmdb),
+                text(&t.imdb),
+                Value::Text(&t.title),
+                text(&t.original_title),
+                int(t.year.map(i64::from)),
+                text(&t.date),
+                text(&t.overview),
+                int(t.runtime.map(i64::from)),
+                Value::Text(&genres),
+                text(&t.certification),
+                pic(poster),
+                pic(backdrop),
+                pic(logo),
+                Value::Text(language),
+                Value::Int(now),
+            ])?;
+            let id = lib
+                .stmt("SELECT id FROM titles WHERE kind = ?1 AND tmdb = ?2")?
+                .query_one(&[Value::Int(kind.code()), Value::Int(t.tmdb)], |r| r.int(0))?
+                .unwrap_or(0);
+            lib.stmt("DELETE FROM credits WHERE title = ?1")?
+                .execute(&[Value::Int(id)])?;
+            let people = t
+                .cast
+                .iter()
+                .take(CAST_KEPT)
+                .map(|(p, n, c)| (0, *p, n, c.as_deref()))
+                .chain(t.directors.iter().map(|(p, n)| (1, *p, n, None)));
+            let mut ord: HashMap<i64, i64> = HashMap::new();
+            for (role, person, name, character) in people {
+                lib.stmt(
+                    "INSERT INTO people (id, name) VALUES (?1, ?2) \
+                     ON CONFLICT (id) DO UPDATE SET name = excluded.name",
+                )?
+                .execute(&[Value::Int(person), Value::Text(name)])?;
+                let n = ord.entry(role).or_insert(0);
+                lib.stmt(
+                    "INSERT INTO credits (title, role, ord, person, character) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                )?
+                .execute(&[
+                    Value::Int(id),
+                    Value::Int(role),
+                    Value::Int(*n),
+                    Value::Int(person),
+                    character.map_or(Value::Null, Value::Text),
+                ])?;
+                *n += 1;
+            }
+            Ok(id)
+        })
+    }
+
+    /// Keeps a show's season fetched in `language` at `now`, with its episodes.
+    pub fn put_season(
+        &mut self,
+        title: i64,
+        s: &SeasonRecord,
+        language: &str,
+        now: i64,
+    ) -> Result<()> {
+        self.transaction(|lib| {
+            let poster = lib.picture_ref(s.poster.as_ref())?;
+            let int = |v: Option<i64>| v.map_or(Value::Null, Value::Int);
+            fn text(v: &Option<String>) -> Value<'_> {
+                v.as_deref().map_or(Value::Null, Value::Text)
+            }
+            lib.stmt(
+                "INSERT OR REPLACE INTO seasons (title, number, name, overview, date, poster, \
+                 language, fetched) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?
+            .execute(&[
+                Value::Int(title),
+                Value::Int(i64::from(s.number)),
+                text(&s.name),
+                text(&s.overview),
+                text(&s.date),
+                int(poster.map(|p| p.0)),
+                Value::Text(language),
+                Value::Int(now),
+            ])?;
+            lib.stmt("DELETE FROM episodes WHERE title = ?1 AND season = ?2")?
+                .execute(&[Value::Int(title), Value::Int(i64::from(s.number))])?;
+            for e in &s.episodes {
+                let still = lib.picture_ref(e.still.as_ref())?;
+                lib.stmt(
+                    "INSERT OR REPLACE INTO episodes (title, season, number, name, overview, \
+                     date, runtime, still) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )?
+                .execute(&[
+                    Value::Int(title),
+                    Value::Int(i64::from(s.number)),
+                    Value::Int(i64::from(e.number)),
+                    text(&e.name),
+                    text(&e.overview),
+                    text(&e.date),
+                    int(e.runtime.map(i64::from)),
+                    int(still.map(|p| p.0)),
+                ])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The seasons of the group's episodes there now that its title doesn't have fetched in
+    /// `language` since `since` (none for a group that isn't a matched show).
+    pub fn seasons_needed(
+        &mut self,
+        group: GroupId,
+        language: &str,
+        since: i64,
+    ) -> Result<Vec<u16>> {
+        let rows = self
+            .stmt(
+                "SELECT DISTINCT r.season FROM recognised r JOIN files f ON f.id = r.file \
+                 JOIN groups g ON g.id = r.grp \
+                 WHERE r.grp = ?1 AND g.state = 1 AND g.kind = 2 AND f.missing_since IS NULL \
+                 AND r.season IS NOT NULL AND NOT EXISTS (SELECT 1 FROM seasons s \
+                 WHERE s.title = g.title AND s.number = r.season AND s.language = ?2 \
+                 AND s.fetched >= ?3) ORDER BY r.season",
+            )?
+            .query(
+                &[
+                    Value::Int(group.0),
+                    Value::Text(language),
+                    Value::Int(since),
+                ],
+                |r| r.int(0),
+            )?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|n| u16::try_from(n).ok())
+            .collect())
+    }
+
+    /// The seasons a show's title has, by number.
+    pub fn seasons_of(&mut self, title: i64) -> Result<Vec<SeasonMeta>> {
+        Ok(self
+            .stmt("SELECT number, name, poster FROM seasons WHERE title = ?1 ORDER BY number")?
+            .query(&[Value::Int(title)], |r| {
+                Ok(SeasonMeta {
+                    number: small(r.opt_int(0)?).unwrap_or(0),
+                    name: r.opt_text(1)?,
+                    poster: r.opt_int(2)?.map(PictureId),
+                })
+            })?)
+    }
+
+    /// Fills the cast and directors of the items' titles (one read per title).
+    pub fn with_credits(&mut self, mut items: Vec<Item>) -> Result<Vec<Item>> {
+        let mut seen: HashMap<i64, (Vec<Credit>, Vec<String>)> = HashMap::new();
+        for item in &mut items {
+            let Some(t) = item.title.as_mut() else {
+                continue;
+            };
+            let (cast, directors) = match seen.entry(t.id) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => e.insert(self.credits(t.id)?),
+            };
+            t.cast = cast.clone();
+            t.directors = directors.clone();
+        }
+        Ok(items)
+    }
+
+    /// A title's cast and directors, in order.
+    pub fn credits(&mut self, title: i64) -> Result<(Vec<Credit>, Vec<String>)> {
+        let rows = self
+            .stmt(
+                "SELECT c.role, p.name, c.character FROM credits c \
+                 JOIN people p ON p.id = c.person WHERE c.title = ?1 ORDER BY c.role, c.ord",
+            )?
+            .query(&[Value::Int(title)], |r| {
+                Ok((r.int(0)?, r.text(1)?, r.opt_text(2)?))
+            })?;
+        let mut cast = Vec::new();
+        let mut directors = Vec::new();
+        for (role, name, character) in rows {
+            if role == 0 {
+                cast.push(Credit { name, character });
+            } else {
+                directors.push(name);
+            }
+        }
+        Ok((cast, directors))
+    }
+
+    // ---- shows grouped ----
+
+    /// Every show there, in `order`, at most `limit`.
+    pub fn show_list(&mut self, order: super::Order, limit: usize) -> Result<Vec<ShowEntry>> {
+        let params = [Value::Int(to_i64(limit as u64))];
+        macro_rules! shows {
+            ($order:expr) => {
+                concat!(
+                    "SELECT g.id, g.name, g.year, g.state, count(*), count(DISTINCT r.season), \
+                     max(f.first_seen), ",
+                    title_cols!(),
+                    " FROM groups g JOIN recognised r ON r.grp = g.id \
+                     JOIN files f ON f.id = r.file LEFT JOIN titles t ON t.id = g.title \
+                     WHERE g.kind = 2 AND f.missing_since IS NULL GROUP BY g.id ORDER BY ",
+                    $order,
+                    " LIMIT ?1"
+                )
+            };
+        }
+        let stmt = match order {
+            super::Order::Title => self.stmt(shows!(
+                "coalesce(t.title, g.name) COLLATE NOCASE, g.year, g.id"
+            ))?,
+            super::Order::Year => self.stmt(shows!(
+                "coalesce(t.year, g.year) IS NULL, coalesce(t.year, g.year) DESC, \
+                 coalesce(t.title, g.name) COLLATE NOCASE, g.id"
+            ))?,
+            super::Order::Added => self.stmt(shows!("max(f.first_seen) DESC, g.id DESC"))?,
+            super::Order::Runtime => self.stmt(shows!(
+                "t.runtime IS NULL, t.runtime DESC, coalesce(t.title, g.name) COLLATE NOCASE, \
+                 g.id"
+            ))?,
+        };
+        let shows = stmt.query(&params, |r| {
+            Ok(ShowEntry {
+                group: GroupId(r.int(0)?),
+                name: r.text(1)?,
+                year: small(r.opt_int(2)?),
+                state: MatchCode::from_code(r.int(3)?),
+                episodes: small(r.opt_int(4)?).unwrap_or(0),
+                seasons: small(r.opt_int(5)?).unwrap_or(0),
+                added: r.int(6)?,
+                title: read_title(r, 7)?,
+            })
+        })?;
+        let mut out = Vec::with_capacity(shows.len());
+        for mut s in shows {
+            if let Some(t) = s.title.as_mut() {
+                let (cast, directors) = self.credits(t.id)?;
+                t.cast = cast;
+                t.directors = directors;
+            }
+            out.push(s);
+        }
+        Ok(out)
+    }
+
+    /// The show `group`, as [`Library::show_list`] has it; none if it has no episode there.
+    pub fn show(&mut self, group: GroupId) -> Result<Option<ShowEntry>> {
+        let all = self.show_list(super::Order::Title, super::MAX_ITEMS)?;
+        Ok(all.into_iter().find(|s| s.group == group))
+    }
+
+    /// The show `group`'s episodes there, in order (season, episode, date, path).
+    pub fn episodes_of(&mut self, group: GroupId) -> Result<Vec<Item>> {
+        let items = self
+            .stmt(item_query!(
+                "WHERE r.grp = ?1 AND r.kind = 2 AND f.missing_since IS NULL \
+                 ORDER BY r.season IS NULL, r.season, r.episode, r.air_date, f.path"
+            ))?
+            .query(&[Value::Int(group.0)], read_item)?;
+        self.with_credits(items)
+    }
+
+    /// The files of a shelf not recognised as films or episodes (they go where their place
+    /// says), by name, at most `limit`.
+    pub fn unrecognised_of(&mut self, kind: super::Kind, limit: usize) -> Result<Vec<Item>> {
+        let code = match kind {
+            super::Kind::Films => 1,
+            super::Kind::Shows => 2,
+        };
+        Ok(self
+            .stmt(item_query!(
+                "WHERE f.missing_since IS NULL AND (r.kind = 0 OR r.kind IS NULL) AND \
+                 (CASE WHEN p.kind != 0 THEN p.kind WHEN p.detected != 0 THEN p.detected \
+                 ELSE 1 END) = ?1 ORDER BY r.title COLLATE NOCASE, f.path LIMIT ?2"
+            ))?
+            .query(
+                &[Value::Int(code), Value::Int(to_i64(limit as u64))],
+                read_item,
+            )?)
+    }
+
+    // ---- pictures ----
+
+    /// The row of a picture TMDB names, made if new; none for none.
+    fn picture_ref(&mut self, p: Option<&PictureRef>) -> Result<Option<PictureId>> {
+        let Some(p) = p else {
+            return Ok(None);
+        };
+        self.stmt("INSERT INTO pictures (path, size) VALUES (?1, ?2) ON CONFLICT DO NOTHING")?
+            .execute(&[Value::Text(&p.path), Value::Text(p.size)])?;
+        Ok(self
+            .stmt("SELECT id FROM pictures WHERE path = ?1 AND size = ?2")?
+            .query_one(&[Value::Text(&p.path), Value::Text(p.size)], |r| r.int(0))?
+            .map(PictureId))
+    }
+
+    pub fn picture(&mut self, id: PictureId) -> Result<Option<PictureRow>> {
+        Ok(self
+            .stmt("SELECT id, path, size, file, failures, wanted FROM pictures WHERE id = ?1")?
+            .query_one(&[Value::Int(id.0)], read_picture)?)
+    }
+
+    /// A picture asked for and not there: the fetcher takes the wanted ones first.
+    pub fn want_picture(&mut self, id: PictureId) -> Result<()> {
+        self.stmt("UPDATE pictures SET wanted = 1 WHERE id = ?1 AND file IS NULL")?
+            .execute(&[Value::Int(id.0)])?;
+        Ok(())
+    }
+
+    /// The pictures to fetch now, at most `limit`: the wanted ones first, then the posters,
+    /// backdrops and logos never fetched of the matched titles with a file there (stills,
+    /// and pictures the cache dropped, only when wanted again), each not failed
+    /// [`PICTURE_TRIES`] times.
+    pub fn pictures_to_fetch(&mut self, limit: usize) -> Result<Vec<PictureRow>> {
+        Ok(self
+            .stmt(
+                "SELECT id, path, size, file, failures, wanted FROM pictures p \
+                 WHERE file IS NULL AND failures < ?1 AND (wanted = 1 OR fetched IS NULL AND EXISTS ( \
+                 SELECT 1 FROM titles t JOIN groups g ON g.title = t.id \
+                 WHERE p.id IN (t.poster, t.backdrop, t.logo) AND EXISTS ( \
+                 SELECT 1 FROM recognised r JOIN files f ON f.id = r.file \
+                 WHERE r.grp = g.id AND f.missing_since IS NULL))) \
+                 ORDER BY wanted DESC, id LIMIT ?2",
+            )?
+            .query(
+                &[
+                    Value::Int(PICTURE_TRIES),
+                    Value::Int(to_i64(limit as u64)),
+                ],
+                read_picture,
+            )?)
+    }
+
+    /// The matched shows whose episodes there are in a season not fetched in `language`
+    /// since `since`: their groups and TMDB ids, at most `limit`.
+    pub fn shows_needing_seasons(
+        &mut self,
+        language: &str,
+        since: i64,
+        limit: usize,
+    ) -> Result<Vec<(GroupId, i64)>> {
+        Ok(self
+            .stmt(
+                "SELECT DISTINCT g.id, t.tmdb FROM groups g JOIN titles t ON t.id = g.title \
+                 JOIN recognised r ON r.grp = g.id JOIN files f ON f.id = r.file \
+                 WHERE g.kind = 2 AND g.state = 1 AND f.missing_since IS NULL \
+                 AND r.season IS NOT NULL AND NOT EXISTS (SELECT 1 FROM seasons s \
+                 WHERE s.title = t.id AND s.number = r.season AND s.language = ?1 \
+                 AND s.fetched >= ?2) ORDER BY g.id LIMIT ?3",
+            )?
+            .query(
+                &[
+                    Value::Text(language),
+                    Value::Int(since),
+                    Value::Int(to_i64(limit as u64)),
+                ],
+                |r| Ok((GroupId(r.int(0)?), r.int(1)?)),
+            )?)
+    }
+
+    /// A picture fetched into the cache's `file` (`bytes` long), at `now`.
+    pub fn picture_fetched(
+        &mut self,
+        id: PictureId,
+        file: &str,
+        bytes: u64,
+        now: i64,
+    ) -> Result<()> {
+        self.stmt(
+            "UPDATE pictures SET file = ?2, bytes = ?3, fetched = ?4, last_used = ?4, \
+             wanted = 0, failures = 0 WHERE id = ?1",
+        )?
+        .execute(&[
+            Value::Int(id.0),
+            Value::Text(file),
+            Value::Int(to_i64(bytes)),
+            Value::Int(now),
+        ])?;
+        Ok(())
+    }
+
+    /// A picture's fetch failed (not wanted any more until asked again).
+    pub fn picture_failed(&mut self, id: PictureId) -> Result<()> {
+        self.stmt("UPDATE pictures SET failures = failures + 1, wanted = 0 WHERE id = ?1")?
+            .execute(&[Value::Int(id.0)])?;
+        Ok(())
+    }
+
+    /// A picture used at `now` (decoded for a UI); written at most once an hour.
+    pub fn touch_picture(&mut self, id: PictureId, now: i64) -> Result<()> {
+        self.stmt(
+            "UPDATE pictures SET last_used = ?2 WHERE id = ?1 AND file IS NOT NULL \
+             AND coalesce(last_used, 0) < ?2 - 3600",
+        )?
+        .execute(&[Value::Int(id.0), Value::Int(now)])?;
+        Ok(())
+    }
+
+    /// A picture's file is gone (dropped, or not found): fetched again when asked.
+    pub fn picture_dropped(&mut self, id: PictureId) -> Result<()> {
+        self.stmt("UPDATE pictures SET file = NULL, bytes = 0 WHERE id = ?1")?
+            .execute(&[Value::Int(id.0)])?;
+        Ok(())
+    }
+
+    /// The cache's total, in bytes.
+    pub fn pictures_bytes(&mut self) -> Result<u64> {
+        Ok(super::to_u64(
+            self.stmt("SELECT coalesce(sum(bytes), 0) FROM pictures WHERE file IS NOT NULL")?
+                .query_one(&[], |r| r.int(0))?
+                .unwrap_or(0),
+        ))
+    }
+
+    /// The files to drop to bring the cache under `cap` bytes, the used longest ago first;
+    /// their rows say so already when this returns (the caller removes the files).
+    pub fn evict_pictures(&mut self, cap: u64) -> Result<Vec<(PictureId, String)>> {
+        let total = self.pictures_bytes()?;
+        if total <= cap {
+            return Ok(Vec::new());
+        }
+        let mut over = total - cap;
+        let rows = self
+            .stmt(
+                "SELECT id, file, bytes FROM pictures WHERE file IS NOT NULL \
+                 ORDER BY coalesce(last_used, 0), id",
+            )?
+            .query(&[], |r| Ok((PictureId(r.int(0)?), r.text(1)?, r.int(2)?)))?;
+        let mut out = Vec::new();
+        for (id, file, bytes) in rows {
+            if over == 0 {
+                break;
+            }
+            over = over.saturating_sub(super::to_u64(bytes));
+            out.push((id, file));
+        }
+        self.transaction(|lib| {
+            for (id, _) in &out {
+                lib.picture_dropped(*id)?;
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// The matched groups whose title or episodes use the picture (to say their items
+    /// changed); at most 64.
+    pub fn groups_of_picture(&mut self, id: PictureId) -> Result<Vec<GroupId>> {
+        Ok(self
+            .stmt(
+                "SELECT DISTINCT g.id FROM groups g JOIN titles t ON t.id = g.title \
+                 WHERE ?1 IN (t.poster, t.backdrop, t.logo) OR EXISTS (SELECT 1 FROM episodes e \
+                 WHERE e.title = t.id AND e.still = ?1) OR EXISTS (SELECT 1 FROM seasons s \
+                 WHERE s.title = t.id AND s.poster = ?1) LIMIT 64",
+            )?
+            .query(&[Value::Int(id.0)], |r| r.int(0).map(GroupId))?)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -10,14 +10,24 @@
 //! As the fake player plays an item's file (through the library or by its path), its position
 //! is recorded at a pause, every [`SAVE_EVERY`](super::SAVE_EVERY), and at its end, by
 //! [`Recording::at`]; a resume point recorded takes the watched mark away.
+//!
+//! Step 2's (TMDB): three films and the show matched, with made-up details and small
+//! generated pictures (each a gradient in a colour of its own; a logo with alpha), one film
+//! unmatched, the file not recognised not asked; the show grouped in `All` of shows
+//! ([`SHOW`], its item [`show_item`]); `Episodes`, `Details` and `Picture` answered at once
+//! (a picture decoded to fit the size asked, as the core does). [`FakeLibrary::hold_picture`]
+//! makes a picture "being fetched" until [`FakeLibrary::release_picture`].
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use std::sync::Arc;
+
 use super::{
-    Item, ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW,
-    NotYet, PlaceId, PlaceInfo, PlaceSetting, Recording, Row, SAVE_EVERY, ScanCounts, Sort, Title,
-    UserState, start_at,
+    Artwork, CastMember, Date, Details, Image, Item, ItemId, Kind, LibraryError, LibraryEvent,
+    LibraryRequest, List, MAX_ITEMS, MAX_ROW, MatchState, NotYet, PictureId, PlaceId, PlaceInfo,
+    PlaceSetting, Recording, Row, SAVE_EVERY, ScanCounts, Season, ShowId, Sort, Title, UserState,
+    start_at,
 };
 use crate::CoreEvent;
 use crate::playback::fake::FakeSessions;
@@ -58,6 +68,108 @@ pub struct FakeLibrary {
     playing: Option<Playing>,
     scans: u32,
     places: Vec<PlaceInfo>,
+    /// Pictures "being fetched": answered `NotYet` until released.
+    held: Vec<PictureId>,
+}
+
+/// The fake's one show.
+pub const SHOW: ShowId = ShowId(1);
+/// Its item in `All` of shows.
+pub fn show_item() -> ItemId {
+    ItemId(1001)
+}
+
+/// A generated picture: its id, its full size as "fetched", its colour, whether it is a
+/// logo (alpha).
+const PICTURES: [(u64, u32, u32, [u8; 3], bool); 13] = [
+    (11, 342, 513, [180, 90, 40], false),
+    (12, 1280, 720, [140, 70, 30], false),
+    (13, 500, 150, [250, 230, 200], true),
+    (21, 342, 513, [60, 140, 80], false),
+    (22, 1280, 720, [40, 110, 60], false),
+    (31, 342, 513, [40, 90, 170], false),
+    (32, 1280, 720, [30, 60, 130], false),
+    (33, 500, 160, [220, 235, 255], true),
+    (51, 342, 513, [20, 60, 90], false),
+    (52, 1280, 720, [10, 40, 70], false),
+    (53, 500, 200, [240, 250, 255], true),
+    (54, 300, 169, [30, 80, 110], false),
+    (55, 300, 169, [35, 85, 120], false),
+];
+
+fn art(poster: u64, backdrop: u64, logo: Option<u64>, still: Option<u64>) -> Option<Box<Artwork>> {
+    Some(Box::new(Artwork {
+        poster: Some(PictureId(poster)),
+        backdrop: Some(PictureId(backdrop)),
+        logo: logo.map(PictureId),
+        still: still.map(PictureId),
+    }))
+}
+
+fn cast(names: &[(&str, &str)]) -> Vec<CastMember> {
+    names
+        .iter()
+        .map(|(n, c)| CastMember {
+            name: n.to_string(),
+            character: Some(c.to_string()),
+        })
+        .collect()
+}
+
+/// A made-up title's details.
+fn about(title: &str, year: u16, overview: &str, minutes: u64, genres: &[&str]) -> Details {
+    Details {
+        title: title.to_string(),
+        year: Some(year),
+        overview: Some(overview.to_string()),
+        runtime: Some(Duration::from_secs(minutes * 60)),
+        genres: genres.iter().map(|g| g.to_string()).collect(),
+        certification: Some("12".to_string()),
+        ..Details::default()
+    }
+}
+
+/// The show's details, as its episodes and its item carry them.
+fn show_details() -> Details {
+    Details {
+        cast: cast(&[
+            ("Ada Brightwater", "Mara Quay"),
+            ("Tom Fenwick", "Harbourmaster"),
+        ]),
+        directors: vec!["Lena Osk".into()],
+        tmdb_id: Some(900_001),
+        date: Some(Date {
+            year: 2015,
+            month: 3,
+            day: 2,
+        }),
+        ..about(
+            "Harbour Lights",
+            2015,
+            "A small port, its lighthouse and the people who keep it.",
+            45,
+            &["Drama"],
+        )
+    }
+}
+
+/// An episode's own details.
+fn episode_details(e: u16) -> Details {
+    let names = ["Low Tide", "The Keeper", "Fog Bank"];
+    Details {
+        title: names
+            .get(usize::from(e.saturating_sub(1)))
+            .unwrap_or(&"Episode")
+            .to_string(),
+        overview: Some("Made up for the fake library.".into()),
+        runtime: Some(Duration::from_secs(45 * 60)),
+        date: Some(Date {
+            year: 2015,
+            month: 3,
+            day: u8::try_from(e).unwrap_or(1).saturating_mul(7),
+        }),
+        ..Details::default()
+    }
 }
 
 impl Default for FakeLibrary {
@@ -188,7 +300,6 @@ impl FakeLibrary {
                 |(i, (rel, (title, year), kind, resume, watched, played))| Entry {
                     item: Item {
                         id: ItemId(i as u64 + 1),
-                        title,
                         year,
                         state: UserState {
                             resume,
@@ -196,7 +307,7 @@ impl FakeLibrary {
                                 .then_some(crate::playback::fake::DEFAULT_DURATION),
                             watched,
                         },
-                        artwork: None,
+                        ..Self::matched(i, title)
                     },
                     kind,
                     path: Path::new("/storage/network").join(rel),
@@ -217,6 +328,7 @@ impl FakeLibrary {
             plays: 5,
             playing: None,
             scans: 0,
+            held: Vec::new(),
             places: vec![
                 place(1, FILMS_PLACE, Kind::Films, 5),
                 place(2, SHOWS_PLACE, Kind::Shows, 3),
@@ -224,13 +336,165 @@ impl FakeLibrary {
         }
     }
 
+    /// The made-up item `i` (0-based) with what TMDB said of it.
+    fn matched(i: usize, title: Title) -> Item {
+        let mut item = Item {
+            id: ItemId(i as u64 + 1),
+            title,
+            year: None,
+            state: UserState::default(),
+            artwork: None,
+            show: None,
+            matched: MatchState::Matched,
+            details: None,
+            show_details: None,
+        };
+        let film = |d: Details| Some(Box::new(d));
+        match i {
+            0 => {
+                item.artwork = art(11, 12, Some(13), None);
+                item.details = film(Details {
+                    cast: cast(&[
+                        ("Ada Brightwater", "Iris"),
+                        ("Tom Fenwick", "The Lamplighter"),
+                    ]),
+                    directors: vec!["Lena Osk".into()],
+                    tmdb_id: Some(900_101),
+                    imdb_id: Some("tt9900101".into()),
+                    ..about(
+                        "Ten Lanterns",
+                        1999,
+                        "A lamplighter's last winter in a town that no longer needs him.",
+                        112,
+                        &["Drama", "Romance"],
+                    )
+                });
+            }
+            1 => {
+                item.artwork = art(21, 22, None, None);
+                item.details = film(about(
+                    "Quiet Meadow",
+                    2004,
+                    "Two sisters spend a summer at their grandmother's farm.",
+                    98,
+                    &["Family"],
+                ));
+            }
+            2 => {
+                item.artwork = art(31, 32, Some(33), None);
+                item.details = film(about(
+                    "Paper Boat",
+                    2009,
+                    "A boy follows his paper boat down the river to the sea.",
+                    87,
+                    &["Adventure", "Family"],
+                ));
+            }
+            3 => item.matched = MatchState::Unmatched,
+            4..=6 => {
+                let e = (i - 3) as u16;
+                item.show = Some(SHOW);
+                item.artwork = art(51, 52, Some(53), Some(if e == 1 { 54 } else { 55 }));
+                item.details = film(episode_details(e));
+                item.show_details = film(show_details());
+            }
+            _ => item.matched = MatchState::NotAsked,
+        }
+        item
+    }
+
+    /// The show as one item (`All` of shows).
+    pub fn show(&self) -> Item {
+        let episodes = self.of_kind(Kind::Shows).count();
+        Item {
+            id: show_item(),
+            title: Title::Show {
+                name: "Harbour Lights".into(),
+                episodes: u32::try_from(episodes).unwrap_or(0),
+                seasons: 1,
+            },
+            year: Some(2015),
+            state: UserState::default(),
+            artwork: art(51, 52, Some(53), None),
+            show: Some(SHOW),
+            matched: MatchState::Matched,
+            details: Some(Box::new(show_details())),
+            show_details: None,
+        }
+    }
+
+    /// The show's next episode: the one in progress, else the first not watched, else the
+    /// first.
+    fn next_episode(&self) -> Option<ItemId> {
+        let eps: Vec<&Entry> = self.of_kind(Kind::Shows).collect();
+        eps.iter()
+            .filter(|e| e.item.state.resume.is_some() && !e.item.state.watched)
+            .max_by_key(|e| e.played)
+            .or_else(|| eps.iter().find(|e| !e.item.state.watched))
+            .or_else(|| eps.first())
+            .map(|e| e.item.id)
+    }
+
+    /// A picture answers `NotYet` until [`FakeLibrary::release_picture`].
+    pub fn hold_picture(&mut self, p: PictureId) {
+        self.held.push(p);
+    }
+
+    /// A held picture is there: the event the core sends.
+    pub fn release_picture(&mut self, p: PictureId) -> Vec<CoreEvent> {
+        self.held.retain(|h| *h != p);
+        vec![LibraryEvent::PictureReady { picture: p }.into()]
+    }
+
+    /// The generated picture `p` decoded to fit `max_w` by `max_h` (0: no limit), as the core
+    /// answers it: premultiplied RGBA.
+    pub fn picture(&self, p: PictureId, max_w: u16, max_h: u16) -> Result<Image, LibraryError> {
+        if self.held.contains(&p) {
+            return Err(LibraryError::NotYet(NotYet::Picture));
+        }
+        let &(_, w, h, rgb, logo) = PICTURES
+            .iter()
+            .find(|(id, ..)| *id == p.0)
+            .ok_or(LibraryError::NoPicture)?;
+        let (width, height) = fit(w, h, u32::from(max_w), u32::from(max_h));
+        let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+        for y in 0..height {
+            for x in 0..width {
+                // a gradient top to bottom; a logo: opaque bars on clear
+                let shade = 155 + 100 * (height - y) / height.max(1);
+                let a: u32 = if logo {
+                    if (x * 8 / width.max(1)) % 2 == 0 {
+                        255
+                    } else {
+                        0
+                    }
+                } else {
+                    255
+                };
+                for c in rgb {
+                    let v = u32::from(c) * shade / 255;
+                    rgba.push(u8::try_from(v * a / 255).unwrap_or(255));
+                }
+                rgba.push(u8::try_from(a).unwrap_or(255));
+            }
+        }
+        Ok(Image {
+            width,
+            height,
+            rgba: Arc::new(rgba),
+        })
+    }
+
     /// Every item, in the order they were found.
     pub fn items(&self) -> Vec<Item> {
         self.entries.iter().map(|e| e.item.clone()).collect()
     }
 
-    /// The item `id`, as the library has it now.
+    /// The item `id`, as the library has it now (the show's too).
     pub fn item(&self, id: ItemId) -> Option<Item> {
+        if id == show_item() {
+            return Some(self.show());
+        }
         self.entry(id).map(|e| e.item.clone())
     }
 
@@ -281,17 +545,33 @@ impl FakeLibrary {
     }
 
     fn list(&self, kind: Kind, sort: Sort) -> Result<List, LibraryError> {
+        if kind == Kind::Shows {
+            return match sort {
+                Sort::Rating => Err(LibraryError::NotYet(NotYet::Ratings)),
+                Sort::Title | Sort::Year | Sort::DateAdded | Sort::Runtime => Ok(List {
+                    items: vec![self.show()],
+                    truncated: false,
+                }),
+            };
+        }
         let mut picked: Vec<&Entry> = self.of_kind(kind).collect();
         let title = |e: &Entry| match &e.item.title {
             Title::Film { title, .. } => title.to_lowercase(),
             Title::Episode { show, .. } => show.to_lowercase(),
-            Title::Unknown { name } => name.to_lowercase(),
+            Title::Show { name, .. } | Title::Unknown { name } => name.to_lowercase(),
         };
         let number = |e: &Entry| match &e.item.title {
             Title::Episode {
                 season, episodes, ..
             } => (*season, episodes.first().copied()),
-            Title::Film { .. } | Title::Unknown { .. } => (None, None),
+            Title::Film { .. } | Title::Show { .. } | Title::Unknown { .. } => (None, None),
+        };
+        let runtime = |e: &Entry| {
+            e.item
+                .details
+                .as_ref()
+                .and_then(|d| d.runtime)
+                .map(std::cmp::Reverse)
         };
         match sort {
             Sort::Title => picked.sort_by(|a, b| {
@@ -313,7 +593,14 @@ impl FakeLibrary {
             }),
             Sort::DateAdded => picked.sort_by_key(|a| std::cmp::Reverse(a.added)),
             Sort::Rating => return Err(LibraryError::NotYet(NotYet::Ratings)),
-            Sort::Runtime => return Err(LibraryError::NotYet(NotYet::Details)),
+            // the longest first, those without a runtime last
+            Sort::Runtime => picked.sort_by(|a, b| {
+                (runtime(a).is_none(), runtime(a), title(a)).cmp(&(
+                    runtime(b).is_none(),
+                    runtime(b),
+                    title(b),
+                ))
+            }),
         }
         Ok(List {
             truncated: picked.len() > MAX_ITEMS,
@@ -361,6 +648,11 @@ impl FakeLibrary {
                 .into(),
             ],
             LibraryRequest::Play { session, item } => {
+                let item = &if *item == show_item() {
+                    self.next_episode().unwrap_or(*item)
+                } else {
+                    *item
+                };
                 let Some(e) = self.entry(*item) else {
                     return refused(LibraryError::NoSuchItem);
                 };
@@ -387,6 +679,26 @@ impl FakeLibrary {
                 self.begin(*session, *item, start.is_some());
                 let mut out: Vec<CoreEvent> = out.into_iter().map(CoreEvent::from).collect();
                 out.extend(recorded);
+                out
+            }
+            LibraryRequest::SetWatched { item, watched } if *item == show_item() => {
+                let ids: Vec<ItemId> = self.of_kind(Kind::Shows).map(|e| e.item.id).collect();
+                let mut out = Vec::new();
+                for id in ids {
+                    let r = LibraryRequest::SetWatched {
+                        item: id,
+                        watched: *watched,
+                    };
+                    out.extend(self.request(&r, sessions));
+                }
+                out
+            }
+            LibraryRequest::ClearResume { item } if *item == show_item() => {
+                let ids: Vec<ItemId> = self.of_kind(Kind::Shows).map(|e| e.item.id).collect();
+                let mut out = Vec::new();
+                for id in ids {
+                    out.extend(self.request(&LibraryRequest::ClearResume { item: id }, sessions));
+                }
                 out
             }
             LibraryRequest::SetWatched { item, watched } => {
@@ -462,6 +774,47 @@ impl FakeLibrary {
                 p.setting = *setting;
                 vec![LibraryEvent::Place { place: p.clone() }.into()]
             }
+            LibraryRequest::Picture {
+                id,
+                picture,
+                max_width,
+                max_height,
+            } => vec![
+                LibraryEvent::Picture {
+                    id: *id,
+                    picture: *picture,
+                    image: self.picture(*picture, *max_width, *max_height),
+                }
+                .into(),
+            ],
+            LibraryRequest::Episodes { id, show } => {
+                let seasons = if *show == SHOW {
+                    Ok(vec![Season {
+                        number: Some(1),
+                        name: Some("Season 1".into()),
+                        poster: Some(PictureId(51)),
+                        episodes: self.of_kind(Kind::Shows).map(|e| e.item.clone()).collect(),
+                    }])
+                } else {
+                    Err(LibraryError::NoSuchItem)
+                };
+                vec![
+                    LibraryEvent::Episodes {
+                        id: *id,
+                        show: *show,
+                        seasons,
+                    }
+                    .into(),
+                ]
+            }
+            LibraryRequest::Details { id, item } => vec![
+                LibraryEvent::Details {
+                    id: *id,
+                    item: *item,
+                    details: self.item(*item).ok_or(LibraryError::NoSuchItem),
+                }
+                .into(),
+            ],
         }
     }
 
@@ -605,6 +958,21 @@ pub fn unknown_item() -> ItemId {
     ItemId(999)
 }
 
+/// `w` by `h` scaled to fit `max_w` by `max_h` (0: no limit), its aspect kept, never larger,
+/// at least 1 by 1.
+pub fn fit(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    let (w, h) = (w.max(1), h.max(1));
+    let mw = if max_w == 0 { w } else { max_w.min(w) };
+    let mh = if max_h == 0 { h } else { max_h.min(h) };
+    // the smaller of the two scales, in whole pixels
+    let (sw, sh) = if u64::from(mw) * u64::from(h) <= u64::from(mh) * u64::from(w) {
+        (mw, (u64::from(h) * u64::from(mw) / u64::from(w)) as u32)
+    } else {
+        ((u64::from(w) * u64::from(mh) / u64::from(h)) as u32, mh)
+    };
+    (sw.max(1), sh.max(1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -651,6 +1019,134 @@ mod tests {
             row(&mut lib, Row::Continue, Kind::Shows),
             Err(LibraryError::NotYet(NotYet::Episodes))
         );
+    }
+
+    fn one(lib: &mut FakeLibrary, r: LibraryRequest) -> LibraryEvent {
+        let mut s = FakeSessions::new();
+        match lib.request(&r, &mut s).as_slice() {
+            [CoreEvent::Library(e)] => e.clone(),
+            other => panic!("not one event: {other:?}"),
+        }
+    }
+
+    /// Step 2: details, artwork, match states; the show grouped, its episodes; pictures
+    /// decoded to the size asked, premultiplied; a held one "being fetched".
+    #[test]
+    fn details_pictures_and_the_show_grouped() {
+        let mut lib = FakeLibrary::new();
+        let film = lib.item(ItemId(1)).expect("an item");
+        assert_eq!(film.matched, MatchState::Matched);
+        assert!(film.details.as_ref().is_some_and(|d| d.runtime.is_some()));
+        assert_eq!(
+            lib.item(ItemId(4)).map(|i| i.matched),
+            Some(MatchState::Unmatched)
+        );
+        assert_eq!(
+            lib.item(ItemId(8)).map(|i| i.matched),
+            Some(MatchState::NotAsked)
+        );
+        let ep = lib.item(ItemId(6)).expect("an episode");
+        assert_eq!(ep.show, Some(SHOW));
+        assert!(ep.show_details.is_some() && ep.artwork.is_some_and(|a| a.still.is_some()));
+        let all = one(
+            &mut lib,
+            LibraryRequest::All {
+                id: QueryId(1),
+                kind: Kind::Shows,
+                sort: Sort::Title,
+            },
+        );
+        let LibraryEvent::All { list: Ok(list), .. } = all else {
+            panic!("{all:?}")
+        };
+        assert_eq!(list.items.len(), 1);
+        assert_eq!(list.items[0].kind(), crate::library::ItemKind::Show);
+        assert!(matches!(
+            list.items[0].title,
+            Title::Show {
+                episodes: 3,
+                seasons: 1,
+                ..
+            }
+        ));
+        let eps = one(
+            &mut lib,
+            LibraryRequest::Episodes {
+                id: QueryId(2),
+                show: SHOW,
+            },
+        );
+        let LibraryEvent::Episodes {
+            seasons: Ok(seasons),
+            ..
+        } = eps
+        else {
+            panic!("{eps:?}")
+        };
+        assert_eq!(seasons[0].episodes.len(), 3);
+        let pic = lib.picture(PictureId(11), 100, 100).expect("a picture");
+        assert_eq!((pic.width, pic.height), (66, 100));
+        assert_eq!(pic.rgba.len(), 66 * 100 * 4);
+        let logo = lib.picture(PictureId(13), 0, 0).expect("a logo");
+        assert_eq!((logo.width, logo.height), (500, 150));
+        // premultiplied: a clear pixel is all zero
+        assert!(logo.rgba.chunks(4).any(|p| p == [0, 0, 0, 0]));
+        assert!(
+            logo.rgba
+                .chunks(4)
+                .all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3])
+        );
+        assert_eq!(
+            lib.picture(PictureId(7), 10, 10),
+            Err(LibraryError::NoPicture)
+        );
+        lib.hold_picture(PictureId(11));
+        assert_eq!(
+            lib.picture(PictureId(11), 10, 10),
+            Err(LibraryError::NotYet(NotYet::Picture))
+        );
+        assert_eq!(
+            lib.release_picture(PictureId(11)),
+            [LibraryEvent::PictureReady {
+                picture: PictureId(11)
+            }
+            .into()]
+        );
+        assert!(lib.picture(PictureId(11), 10, 10).is_ok());
+        assert_eq!(fit(1280, 720, 300, 0), (300, 168));
+        assert_eq!(fit(10, 10, 300, 300), (10, 10));
+        assert_eq!(fit(0, 0, 0, 0), (1, 1));
+        // the show's item plays its episode in progress
+        let mut s = FakeSessions::new();
+        let out = lib.request(
+            &LibraryRequest::Play {
+                session: SessionId(1),
+                item: show_item(),
+            },
+            &mut s,
+        );
+        assert!(out.contains(&CoreEvent::from(PlaybackEvent::Opening {
+            session: SessionId(1)
+        })));
+        assert_eq!(
+            lib.playing.map(|p| p.item),
+            Some(ItemId(6)),
+            "Harbour Lights S01E02, in progress"
+        );
+        let d = one(
+            &mut lib,
+            LibraryRequest::Details {
+                id: QueryId(3),
+                item: unknown_item(),
+            },
+        );
+        assert!(matches!(
+            d,
+            LibraryEvent::Details {
+                details: Err(LibraryError::NoSuchItem),
+                ..
+            }
+        ));
     }
 
     #[test]

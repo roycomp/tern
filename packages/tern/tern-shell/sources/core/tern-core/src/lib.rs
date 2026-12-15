@@ -14,6 +14,7 @@ pub mod edid;
 pub mod event;
 pub mod hdr;
 pub mod iec61937;
+pub mod json;
 pub mod key;
 pub mod language;
 pub mod mode;

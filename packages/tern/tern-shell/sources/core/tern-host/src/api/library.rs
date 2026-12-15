@@ -7,20 +7,63 @@
 use std::time::Duration;
 
 use tern_api::library::{
-    self as api, Item, ItemId, Kind, LibraryError, NotYet, PlaceInfo, PlaceSetting, Sort, Title,
-    UserState,
+    self as api, Artwork, CastMember, Details, Item, ItemId, Kind, LibraryError, MatchState,
+    NotYet, PlaceInfo, PlaceSetting, ShowId, Sort, Title, UserState,
 };
 use tern_library::recognise::{self, PlaceKind, Recognised};
+use tern_library::store::meta::{self, GroupId, MatchCode, ShowEntry, TitleMeta};
 use tern_library::store::{self, FileId, Order, PlaceId, PlaceSummary};
+
+/// A show's item id: this bit and its group's id (a file's id never has it).
+const SHOW_BIT: u64 = 1 << 62;
 
 /// The API's id of a library file.
 pub(crate) fn item_id(f: FileId) -> ItemId {
     ItemId(u64::try_from(f.0).unwrap_or(0))
 }
 
-/// The library's file of an API id; none for one no file can have.
+/// The library's file of an API id; none for one no file can have (a show's among them).
 pub(crate) fn file_id(i: ItemId) -> Option<FileId> {
-    i64::try_from(i.0).ok().filter(|&n| n > 0).map(FileId)
+    i64::try_from(i.0)
+        .ok()
+        .filter(|&n| n > 0 && i.0 & SHOW_BIT == 0)
+        .map(FileId)
+}
+
+/// The API's id of a show (its group).
+pub(crate) fn show_id(g: GroupId) -> ShowId {
+    ShowId(u64::try_from(g.0).unwrap_or(0))
+}
+
+/// A show's group; none for an id no show can have.
+pub(crate) fn group_of(s: ShowId) -> Option<GroupId> {
+    i64::try_from(s.0)
+        .ok()
+        .filter(|&n| n > 0 && s.0 & SHOW_BIT == 0)
+        .map(GroupId)
+}
+
+/// The item id of a show (its episodes as one).
+pub(crate) fn show_item_id(g: GroupId) -> ItemId {
+    ItemId(SHOW_BIT | u64::try_from(g.0).unwrap_or(0))
+}
+
+/// The show of a show's item id; none for any other.
+pub(crate) fn show_of_item(i: ItemId) -> Option<GroupId> {
+    (i.0 & SHOW_BIT != 0)
+        .then(|| group_of(ShowId(i.0 & !SHOW_BIT)))
+        .flatten()
+}
+
+pub(crate) fn picture_id(p: meta::PictureId) -> api::PictureId {
+    api::PictureId(u64::try_from(p.0).unwrap_or(0))
+}
+
+pub(crate) fn store_picture(p: api::PictureId) -> Option<meta::PictureId> {
+    i64::try_from(p.0)
+        .ok()
+        .filter(|&n| n > 0)
+        .map(meta::PictureId)
 }
 
 pub(crate) fn place_id(p: PlaceId) -> api::PlaceId {
@@ -52,7 +95,7 @@ pub(crate) fn order(s: Sort) -> Result<Order, NotYet> {
         Sort::Year => Ok(Order::Year),
         Sort::DateAdded => Ok(Order::Added),
         Sort::Rating => Err(NotYet::Ratings),
-        Sort::Runtime => Err(NotYet::Details),
+        Sort::Runtime => Ok(Order::Runtime),
     }
 }
 
@@ -115,7 +158,62 @@ fn date(d: recognise::Date) -> api::Date {
     }
 }
 
-/// A library file as the API's item: what it was recognised as, the user's state, no artwork.
+fn match_state(group: Option<(GroupId, MatchCode)>) -> MatchState {
+    match group {
+        None => MatchState::NotAsked,
+        Some((_, MatchCode::Pending)) => MatchState::Pending,
+        Some((_, MatchCode::Matched)) => MatchState::Matched,
+        Some((_, MatchCode::Unmatched)) => MatchState::Unmatched,
+    }
+}
+
+/// `YYYY-MM-DD` as the API's date.
+fn iso_date(d: Option<&str>) -> Option<api::Date> {
+    recognise::Date::from_iso(d?).map(date)
+}
+
+fn minutes(m: Option<u32>) -> Option<Duration> {
+    m.filter(|&m| m > 0)
+        .map(|m| Duration::from_secs(u64::from(m) * 60))
+}
+
+/// A title's details as TMDB gave them.
+pub(crate) fn details(t: &TitleMeta) -> Details {
+    Details {
+        title: t.title.clone(),
+        original_title: t.original_title.clone(),
+        year: t.year,
+        overview: t.overview.clone(),
+        runtime: minutes(t.runtime),
+        genres: t.genres.clone(),
+        certification: t.certification.clone(),
+        cast: t
+            .cast
+            .iter()
+            .take(api::MAX_CAST)
+            .map(|c| CastMember {
+                name: c.name.clone(),
+                character: c.character.clone(),
+            })
+            .collect(),
+        directors: t.directors.clone(),
+        date: iso_date(t.date.as_deref()),
+        tmdb_id: u64::try_from(t.tmdb).ok(),
+        imdb_id: t.imdb.clone(),
+    }
+}
+
+fn artwork(t: &TitleMeta, still: Option<meta::PictureId>) -> Box<Artwork> {
+    Box::new(Artwork {
+        poster: t.poster.map(picture_id),
+        backdrop: t.backdrop.map(picture_id),
+        logo: t.logo.map(picture_id),
+        still: still.map(picture_id),
+    })
+}
+
+/// A library file as the API's item: what it was recognised as, the user's state, and once
+/// matched its details and artwork (an episode's own and its show's).
 pub(crate) fn item(i: &store::Item) -> Item {
     let (title, year) = match &i.what {
         Recognised::Film(f) => (
@@ -152,7 +250,58 @@ pub(crate) fn item(i: &store::Item) -> Item {
             duration: i.state.duration_ms.and_then(millis),
             watched,
         },
-        artwork: None,
+        artwork: i
+            .title
+            .as_ref()
+            .map(|t| artwork(t, i.episode.as_ref().and_then(|e| e.still))),
+        show: match (&i.what, i.group) {
+            (Recognised::Episode(_), Some((g, _))) => Some(show_id(g)),
+            (Recognised::Episode(_) | Recognised::Film(_) | Recognised::Unknown { .. }, _) => None,
+        },
+        matched: match_state(i.group),
+        details: match (&i.what, &i.title) {
+            (Recognised::Film(_), Some(t)) => Some(Box::new(details(t))),
+            (Recognised::Episode(e), Some(_)) => i.episode.as_ref().map(|ep| {
+                Box::new(Details {
+                    title: ep
+                        .name
+                        .clone()
+                        .or_else(|| e.title_hint.clone())
+                        .unwrap_or_default(),
+                    overview: ep.overview.clone(),
+                    runtime: minutes(ep.runtime),
+                    date: iso_date(ep.date.as_deref()),
+                    ..Details::default()
+                })
+            }),
+            (Recognised::Film(_) | Recognised::Episode(_) | Recognised::Unknown { .. }, _) => None,
+        },
+        show_details: match (&i.what, &i.title) {
+            (Recognised::Episode(_), Some(t)) => Some(Box::new(details(t))),
+            (Recognised::Film(_) | Recognised::Episode(_) | Recognised::Unknown { .. }, _) => None,
+        },
+    }
+}
+
+/// A show on the box as one item: its name (TMDB's once matched), how many episodes in how
+/// many seasons, its details and artwork. Its user state is none of its own (a UI opens the
+/// show for its episodes').
+pub(crate) fn show_item(s: &ShowEntry) -> Item {
+    let t = s.title.as_ref();
+    Item {
+        id: show_item_id(s.group),
+        title: Title::Show {
+            name: t.map_or_else(|| s.name.clone(), |t| t.title.clone()),
+            episodes: s.episodes,
+            seasons: s.seasons,
+        },
+        year: t.and_then(|t| t.year).or(s.year),
+        state: UserState::default(),
+        artwork: t.map(|t| artwork(t, None)),
+        show: Some(show_id(s.group)),
+        matched: match_state(Some((s.group, s.state))),
+        details: t.map(|t| Box::new(details(t))),
+        show_details: None,
     }
 }
 
@@ -177,6 +326,9 @@ mod tests {
                 last_played: Some(1),
                 play_count: 1,
             },
+            group: None,
+            title: None,
+            episode: None,
         }
     }
 
@@ -233,6 +385,125 @@ mod tests {
         assert_eq!(file_id(ItemId(7)), Some(FileId(7)));
         assert_eq!(file_id(ItemId(0)), None);
         assert_eq!(file_id(ItemId(u64::MAX)), None);
+        // a show's id is never a file's, and back
+        let show = show_item_id(GroupId(5));
+        assert_eq!(file_id(show), None);
+        assert_eq!(show_of_item(show), Some(GroupId(5)));
+        assert_eq!(show_of_item(ItemId(5)), None);
+        assert_eq!(group_of(show_id(GroupId(5))), Some(GroupId(5)));
+        assert_eq!(group_of(ShowId(SHOW_BIT | 5)), None);
+    }
+
+    fn title_meta() -> TitleMeta {
+        TitleMeta {
+            id: 1,
+            kind: meta::TitleKind::Show,
+            tmdb: 701,
+            imdb: Some("tt0000701".into()),
+            title: "Harbour Lights".into(),
+            original_title: None,
+            year: Some(2019),
+            date: Some("2019-01-15".into()),
+            overview: Some("A keeper.".into()),
+            runtime: Some(42),
+            genres: vec!["Drama".into()],
+            certification: Some("TV-14".into()),
+            poster: Some(meta::PictureId(3)),
+            backdrop: None,
+            logo: Some(meta::PictureId(4)),
+            cast: (0..12)
+                .map(|i| meta::Credit {
+                    name: format!("Actor {i}"),
+                    character: None,
+                })
+                .collect(),
+            directors: vec!["Fen Hale".into()],
+        }
+    }
+
+    #[test]
+    fn matched_items_carry_details_and_artwork() {
+        let mut ep = stored(
+            Recognised::Episode(Episode {
+                show: "harbour lights".into(),
+                year: None,
+                season: Some(1),
+                episodes: vec![2],
+                title_hint: None,
+                date: None,
+                ids: Ids::default(),
+            }),
+            0,
+            false,
+        );
+        assert_eq!(item(&ep).matched, MatchState::NotAsked);
+        ep.group = Some((GroupId(9), MatchCode::Pending));
+        assert_eq!(item(&ep).matched, MatchState::Pending);
+        assert_eq!(item(&ep).show, Some(ShowId(9)));
+        ep.group = Some((GroupId(9), MatchCode::Matched));
+        ep.title = Some(title_meta());
+        ep.episode = Some(meta::EpisodeMeta {
+            name: Some("Tide".into()),
+            overview: None,
+            date: Some("2019-01-22".into()),
+            runtime: Some(44),
+            still: Some(meta::PictureId(8)),
+        });
+        let i = item(&ep);
+        assert_eq!(i.matched, MatchState::Matched);
+        assert_eq!(
+            i.artwork,
+            Some(Box::new(Artwork {
+                poster: Some(api::PictureId(3)),
+                backdrop: None,
+                logo: Some(api::PictureId(4)),
+                still: Some(api::PictureId(8)),
+            }))
+        );
+        let d = i.details.expect("the episode's");
+        assert_eq!(
+            (d.title.as_str(), d.runtime),
+            ("Tide", Some(Duration::from_secs(44 * 60)))
+        );
+        assert_eq!(
+            d.date,
+            Some(api::Date {
+                year: 2019,
+                month: 1,
+                day: 22
+            })
+        );
+        let s = i.show_details.expect("the show's");
+        assert_eq!(
+            (s.title.as_str(), s.tmdb_id, s.cast.len()),
+            ("Harbour Lights", Some(701), api::MAX_CAST)
+        );
+        assert_eq!(s.directors, ["Fen Hale"]);
+        let show = show_item(&ShowEntry {
+            group: GroupId(9),
+            name: "harbour lights".into(),
+            year: None,
+            state: MatchCode::Matched,
+            episodes: 3,
+            seasons: 2,
+            added: 1,
+            title: Some(title_meta()),
+        });
+        assert_eq!(show.kind(), api::ItemKind::Show);
+        assert_eq!(show.id, show_item_id(GroupId(9)));
+        assert_eq!(
+            show.title,
+            Title::Show {
+                name: "Harbour Lights".into(),
+                episodes: 3,
+                seasons: 2
+            }
+        );
+        assert_eq!(show.year, Some(2019));
+        assert_eq!(
+            show.details.map(|d| d.certification),
+            Some(Some("TV-14".into()))
+        );
     }
 
     #[test]
@@ -241,7 +512,7 @@ mod tests {
         assert_eq!(order(Sort::Year), Ok(Order::Year));
         assert_eq!(order(Sort::DateAdded), Ok(Order::Added));
         assert_eq!(order(Sort::Rating), Err(NotYet::Ratings));
-        assert_eq!(order(Sort::Runtime), Err(NotYet::Details));
+        assert_eq!(order(Sort::Runtime), Ok(Order::Runtime));
         for s in [PlaceSetting::Auto, PlaceSetting::Films, PlaceSetting::Shows] {
             assert_eq!(api_setting(setting(s)), s);
         }

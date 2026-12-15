@@ -22,6 +22,8 @@ pub enum Shown {
     Seconds,
     /// `50 %`.
     Percent,
+    /// `1024 MB`.
+    Megabytes,
 }
 
 /// Where a setting shows and what it is called.
@@ -50,7 +52,7 @@ const fn entry(
 }
 
 /// The core's settings by key, in its order.
-pub const PAGE: [Entry; 24] = [
+pub const PAGE: [Entry; 29] = [
     entry("video.resolution", "System", "Display", "Resolution"),
     entry("video.refresh_rate", "System", "Display", "Refresh rate"),
     entry("video.modes", "System", "Display", "Allowed modes"),
@@ -121,6 +123,25 @@ pub const PAGE: [Entry; 24] = [
     Entry {
         shown: Shown::Percent,
         ..entry("ui.glass_frost", "Interface", "Skin", "Frosted glass")
+    },
+    // the library's (TMDB), under Kodi's Media › Library
+    entry("library.tmdb_key", "Media", "Library", "TMDB key"),
+    entry("library.mdblist_key", "Media", "Library", "MDBList key"),
+    entry(
+        "library.language",
+        "Media",
+        "Library",
+        "Language of titles and overviews",
+    ),
+    entry("library.adult", "Media", "Library", "Include adult titles"),
+    Entry {
+        shown: Shown::Megabytes,
+        ..entry(
+            "library.picture_cache_mb",
+            "Media",
+            "Library",
+            "Picture cache size",
+        )
     },
 ];
 
@@ -265,6 +286,7 @@ const KEEP_ALIVE: &str = "audio.keep_alive";
 const IDLE_PCM: &str = "audio.idle_pcm";
 const IDLE_TRUEHD: &str = "audio.idle_truehd";
 const GLASS_FROST: &str = "ui.glass_frost";
+const LIBRARY_LANGUAGE: &str = "library.language";
 
 /// One of a choice's options (or a text's suggestions) as the options list shows it.
 pub fn option_label(key: &str, option: &str) -> String {
@@ -310,6 +332,7 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
             Shown::Ms if *n > 0 => format!("+{n} ms"),
             Shown::Ms => format!("{n} ms"),
             Shown::Percent => format!("{n} %"),
+            Shown::Megabytes => format!("{n} MB"),
         },
         Value::Info(Some(n)) if *n > 0 => n.to_string(),
         Value::Info(Some(_)) => "None listed".into(),
@@ -324,11 +347,16 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
                 format!("{on} of {}", items.len())
             }
         }
+        Value::Text(t) if key == LIBRARY_LANGUAGE => t.clone(),
         Value::Text(t) if key == SUBTITLE_LANGUAGE && t == "any" => option_label(key, t),
         Value::Text(t) => languages(t),
         Value::Choice(_) if is_mode_part(key) && snap.detection == Detection::Nothing => {
             "Best up to 1080p60".into()
         }
+        // a key: whether it is set and its last characters, never the key
+        Value::Secret { set: false, .. } => "Not set".into(),
+        Value::Secret { last4, .. } if last4.is_empty() => "Set".into(),
+        Value::Secret { last4, .. } => format!("Set (…{last4})"),
         Value::Choice(c) => match &s.kind {
             // a resolution this TV doesn't list (set for another): as it is stored
             Kind::Choice { options } if key == "video.resolution" && !options.contains(c) => {
@@ -339,7 +367,8 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
             | Kind::Number { .. }
             | Kind::Text { .. }
             | Kind::List { .. }
-            | Kind::Info => option_label(key, c),
+            | Kind::Info
+            | Kind::Secret => option_label(key, c),
         },
     }
 }
@@ -352,6 +381,10 @@ fn shown_by_unit(kind: &Kind) -> Shown {
             ..
         } => Shown::Percent,
         Kind::Number {
+            unit: Unit::Megabytes,
+            ..
+        } => Shown::Megabytes,
+        Kind::Number {
             unit: Unit::Milliseconds,
             ..
         }
@@ -359,7 +392,8 @@ fn shown_by_unit(kind: &Kind) -> Shown {
         | Kind::Choice { .. }
         | Kind::Text { .. }
         | Kind::List { .. }
-        | Kind::Info => Shown::Ms,
+        | Kind::Info
+        | Kind::Secret => Shown::Ms,
     }
 }
 
@@ -438,6 +472,15 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
             applies_note(s.applies)
         ),
         // a look this interface doesn't draw: it is kept for those that do
+        // a key can't be typed with a remote: set from the image's keys, or an interface with
+        // a keyboard
+        Lock::Open if matches!(s.kind, Kind::Secret) => {
+            "Set with the image's keys or an interface with a keyboard; never shown in full".into()
+        }
+        Lock::Open if key == LIBRARY_LANGUAGE => format!(
+            "{}; TMDB's titles, overviews and certifications in this language",
+            applies_note(s.applies)
+        ),
         Lock::Open if key == GLASS_FROST => {
             "For interfaces that draw glass (100: the most frosted); no effect in this text one"
                 .into()

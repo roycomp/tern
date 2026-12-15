@@ -13,7 +13,7 @@ use std::time::Duration;
 use tern_api::browse::{Entry, EntryKind, Listing, Root, RootKind};
 use tern_api::input::Key;
 use tern_api::library::{
-    self as lib, Item, ItemId, LibraryError, NotYet, ScanCounts, Title, UserState,
+    self as lib, Item, ItemId, LibraryError, MatchState, NotYet, ScanCounts, Title, UserState,
 };
 use tern_api::plane::Transfer;
 use tern_api::playback::status::{Counters, Monotonic, PlayState, Progress};
@@ -142,6 +142,10 @@ fn films() -> Vec<Item> {
                     watched,
                 },
                 artwork: None,
+                show: None,
+                matched: MatchState::NotAsked,
+                details: None,
+                show_details: None,
             }
         })
         .collect()
@@ -180,6 +184,10 @@ fn episodes() -> Vec<Item> {
                     watched: e < 3,
                 },
                 artwork: None,
+                show: None,
+                matched: MatchState::NotAsked,
+                details: None,
+                show_details: None,
             }
         })
         .collect()

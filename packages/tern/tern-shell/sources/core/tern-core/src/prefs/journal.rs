@@ -67,6 +67,9 @@ pub(super) fn describe(p: &Prefs) -> String {
             Lock::Auto => "auto".into(),
             Lock::Info => "detected".into(),
             Lock::Open if p.store.get(d.key).is_some() => "store".into(),
+            Lock::Open if d.shape == Shape::Secret && p.keys.get(d.key).is_some() => {
+                "image's keys".into()
+            }
             Lock::Open if p.image.get(d.key).is_some() => "image".into(),
             Lock::Open => "default".into(),
         };
@@ -130,6 +133,7 @@ fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
             }
         }
         (Shape::Number(.., Unit::Percent), key) => format!("{} %", p.number_value(key)),
+        (Shape::Number(.., Unit::Megabytes), key) => format!("{} MB", p.number_value(key)),
         (Shape::Number(..), key) => {
             let v = p.number_value(key);
             match key {
@@ -155,6 +159,15 @@ fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
                 format!("{on} of {}", modes.len())
             }
         }
+        // never a key's text, nor any part of it
+        (Shape::Secret, key) => {
+            if p.secret(key).is_some() {
+                "set".into()
+            } else {
+                "not set".into()
+            }
+        }
+        (Shape::Text(super::TextRule::Locale), _) => p.library_language(),
         (Shape::Text(_), PLAYER_SUBTITLE_LANGUAGE) => {
             let value = p.subtitle_language_value();
             match super::canonical_languages(&value).as_str() {

@@ -66,7 +66,10 @@ impl Asked {
             | LibraryRequest::ClearResume { .. }
             | LibraryRequest::Scan
             | LibraryRequest::Places { .. }
-            | LibraryRequest::SetPlace { .. } => None,
+            | LibraryRequest::SetPlace { .. }
+            | LibraryRequest::Picture { .. }
+            | LibraryRequest::Episodes { .. }
+            | LibraryRequest::Details { .. } => None,
         }
     }
 }
@@ -108,7 +111,8 @@ fn passes(e: LibraryError) -> bool {
         | LibraryError::Store { .. }
         | LibraryError::NoSuchItem
         | LibraryError::Missing
-        | LibraryError::Playback(_) => false,
+        | LibraryError::Playback(_)
+        | LibraryError::NoPicture => false,
     }
 }
 
@@ -244,7 +248,9 @@ impl Library {
                     list => vec![Update::All { kind, sort, list }],
                 }
             }
-            LibraryEvent::Item { item } => vec![Update::Item(item)],
+            LibraryEvent::Item { item } | LibraryEvent::ItemChanged { item } => {
+                vec![Update::Item(item)]
+            }
             LibraryEvent::RowChanged { row, kind } => {
                 if ROW_ORDER.contains(&row) {
                     self.ask(Asked::Row(kind, row));
@@ -269,7 +275,10 @@ impl Library {
                         | LibraryRequest::ClearResume { .. }
                         | LibraryRequest::Scan
                         | LibraryRequest::Places { .. }
-                        | LibraryRequest::SetPlace { .. } => return Vec::new(),
+                        | LibraryRequest::SetPlace { .. }
+                        | LibraryRequest::Picture { .. }
+                        | LibraryRequest::Episodes { .. }
+                        | LibraryRequest::Details { .. } => return Vec::new(),
                     };
                     if self.answered(id).is_some() {
                         self.later(what, refusal, now);
@@ -278,8 +287,13 @@ impl Library {
                 }
                 None => vec![Update::Refused { request, refusal }],
             },
-            // Home asks for no places (yet)
-            LibraryEvent::Places { .. } | LibraryEvent::Place { .. } => Vec::new(),
+            // Home asks for no places, pictures, episodes or details (yet)
+            LibraryEvent::Places { .. }
+            | LibraryEvent::Place { .. }
+            | LibraryEvent::Picture { .. }
+            | LibraryEvent::PictureReady { .. }
+            | LibraryEvent::Episodes { .. }
+            | LibraryEvent::Details { .. } => Vec::new(),
         }
     }
 

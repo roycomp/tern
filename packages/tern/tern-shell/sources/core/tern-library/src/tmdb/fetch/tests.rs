@@ -1,0 +1,437 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! Rounds against a fake TMDB (hand-written answers, made-up titles) and a clock of the
+//! test's own: what is asked, what is kept, the pace, `429`s, failures, a playing file.
+
+use super::*;
+use crate::recognise::{PlaceKind, recognise};
+use crate::store::{Kind, Order, PlaceId};
+use crate::testutil::{Scratch, no_sqlite};
+use crate::tmdb::api::tests::{MOVIE, SEARCH, SEASON, TV, V3_KEY, ctx};
+use crate::tmdb::http::{HOSTS, IMAGE_HOST};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+const NOW: i64 = 1_900_000_000;
+const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4, 5, 6];
+
+/// The test's clock, in milliseconds, shared by the control and the transport.
+#[derive(Clone, Default)]
+struct Clock(Arc<AtomicU64>);
+
+impl Clock {
+    fn ms(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+struct FakeTmdb {
+    clock: Clock,
+    /// (host, target, when) of every request.
+    asked: Arc<Mutex<Vec<(String, String, u64)>>>,
+    /// Answers given once, first, whatever is asked.
+    queued: Vec<Result<Response, NetError>>,
+    /// Override the answer for targets starting so.
+    special: Vec<(&'static str, u16)>,
+}
+
+fn ok(body: &[u8]) -> Response {
+    Response {
+        status: 200,
+        retry_after: None,
+        content_type: None,
+        body: body.to_vec(),
+    }
+}
+
+fn status(s: u16) -> Response {
+    Response {
+        status: s,
+        ..ok(b"{}")
+    }
+}
+
+impl Transport for FakeTmdb {
+    fn get(&mut self, req: &Request) -> Result<Response, NetError> {
+        self.asked.lock().expect("lock").push((
+            req.host.to_string(),
+            req.target.clone(),
+            self.clock.ms(),
+        ));
+        if !self.queued.is_empty() {
+            return self.queued.remove(0);
+        }
+        let t = req.target.as_str();
+        if let Some((_, s)) = self.special.iter().find(|(p, _)| t.starts_with(p)) {
+            return Ok(status(*s));
+        }
+        if req.host == IMAGE_HOST {
+            return Ok(ok(JPEG));
+        }
+        let empty = br#"{"page":1,"results":[]}"#;
+        Ok(
+            if t.starts_with("/3/search/movie?query=The%20Paper%20Boat") {
+                ok(SEARCH.as_bytes())
+            } else if t.starts_with("/3/search/movie") {
+                ok(empty)
+            } else if t.starts_with("/3/movie/501?") {
+                ok(MOVIE.as_bytes())
+            } else if t.starts_with("/3/search/tv?query=Harbour%20Lights") {
+                ok(br#"{"results":[{"id":701,"name":"Harbour Lights","first_air_date":"2019-01-15","popularity":4}]}"#)
+            } else if t.starts_with("/3/tv/701/season/1?") {
+                ok(SEASON.as_bytes())
+            } else if t.starts_with("/3/tv/701?") {
+                ok(TV.as_bytes())
+            } else if t.starts_with("/3/find/tt0000042?") {
+                ok(br#"{"movie_results":[{"id":42,"title":"Old Song","release_date":"1960-01-01"}]}"#)
+            } else if t.starts_with("/3/movie/42?") || t.starts_with("/3/movie/77?") {
+                let id = if t.starts_with("/3/movie/42") { 42 } else { 77 };
+                ok(format!(r#"{{"id":{id},"title":"By Its Id"}}"#).as_bytes())
+            } else {
+                status(404)
+            },
+        )
+    }
+}
+
+struct FakeControl {
+    clock: Clock,
+    news: Vec<News>,
+    sleeps: Vec<Duration>,
+    /// Polls while a file "plays".
+    playing: std::cell::Cell<u32>,
+    base: Instant,
+}
+
+impl FakeControl {
+    fn new(clock: Clock) -> FakeControl {
+        FakeControl {
+            clock,
+            news: Vec::new(),
+            sleeps: Vec::new(),
+            playing: std::cell::Cell::new(0),
+            base: Instant::now(),
+        }
+    }
+}
+
+impl Control for FakeControl {
+    fn now(&self) -> Instant {
+        self.base + Duration::from_millis(self.clock.ms())
+    }
+    fn wall(&self) -> i64 {
+        NOW + (self.clock.ms() / 1000) as i64
+    }
+    fn sleep(&mut self, d: Duration) -> bool {
+        self.sleeps.push(d);
+        self.clock
+            .0
+            .fetch_add(d.as_millis() as u64, Ordering::SeqCst);
+        true
+    }
+    fn playing(&self) -> bool {
+        let left = self.playing.get();
+        if left > 0 {
+            self.playing.set(left - 1);
+        }
+        left > 0
+    }
+    fn interrupted(&self) -> bool {
+        false
+    }
+    fn tell(&mut self, _: &mut Library, news: News) {
+        self.news.push(news);
+    }
+}
+
+struct World {
+    _db: Scratch,
+    lib: Library,
+    cache: Cache,
+    clock: Clock,
+    asked: Arc<Mutex<Vec<(String, String, u64)>>>,
+    net: FakeTmdb,
+    pace: Pace,
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.cache.dir);
+    }
+}
+
+const NAMES: &[&str] = &[
+    "The Paper Boat (2011)/The Paper Boat (2011) 1080p.mkv",
+    "Quiet Meadow (2004).mkv",
+    "Harbour Lights/Season 1/Harbour Lights S01E01.mkv",
+    "Harbour Lights/Season 1/Harbour Lights S01E02.mkv",
+];
+
+fn world(tag: &str, names: &[&str]) -> World {
+    let db = Scratch::new(tag);
+    let mut lib = Library::open(&db.0).expect("open");
+    let place = lib.place(Path::new("/storage/videos")).expect("place");
+    for (i, n) in names.iter().enumerate() {
+        let id = lib
+            .add_file(place, n.as_bytes(), 1000, 0, i as i64)
+            .expect("add");
+        lib.put_recognised(id, &recognise(n, PlaceKind::Auto))
+            .expect("recognised");
+    }
+    let _ = PlaceId(0);
+    let tmp = std::fs::canonicalize(std::env::temp_dir()).expect("temp");
+    let cache = Cache::new(tmp.join(format!("tern-fetch-{tag}-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&cache.dir);
+    let clock = Clock::default();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    World {
+        _db: db,
+        lib,
+        net: FakeTmdb {
+            clock: clock.clone(),
+            asked: asked.clone(),
+            queued: Vec::new(),
+            special: Vec::new(),
+        },
+        cache,
+        clock,
+        asked,
+        pace: Pace::default(),
+    }
+}
+
+impl World {
+    fn round(&mut self, ctl: &mut FakeControl, key: bool, cache_bytes: u64) -> Outcome {
+        Fetcher {
+            lib: &mut self.lib,
+            net: &mut self.net,
+            cache: &self.cache,
+            ctx: key.then(|| ctx("en-US")),
+            cache_bytes,
+            pace: &mut self.pace,
+        }
+        .round(ctl)
+    }
+    fn asked(&self) -> Vec<(String, String, u64)> {
+        self.asked.lock().expect("lock").clone()
+    }
+}
+
+#[test]
+fn a_round_matches_fetches_and_caches() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world("round", NAMES);
+    let mut ctl = FakeControl::new(w.clock.clone());
+    assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+    let asked = w.asked();
+    let targets: Vec<&str> = asked.iter().map(|(_, t, _)| t.as_str()).collect();
+    // what left the box: names, years, ids, never a path or a file's name
+    for (host, target, _) in &asked {
+        assert!(HOSTS.contains(&host.as_str()), "{host}");
+        for leak in [
+            "storage",
+            "videos",
+            ".mkv",
+            "1080p",
+            "Season%201",
+            "S01E0",
+            "%2F",
+        ] {
+            assert!(!target.contains(leak), "{target} carries {leak}");
+        }
+    }
+    assert_eq!(
+        targets[0],
+        format!(
+            "/3/search/movie?query=The%20Paper%20Boat&include_adult=false&language=en-US&page=1&\
+             primary_release_year=2011&api_key={V3_KEY}"
+        )
+    );
+    assert!(targets.iter().any(|t| t.starts_with("/3/movie/501?")));
+    assert!(targets.iter().any(|t| t.starts_with("/3/tv/701/season/1?")));
+    // Quiet Meadow: the year's search, then the title's alone; then left unmatched
+    let quiet: Vec<_> = targets
+        .iter()
+        .filter(|t| t.starts_with("/3/search/movie?query=Quiet%20Meadow"))
+        .collect();
+    assert_eq!(quiet.len(), 2);
+    assert!(quiet[0].contains("primary_release_year=2004") && !quiet[1].contains("2004"));
+    assert!(ctl.news.iter().any(|n| matches!(
+        n,
+        News::Unmatched {
+            kind: TitleKind::Film,
+            ..
+        }
+    )));
+    assert!(ctl.news.iter().any(|n| matches!(
+        n,
+        News::Matched {
+            kind: TitleKind::Show,
+            ..
+        }
+    )));
+    // kept: the film's details, its pictures in the cache
+    let films = w.lib.list(Kind::Films, Order::Title, 10).expect("films");
+    let paper = films
+        .iter()
+        .find_map(|i| i.title.as_ref().filter(|t| t.tmdb == 501))
+        .expect("matched");
+    assert_eq!(paper.certification.as_deref(), Some("PG-13"));
+    let poster = paper.poster.expect("a poster");
+    let row = w.lib.picture(poster).expect("row").expect("there");
+    let file = row.file.expect("fetched");
+    assert_eq!(w.cache.read(&file).ok().as_deref(), Some(JPEG));
+    assert!(ctl.news.contains(&News::Picture(poster)));
+    // the stills are fetched only when asked
+    assert!(!targets.iter().any(|t| t.contains("/w300/")));
+    // and a second round asks nothing
+    let before = w.asked().len();
+    assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+    assert_eq!(w.asked().len(), before);
+    // asked for a still: fetched first
+    let eps = w.lib.list(Kind::Shows, Order::Title, 10).expect("episodes");
+    let still = eps
+        .iter()
+        .find_map(|i| i.episode.as_ref().and_then(|e| e.still))
+        .expect("E01's still");
+    w.lib.want_picture(still).expect("want");
+    assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+    let last = w.asked().last().cloned().expect("asked");
+    assert_eq!(
+        (last.0.as_str(), last.1.as_str()),
+        (IMAGE_HOST, "/t/p/w300/e1.jpg")
+    );
+}
+
+#[test]
+fn ids_in_names_go_first() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world(
+        "ids",
+        &["Old Song [imdbid-tt0000042].mkv", "Something {tmdb-77}.mkv"],
+    );
+    let mut ctl = FakeControl::new(w.clock.clone());
+    assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+    let targets: Vec<String> = w.asked().into_iter().map(|(_, t, _)| t).collect();
+    assert!(
+        targets.iter().all(|t| !t.starts_with("/3/search")),
+        "{targets:?}"
+    );
+    assert!(
+        targets
+            .iter()
+            .any(|t| t.starts_with("/3/find/tt0000042?external_source=imdb_id"))
+    );
+    assert!(targets.iter().any(|t| t.starts_with("/3/movie/42?")));
+    assert!(targets.iter().any(|t| t.starts_with("/3/movie/77?")));
+}
+
+#[test]
+fn the_pace_429s_and_failures() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world("pace", NAMES);
+    // at most 4 a second
+    let mut ctl = FakeControl::new(w.clock.clone());
+    w.net.queued.push(Ok(Response {
+        retry_after: Some(Duration::from_secs(3)),
+        ..status(429)
+    }));
+    w.net.queued.push(Ok(status(429)));
+    assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+    let asked = w.asked();
+    for pair in asked.windows(2) {
+        assert!(pair[1].2 - pair[0].2 >= 250, "{pair:?}");
+    }
+    // a 429 waits as told, then BACKOFF_429 doubled, and asks the same again
+    assert_eq!(asked[0].1, asked[1].1);
+    assert_eq!(asked[1].1, asked[2].1);
+    assert!(ctl.sleeps.contains(&Duration::from_secs(3)));
+    assert!(ctl.sleeps.contains(&(BACKOFF_429 * 2)));
+
+    // no key: nothing asked
+    let mut w = world("pace-nokey", NAMES);
+    let mut ctl = FakeControl::new(w.clock.clone());
+    assert_eq!(w.round(&mut ctl, false, 1 << 30), Outcome::NoKey);
+    assert!(w.asked().is_empty());
+    // a refused key ends the round
+    w.net.queued.push(Ok(status(401)));
+    assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::BadKey);
+    // TMDB failing, or the network: offline, nothing marked unmatched
+    w.net.queued.push(Ok(status(503)));
+    assert!(matches!(w.round(&mut ctl, true, 1 << 30), Outcome::Offline(e) if !e.contains(V3_KEY)));
+    w.net.queued.push(Err(NetError::Timeout));
+    assert!(matches!(
+        w.round(&mut ctl, true, 1 << 30),
+        Outcome::Offline(_)
+    ));
+    assert!(ctl.news.is_empty(), "{:?}", ctl.news);
+    // always 429: given up after TRIES_429
+    for _ in 0..TRIES_429 {
+        w.net.queued.push(Ok(status(429)));
+    }
+    let before = w.asked().len();
+    assert!(matches!(
+        w.round(&mut ctl, true, 1 << 30),
+        Outcome::Offline(_)
+    ));
+    assert_eq!(w.asked().len() - before, TRIES_429 as usize);
+}
+
+#[test]
+fn a_playing_file_holds_the_round_back() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world("playing", &NAMES[..1]);
+    let mut ctl = FakeControl::new(w.clock.clone());
+    ctl.playing.set(3);
+    assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+    let first = w.asked()[0].2;
+    assert!(first >= 3 * PLAYING_POLL.as_millis() as u64, "{first}");
+    assert_eq!(&ctl.sleeps[..3], &[PLAYING_POLL; 3]);
+}
+
+#[test]
+fn not_found_and_bad_pictures_and_the_cache_s_cap() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world("pictures", &NAMES[..1]);
+    w.net.special.push(("/t/p/w1280/", 404));
+    let mut ctl = FakeControl::new(w.clock.clone());
+    // a cap below the two pictures: the first fetched is dropped once the second comes
+    assert_eq!(w.round(&mut ctl, true, JPEG.len() as u64), Outcome::Done);
+    let fetched: Vec<PictureId> = ctl
+        .news
+        .iter()
+        .filter_map(|n| match n {
+            News::Picture(p) => Some(*p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fetched.len(), 2, "{:?}", ctl.news);
+    assert!(
+        ctl.news.iter().any(|n| matches!(n, News::PictureFailed(_))),
+        "the backdrop"
+    );
+    let files: Vec<Option<String>> = fetched
+        .iter()
+        .map(|p| w.lib.picture(*p).expect("row").expect("there").file)
+        .collect();
+    assert_eq!(files.iter().filter(|f| f.is_some()).count(), 1);
+    let kept = files.iter().flatten().next().expect("one kept");
+    assert!(w.cache.read(kept).is_ok());
+    // the first one's file is gone from the cache's folder too
+    let first = crate::pictures::file_name("w342", "/posteren2.jpg");
+    assert_ne!(kept, &first);
+    assert!(!PathBuf::from(&w.cache.dir).join(&first).exists());
+    assert_eq!(w.lib.pictures_bytes(), Ok(JPEG.len() as u64));
+}

@@ -1,0 +1,603 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! TMDB's API v3 (docs/logs/2026-12-15-library-research.md, section A): the requests the
+//! library makes, and their answers read into the store's records.
+//!
+//! - **The key** ([`Key::parse`]) by its shape: 32 hexadecimal digits are a v3 API key, sent
+//!   as the `api_key` parameter; anything else is taken as a v4 read access token, sent as
+//!   `Authorization: Bearer`.
+//! - **Requests** carry only what was parsed from a name (a title or a show's name, a year),
+//!   an id, the language and the adult switch: never a path or a file's name.
+//! - **A film's details** in one request: `append_to_response=release_dates,credits,images,
+//!   external_ids` and `include_image_language=<lang>,en,null`. A show's with
+//!   `content_ratings,credits,images,external_ids`; a season's on its own.
+//! - **Pictures** chosen from `images`: the library's language first, then English, then
+//!   those without text (`null`), the best voted within each; the details' own path when the
+//!   list has none. Fetched at [`POSTER`], [`BACKDROP`], [`LOGO`], [`STILL`].
+//! - **The certification** is the one for the language's country (`en-US`: US; `fr`: FR),
+//!   else the US one: a film's theatrical release first, then the others; a show's content
+//!   rating.
+
+use crate::store::meta::{
+    CastRecord, EpisodeRecord, PersonRecord, PictureRef, SeasonRecord, TitleKind, TitleRecord,
+};
+use tern_core::json::{self, Value};
+
+use super::http::{API_HOST, IMAGE_HOST, Request, query};
+
+/// The sizes pictures are fetched at (docs/logs/2026-12-15-library-research.md, F).
+pub const POSTER: &str = "w342";
+pub const BACKDROP: &str = "w1280";
+pub const LOGO: &str = "w500";
+pub const STILL: &str = "w300";
+/// The cast kept, in billing order.
+pub const CAST: usize = 10;
+
+/// A TMDB key, by its shape.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Key {
+    /// v3: the `api_key` parameter.
+    ApiKey(String),
+    /// v4: `Authorization: Bearer`.
+    Bearer(String),
+}
+
+impl std::fmt::Debug for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Key::ApiKey(_) => f.write_str("ApiKey(…)"),
+            Key::Bearer(_) => f.write_str("Bearer(…)"),
+        }
+    }
+}
+
+impl Key {
+    /// The key's form by its shape; none for an empty one.
+    pub fn parse(key: &str) -> Option<Key> {
+        let key = key.trim();
+        if key.is_empty() {
+            return None;
+        }
+        if key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            Some(Key::ApiKey(key.to_string()))
+        } else {
+            Some(Key::Bearer(key.to_string()))
+        }
+    }
+}
+
+/// What every request of the library carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Context {
+    pub key: Key,
+    /// `en-US`, `fr`.
+    pub language: String,
+    pub adult: bool,
+}
+
+impl Context {
+    /// The language's own part (`en` of `en-US`), as `include_image_language` takes it.
+    pub fn image_language(&self) -> String {
+        self.language
+            .split('-')
+            .next()
+            .unwrap_or("en")
+            .to_ascii_lowercase()
+    }
+
+    /// The language's country (`US` of `en-US`), for certifications; none without one.
+    pub fn country(&self) -> Option<String> {
+        self.language
+            .split_once('-')
+            .map(|(_, c)| c.to_ascii_uppercase())
+    }
+
+    /// `include_image_language`: the language, English, none, without repeats.
+    fn image_languages(&self) -> String {
+        let lang = self.image_language();
+        if lang == "en" {
+            "en,null".into()
+        } else {
+            format!("{lang},en,null")
+        }
+    }
+
+    /// A request to the API for `path` with `params` (the key added as its form says).
+    fn api(&self, path: &str, params: &[(&str, &str)]) -> Request {
+        let mut all: Vec<(&str, &str)> = params.to_vec();
+        let bearer = match &self.key {
+            Key::ApiKey(k) => {
+                all.push(("api_key", k));
+                None
+            }
+            Key::Bearer(t) => Some(t.clone()),
+        };
+        Request {
+            host: API_HOST,
+            target: query(path, &all),
+            bearer,
+            accept: "application/json",
+        }
+    }
+
+    fn adult(&self) -> &'static str {
+        if self.adult { "true" } else { "false" }
+    }
+
+    /// A film's search by its title, the year if known: `primary_release_year` when
+    /// `strict`, else no year at all (the matcher weighs the years).
+    pub fn search_movie(&self, title: &str, year: Option<u16>, strict: bool) -> Request {
+        let y = year.map(|y| y.to_string());
+        let mut p = vec![
+            ("query", title),
+            ("include_adult", self.adult()),
+            ("language", self.language.as_str()),
+            ("page", "1"),
+        ];
+        if strict && let Some(y) = y.as_deref() {
+            p.push(("primary_release_year", y));
+        }
+        self.api("/3/search/movie", &p)
+    }
+
+    /// A show's search by its name, its first year if known (`first_air_date_year` when
+    /// `strict`).
+    pub fn search_tv(&self, name: &str, year: Option<u16>, strict: bool) -> Request {
+        let y = year.map(|y| y.to_string());
+        let mut p = vec![
+            ("query", name),
+            ("include_adult", self.adult()),
+            ("language", self.language.as_str()),
+            ("page", "1"),
+        ];
+        if strict && let Some(y) = y.as_deref() {
+            p.push(("first_air_date_year", y));
+        }
+        self.api("/3/search/tv", &p)
+    }
+
+    /// A title by its IMDb id (`tt` and digits).
+    pub fn find_imdb(&self, imdb: &str) -> Request {
+        let id: String = imdb.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        self.api(
+            &format!("/3/find/{id}"),
+            &[
+                ("external_source", "imdb_id"),
+                ("language", self.language.as_str()),
+            ],
+        )
+    }
+
+    /// A film's details, with its certifications, credits, pictures and ids.
+    pub fn movie(&self, id: i64) -> Request {
+        let images = self.image_languages();
+        self.api(
+            &format!("/3/movie/{id}"),
+            &[
+                ("language", self.language.as_str()),
+                (
+                    "append_to_response",
+                    "release_dates,credits,images,external_ids",
+                ),
+                ("include_image_language", images.as_str()),
+            ],
+        )
+    }
+
+    /// A show's details, with its ratings, credits, pictures and ids.
+    pub fn tv(&self, id: i64) -> Request {
+        let images = self.image_languages();
+        self.api(
+            &format!("/3/tv/{id}"),
+            &[
+                ("language", self.language.as_str()),
+                (
+                    "append_to_response",
+                    "content_ratings,credits,images,external_ids",
+                ),
+                ("include_image_language", images.as_str()),
+            ],
+        )
+    }
+
+    /// A show's season with its episodes.
+    pub fn season(&self, id: i64, number: u16) -> Request {
+        self.api(
+            &format!("/3/tv/{id}/season/{number}"),
+            &[("language", self.language.as_str())],
+        )
+    }
+}
+
+/// A picture's request: `path` (TMDB's, `/abc.jpg`) at `size`.
+pub fn picture(size: &str, path: &str) -> Option<Request> {
+    let ok = |s: &str, extra: &[u8]| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
+    };
+    let file = path.strip_prefix('/')?;
+    if !ok(size, b"") || !ok(file, b"._-") || file.starts_with('.') {
+        return None;
+    }
+    Some(Request {
+        host: IMAGE_HOST,
+        target: format!("/t/p/{size}/{file}"),
+        bearer: None,
+        accept: "image/webp,image/png,image/jpeg",
+    })
+}
+
+/// Why an answer can't be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadError {
+    Json(json::Error),
+    /// JSON, but not what was asked (no `id`, no `results`).
+    Shape(&'static str),
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReadError::Json(e) => write!(f, "{e}"),
+            ReadError::Shape(what) => write!(f, "not TMDB's answer: {what}"),
+        }
+    }
+}
+
+fn parse(body: &[u8]) -> Result<Value, ReadError> {
+    json::parse(body).map_err(ReadError::Json)
+}
+
+/// One of a search's results.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub id: i64,
+    pub title: String,
+    pub original_title: Option<String>,
+    pub year: Option<u16>,
+    pub popularity: f64,
+}
+
+/// The year of `YYYY-MM-DD`.
+pub fn year_of(date: Option<&str>) -> Option<u16> {
+    let d = date?;
+    let y = d.get(..4)?;
+    if !y.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    y.parse().ok().filter(|y| (1800..=2200).contains(y))
+}
+
+/// A date as TMDB gives it, kept when it is `YYYY-MM-DD`.
+fn date(v: Option<&Value>) -> Option<String> {
+    let d = v?.as_text()?;
+    let ok = d.len() == 10
+        && d.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        });
+    ok.then(|| d.to_string())
+}
+
+fn text(v: &Value, key: &str) -> Option<String> {
+    v.get(key)?.as_text().map(str::to_string)
+}
+
+/// A search's results (`kind` says which names to read: `title` or `name`).
+pub fn read_search(kind: TitleKind, body: &[u8]) -> Result<Vec<Found>, ReadError> {
+    let v = parse(body)?;
+    let results = v
+        .get("results")
+        .ok_or(ReadError::Shape("no results"))?
+        .items();
+    Ok(results.iter().filter_map(|r| found(kind, r)).collect())
+}
+
+fn found(kind: TitleKind, r: &Value) -> Option<Found> {
+    let (title, original, date_key) = match kind {
+        TitleKind::Film => ("title", "original_title", "release_date"),
+        TitleKind::Show => ("name", "original_name", "first_air_date"),
+    };
+    Some(Found {
+        id: r.get("id")?.as_i64().filter(|&id| id > 0)?,
+        title: text(r, title)?,
+        original_title: text(r, original),
+        year: year_of(date(r.get(date_key)).as_deref()),
+        popularity: r.get("popularity").and_then(Value::as_f64).unwrap_or(0.0),
+    })
+}
+
+/// `/find`'s answer: the first film or show of `kind`.
+pub fn read_find(kind: TitleKind, body: &[u8]) -> Result<Option<Found>, ReadError> {
+    let v = parse(body)?;
+    let list = match kind {
+        TitleKind::Film => "movie_results",
+        TitleKind::Show => "tv_results",
+    };
+    Ok(v.get(list)
+        .map(Value::items)
+        .unwrap_or_default()
+        .iter()
+        .find_map(|r| found(kind, r)))
+}
+
+/// The best picture of `list` (`images.posters` …) in the library's language order, else
+/// the details' own `fallback` path.
+fn choose(
+    list: Option<&Value>,
+    ctx: &Context,
+    size: &'static str,
+    fallback: Option<String>,
+) -> Option<PictureRef> {
+    let lang = ctx.image_language();
+    let rank = |v: &Value| -> Option<u8> {
+        match v.get("iso_639_1") {
+            Some(Value::String(l)) if l.eq_ignore_ascii_case(&lang) => Some(0),
+            Some(Value::String(l)) if l.eq_ignore_ascii_case("en") => Some(1),
+            None | Some(Value::Null) => Some(2),
+            Some(_) => None,
+        }
+    };
+    let best = list
+        .map(Value::items)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| {
+            let path = p.get("file_path")?.as_text()?.to_string();
+            picture(size, &path)?;
+            let votes = p.get("vote_average").and_then(Value::as_f64).unwrap_or(0.0);
+            let count = p.get("vote_count").and_then(Value::as_f64).unwrap_or(0.0);
+            Some((rank(p)?, votes, count, path))
+        })
+        .min_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(b.1.total_cmp(&a.1))
+                .then(b.2.total_cmp(&a.2))
+        })
+        .map(|(_, _, _, path)| path);
+    best.or(fallback)
+        .filter(|p| picture(size, p).is_some())
+        .map(|path| PictureRef { path, size })
+}
+
+/// The cast (billing order) and the directors of `credits`.
+fn people(credits: Option<&Value>, crew_job: &str) -> (Vec<CastRecord>, Vec<PersonRecord>) {
+    let Some(c) = credits else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut cast: Vec<(i64, i64, String, Option<String>)> = c
+        .get("cast")
+        .map(Value::items)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| {
+            Some((
+                p.get("order").and_then(Value::as_i64).unwrap_or(i64::MAX),
+                p.get("id")?.as_i64()?,
+                text(p, "name")?,
+                text(p, "character"),
+            ))
+        })
+        .collect();
+    cast.sort_by_key(|(order, ..)| *order);
+    let mut seen = Vec::new();
+    let cast = cast
+        .into_iter()
+        .filter(|(_, id, ..)| {
+            let new = !seen.contains(id);
+            seen.push(*id);
+            new
+        })
+        .take(CAST)
+        .map(|(_, id, name, character)| (id, name, character))
+        .collect();
+    let mut directors: Vec<PersonRecord> = Vec::new();
+    for p in c.get("crew").map(Value::items).unwrap_or_default() {
+        if p.get("job").and_then(Value::as_str) == Some(crew_job)
+            && let (Some(id), Some(name)) = (p.get("id").and_then(Value::as_i64), text(p, "name"))
+            && !directors.iter().any(|(d, _)| *d == id)
+        {
+            directors.push((id, name));
+        }
+    }
+    (cast, directors)
+}
+
+fn genres(v: &Value) -> Vec<String> {
+    v.get("genres")
+        .map(Value::items)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|g| text(g, "name"))
+        .collect()
+}
+
+/// A film's certification for the context's country (else the US): the theatrical
+/// release's (type 3), else the first one given.
+fn film_certification(v: &Value, ctx: &Context) -> Option<String> {
+    let countries = v.get("release_dates")?.get("results")?.items();
+    let pick = |country: &str| {
+        let c = countries.iter().find(|c| {
+            c.get("iso_3166_1")
+                .and_then(Value::as_str)
+                .is_some_and(|x| x.eq_ignore_ascii_case(country))
+        })?;
+        let dates = c.get("release_dates")?.items();
+        fn cert(d: &Value) -> Option<&str> {
+            d.get("certification").and_then(Value::as_text)
+        }
+        dates
+            .iter()
+            .find(|d| d.get("type").and_then(Value::as_i64) == Some(3) && cert(d).is_some())
+            .or_else(|| dates.iter().find(|d| cert(d).is_some()))
+            .and_then(cert)
+            .map(str::to_string)
+    };
+    ctx.country().and_then(|c| pick(&c)).or_else(|| pick("US"))
+}
+
+/// A show's content rating for the context's country (else the US).
+fn show_rating(v: &Value, ctx: &Context) -> Option<String> {
+    let list = v.get("content_ratings")?.get("results")?.items();
+    let pick = |country: &str| {
+        list.iter()
+            .find(|c| {
+                c.get("iso_3166_1")
+                    .and_then(Value::as_str)
+                    .is_some_and(|x| x.eq_ignore_ascii_case(country))
+            })
+            .and_then(|c| c.get("rating")?.as_text().map(str::to_string))
+    };
+    ctx.country().and_then(|c| pick(&c)).or_else(|| pick("US"))
+}
+
+fn imdb(v: &Value) -> Option<String> {
+    let id = v
+        .get("imdb_id")
+        .or_else(|| v.get("external_ids")?.get("imdb_id"))?
+        .as_text()?;
+    (id.starts_with("tt") && id.len() <= 16 && id[2..].bytes().all(|b| b.is_ascii_digit()))
+        .then(|| id.to_string())
+}
+
+/// A film's details (`/3/movie/{id}` with what is appended).
+pub fn read_movie(body: &[u8], ctx: &Context) -> Result<TitleRecord, ReadError> {
+    let v = parse(body)?;
+    let tmdb = v
+        .get("id")
+        .and_then(Value::as_i64)
+        .ok_or(ReadError::Shape("no id"))?;
+    let title = text(&v, "title").ok_or(ReadError::Shape("no title"))?;
+    let images = v.get("images");
+    let release = date(v.get("release_date"));
+    let (cast, directors) = people(v.get("credits"), "Director");
+    Ok(TitleRecord {
+        tmdb,
+        imdb: imdb(&v),
+        original_title: text(&v, "original_title").filter(|o| *o != title),
+        title,
+        year: year_of(release.as_deref()),
+        date: release,
+        overview: text(&v, "overview"),
+        runtime: v.get("runtime").and_then(Value::as_u32).filter(|&r| r > 0),
+        genres: genres(&v),
+        certification: film_certification(&v, ctx),
+        poster: choose(
+            images.and_then(|i| i.get("posters")),
+            ctx,
+            POSTER,
+            text(&v, "poster_path"),
+        ),
+        backdrop: choose(
+            images.and_then(|i| i.get("backdrops")),
+            ctx,
+            BACKDROP,
+            text(&v, "backdrop_path"),
+        ),
+        logo: choose(images.and_then(|i| i.get("logos")), ctx, LOGO, None),
+        cast,
+        directors,
+    })
+}
+
+/// A show's details (`/3/tv/{id}` with what is appended); its creators as its directors.
+pub fn read_tv(body: &[u8], ctx: &Context) -> Result<TitleRecord, ReadError> {
+    let v = parse(body)?;
+    let tmdb = v
+        .get("id")
+        .and_then(Value::as_i64)
+        .ok_or(ReadError::Shape("no id"))?;
+    let title = text(&v, "name").ok_or(ReadError::Shape("no name"))?;
+    let images = v.get("images");
+    let first = date(v.get("first_air_date"));
+    let (cast, _) = people(v.get("credits"), "");
+    let creators = v
+        .get("created_by")
+        .map(Value::items)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| Some((p.get("id")?.as_i64()?, text(p, "name")?)))
+        .collect();
+    let runtime = v
+        .get("episode_run_time")
+        .map(Value::items)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Value::as_u32)
+        .find(|&r| r > 0);
+    Ok(TitleRecord {
+        tmdb,
+        imdb: imdb(&v),
+        original_title: text(&v, "original_name").filter(|o| *o != title),
+        title,
+        year: year_of(first.as_deref()),
+        date: first,
+        overview: text(&v, "overview"),
+        runtime,
+        genres: genres(&v),
+        certification: show_rating(&v, ctx),
+        poster: choose(
+            images.and_then(|i| i.get("posters")),
+            ctx,
+            POSTER,
+            text(&v, "poster_path"),
+        ),
+        backdrop: choose(
+            images.and_then(|i| i.get("backdrops")),
+            ctx,
+            BACKDROP,
+            text(&v, "backdrop_path"),
+        ),
+        logo: choose(images.and_then(|i| i.get("logos")), ctx, LOGO, None),
+        cast,
+        directors: creators,
+    })
+}
+
+/// A season with its episodes (`/3/tv/{id}/season/{n}`).
+pub fn read_season(body: &[u8], ctx: &Context) -> Result<SeasonRecord, ReadError> {
+    let v = parse(body)?;
+    let number = v
+        .get("season_number")
+        .and_then(Value::as_i64)
+        .and_then(|n| u16::try_from(n).ok())
+        .ok_or(ReadError::Shape("no season number"))?;
+    let episodes = v
+        .get("episodes")
+        .map(Value::items)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| {
+            let n = u16::try_from(e.get("episode_number")?.as_i64()?).ok()?;
+            Some(EpisodeRecord {
+                number: n,
+                name: text(e, "name"),
+                overview: text(e, "overview"),
+                date: date(e.get("air_date")),
+                runtime: e.get("runtime").and_then(Value::as_u32).filter(|&r| r > 0),
+                still: text(e, "still_path")
+                    .filter(|p| picture(STILL, p).is_some())
+                    .map(|path| PictureRef { path, size: STILL }),
+            })
+        })
+        .collect();
+    let _ = ctx;
+    Ok(SeasonRecord {
+        number,
+        name: text(&v, "name"),
+        overview: text(&v, "overview"),
+        date: date(v.get("air_date")),
+        poster: text(&v, "poster_path")
+            .filter(|p| picture(POSTER, p).is_some())
+            .map(|path| PictureRef { path, size: POSTER }),
+        episodes,
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

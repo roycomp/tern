@@ -245,7 +245,8 @@ fn options(s: &Setting) -> Option<(Vec<String>, Option<usize>)> {
             | Kind::Switch
             | Kind::Number { .. }
             | Kind::List { .. }
-            | Kind::Info,
+            | Kind::Info
+            | Kind::Secret,
             _,
         ) => return None,
     };
@@ -261,7 +262,8 @@ fn option_value(s: &Setting, option: String) -> Value {
         | Kind::Switch
         | Kind::Number { .. }
         | Kind::List { .. }
-        | Kind::Info => Value::Choice(option),
+        | Kind::Info
+        | Kind::Secret => Value::Choice(option),
     }
 }
 
@@ -369,7 +371,7 @@ impl SettingsView {
             }
             // the allowed modes open even while Auto governs them, to be seen
             (Kind::List { .. }, _) => Control::Opens,
-            (Kind::Switch | Kind::Number { .. } | Kind::Info, _) => Control::Text,
+            (Kind::Switch | Kind::Number { .. } | Kind::Info | Kind::Secret, _) => Control::Text,
         };
         Row {
             id: RowId::Setting(key.to_string()),
@@ -706,7 +708,8 @@ impl SettingsView {
                         });
                         return out;
                     }
-                    Kind::Info => return out,
+                    // a key isn't typed here
+                    Kind::Info | Kind::Secret => return out,
                     Kind::Switch
                     | Kind::Number { .. }
                     | Kind::Choice { .. }
@@ -729,7 +732,14 @@ impl SettingsView {
                         }
                     }
                     // a number is adjusted instead (`key`)
-                    (Kind::Switch | Kind::Number { .. } | Kind::List { .. } | Kind::Info, _) => {}
+                    (
+                        Kind::Switch
+                        | Kind::Number { .. }
+                        | Kind::List { .. }
+                        | Kind::Info
+                        | Kind::Secret,
+                        _,
+                    ) => {}
                 }
             }
             // the old settings and the headings: nothing to change

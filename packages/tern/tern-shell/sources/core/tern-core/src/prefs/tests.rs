@@ -697,6 +697,11 @@ fn the_schema_names_every_setting_with_its_kind_and_group() {
             PLAYER_SUBTITLES,
             PLAYER_SUBTITLE_LANGUAGE,
             UI_GLASS_FROST,
+            LIBRARY_TMDB_KEY,
+            LIBRARY_MDBLIST_KEY,
+            LIBRARY_LANGUAGE,
+            LIBRARY_ADULT,
+            LIBRARY_PICTURE_CACHE,
         ]
     );
     assert!(p.setting(VIDEO_AUTO).is_none() && p.setting(AUDIO_AUTO).is_none());
@@ -709,6 +714,7 @@ fn the_schema_names_every_setting_with_its_kind_and_group() {
                 | (Kind::Text { .. }, Value::Text(_))
                 | (Kind::List { .. }, Value::List(_))
                 | (Kind::Info, Value::Info(_))
+                | (Kind::Secret, Value::Secret { .. })
         );
         assert!(fits, "{}: {:?} {:?}", s.key, s.kind, s.value);
         // the members carry what Auto gives them; the others nothing
@@ -1230,13 +1236,13 @@ fn a_store_written_by_today_s_code_keeps_every_value() {
 
 // --- what today's code (before ADR-0011's step 6) wrote and logged ---
 
-const DEFAULTS_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default)"#;
-const TV_LINE: &str = r#"detected from Test TV; video.auto=On (default), video.resolution=1920×1080 (auto), video.refresh_rate=60 Hz (auto), video.modes=All 5 (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default)"#;
-const ENV_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (default), video.refresh_rate=60 Hz (default), video.modes=All 5 (default), video.hdr10=Off (TERN_HDR), video.hlg=Off (TERN_HDR), video.adjust_refresh_rate=Off (store), video.match_resolution=On (default), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (TERN_PASSTHROUGH), audio.ac3=On (TERN_PASSTHROUGH), audio.eac3=Off (TERN_PASSTHROUGH), audio.truehd=Off (TERN_PASSTHROUGH), audio.dts=On (TERN_PASSTHROUGH), audio.dtshd=Off (TERN_PASSTHROUGH), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (TERN_CEC_DEVICE_TYPE), player.audio_language=Spanish, English (TERN_AUDIO_LANG), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default)"#;
-const FORCE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (forced) (TERN_HDR), video.hlg=On (forced) (TERN_HDR), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default)"#;
-const IMAGE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=French, German (image), player.subtitles=Forced only (default), player.subtitle_language=French, German (image), ui.glass_frost=30 % (default)"#;
-const EDITED_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=30 % (default)"#;
-const RELOADED_LINE: &str = r#"last detected from Test TV (cached); video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=30 % (default)"#;
+const DEFAULTS_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
+const TV_LINE: &str = r#"detected from Test TV; video.auto=On (default), video.resolution=1920×1080 (auto), video.refresh_rate=60 Hz (auto), video.modes=All 5 (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
+const ENV_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (default), video.refresh_rate=60 Hz (default), video.modes=All 5 (default), video.hdr10=Off (TERN_HDR), video.hlg=Off (TERN_HDR), video.adjust_refresh_rate=Off (store), video.match_resolution=On (default), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (TERN_PASSTHROUGH), audio.ac3=On (TERN_PASSTHROUGH), audio.eac3=Off (TERN_PASSTHROUGH), audio.truehd=Off (TERN_PASSTHROUGH), audio.dts=On (TERN_PASSTHROUGH), audio.dtshd=Off (TERN_PASSTHROUGH), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (TERN_CEC_DEVICE_TYPE), player.audio_language=Spanish, English (TERN_AUDIO_LANG), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
+const FORCE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (forced) (TERN_HDR), video.hlg=On (forced) (TERN_HDR), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
+const IMAGE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=French, German (image), player.subtitles=Forced only (default), player.subtitle_language=French, German (image), ui.glass_frost=30 % (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
+const EDITED_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=30 % (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
+const RELOADED_LINE: &str = r#"last detected from Test TV (cached); video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=30 % (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), library.language=en-US (default), library.adult=Off (default), library.picture_cache_mb=1024 MB (default)"#;
 /// The store as today's code (before ADR-0011's step 6) wrote it after the edits in
 /// `a_store_written_by_today_s_code_keeps_every_value`.
 const STORE_OF_TODAY: &str = r#"# Tern's settings, written by tern-shell's settings screen: key=value, one a line.
@@ -1418,4 +1424,148 @@ fn auto_s_resolution_and_rate_are_the_best_up_to_1080p60() {
         mode(1920, 1080, 148500, 2640, 1125, false),
     ];
     assert_eq!(shown(fifty), (choice("1920x1080"), choice("50.000")));
+}
+
+// --- the library's settings (docs/decisions/0013-the-library.md, step 2) ---
+
+const TMDB_V3: &str = "0123456789abcdef0123456789abcdef";
+
+/// The keys: the image's keys file under the store, an empty store value clearing it, never
+/// shown but as set and the last 4, never in the journal, refused when not a key's text.
+#[test]
+fn library_keys_are_secrets_layered_over_the_image_s_keys_file() {
+    let keys = Store::parse(format!("library.tmdb_key={TMDB_V3}\nvideo.auto=off\n").as_bytes()).0;
+    let p = prefs().with_keys(keys.clone());
+    assert_eq!(p.library().tmdb_key.as_deref(), Some(TMDB_V3));
+    assert_eq!(p.library().mdblist_key, None);
+    assert!(p.auto(Group::Video), "the keys file sets nothing but keys");
+    assert_eq!(
+        value(&p, LIBRARY_TMDB_KEY),
+        Value::Secret {
+            set: true,
+            last4: "cdef".into()
+        }
+    );
+    assert_eq!(
+        value(&p, LIBRARY_MDBLIST_KEY),
+        Value::Secret {
+            set: false,
+            last4: String::new()
+        }
+    );
+    assert_eq!(setting(&p, LIBRARY_TMDB_KEY).kind, Kind::Secret);
+    assert_eq!(lock(&p, LIBRARY_TMDB_KEY), Lock::Open);
+    let line = p.describe();
+    assert!(!line.contains(TMDB_V3) && !line.contains("cdef"), "{line}");
+    assert!(
+        line.contains("library.tmdb_key=set (image's keys)"),
+        "{line}"
+    );
+    assert!(!format!("{:?}", p.library()).contains("cdef"));
+    assert!(!format!("{:?}", p.library()).contains("0123"));
+    // the store's over the file's; empty: no key at all
+    let (p, w) = prefs_with(&[], "", "library.tmdb_key=short-key\n");
+    assert!(w.is_empty(), "{w:?}");
+    let mut p = p.with_keys(keys);
+    assert_eq!(p.library().tmdb_key.as_deref(), Some("short-key"));
+    assert_eq!(
+        value(&p, LIBRARY_TMDB_KEY),
+        Value::Secret {
+            set: true,
+            last4: String::new()
+        },
+        "a short key shows nothing of itself"
+    );
+    assert_eq!(
+        p.set(LIBRARY_TMDB_KEY, &Value::Text(String::new())),
+        Ok(true)
+    );
+    assert_eq!(p.library().tmdb_key, None);
+    assert_eq!(p.reset(LIBRARY_TMDB_KEY), Ok(true));
+    assert_eq!(p.library().tmdb_key.as_deref(), Some(TMDB_V3));
+    let token = format!("eyJhbGciOiJIUzI1NiJ9.{}.sig-WXYZ", "a".repeat(40));
+    assert_eq!(
+        p.set(LIBRARY_TMDB_KEY, &Value::Text(format!(" {token} "))),
+        Ok(true)
+    );
+    assert_eq!(p.library().tmdb_key.as_deref(), Some(token.as_str()));
+    assert!(
+        p.store_text()
+            .contains(&format!("library.tmdb_key={token}\n"))
+    );
+    for bad in [
+        "two words",
+        "tab\there",
+        "é-not-ascii",
+        &"x".repeat(MAX_SECRET + 1),
+    ] {
+        assert_eq!(
+            p.set(LIBRARY_TMDB_KEY, &Value::Text(bad.to_string())),
+            Err(Refusal::Invalid),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        p.set(
+            LIBRARY_TMDB_KEY,
+            &Value::Secret {
+                set: true,
+                last4: String::new()
+            }
+        ),
+        Err(Refusal::WrongKind)
+    );
+}
+
+/// The language (TMDB's form, canonical case), adult titles (off) and the cache's size.
+#[test]
+fn library_language_adult_and_cache() {
+    let mut p = prefs();
+    let lib = p.library();
+    assert_eq!(
+        (lib.language.as_str(), lib.adult, lib.picture_cache_bytes),
+        ("en-US", false, 1024 << 20)
+    );
+    assert_eq!(value(&p, LIBRARY_LANGUAGE), Value::Text("en-US".into()));
+    let Kind::Text { rule, suggestions } = setting(&p, LIBRARY_LANGUAGE).kind else {
+        panic!("a text")
+    };
+    assert_eq!(rule, TextRule::Locale);
+    assert_eq!(suggestions[0], "en-US");
+    assert_eq!(
+        p.set(LIBRARY_LANGUAGE, &Value::Text("de-de".into())),
+        Ok(true)
+    );
+    assert_eq!(p.library().language, "de-DE");
+    assert_eq!(p.set(LIBRARY_LANGUAGE, &Value::Text("FR".into())), Ok(true));
+    assert_eq!(p.library().language, "fr");
+    for bad in ["english", "e-US", "en_US", "en-USA", ""] {
+        assert_eq!(
+            p.set(LIBRARY_LANGUAGE, &Value::Text(bad.into())),
+            Err(Refusal::Invalid),
+            "{bad}"
+        );
+    }
+    assert_eq!(p.set(LIBRARY_ADULT, &Value::Switch(true)), Ok(true));
+    assert!(p.library().adult);
+    assert_eq!(p.set(LIBRARY_PICTURE_CACHE, &Value::Number(256)), Ok(true));
+    assert_eq!(p.library().picture_cache_bytes, 256 << 20);
+    assert_eq!(
+        p.set(LIBRARY_PICTURE_CACHE, &Value::Number(10)),
+        Err(Refusal::OutOfRange {
+            min: 64,
+            max: 16_384
+        })
+    );
+    assert!(p.describe().contains("library.language=fr (store)"));
+    assert!(
+        p.describe()
+            .contains("library.picture_cache_mb=256 MB (store)")
+    );
+    // a bad value in a file: the default, and a warning
+    let (p, w) = prefs_with(&[], "", "library.language=klingon\n");
+    assert_eq!(p.library().language, "en-US");
+    assert_eq!(w.len(), 1);
+    assert_eq!(parse_locale(" pt-br "), Some("pt-BR".into()));
+    assert_eq!(secret_shown(Some("")), (false, String::new()));
 }

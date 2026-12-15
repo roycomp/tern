@@ -566,7 +566,7 @@ fn schema_3_keeps_every_file_and_never_reuses_an_id() {
         .expect("a schema 2 library");
     }
     let mut lib = open(&s);
-    assert_eq!(lib.schema_version(), Ok(3));
+    assert_eq!(lib.schema_version(), Ok(MIGRATIONS.len() as i64));
     assert_eq!(lib.pragma_int("PRAGMA foreign_keys"), Ok(1));
     assert_eq!(
         lib.file_at(Path::new("/storage/videos/b.mkv")),

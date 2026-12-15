@@ -268,9 +268,16 @@ fn library_view(app: &App) -> FilesView {
                     Page::Resume => "In progress, last played first".to_string(),
                     Page::Recent => "Newest first".to_string(),
                     Page::All => "Every one, sorted".to_string(),
+                    Page::Episodes(_) => String::new(),
                 },
                 focused: i == s.menu_focus,
             })
+            .chain(std::iter::once(Row {
+                // TMDB's terms: where its data shows, its notice
+                label: tern_api::library::TMDB_NOTICE.to_string(),
+                detail: String::new(),
+                focused: false,
+            }))
             .collect();
         return FilesView {
             title: format!("Tern › {LIBRARY_LABEL}"),
@@ -287,7 +294,7 @@ fn library_view(app: &App) -> FilesView {
         shelves::page_label(open.page)
     );
     if let Some((item, focus)) = &s.actions {
-        let rows = shelves::actions(item)
+        let mut rows: Vec<Row> = shelves::actions(item)
             .into_iter()
             .enumerate()
             .map(|(i, a)| {
@@ -299,6 +306,12 @@ fn library_view(app: &App) -> FilesView {
                 }
             })
             .collect();
+        // what TMDB says of it, under the actions (never focused)
+        rows.extend(shelves::about(item).into_iter().map(|(label, detail)| Row {
+            label,
+            detail,
+            focused: false,
+        }));
         return FilesView {
             title: format!("{title} › {}", shelves::item_label(item)),
             rows,

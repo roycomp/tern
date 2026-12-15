@@ -733,6 +733,9 @@ impl Home {
             | LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
             | LibraryRequest::Places { .. }
+            | LibraryRequest::Picture { .. }
+            | LibraryRequest::Episodes { .. }
+            | LibraryRequest::Details { .. }
             | LibraryRequest::SetPlace { .. } => {}
         }
     }

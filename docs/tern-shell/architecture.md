@@ -809,7 +809,7 @@ UI needs is made first, as its own commit. Its rules:
 | Display | `Mode` (its settings text, `3840x2160@23.976`), `UiModeOutcome` (in the settings' snapshot); the file's mode and HDR state as the session's `Output` events (step 9); a file whose mode the TV no longer takes ends its session, `End::ModeGone`; the UI's plane (`plane::Plane`: `info`, `present` of a CPU-drawn `Frame` answered by `Presented`, `hide`; `PlaneEvent::Ready`, `Redraw`; `PlaneError`; step 8); its GPU path (`Plane::gpu`, `plane::gpu::GpuPlane`: `lend` a `BufferSet` of `LentBuffer { info: BufferInfo { id: BufferId { set, index }, width, height, format, modifier, offset, pitch }, fd }`, `submit(Submit { buffer, fence, target: Target::Next / Flip { sequence } })` refused by `SubmitError` (`NotReady`, `Revoked`, `Unknown`, `InUse`), `next` a `GpuEvent` (`Shown { buffer, flip: Flip { sequence, at, period }, late_by }`, `Released { buffer, why: Release }`, `Output(Output { mode, period, transfer })`, `Revoked { set, why: Revoke }`), `output`, `last_flip`, `counters`; ADR-0012 points 2 and 3: the host offers it, `tern-display`'s `display::gpu` under it); the video tap (`plane::tap`, ADR-0012 point 4: `GpuPlane::set_tap`, `tap` a `TapFrame { tap, picture, fourcc, modifier, width, height, crop, pixel_aspect, objects: [TapObject { fd, size }], planes: [TapPlane { object, offset, pitch }], colour: TapColour { tags, hdr }, shown }` refused by `TapError` (`Off`, `NoPicture`, `Unavailable(Software / NoRoom)`, `Limit`, `NotReady`, `Failed`), `untap(tap, fence)`; `GpuEvent::Video(TapEvent)`: `Picture { picture, flip }`, `Stopped`, `Unavailable`, `Revoked { tap }`; at most `MAX_TAPS` held; `tern-display`'s `display::tap` under it) | |
 | Settings | `Request::Settings(SettingsRequest::Set { id, key, value }, Auto { id, group, on }, Reset { id, key })`; `CoreEvent::Settings(SettingsEvent::Changed { by, changes, settings }, Unchanged { id }, Refused { id, refusal })`, `id` a `SettingsId` the UI minted; the `Snapshot` (below) (the start's in `ui::Start`) | the policies' settings (standby, a file's end): with their steps; a key map: ADR-0011's open point 6 |
 | Power | `Request::Power(PowerRequest::Reboot / ShutDown)`; `CoreEvent::Power(PowerEvent::Accepted { request }, Refused { request, refusal })`, `PowerRefusal` (`Backlog`, `Busy`, `Unavailable { errno }`, `Failed { status }`): only on a UI's request, the current file stopped first as a `Stop` (no file opens after), then `/usr/bin/systemctl --no-block reboot` or `poweroff` (no shell; `tern-host`'s `power`; no D-Bus client in the core yet) | suspend and sleep's events (logind's delay inhibitor, `PrepareForSleep`): not yet planned (the box doesn't suspend: [considerations](../considerations.md), "Sleep with the TV") |
-| Library | `Request::Library(LibraryRequest::Row { id, row, kind, limit }, All { id, kind, sort }, Play { session, item }, SetWatched { item, watched }, ClearResume { item }, Scan, Places { id }, SetPlace { place, setting })`; `CoreEvent::Library(LibraryEvent::Row { id, row, kind, items }, All { id, kind, sort, list }, Places { id, places }, Place { place }, Item { item }, RowChanged { row, kind }, ListChanged { kind }, Scanning { counts }, Scanned { counts }, Refused { request, refusal })`; `Item { id, title: Title::Film / Episode / Unknown, year, state: UserState { resume, duration, watched }, artwork: None }`, `LibraryError` (`NotYet(Ratings / Details / Episodes)`, `NoLibrary`, `Store { code }`, `Busy`, `NoSuchItem`, `Missing`, `Playback(Refusal)`, `Backlog`); a `Play` opens the item's file as a session at its resume point less 5 s (a UI never sees a library path); the recording rules (`Recording::of`) and their constants; `tern_api::library`'s top comment is the contract (step 1b of [ADR-0013](../decisions/0013-the-library.md)) | `TopOfYear` and `Continue` rows, `Rating` and `Runtime` sorts (`NotYet`), artwork (`Item::artwork`, an `Option` for it) |
+| Library | `Request::Library(LibraryRequest::Row { id, row, kind, limit }, All { id, kind, sort }, Play { session, item }, SetWatched { item, watched }, ClearResume { item }, Scan, Places { id }, SetPlace { place, setting }, Picture { id, picture, max_width, max_height }, Episodes { id, show }, Details { id, item })`; `CoreEvent::Library(LibraryEvent::Row { id, row, kind, items }, All { id, kind, sort, list }, Places { id, places }, Place { place }, Item { item }, RowChanged { row, kind }, ListChanged { kind }, Scanning { counts }, Scanned { counts }, Refused { request, refusal }, Picture { id, picture, image: Result<Image, LibraryError> }, PictureReady { picture }, Episodes { id, show, seasons }, Details { id, item, details }, ItemChanged { item })`; `Item { id, title: Title::Film / Episode / Show { name, episodes, seasons } / Unknown, year, state: UserState { resume, duration, watched }, artwork: Option<Box<Artwork { poster, backdrop, logo, still }>>, show: Option<ShowId>, matched: MatchState (Pending / Matched / Unmatched / NotAsked), details: Option<Box<Details>>, show_details: Option<Box<Details>> }`; `Details { title, original_title, year, overview, runtime, genres, certification, cast: Vec<CastMember { name, character }>, directors, date, tmdb_id, imdb_id }`; `Season { number, name, poster, episodes }`; `Image { width, height, rgba: Arc<Vec<u8>> }` (RGBA, premultiplied, rows packed); `TMDB_NOTICE`; `LibraryError` (`NotYet(Ratings / Details / Episodes / Picture)`, `NoLibrary`, `Store { code }`, `Busy`, `NoSuchItem`, `Missing`, `Playback(Refusal)`, `Backlog`, `NoPicture`); a `Play` opens the item's file as a session at its resume point less 5 s (a UI never sees a library path; a show's item plays its next episode); the recording rules (`Recording::of`) and their constants; `tern_api::library`'s top comment is the contract (steps 1b and 2 of [ADR-0013](../decisions/0013-the-library.md)) | `TopOfYear` and `Continue` rows, the `Rating` sort (`NotYet`) |
 | Lifecycle | `ui::Ui` (`name`, `run(start, core, plane)`), `ui::Start { roots, settings }`, `ui::Next` (`Event`, `Plane`, `Stop`), `ui::channel` (`Link`, the core's end; `Core`, the UI's: `next`, `ask`, `catch_up`, `now`), the bounds `EVENTS`, `REQUESTS`, `STOPS_BEYOND`, `STOP_WITHIN`, `HANG_AFTER` (step 8) | a UI's tie-offs at start (ADR-0011, point 2): when a UI pins something |
 
 The settings' surface (`tern_api::settings`, step 6). The core sends what a UI needs to show
@@ -819,7 +819,7 @@ and change every setting without knowing a key in advance, and no word:
 |---|---|
 | `Snapshot` | `settings: Vec<Setting>` in the core's order (each Auto group's members together); `groups: Vec<GroupState { group, auto }>`; `detection` (`Detection::Live { sink }`, `Cached { sink }`: the last one, no TV now, `Nothing`; the sink's name may be empty); `ui_mode: Option<Mode>` (the mode the settings ask for; none: Auto's, the TV's best up to 1080p60); `ui_mode_outcome: Option<UiModeOutcome>` (what the display made of it) |
 | `Setting` | `key: SettingKey` (the store's key, stable: `audio.dts`); `kind`; `group: Option<AutoGroup>` (`Video`, `Audio`); `value: Value`, as stored; `auto: Option<Value>` (a member's value as Auto has it: the detection's, else Tern's default; kept while Auto is off, so a UI can show both); `lock`; `applies: Option<Applies>` (`Now`, `NextFile`, `NextStart`; none for information). Every setting in it is one Tern acts on: the inactive rows of what Tern lacks are a UI's own content, not the core's |
-| `Kind` | `Switch`; `Choice { options }` (values as stored; the resolution's and rate's from the TV, empty with none detected); `Number { min, max, step, unit }` (`Unit::Milliseconds`); `Text { rule, suggestions }` (`TextRule::Languages`: ISO 639 codes, comma-separated, kept in their ISO 639-2/T form, `any` for none; the codes offered); `List { items }` (the allowed modes, as `Mode` text); `Info` (read from the TV) |
+| `Kind` | `Switch`; `Choice { options }` (values as stored; the resolution's and rate's from the TV, empty with none detected); `Number { min, max, step, unit }` (`Unit::Milliseconds`, `Percent`, `Megabytes`); `Text { rule, suggestions }` (`TextRule::Languages`: ISO 639 codes, comma-separated, kept in their ISO 639-2/T form, `any` for none; the codes offered; `TextRule::Locale`: a TMDB language, `en` or `en-US`); `List { items }` (the allowed modes, as `Mode` text); `Info` (read from the TV); `Secret` (a key: its value is `Value::Secret { set, last4 }`, the last 4 characters from 12 on, never the key; set with `Value::Text`, empty for none) |
 | `Value` | `Switch(bool)`, `Choice(String)`, `Number(i64)`, `Text(String)`, `List(Vec<ListItem { item, on }>)`, `Info(Option<i64>)` (none: nothing ever detected) |
 | `Lock` | `Open`; `Auto` (the group's Auto governs it); `Fixed { variable, value }` (a `TERN_*` variable and its value); `ReadOnly` (information) |
 | `SettingsRequest` | `Set { id, key, value }` (a List's value names the items to switch; the others keep their state); `Auto { id, group, on }` (off copies the values shown into the store, on removes them); `Reset { id, key }` (the user's value removed: the image's, else the default or Auto's, governs) |
@@ -1629,7 +1629,8 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
 
 `core/tern-library` ([ADR-0013](../decisions/0013-the-library.md), step 1: the library from
 names alone), put to work by `tern-host`'s `library` (step 1b) and offered to a UI by
-`tern_api::library` ("The API" above). Their top comments hold the details.
+`tern_api::library` ("The API" above). Their top comments hold the details. Step 2 (TMDB:
+matching, details, pictures) is under "Step 2" at the end of this section.
 
 - `recognise`: pure rules from a path relative to its place to `Film { title, year, edition,
   part, ids }`, `Episode { show, year, season, episodes, title_hint, date, ids }` or `Unknown
@@ -1701,6 +1702,80 @@ a share.
   then (a file moved or renamed in its place since: its old row, as a scan pairs it). File
   ids are never used again (`AUTOINCREMENT`, schema 3). The program's end waits 5 s for the
   worker and 2 s for the scanner, then leaves one a share holds.
+
+### Step 2: TMDB (details and pictures)
+
+`tern-library` (ADR-0013 sections 2, 3, 5, 6, 7; no crate added):
+
+- `tmdb::http`: HTTPS GET to `api.themoviedb.org` and `image.tmdb.org` only, behind a
+  `Transport` trait (a fake in every test; never a real request there). HTTP/1.1 written and
+  read in Rust (one request per connection, no compression, the body by its length, its
+  chunks or the end, 8 MiB at most, 20 s for the whole exchange, the status and
+  `Retry-After` read) over a TLS stream a `Connector` opens. Redirects only to the two hosts
+  over HTTPS (3 at most); the bearer token only to the API host. A request's text for a log
+  is `Request::redacted` (the `api_key` value left out).
+- `ff` (the Pi's build only, `cfg(tern_hw)`) with `csrc/ffpic.c`: the `Connector` through
+  FFmpeg's `tls` protocol (OpenSSL in the image): `protocol_whitelist=tls,tcp`, `tls_verify=1`,
+  the host name checked, `ca_file` `/run/libreelec/cacert.pem` (a parameter), `rw_timeout`
+  and an interrupt callback on the exchange's deadline; and the pictures' `Decoder` (FFmpeg's
+  `mjpeg`, `png`, `webp` from memory, `max_pixels` 8192², libswscale to straight RGBA at the
+  size asked). A build without FFmpeg (this machine's) has neither: the library asks nothing
+  of TMDB and decodes nothing.
+- `tmdb::api`: the key by its shape (32 hex digits: v3 `api_key`; else a v4 bearer token);
+  the requests (search by title and `primary_release_year`/`first_air_date_year`, then without
+  the year; `/find` by an IMDb id; a film's details with
+  `append_to_response=release_dates,credits,images,external_ids`, a show's with
+  `content_ratings,credits,images,external_ids`, both with `include_image_language=<lang>,en,null`;
+  a season); the answers read through `tern_core::json` into the store's records: the cast
+  (10, billing order) and directors (a show's creators), the pictures (the language, then
+  English, then without text, the best voted; fetched at w342 poster, w1280 backdrop, w500
+  logo, w300 still), the certification for the language's country (else the US; a film's
+  theatrical release first). Only a parsed title or show name, a year, an id, the language and
+  the adult switch leave the box: never a path or a file's name (tested on the requests).
+- `tmdb::matcher`: titles compared normalised (case, accents, punctuation, `&`, a leading
+  article); the title (or original title) and year; else a year off; else, without a year, the
+  title; else the top result only if its title holds the name's (or the other way), its year
+  within one, and it is the only result or 3× as popular as the next. Otherwise unmatched:
+  never a guess.
+- `tmdb::fetch`: a round: the pictures a UI asked for, the groups to match, the seasons new
+  episodes need, then the matched titles' posters, backdrops and logos (stills only when
+  asked); paced at one request per 250 ms; a `429` waits its `Retry-After` (else 10 s,
+  doubling, 5 tries); a 5xx or a network failure ends the round (`Offline`); a `401` is a bad
+  key; while a file plays it waits before each request.
+- `store` (schema 4): `groups` (what is matched as one: a film's files, a show's episodes; keyed
+  by a TMDB or IMDb id in the name, else the title and year; the migration groups what step 1
+  recognised by the same key in SQL), `titles`, `seasons`, `episodes`, `people`, `credits`,
+  `pictures` (TMDB's path and size, the cache's file, bytes, last use, failures, wanted). A
+  group never tried is matched first; an unmatched one is tried again after 7 days; a matched
+  one is fetched again after 150 days (TMDB's 6-month rule) or when the language changes.
+- `pictures`: the cache at `/storage/.cache/tern-shell/pictures` (a parameter): files named by
+  FNV-1a of the TMDB path and size (`ab/ab…`), written through `tern_core::store::save_bytes`
+  and removed through `tern_core::store::remove` (both refuse the shares), read through
+  `readonly::MediaFile`; the format from the first bytes (JPEG, PNG, WebP); held under
+  `library.picture_cache_mb` (1 GB by default) by dropping the least recently used (a dropped
+  picture is fetched again only when asked).
+
+`tern-host`'s `library` adds two threads, each on its own connection:
+
+- `library-tmdb` (`fetcher`): rounds once the store is open, after each scan, when the
+  library's settings change (a change ends the round under way between two requests), and at
+  the latest a day after the last; after a failure the scanner's waits (1, 2, 5, 15, 30, 60
+  min). Its news go to the loop as they come: `ItemChanged` for each item of a group matched
+  or not (and the show's item), `PictureReady`. No key: nothing asked, said once in the log.
+- `library-pictures` (`pictures`): the UI's `Picture` requests from a bounded queue (32; past
+  it `Busy`): a cached picture read and decoded at the size asked, premultiplied, answered
+  `Picture { image: Ok(Image) }`; one not cached yet `NotYet(Picture)` (marked wanted, the TMDB
+  thread woken, `PictureReady` follows); unknown or failed 3 times `NoPicture`.
+- The worker answers `All { kind: Shows }` with one item per show (`Title::Show`, its id
+  `1 << 62 | group`, never a file's) then the shelf's unrecognised files; `Episodes { show }`
+  the seasons and their episodes; `Details { item }` the item as it is. A show's item plays
+  its next episode (the one in progress, else the first not watched, else the first) and its
+  marks apply to every episode. `Sort::Runtime` sorts by length.
+- The settings: `library.tmdb_key` and `library.mdblist_key` (a `Secret`: a UI sees only
+  whether it is set and its last 4 characters, from 12 characters on; never logged, never in
+  `describe`), their starting values from `/usr/share/tern-shell/keys.conf` (os-dev writes it
+  at build time) under the user's store; `library.language` (`en-US`), `library.adult` (off),
+  `library.picture_cache_mb` (1024).
 
 ## Rules
 

@@ -725,3 +725,36 @@ fn every_setting_has_a_place_the_catalogue_has() {
     assert_eq!(place("cache.example"), OTHER);
     assert_eq!(label("cache.example"), "cache.example");
 }
+
+#[test]
+fn the_library_s_keys_show_masked_and_its_settings_in_media_library() {
+    let mut s = connected();
+    let snap = s.snapshot();
+    assert_eq!(value_of(&snap, "library.tmdb_key"), "Not set");
+    assert!(note_of(&snap, "library.tmdb_key").contains("never shown in full"));
+    // a key set (as a keyboard interface would): only its last characters show
+    set(
+        &mut s,
+        "library.tmdb_key",
+        Value::Text("0123456789abcdef0123456789abwxyz".into()),
+    );
+    let snap = s.snapshot();
+    assert_eq!(value_of(&snap, "library.tmdb_key"), "Set (…wxyz)");
+    assert_eq!(value_of(&snap, "library.language"), "en-US");
+    assert_eq!(value_of(&snap, "library.adult"), "Off");
+    assert_eq!(value_of(&snap, "library.picture_cache_mb"), "1024 MB");
+    for key in [
+        "library.tmdb_key",
+        "library.mdblist_key",
+        "library.language",
+        "library.adult",
+        "library.picture_cache_mb",
+    ] {
+        assert_eq!(place(key), ("Media", "Library"), "{key}");
+    }
+    // nothing on the page names the key
+    for setting in &snap.settings {
+        assert!(!value(setting, &snap).contains("0123456789"));
+        assert!(!note(setting, &snap).contains("0123456789"));
+    }
+}

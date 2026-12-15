@@ -33,6 +33,21 @@ use std::path::{Path, PathBuf};
 
 /// The known writers and device opens, by file (relative to `sources/`), word and count.
 const ALLOWED: &[(&str, &str, usize, &str)] = &[
+    // the library's HTTPS to TMDB: FFmpeg's I/O opened read-write on `tls://<host>:443` only
+    // (one of TMDB's two hosts, checked in Rust; `protocol_whitelist` tls,tcp: no `file`
+    // protocol can be reached), to write the request and read the answer on the socket
+    (
+        "core/tern-library/csrc/ffpic.c",
+        "avio_open2",
+        1,
+        "tern_tls_open: a TLS socket to one of TMDB's hosts (protocol_whitelist tls,tcp)",
+    ),
+    (
+        "core/tern-library/csrc/ffpic.c",
+        "AVIO_FLAG_READ_WRITE",
+        1,
+        "tern_tls_open: the socket written (the request) and read (the answer)",
+    ),
     (
         "core/tern-core/src/readonly.rs",
         "File::options",
@@ -60,8 +75,10 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     (
         "core/tern-core/src/store.rs",
         "remove_file",
-        1,
-        "store::save: a leftover temporary file (a link itself, never its target)",
+        2,
+        "store::save: a leftover temporary file (a link itself, never its target); \
+         store::remove: a picture the library's cache drops, inside the folder held, refused \
+         under the shares as save is",
     ),
     (
         "core/tern-core/src/store.rs",

@@ -68,7 +68,8 @@ const DISPLAY_RETRY: [Duration; 6] = [
 ];
 
 /// The settings: the environment's (`TERN_*`, test overrides), the image's defaults file and
-/// the user's store laid over them (`tern_core::prefs`). Every warning and the result are
+/// the user's store laid over them (`tern_core::prefs`), the image's keys file under the
+/// library's keys. Every warning and the result are
 /// logged. Returns the settings and the player's settings from them.
 fn load_settings() -> (Prefs, Settings) {
     let (base, warnings) = Settings::from_env();
@@ -83,7 +84,14 @@ fn load_settings() -> (Prefs, Settings) {
     if let Some(w) = warning {
         eprintln!("tern-shell: {w}");
     }
+    // the library's keys the image was built with (os-dev's build writes them), under the
+    // user's: never logged, only whether each is set (`describe`)
+    let (keys, warning) = store::load(std::path::Path::new(store::KEYS_PATH));
+    if let Some(w) = warning {
+        eprintln!("tern-shell: {w}");
+    }
     let (prefs, warnings) = Prefs::new(base, &|name| std::env::var(name).ok(), image, user);
+    let prefs = prefs.with_keys(keys);
     for w in warnings {
         eprintln!("tern-shell: {w}");
     }

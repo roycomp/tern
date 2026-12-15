@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The library's step 2 on its threads: the shows grouped, their episodes, an item's
+//! details, a show played and marked; matching against a fake TMDB (hand-written answers,
+//! made-up titles) after a scan, and pictures fetched, cached and decoded for a UI.
+
+use super::*;
+use tern_api::library::{Image, ItemKind, MatchState, NotYet, PictureId, Season, ShowId};
+use tern_library::pictures::{Decoder, Format, Rgba};
+use tern_library::tmdb::http::{NetError, Request, Response, Transport};
+
+const KEY: &str = "0123456789abcdef0123456789abcdef";
+const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 9, 9, 9, 9];
+
+/// TMDB, as far as these files need it.
+struct FakeTmdb(Arc<Mutex<Vec<String>>>);
+
+fn ok(body: &str) -> Response {
+    Response {
+        status: 200,
+        retry_after: None,
+        content_type: None,
+        body: body.as_bytes().to_vec(),
+    }
+}
+
+impl Transport for FakeTmdb {
+    fn get(&mut self, req: &Request) -> Result<Response, NetError> {
+        let t = req.target.clone();
+        if let Ok(mut asked) = self.0.lock() {
+            asked.push(format!("{}{t}", req.host));
+        }
+        if req.host == tern_library::tmdb::http::IMAGE_HOST {
+            return Ok(Response {
+                body: JPEG.to_vec(),
+                ..ok("")
+            });
+        }
+        let empty = r#"{"results":[]}"#;
+        Ok(if t.starts_with("/3/search/movie?query=Ten%20Lanterns") {
+            ok(
+                r#"{"results":[{"id":11,"title":"Ten Lanterns","release_date":"1999-05-01","popularity":3}]}"#,
+            )
+        } else if t.starts_with("/3/movie/11?") {
+            ok(
+                r#"{"id":11,"title":"Ten Lanterns","release_date":"1999-05-01","runtime":97,
+                 "overview":"Lights on a lake.","genres":[{"name":"Drama"}],
+                 "credits":{"cast":[{"id":1,"name":"Ada Marlow","character":"Keeper","order":0}],
+                            "crew":[{"id":2,"name":"Dara Quill","job":"Director"}]},
+                 "images":{"posters":[{"file_path":"/tl.jpg","iso_639_1":"en"}]}}"#,
+            )
+        } else if t.starts_with("/3/search/tv?query=Harbour%20Lights") {
+            ok(r#"{"results":[{"id":21,"name":"Harbour Lights","first_air_date":"2019-01-15"}]}"#)
+        } else if t.starts_with("/3/tv/21/season/1?") {
+            ok(r#"{"season_number":1,"name":"Season 1","episodes":[
+                 {"episode_number":1,"name":"Fog","still_path":"/fog.jpg"},
+                 {"episode_number":2,"name":"Tide"}]}"#)
+        } else if t.starts_with("/3/tv/21?") {
+            ok(
+                r#"{"id":21,"name":"Harbour Lights","first_air_date":"2019-01-15","poster_path":"/hl.jpg"}"#,
+            )
+        } else if t.starts_with("/3/search/") {
+            ok(empty)
+        } else {
+            Response {
+                status: 404,
+                ..ok("{}")
+            }
+        })
+    }
+}
+
+/// Two pixels, whatever it is given: red at half alpha, opaque green.
+struct FakeDecoder;
+
+impl Decoder for FakeDecoder {
+    fn decode(&mut self, bytes: &[u8], f: Format, _: u32, _: u32) -> Result<Rgba, String> {
+        assert_eq!((bytes, f), (JPEG, Format::Jpeg));
+        Ok(Rgba {
+            width: 2,
+            height: 1,
+            pixels: vec![255, 0, 0, 128, 0, 255, 0, 255],
+        })
+    }
+}
+
+fn prefs() -> LibraryPrefs {
+    LibraryPrefs {
+        tmdb_key: Some(KEY.into()),
+        mdblist_key: None,
+        language: "en-US".into(),
+        adult: false,
+        picture_cache_bytes: 1 << 30,
+    }
+}
+
+impl Rig {
+    /// A note `pick` takes, among those heard already or still to come.
+    fn seen<T>(&mut self, why: &str, pick: impl Fn(&LibraryNote) -> Option<T>) -> T {
+        if let Some(t) = self.heard.iter().find_map(&pick) {
+            return t;
+        }
+        self.wait(why, pick)
+    }
+
+    fn episodes(&mut self, show: ShowId) -> Result<Vec<Season>, LibraryError> {
+        let id = self.id();
+        self.host
+            .ask(LibraryRequest::Episodes { id, show })
+            .expect("asked");
+        self.wait("a show's episodes", |n| match n {
+            LibraryNote::Event(LibraryEvent::Episodes { id: i, seasons, .. }, _) if *i == id => {
+                Some(seasons.clone())
+            }
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        })
+    }
+
+    fn details(&mut self, item: ItemId) -> Result<tern_api::library::Item, LibraryError> {
+        let id = self.id();
+        self.host
+            .ask(LibraryRequest::Details { id, item })
+            .expect("asked");
+        self.wait("an item's details", |n| match n {
+            LibraryNote::Event(LibraryEvent::Details { id: i, details, .. }, _) if *i == id => {
+                Some(details.clone())
+            }
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        })
+    }
+
+    fn picture(&mut self, picture: PictureId) -> Result<Image, LibraryError> {
+        let id = self.id();
+        self.host
+            .ask(LibraryRequest::Picture {
+                id,
+                picture,
+                max_width: 342,
+                max_height: 513,
+            })
+            .expect("asked");
+        self.wait("a picture", |n| match n {
+            LibraryNote::Event(LibraryEvent::Picture { id: i, image, .. }, _) if *i == id => {
+                Some(image.clone())
+            }
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        })
+    }
+}
+
+#[test]
+fn shows_grouped_their_episodes_details_and_the_next_episode() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let mut r = Rig::start(config(&scratch, &fs));
+    r.scanned();
+    let shows = r.all(Kind::Shows, Sort::Title).expect("a list");
+    let show = shows.items[0].clone();
+    assert_eq!(show.kind(), ItemKind::Show);
+    let sid = show.show.expect("its show");
+    let seasons = r.episodes(sid).expect("its episodes");
+    assert_eq!(seasons.len(), 1);
+    assert_eq!(seasons[0].number, Some(1));
+    let eps: Vec<ItemId> = seasons[0].episodes.iter().map(|e| e.id).collect();
+    assert_eq!(eps.len(), 2);
+    assert!(seasons[0].episodes.iter().all(|e| e.show == Some(sid)));
+    assert!(
+        seasons[0]
+            .episodes
+            .iter()
+            .all(|e| e.matched == MatchState::Pending),
+        "no key: waiting"
+    );
+    assert_eq!(r.episodes(ShowId(999)), Err(LibraryError::NoSuchItem));
+    // details: an episode's, the show's
+    assert_eq!(r.details(eps[0]).map(|i| i.id), Ok(eps[0]));
+    assert_eq!(r.details(show.id).map(|i| i.title), Ok(show.title.clone()));
+    assert_eq!(r.details(ItemId(9999)), Err(LibraryError::NoSuchItem));
+    // a show plays its first episode not watched
+    let (first, _) = r.resolve(show.id).expect("found");
+    assert!(first.ends_with("Harbour Lights - S01E01.mkv"), "{first:?}");
+    r.host
+        .ask(LibraryRequest::SetWatched {
+            item: eps[0],
+            watched: true,
+        })
+        .expect("asked");
+    r.item_told(eps[0]);
+    let (next, _) = r.resolve(show.id).expect("found");
+    assert!(next.to_string_lossy().ends_with("S01E02.mkv"), "{next:?}");
+    // marked as a whole: every episode
+    r.host
+        .ask(LibraryRequest::SetWatched {
+            item: show.id,
+            watched: true,
+        })
+        .expect("asked");
+    r.item_told(eps[1]);
+    let seasons = r.episodes(sid).expect("its episodes");
+    assert!(seasons[0].episodes.iter().all(|e| e.state.watched));
+    // all watched: the first again
+    let (again, _) = r.resolve(show.id).expect("found");
+    assert!(again.to_string_lossy().ends_with("S01E01.mkv"));
+}
+
+#[test]
+fn a_key_matches_what_a_scan_found_and_pictures_come_decoded() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let mut cfg = config(&scratch, &fs);
+    let a = asked.clone();
+    cfg.transport = Arc::new(move || Some(Box::new(FakeTmdb(a.clone())) as Box<dyn Transport>));
+    cfg.decoder = Arc::new(|| Box::new(FakeDecoder));
+    let mut r = Rig::start(cfg);
+    r.host.set_prefs(prefs());
+    r.scanned();
+    // the film matched: its item changed, with its details and poster
+    let film = r.seen("Ten Lanterns matched", |n| match n {
+        LibraryNote::Event(LibraryEvent::ItemChanged { item }, _)
+            if item.matched == MatchState::Matched && item.kind() == ItemKind::Film =>
+        {
+            Some(item.clone())
+        }
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    let d = film.details.as_ref().expect("details");
+    assert_eq!(
+        (d.title.as_str(), d.runtime),
+        ("Ten Lanterns", Some(Duration::from_secs(97 * 60)))
+    );
+    assert_eq!(d.directors, ["Dara Quill"]);
+    assert_eq!(d.cast[0].name, "Ada Marlow");
+    let poster = film
+        .artwork
+        .as_ref()
+        .and_then(|a| a.poster)
+        .expect("a poster");
+    // Paper Boat: no clear answer
+    r.seen("Paper Boat unmatched", |n| match n {
+        LibraryNote::Event(LibraryEvent::ItemChanged { item }, _) => {
+            (item.matched == MatchState::Unmatched).then_some(())
+        }
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    // the show and its episodes' own
+    let show = r.seen("the show matched", |n| match n {
+        LibraryNote::Event(LibraryEvent::ItemChanged { item }, _)
+            if item.kind() == ItemKind::Show && item.matched == MatchState::Matched =>
+        {
+            Some(item.clone())
+        }
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    // its season fetched (after the show's own details)
+    r.seen("the season", |n| match n {
+        LibraryNote::Event(LibraryEvent::ItemChanged { item }, _)
+            if item.details.as_ref().is_some_and(|d| d.title == "Fog") =>
+        {
+            Some(())
+        }
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    let seasons = r.episodes(show.show.expect("its show")).expect("episodes");
+    assert_eq!(seasons[0].name.as_deref(), Some("Season 1"));
+    let fog = &seasons[0].episodes[0];
+    assert_eq!(fog.details.as_ref().map(|d| d.title.as_str()), Some("Fog"));
+    assert_eq!(
+        fog.show_details.as_ref().map(|d| d.title.as_str()),
+        Some("Harbour Lights")
+    );
+    let still = fog.artwork.as_ref().and_then(|a| a.still).expect("a still");
+    // the poster, once fetched, decoded and premultiplied
+    let ready = |n: &LibraryNote| matches!(n, LibraryNote::Event(LibraryEvent::PictureReady { picture }, _) if *picture == poster);
+    let came = r.heard.iter().any(ready) || r.comes(Duration::from_secs(10), ready);
+    assert!(came, "{:?}", r.heard);
+    let image = r.picture(poster).expect("decoded");
+    assert_eq!((image.width, image.height), (2, 1));
+    assert_eq!(*image.rgba, vec![128, 0, 0, 128, 0, 255, 0, 255]);
+    // a still is fetched only when asked: not yet, then ready
+    assert_eq!(r.picture(still), Err(LibraryError::NotYet(NotYet::Picture)));
+    let came = r.comes(Duration::from_secs(10), |n| {
+        matches!(n, LibraryNote::Event(LibraryEvent::PictureReady { picture }, _) if *picture == still)
+    });
+    assert!(came);
+    assert!(r.picture(still).is_ok());
+    assert_eq!(r.picture(PictureId(9999)), Err(LibraryError::NoPicture));
+    // what left the box: names and years, never a path or a file's name
+    let asked = asked.lock().expect("asked").clone();
+    assert!(!asked.is_empty());
+    for a in &asked {
+        for leak in ["media", "network", ".mkv", "Season%2001", "S01E0", "%2F"] {
+            assert!(!a.contains(leak), "{a} carries {leak}");
+        }
+    }
+    assert!(scratch.0.join("pictures").is_dir(), "the cache on the box");
+}

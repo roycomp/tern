@@ -198,7 +198,8 @@ fn setting_row(s: &Setting, snap: &Snapshot) -> Row {
         | Kind::Choice { .. }
         | Kind::Number { .. }
         | Kind::Text { .. }
-        | Kind::Info => style_of(&s.lock),
+        | Kind::Info
+        | Kind::Secret => style_of(&s.lock),
     };
     Row {
         label: page::label(s.key.as_str()),
@@ -443,10 +444,14 @@ fn step(s: &Setting, by: i64, id: SettingsId) -> Option<SettingsRequest> {
                 | Kind::Switch
                 | Kind::Number { .. }
                 | Kind::List { .. }
-                | Kind::Info => set(id, key, Value::Choice(option)),
+                | Kind::Info
+                | Kind::Secret => set(id, key, Value::Choice(option)),
             }
         }
-        (Kind::List { .. } | Kind::Info | Kind::Switch | Kind::Number { .. }, _) => None,
+        // a key isn't stepped: it is typed
+        (Kind::List { .. } | Kind::Info | Kind::Switch | Kind::Number { .. } | Kind::Secret, _) => {
+            None
+        }
     }
 }
 
@@ -559,7 +564,8 @@ impl Nav {
                             | Kind::Switch
                             | Kind::Number { .. }
                             | Kind::List { .. }
-                            | Kind::Info => set(id, &key, Value::Choice(value)),
+                            | Kind::Info
+                            | Kind::Secret => set(id, &key, Value::Choice(value)),
                         },
                         Some(_) | None => None,
                     };

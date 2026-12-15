@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! TMDB's answers written by hand, with made-up titles and people, in the shapes the API
+//! documents (docs/logs/2026-12-15-library-research.md, A); none copied from a real answer.
+
+use super::*;
+
+pub(crate) const V3_KEY: &str = "0123456789abcdef0123456789abcdef";
+
+pub(crate) fn ctx(language: &str) -> Context {
+    Context {
+        key: Key::parse(V3_KEY).expect("a key"),
+        language: language.into(),
+        adult: false,
+    }
+}
+
+pub(crate) const SEARCH: &str = r#"{"page":1,"total_pages":1,"total_results":3,"results":[
+ {"id":501,"title":"The Paper Boat","original_title":"Le Bateau de Papier","release_date":"2011-04-02","popularity":12.5,"adult":false},
+ {"id":502,"title":"The Paper Boat","original_title":"The Paper Boat","release_date":"1987-09-30","popularity":3.25},
+ {"id":503,"title":"Paper Boats Forever","release_date":"","popularity":1},
+ {"id":"x","title":"Broken"},
+ {"title":"No id"}
+]}"#;
+
+pub(crate) const MOVIE: &str = r#"{
+ "id":501,"imdb_id":"tt0000501","title":"The Paper Boat","original_title":"Le Bateau de Papier",
+ "release_date":"2011-04-02","runtime":104,"overview":"A child folds a boat that sails to the sea.",
+ "genres":[{"id":18,"name":"Drama"},{"id":12,"name":"Adventure"}],
+ "poster_path":"/fallbackposter.jpg","backdrop_path":"/fallbackbackdrop.jpg",
+ "release_dates":{"results":[
+   {"iso_3166_1":"FR","release_dates":[{"type":3,"certification":"U"}]},
+   {"iso_3166_1":"US","release_dates":[{"type":1,"certification":""},{"type":4,"certification":"PG"},{"type":3,"certification":"PG-13"}]},
+   {"iso_3166_1":"DE","release_dates":[{"type":5,"certification":"6"}]}
+ ]},
+ "credits":{"cast":[
+   {"id":91,"name":"Ada Marlow","character":"Pilot","order":1},
+   {"id":90,"name":"Ben Ortiz","character":"The Child","order":0},
+   {"id":90,"name":"Ben Ortiz","character":"Older Child","order":2},
+   {"id":92,"name":"Cleo Vance","order":3}
+ ],"crew":[
+   {"id":95,"name":"Dara Quill","job":"Director"},
+   {"id":96,"name":"Eli Stone","job":"Writer"},
+   {"id":95,"name":"Dara Quill","job":"Director"}
+ ]},
+ "images":{
+   "posters":[
+     {"file_path":"/posteren.jpg","iso_639_1":"en","vote_average":5.0,"vote_count":3},
+     {"file_path":"/posterfr.jpg","iso_639_1":"fr","vote_average":4.0,"vote_count":1},
+     {"file_path":"/posternone.jpg","iso_639_1":null,"vote_average":9.0},
+     {"file_path":"/posteren2.jpg","iso_639_1":"en","vote_average":6.5,"vote_count":2},
+     {"file_path":"/posterde.jpg","iso_639_1":"de","vote_average":10}
+   ],
+   "backdrops":[{"file_path":"/backdropnone.jpg","iso_639_1":null}],
+   "logos":[{"file_path":"/logo.png","iso_639_1":"en"},{"file_path":"/../bad.png","iso_639_1":"en","vote_average":10}]
+ },
+ "external_ids":{"imdb_id":"tt0000501"}
+}"#;
+
+pub(crate) const TV: &str = r#"{
+ "id":701,"name":"Harbour Lights","original_name":"Harbour Lights","first_air_date":"2019-01-15",
+ "overview":"A lighthouse keeper and her neighbours.","episode_run_time":[0,42],
+ "genres":[{"name":"Drama"}],"created_by":[{"id":97,"name":"Fen Hale"}],
+ "content_ratings":{"results":[{"iso_3166_1":"US","rating":"TV-14"},{"iso_3166_1":"GB","rating":"12"}]},
+ "credits":{"cast":[{"id":98,"name":"Gil Park","character":"Keeper","order":0}]},
+ "images":{"posters":[],"backdrops":[],"logos":[]},
+ "poster_path":"/tvposter.jpg",
+ "external_ids":{"imdb_id":"tt0000701"}
+}"#;
+
+pub(crate) const SEASON: &str = r#"{
+ "season_number":1,"name":"Season 1","overview":"The first winter.","air_date":"2019-01-15",
+ "poster_path":"/s1.jpg",
+ "episodes":[
+   {"episode_number":1,"name":"Fog","overview":"The light fails.","air_date":"2019-01-15","runtime":44,"still_path":"/e1.jpg"},
+   {"episode_number":2,"name":"Tide","air_date":"2019-01-22","runtime":null,"still_path":null},
+   {"episode_number":-1,"name":"Broken"}
+ ]
+}"#;
+
+#[test]
+fn keys_by_their_shape() {
+    assert_eq!(
+        Key::parse(&format!(" {V3_KEY} ")),
+        Some(Key::ApiKey(V3_KEY.into()))
+    );
+    assert!(matches!(
+        Key::parse("eyJhbGciOiJIUzI1NiJ9.e30.sig"),
+        Some(Key::Bearer(_))
+    ));
+    assert!(matches!(
+        Key::parse("0123456789abcdef0123456789abcdeg"),
+        Some(Key::Bearer(_))
+    ));
+    assert_eq!(Key::parse("  "), None);
+    assert!(!format!("{:?}", Key::parse(V3_KEY)).contains("0123"));
+}
+
+#[test]
+fn requests_carry_the_name_the_year_and_nothing_else() {
+    let c = ctx("en-US");
+    let r = c.search_movie("Paper Boat", Some(2011), true);
+    assert_eq!(r.host, API_HOST);
+    assert_eq!(
+        r.target,
+        format!(
+            "/3/search/movie?query=Paper%20Boat&include_adult=false&language=en-US&page=1&\
+             primary_release_year=2011&api_key={V3_KEY}"
+        )
+    );
+    assert_eq!(r.bearer, None);
+    assert!(!r.redacted().contains(V3_KEY));
+    let r = c.search_movie("Paper Boat", Some(2011), false);
+    assert!(!r.target.contains("2011"));
+    let r = c.search_tv("Harbour Lights", Some(2019), true);
+    assert!(r.target.starts_with("/3/search/tv?query=Harbour%20Lights&"));
+    assert!(r.target.contains("first_air_date_year=2019"));
+    let bearer = Context {
+        key: Key::Bearer("tok".into()),
+        ..ctx("fr-FR")
+    };
+    let r = bearer.movie(501);
+    assert_eq!(
+        r.target,
+        "/3/movie/501?language=fr-FR&append_to_response=release_dates%2Ccredits%2Cimages%2C\
+         external_ids&include_image_language=fr%2Cen%2Cnull"
+    );
+    assert_eq!(r.bearer.as_deref(), Some("tok"));
+    assert!(
+        bearer
+            .tv(701)
+            .target
+            .contains("content_ratings%2Ccredits%2Cimages%2Cexternal_ids")
+    );
+    assert!(
+        c.tv(701)
+            .target
+            .contains("include_image_language=en%2Cnull")
+    );
+    assert!(
+        c.season(701, 3)
+            .target
+            .starts_with("/3/tv/701/season/3?language=en-US")
+    );
+    assert!(
+        c.find_imdb("tt0000501/../x")
+            .target
+            .starts_with("/3/find/tt0000501x?")
+    );
+    let adult = Context {
+        adult: true,
+        ..ctx("en")
+    };
+    assert!(
+        adult
+            .search_movie("x", None, true)
+            .target
+            .contains("include_adult=true")
+    );
+}
+
+#[test]
+fn pictures_only_by_tmdb_s_own_paths() {
+    let r = picture(POSTER, "/abc_D-9.jpg").expect("a path");
+    assert_eq!(
+        (r.host, r.target.as_str(), r.bearer),
+        (IMAGE_HOST, "/t/p/w342/abc_D-9.jpg", None)
+    );
+    for bad in [
+        "abc.jpg",
+        "/../x.jpg",
+        "/a/b.jpg",
+        "/",
+        "/.x",
+        "/a b.jpg",
+        "/a?.jpg",
+    ] {
+        assert_eq!(picture(POSTER, bad), None, "{bad}");
+    }
+    assert_eq!(picture("w342/..", "/a.jpg"), None);
+}
+
+#[test]
+fn search_results_are_read_and_broken_ones_skipped() {
+    let r = read_search(TitleKind::Film, SEARCH.as_bytes()).expect("read");
+    assert_eq!(r.len(), 3);
+    assert_eq!(
+        r[0],
+        Found {
+            id: 501,
+            title: "The Paper Boat".into(),
+            original_title: Some("Le Bateau de Papier".into()),
+            year: Some(2011),
+            popularity: 12.5
+        }
+    );
+    assert_eq!(r[2].year, None);
+    assert_eq!(
+        read_search(TitleKind::Film, b"{\"status_code\":7}"),
+        Err(ReadError::Shape("no results"))
+    );
+    assert!(matches!(
+        read_search(TitleKind::Film, b"{\"results\":["),
+        Err(ReadError::Json(_))
+    ));
+    let tv = r#"{"results":[{"id":701,"name":"Harbour Lights","first_air_date":"2019-01-15"}]}"#;
+    let r = read_search(TitleKind::Show, tv.as_bytes()).expect("tv");
+    assert_eq!((r[0].id, r[0].year), (701, Some(2019)));
+    let find = r#"{"movie_results":[{"id":501,"title":"The Paper Boat"}],"tv_results":[]}"#;
+    assert_eq!(
+        read_find(TitleKind::Film, find.as_bytes()).map(|f| f.map(|f| f.id)),
+        Ok(Some(501))
+    );
+    assert_eq!(read_find(TitleKind::Show, find.as_bytes()), Ok(None));
+}
+
+#[test]
+fn a_film_s_details_people_certification_and_pictures() {
+    let t = read_movie(MOVIE.as_bytes(), &ctx("en-US")).expect("read");
+    assert_eq!(t.tmdb, 501);
+    assert_eq!(t.imdb.as_deref(), Some("tt0000501"));
+    assert_eq!(t.title, "The Paper Boat");
+    assert_eq!(t.original_title.as_deref(), Some("Le Bateau de Papier"));
+    assert_eq!(
+        (t.year, t.date.as_deref()),
+        (Some(2011), Some("2011-04-02"))
+    );
+    assert_eq!(t.runtime, Some(104));
+    assert_eq!(t.genres, ["Drama", "Adventure"]);
+    assert_eq!(
+        t.certification.as_deref(),
+        Some("PG-13"),
+        "the theatrical one"
+    );
+    // billing order, each person once
+    assert_eq!(
+        t.cast,
+        vec![
+            (90, "Ben Ortiz".to_string(), Some("The Child".to_string())),
+            (91, "Ada Marlow".to_string(), Some("Pilot".to_string())),
+            (92, "Cleo Vance".to_string(), None),
+        ]
+    );
+    assert_eq!(t.directors, vec![(95, "Dara Quill".to_string())]);
+    // English (the best voted), the one without text, then the details' own
+    assert_eq!(
+        t.poster.as_ref().map(|p| (p.path.as_str(), p.size)),
+        Some(("/posteren2.jpg", "w342"))
+    );
+    assert_eq!(
+        t.backdrop.as_ref().map(|p| (p.path.as_str(), p.size)),
+        Some(("/backdropnone.jpg", "w1280"))
+    );
+    assert_eq!(t.logo.as_ref().map(|p| p.path.as_str()), Some("/logo.png"));
+
+    let fr = read_movie(MOVIE.as_bytes(), &ctx("fr-FR")).expect("fr");
+    assert_eq!(fr.poster.map(|p| p.path), Some("/posterfr.jpg".into()));
+    assert_eq!(fr.certification.as_deref(), Some("U"));
+    let de = read_movie(MOVIE.as_bytes(), &ctx("de-DE")).expect("de");
+    assert_eq!(de.certification.as_deref(), Some("6"), "the first given");
+    let it = read_movie(MOVIE.as_bytes(), &ctx("it")).expect("it");
+    assert_eq!(it.certification.as_deref(), Some("PG-13"), "the US one");
+    assert_eq!(it.poster.map(|p| p.path), Some("/posteren2.jpg".into()));
+
+    let bare = r#"{"id":9,"title":"Quiet","runtime":0,"poster_path":"/p.jpg","imdb_id":"nope"}"#;
+    let t = read_movie(bare.as_bytes(), &ctx("en-US")).expect("bare");
+    assert_eq!((t.runtime, t.imdb, t.original_title), (None, None, None));
+    assert_eq!(t.poster.map(|p| p.path), Some("/p.jpg".into()));
+    assert_eq!(
+        read_movie(b"{\"success\":false}", &ctx("en")),
+        Err(ReadError::Shape("no id"))
+    );
+}
+
+#[test]
+fn a_show_and_its_season() {
+    let t = read_tv(TV.as_bytes(), &ctx("en-GB")).expect("read");
+    assert_eq!(
+        (t.tmdb, t.title.as_str(), t.year),
+        (701, "Harbour Lights", Some(2019))
+    );
+    assert_eq!(t.original_title, None, "the same as the title");
+    assert_eq!(t.runtime, Some(42));
+    assert_eq!(t.certification.as_deref(), Some("12"));
+    assert_eq!(t.directors, vec![(97, "Fen Hale".to_string())]);
+    assert_eq!(t.poster.map(|p| p.path), Some("/tvposter.jpg".into()));
+    assert_eq!(t.logo, None);
+    assert_eq!(t.imdb.as_deref(), Some("tt0000701"));
+    let s = read_season(SEASON.as_bytes(), &ctx("en-GB")).expect("season");
+    assert_eq!((s.number, s.name.as_deref()), (1, Some("Season 1")));
+    assert_eq!(s.episodes.len(), 2);
+    assert_eq!(
+        s.episodes[0]
+            .still
+            .as_ref()
+            .map(|p| (p.path.as_str(), p.size)),
+        Some(("/e1.jpg", STILL))
+    );
+    assert_eq!(
+        (s.episodes[1].runtime, s.episodes[1].still.as_ref()),
+        (None, None)
+    );
+    assert_eq!(s.poster.map(|p| p.path), Some("/s1.jpg".into()));
+}
+
+#[test]
+fn hostile_answers_are_errors_never_panics() {
+    let c = ctx("en-US");
+    for doc in [MOVIE, TV, SEASON, SEARCH] {
+        let b = doc.as_bytes();
+        for n in (0..b.len()).step_by(7) {
+            let _ = read_movie(&b[..n], &c);
+            let _ = read_tv(&b[..n], &c);
+            let _ = read_season(&b[..n], &c);
+            let _ = read_search(TitleKind::Film, &b[..n]);
+        }
+    }
+    for odd in [
+        r#"{"id":1,"title":"x","genres":"no","credits":[],"images":{"posters":{}}}"#,
+        r#"{"id":1,"title":"x","release_dates":{"results":[{"iso_3166_1":7}]}}"#,
+        r#"{"id":1e300,"title":"x"}"#,
+        r#"[]"#,
+        r#"{"id":1,"title":"x","runtime":-5,"release_date":"20x1-01-01"}"#,
+    ] {
+        let _ = read_movie(odd.as_bytes(), &c);
+    }
+    let t = read_movie(
+        br#"{"id":1,"title":"x","runtime":-5,"release_date":"20x1-01-01"}"#,
+        &c,
+    )
+    .expect("read");
+    assert_eq!((t.runtime, t.year, t.date), (None, None, None));
+    assert_eq!(year_of(Some("1799-01-01")), None);
+    assert_eq!(year_of(Some("2200-12-31")), Some(2200));
+}

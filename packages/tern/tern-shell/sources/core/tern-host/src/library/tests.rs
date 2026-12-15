@@ -175,6 +175,10 @@ pub(crate) fn config(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
         retry: vec![Duration::from_millis(40), Duration::from_millis(80)],
         keep_missing: KEEP_MISSING,
         progress_every: Duration::ZERO,
+        pictures: scratch.0.join("pictures"),
+        // no network and no decoder unless a test gives them
+        transport: Arc::new(|| None),
+        decoder: Arc::new(|| Box::new(tern_library::pictures::NoDecoder)),
     }
 }
 
@@ -317,6 +321,11 @@ fn titles(items: &[tern_api::library::Item]) -> Vec<String> {
                 episodes,
                 ..
             } => format!("{show} {season:?} {episodes:?}"),
+            Title::Show {
+                name,
+                episodes,
+                seasons,
+            } => format!("{name} ({episodes} in {seasons})"),
             Title::Unknown { name } => name.clone(),
         })
         .collect()
@@ -417,10 +426,10 @@ fn a_scan_at_start_fills_the_rows_and_lists_by_kind() {
         r.all(Kind::Films, Sort::Rating),
         Err(LibraryError::NotYet(NotYet::Ratings))
     );
-    assert_eq!(
-        r.all(Kind::Films, Sort::Runtime),
-        Err(LibraryError::NotYet(NotYet::Details))
-    );
+    assert!(r.all(Kind::Films, Sort::Runtime).is_ok());
+    // the shows grouped: one item each
+    let shows = r.all(Kind::Shows, Sort::Title).expect("a list");
+    assert_eq!(titles(&shows.items), ["Harbour Lights (2 in 1)"]);
     // the places and what each holds, found by the majority
     let id = r.id();
     r.host.ask(LibraryRequest::Places { id }).expect("asked");
@@ -841,3 +850,5 @@ fn the_end_leaves_a_worker_a_share_holds() {
     // the share lets go: the thread left ends on its own
     held.store(false, Ordering::SeqCst);
 }
+
+mod tmdb;

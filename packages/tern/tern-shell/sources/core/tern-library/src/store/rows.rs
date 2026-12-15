@@ -42,6 +42,8 @@ pub enum Order {
     Year,
     /// The files added last first (as "recently added").
     Added,
+    /// The longest first (TMDB's runtime); those without one last, by title.
+    Runtime,
 }
 
 /// A place with what it holds.
@@ -68,7 +70,7 @@ pub const MAX_ITEMS: usize = 10_000;
 impl Library {
     /// Files started and not finished of `kind`, the last played first: the resume row.
     pub fn resume_row(&mut self, kind: Kind, limit: usize) -> Result<Vec<Item>> {
-        Ok(self
+        let items = self
             .stmt(item_query!(concat!(
                 "WHERE f.missing_since IS NULL AND s.position_ms > 0 AND s.watched = 0 AND ",
                 kind_is!(),
@@ -77,12 +79,13 @@ impl Library {
             .query(
                 &[Value::Int(kind.code()), Value::Int(to_i64(limit as u64))],
                 read_item,
-            )?)
+            )?;
+        self.with_credits(items)
     }
 
     /// The files of `kind` added last.
     pub fn recent_row(&mut self, kind: Kind, limit: usize) -> Result<Vec<Item>> {
-        Ok(self
+        let items = self
             .stmt(item_query!(concat!(
                 "WHERE f.missing_since IS NULL AND ",
                 kind_is!(),
@@ -91,7 +94,8 @@ impl Library {
             .query(
                 &[Value::Int(kind.code()), Value::Int(to_i64(limit as u64))],
                 read_item,
-            )?)
+            )?;
+        self.with_credits(items)
     }
 
     /// Every file of `kind` there, in `order`, at most `limit`.
@@ -115,8 +119,16 @@ impl Library {
                 kind_is!(),
                 " ORDER BY f.first_seen DESC, f.mtime DESC, f.id DESC LIMIT ?2"
             )))?,
+            Order::Runtime => self.stmt(item_query!(concat!(
+                "WHERE f.missing_since IS NULL AND ",
+                kind_is!(),
+                " ORDER BY coalesce(e.runtime, t.runtime) IS NULL, \
+                 coalesce(e.runtime, t.runtime) DESC, r.title COLLATE NOCASE, r.season, \
+                 r.episode, f.path LIMIT ?2"
+            )))?,
         };
-        Ok(stmt.query(&params, read_item)?)
+        let items = stmt.query(&params, read_item)?;
+        self.with_credits(items)
     }
 
     /// The file `id` with what it is and the user's state, and whether it is missing now;
@@ -125,6 +137,10 @@ impl Library {
         let item = self
             .stmt(item_query!("WHERE f.id = ?1"))?
             .query_one(&[Value::Int(id.0)], read_item)?;
+        let Some(item) = item else {
+            return Ok(None);
+        };
+        let item = self.with_credits(vec![item])?.into_iter().next();
         let Some(item) = item else {
             return Ok(None);
         };

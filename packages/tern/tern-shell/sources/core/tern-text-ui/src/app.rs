@@ -396,7 +396,10 @@ impl App {
                 | LibraryRequest::ClearResume { .. }
                 | LibraryRequest::Scan
                 | LibraryRequest::Places { .. }
-                | LibraryRequest::SetPlace { .. } => {
+                | LibraryRequest::SetPlace { .. }
+                | LibraryRequest::Picture { .. }
+                | LibraryRequest::Episodes { .. }
+                | LibraryRequest::Details { .. } => {
                     self.message = Some((why, now + MESSAGE_TIMEOUT));
                 }
             }
@@ -1652,7 +1655,11 @@ mod tests {
         }
         assert!(rig.press(Key::Select).is_empty());
         assert_eq!(rig.app.screen(), Screen::Library);
-        assert_eq!(rig.page().rows.len(), 6);
+        // the six pages, and TMDB's notice under them
+        let menu = rig.page();
+        assert_eq!(menu.rows.len(), 7);
+        assert_eq!(menu.rows[6].label, tern_api::library::TMDB_NOTICE);
+        assert!(!menu.rows[6].focused);
         // Films · Resume: the two films in progress, the last played first
         let asked = rig.press(Key::Select);
         assert!(matches!(

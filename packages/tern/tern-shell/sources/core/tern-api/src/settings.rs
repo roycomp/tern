@@ -52,6 +52,20 @@
 //! [`SettingsRequest::Set`]. A UI that doesn't draw them may show them or not.
 //! - `ui.glass_frost`: how frosted glass is, in percent ([`Unit::Percent`], 0 to 100 by 10):
 //!   100 the most frosted, 0 almost clear; 30 by default (`TERN_UI_GLASS_FROST` fixes it).
+//!
+//! # The library's
+//!
+//! (docs/decisions/0013-the-library.md) All apply at once:
+//! - `library.tmdb_key`, `library.mdblist_key`: the services' keys, [`Kind::Secret`]. A UI never
+//!   gets a key back: its value is [`Value::Secret`] (set or not, and its last 4 characters
+//!   when it is long enough to spare them). A UI sets one with [`SettingsRequest::Set`] and
+//!   [`Value::Text`] (the key; empty for none, which also hides the image's); `Reset` goes back
+//!   to the image's key, if it carries one. A UI shows a key masked, and never logs it.
+//! - `library.language`: TMDB's language for titles, overviews and pictures
+//!   ([`TextRule::Locale`], `en-US` by default).
+//! - `library.adult`: TMDB's adult titles in its answers (off by default).
+//! - `library.picture_cache_mb`: the picture cache's size ([`Unit::Megabytes`], 1024 by
+//!   default).
 
 use crate::display::{Mode, UiModeOutcome};
 
@@ -101,6 +115,8 @@ pub enum Unit {
     Milliseconds,
     /// A share in percent, 0 to 100 (a UI's look: `ui.glass_frost`).
     Percent,
+    /// Megabytes (2^20 bytes; the picture cache's size).
+    Megabytes,
 }
 
 /// What a text setting takes.
@@ -110,6 +126,9 @@ pub enum TextRule {
     /// ISO 639-1 (`de`), any case; `any` (or nothing) for no preference. The core keeps the
     /// ISO 639-2/T form (`spa,eng`) and shows the value so.
     Languages,
+    /// A language as TMDB takes it: ISO 639-1, with an ISO 3166-1 region or not (`en-US`,
+    /// `fr`), any case; kept and shown in its canonical case (`en-US`).
+    Locale,
 }
 
 /// What a setting is, and what it can take now (the options of a mode choice come from the
@@ -140,6 +159,9 @@ pub enum Kind {
     List { items: Vec<String> },
     /// Read from the TV: nothing to set ([`Value::Info`]).
     Info,
+    /// A key a UI may set but never read ([`Value::Secret`]; set with [`Value::Text`]: the
+    /// module's comment, "The library's").
+    Secret,
 }
 
 /// One of a list's items, switched on or off.
@@ -164,6 +186,12 @@ pub enum Value {
     /// What the TV said (the most channels its audio lists, 0 for no audio block); none when
     /// nothing was ever detected.
     Info(Option<i64>),
+    /// A key as a UI sees it: whether one is set, and its last 4 characters (empty when it
+    /// isn't set or is shorter than 12: a short key isn't given away so).
+    Secret {
+        set: bool,
+        last4: String,
+    },
 }
 
 /// Whether a setting can be changed now, and if not why.

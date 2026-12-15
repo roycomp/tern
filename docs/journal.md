@@ -2095,5 +2095,14 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - `os-dev`: `tern-shell`'s recipe writes `/usr/share/tern-shell/keys.conf` (mode 0600)
   when `TERN_TMDB_KEY` or `TERN_MDBLIST_KEY` is set, with tracing off around it; an image
   built so is personal (`docs/workflows/build.md`, "Personal images"). The image check's
-  brief expects the keys there and nowhere else.
+  brief expects the keys there and nowhere else.- **Step 2, TMDB in the core** (`shell-dev`; `docs/logs/2026-12-15-library-2.md`): HTTPS
+  GET through FFmpeg with certificates checked (`tern-library/src/ff.rs`, its only new
+  `unsafe`, and `csrc/ffpic.c`); a JSON reader in `tern-core`; the keys as secret settings
+  (a UI sees "set" and the last four characters) starting from `keys.conf`; the matcher
+  (an id in the name, else title and year, never a guess) and fetcher, paced and waiting
+  while a file plays; schema 4 (titles, shows, seasons, episodes, people, pictures); a
+  picture cache on the box, decoded through FFmpeg off the loop; in `tern-api` an item's
+  details and artwork, `Picture`, `Details`, `Episodes`, shows as one item each, the
+  notice TMDB's terms require. No crate added. The full suite passes. Open: keys can't be
+  typed in the text UI yet; two spellings of a show can make two groups.
 

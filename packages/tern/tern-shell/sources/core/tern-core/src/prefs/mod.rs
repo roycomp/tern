@@ -11,6 +11,13 @@
 //! 4. `TERN_*` environment variables: test overrides that win when set (validly), shown as
 //!    fixed by configuration.
 //!
+//! The library's keys (`library.tmdb_key`, `library.mdblist_key`: [`Shape::Secret`]) have a
+//! layer of their own under the store instead of the image's defaults: the image's keys file
+//! (`store::KEYS_PATH`, written at build time from the developer's options), set with
+//! [`Prefs::with_keys`]. A key is never shown: a UI gets whether it is set and its last 4
+//! characters ([`Value::Secret`]), the journal whether it is set; no variable fixes one (a
+//! fixed setting shows its value).
+//!
 //! Two Auto groups, Video and Audio, each with an Auto switch (on by default). While Auto
 //! is on its members show the detected values, can't be changed, and follow every new
 //! detection; the store's and the image's values for them are not used. Turning Auto off
@@ -74,6 +81,102 @@ pub const CEC_DEVICE_TYPE: &str = "cec.device_type";
 /// How frosted a UI's glass is, in percent (`Settings::ui_glass_frost`): a look for the front
 /// ends that draw glass, which read it from the settings and follow its changes.
 pub const UI_GLASS_FROST: &str = "ui.glass_frost";
+/// The library's TMDB key (docs/decisions/0013-the-library.md, section 3): an API key (v3,
+/// 32 hexadecimal digits) or a read access token (v4, a JWT); a secret.
+pub const LIBRARY_TMDB_KEY: &str = "library.tmdb_key";
+/// The library's MDBList key (ratings, a later step); a secret.
+pub const LIBRARY_MDBLIST_KEY: &str = "library.mdblist_key";
+/// The language of titles, overviews and pictures, as TMDB takes it (`en-US`, `de-DE`, `fr`).
+pub const LIBRARY_LANGUAGE: &str = "library.language";
+/// TMDB's adult titles in its search answers: off by default.
+pub const LIBRARY_ADULT: &str = "library.adult";
+/// The picture cache's size, in MB: the least recently used pictures go past it.
+pub const LIBRARY_PICTURE_CACHE: &str = "library.picture_cache_mb";
+
+/// The library's language when nothing sets it.
+pub const DEFAULT_LIBRARY_LANGUAGE: &str = "en-US";
+/// The languages offered for `library.language`, as TMDB takes them.
+pub const LIBRARY_LANGUAGES: [&str; 16] = [
+    "en-US", "en-GB", "de-DE", "fr-FR", "es-ES", "it-IT", "nl-NL", "pt-PT", "pt-BR", "sv-SE",
+    "da-DK", "nb-NO", "fi-FI", "pl-PL", "ja-JP", "ko-KR",
+];
+/// A key's text: printable ASCII without spaces, at most this long.
+pub const MAX_SECRET: usize = 1024;
+/// A key shows its last 4 characters only when it has at least this many (fewer would give
+/// away too much of a short one).
+pub const SECRET_SHOWN_FROM: usize = 12;
+
+/// `ll` or `ll-CC` (ISO 639-1 and ISO 3166-1), as TMDB takes a language, in its canonical
+/// case (`en-US`); none for anything else.
+pub fn parse_locale(v: &str) -> Option<String> {
+    let v = v.trim();
+    let (lang, region) = match v.split_once('-') {
+        Some((l, r)) => (l, Some(r)),
+        None => (v, None),
+    };
+    let alpha2 = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic());
+    if !alpha2(lang) || region.is_some_and(|r| !alpha2(r)) {
+        return None;
+    }
+    Some(match region {
+        Some(r) => format!("{}-{}", lang.to_ascii_lowercase(), r.to_ascii_uppercase()),
+        None => lang.to_ascii_lowercase(),
+    })
+}
+
+/// Whether `v` can be a key: printable ASCII, no spaces, at most [`MAX_SECRET`]; empty is
+/// "no key".
+pub fn valid_secret(v: &str) -> bool {
+    v.len() <= MAX_SECRET && v.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// What a UI is shown of a key: whether it is set and its last 4 characters (empty when it
+/// isn't set or is shorter than [`SECRET_SHOWN_FROM`]).
+pub fn secret_shown(key: Option<&str>) -> (bool, String) {
+    match key.filter(|k| !k.is_empty()) {
+        None => (false, String::new()),
+        Some(k) if k.len() < SECRET_SHOWN_FROM || !k.is_ascii() => (true, String::new()),
+        Some(k) => (true, k[k.len() - 4..].to_string()),
+    }
+}
+
+/// What the library takes from the settings (`tern-host` hands it to the library's threads
+/// at start and at each change). Its `Debug` never shows a key.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LibraryPrefs {
+    pub tmdb_key: Option<String>,
+    pub mdblist_key: Option<String>,
+    /// `en-US`, `fr`: TMDB's `language`.
+    pub language: String,
+    pub adult: bool,
+    /// The picture cache's size, in bytes.
+    pub picture_cache_bytes: u64,
+}
+
+impl std::fmt::Debug for LibraryPrefs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let set = |k: &Option<String>| if k.is_some() { "set" } else { "not set" };
+        f.debug_struct("LibraryPrefs")
+            .field("tmdb_key", &set(&self.tmdb_key))
+            .field("mdblist_key", &set(&self.mdblist_key))
+            .field("language", &self.language)
+            .field("adult", &self.adult)
+            .field("picture_cache_bytes", &self.picture_cache_bytes)
+            .finish()
+    }
+}
+
+impl Default for LibraryPrefs {
+    fn default() -> LibraryPrefs {
+        LibraryPrefs {
+            tmdb_key: None,
+            mdblist_key: None,
+            language: DEFAULT_LIBRARY_LANGUAGE.into(),
+            adult: false,
+            picture_cache_bytes: 1024 << 20,
+        }
+    }
+}
 
 /// The languages offered for the language settings, as ISO 639-2/T codes: `any` first, then
 /// the rest in the order to offer them.
@@ -180,6 +283,7 @@ pub enum Applies {
 pub enum Unit {
     Milliseconds,
     Percent,
+    Megabytes,
 }
 
 /// What a text setting takes.
@@ -187,6 +291,8 @@ pub enum Unit {
 pub enum TextRule {
     /// A language preference (`language::parse_preferences`), kept in its canonical form.
     Languages,
+    /// A language as TMDB takes it ([`parse_locale`]), kept in its canonical case.
+    Locale,
 }
 
 /// What a setting is and what it can take now (stored values).
@@ -214,6 +320,8 @@ pub enum Kind {
     },
     /// Read from the TV.
     Info,
+    /// A key: set with [`Value::Text`], shown only as [`Value::Secret`].
+    Secret,
 }
 
 /// A setting's value, as stored.
@@ -227,6 +335,11 @@ pub enum Value {
     List(Vec<(String, bool)>),
     /// The channels the TV's audio lists; none when nothing was ever detected.
     Info(Option<i64>),
+    /// A key as shown: whether it is set, its last 4 characters ([`secret_shown`]).
+    Secret {
+        set: bool,
+        last4: String,
+    },
 }
 
 /// Whether a setting can be changed, and if not why.
@@ -300,6 +413,8 @@ enum Shape {
     Text(TextRule),
     List,
     Info,
+    /// A key: the store's value, else the keys file's; never shown.
+    Secret,
 }
 
 /// One of Tern's settings: its key, what it is.
@@ -335,7 +450,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 26] = [
+const DEFS: [Def; 31] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -485,6 +600,37 @@ const DEFS: [Def; 26] = [
         Some("TERN_UI_GLASS_FROST"),
         Some(Applies::Now),
     ),
+    // the library's (docs/decisions/0013-the-library.md): taken at once by its threads; no
+    // variable fixes a key (a fixed setting shows its value)
+    def(
+        LIBRARY_TMDB_KEY,
+        None,
+        Shape::Secret,
+        None,
+        Some(Applies::Now),
+    ),
+    def(
+        LIBRARY_MDBLIST_KEY,
+        None,
+        Shape::Secret,
+        None,
+        Some(Applies::Now),
+    ),
+    def(
+        LIBRARY_LANGUAGE,
+        None,
+        Shape::Text(TextRule::Locale),
+        None,
+        Some(Applies::Now),
+    ),
+    def(LIBRARY_ADULT, None, Shape::Switch, None, Some(Applies::Now)),
+    def(
+        LIBRARY_PICTURE_CACHE,
+        None,
+        Shape::Number(64, 16_384, 64, Unit::Megabytes),
+        None,
+        Some(Applies::Now),
+    ),
 ];
 
 fn def_of(key: &str) -> Option<&'static Def> {
@@ -505,6 +651,8 @@ pub struct Prefs {
     fixed: Vec<(&'static str, String)>,
     image: Store,
     store: Store,
+    /// The image's keys file: the library's keys under the store's.
+    keys: Store,
     /// This run's detection.
     live: Option<Detected>,
     /// What the display last made of [`Prefs::ui_mode`] (the screen shows a refusal).
@@ -578,6 +726,7 @@ impl Prefs {
             fixed,
             image,
             store,
+            keys: Store::new(),
             live: None,
             ui_outcome: None,
         };
@@ -594,6 +743,13 @@ impl Prefs {
             }
         }
         (prefs, warnings)
+    }
+
+    /// With the image's keys file (`store::KEYS_PATH`): its values for the library's keys
+    /// ([`Shape::Secret`]) under the store's; anything else in it is not used.
+    pub fn with_keys(mut self, keys: Store) -> Prefs {
+        self.keys = keys;
+        self
     }
 
     /// The defaults alone: no environment, no files.
@@ -622,6 +778,8 @@ impl Prefs {
             (_, AUDIO_KEEP_ALIVE) => KeepAlive::parse(value).is_some(),
             (_, AUDIO_IDLE_PCM) => parse_pcm_idle(value).is_some(),
             (_, AUDIO_IDLE_TRUEHD) => parse_idle_fill(value).is_some(),
+            (Shape::Secret, _) => valid_secret(value),
+            (Shape::Text(TextRule::Locale), _) => parse_locale(value).is_some(),
             _ => false,
         }
     }
@@ -632,6 +790,36 @@ impl Prefs {
             .into_iter()
             .filter_map(|s| s.get(key))
             .find(|v| self.value_ok(key, v))
+    }
+
+    /// A key's value: the store's (empty: none, whatever the keys file says), else the keys
+    /// file's; never shown or logged.
+    fn secret(&self, key: &str) -> Option<&str> {
+        [&self.store, &self.keys]
+            .into_iter()
+            .filter_map(|s| s.get(key))
+            .find(|v| valid_secret(v))
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    }
+
+    /// The library's language: the files', else [`DEFAULT_LIBRARY_LANGUAGE`].
+    fn library_language(&self) -> String {
+        self.layered(LIBRARY_LANGUAGE)
+            .and_then(parse_locale)
+            .unwrap_or_else(|| DEFAULT_LIBRARY_LANGUAGE.into())
+    }
+
+    /// What the library takes from the settings.
+    pub fn library(&self) -> LibraryPrefs {
+        let mb = u64::try_from(self.number_value(LIBRARY_PICTURE_CACHE)).unwrap_or(1024);
+        LibraryPrefs {
+            tmdb_key: self.secret(LIBRARY_TMDB_KEY).map(str::to_string),
+            mdblist_key: self.secret(LIBRARY_MDBLIST_KEY).map(str::to_string),
+            language: self.library_language(),
+            adult: self.bool_value(LIBRARY_ADULT),
+            picture_cache_bytes: mb << 20,
+        }
     }
 
     /// The variable fixing `key`, if one does.
@@ -705,6 +893,7 @@ impl Prefs {
             (k, None) if k.starts_with("audio.") => {
                 Settings::default().passes(&k["audio.".len()..]) || k == AUDIO_PASSTHROUGH
             }
+            (LIBRARY_ADULT, _) => false,
             _ => true,
         }
     }
@@ -753,6 +942,7 @@ impl Prefs {
             AUDIO_OFFSET => self.base.audio_offset_us / 1000,
             VIDEO_SETTLE => self.base.settle.as_millis() as i64,
             UI_GLASS_FROST => i64::from(self.base.ui_glass_frost),
+            LIBRARY_PICTURE_CACHE => 1024,
             _ => 0,
         }
     }
@@ -1077,6 +1267,17 @@ impl Prefs {
                     Value::List(modes.iter().map(|(k, on)| (k.to_string(), *on)).collect()),
                 )
             }
+            Shape::Secret => {
+                let (set, last4) = secret_shown(self.secret(d.key));
+                (Kind::Secret, Value::Secret { set, last4 })
+            }
+            Shape::Text(TextRule::Locale) => (
+                Kind::Text {
+                    rule: TextRule::Locale,
+                    suggestions: LIBRARY_LANGUAGES.iter().map(|l| l.to_string()).collect(),
+                },
+                Value::Text(self.library_language()),
+            ),
             Shape::Text(rule) => {
                 let value = match d.key {
                     PLAYER_SUBTITLE_LANGUAGE => self.subtitle_language_value(),
@@ -1212,6 +1413,24 @@ impl Prefs {
                     })
                 }
             }
+            (Kind::Secret, Value::Text(t)) => {
+                let t = t.trim();
+                if valid_secret(t) {
+                    Ok(self.store.set(d.key, t))
+                } else {
+                    Err(Refusal::Invalid)
+                }
+            }
+            (
+                Kind::Text {
+                    rule: TextRule::Locale,
+                    ..
+                },
+                Value::Text(t),
+            ) => match parse_locale(t) {
+                Some(l) => Ok(self.store.set(d.key, &l)),
+                None => Err(Refusal::Invalid),
+            },
             (Kind::Text { .. }, Value::Text(t)) => {
                 let text = canonical_languages(t);
                 if self.value_ok(d.key, &text) && crate::store::valid_value(&text) {
@@ -1236,7 +1455,8 @@ impl Prefs {
                 | Kind::Number { .. }
                 | Kind::Text { .. }
                 | Kind::List { .. }
-                | Kind::Info,
+                | Kind::Info
+                | Kind::Secret,
                 _,
             ) => Err(Refusal::WrongKind),
         }
@@ -1354,7 +1574,7 @@ impl Prefs {
                     }
                 }
                 Shape::List => values.push((VIDEO_MODES_OFF, String::new())),
-                Shape::Number(..) | Shape::Text(_) | Shape::Info => {}
+                Shape::Number(..) | Shape::Text(_) | Shape::Info | Shape::Secret => {}
             }
         }
         for (key, value) in values {

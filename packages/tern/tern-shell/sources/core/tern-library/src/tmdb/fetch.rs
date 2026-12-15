@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The matcher and fetcher's work: one round ([`Fetcher::round`]) takes, until nothing is
+//! left or it must stop:
+//! 1. the pictures a UI asked for and the cache hasn't;
+//! 2. the groups to match (never tried, unmatched a week, matched long ago or in another
+//!    language: `store::meta`): a film by the id in its name, else by its title and year
+//!    ([`super::matcher::pick`]); a show by its name; then the title's details in one
+//!    request, and for a show the seasons of its episodes on the box;
+//! 3. the seasons new episodes need;
+//! 4. the posters, backdrops and logos of the matched titles, into the cache, which is then
+//!    held under its size by dropping what was used longest ago.
+//!
+//! **Pace** ([`Pace`]): at most one request every [`MIN_GAP`] (4 a second, far below TMDB's
+//! limit); a `429` waits its `Retry-After` (else [`BACKOFF_429`], doubling) and asks again,
+//! up to [`TRIES_429`] times; a failure of the network or a server error ends the round
+//! ([`Outcome::Offline`]), and the caller waits before the next. While a file plays, the
+//! round waits before each request ([`Control::playing`]).
+//!
+//! **What leaves the box:** a request carries the title or name and year parsed from a
+//! name, an id, the language and the adult switch ([`super::api`]); never a path or a file's
+//! name.
+
+use std::time::{Duration, Instant};
+
+use crate::pictures::{self, Cache, MAX_FILE, sniff};
+use crate::store::meta::{GroupId, GroupTask, Need, PictureId, PictureRow, TitleKind};
+use crate::store::{self, Library};
+
+use super::api::{self, Context, Found, ReadError};
+use super::http::{NetError, Request, Response, Transport};
+use super::matcher;
+
+/// At most one request this often.
+pub const MIN_GAP: Duration = Duration::from_millis(250);
+/// A `429` without `Retry-After` waits this long first, then twice as long each time.
+pub const BACKOFF_429: Duration = Duration::from_secs(10);
+/// The longest a `429` makes the round wait at once.
+pub const MAX_WAIT_429: Duration = Duration::from_secs(10 * 60);
+/// `429`s in a row for one request before the round gives up.
+pub const TRIES_429: u32 = 5;
+/// How often a round looks again whether the file still plays.
+pub const PLAYING_POLL: Duration = Duration::from_secs(5);
+
+/// What a round tells as it goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum News {
+    /// A group was matched (or fetched again, or a season of it came): its items changed.
+    Matched { group: GroupId, kind: TitleKind },
+    /// A group was tried and has no clear answer.
+    Unmatched { group: GroupId, kind: TitleKind },
+    /// A picture is in the cache now.
+    Picture(PictureId),
+    /// A picture can't be had (not found, not a picture).
+    PictureFailed(PictureId),
+}
+
+/// The round's world: time, the playing file, the news, being stopped.
+pub trait Control {
+    /// Monotonic time, for the pace.
+    fn now(&self) -> Instant;
+    /// The time of day (s since the epoch), for the store.
+    fn wall(&self) -> i64;
+    /// Waits `d` (the pace, a `429`'s wait, a file playing); false: stop now. A picture
+    /// asked meanwhile waits for it: it is taken at the next request's turn.
+    fn sleep(&mut self, d: Duration) -> bool;
+    /// Whether a file plays: the round waits.
+    fn playing(&self) -> bool;
+    /// Whether the round should end now to start again (the settings changed).
+    fn interrupted(&self) -> bool;
+    /// Told as it happens, with the store (to read what changed).
+    fn tell(&mut self, lib: &mut Library, news: News);
+}
+
+/// How a round ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Nothing left to do.
+    Done,
+    /// No TMDB key: nothing is asked.
+    NoKey,
+    /// TMDB refused the key (401): nothing more until it changes.
+    BadKey,
+    /// The network or TMDB failed: try again later.
+    Offline(String),
+    /// Told to stop, or to start again.
+    Stopped,
+    Interrupted,
+    /// The store failed.
+    Store(String),
+}
+
+/// The pace of requests.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pace {
+    last: Option<Instant>,
+}
+
+/// A round's step that stops it.
+enum Halt {
+    Outcome(Outcome),
+}
+
+impl From<store::Error> for Halt {
+    fn from(e: store::Error) -> Halt {
+        Halt::Outcome(Outcome::Store(e.to_string()))
+    }
+}
+
+type Step<T> = Result<T, Halt>;
+
+/// One round's tools.
+pub struct Fetcher<'a> {
+    pub lib: &'a mut Library,
+    pub net: &'a mut dyn Transport,
+    pub cache: &'a Cache,
+    /// None: no key.
+    pub ctx: Option<Context>,
+    /// The cache's size.
+    pub cache_bytes: u64,
+    pub pace: &'a mut Pace,
+}
+
+impl Fetcher<'_> {
+    /// One round (the module's comment).
+    pub fn round(&mut self, ctl: &mut dyn Control) -> Outcome {
+        let Some(ctx) = self.ctx.clone() else {
+            return Outcome::NoKey;
+        };
+        match self.work(&ctx, ctl) {
+            Ok(()) => Outcome::Done,
+            Err(Halt::Outcome(o)) => o,
+        }
+    }
+
+    fn work(&mut self, ctx: &Context, ctl: &mut dyn Control) -> Step<()> {
+        loop {
+            if ctl.interrupted() {
+                return Err(Halt::Outcome(Outcome::Interrupted));
+            }
+            let pics = self.lib.pictures_to_fetch(1)?;
+            if let Some(p) = pics.first().filter(|p| p.wanted) {
+                self.picture(p, ctl)?;
+                continue;
+            }
+            let now = ctl.wall();
+            if let Some(task) = self
+                .lib
+                .groups_to_match(now, &ctx.language, 1)?
+                .into_iter()
+                .next()
+            {
+                self.group(ctx, &task, ctl)?;
+                continue;
+            }
+            let since = now - store::meta::REFRESH_AFTER.as_secs() as i64;
+            if let Some((group, tmdb)) = self
+                .lib
+                .shows_needing_seasons(&ctx.language, since, 1)?
+                .into_iter()
+                .next()
+            {
+                // none stored: nothing this round can do for it (no spin)
+                if self.seasons(ctx, group, tmdb, ctl)? == 0 {
+                    return Ok(());
+                }
+                continue;
+            }
+            if let Some(p) = pics.first() {
+                self.picture(p, ctl)?;
+                continue;
+            }
+            return Ok(());
+        }
+    }
+
+    /// Waits for the request's turn: while a file plays, and [`MIN_GAP`] after the last.
+    fn turn(&mut self, ctl: &mut dyn Control) -> Step<()> {
+        let stop = || Halt::Outcome(Outcome::Stopped);
+        while ctl.playing() {
+            if !ctl.sleep(PLAYING_POLL) {
+                return Err(stop());
+            }
+            if ctl.interrupted() {
+                return Err(Halt::Outcome(Outcome::Interrupted));
+            }
+        }
+        if let Some(last) = self.pace.last {
+            let next = last + MIN_GAP;
+            let now = ctl.now();
+            if now < next && !ctl.sleep(next - now) {
+                return Err(stop());
+            }
+        }
+        Ok(())
+    }
+
+    /// `req` sent at its turn; a `429` waited out and asked again.
+    fn send(&mut self, req: &Request, ctl: &mut dyn Control) -> Step<Response> {
+        let mut wait = BACKOFF_429;
+        for _ in 0..TRIES_429 {
+            self.turn(ctl)?;
+            let got = self.net.get(req);
+            self.pace.last = Some(ctl.now());
+            match got {
+                Ok(r) if r.status == 429 => {
+                    let d = r.retry_after.unwrap_or(wait).min(MAX_WAIT_429);
+                    wait = (wait * 2).min(MAX_WAIT_429);
+                    if !ctl.sleep(d) {
+                        return Err(Halt::Outcome(Outcome::Stopped));
+                    }
+                }
+                Ok(r) if r.status == 401 => return Err(Halt::Outcome(Outcome::BadKey)),
+                Ok(r) if r.status >= 500 => {
+                    return Err(Halt::Outcome(Outcome::Offline(format!(
+                        "TMDB answered {} to {}",
+                        r.status,
+                        req.redacted()
+                    ))));
+                }
+                Ok(r) => return Ok(r),
+                Err(e) => return Err(offline(&e, req)),
+            }
+        }
+        Err(Halt::Outcome(Outcome::Offline(format!(
+            "TMDB kept answering 429 to {}",
+            req.redacted()
+        ))))
+    }
+
+    /// A group matched (or fetched again) and stored.
+    fn group(&mut self, ctx: &Context, task: &GroupTask, ctl: &mut dyn Control) -> Step<()> {
+        let now = ctl.wall();
+        let id = match task.need {
+            Need::Refresh { tmdb } => Some(tmdb),
+            Need::Match => self.find(ctx, task, ctl)?,
+        };
+        let Some(id) = id else {
+            self.lib.set_unmatched(task.id, now)?;
+            ctl.tell(
+                self.lib,
+                News::Unmatched {
+                    group: task.id,
+                    kind: task.kind,
+                },
+            );
+            return Ok(());
+        };
+        let req = match task.kind {
+            TitleKind::Film => ctx.movie(id),
+            TitleKind::Show => ctx.tv(id),
+        };
+        let resp = self.send(&req, ctl)?;
+        let record = match resp.status {
+            200 => match task.kind {
+                TitleKind::Film => api::read_movie(&resp.body, ctx),
+                TitleKind::Show => api::read_tv(&resp.body, ctx),
+            },
+            _ => Err(ReadError::Shape("not found")),
+        };
+        match record {
+            Ok(t) => {
+                let title = self.lib.put_title(task.kind, &t, &ctx.language, now)?;
+                self.lib.set_matched(task.id, title, now)?;
+                ctl.tell(
+                    self.lib,
+                    News::Matched {
+                        group: task.id,
+                        kind: task.kind,
+                    },
+                );
+                if task.kind == TitleKind::Show {
+                    self.seasons(ctx, task.id, t.tmdb, ctl)?;
+                }
+            }
+            Err(_) => {
+                self.lib.set_unmatched(task.id, now)?;
+                ctl.tell(
+                    self.lib,
+                    News::Unmatched {
+                        group: task.id,
+                        kind: task.kind,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The TMDB id of what the group is, by its id, else by a search; none when no answer is
+    /// clear.
+    fn find(
+        &mut self,
+        ctx: &Context,
+        task: &GroupTask,
+        ctl: &mut dyn Control,
+    ) -> Step<Option<i64>> {
+        if let Some(id) = task.tmdb {
+            return Ok(Some(i64::from(id)));
+        }
+        if let Some(imdb) = task.imdb.as_deref() {
+            let resp = self.send(&ctx.find_imdb(imdb), ctl)?;
+            if resp.status == 200
+                && let Ok(Some(f)) = api::read_find(task.kind, &resp.body)
+            {
+                return Ok(Some(f.id));
+            }
+        }
+        // the year's search first (when there is a year), then the title's alone
+        let tries: &[bool] = if task.year.is_some() {
+            &[true, false]
+        } else {
+            &[false]
+        };
+        for &strict in tries {
+            let req = match task.kind {
+                TitleKind::Film => ctx.search_movie(&task.name, task.year, strict),
+                TitleKind::Show => ctx.search_tv(&task.name, task.year, strict),
+            };
+            let resp = self.send(&req, ctl)?;
+            let found: Vec<Found> = if resp.status == 200 {
+                api::read_search(task.kind, &resp.body).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if let Some(id) = matcher::pick(&found, &task.name, task.year) {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The seasons of a matched show's episodes that aren't fetched (in the language).
+    fn seasons(
+        &mut self,
+        ctx: &Context,
+        group: GroupId,
+        tmdb: i64,
+        ctl: &mut dyn Control,
+    ) -> Step<usize> {
+        let now = ctl.wall();
+        let since = now - store::meta::REFRESH_AFTER.as_secs() as i64;
+        let Some(title) = self.lib.title_of_group(group)? else {
+            return Ok(0);
+        };
+        let mut stored = 0;
+        for n in self.lib.seasons_needed(group, &ctx.language, since)? {
+            let resp = self.send(&ctx.season(tmdb, n), ctl)?;
+            // a season TMDB hasn't (or can't read): kept empty, so it isn't asked again
+            let season = match resp.status {
+                200 => api::read_season(&resp.body, ctx).ok(),
+                _ => None,
+            }
+            .unwrap_or(store::meta::SeasonRecord {
+                number: n,
+                ..store::meta::SeasonRecord::default()
+            });
+            let season = store::meta::SeasonRecord {
+                number: n,
+                ..season
+            };
+            self.lib.put_season(title, &season, &ctx.language, now)?;
+            stored += 1;
+            ctl.tell(
+                self.lib,
+                News::Matched {
+                    group,
+                    kind: TitleKind::Show,
+                },
+            );
+        }
+        Ok(stored)
+    }
+
+    /// A picture fetched into the cache, the cache held under its size.
+    fn picture(&mut self, p: &PictureRow, ctl: &mut dyn Control) -> Step<()> {
+        let Some(req) = api::picture(&p.size, &p.path) else {
+            self.lib.picture_failed(p.id)?;
+            ctl.tell(self.lib, News::PictureFailed(p.id));
+            return Ok(());
+        };
+        let resp = self.send(&req, ctl)?;
+        let ok = resp.status == 200 && resp.body.len() <= MAX_FILE && sniff(&resp.body).is_some();
+        let name = pictures::file_name(&p.size, &p.path);
+        if !ok || self.cache.save(&name, &resp.body).is_err() {
+            self.lib.picture_failed(p.id)?;
+            ctl.tell(self.lib, News::PictureFailed(p.id));
+            return Ok(());
+        }
+        let bytes = resp.body.len() as u64;
+        self.lib.picture_fetched(p.id, &name, bytes, ctl.wall())?;
+        ctl.tell(self.lib, News::Picture(p.id));
+        for (_, file) in self.lib.evict_pictures(self.cache_bytes)? {
+            let _ = self.cache.remove(&file);
+        }
+        Ok(())
+    }
+}
+
+fn offline(e: &NetError, req: &Request) -> Halt {
+    Halt::Outcome(Outcome::Offline(format!("{} ({e})", req.redacted())))
+}
+
+#[cfg(test)]
+mod tests;

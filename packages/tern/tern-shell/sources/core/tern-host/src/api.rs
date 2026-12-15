@@ -245,16 +245,19 @@ fn kind(k: prefs::Kind) -> api_settings::Kind {
             unit: match unit {
                 prefs::Unit::Milliseconds => api_settings::Unit::Milliseconds,
                 prefs::Unit::Percent => api_settings::Unit::Percent,
+                prefs::Unit::Megabytes => api_settings::Unit::Megabytes,
             },
         },
         prefs::Kind::Text { rule, suggestions } => Api::Text {
             rule: match rule {
                 prefs::TextRule::Languages => api_settings::TextRule::Languages,
+                prefs::TextRule::Locale => api_settings::TextRule::Locale,
             },
             suggestions,
         },
         prefs::Kind::List { items } => Api::List { items },
         prefs::Kind::Info => Api::Info,
+        prefs::Kind::Secret => Api::Secret,
     }
 }
 
@@ -272,6 +275,7 @@ pub(crate) fn value(v: prefs::Value) -> api_settings::Value {
                 .collect(),
         ),
         prefs::Value::Info(n) => Api::Info(n),
+        prefs::Value::Secret { set, last4 } => Api::Secret { set, last4 },
     }
 }
 
@@ -287,6 +291,10 @@ pub(crate) fn core_value(v: &api_settings::Value) -> prefs::Value {
             prefs::Value::List(items.iter().map(|i| (i.item.clone(), i.on)).collect())
         }
         Api::Info(n) => prefs::Value::Info(*n),
+        Api::Secret { set, last4 } => prefs::Value::Secret {
+            set: *set,
+            last4: last4.clone(),
+        },
     }
 }
 
@@ -1190,10 +1198,30 @@ mod tests {
                 step: 10,
                 unit: prefs::Unit::Percent
             }],
-            K::Text { .. } => [K::Text {
+            K::Text {
+                rule: prefs::TextRule::Languages,
+                ..
+            } => [K::Text {
                 rule: prefs::TextRule::Languages,
                 suggestions: vec!["any".into()]
             }],
+            K::Text {
+                rule: prefs::TextRule::Locale,
+                ..
+            } => [K::Text {
+                rule: prefs::TextRule::Locale,
+                suggestions: vec!["en-US".into()]
+            }],
+            K::Number {
+                unit: prefs::Unit::Megabytes,
+                ..
+            } => [K::Number {
+                min: 64,
+                max: 16384,
+                step: 64,
+                unit: prefs::Unit::Megabytes
+            }],
+            K::Secret => [K::Secret],
             K::List { .. } => [K::List {
                 items: vec!["1920x1080@60.000".into()]
             }],
@@ -1210,6 +1238,16 @@ mod tests {
             V::Text(_) => [V::Text("spa,eng".into())],
             V::List(_) => [V::List(vec![("1920x1080@60.000".into(), false)])],
             V::Info(_) => [V::Info(Some(8)), V::Info(None)],
+            V::Secret { .. } => [
+                V::Secret {
+                    set: true,
+                    last4: "wxyz".into()
+                },
+                V::Secret {
+                    set: false,
+                    last4: String::new()
+                }
+            ],
         })
     }
 

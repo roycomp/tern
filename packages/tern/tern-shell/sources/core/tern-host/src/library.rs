@@ -19,6 +19,14 @@
 //!   and between batches until the file pauses or ends. After each round the files missing
 //!   for [`KEEP_MISSING`] go. Its counts and the rows it changed go to the loop as news too.
 //!
+//! Step 2 (TMDB) adds two more, each on a connection of its own:
+//!
+//! - `library-tmdb` ([`fetcher`]): matching and fetching from TMDB, paced, stepping back while
+//!   a file plays, woken after each scan and when the library's settings change; its news go
+//!   to the loop as `ItemChanged` and `PictureReady`.
+//! - `library-pictures` ([`pictures`]): a UI's `Picture` requests from a bounded queue
+//!   ([`PICTURE_JOBS`]), read from the box's picture cache ([`PICTURES_PATH`]) and decoded.
+//!
 //! The loop keeps the items it has passed to the UI (their files and resume points), so a
 //! `Play` of one opens at once, in order with the requests after it; only an item it hasn't
 //! seen in this run is looked up by the worker first (`tern_api::library`'s comment).
@@ -27,6 +35,8 @@ macro_rules! log {
     ($($arg:tt)*) => { eprintln!("tern-shell: {}", format!($($arg)*)) };
 }
 
+mod fetcher;
+mod pictures;
 pub(crate) mod recorder;
 mod scanner;
 mod worker;
@@ -41,7 +51,10 @@ use std::time::Duration;
 use tern_api::library::{ItemId, LibraryError, LibraryEvent, LibraryRequest};
 use tern_api::playback::SessionId;
 use tern_core::browse::Root;
+use tern_core::prefs::LibraryPrefs;
+use tern_library::pictures::{Cache, Decoder};
 use tern_library::scan::{ReadOnly, Source};
+use tern_library::tmdb::http::Transport;
 
 use crate::threads;
 use recorder::Save;
@@ -65,6 +78,10 @@ pub(crate) const RETRY: [Duration; 6] = [
 ];
 /// Library requests and records waiting for the worker at most.
 pub(crate) const JOBS: usize = 64;
+/// Pictures waiting to be decoded at most (past it: `Busy`).
+pub(crate) const PICTURE_JOBS: usize = 32;
+/// The box's picture cache (on its own card, beside the store).
+pub(crate) const PICTURES_PATH: &str = tern_library::pictures::DEFAULT_DIR;
 /// A scan's counts go to the UI at most this often while it runs.
 pub(crate) const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 /// How long the program's end waits for the scanner to stop (it stops between two folders);
@@ -80,6 +97,10 @@ const WORKER_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else {
 pub(crate) type MakeSource = Arc<dyn Fn() -> Box<dyn Source + Send> + Send + Sync>;
 /// The time of day, in seconds since the epoch: what the store dates by.
 pub(crate) type WallClock = Arc<dyn Fn() -> i64 + Send + Sync>;
+/// Makes the HTTPS to TMDB (FFmpeg's TLS on the box; a fake in tests; none without FFmpeg).
+pub(crate) type MakeTransport = Arc<dyn Fn() -> Option<Box<dyn Transport>> + Send + Sync>;
+/// Makes the pictures' decoder (FFmpeg's on the box).
+pub(crate) type MakeDecoder = Arc<dyn Fn() -> Box<dyn Decoder> + Send + Sync>;
 
 /// How the library is set up.
 pub(crate) struct LibraryConfig {
@@ -93,6 +114,10 @@ pub(crate) struct LibraryConfig {
     pub(crate) retry: Vec<Duration>,
     pub(crate) keep_missing: Duration,
     pub(crate) progress_every: Duration,
+    /// The picture cache's folder.
+    pub(crate) pictures: PathBuf,
+    pub(crate) transport: MakeTransport,
+    pub(crate) decoder: MakeDecoder,
 }
 
 impl LibraryConfig {
@@ -107,6 +132,11 @@ impl LibraryConfig {
             retry: RETRY.to_vec(),
             keep_missing: KEEP_MISSING,
             progress_every: PROGRESS_EVERY,
+            pictures: PathBuf::from(PICTURES_PATH),
+            transport: Arc::new(|| {
+                tern_library::tmdb::box_transport(Path::new(tern_library::tmdb::CA_FILE))
+            }),
+            decoder: Arc::new(tern_library::pictures::box_decoder),
         }
     }
 }
@@ -168,14 +198,18 @@ impl Shared {
     }
 }
 
-/// The library's two threads, and the loop's way to them. Dropped: the worker carries out
+/// The library's threads, and the loop's way to them. Dropped: the worker carries out
 /// what waits (the last records among it) and ends, joined; the scanner stops between two
 /// folders, joined; either is left after a while if a share holds it in the kernel.
 pub(crate) struct LibraryHost {
     jobs: Option<SyncSender<Job>>,
+    pictures: Option<SyncSender<pictures::PictureJob>>,
     worker: Option<JoinHandle<()>>,
     scanner: Option<JoinHandle<()>>,
+    fetcher: Option<JoinHandle<()>>,
+    decoder: Option<JoinHandle<()>>,
     shared: Arc<Shared>,
+    fetch: Arc<fetcher::FetchShared>,
 }
 
 impl LibraryHost {
@@ -183,15 +217,57 @@ impl LibraryHost {
     /// is open, at once).
     pub(crate) fn start(cfg: LibraryConfig, notify: Notify) -> io::Result<LibraryHost> {
         let (jobs_tx, jobs_rx) = mpsc::sync_channel::<Job>(JOBS);
+        let (pictures_tx, pictures_rx) = mpsc::sync_channel::<pictures::PictureJob>(PICTURE_JOBS);
         let (ready_tx, ready_rx) = mpsc::channel::<bool>();
+        let (fetch_ready_tx, fetch_ready_rx) = mpsc::channel::<bool>();
+        let (pictures_ready_tx, pictures_ready_rx) = mpsc::channel::<bool>();
         let shared = Arc::new(Shared::default());
+        let fetch = Arc::new(fetcher::FetchShared::default());
         let w = worker::Worker {
             path: cfg.path.clone(),
             source: (cfg.source)(),
             wall: cfg.wall.clone(),
             notify: notify.clone(),
         };
-        let worker = threads::spawn("library", move || w.run(jobs_rx, ready_tx))?;
+        let worker = threads::spawn("library", move || {
+            w.run(jobs_rx, vec![ready_tx, fetch_ready_tx, pictures_ready_tx])
+        })?;
+        let mut host = LibraryHost {
+            jobs: Some(jobs_tx),
+            pictures: Some(pictures_tx),
+            worker: Some(worker),
+            scanner: None,
+            fetcher: None,
+            decoder: None,
+            shared: shared.clone(),
+            fetch: fetch.clone(),
+        };
+        let cache = Cache::new(cfg.pictures.clone());
+        let f = fetcher::FetchThread {
+            path: cfg.path.clone(),
+            transport: (cfg.transport)(),
+            cache: cache.clone(),
+            wall: cfg.wall.clone(),
+            notify: notify.clone(),
+            shared: fetch.clone(),
+            recheck: cfg.daily,
+            retry: cfg.retry.clone(),
+        };
+        // a failed start of a thread stops those started (the host's drop)
+        host.fetcher = Some(threads::spawn("library-tmdb", move || {
+            f.run(fetch_ready_rx)
+        })?);
+        let p = pictures::PictureThread {
+            path: cfg.path.clone(),
+            cache,
+            decoder: (cfg.decoder)(),
+            wall: cfg.wall.clone(),
+            notify: notify.clone(),
+            fetch: fetch.clone(),
+        };
+        host.decoder = Some(threads::spawn("library-pictures", move || {
+            p.run(pictures_rx, pictures_ready_rx)
+        })?);
         let s = scanner::Scanner {
             path: cfg.path,
             roots: cfg.roots,
@@ -201,16 +277,10 @@ impl LibraryHost {
             retry: cfg.retry,
             keep_missing: cfg.keep_missing,
             progress_every: cfg.progress_every,
-            shared: shared.clone(),
+            shared,
+            fetch,
             notify,
         };
-        let mut host = LibraryHost {
-            jobs: Some(jobs_tx),
-            worker: Some(worker),
-            scanner: None,
-            shared,
-        };
-        // a failed start of the scanner stops the worker again (the host's drop)
         host.scanner = Some(threads::spawn("library-scan", move || s.run(ready_rx))?);
         Ok(host)
     }
@@ -218,7 +288,34 @@ impl LibraryHost {
     /// A UI's library request for the worker (not `Scan`, which is the scanner's:
     /// [`LibraryHost::scan`]); `Busy` when [`JOBS`] wait already.
     pub(crate) fn ask(&self, r: LibraryRequest) -> Result<(), LibraryError> {
+        if let LibraryRequest::Picture {
+            id,
+            picture,
+            max_width,
+            max_height,
+        } = r
+        {
+            let Some(tx) = &self.pictures else {
+                return Err(LibraryError::NoLibrary);
+            };
+            let job = pictures::PictureJob {
+                id,
+                picture,
+                max_width,
+                max_height,
+            };
+            return tx.try_send(job).map_err(|e| match e {
+                TrySendError::Full(_) => LibraryError::Busy,
+                TrySendError::Disconnected(_) => LibraryError::NoLibrary,
+            });
+        }
         self.send(Job::Ask(r))
+    }
+
+    /// The library's settings (the TMDB key, the language, the adult switch, the picture
+    /// cache's size): a change starts a round of matching with them.
+    pub(crate) fn set_prefs(&self, prefs: LibraryPrefs) {
+        self.fetch.set_prefs(prefs);
     }
 
     /// A record for the worker. One the queue has no room for is lost (logged): the next
@@ -253,19 +350,29 @@ impl LibraryHost {
         if self.shared.lock().playing != playing {
             self.shared.set(|w| w.playing = playing);
         }
+        self.fetch.playing(playing);
     }
 }
 
 impl Drop for LibraryHost {
     fn drop(&mut self) {
         self.shared.set(|w| w.stop = true);
-        // the worker carries out what waits, then ends
+        self.fetch.stop();
+        // the worker carries out what waits, then ends; the pictures' thread too
         drop(self.jobs.take());
+        drop(self.pictures.take());
         if let Some(t) = self.worker.take() {
             join_within(t, WORKER_PATIENCE, "worker");
         }
         if let Some(t) = self.scanner.take() {
             join_within(t, SCANNER_PATIENCE, "scanner");
+        }
+        // between two requests, or in one (bounded by its timeout): left after a while
+        if let Some(t) = self.fetcher.take() {
+            join_within(t, SCANNER_PATIENCE, "TMDB thread");
+        }
+        if let Some(t) = self.decoder.take() {
+            join_within(t, SCANNER_PATIENCE, "pictures' thread");
         }
     }
 }

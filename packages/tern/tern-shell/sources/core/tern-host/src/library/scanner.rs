@@ -30,6 +30,8 @@ pub(super) struct Scanner {
     pub(super) keep_missing: Duration,
     pub(super) progress_every: Duration,
     pub(super) shared: Arc<Shared>,
+    /// Woken after each round: what it found is matched.
+    pub(super) fetch: Arc<super::fetcher::FetchShared>,
     pub(super) notify: Notify,
 }
 
@@ -163,6 +165,7 @@ impl Scanner {
             todo.sort();
             if !todo.is_empty() || requested {
                 self.round(&mut lib, &todo, &mut due);
+                self.fetch.kick();
             }
             self.shared.set(|w| w.full_round = false);
             // until the next place is due, a scan is asked, or the end

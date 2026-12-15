@@ -716,7 +716,10 @@ impl<S: EventSource> Shell<S> {
                 lib,
                 Arc::new(move |n| library_notifier.send(Note::Library(n))),
             ) {
-                Ok(host) => Some(host),
+                Ok(host) => {
+                    host.set_prefs(settings.prefs().library());
+                    Some(host)
+                }
                 Err(e) => {
                     log!("library: can't start its threads ({e}): no library this run");
                     None
@@ -1827,6 +1830,9 @@ impl<S: EventSource> Shell<S> {
         if let Some(event) = out.event {
             self.send(event.into());
         }
+        if let Some(lib) = &self.library {
+            lib.set_prefs(self.settings.prefs().library());
+        }
     }
 
     /// A UI's power request: refused `Busy` while one is under way (or was accepted), and
@@ -1974,7 +1980,10 @@ impl<S: EventSource> Shell<S> {
             | LibraryRequest::All { .. }
             | LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
-            | LibraryRequest::Places { .. } => {
+            | LibraryRequest::Places { .. }
+            | LibraryRequest::Picture { .. }
+            | LibraryRequest::Episodes { .. }
+            | LibraryRequest::Details { .. } => {
                 if let Err(e) = lib.ask(r.clone()) {
                     self.library_refused(r, e);
                 }
@@ -2000,6 +2009,21 @@ impl<S: EventSource> Shell<S> {
             LibraryRequest::Places { id } => LibraryEvent::Places {
                 id,
                 places: Err(refusal),
+            },
+            LibraryRequest::Picture { id, picture, .. } => LibraryEvent::Picture {
+                id,
+                picture,
+                image: Err(refusal),
+            },
+            LibraryRequest::Episodes { id, show } => LibraryEvent::Episodes {
+                id,
+                show,
+                seasons: Err(refusal),
+            },
+            LibraryRequest::Details { id, item } => LibraryEvent::Details {
+                id,
+                item,
+                details: Err(refusal),
             },
             LibraryRequest::Play { .. }
             | LibraryRequest::SetWatched { .. }
@@ -2107,7 +2131,10 @@ impl<S: EventSource> Shell<S> {
                 let now = self.clock;
                 match found {
                     Ok((path, resume)) => {
-                        self.items.insert(item, (path.clone(), resume));
+                        // a show's item plays its next episode: looked up each time
+                        if crate::api::library::show_of_item(item).is_none() {
+                            self.items.insert(item, (path.clone(), resume));
+                        }
                         self.play_item(session, item, path, resume, now);
                     }
                     Err(refusal) => {
@@ -2130,11 +2157,32 @@ impl<S: EventSource> Shell<S> {
                 items: Ok(items), ..
             } => self.keep(items),
             LibraryEvent::All { list: Ok(list), .. } => self.keep(&list.items),
-            LibraryEvent::Item { item } => self.keep(std::slice::from_ref(item)),
+            LibraryEvent::Item { item } | LibraryEvent::ItemChanged { item } => {
+                self.keep(std::slice::from_ref(item))
+            }
+            LibraryEvent::Details {
+                details: Ok(item), ..
+            } => self.keep(std::slice::from_ref(item)),
+            LibraryEvent::Episodes {
+                seasons: Ok(seasons),
+                ..
+            } => {
+                for s in seasons {
+                    self.keep(&s.episodes);
+                }
+            }
             // files came, went or moved: what was kept may be stale
             LibraryEvent::ListChanged { .. } => self.items.clear(),
             LibraryEvent::Row { items: Err(_), .. }
             | LibraryEvent::All { list: Err(_), .. }
+            | LibraryEvent::Details {
+                details: Err(_), ..
+            }
+            | LibraryEvent::Episodes {
+                seasons: Err(_), ..
+            }
+            | LibraryEvent::Picture { .. }
+            | LibraryEvent::PictureReady { .. }
             | LibraryEvent::Places { .. }
             | LibraryEvent::Place { .. }
             | LibraryEvent::RowChanged { .. }

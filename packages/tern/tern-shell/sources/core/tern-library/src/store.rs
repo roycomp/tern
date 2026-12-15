@@ -4,7 +4,7 @@
 //! The library's store: one SQLite database on the box's own storage ([`DEFAULT_PATH`], beside
 //! the settings store), never on a share.
 //!
-//! Tables (schema version 3, [`MIGRATIONS`]):
+//! Tables (schema version 4, [`MIGRATIONS`]):
 //! - `places`: a place's root folder on the box (bytes, as the file system has it, its
 //!   components normalised: no trailing or doubled `/`), what it holds as the user said
 //!   ([`PlaceKind`], `kind`), what its files mostly are (`detected`, counted after each whole
@@ -15,6 +15,14 @@
 //! - `recognised`: what a file was recognised as ([`Recognised`]), with the rules' version;
 //! - `user_state`: the user's state per file: resume position, duration, watched, last
 //!   played, play count.
+//! - Step 2 (TMDB, `meta`): `groups`, what is matched as one (a film's files by title and year,
+//!   or by an id in their names; a show's episodes by its name and year), each recognised file
+//!   in one (`recognised.grp`), with its match state and the title it was matched to;
+//!   `titles` (a film or a show as TMDB has it: ids, title, year, overview, runtime, genres,
+//!   certification, its pictures, the language it was fetched in and when), `seasons`,
+//!   `episodes`, `people` and `credits` (the top-billed cast and the directors), `pictures`
+//!   (TMDB's picture paths at the size fetched, the cache's file of each, its size and when it
+//!   was last used).
 //!
 //! **The user's state survives** because it hangs on the file's row (`files.id`), and the
 //! scanner keeps that row: a rescan finds the same place and path (a changed size or time
@@ -37,6 +45,19 @@
 //! beside it.
 
 use std::collections::HashMap;
+
+/// A recognised file's group key in SQL, over `recognised`'s own columns (named by the
+/// table's, so that a subquery over `groups`, which has a `kind` and a `year`, doesn't take
+/// its own): what
+/// [`meta::group_key`] makes in Rust (`lower` folds ASCII only, as `to_ascii_lowercase`).
+macro_rules! group_key_sql {
+    () => {
+        "(recognised.kind || '|' || CASE WHEN recognised.tmdb IS NOT NULL \
+         THEN 'tmdb:' || recognised.tmdb WHEN recognised.imdb IS NOT NULL \
+         THEN 'imdb:' || recognised.imdb \
+         ELSE lower(recognised.title) || '|' || coalesce(recognised.year, '') END)"
+    };
+}
 use std::ffi::OsString;
 use std::fmt;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -124,6 +145,102 @@ pub const MIGRATIONS: &[&str] = &[
     ALTER TABLE files_new RENAME TO files;
     CREATE INDEX files_by_stat ON files (place, size, mtime);
     CREATE INDEX files_by_first_seen ON files (first_seen DESC, mtime DESC);",
+    // 4: TMDB (step 2): the groups matched as one, the titles, seasons, episodes, people and
+    // pictures; every recognised film and episode put in its group (`meta::GROUP_KEY_SQL`,
+    // the same key `meta::group_key` makes)
+    concat!(
+        "CREATE TABLE pictures (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        path TEXT NOT NULL,
+        size TEXT NOT NULL,
+        file TEXT,
+        bytes INTEGER NOT NULL DEFAULT 0,
+        fetched INTEGER,
+        last_used INTEGER,
+        failures INTEGER NOT NULL DEFAULT 0,
+        wanted INTEGER NOT NULL DEFAULT 0 CHECK (wanted IN (0, 1)),
+        UNIQUE (path, size)
+    ) STRICT;
+    CREATE INDEX pictures_by_use ON pictures (last_used) WHERE file IS NOT NULL;
+    CREATE TABLE titles (
+        id INTEGER PRIMARY KEY,
+        kind INTEGER NOT NULL CHECK (kind IN (1, 2)),
+        tmdb INTEGER NOT NULL,
+        imdb TEXT,
+        title TEXT NOT NULL,
+        original_title TEXT,
+        year INTEGER,
+        date TEXT,
+        overview TEXT,
+        runtime INTEGER,
+        genres TEXT NOT NULL DEFAULT '',
+        certification TEXT,
+        poster INTEGER REFERENCES pictures (id) ON DELETE SET NULL,
+        backdrop INTEGER REFERENCES pictures (id) ON DELETE SET NULL,
+        logo INTEGER REFERENCES pictures (id) ON DELETE SET NULL,
+        language TEXT NOT NULL,
+        fetched INTEGER NOT NULL,
+        UNIQUE (kind, tmdb)
+    ) STRICT;
+    CREATE TABLE groups (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind INTEGER NOT NULL CHECK (kind IN (1, 2)),
+        key TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        year INTEGER,
+        tmdb_hint INTEGER,
+        imdb_hint TEXT,
+        state INTEGER NOT NULL DEFAULT 0 CHECK (state IN (0, 1, 2)),
+        title INTEGER REFERENCES titles (id) ON DELETE SET NULL,
+        tried INTEGER
+    ) STRICT;
+    CREATE TABLE seasons (
+        title INTEGER NOT NULL REFERENCES titles (id) ON DELETE CASCADE,
+        number INTEGER NOT NULL,
+        name TEXT,
+        overview TEXT,
+        date TEXT,
+        poster INTEGER REFERENCES pictures (id) ON DELETE SET NULL,
+        language TEXT NOT NULL,
+        fetched INTEGER NOT NULL,
+        PRIMARY KEY (title, number)
+    ) STRICT;
+    CREATE TABLE episodes (
+        title INTEGER NOT NULL REFERENCES titles (id) ON DELETE CASCADE,
+        season INTEGER NOT NULL,
+        number INTEGER NOT NULL,
+        name TEXT,
+        overview TEXT,
+        date TEXT,
+        runtime INTEGER,
+        still INTEGER REFERENCES pictures (id) ON DELETE SET NULL,
+        PRIMARY KEY (title, season, number)
+    ) STRICT;
+    CREATE TABLE people (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE credits (
+        title INTEGER NOT NULL REFERENCES titles (id) ON DELETE CASCADE,
+        role INTEGER NOT NULL CHECK (role IN (0, 1)),
+        ord INTEGER NOT NULL,
+        person INTEGER NOT NULL REFERENCES people (id),
+        character TEXT,
+        PRIMARY KEY (title, role, ord)
+    ) STRICT;
+    ALTER TABLE recognised ADD COLUMN grp INTEGER REFERENCES groups (id) ON DELETE SET NULL;
+    CREATE INDEX recognised_by_group ON recognised (grp);
+    INSERT INTO groups (kind, key, name, year, tmdb_hint, imdb_hint)
+        SELECT recognised.kind, ",
+        group_key_sql!(),
+        ", min(title), min(year), min(tmdb), min(imdb) FROM recognised
+        WHERE recognised.kind IN (1, 2) GROUP BY ",
+        group_key_sql!(),
+        ";
+    UPDATE recognised SET grp = (SELECT g.id FROM groups g WHERE g.key = ",
+        group_key_sql!(),
+        ") WHERE recognised.kind IN (1, 2);"
+    ),
 ];
 
 /// The connection's settings, at every open.
@@ -236,6 +353,13 @@ pub struct Item {
     pub first_seen: i64,
     pub what: Recognised,
     pub state: State,
+    /// Its group (what is matched as one) and where that is with TMDB; none for a file not
+    /// recognised.
+    pub group: Option<(meta::GroupId, meta::MatchCode)>,
+    /// What TMDB says of its film or show, once matched.
+    pub title: Option<meta::TitleMeta>,
+    /// An episode's own, once its season was fetched.
+    pub episode: Option<meta::EpisodeMeta>,
 }
 
 /// A film's files (versions, editions, parts), by title and year.
@@ -276,10 +400,17 @@ macro_rules! item_query {
             "SELECT f.id, p.root, f.path, f.size, f.mtime, f.first_seen, \
              r.kind, r.title, r.year, r.edition, r.part, r.season, r.episodes, r.title_hint, \
              r.air_date, r.tmdb, r.imdb, r.tvdb, \
-             s.position_ms, s.duration_ms, s.watched, s.last_played, s.play_count \
+             s.position_ms, s.duration_ms, s.watched, s.last_played, s.play_count, \
+             g.id, g.state, t.id, t.tmdb, t.imdb, t.title, t.original_title, t.year, t.date, \
+             t.overview, t.runtime, t.genres, t.certification, t.poster, t.backdrop, t.logo, \
+             t.kind, e.name, e.overview, e.date, e.runtime, e.still \
              FROM files f JOIN places p ON p.id = f.place \
              LEFT JOIN recognised r ON r.file = f.id \
-             LEFT JOIN user_state s ON s.file = f.id ",
+             LEFT JOIN user_state s ON s.file = f.id \
+             LEFT JOIN groups g ON g.id = r.grp \
+             LEFT JOIN titles t ON t.id = g.title \
+             LEFT JOIN episodes e ON e.title = t.id AND r.kind = 2 AND e.season = r.season \
+             AND e.number = r.episode ",
             $rest
         )
     };
@@ -332,6 +463,10 @@ fn read_item(r: &sqlite::Row<'_>) -> sqlite::Result<Item> {
                 .into_owned(),
         },
     };
+    let group = match (r.opt_int(23)?, r.opt_int(24)?) {
+        (Some(g), Some(state)) => Some((meta::GroupId(g), meta::MatchCode::from_code(state))),
+        _ => None,
+    };
     Ok(Item {
         file: FileId(r.int(0)?),
         path,
@@ -340,12 +475,15 @@ fn read_item(r: &sqlite::Row<'_>) -> sqlite::Result<Item> {
         first_seen: r.int(5)?,
         what,
         state: State {
-            position_ms: r.int(18)?,
+            position_ms: r.opt_int(18)?.unwrap_or(0),
             duration_ms: r.opt_int(19)?,
-            watched: r.int(20)? != 0,
+            watched: r.opt_int(20)?.unwrap_or(0) != 0,
             last_played: r.opt_int(21)?,
-            play_count: r.int(22)?,
+            play_count: r.opt_int(22)?.unwrap_or(0),
         },
+        group,
+        title: meta::read_title(r, 25)?,
+        episode: meta::read_episode(r, 40)?,
     })
 }
 
@@ -755,6 +893,10 @@ impl Library {
         fn text(v: Option<&str>) -> Value<'_> {
             v.map_or(Value::Null, Value::Text)
         }
+        let grp = match meta::group_key(what) {
+            Some(k) => Some(self.group_for(&k)?),
+            None => None,
+        };
         let params = [
             Value::Int(file.0),
             Value::Int(RULES),
@@ -771,11 +913,12 @@ impl Library {
             int(ids.tmdb.map(i64::from)),
             text(ids.imdb.as_deref()),
             int(ids.tvdb.map(i64::from)),
+            int(grp.map(|g| g.0)),
         ];
         self.stmt(
             "INSERT OR REPLACE INTO recognised (file, rules, kind, title, year, edition, part, \
-             season, episode, episodes, title_hint, air_date, tmdb, imdb, tvdb) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+             season, episode, episodes, title_hint, air_date, tmdb, imdb, tvdb, grp) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         )?
         .execute(&params)?;
         Ok(())
@@ -976,6 +1119,7 @@ impl Library {
     }
 }
 
+pub mod meta;
 mod rows;
 
 pub use rows::{Kind, MAX_ITEMS, Order, PlaceSummary, year_of};

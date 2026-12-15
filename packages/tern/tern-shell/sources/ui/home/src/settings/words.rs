@@ -48,7 +48,7 @@ const fn at(
     }
 }
 
-const PLACES: [Place; 24] = [
+const PLACES: [Place; 29] = [
     at("video.resolution", "System", "Display", "Resolution"),
     at("video.refresh_rate", "System", "Display", "Refresh rate"),
     at("video.modes", "System", "Display", "Allowed modes"),
@@ -115,6 +115,17 @@ const PLACES: [Place; 24] = [
         shown: Shown::Percent,
         ..at("ui.glass_frost", "Interface", "Skin", "Glass frost")
     },
+    // the library's (TMDB), where the old library settings were
+    at("library.tmdb_key", "Media", "Library", "TMDB key"),
+    at("library.mdblist_key", "Media", "Library", "MDBList key"),
+    at("library.language", "Media", "Library", "Language of titles"),
+    at("library.adult", "Media", "Library", "Include adult titles"),
+    at(
+        "library.picture_cache_mb",
+        "Media",
+        "Library",
+        "Picture cache size",
+    ),
 ];
 
 /// Where a setting the table doesn't name shows.
@@ -295,19 +306,27 @@ fn shown_of(s: &Setting) -> Shown {
             ..
         } => Shown::Percent,
         Kind::Number {
-            unit: Unit::Milliseconds,
+            unit: Unit::Milliseconds | Unit::Megabytes,
             ..
         }
         | Kind::Switch
         | Kind::Choice { .. }
         | Kind::Text { .. }
         | Kind::List { .. }
-        | Kind::Info => Shown::Ms,
+        | Kind::Info
+        | Kind::Secret => Shown::Ms,
     }
 }
 
 /// A number as its row reads.
 pub fn number(s: &Setting, n: i64) -> String {
+    if let Kind::Number {
+        unit: Unit::Megabytes,
+        ..
+    } = s.kind
+    {
+        return format!("{n} MB");
+    }
     match shown_of(s) {
         Shown::Seconds if n == 0 => "Off".to_string(),
         Shown::Seconds => format!("{}.{} s", n / 1000, (n % 1000) / 100),
@@ -354,6 +373,10 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
         }
         Value::Choice(c) if c.is_empty() => "Best up to 1080p60".to_string(),
         Value::Choice(c) => option(key, c),
+        // a key: whether it is set and its last characters, never the key
+        Value::Secret { set: false, .. } => "Not set".to_string(),
+        Value::Secret { last4, .. } if last4.is_empty() => "Set".to_string(),
+        Value::Secret { last4, .. } => format!("Set (…{last4})"),
     }
 }
 

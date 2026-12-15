@@ -13,18 +13,24 @@
 //!   Right opens its actions, Back, Left or Exit return to the menu. "All" has a first row,
 //!   its order: OK on it changes the order (title, year, date added) and asks again.
 //! - An item's actions (Play; Mark watched or unwatched; Clear the resume point, when it has
-//!   one): Up and Down choose, OK does it, Back, Left or Exit return to the page.
+//!   one; for a show, its Episodes): Up and Down choose, OK does it, Back, Left or Exit return
+//!   to the page. Under them, what TMDB says of it (step 2): whether it is matched, then its
+//!   overview, length, genres, certification, cast and director, as the core sent them.
+//! - TV's "All" lists the shows (`Title::Show`, its episodes as one): OK opens a show's
+//!   episodes (`LibraryRequest::Episodes`), Play plays its next episode; Back returns to the
+//!   shows, the focus where it was.
 //!
 //! The pages follow the core: a row or list it says changed is asked again (the focus kept by
-//! its place), an item it says changed is updated in place.
+//! its place), an item it says changed (`Item`, `ItemChanged`) is updated in place. Pictures
+//! aren't this interface's: it never asks for one.
 
 use std::time::Duration;
 
 use tern_api::Request;
 use tern_api::input::Key;
 use tern_api::library::{
-    Item, ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, NotYet, QueryId, Row,
-    ScanCounts, Sort, Title,
+    Item, ItemId, ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest, MatchState, NotYet,
+    QueryId, Row, ScanCounts, ShowId, Sort, Title,
 };
 
 use crate::app::{ROWS_VISIBLE, scroll_top};
@@ -34,7 +40,7 @@ use crate::media;
 /// The items a row page asks for.
 pub const ROW_LIMIT: u16 = 50;
 /// The orders "All" goes through, in turn.
-pub const SORTS: [Sort; 3] = [Sort::Title, Sort::Year, Sort::DateAdded];
+pub const SORTS: [Sort; 4] = [Sort::Title, Sort::Year, Sort::DateAdded, Sort::Runtime];
 
 /// A page of a kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +48,8 @@ pub enum Page {
     Resume,
     Recent,
     All,
+    /// A show's episodes, in order (from TV's "All").
+    Episodes(ShowId),
 }
 
 /// The menu's rows, in order: each kind's three pages.
@@ -77,6 +85,8 @@ pub struct Open {
     /// The focused row (on "All", row 0 is the order's).
     pub focus: usize,
     pub top: usize,
+    /// A show's page: the page it was opened from, back to it as it was.
+    pub parent: Option<Box<Open>>,
 }
 
 impl Open {
@@ -101,13 +111,19 @@ impl Open {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Play,
+    /// A show's episodes.
+    Episodes,
     Watched(bool),
     ClearResume,
 }
 
 /// The actions of an item, as it is now.
 pub fn actions(item: &Item) -> Vec<Action> {
-    let mut out = vec![Action::Play, Action::Watched(!item.state.watched)];
+    let mut out = vec![Action::Play];
+    if item.kind() == ItemKind::Show && item.show.is_some() {
+        out.push(Action::Episodes);
+    }
+    out.push(Action::Watched(!item.state.watched));
     if item.state.resume.is_some() {
         out.push(Action::ClearResume);
     }
@@ -222,8 +238,34 @@ impl Shelves {
                 kind: open.kind,
                 sort: open.sort,
             },
+            Page::Episodes(show) => LibraryRequest::Episodes { id, show },
         };
         vec![r.into()]
+    }
+
+    /// A show's episodes opened over the page it is on.
+    fn open_show(&mut self, show: ShowId) -> Vec<Request> {
+        self.actions = None;
+        let parent = self.open.take().map(|mut p| {
+            // a show's page over a show's page: back goes to the first
+            match p.parent.take() {
+                Some(first) => first,
+                None => Box::new(p),
+            }
+        });
+        self.open = Some(Open {
+            kind: Kind::Shows,
+            page: Page::Episodes(show),
+            sort: Sort::Title,
+            query: QueryId(0),
+            loaded: Loaded::Pending,
+            items: Vec::new(),
+            truncated: false,
+            focus: 0,
+            top: 0,
+            parent,
+        });
+        self.ask()
     }
 
     /// A key, pressed (`pressed`) or held.
@@ -239,9 +281,14 @@ impl Shelves {
                     let id = item.id;
                     let name = item_label(item);
                     let chosen = list.get(*focus).copied();
+                    let show = item.show;
                     self.actions = None;
                     return match chosen {
                         Some(Action::Play) => Outcome::Play(id, name),
+                        Some(Action::Episodes) => match show {
+                            Some(show) => Outcome::Ask(self.open_show(show)),
+                            None => Outcome::Nothing,
+                        },
                         Some(Action::Watched(watched)) => Outcome::Ask(vec![
                             LibraryRequest::SetWatched { item: id, watched }.into(),
                         ]),
@@ -271,6 +318,16 @@ impl Shelves {
                     open.sort = SORTS[(at + 1) % SORTS.len()];
                     return Outcome::Ask(self.ask());
                 }
+                // a show opens on OK, plays its next episode on Play
+                Act::Ok
+                    if open
+                        .focused()
+                        .is_some_and(|i| i.kind() == ItemKind::Show && i.show.is_some()) =>
+                {
+                    if let Some(show) = open.focused().and_then(|i| i.show) {
+                        return Outcome::Ask(self.open_show(show));
+                    }
+                }
                 Act::Ok | Act::Play => {
                     if let Some(item) = open.focused() {
                         return Outcome::Play(item.id, item_label(item));
@@ -281,7 +338,7 @@ impl Shelves {
                         self.actions = Some((item.clone(), 0));
                     }
                 }
-                Act::Back => self.open = None,
+                Act::Back => self.open = self.open.take().and_then(|o| o.parent.map(|p| *p)),
                 Act::None => {}
             }
             return Outcome::Nothing;
@@ -303,6 +360,7 @@ impl Shelves {
                         truncated: false,
                         focus: 0,
                         top: 0,
+                        parent: None,
                     });
                     return Outcome::Ask(self.ask());
                 }
@@ -325,11 +383,16 @@ impl Shelves {
                 self.answered(id, list.map(|l| (l.items, l.truncated)));
                 Vec::new()
             }
-            LibraryEvent::Item { item } => {
-                if let Some(open) = self.open.as_mut()
-                    && let Some(i) = open.items.iter_mut().find(|i| i.id == item.id)
-                {
-                    *i = item.clone();
+            LibraryEvent::Item { item } | LibraryEvent::ItemChanged { item } => {
+                if let Some(open) = self.open.as_mut() {
+                    if let Some(i) = open.items.iter_mut().find(|i| i.id == item.id) {
+                        *i = item.clone();
+                    }
+                    if let Some(parent) = open.parent.as_mut()
+                        && let Some(i) = parent.items.iter_mut().find(|i| i.id == item.id)
+                    {
+                        *i = item.clone();
+                    }
                 }
                 if let Some((shown, focus)) = self.actions.as_mut()
                     && shown.id == item.id
@@ -345,15 +408,34 @@ impl Shelves {
                     Row::RecentlyAdded => Some(Page::Recent),
                     Row::TopOfYear | Row::Continue => None,
                 };
+                if let Some(open) = self.open.as_mut()
+                    && let Some(parent) = open.parent.as_mut()
+                    && Some(parent.page) == page
+                    && parent.kind == kind
+                {
+                    // asked again when it is back
+                    parent.loaded = Loaded::Pending;
+                }
                 match &self.open {
                     Some(open) if Some(open.page) == page && open.kind == kind => self.ask(),
                     Some(_) | None => Vec::new(),
                 }
             }
             LibraryEvent::ListChanged { kind } => match &self.open {
-                Some(open) if open.page == Page::All && open.kind == kind => self.ask(),
+                Some(open)
+                    if open.kind == kind && matches!(open.page, Page::All | Page::Episodes(_)) =>
+                {
+                    self.ask()
+                }
                 Some(_) | None => Vec::new(),
             },
+            LibraryEvent::Episodes { id, seasons, .. } => {
+                self.answered(
+                    id,
+                    seasons.map(|s| (s.into_iter().flat_map(|s| s.episodes).collect(), false)),
+                );
+                Vec::new()
+            }
             LibraryEvent::Scanning { counts } => {
                 self.scan = Some((counts, false));
                 Vec::new()
@@ -362,10 +444,14 @@ impl Shelves {
                 self.scan = Some((counts, true));
                 Vec::new()
             }
-            // the places aren't this screen's; a refusal is the app's to say
+            // the places aren't this screen's; a refusal is the app's to say; this interface
+            // shows no pictures, and an item's details come with it
             LibraryEvent::Places { .. }
             | LibraryEvent::Place { .. }
-            | LibraryEvent::Refused { .. } => Vec::new(),
+            | LibraryEvent::Refused { .. }
+            | LibraryEvent::Picture { .. }
+            | LibraryEvent::PictureReady { .. }
+            | LibraryEvent::Details { .. } => Vec::new(),
         }
     }
 
@@ -412,6 +498,7 @@ pub fn page_label(p: Page) -> &'static str {
         Page::Resume => "Resume",
         Page::Recent => "Recently added",
         Page::All => "All",
+        Page::Episodes(_) => "Episodes",
     }
 }
 
@@ -421,7 +508,7 @@ pub fn sort_label(s: Sort) -> &'static str {
         Sort::Year => "Year",
         Sort::DateAdded => "Date added",
         Sort::Rating => "Rating",
-        Sort::Runtime => "Runtime",
+        Sort::Runtime => "Length",
     }
 }
 
@@ -452,6 +539,14 @@ pub fn item_label(item: &Item) -> String {
             hint,
             aired,
         } => {
+            // TMDB's names once matched
+            let show = item.show_details.as_ref().map_or(show, |d| &d.title);
+            let hint = item
+                .details
+                .as_ref()
+                .map(|d| &d.title)
+                .filter(|t| !t.is_empty())
+                .or(hint.as_ref());
             let mut s = show.clone();
             match (season, episodes.as_slice()) {
                 (Some(season), [first, .., last]) => {
@@ -470,8 +565,94 @@ pub fn item_label(item: &Item) -> String {
             }
             s
         }
+        Title::Show {
+            name,
+            episodes,
+            seasons,
+        } => {
+            let mut s = name.clone();
+            if let Some(y) = item.year {
+                s.push_str(&format!(" ({y})"));
+            }
+            let eps = if *episodes == 1 {
+                "episode"
+            } else {
+                "episodes"
+            };
+            s.push_str(&format!(" · {episodes} {eps}"));
+            if *seasons > 1 {
+                s.push_str(&format!(" in {seasons} seasons"));
+            }
+            s
+        }
         Title::Unknown { name } => name.clone(),
     }
+}
+
+/// Where an item is with TMDB, for its actions' page.
+pub fn match_label(m: MatchState) -> &'static str {
+    match m {
+        MatchState::Matched => "Matched",
+        MatchState::Unmatched => "Unmatched: no clear answer (tried again weekly)",
+        MatchState::Pending => "Waiting (a TMDB key is needed)",
+        MatchState::NotAsked => "Not asked (not recognised)",
+    }
+}
+
+/// What TMDB says of an item, as rows under its actions: (label, detail).
+pub fn about(item: &Item) -> Vec<(String, String)> {
+    let mut out = vec![("TMDB".to_string(), match_label(item.matched).to_string())];
+    let own = item.details.as_deref();
+    let show = item.show_details.as_deref();
+    let main = own.filter(|_| show.is_none()).or(show);
+    let Some(d) = main else {
+        return out;
+    };
+    if let Some(e) = own.filter(|_| show.is_some()) {
+        if let Some(o) = &e.overview {
+            out.push(("Episode".into(), short(o)));
+        }
+    } else if let Some(o) = &d.overview {
+        out.push(("Overview".into(), short(o)));
+    }
+    let runtime = own.and_then(|e| e.runtime).or(d.runtime);
+    let mut facts: Vec<String> = Vec::new();
+    if let Some(r) = runtime {
+        facts.push(format!("{} min", r.as_secs() / 60));
+    }
+    if let Some(c) = &d.certification {
+        facts.push(format!("Rated {c}"));
+    }
+    if !d.genres.is_empty() {
+        facts.push(d.genres.join(", "));
+    }
+    if !facts.is_empty() {
+        out.push(("About".into(), facts.join(" · ")));
+    }
+    if !d.cast.is_empty() {
+        let names: Vec<&str> = d.cast.iter().take(4).map(|c| c.name.as_str()).collect();
+        out.push(("Cast".into(), names.join(", ")));
+    }
+    if !d.directors.is_empty() {
+        let who = if show.is_some() {
+            "Created by"
+        } else {
+            "Directed by"
+        };
+        out.push((who.into(), d.directors.join(", ")));
+    }
+    out
+}
+
+/// A long text cut to a row's width.
+fn short(text: &str) -> String {
+    const MAX: usize = 90;
+    let t = text.trim();
+    if t.chars().count() <= MAX {
+        return t.to_string();
+    }
+    let cut: String = t.chars().take(MAX - 1).collect();
+    format!("{}…", cut.trim_end())
 }
 
 /// An item's state, on the right: watched, where it stopped, or its length.
@@ -500,6 +681,7 @@ pub fn action_label(a: Action, item: &Item) -> (&'static str, String) {
                 })
                 .unwrap_or_else(|| "From the start".to_string()),
         ),
+        Action::Episodes => ("Episodes", "Every episode on the box".to_string()),
         Action::Watched(true) => ("Mark watched", String::new()),
         Action::Watched(false) => ("Mark unwatched", String::new()),
         Action::ClearResume => ("Clear resume point", String::new()),
@@ -513,7 +695,7 @@ pub fn page_notice(open: &Open) -> Option<String> {
         Loaded::Failed(e) => Some(library_failure(e)),
         Loaded::Ready if open.items.is_empty() => Some(match open.page {
             Page::Resume => "Nothing in progress".to_string(),
-            Page::Recent | Page::All => {
+            Page::Recent | Page::All | Page::Episodes(_) => {
                 "Nothing here yet: Power › Update library scans the places".to_string()
             }
         }),
@@ -529,6 +711,8 @@ pub fn library_failure(e: &LibraryError) -> String {
         LibraryError::NotYet(NotYet::Episodes) => {
             "Not available yet: needs episode lists".to_string()
         }
+        LibraryError::NotYet(NotYet::Picture) => "The picture is being fetched".to_string(),
+        LibraryError::NoPicture => "No picture".to_string(),
         LibraryError::NoLibrary => "The library isn't available".to_string(),
         LibraryError::Store { code } => format!("The library failed (SQLite error {code})"),
         LibraryError::Busy => "The library is busy: try again".to_string(),
@@ -583,6 +767,10 @@ mod tests {
                 watched,
             },
             artwork: None,
+            show: None,
+            matched: MatchState::Pending,
+            details: None,
+            show_details: None,
         }
     }
 
@@ -786,6 +974,10 @@ mod tests {
                 watched: false,
             },
             artwork: None,
+            show: None,
+            matched: MatchState::NotAsked,
+            details: None,
+            show_details: None,
         };
         assert_eq!(item_label(&ep), "Harbour Lights S01E02 · Low Tide");
         assert_eq!(item_detail(&ep), "12:00 of 45:00");
@@ -804,5 +996,122 @@ mod tests {
             ))),
             "Done: 10 files, 3 new, 0 missing, 1 offline"
         );
+    }
+
+    #[test]
+    fn a_show_opens_its_episodes_and_back_returns_to_the_shows() {
+        use tern_api::library::{CastMember, Details, List, Season};
+        let mut s = Shelves {
+            menu_focus: 5, // TV · All
+            ..Shelves::default()
+        };
+        let Outcome::Ask(r) = s.key(Key::Select, true) else {
+            panic!("asked")
+        };
+        let id = query_of(&r);
+        let show = Item {
+            id: ItemId(1 << 62 | 4),
+            title: Title::Show {
+                name: "Harbour Lights".into(),
+                episodes: 3,
+                seasons: 2,
+            },
+            year: Some(2019),
+            show: Some(ShowId(4)),
+            matched: MatchState::Matched,
+            details: Some(Box::new(Details {
+                title: "Harbour Lights".into(),
+                overview: Some("A keeper and her neighbours.".into()),
+                runtime: Some(Duration::from_secs(42 * 60)),
+                genres: vec!["Drama".into()],
+                certification: Some("12".into()),
+                cast: vec![CastMember {
+                    name: "Gil Park".into(),
+                    character: None,
+                }],
+                directors: vec!["Fen Hale".into()],
+                ..Details::default()
+            })),
+            ..film(0, "x", None, false)
+        };
+        s.event(LibraryEvent::All {
+            id,
+            kind: Kind::Shows,
+            sort: Sort::Title,
+            list: Ok(List {
+                items: vec![show.clone()],
+                truncated: false,
+            }),
+        });
+        assert_eq!(
+            item_label(&show),
+            "Harbour Lights (2019) · 3 episodes in 2 seasons"
+        );
+        // its actions: Episodes among them, and what TMDB says
+        s.key(Key::Down, true);
+        s.key(Key::Right, true);
+        let (shown, _) = s.actions.clone().expect("actions");
+        assert_eq!(
+            actions(&shown),
+            [Action::Play, Action::Episodes, Action::Watched(true)]
+        );
+        let rows = about(&shown);
+        assert_eq!(rows[0], ("TMDB".into(), "Matched".into()));
+        assert!(rows.contains(&("About".into(), "42 min · Rated 12 · Drama".into())));
+        assert!(rows.contains(&("Directed by".into(), "Fen Hale".into())));
+        s.key(Key::Back, true);
+        // OK on a show: its episodes
+        let Outcome::Ask(r) = s.key(Key::Select, true) else {
+            panic!("its episodes asked")
+        };
+        let [
+            Request::Library(LibraryRequest::Episodes {
+                id,
+                show: ShowId(4),
+            }),
+        ] = r.as_slice()
+        else {
+            panic!("{r:?}")
+        };
+        let mut ep = film(7, "x", None, false);
+        ep.title = Title::Episode {
+            show: "harbour lights".into(),
+            season: Some(1),
+            episodes: vec![1],
+            hint: None,
+            aired: None,
+        };
+        ep.show = Some(ShowId(4));
+        ep.details = Some(Box::new(Details {
+            title: "Fog".into(),
+            ..Details::default()
+        }));
+        ep.show_details = show.details.clone();
+        s.event(LibraryEvent::Episodes {
+            id: *id,
+            show: ShowId(4),
+            seasons: Ok(vec![Season {
+                number: Some(1),
+                name: Some("Season 1".into()),
+                poster: None,
+                episodes: vec![ep],
+            }]),
+        });
+        let open = s.open.as_ref().expect("the show's page");
+        assert_eq!(open.page, Page::Episodes(ShowId(4)));
+        assert_eq!(item_label(&open.items[0]), "Harbour Lights S01E01 · Fog");
+        assert_eq!(
+            s.key(Key::Select, true),
+            Outcome::Play(ItemId(7), "Harbour Lights S01E01 · Fog".into())
+        );
+        // Back: the shows again, the focus where it was
+        s.key(Key::Back, true);
+        let open = s.open.as_ref().expect("the shows");
+        assert_eq!((open.page, open.focus), (Page::All, 1));
+        // an unmatched film says so
+        let mut f = film(9, "Quiet", None, false);
+        f.matched = MatchState::Unmatched;
+        assert!(about(&f)[0].1.starts_with("Unmatched"));
+        assert_eq!(about(&f).len(), 1);
     }
 }

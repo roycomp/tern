@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use tern_api::library::{
     Item, ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW,
-    NotYet, Recording, Row,
+    NotYet, Recording, Row, Season, ShowId,
 };
 use tern_library::scan::Source;
 use tern_library::store::{FileId, Library};
@@ -34,10 +34,11 @@ pub(super) struct Worker {
 impl Worker {
     /// Opens the store (saying so to the scanner, which waits for it), then carries out the
     /// jobs until the loop's end of the queue goes and none waits.
-    pub(super) fn run(mut self, jobs: Receiver<Job>, ready: Sender<bool>) {
+    pub(super) fn run(mut self, jobs: Receiver<Job>, ready: Vec<Sender<bool>>) {
         let mut lib = super::open(&self.path);
-        let _ = ready.send(lib.is_some());
-        drop(ready);
+        for r in ready {
+            let _ = r.send(lib.is_some());
+        }
         if lib.is_some() {
             log!("library: {} open", self.path.display());
         }
@@ -117,6 +118,11 @@ impl Worker {
                     }),
                 }
             }
+            LibraryRequest::All {
+                id,
+                kind: Kind::Shows,
+                sort,
+            } => self.shows(lib, id, sort),
             LibraryRequest::All { id, kind, sort } => {
                 let found = match conv::order(sort) {
                     Err(wait) => Err(LibraryError::NotYet(wait)),
@@ -196,9 +202,157 @@ impl Worker {
                     Err(e) => self.refuse(r, conv::error(&e)),
                 }
             }
-            // the scanner's, never sent here
-            LibraryRequest::Scan => {}
+            LibraryRequest::Episodes { id, show } => self.episodes(lib, id, show),
+            LibraryRequest::Details { id, item } => {
+                if let Some(group) = conv::show_of_item(item) {
+                    let found = match lib.show(group) {
+                        Ok(Some(s)) => Ok(conv::show_item(&s)),
+                        Ok(None) => Err(LibraryError::NoSuchItem),
+                        Err(e) => Err(conv::error(&e)),
+                    };
+                    return self.tell(LibraryEvent::Details {
+                        id,
+                        item,
+                        details: found,
+                    });
+                }
+                let found = match conv::file_id(item).map(|f| lib.item(f)) {
+                    Some(Ok(Some((stored, _)))) => Ok(stored),
+                    Some(Ok(None)) | None => Err(LibraryError::NoSuchItem),
+                    Some(Err(e)) => Err(conv::error(&e)),
+                };
+                match found {
+                    Ok(stored) => self.tell_with(
+                        LibraryEvent::Details {
+                            id,
+                            item,
+                            details: Ok(conv::item(&stored)),
+                        },
+                        std::slice::from_ref(&stored),
+                    ),
+                    Err(e) => self.tell(LibraryEvent::Details {
+                        id,
+                        item,
+                        details: Err(e),
+                    }),
+                }
+            }
+            // the scanner's and the pictures' thread's, never sent here
+            LibraryRequest::Scan | LibraryRequest::Picture { .. } => {}
         }
+    }
+
+    /// The shows grouped (each its episodes as one item), then the files of the shelf not
+    /// recognised as episodes.
+    fn shows(
+        &self,
+        lib: &mut Library,
+        id: tern_api::library::QueryId,
+        sort: tern_api::library::Sort,
+    ) {
+        let kind = Kind::Shows;
+        let order = match conv::order(sort) {
+            Ok(o) => o,
+            Err(wait) => {
+                return self.tell(LibraryEvent::All {
+                    id,
+                    kind,
+                    sort,
+                    list: Err(LibraryError::NotYet(wait)),
+                });
+            }
+        };
+        let found = lib.show_list(order, MAX_ITEMS + 1).and_then(|shows| {
+            let left = (MAX_ITEMS + 1).saturating_sub(shows.len());
+            Ok((shows, lib.unrecognised_of(conv::kind(kind), left)?))
+        });
+        match found {
+            Ok((shows, mut others)) => {
+                let mut items: Vec<Item> = shows.iter().map(conv::show_item).collect();
+                items.extend(others.iter().map(conv::item));
+                let truncated = items.len() > MAX_ITEMS;
+                items.truncate(MAX_ITEMS);
+                others.truncate(MAX_ITEMS.saturating_sub(shows.len()));
+                self.tell_with(
+                    LibraryEvent::All {
+                        id,
+                        kind,
+                        sort,
+                        list: Ok(List { truncated, items }),
+                    },
+                    &others,
+                );
+            }
+            Err(e) => self.tell(LibraryEvent::All {
+                id,
+                kind,
+                sort,
+                list: Err(conv::error(&e)),
+            }),
+        }
+    }
+
+    /// A show's seasons on the box, each with its episodes in order.
+    fn episodes(&self, lib: &mut Library, id: tern_api::library::QueryId, show: ShowId) {
+        let Some(group) = conv::group_of(show) else {
+            return self.tell(LibraryEvent::Episodes {
+                id,
+                show,
+                seasons: Err(LibraryError::NoSuchItem),
+            });
+        };
+        let found = lib.episodes_of(group).and_then(|eps| {
+            let named = match lib.title_of_group(group)? {
+                Some(t) => lib.seasons_of(t)?,
+                None => Vec::new(),
+            };
+            Ok((eps, named))
+        });
+        let (eps, named) = match found {
+            Ok(f) => f,
+            Err(e) => {
+                return self.tell(LibraryEvent::Episodes {
+                    id,
+                    show,
+                    seasons: Err(conv::error(&e)),
+                });
+            }
+        };
+        if eps.is_empty() {
+            return self.tell(LibraryEvent::Episodes {
+                id,
+                show,
+                seasons: Err(LibraryError::NoSuchItem),
+            });
+        }
+        let mut seasons: Vec<Season> = Vec::new();
+        for e in &eps {
+            let number = match &e.what {
+                tern_library::recognise::Recognised::Episode(ep) => ep.season,
+                tern_library::recognise::Recognised::Film(_)
+                | tern_library::recognise::Recognised::Unknown { .. } => None,
+            };
+            if seasons.last().is_none_or(|s| s.number != number) {
+                let meta = named.iter().find(|m| Some(m.number) == number);
+                seasons.push(Season {
+                    number,
+                    name: meta.and_then(|m| m.name.clone()),
+                    poster: meta.and_then(|m| m.poster).map(conv::picture_id),
+                    episodes: Vec::new(),
+                });
+            }
+            if let Some(s) = seasons.last_mut() {
+                s.episodes.push(conv::item(e));
+            }
+        }
+        self.tell_with(
+            LibraryEvent::Episodes {
+                id,
+                show,
+                seasons: Ok(seasons),
+            },
+            &eps,
+        );
     }
 
     fn refuse(&self, request: LibraryRequest, refusal: LibraryError) {
@@ -219,6 +373,21 @@ impl Worker {
                 id,
                 places: Err(refusal),
             }),
+            LibraryRequest::Picture { id, picture, .. } => self.tell(LibraryEvent::Picture {
+                id,
+                picture,
+                image: Err(refusal),
+            }),
+            LibraryRequest::Episodes { id, show } => self.tell(LibraryEvent::Episodes {
+                id,
+                show,
+                seasons: Err(refusal),
+            }),
+            LibraryRequest::Details { id, item } => self.tell(LibraryEvent::Details {
+                id,
+                item,
+                details: Err(refusal),
+            }),
             LibraryRequest::Play { session, item } => (self.notify)(LibraryNote::Resolved {
                 session,
                 item,
@@ -238,7 +407,7 @@ impl Worker {
         &self,
         lib: &mut Library,
         r: LibraryRequest,
-        f: impl FnOnce(&mut Library, FileId) -> tern_library::store::Result<()>,
+        mut f: impl FnMut(&mut Library, FileId) -> tern_library::store::Result<()>,
     ) {
         let item = match &r {
             LibraryRequest::SetWatched { item, .. } | LibraryRequest::ClearResume { item } => *item,
@@ -247,8 +416,36 @@ impl Worker {
             | LibraryRequest::Play { .. }
             | LibraryRequest::Scan
             | LibraryRequest::Places { .. }
-            | LibraryRequest::SetPlace { .. } => return,
+            | LibraryRequest::SetPlace { .. }
+            | LibraryRequest::Picture { .. }
+            | LibraryRequest::Episodes { .. }
+            | LibraryRequest::Details { .. } => return,
         };
+        // a show's: every episode of it on the box
+        if let Some(group) = conv::show_of_item(item) {
+            let files = match lib.files_of_group(group) {
+                Ok(f) if !f.is_empty() => f,
+                Ok(_) => return self.refuse(r, LibraryError::NoSuchItem),
+                Err(e) => return self.refuse(r, conv::error(&e)),
+            };
+            for file in &files {
+                if let Err(e) = f(lib, *file) {
+                    return self.refuse(r, conv::error(&e));
+                }
+            }
+            for file in files {
+                self.changed(lib, file, false);
+            }
+            if let Ok(Some(s)) = lib.show(group) {
+                self.tell(LibraryEvent::ItemChanged {
+                    item: conv::show_item(&s),
+                });
+            }
+            return self.tell(LibraryEvent::RowChanged {
+                row: Row::Resume,
+                kind: Kind::Shows,
+            });
+        }
         let Some(file) = conv::file_id(item) else {
             return self.refuse(r, LibraryError::NoSuchItem);
         };
@@ -366,6 +563,9 @@ pub(super) fn resolve(
     lib: &mut Library,
     item: ItemId,
 ) -> Result<(PathBuf, Option<Duration>), LibraryError> {
+    if let Some(group) = conv::show_of_item(item) {
+        return next_episode(lib, group);
+    }
     let file = conv::file_id(item).ok_or(LibraryError::NoSuchItem)?;
     match lib.item(file) {
         Ok(Some((_, true))) => Err(LibraryError::Missing),
@@ -376,6 +576,25 @@ pub(super) fn resolve(
         Ok(None) => Err(LibraryError::NoSuchItem),
         Err(e) => Err(conv::error(&e)),
     }
+}
+
+/// A show's next episode on the box: the one in progress (the last played), else the first
+/// not watched, else the first; its file and resume point.
+fn next_episode(
+    lib: &mut Library,
+    group: tern_library::store::meta::GroupId,
+) -> Result<(PathBuf, Option<Duration>), LibraryError> {
+    let eps = lib.episodes_of(group).map_err(|e| conv::error(&e))?;
+    let started = eps
+        .iter()
+        .filter(|e| e.state.position_ms > 0 && !e.state.watched)
+        .max_by_key(|e| e.state.last_played.unwrap_or(0));
+    let pick = started
+        .or_else(|| eps.iter().find(|e| !e.state.watched))
+        .or_else(|| eps.first())
+        .ok_or(LibraryError::NoSuchItem)?;
+    let api: Item = conv::item(pick);
+    Ok((pick.path.clone(), api.state.resume))
 }
 
 /// Every kind (for the changes a scan makes).
