@@ -650,7 +650,13 @@ fn table() -> Vec<(&'static str, PlaceKind, Want)> {
             Auto,
             Want::Excluded,
         ),
-        ("Ten.Lanterns.1999.sample.mkv", Auto, Want::Excluded),
+        // `sample` as a word: by its name alone a film (the scanner keeps it out when it is
+        // small beside the film: scan's tests)
+        (
+            "Ten.Lanterns.1999.sample.mkv",
+            Auto,
+            film("Ten Lanterns", Some(1999)).into(),
+        ),
         ("Ten Lanterns (1999)/Sample/tl.mkv", Auto, Want::Excluded),
         (
             "Ten Lanterns (1999)/VIDEO_TS/VTS_01_1.VOB",
@@ -678,8 +684,12 @@ fn table() -> Vec<(&'static str, PlaceKind, Want)> {
             Auto,
             Want::Excluded,
         ),
-        // "sample" as a word: a title with it is kept out too (a known limit)
-        ("The Sample Collector (2010).mkv", Auto, Want::Excluded),
+        // "sample" as a word in a title: a film (the decision of 2026-12-15)
+        (
+            "The Sample Collector (2010).mkv",
+            Auto,
+            film("The Sample Collector", Some(2010)).into(),
+        ),
         // at a place's top "Shorts" is a user's own folder
         (
             "Shorts/Paper Boat (2009).mkv",
@@ -772,7 +782,13 @@ fn exclusions() {
     assert!(!is_excluded_file("Ten Lanterns short.mkv"));
     assert!(!is_excluded_file("Trailer Park Nights (2001).mkv"));
     assert!(!is_excluded_file("Samples of Rain (2001).mkv"));
-    assert!(is_excluded_file("x sample.mkv"));
+    assert!(!is_excluded_file("x sample.mkv"), "the sizes decide");
+    assert!(has_sample_word("x sample.mkv"));
+    assert!(has_sample_word("Ten.Lanterns.1999.SAMPLE.mkv"));
+    assert!(has_sample_word("Ten Lanterns-sample.mkv"));
+    assert!(has_sample_word("The Sample Collector (2010).mkv"));
+    assert!(!has_sample_word("Samples of Rain (2001).mkv"));
+    assert!(!has_sample_word("Resampled (2001).mkv"));
     assert!(is_excluded(""));
 }
 

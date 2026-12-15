@@ -324,3 +324,14 @@ only) and reported:
 - "ok lets work on point 1": the library in the core (scanning the shares, matching
   films and episodes, artwork and ratings, resume points and watched marks, all kept on
   the box), starting with its decision record; then Home's hero and rows on it.
+
+## 2026-12-15 — The glass's look, from a reference
+
+- The user gave two screenshots from their laptop (a glass panel over a black band above
+  a blue one, and the same area without it; kept locally in
+  `docs/logs/2026-12-15-glass-reference/`) as how Tern's glass should look: "Take note of
+  how 3d it looks." The blue of the lower half shows on the panel's top edge; the very
+  bottom of the panel reflects the black upper half, then fades into what is directly
+  behind; text beneath is rendered the same way. "Replicate this as best you can."
+- A second pair of screenshots (same folder, `2-*.png`): the panel's left end over an
+  orange round avatar. "Take careful note of the behaviour again."

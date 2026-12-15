@@ -45,8 +45,10 @@
 //! `Featurettes`, `Behind the Scenes`, `Trailers`, `Sample`, `Subs`, …; `Shorts`, `Clips`,
 //! `Other`, `Scenes` only inside another folder), disc structures (`VIDEO_TS`, `BDMV`: a disc
 //! folder isn't a playable file), NAS housekeeping (`@eaDir`, `#recycle`, `$RECYCLE.BIN`),
-//! files ending `-trailer`, `-sample`, `-featurette` (and Jellyfin's other extras suffixes),
-//! and `sample` as a word.
+//! files ending `-trailer`, `-featurette` (and Jellyfin's other extras suffixes). A file with
+//! `sample` as a word in its name ([`has_sample_word`]) is a sample only beside a video at least
+//! 20 times its size, which the scanner, knowing the sizes, decides (`scan::SAMPLE_SHARE`); a
+//! folder named `Sample` is kept out whole. So "The Sample Collector (2010)" is a film.
 //!
 //! Learned from (knowledge only, no code): Jellyfin's naming documentation (movies, shows,
 //! identifiers), Kodi's default rules as described in docs/logs/2026-12-15-library-research.md,
@@ -208,11 +210,10 @@ const NESTED_EXCLUDED_DIRS: &[&str] = &[
     "bonus",
 ];
 
-/// Name endings of extras, after a `-` (Jellyfin's suffixes); `trailer` and `sample` also
-/// after `.` and `_`.
+/// Name endings of extras, after a `-` (Jellyfin's suffixes); `trailer` also after `.` and
+/// `_`. (`-sample` is a sample's word, which the sizes decide: [`has_sample_word`].)
 const EXTRA_SUFFIXES: &[&str] = &[
     "trailer",
-    "sample",
     "scene",
     "clip",
     "interview",
@@ -242,7 +243,7 @@ pub fn is_excluded_file(name: &str) -> bool {
     let stem = strip_extension(name).to_lowercase();
     for s in EXTRA_SUFFIXES {
         if let Some(head) = stem.strip_suffix(s) {
-            let seps: &[char] = if matches!(*s, "trailer" | "sample") {
+            let seps: &[char] = if *s == "trailer" {
                 &['-', '.', '_']
             } else {
                 &['-']
@@ -252,7 +253,16 @@ pub fn is_excluded_file(name: &str) -> bool {
             }
         }
     }
-    stem.split(|c: char| !c.is_alphanumeric())
+    false
+}
+
+/// Whether the file `name` has `sample` as a word of its own (`x.sample.mkv`, `x-sample.mkv`,
+/// "The Sample Collector"; not "Samples of Rain"): a sample if it is also small beside the
+/// largest video in its folder, which only the scanner knows (`scan::SAMPLE_SHARE`).
+pub fn has_sample_word(name: &str) -> bool {
+    strip_extension(name)
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
         .any(|w| w == "sample")
 }
 

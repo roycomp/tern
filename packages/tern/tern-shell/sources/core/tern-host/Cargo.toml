@@ -13,6 +13,8 @@ tern-api = { path = "../tern-api" }
 tern-core = { path = "../tern-core" }
 tern-display = { path = "../tern-display" }
 tern-input = { path = "../tern-input" }
+# the library: its store, scanner and recogniser (docs/decisions/0013-the-library.md)
+tern-library = { path = "../tern-library" }
 tern-media = { path = "../tern-media" }
 
 [dev-dependencies]

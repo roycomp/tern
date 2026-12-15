@@ -369,6 +369,8 @@ struct Options {
     hang: Option<Arc<FakeHang>>,
     /// How the box is rebooted or shut down (a recorder: [`power_recorder`]); none by default.
     power: Option<PowerFn>,
+    /// The library (a scratch store, a fake file system); none by default.
+    library: Option<crate::library::LibraryConfig>,
 }
 
 impl Default for Options {
@@ -393,6 +395,7 @@ impl Default for Options {
             made: Arc::new(AtomicBool::new(false)),
             hang: None,
             power: None,
+            library: None,
         }
     }
 }
@@ -553,6 +556,7 @@ impl Rig {
             tv: o.tv,
             front: o.front,
             power: o.power,
+            library: o.library,
         };
         let ui = TestUi::default();
         let shell = match Shell::start(input, open, make, Box::new(ui.clone()), cfg) {
@@ -3440,6 +3444,7 @@ fn the_ui_starts_with_the_places_and_the_settings_and_hears_each_kind_in_order()
         Next::Event(CoreEvent::Settings(_)) => "settings",
         Next::Event(CoreEvent::Playback(_)) => "playback",
         Next::Event(CoreEvent::Power(_)) => "power",
+        Next::Event(CoreEvent::Library(_)) => "library",
         Next::Plane(PlaneEvent::Ready) => "ready",
         Next::Plane(PlaneEvent::Redraw) => "redraw",
         Next::Stop => "stop",
@@ -4286,3 +4291,5 @@ fn a_power_request_refused_is_told_and_nothing_else_asks() {
         }]
     );
 }
+
+mod library;

@@ -87,6 +87,7 @@ impl Ui for TextUi {
 fn page_name(p: Screen) -> &'static str {
     match p {
         Screen::Files => "file list",
+        Screen::Library => "library",
         Screen::Playback => "playback",
         Screen::Settings => "settings",
         Screen::Power => "power",

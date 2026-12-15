@@ -51,6 +51,7 @@ dependencies = [
  "tern-core",
  "tern-display",
  "tern-input",
+ "tern-library",
  "tern-media",
 ]
 

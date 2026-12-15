@@ -1,0 +1,707 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The library's threads with a scratch store and a file system in memory: the places found,
+//! scans at start, on request, daily and after a place was offline, a scan stepping back
+//! while a file plays, the rows and lists answered, the user's marks and the records of a
+//! file played, and the answers without a store.
+
+use super::*;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::sync::mpsc::Receiver;
+use std::time::Instant;
+
+use tern_api::library::{
+    Kind, LibraryEvent, List, NotYet, PlaceSetting, QueryId, Recording, Row, ScanCounts, Sort,
+    Title,
+};
+use tern_core::browse::{self, Entry, ListError, ListErrorKind, Listed, Listing, Place, RootKind};
+use tern_library::scan::Stat;
+
+/// A file system in memory: files by absolute path, folders that fail to list (for a number
+/// of tries, or always), and how often each was listed.
+#[derive(Default)]
+pub(crate) struct Disk {
+    files: BTreeMap<PathBuf, Stat>,
+    offline: BTreeMap<PathBuf, u32>,
+    lists: BTreeMap<PathBuf, u32>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Fs(Arc<Mutex<Disk>>);
+
+impl Fs {
+    pub(crate) fn with(files: &[(&str, u64)]) -> Fs {
+        let fs = Fs::default();
+        for (p, size) in files {
+            fs.add(p, *size);
+        }
+        fs
+    }
+
+    fn add(&self, path: &str, size: u64) {
+        self.lock().files.insert(
+            PathBuf::from(path),
+            Stat {
+                size,
+                mtime_ns: 1_000_000_000,
+            },
+        );
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Disk> {
+        self.0.lock().expect("the fake disk")
+    }
+
+    fn listed(&self, dir: &str) -> u32 {
+        self.lock().lists.get(Path::new(dir)).copied().unwrap_or(0)
+    }
+}
+
+impl Source for Fs {
+    fn list(&mut self, dir: &Path) -> Listing {
+        let mut disk = self.lock();
+        *disk.lists.entry(dir.to_path_buf()).or_default() += 1;
+        if let Some(left) = disk.offline.get_mut(dir)
+            && *left > 0
+        {
+            *left -= 1;
+            return Err(ListError {
+                place: Place::Share,
+                kind: ListErrorKind::Unreachable {
+                    errno: libc::EHOSTDOWN,
+                },
+            });
+        }
+        let mut names: BTreeMap<OsString, bool> = BTreeMap::new();
+        for f in disk.files.keys() {
+            if let Ok(rest) = f.strip_prefix(dir) {
+                let mut parts = rest.components();
+                if let Some(first) = parts.next() {
+                    names.insert(first.as_os_str().to_owned(), parts.next().is_some());
+                }
+            }
+        }
+        let entries = names.into_iter().map(|(n, d)| Entry::new(n, d)).collect();
+        Ok(Listed {
+            entries: browse::arrange(entries),
+            truncated: false,
+            partial: false,
+        })
+    }
+
+    fn stat(&mut self, file: &Path) -> io::Result<Stat> {
+        self.lock()
+            .files
+            .get(file)
+            .copied()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+    }
+}
+
+/// A scratch folder for the store, removed on drop.
+pub(crate) struct Scratch(PathBuf);
+
+impl Scratch {
+    pub(crate) fn new(line: u32) -> Scratch {
+        let dir =
+            std::env::temp_dir().join(format!("tern-host-library-{}-{line}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Scratch(dir)
+    }
+
+    fn db(&self) -> PathBuf {
+        self.0.join("deep").join("library.sqlite")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// SQLite isn't on every host the tests run on: such a test is skipped there.
+pub(crate) fn no_sqlite() -> bool {
+    if tern_library::sqlite::available() {
+        return false;
+    }
+    eprintln!("SQLite isn't linked on this machine: test skipped");
+    true
+}
+
+const VIDEOS: &str = "/media/videos";
+const SHARES: &str = "/media/network";
+
+fn roots() -> Vec<Root> {
+    vec![
+        Root {
+            kind: RootKind::Videos,
+            path: PathBuf::from(VIDEOS),
+        },
+        Root {
+            kind: RootKind::Shares,
+            path: PathBuf::from(SHARES),
+        },
+    ]
+}
+
+/// The program's library over `fs`, the store in `scratch`, with the shell's rig's roots.
+pub(crate) fn config_for_shell(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
+    let mut cfg = config(scratch, fs);
+    cfg.roots = vec![Root {
+        kind: RootKind::Videos,
+        path: PathBuf::from(VIDEOS),
+    }];
+    cfg
+}
+
+pub(crate) fn config(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
+    let fs = fs.clone();
+    LibraryConfig {
+        path: scratch.db(),
+        roots: roots(),
+        source: Arc::new(move || Box::new(fs.clone()) as Box<dyn Source + Send>),
+        wall: Arc::new(|| 1_800_000_000),
+        daily: Duration::from_secs(3600),
+        retry: vec![Duration::from_millis(40), Duration::from_millis(80)],
+        keep_missing: KEEP_MISSING,
+        progress_every: Duration::ZERO,
+    }
+}
+
+/// A row's answer, and the files of its items (for the loop).
+type RowAnswer = (
+    Result<Vec<tern_api::library::Item>, LibraryError>,
+    Vec<(ItemId, PathBuf)>,
+);
+
+/// The library's threads, and what they told the loop.
+struct Rig {
+    host: LibraryHost,
+    news: Receiver<LibraryNote>,
+    heard: Vec<LibraryNote>,
+    ids: u64,
+}
+
+impl Rig {
+    fn start(cfg: LibraryConfig) -> Rig {
+        let (tx, news) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let notify: Notify = Arc::new(move |n| {
+            if let Ok(t) = tx.lock() {
+                let _ = t.send(n);
+            }
+        });
+        Rig {
+            host: LibraryHost::start(cfg, notify).expect("the library's threads"),
+            news,
+            heard: Vec::new(),
+            ids: 0,
+        }
+    }
+
+    /// Waits (10 s at most) for a note `pick` takes; the notes before it are kept.
+    fn wait<T>(&mut self, why: &str, pick: impl Fn(&LibraryNote) -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let n = self
+                .news
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("timed out waiting for {why}: {:?}", self.heard));
+            let got = pick(&n);
+            self.heard.push(n);
+            if let Some(t) = got {
+                return t;
+            }
+        }
+    }
+
+    /// Whether a note `pick` takes comes within `within`.
+    fn comes(&mut self, within: Duration, pick: impl Fn(&LibraryNote) -> bool) -> bool {
+        let end = Instant::now() + within;
+        while let Ok(n) = self
+            .news
+            .recv_timeout(end.saturating_duration_since(Instant::now()))
+        {
+            let hit = pick(&n);
+            self.heard.push(n);
+            if hit {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn scanned(&mut self) -> ScanCounts {
+        self.wait("a scan's end", |n| match n {
+            LibraryNote::Event(LibraryEvent::Scanned { counts }, _) => Some(*counts),
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        })
+    }
+
+    fn id(&mut self) -> QueryId {
+        self.ids += 1;
+        QueryId(self.ids)
+    }
+
+    fn row(&mut self, row: Row, kind: Kind) -> RowAnswer {
+        let id = self.id();
+        self.host
+            .ask(LibraryRequest::Row {
+                id,
+                row,
+                kind,
+                limit: 50,
+            })
+            .expect("asked");
+        self.wait("a row", |n| match n {
+            LibraryNote::Event(LibraryEvent::Row { id: i, items, .. }, files) if *i == id => {
+                Some((items.clone(), files.clone()))
+            }
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        })
+    }
+
+    fn all(&mut self, kind: Kind, sort: Sort) -> Result<List, LibraryError> {
+        let id = self.id();
+        self.host
+            .ask(LibraryRequest::All { id, kind, sort })
+            .expect("asked");
+        self.wait("a list", |n| match n {
+            LibraryNote::Event(LibraryEvent::All { id: i, list, .. }, _) if *i == id => {
+                Some(list.clone())
+            }
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        })
+    }
+
+    fn resolve(&mut self, item: ItemId) -> Result<(PathBuf, Option<Duration>), LibraryError> {
+        let session = SessionId(7);
+        self.host
+            .ask(LibraryRequest::Play { session, item })
+            .expect("asked");
+        self.wait("a look-up", |n| match n {
+            LibraryNote::Resolved { item: i, found, .. } if *i == item => Some(found.clone()),
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        })
+    }
+
+    fn item_told(&mut self, item: ItemId) -> tern_api::library::Item {
+        self.wait("an item", |n| match n {
+            LibraryNote::Event(LibraryEvent::Item { item: i }, _) if i.id == item => {
+                Some(i.clone())
+            }
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        })
+    }
+}
+
+fn titles(items: &[tern_api::library::Item]) -> Vec<String> {
+    items
+        .iter()
+        .map(|i| match &i.title {
+            Title::Film { title, .. } => title.clone(),
+            Title::Episode {
+                show,
+                season,
+                episodes,
+                ..
+            } => format!("{show} {season:?} {episodes:?}"),
+            Title::Unknown { name } => name.clone(),
+        })
+        .collect()
+}
+
+fn library() -> Fs {
+    Fs::with(&[
+        (
+            "/media/videos/Ten Lanterns (1999)/Ten Lanterns (1999).mkv",
+            4_000_000_000,
+        ),
+        ("/media/videos/Paper Boat (2009).mkv", 3_000_000_000),
+        (
+            "/media/network/tv/Harbour Lights/Season 01/Harbour Lights - S01E01.mkv",
+            900_000_000,
+        ),
+        (
+            "/media/network/tv/Harbour Lights/Season 01/Harbour Lights - S01E02.mkv",
+            900_000_000,
+        ),
+    ])
+}
+
+#[test]
+fn the_places_are_the_videos_and_each_share_and_drive() {
+    let fs = Fs::with(&[
+        ("/media/videos/a.mkv", 1),
+        ("/media/network/films/b.mkv", 1),
+        ("/media/network/tv/c/d.mkv", 1),
+        ("/media/usb/stick/e.mkv", 1),
+    ]);
+    let mut roots = roots();
+    roots.push(Root {
+        kind: RootKind::Usb,
+        path: PathBuf::from("/media/usb"),
+    });
+    let mut src: Box<dyn Source + Send> = Box::new(fs.clone());
+    let found = scanner::places(src.as_mut(), &roots);
+    assert_eq!(
+        found,
+        [
+            "/media/videos",
+            "/media/network/films",
+            "/media/network/tv",
+            "/media/usb/stick"
+        ]
+        .map(PathBuf::from)
+    );
+    // the shares' folder listed, each share not touched
+    assert_eq!(fs.listed(SHARES), 1);
+    assert_eq!(fs.listed("/media/network/films"), 0);
+}
+
+#[test]
+fn a_scan_at_start_fills_the_rows_and_lists_by_kind() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let mut r = Rig::start(config(&scratch, &fs));
+    let counts = r.scanned();
+    assert_eq!(
+        (counts.places, counts.places_done, counts.offline),
+        (2, 2, 0)
+    );
+    assert_eq!((counts.files, counts.new), (4, 4));
+    assert!(scratch.db().is_file(), "the store's folder made");
+    // the rows said changed
+    assert!(r.comes(Duration::from_secs(5), |n| matches!(
+        n,
+        LibraryNote::Event(LibraryEvent::ListChanged { kind: Kind::Shows }, _)
+    )));
+    let (films, files) = r.row(Row::RecentlyAdded, Kind::Films);
+    let films = films.expect("a row");
+    assert_eq!(films.len(), 2);
+    // the files come with the row for the loop, never in the items
+    assert_eq!(files.len(), 2);
+    assert!(files.iter().all(|(_, p)| p.starts_with(VIDEOS)));
+    let (shows, _) = r.row(Row::RecentlyAdded, Kind::Shows);
+    assert_eq!(
+        titles(&shows.expect("a row")).len(),
+        2,
+        "the episodes in their row"
+    );
+    let (resume, _) = r.row(Row::Resume, Kind::Films);
+    assert_eq!(resume, Ok(vec![]));
+    let (top, _) = r.row(Row::TopOfYear, Kind::Films);
+    assert_eq!(top, Err(LibraryError::NotYet(NotYet::Ratings)));
+    let (cont, _) = r.row(Row::Continue, Kind::Shows);
+    assert_eq!(cont, Err(LibraryError::NotYet(NotYet::Episodes)));
+    let by_title = r.all(Kind::Films, Sort::Title).expect("a list");
+    assert_eq!(titles(&by_title.items), ["Paper Boat", "Ten Lanterns"]);
+    assert!(!by_title.truncated);
+    let by_year = r.all(Kind::Films, Sort::Year).expect("a list");
+    assert_eq!(by_year.items[0].year, Some(2009), "newest first");
+    assert_eq!(
+        r.all(Kind::Films, Sort::Rating),
+        Err(LibraryError::NotYet(NotYet::Ratings))
+    );
+    assert_eq!(
+        r.all(Kind::Films, Sort::Runtime),
+        Err(LibraryError::NotYet(NotYet::Details))
+    );
+    // the places and what each holds, found by the majority
+    let id = r.id();
+    r.host.ask(LibraryRequest::Places { id }).expect("asked");
+    let places = r.wait("the places", |n| match n {
+        LibraryNote::Event(LibraryEvent::Places { places, .. }, _) => Some(places.clone()),
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    let places = places.expect("places");
+    let holds: Vec<_> = places.iter().map(|p| (p.root.clone(), p.holds)).collect();
+    assert_eq!(
+        holds,
+        [
+            (PathBuf::from("/media/network/tv"), Some(Kind::Shows)),
+            (PathBuf::from(VIDEOS), Some(Kind::Films)),
+        ]
+    );
+    // a place said outright, and a scan follows (the loop asks it)
+    let tv = places[0].id;
+    r.host
+        .ask(LibraryRequest::SetPlace {
+            place: tv,
+            setting: PlaceSetting::Films,
+        })
+        .expect("asked");
+    let told = r.wait("the place", |n| match n {
+        LibraryNote::Event(LibraryEvent::Place { place }, _) => Some(place.clone()),
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    assert_eq!(told.setting, PlaceSetting::Films);
+}
+
+#[test]
+fn marks_records_and_plays_of_items() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let mut r = Rig::start(config(&scratch, &fs));
+    r.scanned();
+    let (films, files) = r.row(Row::RecentlyAdded, Kind::Films);
+    let films = films.expect("a row");
+    let lanterns = films
+        .iter()
+        .find(|i| matches!(&i.title, Title::Film { title, .. } if title == "Ten Lanterns"))
+        .expect("the film")
+        .id;
+    let path = files
+        .iter()
+        .find(|(i, _)| *i == lanterns)
+        .map(|(_, p)| p.clone())
+        .expect("its file");
+    assert_eq!(r.resolve(lanterns), Ok((path.clone(), None)));
+    assert_eq!(r.resolve(ItemId(999)), Err(LibraryError::NoSuchItem));
+    assert_eq!(r.resolve(ItemId(0)), Err(LibraryError::NoSuchItem));
+
+    // a record of the file played as the item: its resume point, and the resume row
+    r.host.save(Save {
+        path: path.clone(),
+        item: Some(lanterns),
+        recording: Recording::Resume(Duration::from_secs(600)),
+        duration: Some(Duration::from_secs(5400)),
+        first: true,
+    });
+    let item = r.item_told(lanterns);
+    assert_eq!(item.state.resume, Some(Duration::from_secs(600)));
+    assert_eq!(item.state.duration, Some(Duration::from_secs(5400)));
+    assert!(r.comes(Duration::from_secs(5), |n| matches!(
+        n,
+        LibraryNote::Event(
+            LibraryEvent::RowChanged {
+                row: Row::Resume,
+                kind: Kind::Films
+            },
+            _
+        )
+    )));
+    let (resume, _) = r.row(Row::Resume, Kind::Films);
+    assert_eq!(resume.expect("a row")[0].id, lanterns);
+    assert_eq!(
+        r.resolve(lanterns),
+        Ok((path.clone(), Some(Duration::from_secs(600))))
+    );
+
+    // a stop in the first minute: no resume point
+    r.host.save(Save {
+        path: path.clone(),
+        item: None,
+        recording: Recording::NoResume,
+        duration: None,
+        first: false,
+    });
+    assert_eq!(r.item_told(lanterns).state.resume, None);
+
+    // the user's marks
+    r.host
+        .ask(LibraryRequest::SetWatched {
+            item: lanterns,
+            watched: true,
+        })
+        .expect("asked");
+    assert!(r.item_told(lanterns).state.watched);
+    r.host
+        .ask(LibraryRequest::SetWatched {
+            item: lanterns,
+            watched: false,
+        })
+        .expect("asked");
+    assert!(!r.item_told(lanterns).state.watched);
+    r.host.save(Save {
+        path: path.clone(),
+        item: None,
+        recording: Recording::Resume(Duration::from_secs(900)),
+        duration: None,
+        first: false,
+    });
+    assert_eq!(
+        r.item_told(lanterns).state.resume,
+        Some(Duration::from_secs(900))
+    );
+    r.host
+        .ask(LibraryRequest::ClearResume { item: lanterns })
+        .expect("asked");
+    assert_eq!(r.item_told(lanterns).state.resume, None);
+    r.host
+        .ask(LibraryRequest::ClearResume { item: ItemId(999) })
+        .expect("asked");
+    let refused = r.wait("a refusal", |n| match n {
+        LibraryNote::Event(LibraryEvent::Refused { refusal, .. }, _) => Some(*refusal),
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    assert_eq!(refused, LibraryError::NoSuchItem);
+
+    // played to its end: watched
+    r.host.save(Save {
+        path: path.clone(),
+        item: Some(lanterns),
+        recording: Recording::Watched,
+        duration: Some(Duration::from_secs(5400)),
+        first: true,
+    });
+    let item = r.item_told(lanterns);
+    assert!(item.state.watched);
+    assert_eq!(item.state.resume, None);
+
+    // a file played from the browser before a scan found it: added to its place
+    fs.add("/media/videos/Orbit Station (2019).mkv", 2_000_000_000);
+    r.host.save(Save {
+        path: PathBuf::from("/media/videos/Orbit Station (2019).mkv"),
+        item: None,
+        recording: Recording::Resume(Duration::from_secs(300)),
+        duration: None,
+        first: true,
+    });
+    let added = r.wait("the new item", |n| match n {
+        LibraryNote::Event(LibraryEvent::Item { item }, _) if item.id != lanterns => {
+            Some(item.clone())
+        }
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    assert_eq!(titles(std::slice::from_ref(&added)), ["Orbit Station"]);
+    assert_eq!(added.state.resume, Some(Duration::from_secs(300)));
+    // one in no place: not kept
+    r.host.save(Save {
+        path: PathBuf::from("/elsewhere/x.mkv"),
+        item: None,
+        recording: Recording::Resume(Duration::from_secs(300)),
+        duration: None,
+        first: true,
+    });
+    assert!(!r.comes(Duration::from_millis(200), |n| matches!(
+        n,
+        LibraryNote::Event(LibraryEvent::Item { .. }, _)
+    )));
+}
+
+#[test]
+fn an_offline_place_is_tried_again_each_wait_longer() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    fs.lock()
+        .offline
+        .insert(PathBuf::from("/media/network/tv"), 2);
+    let started = Instant::now();
+    let mut r = Rig::start(config(&scratch, &fs));
+    let first = r.scanned();
+    assert_eq!((first.places, first.offline, first.new), (2, 1, 2));
+    // 40 ms, then 80 ms on: the third try lists it
+    let second = r.scanned();
+    assert_eq!((second.places, second.offline), (1, 1));
+    let third = r.scanned();
+    assert_eq!((third.places, third.offline, third.new), (1, 0, 2));
+    assert!(started.elapsed() >= Duration::from_millis(120));
+    assert_eq!(fs.listed("/media/network/tv"), 3);
+    // the other place isn't scanned again meanwhile (daily)
+    assert_eq!(fs.listed(VIDEOS), 1);
+}
+
+#[test]
+fn a_scan_waits_while_a_file_plays_and_is_asked_again_daily() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let mut cfg = config(&scratch, &fs);
+    cfg.daily = Duration::from_millis(300);
+    let mut r = Rig::start(cfg);
+    r.scanned();
+    // a file plays: a scan asked waits for it
+    r.host.playing(true);
+    r.host.scan();
+    assert!(!r.comes(Duration::from_millis(400), |n| matches!(
+        n,
+        LibraryNote::Event(LibraryEvent::Scanned { .. }, _)
+    )));
+    r.host.playing(false);
+    let counts = r.scanned();
+    assert_eq!(counts.places, 2, "every place, at a Scan");
+    // and, a day on, again without being asked
+    let at = Instant::now();
+    // (each place a day after its own last scan)
+    let again = r.scanned();
+    assert!(again.places >= 1);
+    assert!(at.elapsed() >= Duration::from_millis(100));
+}
+
+#[test]
+fn without_a_store_every_request_is_answered_no_library() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    std::fs::create_dir_all(&scratch.0).expect("scratch");
+    // the store's folder is a file: it can't be made
+    std::fs::write(scratch.0.join("deep"), "").expect("a file");
+    let fs = library();
+    let mut r = Rig::start(config(&scratch, &fs));
+    let (row, _) = r.row(Row::Resume, Kind::Films);
+    assert_eq!(row, Err(LibraryError::NoLibrary));
+    assert_eq!(r.resolve(ItemId(1)), Err(LibraryError::NoLibrary));
+    // and no scan
+    assert!(!r.comes(Duration::from_millis(200), |n| matches!(
+        n,
+        LibraryNote::Event(LibraryEvent::Scanning { .. }, _)
+    )));
+    assert_eq!(fs.listed(VIDEOS), 0);
+}
+
+#[test]
+fn the_files_missing_for_30_days_go_after_a_round() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let clock = Arc::new(Mutex::new(1_800_000_000_i64));
+    let mut cfg = config(&scratch, &fs);
+    let c = clock.clone();
+    cfg.wall = Arc::new(move || *c.lock().expect("clock"));
+    let mut r = Rig::start(cfg);
+    r.scanned();
+    const BOAT: &str = "/media/videos/Paper Boat (2009).mkv";
+    let gone = || {
+        fs.lock().files.remove(Path::new(BOAT));
+    };
+    let rescan = |r: &mut Rig| {
+        r.host.scan();
+        r.scanned()
+    };
+    gone();
+    assert_eq!(rescan(&mut r).missing, 1);
+    assert_eq!(
+        r.all(Kind::Films, Sort::Title).expect("a list").items.len(),
+        1
+    );
+    // back within 30 days: the same file (not new)
+    *clock.lock().expect("clock") += 29 * 24 * 3600;
+    fs.add(BOAT, 3_000_000_000);
+    assert_eq!(rescan(&mut r).new, 0);
+    // missing for longer: dropped after the round, and new when it comes back
+    gone();
+    rescan(&mut r);
+    *clock.lock().expect("clock") += 31 * 24 * 3600;
+    rescan(&mut r);
+    fs.add(BOAT, 3_000_000_000);
+    assert_eq!(rescan(&mut r).new, 1);
+}

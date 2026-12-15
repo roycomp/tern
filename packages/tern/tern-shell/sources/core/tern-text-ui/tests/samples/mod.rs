@@ -143,7 +143,7 @@ pub fn settings_scenes() -> Vec<Scene> {
     for connected in fakes.core.connect(sample_tv()) {
         app.handle_event(connected, now);
     }
-    for _ in 0..3 {
+    for _ in 0..4 {
         press(&mut app, &mut fakes, Key::Down, now);
     }
     press(&mut app, &mut fakes, Key::Select, now);
@@ -227,8 +227,8 @@ pub fn settings_scenes() -> Vec<Scene> {
     out
 }
 
-/// The three places and Settings, a long folder scrolled half way, the settings, and
-/// playback with the overlay (last).
+/// The three places, Library, Settings and Power, a long folder scrolled half way, the
+/// settings, the bar, power, the library, and playback with the overlay (last).
 pub fn scenes() -> Vec<Scene> {
     let now = Duration::from_secs(1000);
     let mut fakes = Fakes::new();
@@ -300,6 +300,7 @@ pub fn scenes() -> Vec<Scene> {
     out.extend(settings_scenes());
     out.extend(bar_scenes());
     out.extend(power_scenes());
+    out.extend(library_scenes());
     out.push(Scene {
         name: "playback",
         view: View::build(&app, later),
@@ -309,16 +310,51 @@ pub fn scenes() -> Vec<Scene> {
     out
 }
 
-/// The power screen, from the top list's last row, Shut down focused.
-pub fn power_scenes() -> Vec<Scene> {
+/// The library, from the top list's row below the places: its menu, and Films · Resume
+/// (two films in progress, the second focused).
+pub fn library_scenes() -> Vec<Scene> {
     let now = Duration::from_secs(1000);
     let mut fakes = Fakes::new();
     let mut app = App::new(FakeCore::roots(), fakes.core.settings());
-    for _ in 0..4 {
+    for _ in 0..3 {
         press(&mut app, &mut fakes, Key::Down, now);
     }
     press(&mut app, &mut fakes, Key::Select, now);
     press(&mut app, &mut fakes, Key::Down, now);
+    let menu = Scene {
+        name: "library",
+        view: View::build(&app, now),
+        behind: Behind::Black,
+        pq: false,
+    };
+    press(&mut app, &mut fakes, Key::Up, now);
+    press(&mut app, &mut fakes, Key::Select, now);
+    press(&mut app, &mut fakes, Key::Down, now);
+    vec![
+        menu,
+        Scene {
+            name: "library-resume",
+            view: View::build(&app, now),
+            behind: Behind::Black,
+            pq: false,
+        },
+    ]
+}
+
+/// The power screen, from the top list's last row, Shut down focused, after a library scan
+/// (its counts on the last row).
+pub fn power_scenes() -> Vec<Scene> {
+    let now = Duration::from_secs(1000);
+    let mut fakes = Fakes::new();
+    let mut app = App::new(FakeCore::roots(), fakes.core.settings());
+    for _ in 0..5 {
+        press(&mut app, &mut fakes, Key::Down, now);
+    }
+    press(&mut app, &mut fakes, Key::Select, now);
+    press(&mut app, &mut fakes, Key::Down, now);
+    press(&mut app, &mut fakes, Key::Down, now);
+    press(&mut app, &mut fakes, Key::Select, now); // Update library
+    press(&mut app, &mut fakes, Key::Up, now);
     vec![Scene {
         name: "power",
         view: View::build(&app, now),

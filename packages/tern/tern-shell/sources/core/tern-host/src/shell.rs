@@ -37,8 +37,9 @@
 //! waits on the display, a share, the SD card, the player or the UI, so the TV's CEC messages
 //! are answered at once whatever else happens.
 
+use std::collections::HashMap;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
@@ -46,10 +47,11 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tern_api::browse::BrowseRequest;
+use tern_api::library::{ItemId, LibraryError, LibraryEvent, LibraryRequest, start_at};
 use tern_api::plane::PlaneEvent;
 use tern_api::playback::status::PlayState;
 use tern_api::playback::{
-    ChapterStep as ApiChapterStep, End, PlaybackEvent, PlaybackRequest, Refusal,
+    ChapterStep as ApiChapterStep, End, PlaybackEvent, PlaybackRequest, Refusal, SessionId,
 };
 use tern_api::power::{PowerEvent, PowerRefusal, PowerRequest};
 use tern_api::settings::{SettingsEvent, SettingsRequest};
@@ -71,6 +73,8 @@ use tern_input::{Input, monotonic_now, wait_readable};
 
 use crate::api;
 use crate::front::{Ended, Front, FrontConfig, Health, Stopped, UI_ENDED, UI_HUNG};
+use crate::library::recorder::{Recorder, Save};
+use crate::library::{LibraryConfig, LibraryHost, LibraryNote};
 use crate::lister::{ListFn, Lister, Notify};
 use crate::persist::{SaveFn, Saver};
 use crate::plane::{HostPlane, PlaneSlot};
@@ -85,6 +89,9 @@ use crate::wake::{self, WakeReader, Waker};
 macro_rules! log {
     ($($arg:tt)*) => { eprintln!("tern-shell: {}", format!($($arg)*)) };
 }
+
+/// Playback requests kept at most for a library item being looked up.
+const LOOKUP_WAITING: usize = 16;
 
 /// News waiting for the loop at most (the senders are other threads; they wait if it's full).
 const NOTES: usize = 32;
@@ -153,6 +160,8 @@ pub(crate) enum Note {
     /// What the display made of the settings' UI mode (at open, a connection, a change, a
     /// file's end): the UI is told (the settings screen shows a refusal).
     UiMode(UiModeOutcome),
+    /// The library's threads: an answer, a change, a scan's counts, an item looked up.
+    Library(LibraryNote),
 }
 
 /// What other threads use to give the loop news: the channel, then a wake-up.
@@ -193,6 +202,9 @@ pub(crate) struct ShellConfig {
     /// How the box is rebooted or shut down at a UI's request (`power::systemctl` on the
     /// box); none: such a request is refused `Unavailable`.
     pub(crate) power: Option<PowerFn>,
+    /// The library (its store, places and clocks); none: the UI's library requests are
+    /// answered `NoLibrary`, and nothing played is recorded.
+    pub(crate) library: Option<LibraryConfig>,
 }
 
 /// How often the loop tries again what the core does on the user's or the TV's behalf and
@@ -516,6 +528,20 @@ pub(crate) struct Shell<S: EventSource> {
     /// How the box is rebooted or shut down, and the request under way, if any.
     power: Option<PowerFn>,
     pub(crate) powering: Option<Powering>,
+    /// The library's threads, if it runs.
+    library: Option<LibraryHost>,
+    /// The library's items the UI was told of: their files and resume points, so a `Play`
+    /// opens at once.
+    items: HashMap<ItemId, (PathBuf, Option<Duration>)>,
+    /// A library `Play` being opened: its refusal is the `Play`'s.
+    library_open: Option<(SessionId, ItemId)>,
+    /// A library `Play` of an item the loop didn't know, being looked up, and the playback
+    /// requests for its session that came meanwhile (asked once it opens).
+    looking_up: Option<(SessionId, ItemId, Vec<PlaybackRequest>)>,
+    /// Where the file playing stopped, recorded as it plays.
+    recorder: Recorder,
+    /// The loop's clock at its last pass (for what is told between two).
+    clock: Duration,
     input: Option<S>,
     player: Option<PlayerSlot>,
     lister: Option<Lister>,
@@ -611,6 +637,7 @@ impl<S: EventSource> Shell<S> {
             tx,
             waker: waker.clone(),
         };
+        let library_notifier = notifier.clone();
         // the player reports on an mpsc channel; this thread turns each report into news
         // and a wake-up. It ends when the player (the channel's only sender) is gone.
         let (events_tx, events_rx) = mpsc::channel::<PlayerEvent>();
@@ -683,6 +710,23 @@ impl<S: EventSource> Shell<S> {
         if cfg.power.is_none() {
             log!("no way to reboot or shut down: a UI's power request is refused");
         }
+        // the library: a part the program does without when it can't start (logged)
+        let library = match cfg.library {
+            Some(lib) => match LibraryHost::start(
+                lib,
+                Arc::new(move |n| library_notifier.send(Note::Library(n))),
+            ) {
+                Ok(host) => Some(host),
+                Err(e) => {
+                    log!("library: can't start its threads ({e}): no library this run");
+                    None
+                }
+            },
+            None => {
+                log!("no library: its requests are refused, nothing played is recorded");
+                None
+            }
+        };
         let front = Front::start(ui, start, link, Box::new(plane), waker, cfg.front)
             .map_err(failed("the ui thread"))?;
         log!("front end: {}", front.name());
@@ -697,6 +741,12 @@ impl<S: EventSource> Shell<S> {
             restart: None,
             power: cfg.power,
             powering: None,
+            library,
+            items: HashMap::new(),
+            library_open: None,
+            looking_up: None,
+            recorder: Recorder::default(),
+            clock: Duration::ZERO,
             source_lost: None,
             input: Some(input),
             player: Some(PlayerSlot::none(
@@ -770,6 +820,7 @@ impl<S: EventSource> Shell<S> {
     /// One pass of the loop at `now` (the monotonic clock): takes what is there and hands on
     /// what changed. Returns how long the loop may sleep without input.
     pub(crate) fn turn(&mut self, now: Duration) -> Option<Duration> {
+        self.clock = now;
         if let Some(f) = self.front.as_mut() {
             f.begin_pass();
         }
@@ -874,6 +925,24 @@ impl<S: EventSource> Shell<S> {
         if let Some(input) = self.input.as_mut() {
             input.set_player_state(&status.state);
         }
+        // the library: where the file playing is, recorded every so often; the scanner
+        // steps back while a file plays
+        if self.sessions.theirs()
+            && let Some(session) = self.sessions.current()
+        {
+            self.recorder
+                .observe(session, status.position, status.duration);
+        }
+        if let Some(save) = self.recorder.tick(now) {
+            self.record(save);
+        }
+        if let Some(lib) = &self.library {
+            let playing = self
+                .sessions
+                .state()
+                .is_some_and(|s| s != PlayState::Paused);
+            lib.playing(playing);
+        }
         self.check_the_ui();
 
         let mut next: Option<Duration> = None;
@@ -905,6 +974,9 @@ impl<S: EventSource> Shell<S> {
         }
         if let Some(left) = self.front.as_ref().and_then(|f| f.deadline()) {
             consider(now + left);
+        }
+        if let Some(t) = self.recorder.next(now) {
+            consider(t.max(now));
         }
         next.map(|t| t.saturating_sub(now))
     }
@@ -1009,6 +1081,7 @@ impl<S: EventSource> Shell<S> {
                 log!("settings: {}", self.settings.prefs().describe());
                 self.settings_outcome(out);
             }
+            Note::Library(n) => self.library_note(n),
             Note::UiMode(outcome) => {
                 log!("UI mode: {outcome}");
                 let out = self.settings.ui_mode_applied(outcome);
@@ -1078,6 +1151,24 @@ impl<S: EventSource> Shell<S> {
 
     /// A session's event to the front end, with the player's status as it is now.
     fn tell(&mut self, e: PlaybackEvent) {
+        // a library Play's open refused: the Play's refusal, and no session
+        if let PlaybackEvent::Refused {
+            request: PlaybackRequest::Open { session, .. },
+            refusal,
+        } = &e
+            && let Some((s, item)) = self.library_open
+            && s == *session
+        {
+            log!("library: playing item {} refused: {refusal:?}", item.0);
+            let event = LibraryEvent::Refused {
+                request: LibraryRequest::Play { session: s, item },
+                refusal: LibraryError::Playback(*refusal),
+            };
+            return self.send(event.into());
+        }
+        if let Some(save) = self.recorder.event(&e, self.clock) {
+            self.record(save);
+        }
         // a session's end takes its pending command with it, before the UI answers (it may
         // open a file under the same id at once)
         if let PlaybackEvent::Ended { .. } = e
@@ -1330,6 +1421,10 @@ impl<S: EventSource> Shell<S> {
     /// a release is dropped, and a second stop leaves the first one's cause (the session ends
     /// for what stopped it first: a UI's stop and then the TV's standby end it `Stopped`).
     fn act(&mut self, action: Pending) {
+        // where the file is as it stops: what the library records
+        if let Pending::Stop(..) = action {
+            self.observe();
+        }
         if let Some(Pending::Stop(open, end)) = self.pending
             && open == action.open()
         {
@@ -1448,6 +1543,25 @@ impl<S: EventSource> Shell<S> {
     /// at once told: the session opening and the one it replaced ending, a stop's end, or the
     /// player's refusal. The rest of the answer comes as the player's events.
     fn playback(&mut self, r: PlaybackRequest, now: Duration) {
+        // a library item being looked up: its session's requests wait for its open; another
+        // file opened first replaces it before it began
+        if let Some((session, item, waiting)) = self.looking_up.as_mut() {
+            if r.session() == *session {
+                if waiting.len() < LOOKUP_WAITING {
+                    waiting.push(r);
+                } else {
+                    self.tell(PlaybackEvent::Refused {
+                        request: r,
+                        refusal: Refusal::Busy,
+                    });
+                }
+                return;
+            }
+            if matches!(r, PlaybackRequest::Open { .. }) {
+                log!("library: item {} replaced before it was found", item.0);
+                self.looking_up = None;
+            }
+        }
         // the program is ending: its last session has ended, and no other begins
         if self.stopped {
             let refusal = Refusal::NoPlayer;
@@ -1549,7 +1663,17 @@ impl<S: EventSource> Shell<S> {
             if player.real { "" } else { " (no player)" }
         );
         match &r {
-            PlaybackRequest::Open { path, .. } => player.open(path),
+            PlaybackRequest::Open { path, .. } => {
+                // where the file it replaces is, for the library, before it goes
+                if self.sessions.theirs() {
+                    let status = player.status();
+                    if let Some(session) = self.sessions.current() {
+                        self.recorder
+                            .observe(session, status.position, status.duration);
+                    }
+                }
+                player.open(path)
+            }
             PlaybackRequest::Play { .. } => player.play(),
             PlaybackRequest::Pause { .. } => player.pause(),
             PlaybackRequest::SeekBy { millis, .. } => player.seek(seconds(*millis), true),
@@ -1624,7 +1748,16 @@ impl<S: EventSource> Shell<S> {
                             out.extend(self.sessions.opened(*session, false));
                             out.extend(self.sessions.end(End::Failed(api::failure(&f))));
                         }
-                        None => out.extend(self.sessions.opened(*session, true)),
+                        None => {
+                            out.extend(self.sessions.opened(*session, true));
+                            if let PlaybackRequest::Open { path, .. } = &r {
+                                let item = self
+                                    .library_open
+                                    .filter(|(s, _)| s == session)
+                                    .map(|(_, i)| i);
+                                self.recorder.begin(*session, path.clone(), item);
+                            }
+                        }
                     }
                     out
                 }
@@ -1771,6 +1904,222 @@ impl<S: EventSource> Shell<S> {
             Request::Settings(r) => self.settings_request(&r),
             Request::Playback(r) => self.playback(r, now),
             Request::Power(r) => self.power_request(r, now),
+            Request::Library(r) => self.library_request(r, now),
+        }
+    }
+
+    /// The player's position and the file's length, read now for the library's records,
+    /// while the player's status is the current session's.
+    fn observe(&mut self) {
+        if !self.sessions.theirs() {
+            return;
+        }
+        let Some(session) = self.sessions.current() else {
+            return;
+        };
+        let status = self.status();
+        self.recorder
+            .observe(session, status.position, status.duration);
+    }
+
+    /// A record of the file playing, for the library's worker.
+    fn record(&mut self, save: Save) {
+        if let Some(lib) = &self.library {
+            lib.save(save);
+        }
+    }
+
+    /// A UI's library request: a `Play` of an item the loop knows opened at once; a `Scan`
+    /// to the scanner; the rest to the worker (`Busy` when its queue is full), whose answers
+    /// come back as news. Without a library, every one is answered `NoLibrary`.
+    fn library_request(&mut self, r: LibraryRequest, now: Duration) {
+        let Some(lib) = &self.library else {
+            return self.library_refused(r, LibraryError::NoLibrary);
+        };
+        match r {
+            LibraryRequest::Scan => {
+                log!("library: a scan of every place (asked by the UI)");
+                lib.scan();
+            }
+            LibraryRequest::Play { session, item } => match self.items.get(&item).cloned() {
+                Some((path, resume)) => self.play_item(session, item, path, resume, now),
+                None => {
+                    log!("library: item {} not seen in this run: looked up", item.0);
+                    match lib.ask(r.clone()) {
+                        Ok(()) => self.looking_up = Some((session, item, Vec::new())),
+                        Err(e) => self.library_refused(r, e),
+                    }
+                }
+            },
+            LibraryRequest::SetPlace { .. } => {
+                let asked = lib.ask(r.clone());
+                match asked {
+                    // recognised again by the next scan, at once
+                    Ok(()) => lib.scan(),
+                    Err(e) => self.library_refused(r, e),
+                }
+            }
+            LibraryRequest::Row { .. }
+            | LibraryRequest::All { .. }
+            | LibraryRequest::SetWatched { .. }
+            | LibraryRequest::ClearResume { .. }
+            | LibraryRequest::Places { .. } => {
+                if let Err(e) = lib.ask(r.clone()) {
+                    self.library_refused(r, e);
+                }
+            }
+        }
+    }
+
+    /// A library request answered at once with `refusal`: a query's answer, else refused.
+    fn library_refused(&mut self, r: LibraryRequest, refusal: LibraryError) {
+        let event = match r {
+            LibraryRequest::Row { id, row, kind, .. } => LibraryEvent::Row {
+                id,
+                row,
+                kind,
+                items: Err(refusal),
+            },
+            LibraryRequest::All { id, kind, sort } => LibraryEvent::All {
+                id,
+                kind,
+                sort,
+                list: Err(refusal),
+            },
+            LibraryRequest::Places { id } => LibraryEvent::Places {
+                id,
+                places: Err(refusal),
+            },
+            LibraryRequest::Play { .. }
+            | LibraryRequest::SetWatched { .. }
+            | LibraryRequest::ClearResume { .. }
+            | LibraryRequest::Scan
+            | LibraryRequest::SetPlace { .. } => LibraryEvent::Refused {
+                request: r,
+                refusal,
+            },
+        };
+        self.send(event.into());
+    }
+
+    /// A library item played: its file opened as the UI's session (as an `Open` is, its
+    /// refusal the `Play`'s), then sought to its resume point less `RESUME_BACK`.
+    fn play_item(
+        &mut self,
+        session: SessionId,
+        item: ItemId,
+        path: PathBuf,
+        resume: Option<Duration>,
+        now: Duration,
+    ) {
+        log!("library: playing item {}", item.0);
+        self.library_open = Some((session, item));
+        self.playback(PlaybackRequest::Open { session, path }, now);
+        self.library_open = None;
+        let start = resume.map(start_at).filter(|s| !s.is_zero());
+        // opened (not refused, nor failed at once by the stand-in for a player)
+        let Some(start) = start.filter(|_| self.sessions.current() == Some(session)) else {
+            return;
+        };
+        let Some(player) = self.player.as_mut().filter(|p| p.stand_in().is_none()) else {
+            return;
+        };
+        log!(
+            "command: seek to {} s (the item's resume point)",
+            start.as_secs()
+        );
+        player.seek(start.as_secs_f64(), false);
+        match player.dropped() {
+            None => self.recorder.seeking(session),
+            Some(Dropped::Busy) => log!("the player is busy: the item plays from its start"),
+            Some(Dropped::Stopped) => self.player_gone(),
+        }
+    }
+
+    /// News from the library's threads: an answer or a change for the UI (the items in it
+    /// kept, so a `Play` of one opens at once; all forgotten when a list changed), or an item
+    /// looked up for a `Play`.
+    fn library_note(&mut self, n: LibraryNote) {
+        match n {
+            LibraryNote::Event(e, files) => {
+                for (id, path) in files {
+                    self.items.insert(id, (path, None));
+                }
+                self.learn(&e);
+                if let LibraryEvent::Scanned { counts } = &e {
+                    log!(
+                        "library: scan done: {} of {} places ({} offline), {} files, {} new, {} missing",
+                        counts.places_done,
+                        counts.places,
+                        counts.offline,
+                        counts.files,
+                        counts.new,
+                        counts.missing
+                    );
+                }
+                self.send(e.into());
+            }
+            LibraryNote::Resolved {
+                session,
+                item,
+                found,
+            } => {
+                let waiting = match self.looking_up.take() {
+                    Some((s, i, waiting)) if s == session && i == item => waiting,
+                    other => {
+                        // replaced by another file meanwhile (or the program is ending)
+                        self.looking_up = other;
+                        let refusal = LibraryError::Playback(Refusal::NotCurrent);
+                        return self
+                            .library_refused(LibraryRequest::Play { session, item }, refusal);
+                    }
+                };
+                let now = self.clock;
+                match found {
+                    Ok((path, resume)) => {
+                        self.items.insert(item, (path.clone(), resume));
+                        self.play_item(session, item, path, resume, now);
+                    }
+                    Err(refusal) => {
+                        self.library_refused(LibraryRequest::Play { session, item }, refusal);
+                    }
+                }
+                // what came for the session meanwhile, in order (refused `NotCurrent` if it
+                // didn't open)
+                for r in waiting {
+                    self.playback(r, now);
+                }
+            }
+        }
+    }
+
+    /// What the loop keeps of the items the UI is told of.
+    fn learn(&mut self, e: &LibraryEvent) {
+        match e {
+            LibraryEvent::Row {
+                items: Ok(items), ..
+            } => self.keep(items),
+            LibraryEvent::All { list: Ok(list), .. } => self.keep(&list.items),
+            LibraryEvent::Item { item } => self.keep(std::slice::from_ref(item)),
+            // files came, went or moved: what was kept may be stale
+            LibraryEvent::ListChanged { .. } => self.items.clear(),
+            LibraryEvent::Row { items: Err(_), .. }
+            | LibraryEvent::All { list: Err(_), .. }
+            | LibraryEvent::Places { .. }
+            | LibraryEvent::Place { .. }
+            | LibraryEvent::RowChanged { .. }
+            | LibraryEvent::Scanning { .. }
+            | LibraryEvent::Scanned { .. }
+            | LibraryEvent::Refused { .. } => {}
+        }
+    }
+
+    /// Keeps the resume points of `items` (their files came with them).
+    fn keep(&mut self, items: &[tern_api::library::Item]) {
+        for item in items {
+            if let Some(entry) = self.items.get_mut(&item.id) {
+                entry.1 = item.state.resume;
+            }
         }
     }
 
@@ -1850,7 +2199,8 @@ impl<S: EventSource> Shell<S> {
             return None;
         }
         self.stopped = true;
-        // the core's end ends the current session before the UI goes
+        // the core's end ends the current session before the UI goes (where it is recorded)
+        self.observe();
         for e in self.sessions.end(End::Stopped) {
             log!("the session ends with the program");
             self.tell(e);
@@ -1904,6 +2254,8 @@ impl<S: EventSource> Shell<S> {
         drop(self.lister.take());
         // what waits is written before the program goes
         drop(self.saver.take());
+        // the library's last records written, its threads stopped
+        drop(self.library.take());
         if self.input.take().is_some() {
             log!("input closed");
         }

@@ -377,8 +377,8 @@ struct Locked<'h> {
 
 impl Drop for Locked<'_> {
     fn drop(&mut self) {
-        // SAFETY: entered by Handle::lock on this thread, left once here; a null mutex (no
-        // serialized mode) makes this a no-op.
+        // SAFETY: entered by Handle::lock on this thread, left once here (the connection's
+        // mutex: never null, `open_writable` refuses a connection without one).
         unsafe { ffi::sqlite3_mutex_leave(self.mutex) };
     }
 }
@@ -388,11 +388,17 @@ impl Handle {
         self.0.as_ptr()
     }
 
+    /// Whether the connection has its own mutex: SQLite's serialized mode is in force on it.
+    fn serialized(&self) -> bool {
+        // SAFETY: the handle is open; db_mutex only reads the connection's mutex pointer.
+        !unsafe { ffi::sqlite3_db_mutex(self.raw()) }.is_null()
+    }
+
     /// Enters the connection's mutex (recursive in the serialized mode, so SQLite's own
     /// calls made while it is held take it again freely) until the guard goes.
     fn lock(&self) -> Locked<'_> {
-        // SAFETY: the handle is open; db_mutex returns its mutex (or null outside the
-        // serialized mode, for which enter and leave are no-ops).
+        // SAFETY: the handle is open; db_mutex returns its mutex, never null for a
+        // connection `open_writable` accepted (it refuses one without).
         let mutex = unsafe { ffi::sqlite3_db_mutex(self.raw()) };
         // SAFETY: `mutex` is the connection's own, alive as long as the handle, which the
         // guard borrows.
@@ -511,6 +517,14 @@ impl Connection {
         let db = Handle(nn);
         if rc != SQLITE_OK {
             return Err(db.error(rc));
+        }
+        // the serialized mode, which `Send` and `Sync` for the handle rest on: a process that
+        // configured SQLite single- or multi-threaded at start makes FULLMUTEX ineffective,
+        // and the connection then has no mutex
+        if !db.serialized() {
+            return Err(Error::misuse(
+                "SQLite isn't in the serialized mode (the connection has no mutex)",
+            ));
         }
         Ok(Connection {
             db: Arc::new(db),
@@ -1062,6 +1076,9 @@ mod tests {
         let c = Connection::open_writable(&s.0).expect("open");
         c.execute_batch("CREATE TABLE t (i INTEGER) STRICT; INSERT INTO t VALUES (4);")
             .expect("schema");
+        // what `Send` rests on: the connection has its own mutex (open_writable refuses one
+        // without: SQLite configured single- or multi-threaded in the process)
+        assert!(c.db.serialized());
         let mut q = c.prepare("SELECT i FROM t").expect("prepare");
         let got = std::thread::spawn(move || {
             let v = q.query_one(&[], |r| r.int(0));

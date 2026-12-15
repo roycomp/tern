@@ -268,7 +268,8 @@ impl Harness {
             Request::Playback(_)
             | Request::Browse(_)
             | Request::Settings(_)
-            | Request::Power(_) => {}
+            | Request::Power(_)
+            | Request::Library(_) => {}
         }
     }
 

@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! When the core records where a file stopped (`tern_api::library`'s comment): the rules as a
+//! state machine over the session the loop tells it of, with no clock, store or player of its
+//! own. The loop gives it the session's file when it opens, the player's position as it
+//! reads it, and the session's events; it answers with what to record ([`Save`]), which the
+//! library's worker writes.
+//!
+//! - Nothing before the file has started, nor while the seek to an item's resume point is on
+//!   its way (the position then is the file's start, which would wipe the point).
+//! - At a pause, at the session's end (the position last read: the loop reads it again just
+//!   before it stops or replaces a file), and every [`SAVE_EVERY`] while it plays.
+//! - Played to its end, or past the watched mark ([`Recording::of`]): watched, once; nothing
+//!   more for the session after that.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use tern_api::library::{ItemId, Recording, SAVE_EVERY};
+use tern_api::playback::{End, PlaybackEvent, SessionId};
+
+/// What to record for a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Save {
+    pub(crate) path: PathBuf,
+    /// The library item it was played as, if it was.
+    pub(crate) item: Option<ItemId>,
+    pub(crate) recording: Recording,
+    /// The file's length, when the player knows it.
+    pub(crate) duration: Option<Duration>,
+    /// The session's first record: the file goes to the front of the resume row.
+    pub(crate) first: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Track {
+    session: SessionId,
+    path: PathBuf,
+    item: Option<ItemId>,
+    started: bool,
+    /// The core's seek to the resume point is on its way.
+    seeking: bool,
+    position: Option<Duration>,
+    duration: Option<Duration>,
+    playing: bool,
+    /// The loop's clock at the last record (or the start, or a resume).
+    since: Duration,
+    saved: bool,
+    watched: bool,
+}
+
+/// The session being recorded, if any.
+#[derive(Debug, Default)]
+pub(crate) struct Recorder {
+    track: Option<Track>,
+}
+
+impl Recorder {
+    /// A session opened `path` (as `item`, through the library).
+    pub(crate) fn begin(&mut self, session: SessionId, path: PathBuf, item: Option<ItemId>) {
+        self.track = Some(Track {
+            session,
+            path,
+            item,
+            started: false,
+            seeking: false,
+            position: None,
+            duration: None,
+            playing: false,
+            since: Duration::ZERO,
+            saved: false,
+            watched: false,
+        });
+    }
+
+    /// The core asked the player to seek to the item's resume point.
+    pub(crate) fn seeking(&mut self, session: SessionId) {
+        if let Some(t) = self.track.as_mut().filter(|t| t.session == session) {
+            t.seeking = true;
+        }
+    }
+
+    /// The player's position and the file's length (zero: unknown), read now for `session`.
+    pub(crate) fn observe(&mut self, session: SessionId, position: Duration, duration: Duration) {
+        if let Some(t) = self.track.as_mut().filter(|t| t.session == session) {
+            if t.started && !t.seeking {
+                t.position = Some(position);
+            }
+            if !duration.is_zero() {
+                t.duration = Some(duration);
+            }
+        }
+    }
+
+    /// A session's event, at the loop's `now`: what to record, if anything.
+    pub(crate) fn event(&mut self, e: &PlaybackEvent, now: Duration) -> Option<Save> {
+        let t = self.track.as_mut().filter(|t| t.session == e.session())?;
+        match e {
+            PlaybackEvent::Started { .. } => {
+                t.started = true;
+                t.playing = true;
+                t.since = now;
+                None
+            }
+            PlaybackEvent::Resumed { .. } => {
+                t.playing = true;
+                t.since = now;
+                None
+            }
+            PlaybackEvent::Seeked { .. } => {
+                t.seeking = false;
+                None
+            }
+            PlaybackEvent::Paused { .. } => {
+                t.playing = false;
+                self.save(None, now)
+            }
+            PlaybackEvent::Ended { end, .. } => {
+                let save = self.save(Some(*end), now);
+                self.track = None;
+                save
+            }
+            PlaybackEvent::Opening { .. }
+            | PlaybackEvent::Seeking { .. }
+            | PlaybackEvent::Fallback { .. }
+            | PlaybackEvent::Media { .. }
+            | PlaybackEvent::Decoding { .. }
+            | PlaybackEvent::Output { .. }
+            | PlaybackEvent::Audio { .. }
+            | PlaybackEvent::Subtitles { .. }
+            | PlaybackEvent::Progress { .. }
+            | PlaybackEvent::Refused { .. } => None,
+        }
+    }
+
+    /// The loop's look at `now`: a record every [`SAVE_EVERY`] while the file plays.
+    pub(crate) fn tick(&mut self, now: Duration) -> Option<Save> {
+        let due = self.next(now)?;
+        if now < due {
+            return None;
+        }
+        self.save(None, now)
+    }
+
+    /// When the next timed record is due, while a file plays.
+    pub(crate) fn next(&self, _now: Duration) -> Option<Duration> {
+        let t = self.track.as_ref()?;
+        (t.playing && t.started && !t.watched).then_some(t.since + SAVE_EVERY)
+    }
+
+    /// The record for the position last read (or the end), if one is to be made.
+    fn save(&mut self, end: Option<End>, now: Duration) -> Option<Save> {
+        let t = self.track.as_mut()?;
+        t.since = now;
+        if !t.started || t.seeking || t.watched {
+            return None;
+        }
+        let recording = match end {
+            Some(End::Finished) => Recording::Watched,
+            Some(
+                End::Stopped
+                | End::Replaced
+                | End::TvStandby
+                | End::SourceLost
+                | End::ModeGone
+                | End::Failed(_),
+            )
+            | None => Recording::of(t.position?, t.duration),
+        };
+        let first = !t.saved;
+        t.saved = true;
+        t.watched = recording == Recording::Watched;
+        Some(Save {
+            path: t.path.clone(),
+            item: t.item,
+            recording,
+            duration: t.duration,
+            first,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tern_api::playback::{Failure, FailureKind};
+
+    const S: SessionId = SessionId(3);
+    const FILM: Duration = Duration::from_secs(7200);
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    fn started(item: Option<ItemId>) -> Recorder {
+        let mut r = Recorder::default();
+        r.begin(S, PathBuf::from("/storage/videos/a.mkv"), item);
+        assert_eq!(
+            r.event(&PlaybackEvent::Opening { session: S }, secs(0)),
+            None
+        );
+        assert_eq!(
+            r.event(&PlaybackEvent::Started { session: S }, secs(1)),
+            None
+        );
+        r
+    }
+
+    #[test]
+    fn a_pause_a_stop_and_every_30_s_are_recorded() {
+        let mut r = started(None);
+        r.observe(S, secs(100), FILM);
+        assert_eq!(r.next(secs(1)), Some(secs(31)));
+        assert_eq!(r.tick(secs(30)), None);
+        let s = r.tick(secs(31)).expect("30 s on");
+        assert_eq!(s.recording, Recording::Resume(secs(100)));
+        assert!(s.first && s.item.is_none());
+        assert_eq!(s.duration, Some(FILM));
+        r.observe(S, secs(130), FILM);
+        let s = r
+            .event(&PlaybackEvent::Paused { session: S }, secs(40))
+            .expect("paused");
+        assert_eq!(
+            (s.recording, s.first),
+            (Recording::Resume(secs(130)), false)
+        );
+        // paused: no timed record
+        assert_eq!(r.next(secs(100)), None);
+        assert_eq!(r.tick(secs(1000)), None);
+        r.event(&PlaybackEvent::Resumed { session: S }, secs(1000));
+        r.observe(S, secs(200), FILM);
+        let s = r
+            .event(
+                &PlaybackEvent::Ended {
+                    session: S,
+                    end: End::Stopped,
+                },
+                secs(1010),
+            )
+            .expect("stopped");
+        assert_eq!(s.recording, Recording::Resume(secs(200)));
+        // over: nothing more
+        assert_eq!(r.tick(secs(5000)), None);
+    }
+
+    #[test]
+    fn nothing_before_the_start_nor_before_the_resume_seek_lands() {
+        let mut r = Recorder::default();
+        r.begin(S, PathBuf::from("/x.mkv"), Some(ItemId(4)));
+        r.seeking(S);
+        // stopped while opening: nothing
+        let end = PlaybackEvent::Ended {
+            session: S,
+            end: End::Stopped,
+        };
+        assert_eq!(r.event(&end, secs(1)), None);
+        let mut r = Recorder::default();
+        r.begin(S, PathBuf::from("/x.mkv"), Some(ItemId(4)));
+        r.seeking(S);
+        r.event(&PlaybackEvent::Started { session: S }, secs(1));
+        // the file's start, before the seek lands: not taken
+        r.observe(S, secs(0), FILM);
+        assert_eq!(
+            r.event(&PlaybackEvent::Paused { session: S }, secs(2)),
+            None
+        );
+        r.event(&PlaybackEvent::Seeked { session: S }, secs(3));
+        r.observe(S, secs(2395), FILM);
+        let s = r.event(&end, secs(4)).expect("stopped");
+        assert_eq!(s.recording, Recording::Resume(secs(2395)));
+        assert_eq!(s.item, Some(ItemId(4)));
+    }
+
+    #[test]
+    fn watched_once_past_the_mark_or_at_the_end() {
+        let mut r = started(None);
+        r.observe(S, secs(6500), FILM);
+        let s = r.tick(secs(40)).expect("timed");
+        assert_eq!(s.recording, Recording::Watched);
+        // watched: no more records for the session, not even at its end
+        r.observe(S, secs(6600), FILM);
+        assert_eq!(r.tick(secs(100)), None);
+        let end = PlaybackEvent::Ended {
+            session: S,
+            end: End::Finished,
+        };
+        assert_eq!(r.event(&end, secs(200)), None);
+        // played to its end without a record before: watched
+        let mut r = started(None);
+        r.observe(S, secs(10), Duration::ZERO);
+        let s = r.event(&end, secs(5)).expect("the end");
+        assert_eq!(s.recording, Recording::Watched);
+        assert_eq!(s.duration, None);
+    }
+
+    #[test]
+    fn a_stop_in_the_first_minute_or_a_failure_records_as_the_rule_says() {
+        let mut r = started(None);
+        r.observe(S, secs(45), FILM);
+        let s = r
+            .event(
+                &PlaybackEvent::Ended {
+                    session: S,
+                    end: End::Stopped,
+                },
+                secs(50),
+            )
+            .expect("stopped");
+        assert_eq!(s.recording, Recording::NoResume);
+        let mut r = started(None);
+        r.observe(S, secs(900), FILM);
+        let failed = End::Failed(Failure {
+            kind: FailureKind::Unreadable,
+            errno: Some(5),
+        });
+        let s = r
+            .event(
+                &PlaybackEvent::Ended {
+                    session: S,
+                    end: failed,
+                },
+                secs(50),
+            )
+            .expect("failed");
+        assert_eq!(s.recording, Recording::Resume(secs(900)));
+        // another session's events are not this one's
+        let mut r = started(None);
+        assert_eq!(
+            r.event(
+                &PlaybackEvent::Paused {
+                    session: SessionId(9)
+                },
+                secs(2)
+            ),
+            None
+        );
+    }
+}

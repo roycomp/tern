@@ -11,8 +11,12 @@ use std::time::Duration;
 use tern_api::browse::EntryKind;
 use tern_api::playback::status::{Counters, Monotonic, PlayState, Progress};
 
-use crate::app::{App, Loading, POWER_LABEL, POWER_ROWS, ROWS_VISIBLE, SETTINGS_LABEL, Screen};
+use crate::app::{
+    App, LIBRARY_LABEL, Loading, POWER_LABEL, POWER_ROWS, ROWS_VISIBLE, SETTINGS_LABEL, Screen,
+    UPDATE_LIBRARY_LABEL,
+};
 use crate::format;
+use crate::library::{self as shelves, MENU, Page};
 use crate::media;
 use crate::settings::{self, Catalogue, SETTINGS_ROWS, Style};
 
@@ -110,6 +114,8 @@ impl View {
     pub fn build(app: &App, now: Duration) -> View {
         match app.screen() {
             Screen::Files => View::Files(files_view(app)),
+            // lists, drawn as the file list is
+            Screen::Library => View::Files(library_view(app)),
             Screen::Settings => View::Settings(settings_view(app)),
             // a short list, drawn as the file list is
             Screen::Power => View::Files(power_view(app)),
@@ -135,14 +141,19 @@ fn files_view(app: &App) -> FilesView {
             })
             .collect();
         rows.push(Row {
-            label: SETTINGS_LABEL.to_string(),
-            detail: "Video, audio, language…".to_string(),
+            label: LIBRARY_LABEL.to_string(),
+            detail: "Films and TV".to_string(),
             focused: app.root_focus == app.roots.len(),
         });
         rows.push(Row {
-            label: POWER_LABEL.to_string(),
-            detail: "Reboot, shut down".to_string(),
+            label: SETTINGS_LABEL.to_string(),
+            detail: "Video, audio, language…".to_string(),
             focused: app.root_focus == app.roots.len() + 1,
+        });
+        rows.push(Row {
+            label: POWER_LABEL.to_string(),
+            detail: "Reboot, shut down, update library".to_string(),
+            focused: app.root_focus == app.roots.len() + 2,
         });
         return FilesView {
             title: "Tern".to_string(),
@@ -208,9 +219,10 @@ fn files_view(app: &App) -> FilesView {
     }
 }
 
-/// The power screen: its two rows, and the core's answer over them once it came.
+/// The power screen: its rows (the last "Update library", with the scan's counts), and the
+/// core's answer over them once it came.
 fn power_view(app: &App) -> FilesView {
-    let rows = POWER_ROWS
+    let mut rows: Vec<Row> = POWER_ROWS
         .iter()
         .enumerate()
         .map(|(i, &r)| {
@@ -222,6 +234,11 @@ fn power_view(app: &App) -> FilesView {
             }
         })
         .collect();
+    rows.push(Row {
+        label: UPDATE_LIBRARY_LABEL.to_string(),
+        detail: shelves::scan_detail(app.shelves.scan.as_ref()),
+        focused: app.power_focus == POWER_ROWS.len(),
+    });
     FilesView {
         title: format!("Tern › {POWER_LABEL}"),
         rows,
@@ -229,6 +246,100 @@ fn power_view(app: &App) -> FilesView {
         notice: None,
         message: app.message.as_ref().map(|(m, _)| m.clone()),
         hint: "↑↓ move · OK do it · Back return".to_string(),
+    }
+}
+
+/// The library screen: the menu of pages, a page of items, or an item's actions.
+fn library_view(app: &App) -> FilesView {
+    let s = &app.shelves;
+    let message = app.message.as_ref().map(|(m, _)| m.clone());
+    let back = "Back return";
+    let Some(open) = &s.open else {
+        let rows = MENU
+            .iter()
+            .enumerate()
+            .map(|(i, &(kind, page))| Row {
+                label: format!(
+                    "{} · {}",
+                    shelves::kind_label(kind),
+                    shelves::page_label(page)
+                ),
+                detail: match page {
+                    Page::Resume => "In progress, last played first".to_string(),
+                    Page::Recent => "Newest first".to_string(),
+                    Page::All => "Every one, sorted".to_string(),
+                },
+                focused: i == s.menu_focus,
+            })
+            .collect();
+        return FilesView {
+            title: format!("Tern › {LIBRARY_LABEL}"),
+            rows,
+            scroll: None,
+            notice: None,
+            message,
+            hint: format!("↑↓ move · OK open · {back}"),
+        };
+    };
+    let title = format!(
+        "{LIBRARY_LABEL} › {} › {}",
+        shelves::kind_label(open.kind),
+        shelves::page_label(open.page)
+    );
+    if let Some((item, focus)) = &s.actions {
+        let rows = shelves::actions(item)
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let (label, detail) = shelves::action_label(a, item);
+                Row {
+                    label: label.to_string(),
+                    detail,
+                    focused: i == *focus,
+                }
+            })
+            .collect();
+        return FilesView {
+            title: format!("{title} › {}", shelves::item_label(item)),
+            rows,
+            scroll: None,
+            notice: None,
+            message,
+            hint: format!("↑↓ move · OK do it · {back}"),
+        };
+    }
+    // a notice (loading, empty, a failure) shows alone
+    let notice = shelves::page_notice(open);
+    let mut all: Vec<Row> = Vec::new();
+    if open.head() == 1 && notice.is_none() {
+        all.push(Row {
+            label: format!("Sorted by {}", shelves::sort_label(open.sort)),
+            detail: "OK: another order".to_string(),
+            focused: open.focus == 0,
+        });
+    }
+    if notice.is_none() {
+        all.extend(open.items.iter().enumerate().map(|(i, item)| Row {
+            label: shelves::item_label(item),
+            detail: shelves::item_detail(item),
+            focused: open.focus == i + open.head(),
+        }));
+    }
+    let total = all.len();
+    let rows = all.into_iter().skip(open.top).take(ROWS_VISIBLE).collect();
+    let scroll = (total > ROWS_VISIBLE).then_some((open.top, total));
+    let mut hint = format!("↑↓ move · OK play · → more · {back}");
+    if open.truncated {
+        hint.push_str(" · ");
+        hint.push_str(&media::truncated_note(open.items.len()));
+    }
+    FilesView {
+        title,
+        rows,
+        scroll,
+        notice,
+        message,
+        hint,
     }
 }
 
@@ -504,9 +615,10 @@ mod tests {
         let now = Duration::from_secs(1);
         let top = files(rig.view(now));
         assert_eq!(top.title, "Tern");
-        assert_eq!(top.rows.len(), 5);
-        assert_eq!(top.rows[3].label, "Settings");
-        assert_eq!(top.rows[4].label, "Power");
+        assert_eq!(top.rows.len(), 6);
+        assert_eq!(top.rows[3].label, "Library");
+        assert_eq!(top.rows[4].label, "Settings");
+        assert_eq!(top.rows[5].label, "Power");
         assert!(top.rows[0].focused);
         assert_eq!(top.rows[0].detail, "/storage/network");
         rig.press(Key::Select, now);

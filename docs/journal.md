@@ -2036,5 +2036,20 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   core's read-only listing. State is keyed by a file's row, which a rename within a place
   keeps (same size and time). An offline place writes nothing. The write guard counts
   SQLite's opens; the store refuses a path under the shares. 1070 tests pass. Not yet used
-  by the host: nothing of it runs on the box.
+  by the host: nothing of it runs on the box.- **Review of step 1a** (`tern-reviewer`, one pass; `docs/logs/2026-12-15-review-library-1a.md`):
+  nothing blocking; the binding sound, nothing that can write to a share. Six fixes, made
+  in step 1b with tests: the walk skips a folder already listed (symlink loops); a
+  half-read folder counts as incomplete; a per-place "scanned" mark instead of "no files
+  known" for the first scan; a handle without SQLite's mutex is refused; place roots
+  normalised; the move tie-break both ways.
+- **Step 1b** (`shell-dev`): the library in `tern-api` (`Request::Library`: rows Resume and
+  RecentlyAdded per kind, the sorted list, `Play { item }`, watched and resume marks,
+  `Scan`, places; `CoreEvent::Library` with typed errors; a fake library) and in the host
+  (the store at `/storage/.config/tern-shell/library.sqlite`, scans on their own thread
+  at start, on request and daily, waiting while a file plays; resume points recorded at
+  pause, stop, every 30 s and at the end). The text UI has a Library entry. Defaults by
+  Claude: missing files dropped after 30 days; a changed size clears the resume point;
+  watched past 90 % or in the last 3 minutes; resume 5 s early. `sqlite` is now a
+  dependency of the package. 1109 tests pass. Open: the resume start is an open then a
+  seek; a place's kind is kept in the library's database, not the settings.
 

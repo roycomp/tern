@@ -296,8 +296,8 @@ impl Front {
                 self.home.on_power(p, now);
                 self.dirty = true;
             }
-            // the core's own policies answer the TV
-            CoreEvent::Tv(_) => {}
+            // the core's own policies answer the TV; the library isn't Home's yet
+            CoreEvent::Tv(_) | CoreEvent::Library(_) => {}
         }
     }
 

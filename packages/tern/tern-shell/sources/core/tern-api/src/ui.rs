@@ -18,7 +18,8 @@
 //! nothing silently. Some events stand for a state and only the latest matters: those are
 //! merged while they wait ([`Link::send`]), the waiting one taken out and the new one put at
 //! the back, so nothing is read before what was sent ahead of it; the rest (a session's
-//! events, its end, a refusal, a listing, the settings, the TV, a key's press and release)
+//! events, its end, a refusal, a listing, a library answer, the settings, the TV, a key's
+//! press and release)
 //! are kept, in order. A queue still full after that means the UI has stopped reading: the
 //! send fails and the core ends the program, as for a UI that hangs. The UI's requests go
 //! into a queue of [`REQUESTS`] at most; one that doesn't fit is refused at once with its
@@ -45,6 +46,7 @@ use std::time::Duration;
 
 use crate::browse::{BrowseEvent, BrowseRequest, ListError, ListErrorKind, Place, Root};
 use crate::input::{InputEvent, KeyEvent, KeyState};
+use crate::library::{LibraryError, LibraryEvent, LibraryRequest};
 use crate::plane::{Plane, PlaneEvent};
 use crate::playback::{PlaybackEvent, PlaybackRequest, Refusal};
 use crate::power::{PowerEvent, PowerRefusal};
@@ -176,6 +178,32 @@ fn progress_of(next: &Next, session: crate::playback::SessionId) -> bool {
     matches!(next, Next::Event(CoreEvent::Playback(PlaybackEvent::Progress { session: s, .. })) if *s == session)
 }
 
+/// Whether the library's `new`, sent now, stands for `waiting` (only the latest matters).
+fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
+    let Next::Event(CoreEvent::Library(old)) = waiting else {
+        return false;
+    };
+    match (old, new) {
+        (LibraryEvent::Scanning { .. }, LibraryEvent::Scanning { .. }) => true,
+        (LibraryEvent::RowChanged { .. }, LibraryEvent::RowChanged { .. })
+        | (LibraryEvent::ListChanged { .. }, LibraryEvent::ListChanged { .. }) => old == new,
+        (LibraryEvent::Item { item: a }, LibraryEvent::Item { item: b }) => a.id == b.id,
+        (
+            LibraryEvent::Row { .. }
+            | LibraryEvent::All { .. }
+            | LibraryEvent::Places { .. }
+            | LibraryEvent::Place { .. }
+            | LibraryEvent::Item { .. }
+            | LibraryEvent::RowChanged { .. }
+            | LibraryEvent::ListChanged { .. }
+            | LibraryEvent::Scanning { .. }
+            | LibraryEvent::Scanned { .. }
+            | LibraryEvent::Refused { .. },
+            _,
+        ) => false,
+    }
+}
+
 /// The last key event waiting, if any, and where it waits.
 fn last_key(events: &VecDeque<Waiting>) -> Option<(usize, KeyEvent)> {
     events
@@ -195,7 +223,9 @@ impl State {
     /// - a session's progress, its progress waiting (the latest answer covers the earlier
     ///   question too);
     /// - a key's repeat, the same key's repeat when that is the last key event waiting (a
-    ///   slow UI doesn't run on after the key is let go).
+    ///   slow UI doesn't run on after the key is let go);
+    /// - the library's scan progress, its progress waiting; a row or a list said changed, the
+    ///   same news waiting; an item's state, the same item's waiting.
     ///
     /// The merged one keeps the first send's place in the count and its time, so a UI that
     /// never reads ages as it would have. Nothing else is merged or dropped. Full after that:
@@ -207,6 +237,11 @@ impl State {
                 .events
                 .iter()
                 .position(|w| progress_of(&w.next, *session)),
+            // a scan's progress: the latest covers the earlier; a row, a list or an item said
+            // changed, the same news waiting (an item's: the latest state)
+            Next::Event(CoreEvent::Library(e)) => {
+                self.events.iter().position(|w| library_covers(&w.next, e))
+            }
             Next::Event(CoreEvent::Input(InputEvent::Key(k))) if k.state == KeyState::Repeated => {
                 last_key(&self.events)
                     .filter(|(_, last)| last == k)
@@ -255,6 +290,7 @@ fn refused(request: Request, shares: Option<&Path>) -> CoreEvent {
             refusal: PowerRefusal::Backlog,
         }
         .into(),
+        Request::Library(r) => library_backlog(r),
         Request::Browse(BrowseRequest::List { id, dir }) => {
             let place = match shares {
                 Some(shares) => Place::of(&dir, shares),
@@ -271,6 +307,36 @@ fn refused(request: Request, shares: Option<&Path>) -> CoreEvent {
             .into()
         }
     }
+}
+
+/// A library request the link had no room for: a query's answer `Backlog`, the rest refused
+/// so.
+fn library_backlog(request: LibraryRequest) -> CoreEvent {
+    let refusal = LibraryError::Backlog;
+    match request {
+        LibraryRequest::Row { id, row, kind, .. } => LibraryEvent::Row {
+            id,
+            row,
+            kind,
+            items: Err(refusal),
+        },
+        LibraryRequest::All { id, kind, sort } => LibraryEvent::All {
+            id,
+            kind,
+            sort,
+            list: Err(refusal),
+        },
+        LibraryRequest::Places { id } => LibraryEvent::Places {
+            id,
+            places: Err(refusal),
+        },
+        LibraryRequest::Play { .. }
+        | LibraryRequest::SetWatched { .. }
+        | LibraryRequest::ClearResume { .. }
+        | LibraryRequest::Scan
+        | LibraryRequest::SetPlace { .. } => LibraryEvent::Refused { request, refusal },
+    }
+    .into()
 }
 
 /// The UI's end of the link, given to [`Ui::run`]. Its calls take `&self`: a UI may share it

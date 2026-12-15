@@ -25,6 +25,7 @@
 
 mod api;
 mod front;
+mod library;
 mod lister;
 mod panic_guard;
 mod persist;
@@ -149,8 +150,10 @@ pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
             None
         }
     };
+    let roots = tern_core::browse::default_roots();
     let cfg = shell::ShellConfig {
-        roots: tern_core::browse::default_roots(),
+        library: Some(library::LibraryConfig::on_the_box(roots.clone())),
+        roots,
         display_retry: DISPLAY_RETRY.to_vec(),
         display_min_gap: Duration::from_secs(1),
         on_display: Some(Box::new(|d: &Arc<Display>| panic_guard::watch(d))),

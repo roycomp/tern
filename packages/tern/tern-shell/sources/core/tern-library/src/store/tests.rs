@@ -338,3 +338,103 @@ fn the_library_can_move_to_the_scanner_s_thread() {
     send::<Library>();
     send::<crate::sqlite::Statement>();
 }
+
+/// The API's rows (step 1b): by kind, an unrecognised file filed by its place's setting (or
+/// what a scan found it holds, else with the films), in progress last played first, the full
+/// list's orders, an item with its missing mark, the resume point cleared, a file played
+/// before a scan found it adopted.
+#[test]
+fn rows_by_kind_lists_and_adoption() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("store-rows-1b");
+    let mut lib = open(&s);
+    let films = lib.place(Path::new("/storage/videos")).expect("place");
+    let shows = lib.place(Path::new("/var/media/drive")).expect("place");
+    let lanterns = add(&mut lib, films, "Ten Lanterns (1999).mkv", 300, 300);
+    let meadow = add(&mut lib, films, "Quiet Meadow (2004).mkv", 500, 500);
+    let x = add(&mut lib, shows, "[Grp] [1080p].mkv", 20, 20);
+    let e1 = add(
+        &mut lib,
+        shows,
+        "Harbour Lights/Season 1/Harbour Lights S01E01.mkv",
+        100,
+        100,
+    );
+    let ids = |items: Vec<Item>| items.iter().map(|i| i.file).collect::<Vec<_>>();
+    // an unknown with nothing said of its place: a film
+    assert_eq!(
+        ids(lib.list(Kind::Films, Order::Title, 10).expect("list")),
+        [x, meadow, lanterns]
+    );
+    lib.set_place_kind(shows, PlaceKind::Shows).expect("set");
+    assert_eq!(
+        ids(lib.list(Kind::Shows, Order::Title, 10).expect("list")),
+        [x, e1]
+    );
+    assert_eq!(lib.kind_of(x), Ok(Some(Kind::Shows)));
+    assert_eq!(
+        ids(lib.list(Kind::Films, Order::Year, 10).expect("list")),
+        [meadow, lanterns],
+        "newest first"
+    );
+    assert_eq!(
+        ids(lib.list(Kind::Films, Order::Added, 10).expect("list")),
+        [meadow, lanterns]
+    );
+    assert_eq!(
+        ids(lib.recent_row(Kind::Films, 1).expect("row")),
+        [meadow],
+        "the limit"
+    );
+    // in progress: the last played first; a watched one isn't
+    lib.save_progress(lanterns, 600_000, Some(5_400_000), 1000)
+        .expect("save");
+    lib.save_progress(meadow, 900_000, None, 2000)
+        .expect("save");
+    assert_eq!(
+        ids(lib.resume_row(Kind::Films, 10).expect("row")),
+        [meadow, lanterns]
+    );
+    lib.set_watched(meadow, true, 3000).expect("watched");
+    assert_eq!(
+        ids(lib.resume_row(Kind::Films, 10).expect("row")),
+        [lanterns]
+    );
+    lib.clear_resume(lanterns).expect("cleared");
+    assert!(lib.resume_row(Kind::Films, 10).expect("row").is_empty());
+    // an item, and whether its file is missing
+    lib.set_missing(e1, 50).expect("missing");
+    let (item, missing) = lib.item(e1).expect("read").expect("an item");
+    assert!(missing && item.file == e1);
+    assert_eq!(lib.item(FileId(999)), Ok(None));
+    assert!(
+        lib.list(Kind::Shows, Order::Title, 10)
+            .expect("list")
+            .iter()
+            .all(|i| i.file != e1),
+        "a missing file isn't listed"
+    );
+    // a file played from the browser before a scan found it: adopted into its place
+    let (place, rel) = lib
+        .place_of(Path::new("/storage/videos/Films/Paper Boat (2009).mkv"))
+        .expect("read")
+        .expect("in a place");
+    assert_eq!(
+        (place.id, rel.as_path()),
+        (films, Path::new("Films/Paper Boat (2009).mkv"))
+    );
+    let boat = lib
+        .adopt(films, &rel, 10, 1, 4000)
+        .expect("adopt")
+        .expect("adopted");
+    assert_eq!(lib.adopt(films, &rel, 10, 1, 4000), Ok(Some(boat)), "once");
+    assert_eq!(lib.kind_of(boat), Ok(Some(Kind::Films)));
+    assert_eq!(lib.place_of(Path::new("/elsewhere/x.mkv")), Ok(None));
+    // a sample folder's file isn't the library's
+    assert_eq!(
+        lib.adopt(films, Path::new("Films/Sample/x.mkv"), 10, 1, 4000),
+        Ok(None)
+    );
+}

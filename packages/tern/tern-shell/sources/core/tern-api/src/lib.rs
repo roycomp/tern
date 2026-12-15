@@ -43,6 +43,7 @@ pub mod display;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 pub mod input;
+pub mod library;
 pub mod plane;
 pub mod playback;
 pub mod power;
@@ -52,6 +53,7 @@ pub mod ui;
 
 pub use browse::{BrowseEvent, BrowseRequest};
 pub use input::InputEvent;
+pub use library::{LibraryEvent, LibraryRequest};
 pub use playback::{PlaybackEvent, PlaybackRequest};
 pub use power::{PowerEvent, PowerRequest};
 pub use settings::{SettingsEvent, SettingsRequest};
@@ -59,7 +61,7 @@ pub use tv::TvEvent;
 
 /// What a UI asks of the core, by area. None is answered at once: the outcome comes as a
 /// [`CoreEvent`] (a listing, a setting changed or refused, what a playback session did or why
-/// a request for it was refused, a power request taken or refused).
+/// a request for it was refused, a power request taken or refused, a library row or list).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Request {
     /// The media places and their folders.
@@ -70,6 +72,8 @@ pub enum Request {
     Settings(SettingsRequest),
     /// The box's power: a reboot or a shutdown, only ever on a UI's request.
     Power(PowerRequest),
+    /// The library: its rows and lists, an item played, the user's marks, a scan.
+    Library(LibraryRequest),
 }
 
 impl From<BrowseRequest> for Request {
@@ -96,6 +100,12 @@ impl From<PowerRequest> for Request {
     }
 }
 
+impl From<LibraryRequest> for Request {
+    fn from(r: LibraryRequest) -> Request {
+        Request::Library(r)
+    }
+}
+
 /// What the core tells a UI, by area.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CoreEvent {
@@ -111,6 +121,8 @@ pub enum CoreEvent {
     Playback(PlaybackEvent),
     /// The answer to a power request: the box is going down, or why it isn't.
     Power(PowerEvent),
+    /// The library's answers, its changes and its scans.
+    Library(LibraryEvent),
 }
 
 impl From<InputEvent> for CoreEvent {
@@ -146,6 +158,12 @@ impl From<PlaybackEvent> for CoreEvent {
 impl From<PowerEvent> for CoreEvent {
     fn from(e: PowerEvent) -> CoreEvent {
         CoreEvent::Power(e)
+    }
+}
+
+impl From<LibraryEvent> for CoreEvent {
+    fn from(e: LibraryEvent) -> CoreEvent {
+        CoreEvent::Library(e)
     }
 }
 
@@ -208,6 +226,20 @@ mod tests {
         plain::<power::PowerRequest>();
         plain::<power::PowerEvent>();
         plain::<power::PowerRefusal>();
+        plain::<library::LibraryRequest>();
+        plain::<library::LibraryEvent>();
+        plain::<library::Item>();
+        plain::<library::List>();
+        plain::<library::ScanCounts>();
+        plain::<library::PlaceInfo>();
+        plain::<library::LibraryError>();
+        let r: Request = LibraryRequest::Scan.into();
+        assert_eq!(r, Request::Library(LibraryRequest::Scan));
+        let e: CoreEvent = LibraryEvent::ListChanged {
+            kind: library::Kind::Films,
+        }
+        .into();
+        assert!(matches!(e, CoreEvent::Library(_)));
         let session = playback::SessionId(1);
         let r: Request = PlaybackRequest::Play { session }.into();
         assert_eq!(r, Request::Playback(PlaybackRequest::Play { session }));

@@ -4,9 +4,11 @@
 //! The library's store: one SQLite database on the box's own storage ([`DEFAULT_PATH`], beside
 //! the settings store), never on a share.
 //!
-//! Tables (schema version 1, [`MIGRATIONS`]):
-//! - `places`: a place's root folder on the box (bytes, as the file system has it) and what
-//!   it holds ([`PlaceKind`]: from its content, or said by the user);
+//! Tables (schema version 2, [`MIGRATIONS`]):
+//! - `places`: a place's root folder on the box (bytes, as the file system has it, its
+//!   components normalised: no trailing or doubled `/`), what it holds as the user said
+//!   ([`PlaceKind`], `kind`), what its files mostly are (`detected`, counted after each whole
+//!   scan), and whether a whole scan has been through it (`scanned`);
 //! - `files`: a video file in a place: its path relative to the root (bytes), size, modified
 //!   time (ns), when a scan first saw it (`first_seen`, s) and since when it is missing
 //!   (`missing_since`, s; NULL while there);
@@ -98,6 +100,11 @@ pub const MIGRATIONS: &[&str] = &[
         play_count INTEGER NOT NULL DEFAULT 0
     ) STRICT;
     CREATE INDEX user_state_by_last_played ON user_state (last_played DESC);",
+    // 2: a place's first whole scan done (`scanned`), and what its files are mostly
+    // (`detected`: 0 neither, 1 films, 2 episodes), counted after each whole scan
+    "ALTER TABLE places ADD COLUMN scanned INTEGER NOT NULL DEFAULT 0 CHECK (scanned IN (0, 1));
+    ALTER TABLE places ADD COLUMN detected INTEGER NOT NULL DEFAULT 0
+        CHECK (detected IN (0, 1, 2));",
 ];
 
 /// The connection's settings, at every open.
@@ -245,7 +252,7 @@ pub struct Library {
 /// The columns every [`Item`] is read from, and the joins; a query adds its `WHERE` and
 /// `ORDER BY`.
 macro_rules! item_query {
-    ($rest:literal) => {
+    ($rest:expr) => {
         concat!(
             "SELECT f.id, p.root, f.path, f.size, f.mtime, f.first_seen, \
              r.kind, r.title, r.year, r.edition, r.part, r.season, r.episodes, r.title_hint, \
@@ -344,6 +351,12 @@ fn check_path(path: &Path) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// `path` with its components normalised (no trailing, doubled or `.` separators): how a
+/// place's root is kept and compared.
+pub fn normal(path: &Path) -> PathBuf {
+    path.components().collect()
 }
 
 impl Library {
@@ -459,8 +472,9 @@ impl Library {
 
     // ---- places ----
 
-    /// The place whose root is `root`, added if new.
+    /// The place whose root is `root`, added if new. `/x/`, `/x//` and `/x` are one place.
     pub fn place(&mut self, root: &Path) -> Result<PlaceId> {
+        let root = normal(root);
         let bytes = root.as_os_str().as_bytes();
         if let Some(id) = self
             .stmt("SELECT id FROM places WHERE root = ?1")?
@@ -501,6 +515,46 @@ impl Library {
             }
             Ok(())
         })
+    }
+
+    /// Whether a whole scan has been through the place ([`crate::scan::scan`]).
+    pub fn place_scanned(&mut self, place: PlaceId) -> Result<bool> {
+        Ok(self
+            .stmt("SELECT scanned FROM places WHERE id = ?1")?
+            .query_one(&[Value::Int(place.0)], |r| r.int(0))?
+            .unwrap_or(0)
+            != 0)
+    }
+
+    /// A whole scan has been through the place: new files are dated by the scan's time.
+    pub fn mark_scanned(&mut self, place: PlaceId) -> Result<()> {
+        self.stmt("UPDATE places SET scanned = 1 WHERE id = ?1 AND scanned = 0")?
+            .execute(&[Value::Int(place.0)])?;
+        Ok(())
+    }
+
+    /// Counts what the place's files there are recognised as and keeps the majority
+    /// (`places.detected`: films, episodes, or neither on a tie or none); returns it. It
+    /// files the place's unrecognised files under films or TV while the place's own setting
+    /// is `Auto`; it doesn't change how a file is recognised (a place of both kinds, a
+    /// `Films` and a `TV Shows` folder side by side, stays right file by file).
+    pub fn detect_kind(&mut self, place: PlaceId) -> Result<PlaceKind> {
+        let counts = self
+            .stmt(
+                "SELECT coalesce(sum(r.kind = 1), 0), coalesce(sum(r.kind = 2), 0) \
+                 FROM files f JOIN recognised r ON r.file = f.id \
+                 WHERE f.place = ?1 AND f.missing_since IS NULL",
+            )?
+            .query_one(&[Value::Int(place.0)], |r| Ok((r.int(0)?, r.int(1)?)))?
+            .unwrap_or((0, 0));
+        let kind = match counts {
+            (films, episodes) if films > episodes => PlaceKind::Films,
+            (films, episodes) if episodes > films => PlaceKind::Shows,
+            _ => PlaceKind::Auto,
+        };
+        self.stmt("UPDATE places SET detected = ?2 WHERE id = ?1 AND detected != ?2")?
+            .execute(&[Value::Int(place.0), Value::Int(kind.code())])?;
+        Ok(kind)
     }
 
     pub fn place_kind(&mut self, place: PlaceId) -> Result<PlaceKind> {
@@ -553,8 +607,14 @@ impl Library {
         Ok(FileId(self.conn.last_insert_rowid()))
     }
 
-    /// A file seen again: its size and time, and there.
+    /// A file seen again: its size and time, and there. A file whose size changed in place is
+    /// another file (re-encoded, replaced): its resume point goes (its watched mark stays).
     pub(crate) fn update_file(&mut self, id: FileId, size: u64, mtime_ns: i64) -> Result<()> {
+        self.stmt(
+            "UPDATE user_state SET position_ms = 0, duration_ms = NULL \
+             WHERE file = ?1 AND (SELECT size FROM files WHERE id = ?1) != ?2",
+        )?
+        .execute(&[Value::Int(id.0), Value::Int(to_i64(size))])?;
         self.stmt("UPDATE files SET size = ?2, mtime = ?3, missing_since = NULL WHERE id = ?1")?
             .execute(&[
                 Value::Int(id.0),
@@ -690,6 +750,7 @@ impl Library {
 
     /// The file at `path` (a place's root and below), if the library has it.
     pub fn file_at(&mut self, path: &Path) -> Result<Option<FileId>> {
+        let path = normal(path);
         for place in self.places()? {
             let Ok(rel) = path.strip_prefix(&place.root) else {
                 continue;
@@ -867,6 +928,10 @@ impl Library {
             .query(&[], read_item)?)
     }
 }
+
+mod rows;
+
+pub use rows::{Kind, MAX_ITEMS, Order, PlaceSummary, year_of};
 
 #[cfg(test)]
 mod tests;

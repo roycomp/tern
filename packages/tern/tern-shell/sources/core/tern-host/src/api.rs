@@ -14,6 +14,8 @@
 //! core/tern-core/tests/layering.rs fails the tests without this line).
 #![forbid(clippy::wildcard_enum_match_arm)]
 
+pub(crate) mod library;
+
 use std::path::{Path, PathBuf};
 
 use tern_api::CoreEvent;
@@ -1462,6 +1464,7 @@ mod tests {
                 .map(|i| browse::Entry::new(format!("{i}.mkv"), false))
                 .collect(),
             truncated: true,
+            partial: false,
         };
         let (_, _, listing) = one(listed(&[ListId(4)], dir.clone(), Ok(cut)));
         assert_eq!((listing.len(), listing.truncated()), (3, true));
@@ -1514,7 +1517,8 @@ mod tests {
             | CoreEvent::Tv(_)
             | CoreEvent::Settings(_)
             | CoreEvent::Playback(_)
-            | CoreEvent::Power(_) => None,
+            | CoreEvent::Power(_)
+            | CoreEvent::Library(_) => None,
         };
         assert_eq!(strip(first), strip(second));
     }

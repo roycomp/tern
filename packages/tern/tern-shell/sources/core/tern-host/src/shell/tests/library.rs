@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The library in the loop: an item played from its resume point, where it stopped recorded
+//! as it plays, the `Play`'s refusals, and the answers without a library.
+
+use super::*;
+use crate::library::tests::{Fs, Scratch, config_for_shell, no_sqlite};
+use tern_api::library::{
+    Item, ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, QueryId, Row,
+};
+
+impl Rig {
+    fn library_told(&self) -> Vec<LibraryEvent> {
+        self.core_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                CoreEvent::Library(l) => Some(l),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Asks a row and waits for its answer.
+    fn row(&mut self, id: u64, row: Row) -> Result<Vec<Item>, LibraryError> {
+        let id = QueryId(id);
+        self.ask(LibraryRequest::Row {
+            id,
+            row,
+            kind: Kind::Films,
+            limit: 50,
+        });
+        let answer = |r: &Rig| {
+            r.library_told().into_iter().find_map(|e| match e {
+                LibraryEvent::Row { id: i, items, .. } if i == id => Some(items),
+                _ => None,
+            })
+        };
+        self.until("a row", |r| answer(r).is_some());
+        answer(self).expect("an answer")
+    }
+
+    /// The item as the core last told it.
+    fn item_now(&self, id: ItemId) -> Option<Item> {
+        self.library_told().into_iter().rev().find_map(|e| match e {
+            LibraryEvent::Item { item } if item.id == id => Some(item),
+            _ => None,
+        })
+    }
+
+    fn play_item(&mut self, session: SessionId, item: ItemId) {
+        let core = self.ui.core();
+        core.ask(LibraryRequest::Play { session, item }.into());
+        core.ask(PlaybackRequest::Play { session }.into());
+        self.turn();
+    }
+
+    fn position(&self) -> Duration {
+        self.shell.status().position
+    }
+}
+
+#[test]
+fn without_a_library_its_requests_are_answered_no_library() {
+    let mut r = Rig::new(Options::default());
+    r.ready();
+    assert_eq!(r.row(1, Row::Resume), Err(LibraryError::NoLibrary));
+    r.ask(LibraryRequest::Scan);
+    r.until("the refusal", |r| {
+        r.library_told().contains(&LibraryEvent::Refused {
+            request: LibraryRequest::Scan,
+            refusal: LibraryError::NoLibrary,
+        })
+    });
+}
+
+#[test]
+fn an_item_plays_from_where_it_stopped_less_5_s() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[("/media/videos/Films/a.mkv", 4_000_000_000)]);
+    let mut r = Rig::new(Options {
+        library: Some(config_for_shell(&scratch, &fs)),
+        ..Options::default()
+    });
+    r.ready();
+    r.until("the first scan", |r| {
+        r.library_told()
+            .iter()
+            .any(|e| matches!(e, LibraryEvent::Scanned { .. }))
+    });
+    let items = r.row(1, Row::RecentlyAdded).expect("a row");
+    assert_eq!(items.len(), 1);
+    let item = items[0].id;
+    assert_eq!(items[0].state.resume, None);
+
+    // played, sought into the film, paused: the pause records where it is
+    let s1 = SessionId(1);
+    r.play_item(s1, item);
+    r.until("playing", |r| {
+        r.heard(&PlaybackEvent::Started { session: s1 })
+    });
+    // no resume point: no seek of the core's
+    assert!(!r.heard(&PlaybackEvent::Seeking { session: s1 }));
+    r.ask(PlaybackRequest::SeekBy {
+        session: s1,
+        millis: 600_000,
+    });
+    r.until("the seek", |r| {
+        r.heard(&PlaybackEvent::Seeked { session: s1 })
+    });
+    // (the fake plays far faster than real time: paused once past the seek's point)
+    r.until("past the point", |r| {
+        r.position() >= Duration::from_secs(600)
+    });
+    r.ask(PlaybackRequest::Pause { session: s1 });
+    r.until("the pause recorded", |r| {
+        r.item_now(item)
+            .and_then(|i| i.state.resume)
+            .is_some_and(|at| at >= Duration::from_secs(600))
+    });
+    let told = r.library_told();
+    assert!(told.contains(&LibraryEvent::RowChanged {
+        row: Row::Resume,
+        kind: Kind::Films
+    }));
+    let resume = r
+        .item_now(item)
+        .and_then(|i| i.state.resume)
+        .expect("a resume point");
+
+    // stopped: recorded again, then the resume row has it
+    r.ask(PlaybackRequest::Stop { session: s1 });
+    r.until("the end", |r| {
+        r.heard(&PlaybackEvent::Ended {
+            session: s1,
+            end: End::Stopped,
+        })
+    });
+    let row = r.row(2, Row::Resume).expect("a row");
+    assert_eq!(row.iter().map(|i| i.id).collect::<Vec<_>>(), [item]);
+
+    // played again: opened, then sought by the core to 5 s before the point
+    let s2 = SessionId(2);
+    r.play_item(s2, item);
+    r.until("the core's seek", |r| {
+        r.heard(&PlaybackEvent::Seeked { session: s2 })
+    });
+    // its first frames after the seek: from 5 s before the point on (the fake runs fast,
+    // so only the lower bound holds)
+    r.until("a position", |r| r.position() > Duration::ZERO);
+    let at = r.position();
+    assert!(
+        at + Duration::from_secs(5) >= resume,
+        "at {at:?}, the point {resume:?}"
+    );
+    let told = r.shell.told().to_vec();
+    let opening = told
+        .iter()
+        .position(|e| *e == PlaybackEvent::Opening { session: s2 })
+        .expect("opening");
+    let seeking = told
+        .iter()
+        .position(|e| *e == PlaybackEvent::Seeking { session: s2 })
+        .expect("seeking");
+    assert!(opening < seeking);
+
+    // a Play under the session that plays: the Open's refusal, as the Play's
+    r.ask(LibraryRequest::Play { session: s2, item });
+    r.until("the refusal", |r| {
+        r.library_told().contains(&LibraryEvent::Refused {
+            request: LibraryRequest::Play { session: s2, item },
+            refusal: LibraryError::Playback(Refusal::InUse),
+        })
+    });
+
+    // an item the core doesn't know: looked up, refused; the request after it waited for it
+    // and is refused as its session never began
+    let s3 = SessionId(3);
+    r.play_item(s3, ItemId(999));
+    r.until("the look-up's refusal", |r| {
+        r.library_told().contains(&LibraryEvent::Refused {
+            request: LibraryRequest::Play {
+                session: s3,
+                item: ItemId(999),
+            },
+            refusal: LibraryError::NoSuchItem,
+        })
+    });
+    r.until("the waiting request refused", |r| {
+        r.heard(&PlaybackEvent::Refused {
+            request: PlaybackRequest::Play { session: s3 },
+            refusal: Refusal::NotCurrent,
+        })
+    });
+    // the file playing goes on
+    assert_eq!(r.shell.sessions.current(), Some(s2));
+}
+
+#[test]
+fn a_file_played_from_the_browser_is_recorded_too() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[("/media/videos/Films/a.mkv", 4_000_000_000)]);
+    let mut r = Rig::new(Options {
+        library: Some(config_for_shell(&scratch, &fs)),
+        ..Options::default()
+    });
+    r.ready();
+    r.until("the first scan", |r| {
+        r.library_told()
+            .iter()
+            .any(|e| matches!(e, LibraryEvent::Scanned { .. }))
+    });
+    let s = r.open(film("a.mkv"));
+    r.until("playing", |r| {
+        r.heard(&PlaybackEvent::Started { session: s })
+    });
+    r.command(|session| PlaybackRequest::SeekBy {
+        session,
+        millis: 1_200_000,
+    });
+    r.until("the seek", |r| {
+        r.heard(&PlaybackEvent::Seeked { session: s })
+    });
+    r.until("past the point", |r| {
+        r.position() >= Duration::from_secs(1200)
+    });
+    // 30 s of the loop's clock on: a timed record
+    r.wait(Duration::from_secs(31));
+    r.until("the record", |r| {
+        r.library_told().iter().any(|e| {
+            matches!(e, LibraryEvent::Item { item } if item.state.resume.is_some_and(|at| at >= Duration::from_secs(1200)))
+        })
+    });
+}

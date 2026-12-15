@@ -45,11 +45,12 @@ use crate::browse::{
     Root, RootKind,
 };
 use crate::display::UiModeOutcome;
+pub use crate::library::fake::FakeLibrary;
 pub use crate::plane::fake::{FakeDisplay, FakePlane, FakeVideo};
 pub use crate::playback::fake::FakeSessions;
 pub use crate::playback::fake::{DEFAULT_DURATION, OPEN_TIME};
 use crate::playback::status::{Counters, Monotonic, Progress};
-use crate::playback::{Failure, Fallback, PlaybackEvent, SessionId};
+use crate::playback::{Failure, Fallback, PlaybackEvent, PlaybackRequest, SessionId};
 use crate::power::{PowerEvent, PowerRefusal, PowerRequest};
 use crate::settings::Snapshot;
 pub use crate::settings::fake::{FakeSettings, FakeTv};
@@ -81,6 +82,7 @@ pub struct FakeCore {
     power: Option<PowerRequest>,
     /// What the next power requests get instead of `Accepted`.
     power_refusal: Option<PowerRefusal>,
+    library: FakeLibrary,
 }
 
 impl FakeCore {
@@ -129,8 +131,19 @@ impl FakeCore {
                 }
             }
             Request::Playback(r) => {
-                let answers = self.sessions.request(r);
-                self.ready.extend(answers.into_iter().map(CoreEvent::from));
+                let answers = self.play(|s| s.request(r));
+                let opening =
+                    |e: &CoreEvent| matches!(e, CoreEvent::Playback(PlaybackEvent::Opening { .. }));
+                if let PlaybackRequest::Open { session, path } = r
+                    && answers.iter().any(opening)
+                {
+                    self.library.opened(*session, path);
+                }
+                self.ready.extend(answers);
+            }
+            Request::Library(r) => {
+                let answers = self.library.request(r, &mut self.sessions);
+                self.ready.extend(answers);
             }
             Request::Settings(r) => {
                 let answer = self.settings.request(r);
@@ -151,8 +164,8 @@ impl FakeCore {
                 .push(PowerEvent::Refused { request, refusal }.into());
             return;
         }
-        let stopped = self.sessions.going_down();
-        self.ready.extend(playback(stopped));
+        let stopped = self.play(|s| s.going_down());
+        self.ready.extend(stopped);
         let answer = match self.power_refusal {
             Some(refusal) => {
                 self.sessions.staying_up();
@@ -216,7 +229,7 @@ impl FakeCore {
     /// The player's clock moves on by `dt` ([`FakeSessions::advance`]): the events the core
     /// sends for what the player did meanwhile (the file opened or failed; it ended).
     pub fn advance(&mut self, dt: Duration) -> Vec<CoreEvent> {
-        playback(self.sessions.advance(dt))
+        self.play(|s| s.advance(dt))
     }
 
     /// The current file's progress, as a `Progress` request is answered.
@@ -248,17 +261,17 @@ impl FakeCore {
     /// The player has opened the current file: the events the core sends (what the file is
     /// and how it plays, it plays, then what was asked meanwhile).
     pub fn started(&mut self) -> Vec<CoreEvent> {
-        playback(self.sessions.started())
+        self.play(|s| s.started())
     }
 
     /// The current file played to its end.
     pub fn finished(&mut self) -> Vec<CoreEvent> {
-        playback(self.sessions.finished())
+        self.play(|s| s.finished())
     }
 
     /// Opening or playing the current file failed.
     pub fn failed(&mut self, failure: Failure) -> Vec<CoreEvent> {
-        playback(self.sessions.failed(failure))
+        self.play(|s| s.failed(failure))
     }
 
     /// Something failed and the current file goes on without it.
@@ -270,14 +283,31 @@ impl FakeCore {
     /// current file, its session ending `TvStandby`.
     pub fn tv_standby(&mut self) -> Vec<CoreEvent> {
         let mut out = vec![CoreEvent::Tv(TvEvent::Standby)];
-        out.extend(playback(self.sessions.tv_standby()));
+        out.extend(self.play(|s| s.tv_standby()));
         out
     }
 
     /// The TV changed and no longer takes the playing file's mode: the core stops the file
     /// and its session ends so. Nothing when no file is current.
     pub fn mode_gone(&mut self) -> Vec<CoreEvent> {
-        playback(self.sessions.mode_gone())
+        self.play(|s| s.mode_gone())
+    }
+
+    /// What the fake player did, as the core tells it: its sessions' events, then what the
+    /// library recorded of the item playing ([`FakeLibrary::played`]).
+    fn play(&mut self, f: impl FnOnce(&mut FakeSessions) -> Vec<PlaybackEvent>) -> Vec<CoreEvent> {
+        let before = self.sessions.progress().map(|p| p.position);
+        let events = f(&mut self.sessions);
+        let after = self.sessions.progress().map(|p| p.position);
+        let recorded = self.library.played(&events, before, after);
+        let mut out = playback(events);
+        out.extend(recorded);
+        out
+    }
+
+    /// The fake library, as the core has it now.
+    pub fn library(&self) -> &FakeLibrary {
+        &self.library
     }
 
     /// Every request taken, oldest first.
@@ -368,7 +398,8 @@ pub fn listed_dir(event: &CoreEvent) -> Option<&Path> {
         | CoreEvent::Tv(_)
         | CoreEvent::Settings(_)
         | CoreEvent::Playback(_)
-        | CoreEvent::Power(_) => None,
+        | CoreEvent::Power(_)
+        | CoreEvent::Library(_) => None,
     }
 }
 
@@ -380,7 +411,8 @@ pub fn listed_id(event: &CoreEvent) -> Option<ListId> {
         | CoreEvent::Tv(_)
         | CoreEvent::Settings(_)
         | CoreEvent::Playback(_)
-        | CoreEvent::Power(_) => None,
+        | CoreEvent::Power(_)
+        | CoreEvent::Library(_) => None,
     }
 }
 
@@ -414,7 +446,8 @@ mod tests {
                 | CoreEvent::Tv(_)
                 | CoreEvent::Settings(_)
                 | CoreEvent::Playback(_)
-                | CoreEvent::Power(_) => panic!("not a listing: {e:?}"),
+                | CoreEvent::Power(_)
+                | CoreEvent::Library(_) => panic!("not a listing: {e:?}"),
             })
             .collect()
     }

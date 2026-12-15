@@ -27,7 +27,7 @@ step 10, and a line added to its empty list fails by itself. Crates, with their 
 | `tern-api` | `shell-dev` keeps it; its playback, track, display and plane parts are `media-dev`'s contract with every UI | the boundary between the core and its UIs: requests, events, their data ("The API" below) | none |
 | `tern-text-ui` | `shell-dev` | the text UI: screens, focus, drawing into a pixel buffer | none |
 | `tern-library` | `shell-dev` | the library ([ADR-0013](../decisions/0013-the-library.md); "The library" below): recognising files from their paths, the box's database of places, files and the user's state, the scanner | SQLite |
-| `tern-host` | `shell-dev`, but `play.rs` (`media-dev`'s) | the core's runtime: start-up, wiring, the main loop, the screen thread, the front end's thread and its plane, the lister threads, `--play` and `--probe` | |
+| `tern-host` | `shell-dev`, but `play.rs` (`media-dev`'s) | the core's runtime: start-up, wiring, the main loop, the screen thread, the front end's thread and its plane, the lister threads, the library's worker and scanner threads and the records of where a file stopped, `--play` and `--probe` | |
 | `tern-shell` | binary; see below | its arguments, the front end it names (a Cargo feature each, `text` by default), and the call into `tern-host` | |
 
 `tern-core` modules: `mode` (choosing a display mode for a frame rate and picture size),
@@ -557,7 +557,12 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
 - `tern-text-ui`: the barebones UI, drawn by the CPU, on `tern-api` alone (since step 9; its
   examples and tests too since step 10: its demo, `examples/ui_demo.rs`, runs the front end
   over the real link against tern-api's fake core, keys from stdin or a script, a plane in
-  memory). Model (`App`: the pages Files, Playback and Settings, focus; the
+  memory). Model (`App`: the pages Files, Library, Playback, Settings and Power, focus; the
+  library's (`library::Shelves`, step 1b of ADR-0013): Films and TV, each with "Resume",
+  "Recently added" and "All" (sorted by title, year or date added), an item played by its id
+  and its actions (play, mark watched or unwatched, clear the resume point), the pages
+  asked again when the core says they changed; Power's "Update library" with the scan's
+  counts; the
   API's events in, its requests out, `App::handle_event`; the settings as the core's last
   snapshot, changed by requests only; a session's facts as told; the skips on their way and
   where they go), view (`View`: a frame's content, compared to redraw only on change; the
@@ -804,6 +809,7 @@ UI needs is made first, as its own commit. Its rules:
 | Display | `Mode` (its settings text, `3840x2160@23.976`), `UiModeOutcome` (in the settings' snapshot); the file's mode and HDR state as the session's `Output` events (step 9); a file whose mode the TV no longer takes ends its session, `End::ModeGone`; the UI's plane (`plane::Plane`: `info`, `present` of a CPU-drawn `Frame` answered by `Presented`, `hide`; `PlaneEvent::Ready`, `Redraw`; `PlaneError`; step 8); its GPU path (`Plane::gpu`, `plane::gpu::GpuPlane`: `lend` a `BufferSet` of `LentBuffer { info: BufferInfo { id: BufferId { set, index }, width, height, format, modifier, offset, pitch }, fd }`, `submit(Submit { buffer, fence, target: Target::Next / Flip { sequence } })` refused by `SubmitError` (`NotReady`, `Revoked`, `Unknown`, `InUse`), `next` a `GpuEvent` (`Shown { buffer, flip: Flip { sequence, at, period }, late_by }`, `Released { buffer, why: Release }`, `Output(Output { mode, period, transfer })`, `Revoked { set, why: Revoke }`), `output`, `last_flip`, `counters`; ADR-0012 points 2 and 3: the host offers it, `tern-display`'s `display::gpu` under it); the video tap (`plane::tap`, ADR-0012 point 4: `GpuPlane::set_tap`, `tap` a `TapFrame { tap, picture, fourcc, modifier, width, height, crop, pixel_aspect, objects: [TapObject { fd, size }], planes: [TapPlane { object, offset, pitch }], colour: TapColour { tags, hdr }, shown }` refused by `TapError` (`Off`, `NoPicture`, `Unavailable(Software / NoRoom)`, `Limit`, `NotReady`, `Failed`), `untap(tap, fence)`; `GpuEvent::Video(TapEvent)`: `Picture { picture, flip }`, `Stopped`, `Unavailable`, `Revoked { tap }`; at most `MAX_TAPS` held; `tern-display`'s `display::tap` under it) | |
 | Settings | `Request::Settings(SettingsRequest::Set { id, key, value }, Auto { id, group, on }, Reset { id, key })`; `CoreEvent::Settings(SettingsEvent::Changed { by, changes, settings }, Unchanged { id }, Refused { id, refusal })`, `id` a `SettingsId` the UI minted; the `Snapshot` (below) (the start's in `ui::Start`) | the policies' settings (standby, a file's end): with their steps; a key map: ADR-0011's open point 6 |
 | Power | `Request::Power(PowerRequest::Reboot / ShutDown)`; `CoreEvent::Power(PowerEvent::Accepted { request }, Refused { request, refusal })`, `PowerRefusal` (`Backlog`, `Busy`, `Unavailable { errno }`, `Failed { status }`): only on a UI's request, the current file stopped first as a `Stop` (no file opens after), then `/usr/bin/systemctl --no-block reboot` or `poweroff` (no shell; `tern-host`'s `power`; no D-Bus client in the core yet) | suspend and sleep's events (logind's delay inhibitor, `PrepareForSleep`): not yet planned (the box doesn't suspend: [considerations](../considerations.md), "Sleep with the TV") |
+| Library | `Request::Library(LibraryRequest::Row { id, row, kind, limit }, All { id, kind, sort }, Play { session, item }, SetWatched { item, watched }, ClearResume { item }, Scan, Places { id }, SetPlace { place, setting })`; `CoreEvent::Library(LibraryEvent::Row { id, row, kind, items }, All { id, kind, sort, list }, Places { id, places }, Place { place }, Item { item }, RowChanged { row, kind }, ListChanged { kind }, Scanning { counts }, Scanned { counts }, Refused { request, refusal })`; `Item { id, title: Title::Film / Episode / Unknown, year, state: UserState { resume, duration, watched }, artwork: None }`, `LibraryError` (`NotYet(Ratings / Details / Episodes)`, `NoLibrary`, `Store { code }`, `Busy`, `NoSuchItem`, `Missing`, `Playback(Refusal)`, `Backlog`); a `Play` opens the item's file as a session at its resume point less 5 s (a UI never sees a library path); the recording rules (`Recording::of`) and their constants; `tern_api::library`'s top comment is the contract (step 1b of [ADR-0013](../decisions/0013-the-library.md)) | `TopOfYear` and `Continue` rows, `Rating` and `Runtime` sorts (`NotYet`), artwork (`Item::artwork`, an `Option` for it) |
 | Lifecycle | `ui::Ui` (`name`, `run(start, core, plane)`), `ui::Start { roots, settings }`, `ui::Next` (`Event`, `Plane`, `Stop`), `ui::channel` (`Link`, the core's end; `Core`, the UI's: `next`, `ask`, `catch_up`, `now`), the bounds `EVENTS`, `REQUESTS`, `STOPS_BEYOND`, `STOP_WITHIN`, `HANG_AFTER` (step 8) | a UI's tie-offs at start (ADR-0011, point 2): when a UI pins something |
 
 The settings' surface (`tern_api::settings`, step 6). The core sends what a UI needs to show
@@ -1622,8 +1628,8 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
 ## The library
 
 `core/tern-library` ([ADR-0013](../decisions/0013-the-library.md), step 1: the library from
-names alone; not yet used by the host or reachable through `tern-api`). Its top comments hold
-the details.
+names alone), put to work by `tern-host`'s `library` (step 1b) and offered to a UI by
+`tern_api::library` ("The API" above). Their top comments hold the details.
 
 - `recognise`: pure rules from a path relative to its place to `Film { title, year, edition,
   part, ids }`, `Episode { show, year, season, episodes, title_hint, date, ids }` or `Unknown
@@ -1647,7 +1653,48 @@ the details.
   missing.
 - `sqlite`: the binding module (the crate's only `unsafe`), the system's `libsqlite3` (the
   image's 3.54; the build script links it, and on a build machine without it the binding's
-  stand-ins refuse to open and the tests that need a database skip).
+  stand-ins refuse to open and the tests that need a database skip). A connection moves
+  between threads, so `open_writable` refuses one SQLite didn't open in its serialized mode.
+- The scanner's rules beyond step 1 (step 1b): a folder reached twice (a link back up the
+  tree) is listed once, by its device and inode; a listing cut short or failing part way
+  marks its folder incomplete (nothing below it missing); a place's first scan dates files
+  by their modified time until a whole, uncancelled scan marks the place scanned (schema
+  v2); a move is paired by size and time, by name when several match, either way round; a
+  file whose size changed in place loses its resume point (its watched mark stays); `sample`
+  marks a sample only as a separate word of a file under 5 % of the folder's largest video
+  (a folder named `sample` is kept out whole), so "The Sample Collector" is a film; a
+  place's majority (films or episodes, after a whole scan) files its unrecognised files,
+  unless the place's setting says outright (`auto`, `films`, `shows`); a place's root is
+  kept normalised (`/x/` is `/x`).
+
+`tern-host`'s `library` (step 1b): two threads, so the main loop never waits on the store or
+a share.
+
+- The worker (`library`) opens the store at `/storage/.config/tern-shell/library.sqlite`
+  (its folder made through `tern_core::store::make_dir`, refused under the shares and through
+  a link), then carries out the UI's library requests and the loop's records in order, from a
+  bounded queue (64; past it `Busy`). Without a store, every request is answered
+  `NoLibrary` and nothing is recorded; the program goes on.
+- The scanner (`library-scan`, its own connection: WAL) finds the places in the core's
+  roots: the SD card's videos, each share in the shares' folder (listed without mounting
+  one; listing a share's folder mounts it), each USB drive. Each is scanned at start, at a
+  UI's `Scan` (every place), and a day after its last scan; one that can't be listed (a
+  share offline) again after 1, 2, 5, 15, 30, then every 60 minutes. While a file plays (or
+  opens) the scan waits between folders and between batches. After each round the files
+  missing for 30 days are dropped. Its counts go to the UI at most once a second while it
+  runs, and the rows it changed are said changed.
+- The loop keeps the files and resume points of the items it has told the UI of, so a
+  `Play` opens at once (then seeks to the resume point less 5 s; the refusal of the `Open`
+  is the `Play`'s); an item it hasn't seen in this run is looked up by the worker first, the
+  session's playback requests meanwhile kept (16 at most) and carried out after it.
+- Where a file stopped (any file played, through the library or the browser): the recorder
+  (`library::recorder`, a state machine over the session's events and the player's position
+  as the loop reads it) records at a pause, at the session's end (the position read just
+  before the stop or the next open), every 30 s of playback, and at the end (watched); a
+  file is watched past 90 % or in its last 3 minutes, whichever comes first; a position in
+  the first minute leaves no resume point; nothing is recorded before the file has started
+  or while the core's seek to the resume point is on its way. A file played from the
+  browser that no scan has found yet is added to its place then.
 
 ## Rules
 

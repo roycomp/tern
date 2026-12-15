@@ -91,6 +91,11 @@ pub struct Listed {
     /// there. A folder is read in no particular order (the file system's), so a cut listing is
     /// an arbitrary subset of the folder's entries, then put in order.
     pub truncated: bool,
+    /// Reading the folder failed part of the way (a `readdir` error), or an entry's kind
+    /// couldn't be asked for a reason other than its being gone (a link to nowhere is simply
+    /// left out): the entries are some of the folder's, not all of them. The library's scanner
+    /// marks nothing below such a folder missing; a UI shows what came.
+    pub partial: bool,
 }
 
 /// A whole folder's entries.
@@ -99,6 +104,7 @@ impl From<Vec<Entry>> for Listed {
         Listed {
             entries,
             truncated: false,
+            partial: false,
         }
     }
 }
@@ -294,7 +300,8 @@ pub fn list_dir(dir: &Path) -> Listing {
 /// folder is a folder), entries that can't be read skipped. The kind comes with the
 /// directory entry (`d_type`), so a share is asked once per folder, not once per file; only
 /// links and entries without a kind cost a `stat`. Reading stops past [`MAX_ENTRIES`] folders
-/// and videos ([`Listed::truncated`]).
+/// and videos ([`Listed::truncated`]); a read that fails part of the way, or an entry whose kind
+/// can't be asked (but a link to nothing, left out), makes it [`Listed::partial`].
 ///
 /// - The shares' folder: missing, [`ListErrorKind::NotFound`]; empty,
 ///   [`ListErrorKind::NoShares`]. It holds only the shares' mount points, so every entry not
@@ -325,7 +332,16 @@ fn list_with(dir: &Path, place: Place, mounted: &dyn Fn(&Path) -> bool, cap: usi
     }
     let mut entries = Vec::new();
     let mut truncated = false;
-    for item in read.flatten() {
+    let mut partial = false;
+    for item in read {
+        let item = match item {
+            Ok(item) => item,
+            // the rest of the folder can't be read: what came is part of it
+            Err(_) => {
+                partial = true;
+                break;
+            }
+        };
         let name = item.file_name();
         let entry = if place == Place::Shares {
             // a share's mount point: its kind isn't asked (see above)
@@ -337,7 +353,13 @@ fn list_with(dir: &Path, place: Place, mounted: &dyn Fn(&Path) -> bool, cap: usi
                 // a link, or a kind the entry doesn't tell: follow it
                 _ => match readonly::metadata(&item.path()) {
                     Ok(meta) => meta.is_dir(),
-                    Err(_) => continue,
+                    // a link to nothing: not an entry
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    // the kind unknown (an I/O error, a share's hiccup): left out, and said
+                    Err(_) => {
+                        partial = true;
+                        continue;
+                    }
                 },
             };
             Entry::new(name, is_dir)
@@ -359,7 +381,11 @@ fn list_with(dir: &Path, place: Place, mounted: &dyn Fn(&Path) -> bool, cap: usi
             kind: ListErrorKind::NoShares,
         });
     }
-    Ok(Listed { entries, truncated })
+    Ok(Listed {
+        entries,
+        truncated,
+        partial,
+    })
 }
 
 /// Why `dir` (a `place`) can't be listed, from the error its listing gave.
@@ -606,6 +632,36 @@ mod tests {
             Ok(vec![e("Films", true), e("clip.mkv", false)].into()),
             "a local place: the dangling link skipped"
         );
+    }
+
+    /// A link whose kind can't be asked (here: it leads into a folder that may not be read)
+    /// leaves the listing partial, so the library's scanner marks nothing below it missing; a
+    /// link to nothing is only left out.
+    #[test]
+    fn an_entry_whose_kind_cant_be_asked_makes_the_listing_partial() {
+        let st = Storage::new("partial");
+        let videos = st.0.join("videos");
+        std::fs::create_dir_all(st.0.join("locked/inner")).expect("scratch");
+        std::os::unix::fs::symlink(st.0.join("locked/inner"), videos.join("hidden"))
+            .expect("scratch");
+        std::os::unix::fs::symlink("/nonexistent/tern-gone", videos.join("gone")).expect("scratch");
+        let whole = st.list(&videos, &[]).expect("listed");
+        assert!(
+            !whole.partial,
+            "a link to nothing is no hole in the listing"
+        );
+        chmod(&st.0.join("locked"), 0o000);
+        let probe = std::fs::metadata(st.0.join("locked/inner"));
+        let listed = st.list(&videos, &[]);
+        chmod(&st.0.join("locked"), 0o755);
+        if probe.is_ok() {
+            // run as root: permissions don't stop it, nothing to show
+            return;
+        }
+        let listed = listed.expect("listed");
+        assert!(listed.partial);
+        assert!(!listed.truncated);
+        assert_eq!(listed.entries, [e("Films", true), e("clip.mkv", false)]);
     }
 
     #[test]

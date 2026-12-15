@@ -20,10 +20,14 @@
 //!   or plays a file, Back or Left goes up a folder, up to the three places; below them,
 //!   "Settings" opens the settings, whose Back at the top returns here, and "Power" its
 //!   screen.
-//! - Power: Up and Down choose between rebooting and shutting the box down, OK asks the core
-//!   for it (`tern_api::power`; a file playing is stopped by the core first), Back, Left or
-//!   Exit return to the list. Opening the screen and OK on a row are two presses, so no
-//!   single key ends the box. The core's answer shows as a message over the list.
+//! - Library ([`crate::library`]): below the places, the films and TV the core recognised,
+//!   each kind's "Resume", "Recently added" and "All" pages; an item plays by its id, from
+//!   where it stopped (the core's), and the playback screen returns here.
+//! - Power: Up and Down choose between rebooting and shutting the box down, and updating the
+//!   library; OK asks the core for it (`tern_api::power`, a file playing stopped by the core
+//!   first; `LibraryRequest::Scan`, its counts shown on its row), Back, Left or Exit return
+//!   to the list. Opening the screen and OK on a row are two presses, so no single key ends
+//!   the box. The core's answer shows as a message over the list.
 //! - Playback, the skips (the user, 2026-12-13): at every press, held ones too (a held key at
 //!   most every [`SEEK_REPEAT_INTERVAL`]), whatever shows, Left and Right seek 10 s, Up goes
 //!   to the next chapter and Down to the start of this one (or the one before, in its first
@@ -50,6 +54,7 @@ use tern_api::browse::{
     BrowseEvent, BrowseRequest, Entry, EntryKind, ListError, ListId, Listing, Root,
 };
 use tern_api::input::{InputEvent, Key, KeyState};
+use tern_api::library::{ItemId, LibraryEvent, LibraryRequest};
 use tern_api::playback::status::{
     Chapter, Decoding, Media, Monotonic, Output, POSITION_GRAIN, Progress,
 };
@@ -62,15 +67,20 @@ use tern_api::settings::{SettingsEvent, SettingsId, Snapshot};
 use tern_api::tv::TvEvent;
 use tern_api::{CoreEvent, Request};
 
+use crate::library::{Outcome, Shelves};
 use crate::media;
 use crate::settings::{Catalogue, Nav};
 
 /// The top list's row below the places.
+pub const LIBRARY_LABEL: &str = "Library";
+/// The top list's row below the library.
 pub const SETTINGS_LABEL: &str = "Settings";
 /// The top list's last row, below the settings.
 pub const POWER_LABEL: &str = "Power";
-/// The power screen's rows, in order.
+/// The power screen's rows, in order; "Update library" ([`UPDATE_LIBRARY_LABEL`]) after them.
 pub const POWER_ROWS: [PowerRequest; 2] = [PowerRequest::Reboot, PowerRequest::ShutDown];
+/// The power screen's last row: a scan of every place (`LibraryRequest::Scan`).
+pub const UPDATE_LIBRARY_LABEL: &str = "Update library";
 
 /// Rows the file list shows at once (at 1080p, 56 px each).
 pub const ROWS_VISIBLE: usize = 14;
@@ -141,6 +151,7 @@ enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Files,
+    Library,
     Playback,
     Settings,
     Power,
@@ -216,8 +227,12 @@ pub struct App {
     skips: Option<Skips>,
     pub(crate) message: Option<(String, Duration)>,
     pub(crate) last_seek: Option<Duration>,
-    /// The file being played (the overlay's title).
-    pub(crate) playing: Option<PathBuf>,
+    /// The name of the file or item being played (the overlay's title).
+    pub(crate) playing: Option<String>,
+    /// The screen the playback screen returns to: the list, or the library.
+    return_to: Screen,
+    /// The library screen's place, and the scan's counts.
+    pub(crate) shelves: Shelves,
     /// The session the model opened last, until its end: only its events are taken.
     session: Option<SessionId>,
     /// What its events said.
@@ -261,6 +276,8 @@ impl App {
             message: None,
             last_seek: None,
             playing: None,
+            return_to: Screen::Files,
+            shelves: Shelves::default(),
             session: None,
             phase: Phase::Opening,
             facts: Facts::default(),
@@ -282,9 +299,14 @@ impl App {
         &self.values
     }
 
-    /// The top list's rows: the places, then the settings and power.
+    /// The top list's rows: the places, then the library, the settings and power.
     pub(crate) fn top_rows(&self) -> usize {
-        self.roots.len() + 2
+        self.roots.len() + 3
+    }
+
+    /// The power screen's rows: [`POWER_ROWS`], then "Update library".
+    pub(crate) fn power_rows(&self) -> usize {
+        POWER_ROWS.len() + 1
     }
 
     pub fn screen(&self) -> Screen {
@@ -351,7 +373,35 @@ impl App {
                 self.power_answer(e, now);
                 Vec::new()
             }
+            CoreEvent::Library(e) => self.library_event(e, now),
         }
+    }
+
+    /// The core's library news: the library screen's, and a refused `Play` of the item the
+    /// playback screen opened (back with why) or another refusal (said over the list).
+    fn library_event(&mut self, e: LibraryEvent, now: Duration) -> Vec<Request> {
+        if let LibraryEvent::Refused { request, refusal } = &e {
+            let why = crate::library::library_failure(refusal);
+            match request {
+                LibraryRequest::Play { session, .. } => {
+                    if self.session == Some(*session) {
+                        self.session = None;
+                        let name = self.playing_name();
+                        self.leave_with(format!("Could not play {name}: {why}"), now);
+                    }
+                }
+                LibraryRequest::Row { .. }
+                | LibraryRequest::All { .. }
+                | LibraryRequest::SetWatched { .. }
+                | LibraryRequest::ClearResume { .. }
+                | LibraryRequest::Scan
+                | LibraryRequest::Places { .. }
+                | LibraryRequest::SetPlace { .. } => {
+                    self.message = Some((why, now + MESSAGE_TIMEOUT));
+                }
+            }
+        }
+        self.shelves.event(e)
     }
 
     /// The core's answer to a power request: said over the list (the playback screen, if it
@@ -499,9 +549,10 @@ impl App {
         self.back_to_the_list();
     }
 
-    /// From the playback screen to the list, nothing of it left to show.
+    /// From the playback screen to the list (or the library it was played from), nothing of
+    /// it left to show.
     fn back_to_the_list(&mut self) {
-        self.screen = Screen::Files;
+        self.screen = self.return_to;
         self.overlay_open = false;
         self.bar_from = None;
         self.skips = None;
@@ -554,6 +605,7 @@ impl App {
         match self.screen {
             Screen::Files => self.files_key(key, state, now),
             Screen::Playback => self.playback_key(key, state, now),
+            Screen::Library => self.library_key(key, state, now),
             Screen::Settings => self.settings_key(key),
             Screen::Power => self.power_key(key, state),
         }
@@ -608,6 +660,21 @@ impl App {
         Vec::new()
     }
 
+    // --- the library ---
+
+    /// A key on the library screen ([`crate::library`]).
+    fn library_key(&mut self, key: Key, state: KeyState, now: Duration) -> Vec<Request> {
+        match self.shelves.key(key, state == KeyState::Pressed) {
+            Outcome::Nothing => Vec::new(),
+            Outcome::Ask(requests) => requests,
+            Outcome::Play(item, name) => self.play_item(item, name, now),
+            Outcome::Leave => {
+                self.screen = Screen::Files;
+                Vec::new()
+            }
+        }
+    }
+
     // --- the settings ---
 
     /// A key on the settings page: a change it asks for goes to the core, under an id of its
@@ -638,7 +705,11 @@ impl App {
         let pressed = state == KeyState::Pressed;
         match key {
             Key::Up => self.power_focus = self.power_focus.saturating_sub(1),
-            Key::Down => self.power_focus = (self.power_focus + 1).min(POWER_ROWS.len() - 1),
+            Key::Down => self.power_focus = (self.power_focus + 1).min(self.power_rows() - 1),
+            // "Update library": the core scans (a scan running already is that one)
+            Key::Select if pressed && self.power_focus == POWER_ROWS.len() => {
+                return vec![LibraryRequest::Scan.into()];
+            }
             Key::Select if pressed && self.power_asked.is_none() => {
                 if let Some(&request) = POWER_ROWS.get(self.power_focus) {
                     self.power_asked = Some(request);
@@ -701,9 +772,14 @@ impl App {
         let Some(level) = self.levels.last() else {
             let Some(root) = self.roots.get(self.root_focus) else {
                 if self.root_focus == self.roots.len() {
+                    self.screen = Screen::Library;
+                    // the menu, where it was left
+                    self.shelves.open = None;
+                    self.shelves.actions = None;
+                } else if self.root_focus == self.roots.len() + 1 {
                     self.screen = Screen::Settings;
                     self.settings = Nav::new();
-                } else if self.root_focus == self.roots.len() + 1 {
+                } else if self.root_focus == self.roots.len() + 2 {
                     self.screen = Screen::Power;
                     self.power_focus = 0;
                 }
@@ -797,10 +873,34 @@ impl App {
     // --- playback ---
 
     fn play(&mut self, path: PathBuf, now: Duration) -> Vec<Request> {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let session = self.begin(name, Screen::Files, now);
+        // the core gives the player the settings before it opens the file
+        vec![
+            PlaybackRequest::Open { session, path }.into(),
+            PlaybackRequest::Play { session }.into(),
+        ]
+    }
+
+    /// A library item played: the core opens its file, from where it stopped.
+    fn play_item(&mut self, item: ItemId, name: String, now: Duration) -> Vec<Request> {
+        let session = self.begin(name, Screen::Library, now);
+        vec![
+            LibraryRequest::Play { session, item }.into(),
+            PlaybackRequest::Play { session }.into(),
+        ]
+    }
+
+    /// A new session, the playback screen showing it opening; it returns to `back`.
+    fn begin(&mut self, name: String, back: Screen, now: Duration) -> SessionId {
         self.last_session += 1;
         let session = SessionId(self.last_session);
         self.screen = Screen::Playback;
-        self.playing = Some(path.clone());
+        self.return_to = back;
+        self.playing = Some(name);
         self.session = Some(session);
         self.phase = Phase::Opening;
         self.facts = Facts::default();
@@ -811,11 +911,7 @@ impl App {
         self.skips = None;
         self.sampled = None;
         self.settle = None;
-        // the core gives the player the settings before it opens the file
-        vec![
-            PlaybackRequest::Open { session, path }.into(),
-            PlaybackRequest::Play { session }.into(),
-        ]
+        session
     }
 
     /// A request for the session the playback screen plays; none when it has ended.
@@ -1072,11 +1168,7 @@ impl App {
 
     /// The file's name, for titles and messages.
     pub fn playing_name(&self) -> String {
-        self.playing
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
+        self.playing.clone().unwrap_or_default()
     }
 
     /// When the caller should look again (call `update` and redraw if the view changed),
@@ -1218,7 +1310,10 @@ mod tests {
             .iter()
             .filter_map(|r| match r {
                 Request::Browse(BrowseRequest::List { dir, .. }) => Some(dir.clone()),
-                Request::Playback(_) | Request::Settings(_) | Request::Power(_) => None,
+                Request::Playback(_)
+                | Request::Settings(_)
+                | Request::Power(_)
+                | Request::Library(_) => None,
             })
             .collect()
     }
@@ -1299,11 +1394,20 @@ mod tests {
             requests
         }
 
-        /// The core's events to the model, which asks nothing for any of them.
+        /// The core's events to the model, which asks nothing for any of them but the
+        /// library page it shows again when the core says it changed (carried out).
         fn deliver(&mut self, events: Vec<CoreEvent>) {
+            let mut again = Vec::new();
             for e in events {
                 let asked = self.app.handle_event(e, self.now);
-                assert!(asked.is_empty(), "an answer asks nothing: {asked:?}");
+                assert!(
+                    asked.iter().all(|r| matches!(r, Request::Library(_))),
+                    "an answer asks nothing: {asked:?}"
+                );
+                again.extend(asked);
+            }
+            if !again.is_empty() {
+                self.chain(again);
             }
         }
 
@@ -1439,7 +1543,7 @@ mod tests {
     fn power_opens_from_the_top_list_and_asks_once() {
         use tern_api::power::{PowerRefusal, PowerRequest};
         let mut rig = Rig::new();
-        for _ in 0..4 {
+        for _ in 0..5 {
             rig.key(Key::Down);
         }
         // Right opens it as it opens a place or the settings, asking nothing
@@ -1449,7 +1553,7 @@ mod tests {
         // Back returns, and the screen opens again on its first row
         assert!(rig.key(Key::Back).is_empty());
         assert_eq!(rig.app.screen(), Screen::Files);
-        assert_eq!(rig.focus(), 4, "Power still focused");
+        assert_eq!(rig.focus(), 5, "Power still focused");
         assert_eq!(
             rig.key(Key::Select),
             Vec::new(),
@@ -1480,7 +1584,12 @@ mod tests {
         rig.core.refuse_power(None);
         rig.key(Key::Down);
         rig.key(Key::Down);
-        assert_eq!(rig.app.power_focus, 1, "two rows");
+        rig.key(Key::Down);
+        assert_eq!(
+            rig.app.power_focus, 2,
+            "three rows: Update library the last"
+        );
+        rig.key(Key::Up);
         assert_eq!(
             rig.key(Key::Select),
             vec![Request::Power(PowerRequest::ShutDown)]
@@ -1491,6 +1600,160 @@ mod tests {
         assert!(rig.key(Key::Select).is_empty(), "asked once");
         assert_eq!(rig.key(Key::Exit), Vec::new());
         assert_eq!(rig.app.screen(), Screen::Files);
+    }
+
+    impl Rig {
+        /// An event whose requests (asking a page again) are carried out as the host does,
+        /// with the core's answers, until nothing more is asked.
+        fn chain(&mut self, first: Vec<Request>) {
+            let mut asked = first;
+            for _ in 0..8 {
+                for r in asked.drain(..) {
+                    self.core.send(r);
+                }
+                for e in self.core.take_ready() {
+                    asked.extend(self.app.handle_event(e, self.now));
+                }
+                if asked.is_empty() {
+                    return;
+                }
+            }
+            panic!("the model keeps asking");
+        }
+
+        /// A key on the library screen, its requests carried out and answered.
+        fn press(&mut self, key: Key) -> Vec<Request> {
+            let requests = self
+                .app
+                .handle_event(key_event(key, KeyState::Pressed), self.now);
+            self.chain(requests.clone());
+            requests
+        }
+
+        fn page(&self) -> crate::view::FilesView {
+            match crate::view::View::build(&self.app, self.now) {
+                crate::view::View::Files(f) => f,
+                crate::view::View::Playback(_)
+                | crate::view::View::Bar(_)
+                | crate::view::View::Settings(_) => panic!("not a list"),
+            }
+        }
+    }
+
+    /// The library, from the top list: its menu, a page, an item played by its id from
+    /// where it stopped (less 5 s), Back from playback to the page, Back up to the top; an
+    /// item's actions; a refused play said; "Update library" on the power screen.
+    #[test]
+    fn the_library_plays_items_by_id_and_every_page_is_left_by_back() {
+        use tern_api::library::{Kind, LibraryError, Row};
+        let mut rig = Rig::new();
+        for _ in 0..3 {
+            rig.press(Key::Down);
+        }
+        assert!(rig.press(Key::Select).is_empty());
+        assert_eq!(rig.app.screen(), Screen::Library);
+        assert_eq!(rig.page().rows.len(), 6);
+        // Films · Resume: the two films in progress, the last played first
+        let asked = rig.press(Key::Select);
+        assert!(matches!(
+            asked.as_slice(),
+            [Request::Library(LibraryRequest::Row {
+                row: Row::Resume,
+                kind: Kind::Films,
+                limit: 50,
+                ..
+            })]
+        ));
+        let page = rig.page();
+        assert_eq!(page.title, "Library › Films › Resume");
+        let labels: Vec<_> = page.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["Orbit Station 2049 (2019)", "Ten Lanterns (1999)"]);
+        assert_eq!(page.rows[1].detail, "40:00 of 2:11:07");
+        // OK plays Ten Lanterns: by its id, then play
+        rig.press(Key::Down);
+        let asked = rig.press(Key::Select);
+        assert_eq!(
+            asked,
+            vec![
+                LibraryRequest::Play {
+                    session: S1,
+                    item: ItemId(1)
+                }
+                .into(),
+                play()
+            ]
+        );
+        assert_eq!(rig.app.screen(), Screen::Playback);
+        assert_eq!(rig.app.playing_name(), "Ten Lanterns (1999)");
+        rig.wait(OPEN_TIME);
+        assert_eq!(rig.state(), Some(PlayState::Playing));
+        let at = rig.core.progress().map(|p| p.position).expect("a position");
+        assert!(
+            at >= Duration::from_secs(40 * 60 - 5) && at < Duration::from_secs(40 * 60),
+            "{at:?}"
+        );
+        // Back, Back: stopped, and back on the page it was played from
+        rig.key(Key::Back);
+        rig.key(Key::Back);
+        assert_eq!(rig.app.screen(), Screen::Library);
+        assert!(rig.app.shelves.open.is_some());
+        // its actions: Right; Back returns to the page
+        rig.chain(Vec::new());
+        rig.press(Key::Right);
+        let actions = rig.page();
+        assert!(
+            actions.title.ends_with("› Orbit Station 2049 (2019)")
+                || actions.title.ends_with("› Ten Lanterns (1999)")
+        );
+        assert_eq!(actions.rows[0].label, "Play");
+        rig.press(Key::Back);
+        assert!(rig.app.shelves.actions.is_none());
+        // Back to the menu, Back to the top list
+        rig.press(Key::Back);
+        assert!(rig.app.shelves.open.is_none());
+        rig.press(Key::Back);
+        assert_eq!(rig.app.screen(), Screen::Files);
+        assert_eq!(rig.focus(), 3, "Library still focused");
+
+        // a refused play: back to the library, saying why
+        rig.press(Key::Select);
+        rig.press(Key::Select);
+        let asked = rig
+            .app
+            .handle_event(key_event(Key::Select, KeyState::Pressed), rig.now);
+        let Some(Request::Library(LibraryRequest::Play { session, item })) = asked.first().cloned()
+        else {
+            panic!("a play: {asked:?}")
+        };
+        rig.app.handle_event(
+            LibraryEvent::Refused {
+                request: LibraryRequest::Play { session, item },
+                refusal: LibraryError::Missing,
+            }
+            .into(),
+            rig.now,
+        );
+        assert_eq!(rig.app.screen(), Screen::Library);
+        assert_eq!(
+            rig.app.message.as_ref().map(|(m, _)| m.as_str()),
+            // Ten Lanterns first now: played last
+            Some("Could not play Ten Lanterns (1999): Its file is missing (its place offline?)")
+        );
+
+        // Update library, on the power screen
+        rig.press(Key::Back);
+        rig.press(Key::Back);
+        rig.press(Key::Down);
+        rig.press(Key::Down);
+        rig.press(Key::Select);
+        assert_eq!(rig.app.screen(), Screen::Power);
+        rig.press(Key::Down);
+        rig.press(Key::Down);
+        assert_eq!(rig.press(Key::Select), vec![LibraryRequest::Scan.into()]);
+        assert_eq!(rig.core.library().scans(), 1);
+        let row = rig.page().rows[2].clone();
+        assert_eq!(row.label, "Update library");
+        assert_eq!(row.detail, "Done: 8 files, 0 new, 0 missing");
     }
 
     /// A file playing when the power request goes: the core stops it first, and the model
@@ -1515,7 +1778,7 @@ mod tests {
     #[test]
     fn settings_open_from_the_top_list_and_back_returns_there() {
         let mut rig = Rig::new();
-        for _ in 0..3 {
+        for _ in 0..4 {
             rig.key(Key::Down);
         }
         assert_eq!(rig.key(Key::Select), Vec::new());
@@ -1568,8 +1831,9 @@ mod tests {
         assert_eq!(rig.app.screen(), Screen::Settings);
         rig.key(Key::Back);
         assert_eq!(rig.app.screen(), Screen::Files);
-        assert_eq!(rig.focus(), 3, "on Settings again");
+        assert_eq!(rig.focus(), 4, "on Settings again");
         // a file: the UI only opens it (the core gives the player its settings first)
+        rig.key(Key::Up);
         rig.key(Key::Up);
         rig.key(Key::Up);
         rig.key(Key::Select);
@@ -1584,14 +1848,15 @@ mod tests {
         let mut rig = Rig::new();
         rig.key(Key::Up);
         assert_eq!(rig.focus(), 0, "stops at the top");
-        for _ in 0..5 {
+        for _ in 0..6 {
             rig.key(Key::Down);
         }
         assert_eq!(
             rig.focus(),
-            4,
-            "stops at the bottom (three places, then Settings and Power)"
+            5,
+            "stops at the bottom (three places, then Library, Settings and Power)"
         );
+        rig.key(Key::Up);
         rig.key(Key::Up);
         rig.key(Key::Up);
         rig.key(Key::Select);
@@ -2100,7 +2365,7 @@ mod tests {
         into_a_film(&mut rig);
         let refused = |request: Request, refusal| match request {
             Request::Playback(request) => PlaybackEvent::Refused { request, refusal }.into(),
-            Request::Browse(_) | Request::Settings(_) | Request::Power(_) => {
+            Request::Browse(_) | Request::Settings(_) | Request::Power(_) | Request::Library(_) => {
                 panic!("not a playback request")
             }
         };

@@ -21,6 +21,10 @@ struct Fake {
     failing: HashSet<String>,
     /// Folders whose listing is cut short.
     truncated: HashSet<String>,
+    /// Folders whose listing is only part of them (a read error part of the way).
+    partial: HashSet<String>,
+    /// Folders that are links to another (below the root): `all` → `` loops back up.
+    links: BTreeMap<String, String>,
     lists: usize,
 }
 
@@ -42,6 +46,8 @@ impl Fake {
                 .collect(),
             failing: HashSet::new(),
             truncated: HashSet::new(),
+            partial: HashSet::new(),
+            links: BTreeMap::new(),
             lists: 0,
         }
     }
@@ -50,6 +56,30 @@ impl Fake {
         p.strip_prefix(&self.root)
             .map(|r| r.to_string_lossy().into_owned())
             .unwrap_or_default()
+    }
+
+    /// `rel` with the links on its way followed (at most a few: a fake's loop ends).
+    fn resolve(&self, rel: &str) -> String {
+        let mut rel = rel.to_string();
+        for _ in 0..32 {
+            let hit = self.links.iter().find_map(|(link, target)| {
+                let rest = if rel == *link {
+                    Some("")
+                } else {
+                    rel.strip_prefix(&format!("{link}/"))
+                }?;
+                Some(match (target.is_empty(), rest.is_empty()) {
+                    (true, _) => rest.to_string(),
+                    (false, true) => target.clone(),
+                    (false, false) => format!("{target}/{rest}"),
+                })
+            });
+            match hit {
+                Some(r) => rel = r,
+                None => break,
+            }
+        }
+        rel
     }
 
     fn rename(&mut self, from: &str, to: &str) {
@@ -74,7 +104,15 @@ impl Source for Fake {
                 },
             });
         }
+        let shown = rel.clone();
+        let rel = self.resolve(&rel);
         let mut names: BTreeMap<String, bool> = BTreeMap::new();
+        for link in self.links.keys() {
+            let (parent, name) = link.rsplit_once('/').unwrap_or(("", link.as_str()));
+            if parent == rel {
+                names.insert(name.to_string(), true);
+            }
+        }
         for f in self.files.keys() {
             let rest = if rel.is_empty() {
                 Some(f.as_str())
@@ -91,13 +129,22 @@ impl Source for Fake {
         let entries = names.into_iter().map(|(n, d)| Entry::new(n, d)).collect();
         Ok(Listed {
             entries: browse::arrange(entries),
-            truncated: self.truncated.contains(&rel),
+            truncated: self.truncated.contains(&shown),
+            partial: self.partial.contains(&shown),
         })
     }
 
+    fn identity(&mut self, dir: &Path) -> Option<(u64, u64)> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.resolve(&self.rel(dir)).hash(&mut h);
+        Some((1, h.finish()))
+    }
+
     fn stat(&mut self, file: &Path) -> io::Result<Stat> {
+        let rel = self.resolve(&self.rel(file));
         self.files
-            .get(&self.rel(file))
+            .get(&rel)
             .copied()
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
     }
@@ -570,4 +617,236 @@ fn the_real_listing_reads_a_tree_and_leaves_it_as_it_was() {
     let gone = scan(&mut lib, &mut src, &tree.join("missing"), 30_000, &STILL);
     assert!(matches!(gone, Err(ScanError::Offline(_))));
     let _ = std::fs::remove_dir_all(&tree);
+}
+
+#[test]
+fn a_link_back_up_the_tree_is_listed_once() {
+    let mut fake = media();
+    fake.links.insert("Films/all".into(), "Films".into());
+    fake.links.insert("Shows/up".into(), String::new());
+    let walked = walk(&mut fake, Path::new(ROOT), &STILL).expect("walk");
+    let mut plain = media();
+    let alone = walk(&mut plain, Path::new(ROOT), &STILL).expect("walk");
+    assert_eq!(walked.files, alone.files, "no file twice");
+    assert!(walked.complete && walked.incomplete.is_empty());
+    // the links themselves listed (and found to be folders seen), nothing more
+    assert_eq!(fake.lists, plain.lists + 2);
+}
+
+#[test]
+fn a_folder_read_only_in_part_marks_nothing_below_it_missing() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("scan-partial");
+    let mut lib = Library::open(&s.0).expect("open");
+    let mut fake = media();
+    run(&mut lib, &mut fake, 10_000);
+    let season = "Shows/Harbour Lights/Season 1";
+    fake.files
+        .remove(&format!("{season}/Harbour Lights S01E02.mkv"));
+    fake.partial.insert(season.into());
+    let r = run(&mut lib, &mut fake, 20_000);
+    assert_eq!((r.missing, r.incomplete), (0, 1), "{r:?}");
+    // read whole again: now it is gone
+    fake.partial.clear();
+    let r = run(&mut lib, &mut fake, 30_000);
+    assert_eq!(r.missing, 1, "{r:?}");
+}
+
+/// A first scan stopped after its first batch: the next scan still dates the rest of the
+/// import by their own times, not by its own.
+#[test]
+fn an_interrupted_first_scan_dates_the_rest_by_their_times() {
+    if no_sqlite() {
+        return;
+    }
+    /// Cancels at the third step: the walk's one folder, the first batch, then stop.
+    struct AfterOneBatch(std::sync::atomic::AtomicUsize);
+    impl Control for AfterOneBatch {
+        fn cancelled(&self) -> bool {
+            self.0.load(Ordering::Relaxed) >= 3
+        }
+        fn step(&self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let s = Scratch::new("scan-first-cut");
+    let mut lib = Library::open(&s.0).expect("open");
+    let many: Vec<(String, u64, i64)> = (0..BATCH + 7)
+        .map(|n| {
+            (
+                format!("Clip {n:04}.mkv"),
+                1,
+                1000 + i64::try_from(n).unwrap_or(0),
+            )
+        })
+        .collect();
+    let mut bulk = Fake::new(
+        &many
+            .iter()
+            .map(|(p, s, t)| (p.as_str(), *s, *t))
+            .collect::<Vec<_>>(),
+    );
+    let ctl = AfterOneBatch(std::sync::atomic::AtomicUsize::new(0));
+    let r = scan(&mut lib, &mut bulk, Path::new(ROOT), 50_000, &ctl).expect("scan");
+    assert!(r.cancelled && r.new == BATCH, "{r:?}");
+    let place = lib.place(Path::new(ROOT)).expect("place");
+    assert_eq!(lib.place_scanned(place), Ok(false));
+    let r = run(&mut lib, &mut bulk, 60_000);
+    assert_eq!(r.new, 7, "{r:?}");
+    assert_eq!(lib.place_scanned(place), Ok(true));
+    let items = lib.recently_added(BATCH + 7).expect("rows");
+    assert!(
+        items.iter().all(|i| i.first_seen < 2000),
+        "every file dated by its own time"
+    );
+    // from now on new files are dated by the scan
+    bulk.files.insert(
+        "New.mkv".into(),
+        Stat {
+            size: 9,
+            mtime_ns: 5_000_000_000,
+        },
+    );
+    run(&mut lib, &mut bulk, 70_000);
+    assert_eq!(lib.recently_added(1).expect("rows")[0].first_seen, 70_000);
+}
+
+#[test]
+fn moves_are_paired_by_name_both_ways() {
+    let k = |id: i64, rel: &str| KnownFile {
+        id: FileId(id),
+        rel: rel.as_bytes().to_vec(),
+        size: 10,
+        mtime_ns: 5,
+        missing: false,
+        rules: Some(recognise::RULES),
+    };
+    let st = Stat {
+        size: 10,
+        mtime_ns: 5,
+    };
+    let seen = |rel: &str| Seen {
+        rel: rel.as_bytes().to_vec(),
+        stat: Some(st),
+    };
+    let known = [k(1, "a/Twin.mkv")];
+    // one row gone, two paths with its size and time: the one with its name takes it,
+    // whichever the walk finds first
+    let walk = Walk {
+        files: vec![seen("b/Copy.mkv"), seen("c/Twin.mkv")],
+        complete: true,
+        ..Walk::default()
+    };
+    let p = plan(&known, &walk);
+    assert_eq!(p.moved, [(FileId(1), b"c/Twin.mkv".to_vec(), st)]);
+    assert_eq!(p.new, [(b"b/Copy.mkv".to_vec(), st)]);
+    // no name to choose by: both new, the row gone
+    let walk = Walk {
+        files: vec![seen("b/Copy.mkv"), seen("c/Other.mkv")],
+        complete: true,
+        ..Walk::default()
+    };
+    let p = plan(&known, &walk);
+    assert!(p.moved.is_empty());
+    assert_eq!(p.new.len(), 2);
+    assert_eq!(p.missing, [FileId(1)]);
+    // the name twice: no choice either
+    let walk = Walk {
+        files: vec![seen("b/Twin.mkv"), seen("c/Twin.mkv")],
+        complete: true,
+        ..Walk::default()
+    };
+    let p = plan(&known, &walk);
+    assert!(p.moved.is_empty() && p.new.len() == 2);
+}
+
+#[test]
+fn a_sample_is_told_by_its_size_beside_the_film() {
+    let mut fake = Fake::new(&[
+        ("Ten Lanterns (1999)/Ten Lanterns (1999).mkv", 100_000, 1),
+        ("Ten Lanterns (1999)/Ten.Lanterns.1999.sample.mkv", 4_999, 1),
+        (
+            "Ten Lanterns (1999)/Ten Lanterns (1999)-sample.mkv",
+            1_000,
+            1,
+        ),
+        // over 5 % of the film: not a sample by its size
+        ("Ten Lanterns (1999)/Ten Lanterns sample cut.mkv", 5_000, 1),
+        // a title with the word, alone in its folder
+        (
+            "The Sample Collector (2010)/The Sample Collector (2010).mkv",
+            3_000,
+            1,
+        ),
+        ("Quiet Meadow (2004)/Sample/qm.mkv", 1, 1),
+    ]);
+    let walked = walk(&mut fake, Path::new(ROOT), &STILL).expect("walk");
+    let found: Vec<String> = walked
+        .files
+        .iter()
+        .map(|f| String::from_utf8_lossy(&f.rel).into_owned())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "Ten Lanterns (1999)/Ten Lanterns (1999).mkv",
+            "Ten Lanterns (1999)/Ten Lanterns sample cut.mkv",
+            "The Sample Collector (2010)/The Sample Collector (2010).mkv",
+        ]
+    );
+}
+
+#[test]
+fn a_file_whose_size_changed_in_place_loses_its_resume_point() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("scan-resized");
+    let mut lib = Library::open(&s.0).expect("open");
+    let mut fake = media();
+    run(&mut lib, &mut fake, 10_000);
+    let rel = "Films/Quiet Meadow (2004).mkv";
+    let id = id_of(&mut lib, rel).expect("known");
+    lib.save_progress(id, 600_000, Some(5_400_000), 11_000)
+        .expect("progress");
+    // only its time: the same file (touched), the point kept
+    if let Some(st) = fake.files.get_mut(rel) {
+        st.mtime_ns += 1_000_000_000;
+    }
+    run(&mut lib, &mut fake, 20_000);
+    assert_eq!(lib.state(id).expect("state").position_ms, 600_000);
+    // its size: another file
+    if let Some(st) = fake.files.get_mut(rel) {
+        st.size += 1;
+    }
+    run(&mut lib, &mut fake, 30_000);
+    let state = lib.state(id).expect("state");
+    assert_eq!((state.position_ms, state.duration_ms), (0, None));
+    assert_eq!(
+        state.last_played,
+        Some(11_000),
+        "the rest of its state stays"
+    );
+}
+
+#[test]
+fn what_a_place_holds_is_counted_after_a_whole_scan() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("scan-detect");
+    let mut lib = Library::open(&s.0).expect("open");
+    let mut fake = Fake::new(&[
+        ("Harbour Lights/Season 1/Harbour Lights S01E01.mkv", 1, 1),
+        ("Harbour Lights/Season 1/Harbour Lights S01E02.mkv", 2, 1),
+        ("Ten Lanterns (1999).mkv", 3, 1),
+    ]);
+    run(&mut lib, &mut fake, 10_000);
+    let place = lib.place(Path::new(ROOT)).expect("place");
+    assert_eq!(lib.detect_kind(place), Ok(PlaceKind::Shows));
+    // a trailing separator names the same place
+    assert_eq!(lib.place(Path::new("/storage/network/media/")), Ok(place));
+    assert_eq!(lib.place(Path::new("/storage/network//media")), Ok(place));
 }

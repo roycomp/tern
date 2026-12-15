@@ -23,9 +23,16 @@
 //!    recognised again. Cancellable between batches: what is written is whole, the rest waits
 //!    for the next scan.
 //!
-//! A place's first scan (the store knew none of its files) dates each file it finds by its
-//! modified time (or now, if that is later), so "recently added" starts in the order the
-//! files came to the place; later scans date new files by the scan's time.
+//! A place's first scan (until one has gone through whole: the place's `scanned` mark) dates
+//! each file it finds by its modified time (or now, if that is later), so "recently added"
+//! starts in the order the files came to the place; later scans date new files by the scan's
+//! time.
+//!
+//! A folder reached twice (a link back up the tree) is listed once, by its identity
+//! ([`Source::identity`]); one listed only in part (`Listed::partial`: a read error part of
+//! the way) counts as incomplete. A video with `sample` as a word in its name is a sample, and
+//! kept out, only when it is under 5 % of the largest video in its folder ([`SAMPLE_SHARE`];
+//! a folder named `Sample` is kept out whole), so "The Sample Collector (2010)" stays.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -59,7 +66,35 @@ pub trait Source {
     /// The folder's folders and video files ([`browse::Listing`]).
     fn list(&mut self, dir: &Path) -> Listing;
     fn stat(&mut self, file: &Path) -> io::Result<Stat>;
+    /// The folder's identity on its file system (device, inode), so a folder reached a second
+    /// time (a link back up the tree, `all -> .`) is listed once; none when it can't be told
+    /// (then it is listed as found).
+    fn identity(&mut self, _dir: &Path) -> Option<(u64, u64)> {
+        None
+    }
 }
+
+/// What a scan answers to as it goes: whether to stop, a pause between steps, and how far it
+/// got. The program's steps back while a file plays (`step` waits); a plain `AtomicBool` only
+/// cancels.
+pub trait Control {
+    /// Stop at the next step: between folders, between batches.
+    fn cancelled(&self) -> bool;
+    /// Called before each folder and each batch; may wait.
+    fn step(&self) {}
+    /// Folders listed and files found so far, after each folder.
+    fn walked(&self, _folders: usize, _files: usize) {}
+}
+
+impl Control for AtomicBool {
+    fn cancelled(&self) -> bool {
+        self.load(Ordering::Relaxed)
+    }
+}
+
+/// A file smaller than this share of the largest video beside it, with `sample` as a word in
+/// its name, is a sample (1 in 20: 5 %).
+pub const SAMPLE_SHARE: u64 = 20;
 
 /// The file system, read-only, through the core's listing.
 pub struct ReadOnly {
@@ -89,6 +124,10 @@ impl Default for ReadOnly {
 impl Source for ReadOnly {
     fn list(&mut self, dir: &Path) -> Listing {
         browse::list_in(dir, &self.shares)
+    }
+
+    fn identity(&mut self, dir: &Path) -> Option<(u64, u64)> {
+        readonly::metadata(dir).ok().map(|m| (m.dev(), m.ino()))
     }
 
     fn stat(&mut self, file: &Path) -> io::Result<Stat> {
@@ -147,19 +186,23 @@ fn full_path(root: &Path, rel: &[u8]) -> PathBuf {
 }
 
 /// Walks the place at `root` (see the module's top comment).
-pub fn walk(src: &mut dyn Source, root: &Path, cancel: &AtomicBool) -> Result<Walk, ListError> {
+pub fn walk(src: &mut dyn Source, root: &Path, ctl: &dyn Control) -> Result<Walk, ListError> {
     let mut walk = Walk {
         complete: true,
         ..Walk::default()
     };
+    // the folders listed, by identity: one reached again through a link is not listed twice
+    let mut listed_ids: HashSet<(u64, u64)> = HashSet::new();
     // (folder below the place, the depth of the folders in it)
     let mut todo: Vec<(Vec<u8>, usize)> = vec![(Vec::new(), 0)];
     while let Some((rel, depth)) = todo.pop() {
-        if cancel.load(Ordering::Relaxed) {
+        ctl.step();
+        if ctl.cancelled() {
             walk.cancelled = true;
             return Ok(walk);
         }
-        let listed = match src.list(&full_path(root, &rel)) {
+        let dir = full_path(root, &rel);
+        let listed = match src.list(&dir) {
             Ok(l) => l,
             Err(e) if rel.is_empty() => return Err(e),
             Err(_) => {
@@ -167,11 +210,20 @@ pub fn walk(src: &mut dyn Source, root: &Path, cancel: &AtomicBool) -> Result<Wa
                 continue;
             }
         };
+        if let Some(id) = src.identity(&dir)
+            && !listed_ids.insert(id)
+        {
+            // listed already under another path: its files are there
+            continue;
+        }
         walk.folders += 1;
-        if listed.truncated {
+        if listed.truncated || listed.partial {
             walk.incomplete.push(rel.clone());
         }
         let mut dirs = Vec::new();
+        // this folder's videos, with their size and time: a sample is told by its size
+        // against the largest beside it
+        let mut videos: Vec<(Vec<u8>, bool, Option<Stat>)> = Vec::new();
         for e in listed.entries {
             let child = join_rel(&rel, e.file_name.as_bytes());
             if e.is_dir {
@@ -184,14 +236,30 @@ pub fn walk(src: &mut dyn Source, root: &Path, cancel: &AtomicBool) -> Result<Wa
                     dirs.push((child, depth + 1));
                 }
             } else if browse::is_video(&e.name) && !recognise::is_excluded_file(&e.name) {
-                if walk.files.len() >= MAX_FILES {
+                if walk.files.len() + videos.len() >= MAX_FILES {
                     walk.complete = false;
-                    return Ok(walk);
+                    break;
                 }
                 let stat = src.stat(&full_path(root, &child)).ok();
-                walk.files.push(Seen { rel: child, stat });
+                videos.push((child, recognise::has_sample_word(&e.name), stat));
             }
         }
+        let largest = videos
+            .iter()
+            .filter_map(|(_, _, st)| st.map(|s| s.size))
+            .max()
+            .unwrap_or(0);
+        for (rel, sample_word, stat) in videos {
+            let small = stat.is_some_and(|s| s.size.saturating_mul(SAMPLE_SHARE) < largest);
+            if sample_word && small {
+                continue;
+            }
+            walk.files.push(Seen { rel, stat });
+        }
+        if !walk.complete {
+            return Ok(walk);
+        }
+        ctl.walked(walk.folders, walk.files.len());
         // in the listing's order: the first folder on top
         todo.extend(dirs.into_iter().rev());
     }
@@ -260,42 +328,40 @@ pub fn plan(known: &[KnownFile], walk: &Walk) -> Plan {
         .iter()
         .filter(|k| !seen.contains(k.rel.as_slice()) && !protected(&k.rel))
         .collect();
-    let mut taken: HashSet<FileId> = HashSet::new();
     if walk.complete {
-        let mut by_stat: HashMap<(u64, i64), Vec<&KnownFile>> = HashMap::new();
+        let mut gone_by_stat: HashMap<(u64, i64), Vec<&KnownFile>> = HashMap::new();
         for k in &gone {
-            by_stat.entry((k.size, k.mtime_ns)).or_default().push(k);
+            gone_by_stat
+                .entry((k.size, k.mtime_ns))
+                .or_default()
+                .push(k);
         }
-        for (rel, st) in fresh {
-            let free: Vec<&KnownFile> = by_stat
-                .get(&(st.size, st.mtime_ns))
-                .map(|c| {
-                    c.iter()
-                        .copied()
-                        .filter(|k| !taken.contains(&k.id))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let pick = match free.as_slice() {
-                [one] => Some(*one),
-                [] => None,
-                several => {
-                    let same: Vec<&&KnownFile> = several
-                        .iter()
-                        .filter(|k| file_name(&k.rel) == file_name(rel))
-                        .collect();
-                    match same.as_slice() {
-                        [one] => Some(**one),
-                        _ => None,
-                    }
-                }
+        let mut fresh_by_stat: HashMap<(u64, i64), Vec<&[u8]>> = HashMap::new();
+        let mut order: Vec<(u64, i64)> = Vec::new();
+        for (rel, st) in &fresh {
+            let key = (st.size, st.mtime_ns);
+            let group = fresh_by_stat.entry(key).or_default();
+            if group.is_empty() {
+                order.push(key);
+            }
+            group.push(rel);
+        }
+        let mut taken: HashSet<FileId> = HashSet::new();
+        for key in order {
+            let paths = fresh_by_stat.remove(&key).unwrap_or_default();
+            let rows = gone_by_stat.get(&key).cloned().unwrap_or_default();
+            let st = Stat {
+                size: key.0,
+                mtime_ns: key.1,
             };
-            match pick {
-                Some(k) => {
-                    taken.insert(k.id);
-                    plan.moved.push((k.id, rel.to_vec(), st));
+            for (rel, row) in pair_moves(&rows, &paths) {
+                match row {
+                    Some(k) => {
+                        taken.insert(k.id);
+                        plan.moved.push((k.id, rel.to_vec(), st));
+                    }
+                    None => plan.new.push((rel.to_vec(), st)),
                 }
-                None => plan.new.push((rel.to_vec(), st)),
             }
         }
         plan.missing = gone
@@ -307,6 +373,40 @@ pub fn plan(known: &[KnownFile], walk: &Walk) -> Plan {
         plan.new = fresh.into_iter().map(|(r, s)| (r.to_vec(), s)).collect();
     }
     plan
+}
+
+/// Pairs the new paths with the rows gone that have the same size and modified time, the same
+/// either way round: a path and a row whose file names match each other only, first; then,
+/// if exactly one of each is left, those two (a rename); every other path is new. Several
+/// paths for one row, or several rows for one path, with nothing to tell them apart, are
+/// all new: a guess would give one file another's state.
+fn pair_moves<'k, 'p>(
+    rows: &[&'k KnownFile],
+    paths: &[&'p [u8]],
+) -> Vec<(&'p [u8], Option<&'k KnownFile>)> {
+    let mut row_used = vec![false; rows.len()];
+    let mut out: Vec<(&'p [u8], Option<&'k KnownFile>)> = Vec::new();
+    let mut left: Vec<&'p [u8]> = Vec::new();
+    for &p in paths {
+        let name = file_name(p);
+        let same: Vec<usize> = (0..rows.len())
+            .filter(|&i| !row_used[i] && file_name(&rows[i].rel) == name)
+            .collect();
+        let rivals = paths.iter().filter(|q| file_name(q) == name).count();
+        match same.as_slice() {
+            [i] if rivals == 1 => {
+                row_used[*i] = true;
+                out.push((p, Some(rows[*i])));
+            }
+            _ => left.push(p),
+        }
+    }
+    let free: Vec<usize> = (0..rows.len()).filter(|&i| !row_used[i]).collect();
+    match (left.as_slice(), free.as_slice()) {
+        ([p], [i]) => out.push((p, Some(rows[*i]))),
+        _ => out.extend(left.into_iter().map(|p| (p, None))),
+    }
+    out
 }
 
 /// What a scan did.
@@ -365,7 +465,7 @@ pub fn apply(
     plan: &Plan,
     now: i64,
     first_scan: bool,
-    cancel: &AtomicBool,
+    ctl: &dyn Control,
 ) -> Result<Report, store::Error> {
     let kind = lib.place_kind(place)?;
     let mut ops: Vec<Op<'_>> = Vec::new();
@@ -388,7 +488,8 @@ pub fn apply(
         ..Report::default()
     };
     for batch in ops.chunks(BATCH) {
-        if cancel.load(Ordering::Relaxed) {
+        ctl.step();
+        if ctl.cancelled() {
             report.cancelled = true;
             break;
         }
@@ -443,15 +544,19 @@ pub fn apply(
 }
 
 /// Scans the place at `root` into `lib` at `now` (s since the epoch): [`walk`], [`plan`],
-/// [`apply`]. The place is added to the store at its first scan that can list it.
+/// [`apply`]. The place is added to the store at its first scan that can list it. A place's
+/// first scan is until one has gone through whole (not cancelled, not cut at [`MAX_FILES`]):
+/// until then new files are dated by their own times, so an initial import stopped half way
+/// doesn't date the rest "now" at the next scan. After a whole scan the place's kind is
+/// counted again from what it holds ([`Library::detect_kind`]).
 pub fn scan(
     lib: &mut Library,
     src: &mut dyn Source,
     root: &Path,
     now: i64,
-    cancel: &AtomicBool,
+    ctl: &dyn Control,
 ) -> Result<Report, ScanError> {
-    let walked = walk(src, root, cancel).map_err(ScanError::Offline)?;
+    let walked = walk(src, root, ctl).map_err(ScanError::Offline)?;
     let mut head = Report {
         folders: walked.folders,
         files: walked.files.len(),
@@ -466,7 +571,12 @@ pub fn scan(
     let place = lib.place(root)?;
     let known = lib.known_files(place)?;
     let planned = plan(&known, &walked);
-    let done = apply(lib, place, &planned, now, known.is_empty(), cancel)?;
+    let first_scan = !lib.place_scanned(place)?;
+    let done = apply(lib, place, &planned, now, first_scan, ctl)?;
+    if !done.cancelled && walked.complete {
+        lib.mark_scanned(place)?;
+        lib.detect_kind(place)?;
+    }
     head.new = done.new;
     head.changed = done.changed;
     head.moved = done.moved;

@@ -14,7 +14,7 @@ PKG_URL=""
 # nss-mdns: .local host names and LibreELEC's nsswitch.conf, which came with Kodi.
 # libass (with freetype, fontconfig, fribidi, harfbuzz): text subtitles.
 # liberation-fonts-ttf (also in every image through corefonts): the subtitles' font.
-PKG_DEPENDS_TARGET="toolchain cargo:host systemd ffmpeg libdrm alsa-lib v4l-utils nss-mdns libass liberation-fonts-ttf"
+PKG_DEPENDS_TARGET="toolchain cargo:host systemd ffmpeg libdrm alsa-lib v4l-utils nss-mdns libass sqlite liberation-fonts-ttf"
 PKG_LONGDESC="Tern's own program, in place of Kodi: the display, input, CEC and audio."
 PKG_TOOLCHAIN="manual"
 

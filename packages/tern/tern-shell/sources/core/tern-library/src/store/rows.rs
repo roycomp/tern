@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! What the API's library asks of the store (docs/decisions/0013-the-library.md, step 1b):
+//! the rows and the full list per kind, one item by its id, a played file added between scans,
+//! a resume point cleared, the places with what they hold.
+//!
+//! **A file's kind** for the rows: what it was recognised as (a film, an episode); a file not
+//! recognised goes where its place says (the user's setting, else what the place mostly holds,
+//! `places.detected`), and under films when nothing says.
+
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+
+use super::{FileId, Item, Library, Place, PlaceId, Result, read_item, to_i64, to_u64};
+use crate::recognise::{self, PlaceKind, Recognised};
+use crate::sqlite::Value;
+
+/// Which shelf: films, or TV (episodes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Films,
+    Shows,
+}
+
+impl Kind {
+    fn code(self) -> i64 {
+        match self {
+            Kind::Films => 1,
+            Kind::Shows => 2,
+        }
+    }
+}
+
+/// The order of the full list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Order {
+    /// By title without regard to case (a show's episodes in order), then year.
+    Title,
+    /// The newest first; files without a year last.
+    Year,
+    /// The files added last first (as "recently added").
+    Added,
+}
+
+/// A place with what it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaceSummary {
+    pub place: Place,
+    /// What its files mostly are, as counted after its last whole scan (`Auto`: neither).
+    pub detected: PlaceKind,
+    /// Its files there now.
+    pub files: u64,
+}
+
+/// A file's kind for the rows (the module's comment), as SQL over `r` and `p`.
+macro_rules! kind_is {
+    () => {
+        "(CASE WHEN r.kind IN (1, 2) THEN r.kind WHEN p.kind != 0 THEN p.kind \
+         WHEN p.detected != 0 THEN p.detected ELSE 1 END) = ?1"
+    };
+}
+
+/// The rows' and lists' cap: what one answer carries at most.
+pub const MAX_ITEMS: usize = 10_000;
+
+impl Library {
+    /// Files started and not finished of `kind`, the last played first: the resume row.
+    pub fn resume_row(&mut self, kind: Kind, limit: usize) -> Result<Vec<Item>> {
+        Ok(self
+            .stmt(item_query!(concat!(
+                "WHERE f.missing_since IS NULL AND s.position_ms > 0 AND s.watched = 0 AND ",
+                kind_is!(),
+                " ORDER BY s.last_played DESC, f.id DESC LIMIT ?2"
+            )))?
+            .query(
+                &[Value::Int(kind.code()), Value::Int(to_i64(limit as u64))],
+                read_item,
+            )?)
+    }
+
+    /// The files of `kind` added last.
+    pub fn recent_row(&mut self, kind: Kind, limit: usize) -> Result<Vec<Item>> {
+        Ok(self
+            .stmt(item_query!(concat!(
+                "WHERE f.missing_since IS NULL AND ",
+                kind_is!(),
+                " ORDER BY f.first_seen DESC, f.mtime DESC, f.id DESC LIMIT ?2"
+            )))?
+            .query(
+                &[Value::Int(kind.code()), Value::Int(to_i64(limit as u64))],
+                read_item,
+            )?)
+    }
+
+    /// Every file of `kind` there, in `order`, at most `limit`.
+    pub fn list(&mut self, kind: Kind, order: Order, limit: usize) -> Result<Vec<Item>> {
+        let params = [Value::Int(kind.code()), Value::Int(to_i64(limit as u64))];
+        let stmt = match order {
+            Order::Title => self.stmt(item_query!(concat!(
+                "WHERE f.missing_since IS NULL AND ",
+                kind_is!(),
+                " ORDER BY r.title COLLATE NOCASE, r.year, r.season, r.episode, r.air_date, \
+                 r.edition, r.part, f.path LIMIT ?2"
+            )))?,
+            Order::Year => self.stmt(item_query!(concat!(
+                "WHERE f.missing_since IS NULL AND ",
+                kind_is!(),
+                " ORDER BY r.year IS NULL, r.year DESC, r.title COLLATE NOCASE, r.season, \
+                 r.episode, f.path LIMIT ?2"
+            )))?,
+            Order::Added => self.stmt(item_query!(concat!(
+                "WHERE f.missing_since IS NULL AND ",
+                kind_is!(),
+                " ORDER BY f.first_seen DESC, f.mtime DESC, f.id DESC LIMIT ?2"
+            )))?,
+        };
+        Ok(stmt.query(&params, read_item)?)
+    }
+
+    /// The file `id` with what it is and the user's state, and whether it is missing now;
+    /// none if the library has no such file.
+    pub fn item(&mut self, id: FileId) -> Result<Option<(Item, bool)>> {
+        let item = self
+            .stmt(item_query!("WHERE f.id = ?1"))?
+            .query_one(&[Value::Int(id.0)], read_item)?;
+        let Some(item) = item else {
+            return Ok(None);
+        };
+        let missing = self
+            .stmt("SELECT missing_since IS NOT NULL FROM files WHERE id = ?1")?
+            .query_one(&[Value::Int(id.0)], |r| r.int(0))?
+            .unwrap_or(0)
+            != 0;
+        Ok(Some((item, missing)))
+    }
+
+    /// The kind a file goes under in the rows (the module's comment).
+    pub fn kind_of(&mut self, id: FileId) -> Result<Option<Kind>> {
+        let code = self
+            .stmt(
+                "SELECT CASE WHEN r.kind IN (1, 2) THEN r.kind WHEN p.kind != 0 THEN p.kind \
+                 WHEN p.detected != 0 THEN p.detected ELSE 1 END \
+                 FROM files f JOIN places p ON p.id = f.place \
+                 LEFT JOIN recognised r ON r.file = f.id WHERE f.id = ?1",
+            )?
+            .query_one(&[Value::Int(id.0)], |r| r.int(0))?;
+        Ok(code.map(|c| if c == 2 { Kind::Shows } else { Kind::Films }))
+    }
+
+    /// Clears `file`'s resume point (its watched mark and the rest stay).
+    pub fn clear_resume(&mut self, file: FileId) -> Result<()> {
+        self.stmt("UPDATE user_state SET position_ms = 0 WHERE file = ?1")?
+            .execute(&[Value::Int(file.0)])?;
+        Ok(())
+    }
+
+    /// The place `path` is in (the longest root it is below), and the path below it.
+    pub fn place_of(&mut self, path: &Path) -> Result<Option<(Place, PathBuf)>> {
+        let path = super::normal(path);
+        let best = self
+            .places()?
+            .into_iter()
+            .filter_map(|p| {
+                let rel = path.strip_prefix(&p.root).ok()?.to_path_buf();
+                Some((p, rel))
+            })
+            .filter(|(_, rel)| !rel.as_os_str().is_empty())
+            .max_by_key(|(p, _)| p.root.as_os_str().len());
+        Ok(best)
+    }
+
+    /// A file of `place` the scans haven't found yet (played from the browser between two
+    /// scans), added as a scan adds it, at `now`: recognised by the place's kind. Its row is
+    /// the one a later scan finds (by its path); one the library has already is that one. Not
+    /// for what a scan keeps out (extras), which is refused (`None`).
+    pub fn adopt(
+        &mut self,
+        place: PlaceId,
+        rel: &Path,
+        size: u64,
+        mtime_ns: i64,
+        now: i64,
+    ) -> Result<Option<FileId>> {
+        let text = rel.to_string_lossy();
+        if recognise::is_excluded(&text) {
+            return Ok(None);
+        }
+        let kind = self.place_kind(place)?;
+        let what = recognise::recognise(&text, kind);
+        let bytes = rel.as_os_str().as_bytes().to_vec();
+        self.transaction(|lib| {
+            let known = lib
+                .stmt("SELECT id FROM files WHERE place = ?1 AND path = ?2")?
+                .query_one(&[Value::Int(place.0), Value::Blob(&bytes)], |r| r.int(0))?;
+            if let Some(id) = known {
+                return Ok(Some(FileId(id)));
+            }
+            let id = lib.add_file(place, &bytes, size, mtime_ns, now)?;
+            lib.put_recognised(id, &what)?;
+            Ok(Some(id))
+        })
+    }
+
+    /// Every place, with what it holds and how many files.
+    pub fn place_summaries(&mut self) -> Result<Vec<PlaceSummary>> {
+        Ok(self
+            .stmt(
+                "SELECT p.id, p.root, p.kind, p.detected, \
+                 (SELECT count(*) FROM files f WHERE f.place = p.id AND f.missing_since IS NULL) \
+                 FROM places p ORDER BY p.id",
+            )?
+            .query(&[], |r| {
+                Ok(PlaceSummary {
+                    place: Place {
+                        id: PlaceId(r.int(0)?),
+                        root: PathBuf::from(OsString::from_vec(r.blob(1)?)),
+                        kind: PlaceKind::from_code(r.int(2)?),
+                    },
+                    detected: PlaceKind::from_code(r.int(3)?),
+                    files: to_u64(r.int(4)?),
+                })
+            })?)
+    }
+}
+
+/// The year of what an item was recognised as.
+pub fn year_of(what: &Recognised) -> Option<u16> {
+    match what {
+        Recognised::Film(f) => f.year,
+        Recognised::Episode(e) => e.year,
+        Recognised::Unknown { .. } => None,
+    }
+}

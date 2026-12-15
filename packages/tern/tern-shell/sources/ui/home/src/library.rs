@@ -403,7 +403,8 @@ mod tests {
                 | CoreEvent::Tv(_)
                 | CoreEvent::Settings(_)
                 | CoreEvent::Power(_)
-                | CoreEvent::Playback(_) => None,
+                | CoreEvent::Playback(_)
+                | CoreEvent::Library(_) => None,
             })
             .collect()
     }
@@ -536,7 +537,8 @@ mod tests {
                 | CoreEvent::Tv(_)
                 | CoreEvent::Settings(_)
                 | CoreEvent::Power(_)
-                | CoreEvent::Playback(_) => None,
+                | CoreEvent::Playback(_)
+                | CoreEvent::Library(_) => None,
             })
             .collect()
     }

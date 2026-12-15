@@ -54,7 +54,8 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         "core/tern-core/src/store.rs",
         "create_dir",
         1,
-        "store::save: a missing directory of the store's, inside the one held",
+        "store::save and store::make_dir (the library's folder): a missing directory, \
+         inside the one held",
     ),
     (
         "core/tern-core/src/store.rs",

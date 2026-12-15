@@ -328,6 +328,16 @@ pub fn save(path: &Path, text: &str) -> io::Result<()> {
     })
 }
 
+/// Makes the folder `dir` on the box's own storage if it is missing, as [`save`] makes the
+/// store's: refused under the shares (by the path's text and by its real path) and through a
+/// symbolic link. For the library's database, which SQLite opens in it.
+pub fn make_dir(dir: &Path) -> io::Result<()> {
+    if !writable_path(dir) {
+        return Err(refuse(dir, "a relative path or one under the shares"));
+    }
+    hold_dir(dir).map(drop)
+}
+
 /// A directory opened for what is done inside it: never through a link at its last step.
 fn open_dir(path: &Path) -> io::Result<File> {
     File::options()
@@ -572,6 +582,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a scratch dir");
         dir
+    }
+
+    #[test]
+    fn make_dir_makes_the_missing_folders_and_refuses_links_and_shares() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch(line!());
+        let deep = dir.join("a").join("b");
+        make_dir(&deep).expect("made");
+        assert!(deep.is_dir());
+        make_dir(&deep).expect("there already");
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("dir");
+        symlink(&elsewhere, dir.join("linked")).expect("link");
+        let e = make_dir(&dir.join("linked").join("c")).expect_err("refused");
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read_dir(&elsewhere).expect("list").count(), 0);
+        let e = make_dir(Path::new("/storage/network/share/x")).expect_err("refused");
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
