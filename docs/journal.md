@@ -2180,3 +2180,9 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - Not done: the arrows are drawn from bars, not icons; a series tile's hero still shows
   its newest episode's facts; hero rotation is still 8 s, not a setting.
 
+
+## 2026-12-15 — The hero sits above the rows and moves with them
+
+- The hero's logo, facts, overview and buttons are drawn `View::peek` lower
+  (`layout::hero`, `hero_words`): just above the rows while they peek, and up with them
+  when the focus goes down to a row. 1245 tests pass.

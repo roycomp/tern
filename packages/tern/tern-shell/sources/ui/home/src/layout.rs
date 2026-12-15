@@ -1039,7 +1039,8 @@ fn capital(s: &str) -> String {
 
 /// The hero's words for `item` at opacity `a`: its title's logo (else its title in large
 /// type, the two cross-fading as the logo comes), its facts, two lines of its overview.
-fn hero_words(layer: &mut Layer, fonts: &Fonts, art: Art, item: &lib::Item, a: f32) {
+fn hero_words(layer: &mut Layer, fonts: &Fonts, art: Art, item: &lib::Item, a: f32, dy: f32) {
+    let logo_at = [LOGO[0], LOGO[1] + dy, LOGO[2], LOGO[3]];
     if a <= 0.01 {
         return;
     }
@@ -1051,7 +1052,7 @@ fn hero_words(layer: &mut Layer, fonts: &Fonts, art: Art, item: &lib::Item, a: f
             id,
             (LOGO[2], LOGO[3]),
             Fit::Contain { x: 0.0, y: 1.0 },
-            LOGO,
+            logo_at,
             0.0,
             a,
         ),
@@ -1060,7 +1061,15 @@ fn hero_words(layer: &mut Layer, fonts: &Fonts, art: Art, item: &lib::Item, a: f
     if shown < 0.99 {
         let title = fonts.fit(Face::Title, &words::hero_title(item), 1300.0);
         let ink = scale(WHITE, a * (1.0 - shown));
-        text(layer, fonts, Face::Title, &title, MARGIN, HERO_TITLE, ink);
+        text(
+            layer,
+            fonts,
+            Face::Title,
+            &title,
+            MARGIN,
+            HERO_TITLE + dy,
+            ink,
+        );
     }
     let facts = fonts.fit(Face::Body, &words::hero_facts(item), 1500.0);
     text(
@@ -1069,7 +1078,7 @@ fn hero_words(layer: &mut Layer, fonts: &Fonts, art: Art, item: &lib::Item, a: f
         Face::Body,
         &facts,
         MARGIN,
-        HERO_FACTS,
+        HERO_FACTS + dy,
         grey(1.0, 0.80 * a),
     );
     if let Some(o) = words::overview(item) {
@@ -1080,7 +1089,7 @@ fn hero_words(layer: &mut Layer, fonts: &Fonts, art: Art, item: &lib::Item, a: f
                 Face::Body,
                 l,
                 MARGIN,
-                HERO_OVERVIEW + n as f32 * OVERVIEW_LINE,
+                HERO_OVERVIEW + dy + n as f32 * OVERVIEW_LINE,
                 grey(1.0, 0.68 * a),
             );
         }
@@ -1100,11 +1109,14 @@ fn hero(
     was: Option<&lib::Item>,
     mix: f32,
     upcoming: Option<&lib::Item>,
+    dy: f32,
 ) {
     match was.filter(|_| mix < 0.5) {
-        Some(w) => hero_words(layer, fonts, art, w, 1.0 - 2.0 * mix),
-        None if was.is_some() => hero_words(layer, fonts, art, item, (2.0 * mix - 1.0).min(1.0)),
-        None => hero_words(layer, fonts, art, item, 1.0),
+        Some(w) => hero_words(layer, fonts, art, w, 1.0 - 2.0 * mix, dy),
+        None if was.is_some() => {
+            hero_words(layer, fonts, art, item, (2.0 * mix - 1.0).min(1.0), dy)
+        }
+        None => hero_words(layer, fonts, art, item, 1.0, dy),
     }
     if let Some(id) = upcoming
         .and_then(|u| u.artwork.as_deref())
@@ -1116,12 +1128,12 @@ fn hero(
             id,
             (LOGO[2], LOGO[3]),
             Fit::Contain { x: 0.0, y: 1.0 },
-            LOGO,
+            [LOGO[0], LOGO[1] + dy, LOGO[2], LOGO[3]],
             0.0,
             0.0,
         );
     }
-    let by = HERO_BUTTONS;
+    let by = HERO_BUTTONS + dy;
     let play = if item.state.resume.is_some() && !item.state.watched {
         "Resume"
     } else {
@@ -1251,6 +1263,8 @@ fn shelf(
             was,
             view.hero_mix[k].value.clamp(0.0, 1.0),
             upcoming,
+            // it sits just above the rows, and moves up with them
+            view.peek.value,
         );
     }
     let focused = match home.focus {

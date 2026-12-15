@@ -100,6 +100,9 @@ This replaces what the two sections below say where they differ; it is not built
   Small up and down arrows at the row's left show when there are rows above or below.
 - Posters are plain square images, no glass (the user, 2026-12-15).
 
+- The hero's cluster (logo, details, buttons) sits just above the rows while they peek at
+  the bottom, and moves up with them (the user, 2026-12-15).
+
 ### The Movies tab
 
 Top to bottom:

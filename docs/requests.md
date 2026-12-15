@@ -371,3 +371,7 @@ After trying image `bac9910-home`:
 - On both pages the rows sit lower, only their top 20 % visible; moving down to a row
   brings it up to where it is now. Small up and down arrows at the row's left whenever
   there are rows above or below.
+
+## 2026-12-15 — The hero moves with the rows
+
+- "the hero cluster should move with the recently added row. it should be further down just above the row and then move up with it."
