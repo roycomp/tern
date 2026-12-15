@@ -1,0 +1,26 @@
+[package]
+name = "tern-home-ui"
+description = "Tern's GPU front end: Home in glass, drawn with GLES on the core's GPU plane (ADR-0011, ADR-0012)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Mesa (libEGL, libGLESv2) is opened at run time through the GPU spike's bindings, which this
+# crate includes by path (src/sys/mod.rs), as the probe does: it builds and is tested on a
+# machine without Mesa, and says in a line what is missing on an image without it.
+[dependencies]
+# the boundary: the one Tern crate a UI depends on (ADR-0011)
+tern-api = { path = "../../core/tern-api" }
+# dlopen for the bindings (already the workspace's)
+libc.workspace = true
+
+[dev-dependencies]
+# its fake core and fake display, for the tests and the examples; never in the program
+tern-api = { path = "../../core/tern-api", features = ["fake"] }
+
+# A front end matches the API's enums variant by variant, never with a catch-all arm
+# (ui/README.md); the bindings' unsafe blocks each say why they are sound.
+[lints.clippy]
+wildcard_enum_match_arm = "forbid"
+undocumented_unsafe_blocks = "deny"

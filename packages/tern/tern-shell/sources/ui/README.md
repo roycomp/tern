@@ -1,10 +1,10 @@
 # ui/: Tern's UIs
 
 Where a UI author starts. Each directory here is a UI crate, a front end for the core in
-`../core/` ([ADR-0011](../../../../../docs/decisions/0011-core-and-ui-apart.md)). The one front
-end here, `probe`, is a measuring one ("The GPU path", below); the core's own text UI,
-`core/tern-text-ui`, follows the same rules and is the reference to read. `tern-gpu-spike` is a
-tool, not a front end ("Tool crates", below). The whole
+`../core/` ([ADR-0011](../../../../../docs/decisions/0011-core-and-ui-apart.md)). The front
+ends here are `home`, the real GPU UI (v1), and `probe`, a measuring one ("The GPU path",
+below); the core's own text UI, `core/tern-text-ui`, follows the same rules and is the
+reference to read. `tern-gpu-spike` is a tool, not a front end ("Tool crates", below). The whole
 contract is in [the architecture](../../../../../docs/tern-shell/architecture.md), "The API
 (`tern-api`)" and "The front end"; this page is the short way in.
 
@@ -152,6 +152,15 @@ names) and returns from `run` when it is done, before the core's stop. It shares
 bindings and glass by `#[path]` (its `src/sys/mod.rs`, `src/lib.rs`), so the two have one
 copy of the `unsafe` code. Not the real UI: no screen, key or word for a user.
 
+`home` (`tern-home-ui`) is the real one, v1 ([the design](../../../../../docs/ui/design.md)):
+the top bar, the Movies and TV tabs with a stand-in for the library (the places' folders),
+placeholders for Search, Explore and Settings, the Power menu, playback with a glass pill.
+It renders into the lent buffers only while something changes or moves, writes a `gpu-home:`
+line every ten seconds in which it drew, and shares the spike's bindings and blur by `#[path]`
+as `probe` does; its own `unsafe` is `src/sys/readback.rs`, for the build machine's
+screenshot (`cargo.sh run -p tern-home-ui --example shot`, a PNG in the temporary folder).
+Its text is Noto Sans baked into glyph outlines (`data/`, OFL-1.1, `data/OFL.txt`).
+
 ## Tool crates
 
 `tern-gpu-spike` is a measuring program for the GPU UI's groundwork
@@ -159,5 +168,6 @@ copy of the `unsafe` code. Not the real UI: no screen, key or word for a user.
 its own. An image built with `TERN_UI=spike` runs it once at boot, before `tern-shell`; it takes
 the display itself, writes its results to the journal and exits. It depends on no crate of the
 core, and nothing depends on it; its bindings to EGL, GLES and GBM (`src/sys/`), its scene, blur
-and shaders are included by path by `probe`, which keeps a change to them building both.
+and shaders are included by path by `probe` and `home`, which keeps a change to them building
+all three.
 

@@ -273,3 +273,11 @@ only) and reported:
   Settings; sort orders title, year, date added, rating, runtime; Explore stays a
   placeholder; search has the keyboard on the left and live results on the right; one
   entry per series in progress, most recent first.
+
+## 2026-12-15 — A first Home on the GPU; which metadata sources
+
+- "is the ui ready to be enabled on the pi build yet?" No; then: "yes start work on that
+  now": a first version of Home on the GPU (top bar, glass, focus movement, rows) with
+  the shares' folders and files as placeholder tiles, beside the library's decision record.
+- "for metadata we will use MDBlist only? or do we also need tmdb for artwork, fanart and
+  descriptions?"

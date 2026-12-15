@@ -35,6 +35,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-home-ui"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tern-api",
+]
+
+[[package]]
 name = "tern-host"
 version = "0.1.0"
 dependencies = [

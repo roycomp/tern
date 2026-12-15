@@ -67,5 +67,6 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | The GPU plane: lent buffers, fences, flip times; the API and the core's implementation; its review | `journal.md:1881` 2026-12-15 — The core's GPU plane | [ADR-0012](decisions/0012-gpu-prerequisites.md)<br>`docs/logs/2026-12-14-gpu-plane-core.md`<br>`docs/logs/2026-12-15-review-gpu-plane.md` |
 | The video tap: the decoder frame on screen lent to the UI for glass; bounds, review | `journal.md:1903` 2026-12-15 — The video tap | [ADR-0012](decisions/0012-gpu-prerequisites.md)<br>`docs/logs/2026-12-15-video-tap.md`<br>`docs/logs/2026-12-15-review-video-tap.md` |
 | The GPU probe front end and `TERN_UI=probe`: glass over tapped video measured inside `tern-shell` | `journal.md:1921` 2026-12-15 — The GPU probe | [workflows/build.md](workflows/build.md)<br>`docs/logs/2026-12-15-gpu-probe.md`<br>`docs/logs/2026-12-15-probe-image.md` |
+| Home v1 on the GPU: `ui/home`, the top bar, tabs, rows, focus, text from Noto Sans outlines | `journal.md:1941` 2026-12-15 — Home, a first version on the GPU | [ui/design.md](ui/design.md)<br>`docs/logs/2026-12-15-home-v1.md` |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.

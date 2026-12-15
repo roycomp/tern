@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! Motion: every moving value is a critically damped spring, stepped by the time between the
+//! frames as the display flips them. A spring retargeted mid-way keeps its speed, so a move is
+//! interrupted smoothly (a second press while a row still glides), never restarted or queued;
+//! and it settles without overshoot, so a focus ring never wobbles past a tile. Stepped by
+//! its closed form, so a long frame (a missed flip, a test's jump of the clock) lands where
+//! the motion would have been, never unstable.
+
+/// How fast the springs settle, in radians a second: about 6.6/ω seconds to within 1% of the
+/// way (the eye's "there"), 11/ω to rest within a twentieth of a pixel.
+pub mod speed {
+    /// Focus moving, a row or the page scrolling: there in about a third of a second.
+    pub const MOVE: f32 = 19.0;
+    /// A pill widening to show its word.
+    pub const WIDEN: f32 = 17.0;
+    /// Fades: a tab's content, a menu, a message.
+    pub const FADE: f32 = 14.0;
+}
+
+/// A value moving toward its target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spring {
+    pub value: f32,
+    pub velocity: f32,
+    pub target: f32,
+    omega: f32,
+}
+
+/// Close enough to call it settled: a twentieth of a pixel, and slower than a pixel a second.
+const SETTLE_DISTANCE: f32 = 0.05;
+const SETTLE_SPEED: f32 = 1.0;
+
+impl Spring {
+    /// At rest at `value`.
+    pub fn new(value: f32, omega: f32) -> Spring {
+        Spring {
+            value,
+            velocity: 0.0,
+            target: value,
+            omega,
+        }
+    }
+
+    /// Moves toward `target` from where it is, at the speed it has.
+    pub fn to(&mut self, target: f32) {
+        self.target = target;
+    }
+
+    /// Jumps to `value` and rests there.
+    pub fn snap(&mut self, value: f32) {
+        self.value = value;
+        self.target = value;
+        self.velocity = 0.0;
+    }
+
+    /// `dt` seconds on: x(t) = target + (c1 + c2 t) e^(-ωt), c1 = x0 - target,
+    /// c2 = v0 + ω c1; settled, it rests exactly on its target.
+    pub fn step(&mut self, dt: f32) {
+        if self.settled() {
+            self.value = self.target;
+            self.velocity = 0.0;
+            return;
+        }
+        let dt = dt.max(0.0);
+        let w = self.omega;
+        let c1 = self.value - self.target;
+        let c2 = self.velocity + w * c1;
+        let e = (-w * dt).exp();
+        self.value = self.target + (c1 + c2 * dt) * e;
+        self.velocity = (c2 - w * (c1 + c2 * dt)) * e;
+        if self.settled() {
+            self.value = self.target;
+            self.velocity = 0.0;
+        }
+    }
+
+    pub fn settled(&self) -> bool {
+        (self.value - self.target).abs() < SETTLE_DISTANCE && self.velocity.abs() < SETTLE_SPEED
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Steps of a 60 Hz display.
+    const FRAME: f32 = 1.0 / 60.0;
+
+    fn run(s: &mut Spring, seconds: f32) -> Vec<f32> {
+        let mut out = Vec::new();
+        let n = (seconds / FRAME).round() as usize;
+        for _ in 0..n {
+            s.step(FRAME);
+            out.push(s.value);
+        }
+        out
+    }
+
+    #[test]
+    fn a_move_settles_on_its_target_without_overshoot_within_a_third_of_a_second() {
+        let mut s = Spring::new(0.0, speed::MOVE);
+        s.to(348.0);
+        let path = run(&mut s, 0.35);
+        assert!(path.windows(2).all(|w| w[1] >= w[0]), "monotonic");
+        assert!(path.iter().all(|&v| v <= 348.0), "no overshoot");
+        assert!(
+            s.value > 348.0 * 0.99,
+            "there within a third of a second: {}",
+            s.value
+        );
+        run(&mut s, 0.3);
+        assert_eq!(s.value, 348.0, "and at rest soon after");
+        assert!(s.settled());
+        // most of the way in the first eighth of a second: a quick start, a soft landing
+        let mut s = Spring::new(0.0, speed::MOVE);
+        s.to(100.0);
+        let path = run(&mut s, 0.125);
+        assert!(*path.last().expect("frames") > 60.0, "{path:?}");
+        assert!(path[0] > 1.0 && path[0] < 15.0, "eases in: {}", path[0]);
+    }
+
+    #[test]
+    fn a_retargeted_move_keeps_its_speed() {
+        let mut s = Spring::new(0.0, speed::MOVE);
+        s.to(100.0);
+        run(&mut s, 0.05);
+        let (v, speed) = (s.value, s.velocity);
+        assert!(speed > 0.0);
+        s.to(200.0);
+        s.step(FRAME);
+        assert!(s.value > v, "it goes on from where it was, no jump back");
+        assert!(s.value - v < speed * FRAME * 1.6, "and no jump ahead");
+        run(&mut s, 0.8);
+        assert_eq!(s.value, 200.0);
+    }
+
+    #[test]
+    fn a_long_frame_lands_where_the_motion_would_be() {
+        let mut a = Spring::new(0.0, speed::MOVE);
+        let mut b = a;
+        a.to(50.0);
+        b.to(50.0);
+        run(&mut a, 0.1);
+        b.step(0.1);
+        assert!((a.value - b.value).abs() < 0.01);
+        b.step(10.0);
+        assert_eq!(b.value, 50.0);
+        b.step(-1.0);
+        assert_eq!(b.value, 50.0, "time never runs back");
+    }
+
+    #[test]
+    fn snapping_rests_at_once() {
+        let mut s = Spring::new(3.0, speed::FADE);
+        s.to(9.0);
+        s.step(FRAME);
+        s.snap(1.0);
+        assert!(s.settled());
+        assert_eq!((s.value, s.velocity, s.target), (1.0, 0.0, 1.0));
+    }
+}

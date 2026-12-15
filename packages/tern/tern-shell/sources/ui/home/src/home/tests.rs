@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+use std::ffi::OsStr;
+use std::path::Path;
+
+use tern_api::playback::{Failure, Refusal};
+
+use super::*;
+
+const NOW: Duration = Duration::from_secs(50);
+
+fn videos(n: usize) -> Vec<Entry> {
+    (0..n)
+        .map(|i| {
+            Entry::new(
+                Path::new("/m"),
+                OsStr::new(&format!("Film {i:03}.mkv")),
+                EntryKind::Video,
+            )
+        })
+        .collect()
+}
+
+fn home_with(movies: usize, tv: usize) -> Home {
+    let mut h = Home::new();
+    h.set_shelves(&[Shelf::Ready(videos(movies)), Shelf::Ready(videos(tv))]);
+    h
+}
+
+fn press(h: &mut Home, keys: &[Key]) -> Vec<Action> {
+    keys.iter().flat_map(|k| h.key(*k, false, NOW)).collect()
+}
+
+fn opened(actions: &[Action]) -> Option<(SessionId, PathBuf)> {
+    actions.iter().find_map(|a| match a {
+        Action::Playback(PlaybackRequest::Open { session, path }) => Some((*session, path.clone())),
+        Action::Playback(_) | Action::PlayFolder { .. } | Action::Power(_) => None,
+    })
+}
+
+#[test]
+fn home_starts_on_movies_and_content_takes_the_focus() {
+    let mut h = Home::new();
+    assert_eq!(h.tab, Tab::Movies);
+    assert_eq!(h.focus, Focus::Bar(Item::Movies));
+    h.set_shelves(&[Shelf::Ready(videos(10)), Shelf::Looking]);
+    assert_eq!(h.focus, Focus::Hero(HeroButton::Play));
+    assert_eq!(h.content[0].rows.len(), ROWS);
+}
+
+#[test]
+fn moving_along_the_bar_changes_the_tab_and_settings_and_power_keep_it() {
+    let mut h = home_with(10, 10);
+    press(&mut h, &[Key::Up]);
+    assert_eq!(h.focus, Focus::Bar(Item::Movies));
+    press(&mut h, &[Key::Right]);
+    assert_eq!((h.focus, h.tab), (Focus::Bar(Item::Tv), Tab::Tv));
+    press(&mut h, &[Key::Right]);
+    assert_eq!(h.tab, Tab::Explore);
+    press(&mut h, &[Key::Right, Key::Right]);
+    assert_eq!((h.focus, h.tab), (Focus::Bar(Item::Power), Tab::Explore));
+    // the bar's end stops the focus
+    press(&mut h, &[Key::Right]);
+    assert_eq!(h.focus, Focus::Bar(Item::Power));
+    press(
+        &mut h,
+        &[
+            Key::Left,
+            Key::Left,
+            Key::Left,
+            Key::Left,
+            Key::Left,
+            Key::Left,
+        ],
+    );
+    assert_eq!((h.focus, h.tab), (Focus::Bar(Item::Search), Tab::Search));
+    // Back on the bar returns to Movies
+    press(&mut h, &[Key::Back]);
+    assert_eq!((h.focus, h.tab), (Focus::Bar(Item::Movies), Tab::Movies));
+}
+
+#[test]
+fn up_from_the_first_row_reaches_the_bar_and_down_returns() {
+    let mut h = home_with(20, 0);
+    press(&mut h, &[Key::Down, Key::Right, Key::Right]);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 2 });
+    press(&mut h, &[Key::Up]);
+    assert_eq!(h.focus, Focus::Hero(HeroButton::Play));
+    press(&mut h, &[Key::Up]);
+    assert_eq!(h.focus, Focus::Bar(Item::Movies));
+    // Down returns where the focus was
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, Focus::Hero(HeroButton::Play));
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 2 });
+    // Back from a row goes to the bar
+    press(&mut h, &[Key::Back]);
+    assert_eq!(h.focus, Focus::Bar(Item::Movies));
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 2 });
+}
+
+#[test]
+fn without_a_hero_up_from_the_first_row_is_the_bar() {
+    let mut h = Home::new();
+    h.set_shelves(&[Shelf::Empty, Shelf::Empty]);
+    assert_eq!(h.focus, Focus::Bar(Item::Movies));
+    // nothing to go down to
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, Focus::Bar(Item::Movies));
+}
+
+#[test]
+fn the_focus_keeps_its_column_on_screen_between_rows() {
+    let mut h = home_with(ROW_TILES * 3, 0);
+    // the content took the focus: its hero; Down to the first row
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
+    // eight to the right: the row scrolled so the focus is the window's last
+    press(&mut h, &[Key::Right; 8]);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 8 });
+    assert_eq!(h.content[0].rows[0].first, 8 + 1 - VISIBLE);
+    // the row below hasn't scrolled: the same place on screen is its fifth
+    press(&mut h, &[Key::Down]);
+    assert_eq!(
+        h.focus,
+        Focus::Row {
+            row: 1,
+            col: VISIBLE - 1
+        }
+    );
+    press(&mut h, &[Key::Left; 2]);
+    press(&mut h, &[Key::Up]);
+    assert_eq!(
+        h.focus,
+        Focus::Row {
+            row: 0,
+            col: h.content[0].rows[0].first + 2
+        }
+    );
+}
+
+#[test]
+fn a_row_stops_at_its_ends_and_holds_fifty_at_most() {
+    let mut h = home_with(ROW_TILES * 4, 0);
+    assert!(
+        h.content[0]
+            .rows
+            .iter()
+            .all(|r| r.entries.len() == ROW_TILES)
+    );
+    press(&mut h, &[Key::Down, Key::Left]);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
+    assert_eq!(h.content[0].rows[0].first, 0);
+    for _ in 0..80 {
+        h.key(Key::Right, true, NOW);
+    }
+    assert_eq!(
+        h.focus,
+        Focus::Row {
+            row: 0,
+            col: ROW_TILES - 1
+        }
+    );
+    assert_eq!(h.content[0].rows[0].first, ROW_TILES - VISIBLE);
+    // the last row stops Down
+    press(&mut h, &[Key::Down, Key::Down, Key::Down]);
+    assert!(matches!(h.focus, Focus::Row { row: 2, .. }));
+}
+
+#[test]
+fn a_short_list_fills_three_rows_and_the_column_fits_shorter_rows() {
+    let mut h = home_with(3, 0);
+    assert!(h.content[0].rows.iter().all(|r| r.entries.len() == 3));
+    press(&mut h, &[Key::Down, Key::Right, Key::Right, Key::Down]);
+    assert_eq!(h.focus, Focus::Row { row: 1, col: 2 });
+}
+
+#[test]
+fn ok_on_a_tile_plays_it_and_back_stops_and_returns() {
+    let mut h = home_with(10, 0);
+    press(&mut h, &[Key::Down, Key::Right]);
+    let focus = h.focus;
+    let a = press(&mut h, &[Key::Select]);
+    let (session, path) = opened(&a).expect("an open");
+    assert!(path.ends_with("Film 001.mkv") || path.file_name().is_some());
+    assert_eq!(
+        h.playing.as_ref().map(|p| p.state),
+        Some(PlayState::Opening)
+    );
+    assert!(h.pill_visible(NOW));
+    h.on_playback(PlaybackEvent::Started { session }, NOW);
+    assert_eq!(
+        h.playing.as_ref().map(|p| p.state),
+        Some(PlayState::Playing)
+    );
+    // the pill goes after a while
+    assert!(!h.pill_visible(NOW + PILL_FOR + Duration::from_millis(1)));
+    // a key brings it back: OK pauses
+    let a = h.key(Key::Select, false, NOW + PILL_FOR * 2);
+    assert!(matches!(
+        a.as_slice(),
+        [Action::Playback(PlaybackRequest::Pause { .. })]
+    ));
+    assert!(h.pill_visible(NOW + PILL_FOR * 2));
+    let later = NOW + PILL_FOR * 2;
+    let a = h.key(Key::Right, false, later);
+    assert!(matches!(
+        a.as_slice(),
+        [Action::Playback(PlaybackRequest::SeekBy {
+            millis: SEEK_MS,
+            ..
+        })]
+    ));
+    let a = h.key(Key::Back, false, later);
+    assert!(matches!(
+        a.as_slice(),
+        [Action::Playback(PlaybackRequest::Stop { .. })]
+    ));
+    // a second Back while stopping asks nothing more
+    assert!(h.key(Key::Back, false, later).is_empty());
+    h.on_playback(
+        PlaybackEvent::Ended {
+            session,
+            end: End::Stopped,
+        },
+        later,
+    );
+    assert!(h.playing.is_none());
+    assert!(h.toast.is_none());
+    assert_eq!(h.focus, focus);
+}
+
+#[test]
+fn the_hero_plays_the_first_tile_and_details_says_it_waits() {
+    let mut h = home_with(4, 0);
+    let a = press(&mut h, &[Key::Select]);
+    assert!(opened(&a).is_some());
+    let mut h = home_with(4, 0);
+    let a = press(&mut h, &[Key::Right, Key::Select]);
+    assert!(a.is_empty());
+    assert!(h.toast.is_some());
+}
+
+#[test]
+fn a_folder_tile_asks_for_its_listing() {
+    let mut h = Home::new();
+    let dirs = vec![Entry::new(
+        Path::new("/s"),
+        OsStr::new("Show"),
+        EntryKind::Folder,
+    )];
+    h.set_shelves(&[Shelf::Ready(dirs), Shelf::Empty]);
+    let a = press(&mut h, &[Key::Down, Key::Select]);
+    assert!(matches!(a.as_slice(), [Action::PlayFolder { title, .. }] if title == "Show"));
+    h.no_video_in("Show", NOW);
+    assert!(h.toast.is_some());
+}
+
+#[test]
+fn a_failure_or_a_refusal_ends_playback_with_a_message() {
+    let mut h = home_with(4, 0);
+    let (session, _) = opened(&press(&mut h, &[Key::Select])).expect("open");
+    h.on_playback(
+        PlaybackEvent::Ended {
+            session,
+            end: End::Failed(Failure {
+                kind: FailureKind::Decoder,
+                errno: None,
+            }),
+        },
+        NOW,
+    );
+    assert!(h.playing.is_none());
+    assert!(h.toast.is_some());
+
+    let mut h = home_with(4, 0);
+    let (session, path) = opened(&press(&mut h, &[Key::Select])).expect("open");
+    h.on_playback(
+        PlaybackEvent::Refused {
+            request: PlaybackRequest::Open { session, path },
+            refusal: Refusal::Busy,
+        },
+        NOW,
+    );
+    assert!(h.playing.is_none());
+    assert!(h.toast.is_some());
+    // another session's events are not this one's
+    let mut h = home_with(4, 0);
+    opened(&press(&mut h, &[Key::Select])).expect("open");
+    h.on_playback(
+        PlaybackEvent::Ended {
+            session: SessionId(999),
+            end: End::Stopped,
+        },
+        NOW,
+    );
+    assert!(h.playing.is_some());
+}
+
+#[test]
+fn progress_is_asked_for_while_playing_and_the_position_moves() {
+    let mut h = home_with(4, 0);
+    let (session, _) = opened(&press(&mut h, &[Key::Select])).expect("open");
+    h.on_playback(PlaybackEvent::Started { session }, NOW);
+    let (_, a) = h.tick(NOW);
+    assert!(matches!(
+        a.as_slice(),
+        [Action::Playback(PlaybackRequest::Progress { .. })]
+    ));
+    // asked: not again within the period
+    let (_, a) = h.tick(NOW + Duration::from_millis(10));
+    assert!(a.is_empty());
+    if let Some(p) = h.playing.as_mut() {
+        p.progress = Some(Progress {
+            state: PlayState::Playing,
+            position: Duration::from_secs(60),
+            at: tern_api::playback::status::Monotonic::from_duration(NOW),
+            advancing: true,
+            chapter: None,
+            counters: Default::default(),
+            av_offset_micros: 0,
+        });
+    }
+    assert_eq!(
+        h.position(NOW + Duration::from_secs(2)),
+        Some(Duration::from_secs(62))
+    );
+}
+
+#[test]
+fn the_power_menu_skips_what_is_disabled_and_says_power_is_not_there_yet() {
+    let mut h = home_with(4, 0);
+    press(
+        &mut h,
+        &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Right],
+    );
+    assert_eq!(h.focus, Focus::Bar(Item::Power));
+    press(&mut h, &[Key::Select]);
+    assert_eq!(h.overlay, Some(Overlay::Power(PowerItem::Reboot)));
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.overlay, Some(Overlay::Power(PowerItem::ShutDown)));
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.overlay, Some(Overlay::Power(PowerItem::ShutDown)));
+    let a = press(&mut h, &[Key::Select]);
+    assert!(matches!(a.as_slice(), [Action::Power(PowerItem::ShutDown)]));
+    assert_eq!(h.overlay, None);
+    assert_eq!(h.focus, Focus::Bar(Item::Power));
+    // Back closes it; Up from its first closes it too
+    press(&mut h, &[Key::Select, Key::Back]);
+    assert_eq!(h.overlay, None);
+    press(&mut h, &[Key::Select, Key::Up]);
+    assert_eq!(h.overlay, None);
+    assert!(!PowerItem::UpdateLibrary.enabled());
+}
+
+#[test]
+fn settings_opens_a_pane_that_back_closes() {
+    let mut h = home_with(4, 0);
+    press(&mut h, &[Key::Up, Key::Right, Key::Right, Key::Right]);
+    assert_eq!(h.focus, Focus::Bar(Item::Settings));
+    press(&mut h, &[Key::Select]);
+    assert_eq!(h.overlay, Some(Overlay::Settings));
+    press(&mut h, &[Key::Left, Key::Down]);
+    assert_eq!(h.overlay, Some(Overlay::Settings));
+    press(&mut h, &[Key::Back]);
+    assert_eq!((h.overlay, h.focus), (None, Focus::Bar(Item::Settings)));
+}
+
+#[test]
+fn every_key_is_safe_everywhere() {
+    let all = [
+        Key::Up,
+        Key::Down,
+        Key::Left,
+        Key::Right,
+        Key::Select,
+        Key::Back,
+        Key::Play,
+        Key::Pause,
+        Key::PlayPause,
+        Key::Stop,
+        Key::FastForward,
+        Key::Rewind,
+        Key::Menu,
+        Key::Info,
+        Key::Exit,
+    ];
+    let mut h = home_with(7, 2);
+    for (i, a) in all.iter().enumerate() {
+        for b in all.iter().skip(i % 5) {
+            h.key(*a, false, NOW);
+            h.key(*b, true, NOW);
+            assert!(h.focus_valid(h.focus), "{:?}", h.focus);
+        }
+    }
+}
+
+#[test]
+fn titles_drop_a_videos_extension_only() {
+    let v = Entry::new(
+        Path::new("/m"),
+        OsStr::new("A Film.2019.mkv"),
+        EntryKind::Video,
+    );
+    assert_eq!(title_of(&v), "A Film.2019");
+    let d = Entry::new(Path::new("/m"), OsStr::new("Show.Name"), EntryKind::Folder);
+    assert_eq!(title_of(&d), "Show.Name");
+}

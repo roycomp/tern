@@ -1,0 +1,572 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! Home as the core runs it, apart from the threads and GL: the link's events and the GPU
+//! plane's, turned into Home's decisions, requests to the core and frames. One frame is in
+//! flight at a time: drawn for the display's next flip (its time predicted from the last flip
+//! and the period, so motion follows the display's own clock), submitted with its fence, and
+//! the next drawn once the core says it is on screen (`Shown`) or gone (`Released`). Frames
+//! are drawn only while something changed or moves; at rest nothing is drawn. While a file
+//! plays the plane shows only the pill and messages, and is taken off when they are gone.
+//!
+//! Every ten seconds in which frames were drawn, a `gpu-home:` line says how smooth they were:
+//! frames drawn and shown, GPU time (average and 99th percentile), frames the core showed
+//! late, flips missed while moving.
+
+use std::time::Duration;
+
+use tern_api::browse::BrowseEvent;
+use tern_api::input::{InputEvent, KeyState};
+use tern_api::plane::gpu::{
+    BufferId, Flip, GpuEvent, GpuPlane, Output, Release, Revoke, SetId, Submit, SubmitError, Target,
+};
+use tern_api::plane::{Plane, PlaneError, PlaneEvent, Transfer};
+use tern_api::ui::{Next, Start};
+use tern_api::{CoreEvent, Request};
+
+use crate::home::{Action, Home, title_of};
+use crate::layout;
+use crate::library::{Library, Listed};
+use crate::paint::Painter;
+use crate::text::Fonts;
+use crate::view::View;
+
+/// A lend that failed is tried again after this.
+const LEND_RETRY: Duration = Duration::from_secs(1);
+/// How long the loop waits for the plane while a frame is in flight or due.
+const FRAME_WAIT: Duration = Duration::from_millis(4);
+/// How long it waits for the link at rest.
+const IDLE_WAIT: Duration = Duration::from_millis(250);
+/// The smoothness line's period.
+pub const REPORT_EVERY: Duration = Duration::from_secs(10);
+
+/// A frame submitted and not yet shown.
+#[derive(Clone, Copy, Debug)]
+struct InFlight {
+    buffer: BufferId,
+    /// Drawn straight after the one before, while moving: a gap in the flips is a miss.
+    continued: bool,
+}
+
+/// The smoothness counts of one report's window.
+#[derive(Debug, Default)]
+struct Window {
+    began: Option<Duration>,
+    drawn: u64,
+    shown: u64,
+    late: u64,
+    missed: u64,
+    gpu: Vec<f64>,
+    cpu: Vec<f64>,
+    core_late_at_start: u64,
+}
+
+pub struct Front {
+    pub home: Home,
+    pub view: View,
+    library: Library,
+    fonts: Fonts,
+    painter: Box<dyn Painter>,
+    set: Option<SetId>,
+    /// The set's buffers, and whether each is the UI's to draw into.
+    bufs: Vec<(BufferId, bool)>,
+    in_flight: Option<InFlight>,
+    lend_at: Option<Duration>,
+    output: Option<Output>,
+    /// Something changed: a frame is due.
+    dirty: bool,
+    /// The plane is taken off (a file plays, nothing over it).
+    hidden: bool,
+    /// The view rested at the last frame: the next motion starts a period before its frame.
+    resting: bool,
+    last_flip: Option<Flip>,
+    last_shown: Option<u64>,
+    window: Window,
+    requests: Vec<Request>,
+    lines: Vec<String>,
+    said: Vec<&'static str>,
+}
+
+/// A line for the journal: Home's own (`home-ui: `).
+fn line(body: &str) -> String {
+    format!("home-ui: {body}")
+}
+
+impl Front {
+    pub fn new(start: &Start, painter: Box<dyn Painter>, fonts: Fonts) -> Front {
+        let home = Home::new();
+        let view = View::new(&home);
+        let library = Library::new(&start.roots);
+        Front {
+            home,
+            view,
+            library,
+            fonts,
+            painter,
+            set: None,
+            bufs: Vec::new(),
+            in_flight: None,
+            lend_at: Some(Duration::ZERO),
+            output: None,
+            dirty: true,
+            hidden: false,
+            resting: true,
+            last_flip: None,
+            last_shown: None,
+            window: Window::default(),
+            requests: Vec::new(),
+            lines: Vec::new(),
+            said: Vec::new(),
+        }
+    }
+
+    pub fn take_requests(&mut self) -> Vec<Request> {
+        let mut r = std::mem::take(&mut self.requests);
+        r.extend(self.library.take_requests());
+        r
+    }
+
+    pub fn take_lines(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.lines)
+    }
+
+    pub fn say(&mut self, body: &str) {
+        self.lines.push(line(body));
+    }
+
+    fn once(&mut self, key: &'static str, body: &str) {
+        if !self.said.contains(&key) {
+            self.said.push(key);
+            self.say(body);
+        }
+    }
+
+    fn transfer(&self) -> Transfer {
+        self.output.map_or(Transfer::Sdr, |o| o.transfer)
+    }
+
+    fn act(&mut self, actions: Vec<Action>) {
+        for a in actions {
+            match a {
+                Action::Playback(r) => self.requests.push(r.into()),
+                Action::PlayFolder { dir, title } => self.library.play_folder(dir, title),
+                Action::Power(item) => self.say(&format!(
+                    "power: {} chosen; the API has no power request yet",
+                    item.word()
+                )),
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Something read from the link (not the stop, which the loop handles).
+    pub fn on_next(&mut self, next: Next, now: Duration, plane: &mut dyn Plane) {
+        match next {
+            Next::Event(e) => self.on_event(e, now),
+            Next::Plane(PlaneEvent::Ready) => {
+                self.dirty = true;
+                if self.set.is_none()
+                    && let Some(gpu) = plane.gpu()
+                {
+                    self.lend(now, gpu);
+                }
+            }
+            Next::Plane(PlaneEvent::Redraw) => self.dirty = true,
+            Next::Stop => {}
+        }
+    }
+
+    fn on_event(&mut self, e: CoreEvent, now: Duration) {
+        match e {
+            CoreEvent::Input(InputEvent::Key(k)) => match k.state {
+                KeyState::Pressed | KeyState::Repeated => {
+                    let actions = self.home.key(k.key, k.state == KeyState::Repeated, now);
+                    self.act(actions);
+                }
+                KeyState::Released => {}
+            },
+            CoreEvent::Browse(BrowseEvent::Listed { id, listing, .. }) => {
+                match self.library.on_listed(id, listing) {
+                    Listed::Nothing => {}
+                    Listed::Shelves => {
+                        self.home.set_shelves(&self.library.shelves);
+                        self.dirty = true;
+                    }
+                    Listed::Play { title, video } => {
+                        match video {
+                            Some(v) => {
+                                let actions = self.home.open(v.path.clone(), title_of(&v), now);
+                                self.act(actions);
+                            }
+                            None => self.home.no_video_in(&title, now),
+                        }
+                        self.dirty = true;
+                    }
+                }
+            }
+            CoreEvent::Playback(p) => {
+                let actions = self.home.on_playback(p, now);
+                self.act(actions);
+            }
+            // the core's own policies answer the TV; the settings aren't shown in v1
+            CoreEvent::Tv(_) | CoreEvent::Settings(_) => {}
+        }
+    }
+
+    pub fn on_gpu(&mut self, e: GpuEvent, now: Duration, gpu: &mut dyn GpuPlane) {
+        match e {
+            GpuEvent::Shown {
+                buffer,
+                flip,
+                late_by,
+            } => {
+                self.last_flip = Some(flip);
+                if let Some(f) = self.in_flight.filter(|f| f.buffer == buffer) {
+                    self.in_flight = None;
+                    self.window.shown += 1;
+                    if late_by > 0 {
+                        self.window.late += 1;
+                    }
+                    if let (true, Some(prev)) = (f.continued, self.last_shown) {
+                        self.window.missed += flip.sequence.saturating_sub(prev + 1);
+                    }
+                    self.last_shown = Some(flip.sequence);
+                }
+            }
+            GpuEvent::Released { buffer, why } => {
+                if let Some(b) = self.bufs.iter_mut().find(|(id, _)| *id == buffer) {
+                    b.1 = true;
+                }
+                if self.in_flight.is_some_and(|f| f.buffer == buffer) {
+                    self.in_flight = None;
+                    // never shown: drawn again
+                    self.dirty = true;
+                }
+                match why {
+                    Release::OffScreen | Release::Hidden | Release::Replaced => {}
+                    Release::Refused { errno } => self.once(
+                        "refused",
+                        &format!("the display refused a frame's commit (errno {errno:?})"),
+                    ),
+                }
+            }
+            GpuEvent::Output(o) => {
+                if self.output != Some(o) {
+                    self.output = Some(o);
+                    self.say(&format!(
+                        "output: {} (period {:.3} ms), {:?}",
+                        o.mode.text(),
+                        o.period.as_secs_f64() * 1000.0,
+                        o.transfer
+                    ));
+                    self.dirty = true;
+                }
+            }
+            GpuEvent::Revoked { set, why } => {
+                if self.set != Some(set) {
+                    return;
+                }
+                self.drop_set();
+                self.lend_at = match why {
+                    Revoke::Mode => Some(now),
+                    // nothing to lend until the display is Ready again
+                    Revoke::Closed => None,
+                };
+                if why == Revoke::Mode {
+                    self.lend(now, gpu);
+                }
+            }
+            // the tap is never asked for in v1
+            GpuEvent::Video(_) => {}
+        }
+    }
+
+    fn lend(&mut self, now: Duration, gpu: &mut dyn GpuPlane) {
+        self.lend_at = None;
+        match gpu.lend() {
+            Ok(set) => {
+                let id = set.set;
+                let bufs: Vec<(BufferId, bool)> =
+                    set.buffers.iter().map(|b| (b.info.id, true)).collect();
+                let size = set
+                    .buffers
+                    .first()
+                    .map(|b| format!("{}x{}", b.info.width, b.info.height));
+                match self.painter.import_set(set) {
+                    Ok(()) => {
+                        self.set = Some(id);
+                        self.bufs = bufs;
+                        self.in_flight = None;
+                        self.dirty = true;
+                        self.say(&format!(
+                            "set {}: {} buffers {} lent and imported",
+                            id.0,
+                            self.bufs.len(),
+                            size.unwrap_or_default()
+                        ));
+                        if self.output.is_none() {
+                            self.output = gpu.output();
+                        }
+                    }
+                    Err(e) => {
+                        self.once("import", &format!("FAILED importing the lent buffers: {e}"));
+                        self.lend_at = Some(now + LEND_RETRY);
+                    }
+                }
+            }
+            // no display: Ready says when there is one
+            Err(PlaneError::NotReady) => {}
+            Err(PlaneError::Busy) => self.lend_at = Some(now + LEND_RETRY),
+            Err(PlaneError::Failed { errno }) => {
+                self.once(
+                    "lend",
+                    &format!("FAILED the core couldn't lend its buffers (errno {errno:?})"),
+                );
+                self.lend_at = Some(now + LEND_RETRY);
+            }
+        }
+    }
+
+    fn drop_set(&mut self) {
+        self.painter.drop_set();
+        self.set = None;
+        self.bufs.clear();
+        self.in_flight = None;
+    }
+
+    /// Whether a frame is in flight or one is wanted: the loop then follows the plane closely.
+    pub fn busy(&self) -> bool {
+        self.in_flight.is_some()
+            || (self.painter.can_draw() && self.set.is_some() && self.wants_frame())
+    }
+
+    fn wants_frame(&self) -> bool {
+        self.dirty || self.view.animating()
+    }
+
+    /// How long the loop may wait before it must look again.
+    pub fn wait(&self, now: Duration) -> Duration {
+        if self.busy() {
+            return FRAME_WAIT;
+        }
+        let mut wait = IDLE_WAIT;
+        if let Some(at) = self.home.next_deadline(now) {
+            wait = wait.min(at.saturating_sub(now));
+        }
+        if let Some(at) = self.lend_at {
+            wait = wait.min(at.saturating_sub(now));
+        }
+        wait.max(Duration::from_millis(1))
+    }
+
+    /// When the next flip is due: the last flip and the period, else now.
+    fn next_flip(&self, now: Duration, gpu: &dyn GpuPlane) -> (Duration, Duration) {
+        let flip = gpu.last_flip().or(self.last_flip);
+        let period = self
+            .output
+            .map(|o| o.period)
+            .or(flip.map(|f| f.period))
+            .filter(|p| !p.is_zero())
+            .unwrap_or(Duration::from_micros(16_667));
+        match flip {
+            Some(f) if now >= f.at => {
+                let k = (now - f.at).as_nanos() / period.as_nanos().max(1) + 1;
+                let ahead = period.as_nanos() * k;
+                (f.at + Duration::from_nanos(ahead as u64), period)
+            }
+            Some(_) | None => (now + period, period),
+        }
+    }
+
+    /// Moves Home on: lends, ends what ran out, draws and submits a frame when one is due,
+    /// takes the plane off when nothing shows over a file.
+    pub fn tick(&mut self, now: Duration, plane: &mut dyn Plane) {
+        let (changed, actions) = self.home.tick(now);
+        if changed {
+            self.dirty = true;
+        }
+        if !actions.is_empty() {
+            self.act(actions);
+        }
+        self.view.sync(&self.home, now);
+        let times = self.painter.gpu_times();
+        self.window.gpu.extend(times);
+        // a file plays with nothing over it: the plane off
+        let nothing_over = self.home.playing.is_some()
+            && !self.home.pill_visible(now)
+            && self.home.toast.is_none()
+            && !self.view.animating();
+        if nothing_over {
+            if !self.hidden {
+                match plane.hide() {
+                    Ok(()) => self.hidden = true,
+                    Err(e) => self.once("hide", &format!("the plane couldn't be taken off: {e:?}")),
+                }
+            }
+            self.dirty = false;
+            self.report(now, plane);
+            return;
+        }
+        let Some(gpu) = plane.gpu() else {
+            self.once(
+                "no gpu",
+                "FAILED the core offers no GPU plane: nothing is drawn",
+            );
+            return;
+        };
+        if self.lend_at.is_some_and(|at| now >= at) && self.set.is_none() {
+            self.lend(now, gpu);
+        }
+        if self.wants_frame() {
+            self.draw(now, gpu);
+        }
+        self.report(now, plane);
+    }
+
+    fn draw(&mut self, now: Duration, gpu: &mut dyn GpuPlane) {
+        if !self.painter.can_draw() || self.set.is_none() || self.in_flight.is_some() {
+            return;
+        }
+        let Some(buffer) = self.bufs.iter().find(|(_, ours)| *ours).map(|(b, _)| *b) else {
+            return;
+        };
+        let (at, period) = self.next_flip(now, gpu);
+        let continued = !self.resting;
+        if self.resting {
+            // the motion starts now: its first frame a period in
+            self.view.restart(at.saturating_sub(period));
+        }
+        self.view.step(at);
+        let scene = layout::scene(&self.home, &self.view, &self.fonts, at, self.transfer());
+        let rendered = match self.painter.render(buffer, &scene) {
+            Ok(r) => r,
+            Err(e) => {
+                self.once("render", &format!("FAILED drawing a frame: {e}"));
+                return;
+            }
+        };
+        if let Some(e) = rendered.gl_error {
+            self.once("gl error", &format!("GL error {e:#06x} drawing a frame"));
+        }
+        let submit = Submit {
+            buffer,
+            fence: rendered.fence,
+            target: Target::Next,
+        };
+        match gpu.submit(submit) {
+            Ok(()) => {
+                if let Some(b) = self.bufs.iter_mut().find(|(id, _)| *id == buffer) {
+                    b.1 = false;
+                }
+                self.in_flight = Some(InFlight { buffer, continued });
+                self.dirty = false;
+                self.hidden = false;
+                self.resting = !self.view.animating();
+                if self.window.began.is_none() {
+                    self.window.began = Some(now);
+                    self.window.core_late_at_start = gpu.counters().late;
+                }
+                self.window.drawn += 1;
+                self.window.cpu.push(rendered.cpu_ms);
+            }
+            Err(SubmitError::InUse) => {
+                // the core's until its Released (the CPU path's last frame at the start)
+                if let Some(b) = self.bufs.iter_mut().find(|(id, _)| *id == buffer) {
+                    b.1 = false;
+                }
+            }
+            Err(e @ (SubmitError::NotReady | SubmitError::Revoked | SubmitError::Unknown)) => {
+                self.say(&format!(
+                    "submit refused ({e:?}): the set's imports dropped"
+                ));
+                self.drop_set();
+                self.lend_at = match e {
+                    SubmitError::NotReady => None,
+                    SubmitError::Revoked | SubmitError::Unknown | SubmitError::InUse => {
+                        Some(now + LEND_RETRY)
+                    }
+                };
+            }
+        }
+    }
+
+    /// The smoothness line, once a window of [`REPORT_EVERY`] with frames in it has passed.
+    fn report(&mut self, now: Duration, plane: &mut dyn Plane) {
+        let Some(began) = self.window.began else {
+            return;
+        };
+        if now < began + REPORT_EVERY {
+            return;
+        }
+        let core_late = plane.gpu().map(|g| {
+            g.counters()
+                .late
+                .saturating_sub(self.window.core_late_at_start)
+        });
+        let w = std::mem::take(&mut self.window);
+        let period = self.output.map_or(String::from("unknown"), |o| {
+            format!("{:.3} ms", o.period.as_secs_f64() * 1000.0)
+        });
+        self.lines.push(format!(
+            "gpu-home: {:.1} s: {} frames drawn, {} shown, {} late (core {}), {} flips missed \
+             while moving; gpu {} ms; cpu {} ms; refresh period {period}",
+            now.saturating_sub(began).as_secs_f64(),
+            w.drawn,
+            w.shown,
+            w.late,
+            core_late.map_or("n/a".to_string(), |l| l.to_string()),
+            w.missed,
+            stats(&w.gpu),
+            stats(&w.cpu),
+        ));
+    }
+
+    /// The plane's buffers given back at the end.
+    pub fn finish(&mut self, plane: &mut dyn Plane) {
+        self.drop_set();
+        if plane.hide().is_err() {
+            self.say("the plane couldn't be taken off at the end");
+        }
+    }
+
+    /// The set's buffers and which are the UI's (for the tests).
+    #[cfg(test)]
+    pub fn buffers(&self) -> &[(BufferId, bool)] {
+        &self.bufs
+    }
+
+    #[cfg(test)]
+    pub fn in_flight(&self) -> Option<BufferId> {
+        self.in_flight.map(|f| f.buffer)
+    }
+
+    #[cfg(test)]
+    pub fn set(&self) -> Option<SetId> {
+        self.set
+    }
+
+    #[cfg(test)]
+    pub fn hidden(&self) -> bool {
+        self.hidden
+    }
+
+    #[cfg(test)]
+    pub fn current_transfer(&self) -> Transfer {
+        self.transfer()
+    }
+}
+
+/// "avg 2.91, p99 3.40" of a list of milliseconds, or "n/a".
+fn stats(v: &[f64]) -> String {
+    if v.is_empty() {
+        return "n/a".to_string();
+    }
+    let mut s = v.to_vec();
+    s.sort_by(f64::total_cmp);
+    let avg = s.iter().sum::<f64>() / s.len() as f64;
+    let p99 = s[((s.len() as f64 * 0.99).ceil() as usize).clamp(1, s.len()) - 1];
+    format!("avg {avg:.2}, p99 {p99:.2}")
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+use std::ffi::OsStr;
+use std::path::Path;
+
+use tern_api::browse::EntryKind;
+use tern_api::input::Key;
+use tern_api::playback::{PlaybackEvent, SessionId};
+
+use super::*;
+use crate::home::{Home, ROW_TILES, VISIBLE};
+use crate::library::Shelf;
+
+const NOW: Duration = Duration::from_secs(30);
+
+fn fonts() -> Fonts {
+    Fonts::load().expect("the baked fonts")
+}
+
+fn home(n: usize) -> Home {
+    let mut h = Home::new();
+    let e = (0..n)
+        .map(|i| {
+            tern_api::browse::Entry::new(
+                Path::new("/m"),
+                OsStr::new(&format!("A rather long stand-in title number {i}.mkv")),
+                EntryKind::Video,
+            )
+        })
+        .collect::<Vec<_>>();
+    h.set_shelves(&[Shelf::Ready(e.clone()), Shelf::Ready(e)]);
+    h
+}
+
+fn settled(h: &Home) -> View {
+    let mut v = View::new(h);
+    v.sync(h, NOW);
+    v.settle();
+    v
+}
+
+fn arts(scene: &Scene) -> Vec<&Shape> {
+    scene.shapes().filter(|s| s.kind == Kind::Art).collect()
+}
+
+/// The focused tile's art: the one grown.
+fn focused_art(scene: &Scene) -> Option<&Shape> {
+    arts(scene)
+        .into_iter()
+        .max_by(|a, b| a.w.total_cmp(&b.w))
+        .filter(|s| s.w > TILE_W)
+}
+
+#[test]
+fn the_focused_tile_is_whole_on_screen_in_every_column_of_every_row() {
+    let f = fonts();
+    let mut h = home(ROW_TILES * 3);
+    h.key(Key::Down, false, NOW);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
+    for row in 0..ROWS {
+        for _ in 0..ROW_TILES {
+            let v = settled(&h);
+            let scene = scene(&h, &v, &f, NOW, Transfer::Sdr);
+            let a = focused_art(&scene).expect("a grown tile");
+            assert!(a.x >= 0.0 && a.x + a.w <= VIEW_W, "{:?} {row}", h.focus);
+            assert!(
+                a.y >= FADE.1 && a.y + a.h <= VIEW_H,
+                "{:?} y {}",
+                h.focus,
+                a.y
+            );
+            h.key(Key::Right, false, NOW);
+        }
+        h.key(Key::Down, false, NOW);
+    }
+}
+
+#[test]
+fn tiles_are_drawn_only_near_the_screen() {
+    let f = fonts();
+    let h = home(ROW_TILES * 3);
+    let scene = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    // three rows, the visible five and a neighbour or two each, never fifty
+    let n = arts(&scene).len();
+    assert!((3 * VISIBLE..=3 * (VISIBLE + 3)).contains(&n), "{n}");
+}
+
+#[test]
+fn the_bar_widens_the_focused_item_and_keeps_inside_the_margins() {
+    let f = fonts();
+    let mut h = home(10);
+    h.key(Key::Up, false, NOW);
+    let v = settled(&h);
+    let items = bar_items(&f, &v);
+    for item in Item::ALL {
+        let (x, w) = items[item.index()];
+        assert!(x >= MARGIN && x + w <= VIEW_W - MARGIN, "{item:?}");
+        if item == Item::Movies {
+            assert!(w > ITEM + f.measure(Face::Label, "Movies"));
+        } else {
+            assert!((w - ITEM).abs() < 0.5, "{item:?} {w}");
+        }
+    }
+    // no two overlap
+    let mut spans: Vec<(f32, f32)> = items.to_vec();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for p in spans.windows(2) {
+        assert!(p[0].0 + p[0].1 <= p[1].0 + 0.01);
+    }
+}
+
+#[test]
+fn the_bar_opens_smoothly_over_frames() {
+    let f = fonts();
+    let mut h = home(10);
+    h.key(Key::Up, false, NOW);
+    let mut v = settled(&h);
+    h.key(Key::Right, false, NOW);
+    v.restart(NOW);
+    v.sync(&h, NOW);
+    let mut last = bar_items(&f, &v)[Item::Tv.index()].1;
+    let frame = Duration::from_micros(16_667);
+    let mut t = NOW;
+    let mut frames = 0;
+    while v.animating() {
+        t += frame;
+        v.step(t);
+        let w = bar_items(&f, &v)[Item::Tv.index()].1;
+        // it never shrinks back and never jumps more than a sixth of the way in a frame
+        assert!(w + 0.01 >= last);
+        assert!(w - last < (f.measure(Face::Label, "TV") + WORD_AT + WORD_END) / 6.0 + 1.0);
+        last = w;
+        frames += 1;
+        assert!(frames < 120, "it settles within two seconds");
+    }
+    assert!(frames > 8, "it moves over several frames: {frames}");
+}
+
+#[test]
+fn glyphs_sit_on_whole_pixels_at_1080p_and_so_at_2160p() {
+    let f = fonts();
+    let h = home(10);
+    let scene = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    let glyphs: Vec<&GlyphQuad> = scene.layers.iter().flat_map(|l| &l.glyphs).collect();
+    assert!(glyphs.len() > 50);
+    for g in glyphs {
+        assert_eq!(g.x, g.x.round());
+        assert_eq!(g.y, g.y.round());
+        // at 2160p every 1080p pixel is two: still whole
+        assert_eq!(g.x * 2.0, (g.x * 2.0).round());
+    }
+}
+
+#[test]
+fn the_scene_follows_the_transfer_and_has_the_background() {
+    let f = fonts();
+    let h = home(10);
+    let v = settled(&h);
+    for t in [Transfer::Sdr, Transfer::Pq, Transfer::Hlg] {
+        let s = scene(&h, &v, &f, NOW, t);
+        assert_eq!(s.transfer, t);
+        assert_eq!(s.backdrop, Backdrop::Background);
+    }
+}
+
+#[test]
+fn while_playing_only_the_pill_shows_and_then_nothing() {
+    let f = fonts();
+    let mut h = home(10);
+    h.key(Key::Select, false, NOW);
+    h.on_playback(
+        PlaybackEvent::Started {
+            session: SessionId(1),
+        },
+        NOW,
+    );
+    if let Some(p) = h.playing.as_mut() {
+        p.duration = Some(Duration::from_secs(5400));
+        p.progress = Some(tern_api::playback::status::Progress {
+            state: tern_api::playback::status::PlayState::Playing,
+            position: Duration::from_secs(600),
+            at: tern_api::playback::status::Monotonic::from_duration(NOW),
+            advancing: true,
+            chapter: None,
+            counters: Default::default(),
+            av_offset_micros: 0,
+        });
+    }
+    let v = settled(&h);
+    let s = scene(&h, &v, &f, NOW, Transfer::Pq);
+    assert_eq!(s.backdrop, Backdrop::Clear);
+    assert_eq!(s.layers.len(), 1);
+    assert!(s.shapes().any(|s| s.kind == Kind::Progress));
+    let later = NOW + crate::home::PILL_FOR * 2;
+    let mut v = v;
+    v.sync(&h, later);
+    v.settle();
+    let s = scene(&h, &v, &f, later, Transfer::Pq);
+    assert!(s.layers.iter().all(Layer::is_empty));
+}
+
+#[test]
+fn the_power_menu_and_settings_are_layers_over_home() {
+    let f = fonts();
+    let mut h = home(10);
+    for k in [Key::Up, Key::Right, Key::Right, Key::Right] {
+        h.key(k, false, NOW);
+    }
+    h.key(Key::Select, false, NOW);
+    let base = scene(&home(10), &settled(&home(10)), &f, NOW, Transfer::Sdr)
+        .layers
+        .len();
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert_eq!(s.layers.len(), base + 2, "a scrim and the pane");
+    h.key(Key::Back, false, NOW);
+    h.key(Key::Right, false, NOW);
+    h.key(Key::Select, false, NOW);
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert_eq!(s.layers.len(), base + 1, "the menu");
+}
+
+#[test]
+fn every_tab_has_something_on_screen() {
+    let f = fonts();
+    let mut h = home(0);
+    h.set_shelves(&[Shelf::Empty, Shelf::Looking]);
+    h.key(Key::Up, false, NOW);
+    h.key(Key::Left, false, NOW);
+    for _ in 0..4 {
+        let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+        assert!(s.layers[0].glyphs.len() > 5, "{:?}", h.tab);
+        h.key(Key::Right, false, NOW);
+    }
+}
+
+#[test]
+fn the_clock_reads_as_people_write_it() {
+    assert_eq!(clock(Duration::from_secs(5)), "0:05");
+    assert_eq!(clock(Duration::from_secs(41 * 60 + 12)), "41:12");
+    assert_eq!(clock(Duration::from_secs(2 * 3600 + 7 * 60)), "2:07:00");
+}

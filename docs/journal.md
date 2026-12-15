@@ -1938,3 +1938,18 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   cost the video a frame; a UI frame taking a new 4K picture costs about 20 ms; the core's
   "late" count (545 of 550) is not understood yet.
 
+## 2026-12-15 — Home, a first version on the GPU (`ui/home`)
+
+- **`tern-home-ui`** (`ui-dev`), from `docs/ui/design.md`: the top bar (Search, Movies, TV,
+  Explore; Settings and Power at the right) with glass pills that widen to show their
+  word; the Movies and TV tabs with a stand-in hero and three rows of tiles from the
+  shares' entries (no artwork: there is no library yet); focus by direction keys, OK and
+  Back; OK plays a file, Back stops; Power's dropdown; placeholder panes. Redraws only on
+  change; a `gpu-home:` line every 10 s while drawing.
+- **Text:** Noto Sans Regular and Bold (OFL-1.1, licence beside the data), about 350 Latin
+  characters as outlines, rasterised into an atlas at start; no kerning yet. Icons are
+  shapes in the shader. A font family and an icon set are the user's to choose.
+- 57 tests in the crate, 951 in all. Screenshots from the build machine's GL were looked
+  at in the main session. Not on the Pi yet; `TERN_UI=home` is wired next (`os-dev`).
+- Asked of the API: reboot and shut-down requests; what `late_by` means with `Target::Next`.
+
