@@ -10,9 +10,11 @@
 //! 2. else the one whose title is the name's and whose year is a year off (a release a year
 //!    later in another country);
 //! 3. else, with no year to go by, the one whose title is the name's;
-//! 4. else the top result if it is clearly ahead: its title close to the name's (one holds
-//!    the other), its year within one when there is a year, and either the only result or at
-//!    least [`AHEAD`] times as popular as the next.
+//! 4. else the top result if it is clearly ahead: its title close to the name's (one's words
+//!    run whole and in order inside the other's, the shorter at least [`CLOSE_WORDS`] words or
+//!    [`CLOSE_LETTERS`] letters: "ice" is not in "justice"), its year within one when there is
+//!    a year, and either the only result or at least [`AHEAD`] times as popular as the next,
+//!    whose popularity is known (above 0: a next result of none says nothing).
 //!
 //! Two results that fit a step equally (a remake the same year) are told apart only by
 //! popularity, [`AHEAD`] times; otherwise none: the title stays unmatched.
@@ -21,6 +23,10 @@ use super::api::Found;
 
 /// How much more popular the top result must be than the next to be taken on that alone.
 pub const AHEAD: f64 = 3.0;
+/// The shorter title of step 4 has at least this many words...
+pub const CLOSE_WORDS: usize = 2;
+/// ...or this many letters (one word).
+pub const CLOSE_LETTERS: usize = 4;
 
 /// Folds what a name may write differently: lower case, Latin letters without their
 /// accents, `&` as `and`, everything but letters and digits as one space, a leading `the`,
@@ -94,6 +100,28 @@ fn same_title(r: &Found, name: &str) -> bool {
             .is_some_and(|o| normalise(o) == name)
 }
 
+/// Whether two [`normalise`]d titles are close (step 4): the shorter's words, whole and in
+/// order, inside the longer's, and the shorter long enough to tell.
+fn close(a: &str, b: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        s.split(' ')
+            .filter(|w| !w.is_empty())
+            .map(String::from)
+            .collect()
+    };
+    let (wa, wb) = (words(a), words(b));
+    let (short, long) = if wa.len() <= wb.len() {
+        (wa, wb)
+    } else {
+        (wb, wa)
+    };
+    let letters: usize = short.iter().map(|w| w.chars().count()).sum();
+    if short.is_empty() || (short.len() < CLOSE_WORDS && letters < CLOSE_LETTERS) {
+        return false;
+    }
+    long.windows(short.len()).any(|w| w == short.as_slice())
+}
+
 /// The one of `fits`, or the one clearly more popular than the rest.
 fn one(fits: &[&Found]) -> Option<i64> {
     match fits {
@@ -144,7 +172,7 @@ pub fn pick(results: &[Found], title: &str, year: Option<u16>) -> Option<i64> {
     // the top result, if clearly ahead
     let top = results.first()?;
     let top_name = normalise(&top.title);
-    let close = !top_name.is_empty() && (top_name.contains(&name) || name.contains(&top_name));
+    let close = close(&top_name, &name);
     let year_ok = match (year, top.year) {
         (Some(y), Some(ty)) => ty.abs_diff(y) <= 1,
         (Some(_), None) => false,
@@ -152,7 +180,8 @@ pub fn pick(results: &[Found], title: &str, year: Option<u16>) -> Option<i64> {
     };
     let ahead = match results.get(1) {
         None => true,
-        Some(next) => top.popularity > 0.0 && top.popularity >= AHEAD * next.popularity,
+        // a next result of no known popularity makes no one ahead
+        Some(next) => next.popularity > 0.0 && top.popularity >= AHEAD * next.popularity,
     };
     (close && year_ok && ahead).then_some(top.id)
 }
@@ -256,5 +285,45 @@ mod tests {
         assert_eq!(pick(&r, "Orbit Station 2049", Some(2019)), None);
         assert_eq!(pick(&[], "Orbit Station 2049", Some(2019)), None);
         assert_eq!(pick(&r, "!!!", None), None);
+    }
+
+    /// Step 4 compares whole words, the shorter long enough to tell; a next result of no
+    /// popularity doesn't put the top one ahead.
+    #[test]
+    fn close_is_whole_words_and_ahead_needs_a_known_next() {
+        // a short name inside another word, or a word too short to tell
+        for (name, top) in [
+            ("Ice", "Justice Rising"),
+            ("Up", "The Pupil"),
+            ("Up", "Up North"),
+            ("Ark", "Ark of Salt"),
+            ("Paper Boat", "Paper Boats"),
+        ] {
+            let r = [found(3, top, Some(2010), 9.0)];
+            assert_eq!(pick(&r, name, Some(2010)), None, "{name} / {top}");
+        }
+        // whole words in order: close, wherever they are
+        for (name, top) in [
+            ("Lanterns", "Ten Lanterns Returns"),
+            ("Red Harbour", "The Long Red Harbour Night"),
+            ("Orbit Station 2049 Extended", "Orbit Station 2049"),
+        ] {
+            let r = [found(3, top, Some(2010), 9.0)];
+            assert_eq!(pick(&r, name, Some(2010)), Some(3), "{name} / {top}");
+        }
+        // words out of order: not close
+        let r = [found(3, "Harbour Red Night", Some(2010), 9.0)];
+        assert_eq!(pick(&r, "Red Harbour", Some(2010)), None);
+        // the next of popularity 0: nothing is ahead of it
+        let r = [
+            found(3, "Ten Lanterns Returns", Some(2010), 9.0),
+            found(4, "Other", Some(2010), 0.0),
+        ];
+        assert_eq!(pick(&r, "Lanterns", Some(2010)), None);
+        let r = [
+            found(3, "Ten Lanterns Returns", Some(2010), 9.0),
+            found(4, "Other", Some(2010), 1.0),
+        ];
+        assert_eq!(pick(&r, "Lanterns", Some(2010)), Some(3));
     }
 }

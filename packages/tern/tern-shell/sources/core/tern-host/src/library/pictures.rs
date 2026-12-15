@@ -21,6 +21,23 @@ use super::fetcher::FetchShared;
 use super::{LibraryNote, Notify, WallClock};
 use crate::api::library as conv;
 
+/// The largest a picture is decoded to, whatever is asked (0 asks for its own size): a
+/// 4K screen's, so a picture of up to FFmpeg's 8192x8192 never makes a buffer larger.
+pub(super) const MAX_DECODED: (u32, u32) = (3840, 2160);
+
+/// The bounds a picture is decoded within: those asked, each at most [`MAX_DECODED`]'s (0,
+/// "its own size", is that).
+pub(super) fn decode_bounds(max_width: u16, max_height: u16) -> (u32, u32) {
+    let bound = |asked: u16, most: u32| match u32::from(asked) {
+        0 => most,
+        n => n.min(most),
+    };
+    (
+        bound(max_width, MAX_DECODED.0),
+        bound(max_height, MAX_DECODED.1),
+    )
+}
+
 /// A picture asked for.
 pub(super) struct PictureJob {
     pub(super) id: QueryId,
@@ -95,16 +112,17 @@ impl PictureThread {
             let _ = lib.picture_failed(id);
             return Err(LibraryError::NoPicture);
         };
+        let (width, height) = decode_bounds(job.max_width, job.max_height);
         let decoded = self
             .decoder
-            .decode(
-                &bytes,
-                format,
-                u32::from(job.max_width),
-                u32::from(job.max_height),
-            )
+            .decode(&bytes, format, width, height)
             .map_err(|e| {
+                // as a file that isn't a picture: dropped, and fetched again when asked until
+                // it has failed `PICTURE_TRIES` times
                 log!("library: picture {} can't be decoded: {e}", id.0);
+                let _ = self.cache.remove(file);
+                let _ = lib.picture_dropped(id);
+                let _ = lib.picture_failed(id);
                 LibraryError::NoPicture
             })?;
         let expected = (decoded.width as usize)

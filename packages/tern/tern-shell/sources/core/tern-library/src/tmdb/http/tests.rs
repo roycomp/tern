@@ -339,3 +339,43 @@ fn a_body_over_the_cap_is_refused_while_read() {
         Some(NetError::TooLarge)
     );
 }
+
+/// Whether an answer is whole is found from what is new only: a chunked answer fed a byte
+/// at a time is walked once (each chunk counted as it comes, never read again), whole at its
+/// last chunk, as `parse_response` reads it.
+#[test]
+fn a_chunked_answer_read_in_pieces_is_walked_once() {
+    let mut raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+    let head = raw.len();
+    for _ in 0..100 {
+        raw.extend_from_slice(b"10\r\n0123456789abcdef\r\n");
+    }
+    raw.extend_from_slice(b"0\r\n\r\n");
+    let mut p = Progress::default();
+    let mut last = 0;
+    for n in 1..=raw.len() {
+        let whole = p.complete(&raw[..n], 1 << 20).expect("an answer");
+        assert_eq!(whole, n >= raw.len() - 2, "{n}");
+        assert!(p.chunk >= last, "never back");
+        last = p.chunk;
+        // the chunks wholly come, and nothing more
+        let body = n.saturating_sub(head);
+        assert_eq!(p.data, 16 * (body / 22).min(100), "{n}");
+    }
+    assert_eq!(p.chunk, 100 * 22);
+    let (r, _) = parse_response(&raw, 1 << 20).expect("parsed");
+    assert_eq!(r.body.len(), 1600);
+    // a chunk over the room left is refused as soon as its size is read
+    let mut p = Progress::default();
+    let big =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n0123456789abcdef\r\n10\r\n";
+    assert_eq!(p.complete(big, 20), Err(NetError::TooLarge));
+    // a size line that never ends
+    let mut p = Progress::default();
+    let mut endless = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1".to_vec();
+    endless.extend(std::iter::repeat_n(b'0', 5000));
+    assert!(matches!(
+        p.complete(&endless, 1 << 20),
+        Err(NetError::BadResponse(_))
+    ));
+}

@@ -9,8 +9,13 @@
 //!    ([`super::matcher::pick`]); a show by its name; then the title's details in one
 //!    request, and for a show the seasons of its episodes on the box;
 //! 3. the seasons new episodes need;
-//! 4. the posters, backdrops and logos of the matched titles, into the cache, which is then
-//!    held under its size by dropping what was used longest ago.
+//! 4. the posters, backdrops and logos of the matched titles (never fetched, or fetched 150
+//!    days ago: `store::meta::REFRESH_AFTER`), into the cache, which is then held under its
+//!    size by dropping what was used longest ago.
+//!
+//! Before all that, any picture fetched 180 days ago is dropped (TMDB's 6 months), and a
+//! refresh of a title answered with neither its details nor a 404 keeps the match (tried
+//! again a day later).
 //!
 //! **Pace** ([`Pace`]): at most one request every [`MIN_GAP`] (4 a second, far below TMDB's
 //! limit); a `429` waits its `Retry-After` (else [`BACKOFF_429`], doubling) and asks again,
@@ -125,6 +130,15 @@ pub struct Fetcher<'a> {
 impl Fetcher<'_> {
     /// One round (the module's comment).
     pub fn round(&mut self, ctl: &mut dyn Control) -> Outcome {
+        // pictures kept too long go first, key or not (TMDB's 6 months)
+        match self.lib.drop_old_pictures(ctl.wall()) {
+            Ok(old) => {
+                for (_, file) in old {
+                    let _ = self.cache.remove(&file);
+                }
+            }
+            Err(e) => return Outcome::Store(e.to_string()),
+        }
         let Some(ctx) = self.ctx.clone() else {
             return Outcome::NoKey;
         };
@@ -139,7 +153,7 @@ impl Fetcher<'_> {
             if ctl.interrupted() {
                 return Err(Halt::Outcome(Outcome::Interrupted));
             }
-            let pics = self.lib.pictures_to_fetch(1)?;
+            let pics = self.lib.pictures_to_fetch(ctl.wall(), 1)?;
             if let Some(p) = pics.first().filter(|p| p.wanted) {
                 self.picture(p, ctl)?;
                 continue;
@@ -259,6 +273,12 @@ impl Fetcher<'_> {
             },
             _ => Err(ReadError::Shape("not found")),
         };
+        // a refresh keeps its match unless TMDB has no such title any more (404): another
+        // answer, or one it can't read, is tried again after `RETRY_REFRESH`
+        if matches!(task.need, Need::Refresh { .. }) && record.is_err() && resp.status != 404 {
+            self.lib.refresh_failed(task.id, now)?;
+            return Ok(());
+        }
         match record {
             Ok(t) => {
                 let title = self.lib.put_title(task.kind, &t, &ctx.language, now)?;

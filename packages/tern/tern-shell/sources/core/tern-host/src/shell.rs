@@ -54,7 +54,7 @@ use tern_api::playback::{
     ChapterStep as ApiChapterStep, End, PlaybackEvent, PlaybackRequest, Refusal, SessionId,
 };
 use tern_api::power::{PowerEvent, PowerRefusal, PowerRequest};
-use tern_api::settings::{SettingsEvent, SettingsRequest};
+use tern_api::settings::{Refusal as SettingsRefusal, SettingsEvent, SettingsRequest};
 use tern_api::ui::{self, Start, Ui};
 use tern_api::{CoreEvent, Request};
 use tern_core::browse::{ListError, NETWORK_SHARE, Root, RootKind};
@@ -494,6 +494,32 @@ fn playback_text(r: &PlaybackRequest) -> String {
         PlaybackRequest::SelectSubtitles { track, .. } => format!("subtitles #{}", track.0),
         PlaybackRequest::SetSubtitles { mode, .. } => format!("subtitles {mode:?}"),
         PlaybackRequest::Progress { .. } => "progress".into(),
+    }
+}
+
+/// A refused settings request, for the journal: the setting's name (or the group) and the
+/// refusal, never the value asked for (a key is set as a text).
+fn settings_refused_text(r: &SettingsRequest, refusal: &SettingsRefusal) -> String {
+    match r {
+        SettingsRequest::Set { id, key, .. } => {
+            format!(
+                "settings: #{} set {} refused: {refusal:?}",
+                id.0,
+                key.as_str()
+            )
+        }
+        SettingsRequest::Reset { id, key } => {
+            format!(
+                "settings: #{} reset {} refused: {refusal:?}",
+                id.0,
+                key.as_str()
+            )
+        }
+        SettingsRequest::Auto { id, group, on } => format!(
+            "settings: #{} {group:?} Auto {} refused: {refusal:?}",
+            id.0,
+            if *on { "on" } else { "off" }
+        ),
     }
 }
 
@@ -1803,7 +1829,7 @@ impl<S: EventSource> Shell<S> {
     fn settings_request(&mut self, r: &SettingsRequest) {
         let out = self.settings.request(r);
         if let Some(SettingsEvent::Refused { refusal, .. }) = &out.event {
-            log!("settings: {r:?} refused: {refusal:?}");
+            log!("{}", settings_refused_text(r, refusal));
         }
         self.settings_outcome(out);
     }

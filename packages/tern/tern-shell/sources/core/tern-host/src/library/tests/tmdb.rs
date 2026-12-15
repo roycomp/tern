@@ -302,3 +302,173 @@ fn a_key_matches_what_a_scan_found_and_pictures_come_decoded() {
     }
     assert!(scratch.0.join("pictures").is_dir(), "the cache on the box");
 }
+
+/// TMDB, until it goes down: then every request times out.
+struct DownTmdb {
+    up: FakeTmdb,
+    down: Arc<std::sync::atomic::AtomicBool>,
+    asked: Arc<Mutex<usize>>,
+}
+
+impl Transport for DownTmdb {
+    fn get(&mut self, req: &Request) -> Result<Response, NetError> {
+        if let Ok(mut n) = self.asked.lock() {
+            *n += 1;
+        }
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(NetError::Timeout);
+        }
+        self.up.get(req)
+    }
+}
+
+/// Requests made so far, once none has come for a while.
+fn settled(asked: &Mutex<usize>) -> usize {
+    let mut last = usize::MAX;
+    loop {
+        let now = *asked.lock().expect("asked");
+        if now == last {
+            return now;
+        }
+        last = now;
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+/// Whether the requests go past `n` within `within`.
+fn asked_past(asked: &Mutex<usize>, n: usize, within: Duration) -> bool {
+    let end = Instant::now() + within;
+    while Instant::now() < end {
+        if *asked.lock().expect("asked") > n {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+/// While TMDB is down, a picture asked for doesn't start a round before the failure's wait
+/// is over: only new settings do.
+#[test]
+fn a_picture_asked_while_tmdb_is_down_waits_for_the_retry() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let asked = Arc::new(Mutex::new(0usize));
+    let mut cfg = config(&scratch, &fs);
+    cfg.retry = vec![Duration::from_secs(60)];
+    let (d, a) = (down.clone(), asked.clone());
+    cfg.transport = Arc::new(move || {
+        Some(Box::new(DownTmdb {
+            up: FakeTmdb(Arc::new(Mutex::new(Vec::new()))),
+            down: d.clone(),
+            asked: a.clone(),
+        }) as Box<dyn Transport>)
+    });
+    cfg.decoder = Arc::new(|| Box::new(FakeDecoder));
+    let mut r = Rig::start(cfg);
+    r.host.set_prefs(prefs());
+    r.scanned();
+    let show = r.seen("the show matched", |n| match n {
+        LibraryNote::Event(LibraryEvent::ItemChanged { item }, _)
+            if item.kind() == ItemKind::Show && item.matched == MatchState::Matched =>
+        {
+            Some(item.clone())
+        }
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    r.seen("the season", |n| match n {
+        LibraryNote::Event(LibraryEvent::ItemChanged { item }, _)
+            if item.details.as_ref().is_some_and(|d| d.title == "Fog") =>
+        {
+            Some(())
+        }
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    let seasons = r.episodes(show.show.expect("its show")).expect("episodes");
+    let still = seasons[0].episodes[0]
+        .artwork
+        .as_ref()
+        .and_then(|a| a.still)
+        .expect("a still");
+    let before = settled(&asked);
+    // down: the still asked for starts a round, which fails
+    down.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(r.picture(still), Err(LibraryError::NotYet(NotYet::Picture)));
+    assert!(
+        asked_past(&asked, before, Duration::from_secs(5)),
+        "a round"
+    );
+    let failed = settled(&asked);
+    // asked again meanwhile: nothing until the retry is due
+    for _ in 0..3 {
+        assert_eq!(r.picture(still), Err(LibraryError::NotYet(NotYet::Picture)));
+    }
+    assert!(
+        !asked_past(&asked, failed, Duration::from_millis(700)),
+        "a picture asked doesn't cut the wait short"
+    );
+    // new settings do
+    r.host.set_prefs(LibraryPrefs {
+        language: "fr-FR".into(),
+        ..prefs()
+    });
+    assert!(
+        asked_past(&asked, failed, Duration::from_secs(5)),
+        "new settings"
+    );
+}
+
+/// A picture is never decoded larger than a 4K screen, whatever is asked (0: its own size).
+#[test]
+fn pictures_are_decoded_within_4k() {
+    use crate::library::pictures::decode_bounds;
+    assert_eq!(decode_bounds(342, 513), (342, 513));
+    assert_eq!(decode_bounds(0, 0), (3840, 2160));
+    assert_eq!(decode_bounds(u16::MAX, 100), (3840, 100));
+    assert_eq!(decode_bounds(1280, 0), (1280, 2160));
+}
+
+/// Never a picture, whatever it is given.
+struct BrokenDecoder;
+
+impl Decoder for BrokenDecoder {
+    fn decode(&mut self, _: &[u8], _: Format, _: u32, _: u32) -> Result<Rgba, String> {
+        Err("invalid data".into())
+    }
+}
+
+/// A cached file that looks like a picture but doesn't decode is dropped and fetched again
+/// when asked (not answered "no picture" for ever).
+#[test]
+fn a_cached_picture_that_doesn_t_decode_is_fetched_again() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let mut cfg = config(&scratch, &fs);
+    cfg.transport = Arc::new(|| {
+        Some(Box::new(FakeTmdb(Arc::new(Mutex::new(Vec::new())))) as Box<dyn Transport>)
+    });
+    cfg.decoder = Arc::new(|| Box::new(BrokenDecoder));
+    let mut r = Rig::start(cfg);
+    r.host.set_prefs(prefs());
+    r.scanned();
+    let poster = r.seen("a poster ready", |n| match n {
+        LibraryNote::Event(LibraryEvent::PictureReady { picture }, _) => Some(*picture),
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    assert_eq!(r.picture(poster), Err(LibraryError::NoPicture));
+    assert_eq!(
+        r.picture(poster),
+        Err(LibraryError::NotYet(NotYet::Picture))
+    );
+    let came = r.comes(Duration::from_secs(10), |n| {
+        matches!(n, LibraryNote::Event(LibraryEvent::PictureReady { picture }, _) if *picture == poster)
+    });
+    assert!(came, "fetched again");
+}

@@ -443,7 +443,8 @@ pub enum LibraryRequest {
         place: PlaceId,
         setting: PlaceSetting,
     },
-    /// A picture, decoded to fit `max_width` by `max_height` (0: no limit that way).
+    /// A picture, decoded to fit `max_width` by `max_height` (0: no limit that way), and
+    /// never more than 3840 by 2160 (a 4K screen's) whatever is asked.
     Picture {
         id: QueryId,
         picture: PictureId,

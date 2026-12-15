@@ -325,7 +325,10 @@ pub enum Kind {
 }
 
 /// A setting's value, as stored.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Its `Debug` never shows a text's characters, nor a key's last 4 (a key is set as
+/// [`Value::Text`]; a value doesn't know its setting's kind): `Text(<5 characters>)`.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Value {
     Switch(bool),
     Choice(String),
@@ -340,6 +343,23 @@ pub enum Value {
         set: bool,
         last4: String,
     },
+}
+
+impl std::fmt::Debug for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Value::Switch(on) => f.debug_tuple("Switch").field(on).finish(),
+            Value::Choice(c) => f.debug_tuple("Choice").field(c).finish(),
+            Value::Number(n) => f.debug_tuple("Number").field(n).finish(),
+            Value::Text(t) => write!(f, "Text(<{} characters>)", t.chars().count()),
+            Value::List(items) => f.debug_tuple("List").field(items).finish(),
+            Value::Info(channels) => f.debug_tuple("Info").field(channels).finish(),
+            Value::Secret { set, .. } => f
+                .debug_struct("Secret")
+                .field("set", set)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// Whether a setting can be changed, and if not why.
@@ -735,9 +755,16 @@ impl Prefs {
             for (key, value) in file.entries() {
                 // a key of no setting (a mode's switch written by hand, `video.mode.…`, among
                 // them) is an unknown one, kept and not used
-                if def_of(key).is_some() && !prefs.value_ok(key, value) {
+                let Some(d) = def_of(key) else { continue };
+                if !prefs.value_ok(key, value) {
+                    // a key's text is never echoed, even one it doesn't take ("Bearer …")
+                    let shown = if d.shape == Shape::Secret {
+                        "<hidden>"
+                    } else {
+                        value
+                    };
                     warnings.push(format!(
-                        "settings {name}: {key}={value} is not a value it takes; ignored"
+                        "settings {name}: {key}={shown} is not a value it takes; ignored"
                     ));
                 }
             }

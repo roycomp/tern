@@ -10,8 +10,9 @@
 //! after a scan, a picture asked for that isn't there, the key, the language or the adult
 //! switch changed) and at the latest [`super::DAILY`] after the last (the weekly retries and
 //! the 150-day refresh come due without anything else happening). A round that found TMDB
-//! unreachable is tried again after the scanner's waits ([`super::RETRY`]), each longer;
-//! a key TMDB refuses waits for another. A change of the settings ends the round under way
+//! unreachable (or rate-limiting past its tries) is tried again after the scanner's waits
+//! ([`super::RETRY`]), each longer, which only a change of the settings cuts short: a
+//! picture asked or a scan meanwhile waits for it; a key TMDB refuses waits for another. A change of the settings ends the round under way
 //! (between two requests) and starts the next with them. While a file plays, it waits
 //! before each request. With no TMDB key, or a build without FFmpeg (no transport), nothing
 //! is asked of anyone.
@@ -179,12 +180,15 @@ impl FetchThread {
         let mut pace = Pace::default();
         let mut offline = 0usize;
         let mut told_key = None::<bool>;
+        // the settings the last round ran with
+        let mut last = None::<u64>;
         loop {
-            // until kicked, the next round due, or the end
+            // until kicked, the next round due, or the end; after a failure, only new
+            // settings end the wait early (a kick waits for the round due)
             let (prefs, generation) = {
                 let mut w = self.shared.lock();
                 let due = Instant::now() + self.wait(offline);
-                while !w.stop && !w.kick {
+                while !wakes(&w, offline, last) {
                     let left = due.saturating_duration_since(Instant::now());
                     if left.is_zero() {
                         break;
@@ -202,6 +206,7 @@ impl FetchThread {
                 w.kick = false;
                 (w.prefs.clone(), w.generation)
             };
+            last = Some(generation);
             let Some(prefs) = prefs else {
                 continue;
             };
@@ -277,6 +282,14 @@ impl FetchThread {
         }
         w.kick = true;
     }
+}
+
+/// Whether the wait before the next round ends now: at the end; when kicked, unless the
+/// last round failed (TMDB down, answering `429`, or the store) and the settings are the
+/// same: then a kick (a picture asked, a scan) waits for the round due after the failure's
+/// wait, and only new settings (another key, the language) start one at once.
+fn wakes(w: &FetchWish, offline: usize, last: Option<u64>) -> bool {
+    w.stop || (w.kick && (offline == 0 || last != Some(w.generation)))
 }
 
 /// A round's news, as it comes: the items of a group matched (or not), the picture there.

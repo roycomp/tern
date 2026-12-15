@@ -1517,6 +1517,35 @@ fn library_keys_are_secrets_layered_over_the_image_s_keys_file() {
     );
 }
 
+/// A key's text reaches no warning and no `Debug`: one the store holds that isn't a key's
+/// text (TMDB's header form pasted whole), one being set, and the prefs holding them.
+#[test]
+fn a_key_s_text_is_never_echoed_nor_in_a_debug() {
+    let pasted = "Bearer eyJhbGciOiJIUzI1NiJ9.invented-SECRET";
+    let line = format!("library.tmdb_key={pasted}\nlibrary.mdblist_key=invented-SECRET-2\n");
+    for (image, store) in [(line.as_str(), ""), ("", line.as_str())] {
+        let (p, w) = prefs_with(&[], image, store);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(!w[0].contains("SECRET") && !w[0].contains("eyJ"), "{w:?}");
+        assert!(w[0].contains("library.tmdb_key=<hidden>"), "{w:?}");
+        let keys = Store::parse(line.as_bytes()).0;
+        let p = p.with_keys(keys.clone());
+        for text in [format!("{p:?}"), format!("{keys:?}")] {
+            assert!(!text.contains("SECRET") && !text.contains("eyJ"), "{text}");
+        }
+    }
+    // the warning for another kind still shows the value it ignores
+    let (_, w) = prefs_with(&[], "", "ui.glass_frost=frosty\n");
+    assert!(w[0].contains("ui.glass_frost=frosty"), "{w:?}");
+    let v = Value::Text(pasted.into());
+    assert_eq!(format!("{v:?}"), "Text(<43 characters>)");
+    let shown = Value::Secret {
+        set: true,
+        last4: "CRET".into(),
+    };
+    assert_eq!(format!("{shown:?}"), "Secret { set: true, .. }");
+}
+
 /// The language (TMDB's form, canonical case), adult titles (off) and the cache's size.
 #[test]
 fn library_language_adult_and_cache() {

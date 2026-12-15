@@ -172,7 +172,12 @@ pub struct ListItem {
 }
 
 /// A setting's value, of its kind.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+///
+/// Its `Debug` never shows a text's characters, nor a key's last 4: a key is set as
+/// [`Value::Text`], and a value doesn't know its setting's kind, so no text is printed (`Text(<5
+/// characters>)`), and a log line or a panic's message built from a value, a request or an
+/// event can't carry a key.
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Value {
     Switch(bool),
     /// The stored text; empty for none (a mode choice with nothing detected and nothing set:
@@ -192,6 +197,23 @@ pub enum Value {
         set: bool,
         last4: String,
     },
+}
+
+impl std::fmt::Debug for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Value::Switch(on) => f.debug_tuple("Switch").field(on).finish(),
+            Value::Choice(c) => f.debug_tuple("Choice").field(c).finish(),
+            Value::Number(n) => f.debug_tuple("Number").field(n).finish(),
+            Value::Text(t) => write!(f, "Text(<{} characters>)", t.chars().count()),
+            Value::List(items) => f.debug_tuple("List").field(items).finish(),
+            Value::Info(channels) => f.debug_tuple("Info").field(channels).finish(),
+            Value::Secret { set, .. } => f
+                .debug_struct("Secret")
+                .field("set", set)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// Whether a setting can be changed now, and if not why.
@@ -480,6 +502,54 @@ mod tests {
             key: "audio.dts".into(),
         };
         assert_eq!(r.id(), SettingsId(4));
+    }
+
+    /// No `Debug` of a value, a request or an event shows a key: neither one being set (a
+    /// text) nor the last 4 characters a UI may show.
+    #[test]
+    fn debug_never_shows_a_key() {
+        let key = "Bearer eyJhbGciOiJIUzI1NiJ9.invented-test-token";
+        let set = SettingsRequest::Set {
+            id: SettingsId(7),
+            key: "library.tmdb_key".into(),
+            value: Value::Text(key.into()),
+        };
+        let shown = Value::Secret {
+            set: true,
+            last4: "oken".into(),
+        };
+        let setting = Setting {
+            key: "library.tmdb_key".into(),
+            kind: Kind::Secret,
+            group: None,
+            value: shown.clone(),
+            auto: None,
+            lock: Lock::Open,
+            applies: Some(Applies::Now),
+        };
+        for text in [
+            format!("{set:?}"),
+            format!("{set:#?}"),
+            format!("{:?}", Value::Text(key.into())),
+            format!("{shown:?}"),
+            format!("{setting:?}"),
+        ] {
+            for part in ["Bearer", "eyJ", "invented", "token", "oken"] {
+                assert!(!text.contains(part), "{part} in a Debug");
+            }
+        }
+        assert_eq!(
+            format!("{set:?}"),
+            "Set { id: SettingsId(7), key: SettingKey(\"library.tmdb_key\"), \
+             value: Text(<47 characters>) }"
+        );
+        assert_eq!(format!("{shown:?}"), "Secret { set: true, .. }");
+        // the other kinds as derived
+        assert_eq!(format!("{:?}", Value::Number(-3)), "Number(-3)");
+        assert_eq!(
+            format!("{:?}", Value::Choice("forced".into())),
+            "Choice(\"forced\")"
+        );
     }
 
     /// Changes come in a fixed order and name exactly what differs.

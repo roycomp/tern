@@ -74,9 +74,26 @@ enum Line {
 }
 
 /// A settings file's lines.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+///
+/// Its `Debug` shows the keys only, never a value or a comment's text: a store may hold the
+/// library's keys (the user's, or the image's keys file).
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Store {
     lines: Vec<Line>,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let comments = self
+            .lines
+            .iter()
+            .filter(|l| matches!(l, Line::Text(_)))
+            .count();
+        f.debug_struct("Store")
+            .field("keys", &self.entries().map(|(k, _)| k).collect::<Vec<_>>())
+            .field("comments", &comments)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Whether `key` may name a setting: 1 to 128 of `A-Z a-z 0-9 . _ @ -`.

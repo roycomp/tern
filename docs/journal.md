@@ -2104,5 +2104,14 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   picture cache on the box, decoded through FFmpeg off the loop; in `tern-api` an item's
   details and artwork, `Picture`, `Details`, `Episodes`, shows as one item each, the
   notice TMDB's terms require. No crate added. The full suite passes. Open: keys can't be
-  typed in the text UI yet; two spellings of a show can make two groups.
+  typed in the text UI yet; two spellings of a show can make two groups.- **Review of step 2** (`tern-reviewer`, one pass; `docs/logs/2026-12-15-review-library-2.md`):
+  two blocking, both a key reaching the journal (a refused setting logged through Debug;
+  an invalid stored value echoed at start). Fixed by `shell-dev` with tests: both settings
+  `Value` types have a hand-written Debug that never prints a text or a secret, the
+  store's Debug shows only names, and the two lines name the setting only. FFmpeg is given
+  only `tls://host:443`; the request line is written inside the stream. Also fixed: a
+  refresh unmatches only on 404; pictures older than the refresh age are stale; no retry
+  kicked by picture requests while TMDB is down; the matcher compares whole words. Sound
+  as found: what leaves the box, certificate checking fails closed, the cache's paths, the
+  decoder's bounds. 1048 tests pass without Home, which `ui-dev` has in hand.
 

@@ -218,6 +218,80 @@ fn when_a_group_needs_tmdb() {
     assert_eq!(lib.group_state(paper), Ok(Some(MatchCode::Matched)));
     assert_eq!(lib.title_of_group(paper), Ok(Some(title)));
     assert_eq!(lib.title_of_group(quiet), Ok(None));
+    // a refresh that failed (not a 404): matched still, and due again only a day later
+    lib.refresh_failed(paper, refresh).expect("failed");
+    assert_eq!(lib.group_state(paper), Ok(Some(MatchCode::Matched)));
+    assert_eq!(lib.title_of_group(paper), Ok(Some(title)));
+    let papers = |lib: &mut Library, now: i64, lang: &str| {
+        task_names(lib, now, lang)
+            .iter()
+            .filter(|(n, _)| n == "The Paper Boat")
+            .count()
+    };
+    assert_eq!(papers(&mut lib, refresh, "en-US"), 0);
+    assert_eq!(papers(&mut lib, refresh + DAY / 2, "en-US"), 0);
+    assert_eq!(papers(&mut lib, refresh + DAY + 1, "en-US"), 1);
+    // failed in the very second the title was fetched: still not due at once
+    lib.set_matched(paper, title, NOW).expect("matched");
+    assert_eq!(papers(&mut lib, NOW, "fr-FR"), 1, "the language changed");
+    lib.refresh_failed(paper, NOW).expect("failed");
+    assert_eq!(papers(&mut lib, NOW, "fr-FR"), 0);
+    assert_eq!(papers(&mut lib, NOW + DAY + 2, "fr-FR"), 1);
+    // an unmatched group isn't made matched by it
+    lib.refresh_failed(quiet, NOW).expect("no-op");
+    assert_eq!(lib.group_state(quiet), Ok(Some(MatchCode::Unmatched)));
+}
+
+/// TMDB's 6 months: a title's pictures are fetched again after `REFRESH_AFTER`, and any
+/// file is dropped after `PICTURE_KEPT_AT_MOST` (a still among them), fetched again when
+/// asked.
+#[test]
+fn old_pictures_are_fetched_again_or_dropped() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("meta-old-pictures");
+    let mut lib = Library::open(&s.0).expect("open");
+    let place = lib.place(Path::new("/m")).expect("place");
+    add(&mut lib, place, "The Paper Boat (2011).mkv", 1);
+    let g = lib.groups_to_match(NOW, "en-US", 1).expect("tasks")[0].id;
+    let t = lib
+        .put_title(TitleKind::Film, &film_record(501), "en-US", NOW)
+        .expect("title");
+    lib.set_matched(g, t, NOW).expect("matched");
+    let todo = lib.pictures_to_fetch(NOW, 10).expect("todo");
+    let (poster, backdrop) = (todo[0].id, todo[1].id);
+    lib.picture_fetched(poster, "bb/bb00000000000002", 500, NOW)
+        .expect("fetched");
+    lib.picture_fetched(backdrop, "aa/aa00000000000001", 700, NOW + 100 * DAY)
+        .expect("fetched");
+    let refresh = to_i64(REFRESH_AFTER.as_secs());
+    let ids = |lib: &mut Library, now: i64| -> Vec<PictureId> {
+        lib.pictures_to_fetch(now, 10)
+            .expect("todo")
+            .iter()
+            .map(|p| p.id)
+            .collect()
+    };
+    assert_eq!(ids(&mut lib, NOW + refresh), vec![]);
+    assert_eq!(ids(&mut lib, NOW + refresh + 1), vec![poster]);
+    // fetched again: fresh for another 150 days
+    lib.picture_fetched(poster, "bb/bb00000000000002", 500, NOW + refresh + 1)
+        .expect("fetched");
+    assert_eq!(ids(&mut lib, NOW + refresh + 1), vec![]);
+    // no file there any more: not fetched again by itself
+    let keep = to_i64(PICTURE_KEPT_AT_MOST.as_secs());
+    assert_eq!(lib.drop_old_pictures(NOW + 100 * DAY + keep), Ok(vec![]));
+    let gone = lib
+        .drop_old_pictures(NOW + 100 * DAY + keep + 1)
+        .expect("dropped");
+    assert_eq!(gone, vec![(backdrop, "aa/aa00000000000001".to_string())]);
+    let row = lib.picture(backdrop).expect("row").expect("there");
+    assert_eq!(row.file, None);
+    assert_eq!(lib.pictures_bytes(), Ok(500));
+    assert!(!ids(&mut lib, NOW + 100 * DAY + keep + 1).contains(&backdrop));
+    lib.want_picture(backdrop).expect("want");
+    assert!(ids(&mut lib, NOW + 100 * DAY + keep + 1).contains(&backdrop));
 }
 
 #[test]
@@ -388,9 +462,9 @@ fn pictures_wanted_fetched_and_dropped_oldest_first() {
         .put_title(TitleKind::Film, &rec, "en-US", NOW)
         .expect("title");
     // not matched: its pictures aren't fetched
-    assert_eq!(lib.pictures_to_fetch(10).map(|v| v.len()), Ok(0));
+    assert_eq!(lib.pictures_to_fetch(NOW, 10).map(|v| v.len()), Ok(0));
     lib.set_matched(g, t, NOW).expect("matched");
-    let todo = lib.pictures_to_fetch(10).expect("todo");
+    let todo = lib.pictures_to_fetch(NOW, 10).expect("todo");
     assert_eq!(
         todo.iter()
             .map(|p| (p.path.as_str(), p.size.as_str()))
@@ -400,7 +474,7 @@ fn pictures_wanted_fetched_and_dropped_oldest_first() {
     let (poster, backdrop) = (todo[0].id, todo[1].id);
     // asked for: first
     lib.want_picture(backdrop).expect("want");
-    let first = &lib.pictures_to_fetch(1).expect("todo")[0];
+    let first = &lib.pictures_to_fetch(NOW, 1).expect("todo")[0];
     assert_eq!((first.id, first.wanted), (backdrop, true));
     lib.picture_fetched(backdrop, "aa/aa00000000000001", 700, NOW)
         .expect("fetched");
@@ -408,7 +482,7 @@ fn pictures_wanted_fetched_and_dropped_oldest_first() {
         .expect("fetched");
     assert_eq!(lib.pictures_bytes(), Ok(1200));
     assert_eq!(lib.groups_of_picture(poster), Ok(vec![g]));
-    assert_eq!(lib.pictures_to_fetch(10).map(|v| v.len()), Ok(0));
+    assert_eq!(lib.pictures_to_fetch(NOW, 10).map(|v| v.len()), Ok(0));
     // used recently: kept; the backdrop is older and goes
     lib.touch_picture(backdrop, NOW + 2 * 3600).expect("touch");
     lib.touch_picture(backdrop, NOW + 2 * 3600 + 5)
@@ -418,16 +492,16 @@ fn pictures_wanted_fetched_and_dropped_oldest_first() {
     assert_eq!(gone, vec![(poster, "bb/bb00000000000002".to_string())]);
     assert_eq!(lib.pictures_bytes(), Ok(700));
     // dropped: fetched again only when asked
-    assert_eq!(lib.pictures_to_fetch(10).map(|v| v.len()), Ok(0));
+    assert_eq!(lib.pictures_to_fetch(NOW, 10).map(|v| v.len()), Ok(0));
     lib.want_picture(poster).expect("want");
-    assert_eq!(lib.pictures_to_fetch(10).map(|v| v.len()), Ok(1));
+    assert_eq!(lib.pictures_to_fetch(NOW, 10).map(|v| v.len()), Ok(1));
     // failures: not wanted any more, and given up after three
     for _ in 0..PICTURE_TRIES {
         lib.want_picture(poster).expect("want");
         lib.picture_failed(poster).expect("failed");
     }
     lib.want_picture(poster).expect("want");
-    assert_eq!(lib.pictures_to_fetch(10).map(|v| v.len()), Ok(0));
+    assert_eq!(lib.pictures_to_fetch(NOW, 10).map(|v| v.len()), Ok(0));
     let row = lib.picture(poster).expect("row").expect("there");
     assert_eq!((row.file, row.failures), (None, PICTURE_TRIES));
     assert_eq!(lib.picture(PictureId(999)), Ok(None));

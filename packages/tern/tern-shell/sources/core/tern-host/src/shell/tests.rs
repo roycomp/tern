@@ -4293,3 +4293,40 @@ fn a_power_request_refused_is_told_and_nothing_else_asks() {
 }
 
 mod library;
+
+/// A refused setting reaches the journal by its name and the refusal, never by the value
+/// asked for: a key's text refused (TMDB's header form pasted whole) is not in the line.
+#[test]
+fn a_refused_key_is_logged_by_its_name_only() {
+    let pasted = "Bearer eyJhbGciOiJIUzI1NiJ9.invented-SECRET";
+    let r = ApiSettingsRequest::Set {
+        id: SettingsId(9),
+        key: "library.tmdb_key".into(),
+        value: Value::Text(pasted.into()),
+    };
+    let line = settings_refused_text(&r, &SettingsRefusal::Invalid);
+    assert_eq!(line, "settings: #9 set library.tmdb_key refused: Invalid");
+    let reset = ApiSettingsRequest::Reset {
+        id: SettingsId(10),
+        key: "audio.dts".into(),
+    };
+    assert_eq!(
+        settings_refused_text(&reset, &SettingsRefusal::UnknownKey),
+        "settings: #10 reset audio.dts refused: UnknownKey"
+    );
+    // and the keeper's answer the line is drawn from carries nothing of it either
+    let (prefs, _) = tern_core::prefs::Prefs::new(
+        Settings::default(),
+        &|_| None,
+        tern_core::store::Store::new(),
+        tern_core::store::Store::new(),
+    );
+    let mut keeper = crate::settings::Keeper::new(prefs);
+    let out = keeper.request(&r);
+    let Some(SettingsEvent::Refused { refusal, .. }) = &out.event else {
+        panic!("not refused: {:?}", out.event);
+    };
+    let line = settings_refused_text(&r, refusal);
+    assert!(!line.contains("SECRET") && !line.contains("eyJ"), "{line}");
+    assert!(!format!("{r:?}").contains("SECRET"));
+}

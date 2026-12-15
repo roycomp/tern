@@ -435,3 +435,64 @@ fn not_found_and_bad_pictures_and_the_cache_s_cap() {
     assert!(!PathBuf::from(&w.cache.dir).join(&first).exists());
     assert_eq!(w.lib.pictures_bytes(), Ok(JPEG.len() as u64));
 }
+
+/// A refresh keeps its match unless TMDB says the title is gone (404): another status, or
+/// an answer it can't read, leaves the title and its details, and is tried a day later.
+#[test]
+fn a_failed_refresh_keeps_the_match_unless_not_found() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world("refresh", &NAMES[..1]);
+    let mut ctl = FakeControl::new(w.clock.clone());
+    assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+    let matched = |w: &mut World| {
+        w.lib
+            .list(Kind::Films, Order::Title, 10)
+            .expect("films")
+            .iter()
+            .any(|i| i.title.as_ref().is_some_and(|t| t.tmdb == 501))
+    };
+    assert!(matched(&mut w));
+    let details = |w: &World| {
+        w.asked()
+            .iter()
+            .filter(|(_, t, _)| t.starts_with("/3/movie/501?"))
+            .count()
+    };
+    assert_eq!(details(&w), 1);
+    // 150 days on: TMDB answers 403, then an answer it can't read
+    let later = |w: &World, secs: u64| {
+        w.clock.0.fetch_add(secs * 1000, Ordering::SeqCst);
+    };
+    later(&w, store::meta::REFRESH_AFTER.as_secs() + 1);
+    for answer in [status(403), ok(b"{\"id\":501}")] {
+        w.net.queued.clear();
+        w.net.special = vec![("/3/movie/501?", answer.status)];
+        if answer.status == 200 {
+            w.net.special.clear();
+            w.net.queued.push(Ok(answer));
+        }
+        ctl.news.clear();
+        assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+        assert!(matched(&mut w), "the match stays");
+        assert!(
+            !ctl.news.iter().any(|n| matches!(n, News::Unmatched { .. })),
+            "{:?}",
+            ctl.news
+        );
+        // not asked again at once
+        let before = details(&w);
+        assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+        assert_eq!(details(&w), before);
+        // a day later: asked again
+        later(&w, store::meta::RETRY_REFRESH.as_secs() + 1);
+    }
+    // 404: the title is gone, the group unmatched
+    w.net.queued.clear();
+    w.net.special = vec![("/3/movie/501?", 404)];
+    ctl.news.clear();
+    assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
+    assert!(!matched(&mut w));
+    assert!(ctl.news.iter().any(|n| matches!(n, News::Unmatched { .. })));
+}

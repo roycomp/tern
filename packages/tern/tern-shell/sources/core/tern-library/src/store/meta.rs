@@ -17,7 +17,9 @@
 //! **A picture** is a TMDB path at one size; its row is made when a title names it, its file
 //! when it is fetched. The cache's total is held under its cap by dropping the files used
 //! longest ago ([`Library::evict_pictures`]); the row stays, so the picture can be fetched
-//! again when asked.
+//! again when asked. A title's poster, backdrop and logo are fetched again after
+//! [`REFRESH_AFTER`]; any file is dropped after [`PICTURE_KEPT_AT_MOST`]
+//! ([`Library::drop_old_pictures`]: TMDB's 6 months).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -31,6 +33,13 @@ use crate::sqlite::{Row, Value};
 pub const REFRESH_AFTER: Duration = Duration::from_secs(150 * 24 * 3600);
 /// A title with no clear answer is asked again this long after.
 pub const RETRY_UNMATCHED: Duration = Duration::from_secs(7 * 24 * 3600);
+/// A refresh TMDB answered with neither the title nor a 404 (another status, an answer it
+/// can't read) is asked again this long after; the match and what was fetched stay.
+pub const RETRY_REFRESH: Duration = Duration::from_secs(24 * 3600);
+/// A picture is fetched again this long after it was (a poster, backdrop or logo of a
+/// matched title there; [`REFRESH_AFTER`]), and its file dropped at the latest this long
+/// after (TMDB's terms: nothing kept longer than 6 months; fetched again when asked).
+pub const PICTURE_KEPT_AT_MOST: Duration = Duration::from_secs(180 * 24 * 3600);
 /// A picture whose fetch failed this many times isn't fetched again until its title is.
 pub const PICTURE_TRIES: i64 = 3;
 /// The cast kept for a title, in billing order.
@@ -385,7 +394,7 @@ impl Library {
     /// The groups with a file there that need TMDB now, at most `limit`: those never tried
     /// first, then those unmatched since before `now` less [`RETRY_UNMATCHED`], then the
     /// matched ones fetched before `now` less [`REFRESH_AFTER`] or in another language than
-    /// `language`.
+    /// `language` (one whose refresh failed since: after [`RETRY_REFRESH`]).
     pub fn groups_to_match(
         &mut self,
         now: i64,
@@ -394,6 +403,7 @@ impl Library {
     ) -> Result<Vec<GroupTask>> {
         let retry = now - to_i64(RETRY_UNMATCHED.as_secs());
         let refresh = now - to_i64(REFRESH_AFTER.as_secs());
+        let refresh_retry = now - to_i64(RETRY_REFRESH.as_secs());
         Ok(self
             .stmt(
                 "SELECT g.id, g.kind, g.name, g.year, g.tmdb_hint, g.imdb_hint, g.state, t.tmdb \
@@ -401,7 +411,8 @@ impl Library {
                  WHERE EXISTS (SELECT 1 FROM recognised r JOIN files f ON f.id = r.file \
                  WHERE r.grp = g.id AND f.missing_since IS NULL) \
                  AND (g.state = 0 OR (g.state = 2 AND coalesce(g.tried, 0) < ?1) \
-                 OR (g.state = 1 AND (t.id IS NULL OR t.fetched < ?2 OR t.language != ?3))) \
+                 OR (g.state = 1 AND (t.id IS NULL OR ((t.fetched < ?2 OR t.language != ?3) \
+                 AND (coalesce(g.tried, 0) <= t.fetched OR g.tried < ?5))))) \
                  ORDER BY g.state, g.id LIMIT ?4",
             )?
             .query(
@@ -410,6 +421,7 @@ impl Library {
                     Value::Int(refresh),
                     Value::Text(language),
                     Value::Int(to_i64(limit as u64)),
+                    Value::Int(refresh_retry),
                 ],
                 |r| {
                     let state = MatchCode::from_code(r.int(6)?);
@@ -443,6 +455,18 @@ impl Library {
     pub fn set_unmatched(&mut self, group: GroupId, now: i64) -> Result<()> {
         self.stmt("UPDATE groups SET state = 2, title = NULL, tried = ?2 WHERE id = ?1")?
             .execute(&[Value::Int(group.0), Value::Int(now)])?;
+        Ok(())
+    }
+
+    /// A refresh of the matched group failed at `now` (not a 404): it keeps its title, and
+    /// is tried again after [`RETRY_REFRESH`] (a `tried` after its title's `fetched` says so).
+    pub fn refresh_failed(&mut self, group: GroupId, now: i64) -> Result<()> {
+        // after its title's `fetched` even within the same second, so it isn't due at once
+        self.stmt(
+            "UPDATE groups SET tried = max(?2, coalesce((SELECT t.fetched FROM titles t \
+             WHERE t.id = groups.title), 0) + 1) WHERE id = ?1 AND state = 1",
+        )?
+        .execute(&[Value::Int(group.0), Value::Int(now)])?;
         Ok(())
     }
 
@@ -816,28 +840,53 @@ impl Library {
         Ok(())
     }
 
-    /// The pictures to fetch now, at most `limit`: the wanted ones first, then the posters,
-    /// backdrops and logos never fetched of the matched titles with a file there (stills,
-    /// and pictures the cache dropped, only when wanted again), each not failed
-    /// [`PICTURE_TRIES`] times.
-    pub fn pictures_to_fetch(&mut self, limit: usize) -> Result<Vec<PictureRow>> {
+    /// The pictures to fetch at `now`, at most `limit`: the wanted ones first, then the
+    /// posters, backdrops and logos of the matched titles with a file there never fetched or
+    /// fetched before `now` less [`REFRESH_AFTER`] (stills, and pictures the cache dropped,
+    /// only when wanted again), each not failed [`PICTURE_TRIES`] times.
+    pub fn pictures_to_fetch(&mut self, now: i64, limit: usize) -> Result<Vec<PictureRow>> {
+        let stale = now - to_i64(REFRESH_AFTER.as_secs());
         Ok(self
             .stmt(
                 "SELECT id, path, size, file, failures, wanted FROM pictures p \
-                 WHERE file IS NULL AND failures < ?1 AND (wanted = 1 OR fetched IS NULL AND EXISTS ( \
-                 SELECT 1 FROM titles t JOIN groups g ON g.title = t.id \
+                 WHERE failures < ?1 AND ((file IS NULL AND wanted = 1) \
+                 OR ((file IS NULL AND fetched IS NULL OR file IS NOT NULL AND fetched < ?3) \
+                 AND EXISTS (SELECT 1 FROM titles t JOIN groups g ON g.title = t.id \
                  WHERE p.id IN (t.poster, t.backdrop, t.logo) AND EXISTS ( \
                  SELECT 1 FROM recognised r JOIN files f ON f.id = r.file \
-                 WHERE r.grp = g.id AND f.missing_since IS NULL))) \
+                 WHERE r.grp = g.id AND f.missing_since IS NULL)))) \
                  ORDER BY wanted DESC, id LIMIT ?2",
             )?
             .query(
                 &[
                     Value::Int(PICTURE_TRIES),
                     Value::Int(to_i64(limit as u64)),
+                    Value::Int(stale),
                 ],
                 read_picture,
             )?)
+    }
+
+    /// The files fetched before `now` less [`PICTURE_KEPT_AT_MOST`], whatever they are
+    /// (TMDB's 6 months); their rows say so already when this returns (the caller removes
+    /// the files). Fetched again when asked.
+    pub fn drop_old_pictures(&mut self, now: i64) -> Result<Vec<(PictureId, String)>> {
+        let oldest = now - to_i64(PICTURE_KEPT_AT_MOST.as_secs());
+        let out = self
+            .stmt(
+                "SELECT id, file FROM pictures WHERE file IS NOT NULL \
+                 AND coalesce(fetched, 0) < ?1 ORDER BY id",
+            )?
+            .query(&[Value::Int(oldest)], |r| {
+                Ok((PictureId(r.int(0)?), r.text(1)?))
+            })?;
+        self.transaction(|lib| {
+            for (id, _) in &out {
+                lib.picture_dropped(*id)?;
+            }
+            Ok(())
+        })?;
+        Ok(out)
     }
 
     /// The matched shows whose episodes there are in a season not fetched in `language`

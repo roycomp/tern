@@ -272,6 +272,7 @@ pub fn exchange(
     let cap = MAX_HEAD + max_body + 64 * 1024;
     let mut raw = Vec::new();
     let mut buf = [0u8; 16 * 1024];
+    let mut progress = Progress::default();
     loop {
         let n = match stream.read(&mut buf) {
             Ok(n) => n,
@@ -288,26 +289,59 @@ pub fn exchange(
             return Err(NetError::TooLarge);
         }
         // a whole answer with a length or its last chunk: no need to wait for the end
-        if let Ok(Some(_)) = complete(&raw, max_body) {
+        if let Ok(true) = progress.complete(&raw, max_body) {
             break;
         }
     }
     parse_response(&raw, max_body)
 }
 
-/// Whether `raw` holds a whole answer already (by its length or its last chunk).
-fn complete(raw: &[u8], max_body: usize) -> Result<Option<usize>, NetError> {
-    let Some(head_end) = find(raw, b"\r\n\r\n") else {
-        return Ok(None);
-    };
-    let head = parse_head(&raw[..head_end])?;
-    let body = &raw[head_end + 4..];
-    if head.chunked {
-        return Ok(dechunk(body, max_body)?.map(|_| raw.len()));
-    }
-    match head.length {
-        Some(n) if body.len() >= n => Ok(Some(head_end + 4 + n)),
-        Some(_) | None => Ok(None),
+/// How much of an answer being read is known: where its head ends once it has come, and
+/// for a chunked body where the first chunk not wholly read starts, so each read looks only
+/// at what is new (not the whole answer again: linear in its length).
+#[derive(Debug, Default)]
+struct Progress {
+    /// How far the head's end was looked for.
+    searched: usize,
+    /// The head's end (its blank line's start), and the head.
+    head: Option<(usize, Head)>,
+    /// In the body: where the next chunk starts, and the data of those before it.
+    chunk: usize,
+    data: usize,
+}
+
+impl Progress {
+    /// Whether `raw` (what came, the bytes before as last time) holds a whole answer
+    /// already: by its length, or its last chunk.
+    fn complete(&mut self, raw: &[u8], max_body: usize) -> Result<bool, NetError> {
+        if self.head.is_none() {
+            // the blank line may have started in the last piece
+            let from = self.searched.saturating_sub(3).min(raw.len());
+            let Some(i) = find(&raw[from..], b"\r\n\r\n") else {
+                self.searched = raw.len();
+                return Ok(false);
+            };
+            let end = from + i;
+            self.head = Some((end, parse_head(&raw[..end])?));
+        }
+        let Some((end, head)) = &self.head else {
+            return Ok(false);
+        };
+        let body = raw.get(end + 4..).unwrap_or_default();
+        if !head.chunked {
+            return Ok(head.length.is_some_and(|n| body.len() >= n));
+        }
+        loop {
+            let rest = body.get(self.chunk..).unwrap_or_default();
+            match next_chunk(rest, max_body.saturating_sub(self.data))? {
+                None => return Ok(false),
+                Some(Chunk::Last) => return Ok(true),
+                Some(Chunk::Data { size, len, .. }) => {
+                    self.data += size;
+                    self.chunk += len;
+                }
+            }
+        }
     }
 }
 
@@ -397,37 +431,74 @@ fn parse_head(head: &[u8]) -> Result<Head, NetError> {
     Ok(h)
 }
 
-/// A chunked body's data, once its last chunk has come (none before); at most `max` bytes.
-fn dechunk(mut body: &[u8], max: usize) -> Result<Option<Vec<u8>>, NetError> {
-    let mut out = Vec::new();
-    loop {
-        let Some(eol) = find(body, b"\r\n") else {
-            return Ok(None);
-        };
-        let size_text = std::str::from_utf8(&body[..eol])
-            .map_err(|_| NetError::BadResponse("a bad chunk size"))?;
-        let size_text = size_text.split(';').next().unwrap_or_default().trim();
-        if size_text.is_empty() || size_text.len() > 8 {
+/// A chunk at a body's start.
+enum Chunk {
+    /// Its data is `start..start + size` of what was given; `len` bytes in all, its end
+    /// included.
+    Data {
+        start: usize,
+        size: usize,
+        len: usize,
+    },
+    /// The last chunk (trailers may follow: what matters has come).
+    Last,
+}
+
+/// The longest chunk-size line taken (a size and its extensions).
+const MAX_CHUNK_LINE: usize = 4096;
+
+/// The chunk at the start of `body`, once it has wholly come (none before); its data at most
+/// `room` bytes.
+fn next_chunk(body: &[u8], room: usize) -> Result<Option<Chunk>, NetError> {
+    let line = &body[..body.len().min(MAX_CHUNK_LINE)];
+    let Some(eol) = find(line, b"\r\n") else {
+        if body.len() >= MAX_CHUNK_LINE {
             return Err(NetError::BadResponse("a bad chunk size"));
         }
-        let size = usize::from_str_radix(size_text, 16)
-            .map_err(|_| NetError::BadResponse("a bad chunk size"))?;
-        body = &body[eol + 2..];
-        if size == 0 {
-            // trailers, then the end: what matters has come
-            return Ok(Some(out));
+        return Ok(None);
+    };
+    let size_text =
+        std::str::from_utf8(&body[..eol]).map_err(|_| NetError::BadResponse("a bad chunk size"))?;
+    let size_text = size_text.split(';').next().unwrap_or_default().trim();
+    if size_text.is_empty() || size_text.len() > 8 {
+        return Err(NetError::BadResponse("a bad chunk size"));
+    }
+    let size = usize::from_str_radix(size_text, 16)
+        .map_err(|_| NetError::BadResponse("a bad chunk size"))?;
+    if size == 0 {
+        return Ok(Some(Chunk::Last));
+    }
+    if size > room {
+        return Err(NetError::TooLarge);
+    }
+    let start = eol + 2;
+    if body.len() < start + size + 2 {
+        return Ok(None);
+    }
+    if &body[start + size..start + size + 2] != b"\r\n" {
+        return Err(NetError::BadResponse("a chunk without its end"));
+    }
+    Ok(Some(Chunk::Data {
+        start,
+        size,
+        len: start + size + 2,
+    }))
+}
+
+/// A chunked body's data, once its last chunk has come (none before); at most `max` bytes.
+fn dechunk(body: &[u8], max: usize) -> Result<Option<Vec<u8>>, NetError> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    loop {
+        let rest = body.get(at..).unwrap_or_default();
+        match next_chunk(rest, max.saturating_sub(out.len()))? {
+            None => return Ok(None),
+            Some(Chunk::Last) => return Ok(Some(out)),
+            Some(Chunk::Data { start, size, len }) => {
+                out.extend_from_slice(&rest[start..start + size]);
+                at += len;
+            }
         }
-        if out.len() + size > max {
-            return Err(NetError::TooLarge);
-        }
-        if body.len() < size + 2 {
-            return Ok(None);
-        }
-        out.extend_from_slice(&body[..size]);
-        if &body[size..size + 2] != b"\r\n" {
-            return Err(NetError::BadResponse("a chunk without its end"));
-        }
-        body = &body[size + 2..];
     }
 }
 
