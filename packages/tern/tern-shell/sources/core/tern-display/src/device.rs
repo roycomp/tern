@@ -5,7 +5,7 @@
 //! the Pi only) and a fake for tests implement it. Plain data and safe calls only.
 
 use std::io;
-use std::os::fd::RawFd;
+use std::os::fd::{OwnedFd, RawFd};
 
 use tern_core::mode::ModeTiming;
 
@@ -285,6 +285,9 @@ pub trait DumbBuffer: Send {
     /// Bytes per row.
     fn stride(&self) -> u32;
     fn pixels(&mut self) -> &mut [u8];
+    /// A dma-buf of the buffer (PRIME), the caller's own: what a GPU front end renders into
+    /// (ADR-0012). Each call makes a new one onto the same memory.
+    fn export(&self) -> io::Result<OwnedFd>;
 }
 
 /// Makes dumb buffers on a device from any thread, apart from the [`Device`] (whose owner

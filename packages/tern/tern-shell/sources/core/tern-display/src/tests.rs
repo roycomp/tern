@@ -1587,3 +1587,5 @@ fn the_fake_refuses_what_vc4_cannot_shrink() {
     // up by any factor
     assert!(dev.commit(&plane(16, 1920), ATOMIC_TEST_ONLY, 0).is_ok());
 }
+
+mod gpu;

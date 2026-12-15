@@ -29,7 +29,14 @@
 //! then tears what is on screen); the UI's again from that event on. A [`GpuEvent::Revoked`]
 //! ends the whole set: none of its buffers is shown again, none may be submitted, and the UI
 //! drops its imports of them (rendering into one is harmless, only wasted). A submission the
-//! core refused ([`SubmitError`]) leaves the buffer where it was.
+//! core refused ([`SubmitError`]) leaves the buffer where it was. One exception at the start:
+//! a buffer the plane shows, or is about to show, when the set is first lent (the CPU path's
+//! last frame) is the core's until the [`GpuEvent::Released`] that names it (submitting it is refused
+//! [`SubmitError::InUse`] until then).
+//!
+//! A mode change keeps the set: the buffers are the plane's size, which the plane scales to
+//! every mode, so the core only tells [`GpuEvent::Output`]. A set is revoked only when its
+//! buffers themselves go (the display closing).
 //!
 //! The descriptors: each [`LentBuffer::fd`] is the UI's own (a duplicate the core made for
 //! it): it closes it whenever it likes, usually right after importing it (an import keeps the
@@ -215,7 +222,9 @@ pub enum Release {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Revoke {
     /// The output's mode changed and the core made the plane's buffers again
-    /// ([`GpuEvent::Output`] follows).
+    /// ([`GpuEvent::Output`] follows). The core on the box keeps its buffers through every
+    /// mode (the module's comment) and doesn't send it; a UI handles it as it does `Closed`
+    /// and lends again.
     Mode,
     /// The display closed (the TV gone, the program stopping): nothing can be lent until
     /// [`crate::plane::PlaneEvent::Ready`].
@@ -258,8 +267,10 @@ pub struct GpuCounters {
 }
 
 /// The UI's plane for a GPU front end ([`crate::plane::Plane::gpu`]), driven from the UI's
-/// thread (or the one thread it renders on). No call waits on the display but
-/// [`GpuPlane::next`], and that only as long as it is told.
+/// thread (or the one thread it renders on). No call waits for a fence or a flip but
+/// [`GpuPlane::next`], and that only as long as it is told; any call may wait for the
+/// display's lock while a modeset holds it (a few hundred milliseconds, the screen dark
+/// meanwhile).
 pub trait GpuPlane: Send {
     /// Lends the current buffer set, with descriptors of the UI's own. Called once a set: at
     /// the start, and after each [`GpuEvent::Revoked`]; called again for the same set, it

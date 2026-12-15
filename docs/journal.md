@@ -1878,3 +1878,25 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - The core's GPU pieces, round 1 (`media-dev`): the API for lent buffers, fences and flip
   times (ADR-0012, sections 2 and 3), with the fake core.
 
+## 2026-12-15 — The core's GPU plane (ADR-0012, sections 2 and 3)
+
+- **The API** (`2a62677`, `media-dev`): `GpuPlane`, reached through `Plane::gpu()`: the
+  core lends the UI plane's buffers as dma-bufs, takes a rendered one back with an optional
+  fence and a target flip, and reports `Shown` (flip sequence, time, period, lateness),
+  `Released`, `Output` and `Revoked`. The fake core implements it. The text path is as it was.
+- **The core's implementation** (this commit): the dumb buffers exported by PRIME; a
+  frame is shown by the next commit once its fence and its buffer are ready, checked with
+  a zero-timeout poll and never `IN_FENCE_FD`, so the commit that carries video doesn't
+  wait on the UI; a mode change keeps the lent set and sends `Output`; with no file playing
+  the UI's own calls make the commits.
+- **Review** (one pass, nothing blocking, four bugs fixed with a test each): a frame after
+  an idle gap counted late; a frame without a fence could stall the video commit through
+  the kernel's implicit sync; a refused commit dropped the subtitle before the UI frame;
+  a spin in `gpu_next` with nothing playing. The fixes were not reviewed again.
+- **Open:** no call yet to hand the plane back to the text path while running (needed for
+  the fallback to the text UI); a frame and a subtitle both refused retry every refresh;
+  one timing-sensitive `tern-host` test failed once in a full run and passed alone
+  (`shell/tests.rs`, the TV's standby under a pausing policy).
+- **Only the Pi can show:** that a dumb buffer's dma-buf poll reflects V3D's write fence,
+  that implicit sync never stalls the video commit, and the flip times' accuracy.
+

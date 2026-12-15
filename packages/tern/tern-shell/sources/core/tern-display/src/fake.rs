@@ -83,6 +83,16 @@ pub struct FakeState {
     /// Fail every commit that puts a framebuffer on this plane with this errno.
     pub refuse_plane: Option<(u32, i32)>,
     pub sequence: u32,
+    /// The vblank count a modeset starts again from (a driver whose count resets when the
+    /// CRTC is set again); none: it runs on.
+    pub modeset_sequence: Option<u32>,
+    /// Refuse vblank requests (`CRTC_QUEUE_SEQUENCE`) with EINVAL.
+    pub fail_vblanks: bool,
+    /// Reads of the events (a hot loop shows as many).
+    pub event_reads: u64,
+    /// Each dumb buffer's stand-in dma-buf, by framebuffer: a pipe holding one byte (readable:
+    /// idle) or none (a GPU still writing it: [`FakeState::set_busy`]).
+    dmabufs: HashMap<u32, FakeDmaBuf>,
     /// The time of the last vblank an event was made for.
     pub time_us: i64,
     /// The fake's "now": events are readable once it reaches their time.
@@ -95,17 +105,68 @@ pub struct FakeState {
     real: Option<(Instant, i64)>,
 }
 
+/// A dumb buffer's stand-in dma-buf (module comment of [`FakeState::set_busy`]).
+#[derive(Debug)]
+struct FakeDmaBuf {
+    read: io::PipeReader,
+    write: io::PipeWriter,
+    busy: bool,
+}
+
 impl FakeState {
     fn make_dumb(&mut self, width: u32, height: u32) -> Box<dyn DumbBuffer> {
         self.next_id += 1;
         let fb = self.next_id;
         self.dumb_sizes.insert(fb, (width, height));
+        // idle: one byte in the pipe; a pipe that can't be made exports nothing
+        let dmabuf = io::pipe().ok().and_then(|(read, mut write)| {
+            use std::io::Write;
+            write.write_all(&[1]).ok()?;
+            let export = read.try_clone().ok()?;
+            self.dmabufs.insert(
+                fb,
+                FakeDmaBuf {
+                    read,
+                    write,
+                    busy: false,
+                },
+            );
+            Some(export)
+        });
         Box::new(FakeDumb {
             fb,
             w: width,
             h: height,
             mem: vec![0; (width * height * 4) as usize],
+            dmabuf,
         })
+    }
+
+    /// Makes the dumb buffer of framebuffer `fb` look written by a GPU (`busy`: its dma-buf
+    /// polls unreadable, as while a write fence on it is unsignalled) or idle again.
+    pub fn set_busy(&mut self, fb: u32, busy: bool) {
+        use std::io::{Read, Write};
+        let Some(b) = self.dmabufs.get_mut(&fb) else {
+            return;
+        };
+        if busy && !b.busy {
+            let mut byte = [0u8; 1];
+            b.busy = b.read.read_exact(&mut byte).is_ok();
+        } else if !busy && b.busy {
+            b.busy = b.write.write_all(&[1]).is_err();
+        }
+    }
+
+    /// The framebuffers of the dumb buffers `width` × `height`, oldest first.
+    pub fn dumbs_of(&self, width: u32, height: u32) -> Vec<u32> {
+        let mut fbs: Vec<u32> = self
+            .dumb_sizes
+            .iter()
+            .filter(|(_, size)| **size == (width, height))
+            .map(|(fb, _)| *fb)
+            .collect();
+        fbs.sort_unstable();
+        fbs
     }
 
     /// From now on the fake's clock runs with the system's (tests with threads that sleep,
@@ -517,6 +578,8 @@ struct FakeDumb {
     w: u32,
     h: u32,
     mem: Vec<u8>,
+    /// Its stand-in dma-buf's read end (the pipe is the state's).
+    dmabuf: Option<io::PipeReader>,
 }
 
 impl DumbBuffer for FakeDumb {
@@ -534,6 +597,14 @@ impl DumbBuffer for FakeDumb {
     }
     fn pixels(&mut self) -> &mut [u8] {
         &mut self.mem
+    }
+    /// A pipe's read end stands in for the dma-buf: a real descriptor of its own, no memory,
+    /// readable while idle ([`FakeState::set_busy`]).
+    fn export(&self) -> io::Result<std::os::fd::OwnedFd> {
+        match &self.dmabuf {
+            Some(read) => Ok(read.try_clone()?.into()),
+            None => Err(io::Error::other("no stand-in dma-buf")),
+        }
     }
 }
 
@@ -658,6 +729,9 @@ impl Device for FakeDevice {
                 ..Default::default()
             };
             s.period_us = mode.period_us().max(1);
+            if let Some(seq) = s.modeset_sequence {
+                s.sequence = seq;
+            }
         }
         if flags & PAGE_FLIP_EVENT != 0 {
             s.next_vblank();
@@ -724,6 +798,9 @@ impl Device for FakeDevice {
 
     fn queue_vblank(&mut self, _crtc: u32, tag: u64) -> io::Result<()> {
         let mut s = self.st();
+        if s.fail_vblanks {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
         s.next_vblank();
         let ev = DrmEvent {
             flip: false,
@@ -738,6 +815,7 @@ impl Device for FakeDevice {
 
     fn read_events(&mut self) -> io::Result<Vec<DrmEvent>> {
         let mut s = self.st();
+        s.event_reads += 1;
         s.tick();
         let now = s.clock_us;
         let (due, later): (Vec<DrmEvent>, Vec<DrmEvent>) =

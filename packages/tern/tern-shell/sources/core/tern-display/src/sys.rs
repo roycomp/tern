@@ -32,6 +32,34 @@ pub fn poll_readable(fd: RawFd, timeout: Duration) -> io::Result<bool> {
     Ok(n > 0 && pfd.revents & libc::POLLIN != 0)
 }
 
+/// Waits until one of `fds` is ready or `timeout` passes; `Ok(true)` when one is: readable,
+/// or never to be (`POLLERR`, `POLLHUP`, `POLLNVAL`: nothing will come of waiting on it).
+/// EINTR counts as a timeout (the caller loops). A sync_file (a GPU fence) is readable once
+/// it has signalled, a dma-buf once its writers' fences have, the DRM fd once an event waits.
+pub fn poll_any_ready(fds: &[RawFd], timeout: Duration) -> io::Result<bool> {
+    let mut pfds: Vec<libc::pollfd> = fds
+        .iter()
+        .map(|&fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    let ms = timeout.as_millis().min(i32::MAX as u128) as libc::c_int;
+    // SAFETY: `pfds` is an array of `pfds.len()` valid pollfds that outlives the call; a
+    // closed or invalid fd in it only sets POLLNVAL in its entry.
+    let n = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, ms) };
+    if n < 0 {
+        let e = io::Error::last_os_error();
+        if e.kind() == io::ErrorKind::Interrupted {
+            return Ok(false);
+        }
+        return Err(e);
+    }
+    let ready = libc::POLLIN | libc::POLLERR | libc::POLLHUP | libc::POLLNVAL;
+    Ok(n > 0 && pfds.iter().any(|p| p.revents & ready != 0))
+}
+
 /// `CLOCK_MONOTONIC` in microseconds: the clock DRM events (with `DRM_CAP_TIMESTAMP_MONOTONIC`)
 /// and ALSA's monotonic timestamps use.
 pub fn monotonic_us() -> i64 {

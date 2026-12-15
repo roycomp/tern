@@ -412,7 +412,9 @@ input, logs the status once a second, stops on SIGTERM), the way to test playbac
 - `tern-display`: `device` (the `Device` trait, topology and frame types), `display` (the
   `Display`: one commit path for the three planes, modesets, the decoder buffers' framebuffers
   (`ImportedFrames`, one per dma-buf, keyed by inode), the UI surface; every request with an
-  event carries a tag, so a late event of a request given up on completes nothing), `formats`
+  event carries a tag, so a late event of a request given up on completes nothing; its child
+  `display::gpu`: the UI buffers lent as dma-bufs to a GPU front end, fence-gated, the flip
+  count, the GPU path's events), `formats`
   (fourccs, SAND modifiers, `IN_FORMATS`, the software frames' buffer layouts), `scanout` (the
   software frames' buffers: DMA heap, pool, `PrimeFrame`), `uevent` (the kernel's DRM hot-plug
   events: `HotplugMonitor`, a netlink socket on the kernel's uevent group, and the parser),
@@ -793,7 +795,7 @@ UI needs is made first, as its own commit. Its rules:
 | TV (CEC) | `CoreEvent::Tv(TvEvent::Standby, On, SourceSelected, SourceLost)`; the policies (standby stops the file, another source stops it once settled, 3 s) are the core's defaults, their effect told as the session's events | a UI pinning a policy through the API (ADR-0011, points 2 and 6): when a UI needs it |
 | Browse | `Request::Browse(BrowseRequest::List { id, dir })`; `CoreEvent::Browse(BrowseEvent::Listed { id, dir, listing })`, `id` a `ListId` the UI minted; the listing a `Listing` (`Entry { name, path, kind }`, `truncated`) or a `ListError { place, kind }`; `Root`, `RootKind` (the places in `ui::Start`); `Place::of` | cancelling a listing: when needed |
 | Playback | `Request::Playback(PlaybackRequest::Open { session, path }, Play { session }, Pause { session }, SeekBy { session, millis }, Chapter { session, step }, Stop { session }, CycleSubtitles { session }, CycleAudio { session }, SelectAudio { session, track }, SelectSubtitles { session, track }, SetSubtitles { session, mode }, Progress { session })`; `CoreEvent::Playback(PlaybackEvent::Opening, Started, Paused, Resumed, Seeking, Seeked, Fallback { fallback, errno }, Ended { end }, Media { media }, Decoding { decoding }, Output { output }, Audio { audio }, Subtitles { subtitles }, Progress { progress }, each with its session; Refused { request, refusal })`; `End`, `Failure { kind: FailureKind, errno }`, `Fallback`, `Refusal` (with `NoSuchTrack`, `NotPlayable`); the status and track types (above) | a seek's target, a file's-end policy: when needed |
-| Display | `Mode` (its settings text, `3840x2160@23.976`), `UiModeOutcome` (in the settings' snapshot); the file's mode and HDR state as the session's `Output` events (step 9); a file whose mode the TV no longer takes ends its session, `End::ModeGone`; the UI's plane (`plane::Plane`: `info`, `present` of a CPU-drawn `Frame` answered by `Presented`, `hide`; `PlaneEvent::Ready`, `Redraw`; `PlaneError`; step 8); its GPU path (`Plane::gpu`, `plane::gpu::GpuPlane`: `lend` a `BufferSet` of `LentBuffer { info: BufferInfo { id: BufferId { set, index }, width, height, format, modifier, offset, pitch }, fd }`, `submit(Submit { buffer, fence, target: Target::Next / Flip { sequence } })` refused by `SubmitError` (`NotReady`, `Revoked`, `Unknown`, `InUse`), `next` a `GpuEvent` (`Shown { buffer, flip: Flip { sequence, at, period }, late_by }`, `Released { buffer, why: Release }`, `Output(Output { mode, period, transfer })`, `Revoked { set, why: Revoke }`), `output`, `last_flip`, `counters`; ADR-0012 points 2 and 3, the API only: the host offers none yet) | the core's side of the GPU path (`tern-display`, `tern-host`); the video tap: ADR-0012 point 4 |
+| Display | `Mode` (its settings text, `3840x2160@23.976`), `UiModeOutcome` (in the settings' snapshot); the file's mode and HDR state as the session's `Output` events (step 9); a file whose mode the TV no longer takes ends its session, `End::ModeGone`; the UI's plane (`plane::Plane`: `info`, `present` of a CPU-drawn `Frame` answered by `Presented`, `hide`; `PlaneEvent::Ready`, `Redraw`; `PlaneError`; step 8); its GPU path (`Plane::gpu`, `plane::gpu::GpuPlane`: `lend` a `BufferSet` of `LentBuffer { info: BufferInfo { id: BufferId { set, index }, width, height, format, modifier, offset, pitch }, fd }`, `submit(Submit { buffer, fence, target: Target::Next / Flip { sequence } })` refused by `SubmitError` (`NotReady`, `Revoked`, `Unknown`, `InUse`), `next` a `GpuEvent` (`Shown { buffer, flip: Flip { sequence, at, period }, late_by }`, `Released { buffer, why: Release }`, `Output(Output { mode, period, transfer })`, `Revoked { set, why: Revoke }`), `output`, `last_flip`, `counters`; ADR-0012 points 2 and 3: the host offers it, `tern-display`'s `display::gpu` under it) | the video tap: ADR-0012 point 4 |
 | Settings | `Request::Settings(SettingsRequest::Set { id, key, value }, Auto { id, group, on }, Reset { id, key })`; `CoreEvent::Settings(SettingsEvent::Changed { by, changes, settings }, Unchanged { id }, Refused { id, refusal })`, `id` a `SettingsId` the UI minted; the `Snapshot` (below) (the start's in `ui::Start`) | the policies' settings (standby, a file's end): with their steps; a key map: ADR-0011's open point 6 |
 | Power | none | logind's suspend, power off, reboot and sleep's events: not yet planned (the box doesn't suspend: [considerations](../considerations.md), "Sleep with the TV") |
 | Lifecycle | `ui::Ui` (`name`, `run(start, core, plane)`), `ui::Start { roots, settings }`, `ui::Next` (`Event`, `Plane`, `Stop`), `ui::channel` (`Link`, the core's end; `Core`, the UI's: `next`, `ask`, `catch_up`, `now`), the bounds `EVENTS`, `REQUESTS`, `STOPS_BEYOND`, `STOP_WITHIN`, `HANG_AFTER` (step 8) | a UI's tie-offs at start (ADR-0011, point 2): when a UI pins something |
@@ -909,8 +911,8 @@ the link carries what changes rarely (`Ready`, `Redraw`), and what came of a fra
 answer to its own call (`Presented`), on the UI's thread, so a UI drawing at the screen's
 rate never wakes the core's loop.
 
-The GPU path (`tern_api::plane::gpu`, ADR-0012 points 2 and 3; the API and its fake only so
-far, `Plane::gpu` is none on the box until the core's side is written): beside `present`, a
+The GPU path (`tern_api::plane::gpu`, ADR-0012 points 2 and 3; the host's `HostPlane` offers
+it over `tern-display`'s `display::gpu`): beside `present`, a
 plane that offers it lends its whole buffer set at once (`lend`: three linear ARGB8888
 buffers of the plane's size, each a dma-buf fd the UI owns and closes after importing it),
 takes a rendered buffer back with the GPU's sync_file fence and the flip it is meant for
@@ -918,8 +920,9 @@ takes a rendered buffer back with the GPU's sync_file fence and the flip it is m
 in order, what came of it (`next`): `Shown` with the flip's sequence, time (the link's clock)
 and the refresh period and how many refreshes late; `Released` when a buffer is the UI's
 again (off screen, replaced while waiting, hidden, its commit refused); `Output` when the
-mode, refresh or curve changed; `Revoked` when the set is gone (a mode set, the display
-closed) and every import of it must be dropped. A buffer is the core's from its submission
+mode, refresh or curve changed (the core keeps the set through modes: the plane scales the
+1080p buffers); `Revoked` when the set is gone (the display closed) and every import of it
+must be dropped. A buffer is the core's from its submission
 to its `Released` (or its set's `Revoked`); a second submission of it is refused `InUse`, a
 revoked set's `Revoked`. The core shows a buffer only once its fence has signalled, so a
 late UI frame keeps the previous one on screen and is counted (`counters().late`), never a
@@ -927,6 +930,23 @@ video fault. While a set is lent, `present` is refused `Busy`. The fake (`fake::
 and its `FakePlane`, behind `fake`) keeps this contract on a clock the test moves, with pipe
 descriptors standing in for the dma-bufs and fences the test signals. `present`, `hide`,
 `info` and the two `PlaneEvent`s stay as they are.
+
+The core's side: the display lends the same three dumb buffers the CPU path draws into, each
+exported once (PRIME, close-on-exec, read-write) and lent as a duplicate. A submitted buffer
+waits until its fence and the buffer's own dma-buf (the GPU's implicit fences, which the
+kernel would wait for in the commit) are done, looked at with a zero-timeout `poll` each time
+a commit's request is built, never passed as `IN_FENCE_FD`: the commit that carries a video
+frame never waits on the UI. A refused commit is made again without the UI frame first (then
+without the subtitle), the frame given back only when that went through. With no file
+playing the next flip's sequence is reckoned by time from the last event, so a frame after an
+idle gap is on time. While a file plays the presenter's commits carry the UI's frames; otherwise the
+front end's own `submit` and `next` make a non-blocking commit with a flip event, and `next`
+waits on the fence and the DRM fd (or for the presenter's news) without the display's lock.
+Flips are counted into a sequence that never goes back: the kernel's vblank count between
+modesets, the events' times across one; the host adds what earlier displays reached, so set
+ids rise and sequences never go back across a display's reopening, and revokes the set when
+the display it was lent from goes. The plane's end gives the buffers back to the CPU path.
+Without a lent set every new branch is skipped: the commits and their timing are as before.
 
 ## The normal mode
 

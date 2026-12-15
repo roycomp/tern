@@ -30,6 +30,10 @@ pub use device::{
     DrmEvent, DumbBuffer, PlaneInfo, PlaneType, PrimeDesc, PrimeFrame, PrimeObject, PrimePlane,
     Prop, PropKind, Props, Topology, parse_events,
 };
+pub use display::gpu::{
+    GpuBuffer, GpuCounters, GpuEvent, GpuFlip, GpuLendError, GpuOutput, GpuRelease, GpuSet,
+    GpuSubmitError, GpuTarget,
+};
 pub use display::{
     Display, DisplayConfig, DisplayError, FlipInfo, Hotplug, HotplugPlan, OutputRequest,
     OutputState, SubtitleBuffer, UiSurface, UiTransfer, modeinfo_bytes, plan_hotplug,

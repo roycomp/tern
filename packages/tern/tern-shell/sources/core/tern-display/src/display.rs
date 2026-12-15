@@ -28,8 +28,8 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
-use std::os::fd::RawFd;
-use std::sync::{Mutex, MutexGuard};
+use std::os::fd::{OwnedFd, RawFd};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use std::sync::Arc;
@@ -49,6 +49,8 @@ use crate::sys;
 macro_rules! log {
     ($($arg:tt)*) => { eprintln!("display: {}", format!($($arg)*)) };
 }
+
+pub(crate) mod gpu;
 
 /// What the display needs of the settings.
 #[derive(Clone, Debug)]
@@ -355,6 +357,8 @@ enum UiState {
     /// Committed, waiting for the flip.
     InFlight,
     OnScreen,
+    /// Submitted on the GPU path, waiting for its fence or its target flip ([`gpu`]).
+    Fenced,
 }
 
 struct UiSlot {
@@ -363,6 +367,15 @@ struct UiSlot {
     width: u32,
     height: u32,
     state: UiState,
+    /// The core's own dma-buf of it, made when it is first lent to a GPU front end.
+    export: Option<OwnedFd>,
+    /// The GPU's fence for it while [`UiState::Fenced`]; closed once it has signalled.
+    fence: Option<OwnedFd>,
+    /// The flip a GPU submission is meant for (none: a CPU frame).
+    target: Option<u64>,
+    /// When a GPU submission for the next flip was taken (`CLOCK_MONOTONIC` µs): its lateness
+    /// is measured from it.
+    next_since: Option<i64>,
 }
 
 /// A frame on the video plane with its framebuffer.
@@ -561,6 +574,17 @@ struct Inner {
     /// The last tag given to a request that sends an event.
     last_tag: u64,
     failed_commits: u64,
+    /// The UI buffers' set, as the GPU path names it: one per display, as the buffers are
+    /// made once and kept through every mode (they are the UI's size, which the plane
+    /// scales).
+    ui_set: u64,
+    /// The GPU path while a set is lent ([`gpu`]); none on the CPU path.
+    gpu: Option<gpu::Lent>,
+    /// The display's flips, counted for the GPU path (kept on both paths).
+    flips: gpu::FlipClock,
+    gpu_counters: gpu::GpuCounters,
+    /// Wakes a GPU front end waiting in [`Display::gpu_next`].
+    gpu_wake: Arc<Condvar>,
 }
 
 pub struct Display {
@@ -811,6 +835,7 @@ impl Display {
             log!("warning: the video plane doesn't list P030 SAND128 (10-bit HEVC frames)");
         }
         let conn_id = conn.id;
+        let mode_now = output.mode.clone();
         let has_edid = has_edid(&conn);
         let ui_wish = cfg.ui_mode;
         if let Some(k) = ui_wish {
@@ -857,6 +882,11 @@ impl Display {
                 commits: 0,
                 last_tag: 0,
                 failed_commits: 0,
+                ui_set: 1,
+                gpu: None,
+                flips: gpu::FlipClock::new(gpu::period_ns(&mode_now)),
+                gpu_counters: gpu::GpuCounters::default(),
+                gpu_wake: Arc::new(Condvar::new()),
             }),
             event_fd,
             conn_id,
@@ -1255,7 +1285,10 @@ impl Display {
     /// Whether a presenter drives the commits (once per refresh). While it does, UI changes
     /// wait for its next commit.
     pub fn set_driven(&self, driven: bool) {
-        self.lock().driven = driven;
+        let mut g = self.lock();
+        g.driven = driven;
+        // a GPU front end waiting makes its own commits again, or leaves them to the presenter
+        g.gpu_wake.notify_all();
     }
 
     /// The current time on the clock flip events use (`CLOCK_MONOTONIC`), in microseconds.
@@ -1350,6 +1383,14 @@ impl Display {
         let flags = ATOMIC_NONBLOCK | PAGE_FLIP_EVENT;
         let req = g.frame_request(fb, frame.desc());
         let mut result = g.commit(&req, flags, "frame", tag);
+        // again without a GPU front end's frame when the kernel refused the commit: a UI frame
+        // never costs the video one, nor the subtitle; it is to blame only when the commit
+        // goes through without it
+        if let Some(left_out) = g.leave_out_gpu_frame(&result) {
+            let req = g.frame_request(fb, frame.desc());
+            result = g.commit(&req, flags, "frame", tag);
+            g.blame_gpu_frame(left_out, &result);
+        }
         // again without the subtitle picture when the kernel refused it: a subtitle never
         // costs the video a frame
         if let Some(refused) = g.drop_refused_subtitle(&result) {
@@ -1399,6 +1440,16 @@ impl Display {
         let tag = g.new_tag();
         let flags = ATOMIC_NONBLOCK | PAGE_FLIP_EVENT;
         let mut result = g.commit(&req, flags, "refresh", tag);
+        if let Some(left_out) = g.leave_out_gpu_frame(&result) {
+            let req = g.refresh_request(recommit);
+            if req.is_empty() {
+                // the UI's frame was all the commit carried: it was to blame
+                g.blame_gpu_frame(left_out, &Ok(()));
+                return g.idle_vblank();
+            }
+            result = g.commit(&req, flags, "refresh", tag);
+            g.blame_gpu_frame(left_out, &result);
+        }
         if let Some(refused) = g.drop_refused_subtitle(&result) {
             let req = g.refresh_request(recommit);
             result = g.commit(&req, flags, "refresh", tag);
@@ -1607,35 +1658,16 @@ impl Display {
     /// Lends a UI buffer to draw into, `None` when all are busy (draw on the next round) or
     /// there is no UI plane. The buffers are the configured UI size; the plane scales them to
     /// the mode.
+    ///
+    /// None while a GPU front end has the buffers lent ([`Display::gpu_lend`]): the two paths
+    /// share them, and one front end draws at a time.
     pub fn ui_surface(&self) -> Option<UiSurface<'_>> {
         let mut g = self.lock();
         g.ui_plane.as_ref()?;
-        if g.ui.is_empty() {
-            let (w, h) = g.cfg.ui_size;
-            for i in 0..3 {
-                match g.dev.create_dumb(w, h) {
-                    Ok(buf) => {
-                        log!(
-                            "UI buffer {i}: {w}x{h} ARGB8888, stride {}, framebuffer {}",
-                            buf.stride(),
-                            buf.fb_id()
-                        );
-                        let fb = buf.fb_id();
-                        g.ui.push(UiSlot {
-                            buf: Some(buf),
-                            fb,
-                            width: w,
-                            height: h,
-                            state: UiState::Free,
-                        });
-                    }
-                    Err(e) => {
-                        log!("can't create UI buffer {i} ({w}x{h}): {e}");
-                        break;
-                    }
-                }
-            }
+        if g.gpu.is_some() {
+            return None;
         }
+        g.ensure_ui_buffers();
         let slot =
             g.ui.iter()
                 .position(|s| s.state == UiState::Free && s.buf.is_some())?;
@@ -1676,9 +1708,11 @@ impl Display {
     /// Takes the UI plane off (with the next commit, as for [`Display::submit_ui`]).
     pub fn hide_ui(&self) -> Result<(), DisplayError> {
         let mut g = self.lock();
-        for s in g.ui.iter_mut() {
-            if s.state == UiState::Pending {
-                s.state = UiState::Free;
+        for i in 0..g.ui.len() {
+            if matches!(g.ui[i].state, UiState::Pending | UiState::Fenced) {
+                g.ui[i].state = UiState::Free;
+                // a GPU frame waiting is given back unshown
+                g.gpu_release(i, gpu::GpuRelease::Hidden);
             }
         }
         g.ui_change = Some(None);
@@ -1703,6 +1737,42 @@ impl Display {
 }
 
 impl Inner {
+    /// Makes the UI buffers the first time they are needed: three of the configured UI size
+    /// (fewer when the device runs out), kept for the display's life.
+    fn ensure_ui_buffers(&mut self) {
+        if !self.ui.is_empty() {
+            return;
+        }
+        let (w, h) = self.cfg.ui_size;
+        for i in 0..3 {
+            match self.dev.create_dumb(w, h) {
+                Ok(buf) => {
+                    log!(
+                        "UI buffer {i}: {w}x{h} ARGB8888, stride {}, framebuffer {}",
+                        buf.stride(),
+                        buf.fb_id()
+                    );
+                    let fb = buf.fb_id();
+                    self.ui.push(UiSlot {
+                        buf: Some(buf),
+                        fb,
+                        width: w,
+                        height: h,
+                        state: UiState::Free,
+                        export: None,
+                        fence: None,
+                        target: None,
+                        next_since: None,
+                    });
+                }
+                Err(e) => {
+                    log!("can't create UI buffer {i} ({w}x{h}): {e}");
+                    break;
+                }
+            }
+        }
+    }
+
     /// The UI mode (the mode on screen, should the index ever be out of the list).
     fn ui_timing(&self) -> ModeTiming {
         self.modes
@@ -1878,7 +1948,7 @@ impl Inner {
                 "gave up waiting for a flip event ({} ms)",
                 p.since.elapsed().as_millis()
             );
-            self.complete(p);
+            self.gave_up(p);
         }
     }
 
@@ -1901,7 +1971,7 @@ impl Inner {
                             "gave up waiting for a flip event ({} ms)",
                             p.since.elapsed().as_millis()
                         );
-                        self.complete(p);
+                        self.gave_up(p);
                     }
                 }
                 None => {
@@ -1912,11 +1982,20 @@ impl Inner {
                             "gave up waiting for a flip event ({} ms)",
                             p.since.elapsed().as_millis()
                         );
-                        self.complete(p);
+                        self.gave_up(p);
                     }
                 }
             }
         }
+    }
+
+    /// A request whose event never came, completed as if it had flipped now.
+    fn gave_up(&mut self, p: Pending) {
+        if p.flip {
+            let now = self.dev.now_us();
+            self.flips.assumed(now);
+        }
+        self.complete(p);
     }
 
     fn complete(&mut self, p: Pending) {
@@ -1936,6 +2015,9 @@ impl Inner {
     fn process(&mut self, events: &[DrmEvent]) -> Option<FlipInfo> {
         let mut info = None;
         for e in events {
+            if e.crtc_id == self.crtc.id || e.crtc_id == 0 {
+                self.flips.saw(e.sequence, e.time_us);
+            }
             match self.flip {
                 Some(p) if p.flip == e.flip && p.tag == e.tag => {
                     self.flip = None;
@@ -2221,6 +2303,8 @@ impl Inner {
     }
 
     fn ui_props_if_changed(&mut self, req: &mut Vec<(u32, u32, u64)>) {
+        // a GPU frame whose fence has signalled joins this commit; nothing while none is lent
+        self.gpu_promote();
         if let Some(change) = self.ui_change {
             self.ui_props(req, change);
         }
@@ -2256,18 +2340,32 @@ impl Inner {
             return;
         }
         let hidden = !self.ui_enabled;
-        for s in self.ui.iter_mut() {
+        let mut shown = Vec::new();
+        let mut off = Vec::new();
+        for (i, s) in self.ui.iter_mut().enumerate() {
             match s.state {
-                UiState::OnScreen => s.state = UiState::Free,
+                UiState::OnScreen => {
+                    s.state = UiState::Free;
+                    off.push(i);
+                }
                 UiState::InFlight => {
-                    s.state = if hidden {
-                        UiState::Free
+                    if hidden {
+                        s.state = UiState::Free;
+                        off.push(i);
                     } else {
-                        UiState::OnScreen
+                        s.state = UiState::OnScreen;
+                        shown.push(i);
                     }
                 }
                 _ => {}
             }
+        }
+        // the GPU path's news: the new frame first, then the one it replaced
+        for i in shown {
+            self.gpu_shown(i);
+        }
+        for i in off {
+            self.gpu_release(i, gpu::GpuRelease::OffScreen);
         }
     }
 
@@ -2467,6 +2565,8 @@ impl Inner {
             return Err(DisplayError::Rejected(what, e));
         }
         log!("modeset done in {} ms", started.elapsed().as_millis());
+        // the vblank count may start again with the CRTC: the flips go on by their times
+        self.flips.modeset(gpu::period_ns(&req.mode));
         if let Some(old) = self.mode_blob.replace(mode_blob) {
             let _ = self.dev.destroy_blob(old);
         }
@@ -2490,6 +2590,12 @@ impl Inner {
             max_bpc,
             colorspace,
         };
+        if !same_timing(&previous_output.mode, &req.mode) || previous_output.dynamic != req.dynamic
+        {
+            // a GPU front end keeps its buffers (the plane scales them to the new mode) and
+            // hears of the new output
+            self.gpu_output_changed();
+        }
         match (first, fb) {
             (Some(frame), Some(fb)) => self.pending = Some(Shown { frame, fb }),
             _ => {

@@ -10,7 +10,7 @@ use std::ffi::{c_char, c_int, c_void};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::mem::{offset_of, size_of};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -294,6 +294,7 @@ unsafe extern "C" {
         user_data: *mut c_void,
     ) -> c_int;
     fn drmPrimeFDToHandle(fd: c_int, prime_fd: c_int, handle: *mut u32) -> c_int;
+    fn drmPrimeHandleToFD(fd: c_int, handle: u32, flags: u32, prime_fd: *mut c_int) -> c_int;
     fn drmCloseBufferHandle(fd: c_int, handle: u32) -> c_int;
     fn drmModeAddFB2WithModifiers(
         fd: c_int,
@@ -1107,6 +1108,21 @@ impl DumbBuffer for DrmDumb {
     }
     fn pixels(&mut self) -> &mut [u8] {
         self.map.as_mut_slice()
+    }
+    fn export(&self) -> io::Result<OwnedFd> {
+        let mut out: c_int = -1;
+        // close-on-exec only (DRM_CLOEXEC): the GPU imports it as it is, and nothing maps it
+        // for the CPU (a UI never reads these buffers back, ADR-0012)
+        let flags = libc::O_CLOEXEC as u32;
+        // SAFETY: `out` takes the new descriptor; `handle` is this buffer's own GEM handle,
+        // live while `self` is, on the DRM fd `file` holds open.
+        check(unsafe { drmPrimeHandleToFD(self.file.as_raw_fd(), self.handle, flags, &mut out) })?;
+        if out < 0 {
+            return Err(io::Error::other("PRIME_HANDLE_TO_FD gave no descriptor"));
+        }
+        // SAFETY: the kernel just installed `out` as a new descriptor of this process, which
+        // nothing else owns.
+        Ok(unsafe { OwnedFd::from_raw_fd(out) })
     }
 }
 
