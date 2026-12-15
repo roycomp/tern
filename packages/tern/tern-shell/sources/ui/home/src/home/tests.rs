@@ -451,7 +451,7 @@ fn settings_opens_a_pane_that_back_closes() {
 const TO_FROST: [Key; 4] = [Key::Down, Key::Down, Key::Down, Key::Right];
 
 #[test]
-fn in_settings_left_and_right_set_the_frost_in_tens() {
+fn in_settings_ok_adjusts_the_frost_and_left_and_right_step_it_in_tens() {
     let mut h = home_with(4, 0);
     assert_eq!(h.frost_percent, crate::frost::DEFAULT_PERCENT);
     assert_eq!(h.frost(), 0.5);
@@ -461,6 +461,11 @@ fn in_settings_left_and_right_set_the_frost_in_tens() {
     press(&mut h, &[Key::Select]);
     assert_eq!(h.overlay, Some(Overlay::Settings));
     press(&mut h, &TO_FROST);
+    // on its row Left and Right change nothing; OK starts adjusting it
+    assert!(press(&mut h, &[Key::Right]).is_empty());
+    assert_eq!(h.frost_percent, 50);
+    assert!(press(&mut h, &[Key::Select]).is_empty());
+    assert!(h.settings.adjust);
     assert_eq!(press(&mut h, &[Key::Right]), vec![Action::Frost(60)]);
     assert_eq!(h.frost(), 0.6);
     // a held key steps on
@@ -476,9 +481,12 @@ fn in_settings_left_and_right_set_the_frost_in_tens() {
     }
     assert_eq!((h.frost_percent, h.frost()), (0, 0.0));
     assert!(press(&mut h, &[Key::Left]).is_empty(), "nothing under 0");
-    // Up (the first row) and the play keys leave it; Back twice closes Settings and keeps it
+    // Up (the first row) ends adjusting, the play keys leave it; Back twice closes Settings
+    // and keeps it
     press(&mut h, &[Key::Right, Key::Up, Key::PlayPause]);
     assert_eq!(h.frost_percent, 10);
+    assert!(!h.settings.adjust);
+    assert!(press(&mut h, &[Key::Right]).is_empty());
     assert_eq!(h.overlay, Some(Overlay::Settings));
     press(&mut h, &[Key::Back, Key::Back]);
     assert_eq!((h.overlay, h.frost_percent), (None, 10));
@@ -489,10 +497,28 @@ fn in_settings_left_and_right_set_the_frost_in_tens() {
     assert!(!h.take_frost(core(55, false)));
     // opened again on the section and row it was left on
     press(&mut h, &[Key::Select, Key::Right]);
-    assert_eq!(press(&mut h, &[Key::Left]), vec![Action::Frost(50)]);
-    // fixed by the box's configuration: shown, never changed
+    assert!(!h.settings.adjust, "opened again, not adjusting");
+    assert_eq!(
+        press(&mut h, &[Key::Select, Key::Left]),
+        vec![Action::Frost(50)]
+    );
+    // fixed by the box's configuration: shown, never changed; a step says why
     assert!(h.take_frost(core(30, true)));
     assert!(press(&mut h, &[Key::Left, Key::Right]).is_empty());
+    assert!(
+        h.toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("configuration"))
+    );
+    // OK ends adjusting; OK again doesn't start it, and says why
+    h.toast = None;
+    assert!(press(&mut h, &[Key::Select, Key::Select]).is_empty());
+    assert!(!h.settings.adjust);
+    assert!(
+        h.toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("configuration"))
+    );
     assert_eq!((h.frost_percent, h.frost_fixed), (30, true));
     assert_eq!(h.overlay, Some(Overlay::Settings));
     h.frost_refused(true, NOW);

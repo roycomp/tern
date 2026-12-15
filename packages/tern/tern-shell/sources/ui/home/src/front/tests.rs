@@ -594,6 +594,15 @@ fn the_frost_starts_at_the_default_and_settings_changes_it_live() {
         r.key(k);
         r.frame();
     }
+    // OK on its row: adjusted, drawn so
+    for _ in 0..60 {
+        r.frame();
+    }
+    let rested = r.frames();
+    r.key(Key::Select);
+    r.frame();
+    assert!(r.front.home.settings.adjust);
+    assert!(r.frames() > rested, "a frame for the cue");
     for _ in 0..60 {
         r.frame();
     }
@@ -671,10 +680,14 @@ fn a_frost_fixed_by_the_configuration_is_shown_and_never_asked() {
         (r.front.home.frost_percent, r.front.home.frost_fixed),
         (20, true)
     );
-    for k in TO_FROST.into_iter().chain([Key::Right, Key::Left]) {
+    for k in TO_FROST
+        .into_iter()
+        .chain([Key::Right, Key::Left, Key::Select])
+    {
         r.key(k);
         r.frame();
     }
+    assert!(!r.front.home.settings.adjust);
     assert!(
         !r.core
             .requests()
@@ -692,6 +705,7 @@ fn a_refused_frost_goes_back_and_says_why() {
         r.frame();
     }
     // asked, and refused before the fake core sees it: the configuration fixed it meanwhile
+    r.key(Key::Select);
     r.key(Key::Right);
     assert_eq!(r.front.home.frost_percent, 60);
     let asked: Vec<Request> = r.front.take_requests();

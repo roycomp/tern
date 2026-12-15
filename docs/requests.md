@@ -313,3 +313,8 @@ only) and reported:
   ignores the panel beneath. They should affect each other. "check if that is true."
 - "the player is missing all the features from the text coreui that we arranged. bring it
   back."
+
+## 2026-12-15 — Settings: Left and Right don't change a value
+
+- In Settings, with a row on the right highlighted, Left goes back to the sections list
+  on the left and Right does nothing; neither cycles the setting.

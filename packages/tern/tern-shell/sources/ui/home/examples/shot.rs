@@ -7,7 +7,7 @@
 //! ```text
 //! tools/tern/cargo.sh run -p tern-home-ui --example shot -- \
 //!     [row|bar|power|player-overlay|player-audio|player-skip|browser|settings|settings-choice|
-//!      settings-system] [out.png] [frost percent]
+//!      settings-system|settings-adjust] [out.png] [frost percent]
 //! ```
 //!
 //! By default the Movies tab with the focus on a tile, the glass at the setting's default

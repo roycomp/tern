@@ -51,6 +51,11 @@ const POP_HEAD: f32 = 52.0;
 /// A switch's track.
 const SWITCH_W: f32 = 64.0;
 const SWITCH_H: f32 = 36.0;
+/// A slider's track and knob; larger while it is adjusted.
+pub const SLIDER_TRACK: f32 = 6.0;
+const SLIDER_KNOB: f32 = 24.0;
+pub const SLIDER_ADJUST_TRACK: f32 = 8.0;
+pub const SLIDER_ADJUST_KNOB: f32 = 32.0;
 /// A switch that is on: a calm green.
 const ON: [f32; 4] = [0.20, 0.72, 0.42, 1.0];
 
@@ -205,16 +210,31 @@ fn switch(shapes: &mut Vec<Shape>, on: bool, right: f32, cy: f32, a: f32) {
     shapes.push(Shape::new(Kind::Fill, kx, cy - k * 0.5, k, k, k * 0.5).color(grey(1.0, a)));
 }
 
-/// A slider whose track ends at `right`, `done` along it, centred on `cy`.
-fn slider(shapes: &mut Vec<Shape>, done: f32, x: f32, w: f32, cy: f32, a: f32) {
+/// A slider whose track ends at `right`, `done` along it, centred on `cy`. While it is
+/// adjusted (OK on its row, Left and Right step it) the track is thicker and the knob larger,
+/// in a halo of light.
+fn slider(shapes: &mut Vec<Shape>, done: f32, x: f32, w: f32, cy: f32, a: f32, adjusting: bool) {
     let ink = grey(1.0, a);
+    let (th, k) = if adjusting {
+        (SLIDER_ADJUST_TRACK, SLIDER_ADJUST_KNOB)
+    } else {
+        (SLIDER_TRACK, SLIDER_KNOB)
+    };
     shapes.push(
-        Shape::new(Kind::Progress, x, cy - 3.0, w, 6.0, 3.0)
+        Shape::new(Kind::Progress, x, cy - th * 0.5, w, th, th * 0.5)
             .params(done, 0.0)
             .color(ink),
     );
-    let k = 24.0;
     let kx = x + w * done - k * 0.5;
+    if adjusting {
+        shapes.push(shadow(
+            [kx, cy - k * 0.5, k, k],
+            k * 0.5,
+            14.0,
+            0.0,
+            grey(1.0, 0.45 * a),
+        ));
+    }
     shapes.push(shadow(
         [kx, cy - k * 0.5, k, k],
         k * 0.5,
@@ -442,6 +462,9 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
                         SWITCH_W
                     }
                     Control::Slider(done) => {
+                        let adjusting = focused && s.adjust;
+                        // adjusted: its value in full ink
+                        let value_a = if adjusting { 1.0 } else { 0.8 };
                         let vw = right_aligned(
                             &mut list,
                             fonts,
@@ -449,11 +472,11 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
                             &r.value,
                             right,
                             base,
-                            grey(1.0, 0.8 * ink_a),
+                            grey(1.0, value_a * ink_a),
                         );
                         let tw = 260.0;
                         let tx = right - vw.max(70.0) - 28.0 - tw;
-                        slider(&mut controls, done, tx, tw, cy, ink_a);
+                        slider(&mut controls, done, tx, tw, cy, ink_a, adjusting);
                         right - tx
                     }
                     Control::Text | Control::Opens | Control::None => {

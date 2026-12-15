@@ -2,7 +2,8 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! Settings against the API's fake core: every setting shown once, every row reachable and
-//! left by Back, each kind changed as it should be, the locks kept, a change made elsewhere
+//! left by Back, each kind changed by OK as it should be (a number by adjusting it), Left and
+//! Right never changing a setting outside adjusting, the locks kept, a change made elsewhere
 //! followed.
 
 use std::collections::BTreeSet;
@@ -284,24 +285,29 @@ fn every_row_is_reached_and_back_goes_up_then_out() {
 }
 
 #[test]
-fn each_kind_changes_as_it_should_through_the_core() {
+fn each_kind_changes_by_ok_through_the_core() {
     let mut r = Rig::new();
     let e = r.core.connect(tv());
     r.feed(e);
-    // a switch: OK toggles, Left off, Right on; nothing asked when it is so already
+    // a switch: OK toggles; Right leaves it be
     r.go("System", &RowId::Auto(AutoGroup::Audio));
+    assert!(r.key(Nav::Right).is_none());
+    assert!(r.core.settings().auto(AutoGroup::Audio));
     r.key(Nav::Ok);
     assert!(!r.core.settings().auto(AutoGroup::Audio));
     r.go("System", &setting("audio.dts"));
     assert_eq!(r.value("audio.dts"), Some(Value::Switch(false)));
-    assert!(r.key(Nav::Left).is_none(), "already off");
-    assert!(r.key(Nav::Right).is_some());
+    assert!(r.key(Nav::Right).is_none());
+    assert!(r.key(Nav::Ok).is_some());
     assert_eq!(r.value("audio.dts"), Some(Value::Switch(true)));
     r.key(Nav::Ok);
     assert_eq!(r.value("audio.dts"), Some(Value::Switch(false)));
     assert_eq!(r.focused().map(|x| x.control), Some(Control::Switch(false)));
-    // a number: steps within its range
+    // a number: OK adjusts it; Left and Right step within its range; OK ends it
     r.go("System", &setting("audio.offset_ms"));
+    assert!(r.key(Nav::Right).is_none(), "not adjusted yet");
+    assert!(r.key(Nav::Ok).is_none());
+    assert!(r.view.adjust);
     r.key(Nav::Right);
     r.key(Nav::Right);
     assert_eq!(r.value("audio.offset_ms"), Some(Value::Number(50)));
@@ -311,18 +317,27 @@ fn each_kind_changes_as_it_should_through_the_core() {
     }
     assert_eq!(r.value("audio.offset_ms"), Some(Value::Number(-1000)));
     assert!(r.key(Nav::Left).is_none(), "nothing under its minimum");
-    // a choice: Left and Right step, OK opens its list, OK there picks
+    assert!(r.view.adjust && r.view.pane == Pane::Rows);
+    r.key(Nav::Ok);
+    assert!(!r.view.adjust);
+    assert!(r.key(Nav::Right).is_none(), "done: Right changes nothing");
+    assert_eq!(r.value("audio.offset_ms"), Some(Value::Number(-1000)));
+    // a choice: OK opens its list on the choice held, OK there picks; Right steps nothing
     r.go("Player", &setting("player.subtitles"));
     assert_eq!(
         r.focused().map(|x| x.value),
         Some("Forced only".to_string())
     );
-    r.key(Nav::Right);
+    assert!(r.key(Nav::Right).is_none());
+    assert!(r.view.popup.is_none());
+    assert!(r.key(Nav::Ok).is_none());
+    assert_eq!(r.view.popup_list().map(|l| l.focus), Some(1));
+    r.key(Nav::Down);
+    assert!(r.key(Nav::Ok).is_some());
     assert_eq!(
         r.value("player.subtitles"),
         Some(Value::Choice("on".into()))
     );
-    assert!(r.key(Nav::Right).is_none(), "the last option");
     assert!(r.key(Nav::Ok).is_none());
     let list = r.view.popup_list().expect("the list open");
     assert_eq!(
@@ -361,7 +376,8 @@ fn each_kind_changes_as_it_should_through_the_core() {
     );
     // the allowed modes: a list of switches, each switched on its own, the list kept open
     r.go("System", &RowId::Auto(AutoGroup::Video));
-    r.key(Nav::Left);
+    assert!(r.core.settings().auto(AutoGroup::Video));
+    r.key(Nav::Ok);
     assert!(!r.core.settings().auto(AutoGroup::Video));
     r.go("System", &setting("video.modes"));
     assert_eq!(r.focused().map(|x| x.value), Some("All 3".to_string()));
@@ -395,8 +411,8 @@ fn auto_members_are_greyed_with_the_detected_values_and_open_once_auto_is_off() 
             && x.label == "Audio"
             && x.detail == "from Example TV")
     );
-    // a key on it changes nothing and says why
-    assert!(r.key(Nav::Left).is_none());
+    // OK on it changes nothing and says why
+    assert!(r.key(Nav::Ok).is_none());
     assert_eq!(
         r.toasts.last().map(String::as_str),
         Some("Set by Auto from Example TV")
@@ -409,7 +425,7 @@ fn auto_members_are_greyed_with_the_detected_values_and_open_once_auto_is_off() 
     let row = r.focused().expect("the row");
     assert!(!row.dim);
     assert_eq!(row.value, "On");
-    assert!(r.key(Nav::Left).is_some());
+    assert!(r.key(Nav::Ok).is_some());
     assert_eq!(r.value("audio.eac3"), Some(Value::Switch(false)));
     // the allowed modes open while Auto governs them, to be seen, never changed
     r.go("System", &setting("video.modes"));
@@ -431,15 +447,16 @@ fn auto_members_are_greyed_with_the_detected_values_and_open_once_auto_is_off() 
 fn a_setting_fixed_by_the_configuration_is_shown_and_never_asked() {
     let mut r = Rig::new();
     let mut snap = r.core.settings();
-    if let Some(s) = snap
-        .settings
-        .iter_mut()
-        .find(|s| s.key.as_str() == "player.subtitles")
-    {
-        s.value = Value::Choice("on".into());
+    for s in &mut snap.settings {
+        let (value, variable) = match s.key.as_str() {
+            "player.subtitles" => (Value::Choice("on".into()), "TERN_SUBTITLES"),
+            "audio.offset_ms" => (Value::Number(100), "TERN_AUDIO_OFFSET_MS"),
+            _ => continue,
+        };
+        s.value = value;
         s.lock = Lock::Fixed {
-            variable: "TERN_SUBTITLES".into(),
-            value: "on".into(),
+            variable: variable.into(),
+            value: "fixed".into(),
         };
     }
     r.view.follow(snap, None, LIVE);
@@ -449,20 +466,32 @@ fn a_setting_fixed_by_the_configuration_is_shown_and_never_asked() {
     assert_eq!(row.value, "On");
     assert_eq!(row.control, Control::Text, "no list to open");
     assert!(row.note.contains("TERN_SUBTITLES"));
-    for nav in [Nav::Ok, Nav::Left, Nav::Right] {
+    for nav in [Nav::Ok, Nav::Right] {
         assert!(r.key(nav).is_none());
     }
     assert!(r.view.popup.is_none());
-    assert!(r.core.requests().is_empty());
+    assert_eq!(r.toasts.len(), 1, "OK says why");
+    // a number fixed: OK says why and doesn't adjust it
+    r.go("System", &setting("audio.offset_ms"));
+    let row = r.focused().expect("the row");
+    assert!(row.dim && row.note.contains("TERN_AUDIO_OFFSET_MS"));
+    for nav in [Nav::Ok, Nav::Right] {
+        assert!(r.key(nav).is_none());
+        assert!(!r.view.adjust);
+    }
+    assert_eq!(r.toasts.len(), 2);
     assert!(r.toasts.iter().all(|t| t.contains("configuration")));
-    // the frost fixed: its row dimmed, its keys say why
+    assert!(r.core.requests().is_empty());
+    // the frost fixed: its row dimmed, OK says why and doesn't adjust it
     let fixed = Frost {
         percent: 20,
         fixed: true,
     };
     r.go("Interface", &setting(frost::KEY));
-    let out = r.view.key(Nav::Right, fixed);
-    assert!(out.ask.is_none() && out.toast.is_some());
+    let out = r.view.key(Nav::Ok, fixed);
+    assert!(out.ask.is_none() && out.toast.is_some_and(|t| t.contains("configuration")));
+    assert!(!r.view.adjust);
+    assert_eq!(r.view.key(Nav::Right, fixed), Outcome::default());
     let row = r
         .view
         .rows(fixed)
@@ -474,10 +503,15 @@ fn a_setting_fixed_by_the_configuration_is_shown_and_never_asked() {
         (row.value.as_str(), row.control),
         ("20%", Control::Slider(0.2))
     );
+    // fixed while it is adjusted: a step says why, and asks nothing
+    r.view.key(Nav::Ok, LIVE);
+    assert!(r.view.adjust);
+    let out = r.view.key(Nav::Right, fixed);
+    assert!(out.ask.is_none() && out.toast.is_some());
 }
 
 #[test]
-fn the_frost_steps_on_home_s_own_path() {
+fn the_frost_steps_on_home_s_own_path_while_adjusted() {
     let mut r = Rig::new();
     r.go("Interface", &setting(frost::KEY));
     let row = r.focused().expect("the row");
@@ -485,6 +519,9 @@ fn the_frost_steps_on_home_s_own_path() {
         (row.label.as_str(), row.value.as_str()),
         ("Glass frost", "50%")
     );
+    assert_eq!(r.view.key(Nav::Right, LIVE), Outcome::default());
+    assert_eq!(r.view.key(Nav::Ok, LIVE), Outcome::default());
+    assert!(r.view.adjust);
     assert_eq!(r.view.key(Nav::Right, LIVE).ask, Some(Ask::Frost(60)));
     assert_eq!(r.view.key(Nav::Left, LIVE).ask, Some(Ask::Frost(40)));
     let full = Frost {
@@ -493,12 +530,15 @@ fn the_frost_steps_on_home_s_own_path() {
     };
     assert_eq!(r.view.key(Nav::Right, full).ask, None);
     assert_eq!(r.view.key(Nav::Ok, LIVE).ask, None);
+    assert!(!r.view.adjust);
+    assert_eq!(r.view.key(Nav::Right, LIVE).ask, None);
 }
 
 #[test]
 fn a_refusal_goes_back_and_says_why() {
     let mut r = Rig::new();
     r.go("System", &setting("audio.offset_ms"));
+    r.view.key(Nav::Ok, LIVE);
     // asked, then refused (the configuration fixed it meanwhile)
     let out = r.view.key(Nav::Right, LIVE);
     let Some(ask) = out.ask else {
@@ -546,6 +586,102 @@ fn a_refusal_goes_back_and_says_why() {
         }),
         "Switch Video's Auto off first to change this"
     );
+}
+
+#[test]
+fn left_from_any_row_goes_to_the_sections_and_right_does_nothing() {
+    let mut r = Rig::new();
+    let e = r.core.connect(tv());
+    r.feed(e);
+    let before = r.core.settings();
+    let mut seen = BTreeSet::new();
+    for i in 0..r.view.sections().len() {
+        r.view.section = i;
+        r.view.pane = Pane::Sections;
+        r.view.key(Nav::Right, LIVE);
+        let rows = r.rows();
+        for (j, row) in rows.iter().enumerate().filter(|(_, x)| x.focusable()) {
+            r.view.row = j;
+            seen.insert(format!("{:?}/{:?}", row.kind, row.control));
+            // Right: nothing at all, whatever the row (a switch, a choice, a number, a list)
+            assert_eq!(r.view.key(Nav::Right, LIVE), Outcome::default());
+            assert_eq!((r.view.pane, r.view.row), (Pane::Rows, j));
+            assert!(r.view.popup.is_none() && !r.view.adjust);
+            // Left: back to the column, on the same section; Right comes back to the row
+            assert_eq!(r.view.key(Nav::Left, LIVE), Outcome::default());
+            assert_eq!((r.view.pane, r.view.section), (Pane::Sections, i));
+            r.view.key(Nav::Right, LIVE);
+            assert_eq!((r.view.pane, r.view.row), (Pane::Rows, j));
+        }
+    }
+    // every kind of control was tried
+    for want in [
+        "Setting/Switch(false)",
+        "Setting/Opens",
+        "Setting/Slider",
+        "Auto/Switch(true)",
+        "Old/Text",
+    ] {
+        assert!(seen.iter().any(|s| s.starts_with(want)), "{want}: {seen:?}");
+    }
+    assert!(r.core.requests().is_empty());
+    assert_eq!(r.core.settings(), before);
+}
+
+#[test]
+fn adjusting_starts_on_ok_and_ends_with_ok_back_up_or_down() {
+    let mut r = Rig::new();
+    r.go("System", &setting("audio.offset_ms"));
+    let at = r.view.row;
+    let note = r.view.note(&r.rows());
+    assert_ne!(note, ADJUSTING);
+    // OK starts it: the line under the rows says how
+    assert_eq!(r.view.key(Nav::Ok, LIVE), Outcome::default());
+    assert!(r.view.adjust);
+    assert_eq!(r.view.note(&r.rows()), ADJUSTING);
+    // OK ends it, and the row's own note is back
+    r.view.key(Nav::Ok, LIVE);
+    assert!(!r.view.adjust);
+    assert_eq!(r.view.note(&r.rows()), note);
+    // Back ends it and stays on the row; the next Back goes to the column
+    r.view.key(Nav::Ok, LIVE);
+    assert_eq!(r.view.key(Nav::Back, LIVE), Outcome::default());
+    assert!(!r.view.adjust);
+    assert_eq!((r.view.pane, r.view.row), (Pane::Rows, at));
+    r.view.key(Nav::Back, LIVE);
+    assert_eq!(r.view.pane, Pane::Sections);
+    // Up and Down end it and move
+    r.go("System", &setting("audio.offset_ms"));
+    r.view.key(Nav::Ok, LIVE);
+    r.view.key(Nav::Down, LIVE);
+    assert!(!r.view.adjust);
+    assert_ne!(r.view.row, at);
+    r.view.key(Nav::Up, LIVE);
+    assert_eq!((r.view.row, r.view.adjust), (at, false));
+    r.view.key(Nav::Ok, LIVE);
+    r.view.key(Nav::Up, LIVE);
+    assert!(!r.view.adjust);
+    assert_ne!(r.view.row, at);
+    // a change made elsewhere keeps it; Settings opened again starts without it
+    r.go("System", &setting("audio.offset_ms"));
+    r.view.key(Nav::Ok, LIVE);
+    r.core.send(Request::Settings(SettingsRequest::Set {
+        id: SettingsId(900),
+        key: SettingKey::new("audio.offset_ms"),
+        value: Value::Number(-75),
+    }));
+    let e = r.core.take_ready();
+    r.feed(e);
+    assert!(r.view.adjust);
+    r.view.open();
+    assert!(!r.view.adjust);
+    // OK on anything but a number never adjusts
+    r.go("System", &setting("audio.dts"));
+    r.key(Nav::Ok);
+    assert!(!r.view.adjust);
+    r.go("Player", &setting("player.subtitles"));
+    r.key(Nav::Ok);
+    assert!(!r.view.adjust && r.view.popup.is_some());
 }
 
 #[test]

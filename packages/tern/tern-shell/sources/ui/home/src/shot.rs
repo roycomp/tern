@@ -71,6 +71,8 @@ pub enum Shot {
     SettingsChoice,
     /// Settings on System: the Auto groups, switches and numbers.
     SettingsSystem,
+    /// Settings on Interface, the glass frost being adjusted (OK on it, Right once).
+    SettingsAdjust,
 }
 
 impl Shot {
@@ -86,6 +88,7 @@ impl Shot {
             "settings" => Some(Shot::Settings),
             "settings-choice" => Some(Shot::SettingsChoice),
             "settings-system" => Some(Shot::SettingsSystem),
+            "settings-adjust" => Some(Shot::SettingsAdjust),
             _ => None,
         }
     }
@@ -153,6 +156,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::Settings
         | Shot::SettingsChoice
         | Shot::SettingsSystem
+        | Shot::SettingsAdjust
         | Shot::Browser => &[Key::Select],
     };
     for k in keys {
@@ -283,6 +287,19 @@ pub fn png(
             Key::Down,
             Key::Select,
         ],
+        Shot::SettingsAdjust => &[
+            Key::Up,
+            Key::Right,
+            Key::Right,
+            Key::Right,
+            Key::Select,
+            Key::Down,
+            Key::Down,
+            Key::Down,
+            Key::Right,
+            Key::Select,
+            Key::Right,
+        ],
         Shot::SettingsSystem => &[
             Key::Up,
             Key::Right,
@@ -316,7 +333,8 @@ pub fn png(
         | Shot::Power
         | Shot::Settings
         | Shot::SettingsChoice
-        | Shot::SettingsSystem => {}
+        | Shot::SettingsSystem
+        | Shot::SettingsAdjust => {}
     }
     let mut view = View::new(&home);
     view.sync(&home, now);

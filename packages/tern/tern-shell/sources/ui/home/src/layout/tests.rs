@@ -10,6 +10,7 @@ use tern_api::playback::{PlaybackEvent, SessionId};
 
 use super::*;
 use crate::home::{Home, ROW_TILES, VISIBLE};
+use crate::layout::settings_pane::{SLIDER_ADJUST_KNOB, SLIDER_ADJUST_TRACK, SLIDER_TRACK};
 use crate::library::Shelf;
 
 const NOW: Duration = Duration::from_secs(30);
@@ -402,6 +403,11 @@ fn the_scene_carries_the_frost_and_settings_shows_it() {
     ] {
         h.key(k, false, NOW);
     }
+    // on its row, not adjusted: the slider as it rests
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert_eq!(sliders(&s)[0].h, SLIDER_TRACK);
+    // OK: adjusted, the track thicker
+    h.key(Key::Select, false, NOW);
     for (keys, want) in [(&[Key::Right][..], 0.6), (&[Key::Left; 7][..], 0.0)] {
         for k in keys {
             h.key(*k, false, NOW);
@@ -416,6 +422,16 @@ fn the_scene_carries_the_frost_and_settings_shows_it() {
         );
         assert_eq!(track[0].a, want);
         assert_eq!(track[0].color[3], 1.0, "changeable: full ink");
+        assert_eq!(track[0].h, SLIDER_ADJUST_TRACK, "adjusted");
+        // the knob, larger, in a halo of light
+        assert!(
+            s.shapes()
+                .any(|s| s.kind == Kind::Fill && s.w == SLIDER_ADJUST_KNOB)
+        );
+        assert!(s.shapes().any(|s| s.kind == Kind::Shadow
+            && s.w == SLIDER_ADJUST_KNOB + 28.0
+            && s.color[0] > 0.0
+            && s.color[0] == s.color[3]));
         // the focus's lens over its row
         assert!(
             s.shapes()
@@ -436,6 +452,10 @@ fn the_scene_carries_the_frost_and_settings_shows_it() {
         percent: 0,
         fixed: false,
     });
+    // OK ends adjusting: the slider at rest again
+    h.key(Key::Select, false, NOW);
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert_eq!(sliders(&s)[0].h, SLIDER_TRACK);
     // over a playing file the frost goes with the scene too
     h.key(Key::Back, false, NOW);
     h.key(Key::Back, false, NOW);

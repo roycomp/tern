@@ -16,10 +16,11 @@
 //!
 //! Keys, remote first. In the column: Up and Down choose a section (its rows show at once),
 //! Right or OK go into its rows, Back or Left leave Settings. In the rows: Up and Down move;
-//! a switch: OK toggles, Left sets it off, Right on; a number: Left and Right step; a choice:
-//! Left and Right step, OK opens its list; the allowed modes: OK opens their list; Back
-//! returns to the column. In a list: Up and Down move, OK picks (a mode: switches it), Back or
-//! Left closes it.
+//! Left or Back return to the column and Right does nothing: neither changes a setting (the
+//! user, 2026-12-15). OK changes: a switch (an Auto switch too) toggles; a choice, a text's
+//! suggestions and the allowed modes open their list; a number (the glass frost too) starts
+//! adjusting, where Left and Right step it live, OK or Back end it, and Up or Down end it and
+//! move. In a list: Up and Down move, OK picks (a mode: switches it), Back or Left closes it.
 //!
 //! A change asked shows at once while its answer is on its way (so a held key steps on), and
 //! the snapshot governs again once the core has answered; a refusal goes back and says why.
@@ -200,6 +201,11 @@ struct Pending {
     value: Value,
 }
 
+/// The line under the rows while a number is adjusted.
+pub const ADJUSTING: &str = "Left and Right change it; OK or Back when done";
+/// Why the glass frost can't be changed.
+const FROST_FIXED: &str = "The glass frost is set by this box's configuration";
+
 /// Settings: the core's last snapshot, where the focus is, the changes on their way.
 #[derive(Clone, Debug)]
 pub struct SettingsView {
@@ -209,6 +215,10 @@ pub struct SettingsView {
     /// The focused row of the section's rows.
     pub row: usize,
     pub popup: Option<Popup>,
+    /// The focused row, a number, is being adjusted: OK on it began this, and until OK, Back,
+    /// Up or Down ends it Left and Right step the value. Otherwise Left and Right never change
+    /// a setting (the user, 2026-12-15): Left goes back to the column, Right does nothing.
+    pub adjust: bool,
     pending: Vec<Pending>,
 }
 
@@ -270,6 +280,7 @@ impl SettingsView {
             pane: Pane::Sections,
             row: 0,
             popup: None,
+            adjust: false,
             pending: Vec::new(),
         }
     }
@@ -278,6 +289,7 @@ impl SettingsView {
     pub fn open(&mut self) {
         self.pane = Pane::Sections;
         self.popup = None;
+        self.adjust = false;
     }
 
     /// The sections: the catalogue's, in its order, then any of the core's it lacks.
@@ -517,6 +529,7 @@ impl SettingsView {
             self.row = 0;
             self.pane = Pane::Sections;
             self.popup = None;
+            self.adjust = false;
             return;
         }
         self.row = self.row.min(rows.len() - 1);
@@ -532,6 +545,14 @@ impl SettingsView {
             }
         } else {
             self.popup = None;
+        }
+        // adjusting lasts while its number has the focus; a lock that came meanwhile is said
+        // by the next step
+        if self.pane != Pane::Rows
+            || self.popup.is_some()
+            || rows.get(self.row).is_none_or(|r| !self.is_number(r))
+        {
+            self.adjust = false;
         }
     }
 
@@ -570,86 +591,134 @@ impl SettingsView {
                     Nav::Left | Nav::Back => out.leave = true,
                 }
             }
-            Pane::Rows => match nav {
-                Nav::Up => {
-                    if let Some(i) = (0..self.row).rev().find(|&i| rows[i].focusable()) {
-                        self.row = i;
+            Pane::Rows => {
+                let Some(row) = rows.get(self.row) else {
+                    return out;
+                };
+                match nav {
+                    Nav::Up => {
+                        self.adjust = false;
+                        if let Some(i) = (0..self.row).rev().find(|&i| rows[i].focusable()) {
+                            self.row = i;
+                        }
                     }
-                }
-                Nav::Down => {
-                    if let Some(i) = (self.row + 1..rows.len()).find(|&i| rows[i].focusable()) {
-                        self.row = i;
+                    Nav::Down => {
+                        self.adjust = false;
+                        if let Some(i) = (self.row + 1..rows.len()).find(|&i| rows[i].focusable()) {
+                            self.row = i;
+                        }
                     }
+                    Nav::Left | Nav::Right if self.adjust => out = self.step(row, nav, live),
+                    Nav::Ok | Nav::Back if self.adjust => self.adjust = false,
+                    Nav::Left | Nav::Back => self.pane = Pane::Sections,
+                    Nav::Right => {}
+                    Nav::Ok if self.is_number(row) => match self.number_locked(row, live) {
+                        Some(why) => out.toast = Some(why),
+                        None => self.adjust = true,
+                    },
+                    Nav::Ok => out = self.act(row),
                 }
-                Nav::Back => self.pane = Pane::Sections,
-                Nav::Left | Nav::Right | Nav::Ok => {
-                    if let Some(row) = rows.get(self.row) {
-                        out = self.act(row, nav, live);
-                    }
-                }
-            },
+            }
         }
         out
     }
 
-    fn act(&mut self, row: &Row, nav: Nav, live: Frost) -> Outcome {
+    /// Whether `row` holds a number, which OK adjusts (the glass frost among them).
+    fn is_number(&self, row: &Row) -> bool {
+        match &row.id {
+            RowId::Setting(key) => {
+                key == frost::KEY
+                    || self
+                        .shown(key)
+                        .is_some_and(|s| matches!(s.kind, Kind::Number { .. }))
+            }
+            RowId::Auto(_) | RowId::Old(_) | RowId::Heading(_) => false,
+        }
+    }
+
+    /// Why the number on `row` can't be changed now (fixed by the configuration, set by
+    /// Auto); none when it can.
+    fn number_locked(&self, row: &Row, live: Frost) -> Option<String> {
+        let RowId::Setting(key) = &row.id else {
+            return None;
+        };
+        if key == frost::KEY {
+            return live.fixed.then(|| FROST_FIXED.to_string());
+        }
+        words::locked(&self.shown(key)?, &self.snap)
+    }
+
+    /// Left or Right while a number is adjusted: one step, within its range.
+    fn step(&self, row: &Row, nav: Nav, live: Frost) -> Outcome {
+        let mut out = Outcome::default();
+        if let Some(why) = self.number_locked(row, live) {
+            out.toast = Some(why);
+            return out;
+        }
+        let RowId::Setting(key) = &row.id else {
+            return out;
+        };
+        if key == frost::KEY {
+            return Self::step_frost(nav, live);
+        }
+        let Some(s) = self.shown(key) else {
+            return out;
+        };
+        if let (Kind::Number { min, max, step, .. }, Value::Number(v)) = (&s.kind, &s.value) {
+            let by = if nav == Nav::Left { -step } else { *step };
+            out.ask = set(&s, Value::Number((v + by).clamp(*min, *max)));
+        }
+        out
+    }
+
+    /// The glass's frost one step less or more, drawn at once (`crate::frost`).
+    fn step_frost(nav: Nav, live: Frost) -> Outcome {
+        let mut out = Outcome::default();
+        let p = match nav {
+            Nav::Left => frost::less(live.percent),
+            Nav::Right => frost::more(live.percent),
+            Nav::Ok | Nav::Up | Nav::Down | Nav::Back => return out,
+        };
+        if p != live.percent {
+            out.ask = Some(Ask::Frost(p));
+        }
+        out
+    }
+
+    /// OK on a row that isn't a number: a switch toggles, a list opens.
+    fn act(&mut self, row: &Row) -> Outcome {
         let mut out = Outcome::default();
         match &row.id {
             RowId::Auto(g) => {
                 let on = self.snap.auto(*g);
-                let want = match nav {
-                    Nav::Left => false,
-                    Nav::Right => true,
-                    Nav::Ok | Nav::Up | Nav::Down | Nav::Back => !on,
-                };
-                if want != on {
-                    out.ask = Some(Ask::Auto {
-                        group: *g,
-                        on: want,
-                    });
-                }
+                out.ask = Some(Ask::Auto { group: *g, on: !on });
             }
             RowId::Setting(key) => {
                 let Some(s) = self.shown(key) else {
                     return out;
                 };
-                if let Kind::List { .. } = s.kind {
-                    if nav == Nav::Ok {
+                match s.kind {
+                    // the allowed modes open even while Auto governs them, to be seen
+                    Kind::List { .. } => {
                         self.popup = Some(Popup {
                             key: key.clone(),
                             focus: 0,
                         });
+                        return out;
                     }
-                    return out;
-                }
-                if s.kind == Kind::Info {
-                    return out;
-                }
-                if key == frost::KEY {
-                    return self.act_frost(nav, live);
+                    Kind::Info => return out,
+                    Kind::Switch
+                    | Kind::Number { .. }
+                    | Kind::Choice { .. }
+                    | Kind::Text { .. } => {}
                 }
                 if let Some(why) = words::locked(&s, &self.snap) {
                     out.toast = Some(why);
                     return out;
                 }
-                out.ask = match (&s.kind, &s.value, nav) {
-                    (Kind::Switch, Value::Switch(on), _) => {
-                        let want = match nav {
-                            Nav::Left => false,
-                            Nav::Right => true,
-                            Nav::Ok | Nav::Up | Nav::Down | Nav::Back => !on,
-                        };
-                        set(&s, Value::Switch(want))
-                    }
-                    (
-                        Kind::Number { min, max, step, .. },
-                        Value::Number(v),
-                        Nav::Left | Nav::Right,
-                    ) => {
-                        let by = if nav == Nav::Left { -step } else { *step };
-                        set(&s, Value::Number((v + by).clamp(*min, *max)))
-                    }
-                    (Kind::Choice { .. } | Kind::Text { .. }, _, Nav::Ok) => {
+                match (&s.kind, &s.value) {
+                    (Kind::Switch, Value::Switch(on)) => out.ask = set(&s, Value::Switch(!on)),
+                    (Kind::Choice { .. } | Kind::Text { .. }, _) => {
                         if let Some((options, at)) = options(&s)
                             && !options.is_empty()
                         {
@@ -658,47 +727,13 @@ impl SettingsView {
                                 focus: at.unwrap_or(0),
                             });
                         }
-                        None
                     }
-                    (Kind::Choice { .. } | Kind::Text { .. }, _, _) => {
-                        let (options, at) = options(&s).unwrap_or_default();
-                        let last = options.len().checked_sub(1);
-                        let to = match (at, last) {
-                            (_, None) => None,
-                            (None, Some(_)) => Some(0),
-                            (Some(i), Some(last)) if nav == Nav::Left => {
-                                Some(i.saturating_sub(1).min(last))
-                            }
-                            (Some(i), Some(last)) => Some((i + 1).min(last)),
-                        };
-                        to.and_then(|i| options.get(i).cloned())
-                            .and_then(|o| set(&s, option_value(&s, o)))
-                    }
-                    (Kind::Number { .. } | Kind::Switch | Kind::List { .. } | Kind::Info, _, _) => {
-                        None
-                    }
-                };
+                    // a number is adjusted instead (`key`)
+                    (Kind::Switch | Kind::Number { .. } | Kind::List { .. } | Kind::Info, _) => {}
+                }
             }
             // the old settings and the headings: nothing to change
             RowId::Old(_) | RowId::Heading(_) => {}
-        }
-        out
-    }
-
-    /// The glass's frost: Left and Right step it, drawn at once (`crate::frost`).
-    fn act_frost(&self, nav: Nav, live: Frost) -> Outcome {
-        let mut out = Outcome::default();
-        if live.fixed {
-            out.toast = Some("The glass frost is set by this box's configuration".to_string());
-            return out;
-        }
-        let p = match nav {
-            Nav::Left => frost::less(live.percent),
-            Nav::Right => frost::more(live.percent),
-            Nav::Ok | Nav::Up | Nav::Down | Nav::Back => return out,
-        };
-        if p != live.percent {
-            out.ask = Some(Ask::Frost(p));
         }
         out
     }
@@ -793,9 +828,10 @@ impl SettingsView {
         self.fit(&rows);
     }
 
-    /// The focused row's note.
+    /// The line under the rows: while a number is adjusted, how; else the focused row's note.
     pub fn note(&self, rows: &[Row]) -> String {
         match self.pane {
+            Pane::Rows if self.adjust => ADJUSTING.to_string(),
             Pane::Rows => rows
                 .get(self.row)
                 .map(|r| r.note.clone())

@@ -156,15 +156,21 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   glass that glides; the line under the rows says what the focused row does or why it can't
   be changed.
 - **Keys:** in the column Up/Down choose a section, Right or OK go into its rows, Back or Left
-  close Settings. In the rows Up/Down move; a switch: OK toggles, Left off, Right on; a
-  number: Left/Right step (a slider shows where it is); a choice: Left/Right step, OK opens a
-  small glass list (OK picks, Back closes); the allowed modes: OK opens their list of
-  switches. Back returns to the column.
+  close Settings. In the rows Up/Down move, and **Left goes back to the column, Right does
+  nothing: neither ever changes a setting** (the user, 2026-12-15); Back returns to the
+  column too. OK changes the focused row:
+  - a switch (an Auto switch too) toggles;
+  - a choice, a text's suggestions or the allowed modes open a small glass list (Up/Down
+    move, OK picks or switches a mode, Back or Left close it);
+  - a number (a slider shows where it is) starts **adjusting**: Left/Right step it live, OK
+    or Back end it, Up/Down end it and move. While adjusting, the slider's track is thicker,
+    its knob larger in a halo of light, its value in full ink, and the line under the rows
+    says "Left and Right change it; OK or Back when done".
 - **Locks:** a row held by Auto, fixed by the box's configuration or read from the TV is
-  greyed and takes no change; a key on it says why for a moment. A change the core refuses
-  goes back and says why.
-- **Glass frost** (Interface, Skin): Left and Right in steps of 10 %, the glass following
-  at once.
+  greyed and takes no change; OK on it says why for a moment (a locked number doesn't start
+  adjusting). A change the core refuses goes back and says why.
+- **Glass frost** (Interface, Skin): a number like any other, adjusted in steps of 10 %, the
+  glass following at once.
 
 ## Open, for the user
 

@@ -2015,5 +2015,8 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **In the main session:** Home's page fades out under Settings (at a low frost its words
   showed through the pane); Home's wording follows Auto's new rule.
 - 1037 tests pass. The user's answers: inactive settings stay listed for now; categories
-  as headings and a green switch are fine.
+  as headings and a green switch are fine.- **Settings' keys** (the user, then `ui-dev`): on a row, Left goes back to the sections
+  and Right does nothing; neither changes a setting. OK toggles a switch, opens a choice's
+  list, and starts and ends the adjusting of a number (Left and Right step it meanwhile,
+  with a brighter slider as the cue). 1039 tests pass.
 
