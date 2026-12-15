@@ -11,8 +11,10 @@ Description=Tern GPU probe: measure the GPU path in tern-shell once per boot (TE
 # reaches them as playback in tern-shell does, mounted on first access.
 # Unlike tern-shell it waits for the network (up to about 30 s): it looks through the
 # shares at once, with no user to wait for, and would find nothing before an address is had.
-Wants=systemd-udev-settle.service network-online.target
-After=systemd-udev-settle.service sound.target network-online.target
+# It names LibreELEC's network-online.service itself: nothing enables that service in a
+# Tern image, so network-online.target alone is reached at once.
+Wants=systemd-udev-settle.service network-online.service
+After=systemd-udev-settle.service sound.target network-online.service
 Before=tern-shell.service
 
 [Service]
