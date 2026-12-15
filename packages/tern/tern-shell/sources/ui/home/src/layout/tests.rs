@@ -220,6 +220,125 @@ fn the_power_menu_and_settings_are_layers_over_home() {
     assert_eq!(s.layers.len(), base + 1, "the menu");
 }
 
+/// Whether `scene` draws the icon, by its place in the atlas.
+fn draws(scene: &Scene, f: &Fonts, icon: Icon, fill: bool, size: IconSize) -> bool {
+    let Some(g) = f.icon(icon, fill, size) else {
+        return false;
+    };
+    scene
+        .layers
+        .iter()
+        .flat_map(|l| &l.glyphs)
+        .any(|q| q.atlas == g.atlas && q.color[3] > 0.5)
+}
+
+#[test]
+fn the_bar_draws_its_icons_regular_and_the_focused_one_filled() {
+    let f = fonts();
+    let mut h = home(10);
+    h.key(Key::Up, false, NOW);
+    assert_eq!(h.focus, Focus::Bar(Item::Movies));
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert!(draws(&s, &f, Icon::Movies, true, IconSize::Bar));
+    assert!(!draws(&s, &f, Icon::Movies, false, IconSize::Bar));
+    for i in [
+        Icon::Search,
+        Icon::Tv,
+        Icon::Explore,
+        Icon::Settings,
+        Icon::Power,
+    ] {
+        assert!(draws(&s, &f, i, false, IconSize::Bar), "{i:?}");
+        assert!(!draws(&s, &f, i, true, IconSize::Bar), "{i:?}");
+    }
+    // the hero's Play button
+    assert!(draws(&s, &f, Icon::Play, true, IconSize::Button));
+    // the tab shown stays filled while the focus is in its content
+    h.key(Key::Down, false, NOW);
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert!(draws(&s, &f, Icon::Movies, true, IconSize::Bar));
+    // half-way through focusing, both weights show, faded into each other
+    h.key(Key::Up, false, NOW);
+    h.key(Key::Right, false, NOW);
+    let mut v = settled(&h);
+    v.restart(NOW);
+    h.key(Key::Right, false, NOW);
+    v.sync(&h, NOW);
+    v.step(NOW + Duration::from_millis(60));
+    let s = scene(&h, &v, &f, NOW, Transfer::Sdr);
+    let g = |fill| f.icon(Icon::Explore, fill, IconSize::Bar).map(|g| g.atlas);
+    let alphas: Vec<f32> = s.layers[1]
+        .glyphs
+        .iter()
+        .filter(|q| Some(q.atlas) == g(false) || Some(q.atlas) == g(true))
+        .map(|q| q.color[3])
+        .collect();
+    assert_eq!(alphas.len(), 2, "{alphas:?}");
+}
+
+#[test]
+fn the_scene_carries_the_frost_and_settings_shows_it() {
+    let f = fonts();
+    let mut h = home(10);
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert_eq!(s.frost, 0.5);
+    for k in [Key::Up, Key::Right, Key::Right, Key::Right, Key::Select] {
+        h.key(k, false, NOW);
+    }
+    for (keys, want) in [(&[Key::Right][..], 0.6), (&[Key::Left; 7][..], 0.0)] {
+        for k in keys {
+            h.key(*k, false, NOW);
+        }
+        let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+        assert_eq!(s.frost, want);
+        let pane = s.layers.last().expect("the pane");
+        let track: Vec<&Shape> = pane
+            .shapes
+            .iter()
+            .filter(|s| s.kind == Kind::Progress)
+            .collect();
+        assert_eq!(track.len(), 1);
+        assert_eq!(track[0].a, want);
+        // its glass and the control's, focused
+        assert!(
+            pane.shapes
+                .iter()
+                .any(|s| s.kind == Kind::Glass && s.a == 1.0)
+        );
+        assert!(
+            pane.glyphs.len() > 40,
+            "the name, the value and the line under"
+        );
+    }
+    // fixed by the box's configuration: no focused glass, the line says why
+    h.take_frost(crate::frost::Frost {
+        percent: 70,
+        fixed: true,
+    });
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    let pane = s.layers.last().expect("the pane");
+    assert!(
+        !pane
+            .shapes
+            .iter()
+            .any(|s| s.kind == Kind::Glass && s.a == 1.0)
+    );
+    assert_eq!(s.frost, 0.7);
+    h.take_frost(crate::frost::Frost {
+        percent: 0,
+        fixed: false,
+    });
+    // over a playing file the frost goes with the scene too
+    h.key(Key::Back, false, NOW);
+    h.key(Key::Left, false, NOW);
+    h.key(Key::Left, false, NOW);
+    h.key(Key::Down, false, NOW);
+    h.key(Key::Select, false, NOW);
+    assert!(h.playing.is_some());
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert_eq!((s.backdrop, s.frost), (Backdrop::Clear, 0.0));
+}
+
 #[test]
 fn every_tab_has_something_on_screen() {
     let f = fonts();

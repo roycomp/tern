@@ -154,12 +154,15 @@ copy of the `unsafe` code. Not the real UI: no screen, key or word for a user.
 
 `home` (`tern-home-ui`) is the real one, v1 ([the design](../../../../../docs/ui/design.md)):
 the top bar, the Movies and TV tabs with a stand-in for the library (the places' folders),
-placeholders for Search, Explore and Settings, the Power menu, playback with a glass pill.
+placeholders for Search and Explore, Settings with the glass's frost (the core's
+`ui.glass_frost`), the Power menu, playback with a glass pill.
 It renders into the lent buffers only while something changes or moves, writes a `gpu-home:`
 line every ten seconds in which it drew, and shares the spike's bindings and blur by `#[path]`
-as `probe` does; its own `unsafe` is `src/sys/readback.rs`, for the build machine's
+as `probe` does (the blur's up pass is its own, blended for the frost); its own `unsafe` is `src/sys/readback.rs`, for the build machine's
 screenshot (`cargo.sh run -p tern-home-ui --example shot`, a PNG in the temporary folder).
-Its text is Noto Sans baked into glyph outlines (`data/`, OFL-1.1, `data/OFL.txt`).
+Its text is Selawik (Light, Semilight, Semibold; OFL-1.1, `data/OFL.txt`) and its icons
+Phosphor's (MIT, `data/LICENSE-icons.txt`), both baked into outlines in `data/` by
+`examples/bake_font.rs` and `examples/bake_icons.rs`.
 
 ## Tool crates
 

@@ -285,3 +285,10 @@ only) and reported:
   is right. Font and icon set: suggest some, "clean and minimal similar to ios".
 - The user (2026-12-15): the top bars fully rounded at their sides (capsules), and any
   other element of a similar aspect ratio rounded the same way, not rectangular.
+
+## 2026-12-15 — Glass frost as a setting; Segoe UI and Phosphor; Home onto the Pi
+
+- How frosted the glass is becomes a setting, if it costs no performance: the look in the
+  first screenshots is the maximum; the minimum is almost transparent with barely any frost.
+- The font: Segoe UI Light or Semilight. The icons: Phosphor.
+- The HDMI is plugged back in and the TV is on: build and install Home.

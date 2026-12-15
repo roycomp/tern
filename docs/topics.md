@@ -68,5 +68,6 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | The video tap: the decoder frame on screen lent to the UI for glass; bounds, review | `journal.md:1903` 2026-12-15 — The video tap | [ADR-0012](decisions/0012-gpu-prerequisites.md)<br>`docs/logs/2026-12-15-video-tap.md`<br>`docs/logs/2026-12-15-review-video-tap.md` |
 | The GPU probe front end and `TERN_UI=probe`: glass over tapped video measured inside `tern-shell` | `journal.md:1921` 2026-12-15 — The GPU probe | [workflows/build.md](workflows/build.md)<br>`docs/logs/2026-12-15-gpu-probe.md`<br>`docs/logs/2026-12-15-probe-image.md` |
 | Home v1 on the GPU: `ui/home`, the top bar, tabs, rows, focus, text from Noto Sans outlines | `journal.md:1941` 2026-12-15 — Home, a first version on the GPU | [ui/design.md](ui/design.md)<br>`docs/logs/2026-12-15-home-v1.md` |
+| Glass frost as a setting (`ui.glass_frost`); Selawik in place of Segoe UI; Phosphor icons; Home's first run on the Pi | `journal.md:1959` 2026-12-15 — Home on the Pi; glass frost as a setting | [ui/design.md](ui/design.md)<br>`docs/logs/2026-12-15-home-v1.md` |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.

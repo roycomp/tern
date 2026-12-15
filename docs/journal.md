@@ -1956,3 +1956,20 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   `tern-shell.service` keeps Mesa's shader cache under `/storage/.cache/tern-shell`. A home
   image has no text UI: if GL fails the screen stays black (the fallback is still to do).
 
+## 2026-12-15 — Home on the Pi; glass frost as a setting; Selawik and Phosphor
+
+- **Home v1 on the Pi** (`1160e7d-home`, with round capsules): front end `home`, V3D,
+  5 programs compiled in 65 ms, `tern-shell` up with 0 restarts. The user's output runs
+  at 120 Hz (8.33 ms a refresh), half the budget measured at 60 Hz.
+- **`ui.glass_frost`** (`shell-dev`): a core setting, 0 to 100 % in steps of 10, default
+  50 (the default is Claude's choice); `Unit::Percent` joins the API; a row in the text
+  UI. Home (`ui-dev`) reads it, follows changes and sets it from its Settings pane; the
+  blur is rebuilt only when it changes, with 0, 2 or 4 passes, never more than before.
+- **Type:** the user asked for Segoe UI Light or Semilight, which can't be shipped;
+  Selawik 1.01 (OFL-1.1), Microsoft's open family with Segoe UI's metrics, in Light,
+  Semilight and Semibold. It has no kerning. Its Reserved Font Name is why the data files
+  carry neutral names.
+- **Icons:** Phosphor core v2.0.8 (MIT), regular in the bar and fill for the focused one,
+  baked as outlines.
+- 969 tests pass. Screenshots at 100, 50 and 0 % looked at in the main session.
+

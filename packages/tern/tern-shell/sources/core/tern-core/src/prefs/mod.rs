@@ -71,6 +71,9 @@ pub const PLAYER_LANGUAGE: &str = "player.audio_language";
 pub const PLAYER_SUBTITLES: &str = "player.subtitles";
 pub const PLAYER_SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
 pub const CEC_DEVICE_TYPE: &str = "cec.device_type";
+/// How frosted a UI's glass is, in percent (`Settings::ui_glass_frost`): a look for the front
+/// ends that draw glass, which read it from the settings and follow its changes.
+pub const UI_GLASS_FROST: &str = "ui.glass_frost";
 
 /// The languages offered for the language settings, as ISO 639-2/T codes: `any` first, then
 /// the rest in the order to offer them.
@@ -164,7 +167,7 @@ impl Group {
 /// When a change takes effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Applies {
-    /// At once (the screen's mode).
+    /// At once (the screen's mode, a UI's look).
     Now,
     /// At the next file played.
     NextPlayback,
@@ -176,6 +179,7 @@ pub enum Applies {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
     Milliseconds,
+    Percent,
 }
 
 /// What a text setting takes.
@@ -291,8 +295,8 @@ pub enum Refusal {
 enum Shape {
     Switch,
     Choice,
-    /// min, max, step.
-    Number(i64, i64, i64),
+    /// min, max, step, unit.
+    Number(i64, i64, i64, Unit),
     Text(TextRule),
     List,
     Info,
@@ -331,7 +335,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 25] = [
+const DEFS: [Def; 26] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -367,7 +371,7 @@ const DEFS: [Def; 25] = [
     def(
         VIDEO_SETTLE,
         None,
-        Shape::Number(0, 10_000, 500),
+        Shape::Number(0, 10_000, 500, Unit::Milliseconds),
         Some("TERN_SETTLE_MS"),
         NEXT,
     ),
@@ -418,7 +422,7 @@ const DEFS: [Def; 25] = [
     def(
         AUDIO_OFFSET,
         None,
-        Shape::Number(-1000, 1000, 25),
+        Shape::Number(-1000, 1000, 25, Unit::Milliseconds),
         Some("TERN_AUDIO_OFFSET_MS"),
         NEXT,
     ),
@@ -472,6 +476,14 @@ const DEFS: [Def; 25] = [
         Shape::Text(TextRule::Languages),
         Some("TERN_SUB_LANG"),
         NEXT,
+    ),
+    // a UI's look: a front end that draws glass takes a change at once
+    def(
+        UI_GLASS_FROST,
+        None,
+        Shape::Number(0, 100, 10, Unit::Percent),
+        Some("TERN_UI_GLASS_FROST"),
+        Some(Applies::Now),
     ),
 ];
 
@@ -595,7 +607,7 @@ impl Prefs {
         };
         match (d.shape, key) {
             (Shape::Switch, _) => parse_bool(value).is_some(),
-            (Shape::Number(min, max, _), _) => value
+            (Shape::Number(min, max, ..), _) => value
                 .trim()
                 .parse::<i64>()
                 .is_ok_and(|v| (min..=max).contains(&v)),
@@ -740,6 +752,7 @@ impl Prefs {
         match key {
             AUDIO_OFFSET => self.base.audio_offset_us / 1000,
             VIDEO_SETTLE => self.base.settle.as_millis() as i64,
+            UI_GLASS_FROST => i64::from(self.base.ui_glass_frost),
             _ => 0,
         }
     }
@@ -944,6 +957,10 @@ impl Prefs {
         if self.fixed_by(AUDIO_KEEP_ALIVE).is_none() {
             s.audio_keep_alive = self.keep_alive();
         }
+        if self.fixed_by(UI_GLASS_FROST).is_none() {
+            s.ui_glass_frost = u8::try_from(self.number_value(UI_GLASS_FROST).clamp(0, 100))
+                .unwrap_or(self.base.ui_glass_frost);
+        }
         if self.fixed_by(AUDIO_IDLE_PCM).is_none() {
             s.audio_idle_pcm = self.idle_pcm();
         }
@@ -1036,12 +1053,12 @@ impl Prefs {
     fn kind_and_value(&self, d: &Def, detected: Option<&Detected>) -> (Kind, Value) {
         match d.shape {
             Shape::Switch => (Kind::Switch, Value::Switch(self.bool_value(d.key))),
-            Shape::Number(min, max, step) => (
+            Shape::Number(min, max, step, unit) => (
                 Kind::Number {
                     min,
                     max,
                     step,
-                    unit: Unit::Milliseconds,
+                    unit,
                 },
                 Value::Number(self.number_value(d.key)),
             ),

@@ -57,6 +57,8 @@ pub enum Shot {
     Power,
     /// A file playing: the pill over (here) black.
     Playing,
+    /// Settings open, its frost control.
+    Settings,
 }
 
 impl Shot {
@@ -66,6 +68,7 @@ impl Shot {
             "bar" => Some(Shot::Bar),
             "power" => Some(Shot::Power),
             "playing" => Some(Shot::Playing),
+            "settings" => Some(Shot::Settings),
             _ => None,
         }
     }
@@ -87,11 +90,17 @@ fn entries(skip: usize) -> Vec<Entry> {
         .collect()
 }
 
-/// Home as `shot` says, drawn at 1920x1080: a PNG file's bytes (the example writes them; the
-/// library writes no file).
-pub fn png(shot: Shot) -> Result<Vec<u8>, String> {
+/// Home as `shot` says, its glass `frost` percent frosted (the default when `None`), drawn
+/// at 1920x1080: a PNG file's bytes (the example writes them; the library writes no file).
+pub fn png(shot: Shot, frost: Option<u8>) -> Result<Vec<u8>, String> {
     let fonts = Fonts::load()?;
     let mut home = Home::new();
+    if let Some(p) = frost {
+        home.take_frost(crate::frost::Frost {
+            percent: p,
+            fixed: false,
+        });
+    }
     home.set_shelves(&[Shelf::Ready(entries(0)), Shelf::Ready(entries(7))]);
     let now = Duration::from_secs(100);
     let keys: &[Key] = match shot {
@@ -106,6 +115,7 @@ pub fn png(shot: Shot) -> Result<Vec<u8>, String> {
             Key::Select,
         ],
         Shot::Playing => &[Key::Select],
+        Shot::Settings => &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Select],
     };
     for k in keys {
         home.key(*k, false, now);

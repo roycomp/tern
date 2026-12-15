@@ -35,7 +35,9 @@ fn press(h: &mut Home, keys: &[Key]) -> Vec<Action> {
 fn opened(actions: &[Action]) -> Option<(SessionId, PathBuf)> {
     actions.iter().find_map(|a| match a {
         Action::Playback(PlaybackRequest::Open { session, path }) => Some((*session, path.clone())),
-        Action::Playback(_) | Action::PlayFolder { .. } | Action::Power(_) => None,
+        Action::Playback(_) | Action::PlayFolder { .. } | Action::Power(_) | Action::Frost(_) => {
+            None
+        }
     })
 }
 
@@ -366,6 +368,57 @@ fn settings_opens_a_pane_that_back_closes() {
     assert_eq!(h.overlay, Some(Overlay::Settings));
     press(&mut h, &[Key::Back]);
     assert_eq!((h.overlay, h.focus), (None, Focus::Bar(Item::Settings)));
+}
+
+#[test]
+fn in_settings_left_and_right_set_the_frost_in_tens() {
+    let mut h = home_with(4, 0);
+    assert_eq!(h.frost_percent, crate::frost::DEFAULT_PERCENT);
+    assert_eq!(h.frost(), 0.5);
+    // outside Settings, Left and Right move the focus, never the frost
+    press(&mut h, &[Key::Up, Key::Right, Key::Right, Key::Right]);
+    assert_eq!(h.frost_percent, 50);
+    press(&mut h, &[Key::Select]);
+    assert_eq!(h.overlay, Some(Overlay::Settings));
+    assert_eq!(press(&mut h, &[Key::Right]), vec![Action::Frost(60)]);
+    assert_eq!(h.frost(), 0.6);
+    // a held key steps on
+    let held = h.key(Key::Right, true, NOW);
+    assert_eq!(held, vec![Action::Frost(70)]);
+    for _ in 0..5 {
+        press(&mut h, &[Key::Right]);
+    }
+    assert_eq!(h.frost_percent, 100);
+    assert!(press(&mut h, &[Key::Right]).is_empty(), "nothing past 100");
+    for _ in 0..12 {
+        press(&mut h, &[Key::Left]);
+    }
+    assert_eq!((h.frost_percent, h.frost()), (0, 0.0));
+    assert!(press(&mut h, &[Key::Left]).is_empty(), "nothing under 0");
+    // Up, Down and the play keys leave it; Back closes Settings and keeps it
+    press(&mut h, &[Key::Right, Key::Up, Key::Down, Key::PlayPause]);
+    assert_eq!(h.frost_percent, 10);
+    assert_eq!(h.overlay, Some(Overlay::Settings));
+    press(&mut h, &[Key::Back]);
+    assert_eq!((h.overlay, h.frost_percent), (None, 10));
+    // the core's own value (read at the start, or changed elsewhere) is taken as it is
+    let core = |percent, fixed| crate::frost::Frost { percent, fixed };
+    assert!(h.take_frost(core(55, false)));
+    assert_eq!(h.frost_percent, 55);
+    assert!(!h.take_frost(core(55, false)));
+    press(&mut h, &[Key::Select]);
+    assert_eq!(press(&mut h, &[Key::Left]), vec![Action::Frost(50)]);
+    // fixed by the box's configuration: shown, never changed
+    assert!(h.take_frost(core(30, true)));
+    assert!(press(&mut h, &[Key::Left, Key::Right]).is_empty());
+    assert_eq!((h.frost_percent, h.frost_fixed), (30, true));
+    assert_eq!(h.overlay, Some(Overlay::Settings));
+    h.frost_refused(true, NOW);
+    assert!(
+        h.toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("configuration"))
+    );
 }
 
 #[test]

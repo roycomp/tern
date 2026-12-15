@@ -8,8 +8,8 @@
 
 use super::{
     AUDIO_IDLE_PCM, AUDIO_IDLE_TRUEHD, AUDIO_KEEP_ALIVE, AUDIO_OFFSET, CEC_DEVICE_TYPE, DEFS, Def,
-    Detected, Detection, Lock, PLAYER_SUBTITLE_LANGUAGE, Prefs, Shape, VIDEO_HDR10, VIDEO_HLG,
-    VIDEO_REFRESH, VIDEO_RESOLUTION, VIDEO_SETTLE, parse_idle_fill, parse_pcm_idle,
+    Detected, Detection, Lock, PLAYER_SUBTITLE_LANGUAGE, Prefs, Shape, Unit, VIDEO_HDR10,
+    VIDEO_HLG, VIDEO_REFRESH, VIDEO_RESOLUTION, VIDEO_SETTLE, parse_idle_fill, parse_pcm_idle,
 };
 use crate::language;
 use crate::mode::{ModeKey, parse_rate};
@@ -129,6 +129,7 @@ fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
                 on_off(p.bool_value(key))
             }
         }
+        (Shape::Number(.., Unit::Percent), key) => format!("{} %", p.number_value(key)),
         (Shape::Number(..), key) => {
             let v = p.number_value(key);
             match key {

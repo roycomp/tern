@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! What a frame draws, as data: shapes (glass, shadows, fills, the tiles' stand-in art, icons,
-//! a progress bar) and glyphs, in layers drawn in order over the backdrop; and the vertices the
+//! What a frame draws, as data: shapes (glass, shadows, fills, the tiles' stand-in art, a
+//! progress bar) and glyphs (text and icons, from the atlas), in layers drawn in order over the backdrop; and the vertices the
 //! renderer uploads for them. Coordinates are pixels of the 1080p frame, top-down; the
 //! renderer maps them onto the plane's buffers whatever their size (the plane scales those to
 //! the mode on screen). Colours are sRGB, premultiplied; the renderer puts them through the
@@ -18,8 +18,9 @@ pub const VIEW_H: f32 = 1080.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// Glass: the blurred backdrop bent at the rim, tinted by the colour (rgb, strength in
-    /// alpha), a rim light and a specular. `a`: focus (0 to 1); `b`: 1 for glass with nothing
-    /// to sample beneath (over video: a still translucent layer, the design's fallback).
+    /// alpha), a rim light and a specular, all as frosted as the scene says. `a`: focus (0 to
+    /// 1); `b`: 1 for glass with nothing to sample beneath (over video: a still translucent
+    /// layer, the design's fallback).
     Glass,
     /// A soft shadow or glow of the rounded shape inside the quad, `a` pixels of blur.
     Shadow,
@@ -28,8 +29,6 @@ pub enum Kind {
     /// A tile's stand-in art: a gradient from the colour to the hue `a` (0 to 1), a light
     /// fall-off, and a darker foot for the label; `b` a seed for its pattern.
     Art,
-    /// An icon (`Icon`), `a` its number.
-    Icon,
     /// A progress bar: `a` the part done (0 to 1).
     Progress,
 }
@@ -42,36 +41,7 @@ impl Kind {
             Kind::Shadow => 1.0,
             Kind::Fill => 2.0,
             Kind::Art => 3.0,
-            Kind::Icon => 4.0,
-            Kind::Progress => 5.0,
-        }
-    }
-}
-
-/// The icons the shader draws.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Icon {
-    Search,
-    Movies,
-    Tv,
-    Explore,
-    Settings,
-    Power,
-    Play,
-    Pause,
-}
-
-impl Icon {
-    pub fn code(self) -> f32 {
-        match self {
-            Icon::Search => 0.0,
-            Icon::Movies => 1.0,
-            Icon::Tv => 2.0,
-            Icon::Explore => 3.0,
-            Icon::Settings => 4.0,
-            Icon::Power => 5.0,
-            Icon::Play => 6.0,
-            Icon::Pause => 7.0,
+            Kind::Progress => 4.0,
         }
     }
 }
@@ -185,6 +155,8 @@ pub struct Scene {
     pub backdrop: Backdrop,
     pub layers: Vec<Layer>,
     pub transfer: Transfer,
+    /// The glass's frost, 0.0 (nearly clear) to 1.0 (the full look): `crate::frost`.
+    pub frost: f32,
 }
 
 #[cfg(test)]

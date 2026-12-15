@@ -21,9 +21,13 @@ use tern_api::plane::gpu::{
     BufferId, Flip, GpuEvent, GpuPlane, Output, Release, Revoke, SetId, Submit, SubmitError, Target,
 };
 use tern_api::plane::{Plane, PlaneError, PlaneEvent, Transfer};
+use tern_api::settings::{
+    Refusal, SettingKey, SettingsEvent, SettingsId, SettingsRequest, Snapshot, Value,
+};
 use tern_api::ui::{Next, Start};
 use tern_api::{CoreEvent, Request};
 
+use crate::frost::{self, Frost};
 use crate::home::{Action, Home, title_of};
 use crate::layout;
 use crate::library::{Library, Listed};
@@ -83,6 +87,13 @@ pub struct Front {
     last_shown: Option<u64>,
     window: Window,
     requests: Vec<Request>,
+    /// The frost as the core last said it (none: its settings lack it), what a refused
+    /// change goes back to.
+    core_frost: Option<Frost>,
+    /// The frost changes asked and not answered yet, oldest first: an answer is shown only
+    /// once it is the last of them, so held keys never step back.
+    frost_asked: Vec<SettingsId>,
+    next_settings_id: u64,
     lines: Vec<String>,
     said: Vec<&'static str>,
 }
@@ -94,7 +105,12 @@ fn line(body: &str) -> String {
 
 impl Front {
     pub fn new(start: &Start, painter: Box<dyn Painter>, fonts: Fonts) -> Front {
-        let home = Home::new();
+        let mut home = Home::new();
+        // the frost the core keeps (a core without the setting: Home's default, in memory)
+        let core_frost = frost::frost(&start.settings);
+        if let Some(f) = core_frost {
+            home.take_frost(f);
+        }
         let view = View::new(&home);
         let library = Library::new(&start.roots);
         Front {
@@ -115,6 +131,9 @@ impl Front {
             last_shown: None,
             window: Window::default(),
             requests: Vec::new(),
+            core_frost,
+            frost_asked: Vec::new(),
+            next_settings_id: 1,
             lines: Vec::new(),
             said: Vec::new(),
         }
@@ -154,6 +173,19 @@ impl Front {
                     "power: {} chosen; the API has no power request yet",
                     item.word()
                 )),
+                Action::Frost(p) => {
+                    // a core without the setting: kept in memory only
+                    if self.core_frost.is_some() {
+                        let id = SettingsId(self.next_settings_id);
+                        self.next_settings_id += 1;
+                        self.frost_asked.push(id);
+                        self.requests.push(Request::Settings(SettingsRequest::Set {
+                            id,
+                            key: SettingKey::new(frost::KEY),
+                            value: Value::Number(i64::from(p)),
+                        }));
+                    }
+                }
             }
         }
         self.dirty = true;
@@ -208,8 +240,61 @@ impl Front {
                 let actions = self.home.on_playback(p, now);
                 self.act(actions);
             }
-            // the core's own policies answer the TV; the settings aren't shown in v1
-            CoreEvent::Tv(_) | CoreEvent::Settings(_) => {}
+            CoreEvent::Settings(e) => self.on_settings(e, now),
+            // the core's own policies answer the TV
+            CoreEvent::Tv(_) => {}
+        }
+    }
+
+    /// Whether `id` was the last frost change asked (it is then answered: none is left).
+    fn frost_answered(&mut self, id: SettingsId) -> Option<bool> {
+        let at = self.frost_asked.iter().position(|a| *a == id)?;
+        self.frost_asked.drain(..=at);
+        Some(self.frost_asked.is_empty())
+    }
+
+    /// The frost as the core now has it, shown unless a later change of Home's is still on
+    /// its way.
+    fn follow_frost(&mut self, settings: &Snapshot, shown: bool) {
+        let Some(f) = frost::frost(settings) else {
+            return;
+        };
+        self.core_frost = Some(f);
+        if shown && self.home.take_frost(f) {
+            self.dirty = true;
+        }
+    }
+
+    fn on_settings(&mut self, e: SettingsEvent, now: Duration) {
+        match e {
+            SettingsEvent::Changed { by, settings, .. } => {
+                // a change of the core's own or another's, or the answer to Home's
+                let last = match by {
+                    Some(id) => self
+                        .frost_answered(id)
+                        .unwrap_or(self.frost_asked.is_empty()),
+                    None => self.frost_asked.is_empty(),
+                };
+                self.follow_frost(&settings, last);
+            }
+            SettingsEvent::Unchanged { id } => {
+                self.frost_answered(id);
+            }
+            SettingsEvent::Refused { id, refusal } => {
+                let Some(last) = self.frost_answered(id) else {
+                    return;
+                };
+                let fixed = matches!(refusal, Refusal::Fixed { .. } | Refusal::ReadOnly);
+                self.say(&format!("the glass frost refused: {refusal:?}"));
+                if let Some(f) = self.core_frost.as_mut() {
+                    f.fixed |= fixed;
+                }
+                if last && let Some(f) = self.core_frost {
+                    self.home.take_frost(f);
+                }
+                self.home.frost_refused(fixed, now);
+                self.dirty = true;
+            }
         }
     }
 

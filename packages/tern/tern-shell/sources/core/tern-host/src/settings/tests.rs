@@ -760,6 +760,119 @@ fn the_pcm_idle_signal_goes_from_the_page_to_the_store_and_the_next_file() {
     );
 }
 
+/// Frosted glass, a UI's look, through the core's whole cycle: in the snapshot (a percentage
+/// of its own, 50, open, at once), set by a request and saved, told to the UI as a change of
+/// its value (no UI mode asked of the display), loaded again from what was saved; out of
+/// range refused with nothing saved; the variable fixing it.
+#[test]
+fn the_glass_frost_goes_from_a_ui_to_the_store_and_back_to_it() {
+    use tern_api::settings::{Applies, Kind, Lock, Unit};
+    let mut k = keeper();
+    let s = k.snapshot();
+    let frost = s.get("ui.glass_frost").expect("the setting");
+    assert_eq!(
+        (
+            &frost.kind,
+            &frost.value,
+            frost.group,
+            &frost.lock,
+            frost.applies
+        ),
+        (
+            &Kind::Number {
+                min: 0,
+                max: 100,
+                step: 10,
+                unit: Unit::Percent
+            },
+            &Value::Number(50),
+            None,
+            &Lock::Open,
+            Some(Applies::Now)
+        )
+    );
+    // set: saved, told, nothing asked of the display
+    let out = k.request(&set(1, "ui.glass_frost", Value::Number(70)));
+    let text = out.save.expect("saved");
+    assert!(text.lines().any(|l| l == "ui.glass_frost=70"), "{text}");
+    assert_eq!(out.ui_mode, None);
+    let Some(SettingsEvent::Changed {
+        by,
+        changes,
+        settings,
+    }) = out.event
+    else {
+        panic!("a change")
+    };
+    assert_eq!(
+        (by, changes),
+        (
+            Some(SettingsId(1)),
+            vec![Change::Value("ui.glass_frost".into())]
+        )
+    );
+    assert_eq!(
+        settings.get("ui.glass_frost").map(|s| &s.value),
+        Some(&Value::Number(70))
+    );
+    assert_eq!(k.prefs().settings().ui_glass_frost, 70);
+    // refused: out of range, no save, nothing changed
+    let before = k.snapshot();
+    assert_eq!(
+        k.request(&set(2, "ui.glass_frost", Value::Number(101))),
+        Outcome {
+            event: Some(SettingsEvent::Refused {
+                id: SettingsId(2),
+                refusal: Refusal::OutOfRange { min: 0, max: 100 }
+            }),
+            ..Outcome::default()
+        }
+    );
+    assert_eq!(k.snapshot(), before);
+    // the program started again on the saved store: the value holds
+    let (prefs, warnings) = Prefs::new(
+        Settings::default(),
+        &|_: &str| None,
+        Store::new(),
+        Store::parse(text.as_bytes()).0,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        Keeper::new(prefs)
+            .snapshot()
+            .get("ui.glass_frost")
+            .map(|s| &s.value),
+        Some(&Value::Number(70))
+    );
+    // the variable wins over the store, and a UI can't change it
+    let lookup = |n: &str| (n == "TERN_UI_GLASS_FROST").then(|| "20".to_string());
+    let (base, _) = Settings::from_lookup(lookup);
+    let (prefs, _) = Prefs::new(base, &lookup, Store::new(), Store::parse(text.as_bytes()).0);
+    let mut k = Keeper::new(prefs);
+    assert_eq!(
+        k.snapshot()
+            .get("ui.glass_frost")
+            .map(|s| (&s.value, &s.lock)),
+        Some((
+            &Value::Number(20),
+            &Lock::Fixed {
+                variable: "TERN_UI_GLASS_FROST".into(),
+                value: "20".into()
+            }
+        ))
+    );
+    assert_eq!(
+        k.request(&set(3, "ui.glass_frost", Value::Number(50)))
+            .event,
+        Some(SettingsEvent::Refused {
+            id: SettingsId(3),
+            refusal: Refusal::Fixed {
+                variable: "TERN_UI_GLASS_FROST".into()
+            }
+        })
+    );
+}
+
 /// The API's fake settings, which a UI's tests run against, give what the core gives: the
 /// same snapshots and the same answers, from nothing detected through a TV, every kind of
 /// change, refusals, the TV going and the display's answer.
@@ -834,6 +947,13 @@ fn the_fake_core_s_settings_are_the_core_s() {
         auto(55, AutoGroup::Audio, true),
         reset(56, "audio.idle_pcm"),
         reset(57, "audio.idle_truehd"),
+        set(58, "ui.glass_frost", Value::Number(80)),
+        set(59, "ui.glass_frost", Value::Number(80)),
+        set(60, "ui.glass_frost", Value::Number(110)),
+        set(61, "ui.glass_frost", Value::Choice("80".into())),
+        auto(62, AutoGroup::Video, true),
+        set(63, "ui.glass_frost", Value::Number(0)),
+        reset(64, "ui.glass_frost"),
     ];
     for r in &requests {
         assert_eq!(k.request(r).event, Some(fake.request(r)), "{r:?}");

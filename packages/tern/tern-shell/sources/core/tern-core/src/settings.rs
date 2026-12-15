@@ -219,6 +219,11 @@ pub struct Settings {
     /// noise at -100 dBFS (`tern_core::noise`) by default, what the user's sound system had
     /// before and they asked for (2026-12-14), or zeros. Off keep-alive, zeros.
     pub audio_idle_pcm: PcmIdle,
+    /// How frosted a UI's glass is, in percent (the setting Frosted glass,
+    /// `ui.glass_frost`; `TERN_UI_GLASS_FROST`): 0 almost clear, 100 the most frosted, 50 by
+    /// default. A look for the front ends that draw glass; the core and the player don't use
+    /// it.
+    pub ui_glass_frost: u8,
     pub audio_offset_us: i64,
     pub sync_window: usize,
     pub sync_threshold_pct: u32,
@@ -276,6 +281,7 @@ impl Default for Settings {
             audio_idle: IdleFill::PauseBursts,
             audio_idle_truehd: IdleFill::EmptyMat,
             audio_idle_pcm: PcmIdle::Noise,
+            ui_glass_frost: 50,
             audio_offset_us: 0,
             sync_window: 30,
             sync_threshold_pct: 50,
@@ -287,7 +293,7 @@ impl Default for Settings {
 }
 
 /// Every variable [`Settings::from_lookup`] reads, for the log and the docs.
-pub const VARIABLES: [&str; 47] = [
+pub const VARIABLES: [&str; 49] = [
     "TERN_DRM_DEVICE",
     "TERN_CONNECTOR",
     "TERN_VIDEO_PLANE",
@@ -329,6 +335,8 @@ pub const VARIABLES: [&str; 47] = [
     "TERN_AUDIO_KEEPALIVE",
     "TERN_AUDIO_IDLE",
     "TERN_AUDIO_IDLE_TRUEHD",
+    "TERN_AUDIO_IDLE_PCM",
+    "TERN_UI_GLASS_FROST",
     "TERN_AUDIO_OFFSET_MS",
     "TERN_SYNC_WINDOW",
     "TERN_SYNC_THRESHOLD_PCT",
@@ -581,6 +589,7 @@ impl Settings {
             &mut s.audio_idle_pcm,
             &[("zeros", PcmIdle::Zeros), ("noise", PcmIdle::Noise)],
         );
+        r.number("TERN_UI_GLASS_FROST", &mut s.ui_glass_frost, 0, 100);
         let mut offset_ms = 0i64;
         r.number("TERN_AUDIO_OFFSET_MS", &mut offset_ms, -1000, 1000);
         s.audio_offset_us = offset_ms * 1000;
@@ -625,7 +634,7 @@ impl Settings {
              frame_queue={} extra_hw_frames={} hw_device={} seek={:?} show_corrupt={} \
              video_decoder={:?} soft_threads={} deinterlace={} dma_heap={} catch_up={} \
              alsa_device={} alsa_card={} audio_buffer_ms={} audio_periods={} passthrough={} \
-             audio_lang={} subtitles={} sub_lang={} eld_check={} audio_drc={} audio_pause={:?} audio_keepalive={} audio_idle={} audio_idle_truehd={} audio_idle_pcm={} audio_offset_ms={} sync_window={} \
+             audio_lang={} subtitles={} sub_lang={} eld_check={} audio_drc={} audio_pause={:?} audio_keepalive={} audio_idle={} audio_idle_truehd={} audio_idle_pcm={} ui_glass_frost={} audio_offset_ms={} sync_window={} \
              sync_threshold_pct={} idle_vblank={:?} ffmpeg_log={} trace_frames={}",
             self.drm_device
                 .as_ref()
@@ -697,6 +706,7 @@ impl Settings {
             self.audio_idle.name(),
             self.audio_idle_truehd.name(),
             self.audio_idle_pcm.name(),
+            self.ui_glass_frost,
             self.audio_offset_us / 1000,
             self.sync_window,
             self.sync_threshold_pct,
@@ -808,6 +818,22 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), VARIABLES.len());
+    }
+
+    /// Frosted glass: 0 to 100 percent, 50 by default; anything else keeps the default.
+    #[test]
+    fn glass_frost_is_a_percentage_50_by_default() {
+        let (s, w) = read(&[]);
+        assert_eq!((s.ui_glass_frost, w.len()), (50, 0));
+        assert!(s.describe().contains(" ui_glass_frost=50 "));
+        for (v, n) in [("0", 0), ("100", 100), (" 30 ", 30)] {
+            let (s, w) = read(&[("TERN_UI_GLASS_FROST", v)]);
+            assert_eq!((s.ui_glass_frost, w.len()), (n, 0), "{v}");
+        }
+        for v in ["101", "-10", "half", "50%"] {
+            let (s, w) = read(&[("TERN_UI_GLASS_FROST", v)]);
+            assert_eq!((s.ui_glass_frost, w.len()), (50, 1), "{v}");
+        }
     }
 
     #[test]

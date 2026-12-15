@@ -133,7 +133,8 @@ fn settings_to(app: &mut App, fakes: &mut Fakes, label: &str, now: Duration) {
 
 /// The settings: Player › Language (Tern's setting, then the inactive ones), and System ›
 /// Audio with Auto on (DTS greyed, as the TV says; then Keep audio device alive and the idle
-/// signals for PCM and TrueHD, which Auto doesn't govern) and off (DTS switched on by hand).
+/// signals for PCM and TrueHD, which Auto doesn't govern) and off (DTS switched on by hand),
+/// and Interface › Skin (Frosted glass).
 pub fn settings_scenes() -> Vec<Scene> {
     let now = Duration::from_secs(1000);
     let mut fakes = Fakes::new();
@@ -201,6 +202,24 @@ pub fn settings_scenes() -> Vec<Scene> {
     press(&mut app, &mut fakes, Key::Select, now); // DTS on
     out.push(Scene {
         name: "settings-audio-manual",
+        view: View::build(&app, now),
+        behind: Behind::Black,
+        pq: false,
+    });
+    // Interface › Skin: Frosted glass, Tern's one row there, its line saying it does nothing
+    // in this interface; Kodi's look and feel below, inactive
+    press(&mut app, &mut fakes, Key::Back, now);
+    press(&mut app, &mut fakes, Key::Back, now);
+    for _ in 0..12 {
+        press(&mut app, &mut fakes, Key::Up, now); // to the first section: Interface is above
+    }
+    settings_to(&mut app, &mut fakes, "Interface", now);
+    press(&mut app, &mut fakes, Key::Select, now);
+    settings_to(&mut app, &mut fakes, "Skin", now);
+    press(&mut app, &mut fakes, Key::Select, now);
+    settings_to(&mut app, &mut fakes, "Frosted glass", now);
+    out.push(Scene {
+        name: "settings-interface-glass",
         view: View::build(&app, now),
         behind: Behind::Black,
         pq: false,

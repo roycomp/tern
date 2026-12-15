@@ -52,7 +52,8 @@ enum Shape {
     Resolution,
     Refresh,
     Modes,
-    Number(i64, i64, i64, i64),
+    /// min, max, step, default, unit.
+    Number(i64, i64, i64, i64, Unit),
     Channels,
     Choice(&'static [&'static str], &'static str),
     Languages,
@@ -61,9 +62,9 @@ enum Shape {
 /// A setting: its key, Auto group, shape, when a change applies.
 type Row = (&'static str, Option<AutoGroup>, Shape, Option<Applies>);
 
-/// The core's settings in its order: key, Auto group, shape (a number's range, step and
-/// default; a choice's options and default), when a change applies.
-const BOX: [Row; 23] = {
+/// The core's settings in its order: key, Auto group, shape (a number's range, step, default
+/// and unit; a choice's options and default), when a change applies.
+const BOX: [Row; 24] = {
     use AutoGroup::{Audio, Video};
     const NEXT: Option<Applies> = Some(Applies::NextFile);
     [
@@ -92,7 +93,7 @@ const BOX: [Row; 23] = {
         (
             "video.refresh_change_delay_ms",
             None,
-            Shape::Number(0, 10_000, 500, 2000),
+            Shape::Number(0, 10_000, 500, 2000, Unit::Milliseconds),
             NEXT,
         ),
         ("audio.passthrough", Some(Audio), Shape::Switch, NEXT),
@@ -105,7 +106,7 @@ const BOX: [Row; 23] = {
         (
             "audio.offset_ms",
             None,
-            Shape::Number(-1000, 1000, 25, 0),
+            Shape::Number(-1000, 1000, 25, 0, Unit::Milliseconds),
             NEXT,
         ),
         (
@@ -140,6 +141,12 @@ const BOX: [Row; 23] = {
             NEXT,
         ),
         ("player.subtitle_language", None, Shape::Languages, NEXT),
+        (
+            "ui.glass_frost",
+            None,
+            Shape::Number(0, 100, 10, 50, Unit::Percent),
+            Some(Applies::Now),
+        ),
     ]
 };
 
@@ -386,7 +393,7 @@ impl FakeSettings {
                     Value::List(all_on),
                 )
             }
-            Shape::Number(min, max, step, default) => {
+            Shape::Number(min, max, step, default, unit) => {
                 let v = match user {
                     Some(Value::Number(n)) => n,
                     _ => default,
@@ -395,7 +402,7 @@ impl FakeSettings {
                     min,
                     max,
                     step,
-                    unit: Unit::Milliseconds,
+                    unit,
                 };
                 (kind, Value::Number(v), Value::Number(v))
             }
@@ -668,7 +675,7 @@ mod tests {
     #[test]
     fn with_nothing_detected_the_core_s_defaults() {
         let s = FakeSettings::new().snapshot();
-        assert_eq!(s.settings.len(), 23);
+        assert_eq!(s.settings.len(), 24);
         assert_eq!(s.detection, Detection::Nothing);
         assert!(s.groups.iter().all(|g| g.auto));
         assert_eq!(
@@ -702,7 +709,62 @@ mod tests {
             (&idle.value, idle.group, &idle.lock),
             (&Value::Choice("mat".into()), None, &Lock::Open)
         );
+        // a UI's look: frosted glass, 50 %, at once
+        let frost = s.get("ui.glass_frost").expect("frosted glass");
+        assert_eq!(
+            (&frost.value, frost.group, &frost.lock, frost.applies),
+            (&Value::Number(50), None, &Lock::Open, Some(Applies::Now))
+        );
+        assert_eq!(
+            frost.kind,
+            Kind::Number {
+                min: 0,
+                max: 100,
+                step: 10,
+                unit: Unit::Percent
+            }
+        );
         assert_eq!(s.ui_mode, None);
+    }
+
+    /// Frosted glass as a UI uses it: read from the snapshot, set by a request, told by the
+    /// change; out of range refused, a reset back to 50.
+    #[test]
+    fn a_ui_reads_sets_and_follows_the_glass_frost() {
+        let mut s = FakeSettings::new();
+        let SettingsEvent::Changed {
+            by,
+            changes,
+            settings,
+        } = s.request(&set("ui.glass_frost", Value::Number(80)))
+        else {
+            panic!("a change")
+        };
+        assert_eq!(by, Some(SettingsId(1)));
+        assert_eq!(
+            changes,
+            [super::super::Change::Value("ui.glass_frost".into())]
+        );
+        assert_eq!(
+            settings.get("ui.glass_frost").map(|s| &s.value),
+            Some(&Value::Number(80))
+        );
+        assert_eq!(
+            s.request(&set("ui.glass_frost", Value::Number(80))),
+            SettingsEvent::Unchanged { id: SettingsId(1) }
+        );
+        assert_eq!(
+            s.request(&set("ui.glass_frost", Value::Number(110))),
+            SettingsEvent::Refused {
+                id: SettingsId(1),
+                refusal: Refusal::OutOfRange { min: 0, max: 100 }
+            }
+        );
+        s.request(&SettingsRequest::Reset {
+            id: SettingsId(2),
+            key: "ui.glass_frost".into(),
+        });
+        assert_eq!(value(&s, "ui.glass_frost"), Value::Number(50));
     }
 
     #[test]

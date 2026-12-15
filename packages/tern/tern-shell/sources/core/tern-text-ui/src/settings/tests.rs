@@ -376,3 +376,46 @@ fn choices_and_numbers_step_within_their_range() {
     assert_eq!(p.focused().value, "Recording device");
     assert_eq!(p.focused().note, "Applies when Tern starts again");
 }
+
+/// Frosted glass: Tern's one row under Interface › Skin, above Kodi's look and feel, 50 % by
+/// default; Left and Right step it by 10 within 0 to 100, each change kept by the core.
+#[test]
+fn the_glass_frost_steps_by_ten_under_interface_skin() {
+    let rows = rows_of(
+        &Place::View {
+            section: "Interface".into(),
+            category: "Skin".into(),
+        },
+        &FakeCore::new().settings(),
+    );
+    let labels: Vec<&str> = rows.iter().take(3).map(|r| r.label.as_str()).collect();
+    assert_eq!(labels, ["Active", "Frosted glass", "Inactive"]);
+    assert_eq!(
+        (rows[1].value.as_str(), rows[1].style, rows[1].indent),
+        ("50 %", Style::Normal, false)
+    );
+    let mut p = Page::new();
+    p.go_to("Interface");
+    p.press(&[Key::Select]);
+    p.go_to("Skin");
+    p.press(&[Key::Select]);
+    p.go_to("Frosted glass");
+    assert!(p.press(&[Key::Right]).1);
+    assert_eq!(p.focused().value, "60 %");
+    for _ in 0..10 {
+        p.press(&[Key::Right]);
+    }
+    assert_eq!(p.focused().value, "100 %", "clamped");
+    assert!(!p.press(&[Key::Right]).1, "the most");
+    for _ in 0..12 {
+        p.press(&[Key::Left]);
+    }
+    assert_eq!(p.focused().value, "0 %", "clamped");
+    assert_eq!(
+        p.core.settings().get("ui.glass_frost").map(|s| &s.value),
+        Some(&Value::Number(0))
+    );
+    // Back leaves it as everywhere
+    assert!(!p.press(&[Key::Back]).0.leave);
+    assert_eq!(title(&p.nav.levels), "Settings › Interface");
+}

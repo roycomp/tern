@@ -9,7 +9,9 @@
 //! shows, under its key, in "Tern › Other".
 
 use tern_api::display::{Mode, UiModeOutcome};
-use tern_api::settings::{Applies, AutoGroup, Detection, Kind, Lock, Setting, Snapshot, Value};
+use tern_api::settings::{
+    Applies, AutoGroup, Detection, Kind, Lock, Setting, Snapshot, Unit, Value,
+};
 
 /// How a number reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +20,8 @@ pub enum Shown {
     Ms,
     /// `2.0 s`; 0 is `Off`.
     Seconds,
+    /// `50 %`.
+    Percent,
 }
 
 /// Where a setting shows and what it is called.
@@ -46,7 +50,7 @@ const fn entry(
 }
 
 /// The core's settings by key, in its order.
-pub const PAGE: [Entry; 23] = [
+pub const PAGE: [Entry; 24] = [
     entry("video.resolution", "System", "Display", "Resolution"),
     entry("video.refresh_rate", "System", "Display", "Refresh rate"),
     entry("video.modes", "System", "Display", "Allowed modes"),
@@ -113,6 +117,11 @@ pub const PAGE: [Entry; 23] = [
         "Language",
         "Preferred subtitle language",
     ),
+    // a look for the interfaces that draw glass, under Kodi's look and feel
+    Entry {
+        shown: Shown::Percent,
+        ..entry("ui.glass_frost", "Interface", "Skin", "Frosted glass")
+    },
 ];
 
 /// Where a setting the table doesn't name shows.
@@ -255,6 +264,7 @@ const SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
 const KEEP_ALIVE: &str = "audio.keep_alive";
 const IDLE_PCM: &str = "audio.idle_pcm";
 const IDLE_TRUEHD: &str = "audio.idle_truehd";
+const GLASS_FROST: &str = "ui.glass_frost";
 
 /// One of a choice's options (or a text's suggestions) as the options list shows it.
 pub fn option_label(key: &str, option: &str) -> String {
@@ -294,11 +304,12 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
                 on_off(*on)
             }
         }
-        Value::Number(n) => match find(key).map_or(Shown::Ms, |e| e.shown) {
+        Value::Number(n) => match find(key).map_or(shown_by_unit(&s.kind), |e| e.shown) {
             Shown::Seconds if *n == 0 => "Off".into(),
             Shown::Seconds => format!("{}.{} s", n / 1000, (n % 1000) / 100),
             Shown::Ms if *n > 0 => format!("+{n} ms"),
             Shown::Ms => format!("{n} ms"),
+            Shown::Percent => format!("{n} %"),
         },
         Value::Info(Some(n)) if *n > 0 => n.to_string(),
         Value::Info(Some(_)) => "None listed".into(),
@@ -330,6 +341,25 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
             | Kind::List { .. }
             | Kind::Info => option_label(key, c),
         },
+    }
+}
+
+/// How a number the table doesn't name reads: by its unit.
+fn shown_by_unit(kind: &Kind) -> Shown {
+    match kind {
+        Kind::Number {
+            unit: Unit::Percent,
+            ..
+        } => Shown::Percent,
+        Kind::Number {
+            unit: Unit::Milliseconds,
+            ..
+        }
+        | Kind::Switch
+        | Kind::Choice { .. }
+        | Kind::Text { .. }
+        | Kind::List { .. }
+        | Kind::Info => Shown::Ms,
     }
 }
 
@@ -407,6 +437,11 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
             "{}; what the link carries while TrueHD is paused or seeking",
             applies_note(s.applies)
         ),
+        // a look this interface doesn't draw: it is kept for those that do
+        Lock::Open if key == GLASS_FROST => {
+            "For interfaces that draw glass (100: the most frosted); no effect in this text one"
+                .into()
+        }
         Lock::Open
             if key == "video.match_resolution"
                 && snap

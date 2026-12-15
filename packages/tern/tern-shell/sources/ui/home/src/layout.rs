@@ -21,8 +21,8 @@ use crate::home::{
     Content, Focus, Home, Item, Overlay, PowerItem, ROWS, Tab, list_error_text, title_of,
 };
 use crate::library::Shelf;
-use crate::scene::{Backdrop, GlyphQuad, Icon, Kind, Layer, Scene, Shape, VIEW_H, VIEW_W};
-use crate::text::{Face, Fonts};
+use crate::scene::{Backdrop, GlyphQuad, Kind, Layer, Scene, Shape, VIEW_H, VIEW_W};
+use crate::text::{Face, Fonts, Icon, IconSize};
 use crate::view::View;
 
 /// The frame's side margins (inside a TV's overscan-safe area).
@@ -32,8 +32,7 @@ const BAR_TOP: f32 = 40.0;
 const ITEM: f32 = 64.0;
 const BAR_PAD: f32 = 8.0;
 const ITEM_GAP: f32 = 6.0;
-/// An item's icon and, focused, its word after it.
-const ICON: f32 = 30.0;
+/// An item's word after its icon, focused.
 const WORD_AT: f32 = 56.0;
 const WORD_END: f32 = 26.0;
 /// The content fades out between these, under the bar.
@@ -101,10 +100,15 @@ fn text_until(
 ) -> f32 {
     let mut pen = x;
     let base = y.round();
+    let mut prev: Option<char> = None;
     for c in s.chars() {
         let Some(g) = fonts.glyph(face, c) else {
             continue;
         };
+        if let Some(p) = prev {
+            pen += fonts.kern(face, p, c);
+        }
+        prev = Some(c);
         if g.atlas[2] > 0 {
             let gx = (pen + g.left as f32).round();
             let gr = gx + g.atlas[2] as f32;
@@ -160,17 +164,34 @@ fn shadow(rect: [f32; 4], r: f32, spread: f32, drop: f32, color: [f32; 4]) -> Sh
     .color(color)
 }
 
-fn icon(icon: Icon, cx: f32, cy: f32, size: f32, color: [f32; 4]) -> Shape {
-    Shape::new(
-        Kind::Icon,
-        cx - size * 0.5,
-        cy - size * 0.5,
-        size,
-        size,
-        0.0,
-    )
-    .params(icon.code(), 0.0)
-    .color(color)
+/// An icon centred on (`cx`, `cy`), in its regular or fill weight; it lands on whole
+/// pixels, as text does.
+#[allow(clippy::too_many_arguments)]
+fn icon(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    icon: Icon,
+    fill: bool,
+    size: IconSize,
+    cx: f32,
+    cy: f32,
+    color: [f32; 4],
+) {
+    let Some(g) = fonts.icon(icon, fill, size) else {
+        return;
+    };
+    if g.atlas[2] == 0 || color[3] <= 0.0 {
+        return;
+    }
+    let half = size.px() * 0.5;
+    layer.glyphs.push(GlyphQuad {
+        x: (cx - half + g.left as f32).round(),
+        y: (cy + half).round() + g.top as f32,
+        w: g.atlas[2] as f32,
+        h: g.atlas[3] as f32,
+        atlas: g.atlas,
+        color,
+    });
 }
 
 fn item_icon(item: Item) -> Icon {
@@ -274,13 +295,23 @@ fn bar(layer: &mut Layer, fonts: &Fonts, view: &View) {
         }
         let open = view.bar_open[i].value;
         let cx = x + ITEM * 0.5 + (WORD_AT * 0.5 + 2.0 - ITEM * 0.5) * open.clamp(0.0, 1.0);
-        layer.shapes.push(icon(
-            item_icon(item),
-            cx,
-            y + ITEM * 0.5,
-            ICON,
-            grey(1.0, 0.72 + 0.28 * lit.max(active)),
-        ));
+        // the regular weight, turning to the fill as the item is focused or its tab shown
+        let fill = lit.max(active).clamp(0.0, 1.0);
+        let colour = grey(1.0, 0.72 + 0.28 * fill);
+        for (weight, a) in [(false, 1.0 - fill), (true, fill)] {
+            if a > 0.01 {
+                icon(
+                    layer,
+                    fonts,
+                    item_icon(item),
+                    weight,
+                    IconSize::Bar,
+                    cx,
+                    y + ITEM * 0.5,
+                    scale(colour, a),
+                );
+            }
+        }
         if open > 0.02 {
             let base = y + ITEM * 0.5 + 9.0;
             text_until(
@@ -394,9 +425,16 @@ fn button(
         .shapes
         .push(glass(gx, gy, gw, gh, gh * 0.5 * R_PILL, focus, tint));
     if let Some(i) = with {
-        layer
-            .shapes
-            .push(icon(i, x + 34.0, y + BUTTON_H * 0.5, 26.0, WHITE));
+        icon(
+            layer,
+            fonts,
+            i,
+            true,
+            IconSize::Button,
+            x + 34.0,
+            y + BUTTON_H * 0.5,
+            WHITE,
+        );
     }
     text(
         layer,
@@ -558,6 +596,104 @@ fn pane(layer: &mut Layer, fonts: &Fonts, title: &str, body: &str, y: f32, h: f3
     );
 }
 
+/// Settings' pane, its top at `y`: one control for now, the glass's frost, focused; dimmed,
+/// unfocused and saying why when the box's configuration fixes it.
+fn settings(layer: &mut Layer, fonts: &Fonts, home: &Home, y: f32) {
+    let w = VIEW_W - 2.0 * MARGIN;
+    let h = 840.0;
+    layer.shapes.push(shadow(
+        [MARGIN, y, w, h],
+        R_PANE,
+        40.0,
+        16.0,
+        grey(0.0, 0.35),
+    ));
+    layer.shapes.push(glass(MARGIN, y, w, h, R_PANE, 0.0, TINT));
+    text(
+        layer,
+        fonts,
+        Face::Title,
+        "Settings",
+        MARGIN + 80.0,
+        y + 120.0,
+        WHITE,
+    );
+    // the control: its name, a track filled to the value with a knob on it, the value
+    let (cx, cw, ch) = (MARGIN + 56.0, w - 112.0, 96.0);
+    let cy = y + 180.0;
+    layer.shapes.push(shadow(
+        [cx, cy, cw, ch],
+        ch * 0.5,
+        14.0,
+        4.0,
+        grey(0.0, 0.25),
+    ));
+    let fixed = home.frost_fixed;
+    let (lens, ink) = if fixed {
+        (
+            glass(cx, cy, cw, ch, ch * 0.5 * R_PILL, 0.0, TINT),
+            grey(1.0, 0.5),
+        )
+    } else {
+        (glass(cx, cy, cw, ch, ch * 0.5 * R_PILL, 1.0, LENS), WHITE)
+    };
+    layer.shapes.push(lens);
+    let mid = cy + ch * 0.5;
+    text(
+        layer,
+        fonts,
+        Face::Label,
+        "Glass frost",
+        cx + 44.0,
+        mid + 9.0,
+        ink,
+    );
+    let p = home.frost_percent;
+    let value = format!("{p}%");
+    let vw = fonts.measure(Face::Label, &value);
+    text(
+        layer,
+        fonts,
+        Face::Label,
+        &value,
+        cx + cw - 44.0 - vw,
+        mid + 9.0,
+        ink,
+    );
+    let (tx, tw) = (cx + 360.0, cw - 360.0 - 180.0);
+    let done = f32::from(p) / 100.0;
+    layer.shapes.push(
+        Shape::new(Kind::Progress, tx, mid - 4.0, tw, 8.0, 4.0)
+            .params(done, 0.0)
+            .color(ink),
+    );
+    let knob = 28.0;
+    let kx = tx + tw * done - knob * 0.5;
+    layer.shapes.push(shadow(
+        [kx, mid - knob * 0.5, knob, knob],
+        knob * 0.5,
+        8.0,
+        2.0,
+        grey(0.0, 0.35),
+    ));
+    layer
+        .shapes
+        .push(Shape::new(Kind::Fill, kx, mid - knob * 0.5, knob, knob, knob * 0.5).color(ink));
+    text(
+        layer,
+        fonts,
+        Face::Body,
+        if fixed {
+            "This box's configuration sets the glass frost. Back returns to Home."
+        } else {
+            "Left and Right set how frosted the glass is. Back returns to Home."
+        },
+        cx + 44.0,
+        cy + ch + 56.0,
+        grey(1.0, 0.72),
+    );
+}
+
 fn power_menu(fonts: &Fonts, home: &Home, view: &View) -> Option<Layer> {
     let t = view.menu.value;
     if t <= 0.01 {
@@ -632,8 +768,16 @@ fn pill(fonts: &Fonts, home: &Home, view: &View, now: Duration) -> Option<Layer>
         PlayState::Paused => Icon::Play,
         PlayState::Playing | PlayState::Opening => Icon::Pause,
     };
-    l.shapes
-        .push(icon(state, x + 56.0, y + h * 0.5, 34.0, WHITE));
+    icon(
+        &mut l,
+        fonts,
+        state,
+        true,
+        IconSize::Pill,
+        x + 56.0,
+        y + h * 0.5,
+        WHITE,
+    );
     let tx = x + 100.0;
     let time = match (p.state, home.position(now), p.duration) {
         (PlayState::Opening, _, _) => "Opening\u{2026}".to_string(),
@@ -729,6 +873,7 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
             backdrop: Backdrop::Clear,
             layers,
             transfer,
+            frost: home.frost(),
         };
     }
     let mut content = Layer {
@@ -773,14 +918,7 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
             alpha: s,
             ..Layer::new()
         };
-        pane(
-            &mut l,
-            fonts,
-            "Settings",
-            "Settings come in a later version. Press Back to return to Home.",
-            150.0 + 20.0 * (1.0 - s),
-            840.0,
-        );
+        settings(&mut l, fonts, home, 150.0 + 20.0 * (1.0 - s));
         layers.push(scrim);
         layers.push(l);
     }
@@ -790,6 +928,7 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
         backdrop: Backdrop::Background,
         layers,
         transfer,
+        frost: home.frost(),
     }
 }
 

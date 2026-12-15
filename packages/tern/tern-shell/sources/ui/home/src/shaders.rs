@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! Home's GLSL ES 3.00 sources, with the GPU spike's conventions (`crate::glass`, whose blur
-//! passes and full-screen triangle Home uses as they are): pixels top-down, the first row in
+//! Home's GLSL ES 3.00 sources, with the GPU spike's conventions (`crate::glass`, whose down
+//! pass and full-screen triangle Home uses as they are; its up pass Home has its own of,
+//! [`UP_FS`], blended for the frost): pixels top-down, the first row in
 //! memory at window row 0 and texture v 0, colours premultiplied. Positions are in pixels of
 //! the 1080p frame (`u_view`), mapped onto the target whatever its size (`u_fb`).
 //!
@@ -110,7 +111,7 @@ void main() {
 }
 ";
 
-/// The shapes: glass, shadows, fills, the stand-in art, icons, progress (`scene::Kind`).
+/// The shapes: glass, shadows, fills, the stand-in art, progress (`scene::Kind`).
 pub const SHAPE_FS: &str = concat!(
     "#version 300 es
 precision highp float;
@@ -125,6 +126,7 @@ uniform vec2 u_view;
 uniform vec2 u_fb;
 uniform float u_alpha;
 uniform vec2 u_fade;
+uniform float u_frost;
 out vec4 o_color;
 ",
     common!(),
@@ -154,63 +156,6 @@ vec3 hsv(float h, float s, float v) {
     vec3 k = clamp(abs(fract(h + vec3(0.0, 2.0, 1.0) / 3.0) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
     return v * mix(vec3(1.0), k, s);
 }
-float seg(vec2 p, vec2 a, vec2 b) {
-    vec2 pa = p - a, ba = b - a;
-    float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
-    return length(pa - ba * h);
-}
-float box(vec2 p, vec2 b, float r) {
-    vec2 q = abs(p) - b + r;
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-}
-// an icon's ink, in icon units (the icon -0.5 to 0.5 across), negative inside
-float icon(int id, vec2 p) {
-    float w = 0.05;
-    if (id == 0) {
-        vec2 c = vec2(-0.07, -0.07);
-        float ring = abs(length(p - c) - 0.22) - w;
-        return min(ring, seg(p, c + vec2(0.156), vec2(0.33)) - w * 1.2);
-    }
-    if (id == 1) {
-        float body = abs(box(p - vec2(0.0, 0.1), vec2(0.36, 0.22), 0.06)) - w;
-        float top = abs(box(p - vec2(0.0, -0.24), vec2(0.36, 0.07), 0.03)) - w;
-        float s1 = seg(p, vec2(-0.18, -0.31), vec2(-0.08, -0.17)) - w;
-        float s2 = seg(p, vec2(0.04, -0.31), vec2(0.14, -0.17)) - w;
-        return min(min(body, top), min(s1, s2));
-    }
-    if (id == 2) {
-        float screen = abs(box(p - vec2(0.0, -0.06), vec2(0.40, 0.26), 0.07)) - w;
-        return min(screen, seg(p, vec2(-0.17, 0.36), vec2(0.17, 0.36)) - w);
-    }
-    if (id == 3) {
-        float ring = abs(length(p) - 0.38) - w;
-        vec2 q = mat2(0.7071, 0.7071, -0.7071, 0.7071) * p;
-        float needle = (abs(q.x) / 0.085 + abs(q.y) / 0.27 - 1.0) * 0.08;
-        return min(ring, needle);
-    }
-    if (id == 4) {
-        float a = atan(p.y, p.x);
-        float r = length(p);
-        float teeth = 0.30 + 0.075 * smoothstep(-0.25, 0.25, cos(a * 8.0));
-        return max(r - teeth, 0.12 - r);
-    }
-    if (id == 5) {
-        float r = length(p);
-        float ring = abs(r - 0.3) - w;
-        float ang = atan(p.x, -p.y);
-        if (abs(ang) < 0.62) {
-            vec2 e = 0.3 * vec2(sin(0.62), -cos(0.62));
-            ring = min(length(p - e), length(p - vec2(-e.x, e.y))) - w;
-        }
-        return min(ring, seg(p, vec2(0.0, -0.42), vec2(0.0, -0.06)) - w);
-    }
-    if (id == 6) {
-        vec2 q = p - vec2(0.05, 0.0);
-        return max(-q.x - 0.2, q.x * 0.5 + abs(q.y) * 0.866 - 0.17);
-    }
-    return min(box(p - vec2(-0.12, 0.0), vec2(0.06, 0.24), 0.03),
-               box(p - vec2(0.12, 0.0), vec2(0.06, 0.24), 0.03));
-}
 void main() {
     int kind = int(v_params.y + 0.5);
     float a = v_params.z;
@@ -237,10 +182,14 @@ void main() {
         // a broad soft specular inside the lit edge
         float spec = e * e * pow(max(facing, 0.0), 2.0) * (0.10 + 0.10 * a);
         vec3 col;
+        // the frost: at 1 Home's full look; towards 0 the tint, the lift and the sheen fade
+        // (the backdrop's blur with them, `frost.rs`), the bend, rim and specular stay
+        float fr = clamp(u_frost, 0.0, 1.0);
         if (b > 0.5) {
-            // nothing to sample beneath: a still translucent layer with its painted light
+            // nothing to sample beneath: a still translucent layer with its painted light,
+            // kept dark enough for its words over a bright picture
             col = v_color.rgb + vec3(rim + spec * 0.6);
-            float alpha = mix(v_color.a, 1.0, min(1.0, rim + spec));
+            float alpha = mix(v_color.a * mix(0.45, 1.0, fr), 1.0, min(1.0, rim + spec));
             c = vec4(col * alpha, alpha) * k;
         } else {
             // the backdrop, bent outward near the rim and a little magnified within; its
@@ -252,10 +201,11 @@ void main() {
             col.r = texture(u_blur, (at + split) / u_fb).r;
             col.g = texture(u_blur, at / u_fb).g;
             col.b = texture(u_blur, (at - split) / u_fb).b;
-            col = mix(col, v_color.rgb, v_color.a);
-            col = col * (1.05 + 0.10 * a) + 0.022 + 0.03 * a;
+            col = mix(col, v_color.rgb, v_color.a * mix(0.15, 1.0, fr));
+            col = col * (1.0 + (0.05 + 0.10 * a) * mix(0.3, 1.0, fr))
+                + (0.022 + 0.03 * a) * mix(0.2, 1.0, fr);
             col += vec3(rim + spec);
-            col += (1.0 - v_local.y) * 0.035;
+            col += (1.0 - v_local.y) * 0.035 * mix(0.25, 1.0, fr);
             col *= 1.0 - 0.10 * e * max(-facing, 0.0);
             c = vec4(col, 1.0) * k;
         }
@@ -278,9 +228,6 @@ void main() {
         col *= 0.93 + 0.07 * sin((v_local.x * 2.0 - v_local.y) * 5.0 + b * 6.283);
         col = mix(col, col * 0.30, smoothstep(0.30, 1.0, v_local.y));
         c = vec4(col, 1.0) * cover(d);
-    } else if (kind == 4) {
-        float d = icon(int(a + 0.5), v_local - 0.5) * size.x;
-        c = v_color * cover(d);
     } else {
         // a progress bar: the part done full, the rest faint
         float d = g2box(p, size * 0.5, v_params.x, n);
@@ -295,6 +242,31 @@ void main() {
 }
 "
 );
+
+/// The blur's up pass (the dual filter's: eight taps half a source texel out, `u_step`), its
+/// result weighted by `u_weight` so that, blended over the target, it is mixed with what the
+/// target held: the frost's step between two blur levels (`crate::frost::BlurPlan`). At 1,
+/// the plain up pass.
+pub const UP_FS: &str = "#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_src;
+uniform vec2 u_step;
+uniform float u_weight;
+out vec4 o_color;
+void main() {
+    vec2 h = u_step;
+    vec4 s = texture(u_src, v_uv + vec2(-2.0 * h.x, 0.0));
+    s += texture(u_src, v_uv + vec2(-h.x, h.y)) * 2.0;
+    s += texture(u_src, v_uv + vec2(0.0, 2.0 * h.y));
+    s += texture(u_src, v_uv + vec2(h.x, h.y)) * 2.0;
+    s += texture(u_src, v_uv + vec2(2.0 * h.x, 0.0));
+    s += texture(u_src, v_uv + vec2(h.x, -h.y)) * 2.0;
+    s += texture(u_src, v_uv + vec2(0.0, -2.0 * h.y));
+    s += texture(u_src, v_uv + vec2(-h.x, -h.y)) * 2.0;
+    o_color = s / 12.0 * u_weight;
+}
+";
 
 /// The glyphs' vertices.
 pub const TEXT_VS: &str = "#version 300 es
@@ -346,6 +318,8 @@ mod tests {
             assert!(vs.starts_with("#version 300 es\n"));
             assert!(vs.contains("gl_Position ="));
         }
+        assert!(UP_FS.contains("u_weight") && UP_FS.contains("o_color ="));
+        assert!(SHAPE_FS.contains("uniform float u_frost;"));
         for fs in [BACKGROUND_FS, SHAPE_FS, TEXT_FS] {
             assert!(fs.starts_with("#version 300 es\nprecision highp float;\n"));
             assert!(fs.contains("o_color ="));
@@ -354,13 +328,7 @@ mod tests {
             assert_eq!(fs.matches('(').count(), fs.matches(')').count());
         }
         // every kind of shape has its branch
-        for k in [
-            "kind == 0",
-            "kind == 1",
-            "kind == 2",
-            "kind == 3",
-            "kind == 4",
-        ] {
+        for k in ["kind == 0", "kind == 1", "kind == 2", "kind == 3"] {
             assert!(SHAPE_FS.contains(k), "{k}");
         }
         // the vertex layout matches the scene's

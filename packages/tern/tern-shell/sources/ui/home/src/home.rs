@@ -11,7 +11,8 @@
 //! (each row remembers which of its tiles shows first); Up from the hero reaches the bar, Down
 //! from the bar returns to where the focus was. Moving along the bar changes the tab. Back
 //! goes one step out everywhere (a menu, Settings, the tab's content, playback), and from the
-//! bar to the Movies tab. Every key a screen doesn't use does nothing.
+//! bar to the Movies tab. In Settings, Left and Right set the glass's frost in steps of 10 %.
+//! Every key a screen doesn't use does nothing.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -171,7 +172,8 @@ impl PowerItem {
 pub enum Overlay {
     /// The Power menu, its focused item.
     Power(PowerItem),
-    /// Settings, a view of its own (a placeholder in v1).
+    /// Settings, a view of its own: one control for now, the glass's frost (Left and Right
+    /// change it).
     Settings,
 }
 
@@ -231,6 +233,8 @@ pub enum Action {
     PlayFolder { dir: PathBuf, title: String },
     /// A power item chosen (the API has no power request yet).
     Power(PowerItem),
+    /// The glass's frost set in Settings, percent: asked of the core (`ui.glass_frost`).
+    Frost(u8),
 }
 
 /// How long the pill shows after a key or the start.
@@ -249,6 +253,10 @@ pub struct Home {
     pub content: [Content; 2],
     pub playing: Option<Playing>,
     pub toast: Option<Toast>,
+    /// The glass's frost, percent (0 nearly clear, 100 the full look): `crate::frost`.
+    pub frost_percent: u8,
+    /// The frost is fixed by the box's configuration: the control shows it, unchangeable.
+    pub frost_fixed: bool,
     /// Where the focus was in each shelf's content, for Down from the bar.
     last_content: [Option<Focus>; 2],
     next_session: u64,
@@ -427,6 +435,8 @@ impl Home {
             content: [empty(), empty()],
             playing: None,
             toast: None,
+            frost_percent: crate::frost::DEFAULT_PERCENT,
+            frost_fixed: false,
             last_content: [None; 2],
             next_session: 1,
         }
@@ -456,6 +466,31 @@ impl Home {
         if !self.focus_valid(self.focus) {
             self.focus = Focus::Bar(self.tab.item());
         }
+    }
+
+    /// The glass's frost, 0.0 to 1.0.
+    pub fn frost(&self) -> f32 {
+        f32::from(self.frost_percent.min(100)) / 100.0
+    }
+
+    /// The frost as the core keeps it (at the start, a change made elsewhere, the answer to
+    /// a change asked): whether it changed what Home shows.
+    pub fn take_frost(&mut self, f: crate::frost::Frost) -> bool {
+        let p = f.percent.min(100);
+        let changed = (p, f.fixed) != (self.frost_percent, self.frost_fixed);
+        self.frost_percent = p;
+        self.frost_fixed = f.fixed;
+        changed
+    }
+
+    /// A frost change the core refused: why, in words.
+    pub fn frost_refused(&mut self, fixed: bool, now: Duration) {
+        let text = if fixed {
+            "The glass frost is set by this box's configuration"
+        } else {
+            "The glass frost couldn't be changed"
+        };
+        self.toast(text, now);
     }
 
     /// The content of the tab shown, for a tab with rows.
@@ -593,10 +628,20 @@ impl Home {
                         self.overlay = None;
                         self.focus = Focus::Bar(Item::Settings);
                     }
+                    Cmd::Left | Cmd::Right if self.frost_fixed => {}
+                    Cmd::Left | Cmd::Right => {
+                        let p = if cmd == Cmd::Left {
+                            crate::frost::less(self.frost_percent)
+                        } else {
+                            crate::frost::more(self.frost_percent)
+                        };
+                        if p != self.frost_percent {
+                            self.frost_percent = p;
+                            return vec![Action::Frost(p)];
+                        }
+                    }
                     Cmd::Up
                     | Cmd::Down
-                    | Cmd::Left
-                    | Cmd::Right
                     | Cmd::PlayPause
                     | Cmd::Play
                     | Cmd::Pause

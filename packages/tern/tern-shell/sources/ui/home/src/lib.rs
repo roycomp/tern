@@ -9,9 +9,10 @@
 //! stand-in for the library (the places' folders), placeholders for Search, Explore and
 //! Settings, the Power menu, playback with a pill over the video.
 //!
-//! The parts: `home` (the decisions: tabs, focus, keys, playback, messages), `library` (the
+//! The parts: `home` (the decisions: tabs, focus, keys, playback, messages), `frost` (the
+//! glass's one setting and how it is drawn), `library` (the
 //! stand-in's listings), `view` and `motion` (what glides, on springs), `layout` (where
-//! everything goes, as data: `scene`), `text` (the baked fonts, the atlas), `front` (the
+//! everything goes, as data: `scene`), `text` (the baked fonts and icons, the atlas), `front` (the
 //! loop's decisions: events, frames, pacing, the smoothness line), `paint` (what is asked of
 //! the GPU), `render` and `shaders` (GL, the only GL user besides the bindings), `shot` (a
 //! frame to a PNG on the build machine); and the GPU spike's (`ui/tern-gpu-spike`), included
@@ -21,6 +22,7 @@
 #![deny(unsafe_code)]
 
 mod front;
+mod frost;
 // the spike's shaders, shared by path: Home uses the blur passes and the full-screen triangle
 #[allow(dead_code)]
 #[path = "../../tern-gpu-spike/src/shaders.rs"]

@@ -15,6 +15,7 @@ use tern_api::input::{Key, KeyEvent};
 use tern_api::plane::fake::{BUFFERS, fence, output};
 use tern_api::plane::gpu::BufferSet;
 use tern_api::playback::PlaybackRequest;
+use tern_api::settings::Lock;
 
 use super::*;
 use crate::paint::Rendered;
@@ -25,6 +26,7 @@ struct Log {
     imports: usize,
     drops: usize,
     frames: Vec<(BufferId, Transfer, bool)>,
+    frosts: Vec<f32>,
 }
 
 struct Recorder(Rc<RefCell<Log>>);
@@ -46,10 +48,10 @@ impl Painter for Recorder {
 
     fn render(&mut self, buffer: BufferId, scene: &Scene) -> Result<Rendered, String> {
         let clear = scene.backdrop == crate::scene::Backdrop::Clear;
-        self.0
-            .borrow_mut()
-            .frames
-            .push((buffer, scene.transfer, clear));
+        let mut log = self.0.borrow_mut();
+        log.frames.push((buffer, scene.transfer, clear));
+        log.frosts.push(scene.frost);
+        drop(log);
         Ok(Rendered {
             fence: fence().ok(),
             cpu_ms: 1.0,
@@ -78,12 +80,17 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
+        Rig::with(FakeCore::new().settings())
+    }
+
+    /// A rig whose core starts with these settings.
+    fn with(settings: tern_api::settings::Snapshot) -> Rig {
         let display = FakeDisplay::new(output(HZ60, Transfer::Sdr));
         let plane: Box<dyn Plane> = Box::new(display.plane());
         let log = Rc::new(RefCell::new(Log::default()));
         let start = Start {
             roots: FakeCore::roots(),
-            settings: FakeCore::new().settings(),
+            settings,
         };
         let fonts = Fonts::load().expect("the baked fonts");
         let front = Front::new(&start, Box::new(Recorder(log.clone())), fonts);
@@ -395,6 +402,158 @@ fn power_is_said_not_done_and_the_smoothness_line_comes_every_ten_seconds() {
     assert!(stats[0].contains("0 flips missed"), "{}", stats[0]);
     // no file name or path in any line
     assert!(!stats[0].contains('/'));
+}
+
+#[test]
+fn the_frost_starts_at_the_default_and_settings_changes_it_live() {
+    let mut r = Rig::new();
+    for _ in 0..40 {
+        r.frame();
+    }
+    assert_eq!(r.log.borrow().frosts.last(), Some(&0.5));
+    for k in [Key::Up, Key::Right, Key::Right, Key::Right, Key::Select] {
+        r.key(k);
+        r.frame();
+    }
+    for _ in 0..60 {
+        r.frame();
+    }
+    let rested = r.frames();
+    r.key(Key::Right);
+    r.frame();
+    assert!(r.frames() > rested, "a frame for the change");
+    assert_eq!(r.log.borrow().frosts.last(), Some(&0.6));
+    for _ in 0..3 {
+        r.key(Key::Left);
+        r.frame();
+    }
+    assert_eq!(r.log.borrow().frosts.last(), Some(&0.3));
+    // the core keeps it
+    let kept = |r: &Rig| {
+        let snap = r.core.settings();
+        if let Some(Value::Number(n)) = snap.get(frost::KEY).map(|s| &s.value) {
+            *n
+        } else {
+            -1
+        }
+    };
+    assert_eq!(kept(&r), 30);
+    // a held key: two changes asked before the first answer; the first answer doesn't
+    // step the glass back
+    let before = r.frames();
+    r.key(Key::Right);
+    r.key(Key::Right);
+    r.frame();
+    r.frame();
+    assert_eq!((kept(&r), r.front.home.frost_percent), (50, 50));
+    let since: Vec<f32> = r.log.borrow().frosts[before..].to_vec();
+    assert!(
+        !since.is_empty() && since.iter().all(|f| *f == 0.5),
+        "{since:?}"
+    );
+    // changed elsewhere (another front end, a reset): followed
+    r.core.send(Request::Settings(SettingsRequest::Set {
+        id: SettingsId(900),
+        key: SettingKey::new(frost::KEY),
+        value: Value::Number(90),
+    }));
+    let e = r.core.take_ready();
+    r.events(e);
+    r.frame();
+    assert_eq!(r.front.home.frost_percent, 90);
+    assert_eq!(r.log.borrow().frosts.last(), Some(&0.9));
+    // nothing changes at rest: nothing drawn
+    for _ in 0..60 {
+        r.frame();
+    }
+    let rested = r.frames();
+    for _ in 0..30 {
+        r.frame();
+    }
+    assert_eq!(r.frames(), rested);
+}
+
+#[test]
+fn a_frost_fixed_by_the_configuration_is_shown_and_never_asked() {
+    let mut snap = FakeCore::new().settings();
+    if let Some(s) = snap
+        .settings
+        .iter_mut()
+        .find(|s| s.key.as_str() == frost::KEY)
+    {
+        s.value = Value::Number(20);
+        s.lock = Lock::Fixed {
+            variable: "TERN_UI_GLASS_FROST".to_string(),
+            value: "20".to_string(),
+        };
+    }
+    let mut r = Rig::with(snap);
+    assert_eq!(
+        (r.front.home.frost_percent, r.front.home.frost_fixed),
+        (20, true)
+    );
+    for k in [
+        Key::Up,
+        Key::Right,
+        Key::Right,
+        Key::Right,
+        Key::Select,
+        Key::Right,
+    ] {
+        r.key(k);
+        r.frame();
+    }
+    assert!(
+        !r.core
+            .requests()
+            .iter()
+            .any(|q| matches!(q, Request::Settings(_)))
+    );
+    assert_eq!(r.log.borrow().frosts.last(), Some(&0.2));
+}
+
+#[test]
+fn a_refused_frost_goes_back_and_says_why() {
+    let mut r = Rig::new();
+    for k in [Key::Up, Key::Right, Key::Right, Key::Right, Key::Select] {
+        r.key(k);
+        r.frame();
+    }
+    // asked, and refused before the fake core sees it: the configuration fixed it meanwhile
+    r.key(Key::Right);
+    assert_eq!(r.front.home.frost_percent, 60);
+    let asked: Vec<Request> = r.front.take_requests();
+    let id = asked
+        .iter()
+        .find_map(|q| {
+            if let Request::Settings(s) = q {
+                Some(s.id())
+            } else {
+                None
+            }
+        })
+        .expect("the change asked");
+    r.events(vec![CoreEvent::Settings(SettingsEvent::Refused {
+        id,
+        refusal: Refusal::Fixed {
+            variable: "TERN_UI_GLASS_FROST".to_string(),
+        },
+    })]);
+    r.frame();
+    let h = &r.front.home;
+    assert_eq!((h.frost_percent, h.frost_fixed), (50, true));
+    assert!(
+        h.toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("configuration"))
+    );
+    assert_eq!(r.log.borrow().frosts.last(), Some(&0.5));
+    // an answer to someone else's request is none of Home's
+    r.events(vec![CoreEvent::Settings(SettingsEvent::Refused {
+        id: SettingsId(4242),
+        refusal: Refusal::Backlog,
+    })]);
+    assert_eq!(r.front.home.frost_percent, 50);
 }
 
 #[test]

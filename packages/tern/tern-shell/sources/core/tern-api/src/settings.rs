@@ -42,6 +42,16 @@
 //! Values cross as the store writes them: a switch as a `bool`, a number as an `i64` in its
 //! unit, a choice and a text as their stored text (`3840x2160`, `23.976`, `forced`, `spa,eng`),
 //! a list as its items (`3840x2160@23.976`) each on or off.
+//!
+//! # A UI's look
+//!
+//! Settings for how a UI looks are the core's like the others (stored, fixed by a variable,
+//! the same requests), and apply at once ([`Applies::Now`]): a UI that draws them reads the
+//! value from [`crate::ui::Start::settings`], follows it through
+//! [`SettingsEvent::Changed`] (a [`Change::Value`] under its key) and sets it with
+//! [`SettingsRequest::Set`]. A UI that doesn't draw them may show them or not.
+//! - `ui.glass_frost`: how frosted glass is, in percent ([`Unit::Percent`], 0 to 100 by 10):
+//!   100 the most frosted, 0 almost clear; 50 by default (`TERN_UI_GLASS_FROST` fixes it).
 
 use crate::display::{Mode, UiModeOutcome};
 
@@ -89,6 +99,8 @@ impl AutoGroup {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Unit {
     Milliseconds,
+    /// A share in percent, 0 to 100 (a UI's look: `ui.glass_frost`).
+    Percent,
 }
 
 /// What a text setting takes.
@@ -171,7 +183,7 @@ pub enum Lock {
 /// When a change takes effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Applies {
-    /// At once (the UI mode).
+    /// At once (the UI mode; a UI's look, which a UI follows from [`SettingsEvent::Changed`]).
     Now,
     /// From the next file played.
     NextFile,

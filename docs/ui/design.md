@@ -15,8 +15,17 @@ smoothness and responsiveness come before effects.
 - **Corners:** G2 (curvature-continuous) curves on every rounded shape, never a plain arc.
 - **Capsules:** a bar, pill, button or row that is long and low has fully round ends, not
   a rounded rectangle's.
-- **Type and icons:** clean and minimal, in the manner of iOS (the user, 2026-12-15); the
-  family and the icon set are being chosen. Both must be openly licensed.
+- **Type and icons:** clean and minimal, in the manner of iOS (the user, 2026-12-15).
+  - **Type:** the user asked for Segoe UI Light or Semilight; Segoe UI can't be shipped,
+    so Home uses Selawik, Microsoft's open family metric-compatible with it (SIL OFL 1.1,
+    release 1.01): Light for large titles (the hero's, a pane's), Semilight for body text
+    and labels, Semibold for row titles. Selawik carries no kerning.
+  - **Icons:** Phosphor (MIT, 2.0.8): the regular weight in the top bar, the fill weight
+    for the focused item and the tab shown, and for Play and Pause.
+- **Frost:** one setting, *Glass frost* (0 to 100 %, the core's `ui.glass_frost`, default
+  50 %), sets how frosted every piece of glass is: at 100 % fully blurred and tinted, at
+  0 % nearly clear (barely blurred, a faint tint) but still glass (the bend, the rim of
+  light, the specular).
 - **Control:** the TV remote's direction keys, OK and Back over CEC, or a USB keyboard and
   mouse. No gamepads.
 
@@ -85,8 +94,15 @@ which change as the user types.
 
 A placeholder for now.
 
+## Settings
+
+A glass pane over Home, opened by OK on the Settings icon; Back or OK closes it. For now it
+holds one control:
+
+- **Glass frost:** Left and Right change it in steps of 10 %, the glass following at once.
+
 ## Open, for the user
 
 - **Hero:** how many recent titles Left steps back through (the earlier skin kept ten).
 - **Power:** Sleep, when suspend is wired again?
-- **Detail page, player overlay, Settings:** not described yet.
+- **Detail page, player overlay, the rest of Settings:** not described yet.

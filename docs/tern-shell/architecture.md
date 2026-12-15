@@ -1455,6 +1455,11 @@ image's file shown as is), Subtitles (`player.subtitles`: Off, Forced only, On;
 `TERN_SUBTITLES`) and Preferred subtitle language (`player.subtitle_language`, the same 36 or
 "None (the audio's)"; `TERN_SUB_LANG`), both under Player › Language where Kodi had its
 subtitle language, CEC device type (`TERN_CEC_DEVICE_TYPE`, used at the next start).
+A UI's look: Frosted glass (`ui.glass_frost`, `Settings::ui_glass_frost`: a percentage 0 to 100
+by 10, 100 the most frosted, 50 by default; `TERN_UI_GLASS_FROST`; `Unit::Percent`, applies at
+once: a UI that draws glass reads it from `Start::settings` and follows
+`SettingsEvent::Changed`; the text UI shows it under Interface › Skin, its line saying it has
+no effect there).
 
 When they apply: the player's settings at the next file. `PlayerControl::configure`
 (default: nothing) takes the effective `Settings`; the host's main loop gives them before an
@@ -1492,7 +1497,8 @@ matching setting of the Settings page (above): `TERN_MODE_SWITCH`, `TERN_MATCH_R
 `TERN_SETTLE_MS`, `TERN_HDR` (both HDR10 and HLG), `TERN_PASSTHROUGH` (passthrough and the five
 formats), `TERN_AUDIO_OFFSET_MS`, `TERN_AUDIO_KEEPALIVE`, `TERN_AUDIO_IDLE_PCM`,
 `TERN_AUDIO_IDLE_TRUEHD`, `TERN_AUDIO_LANG`, `TERN_SUBTITLES`, `TERN_SUB_LANG`,
-`TERN_CEC_DEVICE_TYPE`; the others are test knobs with no place on the page.
+`TERN_CEC_DEVICE_TYPE`, `TERN_UI_GLASS_FROST`; the others are test knobs with no place on the
+page.
 
 | Variable | Default | What it changes |
 |---|---|---|
@@ -1500,6 +1506,7 @@ formats), `TERN_AUDIO_OFFSET_MS`, `TERN_AUDIO_KEEPALIVE`, `TERN_AUDIO_IDLE_PCM`,
 | `TERN_CONNECTOR` | `HDMI-A-1` | the connector (HDMI0) |
 | `TERN_VIDEO_PLANE` | `primary` | `overlay` puts the video on an overlay below the UI |
 | `TERN_UI_SIZE` | `1920x1080` | the UI buffers' size (scaled by the plane) |
+| `TERN_UI_GLASS_FROST` | `50` | how frosted a UI's glass is, 0 (almost clear) to 100 (the setting Frosted glass) |
 | `TERN_MODE_SWITCH` | `1` | `0` keeps the UI mode for every file |
 | `TERN_MODE_MAX_MULTIPLE` | `4` | the highest refresh multiple of the frame rate accepted |
 | `TERN_MODE_OTHER_SIZE` | `1` | a mode of another size may be taken for an exact rate |

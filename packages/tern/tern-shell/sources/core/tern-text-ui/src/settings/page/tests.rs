@@ -168,6 +168,7 @@ fn with_nothing_detected_the_defaults_are_todays() {
     assert_eq!(value_of(&snap, "audio.keep_alive"), "Always");
     assert_eq!(value_of(&snap, "audio.idle_pcm"), "Low-volume noise");
     assert_eq!(value_of(&snap, "audio.idle_truehd"), "Empty TrueHD frames");
+    assert_eq!(value_of(&snap, "ui.glass_frost"), "50 %");
     assert_eq!(value_of(&snap, "cec.device_type"), "Playback device");
     assert_eq!(value_of(&snap, "player.audio_language"), "Any");
     assert_eq!(value_of(&snap, "player.subtitles"), "Forced only");
@@ -578,6 +579,47 @@ fn the_truehd_idle_signal_reads_as_empty_frames_pause_bursts_or_silence() {
             "Fixed by configuration: TERN_AUDIO_IDLE_TRUEHD".into()
         )
     );
+}
+
+/// Frosted glass: a percentage, its line saying it is for the interfaces that draw glass and
+/// does nothing here; fixed by configuration as the others.
+#[test]
+fn the_glass_frost_reads_as_a_percentage_with_no_effect_here() {
+    let mut s = connected();
+    let (shown, line) = words(&s.snapshot(), "ui.glass_frost");
+    assert_eq!(shown, "50 %");
+    assert_eq!(
+        line,
+        "For interfaces that draw glass (100: the most frosted); no effect in this text one"
+    );
+    assert!(line.chars().count() <= 108, "{line}");
+    assert_eq!(place("ui.glass_frost"), ("Interface", "Skin"));
+    assert_eq!(label("ui.glass_frost"), "Frosted glass");
+    set(&mut s, "ui.glass_frost", Value::Number(0));
+    assert_eq!(value_of(&s.snapshot(), "ui.glass_frost"), "0 %");
+    let mut snap = s.snapshot();
+    if let Some(k) = snap
+        .settings
+        .iter_mut()
+        .find(|k| k.key.as_str() == "ui.glass_frost")
+    {
+        k.lock = Lock::Fixed {
+            variable: "TERN_UI_GLASS_FROST".into(),
+            value: "70".into(),
+        };
+        k.value = Value::Number(70);
+    }
+    assert_eq!(
+        words(&snap, "ui.glass_frost"),
+        (
+            "70 %".into(),
+            "Fixed by configuration: TERN_UI_GLASS_FROST".into()
+        )
+    );
+    // a percentage the page doesn't name reads by its unit too
+    let mut other = snap.get("ui.glass_frost").cloned().expect("the setting");
+    other.key = "ui.other".into();
+    assert_eq!(value(&other, &snap), "70 %");
 }
 
 /// Every line the idle rows show fits the 1080p screen, a full one (108 glyphs at ×2).

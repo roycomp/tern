@@ -6,9 +6,11 @@
 //! context current on the `ui` thread, the lent buffers imported once each as render targets,
 //! and a frame:
 //!
-//! 1. once (and again only if its targets are lost): the background drawn at a quarter of the
-//!    frame's size and blurred (the dual filter, down to 1/16 and back up to 1/4, the spike's
-//!    passes): what the glass samples. The background never moves, so this is ADR-0012's
+//! 1. once, and again only when the frost changes (a key in Settings) or its targets are
+//!    lost: the background drawn at a quarter of the frame's size and blurred as the frost
+//!    says (`crate::frost::BlurPlan`: the dual filter, the spike's down passes and Home's own
+//!    up pass, down to 1/16 and back up to 1/4 at most, fewer passes for less frost, never
+//!    more): what the glass samples. The background never moves, so this is ADR-0012's
 //!    "glass over a still backdrop" (4.5 ms measured), never a blur a frame. Glass over
 //!    playing video plugs in here: the tapped picture drawn into the quarter-size target in
 //!    place of the background, as the probe does (`ui/probe/src/gles.rs`), and blurred at each
@@ -27,6 +29,7 @@ use std::time::Instant;
 use tern_api::plane::Transfer;
 use tern_api::plane::gpu::{BufferId, BufferSet};
 
+use crate::frost::blur_plan;
 use crate::glass;
 use crate::paint::{Painter, Rendered};
 use crate::scene::{
@@ -57,6 +60,8 @@ struct Prog {
     alpha: Uniform,
     fade: Uniform,
     step: Uniform,
+    weight: Uniform,
+    frost: Uniform,
 }
 
 impl Prog {
@@ -76,6 +81,8 @@ impl Prog {
             alpha: program.uniform("u_alpha"),
             fade: program.uniform("u_fade"),
             step: program.uniform("u_step"),
+            weight: program.uniform("u_weight"),
+            frost: program.uniform("u_frost"),
             program,
         })
     }
@@ -96,14 +103,16 @@ impl Target {
     }
 }
 
-/// The blurred background: 1/4, 1/8, 1/16 going down, 1/8 and 1/4 coming back up.
+/// The blurred background: the quarter-size background, 1/8 and 1/16 going down; coming back
+/// up each pass writes into the level it reaches, so the quarter-size target ends holding
+/// what the glass samples.
 struct Blur {
     quarter: Target,
     eighth: Target,
     sixteenth: Target,
-    up_eighth: Target,
-    up_quarter: Target,
     format: TexFormat,
+    /// The frost it was made for.
+    frost: f32,
 }
 
 impl Blur {
@@ -115,9 +124,8 @@ impl Blur {
                 quarter: Target::new(gl, size(4), format)?,
                 eighth: Target::new(gl, size(8), format)?,
                 sixteenth: Target::new(gl, size(16), format)?,
-                up_eighth: Target::new(gl, size(8), format)?,
-                up_quarter: Target::new(gl, size(4), format)?,
                 format,
+                frost: f32::NAN,
             })
         };
         // 16-bit float keeps the dark gradients from banding; 8-bit where it can't be drawn
@@ -167,7 +175,7 @@ impl Renderer {
         let shape = build("shape", shaders::SHAPE_VS, shaders::SHAPE_FS, &["u_blur"])?;
         let text = build("text", shaders::TEXT_VS, shaders::TEXT_FS, &["u_atlas"])?;
         let down = build("blur down", glass::FULL_VS, glass::DOWN_FS, &["u_src"])?;
-        let up = build("blur up", glass::FULL_VS, glass::UP_FS, &["u_src"])?;
+        let up = build("blur up", glass::FULL_VS, shaders::UP_FS, &["u_src"])?;
         let compiled = t0.elapsed().as_secs_f64() * 1000.0;
         let atlas = Texture::with_pixels(
             &gl,
@@ -206,48 +214,72 @@ impl Renderer {
             display,
             gl,
         };
-        r.ensure_blur()?;
+        // the setting's default; the first frame makes it again if the frost differs
+        r.ensure_blur(f32::from(crate::frost::DEFAULT_PERCENT) / 100.0)?;
         lines.push(format!(
-            "the background blurred once into {} targets",
+            "the background blurred into {} targets (again only when the frost changes)",
             r.blur.as_ref().map_or("no", |b| b.format.name())
         ));
         Ok((r, lines))
     }
 
-    /// `src` filtered into all of `dst`, the taps `step` source texels apart.
-    fn pass(&self, prog: &Prog, src: &Texture, dst: &Target, step: f32) {
+    /// `src` filtered into all of `dst`, the taps `step` source texels apart. With a
+    /// `weight` under 1 (an up pass), blended over what `dst` held by that much.
+    fn pass(&self, prog: &Prog, src: &Texture, dst: &Target, step: f32, weight: f32) {
         dst.fbo.bind();
-        self.gl.clear(BLACK);
+        let blend = weight < 1.0;
+        if blend {
+            self.gl.blend(true);
+        } else {
+            self.gl.clear(BLACK);
+        }
         prog.program.bind();
         prog.program.set_vec2(
             prog.step,
             step / src.width.max(1) as f32,
             step / src.height.max(1) as f32,
         );
+        prog.program.set_float(prog.weight, weight.clamp(0.0, 1.0));
         src.bind();
         self.gl.draw_fullscreen();
+        if blend {
+            self.gl.blend(false);
+        }
     }
 
-    /// The blurred background, made once.
-    fn ensure_blur(&mut self) -> Result<(), String> {
-        if self.blur.is_some() {
+    /// The blurred background for `frost`, made again only when the frost changed.
+    fn ensure_blur(&mut self, frost: f32) -> Result<(), String> {
+        if self.blur.as_ref().is_some_and(|b| b.frost == frost) {
             return Ok(());
         }
-        let b = Blur::new(&self.gl)?;
+        let b = match self.blur.take() {
+            Some(b) => b,
+            None => Blur::new(&self.gl)?,
+        };
         b.quarter.fbo.bind_invalidated();
         self.background.program.bind();
         // the blur keeps sRGB values: the glass puts them through the output's curve
         self.background.program.set_int(self.background.transfer, 0);
         self.gl.draw_fullscreen();
-        self.pass(&self.down, &b.quarter.tex, &b.eighth, 1.0);
-        self.pass(&self.down, &b.eighth.tex, &b.sixteenth, 1.0);
-        self.pass(&self.up, &b.sixteenth.tex, &b.up_eighth, UP_STEP);
-        self.pass(&self.up, &b.up_eighth.tex, &b.up_quarter, UP_STEP);
-        self.blur = Some(b);
+        let plan = blur_plan(frost);
+        match plan.levels {
+            0 => {}
+            1 => {
+                self.pass(&self.down, &b.quarter.tex, &b.eighth, 1.0, 1.0);
+                self.pass(&self.up, &b.eighth.tex, &b.quarter, UP_STEP, plan.weight);
+            }
+            _ => {
+                self.pass(&self.down, &b.quarter.tex, &b.eighth, 1.0, 1.0);
+                self.pass(&self.down, &b.eighth.tex, &b.sixteenth, 1.0, 1.0);
+                self.pass(&self.up, &b.sixteenth.tex, &b.eighth, UP_STEP, plan.weight);
+                self.pass(&self.up, &b.eighth.tex, &b.quarter, UP_STEP, 1.0);
+            }
+        }
+        self.blur = Some(Blur { frost, ..b });
         Ok(())
     }
 
-    fn layer(&mut self, i: usize, layer: &Layer, fb: (u32, u32), transfer: i32) {
+    fn layer(&mut self, i: usize, layer: &Layer, fb: (u32, u32), transfer: i32, frost: f32) {
         let fade = layer.fade.unwrap_or((0.0, 0.0));
         while self.shape_meshes.len() <= i {
             self.shape_meshes
@@ -259,7 +291,7 @@ impl Renderer {
             shape_vertices(&layer.shapes, &mut self.scratch);
             self.shape_meshes[i].upload(&self.scratch);
             if let Some(b) = &self.blur {
-                b.up_quarter.tex.bind();
+                b.quarter.tex.bind();
             }
             let p = &self.shape;
             p.program.bind();
@@ -268,6 +300,7 @@ impl Renderer {
             p.program.set_int(p.transfer, transfer);
             p.program.set_float(p.alpha, layer.alpha);
             p.program.set_vec2(p.fade, fade.0, fade.1);
+            p.program.set_float(p.frost, frost);
             self.shape_meshes[i].draw();
         }
         if !layer.glyphs.is_empty() {
@@ -290,7 +323,7 @@ impl Renderer {
 
     /// The scene into the target bound by `bind` (`fb` its size in pixels).
     fn draw(&mut self, target: &Framebuffer, scene: &Scene) -> Result<(), String> {
-        self.ensure_blur()?;
+        self.ensure_blur(scene.frost)?;
         let transfer = match scene.transfer {
             Transfer::Sdr => 0,
             Transfer::Pq => 1,
@@ -314,7 +347,7 @@ impl Renderer {
         self.gl.blend(true);
         for (i, layer) in scene.layers.iter().enumerate() {
             if !layer.is_empty() && layer.alpha > 0.0 {
-                self.layer(i, layer, fb, transfer);
+                self.layer(i, layer, fb, transfer, scene.frost);
             }
         }
         self.gl.blend(false);

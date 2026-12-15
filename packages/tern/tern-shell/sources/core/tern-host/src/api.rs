@@ -242,6 +242,7 @@ fn kind(k: prefs::Kind) -> api_settings::Kind {
             step,
             unit: match unit {
                 prefs::Unit::Milliseconds => api_settings::Unit::Milliseconds,
+                prefs::Unit::Percent => api_settings::Unit::Percent,
             },
         },
         prefs::Kind::Text { rule, suggestions } => Api::Text {
@@ -1169,11 +1170,23 @@ mod tests {
             K::Choice { .. } => [K::Choice {
                 options: vec!["on".into()]
             }],
-            K::Number { .. } => [K::Number {
+            K::Number {
+                unit: prefs::Unit::Milliseconds,
+                ..
+            } => [K::Number {
                 min: -1,
                 max: 1,
                 step: 1,
                 unit: prefs::Unit::Milliseconds
+            }],
+            K::Number {
+                unit: prefs::Unit::Percent,
+                ..
+            } => [K::Number {
+                min: 0,
+                max: 100,
+                step: 10,
+                unit: prefs::Unit::Percent
             }],
             K::Text { .. } => [K::Text {
                 rule: prefs::TextRule::Languages,
