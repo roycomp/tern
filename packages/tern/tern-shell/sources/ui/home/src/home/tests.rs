@@ -775,8 +775,8 @@ fn the_hero_changes_every_eight_seconds_unless_it_has_the_focus() {
     h.tick(NOW + Duration::from_secs(60));
     assert_eq!(h.hero().map(|i| i.id), first);
     assert_eq!(h.next_deadline(NOW + Duration::from_secs(60)), None);
-    // the focus on a row: eight seconds from the last time it held
-    h.key(Key::Down, false, NOW + Duration::from_secs(60));
+    // the focus on the bar: eight seconds from the last time it held
+    h.key(Key::Up, false, NOW + Duration::from_secs(60));
     let at = NOW + Duration::from_secs(60) + HERO_EVERY;
     assert_eq!(h.next_deadline(NOW + Duration::from_secs(61)), Some(at));
     let (changed, _) = h.tick(at - Duration::from_millis(1));
@@ -802,7 +802,7 @@ fn the_hero_changes_every_eight_seconds_unless_it_has_the_focus() {
 #[test]
 fn left_on_play_and_right_on_details_step_through_the_heroes_shown() {
     let mut h = home_with(12, 0);
-    press(&mut h, &[Key::Down]);
+    press(&mut h, &[Key::Up]);
     let mut t = NOW;
     for _ in 0..4 {
         t += HERO_EVERY;
@@ -810,7 +810,7 @@ fn left_on_play_and_right_on_details_step_through_the_heroes_shown() {
     }
     let shown = h.content[0].history.clone();
     assert_eq!(shown.len(), 5);
-    press(&mut h, &[Key::Up]);
+    press(&mut h, &[Key::Down]);
     assert_eq!(h.focus, Focus::Hero(HeroButton::Play));
     // back two
     press(&mut h, &[Key::Left, Key::Left]);
@@ -881,4 +881,31 @@ fn ok_on_a_show_opens_its_episodes_and_back_closes_them() {
     assert_eq!(h.show_open(), None);
     assert_eq!(h.all_open(), Some((Kind::Shows, Sort::Title)));
     assert_eq!(press(&mut h, &[Key::Back]), vec![Action::CloseAll]);
+}
+
+#[test]
+fn the_hero_shows_the_tile_the_focus_rests_on() {
+    let mut h = home_with(12, 0);
+    let first = h.hero().map(|i| i.id);
+    press(&mut h, &[Key::Down, Key::Right, Key::Right]);
+    let Focus::Row { row, col } = h.focus else {
+        panic!("the focus is on a tile");
+    };
+    let tile = h.content[0].rows[row].items[col].id;
+    assert_ne!(Some(tile), first);
+    // passing over a tile changes nothing; resting on it does
+    let (changed, _) = h.tick(NOW);
+    assert!(!changed);
+    assert_eq!(h.hero().map(|i| i.id), first);
+    assert_eq!(h.next_deadline(NOW), Some(NOW + HERO_FOLLOWS_AFTER));
+    let (changed, _) = h.tick(NOW + HERO_FOLLOWS_AFTER);
+    assert!(changed);
+    assert_eq!(h.hero().map(|i| i.id), Some(tile));
+    // it holds there, however long, and up on its buttons it is still that title
+    h.tick(NOW + Duration::from_secs(60));
+    assert_eq!(h.hero().map(|i| i.id), Some(tile));
+    assert_eq!(h.next_deadline(NOW + Duration::from_secs(60)), None);
+    press(&mut h, &[Key::Up]);
+    assert_eq!(h.focus, Focus::Hero(HeroButton::Play));
+    assert_eq!(h.hero().map(|i| i.id), Some(tile));
 }

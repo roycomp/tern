@@ -82,21 +82,17 @@ impl Worker {
                 let k = conv::kind(kind);
                 let found = match row {
                     Row::Resume => lib.resume_row(k, limit),
+                    Row::RecentlyAdded if kind == Kind::Shows => lib.recent_shows_row(limit),
                     Row::RecentlyAdded => lib.recent_row(k, limit),
+                    // films have no "next": theirs is the films in progress
+                    Row::Continue if kind == Kind::Films => lib.resume_row(k, limit),
+                    Row::Continue => lib.continue_row(limit),
                     Row::TopOfYear => {
                         return self.tell(LibraryEvent::Row {
                             id,
                             row,
                             kind,
                             items: Err(LibraryError::NotYet(NotYet::Ratings)),
-                        });
-                    }
-                    Row::Continue => {
-                        return self.tell(LibraryEvent::Row {
-                            id,
-                            row,
-                            kind,
-                            items: Err(LibraryError::NotYet(NotYet::Episodes)),
                         });
                     }
                 };

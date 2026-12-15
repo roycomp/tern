@@ -410,15 +410,15 @@ fn a_scan_at_start_fills_the_rows_and_lists_by_kind() {
     let (shows, _) = r.row(Row::RecentlyAdded, Kind::Shows);
     assert_eq!(
         titles(&shows.expect("a row")).len(),
-        2,
-        "the episodes in their row"
+        1,
+        "the two episodes' show once"
     );
     let (resume, _) = r.row(Row::Resume, Kind::Films);
     assert_eq!(resume, Ok(vec![]));
     let (top, _) = r.row(Row::TopOfYear, Kind::Films);
     assert_eq!(top, Err(LibraryError::NotYet(NotYet::Ratings)));
     let (cont, _) = r.row(Row::Continue, Kind::Shows);
-    assert_eq!(cont, Err(LibraryError::NotYet(NotYet::Episodes)));
+    assert_eq!(cont, Ok(vec![]), "nothing played yet");
     let by_title = r.all(Kind::Films, Sort::Title).expect("a list");
     assert_eq!(titles(&by_title.items), ["Paper Boat", "Ten Lanterns"]);
     assert!(!by_title.truncated);

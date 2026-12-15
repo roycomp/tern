@@ -74,11 +74,7 @@ fn every_shelf_s_rows_are_asked_at_the_start_with_fifty_each() {
         .collect();
     assert_eq!(got.len(), 6);
     assert!(got.contains(&(Kind::Films, Row::Resume, Ok(vec![ItemId(4), ItemId(1)]))));
-    assert!(got.contains(&(
-        Kind::Shows,
-        Row::RecentlyAdded,
-        Ok(vec![ItemId(7), ItemId(6), ItemId(5)])
-    )));
+    assert!(got.contains(&(Kind::Shows, Row::RecentlyAdded, Ok(vec![ItemId(7)]))));
     // "not yet" is passed on (Home leaves the row out), never asked again by itself
     assert!(got.contains(&(
         Kind::Films,
@@ -127,7 +123,7 @@ fn an_older_answer_is_dropped_and_a_changed_row_is_asked_again() {
     l.on_event(
         LibraryEvent::RowChanged {
             row: Row::Continue,
-            kind: Kind::Shows,
+            kind: Kind::Films,
         },
         NOW,
     );

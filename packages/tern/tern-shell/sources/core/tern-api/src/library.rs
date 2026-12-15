@@ -125,12 +125,14 @@ pub enum Kind {
 pub enum Row {
     /// Files started and not finished, the last played first.
     Resume,
-    /// The files added last.
+    /// The files added last; for TV one item per show (its newest file), the show with the
+    /// newest first.
     RecentlyAdded,
     /// The best rated of the last 12 months: [`NotYet::Ratings`] until ratings come.
     TopOfYear,
-    /// TV: the episode to resume, or the next of a series: [`NotYet::Episodes`] until
-    /// seasons and episodes come.
+    /// TV: one item per show played, the show played last first: its episode in progress,
+    /// or the next not yet watched after the one watched last. Films: those in progress
+    /// (as [`Row::Resume`]).
     Continue,
 }
 

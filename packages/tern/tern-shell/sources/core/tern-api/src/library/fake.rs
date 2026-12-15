@@ -522,26 +522,74 @@ impl FakeLibrary {
 
     fn row(&self, row: Row, kind: Kind, limit: u16) -> Result<Vec<Item>, LibraryError> {
         let limit = usize::from(limit.min(MAX_ROW));
-        let mut picked: Vec<&Entry> = match row {
-            Row::Resume => self
-                .of_kind(kind)
-                .filter(|e| e.item.state.resume.is_some() && !e.item.state.watched)
-                .collect(),
-            Row::RecentlyAdded => self.of_kind(kind).collect(),
-            Row::TopOfYear => return Err(LibraryError::NotYet(NotYet::Ratings)),
-            Row::Continue => return Err(LibraryError::NotYet(NotYet::Episodes)),
-        };
-        match row {
-            Row::Resume => picked.sort_by_key(|a| std::cmp::Reverse(a.played)),
-            Row::RecentlyAdded | Row::TopOfYear | Row::Continue => {
-                picked.sort_by_key(|a| std::cmp::Reverse(a.added))
+        let in_progress = |e: &&Entry| e.item.state.resume.is_some() && !e.item.state.watched;
+        let mut picked: Vec<&Entry> = match (row, kind) {
+            // films have no "next": theirs is the films in progress
+            (Row::Resume, _) | (Row::Continue, Kind::Films) => {
+                let mut v: Vec<&Entry> = self.of_kind(kind).filter(in_progress).collect();
+                v.sort_by_key(|a| std::cmp::Reverse(a.played));
+                v
             }
-        }
-        Ok(picked
-            .into_iter()
-            .take(limit)
-            .map(|e| e.item.clone())
-            .collect())
+            // one per show, as the core: its file added last
+            (Row::RecentlyAdded, Kind::Shows) => {
+                let mut v: Vec<&Entry> = self.of_kind(kind).collect();
+                v.sort_by_key(|a| std::cmp::Reverse(a.added));
+                let mut seen = Vec::new();
+                v.retain(|e| match e.item.show {
+                    Some(show) if seen.contains(&show) => false,
+                    Some(show) => {
+                        seen.push(show);
+                        true
+                    }
+                    None => true,
+                });
+                v
+            }
+            (Row::RecentlyAdded, Kind::Films) => {
+                let mut v: Vec<&Entry> = self.of_kind(kind).collect();
+                v.sort_by_key(|a| std::cmp::Reverse(a.added));
+                v
+            }
+            (Row::TopOfYear, _) => return Err(LibraryError::NotYet(NotYet::Ratings)),
+            // one per show played, the last played first: its episode in progress or only
+            // begun, else the next after the one watched (episodes in the order of their ids)
+            (Row::Continue, Kind::Shows) => {
+                let mut played: Vec<&Entry> = self.of_kind(kind).filter(|e| e.played > 0).collect();
+                played.sort_by_key(|a| std::cmp::Reverse(a.played));
+                let mut seen = Vec::new();
+                let mut v = Vec::new();
+                for last in played {
+                    let Some(show) = last.item.show else {
+                        if !last.item.state.watched {
+                            v.push(last);
+                        }
+                        continue;
+                    };
+                    if seen.contains(&show) {
+                        continue;
+                    }
+                    seen.push(show);
+                    if !last.item.state.watched {
+                        v.push(last);
+                        continue;
+                    }
+                    let mut episodes: Vec<&Entry> = self
+                        .of_kind(kind)
+                        .filter(|e| e.item.show == Some(show))
+                        .collect();
+                    episodes.sort_by_key(|e| e.item.id.0);
+                    if let Some(next) = episodes
+                        .into_iter()
+                        .find(|e| e.item.id.0 > last.item.id.0 && !e.item.state.watched)
+                    {
+                        v.push(next);
+                    }
+                }
+                v
+            }
+        };
+        picked.truncate(limit);
+        Ok(picked.into_iter().map(|e| e.item.clone()).collect())
     }
 
     fn list(&self, kind: Kind, sort: Sort) -> Result<List, LibraryError> {
@@ -1009,7 +1057,8 @@ mod tests {
         assert_eq!(row(&mut lib, Row::Resume, Kind::Shows), Ok(vec![ItemId(6)]));
         assert_eq!(
             row(&mut lib, Row::RecentlyAdded, Kind::Shows),
-            Ok(vec![ItemId(7), ItemId(6), ItemId(5)])
+            Ok(vec![ItemId(7)]),
+            "one per show: its newest"
         );
         assert_eq!(
             row(&mut lib, Row::TopOfYear, Kind::Films),
@@ -1017,7 +1066,13 @@ mod tests {
         );
         assert_eq!(
             row(&mut lib, Row::Continue, Kind::Shows),
-            Err(LibraryError::NotYet(NotYet::Episodes))
+            Ok(vec![ItemId(6)]),
+            "the show's episode in progress"
+        );
+        assert_eq!(
+            row(&mut lib, Row::Continue, Kind::Films),
+            Ok(vec![ItemId(4), ItemId(1)]),
+            "films: those in progress"
         );
     }
 

@@ -98,6 +98,88 @@ impl Library {
         self.with_credits(items)
     }
 
+    /// TV's recently added: one item per show (its file added last), the show with the
+    /// newest file first. A file in no group (not recognised) stands for itself.
+    pub fn recent_shows_row(&mut self, limit: usize) -> Result<Vec<Item>> {
+        let all = self
+            .stmt(item_query!(concat!(
+                "WHERE f.missing_since IS NULL AND ",
+                kind_is!(),
+                " ORDER BY f.first_seen DESC, f.mtime DESC, f.id DESC LIMIT ?2"
+            )))?
+            .query(
+                &[
+                    Value::Int(Kind::Shows.code()),
+                    Value::Int(to_i64(MAX_ITEMS as u64)),
+                ],
+                read_item,
+            )?;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for item in all {
+            let fresh = match item.group {
+                Some((g, _)) => seen.insert(g),
+                None => true,
+            };
+            if fresh {
+                out.push(item);
+                if out.len() == limit {
+                    break;
+                }
+            }
+        }
+        self.with_credits(out)
+    }
+
+    /// TV's continue row: one item per show played, the show played last first. Of each,
+    /// the episode played last if it is in progress or was only begun; if it was watched,
+    /// the next episode after it not yet watched (a show with none left is left out).
+    pub fn continue_row(&mut self, limit: usize) -> Result<Vec<Item>> {
+        let played = self
+            .stmt(item_query!(concat!(
+                "WHERE f.missing_since IS NULL AND s.last_played IS NOT NULL AND ",
+                kind_is!(),
+                " ORDER BY s.last_played DESC, f.id DESC LIMIT ?2"
+            )))?
+            .query(
+                &[
+                    Value::Int(Kind::Shows.code()),
+                    Value::Int(to_i64(MAX_ITEMS as u64)),
+                ],
+                read_item,
+            )?;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for last in played {
+            if out.len() == limit {
+                break;
+            }
+            let Some((group, _)) = last.group else {
+                // not part of a show: itself, while it is in progress
+                if !last.state.watched {
+                    out.push(last);
+                }
+                continue;
+            };
+            if !seen.insert(group) {
+                continue;
+            }
+            if !last.state.watched {
+                out.push(last);
+                continue;
+            }
+            let episodes = self.episodes_of(group)?;
+            let after = episodes
+                .iter()
+                .position(|e| e.file == last.file)
+                .map_or(0, |i| i + 1);
+            if let Some(next) = episodes.into_iter().skip(after).find(|e| !e.state.watched) {
+                out.push(next);
+            }
+        }
+        self.with_credits(out)
+    }
+
     /// Every file of `kind` there, in `order`, at most `limit`.
     pub fn list(&mut self, kind: Kind, order: Order, limit: usize) -> Result<Vec<Item>> {
         let params = [Value::Int(kind.code()), Value::Int(to_i64(limit as u64))];

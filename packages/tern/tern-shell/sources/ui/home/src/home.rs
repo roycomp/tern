@@ -49,7 +49,7 @@ use tern_api::settings::{Detection, Refusal, Snapshot};
 
 use crate::all::AllView;
 use crate::browser::{Browser, Step};
-use crate::library::{ROW_ORDER, shelf_of, words};
+use crate::library::{ROW_ORDER, row_order, shelf_of, words};
 use crate::player::Player;
 use crate::settings::{Ask, Nav, SettingsView};
 use crate::show::ShowView;
@@ -236,6 +236,9 @@ pub const ROW_TILES: usize = crate::library::ROW_LIMIT as usize;
 pub const VISIBLE: usize = 7;
 /// The hero changes this often while the focus isn't on it.
 pub const HERO_EVERY: Duration = Duration::from_secs(8);
+/// The hero shows the tile under the focus once the focus has rested on it this long
+/// (moving along a row doesn't fetch and fade a backdrop per tile passed).
+pub const HERO_FOLLOWS_AFTER: Duration = Duration::from_millis(250);
 /// The titles the hero's Left steps back through.
 pub const HERO_HISTORY: usize = 10;
 
@@ -385,6 +388,8 @@ pub const TOAST_FOR: Duration = Duration::from_millis(3500);
 pub struct Home {
     pub tab: Tab,
     pub focus: Focus,
+    /// The tile focus the hero is to follow, and since when it rests there.
+    follow: Option<(Focus, Duration)>,
     pub overlay: Option<Overlay>,
     pub content: [Content; 2],
     /// The places, for the Explore tab.
@@ -555,6 +560,7 @@ impl Home {
         Home {
             tab: Tab::Movies,
             focus: Focus::Bar(Item::Movies),
+            follow: None,
             overlay: None,
             content: [Content::new(Kind::Films), Content::new(Kind::Shows)],
             places: Vec::new(),
@@ -593,7 +599,7 @@ impl Home {
         row: lib::Row,
         items: Result<Vec<lib::Item>, LibraryError>,
     ) -> bool {
-        let Some(at) = ROW_ORDER.iter().position(|r| *r == row) else {
+        let Some(at) = row_order(kind).iter().position(|r| *r == row) else {
             return false;
         };
         let k = shelf_of(kind);
@@ -648,7 +654,7 @@ impl Home {
     fn make_rows(&mut self, k: usize) {
         let c = &self.content[k];
         let old = c.rows.clone();
-        let rows: Vec<Row> = ROW_ORDER
+        let rows: Vec<Row> = row_order(c.kind)
             .iter()
             .zip(&c.answers)
             .filter_map(|(which, a)| match a {
@@ -684,8 +690,9 @@ impl Home {
             .find(|r| r.which == lib::Row::RecentlyAdded)
             .map(|r| r.items.iter().map(|i| i.id).collect())
             .unwrap_or_default();
+        let shown = |h: ItemId| rows.iter().any(|r| r.items.iter().any(|i| i.id == h));
         let hero = match c.hero {
-            Some(h) if recent.contains(&h) => Some(h),
+            Some(h) if shown(h) => Some(h),
             Some(_) | None if recent.is_empty() => None,
             Some(_) | None => {
                 let pick = mix(self.seed ^ (k as u64 + 1)) % recent.len() as u64;
@@ -994,11 +1001,31 @@ impl Home {
             && self.all.is_none()
             && self.show.is_none()
             && self.browser.is_none()
-            && !matches!(self.focus, Focus::Hero(_))
+            && !matches!(self.focus, Focus::Hero(_) | Focus::Row { .. })
             && self
                 .tab
                 .shelf()
                 .is_some_and(|k| self.has_hero() && self.recent(k).len() > 1)
+    }
+
+    /// The tile the focus is on, with Home's shelf showing and nothing over it: its shelf
+    /// and item. The hero shows it once the focus has rested there.
+    fn focused_tile(&self) -> Option<(usize, ItemId)> {
+        if self.playing.is_some()
+            || self.going_down.is_some()
+            || self.overlay.is_some()
+            || self.all.is_some()
+            || self.show.is_some()
+            || self.browser.is_some()
+        {
+            return None;
+        }
+        let Focus::Row { row, col } = self.focus else {
+            return None;
+        };
+        let k = self.tab.shelf()?;
+        let id = self.content[k].rows.get(row)?.items.get(col)?.id;
+        Some((k, id))
     }
 
     /// When the hero of the tab shown next changes by itself.
@@ -1054,6 +1081,23 @@ impl Home {
             changed |= moved;
             out.extend(asks.into_iter().map(Action::Playback));
         }
+        // the hero follows the tile the focus rests on
+        match self.focused_tile() {
+            Some((k, id)) => {
+                let at = match self.follow {
+                    Some((f, at)) if f == self.focus => at,
+                    _ => {
+                        self.follow = Some((self.focus, now));
+                        now
+                    }
+                };
+                if now >= at + HERO_FOLLOWS_AFTER && self.content[k].hero != Some(id) {
+                    self.content[k].hero = Some(id);
+                    changed = true;
+                }
+            }
+            None => self.follow = None,
+        }
         if let Some(k) = self.tab.shelf() {
             if !self.hero_rotates() {
                 // held (focused, or nothing of the tab shows): the time counts from now on
@@ -1070,7 +1114,14 @@ impl Home {
     pub fn next_deadline(&self, now: Duration) -> Option<Duration> {
         let toast = self.toast.as_ref().map(|t| t.until);
         let player = self.playing.as_ref().and_then(|p| p.next_deadline(now));
-        [toast, player, self.hero_deadline()]
+        let follow = self
+            .focused_tile()
+            .filter(|(k, id)| self.content[*k].hero != Some(*id))
+            .map(|_| match self.follow {
+                Some((f, at)) if f == self.focus => at + HERO_FOLLOWS_AFTER,
+                _ => now,
+            });
+        [toast, player, self.hero_deadline(), follow]
             .into_iter()
             .flatten()
             .min()
@@ -1556,6 +1607,14 @@ impl Home {
             Cmd::Back => self.focus_bar(),
             Cmd::Ok | Cmd::Play | Cmd::PlayPause => {
                 if let Some(i) = r.items.get(col) {
+                    // TV's recently added are series: OK opens the series, Play plays
+                    let series = cmd == Cmd::Ok
+                        && r.which == lib::Row::RecentlyAdded
+                        && self.shown().is_some_and(|c| c.kind == Kind::Shows);
+                    if series && let Some((v, step)) = ShowView::open(i.clone()) {
+                        self.show = Some(v);
+                        return self.show_step(step, now);
+                    }
                     return self.play_item(i, now);
                 }
             }

@@ -2141,3 +2141,22 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   the library's progress. 1242 tests pass. **Not checked by anyone:** the overlay has not
   been seen drawn; the agents left no notes of what they had not reached.
 
+## 2026-12-15 — Home's rows, first part: series tiles, Continue, the hero follows the focus
+
+- **From the Pi** (`bac9910-home`): matching now runs through the library (a
+  poster for each title within four minutes of start); GPU about 6.5 ms a frame in good stretches, 18 to
+  27 ms in others, which the overlay is to explain.
+- The user's five points for the rows are in `docs/ui/design.md` ("The rows, as the user
+  set them"). Done by the main session (the agents are over the weekly limit):
+  - **Core:** TV's `Row::RecentlyAdded` is one item per show (its newest file);
+    `Row::Continue` is real: per show played, the last played first, its episode in
+    progress or the next not watched after the one watched (`continue_row`,
+    `recent_shows_row` in `tern-library/src/store/rows.rs`); for films it is Resume. The
+    fake follows the same rules.
+  - **Home:** TV's first row is Continue (`library::row_order`), posters with an `S01E02`
+    tag; OK on a series in TV's Recently added opens the series; the hero shows the tile
+    the focus has rested on for 250 ms (`Home::focused_tile`), holds there, and no longer
+    rotates while the focus is on a row.
+- Still to do: Continue beside Recently added in one row; the rows peeking with arrows.
+  1244 tests pass.
+

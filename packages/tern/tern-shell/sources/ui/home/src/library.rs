@@ -26,6 +26,16 @@ pub const ROW_LIMIT: u16 = 50;
 /// The rows a shelf shows, top to bottom (an empty one, or one the core can't answer yet, is
 /// left out).
 pub const ROW_ORDER: [Row; 3] = [Row::Resume, Row::RecentlyAdded, Row::TopOfYear];
+
+/// The rows of a shelf, top to bottom: TV's first is the core's Continue (one tile per
+/// series: its episode in progress, or the next after the one watched last), the films'
+/// their Resume.
+pub fn row_order(kind: Kind) -> [Row; 3] {
+    match kind {
+        Kind::Films => ROW_ORDER,
+        Kind::Shows => [Row::Continue, Row::RecentlyAdded, Row::TopOfYear],
+    }
+}
 /// The shelves, in the tabs' order: Movies, TV.
 pub const KINDS: [Kind; 2] = [Kind::Films, Kind::Shows];
 /// A request the core was too busy for is asked again this much later.
@@ -168,7 +178,7 @@ impl Library {
     /// Every row of every shelf, asked (again).
     pub fn ask_rows(&mut self) {
         for kind in KINDS {
-            for row in ROW_ORDER {
+            for row in row_order(kind) {
                 self.ask(Asked::Row(kind, row));
             }
         }
@@ -289,8 +299,13 @@ impl Library {
                 vec![Update::Item(item)]
             }
             LibraryEvent::RowChanged { row, kind } => {
-                if ROW_ORDER.contains(&row) {
+                let order = row_order(kind);
+                if order.contains(&row) {
                     self.ask(Asked::Row(kind, row));
+                }
+                // what plays or stops changes TV's Continue with its episodes in progress
+                if row == Row::Resume && order.contains(&Row::Continue) {
+                    self.ask(Asked::Row(kind, Row::Continue));
                 }
                 Vec::new()
             }

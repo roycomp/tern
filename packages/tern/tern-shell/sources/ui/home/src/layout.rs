@@ -750,6 +750,7 @@ fn row_tile(
     art: Art,
     item: &lib::Item,
     span: usize,
+    tag: bool,
     x: f32,
     y: f32,
     focus: f32,
@@ -758,6 +759,20 @@ fn row_tile(
         wide_tile(layer, fonts, art, item, x, y, focus);
     } else {
         poster_tile(layer, fonts, art, item, x, y, focus);
+        // TV's Continue: the series' poster says which episode plays
+        if tag
+            && let lib::Title::Episode {
+                season, episodes, ..
+            } = &item.title
+            && let Some(code) = words::episode_code(*season, episodes)
+        {
+            let bar = if words::progress(&item.state).is_some() {
+                26.0
+            } else {
+                8.0
+            };
+            mark(layer, fonts, &code, x - 6.0, y + POSTER_H - 50.0 - bar);
+        }
     }
 }
 
@@ -1169,6 +1184,7 @@ fn shelf(
             WHITE,
         );
         let scroll = view.rows[k][r].value;
+        let tag = c.kind == lib::Kind::Shows && row.which == lib::Row::Continue;
         let ty = ry + TILE_TOP;
         let pitch = COL * row.span as f32;
         let (tw, _) = tile_size(row.span);
@@ -1183,15 +1199,15 @@ fn shelf(
             if focused == Some((r, col)) || (f > 0.01 && last.is_none()) {
                 if let Some((lc, lx)) = last.replace((col, x)) {
                     let lf = view.tile((k, r, lc));
-                    row_tile(layer, fonts, art, &row.items[lc], row.span, lx, ty, lf);
+                    row_tile(layer, fonts, art, &row.items[lc], row.span, tag, lx, ty, lf);
                 }
                 continue;
             }
-            row_tile(layer, fonts, art, item, row.span, x, ty, f);
+            row_tile(layer, fonts, art, item, row.span, tag, x, ty, f);
         }
         if let Some((lc, lx)) = last {
             let lf = view.tile((k, r, lc));
-            row_tile(layer, fonts, art, &row.items[lc], row.span, lx, ty, lf);
+            row_tile(layer, fonts, art, &row.items[lc], row.span, tag, lx, ty, lf);
         }
     }
 }

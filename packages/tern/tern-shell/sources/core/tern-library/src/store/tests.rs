@@ -595,3 +595,50 @@ fn schema_3_keeps_every_file_and_never_reuses_an_id() {
     lib.drop_missing(20).expect("dropped");
     assert!(lib.add_file(p, b"b.mkv", 1, 1, 1).expect("add") > a);
 }
+
+#[test]
+fn tv_rows_are_one_per_show() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("store-rows-tv");
+    let mut lib = open(&s);
+    let shows = lib.place(Path::new("/var/media/drive")).expect("place");
+    lib.set_place_kind(shows, PlaceKind::Shows).expect("set");
+    let ids: Vec<FileId> = [
+        "Harbour Lights/Season 1/Harbour Lights S01E01.mkv",
+        "Harbour Lights/Season 1/Harbour Lights S01E02.mkv",
+        "Harbour Lights/Season 1/Harbour Lights S01E03.mkv",
+        "Paper Boats/Season 2/Paper Boats S02E01.mkv",
+        "Paper Boats/Season 2/Paper Boats S02E02.mkv",
+    ]
+    .into_iter()
+    .zip(100..)
+    .map(|(rel, t)| add(&mut lib, shows, rel, t, t))
+    .collect();
+    let files = |items: Vec<Item>| items.iter().map(|i| i.file).collect::<Vec<_>>();
+    assert_eq!(
+        files(lib.recent_shows_row(10).expect("row")),
+        [ids[4], ids[2]],
+        "one per show, the show with the newest file first"
+    );
+    assert_eq!(files(lib.recent_shows_row(1).expect("row")), [ids[4]]);
+
+    assert!(
+        lib.continue_row(10).expect("row").is_empty(),
+        "nothing played"
+    );
+    // an episode in progress: itself
+    lib.save_progress(ids[0], 60_000, Some(1_800_000), 1000)
+        .expect("save");
+    assert_eq!(files(lib.continue_row(10).expect("row")), [ids[0]]);
+    // watched: the next of its show; the other show, played later, comes first
+    lib.set_watched(ids[0], true, 2000).expect("watched");
+    lib.save_progress(ids[3], 90_000, Some(1_800_000), 3000)
+        .expect("save");
+    assert_eq!(files(lib.continue_row(10).expect("row")), [ids[3], ids[1]]);
+    // the last of a show watched: nothing left of it, and it is left out
+    lib.set_watched(ids[3], true, 3500).expect("watched");
+    lib.set_watched(ids[4], true, 4000).expect("watched");
+    assert_eq!(files(lib.continue_row(10).expect("row")), [ids[1]]);
+}
