@@ -165,6 +165,34 @@ the plane in every run. 25 flipped runs of 4 s; the spike took 107 s and exited 
   with 8 ms to spare, and in rgba16f from a 1/4-size copy with 5.6 ms. Still screens and
   24 Hz video have room for the full chain in either format.
 
+## Measured on the Pi: the probe, phase 2b (2026-12-15)
+
+Image `bf63e09-probe`: the probe front end inside `tern-shell`, on the core's GPU plane and
+video tap, over a 2160p HDR10 HEVC file decoded in hardware. The TV was in standby, so the
+output was the fallback 1024x768@60; 18.8 s, exit as planned, `tern-shell` then up.
+
+- **V3D imports the decoder's frames.** P030, Broadcom SAND128, two objects: EGLImage,
+  external texture and 2D texture all ok, in 0.33 ms. EGL lists the SAND modifiers for P030
+  and NV12 as external only. Glass over real video is possible as designed.
+- **The UI never disturbed the video.** Four UI frames made to take 56 to 60 ms on the GPU,
+  and two submitted with no fence while still rendering (31 and 39 ms): in the 300 ms after
+  each, video frames dropped 0, late commits 0, audio underruns 0.
+- **Sampling 4K video is the cost.** A UI frame that takes a new picture (into a 1/4-size
+  copy, blurred) costs about 20 ms on the GPU, in rgba8 and rgba16f alike, against 8.6 ms
+  over the spike's synthetic backdrop. At 24 fps a new picture comes every 41.7 ms, so it
+  fits, but such a UI frame misses a 60 Hz refresh. Glass over a still backdrop with video
+  playing under it: 3 to 4 ms.
+- **Revokes work:** a held tap was revoked 86 ms after a seek's request and 121 ms after a
+  stop's; the first tap after the seek imported.
+- **Memory:** 80 MiB rss; V3D buffers up to 54 MiB; CMA 239 of 512 MiB free during the 4K
+  playback with the tap on.
+- **Not understood yet:** the core counted 545 of 550 UI frames late, the idle phase
+  included (2.8 ms of GPU work, shown at a steady 16.67 ms). That is the accounting of
+  `Target::Next` or the probe's pacing, not slowness; to be found before the numbers for
+  lateness mean anything.
+- **Not measured:** a 4K mode and HDR output (TV off); where the 20 ms goes (the
+  external-texture read of the SAND frame, or the passes after it).
+
 ## Settled by the user (2026-12-14)
 
 1. **Glass over playing video: yes,** reacting to the content, with refraction. The step

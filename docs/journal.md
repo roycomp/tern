@@ -1930,5 +1930,11 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   after the network is up; its failure or timeout (5 min) doesn't hold `tern-shell`.
 - 894 tests pass. Nothing of the GL path could run on the build machine but a shader
   compile. Asked of the API, for later: a front end that ends and hands over, stream
-  facts in listings, the video plane's own flip times, a give-back of a lent set.
+  facts in listings, the video plane's own flip times, a give-back of a lent set.- **On the Pi:** `fc83bce-probe` ran before the network was up and found no file (nothing
+  enables `network-online.service` in a Tern image, so the target was reached at once);
+  `bf63e09` names the service itself. `bf63e09-probe` (installed with the Pi idle, the TV
+  in standby): the numbers are in ADR-0012, "Measured on the Pi: the probe, phase 2b". In
+  short: V3D imports the decoder's P030 SAND128 frames; slow and unfenced UI frames never
+  cost the video a frame; a UI frame taking a new 4K picture costs about 20 ms; the core's
+  "late" count (545 of 550) is not understood yet.
 

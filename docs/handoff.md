@@ -22,7 +22,7 @@ Update or replace this file at the end of every session.
 
 ## On the Pi
 
-- Installed: image `89d4d8c-spike`: phase 2a of the spike (ADR-0012 has its numbers) on
+- Installed: image `bf63e09-probe` (the GPU probe, ADR-0012), after `89d4d8c-spike`, on
   top of `0f2b09c-spike` (journal, "The spike on the Pi"): the seek fixes, the new idle
   signals and the GPU spike. Labels up to `2ec81e2` name commits of
   the working repository Tern grew in; the table in the journal's "A repository of its own"
@@ -59,15 +59,15 @@ plain play. What their TV sends is in the saved journal of that test
 
 ## Next, in order
 
-1. Phase 2b of the spike, on the core's GPU plane and video tap (journal, 2026-12-15;
-   both committed, neither run on the Pi): does V3D import the decoder's frames, the cost
-   of sampling 4K video under glass, a late UI frame under playback, a frame without a
-   fence. It needs a front end that uses `GpuPlane` (`ui-dev`) and an image. Beside it:
-   the UI's design (`docs/ui/design.md`; detail page, player overlay and Settings not
-   described yet), the library's decision record, and a call to hand the plane back to
-   the text path (the fallback UI).
+1. From the probe's run (ADR-0012, "Measured on the Pi: the probe, phase 2b"): find why
+   nearly every UI frame is counted late (`Target::Next`'s accounting or the probe's
+   pacing), and where the 20 ms of a UI frame that takes a new 4K picture goes; run the
+   probe once with the TV on (a 4K HDR mode). Beside it: the UI's design
+   (`docs/ui/design.md`; detail page, player overlay and Settings not described yet), the
+   library's decision record, and a front end that ends and hands over to the text UI.
    TrueHD's late sound after a resume is parked by the user (considerations.md).
-2. The spike image `89d4d8c-spike` is on the Pi: it plays as a text image does and boots
+2. The probe image `bf63e09-probe` is on the Pi (it plays about 20 s of a file at each
+   boot, sound included, before `tern-shell`); the spike image before it: it plays as a text image does and boots
    47 s slower; the next text image replaces it.
    Still to try by the user: a TrueHD resume with each idle signal (it applies from the
    next file); the TV's standby and a change of input with a file playing; one resume
