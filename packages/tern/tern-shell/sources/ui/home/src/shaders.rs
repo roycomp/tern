@@ -11,8 +11,8 @@
 //! primaries and put at ITU-R BT.2408's reference white (203 cd/m², 75% HLG), so the UI
 //! neither glares nor greys out over HDR video.
 //!
-//! Corners are superellipses (an L4 norm, `g2box`): where a corner meets a straight side its
-//! curvature is zero, as the side's is, so the outline is curvature-continuous (G2), never the
+//! Corners are superellipses (an L4 norm, rounder for a capsule's ends; `g2box`): where a
+//! corner meets a straight side its curvature is zero, as the side's is, so the outline is curvature-continuous (G2), never the
 //! visible kink of a circular arc. Its gradient is exact, so the glass's normal (for the bend
 //! and the light) is smooth all round the rim.
 
@@ -131,13 +131,17 @@ out vec4 o_color;
     "// a rounded box with superellipse (L4) corners centred at the origin: its signed distance
 // (pixels, negative inside) and its outward normal
 float g2box(vec2 p, vec2 half_size, float r, out vec2 n) {
-    r = min(r, min(half_size.x, half_size.y));
+    float least = min(half_size.x, half_size.y);
+    r = min(r, least);
+    // the corner's norm: L4 for a corner small beside its box (a squircle); towards 2.4 as
+    // the corner takes the whole short side, so a capsule's ends are fully round and still
+    // meet the straight sides with no jump in curvature (any exponent above 2 does)
+    float e = mix(4.0, 2.4, smoothstep(0.6, 1.0, r / max(least, 1.0)));
     vec2 s = vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
     vec2 q = abs(p) - (half_size - vec2(r));
     if (q.x > 0.0 && q.y > 0.0) {
-        vec2 q2 = q * q;
-        float l = sqrt(sqrt(q2.x * q2.x + q2.y * q2.y));
-        n = normalize(s * q2 * q);
+        float l = pow(pow(q.x, e) + pow(q.y, e), 1.0 / e);
+        n = normalize(s * pow(q, vec2(e - 1.0)));
         return l - r;
     }
     n = q.x > q.y ? vec2(s.x, 0.0) : vec2(0.0, s.y);

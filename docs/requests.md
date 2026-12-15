@@ -283,3 +283,5 @@ only) and reported:
   descriptions?"
 - The user (2026-12-15): Up from the first row going to the hero's buttons, then the bar,
   is right. Font and icon set: suggest some, "clean and minimal similar to ios".
+- The user (2026-12-15): the top bars fully rounded at their sides (capsules), and any
+  other element of a similar aspect ratio rounded the same way, not rectangular.
