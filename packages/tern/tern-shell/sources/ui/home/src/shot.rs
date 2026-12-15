@@ -7,11 +7,14 @@
 //! never calls it.
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use tern_api::browse::{Entry, EntryKind, Listing};
+use tern_api::browse::{Entry, EntryKind, Listing, Root, RootKind};
 use tern_api::input::Key;
+use tern_api::library::{
+    self as lib, Item, ItemId, LibraryError, NotYet, ScanCounts, Title, UserState,
+};
 use tern_api::plane::Transfer;
 use tern_api::playback::status::{Counters, Monotonic, PlayState, Progress};
 use tern_api::playback::{PlaybackEvent, SessionId};
@@ -19,7 +22,6 @@ use tern_api::settings::Snapshot;
 
 use crate::home::{Action, Home};
 use crate::layout;
-use crate::library::Shelf;
 use crate::render::Renderer;
 use crate::scene::{Backdrop, Kind, Layer, Scene, Shape, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts, Icon, IconSize};
@@ -63,8 +65,15 @@ pub enum Shot {
     PlayerAudio,
     /// A skip while playing: only the thin bar.
     PlayerSkip,
-    /// The folder browser in a folder of a folder.
+    /// The folder browser in a folder of a folder, opened from Explore.
     Browser,
+    /// The Movies tab on the library's rows: Resume (with its progress bars), Recently added
+    /// (a watched mark), the focus on a tile.
+    LibraryRow,
+    /// The full list of films, sorted by title, the focus in its second row.
+    LibraryAll,
+    /// The library's first scan running, nothing found yet.
+    LibraryScanning,
     /// Settings open on Player: its active rows, the inactive ones under them.
     Settings,
     /// Settings with the subtitles' choice open.
@@ -90,6 +99,9 @@ impl Shot {
             "player-audio" => Some(Shot::PlayerAudio),
             "player-skip" => Some(Shot::PlayerSkip),
             "browser" => Some(Shot::Browser),
+            "library-row" => Some(Shot::LibraryRow),
+            "library-all" => Some(Shot::LibraryAll),
+            "library-scanning" => Some(Shot::LibraryScanning),
             "settings" => Some(Shot::Settings),
             "settings-choice" => Some(Shot::SettingsChoice),
             "settings-system" => Some(Shot::SettingsSystem),
@@ -101,20 +113,118 @@ impl Shot {
     }
 }
 
-fn entries(skip: usize) -> Vec<Entry> {
+/// The made-up library's films: each title with a year; some in progress, some watched.
+fn films() -> Vec<Item> {
+    let min = |m: u64| Duration::from_secs(m * 60);
     TITLES
         .iter()
-        .cycle()
-        .skip(skip)
-        .take(TITLES.len())
-        .map(|t| {
-            Entry::new(
-                Path::new("/stand-in"),
-                OsStr::new(&format!("{t}.mkv")),
-                EntryKind::Video,
-            )
+        .enumerate()
+        .map(|(i, t)| {
+            let n = i as u64;
+            let resume = match i {
+                1 => Some(min(38)),
+                4 => Some(min(92)),
+                9 => Some(min(12)),
+                _ => None,
+            };
+            let watched = matches!(i, 2 | 6 | 13);
+            Item {
+                id: ItemId(n + 1),
+                title: Title::Film {
+                    title: (*t).to_string(),
+                    edition: None,
+                    part: None,
+                },
+                year: Some(1988 + (n * 7 % 37) as u16),
+                state: UserState {
+                    resume,
+                    duration: (resume.is_some() || watched).then_some(min(104 + n % 5 * 9)),
+                    watched,
+                },
+                artwork: None,
+            }
         })
         .collect()
+}
+
+/// The made-up library's episodes: a show's first season.
+fn episodes() -> Vec<Item> {
+    const HINTS: [&str; 8] = [
+        "Arrival",
+        "Paper Cranes",
+        "The Night Market",
+        "",
+        "Rain on the River",
+        "Two Bridges",
+        "",
+        "Departure",
+    ];
+    HINTS
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let e = i as u16 + 1;
+            Item {
+                id: ItemId(100 + u64::from(e)),
+                title: Title::Episode {
+                    show: "Kites over Kyoto".to_string(),
+                    season: Some(1),
+                    episodes: vec![e],
+                    hint: (!h.is_empty()).then(|| (*h).to_string()),
+                    aired: None,
+                },
+                year: Some(2021),
+                state: UserState {
+                    resume: (e == 3).then_some(Duration::from_secs(14 * 60)),
+                    duration: (e <= 3).then_some(Duration::from_secs(48 * 60)),
+                    watched: e < 3,
+                },
+                artwork: None,
+            }
+        })
+        .collect()
+}
+
+/// The library's rows as the core would answer them for `items`: those in progress, then
+/// the last added first; the year's best waits for ratings.
+fn stock(home: &mut Home, kind: lib::Kind, items: Vec<Item>) {
+    let resume: Vec<Item> = items
+        .iter()
+        .filter(|i| i.state.resume.is_some() && !i.state.watched)
+        .cloned()
+        .collect();
+    let recent: Vec<Item> = items.into_iter().rev().collect();
+    home.rows_answered(kind, lib::Row::Resume, Ok(resume));
+    home.rows_answered(kind, lib::Row::RecentlyAdded, Ok(recent));
+    home.rows_answered(
+        kind,
+        lib::Row::TopOfYear,
+        Err(LibraryError::NotYet(NotYet::Ratings)),
+    );
+}
+
+/// The full list of films by title, as the core would answer it.
+fn all_films() -> lib::List {
+    let mut items = films();
+    items.sort_by_key(|i| crate::library::words::tile_lines(i).0.to_lowercase());
+    lib::List {
+        items,
+        truncated: false,
+    }
+}
+
+/// The made-up places, for Explore.
+fn places() -> Vec<Root> {
+    vec![
+        Root {
+            kind: RootKind::Shares,
+            path: PathBuf::from("/stand-in"),
+        },
+        Root {
+            kind: RootKind::Usb,
+            path: PathBuf::from("/stand-in-usb"),
+        },
+    ]
 }
 
 fn named(dir: &str, names: &[(&str, EntryKind)]) -> Vec<Entry> {
@@ -157,6 +267,9 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         Shot::PlayerSkip => &[Key::Right, Key::Right],
         Shot::PlayerAudio => &[Key::Select, Key::Right, Key::Select],
         Shot::Playing
+        | Shot::LibraryRow
+        | Shot::LibraryAll
+        | Shot::LibraryScanning
         | Shot::Row
         | Shot::Bar
         | Shot::Power
@@ -183,18 +296,9 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
     later
 }
 
-/// The browser's shot: a series' folder, then its first season.
+/// The browser's shot: from Explore, the shares, a series' folder, then its first season.
 fn browse(home: &mut Home, now: Duration) {
     let series = "/stand-in/Kites over Kyoto";
-    home.set_shelves(&[
-        Shelf::Ready(
-            named("/stand-in", &[("Kites over Kyoto", EntryKind::Folder)])
-                .into_iter()
-                .chain(entries(0))
-                .collect(),
-        ),
-        Shelf::Ready(entries(7)),
-    ]);
     let answer = |home: &mut Home, actions: Vec<Action>, listing: Vec<Entry>| {
         for a in actions {
             if let Action::Browse(dir) = a {
@@ -202,7 +306,12 @@ fn browse(home: &mut Home, now: Duration) {
             }
         }
     };
-    home.key(Key::Down, false, now);
+    for k in [Key::Up, Key::Right, Key::Right, Key::Down] {
+        home.key(k, false, now);
+    }
+    let a = home.key(Key::Select, false, now);
+    let shares = named("/stand-in", &[("Kites over Kyoto", EntryKind::Folder)]);
+    answer(home, a, shares);
     let a = home.key(Key::Select, false, now);
     let mut seasons = named(
         series,
@@ -259,6 +368,9 @@ pub fn png(
         Shot::GlassRef => Some(glass_reference as fn(&Fonts, f32, Transfer) -> Scene),
         Shot::GlassRef2 => Some(glass_reference_2 as fn(&Fonts, f32, Transfer) -> Scene),
         Shot::Row
+        | Shot::LibraryRow
+        | Shot::LibraryAll
+        | Shot::LibraryScanning
         | Shot::Bar
         | Shot::Power
         | Shot::Playing
@@ -281,10 +393,29 @@ pub fn png(
             fixed: false,
         });
     }
-    home.set_shelves(&[Shelf::Ready(entries(0)), Shelf::Ready(entries(7))]);
+    home.set_places(&places());
+    if shot == Shot::LibraryScanning {
+        for kind in crate::library::KINDS {
+            stock(&mut home, kind, Vec::new());
+        }
+        home.scanning(ScanCounts {
+            places: 2,
+            places_done: 1,
+            folders: 37,
+            files: 412,
+            new: 412,
+            ..ScanCounts::default()
+        });
+    } else {
+        stock(&mut home, lib::Kind::Films, films());
+        stock(&mut home, lib::Kind::Shows, episodes());
+    }
     let mut now = Duration::from_secs(100);
     let keys: &[Key] = match shot {
         Shot::Row => &[Key::Down, Key::Right],
+        Shot::LibraryRow => &[Key::Down, Key::Down, Key::Right, Key::Right],
+        Shot::LibraryAll => &[Key::Up, Key::Select],
+        Shot::LibraryScanning => &[],
         Shot::Bar => &[Key::Up],
         Shot::Power => &[
             Key::Up,
@@ -361,7 +492,15 @@ pub fn png(
             now = play(&mut home, shot, playback, now);
         }
         Shot::Browser => browse(&mut home, now),
-        Shot::Row
+        Shot::LibraryAll => {
+            home.all_answered(lib::Kind::Films, lib::Sort::Title, Ok(all_films()));
+            for k in [Key::Down, Key::Right, Key::Right] {
+                home.key(k, false, now);
+            }
+        }
+        Shot::LibraryRow
+        | Shot::LibraryScanning
+        | Shot::Row
         | Shot::Bar
         | Shot::Power
         | Shot::Settings

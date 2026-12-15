@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-use std::ffi::OsStr;
-use std::path::Path;
 use std::time::Duration;
 
-use tern_api::browse::{Entry, EntryKind};
 use tern_api::input::Key;
 use tern_api::plane::Transfer;
 
 use super::*;
 use crate::home::Home;
-use crate::library::Shelf;
 use crate::scene::GlyphQuad;
 use crate::text::Fonts;
 use crate::view::View;
@@ -264,18 +260,7 @@ fn fonts() -> Fonts {
 }
 
 fn home() -> Home {
-    let mut h = Home::with_settings(tern_api::fake::FakeCore::new().settings());
-    let e: Vec<Entry> = (0..12)
-        .map(|i| {
-            Entry::new(
-                Path::new("/m"),
-                OsStr::new(&format!("Stand-in {i}.mkv")),
-                EntryKind::Video,
-            )
-        })
-        .collect();
-    h.set_shelves(&[Shelf::Ready(e.clone()), Shelf::Ready(e)]);
-    h
+    crate::testing::home_with(12, 12)
 }
 
 fn screen(keys: &[Key]) -> Scene {

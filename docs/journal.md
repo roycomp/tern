@@ -2081,5 +2081,10 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - Rules by Claude: watched past 90 %, or in the last 3 minutes only for files over 20
   minutes; no resume point for files under 5 minutes. The glass frost's default is 30
   (it matches the user's references). 990 tests pass without Home, which `ui-dev` has in
-  hand.
+  hand.- **Home on the library** (`ui-dev`; `docs/logs/2026-12-15-home-library.md`): the Movies
+  and TV tabs' rows are the library's (Resume, hidden when empty; Recently added), tiles
+  with the item's title, a progress bar and a watched mark; OK plays through the library
+  from the resume point; OK on the Movies or TV icon opens the full list with a sort
+  chooser; Update library works; the folder browser stays under Explore. Not yet: one
+  tile per show, Continue, hero rotation, Details, marking watched from Home.
 

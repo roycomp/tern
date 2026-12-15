@@ -2,12 +2,13 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! A frame of Home as a PNG, drawn with this machine's GL (EGL surfaceless): to look at the
-//! look without a Pi. Stand-in titles, made up.
+//! look without a Pi. Stand-in titles and a made-up library.
 //!
 //! ```text
 //! tools/tern/cargo.sh run -p tern-home-ui --example shot -- \
-//!     [row|bar|power|player-overlay|player-audio|player-skip|browser|settings|settings-choice|
-//!      settings-system|settings-adjust|glass-ref|glass-ref2] [out.png] [frost percent]
+//!     [row|bar|power|player-overlay|player-audio|player-skip|browser|library-row|library-all|
+//!      library-scanning|settings|settings-choice|settings-system|settings-adjust|glass-ref|
+//!      glass-ref2] [out.png] [frost percent]
 //! ```
 //!
 //! By default the Movies tab with the focus on a tile, the glass at the setting's default
@@ -106,8 +107,9 @@ fn main() -> ExitCode {
     let name = args.first().map_or("row", String::as_str);
     let Some(shot) = Shot::parse(name) else {
         eprintln!(
-            "usage: shot [row|bar|power|player-overlay|player-audio|player-skip|browser|settings|\
-             settings-choice|settings-system|settings-adjust|glass-ref|glass-ref2] [out.png] [frost percent]"
+            "usage: shot [row|bar|power|player-overlay|player-audio|player-skip|browser|\
+             library-row|library-all|library-scanning|settings|settings-choice|settings-system|\
+             settings-adjust|glass-ref|glass-ref2] [out.png] [frost percent]"
         );
         return ExitCode::from(2);
     };

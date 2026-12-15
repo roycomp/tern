@@ -29,7 +29,6 @@
 //! standby, another input, a mode the TV no longer takes) and failures end the session with
 //! a message ([`words::end_message`]); Home goes back to where it was.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use tern_api::input::Key;
@@ -222,7 +221,6 @@ impl Out {
 pub struct Player {
     pub session: SessionId,
     pub title: String,
-    pub path: PathBuf,
     /// Where it stands, as its events said (opening until `Started`).
     pub phase: PlayState,
     pub facts: Facts,
@@ -245,11 +243,10 @@ pub struct Player {
 
 impl Player {
     /// A file asked to open at `now`: the overlay shows it opening.
-    pub fn open(session: SessionId, path: PathBuf, title: String, now: Duration) -> Player {
+    pub fn open(session: SessionId, title: String, now: Duration) -> Player {
         Player {
             session,
             title,
-            path,
             phase: PlayState::Opening,
             facts: Facts::default(),
             sampled: None,

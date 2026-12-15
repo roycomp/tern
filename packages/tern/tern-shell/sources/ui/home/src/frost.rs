@@ -2,7 +2,7 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The glass's frost: one value, 0 to 100 percent, the core's setting `ui.glass_frost`
-//! (default 50). At 100 the glass is Home's full look: the backdrop blurred through every
+//! (default 30). At 100 the glass is Home's full look: the backdrop blurred through every
 //! pass, tinted, lifted, with a sheen. At 0 it is nearly clear: the backdrop barely blurred,
 //! a faint tint, no lift; the bend, the rim of light and the specular stay, so it still reads
 //! as glass. In between it moves smoothly.
@@ -17,7 +17,7 @@ use tern_api::settings::{Lock, Snapshot, Value};
 pub const KEY: &str = "ui.glass_frost";
 /// The setting's default, percent (the core's own default for `ui.glass_frost`), for a core
 /// whose settings lack it.
-pub const DEFAULT_PERCENT: u8 = 50;
+pub const DEFAULT_PERCENT: u8 = 30;
 /// A step of the control in Settings (the setting's own step).
 pub const STEP_PERCENT: u8 = 10;
 

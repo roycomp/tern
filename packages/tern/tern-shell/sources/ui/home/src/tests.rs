@@ -6,17 +6,18 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use tern_api::Request;
 use tern_api::display::Mode;
 use tern_api::fake::{FakeCore, FakeDisplay};
+use tern_api::library::LibraryRequest;
 use tern_api::plane::fake::output;
 use tern_api::plane::{PlaneEvent, Transfer};
 use tern_api::ui::{STOP_WITHIN, channel};
-use tern_api::{BrowseRequest, Request};
 
 use super::*;
 
 #[test]
-fn it_runs_as_a_front_end_asks_for_the_places_and_stops_in_time() {
+fn it_runs_as_a_front_end_asks_for_the_library_and_stops_in_time() {
     let display = FakeDisplay::new(output(
         Mode {
             width: 1920,
@@ -39,15 +40,15 @@ fn it_runs_as_a_front_end_asks_for_the_places_and_stops_in_time() {
     link.plane(PlaneEvent::Ready).expect("the queue has room");
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut asked = Vec::new();
-    while asked.len() < 3 && Instant::now() < deadline {
+    while asked.len() < 6 && Instant::now() < deadline {
         asked.extend(link.take_requests());
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(asked.len(), 3, "each place listed: {asked:?}");
+    assert_eq!(asked.len(), 6, "each shelf's three rows: {asked:?}");
     assert!(
         asked
             .iter()
-            .all(|r| matches!(r, Request::Browse(BrowseRequest::List { .. })))
+            .all(|r| matches!(r, Request::Library(LibraryRequest::Row { .. })))
     );
     link.stop();
     let started = Instant::now();

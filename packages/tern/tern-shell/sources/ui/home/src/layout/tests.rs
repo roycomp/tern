@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-use std::ffi::OsStr;
-use std::path::Path;
-
-use tern_api::browse::EntryKind;
 use tern_api::input::Key;
+use tern_api::library::{Kind as Shelf, Title};
 use tern_api::playback::{PlaybackEvent, SessionId};
 
 use super::*;
 use crate::home::{Home, ROW_TILES, VISIBLE};
 use crate::layout::settings_pane::{SLIDER_ADJUST_KNOB, SLIDER_ADJUST_TRACK, SLIDER_TRACK};
-use crate::library::Shelf;
+use crate::testing::{films, stock};
 
 const NOW: Duration = Duration::from_secs(30);
 
@@ -19,18 +16,32 @@ fn fonts() -> Fonts {
     Fonts::load().expect("the baked fonts")
 }
 
+/// `n` films with long names, ids from `from`.
+fn long(from: u64, n: usize) -> Vec<tern_api::library::Item> {
+    let mut items = films(from, n);
+    for (i, item) in items.iter_mut().enumerate() {
+        item.title = Title::Film {
+            title: format!("A rather long stand-in title number {i}"),
+            edition: None,
+            part: None,
+        };
+    }
+    items
+}
+
+/// Home with three rows of `n` (fifty at most) on each shelf; those in Resume have a resume
+/// point and no known length (no bar).
 fn home(n: usize) -> Home {
     let mut h = Home::with_settings(tern_api::fake::FakeCore::new().settings());
-    let e = (0..n)
-        .map(|i| {
-            tern_api::browse::Entry::new(
-                Path::new("/m"),
-                OsStr::new(&format!("A rather long stand-in title number {i}.mkv")),
-                EntryKind::Video,
-            )
-        })
-        .collect::<Vec<_>>();
-    h.set_shelves(&[Shelf::Ready(e.clone()), Shelf::Ready(e)]);
+    for (kind, from) in [(Shelf::Films, 1), (Shelf::Shows, 10_000)] {
+        let mut resume = long(from, n);
+        for i in &mut resume {
+            i.state.resume = Some(Duration::from_secs(600));
+        }
+        let recent = long(from + 1000, n);
+        let top = long(from + 2000, n);
+        stock(&mut h, kind, resume, recent, Some(top));
+    }
     h
 }
 
@@ -388,7 +399,7 @@ fn the_scene_carries_the_frost_and_settings_shows_it() {
     let f = fonts();
     let mut h = home(10);
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
-    assert_eq!(s.frost, 0.5);
+    assert_eq!(s.frost, 0.3);
     // Settings, Interface, onto the glass frost
     for k in [
         Key::Up,
@@ -408,7 +419,7 @@ fn the_scene_carries_the_frost_and_settings_shows_it() {
     assert_eq!(sliders(&s)[0].h, SLIDER_TRACK);
     // OK: adjusted, the track thicker
     h.key(Key::Select, false, NOW);
-    for (keys, want) in [(&[Key::Right][..], 0.6), (&[Key::Left; 7][..], 0.0)] {
+    for (keys, want) in [(&[Key::Right][..], 0.4), (&[Key::Left; 7][..], 0.0)] {
         for k in keys {
             h.key(*k, false, NOW);
         }
@@ -552,7 +563,7 @@ fn a_choice_opens_a_list_beside_its_row() {
 fn every_tab_has_something_on_screen() {
     let f = fonts();
     let mut h = home(0);
-    h.set_shelves(&[Shelf::Empty, Shelf::Looking]);
+    stock(&mut h, Shelf::Films, Vec::new(), Vec::new(), None);
     h.key(Key::Up, false, NOW);
     h.key(Key::Left, false, NOW);
     for _ in 0..4 {
@@ -560,6 +571,89 @@ fn every_tab_has_something_on_screen() {
         assert!(s.layers[0].glyphs.len() > 5, "{:?}", h.tab);
         h.key(Key::Right, false, NOW);
     }
+}
+
+#[test]
+fn a_resume_point_draws_a_bar_on_its_tile_and_watched_a_mark() {
+    let f = fonts();
+    let mut h = Home::with_settings(tern_api::fake::FakeCore::new().settings());
+    let mut recent = films(1, 4);
+    recent[1].state.watched = true;
+    stock(
+        &mut h,
+        Shelf::Films,
+        crate::testing::started(films(10, 2), 30),
+        recent,
+        None,
+    );
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    let bars: Vec<Shape> = s
+        .shapes()
+        .filter(|s| s.kind == Kind::Progress)
+        .copied()
+        .collect();
+    assert_eq!(bars.len(), 2, "the two in Resume");
+    assert!(
+        bars.iter().all(|b| (b.a - 0.25).abs() < 0.01),
+        "30 of 120 min"
+    );
+    // the watched mark: a dark capsule on its tile
+    let marks = s
+        .shapes()
+        .filter(|s| s.kind == Kind::Fill && s.h == 34.0)
+        .count();
+    assert_eq!(marks, 1);
+}
+
+#[test]
+fn the_full_list_keeps_its_focus_whole_and_its_chooser_inside_the_margins() {
+    let f = fonts();
+    let mut h = home(3);
+    h.key(Key::Up, false, NOW);
+    h.key(Key::Select, false, NOW);
+    h.all_answered(
+        Shelf::Films,
+        tern_api::library::Sort::Title,
+        Ok(tern_api::library::List {
+            items: long(1, 23),
+            truncated: false,
+        }),
+    );
+    // the tab is gone under it
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert!(
+        s.layers
+            .iter()
+            .all(|l| l.glyphs.is_empty() || l.alpha > 0.5)
+    );
+    let (choices, [x, _, w]) = full::chooser(&f);
+    assert!(x >= MARGIN && x + w <= VIEW_W - MARGIN + 0.5);
+    assert!(choices.windows(2).all(|p| p[0].0 + p[0].1 <= p[1].0 + 0.5));
+    for _ in 0..6 {
+        for _ in 0..5 {
+            let v = settled(&h);
+            let s = scene(&h, &v, &f, NOW, Transfer::Sdr);
+            let a = focused_art(&s).expect("a grown tile");
+            let all = h.all.as_ref().map_or(0, |a| a.focus);
+            assert!(a.x >= 0.0 && a.x + a.w <= VIEW_W, "{all}");
+            assert!(a.y >= 300.0 && a.y + a.h <= VIEW_H, "{all}: y {}", a.y);
+            h.key(Key::Right, false, NOW);
+        }
+        h.key(Key::Down, false, NOW);
+        for _ in 0..5 {
+            h.key(Key::Left, false, NOW);
+        }
+    }
+    // the chooser focused: no tile grown, its lens over Title
+    for _ in 0..6 {
+        h.key(Key::Up, false, NOW);
+    }
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert!(focused_art(&s).is_none());
+    assert!(
+        s.shapes()
+            .any(|g| g.kind == Kind::Glass && g.a == 1.0 && (g.x - choices[0].0).abs() < 0.5)
+    );
 }
 
 #[test]

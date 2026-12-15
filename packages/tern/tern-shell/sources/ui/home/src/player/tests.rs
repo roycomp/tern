@@ -4,6 +4,8 @@
 //! The player against the API's fake core: its requests carried to the fake, the fake's
 //! answers given back, on one clock.
 
+use std::path::PathBuf;
+
 use tern_api::playback::{End, Failure, FailureKind, Fallback, Refusal};
 use tern_api::{CoreEvent, Request};
 
@@ -33,7 +35,7 @@ impl Rig {
         core.set_clock(Monotonic::from_duration(START));
         let session = SessionId(1);
         let path = PathBuf::from("/storage/videos").join(name);
-        let p = Player::open(session, path.clone(), name.to_string(), START);
+        let p = Player::open(session, name.to_string(), START);
         let mut r = Rig {
             core,
             p,
@@ -517,7 +519,7 @@ fn the_tvs_stops_and_failures_end_with_a_message() {
 
 #[test]
 fn a_refused_open_or_choice_and_a_fallback_are_said() {
-    let mut p = Player::open(S1, PathBuf::from("/a.mkv"), "A".into(), START);
+    let mut p = Player::open(S1, "A".into(), START);
     let out = p.on_event(
         PlaybackEvent::Refused {
             request: PlaybackRequest::Open {

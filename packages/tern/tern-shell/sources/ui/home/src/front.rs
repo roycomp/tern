@@ -28,10 +28,11 @@ use tern_api::settings::{
 use tern_api::ui::{Next, Start};
 use tern_api::{CoreEvent, Request};
 
+use crate::folders::Folders;
 use crate::frost::{self, Frost};
-use crate::home::{Action, Home, title_of};
+use crate::home::{Action, Home};
 use crate::layout;
-use crate::library::{Library, Listed};
+use crate::library::{Library, Update};
 use crate::paint::Painter;
 use crate::settings::Ask;
 use crate::text::Fonts;
@@ -71,6 +72,7 @@ pub struct Front {
     pub home: Home,
     pub view: View,
     library: Library,
+    folders: Folders,
     fonts: Fonts,
     painter: Box<dyn Painter>,
     set: Option<SetId>,
@@ -109,17 +111,19 @@ impl Front {
     pub fn new(start: &Start, painter: Box<dyn Painter>, fonts: Fonts) -> Front {
         let mut home = Home::with_settings(start.settings.clone());
         home.set_places(&start.roots);
+        // the hero's pick differs from one start to the next
+        home.set_seed(seed());
         // the frost the core keeps (a core without the setting: Home's default, in memory)
         let core_frost = frost::frost(&start.settings);
         if let Some(f) = core_frost {
             home.take_frost(f);
         }
         let view = View::new(&home);
-        let library = Library::new(&start.roots);
         Front {
             home,
             view,
-            library,
+            library: Library::new(),
+            folders: Folders::new(),
             fonts,
             painter,
             set: None,
@@ -145,6 +149,7 @@ impl Front {
     pub fn take_requests(&mut self) -> Vec<Request> {
         let mut r = std::mem::take(&mut self.requests);
         r.extend(self.library.take_requests());
+        r.extend(self.folders.take_requests());
         r
     }
 
@@ -158,14 +163,6 @@ impl Front {
         let id = SettingsId(self.next_settings_id);
         self.next_settings_id += 1;
         id
-    }
-
-    /// The shelf of the tab shown, while Home shows it (not over a file).
-    fn visible_shelf(&self) -> Option<usize> {
-        if self.home.playing.is_some() {
-            return None;
-        }
-        self.home.tab.shelf()
     }
 
     pub fn say(&mut self, body: &str) {
@@ -183,11 +180,18 @@ impl Front {
         self.output.map_or(Transfer::Sdr, |o| o.transfer)
     }
 
-    fn act(&mut self, actions: Vec<Action>, now: Duration) {
+    fn act(&mut self, actions: Vec<Action>) {
         for a in actions {
             match a {
                 Action::Playback(r) => self.requests.push(r.into()),
-                Action::PlayFolder { dir, title } => self.library.play_folder(dir, title),
+                Action::Library(r) => {
+                    if r == tern_api::library::LibraryRequest::Scan {
+                        self.say("library: a scan asked");
+                    }
+                    self.requests.push(Request::Library(r));
+                }
+                Action::AskAll { kind, sort } => self.library.ask_all(kind, sort),
+                Action::CloseAll => self.library.forget_all(),
                 Action::Power(r) => {
                     self.say(&format!("power: {r:?} asked"));
                     self.requests.push(Request::Power(r));
@@ -214,10 +218,7 @@ impl Front {
                     self.home.settings.asked(id, &ask);
                     self.requests.push(Request::Settings(request));
                 }
-                Action::Retry(k) => {
-                    self.library.retry_now(k, now);
-                }
-                Action::Browse(dir) => self.library.browse(dir),
+                Action::Browse(dir) => self.folders.browse(dir),
                 Action::Frost(p) => {
                     // a core without the setting: kept in memory only
                     if self.core_frost.is_some() {
@@ -259,36 +260,24 @@ impl Front {
                 KeyState::Pressed | KeyState::Repeated if self.home.going_down.is_some() => {}
                 KeyState::Pressed | KeyState::Repeated => {
                     let actions = self.home.key(k.key, k.state == KeyState::Repeated, now);
-                    self.act(actions, now);
+                    self.act(actions);
                 }
                 KeyState::Released => {}
             },
             CoreEvent::Browse(BrowseEvent::Listed { id, listing, .. }) => {
-                match self.library.on_listed(id, listing, now) {
-                    Listed::Nothing => {}
-                    Listed::Shelves => {
-                        self.home.set_shelves(&self.library.shelves);
-                        self.dirty = true;
-                    }
-                    Listed::Folder { dir, listing } => {
-                        self.home.browser_listed(&dir, listing);
-                        self.dirty = true;
-                    }
-                    Listed::Play { title, video } => {
-                        match video {
-                            Some(v) => {
-                                let actions = self.home.open(v.path.clone(), title_of(&v), now);
-                                self.act(actions, now);
-                            }
-                            None => self.home.no_video_in(&title, now),
-                        }
-                        self.dirty = true;
-                    }
+                if let Some((dir, listing)) = self.folders.on_listed(id, listing) {
+                    self.home.browser_listed(&dir, listing);
+                    self.dirty = true;
+                }
+            }
+            CoreEvent::Library(e) => {
+                for u in self.library.on_event(e, now) {
+                    self.on_library(u, now);
                 }
             }
             CoreEvent::Playback(p) => {
                 let actions = self.home.on_playback(p, now);
-                self.act(actions, now);
+                self.act(actions);
             }
             CoreEvent::Settings(e) => self.on_settings(e, now),
             CoreEvent::Power(p) => {
@@ -296,9 +285,52 @@ impl Front {
                 self.home.on_power(p, now);
                 self.dirty = true;
             }
-            // the core's own policies answer the TV; the library isn't Home's yet
-            CoreEvent::Tv(_) | CoreEvent::Library(_) => {}
+            // the core's own policies answer the TV
+            CoreEvent::Tv(_) => {}
         }
+    }
+
+    /// What came from the library, for Home: drawn again when it changed what shows.
+    fn on_library(&mut self, u: Update, now: Duration) {
+        match u {
+            Update::Row { kind, row, items } => {
+                if !self.home.rows_answered(kind, row, items) {
+                    return;
+                }
+            }
+            Update::All { kind, sort, list } => self.home.all_answered(kind, sort, list),
+            Update::Item(item) => {
+                if !self.home.item_changed(&item) {
+                    return;
+                }
+            }
+            Update::ListChanged(kind) => {
+                if let Some((k, sort)) = self.home.all_open().filter(|(k, _)| *k == kind) {
+                    self.library.ask_all(k, sort);
+                }
+                return;
+            }
+            Update::Scanning(counts) => {
+                if !self.home.scanning(counts) {
+                    return;
+                }
+            }
+            Update::Scanned(counts) => {
+                self.say(&format!(
+                    "library: scanned, {} files ({} new, {} missing), {} places offline",
+                    counts.files, counts.new, counts.missing, counts.offline
+                ));
+                self.home.scanned(counts, now);
+                if let Some((kind, sort)) = self.home.all_open() {
+                    self.library.ask_all(kind, sort);
+                }
+            }
+            Update::Refused { request, refusal } => {
+                self.say(&format!("library: refused ({refusal:?})"));
+                self.home.library_refused(&request, refusal, now);
+            }
+        }
+        self.dirty = true;
     }
 
     /// Whether `id` was the last frost change asked (it is then answered: none is left).
@@ -506,7 +538,7 @@ impl Front {
         if let Some(at) = self.lend_at {
             wait = wait.min(at.saturating_sub(now));
         }
-        if let Some(at) = self.library.next_deadline(self.visible_shelf()) {
+        if let Some(at) = self.library.next_deadline() {
             wait = wait.min(at.saturating_sub(now));
         }
         wait.max(Duration::from_millis(1))
@@ -538,10 +570,9 @@ impl Front {
         if changed {
             self.dirty = true;
         }
-        let visible = self.visible_shelf();
-        self.library.tick(now, visible);
+        self.library.tick(now);
         if !actions.is_empty() {
-            self.act(actions, now);
+            self.act(actions);
         }
         self.view.sync(&self.home, now);
         let times = self.painter.gpu_times();
@@ -709,6 +740,14 @@ impl Front {
     pub fn current_transfer(&self) -> Transfer {
         self.transfer()
     }
+}
+
+/// A number that differs from one start to the next (std's own random hash keys).
+fn seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
 }
 
 /// "avg 2.91, p99 3.40" of a list of milliseconds, or "n/a".

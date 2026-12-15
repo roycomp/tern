@@ -4,46 +4,29 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
+use tern_api::library::{self as lib, ItemId, Kind, LibraryError, ScanCounts, Sort};
 use tern_api::playback::status::{PlayState, Progress};
-use tern_api::playback::{End, Failure, FailureKind, Refusal};
+use tern_api::playback::{End, Failure, FailureKind};
 
 use super::*;
+use crate::testing::{films, home_with, started, stock};
 
 const NOW: Duration = Duration::from_secs(50);
-
-fn videos(n: usize) -> Vec<Entry> {
-    (0..n)
-        .map(|i| {
-            Entry::new(
-                Path::new("/m"),
-                OsStr::new(&format!("Film {i:03}.mkv")),
-                EntryKind::Video,
-            )
-        })
-        .collect()
-}
-
-fn home_with(movies: usize, tv: usize) -> Home {
-    let mut h = Home::with_settings(tern_api::fake::FakeCore::new().settings());
-    h.set_shelves(&[Shelf::Ready(videos(movies)), Shelf::Ready(videos(tv))]);
-    h
-}
 
 fn press(h: &mut Home, keys: &[Key]) -> Vec<Action> {
     keys.iter().flat_map(|k| h.key(*k, false, NOW)).collect()
 }
 
-fn opened(actions: &[Action]) -> Option<(SessionId, PathBuf)> {
-    actions.iter().find_map(|a| match a {
-        Action::Playback(PlaybackRequest::Open { session, path }) => Some((*session, path.clone())),
-        Action::Playback(_)
-        | Action::PlayFolder { .. }
-        | Action::Power(_)
-        | Action::Frost(_)
-        | Action::Setting(_)
-        | Action::Retry(_)
-        | Action::Browse(_) => None,
-    })
+/// The library item a key played: its session and id (the core is asked to play it, then
+/// `Play`).
+fn played(actions: &[Action]) -> Option<(SessionId, ItemId)> {
+    match actions {
+        [
+            Action::Library(LibraryRequest::Play { session, item }),
+            Action::Playback(PlaybackRequest::Play { session: s }),
+        ] if s == session => Some((*session, *item)),
+        _ => None,
+    }
 }
 
 #[test]
@@ -51,9 +34,17 @@ fn home_starts_on_movies_and_content_takes_the_focus() {
     let mut h = Home::new();
     assert_eq!(h.tab, Tab::Movies);
     assert_eq!(h.focus, Focus::Bar(Item::Movies));
-    h.set_shelves(&[Shelf::Ready(videos(10)), Shelf::Looking]);
+    assert_eq!(h.content[0].state(None), ShelfState::Loading);
+    stock(&mut h, Kind::Films, Vec::new(), films(1, 10), None);
     assert_eq!(h.focus, Focus::Hero(HeroButton::Play));
-    assert_eq!(h.content[0].rows.len(), ROWS);
+    // Resume is empty and the year's best not yet: one row, Recently added
+    let rows: Vec<lib::Row> = h.content[0].rows.iter().map(|r| r.which).collect();
+    assert_eq!(rows, vec![lib::Row::RecentlyAdded]);
+    assert_eq!(h.content[0].rows[0].title, "Recently added");
+    // later answers don't take the focus back once it has moved
+    press(&mut h, &[Key::Up]);
+    stock(&mut h, Kind::Films, Vec::new(), films(1, 11), None);
+    assert_eq!(h.focus, Focus::Bar(Item::Movies));
 }
 
 #[test]
@@ -109,18 +100,51 @@ fn up_from_the_first_row_reaches_the_bar_and_down_returns() {
 }
 
 #[test]
-fn without_a_hero_up_from_the_first_row_is_the_bar() {
+fn an_empty_library_has_no_hero_and_says_so_or_that_it_scans() {
     let mut h = Home::new();
-    h.set_shelves(&[Shelf::Empty, Shelf::Empty]);
+    stock(&mut h, Kind::Films, Vec::new(), Vec::new(), None);
     assert_eq!(h.focus, Focus::Bar(Item::Movies));
+    assert_eq!(h.content[0].state(None), ShelfState::Empty);
     // nothing to go down to
     press(&mut h, &[Key::Down]);
     assert_eq!(h.focus, Focus::Bar(Item::Movies));
+    // a scan runs: its counts shown, and shown again as they come
+    let c = ScanCounts {
+        files: 12,
+        ..ScanCounts::default()
+    };
+    assert!(h.scanning(c));
+    assert_eq!(
+        h.content[0].state(h.scan.as_ref()),
+        ShelfState::Scanning(&c)
+    );
+    h.scanned(c, NOW);
+    assert!(h.toast.is_none(), "a scan of the core's own is not said");
+    // no library at all: why, plainly
+    h.rows_answered(
+        Kind::Films,
+        lib::Row::RecentlyAdded,
+        Err(LibraryError::NoLibrary),
+    );
+    assert_eq!(
+        h.content[0].state(None),
+        ShelfState::Failed(LibraryError::NoLibrary)
+    );
+    // a shelf with rows doesn't show the scan
+    let mut h = home_with(3, 0);
+    assert!(!h.scanning(c));
 }
 
 #[test]
 fn the_focus_keeps_its_column_on_screen_between_rows() {
-    let mut h = home_with(ROW_TILES * 3, 0);
+    let mut h = Home::with_settings(tern_api::fake::FakeCore::new().settings());
+    stock(
+        &mut h,
+        Kind::Films,
+        started(films(1, ROW_TILES), 30),
+        films(100, ROW_TILES),
+        Some(films(200, ROW_TILES)),
+    );
     // the content took the focus: its hero; Down to the first row
     press(&mut h, &[Key::Down]);
     assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
@@ -150,13 +174,16 @@ fn the_focus_keeps_its_column_on_screen_between_rows() {
 
 #[test]
 fn a_row_stops_at_its_ends_and_holds_fifty_at_most() {
-    let mut h = home_with(ROW_TILES * 4, 0);
-    assert!(
-        h.content[0]
-            .rows
-            .iter()
-            .all(|r| r.entries.len() == ROW_TILES)
+    let mut h = Home::with_settings(tern_api::fake::FakeCore::new().settings());
+    stock(
+        &mut h,
+        Kind::Films,
+        started(films(1, 80), 30),
+        films(100, 80),
+        Some(films(200, 80)),
     );
+    assert_eq!(h.content[0].rows.len(), ROWS);
+    assert!(h.content[0].rows.iter().all(|r| r.items.len() == ROW_TILES));
     press(&mut h, &[Key::Down, Key::Left]);
     assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
     assert_eq!(h.content[0].rows[0].first, 0);
@@ -177,11 +204,56 @@ fn a_row_stops_at_its_ends_and_holds_fifty_at_most() {
 }
 
 #[test]
-fn a_short_list_fills_three_rows_and_the_column_fits_shorter_rows() {
-    let mut h = home_with(3, 0);
-    assert!(h.content[0].rows.iter().all(|r| r.entries.len() == 3));
-    press(&mut h, &[Key::Down, Key::Right, Key::Right, Key::Down]);
+fn rows_come_and_go_with_the_library_and_the_focus_keeps_its_item() {
+    let mut h = home_with(8, 0);
+    press(&mut h, &[Key::Down, Key::Right, Key::Right]);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 2 });
+    let on = ItemId(3);
+    // something is started: Resume comes above; the focus stays on its item, a row down
+    h.rows_answered(Kind::Films, lib::Row::Resume, Ok(started(films(50, 2), 10)));
+    assert_eq!(h.content[0].rows[0].which, lib::Row::Resume);
     assert_eq!(h.focus, Focus::Row { row: 1, col: 2 });
+    // its item moves to the front of the row: followed
+    let mut recent = films(1, 8);
+    recent.rotate_right(6);
+    h.rows_answered(Kind::Films, lib::Row::RecentlyAdded, Ok(recent));
+    let f = h.focus;
+    let Focus::Row { row, col } = f else {
+        panic!("{f:?}");
+    };
+    assert_eq!(h.content[0].rows[row].items[col].id, on);
+    // Resume emptied while on it: the row now in its place
+    press(&mut h, &[Key::Up]);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
+    h.rows_answered(Kind::Films, lib::Row::Resume, Ok(Vec::new()));
+    assert!(matches!(h.focus, Focus::Row { row: 0, .. }));
+    assert!(h.focus_valid(h.focus));
+    // the column fits a shorter row
+    h.rows_answered(Kind::Films, lib::Row::Resume, Ok(started(films(50, 1), 10)));
+    press(&mut h, &[Key::Up, Key::Down]);
+    assert!(h.focus_valid(h.focus));
+}
+
+#[test]
+fn an_item_changed_is_updated_in_place_everywhere() {
+    let mut h = home_with(4, 0);
+    let mut item = films(1, 1).remove(0);
+    item.state.watched = true;
+    assert!(h.item_changed(&item));
+    assert!(!h.item_changed(&item), "the same again: nothing");
+    assert!(h.content[0].rows[0].items[0].state.watched);
+    // in the full list too
+    press(&mut h, &[Key::Up, Key::Select]);
+    h.all_answered(
+        Kind::Films,
+        Sort::Title,
+        Ok(lib::List {
+            items: films(1, 4),
+            truncated: false,
+        }),
+    );
+    assert!(h.item_changed(&item));
+    assert!(h.all.as_ref().is_some_and(|a| a.items[0].state.watched));
 }
 
 #[test]
@@ -190,8 +262,12 @@ fn ok_on_a_tile_plays_it_and_back_stops_and_returns() {
     press(&mut h, &[Key::Down, Key::Right]);
     let focus = h.focus;
     let a = press(&mut h, &[Key::Select]);
-    let (session, path) = opened(&a).expect("an open");
-    assert!(path.ends_with("Film 001.mkv") || path.file_name().is_some());
+    let (session, item) = played(&a).expect("a play");
+    assert_eq!(item, ItemId(2));
+    assert_eq!(
+        h.playing.as_ref().map(|p| p.title.as_str()),
+        Some("Film 001 (1991)")
+    );
     assert_eq!(
         h.playing.as_ref().map(|p| p.phase),
         Some(PlayState::Opening)
@@ -228,10 +304,31 @@ fn ok_on_a_tile_plays_it_and_back_stops_and_returns() {
 }
 
 #[test]
-fn the_hero_plays_the_first_tile_and_details_says_it_waits() {
-    let mut h = home_with(4, 0);
+fn the_hero_is_one_of_the_recently_added_kept_while_it_is_there() {
+    let mut h = home_with(12, 0);
+    let hero = h.hero().map(|i| i.id).expect("a hero");
+    assert!(h.content[0].rows[0].items.iter().any(|i| i.id == hero));
+    // the row asked again: the same hero
+    stock(&mut h, Kind::Films, Vec::new(), films(1, 12), None);
+    assert_eq!(h.hero().map(|i| i.id), Some(hero));
+    // another start picks another (here, for most seeds)
+    let picks: std::collections::HashSet<ItemId> = (0..20)
+        .filter_map(|seed| {
+            let mut h = Home::new();
+            h.set_seed(seed);
+            stock(&mut h, Kind::Films, Vec::new(), films(1, 12), None);
+            h.hero().map(|i| i.id)
+        })
+        .collect();
+    assert!(picks.len() > 3, "{picks:?}");
+    // gone from the library: another of them
+    let rest: Vec<lib::Item> = films(1, 12).into_iter().filter(|i| i.id != hero).collect();
+    stock(&mut h, Kind::Films, Vec::new(), rest, None);
+    assert!(h.hero().is_some_and(|i| i.id != hero));
+    // its Play plays it; Details says it waits
+    let hero = h.hero().map(|i| i.id);
     let a = press(&mut h, &[Key::Select]);
-    assert!(opened(&a).is_some());
+    assert_eq!(played(&a).map(|p| p.1), hero);
     let mut h = home_with(4, 0);
     let a = press(&mut h, &[Key::Right, Key::Select]);
     assert!(a.is_empty());
@@ -239,36 +336,99 @@ fn the_hero_plays_the_first_tile_and_details_says_it_waits() {
 }
 
 #[test]
-fn a_folder_tile_asks_for_its_listing() {
-    let mut h = Home::new();
-    let dirs = vec![Entry::new(
-        Path::new("/s"),
-        OsStr::new("Show"),
-        EntryKind::Folder,
-    )];
-    h.set_shelves(&[Shelf::Ready(dirs), Shelf::Empty]);
-    // Play on a folder tile plays its first video
-    let a = press(&mut h, &[Key::Down, Key::Play]);
-    assert!(matches!(a.as_slice(), [Action::PlayFolder { title, .. }] if title == "Show"));
-    h.no_video_in("Show", NOW);
-    assert!(h.toast.is_some());
-    // OK opens it in the browser, Back closes it where it was
+fn a_place_on_explore_opens_in_the_browser_and_back_returns() {
+    let mut h = home_with(4, 0);
+    h.set_places(&tern_api::fake::FakeCore::roots());
+    press(&mut h, &[Key::Up, Key::Right, Key::Right, Key::Down]);
+    assert_eq!(h.focus, Focus::Place(0));
     let a = press(&mut h, &[Key::Select]);
-    assert_eq!(a, vec![Action::Browse(PathBuf::from("/s/Show"))]);
+    let root = tern_api::fake::FakeCore::roots()[0].path.clone();
+    assert_eq!(a, vec![Action::Browse(root.clone())]);
     assert_eq!(
         h.browser.as_ref().map(|b| b.crumbs()),
-        Some(vec!["Movies", "Show"])
+        Some(vec!["Explore", "Network shares"])
     );
-    let focus = h.focus;
+    // a video in it plays by its path
+    h.browser_listed(
+        &root,
+        Ok(Listing::new(
+            vec![Entry::new(&root, OsStr::new("clip.mkv"), EntryKind::Video)],
+            false,
+        )),
+    );
+    let a = press(&mut h, &[Key::Select]);
+    assert!(matches!(
+        a.as_slice(),
+        [Action::Playback(PlaybackRequest::Open { path, .. })] if path.ends_with("clip.mkv")
+    ));
+    h.playing = None;
     press(&mut h, &[Key::Back]);
     assert!(h.browser.is_none());
-    assert_eq!(h.focus, focus);
+    assert_eq!(h.focus, Focus::Place(0));
+}
+
+#[test]
+fn ok_on_movies_or_tv_opens_the_full_list_and_back_returns() {
+    let mut h = home_with(4, 3);
+    press(&mut h, &[Key::Up]);
+    let a = press(&mut h, &[Key::Select]);
+    assert_eq!(
+        a,
+        vec![Action::AskAll {
+            kind: Kind::Films,
+            sort: Sort::Title
+        }]
+    );
+    assert_eq!(h.all_open(), Some((Kind::Films, Sort::Title)));
+    h.all_answered(
+        Kind::Films,
+        Sort::Title,
+        Ok(lib::List {
+            items: films(1, 7),
+            truncated: false,
+        }),
+    );
+    // the keys are the list's: Down is its second row, OK plays
+    press(&mut h, &[Key::Down]);
+    let a = press(&mut h, &[Key::Select]);
+    assert_eq!(played(&a).map(|p| p.1), Some(ItemId(6)));
+    h.playing = None;
+    // another order, kept for the next opening
+    let a = press(&mut h, &[Key::Up, Key::Up, Key::Right, Key::Select]);
+    assert_eq!(
+        a,
+        vec![Action::AskAll {
+            kind: Kind::Films,
+            sort: Sort::Year
+        }]
+    );
+    assert_eq!(press(&mut h, &[Key::Back]), vec![Action::CloseAll]);
+    assert_eq!((h.all_open(), h.focus), (None, Focus::Bar(Item::Movies)));
+    // TV's opens by title, Movies' by year now
+    let a = press(
+        &mut h,
+        &[Key::Right, Key::Select, Key::Back, Key::Left, Key::Select],
+    );
+    assert_eq!(
+        a,
+        vec![
+            Action::AskAll {
+                kind: Kind::Shows,
+                sort: Sort::Title
+            },
+            Action::CloseAll,
+            Action::AskAll {
+                kind: Kind::Films,
+                sort: Sort::Year
+            }
+        ]
+    );
 }
 
 #[test]
 fn a_failure_or_a_refusal_ends_playback_with_a_message() {
     let mut h = home_with(4, 0);
-    let (session, _) = opened(&press(&mut h, &[Key::Select])).expect("open");
+    let (session, _) = played(&press(&mut h, &[Key::Select])).expect("a play");
     h.on_playback(
         PlaybackEvent::Ended {
             session,
@@ -282,20 +442,32 @@ fn a_failure_or_a_refusal_ends_playback_with_a_message() {
     assert!(h.playing.is_none());
     assert!(h.toast.is_some());
 
+    // the library refused it (its file missing): why, and Home is back
     let mut h = home_with(4, 0);
-    let (session, path) = opened(&press(&mut h, &[Key::Select])).expect("open");
-    h.on_playback(
-        PlaybackEvent::Refused {
-            request: PlaybackRequest::Open { session, path },
-            refusal: Refusal::Busy,
+    let (session, item) = played(&press(&mut h, &[Key::Select])).expect("a play");
+    let request = LibraryRequest::Play { session, item };
+    // another session's refusal is not this one's
+    h.library_refused(
+        &LibraryRequest::Play {
+            session: SessionId(99),
+            item,
         },
+        LibraryError::Missing,
         NOW,
     );
+    assert!(h.playing.is_some());
+    h.library_refused(&request, LibraryError::Missing, NOW);
     assert!(h.playing.is_none());
-    assert!(h.toast.is_some());
+    assert!(
+        h.toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("isn't there")),
+        "{:?}",
+        h.toast
+    );
     // another session's events are not this one's
     let mut h = home_with(4, 0);
-    opened(&press(&mut h, &[Key::Select])).expect("open");
+    played(&press(&mut h, &[Key::Select])).expect("a play");
     h.on_playback(
         PlaybackEvent::Ended {
             session: SessionId(999),
@@ -309,7 +481,7 @@ fn a_failure_or_a_refusal_ends_playback_with_a_message() {
 #[test]
 fn progress_is_asked_for_while_the_overlay_shows_and_the_position_moves() {
     let mut h = home_with(4, 0);
-    let (session, _) = opened(&press(&mut h, &[Key::Select])).expect("open");
+    let (session, _) = played(&press(&mut h, &[Key::Select])).expect("a play");
     h.on_playback(PlaybackEvent::Started { session }, NOW);
     let (_, a) = h.tick(NOW);
     assert!(matches!(
@@ -351,6 +523,8 @@ fn the_power_menu_skips_what_is_disabled_and_asks_the_core() {
     );
     assert_eq!(h.focus, Focus::Bar(Item::Power));
     press(&mut h, &[Key::Select]);
+    assert_eq!(h.overlay, Some(Overlay::Power(PowerItem::UpdateLibrary)));
+    press(&mut h, &[Key::Down]);
     assert_eq!(h.overlay, Some(Overlay::Power(PowerItem::Reboot)));
     press(&mut h, &[Key::Down]);
     assert_eq!(h.overlay, Some(Overlay::Power(PowerItem::ShutDown)));
@@ -368,7 +542,44 @@ fn the_power_menu_skips_what_is_disabled_and_asks_the_core() {
     assert_eq!(h.overlay, None);
     press(&mut h, &[Key::Select, Key::Up]);
     assert_eq!(h.overlay, None);
-    assert!(!PowerItem::UpdateLibrary.enabled());
+}
+
+#[test]
+fn update_library_scans_and_says_what_it_found() {
+    let mut h = home_with(4, 0);
+    press(
+        &mut h,
+        &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Right],
+    );
+    let a = press(&mut h, &[Key::Select, Key::Select]);
+    assert_eq!(a, vec![Action::Library(LibraryRequest::Scan)]);
+    assert!(
+        h.toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("Updating"))
+    );
+    let c = ScanCounts {
+        files: 8,
+        new: 2,
+        ..ScanCounts::default()
+    };
+    h.scanning(c);
+    h.scanned(c, NOW);
+    assert_eq!(
+        h.toast.as_ref().map(|t| t.text.as_str()),
+        Some("Library updated: 8 videos, 2 new")
+    );
+    // refused: why
+    press(&mut h, &[Key::Select, Key::Select]);
+    h.library_refused(&LibraryRequest::Scan, LibraryError::NoLibrary, NOW);
+    assert!(
+        h.toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("couldn't be updated"))
+    );
+    h.toast = None;
+    h.scanned(c, NOW);
+    assert!(h.toast.is_none(), "said once");
 }
 
 #[test]
@@ -377,8 +588,8 @@ fn a_power_request_taken_says_so_and_stops_the_keys_one_refused_says_why() {
     let mut h = home_with(4, 0);
     let to_power = [Key::Up, Key::Right, Key::Right, Key::Right, Key::Right];
     press(&mut h, &to_power);
-    // two presses: the menu, OK on its first row
-    let a = press(&mut h, &[Key::Select, Key::Select]);
+    // the menu, its second row, OK
+    let a = press(&mut h, &[Key::Select, Key::Down, Key::Select]);
     assert_eq!(a, vec![Action::Power(PowerRequest::Reboot)]);
     let request = PowerRequest::Reboot;
     for (refusal, words) in [
@@ -413,22 +624,6 @@ fn a_power_request_taken_says_so_and_stops_the_keys_one_refused_says_why() {
 }
 
 #[test]
-fn a_tab_whose_share_was_not_reached_asks_again_on_ok_and_when_moved_onto() {
-    let mut h = home_with(0, 0);
-    let failed = Shelf::Failed(ListErrorKind::NotMounted);
-    h.set_shelves(&[failed.clone(), failed]);
-    assert_eq!(h.focus, Focus::Bar(Item::Movies));
-    assert_eq!(press(&mut h, &[Key::Select]), vec![Action::Retry(0)]);
-    assert_eq!(press(&mut h, &[Key::Right]), vec![Action::Retry(1)]);
-    assert_eq!(press(&mut h, &[Key::Select]), vec![Action::Retry(1)]);
-    // a failure that stays: the usual words, nothing asked
-    h.set_shelves(&[Shelf::Failed(ListErrorKind::NotADirectory), Shelf::Empty]);
-    assert!(press(&mut h, &[Key::Left]).is_empty());
-    assert!(press(&mut h, &[Key::Select]).is_empty());
-    assert!(h.toast.is_some());
-}
-
-#[test]
 fn settings_opens_a_pane_that_back_closes() {
     let mut h = home_with(4, 0);
     press(&mut h, &[Key::Up, Key::Right, Key::Right, Key::Right]);
@@ -454,23 +649,23 @@ const TO_FROST: [Key; 4] = [Key::Down, Key::Down, Key::Down, Key::Right];
 fn in_settings_ok_adjusts_the_frost_and_left_and_right_step_it_in_tens() {
     let mut h = home_with(4, 0);
     assert_eq!(h.frost_percent, crate::frost::DEFAULT_PERCENT);
-    assert_eq!(h.frost(), 0.5);
+    assert_eq!(h.frost(), 0.3);
     // outside Settings, Left and Right move the focus, never the frost
     press(&mut h, &[Key::Up, Key::Right, Key::Right, Key::Right]);
-    assert_eq!(h.frost_percent, 50);
+    assert_eq!(h.frost_percent, 30);
     press(&mut h, &[Key::Select]);
     assert_eq!(h.overlay, Some(Overlay::Settings));
     press(&mut h, &TO_FROST);
     // on its row Left and Right change nothing; OK starts adjusting it
     assert!(press(&mut h, &[Key::Right]).is_empty());
-    assert_eq!(h.frost_percent, 50);
+    assert_eq!(h.frost_percent, 30);
     assert!(press(&mut h, &[Key::Select]).is_empty());
     assert!(h.settings.adjust);
-    assert_eq!(press(&mut h, &[Key::Right]), vec![Action::Frost(60)]);
-    assert_eq!(h.frost(), 0.6);
+    assert_eq!(press(&mut h, &[Key::Right]), vec![Action::Frost(40)]);
+    assert_eq!(h.frost(), 0.4);
     // a held key steps on
     let held = h.key(Key::Right, true, NOW);
-    assert_eq!(held, vec![Action::Frost(70)]);
+    assert_eq!(held, vec![Action::Frost(50)]);
     for _ in 0..5 {
         press(&mut h, &[Key::Right]);
     }

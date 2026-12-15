@@ -10,18 +10,19 @@
 
 use crate::browser::{COLUMNS, Loading};
 use crate::home::{Focus, Home, list_error_text, title_of};
-use crate::scene::{Kind, Layer, Shape, VIEW_H, VIEW_W};
+use crate::scene::{Layer, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts};
 use crate::view::{BROWSER, PLACES, View};
 
 use super::{
-    BOTTOM_ROOM, HERO_TOP, MARGIN, PITCH, TILE_GROW, TILE_H, TILE_W, WHITE, grey, text, tile,
+    BOTTOM_ROOM, HERO_TOP, MARGIN, PITCH, TILE_GROW, TILE_H, TILE_W, WHITE, grey, mark, text, tile,
 };
 
-/// The grid: its first row's top, the distance between rows; it fades out above it.
-const GRID_TOP: f32 = 340.0;
-const GRID_PITCH: f32 = 232.0;
-const GRID_FADE: (f32, f32) = (300.0, 336.0);
+/// The grid (a full list's too): its first row's top, the distance between rows; it fades
+/// out above it.
+pub(super) const GRID_TOP: f32 = 340.0;
+pub(super) const GRID_PITCH: f32 = 232.0;
+pub(super) const GRID_FADE: (f32, f32) = (300.0, 336.0);
 /// The places' row on Explore.
 const PLACES_TOP: f32 = HERO_TOP + 176.0;
 
@@ -31,26 +32,19 @@ pub fn grid_scroll(home: &Home) -> f32 {
     let Some(l) = home.browser.as_ref().and_then(|b| b.level()) else {
         return 0.0;
     };
-    let row = (l.focus / COLUMNS) as f32;
+    grid_scroll_for(l.focus)
+}
+
+/// A grid's scroll for its tile `focus`.
+pub fn grid_scroll_for(focus: usize) -> f32 {
+    let row = (focus / COLUMNS) as f32;
     let bottom = GRID_TOP + row * GRID_PITCH + TILE_H * (1.0 + TILE_GROW * 0.5);
     (bottom - (VIEW_H - BOTTOM_ROOM)).max(0.0)
 }
 
 /// A small capsule marking a folder's tile.
 fn folder_mark(layer: &mut Layer, fonts: &Fonts, x: f32, y: f32) {
-    let w = fonts.measure(Face::Small, "Folder") + 28.0;
-    layer
-        .shapes
-        .push(Shape::new(Kind::Fill, x + 16.0, y + 16.0, w, 34.0, 17.0).color(grey(0.0, 0.42)));
-    text(
-        layer,
-        fonts,
-        Face::Small,
-        "Folder",
-        x + 30.0,
-        y + 40.0,
-        grey(1.0, 0.92),
-    );
+    mark(layer, fonts, "Folder", x, y);
 }
 
 /// The browser: the breadcrumb's layer and the grid's, at opacity `a`.

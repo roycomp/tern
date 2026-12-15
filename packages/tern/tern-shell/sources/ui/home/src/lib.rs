@@ -5,17 +5,21 @@
 //! Run by the core on the `ui` thread like any front end, it takes the GPU plane
 //! (`tern_api::plane::gpu`), renders with GLES on the Pi 5's V3D into the buffers the core
 //! lends, and hands each frame back with its fence; it lists the places through the browse
-//! API and plays through the playback API. v1: the top bar, the Movies and TV tabs with a
-//! stand-in for the library (the places' folders), placeholders for Search and Explore,
-//! Settings (every setting the core has, through the settings API), the Power menu, the
-//! folder browser, playback with the text UI's behaviour in glass (an overlay with the file's
-//! facts and controls, lists for the audio, subtitles and chapters, the thin bar of a skip).
+//! API, reads the core's library through the library API and plays through the playback API.
+//! v1: the top bar, the Movies and TV tabs with the library's rows (Resume, Recently added,
+//! Top of the last 12 months once the core ranks) and a hero, each shelf's full list behind
+//! its icon, a placeholder for Search, the places on Explore opening the folder browser,
+//! Settings (every setting the core has, through the settings API), the Power menu (Update
+//! library, Reboot, Shut down), playback with the text UI's behaviour in glass (an overlay
+//! with the file's facts and controls, lists for the audio, subtitles and chapters, the thin
+//! bar of a skip).
 //!
 //! The parts: `home` (the decisions: tabs, focus, keys, messages), `player` (playback's
-//! decisions and words), `browser` (the folder browser's), `settings`
-//! (Settings' decisions, words and the old settings' catalogue), `frost` (the
-//! glass's one setting and how it is drawn), `library` (the
-//! stand-in's listings), `view` and `motion` (what glides, on springs), `layout` (where
+//! decisions and words), `all` (a shelf's full list's), `browser` (the folder browser's),
+//! `settings` (Settings' decisions, words and the old settings' catalogue), `frost` (the
+//! glass's one setting and how it is drawn), `library` (the core's library asked and
+//! followed, its words), `folders` (the browser's listings), `view` and `motion` (what
+//! glides, on springs), `layout` (where
 //! everything goes, as data: `scene`), `levels` (what each piece of glass has beneath it:
 //! the captures it samples, as data), `text` (the baked fonts and icons, the atlas), `front` (the
 //! loop's decisions: events, frames, pacing, the smoothness line), `paint` (what is asked of
@@ -26,7 +30,9 @@
 
 #![deny(unsafe_code)]
 
+mod all;
 mod browser;
+mod folders;
 mod front;
 mod frost;
 // the spike's shaders, shared by path: Home uses the blur passes and the full-screen triangle
@@ -50,6 +56,8 @@ mod shaders;
 pub mod shot;
 #[allow(unsafe_code, dead_code)]
 mod sys;
+#[cfg(test)]
+mod testing;
 mod text;
 mod view;
 

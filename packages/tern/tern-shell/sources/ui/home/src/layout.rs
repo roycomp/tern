@@ -4,11 +4,12 @@
 //! Where everything goes: Home and its view made into a [`Scene`], on the 1080p frame
 //! (docs/ui/design.md; the look in docs/logs/2026-12-15-home-v1.md until docs/ui/design.md
 //! takes it). Top to bottom: the bar (Search, Movies, TV, Explore at the left; Settings and
-//! Power at the right), then the tab: on Movies and TV the hero (a title, its details, Play
-//! and Details) and three rows of tiles; on Search a pane, on Explore the places. The folder
-//! browser in place of the tab when it is open (`browser`). Over them the Power menu,
-//! Settings, a message. While a file plays only the player (`player`: its overlay, a list,
-//! the thin bar) and messages, over the video.
+//! Power at the right), then the tab: on Movies and TV the hero (an item's title, its details,
+//! Play and Details) and the library's rows of tiles, or what the shelf waits for; on Search
+//! a pane, on Explore the places. A shelf's full list (`full`) or the folder browser
+//! (`browser`) in place of the tab when open. Over them the Power menu, Settings, a message.
+//! While a file plays only the player (`player`: its overlay, a list, the thin bar) and
+//! messages, over the video.
 //!
 //! The content scrolls under the bar's band, fading out before it reaches the bar, so the
 //! glass of the bar only ever has the background beneath it (the background is blurred once,
@@ -18,10 +19,10 @@ use std::time::Duration;
 
 use tern_api::plane::Transfer;
 
-use crate::home::{
-    Content, Focus, Home, Item, Overlay, PowerItem, ROWS, Tab, list_error_text, title_of,
-};
-use crate::library::{Shelf, retries};
+use tern_api::library::{self as lib, Kind as Shelf};
+
+use crate::home::{Content, Focus, Home, Item, Overlay, PowerItem, ROWS, ShelfState, Tab};
+use crate::library::words;
 use crate::scene::{Backdrop, GlyphQuad, Kind, Layer, Scene, Shape, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts, Icon, IconSize};
 use crate::view::View;
@@ -229,6 +230,13 @@ pub fn grid_scroll(home: &Home) -> f32 {
     browser::grid_scroll(home)
 }
 
+/// The full list's grid's scroll for its focus (`crate::view`).
+pub fn full_scroll(home: &Home) -> f32 {
+    home.all
+        .as_ref()
+        .map_or(0.0, |a| browser::grid_scroll_for(a.focus))
+}
+
 /// An item's width now: the icon's, and its word's as it opens.
 fn item_width(fonts: &Fonts, item: Item, open: f32) -> f32 {
     let word = fonts.measure(Face::Label, item.word());
@@ -339,10 +347,11 @@ fn bar(layer: &mut Layer, fonts: &Fonts, view: &View) {
     }
 }
 
-/// A stand-in's colour from its name: a hue, and a second one near it for the shader.
-fn art_colours(name: &str) -> ([f32; 4], f32, f32) {
+/// A tile's generated pattern's colours from its seed (a name, an item's id): a hue, and a
+/// second one near it for the shader; the same seed, the same pattern.
+fn art_colours(seed: &[u8]) -> ([f32; 4], f32, f32) {
     let mut h: u32 = 0x811c_9dc5;
-    for b in name.bytes() {
+    for &b in seed {
         h ^= u32::from(b);
         h = h.wrapping_mul(0x0100_0193);
     }
@@ -361,7 +370,72 @@ fn hsv(h: f32, s: f32, v: f32) -> [f32; 3] {
     [f(5.0), f(3.0), f(1.0)]
 }
 
-fn tile(layer: &mut Layer, fonts: &Fonts, name: &str, x: f32, y: f32, focus: f32) {
+/// What a tile shows: its name (and a line under it), its pattern's seed, how far into it the
+/// user is, whether it was watched.
+pub(crate) struct TileFace<'a> {
+    pub title: &'a str,
+    pub detail: Option<&'a str>,
+    pub seed: &'a [u8],
+    pub progress: Option<f32>,
+    pub watched: bool,
+}
+
+/// A small dark capsule with a word, at the top left of a tile at (`x`, `y`).
+pub(crate) fn mark(layer: &mut Layer, fonts: &Fonts, word: &str, x: f32, y: f32) {
+    let w = fonts.measure(Face::Small, word) + 28.0;
+    layer
+        .shapes
+        .push(Shape::new(Kind::Fill, x + 16.0, y + 16.0, w, 34.0, 17.0).color(grey(0.0, 0.42)));
+    text(
+        layer,
+        fonts,
+        Face::Small,
+        word,
+        x + 30.0,
+        y + 40.0,
+        grey(1.0, 0.92),
+    );
+}
+
+/// A tile named `name`, its pattern seeded by the name.
+pub(crate) fn tile(layer: &mut Layer, fonts: &Fonts, name: &str, x: f32, y: f32, focus: f32) {
+    let face = TileFace {
+        title: name,
+        detail: None,
+        seed: name.as_bytes(),
+        progress: None,
+        watched: false,
+    };
+    tile_of(layer, fonts, &face, x, y, focus);
+}
+
+/// A library item's tile: its two lines, its pattern seeded by its id (stable while it is in
+/// the library), a bar for a resume point, a mark once watched.
+pub(crate) fn item_tile(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    item: &lib::Item,
+    x: f32,
+    y: f32,
+    f: f32,
+) {
+    let (title, detail) = words::tile_lines(item);
+    let seed = item.id.0.to_le_bytes();
+    let face = TileFace {
+        title: &title,
+        detail: detail.as_deref(),
+        seed: &seed,
+        progress: words::progress(&item.state),
+        watched: item.state.watched,
+    };
+    tile_of(layer, fonts, &face, x, y, f);
+}
+
+/// The height of a tile's progress bar, and its room above the tile's foot.
+const BAR_H: f32 = 6.0;
+const BAR_FOOT: f32 = 14.0;
+
+pub(crate) fn tile_of(layer: &mut Layer, fonts: &Fonts, t: &TileFace, x: f32, y: f32, focus: f32) {
     let grow = 1.0 + TILE_GROW * focus;
     let (w, h) = (TILE_W * grow, TILE_H * grow);
     let (x, y) = (x - (w - TILE_W) * 0.5, y - (h - TILE_H) * 0.5);
@@ -380,7 +454,7 @@ fn tile(layer: &mut Layer, fonts: &Fonts, name: &str, x: f32, y: f32, focus: f32
     }
     layer.shapes.push(glass(x, y, w, h, r, focus, TINT));
     let inset = 7.0 * grow;
-    let (colour, hue2, seed) = art_colours(name);
+    let (colour, hue2, seed) = art_colours(t.seed);
     layer.shapes.push(
         Shape::new(
             Kind::Art,
@@ -394,12 +468,50 @@ fn tile(layer: &mut Layer, fonts: &Fonts, name: &str, x: f32, y: f32, focus: f32
         .color(colour),
     );
     let pad = 18.0 * grow;
-    let lines = fonts.wrap(Face::Small, name, w - 2.0 * pad, 2);
+    let mut foot = y + h - pad;
+    if let Some(done) = t.progress {
+        let bh = BAR_H * grow;
+        let by = y + h - BAR_FOOT * grow - bh;
+        layer.shapes.push(
+            Shape::new(Kind::Progress, x + pad, by, w - 2.0 * pad, bh, bh * 0.5)
+                .params(done, 0.0)
+                .color(grey(1.0, 0.95)),
+        );
+        foot = by - 12.0 * grow;
+    }
     let line_h = 27.0;
-    let mut base = y + h - pad - (lines.len().saturating_sub(1)) as f32 * line_h;
-    for l in &lines {
-        text(layer, fonts, Face::Small, l, x + pad, base, grey(1.0, 0.96));
+    let mut lines = match t.detail {
+        Some(_) => vec![fonts.fit(Face::Small, t.title, w - 2.0 * pad)],
+        None => fonts.wrap(Face::Small, t.title, w - 2.0 * pad, 2),
+    };
+    let detail = t.detail.map(|d| fonts.fit(Face::Small, d, w - 2.0 * pad));
+    let n = lines.len() + usize::from(detail.is_some());
+    let mut base = foot - (n.saturating_sub(1)) as f32 * line_h;
+    for l in lines.drain(..) {
+        text(
+            layer,
+            fonts,
+            Face::Small,
+            &l,
+            x + pad,
+            base,
+            grey(1.0, 0.96),
+        );
         base += line_h;
+    }
+    if let Some(d) = detail {
+        text(
+            layer,
+            fonts,
+            Face::Small,
+            &d,
+            x + pad,
+            base,
+            grey(1.0, 0.70),
+        );
+    }
+    if t.watched {
+        mark(layer, fonts, "Watched", x, y);
     }
 }
 
@@ -459,62 +571,69 @@ fn button(
     w
 }
 
-/// The words of a shelf with nothing to show.
-fn empty_words(shelf: &Shelf) -> (&'static str, &'static str) {
-    match shelf {
-        Shelf::Looking => (
-            "Looking for your media\u{2026}",
-            "The places are being listed.",
+/// The words of a shelf with nothing to show (none: it has rows).
+fn empty_words(kind: Shelf, state: ShelfState) -> Option<(String, String)> {
+    let (what, where_) = match kind {
+        Shelf::Films => ("No films yet", "films"),
+        Shelf::Shows => ("No TV yet", "episodes"),
+    };
+    Some(match state {
+        ShelfState::Rows => return None,
+        ShelfState::Loading => ("Loading the library\u{2026}".to_string(), String::new()),
+        ShelfState::Scanning(c) => ("Scanning\u{2026}".to_string(), words::scanning(c)),
+        ShelfState::Empty => (
+            what.to_string(),
+            format!(
+                "Tern finds {where_} in your network shares, the SD card's videos and USB \
+                 drives. Explore shows every folder."
+            ),
         ),
-        Shelf::Empty => (
-            "Nothing here yet",
-            "Add a network share or plug in a USB drive to see it here.",
+        ShelfState::Failed(e) => (
+            "The library can't be shown".to_string(),
+            format!(
+                "{}. Explore shows every folder.",
+                capital(words::refusal(e))
+            ),
         ),
-        Shelf::Failed(kind) if retries(*kind) => (
-            list_error_text(*kind),
-            "Tern keeps trying by itself. OK on the tab's icon tries now.",
-        ),
-        Shelf::Failed(kind) => (
-            list_error_text(*kind),
-            "Tern will look again at the next start.",
-        ),
-        Shelf::Ready(_) => ("", ""),
+    })
+}
+
+/// A clause as a sentence: its first letter a capital.
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
     }
 }
 
-fn shelf(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, k: usize, c: &Content) {
+/// The hero: the item's title, its details, Play (Resume, for an item in progress) and
+/// Details.
+fn hero(layer: &mut Layer, fonts: &Fonts, view: &View, item: &lib::Item) {
     let top = HERO_TOP;
-    let Some(hero) = c.rows.first().and_then(|r| r.entries.first()) else {
-        let (title, detail) = empty_words(&c.shelf);
-        text(layer, fonts, Face::Title, title, MARGIN, top + 60.0, WHITE);
-        text(
-            layer,
-            fonts,
-            Face::Body,
-            detail,
-            MARGIN,
-            top + 112.0,
-            grey(1.0, 0.72),
-        );
-        return;
-    };
-    let title = fonts.fit(Face::Title, &title_of(hero), 1300.0);
+    let title = fonts.fit(Face::Title, &words::hero_title(item), 1300.0);
     text(layer, fonts, Face::Title, &title, MARGIN, top + 60.0, WHITE);
+    let details = fonts.fit(Face::Body, &words::hero_details(item), 1300.0);
     text(
         layer,
         fonts,
         Face::Body,
-        "A stand-in: posters, years and plots come with the library.",
+        &details,
         MARGIN,
         top + 112.0,
         grey(1.0, 0.72),
     );
     let by = top + 164.0;
+    let play = if item.state.resume.is_some() && !item.state.watched {
+        "Resume"
+    } else {
+        "Play"
+    };
     let w = button(
         layer,
         fonts,
         Some(Icon::Play),
-        "Play",
+        play,
         MARGIN,
         by,
         view.hero[0].value,
@@ -528,6 +647,32 @@ fn shelf(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, k: usize, c
         by,
         view.hero[1].value,
     );
+}
+
+fn shelf(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, k: usize, c: &Content) {
+    if let Some((title, detail)) = empty_words(c.kind, c.state(home.scan.as_ref())) {
+        let top = HERO_TOP;
+        text(layer, fonts, Face::Title, &title, MARGIN, top + 60.0, WHITE);
+        for (n, l) in fonts
+            .wrap(Face::Body, &detail, VIEW_W - 2.0 * MARGIN - 300.0, 3)
+            .iter()
+            .enumerate()
+        {
+            text(
+                layer,
+                fonts,
+                Face::Body,
+                l,
+                MARGIN,
+                top + 112.0 + n as f32 * 38.0,
+                grey(1.0, 0.72),
+            );
+        }
+        return;
+    }
+    if let Some(item) = home.hero() {
+        hero(layer, fonts, view, item);
+    }
     let focused = match home.focus {
         Focus::Row { row, col } if home.overlay.is_none() => Some((row, col)),
         Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Place(_) => None,
@@ -546,7 +691,7 @@ fn shelf(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, k: usize, c
         let scroll = view.rows[k][r].value;
         let ty = ry + TILE_TOP;
         let mut last: Option<(usize, f32)> = None;
-        for (col, e) in row.entries.iter().enumerate() {
+        for (col, item) in row.items.iter().enumerate() {
             let x = MARGIN + col as f32 * PITCH - scroll;
             if x + TILE_W < -PITCH || x > VIEW_W + PITCH {
                 continue;
@@ -555,28 +700,14 @@ fn shelf(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, k: usize, c
             // the focused tile (or the one fading) last, over its neighbours
             if focused == Some((r, col)) || (f > 0.01 && last.is_none()) {
                 if let Some((lc, lx)) = last.replace((col, x)) {
-                    tile(
-                        layer,
-                        fonts,
-                        &title_of(&row.entries[lc]),
-                        lx,
-                        ty,
-                        view.tile((k, r, lc)),
-                    );
+                    item_tile(layer, fonts, &row.items[lc], lx, ty, view.tile((k, r, lc)));
                 }
                 continue;
             }
-            tile(layer, fonts, &title_of(e), x, ty, f);
+            item_tile(layer, fonts, item, x, ty, f);
         }
         if let Some((lc, lx)) = last {
-            tile(
-                layer,
-                fonts,
-                &title_of(&row.entries[lc]),
-                lx,
-                ty,
-                view.tile((k, r, lc)),
-            );
+            item_tile(layer, fonts, &row.items[lc], lx, ty, view.tile((k, r, lc)));
         }
     }
 }
@@ -743,14 +874,19 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
             frost: home.frost(),
         };
     }
-    // the browser comes in over the tab, which fades out under it
+    // the browser or a full list comes in over the tab, which fades out under it
     let b = if home.browser.is_some() {
         view.browser.value.clamp(0.0, 1.0)
     } else {
         0.0
     };
+    let a = if home.all.is_some() {
+        view.full.value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let mut content = Layer {
-        alpha: view.content.value * (1.0 - b),
+        alpha: view.content.value * (1.0 - b) * (1.0 - a),
         fade: Some(FADE),
         ..Layer::new()
     };
@@ -790,6 +926,9 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
     if b > 0.0 {
         layers.extend(browser::layers(fonts, home, view, b));
     }
+    if a > 0.0 {
+        layers.extend(full::layers(fonts, home, view, a));
+    }
     for l in &mut layers {
         l.alpha *= 1.0 - s;
     }
@@ -820,6 +959,7 @@ pub fn scene(home: &Home, view: &View, fonts: &Fonts, now: Duration, transfer: T
 }
 
 mod browser;
+mod full;
 mod player;
 mod settings_pane;
 #[cfg(test)]

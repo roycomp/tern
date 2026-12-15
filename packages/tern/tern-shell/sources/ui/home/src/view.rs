@@ -3,7 +3,8 @@
 
 //! What moves on screen, apart from what Home decided: a spring for each value that glides
 //! (a bar item widening, the focus's glow, a row's and the page's scroll, a tab's content
-//! coming in, a menu, a message, the player's overlay, bar and lists, the folder browser).
+//! coming in, a menu, a message, the player's overlay, bar and lists, the folder browser, a
+//! shelf's full list and its sort chooser).
 //! [`View::sync`] gives them their targets
 //! from Home after each change; [`View::step`] moves them to a frame's time. Home redraws
 //! while any of them moves ([`View::animating`]) and not at all once they rest.
@@ -17,10 +18,11 @@ use crate::motion::{Spring, speed};
 use crate::player::{Control, ListKind};
 
 /// A tile: its shelf, row and column; the browser's are (`BROWSER`, its folder's depth, its
-/// index), the places' (`PLACES`, 0, their index).
+/// index), the places' (`PLACES`, 0, their index), the full list's (`FULL`, 0, its index).
 pub type TileId = (usize, usize, usize);
 pub const BROWSER: usize = 2;
 pub const PLACES: usize = 3;
+pub const FULL: usize = 4;
 
 /// The player's springs: the overlay, the thin bar, each control's focus, a list opening and
 /// its lens and scroll (in items).
@@ -215,6 +217,12 @@ pub struct View {
     /// The folder browser coming in (0 to 1), and again at each folder; its grid's scroll.
     pub browser: Spring,
     pub grid: Spring,
+    /// A shelf's full list coming in (0 to 1); its grid's scroll; the sort chooser's lens (the
+    /// sort's index) and whether the chooser has the focus (0 to 1).
+    pub full: Spring,
+    pub full_grid: Spring,
+    pub sort_lens: Spring,
+    pub sort_focus: Spring,
     /// Settings' motion.
     pub set: SetSprings,
     shown_tab: Tab,
@@ -249,6 +257,10 @@ impl View {
             play: PlaySprings::new(),
             browser: Spring::new(0.0, speed::FADE),
             grid: Spring::new(0.0, speed::MOVE),
+            full: Spring::new(0.0, speed::FADE),
+            full_grid: Spring::new(0.0, speed::MOVE),
+            sort_lens: Spring::new(0.0, speed::MOVE),
+            sort_focus: Spring::new(0.0, speed::FADE),
             set: SetSprings::new(),
             shown_tab: home.tab,
             shown_depth: 0,
@@ -278,6 +290,10 @@ impl View {
                 &mut self.toast,
                 &mut self.browser,
                 &mut self.grid,
+                &mut self.full,
+                &mut self.full_grid,
+                &mut self.sort_lens,
+                &mut self.sort_focus,
             ])
             .chain(self.play.all_mut())
             .chain(self.set.all_mut());
@@ -295,7 +311,8 @@ impl View {
         let menu_open = matches!(home.overlay, Some(Overlay::Power(_)));
         for item in Item::ALL {
             let i = item.index();
-            let lit = in_bar == Some(item) && (home.overlay.is_none() || menu_open);
+            let lit =
+                in_bar == Some(item) && home.all.is_none() && (home.overlay.is_none() || menu_open);
             target(&mut self.bar_open[i], lit);
             target(&mut self.bar_lit[i], lit);
             target(
@@ -321,11 +338,16 @@ impl View {
             let depth = b.levels.len();
             b.level().map(|l| (BROWSER, depth, l.focus))
         });
-        let focused = browsing.or(match (home.focus, home.tab.shelf()) {
-            (Focus::Row { row, col }, Some(k)) if home.overlay.is_none() => Some((k, row, col)),
-            (Focus::Place(i), _) if home.overlay.is_none() => Some((PLACES, 0, i)),
-            (Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Place(_), _) => None,
+        let listing = home.all.as_ref().and_then(|a| {
+            (a.chooser.is_none() && !a.items.is_empty()).then_some((FULL, 0, a.focus))
         });
+        let focused = browsing
+            .or(listing)
+            .or(match (home.focus, home.tab.shelf()) {
+                (Focus::Row { row, col }, Some(k)) if home.overlay.is_none() => Some((k, row, col)),
+                (Focus::Place(i), _) if home.overlay.is_none() => Some((PLACES, 0, i)),
+                (Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Place(_), _) => None,
+            });
         for (id, s) in self.tiles.iter_mut() {
             target(s, Some(*id) == focused);
         }
@@ -373,6 +395,26 @@ impl View {
         }
         target(&mut self.browser, depth > 0);
         self.grid.to(layout::grid_scroll(home));
+        match &home.all {
+            Some(a) => {
+                let lens = crate::all::sort_index(a.chooser.unwrap_or(a.sort)) as f32;
+                let scroll = layout::full_scroll(home);
+                if self.full.target == 0.0 {
+                    // opened: it comes in where it is
+                    self.full.snap(0.0);
+                    self.full_grid.snap(scroll);
+                    self.sort_lens.snap(lens);
+                }
+                self.full.to(1.0);
+                self.full_grid.to(scroll);
+                self.sort_lens.to(lens);
+                target(&mut self.sort_focus, a.chooser.is_some());
+            }
+            None => {
+                self.full.to(0.0);
+                self.sort_focus.to(0.0);
+            }
+        }
     }
 
     /// The clock the springs last moved at, set: the next step moves them from `at`.
@@ -402,6 +444,10 @@ impl View {
                 &mut self.toast,
                 &mut self.browser,
                 &mut self.grid,
+                &mut self.full,
+                &mut self.full_grid,
+                &mut self.sort_lens,
+                &mut self.sort_focus,
             ])
             .chain(self.play.all_mut())
             .chain(self.set.all_mut());
@@ -428,6 +474,10 @@ impl View {
                 &self.toast,
                 &self.browser,
                 &self.grid,
+                &self.full,
+                &self.full_grid,
+                &self.sort_lens,
+                &self.sort_focus,
             ])
             .chain(self.play.all())
             .chain(self.set.all());

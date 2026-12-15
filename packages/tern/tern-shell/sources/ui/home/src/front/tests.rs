@@ -12,12 +12,11 @@ use tern_api::browse::EntryKind;
 use tern_api::display::Mode;
 use tern_api::fake::{FakeCore, FakeDisplay};
 use tern_api::input::{Key, KeyEvent};
+use tern_api::library::{ItemId, Kind, LibraryRequest, Row as LibRow, ScanCounts};
 use tern_api::plane::fake::{BUFFERS, fence, output};
 use tern_api::plane::gpu::BufferSet;
 use tern_api::playback::PlaybackRequest;
 use tern_api::settings::Lock;
-
-use crate::library::Shelf;
 
 use super::*;
 use crate::paint::Rendered;
@@ -158,26 +157,35 @@ impl Rig {
         }
     }
 
-    /// The places answered: the shares hold two folders, the first with videos.
+    /// The library's rows asked and answered (the fake core's library).
     fn stock(&mut self) {
         self.turn();
-        let e = self.core.answer::<&str>(&[]);
-        self.events(e);
-        let e = self.core.answer::<&str>(&[]);
-        self.events(e);
-        let e = self
-            .core
-            .answer(&[("films", EntryKind::Folder), ("series", EntryKind::Folder)]);
-        self.events(e);
-        self.turn();
-        let e = self.core.answer(&[("Show", EntryKind::Folder)]);
-        self.events(e);
-        let names: Vec<(String, EntryKind)> = (0..12)
-            .map(|i| (format!("Film {i}.mkv"), EntryKind::Video))
-            .collect();
-        let e = self.core.answer(&names);
-        self.events(e);
     }
+
+    /// Frames until nothing moves (the library's answers taken in at the start).
+    fn rest(&mut self) {
+        for _ in 0..200 {
+            self.frame();
+            if !self.front.busy() {
+                break;
+            }
+        }
+    }
+
+    /// Whether the core was asked to play this library item.
+    fn asked_to_play(&self, item: ItemId) -> bool {
+        self.core.requests().iter().any(|q| {
+            matches!(
+                q,
+                Request::Library(LibraryRequest::Play { item: i, .. }) if *i == item
+            )
+        })
+    }
+}
+
+/// The fake core's frost at the start (Home's default without the setting).
+fn core_frost() -> u8 {
+    frost::frost(&FakeCore::new().settings()).map_or(frost::DEFAULT_PERCENT, |f| f.percent)
 }
 
 /// From Home: the gear, Settings, Interface, onto its first row (the glass frost).
@@ -199,19 +207,24 @@ fn it_lends_on_ready_draws_once_and_rests() {
     assert_eq!(r.front.set(), Some(r.display.set()));
     assert_eq!(r.front.buffers().len(), BUFFERS as usize);
     r.frame();
-    assert_eq!(r.frames(), 1);
+    assert!(r.frames() >= 1);
     assert_eq!(r.display.on_screen(), Some(r.log.borrow().frames[0].0));
+    // the library's rows come in, the focus glides onto the hero; then all rests
+    r.rest();
     assert!(r.front.in_flight().is_none(), "shown");
+    let n = r.frames();
     for _ in 0..30 {
         r.frame();
     }
-    assert_eq!(r.frames(), 1, "nothing changes, nothing is drawn");
+    assert_eq!(r.frames(), n, "nothing changes, nothing is drawn");
 }
 
 #[test]
 fn a_key_animates_at_one_frame_a_flip_and_then_rests() {
     let mut r = Rig::new();
-    r.frame();
+    r.rest();
+    r.key(Key::Up);
+    r.rest();
     r.key(Key::Right);
     let before = r.frames();
     let mut n = 0;
@@ -306,28 +319,33 @@ fn an_hdr_output_redraws_through_its_curve() {
 }
 
 #[test]
-fn the_places_fill_the_tabs_ok_plays_and_back_stops() {
+fn the_library_fills_the_tabs_ok_plays_an_item_and_back_stops() {
     let mut r = Rig::new();
     r.stock();
-    r.turn();
     let rows = &r.front.home.content[0].rows;
-    assert_eq!(rows.len(), crate::home::ROWS);
-    assert_eq!(rows[0].entries.len(), 12);
-    assert!(matches!(
-        r.front.home.content[1].shelf,
-        crate::library::Shelf::Ready(_)
-    ));
-    // Down to the first row, OK: the core is asked to open the tile's file
+    let which: Vec<LibRow> = rows.iter().map(|r| r.which).collect();
+    assert_eq!(which, vec![LibRow::Resume, LibRow::RecentlyAdded]);
+    // the last played first; the films' items, the last added first
+    let ids = |row: &crate::home::Row| row.items.iter().map(|i| i.id.0).collect::<Vec<_>>();
+    assert_eq!(ids(&rows[0]), vec![4, 1]);
+    assert_eq!(ids(&rows[1]), vec![8, 4, 3, 2, 1]);
+    assert!(!r.front.home.content[1].rows.is_empty());
+    assert!(r.front.home.hero().is_some());
+    // Down to Resume, OK: the core plays the item from where it stopped
     r.key(Key::Down);
     r.key(Key::Select);
     r.turn();
-    let opened = r.core.requests().iter().any(|q| {
-        matches!(
-            q,
-            Request::Playback(PlaybackRequest::Open { path, .. }) if path.ends_with("Film 0.mkv")
-        )
-    });
-    assert!(opened);
+    assert!(r.asked_to_play(ItemId(4)));
+    assert!(
+        r.core
+            .requests()
+            .iter()
+            .any(|q| matches!(q, Request::Playback(PlaybackRequest::Play { .. })))
+    );
+    assert_eq!(
+        r.front.home.playing.as_ref().map(|p| p.title.as_str()),
+        Some("Orbit Station 2049 (2019)")
+    );
     let e = r.core.started();
     r.events(e);
     // the overlay over the video: drawn over clear, then the plane taken off when it goes
@@ -358,33 +376,139 @@ fn the_places_fill_the_tabs_ok_plays_and_back_stops() {
 }
 
 #[test]
-fn a_folder_tile_plays_its_first_video() {
+fn an_item_played_to_its_end_leaves_resume_and_is_marked_watched() {
     let mut r = Rig::new();
     r.stock();
-    // to the TV tab: its one folder
-    r.key(Key::Up);
-    r.key(Key::Right);
+    // Down to Resume (Orbit Station), Right: Ten Lanterns, at 40:00
     r.key(Key::Down);
+    r.key(Key::Right);
     r.key(Key::Select);
     r.turn();
-    assert!(r.front.home.playing.is_none());
-    let e = r.core.answer(&[
-        ("notes.txt", EntryKind::Video),
-        ("E01.mkv", EntryKind::Video),
-    ]);
+    assert!(r.asked_to_play(ItemId(1)));
+    r.core.advance(tern_api::fake::OPEN_TIME);
+    let e = r.core.started();
     r.events(e);
-    assert!(r.front.home.playing.is_some());
+    // to its end: the core records it watched, and says the Resume row changed
+    let e = r.core.advance(Duration::from_secs(4 * 3600));
+    r.events(e);
+    r.turn();
+    r.frame();
+    let c = &r.front.home.content[0];
+    let resume: Vec<u64> = c
+        .rows
+        .iter()
+        .find(|row| row.which == LibRow::Resume)
+        .map(|row| row.items.iter().map(|i| i.id.0).collect())
+        .unwrap_or_default();
+    assert_eq!(resume, vec![4], "gone from Resume");
+    let recent = c.rows.iter().find(|row| row.which == LibRow::RecentlyAdded);
+    let ten = recent.and_then(|row| row.items.iter().find(|i| i.id == ItemId(1)));
+    assert!(ten.is_some_and(|i| i.state.watched && i.state.resume.is_none()));
 }
 
 #[test]
-fn a_folder_opens_in_the_browser_its_video_plays_and_the_end_returns_there() {
+fn a_refused_play_says_why_and_home_is_back() {
     let mut r = Rig::new();
     r.stock();
-    // the TV tab's folder tile (Down past the hero to the first row), OK: listed
+    r.frame();
+    // the item vanishes from the library before OK reaches the core
+    let session = tern_api::playback::SessionId(1);
+    r.key(Key::Down);
+    r.key(Key::Select);
+    let refused = tern_api::library::LibraryEvent::Refused {
+        request: LibraryRequest::Play {
+            session,
+            item: ItemId(4),
+        },
+        refusal: tern_api::library::LibraryError::Missing,
+    };
+    r.next(Next::Event(CoreEvent::Library(refused)));
+    assert!(r.front.home.playing.is_none());
+    assert!(
+        r.front.home.toast.as_ref().is_some_and(|t| t
+            .text
+            .starts_with("Couldn't play Orbit Station 2049 (2019)")),
+        "{:?}",
+        r.front.home.toast
+    );
+}
+
+#[test]
+fn the_full_list_opens_from_the_icon_sorts_and_follows_the_core() {
+    let mut r = Rig::new();
+    r.stock();
     r.key(Key::Up);
-    r.key(Key::Right);
-    r.key(Key::Down);
-    r.key(Key::Down);
+    r.key(Key::Select);
+    r.turn();
+    let all = r.front.home.all.as_ref().expect("the full list");
+    let names: Vec<u64> = all.items.iter().map(|i| i.id.0).collect();
+    // by title: [Grp], Orbit Station, Paper Boat, Quiet Meadow, Ten Lanterns
+    assert_eq!(names, vec![8, 4, 3, 2, 1]);
+    // the chooser: Year
+    for k in [Key::Up, Key::Right, Key::Select] {
+        r.key(k);
+    }
+    r.turn();
+    let all = r.front.home.all.as_ref().expect("the full list");
+    assert_eq!(all.sort, tern_api::library::Sort::Year);
+    assert_eq!(all.items.first().map(|i| i.id), Some(ItemId(4)));
+    // the core says the films' list changed: asked again
+    let asked = r.core.requests().len();
+    r.next(Next::Event(CoreEvent::Library(
+        tern_api::library::LibraryEvent::ListChanged { kind: Kind::Films },
+    )));
+    r.turn();
+    assert_eq!(r.core.requests().len(), asked + 1);
+    // the TV's list changing asks nothing
+    r.next(Next::Event(CoreEvent::Library(
+        tern_api::library::LibraryEvent::ListChanged { kind: Kind::Shows },
+    )));
+    r.turn();
+    assert_eq!(r.core.requests().len(), asked + 1);
+    // Back: Home, the bar's Movies
+    r.key(Key::Back);
+    assert!(r.front.home.all.is_none());
+    assert_eq!(
+        r.front.home.focus,
+        crate::home::Focus::Bar(crate::home::Item::Movies)
+    );
+}
+
+#[test]
+fn update_library_scans_and_says_its_counts_once_done() {
+    let mut r = Rig::new();
+    r.stock();
+    for k in [Key::Up, Key::Right, Key::Right, Key::Right, Key::Right] {
+        r.key(k);
+    }
+    r.key(Key::Select);
+    r.key(Key::Select);
+    r.turn();
+    assert_eq!(r.core.library().scans(), 1);
+    assert_eq!(
+        r.front.home.toast.as_ref().map(|t| t.text.as_str()),
+        Some("Library updated: 8 videos")
+    );
+    // a scan of the core's own: nothing said
+    r.front.home.toast = None;
+    r.next(Next::Event(CoreEvent::Library(
+        tern_api::library::LibraryEvent::Scanned {
+            counts: ScanCounts::default(),
+        },
+    )));
+    assert!(r.front.home.toast.is_none());
+}
+
+#[test]
+fn the_browser_opens_from_explore_its_video_plays_and_the_end_returns_there() {
+    let mut r = Rig::new();
+    r.stock();
+    for k in [Key::Up, Key::Right, Key::Right, Key::Down, Key::Select] {
+        r.key(k);
+    }
+    r.turn();
+    let e = r.core.answer(&[("Show", EntryKind::Folder)]);
+    r.events(e);
     r.key(Key::Select);
     r.turn();
     assert!(r.front.home.playing.is_none());
@@ -398,7 +522,7 @@ fn a_folder_opens_in_the_browser_its_video_plays_and_the_end_returns_there() {
     ]);
     r.events(e);
     let b = r.front.home.browser.as_ref().expect("the browser");
-    assert_eq!(b.crumbs(), vec!["TV", "Show"]);
+    assert_eq!(b.crumbs(), vec!["Explore", "Network shares", "Show"]);
     assert_eq!(b.level().map(|l| l.entries.len()), Some(2));
     // into the season: listed, then a video plays
     r.key(Key::Select);
@@ -424,7 +548,7 @@ fn a_folder_opens_in_the_browser_its_video_plays_and_the_end_returns_there() {
     );
     assert_eq!(
         r.front.home.browser.as_ref().map(|b| b.crumbs()),
-        Some(vec!["TV", "Show", "Season 1"])
+        Some(vec!["Explore", "Network shares", "Show", "Season 1"])
     );
     for _ in 0..3 {
         r.frame();
@@ -432,13 +556,11 @@ fn a_folder_opens_in_the_browser_its_video_plays_and_the_end_returns_there() {
     assert!(!r.front.hidden());
     assert_eq!(r.log.borrow().frames.last().map(|f| f.2), Some(false));
     // Back up the folders and out to where the browser opened
-    r.key(Key::Back);
-    r.key(Key::Back);
+    for _ in 0..3 {
+        r.key(Key::Back);
+    }
     assert!(r.front.home.browser.is_none());
-    assert_eq!(
-        r.front.home.focus,
-        crate::home::Focus::Row { row: 0, col: 0 }
-    );
+    assert_eq!(r.front.home.focus, crate::home::Focus::Place(0));
 }
 
 #[test]
@@ -542,6 +664,7 @@ fn a_refused_power_request_is_said_and_the_smoothness_line_comes_every_ten_secon
         Key::Right,
         Key::Right,
         Key::Select,
+        Key::Down,
         Key::Select,
     ] {
         r.key(k);
@@ -589,7 +712,11 @@ fn the_frost_starts_at_the_default_and_settings_changes_it_live() {
     for _ in 0..40 {
         r.frame();
     }
-    assert_eq!(r.log.borrow().frosts.last(), Some(&0.5));
+    // the core's own default, whatever it is
+    let start = core_frost();
+    let at = |p: u8| f32::from(p) / 100.0;
+    assert!(start >= 20, "the steps below need room under it");
+    assert_eq!(r.log.borrow().frosts.last(), Some(&at(start)));
     for k in TO_FROST {
         r.key(k);
         r.frame();
@@ -610,12 +737,12 @@ fn the_frost_starts_at_the_default_and_settings_changes_it_live() {
     r.key(Key::Right);
     r.frame();
     assert!(r.frames() > rested, "a frame for the change");
-    assert_eq!(r.log.borrow().frosts.last(), Some(&0.6));
+    assert_eq!(r.log.borrow().frosts.last(), Some(&at(start + 10)));
     for _ in 0..3 {
         r.key(Key::Left);
         r.frame();
     }
-    assert_eq!(r.log.borrow().frosts.last(), Some(&0.3));
+    assert_eq!(r.log.borrow().frosts.last(), Some(&at(start - 20)));
     // the core keeps it
     let kept = |r: &Rig| {
         let snap = r.core.settings();
@@ -625,7 +752,7 @@ fn the_frost_starts_at_the_default_and_settings_changes_it_live() {
             -1
         }
     };
-    assert_eq!(kept(&r), 30);
+    assert_eq!(kept(&r), i64::from(start) - 20);
     // a held key: two changes asked before the first answer; the first answer doesn't
     // step the glass back
     let before = r.frames();
@@ -633,10 +760,13 @@ fn the_frost_starts_at_the_default_and_settings_changes_it_live() {
     r.key(Key::Right);
     r.frame();
     r.frame();
-    assert_eq!((kept(&r), r.front.home.frost_percent), (50, 50));
+    assert_eq!(
+        (kept(&r), r.front.home.frost_percent),
+        (i64::from(start), start)
+    );
     let since: Vec<f32> = r.log.borrow().frosts[before..].to_vec();
     assert!(
-        !since.is_empty() && since.iter().all(|f| *f == 0.5),
+        !since.is_empty() && since.iter().all(|f| *f == at(start)),
         "{since:?}"
     );
     // changed elsewhere (another front end, a reset): followed
@@ -705,9 +835,10 @@ fn a_refused_frost_goes_back_and_says_why() {
         r.frame();
     }
     // asked, and refused before the fake core sees it: the configuration fixed it meanwhile
+    let start = core_frost();
     r.key(Key::Select);
     r.key(Key::Right);
-    assert_eq!(r.front.home.frost_percent, 60);
+    assert_eq!(r.front.home.frost_percent, start + 10);
     let asked: Vec<Request> = r.front.take_requests();
     let id = asked
         .iter()
@@ -727,19 +858,22 @@ fn a_refused_frost_goes_back_and_says_why() {
     })]);
     r.frame();
     let h = &r.front.home;
-    assert_eq!((h.frost_percent, h.frost_fixed), (50, true));
+    assert_eq!((h.frost_percent, h.frost_fixed), (start, true));
     assert!(
         h.toast
             .as_ref()
             .is_some_and(|t| t.text.contains("configuration"))
     );
-    assert_eq!(r.log.borrow().frosts.last(), Some(&0.5));
+    assert_eq!(
+        r.log.borrow().frosts.last(),
+        Some(&(f32::from(start) / 100.0))
+    );
     // an answer to someone else's request is none of Home's
     r.events(vec![CoreEvent::Settings(SettingsEvent::Refused {
         id: SettingsId(4242),
         refusal: Refusal::Backlog,
     })]);
-    assert_eq!(r.front.home.frost_percent, 50);
+    assert_eq!(r.front.home.frost_percent, start);
 }
 
 #[test]
@@ -754,6 +888,7 @@ fn a_power_request_taken_draws_its_state_once_and_takes_no_more_keys() {
         Key::Right,
         Key::Right,
         Key::Select,
+        Key::Down,
         Key::Down,
         Key::Select,
     ] {
@@ -782,74 +917,46 @@ fn a_power_request_taken_draws_its_state_once_and_takes_no_more_keys() {
 }
 
 #[test]
-fn a_share_not_mounted_at_boot_is_asked_again_and_its_tab_fills_in() {
-    use tern_api::browse::{ListError, ListErrorKind, Place};
+fn a_busy_library_is_asked_again_and_the_loop_wakes_for_it() {
     let mut r = Rig::new();
-    r.turn();
-    for _ in 0..2 {
-        let e = r.core.answer::<&str>(&[]);
-        r.events(e);
+    r.stock();
+    r.frame();
+    for _ in 0..40 {
+        r.frame();
     }
-    let e = r
-        .core
-        .answer(&[("films", EntryKind::Folder), ("series", EntryKind::Folder)]);
-    r.events(e);
-    r.turn();
-    // both shares' mounts fail: the network isn't up yet
-    let fail = || ListError {
-        place: Place::Share,
-        kind: ListErrorKind::NotMounted,
+    let asked = r.core.requests().len();
+    // the core says Resume changed; its answer: busy
+    r.next(Next::Event(CoreEvent::Library(
+        tern_api::library::LibraryEvent::RowChanged {
+            row: LibRow::Resume,
+            kind: Kind::Films,
+        },
+    )));
+    let q = r.front.take_requests();
+    let [Request::Library(LibraryRequest::Row { id, row, kind, .. })] = q.as_slice() else {
+        panic!("{q:?}");
     };
-    for _ in 0..2 {
-        let e = r.core.fail(fail());
-        r.events(e);
-    }
-    r.frame();
-    assert_eq!(
-        r.front.home.content[0].shelf,
-        Shelf::Failed(ListErrorKind::NotMounted)
-    );
-    assert!(r.core.waiting().is_empty());
-    // the loop wakes for the retry
-    assert!(r.front.wait(r.now()) <= Duration::from_secs(2));
-    r.display.advance(Duration::from_secs(2));
+    r.next(Next::Event(CoreEvent::Library(
+        tern_api::library::LibraryEvent::Row {
+            id: *id,
+            row: *row,
+            kind: *kind,
+            items: Err(tern_api::library::LibraryError::Busy),
+        },
+    )));
+    assert!(r.front.wait(r.now()) <= crate::library::RETRY_AFTER);
+    assert!(!r.front.home.content[0].rows.is_empty(), "what shows stays");
+    r.display.advance(crate::library::RETRY_AFTER);
     r.turn();
-    assert_eq!(r.core.waiting().len(), 2, "both asked again");
-    let names: Vec<(String, EntryKind)> = (0..3)
-        .map(|i| (format!("Film {i}.mkv"), EntryKind::Video))
-        .collect();
-    // the TV share still fails; the Movies one answers: its tab fills in
-    let e = r.core.fail(fail());
-    r.events(e);
-    let e = r.core.answer(&names);
-    r.events(e);
-    r.frame();
-    assert!(!r.front.home.content[0].rows.is_empty());
-    // moving onto TV asks it at once, before its 4 s are up
-    for k in [Key::Up, Key::Right] {
-        r.key(k);
-    }
-    r.turn();
-    assert_eq!(r.core.waiting().len(), 1);
-    let e = r.core.answer(&[("Show", EntryKind::Folder)]);
-    r.events(e);
-    assert!(!r.front.home.content[1].rows.is_empty());
+    assert_eq!(r.core.requests().len(), asked + 1, "asked again");
     let lines = r.front.take_lines();
     assert!(lines.iter().any(|l| l.contains("asked again")), "{lines:?}");
-    assert!(
-        lines
-            .iter()
-            .all(|l| !l.contains("films") && !l.contains("series"))
-    );
 }
 
 #[test]
 fn the_waits_are_short_while_drawing_and_long_at_rest() {
     let mut r = Rig::new();
-    r.frame();
-    for _ in 0..3 {
-        r.frame();
-    }
+    r.rest();
     assert!(r.front.wait(r.now()) >= Duration::from_millis(100));
     r.key(Key::Right);
     assert!(r.front.wait(r.now()) <= Duration::from_millis(4));

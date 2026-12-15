@@ -1,0 +1,409 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The full library of a shelf (docs/ui/design.md, "The full library"), as decisions: every
+//! film or every episode the core has, as a grid of tiles, five a row, under a sort chooser
+//! in a capsule (Title, Year, Date added; Rating and Runtime shown, not chosen, until the
+//! core can sort by them). It opens on OK on the Movies or TV icon, sorted as it was last.
+//!
+//! Keys: in the grid Left and Right move along a row, Up and Down by a row keeping the
+//! column (into a shorter last row at its last tile), the page and channel keys by three
+//! rows; Up from the first row reaches the chooser, where Left and Right move between the
+//! sorts that can be chosen and OK chooses (the list is asked again in that order), Down
+//! returns to the grid where it was. OK or Play on a tile plays it. Back, from either, closes
+//! the list.
+
+use tern_api::input::Key;
+use tern_api::library::{Item, Kind, LibraryError, List, Sort};
+
+/// Tiles a row of the grid holds (the folder browser's too).
+pub const COLUMNS: usize = crate::browser::COLUMNS;
+/// The page keys move by three rows.
+const PAGE: usize = 3 * COLUMNS;
+/// The sorts, in the chooser's order.
+pub const SORTS: [Sort; 5] = [
+    Sort::Title,
+    Sort::Year,
+    Sort::DateAdded,
+    Sort::Rating,
+    Sort::Runtime,
+];
+
+/// Whether the chooser offers a sort (the core answers the others "not yet").
+pub fn offered(s: Sort) -> bool {
+    match s {
+        Sort::Title | Sort::Year | Sort::DateAdded => true,
+        Sort::Rating | Sort::Runtime => false,
+    }
+}
+
+/// A sort's place in the chooser.
+pub fn sort_index(s: Sort) -> usize {
+    SORTS.iter().position(|x| *x == s).unwrap_or(0)
+}
+
+/// Where the list's answer stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Loading {
+    Pending,
+    Ready,
+    Failed(LibraryError),
+}
+
+/// What a key in the list asks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    Nothing,
+    /// Ask the list (again) in this order.
+    Ask(Kind, Sort),
+    Play(Item),
+    Close,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllView {
+    pub kind: Kind,
+    /// The order shown (or asked).
+    pub sort: Sort,
+    pub loading: Loading,
+    pub items: Vec<Item>,
+    /// The core's list stopped short.
+    pub truncated: bool,
+    /// The focused tile.
+    pub focus: usize,
+    /// The chooser has the focus: the sort focused in it.
+    pub chooser: Option<Sort>,
+}
+
+impl AllView {
+    /// The list of `kind` opened in `sort`: its request ([`Step::Ask`]).
+    pub fn open(kind: Kind, sort: Sort) -> (AllView, Step) {
+        let v = AllView {
+            kind,
+            sort,
+            loading: Loading::Pending,
+            items: Vec::new(),
+            truncated: false,
+            focus: 0,
+            chooser: None,
+        };
+        (v, Step::Ask(kind, sort))
+    }
+
+    /// The core's answer: kept if it is for this list as it is now; whether it was. The focus
+    /// stays on the item it was on, if it is still there.
+    pub fn answered(&mut self, kind: Kind, sort: Sort, list: Result<List, LibraryError>) -> bool {
+        if (kind, sort) != (self.kind, self.sort) {
+            return false;
+        }
+        let was = self.items.get(self.focus).map(|i| i.id);
+        match list {
+            Ok(l) => {
+                self.items = l.items;
+                self.truncated = l.truncated;
+                self.loading = Loading::Ready;
+            }
+            Err(e) => {
+                self.items.clear();
+                self.truncated = false;
+                self.loading = Loading::Failed(e);
+            }
+        }
+        self.focus = was
+            .and_then(|id| self.items.iter().position(|i| i.id == id))
+            .unwrap_or(self.focus)
+            .min(self.items.len().saturating_sub(1));
+        true
+    }
+
+    /// An item as it is now, in place.
+    pub fn item_changed(&mut self, item: &Item) -> bool {
+        let mut changed = false;
+        for i in self.items.iter_mut().filter(|i| i.id == item.id) {
+            if i != item {
+                *i = item.clone();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// The chooser's sort to the left or right of `from`, skipping those not offered.
+    fn next_offered(from: Sort, right: bool) -> Option<Sort> {
+        let at = sort_index(from);
+        let pick = |s: &&Sort| offered(**s);
+        if right {
+            SORTS.iter().skip(at + 1).find(pick).copied()
+        } else {
+            SORTS.iter().take(at).rev().find(pick).copied()
+        }
+    }
+
+    /// A key (`repeat`: a held key's repeat; only the moves act on those).
+    pub fn key(&mut self, key: Key, repeat: bool) -> Step {
+        let moves = matches!(
+            key,
+            Key::Up
+                | Key::Down
+                | Key::Left
+                | Key::Right
+                | Key::PageUp
+                | Key::PageDown
+                | Key::ChannelUp
+                | Key::ChannelDown
+        );
+        if repeat && !moves {
+            return Step::Nothing;
+        }
+        if matches!(key, Key::Back | Key::Exit) {
+            return Step::Close;
+        }
+        match self.chooser {
+            Some(s) => self.key_chooser(key, s),
+            None => self.key_grid(key),
+        }
+    }
+
+    fn key_chooser(&mut self, key: Key, at: Sort) -> Step {
+        match key {
+            Key::Left | Key::Right => {
+                if let Some(s) = AllView::next_offered(at, key == Key::Right) {
+                    self.chooser = Some(s);
+                }
+            }
+            Key::Down => self.chooser = None,
+            Key::Select => {
+                if at != self.sort || matches!(self.loading, Loading::Failed(_)) {
+                    self.sort = at;
+                    self.loading = Loading::Pending;
+                    self.focus = 0;
+                    return Step::Ask(self.kind, at);
+                }
+                // the order shown: down to the grid
+                self.chooser = None;
+            }
+            Key::Up
+            | Key::PageUp
+            | Key::PageDown
+            | Key::ChannelUp
+            | Key::ChannelDown
+            | Key::Back
+            | Key::Exit
+            | Key::Play
+            | Key::PlayPause
+            | Key::Pause
+            | Key::Stop
+            | Key::FastForward
+            | Key::Rewind
+            | Key::SkipForward
+            | Key::SkipBackward
+            | Key::Number(_)
+            | Key::Red
+            | Key::Green
+            | Key::Yellow
+            | Key::Blue
+            | Key::Menu
+            | Key::Info
+            | Key::Subtitle
+            | Key::Audio
+            | Key::Power => {}
+        }
+        Step::Nothing
+    }
+
+    fn key_grid(&mut self, key: Key) -> Step {
+        let n = self.items.len();
+        let at = self.focus;
+        match key {
+            Key::Left => {
+                if !at.is_multiple_of(COLUMNS) {
+                    self.focus = at - 1;
+                }
+            }
+            Key::Right => {
+                if at % COLUMNS + 1 < COLUMNS && at + 1 < n {
+                    self.focus = at + 1;
+                }
+            }
+            Key::Up => {
+                if at >= COLUMNS {
+                    self.focus = at - COLUMNS;
+                } else {
+                    self.chooser = Some(self.sort);
+                }
+            }
+            Key::Down => {
+                // into the next row, at its last tile when it is shorter
+                if at / COLUMNS + 1 < n.div_ceil(COLUMNS) {
+                    self.focus = (at + COLUMNS).min(n - 1);
+                }
+            }
+            Key::PageUp | Key::ChannelUp => self.focus = at.saturating_sub(PAGE),
+            Key::PageDown | Key::ChannelDown => {
+                if n > 0 {
+                    self.focus = (at + PAGE).min(n - 1);
+                }
+            }
+            Key::Select | Key::Play | Key::PlayPause => {
+                if let Loading::Failed(_) = self.loading {
+                    // asked again
+                    if key == Key::Select {
+                        self.loading = Loading::Pending;
+                        return Step::Ask(self.kind, self.sort);
+                    }
+                    return Step::Nothing;
+                }
+                if let Some(i) = self.items.get(at) {
+                    return Step::Play(i.clone());
+                }
+            }
+            Key::Back
+            | Key::Exit
+            | Key::Pause
+            | Key::Stop
+            | Key::FastForward
+            | Key::Rewind
+            | Key::SkipForward
+            | Key::SkipBackward
+            | Key::Number(_)
+            | Key::Red
+            | Key::Green
+            | Key::Yellow
+            | Key::Blue
+            | Key::Menu
+            | Key::Info
+            | Key::Subtitle
+            | Key::Audio
+            | Key::Power => {}
+        }
+        Step::Nothing
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tern_api::library::{ItemId, NotYet, Title, UserState};
+
+    use super::*;
+
+    fn items(n: u64) -> List {
+        List {
+            items: (1..=n)
+                .map(|i| Item {
+                    id: ItemId(i),
+                    title: Title::Unknown {
+                        name: format!("Clip {i}"),
+                    },
+                    year: None,
+                    state: UserState::default(),
+                    artwork: None,
+                })
+                .collect(),
+            truncated: false,
+        }
+    }
+
+    fn opened(n: u64) -> AllView {
+        let (mut v, step) = AllView::open(Kind::Films, Sort::Title);
+        assert_eq!(step, Step::Ask(Kind::Films, Sort::Title));
+        assert!(v.answered(Kind::Films, Sort::Title, Ok(items(n))));
+        v
+    }
+
+    #[test]
+    fn the_grid_keeps_its_columns_up_and_down_and_stops_at_its_edges() {
+        let mut v = opened(12);
+        v.key(Key::Left, false);
+        assert_eq!(v.focus, 0);
+        for _ in 0..9 {
+            v.key(Key::Right, true);
+        }
+        assert_eq!(v.focus, 4, "a row's end");
+        v.key(Key::Down, false);
+        assert_eq!(v.focus, 9, "the same column");
+        v.key(Key::Down, false);
+        assert_eq!(v.focus, 11, "a shorter last row: its last tile");
+        v.key(Key::Up, false);
+        assert_eq!(v.focus, 6);
+        v.key(Key::PageUp, false);
+        assert_eq!(v.focus, 0);
+        v.key(Key::ChannelDown, true);
+        assert_eq!(v.focus, 11);
+        assert_eq!(v.key(Key::Select, true), Step::Nothing, "OK once only");
+        let Step::Play(i) = v.key(Key::Select, false) else {
+            panic!("a tile plays");
+        };
+        assert_eq!(i.id, ItemId(12));
+        assert!(matches!(v.key(Key::Play, false), Step::Play(_)));
+        assert_eq!(v.key(Key::Back, false), Step::Close);
+    }
+
+    #[test]
+    fn up_from_the_first_row_reaches_the_chooser_which_skips_what_cant_be_chosen() {
+        let mut v = opened(8);
+        v.key(Key::Right, false);
+        v.key(Key::Right, false);
+        v.key(Key::Up, false);
+        assert_eq!(v.chooser, Some(Sort::Title));
+        // Right to Year, Date added; never Rating or Runtime
+        for _ in 0..5 {
+            v.key(Key::Right, false);
+        }
+        assert_eq!(v.chooser, Some(Sort::DateAdded));
+        v.key(Key::Left, false);
+        assert_eq!(v.chooser, Some(Sort::Year));
+        // OK asks the list again in that order, from its first tile
+        assert_eq!(
+            v.key(Key::Select, false),
+            Step::Ask(Kind::Films, Sort::Year)
+        );
+        assert_eq!(
+            (v.sort, v.focus, &v.loading),
+            (Sort::Year, 0, &Loading::Pending)
+        );
+        // an answer for the order left behind is dropped
+        assert!(!v.answered(Kind::Films, Sort::Title, Ok(items(3))));
+        assert!(v.answered(Kind::Films, Sort::Year, Ok(items(8))));
+        // OK on the order shown, or Down: back to the grid, where it was
+        v.key(Key::Select, false);
+        assert_eq!(v.chooser, None);
+        v.key(Key::Right, false);
+        v.key(Key::Up, false);
+        v.key(Key::Down, false);
+        assert_eq!((v.chooser, v.focus), (None, 1));
+        v.key(Key::Up, false);
+        assert_eq!(v.key(Key::Back, false), Step::Close);
+        assert!(!offered(Sort::Rating) && !offered(Sort::Runtime));
+    }
+
+    #[test]
+    fn a_failed_list_says_why_ok_asks_again_and_items_change_in_place() {
+        let (mut v, _) = AllView::open(Kind::Shows, Sort::Title);
+        assert!(v.answered(
+            Kind::Shows,
+            Sort::Title,
+            Err(LibraryError::NotYet(NotYet::Ratings))
+        ));
+        assert_eq!(
+            v.loading,
+            Loading::Failed(LibraryError::NotYet(NotYet::Ratings))
+        );
+        assert_eq!(v.key(Key::Play, false), Step::Nothing);
+        assert_eq!(
+            v.key(Key::Select, false),
+            Step::Ask(Kind::Shows, Sort::Title)
+        );
+        assert!(v.answered(Kind::Shows, Sort::Title, Ok(items(3))));
+        // the focus follows its item when the list comes again in another order
+        v.key(Key::Right, false);
+        let mut reordered = items(3);
+        reordered.items.reverse();
+        v.answered(Kind::Shows, Sort::Title, Ok(reordered));
+        assert_eq!(v.items[v.focus].id, ItemId(2));
+        let mut watched = v.items[0].clone();
+        watched.state.watched = true;
+        assert!(v.item_changed(&watched));
+        assert!(!v.item_changed(&watched));
+        assert!(v.items[0].state.watched);
+    }
+}

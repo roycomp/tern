@@ -6,32 +6,40 @@
 //! it asks ([`Action`]); the view draws it (`crate::view`, `crate::layout`).
 //!
 //! Focus, remote first: the top bar (Search, Movies, TV, Explore; Settings, Power); on the
-//! Movies and TV tabs the hero's two buttons, then three rows of tiles. Left and Right move
-//! along, Up and Down between them, the focus keeping its column on screen from row to row
-//! (each row remembers which of its tiles shows first); Up from the hero reaches the bar, Down
-//! from the bar returns to where the focus was. Moving along the bar changes the tab. Back
-//! goes one step out everywhere (a menu, Settings, the tab's content, playback), and from the
-//! bar to the Movies tab. Settings has keys of its own (`crate::settings`). A tab whose share
-//! couldn't be reached is asked again when it is moved onto and at OK on its bar item. Every
-//! key a screen doesn't use does nothing.
+//! Movies and TV tabs the hero's two buttons, then the library's rows of tiles (Resume when
+//! something is in progress, Recently added, Top of the last 12 months once the core can
+//! rank). Left and Right move along, Up and Down between them, the focus keeping its column on
+//! screen from row to row (each row remembers which of its tiles shows first); Up from the
+//! hero reaches the bar, Down from the bar returns to where the focus was. Moving along the
+//! bar changes the tab. Back goes one step out everywhere (a menu, Settings, the full list,
+//! the tab's content, playback), and from the bar to the Movies tab. Settings has keys of its
+//! own (`crate::settings`), the full list too (`crate::all`). Every key a screen doesn't use
+//! does nothing.
 //!
-//! OK on a folder tile opens it in the folder browser (`crate::browser`), as does OK on a
-//! place on the Explore tab (the places as tiles, until there is something to explore), so
-//! every file is reached as in the text UI; Play on a folder tile plays its first video. A
-//! file plays under the player's keys (`crate::player`); when it ends Home is back where it
-//! was, the browser included.
+//! The rows follow the core's library (`crate::library`): asked again when it says they
+//! changed, the focus kept on its row and its item when a row comes or goes (Resume, after a
+//! file is started or finished). OK (or Play) on a tile or the hero's Play plays the item by
+//! its id: the core opens its file from where it stopped. OK on the Movies or TV icon opens
+//! the shelf's full list. OK on a place on the Explore tab opens it in the folder browser
+//! (`crate::browser`), so every file is still reached as in the text UI. A file plays under
+//! the player's keys (`crate::player`); when it ends Home is back where it was, the full list
+//! or the browser included.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use tern_api::browse::{Entry, EntryKind, ListError, ListErrorKind, Listing, Root, RootKind};
 use tern_api::input::Key;
+use tern_api::library::{
+    self as lib, ItemId, Kind, LibraryError, LibraryRequest, List, ScanCounts, Sort,
+};
 use tern_api::playback::{PlaybackEvent, PlaybackRequest, SessionId};
 use tern_api::power::{PowerEvent, PowerRefusal, PowerRequest};
 use tern_api::settings::{Detection, Refusal, Snapshot};
 
+use crate::all::AllView;
 use crate::browser::{Browser, Step};
-use crate::library::{Shelf, retries};
+use crate::library::{ROW_ORDER, shelf_of, words};
 use crate::player::Player;
 use crate::settings::{Ask, Nav, SettingsView};
 
@@ -122,15 +130,15 @@ impl Tab {
             Tab::Search | Tab::Explore => None,
         }
     }
+}
 
-    /// The rows' titles (docs/ui/design.md).
-    pub fn row_titles(self) -> [&'static str; ROWS] {
-        match self {
-            Tab::Tv => ["Continue", "Recently added", "Top of the last 12 months"],
-            Tab::Movies | Tab::Search | Tab::Explore => {
-                ["Resume", "Recently added", "Top of the last 12 months"]
-            }
-        }
+/// A row's title (docs/ui/design.md).
+pub fn row_title(row: lib::Row) -> &'static str {
+    match row {
+        lib::Row::Resume => "Resume",
+        lib::Row::RecentlyAdded => "Recently added",
+        lib::Row::TopOfYear => "Top of the last 12 months",
+        lib::Row::Continue => "Continue",
     }
 }
 
@@ -174,12 +182,12 @@ impl PowerItem {
         }
     }
 
-    /// What it asks of the core (Update library: nothing, it waits for the library).
-    pub fn request(self) -> Option<PowerRequest> {
+    /// What it asks of the core.
+    pub fn action(self) -> Action {
         match self {
-            PowerItem::UpdateLibrary => None,
-            PowerItem::Reboot => Some(PowerRequest::Reboot),
-            PowerItem::ShutDown => Some(PowerRequest::ShutDown),
+            PowerItem::UpdateLibrary => Action::Library(LibraryRequest::Scan),
+            PowerItem::Reboot => Action::Power(PowerRequest::Reboot),
+            PowerItem::ShutDown => Action::Power(PowerRequest::ShutDown),
         }
     }
 
@@ -192,11 +200,10 @@ impl PowerItem {
         }
     }
 
-    /// Update library waits for the library.
+    /// Whether it can be chosen (all can, now the library is there).
     pub fn enabled(self) -> bool {
         match self {
-            PowerItem::UpdateLibrary => false,
-            PowerItem::Reboot | PowerItem::ShutDown => true,
+            PowerItem::UpdateLibrary | PowerItem::Reboot | PowerItem::ShutDown => true,
         }
     }
 }
@@ -210,28 +217,87 @@ pub enum Overlay {
     Settings,
 }
 
-/// Rows a shelf shows, and tiles a row at most.
-pub const ROWS: usize = 3;
-pub const ROW_TILES: usize = 50;
+/// Rows a shelf shows at most, and tiles a row at most.
+pub const ROWS: usize = ROW_ORDER.len();
+pub const ROW_TILES: usize = crate::library::ROW_LIMIT as usize;
 /// Whole tiles a row shows at once: the focus moves across them before the row scrolls.
 pub const VISIBLE: usize = 5;
 
 /// A row of tiles.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
+    /// Which of the library's rows it is.
+    pub which: lib::Row,
     pub title: &'static str,
-    pub entries: Vec<Entry>,
+    pub items: Vec<lib::Item>,
     /// The tile shown first (the row scrolls to it).
     pub first: usize,
     /// The tile the focus was on last.
     pub col: usize,
 }
 
-/// A tab's content: what the library gave, and its rows.
+/// What the core answered for one of a shelf's rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Waiting,
+    Items(Vec<lib::Item>),
+    Failed(LibraryError),
+}
+
+/// What a shelf has to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShelfState<'a> {
+    /// Rows of tiles.
+    Rows,
+    /// Nothing answered yet.
+    Loading,
+    /// Nothing in it yet, and a scan runs: its counts so far.
+    Scanning(&'a ScanCounts),
+    /// Nothing in it.
+    Empty,
+    /// Nothing could be asked of the library.
+    Failed(LibraryError),
+}
+
+/// A tab's content: the core's answers for its rows, the rows shown (the empty ones and the
+/// ones it can't answer yet left out), and the hero's item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Content {
-    pub shelf: Shelf,
+    pub kind: Kind,
+    /// The answers, in [`ROW_ORDER`].
+    pub answers: [Answer; ROWS],
     pub rows: Vec<Row>,
+    pub hero: Option<ItemId>,
+}
+
+impl Content {
+    fn new(kind: Kind) -> Content {
+        Content {
+            kind,
+            answers: [Answer::Waiting, Answer::Waiting, Answer::Waiting],
+            rows: Vec::new(),
+            hero: None,
+        }
+    }
+
+    /// What it has to show while a scan's counts are `scan` (none: no scan runs).
+    pub fn state<'a>(&self, scan: Option<&'a ScanCounts>) -> ShelfState<'a> {
+        if !self.rows.is_empty() {
+            return ShelfState::Rows;
+        }
+        if self.answers.iter().all(|a| *a == Answer::Waiting) {
+            return ShelfState::Loading;
+        }
+        if let Some(c) = scan {
+            return ShelfState::Scanning(c);
+        }
+        // a failure other than "not yet" says why; the rest is an empty library
+        let failed = self.answers.iter().find_map(|a| match a {
+            Answer::Failed(LibraryError::NotYet(_)) | Answer::Waiting | Answer::Items(_) => None,
+            Answer::Failed(e) => Some(*e),
+        });
+        failed.map_or(ShelfState::Empty, ShelfState::Failed)
+    }
 }
 
 /// A message at the bottom, for a few seconds.
@@ -246,17 +312,18 @@ pub struct Toast {
 pub enum Action {
     /// A playback request, as it goes to the core.
     Playback(PlaybackRequest),
-    /// List this folder and play its first video.
-    PlayFolder { dir: PathBuf, title: String },
     /// A power request asked of the core (the Power menu's Reboot or Shut down).
     Power(PowerRequest),
+    /// A library request, as it goes to the core (a play, a scan).
+    Library(LibraryRequest),
+    /// Ask the full list of a shelf, in an order (its id is the front's to mint).
+    AskAll { kind: Kind, sort: Sort },
+    /// The full list closed: nothing more is asked for it.
+    CloseAll,
     /// The glass's frost set in Settings, percent: asked of the core (`ui.glass_frost`).
     Frost(u8),
     /// Another change in Settings, asked of the core.
     Setting(Ask),
-    /// A shelf's folder asked again now, if its listing failed in a way that may pass (the
-    /// share not mounted yet, the server not reachable yet).
-    Retry(usize),
     /// List this folder for the browser.
     Browse(PathBuf),
 }
@@ -273,6 +340,18 @@ pub struct Home {
     pub places: Vec<Root>,
     /// The folder browser, when open: it takes the keys and shows instead of the tab.
     pub browser: Option<Browser>,
+    /// A shelf's full list, when open: it takes the keys and shows instead of the tab.
+    pub all: Option<AllView>,
+    /// The order each shelf's full list was last shown in.
+    all_sort: [Sort; 2],
+    /// A scan runs: its counts so far.
+    pub scan: Option<ScanCounts>,
+    /// Update library was chosen: its end is said.
+    scan_asked: bool,
+    /// Picks the hero among the recently added (`Home::seed`).
+    seed: u64,
+    /// The first content has taken the focus (once, at the start).
+    started: bool,
     pub playing: Option<Player>,
     pub toast: Option<Toast>,
     /// The glass's frost, percent (0 nearly clear, 100 the full look): `crate::frost`.
@@ -305,40 +384,11 @@ pub fn title_of(e: &Entry) -> String {
     }
 }
 
-/// The rows a shelf's entries make. A stand-in until the library: the entries in slices of
-/// [`ROW_TILES`]; a folder with fewer shows all of them in each row, each row starting a third
-/// further on, so the rows differ.
-fn rows_of(tab: Tab, entries: &[Entry]) -> Vec<Row> {
-    let titles = tab.row_titles();
-    let n = entries.len();
-    (0..ROWS)
-        .map(|r| {
-            let slice: Vec<Entry> = if n > ROW_TILES {
-                entries
-                    .iter()
-                    .skip(r * ROW_TILES)
-                    .take(ROW_TILES)
-                    .cloned()
-                    .collect()
-            } else {
-                let shift = r * n / ROWS;
-                entries
-                    .iter()
-                    .cycle()
-                    .skip(shift)
-                    .take(n)
-                    .cloned()
-                    .collect()
-            };
-            Row {
-                title: titles[r],
-                entries: slice,
-                first: 0,
-                col: 0,
-            }
-        })
-        .filter(|r| !r.entries.is_empty())
-        .collect()
+/// A number mixed well (splitmix64's finish): the hero's pick from a seed and a count.
+fn mix(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
 }
 
 /// Why a folder can't be shown, in words.
@@ -441,17 +491,19 @@ impl Home {
 
     /// Home with the core's settings as they are at the start.
     pub fn with_settings(settings: Snapshot) -> Home {
-        let empty = || Content {
-            shelf: Shelf::Looking,
-            rows: Vec::new(),
-        };
         Home {
             tab: Tab::Movies,
             focus: Focus::Bar(Item::Movies),
             overlay: None,
-            content: [empty(), empty()],
+            content: [Content::new(Kind::Films), Content::new(Kind::Shows)],
             places: Vec::new(),
             browser: None,
+            all: None,
+            all_sort: [Sort::Title; 2],
+            scan: None,
+            scan_asked: false,
+            seed: 0,
+            started: false,
             playing: None,
             toast: None,
             frost_percent: crate::frost::DEFAULT_PERCENT,
@@ -463,29 +515,225 @@ impl Home {
         }
     }
 
-    /// The library's shelves changed: rows made again, the focus kept where it still fits.
-    pub fn set_shelves(&mut self, shelves: &[Shelf]) {
-        for (k, shelf) in shelves.iter().enumerate().take(2) {
-            let tab = if k == 0 { Tab::Movies } else { Tab::Tv };
-            if self.content[k].shelf == *shelf {
-                continue;
+    /// The hero's pick among the recently added changes with this (the front sets it from the
+    /// clock at the start; the tests keep 0).
+    pub fn set_seed(&mut self, seed: u64) {
+        self.seed = seed;
+    }
+
+    /// One of a shelf's rows answered: the rows made again, the focus kept on its row and its
+    /// item (or the same column) where it still fits; whether anything changed.
+    pub fn rows_answered(
+        &mut self,
+        kind: Kind,
+        row: lib::Row,
+        items: Result<Vec<lib::Item>, LibraryError>,
+    ) -> bool {
+        let Some(at) = ROW_ORDER.iter().position(|r| *r == row) else {
+            return false;
+        };
+        let k = shelf_of(kind);
+        let answer = match items {
+            Ok(i) => Answer::Items(i),
+            Err(e) => Answer::Failed(e),
+        };
+        let c = &mut self.content[k];
+        if c.answers[at] == answer {
+            return false;
+        }
+        c.answers[at] = answer;
+        self.make_rows(k);
+        true
+    }
+
+    /// Where the focus `f` (on shelf `k`'s rows as they were, `old`) goes in its rows as they
+    /// are now: the same row and item, else the same row at the same column, else the hero.
+    fn remap(&self, k: usize, old: &[Row], f: Focus) -> Focus {
+        let Focus::Row { row, col } = f else {
+            return f;
+        };
+        let rows = &self.content[k].rows;
+        let Some(was) = old.get(row) else {
+            return f;
+        };
+        let item = was.items.get(col).map(|i| i.id);
+        let Some(r) = rows.iter().position(|r| r.which == was.which) else {
+            // its row went (Resume, emptied): the row now in its place, else the one above
+            return match rows.len() {
+                0 if self.content[k].hero.is_some() => Focus::Hero(HeroButton::Play),
+                0 => Focus::Bar(self.tab.item()),
+                n => {
+                    let r = row.min(n - 1);
+                    Focus::Row {
+                        row: r,
+                        col: rows[r].col.min(rows[r].items.len().saturating_sub(1)),
+                    }
+                }
+            };
+        };
+        let to = &rows[r];
+        let c = item
+            .and_then(|id| to.items.iter().position(|i| i.id == id))
+            .unwrap_or(col)
+            .min(to.items.len().saturating_sub(1));
+        Focus::Row { row: r, col: c }
+    }
+
+    /// Shelf `k`'s rows made again from its answers: each row keeps where it was scrolled to
+    /// and its focus; the hero kept if it is still among the recently added.
+    fn make_rows(&mut self, k: usize) {
+        let c = &self.content[k];
+        let old = c.rows.clone();
+        let rows: Vec<Row> = ROW_ORDER
+            .iter()
+            .zip(&c.answers)
+            .filter_map(|(which, a)| match a {
+                Answer::Items(items) if !items.is_empty() => {
+                    let was = old.iter().find(|r| r.which == *which);
+                    let n = items.len().min(ROW_TILES);
+                    let col = was.map_or(0, |w| {
+                        let id = w.items.get(w.col).map(|i| i.id);
+                        id.and_then(|id| items.iter().position(|i| i.id == id))
+                            .unwrap_or(w.col)
+                    });
+                    let col = col.min(n - 1);
+                    let first = was
+                        .map_or(0, |w| w.first)
+                        .min(col)
+                        .max((col + 1).saturating_sub(VISIBLE));
+                    Some(Row {
+                        which: *which,
+                        title: row_title(*which),
+                        items: items.iter().take(ROW_TILES).cloned().collect(),
+                        first,
+                        col,
+                    })
+                }
+                Answer::Items(_) | Answer::Waiting | Answer::Failed(_) => None,
+            })
+            .collect();
+        let recent: Vec<ItemId> = rows
+            .iter()
+            .find(|r| r.which == lib::Row::RecentlyAdded)
+            .map(|r| r.items.iter().map(|i| i.id).collect())
+            .unwrap_or_default();
+        let hero = match c.hero {
+            Some(h) if recent.contains(&h) => Some(h),
+            Some(_) | None if recent.is_empty() => None,
+            Some(_) | None => {
+                let pick = mix(self.seed ^ (k as u64 + 1)) % recent.len() as u64;
+                recent.get(pick as usize).copied()
             }
-            let rows = match shelf {
-                Shelf::Ready(entries) => rows_of(tab, entries),
-                Shelf::Looking | Shelf::Empty | Shelf::Failed(_) => Vec::new(),
-            };
-            self.content[k] = Content {
-                shelf: shelf.clone(),
-                rows,
-            };
-            self.last_content[k] = None;
+        };
+        let c = &mut self.content[k];
+        c.rows = rows;
+        c.hero = hero;
+        // the focus where it was, as far as it still is
+        if self.tab.shelf() == Some(k) {
+            self.focus = self.remap(k, &old, self.focus);
+        }
+        if let Some(f) = self.last_content[k] {
+            let to = self.remap(k, &old, f);
+            self.last_content[k] = Some(to).filter(|f| !matches!(f, Focus::Bar(_)));
         }
         // the first content to arrive takes the focus at the start
-        if self.focus == Focus::Bar(Item::Movies) && self.overlay.is_none() && self.has_hero() {
+        if self.focus == Focus::Bar(Item::Movies)
+            && self.tab == Tab::Movies
+            && self.overlay.is_none()
+            && self.all.is_none()
+            && !self.started
+            && self.has_hero()
+        {
+            self.started = true;
             self.focus = Focus::Hero(HeroButton::Play);
         }
         if !self.focus_valid(self.focus) {
             self.focus = Focus::Bar(self.tab.item());
+        }
+    }
+
+    /// An item as it is now (a mark, a play recorded): changed in place wherever it shows.
+    pub fn item_changed(&mut self, item: &lib::Item) -> bool {
+        let mut changed = false;
+        for c in &mut self.content {
+            let rows = c.rows.iter_mut().map(|r| &mut r.items);
+            let answers = c.answers.iter_mut().filter_map(|a| match a {
+                Answer::Items(i) => Some(i),
+                Answer::Waiting | Answer::Failed(_) => None,
+            });
+            for items in rows.chain(answers) {
+                for i in items.iter_mut().filter(|i| i.id == item.id) {
+                    if i != item {
+                        *i = item.clone();
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if let Some(a) = self.all.as_mut() {
+            changed |= a.item_changed(item);
+        }
+        changed
+    }
+
+    /// The full list's answer: kept if it is for the list open as it is now.
+    pub fn all_answered(&mut self, kind: Kind, sort: Sort, list: Result<List, LibraryError>) {
+        if let Some(a) = self.all.as_mut() {
+            a.answered(kind, sort, list);
+        }
+    }
+
+    /// The full list of a shelf is open, in this order.
+    pub fn all_open(&self) -> Option<(Kind, Sort)> {
+        self.all.as_ref().map(|a| (a.kind, a.sort))
+    }
+
+    /// A scan runs: its counts so far; whether they show (on a shelf that waits for it).
+    pub fn scanning(&mut self, counts: ScanCounts) -> bool {
+        self.scan = Some(counts);
+        self.shown()
+            .is_some_and(|c| matches!(c.state(self.scan.as_ref()), ShelfState::Scanning(_)))
+    }
+
+    /// A scan has ended: after Update library, its counts said.
+    pub fn scanned(&mut self, counts: ScanCounts, now: Duration) {
+        self.scan = None;
+        if std::mem::take(&mut self.scan_asked) {
+            self.toast(&words::scanned(&counts), now);
+        }
+    }
+
+    /// A library request of Home's the core didn't carry out: a play ends with why, a scan
+    /// says why.
+    pub fn library_refused(
+        &mut self,
+        request: &LibraryRequest,
+        refusal: LibraryError,
+        now: Duration,
+    ) {
+        match request {
+            LibraryRequest::Play { session, .. } => {
+                let Some(p) = self.playing.as_ref().filter(|p| p.session == *session) else {
+                    return;
+                };
+                let text = format!("Couldn't play {}: {}", p.title, words::refusal(refusal));
+                self.playing = None;
+                self.toast(&text, now);
+            }
+            LibraryRequest::Scan => {
+                self.scan_asked = false;
+                let text = format!(
+                    "The library couldn't be updated: {}",
+                    words::refusal(refusal)
+                );
+                self.toast(&text, now);
+            }
+            LibraryRequest::Row { .. }
+            | LibraryRequest::All { .. }
+            | LibraryRequest::SetWatched { .. }
+            | LibraryRequest::ClearResume { .. }
+            | LibraryRequest::Places { .. }
+            | LibraryRequest::SetPlace { .. } => {}
         }
     }
 
@@ -547,9 +795,11 @@ impl Home {
         self.content.get_mut(k)
     }
 
-    /// The entry the hero shows: the first row's first.
-    pub fn hero(&self) -> Option<&Entry> {
-        self.shown()?.rows.first()?.entries.first()
+    /// The item the hero shows: one of the recently added, as it is now.
+    pub fn hero(&self) -> Option<&lib::Item> {
+        let c = self.shown()?;
+        let id = c.hero?;
+        c.rows.iter().flat_map(|r| &r.items).find(|i| i.id == id)
     }
 
     fn has_hero(&self) -> bool {
@@ -563,7 +813,7 @@ impl Home {
             Focus::Row { row, col } => self
                 .shown()
                 .and_then(|c| c.rows.get(row))
-                .is_some_and(|r| col < r.entries.len()),
+                .is_some_and(|r| col < r.items.len()),
             Focus::Place(i) => self.tab == Tab::Explore && i < self.places.len(),
         }
     }
@@ -616,25 +866,33 @@ impl Home {
         }
     }
 
-    /// Plays `entry` (a video at once; a folder's first video once it is listed).
-    fn play(&mut self, entry: &Entry, now: Duration) -> Vec<Action> {
-        let title = title_of(entry);
-        match entry.kind {
-            EntryKind::Video => self.open(entry.path.clone(), title, now),
-            EntryKind::Folder => vec![Action::PlayFolder {
-                dir: entry.path.clone(),
-                title,
-            }],
-        }
+    fn new_session(&mut self) -> SessionId {
+        let session = SessionId(self.next_session);
+        self.next_session += 1;
+        session
     }
 
     /// Opens a file as a new session: the player's overlay shows it opening.
     pub fn open(&mut self, path: PathBuf, title: String, now: Duration) -> Vec<Action> {
-        let session = SessionId(self.next_session);
-        self.next_session += 1;
+        let session = self.new_session();
         self.overlay = None;
-        self.playing = Some(Player::open(session, path.clone(), title, now));
+        self.playing = Some(Player::open(session, title, now));
         vec![Action::Playback(PlaybackRequest::Open { session, path })]
+    }
+
+    /// Plays a library item as a new session: the core opens its file from where it stopped
+    /// (`LibraryRequest::Play`), and plays it.
+    fn play_item(&mut self, item: &lib::Item, now: Duration) -> Vec<Action> {
+        let session = self.new_session();
+        self.overlay = None;
+        self.playing = Some(Player::open(session, words::full_title(item), now));
+        vec![
+            Action::Library(LibraryRequest::Play {
+                session,
+                item: item.id,
+            }),
+            Action::Playback(PlaybackRequest::Play { session }),
+        ]
     }
 
     /// Opens the folder browser on `dir`, from `from` (the breadcrumb's first word).
@@ -662,11 +920,6 @@ impl Home {
         if let Some(b) = self.browser.as_mut() {
             b.listed(dir, listing);
         }
-    }
-
-    /// A folder's listing to play from came back with no video in it.
-    pub fn no_video_in(&mut self, title: &str, now: Duration) {
-        self.toast(&format!("No video directly in {title}"), now);
     }
 
     /// The core's answer to a power request: taken (the box goes down: said, and no key
@@ -705,6 +958,8 @@ impl Home {
         if self.going_down.is_some() {
             return Vec::new();
         }
+        // a key pressed: the first content no longer takes the focus
+        self.started = true;
         if let Some(p) = self.playing.as_mut() {
             let out = p.key(key, repeat, now);
             return self.player_out(out, now);
@@ -712,6 +967,10 @@ impl Home {
         if let Some(b) = self.browser.as_mut() {
             let step = b.key(key, repeat);
             return self.browser_step(step, now);
+        }
+        if let Some(a) = self.all.as_mut() {
+            let step = a.key(key, repeat);
+            return self.all_step(step, now);
         }
         let cmd = Cmd::of(key);
         // keys that act once: never on a held key's repeats
@@ -807,6 +1066,31 @@ impl Home {
         }
     }
 
+    /// What a key in the full list asked, carried out.
+    fn all_step(&mut self, step: crate::all::Step, now: Duration) -> Vec<Action> {
+        use crate::all::Step as S;
+        match step {
+            S::Nothing => Vec::new(),
+            S::Ask(kind, sort) => {
+                self.all_sort[shelf_of(kind)] = sort;
+                vec![Action::AskAll { kind, sort }]
+            }
+            S::Play(item) => self.play_item(&item, now),
+            S::Close => {
+                self.all = None;
+                vec![Action::CloseAll]
+            }
+        }
+    }
+
+    /// Opens a shelf's full list, in the order it was last shown in.
+    fn open_all(&mut self, kind: Kind) -> Vec<Action> {
+        let (v, step) = AllView::open(kind, self.all_sort[shelf_of(kind)]);
+        self.all = Some(v);
+        self.focus = Focus::Bar(self.tab.item());
+        self.all_step(step, Duration::ZERO)
+    }
+
     fn key_power(&mut self, cmd: Cmd, item: PowerItem, now: Duration) -> Vec<Action> {
         let enabled: Vec<PowerItem> = PowerItem::ALL.into_iter().filter(|i| i.enabled()).collect();
         let at = enabled.iter().position(|i| *i == item).unwrap_or(0);
@@ -823,13 +1107,11 @@ impl Home {
             Cmd::Back | Cmd::Left | Cmd::Right => self.close_power(),
             Cmd::Ok => {
                 self.close_power();
-                return match item.request() {
-                    Some(r) => vec![Action::Power(r)],
-                    None => {
-                        self.toast(&format!("{} isn't available yet", item.word()), now);
-                        Vec::new()
-                    }
-                };
+                if item == PowerItem::UpdateLibrary {
+                    self.scan_asked = true;
+                    self.toast(item.going(), now);
+                }
+                return vec![item.action()];
             }
             Cmd::PlayPause
             | Cmd::Play
@@ -860,10 +1142,6 @@ impl Home {
                     self.focus = Focus::Bar(next);
                     if let Some(tab) = next.tab() {
                         self.tab = tab;
-                        // moved onto a tab whose share wasn't reached: asked again now
-                        if let Some(k) = self.failed_shelf() {
-                            return vec![Action::Retry(k)];
-                        }
                     }
                 }
             }
@@ -880,13 +1158,8 @@ impl Home {
                     self.overlay = Some(Overlay::Settings);
                 }
                 Item::Search => self.toast("Search comes in a later version", now),
-                Item::Movies | Item::Tv => {
-                    // a share not reached yet: OK asks again now
-                    if let Some(k) = self.failed_shelf() {
-                        return vec![Action::Retry(k)];
-                    }
-                    self.toast("The full library comes in a later version", now)
-                }
+                Item::Movies => return self.open_all(Kind::Films),
+                Item::Tv => return self.open_all(Kind::Shows),
                 Item::Explore => self.enter_content(),
             },
             Cmd::Back => {
@@ -903,15 +1176,6 @@ impl Home {
             | Cmd::Other => {}
         }
         Vec::new()
-    }
-
-    /// The shelf of the tab shown, when its listing failed in a way that may pass.
-    fn failed_shelf(&self) -> Option<usize> {
-        let k = self.tab.shelf()?;
-        match self.content.get(k)?.shelf {
-            Shelf::Failed(kind) if retries(kind) => Some(k),
-            Shelf::Failed(_) | Shelf::Looking | Shelf::Empty | Shelf::Ready(_) => None,
-        }
     }
 
     /// Down from the bar: where the focus was in the tab's content, else its hero, else its
@@ -970,10 +1234,12 @@ impl Home {
                     self.set_content_focus(Focus::Row { row: 0, col });
                 }
             }
-            Cmd::Ok if b == HeroButton::Details => self.toast("Details come with the library", now),
+            Cmd::Ok if b == HeroButton::Details => {
+                self.toast("Details come in a later version", now)
+            }
             Cmd::Ok | Cmd::Play | Cmd::PlayPause => {
-                if let Some(e) = self.hero().cloned() {
-                    return self.play(&e, now);
+                if let Some(i) = self.hero().cloned() {
+                    return self.play_item(&i, now);
                 }
             }
             Cmd::Pause | Cmd::Stop | Cmd::Forward | Cmd::Rewind | Cmd::Other => {}
@@ -990,7 +1256,7 @@ impl Home {
         };
         // the column on screen, kept from row to row
         let on_screen = col.saturating_sub(r.first);
-        let into = |to: &Row| (to.first + on_screen).min(to.entries.len().saturating_sub(1));
+        let into = |to: &Row| (to.first + on_screen).min(to.items.len().saturating_sub(1));
         match cmd {
             Cmd::Left => {
                 if col > 0 {
@@ -998,7 +1264,7 @@ impl Home {
                 }
             }
             Cmd::Right => {
-                if col + 1 < r.entries.len() {
+                if col + 1 < r.items.len() {
                     self.set_content_focus(Focus::Row { row, col: col + 1 });
                 }
             }
@@ -1022,18 +1288,9 @@ impl Home {
                 }
             }
             Cmd::Back => self.focus_bar(),
-            // OK opens a folder in the browser; Play plays its first video
-            Cmd::Ok => match r.entries.get(col) {
-                Some(e) if e.kind == EntryKind::Folder => {
-                    let from = self.tab.item().word();
-                    return self.browse(from, e.path.clone(), e.name.clone());
-                }
-                Some(e) => return self.play(e, now),
-                None => {}
-            },
-            Cmd::Play | Cmd::PlayPause => {
-                if let Some(e) = r.entries.get(col) {
-                    return self.play(e, now);
+            Cmd::Ok | Cmd::Play | Cmd::PlayPause => {
+                if let Some(i) = r.items.get(col) {
+                    return self.play_item(i, now);
                 }
             }
             Cmd::Pause | Cmd::Stop | Cmd::Forward | Cmd::Rewind | Cmd::Other => {}

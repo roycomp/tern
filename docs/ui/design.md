@@ -44,7 +44,7 @@ smoothness and responsiveness come before effects.
   - **Icons:** Phosphor (MIT, 2.0.8): the regular weight in the top bar, the fill weight
     for the focused item and the tab shown, and for Play and Pause.
 - **Frost:** one setting, *Glass frost* (0 to 100 %, the core's `ui.glass_frost`, default
-  50 %), sets how frosted every piece of glass is: at 100 % fully blurred and tinted, at
+  30 %), sets how frosted every piece of glass is: at 100 % fully blurred and tinted, at
   0 % nearly clear (barely blurred, a faint tint) but still glass (the bend, the rim of
   light, the specular).
 - **Control:** the TV remote's direction keys, OK and Back over CEC, or a USB keyboard and
@@ -68,10 +68,14 @@ is an icon.
 |---|---|---|
 | Search | shows the Search tab | opens a keyboard to search the media |
 | Movies | shows the Movies tab | opens the full movie library, sortable in several ways |
-| TV | shows the TV tab | opens the full TV library, sortable in several ways |
+| TV | shows the TV tab | opens the full TV library (every episode, for now), sortable |
 | Explore | shows the Explore tab (a placeholder for now) | puts the selection down into the tab's main area |
 | Settings | (no tab) | opens Settings, a view of its own outside Home |
 | Power | (no tab) | drops down a list: Update library, Reboot, Shut down |
+
+**Update library** asks the core to scan every place now; "Updating the library…" shows at
+once, and when the scan ends a message says what it found ("Library updated: 412 videos, 12
+new, 1 missing"). The core's own scans (at start, daily) say nothing.
 
 ### The Movies tab
 
@@ -91,6 +95,32 @@ Each row scrolls to the right through about 50 titles.
 
 Up from the first row goes to the hero's buttons, and from there to the top bar.
 
+**As built (2026-12-15), from the core's library (ADR-0013, step 1):**
+
+- The rows are the library's own (`Row::Resume`, `RecentlyAdded`, `TopOfYear`), 50 asked
+  each. A row that is empty, or that the core can't answer yet ("not yet": the year's best
+  waits for ratings), is left out without a word. When the core says a row changed (a file
+  started or finished, a scan) it is asked again; the focus stays on its row and its item,
+  and if its row went, on the row now in its place.
+- **A tile** shows the item's name in two lines: a film's title (with its edition and part)
+  and its year; an episode's show, then its number (`S01E02`, or the date of a dated one)
+  and the title its file name hints at; a file not recognised, its name. An item with a
+  resume point and a known length has a thin white progress bar along the tile's foot; a
+  watched one a small dark **Watched** capsule at its top left. No artwork yet: the
+  generated pattern, seeded by the item's id, so a title keeps its look.
+- **The hero** shows one item picked at random among the recently added at each start
+  (rotation comes later), kept while it stays in the library: its title (a film's name, an
+  episode's show), then its episode, year and state ("Resumes at 40:00 of 2:12:00",
+  "Watched") apart by dots. Its first button reads **Resume** for an item in progress, else
+  **Play**; Details says it comes later.
+- **OK** (or Play) on a tile, or the hero's Play, plays the item by its id: the core opens
+  its file from its resume point, less 5 s. A refusal (its file missing, its share offline,
+  the player busy) is a message in words, and Home stays where it was.
+- **Nothing to show yet:** "Loading the library…" until the core answers; while a scan runs
+  and the shelf is still empty (the first scan), "Scanning…" with its counts (videos and
+  folders found so far, places done); an empty library says "No films yet" (or "No TV yet")
+  and that Explore shows every folder; a library that can't be read says why.
+
 ### The TV tab
 
 The same as Movies, except the first row, **Resume / Continue**, which joins two cases:
@@ -106,6 +136,22 @@ The same as Movies, except the first row, **Resume / Continue**, which joins two
 Opened by OK on the Movies or TV icon. Sortable by title, year, date added, rating and
 runtime.
 
+As built (2026-12-15): under the bar in place of the tab, the shelf's name in large type
+and how many it holds ("18 films"); at the right on the same line, the sort chooser, a glass
+capsule of **Title, Year, Date added, Rating, Runtime** (the order shown in full ink on a
+faint fill; Rating and Runtime dimmed, not chosen, until the core can sort by them). Under
+them every item as a grid of the rows' tiles, five a row, in the same glass, scrolling to
+keep the focused one whole and fading under the head. It opens sorted as it was last.
+
+- **Keys:** Left and Right along a row; Up and Down by a row in the same column (into a
+  shorter last row at its last tile); the page and channel keys by three rows; OK or Play
+  plays the tile. Up from the first row reaches the chooser: Left and Right move a lens of
+  brighter glass between the orders that can be chosen, OK chooses (the list is asked again,
+  from its first tile), Down returns to the grid where it was. Back, from either, returns to
+  the bar's icon.
+- The list follows the core: asked again when it says the list changed and after a scan;
+  an item's state changes in place.
+
 ## Search
 
 Opened by OK on the Search icon: a keyboard on the left, and on the right the results,
@@ -119,14 +165,14 @@ browser, so every file is reachable as in the text UI.
 
 ## The folder browser
 
-OK on a folder tile (or on a place on Explore) opens it under the bar in place of the tab:
+OK on a place on Explore (the shelves' tiles are the library's now) opens it under the bar
+in place of the tab:
 the path as a breadcrumb (where it began, the folders above, then the folder's name in
 large type) and the folder's entries as a grid of tiles, five a row, scrolling to keep the
 focus whole and fading out under the breadcrumb; a folder's tile carries a small "Folder"
 capsule. OK on a folder opens it below; OK or Play on a video plays it; Back goes up a
-folder, and from the first back to the tile it was opened from. A listing that fails says
-why; OK asks again. When the file ends, Home is back in the browser where it was. Play on a
-folder tile (not OK) still plays its first video.
+folder, and from the first back to the place it was opened from. A listing that fails says
+why; OK asks again. When the file ends, Home is back in the browser where it was.
 
 ## The player
 
@@ -190,7 +236,13 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
 
 ## Open, for the user
 
-- **Hero:** how many recent titles Left steps back through (the earlier skin kept ten).
+- **Hero:** how many recent titles Left steps back through (the earlier skin kept ten);
+  for now one random recently added item, no rotation.
+- **TV's first row:** "Resume / Continue" as designed needs seasons and episodes (ADR-0013,
+  step 4); until then the TV tab's first row is Resume (episodes stopped partway).
+- **The full TV library:** every episode for now; one tile a show needs the shows' step.
+- **Watched mark and progress bar:** a word in a capsule and a white bar, to be confirmed
+  (Phosphor's check icon isn't baked).
 - **Power:** Sleep, when suspend is wired again?
 - **Detail page:** not described yet.
 - **Player:** the overlay's layout and the browser are Home's own (2026-12-15), to be
