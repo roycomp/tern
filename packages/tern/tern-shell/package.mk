@@ -157,6 +157,7 @@ post_install() {
   local list="${TERN_MEDIA_MOUNT}"
   local -a urls names units
   local url name unit what type options i j
+  local trace="" keys="${INSTALL}/usr/share/tern-shell/keys.conf"
 
   enable_service tern.target
   enable_service tern-shell.service
@@ -187,6 +188,41 @@ post_install() {
 player.audio_language=${TERN_AUDIO_LANG}
 EOF
       chmod 0644 ${INSTALL}/usr/share/tern-shell/defaults.conf
+  fi
+
+  # The library's service keys: TERN_TMDB_KEY and TERN_MDBLIST_KEY in the gitignored
+  # .libreelec/options, written to /usr/share/tern-shell/keys.conf (mode 0600, root's in
+  # the image) as library.tmdb_key=<value> and library.mdblist_key=<value>, only the ones
+  # set; no file when neither is. The program reads it as the starting values of those
+  # settings (docs/decisions/0013-the-library.md). An image built with a key is personal,
+  # for its owner only (docs/workflows/build.md, "Options"). A value is never printed:
+  # tracing (set -x) is off before either variable is read and back on after, a refused
+  # value is not named, and it is written by the printf builtin, quoted, so no character
+  # in it is special.
+  case "$-" in
+    *x*)
+      trace="yes"
+      set +x
+      ;;
+  esac
+  # a control character (a newline) would start another line, another setting
+  if [[ "${TERN_TMDB_KEY}${TERN_MDBLIST_KEY}" = *[[:cntrl:]]* ]]; then
+    die "TERN_TMDB_KEY, TERN_MDBLIST_KEY: one line each, no control characters"
+  fi
+  rm -f "${keys}"
+  if [ -n "${TERN_TMDB_KEY}" ] || [ -n "${TERN_MDBLIST_KEY}" ]; then
+    # created 0600, then written: never readable by others
+    mkdir -p ${INSTALL}/usr/share/tern-shell
+      install -m 0600 /dev/null "${keys}"
+      if [ -n "${TERN_TMDB_KEY}" ]; then
+        printf 'library.tmdb_key=%s\n' "${TERN_TMDB_KEY}" >>"${keys}"
+      fi
+      if [ -n "${TERN_MDBLIST_KEY}" ]; then
+        printf 'library.mdblist_key=%s\n' "${TERN_MDBLIST_KEY}" >>"${keys}"
+      fi
+  fi
+  if [ -n "${trace}" ]; then
+    set -x
   fi
 
   # The test media shares (milestone 0): TERN_MEDIA_MOUNT in the gitignored

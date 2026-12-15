@@ -2088,3 +2088,12 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   chooser; Update library works; the folder browser stays under Explore. Not yet: one
   tile per show, Continue, hero rotation, Details, marking watched from Home.
 
+## 2026-12-15 — The library, step 2 begun: keys
+
+- The user: keys are entered in Settings; their own image carries them from the build's
+  options; crates where they earn it (ADR-0013, "Settled by the user").
+- `os-dev`: `tern-shell`'s recipe writes `/usr/share/tern-shell/keys.conf` (mode 0600)
+  when `TERN_TMDB_KEY` or `TERN_MDBLIST_KEY` is set, with tracing off around it; an image
+  built so is personal (`docs/workflows/build.md`, "Personal images"). The image check's
+  brief expects the keys there and nowhere else.
+

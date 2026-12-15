@@ -55,6 +55,17 @@ defaults there, and Tern's generated options refuse it.
     box's `/storage/.config/tern-shell.conf` fixes it. No systemd drop-in is written. Like
     the shares, it is written at install (`post_install`), so it shows in an image, not in
     `install_pkg/`.
+  - `TERN_TMDB_KEY="…"` and `TERN_MDBLIST_KEY="…"`: the library's keys for TMDB and
+    MDBList ([ADR-0013](../decisions/0013-the-library.md)). Either or both set,
+    `tern-shell`'s recipe writes `/usr/share/tern-shell/keys.conf` (mode 600, root's), one
+    line for each key set: `library.tmdb_key=<value>`, `library.mdblist_key=<value>`; the
+    program takes them as the starting values of those settings. Neither set, no file.
+    **An image built with a key is personal: never share it** (the `.img.gz` and the `.tar`
+    both carry the key, compressed). Any character may be in a value (quote it as the shell
+    needs in the options file), except a control character such as a newline, which stops
+    the build. The recipe never prints a value, its length, or a refused value, even with
+    `set -x` tracing on (it turns tracing off around them). Written at install
+    (`post_install`), like the shares: in an image, not in `install_pkg/`.
 - Output in `target/`, named `Tern-RPi5.aarch64-<version>`:
   - `….img.gz` (+ `.sha256`): the **SD card image**, for a fresh install.
   - `….tar` (+ `.sha256`): the **update file**, for an installed system.

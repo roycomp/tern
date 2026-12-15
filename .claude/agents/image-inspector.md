@@ -20,10 +20,12 @@ program, `tern-shell`, runs on LibreELEC (`docs/decisions/0008-tern-shell-no-kod
 
 ## The MDBList key (personal images)
 
-The main checkout's gitignored `.libreelec/options` may set `TERN_MDBLIST_KEY`, the user's key
-for a ratings service. No Tern package uses it, so nothing should put it into the image. The
-key's value and its length must never appear in a tool result, the log or your reply. Report
-only whether it is set, and counts of matches.
+The main checkout's gitignored `.libreelec/options` may set `TERN_MDBLIST_KEY` and
+`TERN_TMDB_KEY`, the user's keys for a ratings service and a metadata service. When set,
+`tern-shell`'s recipe writes them into one file of the image, `/usr/share/tern-shell/keys.conf`,
+as the library's starting values, and nowhere else. A key's value and its length must never
+appear in a tool result, the log or your reply. Report only whether each is set, and counts of
+matches. Everything below is written for `TERN_MDBLIST_KEY`; do the same for `TERN_TMDB_KEY`.
 
 - Read it only inside one Bash command, into a variable, and `unset K` at the end of that
   command: `K=$(. <main checkout>/.libreelec/options; printf %s "$TERN_MDBLIST_KEY")`,
@@ -110,12 +112,13 @@ line it printed):
     `sys/` for the user's addresses, share paths, hostnames and region values listed there,
     printing file names or counts only ("The MDBList key"). Report a hit by file and kind
     ("NAS address in …"); never quote the private value.
-14. **The MDBList key.** If it is set: no Tern package presets it, so it is in no file
-    under `sys/`, the FAT partition's files, `KERNEL` or the build dir's `initramfs/`. If a
-    Tern package presets it on purpose (`git grep -l TERN_MDBLIST_KEY -- packages`, file names
-    only), it is only where that package says, once. If it is in the image anywhere: `SYSTEM`
-    is compressed, so a plain search of the `.img.gz` or the `.tar` finds nothing, but both
-    carry the key: say the image must not be shared.
+14. **The library keys.** `TERN_TMDB_KEY` and `TERN_MDBLIST_KEY` (each read as above): each
+    one set is in `sys/usr/share/tern-shell/keys.conf` exactly once (count), that file is mode
+    600, uid/gid 0, one line per set key; neither is in any other file under `sys/`, the FAT
+    partition's files, `KERNEL` or the build dir's `initramfs/`. Neither set: no `keys.conf`.
+    Either in the image: `SYSTEM` is compressed, so a plain search of the `.img.gz` or the
+    `.tar` finds nothing, but both carry the key: say it is a personal image, not to be
+    shared.
 15. **Mesa and the front end:** which front end the image was built with (`TERN_UI`, default
     `text`; the caller says, or `docs/workflows/build.md` says where it is set). For a GPU-UI
     image, Mesa's libraries are in `sys/usr/lib/` (`libEGL.so.1`, `libGLESv2.so.2`,
