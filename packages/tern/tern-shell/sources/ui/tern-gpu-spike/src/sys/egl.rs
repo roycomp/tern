@@ -9,8 +9,10 @@
 //! fd (`EGL_ANDROID_native_fence_sync`). Constants and prototypes: `EGL/egl.h` and
 //! `EGL/eglext.h` as Mesa 26.3.1 installs them.
 //!
-//! The context is made current on the thread that creates it, the main thread, and stays
-//! current until dropped; one at a time ([`Context::create_current`]).
+//! The context is made current on the thread that creates it (the spike's main thread, the
+//! probe front end's `ui` thread) and stays current there until dropped; one at a time
+//! ([`Context::create_current`]). Shared with the probe front end (`ui/probe`), which includes
+//! this file by path: what only the probe uses is marked so.
 
 use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_void};
@@ -47,11 +49,20 @@ const EGL_PLATFORM_GBM_KHR: EGLenum = 0x31D7;
 const EGL_PLATFORM_SURFACELESS_MESA: EGLenum = 0x31DD;
 const EGL_LINUX_DMA_BUF_EXT: EGLenum = 0x3270;
 const EGL_LINUX_DRM_FOURCC_EXT: EGLint = 0x3271;
-const EGL_DMA_BUF_PLANE0_FD_EXT: EGLint = 0x3272;
-const EGL_DMA_BUF_PLANE0_OFFSET_EXT: EGLint = 0x3273;
-const EGL_DMA_BUF_PLANE0_PITCH_EXT: EGLint = 0x3274;
-const EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT: EGLint = 0x3443;
-const EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT: EGLint = 0x3444;
+/// Planes 0, 1 and 2: `EGL_DMA_BUF_PLANE<n>_FD_EXT`, `_OFFSET_EXT` and `_PITCH_EXT`, then
+/// `_MODIFIER_LO_EXT` and `_MODIFIER_HI_EXT`.
+const EGL_DMA_BUF_PLANE_N: [[EGLint; 5]; 3] = [
+    [0x3272, 0x3273, 0x3274, 0x3443, 0x3444],
+    [0x3275, 0x3276, 0x3277, 0x3445, 0x3446],
+    [0x3278, 0x3279, 0x327A, 0x3447, 0x3448],
+];
+const EGL_YUV_COLOR_SPACE_HINT_EXT: EGLint = 0x327B;
+const EGL_SAMPLE_RANGE_HINT_EXT: EGLint = 0x327C;
+const EGL_ITU_REC601_EXT: EGLint = 0x327F;
+const EGL_ITU_REC709_EXT: EGLint = 0x3280;
+const EGL_ITU_REC2020_EXT: EGLint = 0x3281;
+const EGL_YUV_FULL_RANGE_EXT: EGLint = 0x3282;
+const EGL_YUV_NARROW_RANGE_EXT: EGLint = 0x3283;
 const EGL_SYNC_NATIVE_FENCE_ANDROID: EGLenum = 0x3144;
 const EGL_SYNC_NATIVE_FENCE_FD_ANDROID: EGLint = 0x3145;
 const EGL_NO_NATIVE_FENCE_FD_ANDROID: EGLint = -1;
@@ -87,6 +98,14 @@ functions! {
 }
 
 functions! {
+    /// EGL_EXT_image_dma_buf_import_modifiers' queries (EGL/eglext.h).
+    struct ModifierFns {
+        eglQueryDmaBufModifiersEXT = c"eglQueryDmaBufModifiersEXT":
+            fn(EGLDisplay, EGLint, EGLint, *mut u64, *mut EGLBoolean, *mut EGLint) -> EGLBoolean;
+    }
+}
+
+functions! {
     /// EGL_KHR_fence_sync and EGL_ANDROID_native_fence_sync (EGL/eglext.h).
     struct FenceFns {
         eglCreateSyncKHR = c"eglCreateSyncKHR": fn(EGLDisplay, EGLenum, *const EGLint) -> EGLSync;
@@ -100,6 +119,7 @@ pub struct Egl {
     core: Core,
     image: Option<ImageFns>,
     fence: Option<FenceFns>,
+    modifiers: Option<ModifierFns>,
     egl: Library,
     gles: Library,
 }
@@ -118,10 +138,12 @@ impl Egl {
         };
         let image = ImageFns::load(&find).ok();
         let fence = FenceFns::load(&find).ok();
+        let modifiers = ModifierFns::load(&find).ok();
         Ok(Rc::new(Egl {
             core,
             image,
             fence,
+            modifiers,
             egl,
             gles,
         }))
@@ -281,8 +303,31 @@ impl Display {
         pitch: u32,
         modifier: Option<u64>,
     ) -> Result<Image, String> {
+        let plane = DmaPlane {
+            fd,
+            offset: 0,
+            pitch,
+        };
+        self.import_dmabuf_planes(size, fourcc, &[plane], modifier, None)
+    }
+
+    /// Imports a dma-buf picture of one to three planes (each its fd, offset and pitch; the
+    /// same fd for planes in one buffer) as an EGLImage, with one modifier for every plane and
+    /// for YUV the matrix and range to convert it with. EGL takes its own reference to the
+    /// buffers; the fds can be closed after.
+    pub fn import_dmabuf_planes(
+        self: &Rc<Self>,
+        size: (u32, u32),
+        fourcc: u32,
+        planes: &[DmaPlane<'_>],
+        modifier: Option<u64>,
+        yuv: Option<YuvHints>,
+    ) -> Result<Image, String> {
         if !self.has("EGL_EXT_image_dma_buf_import") {
             return Err("no EGL_EXT_image_dma_buf_import".to_string());
+        }
+        if planes.is_empty() || planes.len() > EGL_DMA_BUF_PLANE_N.len() {
+            return Err(format!("{} planes: 1 to 3 are imported", planes.len()));
         }
         let f = self
             .egl
@@ -290,6 +335,7 @@ impl Display {
             .as_ref()
             .ok_or("no EGL_KHR_image_base functions")?;
         let int = |v: u32| EGLint::from_ne_bytes(v.to_ne_bytes());
+        let modifier = modifier.filter(|_| self.has("EGL_EXT_image_dma_buf_import_modifiers"));
         let mut attribs = vec![
             EGL_WIDTH,
             int(size.0),
@@ -297,25 +343,42 @@ impl Display {
             int(size.1),
             EGL_LINUX_DRM_FOURCC_EXT,
             int(fourcc),
-            EGL_DMA_BUF_PLANE0_FD_EXT,
-            fd.as_raw_fd(),
-            EGL_DMA_BUF_PLANE0_OFFSET_EXT,
-            0,
-            EGL_DMA_BUF_PLANE0_PITCH_EXT,
-            int(pitch),
         ];
-        if let Some(m) = modifier.filter(|_| self.has("EGL_EXT_image_dma_buf_import_modifiers")) {
+        for (p, names) in planes.iter().zip(EGL_DMA_BUF_PLANE_N) {
             attribs.extend([
-                EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,
-                int(m as u32),
-                EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,
-                int((m >> 32) as u32),
+                names[0],
+                p.fd.as_raw_fd(),
+                names[1],
+                int(p.offset),
+                names[2],
+                int(p.pitch),
+            ]);
+            if let Some(m) = modifier {
+                attribs.extend([names[3], int(m as u32), names[4], int((m >> 32) as u32)]);
+            }
+        }
+        if let Some(h) = yuv {
+            let space = match h.matrix {
+                YuvMatrix::Rec601 => EGL_ITU_REC601_EXT,
+                YuvMatrix::Rec709 => EGL_ITU_REC709_EXT,
+                YuvMatrix::Rec2020 => EGL_ITU_REC2020_EXT,
+            };
+            let range = if h.full_range {
+                EGL_YUV_FULL_RANGE_EXT
+            } else {
+                EGL_YUV_NARROW_RANGE_EXT
+            };
+            attribs.extend([
+                EGL_YUV_COLOR_SPACE_HINT_EXT,
+                space,
+                EGL_SAMPLE_RANGE_HINT_EXT,
+                range,
             ]);
         }
         attribs.push(EGL_NONE);
         // SAFETY: the display is initialised; EGL_LINUX_DMA_BUF_EXT takes EGL_NO_CONTEXT and
         // a NULL buffer (EGL_EXT_image_dma_buf_import); the attribute list ends in EGL_NONE
-        // and outlives the call; the fd is borrowed, so open for the call.
+        // and outlives the call; the fds are borrowed, so open for the call.
         let image = unsafe {
             (f.eglCreateImageKHR)(
                 self.dpy.as_ptr(),
@@ -331,6 +394,63 @@ impl Display {
             display: Rc::clone(self),
             image,
         })
+    }
+
+    /// The modifiers EGL imports a fourcc with, each with whether it can be sampled only as
+    /// an external texture (`EGL_EXT_image_dma_buf_import_modifiers`).
+    #[allow(dead_code)] // the probe's (ui/probe), not the spike's
+    pub fn dmabuf_modifiers(&self, fourcc: u32) -> Result<Vec<(u64, bool)>, String> {
+        if !self.has("EGL_EXT_image_dma_buf_import_modifiers") {
+            return Err("no EGL_EXT_image_dma_buf_import_modifiers".to_string());
+        }
+        let f = self
+            .egl
+            .modifiers
+            .as_ref()
+            .ok_or("no eglQueryDmaBufModifiersEXT")?;
+        let format = EGLint::from_ne_bytes(fourcc.to_ne_bytes());
+        let mut n: EGLint = 0;
+        // SAFETY: the display is initialised; with max 0 the arrays may be NULL and only the
+        // count is written, to `n`, a valid out-pointer.
+        let ok = unsafe {
+            (f.eglQueryDmaBufModifiersEXT)(
+                self.dpy.as_ptr(),
+                format,
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut n,
+            )
+        };
+        if ok != EGL_TRUE {
+            return Err(format!("eglQueryDmaBufModifiersEXT: {}", self.egl.error()));
+        }
+        let cap = usize::try_from(n).unwrap_or(0).min(64);
+        let mut mods = vec![0u64; cap];
+        let mut external = vec![0 as EGLBoolean; cap];
+        let mut got: EGLint = 0;
+        // SAFETY: the display is initialised; both arrays hold `cap` elements, the max passed,
+        // and `got` is a valid out-pointer.
+        let ok = unsafe {
+            (f.eglQueryDmaBufModifiersEXT)(
+                self.dpy.as_ptr(),
+                format,
+                EGLint::try_from(cap).unwrap_or(0),
+                mods.as_mut_ptr(),
+                external.as_mut_ptr(),
+                &mut got,
+            )
+        };
+        if ok != EGL_TRUE {
+            return Err(format!("eglQueryDmaBufModifiersEXT: {}", self.egl.error()));
+        }
+        let got = usize::try_from(got).unwrap_or(0).min(cap);
+        Ok(mods
+            .into_iter()
+            .zip(external)
+            .take(got)
+            .map(|(m, e)| (m, e == EGL_TRUE))
+            .collect())
     }
 
     /// A sync_file fd that signals when the GL commands issued so far on the current context
@@ -373,6 +493,33 @@ impl Display {
     }
 }
 
+/// One plane of a dma-buf picture to import: its fd (borrowed for the import), where it
+/// starts and its pitch (for a column layout, as DRM's framebuffer takes it).
+#[derive(Clone, Copy, Debug)]
+pub struct DmaPlane<'a> {
+    pub fd: BorrowedFd<'a>,
+    pub offset: u32,
+    pub pitch: u32,
+}
+
+/// The YUV matrix a picture is converted with (`EGL_YUV_COLOR_SPACE_HINT_EXT`).
+#[allow(dead_code)] // the probe's (ui/probe), not the spike's
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum YuvMatrix {
+    Rec601,
+    Rec709,
+    Rec2020,
+}
+
+/// How a YUV picture is converted to RGB when sampled.
+#[allow(dead_code)] // the probe's (ui/probe), not the spike's
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct YuvHints {
+    pub matrix: YuvMatrix,
+    /// Full range (0-255 at 8 bits) rather than narrow (16-235).
+    pub full_range: bool,
+}
+
 impl Drop for Display {
     fn drop(&mut self) {
         // SAFETY: the display was initialised; nothing of it is in use any more (contexts and
@@ -386,8 +533,8 @@ thread_local! {
     static CURRENT: Cell<bool> = const { Cell::new(false) };
 }
 
-/// A GLES 3 context with no config and no surface, current on the main thread from creation
-/// to drop. One at a time, so every GL call reaches the context its objects belong to.
+/// A GLES 3 context with no config and no surface, current on the thread that made it from
+/// creation to drop. One at a time, so every GL call reaches the context its objects belong to.
 pub struct Context {
     display: Rc<Display>,
     ctx: NonNull<c_void>,

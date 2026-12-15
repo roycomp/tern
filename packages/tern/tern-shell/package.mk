@@ -30,6 +30,9 @@ PKG_TOOLCHAIN="manual"
 # (docs/decisions/0012-gpu-prerequisites.md, point 6), and LibreELEC's mesa, unchanged:
 # EGL, GLES and GBM for v3d and vc4, from projects/RPi/options (OPENGLES="mesa",
 # DISPLAYSERVER="no", GRAPHIC_DRIVERS="vc4"), so no X11, Wayland or LLVM.
+# probe: the text tern-shell as usual, and tern-shell built a second time with the GPU
+# probe front end (sources/ui/probe), /usr/bin/tern-shell-probe, run once per boot before
+# tern-shell by its unit; mesa as for spike.
 PKG_TERN_UI="${TERN_UI:-text}"
 PKG_TERN_BINS="tern-shell"
 case "${PKG_TERN_UI}" in
@@ -38,8 +41,11 @@ case "${PKG_TERN_UI}" in
     PKG_DEPENDS_TARGET+=" mesa"
     PKG_TERN_BINS+=" tern-gpu-spike"
     ;;
+  probe)
+    PKG_DEPENDS_TARGET+=" mesa"
+    ;;
   *)
-    die "TERN_UI: text or spike (docs/workflows/build.md, \"The front end\")"
+    die "TERN_UI: text, spike or probe (docs/workflows/build.md, \"The front end\")"
     ;;
 esac
 # a change of TERN_UI rebuilds the package
@@ -72,6 +78,20 @@ make_target() {
     args+=" --package ${bin}"
   done
 
+  # probe: first tern-shell with the probe front end, kept as tern-shell-probe; the build
+  # below writes the text one over target/…/release/tern-shell
+  if [ "${PKG_TERN_UI}" = "probe" ]; then
+    cargo build \
+      --target ${TARGET_NAME} \
+      --release \
+      --locked \
+      --package tern-shell \
+      --no-default-features \
+      --features probe
+    cp ${PKG_BUILD}/.${TARGET_NAME}/target/${TARGET_NAME}/release/tern-shell \
+       ${PKG_BUILD}/.${TARGET_NAME}/target/${TARGET_NAME}/release/tern-shell-probe
+  fi
+
   cargo build \
     --target ${TARGET_NAME} \
     --release \
@@ -87,12 +107,20 @@ makeinstall_target() {
       cp ${PKG_BUILD}/.${TARGET_NAME}/target/${TARGET_NAME}/release/${bin} \
          ${INSTALL}/usr/bin
     done
+    if [ "${PKG_TERN_UI}" = "probe" ]; then
+      cp ${PKG_BUILD}/.${TARGET_NAME}/target/${TARGET_NAME}/release/tern-shell-probe \
+         ${INSTALL}/usr/bin
+    fi
 
   # Anything but text: the unit of the program it adds, and a file naming the front end,
   # which tells the image apart from a text one (docs/workflows/build.md, "The front end")
   if [ "${PKG_TERN_UI}" = "spike" ]; then
     mkdir -p ${INSTALL}/usr/lib/systemd/system
       cp ${PKG_DIR}/system.d.opt/tern-gpu-spike.service ${INSTALL}/usr/lib/systemd/system
+  fi
+  if [ "${PKG_TERN_UI}" = "probe" ]; then
+    mkdir -p ${INSTALL}/usr/lib/systemd/system
+      cp ${PKG_DIR}/system.d.opt/tern-gpu-probe.service ${INSTALL}/usr/lib/systemd/system
   fi
   if [ "${PKG_TERN_UI}" != "text" ]; then
     mkdir -p ${INSTALL}/usr/share/tern-shell
@@ -119,6 +147,9 @@ post_install() {
   enable_service tern-sshd-defaults.service
   if [ "${PKG_TERN_UI}" = "spike" ]; then
     enable_service tern-gpu-spike.service
+  fi
+  if [ "${PKG_TERN_UI}" = "probe" ]; then
+    enable_service tern-gpu-probe.service
   fi
 
   # The audio languages wanted: TERN_AUDIO_LANG in the gitignored .libreelec/options,

@@ -1918,3 +1918,17 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   at all, the cost of sampling a 4K frame, PQ to SDR for the UI's layer, and that neither
   the presenter nor the decoder stalls while the GPU reads a held frame.
 
+## 2026-12-15 — The GPU probe: a measuring front end inside `tern-shell` (phase 2b)
+
+- **`ui/probe`** (`tern-probe-ui`, `ui-dev`): takes the GPU plane, imports the lent
+  buffers, turns the tap on, plays about 20 s of a file it finds through the API (or
+  `TERN_PROBE_FILE`), and logs `gpu-probe:` lines: whether the tapped frame imports on
+  V3D, glass over the video's cost, `Shown` lateness, a slow UI frame, a frame without a
+  fence, revokes across a seek and a stop. It shares the spike's GL bindings by `#[path]`.
+- **`TERN_UI=probe`** (`os-dev`): the text `tern-shell` as usual and a second binary,
+  `tern-shell-probe`, run once per boot by `tern-gpu-probe.service` before `tern-shell`,
+  after the network is up; its failure or timeout (5 min) doesn't hold `tern-shell`.
+- 894 tests pass. Nothing of the GL path could run on the build machine but a shader
+  compile. Asked of the API, for later: a front end that ends and hands over, stream
+  facts in listings, the video plane's own flip times, a give-back of a lent set.
+

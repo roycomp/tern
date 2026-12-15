@@ -12,6 +12,8 @@ publish.workspace = true
 # (`--no-default-features --features <name>`); the text UI by default.
 default = ["text"]
 text = ["dep:tern-text-ui"]
+# the GPU probe (ui/probe), built as a second binary in a TERN_UI=probe image
+probe = ["dep:tern-probe-ui"]
 
 [dependencies]
 # the core's runtime; the binary reads its arguments and calls it (ADR-0011, docs/decisions/)
@@ -20,3 +22,4 @@ tern-host = { path = "../core/tern-host" }
 tern-api = { path = "../core/tern-api" }
 # the front ends
 tern-text-ui = { path = "../core/tern-text-ui", optional = true }
+tern-probe-ui = { path = "../ui/probe", optional = true }

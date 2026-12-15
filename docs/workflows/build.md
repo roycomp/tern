@@ -237,12 +237,13 @@ fetch); to read what LibreELEC changed between two pins, use a full clone of Lib
 [ADR-0012](../decisions/0012-gpu-prerequisites.md)); nothing is chosen at run time. Set it in
 the environment (`TERN_UI=spike make image`) or in the gitignored `.libreelec/options`, which
 wins over the environment; unset, it is `text`. Any other value stops the build
-(`TERN_UI: text or spike`). A change rebuilds `tern-shell` (its `PKG_STAMP`).
+(`TERN_UI: text, spike or probe`). A change rebuilds `tern-shell` (its `PKG_STAMP`).
 
 | `TERN_UI` | What the image gets |
 |---|---|
 | `text` (default) | The core's text UI. No Mesa: not built, not installed. No `/usr/share/tern-shell/tern-ui`. |
 | `spike` | As `text`, plus the GPU test program (ADR-0012, point 6): `/usr/bin/tern-gpu-spike` (crate `sources/ui/tern-gpu-spike`; it links only libc and loads Mesa's libEGL, libGLESv2 and libgbm at run time), its unit `tern-gpu-spike.service` (enabled, `tern.target.wants`), LibreELEC's `mesa`, `/usr/share/tern-shell/tern-ui` (`TERN_UI=spike`), and `-spike` at the end of the image's and the update's names. |
+| `probe` | As `text` (the text `tern-shell` is the one `tern-shell.service` runs), plus `tern-shell` built a second time with the GPU probe front end (`--no-default-features --features probe`, crate `sources/ui/probe`), `/usr/bin/tern-shell-probe`, its unit `tern-gpu-probe.service` (enabled, `tern.target.wants`), LibreELEC's `mesa`, `/usr/share/tern-shell/tern-ui` (`TERN_UI=probe`), and `-probe` at the end of the names. |
 
 - **Mesa** is LibreELEC's recipe, unchanged, a dependency of `tern-shell` only for a GPU
   front end. Tern sets no option for it: `projects/RPi/options` already has
@@ -261,6 +262,14 @@ wins over the environment; unset, it is `text`. Any other value stops the build
   `XDG_CACHE_HOME` and Mesa's shader cache (`MESA_SHADER_CACHE_DIR`) are in
   `/run/tern-gpu-spike` (tmpfs). Root (DRM master), only the DRM devices
   (`DevicePolicy=closed`, `DeviceAllow=char-drm rw`), no network (`PrivateNetwork=yes`).
+- **`tern-gpu-probe.service`** runs `tern-shell-probe` once per boot the same way, before
+  `tern-shell.service` and ordered as it is (so it reaches the shares' automounts as playback
+  does), with its environment file `/storage/.config/tern-shell.conf`, then the optional
+  `/storage/.config/tern-gpu-probe.conf` (`TERN_PROBE_FILE=<video>`: that file, no walk of the
+  places). Exit 3 (the front end ended) counts as success, no restart, `TimeoutStartSec=300`;
+  a failure or the timeout never keeps `tern-shell` from starting. Mesa's cache in
+  `/run/tern-gpu-probe`; no sandbox (it is `tern-shell`). Its lines: `journalctl -t
+  tern-gpu-probe`, or `journalctl -b -o cat | grep gpu-probe:`.
 - **Which front end an image has:** `/usr/share/tern-shell/tern-ui` in it (`TERN_UI=<value>`)
   for anything but `text`, absent in a text image; and the file names in `target/`
   (`Tern-RPi5.aarch64-…-spike.img.gz`, `…-spike.tar`; LibreELEC's `IMAGE_SUFFIX`, set by

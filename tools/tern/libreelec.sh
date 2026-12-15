@@ -370,10 +370,11 @@ fi
 # tern-shell's package.mk, which says what each brings. Checked here too, where the error
 # shows: LibreELEC plans a build reading each package.mk with its output hidden.
 case \"\${TERN_UI:-text}\" in
-  text | spike) ;;
-  *) die \"TERN_UI: text or spike (docs/workflows/build.md, The front end)\" ;;
+  text | spike | probe) ;;
+  *) die \"TERN_UI: text, spike or probe (docs/workflows/build.md, The front end)\" ;;
 esac
-# an image with another front end than text is named after it: Tern-…-spike.img.gz
+# an image with another front end than text is named after it: Tern-…-spike.img.gz,
+# Tern-…-probe.img.gz
 if [ \"\${TERN_UI:-text}\" != \"text\" ]; then
   case \"-\${IMAGE_SUFFIX}-\" in
     *\"-\${TERN_UI}-\"*) ;;

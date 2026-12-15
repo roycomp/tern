@@ -1,0 +1,47 @@
+[Unit]
+Description=Tern GPU probe: measure the GPU path in tern-shell once per boot (TERN_UI=probe)
+# docs/decisions/0012-gpu-prerequisites.md, point 6; docs/workflows/build.md, "The front
+# end". Installed only in a TERN_UI=probe image (tern-shell's package.mk). It runs
+# tern-shell built with the probe front end, which measures, writes its gpu-probe: lines
+# and ends. Before tern-shell, which then takes the display: tern-shell waits for it to
+# end, however it ends, and doesn't need it (no Requires=), so neither its failure nor its
+# timeout keeps tern-shell from starting. Ordered as tern-shell.service is: after udev has
+# settled and the sound cards are up; as a service with default dependencies, after
+# local-fs.target, before which the shares' automounts (TERN_MEDIA_MOUNT) are set up, so it
+# reaches them as playback in tern-shell does, mounted on first access.
+# Unlike tern-shell it waits for the network (up to about 30 s): it looks through the
+# shares at once, with no user to wait for, and would find nothing before an address is had.
+Wants=systemd-udev-settle.service network-online.target
+After=systemd-udev-settle.service sound.target network-online.target
+Before=tern-shell.service
+
+[Service]
+# Once per boot: it stays active (exited) after its run, so a later start of
+# tern.target doesn't run it again while tern-shell holds the display.
+Type=oneshot
+RemainAfterExit=yes
+# the same test settings as tern-shell (TERN_*=value); then the probe's own, optional:
+# TERN_PROBE_FILE=<path of a video> plays that file instead of looking through the places
+EnvironmentFile=-/storage/.config/tern-shell.conf
+EnvironmentFile=-/storage/.config/tern-gpu-probe.conf
+ExecStart=/usr/bin/tern-shell-probe
+# 3: the front end ended (the probe has measured), its normal end
+SuccessExitStatus=3
+# A hard limit: at 5 minutes systemd ends it (SIGTERM, which the program stops on,
+# SIGKILL 10 s later), marks it failed, and the boot goes on.
+TimeoutStartSec=300
+TimeoutStopSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=tern-gpu-probe
+# Mesa's shader cache (by default in $HOME/.cache, which is /storage/.cache) goes to
+# /run/tern-gpu-probe, a tmpfs directory of its own.
+RuntimeDirectory=tern-gpu-probe
+Environment=HOME=/run/tern-gpu-probe
+Environment=XDG_CACHE_HOME=/run/tern-gpu-probe
+Environment=MESA_SHADER_CACHE_DIR=/run/tern-gpu-probe/mesa
+# As root like tern-shell (DRM master; the sound, CEC, input and decoder devices) and with
+# the same access: it is tern-shell, playing a file.
+
+[Install]
+WantedBy=tern.target

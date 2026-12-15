@@ -7,9 +7,11 @@
 //!
 //! Why the safe functions here are sound: a GL call is defined when a context is current on
 //! the calling thread and its pointer arguments are valid for what GL reads or writes. A
-//! [`Gl`] exists only while its [`Context`] does, which is current on the main thread from
-//! creation to drop (one at a time), and `Gl` is neither `Send` nor `Sync`, nor is anything
-//! holding it; so every call here runs on that thread with that context current. GL errors
+//! [`Gl`] exists only while its [`Context`] does, which is current on the thread that made it
+//! from creation to drop (one at a time), and `Gl` is neither `Send` nor `Sync`, nor is
+//! anything holding it; so every call here runs on that thread with that context current.
+//! Shared with the probe front end (`ui/probe`), which includes this file by path: what only
+//! the probe uses is marked so. GL errors
 //! (a bad name, a wrong state) are recorded by GL, not undefined behaviour. Draws read vertex
 //! data only from a [`Mesh`]'s own buffer within what was uploaded, or no attribute at all
 //! ([`Gl::draw_fullscreen`]). Each block says which pointers it passes.
@@ -48,6 +50,7 @@ const COMPILE_STATUS: GLenum = 0x8B81;
 const LINK_STATUS: GLenum = 0x8B82;
 const INFO_LOG_LENGTH: GLenum = 0x8B84;
 const TEXTURE_2D: GLenum = 0x0DE1;
+const TEXTURE_EXTERNAL_OES: GLenum = 0x8D65;
 const TEXTURE0: GLenum = 0x84C0;
 const TEXTURE_MIN_FILTER: GLenum = 0x2801;
 const TEXTURE_MAG_FILTER: GLenum = 0x2800;
@@ -489,10 +492,12 @@ impl TexFormat {
     }
 }
 
-/// A 2D texture, linear filtering, clamped.
+/// A 2D texture (or an external one, `GL_OES_EGL_image_external`), linear filtering,
+/// clamped.
 pub struct Texture {
     gl: Rc<Gl>,
     id: GLuint,
+    target: GLenum,
     pub width: u32,
     pub height: u32,
     _image: Option<Rc<Image>>,
@@ -500,15 +505,25 @@ pub struct Texture {
 
 impl Texture {
     fn create(gl: &Rc<Gl>, size: (u32, u32), image: Option<Rc<Image>>) -> Texture {
+        Texture::create_as(gl, TEXTURE_2D, size, image)
+    }
+
+    fn create_as(
+        gl: &Rc<Gl>,
+        target: GLenum,
+        size: (u32, u32),
+        image: Option<Rc<Image>>,
+    ) -> Texture {
         let mut id = 0;
         // SAFETY: current context; `id` is a valid out-pointer for one name; plain values.
         unsafe {
             (gl.f.glGenTextures)(1, &mut id);
-            (gl.f.glBindTexture)(TEXTURE_2D, id);
+            (gl.f.glBindTexture)(target, id);
         }
         Texture {
             gl: Rc::clone(gl),
             id,
+            target,
             width: size.0,
             height: size.1,
             _image: image,
@@ -516,12 +531,13 @@ impl Texture {
     }
 
     fn params(&self) {
-        // SAFETY: current context, the texture bound by `create`; plain values.
+        // SAFETY: current context, the texture bound by `create`; plain values (linear
+        // filtering and clamping are what an external texture allows too).
         unsafe {
-            (self.gl.f.glTexParameteri)(TEXTURE_2D, TEXTURE_MIN_FILTER, LINEAR);
-            (self.gl.f.glTexParameteri)(TEXTURE_2D, TEXTURE_MAG_FILTER, LINEAR);
-            (self.gl.f.glTexParameteri)(TEXTURE_2D, TEXTURE_WRAP_S, CLAMP_TO_EDGE);
-            (self.gl.f.glTexParameteri)(TEXTURE_2D, TEXTURE_WRAP_T, CLAMP_TO_EDGE);
+            (self.gl.f.glTexParameteri)(self.target, TEXTURE_MIN_FILTER, LINEAR);
+            (self.gl.f.glTexParameteri)(self.target, TEXTURE_MAG_FILTER, LINEAR);
+            (self.gl.f.glTexParameteri)(self.target, TEXTURE_WRAP_S, CLAMP_TO_EDGE);
+            (self.gl.f.glTexParameteri)(self.target, TEXTURE_WRAP_T, CLAMP_TO_EDGE);
         }
     }
 
@@ -599,11 +615,38 @@ impl Texture {
         }
     }
 
+    /// An external texture over an EGLImage's buffer (`GL_OES_EGL_image_external`): what a
+    /// YUV picture or a layout only the sampler reads (Broadcom's column layout) is sampled
+    /// as, with `samplerExternalOES`, the driver converting it to RGB.
+    #[allow(dead_code)] // the probe's (ui/probe), not the spike's
+    pub fn external_from_image(
+        gl: &Rc<Gl>,
+        image: &Rc<Image>,
+        size: (u32, u32),
+    ) -> Result<Texture, String> {
+        let f = gl.image.as_ref().ok_or("no GL_OES_EGL_image")?;
+        if !gl.has("GL_OES_EGL_image_external") {
+            return Err("no GL_OES_EGL_image_external".to_string());
+        }
+        gl.take_error();
+        let t = Texture::create_as(gl, TEXTURE_EXTERNAL_OES, size, Some(Rc::clone(image)));
+        // SAFETY: current context, the texture bound to the external target; the image is
+        // live (held by the texture).
+        unsafe { (f.glEGLImageTargetTexture2DOES)(TEXTURE_EXTERNAL_OES, image.raw()) };
+        t.params();
+        match gl.take_error() {
+            None => Ok(t),
+            Some(e) => Err(format!(
+                "glEGLImageTargetTexture2DOES (external): GL error {e:#06x}"
+            )),
+        }
+    }
+
     pub fn bind(&self) {
-        // SAFETY: current context; unit 0 and the texture's own name.
+        // SAFETY: current context; unit 0 and the texture's own name, on its own target.
         unsafe {
             (self.gl.f.glActiveTexture)(TEXTURE0);
-            (self.gl.f.glBindTexture)(TEXTURE_2D, self.id);
+            (self.gl.f.glBindTexture)(self.target, self.id);
         }
     }
 }

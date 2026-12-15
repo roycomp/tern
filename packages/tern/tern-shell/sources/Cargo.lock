@@ -64,11 +64,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-probe-ui"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tern-api",
+]
+
+[[package]]
 name = "tern-shell"
 version = "0.1.0"
 dependencies = [
  "tern-api",
  "tern-host",
+ "tern-probe-ui",
  "tern-text-ui",
 ]
 

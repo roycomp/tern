@@ -1,0 +1,25 @@
+[package]
+name = "tern-probe-ui"
+description = "A measuring front end for the GPU path (ADR-0012, point 6, phase 2b): glass over the video tap inside tern-shell, its results to the journal. A probe, not the real UI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Mesa (libEGL, libGLESv2) is opened at run time through the GPU spike's bindings, which this
+# crate includes by path (src/sys/mod.rs): it builds and is tested on a machine without Mesa,
+# and says in a line what is missing on an image without it.
+[dependencies]
+# the boundary: the one Tern crate a UI depends on (ADR-0011)
+tern-api = { path = "../../core/tern-api" }
+libc.workspace = true
+
+[dev-dependencies]
+# its fake core and fake display, for the tests; never in the program
+tern-api = { path = "../../core/tern-api", features = ["fake"] }
+
+# A front end matches the API's enums variant by variant, never with a catch-all arm
+# (ui/README.md); the bindings' unsafe blocks each say why they are sound.
+[lints.clippy]
+wildcard_enum_match_arm = "forbid"
+undocumented_unsafe_blocks = "deny"

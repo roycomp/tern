@@ -1,9 +1,10 @@
 # ui/: Tern's UIs
 
 Where a UI author starts. Each directory here is a UI crate, a front end for the core in
-`../core/` ([ADR-0011](../../../../../docs/decisions/0011-core-and-ui-apart.md)). No front end
-is here yet; the core's own text UI, `core/tern-text-ui`, follows the same rules and is the
-reference to read. `tern-gpu-spike` is a tool, not a front end ("Tool crates", below). The whole
+`../core/` ([ADR-0011](../../../../../docs/decisions/0011-core-and-ui-apart.md)). The one front
+end here, `probe`, is a measuring one ("The GPU path", below); the core's own text UI,
+`core/tern-text-ui`, follows the same rules and is the reference to read. `tern-gpu-spike` is a
+tool, not a front end ("Tool crates", below). The whole
 contract is in [the architecture](../../../../../docs/tern-shell/architecture.md), "The API
 (`tern-api`)" and "The front end"; this page is the short way in.
 
@@ -135,14 +136,21 @@ point 6); a UI that wants another pins it through the API, once the API carries 
   own commit. A UI never draws during a modeset: its call waits, on its own thread, and the
   core's loop never does. Pace frames on `present`'s answer (`Presented`), never on events.
 
-## The GPU path (step 11, not yet)
+## The GPU path (step 11, being measured)
 
-Today the plane lends CPU buffers only (`Plane::present` with an ARGB8888 frame). A GPU UI
-needs ADR-0011's step 11, its own decision: GPU buffers handed over as a dma-buf with a
-fence, imported once, beside `present`; `Presented` gaining the frame's flip time and a fence
-for its buffer's release, as fields; a tap on the video frame for effects over it; Mesa in
-the image; and a minimal GLES front end measured on the Pi. `present`, `hide`, `info` and the
-two plane events stay. Until then a UI here draws with the CPU, as the text UI does.
+Beside the CPU frames (`Plane::present`), the plane offers the GPU path
+([ADR-0012](../../../../../docs/decisions/0012-gpu-prerequisites.md)): `Plane::gpu` lends the
+plane's buffers as dma-bufs, a rendered one goes back with its fence (`tern_api::plane::gpu`),
+and the video tap lends the picture on screen to sample under glass (`tern_api::plane::tap`).
+Mesa is in the image only with a GPU front end or the spike (`TERN_UI`).
+
+`probe` (`tern-probe-ui`) is a front end that measures that path inside `tern-shell`: glass
+over the tapped video, slow frames, frames with no fence, a seek and a stop with a tap held,
+written to the journal as `gpu-probe:` lines (not `probe-ui:`: they read as the spike's
+`gpu-spike:` ones do). It finds and plays a file by itself (or the one `TERN_PROBE_FILE`
+names) and returns from `run` when it is done, before the core's stop. It shares the spike's
+bindings and glass by `#[path]` (its `src/sys/mod.rs`, `src/lib.rs`), so the two have one
+copy of the `unsafe` code. Not the real UI: no screen, key or word for a user.
 
 ## Tool crates
 
@@ -150,6 +158,6 @@ two plane events stay. Until then a UI here draws with the CPU, as the text UI d
 ([ADR-0012](../../../../../docs/decisions/0012-gpu-prerequisites.md), point 6), with a binary of
 its own. An image built with `TERN_UI=spike` runs it once at boot, before `tern-shell`; it takes
 the display itself, writes its results to the journal and exits. It depends on no crate of the
-core, and nothing depends on it: its bindings to EGL, GLES, GBM and DRM are its own, to be read
-when the GPU UI writes the ones it needs.
+core, and nothing depends on it; its bindings to EGL, GLES and GBM (`src/sys/`), its scene, blur
+and shaders are included by path by `probe`, which keeps a change to them building both.
 
