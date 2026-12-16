@@ -414,3 +414,8 @@ After trying image `bac9910-home`:
 
 - The time zone sets itself wherever the box is, with summer time and the like; Home's
   default background is plain black, not the coloured swirls.
+
+## 2026-12-16 — From the sort bar back to the top bar
+
+- In the full Movies/TV list, with the focus on the sort bar: Up, or Left off its first
+  entry, goes to the top-left bar.

@@ -2281,3 +2281,9 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - Home's clock reads the zone again every 20 s, so the change shows by itself.
 - **Open:** no switch in Settings yet (Auto / a zone picked by hand); the file is the
   only override.
+
+## 2026-12-16 — From the sort bar back to the top bar
+
+- In the full list (`ui/home/src/all.rs`, `key_chooser`): Up from the orders, or Left off
+  the first of them, closes the list, which leaves the focus on the top bar's item it was
+  opened from. Right at the last order stays. 1254 tests pass.

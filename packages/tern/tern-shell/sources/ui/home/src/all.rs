@@ -170,11 +170,15 @@ impl AllView {
 
     fn key_chooser(&mut self, key: Key, at: Sort) -> Step {
         match key {
-            Key::Left | Key::Right => {
-                if let Some(s) = AllView::next_offered(at, key == Key::Right) {
-                    self.chooser = Some(s);
-                }
-            }
+            Key::Left | Key::Right => match AllView::next_offered(at, key == Key::Right) {
+                Some(s) => self.chooser = Some(s),
+                // Left off the first order: back to the top bar (the list closes, the
+                // focus is where it was opened from)
+                None if key == Key::Left => return Step::Close,
+                None => {}
+            },
+            // Up from the orders: the top bar too
+            Key::Up => return Step::Close,
             Key::Down => self.chooser = None,
             Key::Select => {
                 if at != self.sort || matches!(self.loading, Loading::Failed(_)) {
@@ -186,8 +190,7 @@ impl AllView {
                 // the order shown: down to the grid
                 self.chooser = None;
             }
-            Key::Up
-            | Key::PageUp
+            Key::PageUp
             | Key::PageDown
             | Key::ChannelUp
             | Key::ChannelDown
@@ -319,6 +322,25 @@ mod tests {
         assert_eq!(step, Step::Ask(Kind::Films, Sort::Title));
         assert!(v.answered(Kind::Films, Sort::Title, Ok(items(n))));
         v
+    }
+
+    #[test]
+    fn up_or_left_off_the_orders_goes_back_to_the_top_bar() {
+        let (mut v, _) = AllView::open(Kind::Films, Sort::Title);
+        assert!(v.answered(Kind::Films, Sort::Title, Ok(items(8))));
+        v.key(Key::Up, false);
+        assert_eq!(v.chooser, Some(Sort::Title));
+        // Right then Left moves along the orders; Left at the first leaves
+        v.key(Key::Right, false);
+        assert_eq!(v.key(Key::Left, false), Step::Nothing);
+        assert_eq!(v.chooser, Some(Sort::Title));
+        assert_eq!(v.key(Key::Left, false), Step::Close);
+        // Right at the last stays; Up leaves from anywhere
+        for _ in 0..6 {
+            assert_eq!(v.key(Key::Right, false), Step::Nothing);
+        }
+        assert_eq!(v.chooser, Some(Sort::Runtime));
+        assert_eq!(v.key(Key::Up, false), Step::Close);
     }
 
     #[test]

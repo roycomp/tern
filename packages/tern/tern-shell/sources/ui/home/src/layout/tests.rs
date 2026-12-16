@@ -649,9 +649,11 @@ fn the_full_list_keeps_its_focus_whole_and_its_chooser_inside_the_margins() {
         }
     }
     // the chooser focused: no tile grown, its lens over Title
-    for _ in 0..6 {
+    // (one more Up would leave for the top bar)
+    while h.all.as_ref().is_some_and(|a| a.chooser.is_none()) {
         h.key(Key::Up, false, NOW);
     }
+    assert!(h.all.is_some());
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
     assert!(focused_art(&s).is_none());
     assert!(
