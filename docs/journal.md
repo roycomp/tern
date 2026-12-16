@@ -2300,3 +2300,20 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   of the box: `Snapshot::pages()` leaves them off both UIs' pages, and the settings'
   journal line leaves them out.
 - 1255 tests pass. A tern-api addition: in the reviewer pass owed.
+
+## 2026-12-16 — A film's own screen, with Options; "remove from the library"
+
+- **Home** (`ui/home/src/detail.rs`, `layout/detail.rs`): OK on a film (a row's tile, the
+  full list, the hero's Details) opens its own screen: its backdrop, and at the bottom
+  left what the hero shows of it over Play/Resume and Options. A film in progress still
+  plays at once from a tile, and the Play key always plays. Options: mark watched or
+  unwatched, choose artwork (greyed: not built yet), remove from the library (OK twice).
+- **Core:** `LibraryRequest::Remove { item }` (tern-api): the host drops the item's file
+  rows (`Library::forget_file`; with them what they were recognised as and the user's
+  state), says the rows and the list changed. Nothing of the file is touched, on a share
+  or anywhere; the next scan finds it as new (test
+  `a_forgotten_file_is_gone_until_the_next_scan_finds_it_as_new`).
+- 1258 tests pass. A tern-api addition and a delete in the database: in the reviewer pass
+  owed.
+- **Open:** choosing the poster and fanart (TMDB's other pictures, a picker); an
+  episode's or a series' own screen; the screen comes in without a fade.

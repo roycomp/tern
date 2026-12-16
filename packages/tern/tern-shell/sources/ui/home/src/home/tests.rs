@@ -268,10 +268,52 @@ fn an_item_changed_is_updated_in_place_everywhere() {
 }
 
 #[test]
-fn ok_on_a_tile_plays_it_and_back_stops_and_returns() {
+fn ok_on_a_tile_opens_its_screen_which_plays_it_and_back_stops_and_returns() {
     let mut h = home_with(10, 0);
     press(&mut h, &[Key::Down, Key::Right]);
     let focus = h.focus;
+    // OK on a film: its own screen, nothing played; Back leaves it where it was
+    assert!(press(&mut h, &[Key::Select]).is_empty());
+    assert_eq!(h.detail.as_ref().map(|d| d.item.id), Some(ItemId(2)));
+    assert!(press(&mut h, &[Key::Back]).is_empty());
+    assert!(h.detail.is_none());
+    assert_eq!(h.focus, focus);
+    // its Options: marked watched, then removed (asked twice), each asked of the core
+    press(&mut h, &[Key::Select, Key::Right, Key::Select]);
+    assert_eq!(
+        press(&mut h, &[Key::Select]),
+        vec![Action::Library(LibraryRequest::SetWatched {
+            item: ItemId(2),
+            watched: true
+        })]
+    );
+    press(&mut h, &[Key::Select, Key::Down, Key::Down, Key::Select]);
+    assert_eq!(
+        press(&mut h, &[Key::Select]),
+        vec![Action::Library(LibraryRequest::Remove { item: ItemId(2) })]
+    );
+    assert!(h.detail.is_none() && h.toast.is_some());
+    // OK on a film in progress plays at once
+    let mut h = Home::new();
+    stock(
+        &mut h,
+        Kind::Films,
+        started(films(3, 1), 40),
+        films(1, 10),
+        None,
+    );
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 0 });
+    let a = press(&mut h, &[Key::Select]);
+    assert_eq!(
+        (played(&a).map(|p| p.1), h.detail.is_none()),
+        (Some(ItemId(3)), true)
+    );
+    let mut h = home_with(10, 0);
+    press(&mut h, &[Key::Down, Key::Right]);
+    let focus = h.focus;
+    // from its screen, Play
+    press(&mut h, &[Key::Select]);
     let a = press(&mut h, &[Key::Select]);
     let (session, item) = played(&a).expect("a play");
     assert_eq!(item, ItemId(2));
@@ -340,10 +382,12 @@ fn the_hero_is_one_of_the_recently_added_kept_while_it_is_there() {
     let hero = h.hero().map(|i| i.id);
     let a = press(&mut h, &[Key::Select]);
     assert_eq!(played(&a).map(|p| p.1), hero);
+    // Details: the hero's own screen
     let mut h = home_with(4, 0);
+    let hero = h.hero().map(|i| i.id);
     let a = press(&mut h, &[Key::Right, Key::Select]);
     assert!(a.is_empty());
-    assert!(h.toast.is_some());
+    assert_eq!(h.detail.as_ref().map(|d| d.item.id), hero);
 }
 
 #[test]
@@ -399,11 +443,15 @@ fn ok_on_movies_or_tv_opens_the_full_list_and_back_returns() {
             truncated: false,
         }),
     );
-    // the keys are the list's: Down is its second row, OK plays
+    // the keys are the list's: Down is its second row, OK opens the film's screen, which
+    // plays
     press(&mut h, &[Key::Down]);
+    assert!(press(&mut h, &[Key::Select]).is_empty());
     let a = press(&mut h, &[Key::Select]);
     assert_eq!(played(&a).map(|p| p.1), Some(ItemId(8)));
     h.playing = None;
+    press(&mut h, &[Key::Back]);
+    assert!(h.detail.is_none() && h.all.is_some());
     // another order, kept for the next opening
     let a = press(&mut h, &[Key::Up, Key::Up, Key::Right, Key::Select]);
     assert_eq!(

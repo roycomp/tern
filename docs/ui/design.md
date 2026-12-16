@@ -359,3 +359,12 @@ pictures come premultiplied and are drawn so.
   restarts, for Movies and TV each; OK on the order shown turns it round; a small arrow
   beside it shows the direction; each order keeps its own direction. Up, or Left off the
   first order, goes back to the top bar.
+
+## A film's own screen (the user, 2026-12-16)
+
+- Selecting a film opens its own screen, not playback: the hero's look (logo, facts,
+  overview) at the bottom left over its fanart, with Play and Options. A film in progress
+  plays at once when selected, as before.
+- Options: mark watched/unwatched; choose the poster and fanart; remove from Tern's
+  library. Removing is Tern-side only (nothing on the source is ever written or deleted)
+  and does not outlast a library update: a title still on the source comes back.

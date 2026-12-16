@@ -2006,6 +2006,7 @@ impl<S: EventSource> Shell<S> {
             | LibraryRequest::All { .. }
             | LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
+            | LibraryRequest::Remove { .. }
             | LibraryRequest::Places { .. }
             | LibraryRequest::Picture { .. }
             | LibraryRequest::Episodes { .. }
@@ -2054,6 +2055,7 @@ impl<S: EventSource> Shell<S> {
             LibraryRequest::Play { .. }
             | LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
+            | LibraryRequest::Remove { .. }
             | LibraryRequest::Scan
             | LibraryRequest::SetPlace { .. } => LibraryEvent::Refused {
                 request: r,

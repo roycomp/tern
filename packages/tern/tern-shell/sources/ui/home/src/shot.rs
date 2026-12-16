@@ -100,6 +100,8 @@ pub enum Shot {
     ArtTv,
     /// A show's seasons and episodes, opened from the TV's full list.
     ArtShow,
+    /// A film's own screen, its Options menu open.
+    ArtDetail,
     /// The full list of films as posters.
     ArtAll,
 }
@@ -127,6 +129,7 @@ impl Shot {
             "art-hero" => Some(Shot::ArtHero),
             "art-tv" => Some(Shot::ArtTv),
             "art-show" => Some(Shot::ArtShow),
+            "art-detail" => Some(Shot::ArtDetail),
             "art-all" => Some(Shot::ArtAll),
             _ => None,
         }
@@ -467,6 +470,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::ArtHero
         | Shot::ArtTv
         | Shot::ArtShow
+        | Shot::ArtDetail
         | Shot::ArtAll
         | Shot::Row
         | Shot::Bar
@@ -589,6 +593,7 @@ pub fn png(
         | Shot::ArtHero
         | Shot::ArtTv
         | Shot::ArtShow
+        | Shot::ArtDetail
         | Shot::ArtAll => None,
     };
     if let Some(make) = reference {
@@ -620,7 +625,7 @@ pub fn png(
         });
     } else if matches!(
         shot,
-        Shot::ArtRow | Shot::ArtHero | Shot::ArtTv | Shot::ArtShow | Shot::ArtAll
+        Shot::ArtRow | Shot::ArtHero | Shot::ArtTv | Shot::ArtShow | Shot::ArtDetail | Shot::ArtAll
     ) {
         stock(&mut home, lib::Kind::Films, art_films());
         stock(&mut home, lib::Kind::Shows, art_episodes(100, 1));
@@ -644,6 +649,7 @@ pub fn png(
         Shot::ArtRow => &[Key::Down, Key::Down, Key::Right, Key::Right],
         Shot::ArtTv => &[Key::Up, Key::Right, Key::Down, Key::Down, Key::Right],
         Shot::ArtShow => &[Key::Up, Key::Right, Key::Select],
+        Shot::ArtDetail => &[Key::Right, Key::Select, Key::Right, Key::Select],
         Shot::Bar => &[Key::Up],
         Shot::Power => &[
             Key::Up,
@@ -757,7 +763,7 @@ pub fn png(
                 home.key(k, false, now);
             }
         }
-        Shot::ArtRow | Shot::ArtHero | Shot::ArtTv => {}
+        Shot::ArtRow | Shot::ArtHero | Shot::ArtTv | Shot::ArtDetail => {}
         Shot::LibraryRow
         | Shot::LibraryScanning
         | Shot::Row

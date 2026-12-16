@@ -770,6 +770,18 @@ impl FakeLibrary {
                     .into(),
                 ]
             }
+            LibraryRequest::Remove { item } => {
+                let Some(kind) = self.entry_mut(*item).map(|e| e.kind) else {
+                    return refused(LibraryError::NoSuchItem);
+                };
+                self.entries.retain(|e| e.item.id != *item);
+                let mut out: Vec<_> = [Row::Resume, Row::Continue, Row::RecentlyAdded]
+                    .into_iter()
+                    .map(|row| LibraryEvent::RowChanged { row, kind }.into())
+                    .collect();
+                out.push(LibraryEvent::ListChanged { kind }.into());
+                out
+            }
             LibraryRequest::ClearResume { item } => {
                 let Some(e) = self.entry_mut(*item) else {
                     return refused(LibraryError::NoSuchItem);

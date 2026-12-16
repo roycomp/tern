@@ -956,3 +956,28 @@ fn a_plan_made_before_a_file_was_adopted_takes_its_row() {
             .is_some_and(|(_, missing)| !missing)
     );
 }
+
+/// "Remove from library": the box forgets the file (its marks too); the next scan finds it
+/// again, as new.
+#[test]
+fn a_forgotten_file_is_gone_until_the_next_scan_finds_it_as_new() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("scan-forgotten");
+    let mut lib = Library::open(&s.0).expect("open");
+    let mut fake = media();
+    run(&mut lib, &mut fake, 10_000);
+    let rel = "Films/Quiet Meadow (2004).mkv";
+    let id = id_of(&mut lib, rel).expect("known");
+    lib.set_watched(id, true, 11_000).expect("watched");
+    lib.forget_file(id).expect("forgotten");
+    assert_eq!(id_of(&mut lib, rel), None);
+    assert_eq!(lib.item(id).expect("read").map(|i| i.0.file), None);
+    assert_eq!(lib.state(id), Ok(State::default()));
+    let r = run(&mut lib, &mut fake, 20_000);
+    assert_eq!((r.new, r.missing, r.unchanged), (1, 0, 4), "{r:?}");
+    let back = id_of(&mut lib, rel).expect("back");
+    assert_ne!(back, id);
+    assert_eq!(lib.state(back), Ok(State::default()));
+}

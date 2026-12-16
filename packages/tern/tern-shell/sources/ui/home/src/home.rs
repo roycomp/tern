@@ -445,6 +445,8 @@ pub struct Home {
     /// A show's seasons and episodes, opened from the TV's full list: it takes the keys and
     /// shows instead of the list.
     pub show: Option<ShowView>,
+    /// A film's own screen, over whatever it was opened from.
+    pub detail: Option<crate::detail::DetailView>,
     /// The order each shelf's full list was last shown in.
     all_sort: [Sort; 2],
     /// Each shelf's orders shown reversed, as remembered (`crate::all::Order`).
@@ -613,6 +615,7 @@ impl Home {
             browser: None,
             all: None,
             show: None,
+            detail: None,
             all_sort: [Sort::Title; 2],
             all_reversed: [[false; crate::all::SORTS.len()]; 2],
             scan: None,
@@ -823,6 +826,9 @@ impl Home {
         if let Some(v) = self.show.as_mut() {
             changed |= v.item_changed(item);
         }
+        if let Some(v) = self.detail.as_mut() {
+            changed |= v.item_changed(item);
+        }
         changed
     }
 
@@ -882,6 +888,7 @@ impl Home {
             | LibraryRequest::All { .. }
             | LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
+            | LibraryRequest::Remove { .. }
             | LibraryRequest::Places { .. }
             | LibraryRequest::Picture { .. }
             | LibraryRequest::Episodes { .. }
@@ -1062,6 +1069,7 @@ impl Home {
             && self.overlay.is_none()
             && self.all.is_none()
             && self.show.is_none()
+            && self.detail.is_none()
             && self.browser.is_none()
             && !matches!(self.focus, Focus::Hero(_) | Focus::Row { .. })
             && self
@@ -1078,6 +1086,7 @@ impl Home {
             || self.overlay.is_some()
             || self.all.is_some()
             || self.show.is_some()
+            || self.detail.is_some()
             || self.browser.is_some()
         {
             return None;
@@ -1298,6 +1307,10 @@ impl Home {
             let step = b.key(key, repeat);
             return self.browser_step(step, now);
         }
+        if let Some(v) = self.detail.as_mut() {
+            let step = v.key(key, repeat);
+            return self.detail_step(step, now);
+        }
         if let Some(v) = self.show.as_mut() {
             let step = v.key(key, repeat);
             return self.show_step(step, now);
@@ -1420,7 +1433,7 @@ impl Home {
                 }
                 vec![self.remember_order(kind)]
             }
-            S::Play(item) => self.play_item(&item, now),
+            S::Play(item) => self.open_item(&item, false, now),
             S::Open(item) => match ShowView::open(item) {
                 Some((v, step)) => {
                     self.show = Some(v);
@@ -1662,7 +1675,14 @@ impl Home {
                 }
             }
             Cmd::Ok if b == HeroButton::Details => {
-                self.toast("Details come in a later version", now)
+                // the hero's own screen, in progress or not (an episode's: not yet)
+                match self.hero().cloned() {
+                    Some(i) if i.kind() == lib::ItemKind::Film => {
+                        self.detail = Some(crate::detail::DetailView::open(i));
+                    }
+                    Some(_) => self.toast("An episode's details come in a later version", now),
+                    None => {}
+                }
             }
             Cmd::Ok | Cmd::Play | Cmd::PlayPause => {
                 if let Some(i) = self.hero().cloned() {
@@ -1739,12 +1759,55 @@ impl Home {
                         self.show = Some(v);
                         return self.show_step(step, now);
                     }
-                    return self.play_item(i, now);
+                    return self.open_item(i, cmd != Cmd::Ok, now);
                 }
             }
             Cmd::Pause | Cmd::Stop | Cmd::Forward | Cmd::Rewind | Cmd::Other => {}
         }
         Vec::new()
+    }
+
+    /// An item chosen: a film opens its own screen, unless it is in progress or `play` (the
+    /// Play key), which play it; anything else plays.
+    fn open_item(&mut self, item: &lib::Item, play: bool, now: Duration) -> Vec<Action> {
+        let in_progress = item.state.resume.is_some() && !item.state.watched;
+        if play || in_progress || item.kind() != lib::ItemKind::Film {
+            return self.play_item(item, now);
+        }
+        self.detail = Some(crate::detail::DetailView::open(item.clone()));
+        Vec::new()
+    }
+
+    /// What a key on a film's screen asked, carried out.
+    fn detail_step(&mut self, step: crate::detail::Step, now: Duration) -> Vec<Action> {
+        use crate::detail::Step as S;
+        match step {
+            S::Nothing => Vec::new(),
+            S::Play(item) => self.play_item(&item, now),
+            S::SetWatched(item, watched) => {
+                vec![Action::Library(LibraryRequest::SetWatched {
+                    item,
+                    watched,
+                })]
+            }
+            S::Remove(item) => {
+                self.detail = None;
+                let text = format!(
+                    "{} removed from the library; the next update finds it again",
+                    words::full_title(&item)
+                );
+                self.toast(&text, now);
+                vec![Action::Library(LibraryRequest::Remove { item: item.id })]
+            }
+            S::Say(text) => {
+                self.toast(text, now);
+                Vec::new()
+            }
+            S::Close => {
+                self.detail = None;
+                Vec::new()
+            }
+        }
     }
 
     /// What the player asked: its requests sent, its message shown; at its end Home is

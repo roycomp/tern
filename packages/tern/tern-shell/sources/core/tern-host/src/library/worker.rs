@@ -173,6 +173,7 @@ impl Worker {
                     lib.clear_resume(f)
                 });
             }
+            LibraryRequest::Remove { item } => self.remove(lib, item),
             LibraryRequest::Places { id } => {
                 let places = lib
                     .place_summaries()
@@ -391,11 +392,59 @@ impl Worker {
             }),
             LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
+            | LibraryRequest::Remove { .. }
             | LibraryRequest::Scan
             | LibraryRequest::SetPlace { .. } => {
                 self.tell(LibraryEvent::Refused { request, refusal })
             }
         }
+    }
+
+    /// An item taken out of the library: its files' rows dropped (the files are never
+    /// touched; a later scan adds them again), then the rows and lists said to have changed.
+    fn remove(&self, lib: &mut Library, item: tern_api::library::ItemId) {
+        let r = LibraryRequest::Remove { item };
+        let (files, kind) = if let Some(group) = conv::show_of_item(item) {
+            match lib.files_of_group(group) {
+                Ok(f) => (f, Kind::Shows),
+                Err(e) => return self.refuse(r, conv::error(&e)),
+            }
+        } else {
+            let Some(file) = conv::file_id(item) else {
+                return self.refuse(r, LibraryError::NoSuchItem);
+            };
+            match lib.item(file) {
+                Ok(Some((i, _))) => {
+                    let kind = match conv::item(&i).kind() {
+                        tern_api::library::ItemKind::Episode
+                        | tern_api::library::ItemKind::Show => Kind::Shows,
+                        tern_api::library::ItemKind::Film
+                        | tern_api::library::ItemKind::Unknown => Kind::Films,
+                    };
+                    (vec![file], kind)
+                }
+                Ok(None) => (Vec::new(), Kind::Films),
+                Err(e) => return self.refuse(r, conv::error(&e)),
+            }
+        };
+        if files.is_empty() {
+            return self.refuse(r, LibraryError::NoSuchItem);
+        }
+        for file in files {
+            if let Err(e) = lib.forget_file(file) {
+                return self.refuse(r, conv::error(&e));
+            }
+        }
+        log!("library: an item removed by the user (its files stay where they are)");
+        for row in [
+            Row::Resume,
+            Row::Continue,
+            Row::RecentlyAdded,
+            Row::TopOfYear,
+        ] {
+            self.tell(LibraryEvent::RowChanged { row, kind });
+        }
+        self.tell(LibraryEvent::ListChanged { kind });
     }
 
     /// A user's mark on an item: done, then the item as it is and its resume row changed.
@@ -407,7 +456,8 @@ impl Worker {
     ) {
         let item = match &r {
             LibraryRequest::SetWatched { item, .. } | LibraryRequest::ClearResume { item } => *item,
-            LibraryRequest::Row { .. }
+            LibraryRequest::Remove { .. }
+            | LibraryRequest::Row { .. }
             | LibraryRequest::All { .. }
             | LibraryRequest::Play { .. }
             | LibraryRequest::Scan

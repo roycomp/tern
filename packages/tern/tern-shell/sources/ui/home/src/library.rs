@@ -80,6 +80,7 @@ impl Asked {
             LibraryRequest::Play { .. }
             | LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
+            | LibraryRequest::Remove { .. }
             | LibraryRequest::Scan
             | LibraryRequest::Places { .. }
             | LibraryRequest::SetPlace { .. }
@@ -328,6 +329,7 @@ impl Library {
                         LibraryRequest::Play { .. }
                         | LibraryRequest::SetWatched { .. }
                         | LibraryRequest::ClearResume { .. }
+                        | LibraryRequest::Remove { .. }
                         | LibraryRequest::Scan
                         | LibraryRequest::Places { .. }
                         | LibraryRequest::SetPlace { .. }

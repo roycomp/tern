@@ -1655,8 +1655,10 @@ pub fn scene_with(
     } else {
         0.0
     };
+    // a film's own screen takes the whole frame (no bars, nothing of what it was opened from)
+    let d = if home.detail.is_some() { 1.0 } else { 0.0 };
     let mut content = Layer {
-        alpha: view.content.value * (1.0 - b) * (1.0 - a) * (1.0 - e),
+        alpha: view.content.value * (1.0 - b) * (1.0 - a) * (1.0 - e) * (1.0 - d),
         fade: Some(FADE),
         ..Layer::new()
     };
@@ -1668,7 +1670,7 @@ pub fn scene_with(
             if let Some(c) = home.content.get(k) {
                 shelf(&mut content, fonts, home, view, art, k, c);
                 if c.state(home.scan.as_ref()) == ShelfState::Rows {
-                    let over = view.content.value * (1.0 - b) * (1.0 - a);
+                    let over = view.content.value * (1.0 - b) * (1.0 - a) * (1.0 - d);
                     background = hero_backdrop(home, view, art, k, over);
                 }
             }
@@ -1697,9 +1699,14 @@ pub fn scene_with(
     {
         background.push(backdrop(id, e * backdrop_fade(art, id)));
     }
+    if let Some(v) = home.detail.as_ref()
+        && let Some(id) = backdrop_of(Some(&v.item))
+    {
+        background.push(backdrop(id, backdrop_fade(art, id)));
+    }
     // a show's bar of seasons takes the place of Home's bars
     let mut top = Layer {
-        alpha: 1.0 - e,
+        alpha: (1.0 - e) * (1.0 - d),
         ..Layer::new()
     };
     bar(&mut top, fonts, view, home.wall);
@@ -1711,10 +1718,19 @@ pub fn scene_with(
         layers.extend(browser::layers(fonts, home, view, b));
     }
     if a > 0.0 {
-        layers.extend(full::layers(fonts, home, view, art, a * (1.0 - e)));
+        layers.extend(full::layers(
+            fonts,
+            home,
+            view,
+            art,
+            a * (1.0 - e) * (1.0 - d),
+        ));
     }
     if e > 0.0 {
-        layers.extend(show::layers(fonts, home, view, art, e));
+        layers.extend(show::layers(fonts, home, view, art, e * (1.0 - d)));
+    }
+    if d > 0.0 {
+        layers.extend(detail::layers(fonts, home, art, d));
     }
     for l in &mut layers {
         l.alpha *= 1.0 - s;
@@ -1750,6 +1766,7 @@ pub fn scene_with(
 }
 
 mod browser;
+mod detail;
 mod full;
 mod player;
 mod settings_pane;

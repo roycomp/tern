@@ -32,6 +32,9 @@
 //! - [`LibraryRequest::SetWatched`] and [`LibraryRequest::ClearResume`] are answered with the
 //!   item as it is then ([`LibraryEvent::Item`]), and the rows they change are said to have
 //!   changed; or refused.
+//! - [`LibraryRequest::Remove`] is answered with the rows and the full list of the item's
+//!   kind said to have changed ([`LibraryEvent::RowChanged`], [`LibraryEvent::ListChanged`]);
+//!   or refused.
 //! - [`LibraryRequest::Scan`] scans every place now (the Power menu's "Update library"): the
 //!   scan's counts come as [`LibraryEvent::Scanning`] while it runs (merged while they wait:
 //!   only the latest matters) and [`LibraryEvent::Scanned`] once it has been through every
@@ -482,6 +485,10 @@ pub enum LibraryRequest {
     SetWatched { item: ItemId, watched: bool },
     /// The item starts from the beginning next time.
     ClearResume { item: ItemId },
+    /// Take the item out of the library (a show's item: every episode of it): what the box
+    /// knows of its files goes (their marks and resume points too); the files themselves are
+    /// never touched. A later scan that finds them adds them again, as new.
+    Remove { item: ItemId },
     /// Scan every place now.
     Scan,
     /// The places, with what each holds.

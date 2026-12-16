@@ -425,3 +425,10 @@ After trying image `bac9910-home`:
 - For Movies and TV: the sort chosen stays until changed by hand; OK on the active sort
   flips ascending/descending, a small arrow beside it shows which; each sort option
   keeps its own direction.
+
+## 2026-12-16 — A film's details screen, with options
+
+- Selecting a film opens its details screen (the hero's look, at the bottom left), not
+  playback; a film in progress still plays at once. The screen has an Options button:
+  mark watched/unwatched, choose the poster/fanart, remove from Tern's library (Tern-side
+  only: nothing on the source is touched; the next library update brings it back).

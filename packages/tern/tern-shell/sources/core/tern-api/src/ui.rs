@@ -360,6 +360,7 @@ fn library_backlog(request: LibraryRequest) -> CoreEvent {
         LibraryRequest::Play { .. }
         | LibraryRequest::SetWatched { .. }
         | LibraryRequest::ClearResume { .. }
+        | LibraryRequest::Remove { .. }
         | LibraryRequest::Scan
         | LibraryRequest::SetPlace { .. } => LibraryEvent::Refused { request, refusal },
     }
