@@ -1000,3 +1000,35 @@ fn generated_names_never_panic() {
         let _ = is_excluded(&name);
     }
 }
+
+#[test]
+fn a_titles_extras_folder_is_kept_out_by_how_its_name_ends() {
+    for rel in [
+        "Fog (2004) Season 4/Fog S04 Extras/A Recap.mkv",
+        "Fog (2004) Season 4/Fog S04 Extras/Hidden Extras/Bloopers.mkv",
+        "Paper Boat (2019)/Paper Boat Bonus Features/Making Of.mkv",
+        "Paper Boat (2019)/Special Features/Making Of.mkv",
+    ] {
+        assert!(is_excluded(rel), "{rel}");
+    }
+    // not at a place's top, and not a name that only holds the word
+    for rel in [
+        "Hidden Extras/Paper Boat (2019).mkv",
+        "The Extras Club (2010)/The Extras Club (2010).mkv",
+        "Films/Bonus Round (2011)/Bonus Round (2011).mkv",
+    ] {
+        assert!(!is_excluded(rel), "{rel}");
+    }
+}
+
+#[test]
+fn the_folders_above_a_file_name_it_too() {
+    assert_eq!(
+        folder_titles("harbour_lights_ii_2000/Harbour.Lights.2.2000.UHD.Remux.2160p.mkv"),
+        vec![("harbour lights ii".to_string(), Some(2000))]
+    );
+    // the nearest first; a season folder says nothing
+    let t = folder_titles("fog_2013/Fog.S01.1080p.BluRay.x264-GRP/Season 1/fog.s01e01.mkv");
+    assert_eq!(t.last(), Some(&("fog".to_string(), Some(2013))));
+    assert!(folder_titles("Paper Boat (2019).mkv").is_empty());
+}

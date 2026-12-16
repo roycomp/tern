@@ -4,7 +4,7 @@
 //! The library's store: one SQLite database on the box's own storage ([`DEFAULT_PATH`], beside
 //! the settings store), never on a share.
 //!
-//! Tables (schema version 4, [`MIGRATIONS`]):
+//! Tables (schema version 5, [`MIGRATIONS`]):
 //! - `places`: a place's root folder on the box (bytes, as the file system has it, its
 //!   components normalised: no trailing or doubled `/`), what it holds as the user said
 //!   ([`PlaceKind`], `kind`), what its files mostly are (`detected`, counted after each whole
@@ -241,6 +241,9 @@ pub const MIGRATIONS: &[&str] = &[
         group_key_sql!(),
         ") WHERE recognised.kind IN (1, 2);"
     ),
+    // 5: the matcher tries more names for a title (its folders', other spellings): the
+    // unmatched are due again at once, not after their week
+    "UPDATE groups SET tried = NULL WHERE state = 2",
 ];
 
 /// The connection's settings, at every open.

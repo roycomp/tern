@@ -392,3 +392,14 @@ After trying image `bac9910-home`:
 - Metadata is to be downloaded from TMDB in the background for all media, not when a title
   shows on screen; asked whether everything is kept locally in a database so TMDB is only
   called for what is new.
+
+## 2026-12-16 — The titles TMDB did not match
+
+- "we need to address the match failures. give me the list of them."
+
+## 2026-12-16 — The matcher's six changes
+
+- After the list of unmatched titles: make all six changes (extras folders kept off the
+  shelves; sequel numerals and "Episode N"; each side of AKA; punctuation and accents;
+  the show's year from its folder; the folder's name as a second candidate). "using folder
+  names for help is good as radarr/sonarr will already preprocess the names somewhat."

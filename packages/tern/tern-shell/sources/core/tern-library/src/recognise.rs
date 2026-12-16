@@ -51,7 +51,8 @@
 //! [`is_excluded`] keeps what isn't a title out of the library: extras folders (`Extras`,
 //! `Featurettes`, `Behind the Scenes`, `Trailers`, `Sample`, `Subs`, …; `Shorts`, `Clips`,
 //! `Other`, `Scenes` only inside another folder), disc structures (`VIDEO_TS`, `BDMV`: a disc
-//! folder isn't a playable file), NAS housekeeping (`@eaDir`, `#recycle`, `$RECYCLE.BIN`),
+//! folder isn't a playable file), a folder inside a title's whose name ends as an extras
+//! folder does ("Show S04 Extras", "Hidden Extras", "Bonus Features"), NAS housekeeping (`@eaDir`, `#recycle`, `$RECYCLE.BIN`),
 //! files ending `-trailer`, `-featurette` (and Jellyfin's other extras suffixes). A file with
 //! `sample` as a word in its name ([`has_sample_word`]) is a sample only beside a video at least
 //! 20 times its size, which the scanner, knowing the sizes, decides (`scan::SAMPLE_SHARE`); a
@@ -242,6 +243,58 @@ pub fn is_excluded_dir(name: &str, depth: usize) -> bool {
     l.starts_with('.')
         || EXCLUDED_DIRS.contains(&l.as_str())
         || (depth > 0 && NESTED_EXCLUDED_DIRS.contains(&l.as_str()))
+        || (depth > 0 && ends_as_extras(&l))
+}
+
+/// The words a title's extras folder ends with ("Show S04 Extras", "Hidden Extras", "Film
+/// Bonus Features"), in lower case.
+const EXTRAS_ENDINGS: &[&str] = &[
+    "extras",
+    "featurettes",
+    "bonus",
+    "bonus features",
+    "bonus material",
+    "special features",
+    "deleted scenes",
+    "behind the scenes",
+];
+
+/// Whether the lower-case folder name `l` ends as an extras folder does.
+/// Only inside another folder (a title's): everything under it is kept out.
+fn ends_as_extras(l: &str) -> bool {
+    let words: Vec<&str> = l
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    EXTRAS_ENDINGS.iter().any(|e| {
+        let end: Vec<&str> = e.split(' ').collect();
+        words.ends_with(&end)
+    })
+}
+
+/// The titles (and years) the folders above the file at `rel` name, the nearest first, at
+/// most three: other names the matcher may try for the file's title (a library manager's
+/// folder is often cleaner than a release's file name). Season, part and excluded folders
+/// say nothing.
+pub fn folder_titles(rel: &str) -> Vec<(String, Option<u16>)> {
+    let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+    let Some((_, folders)) = parts.split_last() else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, Option<u16>)> = Vec::new();
+    for f in folders.iter().rev() {
+        if season_folder(f).is_some() || part_folder(f).is_some() {
+            continue;
+        }
+        let n = parse_name(f);
+        if !n.title.is_empty() && !out.iter().any(|(t, _)| *t == n.title) {
+            out.push((n.title, n.year));
+        }
+        if out.len() == 3 {
+            break;
+        }
+    }
+    out
 }
 
 /// Whether the file `name` is an extra (or hidden).

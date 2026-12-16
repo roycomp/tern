@@ -365,25 +365,49 @@ impl Fetcher<'_> {
                 return Ok(Some(f.id));
             }
         }
-        // the year's search first (when there is a year), then the title's alone
-        let tries: &[bool] = if task.year.is_some() {
-            &[true, false]
-        } else {
-            &[false]
-        };
-        for &strict in tries {
-            let req = match task.kind {
-                TitleKind::Film => ctx.search_movie(&task.name, task.year, strict),
-                TitleKind::Show => ctx.search_tv(&task.name, task.year, strict),
+        // its own name's spellings first, then its folders' names (a folder's year counts
+        // when the name has none; a folder of another year is another title's)
+        let mut names: Vec<(String, Option<u16>)> = matcher::candidates(&task.name)
+            .into_iter()
+            .map(|n| (n, task.year))
+            .collect();
+        for (alt, alt_year) in &task.alts {
+            let year = match (task.year, *alt_year) {
+                (Some(y), Some(a)) if y.abs_diff(a) > 1 => continue,
+                (Some(y), _) => Some(y),
+                (None, a) => a,
             };
-            let resp = self.send(&req, ctl)?;
-            let found: Vec<Found> = if resp.status == 200 {
-                api::read_search(task.kind, &resp.body).unwrap_or_default()
+            for n in matcher::candidates(alt) {
+                if !names
+                    .iter()
+                    .any(|(m, y)| m.eq_ignore_ascii_case(&n) && *y == year)
+                {
+                    names.push((n, year));
+                }
+            }
+        }
+        names.truncate(matcher::MAX_CANDIDATES);
+        for (name, year) in &names {
+            // the year's search first (when there is a year), then the title's alone
+            let tries: &[bool] = if year.is_some() {
+                &[true, false]
             } else {
-                Vec::new()
+                &[false]
             };
-            if let Some(id) = matcher::pick(&found, &task.name, task.year) {
-                return Ok(Some(id));
+            for &strict in tries {
+                let req = match task.kind {
+                    TitleKind::Film => ctx.search_movie(name, *year, strict),
+                    TitleKind::Show => ctx.search_tv(name, *year, strict),
+                };
+                let resp = self.send(&req, ctl)?;
+                let found: Vec<Found> = if resp.status == 200 {
+                    api::read_search(task.kind, &resp.body).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                if let Some(id) = matcher::pick(&found, name, *year) {
+                    return Ok(Some(id));
+                }
             }
         }
         Ok(None)

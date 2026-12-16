@@ -2213,3 +2213,24 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   `tern-library/src/store/meta.rs`). Not reviewed (agents over the limit); it raises what
   one round asks of TMDB by one small picture an episode, at the same pace (4 a second).
 - Tests: the fetch round's and the host's retry test follow; 1245 pass.
+
+## 2026-12-16 — The matcher tries more names; extras folders by their endings
+
+- **From the Pi:** some titles had no match (list in the local log
+  `docs/logs/2026-12-16-unmatched-titles.md`): bonus features of a season counted as
+  films, sequels TMDB numbers its own way, an `AKA` name, a possessive without its
+  apostrophe, one with a macron, and a show whose year only its top folder gives.
+- **Extras** (`recognise::is_excluded_dir`, `ends_as_extras`): inside a title's folder, a
+  folder whose name ends as an extras folder does ("Show S04 Extras", "Hidden Extras",
+  "Bonus Features", "Special Features") is kept out whole.
+- **More names per title** (`tmdb::matcher::candidates`, at most 8, each through the same
+  `pick`): each side of `AKA`; a lone `s` as a possessive; sequel numbers 2 to 10 in the
+  other notation, without "Episode N", without a number in the middle. Then the titles of
+  the folders above one of its files (`recognise::folder_titles`, carried in
+  `GroupTask::alts`), with the folder's year when the name has none; a folder of another
+  year is skipped.
+- **Folding** (`matcher::normalise`): macrons, carons and the other Latin Extended-A
+  marks; a lone `s` joins the word before it.
+- **Schema 5:** the unmatched are due again at once (their week's wait cleared), so the
+  new rules are tried at the next start. An older image can't open a version-5 database.
+- Not reviewed (agents over the limit). 1249 tests pass.

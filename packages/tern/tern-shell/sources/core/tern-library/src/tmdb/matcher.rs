@@ -3,8 +3,10 @@
 
 //! Which of a search's results a name is: never a guess.
 //!
-//! Titles are compared [`normalise`]d (case, accents, punctuation, `&`, a leading article
-//! and white space don't count). [`pick`] takes, in order:
+//! Titles are compared [`normalise`]d (case, accents, punctuation, `&`, a leading article,
+//! a possessive's lost apostrophe and white space don't count). A name is tried as several
+//! [`candidates`] (each side of an `AKA`, sequel numbers as TMDB may write them), each
+//! through the same steps. [`pick`] takes, in order:
 //! 1. the one result whose title (or original title) is the name's and whose year is its
 //!    year;
 //! 2. else the one whose title is the name's and whose year is a year off (a release a year
@@ -51,6 +53,20 @@ pub fn normalise(s: &str) -> String {
             'ý' | 'ÿ' | 'Ý' => Some("y"),
             'ß' => Some("ss"),
             'œ' | 'Œ' => Some("oe"),
+            'ā' | 'ă' | 'ą' | 'Ā' | 'Ă' | 'Ą' => Some("a"),
+            'ć' | 'č' | 'ĉ' | 'ċ' | 'Ć' | 'Č' => Some("c"),
+            'ď' | 'đ' | 'Ď' | 'Đ' => Some("d"),
+            'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'Ē' | 'Ė' | 'Ę' | 'Ě' => Some("e"),
+            'ğ' | 'ģ' | 'Ğ' => Some("g"),
+            'ī' | 'į' | 'ı' | 'Ī' | 'İ' => Some("i"),
+            'ł' | 'ľ' | 'ļ' | 'Ł' => Some("l"),
+            'ń' | 'ň' | 'ņ' | 'Ń' | 'Ň' => Some("n"),
+            'ō' | 'ő' | 'Ō' | 'Ő' => Some("o"),
+            'ř' | 'Ř' => Some("r"),
+            'ś' | 'š' | 'ş' | 'ș' | 'Ś' | 'Š' | 'Ş' | 'Ș' => Some("s"),
+            'ť' | 'ţ' | 'ț' | 'Ť' | 'Ț' => Some("t"),
+            'ū' | 'ů' | 'ű' | 'ų' | 'Ū' | 'Ů' | 'Ű' => Some("u"),
+            'ź' | 'ž' | 'ż' | 'Ź' | 'Ž' | 'Ż' => Some("z"),
             '&' => Some(" and "),
             _ => None,
         };
@@ -82,7 +98,14 @@ pub fn normalise(s: &str) -> String {
             }
         }
     }
-    let t = out.trim_end();
+    // a lone `s` is a possessive whose apostrophe a file name lost ("Keeper_s Rest"): joined,
+    // as "Keeper's" is
+    let out = out.trim_end().replace(" s ", "s ");
+    let out = match out.strip_suffix(" s") {
+        Some(head) => format!("{head}s"),
+        None => out,
+    };
+    let t = out.as_str();
     for article in ["the ", "a ", "an "] {
         if let Some(rest) = t.strip_prefix(article)
             && !rest.is_empty()
@@ -91,6 +114,114 @@ pub fn normalise(s: &str) -> String {
         }
     }
     t.to_string()
+}
+
+/// At most this many names are tried for one title.
+pub const MAX_CANDIDATES: usize = 8;
+
+const ROMAN: [&str; 9] = ["II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
+
+/// A sequel's number, 2 to 10, written in digits or Roman numerals.
+fn numeral(word: &str) -> Option<usize> {
+    if let Ok(n) = word.parse::<usize>() {
+        return (2..=10).contains(&n).then_some(n);
+    }
+    ROMAN
+        .iter()
+        .position(|r| r.eq_ignore_ascii_case(word))
+        .map(|p| p + 2)
+}
+
+/// The names to try for `name`, itself first, at most [`MAX_CANDIDATES`]: each side of an
+/// `AKA` ("O Farol AKA The Lighthouse"); a lone `s` as a possessive ("Keeper s
+/// Rest": "Keeper's Rest"); and, since TMDB writes a sequel's number its own way, the name with
+/// its numbers 2 to 10 in the other notation ("Harbour Lights 2": "Harbour Lights
+/// II"), without an "Episode N" ("Star Saga Episode VII The Long Night") and without a
+/// number that isn't its last word ("Harbour Lights 5 Low Tide"). Each is still
+/// matched by [`pick`]'s steps: a candidate is another spelling to look up, never a guess.
+pub fn candidates(name: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let add = |out: &mut Vec<String>, s: String| {
+        let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !s.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(&s)) {
+            out.push(s);
+        }
+    };
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let mut bases: Vec<Vec<&str>> = vec![words.clone()];
+    if let Some(at) = words.iter().position(|w| w.eq_ignore_ascii_case("aka"))
+        && at > 0
+        && at + 1 < words.len()
+    {
+        // the second is usually the English one, which TMDB's search knows best
+        bases.push(words[at + 1..].to_vec());
+        bases.push(words[..at].to_vec());
+    }
+    for base in &bases {
+        add(&mut out, base.join(" "));
+    }
+    for base in &bases {
+        // a possessive
+        if base.iter().skip(1).any(|w| *w == "s") {
+            let mut s = String::new();
+            for (i, w) in base.iter().enumerate() {
+                if i > 0 && *w == "s" {
+                    s.push_str("'s");
+                } else {
+                    if i > 0 {
+                        s.push(' ');
+                    }
+                    s.push_str(w);
+                }
+            }
+            add(&mut out, s);
+        }
+        let numbered = base.iter().skip(1).any(|w| numeral(w).is_some());
+        if !numbered {
+            continue;
+        }
+        // the other notation
+        let other: Vec<String> = base
+            .iter()
+            .enumerate()
+            .map(|(i, w)| match numeral(w).filter(|_| i > 0) {
+                Some(n) if w.parse::<usize>().is_ok() => ROMAN[n - 2].to_string(),
+                Some(n) => n.to_string(),
+                None => (*w).to_string(),
+            })
+            .collect();
+        add(&mut out, other.join(" "));
+        // without "Episode N"
+        let mut no_episode: Vec<&str> = Vec::new();
+        let mut i = 0;
+        while i < base.len() {
+            if base[i].eq_ignore_ascii_case("episode")
+                && base
+                    .get(i + 1)
+                    .is_some_and(|w| numeral(w).is_some() || *w == "I" || *w == "1")
+            {
+                i += 2;
+                continue;
+            }
+            no_episode.push(base[i]);
+            i += 1;
+        }
+        if no_episode.len() < base.len() && no_episode.len() >= 2 {
+            add(&mut out, no_episode.join(" "));
+        }
+        // without a number in its middle
+        let inner: Vec<&str> = base
+            .iter()
+            .enumerate()
+            .filter(|(i, w)| !(*i > 0 && *i + 1 < base.len() && numeral(w).is_some()))
+            .map(|(_, w)| *w)
+            .collect();
+        if inner.len() < base.len() && inner.len() >= 2 {
+            add(&mut out, inner.join(" "));
+        }
+    }
+    out.truncate(MAX_CANDIDATES);
+    out
 }
 
 fn same_title(r: &Found, name: &str) -> bool {
@@ -198,6 +329,50 @@ mod tests {
             year,
             popularity,
         }
+    }
+
+    #[test]
+    fn a_name_is_tried_in_the_spellings_tmdb_may_use() {
+        assert_eq!(candidates("Paper Boat"), vec!["Paper Boat"]);
+        // a sequel's number in the other notation; a number in the middle may go
+        assert_eq!(
+            candidates("Harbour Lights 2"),
+            vec!["Harbour Lights 2", "Harbour Lights II"]
+        );
+        assert_eq!(candidates("harbour lights iii")[1], "harbour lights 3");
+        assert_eq!(
+            candidates("Harbour Lights 5 Low Tide"),
+            vec![
+                "Harbour Lights 5 Low Tide",
+                "Harbour Lights V Low Tide",
+                "Harbour Lights Low Tide"
+            ]
+        );
+        // "Episode N" goes
+        assert!(
+            candidates("Star Saga Episode VII The Long Night")
+                .contains(&"Star Saga The Long Night".to_string())
+        );
+        // each side of an AKA, the second first
+        assert_eq!(
+            candidates("O Farol AKA The Lighthouse"),
+            vec!["O Farol AKA The Lighthouse", "The Lighthouse", "O Farol"]
+        );
+        // a possessive that lost its apostrophe
+        assert_eq!(candidates("Keeper s Rest")[1], "Keeper's Rest");
+        // a title's own leading number stays; never more than the cap
+        assert_eq!(candidates("2 Lanes"), vec!["2 Lanes"]);
+        assert!(candidates("A 2 B 3 C 4 AKA D 5 E 6 F 7").len() <= MAX_CANDIDATES);
+    }
+
+    #[test]
+    fn a_lost_apostrophe_and_more_accents_fold() {
+        assert_eq!(normalise("Keeper s Rest"), normalise("Keeper's Rest"));
+        assert_eq!(normalise("The Keepers"), "keepers");
+        assert_eq!(normalise("Sābūn"), "sabun");
+        assert_eq!(normalise("Łódź Żuraw"), "lodz zuraw");
+        let r = [found(1, "Sābūn", Some(2025), 2.0)];
+        assert_eq!(pick(&r, "Sabun", Some(2025)), Some(1));
     }
 
     #[test]

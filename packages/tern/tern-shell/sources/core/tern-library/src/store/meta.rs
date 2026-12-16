@@ -316,6 +316,9 @@ pub struct GroupTask {
     pub tmdb: Option<u32>,
     pub imdb: Option<String>,
     pub need: Need,
+    /// Other names for it, from the folders of one of its files (the nearest first), each
+    /// with the year its folder gives: tried after its own name.
+    pub alts: Vec<(String, Option<u16>)>,
 }
 
 /// A group with a file there (`g` the group).
@@ -457,7 +460,7 @@ impl Library {
         let retry = now - to_i64(RETRY_UNMATCHED.as_secs());
         let refresh = now - to_i64(REFRESH_AFTER.as_secs());
         let refresh_retry = now - to_i64(RETRY_REFRESH.as_secs());
-        Ok(self
+        let mut tasks = self
             .stmt(concat!(
                 "SELECT g.id, g.kind, g.name, g.year, g.tmdb_hint, g.imdb_hint, g.state, t.tmdb \
                  FROM groups g LEFT JOIN titles t ON t.id = g.title WHERE ",
@@ -490,9 +493,30 @@ impl Library {
                         tmdb: small(r.opt_int(4)?),
                         imdb: r.opt_text(5)?,
                         need,
+                        alts: Vec::new(),
                     })
                 },
-            )?)
+            )?;
+        for t in &mut tasks {
+            if t.need == Need::Match {
+                t.alts = self.folder_titles_of(t.id)?;
+            }
+        }
+        Ok(tasks)
+    }
+
+    /// The titles the folders of one of the group's files name (its first file there).
+    fn folder_titles_of(&mut self, group: GroupId) -> Result<Vec<(String, Option<u16>)>> {
+        let paths = self
+            .stmt(
+                "SELECT f.path FROM recognised r JOIN files f ON f.id = r.file \
+                 WHERE r.grp = ?1 AND f.missing_since IS NULL ORDER BY f.id LIMIT 1",
+            )?
+            .query(&[Value::Int(group.0)], |r| r.blob(0))?;
+        Ok(paths
+            .first()
+            .map(|p| crate::recognise::folder_titles(&String::from_utf8_lossy(p)))
+            .unwrap_or_default())
     }
 
     /// The group is matched to the title `title`, at `now`.
