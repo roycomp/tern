@@ -307,6 +307,56 @@ fn series_face(item: &lib::Item) -> lib::Item {
     face
 }
 
+/// A thin dark haze round a progress bar at `rect`, for it to read on a bright picture.
+fn bar_haze(layer: &mut Layer, rect: [f32; 4]) {
+    let [x, y, w, h] = rect;
+    layer.shapes.push(shadow(
+        [x - 1.0, y - 1.0, w + 2.0, h + 2.0],
+        h * 0.5 + 1.0,
+        5.0,
+        0.0,
+        grey(0.0, 0.75),
+    ));
+    layer.shapes.push(
+        Shape::new(
+            Kind::Fill,
+            x - 1.5,
+            y - 1.5,
+            w + 3.0,
+            h + 3.0,
+            h * 0.5 + 1.5,
+        )
+        .color(grey(0.0, 0.55)),
+    );
+}
+
+/// Watched: a green tick in the upper right corner of a picture whose top right is
+/// (`right`, `top`), on a small dark haze.
+pub(crate) fn tick(layer: &mut Layer, right: f32, top: f32) {
+    const GREEN: [f32; 4] = [0.25, 0.86, 0.42, 1.0];
+    let (x, y) = (right - 40.0, top + 12.0);
+    layer.shapes.push(shadow(
+        [x - 4.0, y - 4.0, 34.0, 30.0],
+        15.0,
+        8.0,
+        0.0,
+        grey(0.0, 0.7),
+    ));
+    // two strokes of round dots: down to the elbow, then up to the right
+    let strokes = [((2.0, 12.0), (9.0, 19.0)), ((9.0, 19.0), (24.0, 3.0))];
+    for ((ax, ay), (bx, by)) in strokes {
+        let len = f32::hypot(bx - ax, by - ay);
+        let steps = (len / 1.5).ceil() as usize;
+        for n in 0..=steps {
+            let u = n as f32 / steps as f32;
+            let (px, py) = (ax + (bx - ax) * u, ay + (by - ay) * u);
+            layer.shapes.push(
+                Shape::new(Kind::Fill, x + px - 2.5, y + py - 2.5, 5.0, 5.0, 2.5).color(GREEN),
+            );
+        }
+    }
+}
+
 /// The room between what is in progress and a row's own tiles.
 const LEAD_GAP: f32 = 70.0;
 
@@ -663,11 +713,15 @@ fn plain_picture(
 }
 
 /// A tile's resume bar and watched mark, over the picture's place `inner`.
-fn tile_state(layer: &mut Layer, fonts: &Fonts, item: &lib::Item, inner: [f32; 4], grow: f32) {
+fn tile_state(layer: &mut Layer, item: &lib::Item, inner: [f32; 4], grow: f32) {
     let [x, y, w, h] = inner;
     if let Some(done) = words::progress(&item.state) {
         let bh = BAR_H * grow;
         let pad = 14.0 * grow;
+        bar_haze(
+            layer,
+            [x + pad, y + h - 10.0 * grow - bh, w - 2.0 * pad, bh],
+        );
         layer.shapes.push(
             Shape::new(
                 Kind::Progress,
@@ -682,7 +736,7 @@ fn tile_state(layer: &mut Layer, fonts: &Fonts, item: &lib::Item, inner: [f32; 4
         );
     }
     if item.state.watched {
-        mark(layer, fonts, "Watched", x - 6.0, y - 6.0);
+        tick(layer, x + w, y);
     }
 }
 
@@ -747,7 +801,7 @@ pub(crate) fn poster_tile(
             );
         }
     }
-    tile_state(layer, fonts, item, inner, grow);
+    tile_state(layer, item, inner, grow);
     if focus > 0.01 {
         let left = x - POSTER_W * (grow - 1.0) * 0.5;
         let below = y + POSTER_H * (1.0 + (grow - 1.0) * 0.5) + 32.0;
@@ -824,7 +878,7 @@ pub(crate) fn wide_tile(
         base,
         WHITE,
     );
-    tile_state(layer, fonts, item, inner, grow);
+    tile_state(layer, item, inner, grow);
 }
 
 /// A library item's tile in a row of `span` columns: a poster, or a wide tile.
@@ -902,6 +956,7 @@ pub(crate) fn tile_of(layer: &mut Layer, fonts: &Fonts, t: &TileFace, x: f32, y:
     if let Some(done) = t.progress {
         let bh = BAR_H * grow;
         let by = y + h - BAR_FOOT * grow - bh;
+        bar_haze(layer, [x + pad, by, w - 2.0 * pad, bh]);
         layer.shapes.push(
             Shape::new(Kind::Progress, x + pad, by, w - 2.0 * pad, bh, bh * 0.5)
                 .params(done, 0.0)
@@ -941,7 +996,7 @@ pub(crate) fn tile_of(layer: &mut Layer, fonts: &Fonts, t: &TileFace, x: f32, y:
         );
     }
     if t.watched {
-        mark(layer, fonts, "Watched", x, y);
+        tick(layer, x + w, y);
     }
 }
 

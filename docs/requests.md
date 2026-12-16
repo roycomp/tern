@@ -383,3 +383,12 @@ After trying image `bac9910-home`:
   in place of Home's two bars; the series' hero cluster goes from the view, only the fanart
   stays as the background; each episode panel gets the same slight dark tint.
 - The user, mid-round: "moving right and left while on an episode should move between seasons".
+
+## 2026-12-16 — Watched tick, progress bar haze, smoked focus, metadata in the background
+
+- The watched mark is a green tick at the upper right of the poster or still; the progress
+  bar gets a thin black haze round it; the highlighted episode keeps the dark look, like
+  smoked glass.
+- Metadata is to be downloaded from TMDB in the background for all media, not when a title
+  shows on screen; asked whether everything is kept locally in a database so TMDB is only
+  called for what is new.

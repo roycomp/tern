@@ -336,14 +336,15 @@ macro_rules! group_due {
     };
 }
 /// A picture to fetch now (`p` the picture; `?1` the tries, `?3` fetched before then is
-/// stale): a UI wants it, or it is a matched title's with a file there, never fetched or
-/// stale.
+/// stale): a UI wants it, or it is a matched title's with a file there (its poster, backdrop
+/// or logo, or a still of one of its episodes), never fetched or stale.
 macro_rules! picture_due {
     () => {
         "p.failures < ?1 AND ((p.file IS NULL AND p.wanted = 1) \
      OR ((p.file IS NULL AND p.fetched IS NULL OR p.file IS NOT NULL AND p.fetched < ?3) \
      AND EXISTS (SELECT 1 FROM titles t JOIN groups g ON g.title = t.id \
-     WHERE p.id IN (t.poster, t.backdrop, t.logo) AND EXISTS ( \
+     WHERE (p.id IN (t.poster, t.backdrop, t.logo) OR EXISTS (SELECT 1 FROM episodes e \
+     WHERE e.title = t.id AND e.still = p.id)) AND EXISTS ( \
      SELECT 1 FROM recognised r JOIN files f ON f.id = r.file \
      WHERE r.grp = g.id AND f.missing_since IS NULL))))"
     };
@@ -891,9 +892,9 @@ impl Library {
     }
 
     /// The pictures to fetch at `now`, at most `limit`: the wanted ones first, then the
-    /// posters, backdrops and logos of the matched titles with a file there never fetched or
-    /// fetched before `now` less [`REFRESH_AFTER`] (stills, and pictures the cache dropped,
-    /// only when wanted again), each not failed [`PICTURE_TRIES`] times.
+    /// posters, backdrops, logos and episode stills of the matched titles with a file there
+    /// never fetched or fetched before `now` less [`REFRESH_AFTER`] (pictures the cache
+    /// dropped only when wanted again), each not failed [`PICTURE_TRIES`] times.
     pub fn pictures_to_fetch(&mut self, now: i64, limit: usize) -> Result<Vec<PictureRow>> {
         let stale = now - to_i64(REFRESH_AFTER.as_secs());
         Ok(self

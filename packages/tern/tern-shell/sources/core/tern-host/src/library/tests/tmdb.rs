@@ -310,6 +310,8 @@ struct DownTmdb {
     up: FakeTmdb,
     down: Arc<std::sync::atomic::AtomicBool>,
     asked: Arc<Mutex<usize>>,
+    /// The episodes' stills alone can't be had (the rest of TMDB answers).
+    no_stills: bool,
 }
 
 impl Transport for DownTmdb {
@@ -317,7 +319,9 @@ impl Transport for DownTmdb {
         if let Ok(mut n) = self.asked.lock() {
             *n += 1;
         }
-        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.down.load(std::sync::atomic::Ordering::SeqCst)
+            || (self.no_stills && req.target.contains("/w300/"))
+        {
             return Err(NetError::Timeout);
         }
         self.up.get(req)
@@ -349,8 +353,8 @@ fn asked_past(asked: &Mutex<usize>, n: usize, within: Duration) -> bool {
     false
 }
 
-/// While TMDB is down, a picture asked for doesn't start a round before the failure's wait
-/// is over: only new settings do.
+/// After a round failed (here on the episodes' stills), a picture asked for doesn't start a
+/// round before the failure's wait is over: only new settings do.
 #[test]
 fn a_picture_asked_while_tmdb_is_down_waits_for_the_retry() {
     if no_sqlite() {
@@ -368,6 +372,7 @@ fn a_picture_asked_while_tmdb_is_down_waits_for_the_retry() {
             up: FakeTmdb(Arc::new(Mutex::new(Vec::new()))),
             down: d.clone(),
             asked: a.clone(),
+            no_stills: true,
         }) as Box<dyn Transport>)
     });
     cfg.decoder = Arc::new(|| Box::new(FakeDecoder));
@@ -396,15 +401,10 @@ fn a_picture_asked_while_tmdb_is_down_waits_for_the_retry() {
         .as_ref()
         .and_then(|a| a.still)
         .expect("a still");
-    let before = settled(&asked);
-    // down: the still asked for starts a round, which fails
-    down.store(true, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(r.picture(still), Err(LibraryError::NotYet(NotYet::Picture)));
-    assert!(
-        asked_past(&asked, before, Duration::from_secs(5)),
-        "a round"
-    );
+    // the stills come in the background, and here they can't be had: the round has failed
+    // and waits; then everything is down
     let failed = settled(&asked);
+    down.store(true, std::sync::atomic::Ordering::SeqCst);
     // asked again meanwhile: nothing until the retry is due
     for _ in 0..3 {
         assert_eq!(r.picture(still), Err(LibraryError::NotYet(NotYet::Picture)));
@@ -444,6 +444,7 @@ fn a_share_mounted_starts_matching_at_once_after_tmdb_was_down() {
             up: FakeTmdb(Arc::new(Mutex::new(Vec::new()))),
             down: d.clone(),
             asked: a.clone(),
+            no_stills: false,
         }) as Box<dyn Transport>)
     });
     let mut r = Rig::start(cfg);

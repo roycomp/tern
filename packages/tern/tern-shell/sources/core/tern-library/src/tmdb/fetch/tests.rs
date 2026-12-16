@@ -290,25 +290,21 @@ fn a_round_matches_fetches_and_caches() {
     let file = row.file.expect("fetched");
     assert_eq!(w.cache.read(&file).ok().as_deref(), Some(JPEG));
     assert!(ctl.news.contains(&News::Picture(poster)));
-    // the stills are fetched only when asked
-    assert!(!targets.iter().any(|t| t.contains("/w300/")));
-    // and a second round asks nothing
-    let before = w.asked().len();
-    assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
-    assert_eq!(w.asked().len(), before);
-    // asked for a still: fetched first
+    // the episodes' stills come in the same round, nothing waiting for a UI to ask
+    assert!(targets.contains(&"/t/p/w300/e1.jpg"));
     let eps = w.lib.list(Kind::Shows, Order::Title, 10).expect("episodes");
     let still = eps
         .iter()
         .find_map(|i| i.episode.as_ref().and_then(|e| e.still))
         .expect("E01's still");
+    let row = w.lib.picture(still).expect("row").expect("there");
+    assert!(row.file.is_some());
+    // and a second round asks nothing, a still asked for or not
+    let before = w.asked().len();
+    assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
     w.lib.want_picture(still).expect("want");
     assert_eq!(w.round(&mut ctl, true, 1 << 30), Outcome::Done);
-    let last = w.asked().last().cloned().expect("asked");
-    assert_eq!(
-        (last.0.as_str(), last.1.as_str()),
-        (IMAGE_HOST, "/t/p/w300/e1.jpg")
-    );
+    assert_eq!(w.asked().len(), before);
 }
 
 #[test]

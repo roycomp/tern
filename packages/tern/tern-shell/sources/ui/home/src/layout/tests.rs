@@ -601,12 +601,12 @@ fn a_resume_point_draws_a_bar_on_its_tile_and_watched_a_mark() {
         bars.iter().all(|b| (b.a - 0.25).abs() < 0.01),
         "30 of 120 min"
     );
-    // the watched mark: a dark capsule on its tile
-    let marks = s
+    // the watched mark: a tick of round dots on its tile, one tick's worth
+    let dots = s
         .shapes()
-        .filter(|s| s.kind == Kind::Fill && s.h == 34.0)
+        .filter(|s| s.kind == Kind::Fill && s.w == 5.0 && s.h == 5.0)
         .count();
-    assert_eq!(marks, 1);
+    assert!((15..=30).contains(&dots), "{dots}");
 }
 
 #[test]

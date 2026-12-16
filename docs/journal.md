@@ -2198,3 +2198,18 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - Specials (season 0) come last (`ShowView::answered`). Left and Right on an episode change
   the season, the focus staying in the list.
 - 1245 tests pass; render `tern-home-art-show.png` in `docs/logs/2026-12-15-home-v1-shots/`.
+
+## 2026-12-16 — Watched tick, bar haze, smoked focus; stills fetched in the background
+
+- **Watched** is a green tick at the upper right of the poster or still (`layout::tick`,
+  drawn from round dots: the baked icon set has no check mark); the progress bar has a thin
+  dark haze round it (`layout::bar_haze`); the focused episode keeps the dark panel over
+  its glass (smoked glass).
+- **Metadata:** the user asked for everything to come in the background and be kept on
+  the box. It already did for matches, details, seasons, posters, backdrops and logos
+  (checked on the Pi: nearly all matched, nothing left to do; the counts are in the local
+  log). The one thing fetched only when shown was the episodes'
+  stills: they are now due in the round too (`picture_due!` in
+  `tern-library/src/store/meta.rs`). Not reviewed (agents over the limit); it raises what
+  one round asks of TMDB by one small picture an episode, at the same pace (4 a second).
+- Tests: the fetch round's and the host's retry test follow; 1245 pass.

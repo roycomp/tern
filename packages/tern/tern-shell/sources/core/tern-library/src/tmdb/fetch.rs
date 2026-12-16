@@ -10,7 +10,7 @@
 //!    request, and for a show the seasons of its episodes on the box; after each, one
 //!    matched title's poster (the shelves fill as matching goes);
 //! 3. the seasons new episodes need;
-//! 4. the posters, backdrops and logos of the matched titles (never fetched, or fetched 150
+//! 4. the posters, backdrops, logos and episode stills of the matched titles (never fetched, or fetched 150
 //!    days ago: `store::meta::REFRESH_AFTER`), into the cache, which is then held under its
 //!    size by dropping what was used longest ago.
 //!

@@ -7,7 +7,7 @@
 //! fill, a lens of brighter glass while the chooser has the focus); under it the season's
 //! episodes as a list, each its still (a wide tile, with its resume bar and watched mark) and
 //! beside it its number and title, its length and air date, two lines of its overview; the
-//! focused one on a capsule of brighter glass. The list scrolls to keep the focused episode
+//! focused one on a capsule of smoked glass. The list scrolls to keep the focused episode
 //! whole and fades out under the chooser.
 
 use crate::all::Loading;
@@ -139,9 +139,6 @@ fn episode(
 ) {
     let (x, w) = (MARGIN - 18.0, VIEW_W - 2.0 * MARGIN + 36.0);
     // a slight dark panel under every episode, for its words
-    layer.shapes.push(
-        Shape::new(Kind::Fill, x, y - 12.0, w, ROW_H, 44.0).color(grey(0.0, DARK * (1.0 - f))),
-    );
     if f > 0.01 {
         layer.shapes.push(shadow(
             [x, y - 12.0, w, ROW_H],
@@ -154,6 +151,11 @@ fn episode(
             .shapes
             .push(glass(x, y - 12.0, w, ROW_H, 44.0, f, LENS).opacity(f));
     }
+    // a slight dark panel under every episode, for its words; the focused one's glass
+    // stays dark under it too: smoked glass
+    layer
+        .shapes
+        .push(Shape::new(Kind::Fill, x, y - 12.0, w, ROW_H, 44.0).color(grey(0.0, DARK)));
     let grow = 1.0 + TILE_GROW * f;
     let sy = y + (ROW_H - 24.0 - STILL_H) * 0.5;
     let place = plain_ground(layer, item, [MARGIN, sy, STILL_W, STILL_H], f);
@@ -163,7 +165,7 @@ fn episode(
         let ask = (STILL_W * (1.0 + TILE_GROW), STILL_H * (1.0 + TILE_GROW));
         plain_picture(layer, art, id, ask, place, 0.0);
     }
-    tile_state(layer, fonts, item, inner, grow);
+    tile_state(layer, item, inner, grow);
     let heading = fonts.fit(Face::Heading, &words::episode_heading(item), WORDS_W);
     text(
         layer,
