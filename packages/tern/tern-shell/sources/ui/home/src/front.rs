@@ -123,6 +123,8 @@ pub struct Front {
     output: Option<Output>,
     /// Something changed: a frame is due.
     dirty: bool,
+    /// The time of day where the box is.
+    clock: crate::clock::Clock,
     /// The plane is taken off (a file plays, nothing over it).
     hidden: bool,
     /// The view rested at the last frame: the next motion starts a period before its frame.
@@ -181,6 +183,7 @@ impl Front {
             library: Library::new(),
             pictures: Pictures::new(),
             fading: false,
+            clock: crate::clock::Clock::new(),
             folders: Folders::new(),
             fonts,
             painter,
@@ -664,6 +667,10 @@ impl Front {
         if let Some(o) = &self.overlay {
             wait = wait.min(o.next.saturating_sub(now));
         }
+        // the clock's next minute
+        if let Some(s) = self.home.wall {
+            wait = wait.min(Duration::from_secs(u64::from(60 - s % 60)));
+        }
         wait.max(Duration::from_millis(1))
     }
 
@@ -789,6 +796,12 @@ impl Front {
     pub fn tick(&mut self, now: Duration, plane: &mut dyn Plane) {
         let (changed, actions) = self.home.tick(now);
         if changed {
+            self.dirty = true;
+        }
+        // the clock's minute changed: drawn where it shows (Home's bar, the player's overlay)
+        let wall = self.clock.seconds_of_day();
+        if self.home.set_wall(wall) && (self.home.playing.is_none() || self.home.player_shows(now))
+        {
             self.dirty = true;
         }
         self.library.tick(now);

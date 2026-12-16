@@ -30,21 +30,28 @@ fn played(actions: &[Action]) -> Option<(SessionId, ItemId)> {
 }
 
 #[test]
-fn home_starts_on_movies_and_content_takes_the_focus() {
+fn home_starts_on_movies_and_the_focus_stays_on_the_bar() {
     let mut h = Home::new();
     assert_eq!(h.tab, Tab::Movies);
     assert_eq!(h.focus, Focus::Bar(Item::Movies));
     assert_eq!(h.content[0].state(None), ShelfState::Loading);
+    // content arriving leaves the focus on the bar's Movies: the hero cycles freely
+    h.rows_answered(Kind::Films, lib::Row::RecentlyAdded, Ok(films(1, 10)));
+    assert!(h.hero().is_some());
+    assert_eq!(h.focus, Focus::Bar(Item::Movies));
+    let first = h.hero().map(|i| i.id);
+    h.tick(HERO_EVERY + Duration::from_millis(1));
+    assert_ne!(h.hero().map(|i| i.id), first);
+    assert_eq!(h.focus, Focus::Bar(Item::Movies));
     stock(&mut h, Kind::Films, Vec::new(), films(1, 10), None);
     assert_eq!(h.focus, Focus::Hero(HeroButton::Play));
     // Resume is empty and the year's best not yet: one row, Recently added
     let rows: Vec<lib::Row> = h.content[0].rows.iter().map(|r| r.which).collect();
     assert_eq!(rows, vec![lib::Row::RecentlyAdded]);
     assert_eq!(h.content[0].rows[0].title, "Recently added");
-    // later answers don't take the focus back once it has moved
-    press(&mut h, &[Key::Up]);
-    stock(&mut h, Kind::Films, Vec::new(), films(1, 11), None);
-    assert_eq!(h.focus, Focus::Bar(Item::Movies));
+    // later answers leave the focus where it is
+    h.rows_answered(Kind::Films, lib::Row::RecentlyAdded, Ok(films(1, 11)));
+    assert_eq!(h.focus, Focus::Hero(HeroButton::Play));
 }
 
 #[test]

@@ -431,6 +431,9 @@ pub struct Home {
     pub focus: Focus,
     /// The tile focus the hero is to follow, and since when it rests there.
     follow: Option<(Focus, Duration)>,
+    /// The second of the day where the box is (`crate::clock`), for the bar's clock and the
+    /// player's "ends at"; none while the system's clock isn't set.
+    pub wall: Option<u32>,
     pub overlay: Option<Overlay>,
     pub content: [Content; 2],
     /// The places, for the Explore tab.
@@ -450,8 +453,7 @@ pub struct Home {
     scan_asked: bool,
     /// Picks the hero among the recently added (`Home::seed`).
     seed: u64,
-    /// The first content has taken the focus (once, at the start).
-    started: bool,
+
     pub playing: Option<Player>,
     pub toast: Option<Toast>,
     /// The glass's frost, percent (0 nearly clear, 100 the full look): `crate::frost`.
@@ -602,6 +604,7 @@ impl Home {
             tab: Tab::Movies,
             focus: Focus::Bar(Item::Movies),
             follow: None,
+            wall: None,
             overlay: None,
             content: [Content::new(Kind::Films), Content::new(Kind::Shows)],
             places: Vec::new(),
@@ -612,7 +615,6 @@ impl Home {
             scan: None,
             scan_asked: false,
             seed: 0,
-            started: false,
             playing: None,
             toast: None,
             frost_percent: crate::frost::DEFAULT_PERCENT,
@@ -788,17 +790,7 @@ impl Home {
             let to = self.remap(k, &old, f);
             self.last_content[k] = Some(to).filter(|f| !matches!(f, Focus::Bar(_)));
         }
-        // the first content to arrive takes the focus at the start
-        if self.focus == Focus::Bar(Item::Movies)
-            && self.tab == Tab::Movies
-            && self.overlay.is_none()
-            && self.all.is_none()
-            && !self.started
-            && self.has_hero()
-        {
-            self.started = true;
-            self.focus = Focus::Hero(HeroButton::Play);
-        }
+        // at the start the focus stays on the bar's Movies: the hero cycles freely
         if !self.focus_valid(self.focus) {
             self.focus = Focus::Bar(self.tab.item());
         }
@@ -1095,6 +1087,15 @@ impl Home {
         Some((k, id))
     }
 
+    /// The time of day moved on (`secs`: the second of the local day); whether what shows
+    /// of it (the minute) changed.
+    pub fn set_wall(&mut self, secs: Option<u32>) -> bool {
+        let minute = |s: Option<u32>| s.map(|s| s / 60);
+        let changed = minute(self.wall) != minute(secs);
+        self.wall = secs;
+        changed
+    }
+
     /// When the hero of the tab shown next changes by itself.
     fn hero_deadline(&self) -> Option<Duration> {
         let k = self.tab.shelf()?;
@@ -1286,8 +1287,6 @@ impl Home {
         if self.going_down.is_some() {
             return Vec::new();
         }
-        // a key pressed: the first content no longer takes the focus
-        self.started = true;
         if let Some(p) = self.playing.as_mut() {
             let out = p.key(key, repeat, now);
             return self.player_out(out, now);

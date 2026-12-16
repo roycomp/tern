@@ -347,3 +347,10 @@ pictures come premultiplied and are drawn so.
 - Each episode is on a panel with the same slight dark tint.
 - Left and Right on an episode move between seasons.
 
+## Clock, "Ends at" and where the focus starts (the user, 2026-12-16)
+
+- The bar's right-hand group shows the time of day, 24-hour, before Settings and Power.
+  It is not a place for the focus.
+- The player's overlay shows when the file ends ("Ends at 22:34") beside its duration.
+- At start-up the focus stays on Movies in the bar, so the hero cycles freely; Down
+  reaches the hero's buttons.

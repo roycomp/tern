@@ -350,7 +350,12 @@ fn the_library_fills_the_tabs_ok_plays_an_item_and_back_stops() {
     assert_eq!(ids(&rows[0]), vec![4, 1, 8, 4, 3, 2, 1]);
     assert!(!r.front.home.content[1].rows.is_empty());
     assert!(r.front.home.hero().is_some());
-    // Down to Resume, OK: the core plays the item from where it stopped
+    // Down past the hero to Resume, OK: the core plays the item from where it stopped
+    assert_eq!(
+        r.front.home.focus,
+        crate::home::Focus::Bar(crate::home::Item::Movies)
+    );
+    r.key(Key::Down);
     r.key(Key::Down);
     r.key(Key::Select);
     r.turn();
@@ -398,7 +403,8 @@ fn the_library_fills_the_tabs_ok_plays_an_item_and_back_stops() {
 fn an_item_played_to_its_end_leaves_resume_and_is_marked_watched() {
     let mut r = Rig::new();
     r.stock();
-    // Down to Resume (Orbit Station), Right: Ten Lanterns, at 40:00
+    // Down past the hero to Resume (Orbit Station), Right: Ten Lanterns, at 40:00
+    r.key(Key::Down);
     r.key(Key::Down);
     r.key(Key::Right);
     r.key(Key::Select);
@@ -432,6 +438,7 @@ fn a_refused_play_says_why_and_home_is_back() {
     r.frame();
     // the item vanishes from the library before OK reaches the core
     let session = tern_api::playback::SessionId(1);
+    r.key(Key::Down);
     r.key(Key::Down);
     r.key(Key::Select);
     let refused = tern_api::library::LibraryEvent::Refused {

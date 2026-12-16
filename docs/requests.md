@@ -403,3 +403,9 @@ After trying image `bac9910-home`:
   shelves; sequel numerals and "Episode N"; each side of AKA; punctuation and accents;
   the show's year from its folder; the folder's name as a second candidate). "using folder
   names for help is good as radarr/sonarr will already preprocess the names somewhat."
+
+## 2026-12-16 — Ends at, a clock, and the start-up focus
+
+- The player's OSD shows an "ends at" time; Home's right-hand bubble (Settings, Power)
+  shows the current time, 24-hour, not selectable; at start-up the focus stays on Movies
+  in the top-left bubble, so the hero cycles freely.

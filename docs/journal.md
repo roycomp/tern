@@ -2245,3 +2245,18 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   only when it has the same words as one of the name's candidates, sequel numbers aside.
   So a folder adds its year and its way of writing a number, never another title.
   The wrong matches are of groups with no file left: nothing shows them. 1250 tests pass.
+
+## 2026-12-16 — A clock in the bar, "Ends at" in the player, the focus stays on the bar
+
+- **Clock** (`ui/home/src/clock.rs`): the time of day from the system's clock and the
+  zone file `/etc/localtime` (TZif transitions, then the footer's rule), read by Home
+  itself: no crate, no libc call. Nothing shows before the system's clock is set. The
+  front end wakes at each minute and redraws only where the time shows.
+- **Bar:** the right-hand group starts with the time, 24-hour, as words: the focus never
+  lands on it.
+- **Player overlay:** "Ends at HH:MM" beside the duration, from the time left.
+- **Start-up:** content arriving no longer moves the focus to the hero's Play; it stays
+  on the bar's Movies, so the hero rotates. Tests and the shot scenes that began on the
+  hero set that focus themselves.
+- **Open:** the Pi's zone is UTC (nothing in Tern sets one yet), so the clock is wrong
+  wherever the zone isn't UTC until a time-zone setting exists.

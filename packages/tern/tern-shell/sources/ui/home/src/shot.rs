@@ -597,6 +597,8 @@ pub fn png(
             .map(|b| (b, String::new()));
     }
     let mut home = Home::with_settings(settings);
+    // a fixed time of day, so a picture is the same from one run to the next
+    home.wall = Some(21 * 3600 + 5 * 60);
     if let Some(p) = frost {
         home.take_frost(crate::frost::Frost {
             percent: p,
@@ -625,6 +627,13 @@ pub fn png(
     } else {
         stock(&mut home, lib::Kind::Films, films());
         stock(&mut home, lib::Kind::Shows, episodes());
+    }
+    // the scenes' keys start from the hero (one Down from where Home starts)
+    if shot != Shot::ArtHero
+        && home.focus == crate::home::Focus::Bar(crate::home::Item::Movies)
+        && home.hero().is_some()
+    {
+        home.focus = crate::home::Focus::Hero(crate::home::HeroButton::Play);
     }
     let mut now = Duration::from_secs(100);
     let keys: &[Key] = match shot {

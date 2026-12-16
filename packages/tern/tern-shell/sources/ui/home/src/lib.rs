@@ -34,6 +34,7 @@
 
 mod all;
 mod browser;
+mod clock;
 mod folders;
 mod front;
 mod frost;

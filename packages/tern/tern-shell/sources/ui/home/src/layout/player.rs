@@ -90,7 +90,7 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, now: Duration) -> Vec<Lay
     let mut out = Vec::new();
     let o = view.play.overlay.value;
     if o > 0.01 {
-        out.push(panel(fonts, p, view, now, o));
+        out.push(panel(fonts, p, view, now, o, home.wall));
         out.extend(popup(fonts, p, view, now, o));
     }
     let b = view.play.bar.value;
@@ -196,7 +196,14 @@ pub fn control_places(fonts: &Fonts, p: &Player) -> Vec<(Control, f32, f32)> {
         .collect()
 }
 
-fn panel(fonts: &Fonts, p: &Player, view: &View, now: Duration, t: f32) -> Layer {
+fn panel(
+    fonts: &Fonts,
+    p: &Player,
+    view: &View,
+    now: Duration,
+    t: f32,
+    wall: Option<u32>,
+) -> Layer {
     let y = PANEL_Y + 18.0 * (1.0 - t);
     let mut l = Layer {
         alpha: t,
@@ -306,7 +313,7 @@ fn panel(fonts: &Fonts, p: &Player, view: &View, now: Duration, t: f32) -> Layer
             );
         }
         if let Some(d) = d {
-            right_aligned(
+            let w = right_aligned(
                 &mut l,
                 fonts,
                 Face::Body,
@@ -315,6 +322,20 @@ fn panel(fonts: &Fonts, p: &Player, view: &View, now: Duration, t: f32) -> Layer
                 y + TIMES_AT,
                 grey(1.0, 0.8),
             );
+            // when it ends, by the box's clock, at the speed it plays
+            if let (Some(a), Some(wall)) = (at, wall) {
+                let left_secs = u32::try_from(d.saturating_sub(a).as_secs()).unwrap_or(0);
+                let ends = format!("Ends at {}", crate::clock::hh_mm(wall + left_secs));
+                right_aligned(
+                    &mut l,
+                    fonts,
+                    Face::Body,
+                    &ends,
+                    right - w - 36.0,
+                    y + TIMES_AT,
+                    grey(1.0, 0.8),
+                );
+            }
         }
     }
     // the controls

@@ -56,6 +56,10 @@ pub fn stock(
         Row::TopOfYear,
         top.ok_or(LibraryError::NotYet(NotYet::Ratings)),
     );
+    // as after one Down from the bar at the start: the tests begin on the hero
+    if h.focus == crate::home::Focus::Bar(crate::home::Item::Movies) && h.hero().is_some() {
+        h.focus = crate::home::Focus::Hero(crate::home::HeroButton::Play);
+    }
 }
 
 /// Home with the fake core's settings, `movies` films recently added and `tv` on the TV

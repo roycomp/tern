@@ -458,7 +458,8 @@ pub fn bar_items(fonts: &Fonts, view: &View) -> [(f32, f32); 6] {
     out
 }
 
-fn bar(layer: &mut Layer, fonts: &Fonts, view: &View) {
+fn bar(layer: &mut Layer, fonts: &Fonts, view: &View, wall: Option<u32>) {
+    let time = wall.map(crate::clock::hh_mm);
     let items = bar_items(fonts, view);
     let y = BAR_TOP + BAR_PAD;
     // the two groups' glass
@@ -471,9 +472,16 @@ fn bar(layer: &mut Layer, fonts: &Fonts, view: &View) {
         let (Some(first), Some(last)) = (group.first(), group.last()) else {
             continue;
         };
-        let x0 = first.0.min(last.0) - BAR_PAD;
+        let mut x0 = first.0.min(last.0) - BAR_PAD;
         let x1 = (first.0 + first.1).max(last.0 + last.1) + BAR_PAD;
         let h = ITEM + 2.0 * BAR_PAD;
+        // the right group starts with the time of day: words only, never a place for the
+        // focus
+        let clock = time.as_deref().filter(|_| right).map(|t| {
+            let w = fonts.measure(Face::Label, t);
+            x0 -= w + 30.0;
+            (t, x0 + 26.0)
+        });
         layer.shapes.push(shadow(
             [x0, BAR_TOP, x1 - x0, h],
             h * 0.5 * R_PILL,
@@ -484,6 +492,17 @@ fn bar(layer: &mut Layer, fonts: &Fonts, view: &View) {
         layer
             .shapes
             .push(glass(x0, BAR_TOP, x1 - x0, h, h * 0.5 * R_PILL, 0.0, TINT));
+        if let Some((t, tx)) = clock {
+            text(
+                layer,
+                fonts,
+                Face::Label,
+                t,
+                tx.round(),
+                BAR_TOP + h * 0.5 + 9.0,
+                grey(1.0, 0.9),
+            );
+        }
     }
     for item in Item::ALL {
         let i = item.index();
@@ -1683,7 +1702,7 @@ pub fn scene_with(
         alpha: 1.0 - e,
         ..Layer::new()
     };
-    bar(&mut top, fonts, view);
+    bar(&mut top, fonts, view, home.wall);
     // Settings is a view of its own: Home's page fades out beneath it, so nothing of the
     // page shows through the pane's glass (at a low frost its words would)
     let s = view.settings.value;
