@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+"""Sets the box's time zone by itself.
+
+    tern-timezone watch    look the zone up now, again once a day, and keep it set
+    tern-timezone once     look it up once; exit 0 when a zone is set, 1 when none was found
+    tern-timezone show     print the zone in use
+
+Where the zone comes from, in this order:
+
+1. /storage/.config/tern-timezone, when it names a zone (one line, like "Europe/Paris"):
+   the user's own choice. Nothing is asked of anyone.
+2. A lookup service, asked over HTTPS (certificates verified) which zone the address the
+   request comes from is in. The request carries nothing but a generic User-Agent; the
+   service sees the box's public address, as any site it visits does. The services, tried
+   in order until one names a zone the system knows: SERVICES below.
+
+A name counts only when /usr/share/zoneinfo holds a file of that name, so an answer can pick
+among the system's zones and do nothing else.
+
+What is written, both on the box's own storage and both replaced whole (a new file or link
+renamed over the old):
+
+- /storage/.cache/timezone: "TIMEZONE=<zone>", which LibreELEC's tz-data.service reads at
+  boot, so the zone is there before the network is;
+- /var/run/localtime: the link /etc/localtime points to, to the zone's file, so the change
+  shows at once.
+
+The zone's file holds its rules (summer time and the like), so nothing more is needed when
+the clocks change. A box that has moved is found at the next daily lookup, or at a restart.
+"""
+import json
+import os
+import re
+import sys
+import time
+import urllib.request
+
+ZONEINFO = "/usr/share/zoneinfo"
+MANUAL = "/storage/.config/tern-timezone"
+STORED = "/storage/.cache/timezone"
+LINK = "/var/run/localtime"
+
+# Each answers a plain GET with the zone's name somewhere in a short body (JSON or text).
+SERVICES = (
+    "https://ipwho.is/?fields=timezone.id",
+    "https://ipinfo.io/timezone",
+)
+USER_AGENT = "tern-timezone/1"
+TIMEOUT = 15
+MAX_BODY = 4096
+
+FIRST_RETRY = 20
+MAX_RETRY = 3600
+DAILY = 24 * 3600
+MANUAL_CHECK = 60
+
+NAME = re.compile(r"[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)+")
+
+
+def log(text):
+    print("tern-timezone: " + text, flush=True)
+
+
+def is_zone(name, zoneinfo=ZONEINFO):
+    """Whether `name` is one of the system's zones: a plain relative name of a TZif file."""
+    if not name or len(name) > 64 or not re.fullmatch(r"[A-Za-z0-9_+/-]+", name):
+        return False
+    if name.startswith("/") or name.endswith("/") or "//" in name:
+        return False
+    path = os.path.join(zoneinfo, name)
+    try:
+        if os.path.islink(path) and not os.path.realpath(path).startswith(
+                os.path.realpath(zoneinfo) + os.sep):
+            return False
+        with open(path, "rb") as f:
+            return os.path.isfile(path) and f.read(4) == b"TZif"
+    except OSError:
+        return False
+
+
+def zone_in(body, zoneinfo=ZONEINFO):
+    """The first of the system's zones an answer's text names; none when it names none."""
+    text = body.decode("utf-8", "replace") if isinstance(body, bytes) else body
+    text = text.replace("\\/", "/")
+    for found in NAME.findall(text):
+        if is_zone(found, zoneinfo):
+            return found
+    return None
+
+
+def manual(path=MANUAL, zoneinfo=ZONEINFO):
+    """The zone the user wrote by hand; none without the file or with no zone in it."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f.read(4096).splitlines():
+                line = line.split("#", 1)[0].strip()
+                if line:
+                    return line if is_zone(line, zoneinfo) else None
+    except OSError:
+        pass
+    return None
+
+
+def fetch(url):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "*/*"})
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        return r.read(MAX_BODY)
+
+
+def lookup(services=SERVICES, get=fetch, zoneinfo=ZONEINFO):
+    """The zone the first service that answers with one names; none when none does."""
+    for url in services:
+        host = url.split("/")[2]
+        try:
+            zone = zone_in(get(url), zoneinfo)
+        except Exception as e:  # the network's many ways to fail: the next service
+            log("%s: %s" % (host, type(e).__name__))
+            continue
+        if zone:
+            return zone
+        log("%s: no zone in its answer" % host)
+    return None
+
+
+def current(link=LINK, zoneinfo=ZONEINFO):
+    """The zone the link points to; none when it points nowhere known."""
+    try:
+        target = os.readlink(link)
+    except OSError:
+        return None
+    prefix = zoneinfo.rstrip("/") + "/"
+    return target[len(prefix):] if target.startswith(prefix) else None
+
+
+def stored(path=STORED):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f.read(4096).splitlines():
+                if line.startswith("TIMEZONE="):
+                    return line[len("TIMEZONE="):].strip()
+    except OSError:
+        pass
+    return None
+
+
+def replace_file(path, text):
+    tmp = path + ".tern-new"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def replace_link(link, target):
+    tmp = link + ".tern-new"
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    os.symlink(target, tmp)
+    os.replace(tmp, link)
+
+
+def apply(zone, link=LINK, store=STORED, zoneinfo=ZONEINFO):
+    """Makes `zone` the system's; whether anything changed."""
+    changed = False
+    if stored(store) != zone:
+        os.makedirs(os.path.dirname(store), exist_ok=True)
+        replace_file(store, "TIMEZONE=%s\n" % zone)
+        changed = True
+    if current(link, zoneinfo) != zone:
+        replace_link(link, os.path.join(zoneinfo, zone))
+        changed = True
+    return changed
+
+
+def settle(get=fetch, paths=None):
+    """One round: the zone now set (the user's, or the one looked up), or none."""
+    p = {"manual": MANUAL, "link": LINK, "store": STORED, "zoneinfo": ZONEINFO}
+    p.update(paths or {})
+    zone = manual(p["manual"], p["zoneinfo"])
+    how = "set by hand"
+    if zone is None:
+        zone = lookup(SERVICES, get, p["zoneinfo"])
+        how = "looked up"
+    if zone is None:
+        return None, False
+    if apply(zone, p["link"], p["store"], p["zoneinfo"]):
+        log("the time zone is now %s (%s)" % (zone, how))
+    return zone, how == "set by hand"
+
+
+def watch():
+    retry = FIRST_RETRY
+    while True:
+        zone, by_hand = settle()
+        if zone is None:
+            log("no zone yet; again in %d s" % retry)
+            time.sleep(retry)
+            retry = min(retry * 2, MAX_RETRY)
+            continue
+        retry = FIRST_RETRY
+        # a zone by hand is watched for a change; a looked-up one is asked again in a day,
+        # sooner when the user writes one by hand meanwhile
+        until = time.monotonic() + (MANUAL_CHECK if by_hand else DAILY)
+        seen = manual()
+        while time.monotonic() < until and manual() == seen:
+            time.sleep(MANUAL_CHECK)
+
+
+def main(argv):
+    what = argv[1] if len(argv) > 1 else "watch"
+    if what == "watch":
+        watch()
+    elif what == "once":
+        return 0 if settle()[0] else 1
+    elif what == "show":
+        print(current() or "UTC")
+    else:
+        print(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

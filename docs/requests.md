@@ -409,3 +409,8 @@ After trying image `bac9910-home`:
 - The player's OSD shows an "ends at" time; Home's right-hand bubble (Settings, Power)
   shows the current time, 24-hour, not selectable; at start-up the focus stays on Movies
   in the top-left bubble, so the hero cycles freely.
+
+## 2026-12-16 — Time zone set by itself; a plain black background
+
+- The time zone sets itself wherever the box is, with summer time and the like; Home's
+  default background is plain black, not the coloured swirls.

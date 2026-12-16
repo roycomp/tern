@@ -69,6 +69,9 @@
 # Sleep with the TV: the bootloader's HDMI wake sources (packages/tern/tern-sleep)
   ADDITIONAL_PACKAGES+=" tern-sleep"
 
+# The time zone set by itself, from where the box is (packages/tern/tern-timezone)
+  ADDITIONAL_PACKAGES+=" tern-timezone"
+
 # What the settings add-on brought and the boot still needs (backup restore, factory reset),
 # and the default hostname (packages/tern/tern-system)
   ADDITIONAL_PACKAGES+=" tern-system"

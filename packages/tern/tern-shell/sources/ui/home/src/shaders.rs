@@ -49,9 +49,8 @@ vec4 out_color(vec4 c) {
     };
 }
 
-/// Home's background: a deep gradient with soft coloured light and two thin luminous arcs,
-/// something for the glass to bend; dithered against banding. Drawn at the frame's size, and
-/// once at a quarter of it for the blur.
+/// Home's background where no picture shows: plain black (the user, 2026-12-16), through
+/// the output's curve like everything else.
 pub const BACKGROUND_FS: &str = concat!(
     "#version 300 es
 precision highp float;
@@ -59,28 +58,8 @@ in vec2 v_uv;
 out vec4 o_color;
 ",
     common!(),
-    "float hash(vec2 p) {
-    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
-}
-vec3 blob(vec2 q, vec2 c, vec2 r, vec3 col) {
-    vec2 d = (q - c) / r;
-    return col * exp(-dot(d, d));
-}
-float arc(vec2 q, vec2 c, float r, float w) {
-    float d = length(q - c) - r;
-    return exp(-d * d / (w * w));
-}
-void main() {
-    vec2 q = vec2(v_uv.x * 16.0 / 9.0, v_uv.y);
-    vec3 c = mix(vec3(0.040, 0.050, 0.095), vec3(0.020, 0.028, 0.055), v_uv.y);
-    c += blob(q, vec2(0.30, 0.10), vec2(0.70, 0.50), vec3(0.06, 0.20, 0.30));
-    c += blob(q, vec2(1.50, 0.22), vec2(0.65, 0.50), vec3(0.24, 0.10, 0.34));
-    c += blob(q, vec2(1.25, 1.00), vec2(0.80, 0.42), vec3(0.30, 0.14, 0.05));
-    c += blob(q, vec2(0.35, 1.00), vec2(0.70, 0.38), vec3(0.04, 0.12, 0.26));
-    c += vec3(0.10, 0.13, 0.18) * arc(q, vec2(1.95, 1.55), 1.30, 0.012);
-    c += vec3(0.12, 0.08, 0.14) * arc(q, vec2(-0.30, -0.70), 1.25, 0.018);
-    c += (hash(gl_FragCoord.xy) - 0.5) / 255.0;
-    o_color = vec4(encode(c), 1.0);
+    "void main() {
+    o_color = vec4(encode(vec3(0.0)), 1.0);
 }
 "
 );

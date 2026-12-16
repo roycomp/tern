@@ -5,12 +5,12 @@
 //! system's clock and the time zone the system is set to (`/etc/localtime`, a TZif file,
 //! RFC 8536: its transitions, and past the last of them its footer's rule, `M` dates only).
 //! A file that can't be read, or isn't one, is UTC. The zone is read again every few
-//! minutes, so a change of it shows without a restart.
+//! seconds, so a change of it (tern-timezone's, once the network is up) shows by itself.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const ZONE_FILE: &str = "/etc/localtime";
-const RELOAD: Duration = Duration::from_secs(300);
+const RELOAD: Duration = Duration::from_secs(20);
 
 /// A rule for the years after a zone's last transition (the footer's POSIX `TZ` string).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

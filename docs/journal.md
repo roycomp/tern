@@ -2260,3 +2260,24 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   hero set that focus themselves.
 - **Open:** the Pi's zone is UTC (nothing in Tern sets one yet), so the clock is wrong
   wherever the zone isn't UTC until a time-zone setting exists.
+
+## 2026-12-16 — The time zone sets itself; a plain black background
+
+- **Background:** Home's generated background (where no picture shows) is plain black
+  (`ui/home/src/shaders.rs`, `BACKGROUND_FS`).
+- **Time zone** (`packages/tern/tern-timezone`, a Python tool and its service, in the
+  image through `distributions/Tern/options`): asks a lookup service over verified HTTPS
+  which zone the box's public address is in (ipwho.is, then ipinfo.io; a plain GET with a
+  generic User-Agent), takes a name only when `/usr/share/zoneinfo` has that file, and
+  makes it the system's: LibreELEC's `/storage/.cache/timezone` (read at boot) and the
+  link `/var/run/localtime` (at once). Asked at start (retrying until the network is up)
+  and once a day. A zone in `/storage/.config/tern-timezone` is the user's own: used, and
+  nothing asked. Summer time comes from the zone's file. 35 checks
+  (`tests/test_tern_timezone.py`, no network).
+- **Why a tool and not the core:** the core talks to TMDB's two hosts only and writes
+  through one guarded store; this is the OS's business, as LibreELEC's own zone unit is.
+- **Considered and left:** ConnMan's online check names the client's zone in a header but
+  only logs it, and its server did not answer from the build machine.
+- Home's clock reads the zone again every 20 s, so the change shows by itself.
+- **Open:** no switch in Settings yet (Auto / a zone picked by hand); the file is the
+  only override.

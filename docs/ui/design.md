@@ -354,3 +354,4 @@ pictures come premultiplied and are drawn so.
 - The player's overlay shows when the file ends ("Ends at 22:34") beside its duration.
 - At start-up the focus stays on Movies in the bar, so the hero cycles freely; Down
   reaches the hero's buttons.
+- Home's background where no picture shows is plain black (the user, 2026-12-16).

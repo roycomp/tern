@@ -1,0 +1,13 @@
+[Unit]
+Description=Set the time zone by itself
+# after the zone the last start left is in place; the tool waits for the network itself,
+# so nothing waits for this
+After=tz-data.service
+
+[Service]
+ExecStart=/usr/bin/tern-timezone watch
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
