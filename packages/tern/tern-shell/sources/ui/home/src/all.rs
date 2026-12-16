@@ -58,10 +58,58 @@ pub enum Step {
     Nothing,
     /// Ask the list (again) in this order.
     Ask(Kind, Sort),
+    /// The order shown was turned round (the list is already turned): to be remembered.
+    Turned(Kind),
     Play(Item),
     /// Open a show's seasons and episodes.
     Open(Item),
     Close,
+}
+
+/// A shelf's order as it is remembered (the core's `ui.sort.films`, `ui.sort.shows`): the
+/// order, and which orders are shown reversed from the core's own direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Order {
+    pub sort: usize,
+    pub reversed: [bool; SORTS.len()],
+}
+
+impl Order {
+    /// From the packed number (tern-api's `settings`, "A UI's memory"); an order not offered
+    /// is Title.
+    pub fn unpack(n: i64) -> Order {
+        let n = u8::try_from(n).unwrap_or(0);
+        let sort = usize::from(n & 7);
+        let mut reversed = [false; SORTS.len()];
+        for (i, r) in reversed.iter_mut().enumerate() {
+            *r = n >> (3 + i) & 1 == 1;
+        }
+        Order {
+            sort: if sort < SORTS.len() && offered(SORTS[sort]) {
+                sort
+            } else {
+                0
+            },
+            reversed,
+        }
+    }
+
+    pub fn pack(&self) -> i64 {
+        let bits = self
+            .reversed
+            .iter()
+            .enumerate()
+            .fold(0i64, |n, (i, r)| n | (i64::from(*r) << (3 + i)));
+        bits | (self.sort as i64 & 7)
+    }
+}
+
+/// Whether an order runs upwards (A to Z, the shortest first) as the core gives it.
+pub fn ascends(s: Sort) -> bool {
+    match s {
+        Sort::Title | Sort::Runtime => true,
+        Sort::Year | Sort::DateAdded | Sort::Rating => false,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +117,8 @@ pub struct AllView {
     pub kind: Kind,
     /// The order shown (or asked).
     pub sort: Sort,
+    /// The orders shown reversed from the core's own direction, by their place in [`SORTS`].
+    pub reversed: [bool; SORTS.len()],
     pub loading: Loading,
     pub items: Vec<Item>,
     /// The core's list stopped short.
@@ -81,10 +131,17 @@ pub struct AllView {
 
 impl AllView {
     /// The list of `kind` opened in `sort`: its request ([`Step::Ask`]).
+    #[cfg(test)]
     pub fn open(kind: Kind, sort: Sort) -> (AllView, Step) {
+        AllView::open_as(kind, sort, [false; SORTS.len()])
+    }
+
+    /// The same, with the orders' remembered directions.
+    pub fn open_as(kind: Kind, sort: Sort, reversed: [bool; SORTS.len()]) -> (AllView, Step) {
         let v = AllView {
             kind,
             sort,
+            reversed,
             loading: Loading::Pending,
             items: Vec::new(),
             truncated: false,
@@ -104,6 +161,9 @@ impl AllView {
         match list {
             Ok(l) => {
                 self.items = l.items;
+                if self.reversed[sort_index(sort)] {
+                    self.items.reverse();
+                }
                 self.truncated = l.truncated;
                 self.loading = Loading::Ready;
             }
@@ -118,6 +178,19 @@ impl AllView {
             .unwrap_or(self.focus)
             .min(self.items.len().saturating_sub(1));
         true
+    }
+
+    /// Whether the order shown runs upwards now.
+    pub fn upwards(&self) -> bool {
+        ascends(self.sort) != self.reversed[sort_index(self.sort)]
+    }
+
+    /// The order as it is to be remembered.
+    pub fn order(&self) -> Order {
+        Order {
+            sort: sort_index(self.sort),
+            reversed: self.reversed,
+        }
     }
 
     /// An item as it is now, in place.
@@ -187,8 +260,12 @@ impl AllView {
                     self.focus = 0;
                     return Step::Ask(self.kind, at);
                 }
-                // the order shown: down to the grid
-                self.chooser = None;
+                // the order shown: turned round, the focus on its first
+                let i = sort_index(at);
+                self.reversed[i] = !self.reversed[i];
+                self.items.reverse();
+                self.focus = 0;
+                return Step::Turned(self.kind);
             }
             Key::PageUp
             | Key::PageDown
@@ -325,6 +402,44 @@ mod tests {
     }
 
     #[test]
+    fn ok_on_the_order_shown_turns_it_round_and_each_order_keeps_its_direction() {
+        let (mut v, _) = AllView::open(Kind::Films, Sort::Title);
+        assert!(v.answered(Kind::Films, Sort::Title, Ok(items(8))));
+        let first = v.items[0].id;
+        assert!(v.upwards());
+        v.key(Key::Up, false);
+        assert_eq!(v.key(Key::Select, false), Step::Turned(Kind::Films));
+        assert!(!v.upwards());
+        assert_eq!(v.items[7].id, first);
+        assert_eq!((v.focus, v.chooser), (0, Some(Sort::Title)));
+        // a fresh answer comes turned too
+        assert!(v.answered(Kind::Films, Sort::Title, Ok(items(8))));
+        assert_eq!(v.items[7].id, first);
+        // another order has its own direction (the newest first: downwards)
+        v.key(Key::Right, false);
+        assert_eq!(
+            v.key(Key::Select, false),
+            Step::Ask(Kind::Films, Sort::Year)
+        );
+        assert!(v.answered(Kind::Films, Sort::Year, Ok(items(8))));
+        assert!(!v.upwards());
+        assert_eq!(v.items[0].id, first);
+        assert_eq!(v.key(Key::Select, false), Step::Turned(Kind::Films));
+        assert!(v.upwards());
+        // remembered, packed and back
+        let o = v.order();
+        assert_eq!((o.sort, o.reversed), (1, [true, true, false, false, false]));
+        assert_eq!(Order::unpack(o.pack()), o);
+        assert_eq!(o.pack(), 1 | 1 << 3 | 1 << 4);
+        // nonsense, and an order not offered, are Title
+        assert_eq!(Order::unpack(0), Order::default());
+        assert_eq!(Order::unpack(3).sort, 0);
+        assert_eq!(Order::unpack(7).sort, 0);
+        assert_eq!(Order::unpack(-4), Order::default());
+        assert_eq!(Order::unpack(4000), Order::default());
+    }
+
+    #[test]
     fn up_or_left_off_the_orders_goes_back_to_the_top_bar() {
         let (mut v, _) = AllView::open(Kind::Films, Sort::Title);
         assert!(v.answered(Kind::Films, Sort::Title, Ok(items(8))));
@@ -402,8 +517,8 @@ mod tests {
         // an answer for the order left behind is dropped
         assert!(!v.answered(Kind::Films, Sort::Title, Ok(items(3))));
         assert!(v.answered(Kind::Films, Sort::Year, Ok(items(8))));
-        // OK on the order shown, or Down: back to the grid, where it was
-        v.key(Key::Select, false);
+        // Down: back to the grid, where it was
+        v.key(Key::Down, false);
         assert_eq!(v.chooser, None);
         v.key(Key::Right, false);
         v.key(Key::Up, false);

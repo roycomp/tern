@@ -419,3 +419,9 @@ After trying image `bac9910-home`:
 
 - In the full Movies/TV list, with the focus on the sort bar: Up, or Left off its first
   entry, goes to the top-left bar.
+
+## 2026-12-16 — The sort order stays, and each order has its direction
+
+- For Movies and TV: the sort chosen stays until changed by hand; OK on the active sort
+  flips ascending/descending, a small arrow beside it shows which; each sort option
+  keeps its own direction.

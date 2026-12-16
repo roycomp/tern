@@ -77,7 +77,7 @@ pub(super) fn choices(
 }
 
 /// The chooser's layer: its glass, the lens, the words.
-fn chooser_layer(fonts: &Fonts, view: &View, sort: usize, a: f32) -> Layer {
+fn chooser_layer(fonts: &Fonts, view: &View, sort: usize, up: bool, a: f32) -> Layer {
     let (choices, rect) = chooser(fonts);
     let words = SORTS.map(words::sort_word);
     let ink: Vec<f32> = SORTS
@@ -94,7 +94,23 @@ fn chooser_layer(fonts: &Fonts, view: &View, sort: usize, a: f32) -> Layer {
         })
         .collect();
     let lens = (view.sort_lens.value, view.sort_focus.value);
-    capsule_layer(fonts, &choices, rect, &words, &ink, sort, lens, a)
+    let mut l = capsule_layer(fonts, &choices, rect, &words, &ink, sort, lens, a);
+    // which way the order shown runs: a small arrow after its word
+    if let Some((x, w)) = choices.get(sort) {
+        let cx = (x + w - CHOICE_PAD * 0.5).round();
+        let cy = rect[1] + CHOOSER_H * 0.5;
+        for n in 0..5 {
+            let aw = 2.0 + 2.0 * n as f32;
+            let y = if up {
+                cy - 5.0 + 2.0 * n as f32
+            } else {
+                cy + 3.0 - 2.0 * n as f32
+            };
+            l.shapes
+                .push(Shape::new(Kind::Fill, cx - aw * 0.5, y, aw, 2.0, 0.0).color(grey(1.0, 0.9)));
+        }
+    }
+    l
 }
 
 /// A capsule of choices drawn: its glass; a faint fill under the choice `shown`; the lens of
@@ -202,7 +218,7 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
         );
     }
     let sort = crate::all::sort_index(all.sort);
-    let chooser = chooser_layer(fonts, view, sort, a);
+    let chooser = chooser_layer(fonts, view, sort, all.upwards(), a);
     let notice = match &all.loading {
         Loading::Pending => Some(("Loading\u{2026}".to_string(), String::new())),
         Loading::Failed(e) => Some((

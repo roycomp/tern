@@ -447,6 +447,8 @@ pub struct Home {
     pub show: Option<ShowView>,
     /// The order each shelf's full list was last shown in.
     all_sort: [Sort; 2],
+    /// Each shelf's orders shown reversed, as remembered (`crate::all::Order`).
+    all_reversed: [[bool; crate::all::SORTS.len()]; 2],
     /// A scan runs: its counts so far.
     pub scan: Option<ScanCounts>,
     /// Update library was chosen: its end is said.
@@ -612,6 +614,7 @@ impl Home {
             all: None,
             show: None,
             all_sort: [Sort::Title; 2],
+            all_reversed: [[false; crate::all::SORTS.len()]; 2],
             scan: None,
             scan_asked: false,
             seed: 0,
@@ -1403,8 +1406,19 @@ impl Home {
         match step {
             S::Nothing => Vec::new(),
             S::Ask(kind, sort) => {
+                let changed = self.all_sort[shelf_of(kind)] != sort;
                 self.all_sort[shelf_of(kind)] = sort;
-                vec![Action::AskAll { kind, sort }]
+                let mut out = vec![Action::AskAll { kind, sort }];
+                if changed {
+                    out.push(self.remember_order(kind));
+                }
+                out
+            }
+            S::Turned(kind) => {
+                if let Some(v) = &self.all {
+                    self.all_reversed[shelf_of(kind)] = v.order().reversed;
+                }
+                vec![self.remember_order(kind)]
             }
             S::Play(item) => self.play_item(&item, now),
             S::Open(item) => match ShowView::open(item) {
@@ -1452,9 +1466,46 @@ impl Home {
         self.show.as_ref().map(|v| v.show)
     }
 
+    /// The key of the core's memory of a shelf's order.
+    pub fn order_key(kind: Kind) -> &'static str {
+        match kind {
+            Kind::Films => "ui.sort.films",
+            Kind::Shows => "ui.sort.shows",
+        }
+    }
+
+    /// Asks the core to keep a shelf's order as it is now.
+    fn remember_order(&self, kind: Kind) -> Action {
+        let k = shelf_of(kind);
+        let order = crate::all::Order {
+            sort: crate::all::sort_index(self.all_sort[k]),
+            reversed: self.all_reversed[k],
+        };
+        Action::Setting(crate::settings::Ask::Set {
+            key: Home::order_key(kind).into(),
+            value: tern_api::settings::Value::Number(order.pack()),
+        })
+    }
+
+    /// The shelves' orders as the core remembers them (at the start; a core without the
+    /// memory leaves Title, as it comes).
+    pub fn take_orders(&mut self, settings: &Snapshot) {
+        for kind in crate::library::KINDS {
+            if let Some(s) = settings.get(Home::order_key(kind))
+                && let tern_api::settings::Value::Number(n) = s.value
+            {
+                let o = crate::all::Order::unpack(n);
+                let k = shelf_of(kind);
+                self.all_sort[k] = crate::all::SORTS[o.sort];
+                self.all_reversed[k] = o.reversed;
+            }
+        }
+    }
+
     /// Opens a shelf's full list, in the order it was last shown in.
     fn open_all(&mut self, kind: Kind) -> Vec<Action> {
-        let (v, step) = AllView::open(kind, self.all_sort[shelf_of(kind)]);
+        let k = shelf_of(kind);
+        let (v, step) = AllView::open_as(kind, self.all_sort[k], self.all_reversed[k]);
         self.all = Some(v);
         self.focus = Focus::Bar(self.tab.item());
         self.all_step(step, Duration::ZERO)

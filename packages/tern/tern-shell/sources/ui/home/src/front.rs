@@ -176,6 +176,7 @@ impl Front {
         if let Some(f) = core_frost {
             home.take_frost(f);
         }
+        home.take_orders(&start.settings);
         let view = View::new(&home);
         Front {
             home,

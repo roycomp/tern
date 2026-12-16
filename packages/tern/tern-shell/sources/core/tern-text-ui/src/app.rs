@@ -285,7 +285,7 @@ impl App {
             sampled: None,
             resample: false,
             settle: None,
-            values: settings,
+            values: settings.pages(),
             settings: Nav::new(),
             last_list: 0,
             last_settings: 0,
@@ -355,7 +355,7 @@ impl App {
                 Vec::new()
             }
             CoreEvent::Settings(SettingsEvent::Changed { settings, .. }) => {
-                self.values = settings;
+                self.values = settings.pages();
                 Vec::new()
             }
             // nothing new; a refusal is what the row's note already says (the screen asks

@@ -61,7 +61,8 @@ const NAMES: [(&str, &str); 37] = [
 pub(super) fn describe(p: &Prefs) -> String {
     let detected = p.detected();
     let mut parts = Vec::new();
-    for d in &DEFS {
+    // (a UI's memory of its lists' order is no setting of the box's: left out)
+    for d in DEFS.iter().filter(|d| !d.key.starts_with("ui.sort.")) {
         let from = match p.lock_of(d) {
             Lock::Fixed { variable, .. } => variable.to_string(),
             Lock::Auto => "auto".into(),

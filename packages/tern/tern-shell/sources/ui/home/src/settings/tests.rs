@@ -214,6 +214,7 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
     let keys: Vec<String> = r
         .core
         .settings()
+        .pages()
         .settings
         .iter()
         .map(|s| s.key.as_str().to_string())

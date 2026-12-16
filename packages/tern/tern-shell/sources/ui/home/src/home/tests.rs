@@ -408,11 +408,37 @@ fn ok_on_movies_or_tv_opens_the_full_list_and_back_returns() {
     let a = press(&mut h, &[Key::Up, Key::Up, Key::Right, Key::Select]);
     assert_eq!(
         a,
-        vec![Action::AskAll {
-            kind: Kind::Films,
-            sort: Sort::Year
-        }]
+        vec![
+            Action::AskAll {
+                kind: Kind::Films,
+                sort: Sort::Year
+            },
+            // remembered by the core: Year (1), nothing turned round
+            Action::Setting(crate::settings::Ask::Set {
+                key: "ui.sort.films".into(),
+                value: tern_api::settings::Value::Number(1),
+            }),
+        ]
     );
+    // OK on the order shown turns it round, and that is remembered too
+    assert_eq!(
+        press(&mut h, &[Key::Select]),
+        vec![Action::Setting(crate::settings::Ask::Set {
+            key: "ui.sort.films".into(),
+            value: tern_api::settings::Value::Number(1 | 1 << 4),
+        })]
+    );
+    // as the core gives it back at the next start
+    let mut again = Home::with_settings(tern_api::fake::FakeCore::new().settings());
+    let mut snap = tern_api::fake::FakeCore::new().settings();
+    for s in &mut snap.settings {
+        if s.key.as_str() == "ui.sort.films" {
+            s.value = tern_api::settings::Value::Number(1 | 1 << 4);
+        }
+    }
+    again.take_orders(&snap);
+    assert_eq!(again.all_sort[0], Sort::Year);
+    assert!(again.all_reversed[0][1] && !again.all_reversed[1][1]);
     assert_eq!(press(&mut h, &[Key::Back]), vec![Action::CloseAll]);
     assert_eq!((h.all_open(), h.focus), (None, Focus::Bar(Item::Movies)));
     // TV's opens by title, Movies' by year now

@@ -355,3 +355,7 @@ pictures come premultiplied and are drawn so.
 - At start-up the focus stays on Movies in the bar, so the hero cycles freely; Down
   reaches the hero's buttons.
 - Home's background where no picture shows is plain black (the user, 2026-12-16).
+- The full lists (the user, 2026-12-16): the order chosen stays until changed, across
+  restarts, for Movies and TV each; OK on the order shown turns it round; a small arrow
+  beside it shows the direction; each order keeps its own direction. Up, or Left off the
+  first order, goes back to the top bar.

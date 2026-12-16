@@ -77,7 +77,7 @@ type Row = (&'static str, Option<AutoGroup>, Shape, Option<Applies>);
 
 /// The core's settings in its order: key, Auto group, shape (a number's range, step, default
 /// and unit; a choice's options and default), when a change applies.
-const BOX: [Row; 31] = {
+const BOX: [Row; 33] = {
     use AutoGroup::{Audio, Video};
     const NEXT: Option<Applies> = Some(Applies::NextFile);
     [
@@ -180,6 +180,18 @@ const BOX: [Row; 31] = {
             "library.picture_cache_mb",
             None,
             Shape::Number(64, 16_384, 64, 1024, Unit::Megabytes),
+            Some(Applies::Now),
+        ),
+        (
+            "ui.sort.films",
+            None,
+            Shape::Number(0, 255, 1, 0, Unit::Percent),
+            Some(Applies::Now),
+        ),
+        (
+            "ui.sort.shows",
+            None,
+            Shape::Number(0, 255, 1, 0, Unit::Percent),
             Some(Applies::Now),
         ),
     ]
@@ -802,7 +814,7 @@ mod tests {
     #[test]
     fn with_nothing_detected_the_core_s_defaults() {
         let s = FakeSettings::new().snapshot();
-        assert_eq!(s.settings.len(), 31);
+        assert_eq!(s.settings.len(), 33);
         assert_eq!(s.detection, Detection::Nothing);
         assert!(s.groups.iter().all(|g| g.auto));
         assert_eq!(

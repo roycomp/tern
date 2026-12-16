@@ -279,7 +279,7 @@ fn set(s: &Setting, value: Value) -> Option<Ask> {
 impl SettingsView {
     pub fn new(snap: Snapshot) -> SettingsView {
         SettingsView {
-            snap,
+            snap: snap.pages(),
             section: 0,
             pane: Pane::Sections,
             row: 0,
@@ -833,7 +833,7 @@ impl SettingsView {
     pub fn follow(&mut self, snap: Snapshot, by: Option<SettingsId>, live: Frost) {
         let focused = self.rows(live).get(self.row).map(|r| r.id.clone());
         let section = self.sections().get(self.section).map(|s| s.name.clone());
-        self.snap = snap;
+        self.snap = snap.pages();
         if let Some(id) = by {
             self.answered(id);
         }

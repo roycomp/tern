@@ -57,6 +57,15 @@
 //! - `ui.debug_overlay`: Debug overlay, a [`Kind::Switch`], off by default: on, a UI draws
 //!   what it shows for debugging (its choice) (`TERN_UI_DEBUG_OVERLAY` fixes it).
 //!
+//! # A UI's memory
+//!
+//! - `ui.sort.films`, `ui.sort.shows`: the order a UI's full list of films, of shows, was
+//!   last shown in, kept across restarts for the UI and read by nothing else; on no settings
+//!   page. A number, 0 to 255 (0 by default): its low three bits the order's place in
+//!   [`crate::library::Sort`] (Title 0, Year 1, DateAdded 2, Rating 3, Runtime 4), and from
+//!   bit 3 up one bit an order (in the same places), set when that order is shown reversed
+//!   from the core's own direction.
+//!
 //! # The library's
 //!
 //! (docs/decisions/0013-the-library.md) All apply at once:
@@ -297,7 +306,20 @@ pub struct Snapshot {
     pub ui_mode_outcome: Option<UiModeOutcome>,
 }
 
+/// Whether `key` is a UI's own memory ("A UI's memory", above): kept by the core, on no
+/// settings page.
+pub fn is_memory(key: &str) -> bool {
+    key.starts_with("ui.sort.")
+}
+
 impl Snapshot {
+    /// The settings a page shows: all but a UI's memory ([`is_memory`]).
+    #[must_use]
+    pub fn pages(mut self) -> Snapshot {
+        self.settings.retain(|s| !is_memory(s.key.as_str()));
+        self
+    }
+
     /// The setting under `key`.
     pub fn get(&self, key: &str) -> Option<&Setting> {
         self.settings.iter().find(|s| s.key.as_str() == key)

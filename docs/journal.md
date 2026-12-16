@@ -2287,3 +2287,16 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - In the full list (`ui/home/src/all.rs`, `key_chooser`): Up from the orders, or Left off
   the first of them, closes the list, which leaves the focus on the top bar's item it was
   opened from. Right at the last order stays. 1254 tests pass.
+
+## 2026-12-16 — The full lists' order is remembered, each order with its direction
+
+- **Home** (`ui/home/src/all.rs`): OK on the order shown turns it round (the list is
+  reversed in place, the focus on its first); OK on another order asks for it, in the
+  direction it was last shown in. A small arrow after the shown order's word says which
+  way it runs (up: A to Z, the oldest or shortest first).
+- **Kept by the core** as `ui.sort.films` and `ui.sort.shows` (tern-api's `settings`, "A
+  UI's memory"): one packed number each (the order, and a bit an order for "reversed"),
+  set by Home at each change and read at the start. They are a UI's memory, not settings
+  of the box: `Snapshot::pages()` leaves them off both UIs' pages, and the settings'
+  journal line leaves them out.
+- 1255 tests pass. A tern-api addition: in the reviewer pass owed.

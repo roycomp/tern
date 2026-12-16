@@ -97,6 +97,11 @@ pub const LIBRARY_LANGUAGE: &str = "library.language";
 pub const LIBRARY_ADULT: &str = "library.adult";
 /// The picture cache's size, in MB: the least recently used pictures go past it.
 pub const LIBRARY_PICTURE_CACHE: &str = "library.picture_cache_mb";
+/// The order a UI's full list of films was last shown in, as the UI packs it (0 at first:
+/// tern-api's `settings` says how): kept for the UI, read by nothing in the core.
+pub const UI_SORT_FILMS: &str = "ui.sort.films";
+/// The same for the shows' list.
+pub const UI_SORT_SHOWS: &str = "ui.sort.shows";
 
 /// The library's language when nothing sets it.
 pub const DEFAULT_LIBRARY_LANGUAGE: &str = "en-US";
@@ -475,7 +480,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 33] = [
+const DEFS: [Def; 35] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -667,6 +672,22 @@ const DEFS: [Def; 33] = [
         LIBRARY_PICTURE_CACHE,
         None,
         Shape::Number(64, 16_384, 64, Unit::Megabytes),
+        None,
+        Some(Applies::Now),
+    ),
+    // a UI's own memory of its full lists' order: packed, on no settings page (the unit says
+    // nothing)
+    def(
+        UI_SORT_FILMS,
+        None,
+        Shape::Number(0, 255, 1, Unit::Percent),
+        None,
+        Some(Applies::Now),
+    ),
+    def(
+        UI_SORT_SHOWS,
+        None,
+        Shape::Number(0, 255, 1, Unit::Percent),
         None,
         Some(Applies::Now),
     ),

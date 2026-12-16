@@ -718,7 +718,7 @@ fn the_last_detection_stands_in_marked_until_a_tv_comes() {
 #[test]
 fn every_setting_has_a_place_the_catalogue_has() {
     let c = Catalogue::builtin();
-    let snap = connected().snapshot();
+    let snap = connected().snapshot().pages();
     // every setting the core sends has its place and label here
     assert_eq!(snap.settings.len(), PAGE.len());
     for s in &snap.settings {

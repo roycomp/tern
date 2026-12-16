@@ -34,7 +34,7 @@ impl Page {
         let mut changed = false;
         for k in keys {
             let id = SettingsId(self.asked + 1);
-            last = self.nav.key(*k, &self.core.settings(), c, id);
+            last = self.nav.key(*k, &self.core.settings().pages(), c, id);
             if let Some(r) = &last.request {
                 assert_eq!(r.id(), id);
                 self.asked += 1;
@@ -51,7 +51,9 @@ impl Page {
     }
 
     fn focused(&mut self) -> Row {
-        let rows = self.nav.shown(&self.core.settings(), Catalogue::builtin());
+        let rows = self
+            .nav
+            .shown(&self.core.settings().pages(), Catalogue::builtin());
         let l = self.nav.levels.last().expect("a level");
         rows[l.focus].clone()
     }
@@ -73,7 +75,7 @@ impl Page {
 fn every_place_is_reached_and_left_by_back() {
     let c = Catalogue::builtin();
     let mut p = Page::new();
-    let snap = p.core.settings();
+    let snap = p.core.settings().pages();
     let sections = sections(c, &snap);
     assert_eq!(sections.len(), 12);
     for (si, s) in sections.iter().enumerate() {
