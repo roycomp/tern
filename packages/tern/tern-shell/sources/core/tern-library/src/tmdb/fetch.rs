@@ -365,13 +365,17 @@ impl Fetcher<'_> {
                 return Ok(Some(f.id));
             }
         }
-        // its own name's spellings first, then its folders' names (a folder's year counts
-        // when the name has none; a folder of another year is another title's)
+        // its own name's spellings first, then those of its folders' that name the same work
+        // (a folder's year counts when the name has none; a folder of another year, or of
+        // other words, is another title's)
         let mut names: Vec<(String, Option<u16>)> = matcher::candidates(&task.name)
             .into_iter()
             .map(|n| (n, task.year))
             .collect();
         for (alt, alt_year) in &task.alts {
+            if !matcher::same_work(&task.name, alt) {
+                continue;
+            }
             let year = match (task.year, *alt_year) {
                 (Some(y), Some(a)) if y.abs_diff(a) > 1 => continue,
                 (Some(y), _) => Some(y),

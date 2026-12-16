@@ -2234,3 +2234,14 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - **Schema 5:** the unmatched are due again at once (their week's wait cleared), so the
   new rules are tried at the next start. An older image can't open a version-5 database.
 - Not reviewed (agents over the limit). 1249 tests pass.
+
+## 2026-12-16 — A folder's name is tried only when it names the same work
+
+- **On the Pi (`f19b8a6-home`):** the real titles matched, each to the right TMDB
+  title; the scan then dropped the files under the season's extras folders. But before
+  that scan the bonus features had matched a film through their show's folder name:
+  a folder was tried for whatever file lay under it.
+- **Fixed** (`matcher::same_work`, used in `Fetcher::find`): a folder's title is tried
+  only when it has the same words as one of the name's candidates, sequel numbers aside.
+  So a folder adds its year and its way of writing a number, never another title.
+  The wrong matches are of groups with no file left: nothing shows them. 1250 tests pass.

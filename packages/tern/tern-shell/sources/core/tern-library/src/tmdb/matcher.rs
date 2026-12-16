@@ -224,6 +224,24 @@ pub fn candidates(name: &str) -> Vec<String> {
     out
 }
 
+/// A [`normalise`]d title without its sequel numbers and the word "episode".
+fn core(s: &str) -> String {
+    normalise(s)
+        .split(' ')
+        .filter(|w| numeral(w).is_none() && *w != "episode" && !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether a folder's title `alt` names the same work as `name`: the same words as one of
+/// the name's [`candidates`], sequel numbers aside. A folder that only holds the file (a
+/// show's, for one of its bonus features; a collection's) names something else, and is
+/// never tried for it.
+pub fn same_work(name: &str, alt: &str) -> bool {
+    let alt = core(alt);
+    !alt.is_empty() && candidates(name).iter().any(|c| core(c) == alt)
+}
+
 fn same_title(r: &Found, name: &str) -> bool {
     normalise(&r.title) == name
         || r.original_title
@@ -363,6 +381,23 @@ mod tests {
         // a title's own leading number stays; never more than the cap
         assert_eq!(candidates("2 Lanes"), vec!["2 Lanes"]);
         assert!(candidates("A 2 B 3 C 4 AKA D 5 E 6 F 7").len() <= MAX_CANDIDATES);
+    }
+
+    #[test]
+    fn a_folder_names_the_same_work_or_is_not_tried() {
+        assert!(same_work("Harbour Lights 2", "harbour lights ii"));
+        assert!(same_work(
+            "Harbour Lights 5 Low Tide",
+            "harbour lights low tide"
+        ));
+        assert!(same_work("O Farol AKA The Lighthouse", "the lighthouse"));
+        assert!(same_work("Keeper s Rest", "keepers rest"));
+        assert!(same_work("fog", "Fog"));
+        // a show's folder over one of its bonus features; a collection's over a film
+        assert!(!same_work("FOG Bloopers", "Fog"));
+        assert!(!same_work("A Recap", "Fog"));
+        assert!(!same_work("Paper Boat", "Boat Films"));
+        assert!(!same_work("Paper Boat", ""));
     }
 
     #[test]
