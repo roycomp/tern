@@ -66,6 +66,12 @@ Keep the main session's context small:
   read-only (`ro`, with no way to configure it otherwise), and `tern-shell` opens media and
   directories for reading only. State that belongs to a file (resume points, watched marks,
   artwork, subtitles) is kept on the box, never next to the media.
+- **No image builds on my own** (the user, 2026-12-17, replacing the 2026-12-10 leave): run
+  `make image` only when the user asks for an image, or asks to update the Pi (an update
+  needs a build). Never build one after a change by habit.
+- **Reviews are batched** (the user, 2026-12-17): `tern-reviewer` runs once every 20
+  commits, over all of them together, and once just before a push the user asks for; not
+  after each feature. See `docs/README.md`, "How much checking a change gets".
 - Keep all work and edits on this machine. Local commits are fine.
 - **Never `git push`** any repository. The user pushes and flashes; Claude may only install
   updates on the Tern box (above).

@@ -562,3 +562,6 @@ After trying image `bac9910-home`:
 - "The folders section should not be present in explore. Media sources should be in settings.
   That's where I should be able to add and remove media sources and configure and edit
   existing ones."
+- "Also don't auto build images unless I ask you to, or ask you to update the pi. Also reduce
+  the frequency of the commit reviewing. This should be done once every 20 commits and
+  batched together for efficiency or just before pushing when I ask you to push."

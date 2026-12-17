@@ -94,11 +94,13 @@ The user, 2026-12-14: a round should take 10 to 15 minutes, with only the necess
   for private details and secrets, which matters because the repository is public.
 - **Tests:** the changed crate's tests while working; the whole suite once per round, before
   the commit. No looped runs and no artificial load unless a timing fault is being chased.
-- **`tern-reviewer`:** only for a change where a mistake is costly and easy to miss:
-  `unsafe` or binding code, the audio and video timing paths, anything that could write
-  outside the box, a change to `tern-api`, a patch to LibreELEC, or a change of licence or
-  history. One pass, and its fixes aren't reviewed again. Docs, tool crates (the GPU
-  spike), the text UI's screens and small fixes get no reviewer.
+- **`tern-reviewer`** (the user, 2026-12-17): not per change. One batched pass over the
+  unreviewed commits once every 20 commits (count with `git log --oneline <last reviewed>..`;
+  note the last reviewed commit in the journal), and one just before a push the user asks
+  for. Its brief lists the risky areas to read hardest: `unsafe` or binding code, the audio
+  and video timing paths, anything that could write outside the box, secrets or typed text
+  reaching logs, `tern-api`, a patch to LibreELEC, licence or history. Fixes it asks for
+  aren't reviewed again. Docs, tool crates and the text UI's screens are skimmed only.
 - **`image-inspector`:** only when a recipe, a unit, a dependency or the distribution's
   options changed. Otherwise the image gets its checksum and build id read, and that's all.
 - **After an update on the Pi:** one command (build id, `tern-shell` active, restarts).

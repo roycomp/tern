@@ -2630,3 +2630,10 @@ for a new session now says `CLAUDE.md` is already loaded.
   file kept until the new arrives. Explore's lists keep TMDB's default `backdrop_path`
   (may carry text; a textless one would cost a request a title). 1433 tests, 0 failures.
   Not on the Pi yet.
+
+## 2026-12-17 — Fewer builds, batched reviews
+
+- The user: no image builds unless asked for an image or to update the Pi; reviewing once
+  every 20 commits, batched, and before a push the user asks for. Both in `CLAUDE.md` and
+  `docs/README.md`. Last reviewed commit: `f4f6a1c` (the reviewer passes on the Settings
+  additions, Top of the year and Search); commits after it are unreviewed (the count starts there).
