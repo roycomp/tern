@@ -7,6 +7,13 @@ new session is at the end.
 
 ## Needs the user before anything else
 
+0. **The Pi did not come back after the update to `4c5aea3-home` (2026-12-17, night)**, the
+   second unanswered Pi after an update (`3c651df` was the first). The offline check found
+   nothing in the image that blocks boot (journal, same date). Needs: power-cycle; what the TV
+   shows; else reflash the known-good `*6c42117-home*` image from `target/` (or try another SD
+   card). Nothing from `4c5aea3` has been seen on the Pi: media sources, the series view,
+   backdrops, step 11.
+
 1. **The Pi is unreachable.** After the update to `3c651df-home` (2026-12-17, early
    afternoon) it never answered again: no ping, no SSH. The offline check
    (`logs/2026-12-17-image-3c651df-check.md`) found that image differs from the last one

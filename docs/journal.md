@@ -2654,3 +2654,16 @@ for a new session now says `CLAUDE.md` is already loaded.
   has no Folders row. Open: files on the SD card/USB are no longer reachable from Home (a
   "This box" entry?); "from the image" repeated on each row. Logs:
   `logs/2026-12-17-ui-media-sources.md`, `-core-media-sources.md`, `-os-tern-sources.md`.
+
+## 2026-12-17 — Image 4c5aea3-home built; the Pi did not come back
+
+- Built `TERN_UI=home make image` at `4c5aea3` (1480 tests, 0 failures; the image has
+  `tern-sources` and its units, no leftover `storage-network-*` units) and installed it with
+  `tools/tern/pi.sh update`. The box never answered again (10 minutes of probes, then the
+  user saw it crashed). Offline check (`logs/2026-12-17-image-4c5aea3-bootcheck.md`): kernel
+  byte-identical to the booting `6c42117-home`, `config.txt` and the update script identical;
+  the SYSTEM differs only in the new `tern-sources` units and the removed share units; no
+  ordering cycle, no blocking dependency. The second unanswered Pi after an update (the
+  first: `3c651df`): suspect the update's install step, the SD card or power. Hardening to
+  do once the Pi is back: `--no-block` on the helper's `daemon-reload` and `start`
+  (`packages/tern/tern-sources/scripts/tern-sources` ~533). Nothing of this build seen on the Pi.
