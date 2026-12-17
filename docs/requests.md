@@ -547,3 +547,18 @@ After trying image `bac9910-home`:
   images contain the logo of the movie. When I look on tmdb the first n number of backdrops
   don't have any logos they're just the images. Where are the background images being pulled
   from that they don't seem to exist on tmdb webpage anywhere?"
+
+## 2026-12-17 — The series view: an Options bubble, Left/Right only on the season bar
+
+- "When a tv series is selected the top bar should be split on the left so a lone 'options'
+  button/bubble exists. This should have the same options as the movies options button for
+  the whole series. Also change the left right behaviour from working anywhere to change
+  season in the series view to only working when the series bar is selected. Pressing right
+  or left on an episode should open the options for that episode. Pressing up on a season
+  should open the options for that season."
+
+## 2026-12-17 — No Folders in Explore; media sources in Settings
+
+- "The folders section should not be present in explore. Media sources should be in settings.
+  That's where I should be able to add and remove media sources and configure and edit
+  existing ones."
