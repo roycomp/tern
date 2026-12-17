@@ -1575,23 +1575,29 @@ impl Home {
     /// Back from the Search tab: the tab shown before it, the query cleared (an answer on
     /// its way dropped).
     fn leave_search(&mut self) -> Vec<Action> {
-        let had = !self.search.text().is_empty();
-        self.search.clear();
+        let mut out = self.drop_search();
         let to = match self.search_from {
             Tab::Search => Tab::Movies,
             t @ (Tab::Movies | Tab::Tv | Tab::Explore) => t,
         };
         self.tab = to;
         self.focus = Focus::Bar(to.item());
-        let mut out = if had {
-            vec![Action::Search(None)]
-        } else {
-            Vec::new()
-        };
         if to == Tab::Explore {
             out.extend(self.ask_explore());
         }
         out
+    }
+
+    /// The Search tab left: its query cleared and, if there was one, an empty search sent
+    /// so the core sends nothing more of it to TMDB (an answer on its way dropped).
+    fn drop_search(&mut self) -> Vec<Action> {
+        let had = !self.search.text().is_empty();
+        self.search.clear();
+        if had {
+            vec![Action::Search(None)]
+        } else {
+            Vec::new()
+        }
     }
 
     /// A search result chosen: its screen, never playing it. The library's film its own
@@ -1855,13 +1861,18 @@ impl Home {
                     self.focus = Focus::Bar(next);
                     if let Some(tab) = next.tab() {
                         let came = tab != self.tab && tab == Tab::Explore;
+                        let mut out = Vec::new();
                         if tab == Tab::Search && self.tab != Tab::Search {
                             self.search_from = self.tab;
+                        } else if self.tab == Tab::Search && tab != Tab::Search {
+                            // another tab: the search left, its query dropped
+                            out = self.drop_search();
                         }
                         self.tab = tab;
                         if came {
-                            return self.ask_explore();
+                            out.extend(self.ask_explore());
                         }
+                        return out;
                     }
                 }
             }

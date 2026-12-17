@@ -129,7 +129,9 @@ fn ok_on_a_result_opens_its_screen_never_plays_and_back_keeps_the_tab() {
     assert!(a.is_empty(), "{a:?}");
     assert!(h.playing.is_none());
     assert_eq!(h.detail.as_ref().map(|d| d.item.id), Some(lib::ItemId(30)));
-    press(&mut h, &[Key::Back]);
+    // an info screen isn't leaving the tab: the query stays live, no search dropped
+    let a = press(&mut h, &[Key::Back]);
+    assert!(searched(&a).is_empty(), "{a:?}");
     assert!(h.detail.is_none());
     assert_eq!(
         (h.tab, h.focus, h.search.at),
@@ -147,7 +149,8 @@ fn ok_on_a_result_opens_its_screen_never_plays_and_back_keeps_the_tab() {
     let a = press(&mut h, &[Key::Down, Key::Select]);
     assert_eq!(a, [Action::AskExploreDetails(Kind::Films, 77)]);
     assert_eq!(h.explore_detail.as_ref().map(|d| d.item.tmdb_id), Some(77));
-    press(&mut h, &[Key::Back]);
+    let a = press(&mut h, &[Key::Back]);
+    assert!(searched(&a).is_empty(), "{a:?}");
     assert!(h.explore_detail.is_none());
     assert_eq!((h.tab, h.search.at), (Tab::Search, At::Result(2)));
 }
@@ -186,4 +189,26 @@ fn a_result_changed_in_the_library_changes_in_place() {
     assert!(h.search_answered(Err(LibraryError::NoLibrary)));
     assert_eq!(h.search.at, At::Keys);
     assert!(h.search.notice().is_some());
+}
+
+#[test]
+fn clearing_the_text_or_switching_tab_drops_the_query() {
+    // Delete back to nothing: the query dropped (an empty search sent)
+    let mut h = typed();
+    press(&mut h, &[Key::Down; 5]);
+    assert_eq!(h.search.kb.row, 6);
+    let a = press(&mut h, &[Key::Left, Key::Left, Key::Right, Key::Select]);
+    assert_eq!(searched(&a), [None]);
+    assert_eq!(h.search.text(), "");
+    // another tab from the quad-bar: the search left, its query dropped
+    let mut h = typed();
+    press(&mut h, &[Key::Up, Key::Up]);
+    assert_eq!(h.focus, Focus::Bar(Item::Search));
+    let a = press(&mut h, &[Key::Right]);
+    assert_eq!(searched(&a), [None]);
+    assert_eq!((h.tab, h.search.text().as_str()), (Tab::Movies, ""));
+    // with nothing typed, nothing to drop
+    press(&mut h, &[Key::Left]);
+    assert_eq!(h.tab, Tab::Search);
+    assert!(searched(&press(&mut h, &[Key::Right])).is_empty());
 }

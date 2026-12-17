@@ -267,19 +267,18 @@ impl Library {
         self.ask(Asked::Details(item));
     }
 
-    /// A search for `query` under a new id (the earlier ones' answers dropped); none: nothing
-    /// is searched, an answer on its way dropped.
+    /// A search for `query` under a new id (the earlier ones' answers dropped); none: an
+    /// empty search under a new id, so the core drops the query it was still waiting to send
+    /// to TMDB, its answer ignored like an answer on its way.
     pub fn ask_search(&mut self, query: Option<SearchQuery>) {
         self.search_retry = None;
-        self.search = query.map(|query| {
-            let id = QueryId(self.next_id);
-            self.next_id += 1;
-            self.requests.push(Request::Library(LibraryRequest::Search {
-                id,
-                query: query.clone(),
-            }));
-            (id, query)
-        });
+        let id = QueryId(self.next_id);
+        self.next_id += 1;
+        self.requests.push(Request::Library(LibraryRequest::Search {
+            id,
+            query: query.clone().unwrap_or_else(|| SearchQuery::new("")),
+        }));
+        self.search = query.map(|query| (id, query));
     }
 
     /// Whether `id` is the last search's.

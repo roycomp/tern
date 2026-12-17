@@ -394,13 +394,23 @@ fn only_the_last_search_s_answers_are_kept() {
             TmdbSearch::Unavailable(TmdbUnavailable::NoKey)
         )
     );
-    // nothing typed: nothing asked, an answer on its way dropped
+    // nothing typed: an empty search under a newer id (the core drops the query it held for
+    // TMDB), its answer ignored, and an answer to the older one on its way dropped
     l.ask_search(Some(SearchQuery::from("paper")));
     let on_its_way = l.take_requests();
+    let [Request::Library(LibraryRequest::Search { id: old, .. })] = &on_its_way[..] else {
+        panic!("a search: {on_its_way:?}");
+    };
     l.ask_search(None);
-    assert!(l.take_requests().is_empty());
+    let emptied = l.take_requests();
+    let [Request::Library(LibraryRequest::Search { id: new, query })] = &emptied[..] else {
+        panic!("an empty search: {emptied:?}");
+    };
+    assert!(new.0 > old.0, "{new:?} after {old:?}");
+    assert_eq!(query.as_str(), "");
     let late: Vec<CoreEvent> = on_its_way
         .iter()
+        .chain(&emptied)
         .flat_map(|r| {
             let Request::Library(r) = r else {
                 panic!("{r:?}");
