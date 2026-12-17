@@ -404,7 +404,8 @@ impl App {
                 | LibraryRequest::Episodes { .. }
                 | LibraryRequest::Details { .. }
                 | LibraryRequest::Explore { .. }
-                | LibraryRequest::ExploreDetails { .. } => {
+                | LibraryRequest::ExploreDetails { .. }
+                | LibraryRequest::Search { .. } => {
                     self.message = Some((why, now + MESSAGE_TIMEOUT));
                 }
             }

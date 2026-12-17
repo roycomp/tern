@@ -14,6 +14,8 @@
 //!   box's picture cache and decoding for a UI;
 //! - [`mdblist`]: MDBList's ratings and its catalogue (step 3), and [`explore`]: Explore's
 //!   lists (TMDB's popular films, the best rated in a window), fetched in the same rounds;
+//! - [`search`]: the library's half of a search, from an index in memory of the store's
+//!   titles;
 //! - `sqlite`: the binding to the system's SQLite, and `ff` (the Pi's build only): FFmpeg's
 //!   TLS for HTTPS and its decoders for pictures; the crate's only `unsafe` (its binding
 //!   modules).
@@ -29,6 +31,7 @@ pub mod mdblist;
 pub mod pictures;
 pub mod recognise;
 pub mod scan;
+pub mod search;
 pub mod sqlite;
 pub mod store;
 pub mod tmdb;

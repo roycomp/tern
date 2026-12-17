@@ -497,7 +497,9 @@ impl Pictures {
             | LibraryEvent::RatingsChanged { .. }
             | LibraryEvent::Explore { .. }
             | LibraryEvent::ExploreChanged { .. }
-            | LibraryEvent::ExploreDetails { .. } => false,
+            | LibraryEvent::ExploreDetails { .. }
+            // placeholder for the core's Search (ui-dev replaces it)
+            | LibraryEvent::Search { .. } => false,
         }
     }
 

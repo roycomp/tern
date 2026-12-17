@@ -544,7 +544,9 @@ impl Shelves {
             // Explore's are its page's (above)
             | LibraryEvent::Explore { .. }
             | LibraryEvent::ExploreChanged { .. }
-            | LibraryEvent::ExploreDetails { .. } => Vec::new(),
+            | LibraryEvent::ExploreDetails { .. }
+            // the text UI asks no search (the GPU UI's)
+            | LibraryEvent::Search { .. } => Vec::new(),
         }
     }
 

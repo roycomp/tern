@@ -32,6 +32,10 @@
 //! TMDB's work in each round, Explore's lists and films when a UI asks (the worker answers at
 //! once from the store, the TMDB thread fetches and says so: [`fetcher`]).
 //!
+//! Search adds two more ([`search`]): `library-search` (the library's titles from an index in
+//! memory, on a connection of its own, answered at once; TMDB's merged in when they come)
+//! and `library-search-tmdb` (TMDB's search, one request at a time).
+//!
 //! The loop keeps the items it has passed to the UI (their files and resume points), so a
 //! `Play` of one opens at once, in order with the requests after it; only an item it hasn't
 //! seen in this run is looked up by the worker first (`tern_api::library`'s comment).
@@ -44,6 +48,7 @@ mod fetcher;
 mod pictures;
 pub(crate) mod recorder;
 mod scanner;
+mod search;
 mod worker;
 
 use std::io;
@@ -146,6 +151,10 @@ pub(crate) struct LibraryConfig {
     pub(crate) pictures: PathBuf,
     pub(crate) transport: MakeTransport,
     pub(crate) decoder: MakeDecoder,
+    /// TMDB is searched this long after the last `Search` (`SEARCH_WAIT`).
+    pub(crate) search_wait: Duration,
+    /// TMDB unreachable to a search: not asked again for this long ([`search::SEARCH_RETRY`]).
+    pub(crate) search_retry: Duration,
 }
 
 impl LibraryConfig {
@@ -167,6 +176,8 @@ impl LibraryConfig {
                 tern_library::tmdb::box_transport(Path::new(tern_library::tmdb::CA_FILE))
             }),
             decoder: Arc::new(tern_library::pictures::box_decoder),
+            search_wait: tern_api::library::SEARCH_WAIT,
+            search_retry: search::SEARCH_RETRY,
         }
     }
 }
@@ -238,8 +249,10 @@ pub(crate) struct LibraryHost {
     scanner: Option<JoinHandle<()>>,
     fetcher: Option<JoinHandle<()>>,
     decoder: Option<JoinHandle<()>>,
+    searcher: Option<JoinHandle<()>>,
     shared: Arc<Shared>,
     fetch: Arc<fetcher::FetchShared>,
+    search: Arc<search::SearchShared>,
 }
 
 impl LibraryHost {
@@ -251,6 +264,7 @@ impl LibraryHost {
         let (ready_tx, ready_rx) = mpsc::channel::<bool>();
         let (fetch_ready_tx, fetch_ready_rx) = mpsc::channel::<bool>();
         let (pictures_ready_tx, pictures_ready_rx) = mpsc::channel::<bool>();
+        let (search_ready_tx, search_ready_rx) = mpsc::channel::<bool>();
         let shared = Arc::new(Shared::default());
         let fetch = Arc::new(fetcher::FetchShared::default());
         let w = worker::Worker {
@@ -261,7 +275,10 @@ impl LibraryHost {
             fetch: fetch.clone(),
         };
         let worker = threads::spawn("library", move || {
-            w.run(jobs_rx, vec![ready_tx, fetch_ready_tx, pictures_ready_tx])
+            w.run(
+                jobs_rx,
+                vec![ready_tx, fetch_ready_tx, pictures_ready_tx, search_ready_tx],
+            )
         })?;
         let mut host = LibraryHost {
             jobs: Some(jobs_tx),
@@ -270,8 +287,10 @@ impl LibraryHost {
             scanner: None,
             fetcher: None,
             decoder: None,
+            searcher: None,
             shared: shared.clone(),
             fetch: fetch.clone(),
+            search: Arc::new(search::SearchShared::default()),
         };
         let cache = Cache::new(cfg.pictures.clone());
         let f = fetcher::FetchThread {
@@ -301,6 +320,18 @@ impl LibraryHost {
         host.decoder = Some(threads::spawn("library-pictures", move || {
             p.run(pictures_rx, pictures_ready_rx)
         })?);
+        let q = search::SearchThread {
+            path: cfg.path.clone(),
+            transport: (cfg.transport)(),
+            notify: notify.clone(),
+            shared: host.search.clone(),
+            fetch: fetch.clone(),
+            wait: cfg.search_wait,
+            retry: cfg.search_retry,
+        };
+        host.searcher = Some(threads::spawn("library-search", move || {
+            q.run(search_ready_rx)
+        })?);
         let s = scanner::Scanner {
             path: cfg.path,
             roots: cfg.roots,
@@ -319,7 +350,8 @@ impl LibraryHost {
     }
 
     /// A UI's library request for the worker (not `Scan`, which is the scanner's:
-    /// [`LibraryHost::scan`]); `Busy` when [`JOBS`] wait already.
+    /// [`LibraryHost::scan`]; nor `Picture` and `Search`, which have threads of their own);
+    /// `Busy` when [`JOBS`] wait already.
     pub(crate) fn ask(&self, r: LibraryRequest) -> Result<(), LibraryError> {
         if let LibraryRequest::Picture {
             id,
@@ -341,6 +373,11 @@ impl LibraryHost {
                 TrySendError::Full(_) => LibraryError::Busy,
                 TrySendError::Disconnected(_) => LibraryError::NoLibrary,
             });
+        }
+        if let LibraryRequest::Search { id, query } = r {
+            // the search's own thread: a newer search supersedes one not yet taken
+            self.search.ask(id, query);
+            return Ok(());
         }
         self.send(Job::Ask(r))
     }
@@ -392,6 +429,7 @@ impl Drop for LibraryHost {
     fn drop(&mut self) {
         self.shared.set(|w| w.stop = true);
         self.fetch.stop();
+        self.search.stop();
         // the worker carries out what waits, then ends; the pictures' thread too
         drop(self.jobs.take());
         drop(self.pictures.take());
@@ -407,6 +445,10 @@ impl Drop for LibraryHost {
         }
         if let Some(t) = self.decoder.take() {
             join_within(t, SCANNER_PATIENCE, "pictures' thread");
+        }
+        // between two searches, or waiting for its TMDB thread's request (bounded)
+        if let Some(t) = self.searcher.take() {
+            join_within(t, 2 * SCANNER_PATIENCE, "search thread");
         }
     }
 }

@@ -2043,7 +2043,8 @@ impl<S: EventSource> Shell<S> {
             | LibraryRequest::Episodes { .. }
             | LibraryRequest::Details { .. }
             | LibraryRequest::Explore { .. }
-            | LibraryRequest::ExploreDetails { .. } => {
+            | LibraryRequest::ExploreDetails { .. }
+            | LibraryRequest::Search { .. } => {
                 if let Err(e) = lib.ask(r.clone()) {
                     self.library_refused(r, e);
                 }
@@ -2099,6 +2100,10 @@ impl<S: EventSource> Shell<S> {
                 kind,
                 tmdb_id,
                 details: Err(tern_api::library::ExploreError::Library(refusal)),
+            },
+            LibraryRequest::Search { id, .. } => LibraryEvent::Search {
+                id,
+                results: Err(refusal),
             },
             LibraryRequest::Play { .. }
             | LibraryRequest::SetWatched { .. }
@@ -2250,6 +2255,15 @@ impl<S: EventSource> Shell<S> {
             }
             // files came, went or moved: what was kept may be stale
             LibraryEvent::ListChanged { .. } => self.items.clear(),
+            LibraryEvent::Search {
+                results: Ok(found), ..
+            } => {
+                for e in &found.entries {
+                    if let tern_api::library::SearchEntry::Local(item) = e {
+                        self.keep(std::slice::from_ref(item));
+                    }
+                }
+            }
             LibraryEvent::Row { items: Err(_), .. }
             | LibraryEvent::All { list: Err(_), .. }
             | LibraryEvent::Details {
@@ -2271,6 +2285,9 @@ impl<S: EventSource> Shell<S> {
             | LibraryEvent::Explore { .. }
             | LibraryEvent::ExploreChanged { .. }
             | LibraryEvent::ExploreDetails { .. }
+            | LibraryEvent::Search {
+                results: Err(_), ..
+            }
             | LibraryEvent::Refused { .. } => {}
         }
     }

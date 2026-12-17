@@ -207,6 +207,21 @@ impl Context {
         self.api("/3/search/tv", &p)
     }
 
+    /// Films and shows (and people, which the reader leaves out) by what the user typed, its
+    /// first page in TMDB's order (`/3/search/multi`): the text sent as it is, with the
+    /// language and the adult switch (the library's search; `crate::search`).
+    pub fn search_multi(&self, text: &str) -> Request {
+        self.api(
+            "/3/search/multi",
+            &[
+                ("query", text),
+                ("include_adult", self.adult()),
+                ("language", self.language.as_str()),
+                ("page", "1"),
+            ],
+        )
+    }
+
     /// A title by its IMDb id (`tt` and digits).
     pub fn find_imdb(&self, imdb: &str) -> Request {
         let id: String = imdb.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
@@ -538,6 +553,53 @@ fn list_title(
         poster: pic("poster_path", POSTER),
         backdrop: pic("backdrop_path", ctx.backdrop_size()),
     })
+}
+
+/// A film or a show TMDB's search found ([`read_search_multi`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchRecord {
+    pub kind: TitleKind,
+    /// Its TMDB id, title, year, overview and pictures, as an Explore list's title.
+    pub title: crate::store::ratings::ExploreRecord,
+    /// Its title in its own language, when it differs.
+    pub original_title: Option<String>,
+    /// TMDB's users' mean vote on a scale of 100 (7.4 is 74) and how many voted; none when
+    /// nobody has.
+    pub vote: Option<(u8, u32)>,
+}
+
+/// `/3/search/multi`'s films and shows in its order, the people and anything else left out.
+pub fn read_search_multi(body: &[u8], ctx: &Context) -> Result<Vec<SearchRecord>, ReadError> {
+    let v = parse(body)?;
+    let results = v
+        .get("results")
+        .ok_or(ReadError::Shape("no results"))?
+        .items();
+    Ok(results
+        .iter()
+        .filter_map(|r| {
+            let (kind, original) = match r.get("media_type")?.as_text()? {
+                "movie" => (TitleKind::Film, "original_title"),
+                "tv" => (TitleKind::Show, "original_name"),
+                _ => return None,
+            };
+            let title = list_title(kind, r, ctx)?;
+            let original_title = text(r, original).filter(|o| *o != title.title);
+            let count = r.get("vote_count").and_then(Value::as_f64).unwrap_or(0.0);
+            let mean = r.get("vote_average").and_then(Value::as_f64).unwrap_or(0.0);
+            let vote = (count >= 1.0 && mean.is_finite()).then(|| {
+                // tenths of TMDB's 0 to 10, held within the scale; the count as TMDB says
+                let value = (mean * 10.0).round().clamp(0.0, 100.0) as u8;
+                (value, count.min(f64::from(u32::MAX)) as u32)
+            });
+            Some(SearchRecord {
+                kind,
+                title,
+                original_title,
+                vote,
+            })
+        })
+        .collect())
 }
 
 /// One film's or show's details alone ([`Context::brief`]) as an Explore list's title.

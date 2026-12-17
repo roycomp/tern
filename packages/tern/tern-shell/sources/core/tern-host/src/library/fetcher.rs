@@ -107,6 +107,8 @@ struct FetchWish {
     films: VecDeque<KeptTitle>,
     /// The pictures of the last artwork listed (a UI may still ask for them).
     listed: Vec<PictureId>,
+    /// The pictures of TMDB's titles in the last search answered (`super::search`).
+    searched: Vec<PictureId>,
 }
 
 /// A film's or a show's details fetched lately.
@@ -302,12 +304,37 @@ impl FetchShared {
             .map(|f| f.details.clone())
     }
 
+    /// The pictures of TMDB's titles a search answered last: kept in the store while a UI
+    /// may ask for them (until the next search's).
+    pub(super) fn searched(&self, pictures: Vec<PictureId>) {
+        self.lock().searched = pictures;
+    }
+
+    /// What TMDB is searched with (the settings' key, language and adult switch) and the
+    /// settings' generation (a change: what was kept of earlier searches goes), or why it
+    /// can't be: no HTTPS or no store (the thread is idle), the key refused, no key.
+    pub(super) fn search_context(
+        &self,
+    ) -> Result<(Context, u64), tern_api::library::TmdbUnavailable> {
+        use tern_api::library::TmdbUnavailable;
+        let w = self.lock();
+        if w.idle {
+            return Err(TmdbUnavailable::Unreachable);
+        }
+        if w.refused {
+            return Err(TmdbUnavailable::KeyRefused);
+        }
+        let ctx = w.prefs.as_ref().and_then(context);
+        ctx.map(|c| (c, w.generation)).ok_or(TmdbUnavailable::NoKey)
+    }
+
     /// The pictures a UI may still ask for that the store may name nowhere else: the last
-    /// artwork listed, the films' kept.
+    /// artwork listed, the last search's, the films' kept.
     fn pictures_in_use(&self) -> Vec<PictureId> {
         let mut w = self.lock();
         w.films.retain(KeptTitle::fresh);
         let mut out = w.listed.clone();
+        out.extend_from_slice(&w.searched);
         for f in &w.films {
             out.extend_from_slice(&f.pictures);
         }

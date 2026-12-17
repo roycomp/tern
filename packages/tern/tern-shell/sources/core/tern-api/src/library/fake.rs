@@ -28,8 +28,12 @@
 //! "today" the fake's [`TODAY`] (none of its titles came out in the 12 months before it, so
 //! the row is empty) until [`FakeLibrary::set_today`] moves it;
 //! [`FakeLibrary::set_rated`]`(false)` makes them "not yet", as before any ratings came.
+//!
+//! Search (`search`): the library's films and show by their titles, TMDB's half from the
+//! Explore catalogues, one of them a title of the library's (given as the library's entry).
 
 mod explore;
+mod search;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -100,6 +104,12 @@ pub struct FakeLibrary {
     today: Date,
     /// Ratings were fetched (else "Top of the year" and the order by rating are "not yet").
     rated: bool,
+    /// TMDB's half of searches held pending (`search`).
+    search_held: bool,
+    /// The search held, to answer when released.
+    searching: Option<(super::QueryId, super::SearchQuery)>,
+    /// TMDB unavailable to searches, and why.
+    search_tmdb: Option<super::TmdbUnavailable>,
 }
 
 /// The fake's "today" unless set ([`FakeLibrary::set_today`]): none of its titles came out in
@@ -441,6 +451,9 @@ impl FakeLibrary {
             held_lists: Vec::new(),
             today: TODAY,
             rated: true,
+            search_held: false,
+            searching: None,
+            search_tmdb: None,
             places: vec![
                 place(1, FILMS_PLACE, Kind::Films, 5),
                 place(2, SHOWS_PLACE, Kind::Shows, 3),
@@ -1096,6 +1109,7 @@ impl FakeLibrary {
                 .into(),
             ],
             LibraryRequest::Explore { id, list } => vec![self.explore(*id, *list).into()],
+            LibraryRequest::Search { id, query } => self.search(*id, query),
             LibraryRequest::ExploreDetails { id, kind, tmdb_id } => {
                 vec![self.explore_details(*id, *kind, *tmdb_id).into()]
             }

@@ -394,6 +394,45 @@ fn made_up(kind: Kind, f: &Entry) -> Details {
     }
 }
 
+impl FakeLibrary {
+    /// The catalogues' titles (films, then shows, each in its order) whose title `hit`
+    /// takes, as TMDB's search would find them: each with the library's item when it is
+    /// the library's.
+    pub(super) fn catalogue_hits(
+        &self,
+        hit: impl Fn(&str) -> bool,
+    ) -> Vec<(crate::library::SearchTitle, Option<ItemId>)> {
+        let mut out = Vec::new();
+        for kind in [Kind::Films, Kind::Shows] {
+            for (n, f) in catalogue(kind).iter().enumerate() {
+                if !hit(f.title) {
+                    continue;
+                }
+                let e = self.explore_entry(kind, f, u16::try_from(n + 1).unwrap_or(u16::MAX));
+                // a made-up vote of TMDB's own users, none for the least known
+                let tmdb_vote = (f.tmdb % 7 != 3).then(|| crate::library::Score {
+                    value: u8::try_from(55 + f.tmdb % 30).unwrap_or(70),
+                    votes: Some(u32::try_from(f.tmdb % 5000 + 40).unwrap_or(40)),
+                });
+                let title = crate::library::SearchTitle {
+                    kind,
+                    tmdb_id: e.tmdb_id,
+                    title: e.title,
+                    original_title: None,
+                    year: e.year,
+                    overview: e.overview,
+                    poster: e.poster,
+                    backdrop: e.backdrop,
+                    ratings: e.ratings,
+                    tmdb_vote,
+                };
+                out.push((title, e.in_library));
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

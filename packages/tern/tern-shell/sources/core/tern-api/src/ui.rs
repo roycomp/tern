@@ -195,6 +195,8 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
         (LibraryEvent::PictureReady { .. }, LibraryEvent::PictureReady { .. })
         | (LibraryEvent::RatingsChanged { .. }, LibraryEvent::RatingsChanged { .. })
         | (LibraryEvent::ExploreChanged { .. }, LibraryEvent::ExploreChanged { .. }) => old == new,
+        // only the latest search is answered further, and its last answer is the whole list
+        (LibraryEvent::Search { .. }, LibraryEvent::Search { .. }) => true,
         (
             LibraryEvent::Row { .. }
             | LibraryEvent::All { .. }
@@ -216,7 +218,8 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
             | LibraryEvent::RatingsChanged { .. }
             | LibraryEvent::Explore { .. }
             | LibraryEvent::ExploreChanged { .. }
-            | LibraryEvent::ExploreDetails { .. },
+            | LibraryEvent::ExploreDetails { .. }
+            | LibraryEvent::Search { .. },
             _,
         ) => false,
     }
@@ -244,7 +247,8 @@ impl State {
     ///   slow UI doesn't run on after the key is let go);
     /// - the library's scan progress, its progress waiting; a row or a list said changed, the
     ///   same news waiting; an item's state, the same item's waiting; an item's details, the
-    ///   same item's waiting; a picture there, the same picture's waiting.
+    ///   same item's waiting; a picture there, the same picture's waiting; a search's answer,
+    ///   any search's answer waiting (only the latest search counts, its last answer whole).
     ///
     /// The merged one keeps the first send's place in the count and its time, so a UI that
     /// never reads ages as it would have. Nothing else is merged or dropped. Full after that:
@@ -378,6 +382,10 @@ fn library_backlog(request: LibraryRequest) -> CoreEvent {
             kind,
             tmdb_id,
             details: Err(ExploreError::Library(refusal)),
+        },
+        LibraryRequest::Search { id, .. } => LibraryEvent::Search {
+            id,
+            results: Err(refusal),
         },
         LibraryRequest::Play { .. }
         | LibraryRequest::SetWatched { .. }

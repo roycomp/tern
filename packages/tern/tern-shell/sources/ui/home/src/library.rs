@@ -102,7 +102,9 @@ impl Asked {
             | LibraryRequest::Scan
             | LibraryRequest::Places { .. }
             | LibraryRequest::SetPlace { .. }
-            | LibraryRequest::Picture { .. } => None,
+            | LibraryRequest::Picture { .. }
+            // placeholder for the core's Search (ui-dev replaces it)
+            | LibraryRequest::Search { .. } => None,
         }
     }
 }
@@ -401,7 +403,9 @@ impl Library {
                         | LibraryRequest::Scan
                         | LibraryRequest::Places { .. }
                         | LibraryRequest::SetPlace { .. }
-                        | LibraryRequest::Picture { .. } => return Vec::new(),
+                        | LibraryRequest::Picture { .. }
+                        // placeholder for the core's Search (ui-dev replaces it)
+                        | LibraryRequest::Search { .. } => return Vec::new(),
                     };
                     if self.answered(id).is_some() {
                         self.later(what, refusal, now);
@@ -467,6 +471,8 @@ impl Library {
             | LibraryEvent::Place { .. }
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. } => Vec::new(),
+            // placeholder for the core's Search (ui-dev replaces it)
+            LibraryEvent::Search { .. } => Vec::new(),
         }
     }
 

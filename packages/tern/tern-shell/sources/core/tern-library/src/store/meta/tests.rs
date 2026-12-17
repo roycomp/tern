@@ -8,7 +8,7 @@
 use super::*;
 use crate::recognise::{PlaceKind, recognise};
 use crate::sqlite::Connection;
-use crate::store::{FileId, Kind, MIGRATIONS, Order, PlaceId};
+use crate::store::{FileId, Kind, MIGRATIONS, Order, PlaceId, SearchTarget};
 use crate::testutil::{Scratch, no_sqlite};
 use std::path::Path;
 
@@ -709,4 +709,84 @@ fn a_new_backdrop_size_keeps_the_file_until_the_new_one_comes() {
             .iter()
             .any(|p| p.id == backdrop)
     );
+}
+
+/// What the search indexes: each film once (its first file), each show once, with TMDB's
+/// title and original title once matched; nothing missing; the store's version moving when
+/// another connection writes.
+#[test]
+fn search_keys_one_per_title_with_its_names() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("meta-search");
+    let mut lib = Library::open(&s.0).expect("open");
+    let place = lib.place(Path::new("/m")).expect("place");
+    let first = add(&mut lib, place, "The Paper Boat (2011) 1080p.mkv", 1);
+    add(&mut lib, place, "The Paper Boat (2011) 2160p.mkv", 2);
+    let meadow = add(&mut lib, place, "Quiet Meadow (2004).mkv", 3);
+    for n in ["S01E01", "S01E02"] {
+        add(
+            &mut lib,
+            place,
+            &format!("Harbour Lights/Harbour Lights {n}.mkv"),
+            4,
+        );
+    }
+    add(&mut lib, place, "Night Ferry/Night Ferry S01E01.mkv", 5);
+    let gone = add(&mut lib, place, "Gone Film (1990).mkv", 6);
+    let clip = add(&mut lib, place, "random clip.mkv", 7);
+    lib.set_missing(gone, 10).expect("missing");
+    // the film matched: its TMDB title and its original
+    let group = lib
+        .item(first)
+        .expect("read")
+        .and_then(|(i, _)| i.group)
+        .expect("grouped")
+        .0;
+    let t = lib
+        .put_title(TitleKind::Film, &film_record(501), "en-US", NOW)
+        .expect("title");
+    lib.set_matched(group, t, NOW).expect("matched");
+    let keys = lib.search_keys().expect("keys");
+    let shows = lib.show_list(Order::Title, 10).expect("shows");
+    let got: Vec<(SearchTarget, Vec<&str>, Option<u16>)> = keys
+        .iter()
+        .map(|k| {
+            (
+                k.target,
+                k.names.iter().map(String::as_str).collect(),
+                k.year,
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                SearchTarget::Film(first),
+                vec!["The Paper Boat", "The Paper Boat", "Le Bateau de Papier"],
+                Some(2011)
+            ),
+            (SearchTarget::Film(meadow), vec!["Quiet Meadow"], Some(2004)),
+            // a film by its name alone
+            (SearchTarget::Film(clip), vec!["random clip"], None),
+            (
+                SearchTarget::Show(shows[0].group),
+                vec!["Harbour Lights"],
+                None
+            ),
+            (
+                SearchTarget::Show(shows[1].group),
+                vec!["Night Ferry"],
+                None
+            ),
+        ]
+    );
+    // another connection's write moves the version this one sees; its own don't count
+    let v = lib.data_version().expect("version");
+    assert_eq!(lib.data_version(), Ok(v));
+    let mut other = Library::open(&s.0).expect("open again");
+    other.set_watched(meadow, true, NOW).expect("a mark");
+    assert_ne!(lib.data_version(), Ok(v));
 }

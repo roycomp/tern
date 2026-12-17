@@ -421,3 +421,56 @@ fn hostile_answers_are_errors_never_panics() {
     assert_eq!(year_of(Some("1799-01-01")), None);
     assert_eq!(year_of(Some("2200-12-31")), Some(2200));
 }
+
+#[test]
+fn a_search_of_films_and_shows_at_once() {
+    let c = ctx("fr-FR");
+    let r = c.search_multi("l'été & co");
+    assert_eq!(
+        r.target,
+        format!(
+            "/3/search/multi?query=l%27%C3%A9t%C3%A9%20%26%20co&include_adult=false&\
+             language=fr-FR&page=1&api_key={V3_KEY}"
+        )
+    );
+    assert!(
+        !r.redacted().contains("%C3%A9t"),
+        "the text left out of logs"
+    );
+    let body = r#"{"page":1,"results":[
+     {"media_type":"tv","id":71,"name":"Salt Harbour","original_name":"Port de Sel","first_air_date":"2018-03-01","poster_path":"/sh.jpg","vote_average":7.46,"vote_count":120},
+     {"media_type":"person","id":72,"name":"Ada Marlow","known_for":[]},
+     {"media_type":"movie","id":73,"title":"Salt Road","original_title":"Salt Road","release_date":"2003-11-20","backdrop_path":"/sr.jpg","vote_average":0,"vote_count":0},
+     {"media_type":"movie","id":74,"title":"Salt Moon","vote_average":11.2,"vote_count":3,"poster_path":"../x.jpg"},
+     {"media_type":"collection","id":75,"name":"Salt Films"},
+     {"media_type":"movie","title":"No id"}
+    ]}"#;
+    let found = read_search_multi(body.as_bytes(), &c).expect("read");
+    let ids: Vec<(TitleKind, i64)> = found.iter().map(|f| (f.kind, f.title.tmdb)).collect();
+    assert_eq!(
+        ids,
+        [
+            (TitleKind::Show, 71),
+            (TitleKind::Film, 73),
+            (TitleKind::Film, 74)
+        ]
+    );
+    assert_eq!(found[0].title.title, "Salt Harbour");
+    assert_eq!(found[0].title.year, Some(2018));
+    assert_eq!(found[0].original_title.as_deref(), Some("Port de Sel"));
+    assert_eq!(found[0].vote, Some((75, 120)));
+    assert_eq!(
+        found[0].title.poster.as_ref().map(|p| p.path.as_str()),
+        Some("/sh.jpg")
+    );
+    // the same original title isn't repeated; nobody voted: no vote
+    assert_eq!(
+        (found[1].original_title.as_deref(), found[1].vote),
+        (None, None)
+    );
+    // a mean past TMDB's scale is held to it; a path that isn't TMDB's is no picture
+    assert_eq!(found[2].vote, Some((100, 3)));
+    assert_eq!(found[2].title.poster, None);
+    assert!(read_search_multi(b"{}", &c).is_err());
+    assert!(read_search_multi(b"[", &c).is_err());
+}

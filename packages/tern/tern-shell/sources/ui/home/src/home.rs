@@ -965,7 +965,9 @@ impl Home {
             | LibraryRequest::Details { .. }
             | LibraryRequest::Explore { .. }
             | LibraryRequest::ExploreDetails { .. }
-            | LibraryRequest::SetPlace { .. } => {}
+            | LibraryRequest::SetPlace { .. }
+            // placeholder for the core's Search (ui-dev replaces it)
+            | LibraryRequest::Search { .. } => {}
         }
     }
 

@@ -271,7 +271,9 @@ impl ExplorePage {
             | LibraryEvent::Artwork { .. }
             | LibraryEvent::ItemChanged { .. }
             | LibraryEvent::Matching { .. }
-            | LibraryEvent::RatingsChanged { .. } => Step::Nothing,
+            | LibraryEvent::RatingsChanged { .. }
+            // the text UI has no search (the GPU UI's)
+            | LibraryEvent::Search { .. } => Step::Nothing,
         }
     }
 }

@@ -128,6 +128,40 @@
 //! Only TMDB ids, a date window and a sort's name leave the box for MDBList; for TMDB, the
 //! list asked, a date window, the language and the adult switch.
 //!
+//! # Search
+//!
+//! [`LibraryRequest::Search`] looks for films and shows by what the user typed
+//! ([`SearchQuery`]), in the library and on TMDB (no people, no episodes). Each answer,
+//! [`LibraryEvent::Search`] with the request's id, is the whole list to show
+//! ([`SearchResults`]): the library's titles first ([`SearchEntry::Local`], the item as `All`
+//! gives it: a film's first file, a show's item), then TMDB's ([`SearchEntry::Remote`], in
+//! TMDB's order), and where TMDB's half stands ([`TmdbSearch`]).
+//!
+//! - **The library's half** is answered at once: titles whose every word the query's words
+//!   begin (a word of the title for each word typed, without regard to case or accents), a
+//!   title the query is the whole of or the start of first; then the titles that hold the
+//!   words elsewhere in a word, last. Among equals, the latest year first, then by title. A
+//!   title's name on TMDB in its own language counts as its title too. At most
+//!   [`SEARCH_LOCAL`]. An empty query (or only spaces) answers an empty list.
+//! - **TMDB's half** is asked [`SEARCH_WAIT`] after the last `Search` (typing on doesn't ask),
+//!   for a query of [`SEARCH_TMDB_FROM`] characters or more, one request at a time, in the
+//!   library's language and with its adult switch. The answer at once says
+//!   [`TmdbSearch::Pending`] and another follows with the same id once TMDB answers: the
+//!   whole list again, [`TmdbSearch::Done`] (or [`TmdbSearch::Unavailable`], and the
+//!   library's titles alone). A query asked lately in this run (the last [`SEARCH_KEPT`]) is
+//!   answered whole at once. At most [`SEARCH_REMOTE`] of TMDB's titles. **A title of TMDB's
+//!   the library has (by its TMDB id) is the library's entry, never both**: it plays from the
+//!   box. One the library's half didn't list comes after the library's titles.
+//! - **A newer `Search` supersedes every earlier one** (a UI has one search field): the core
+//!   answers only the latest further, and a UI shows only the answers to the last id it sent.
+//! - A remote entry's details are [`LibraryRequest::ExploreDetails`] by its kind and TMDB id
+//!   (its own screen, "not in your library"); a local entry's are its item's, as anywhere.
+//!   Pictures are asked for as any other ([`LibraryRequest::Picture`]).
+//!
+//! What the user types is theirs: it is sent to TMDB (that is the search), and nowhere else;
+//! the core never writes it down, never keeps it past the run's memory of the last queries,
+//! and never puts it in its journal ([`SearchQuery`]'s `Debug` gives its length only).
+//!
 //! # What the core records
 //!
 //! For every file played (through the library or the browser), the core keeps where it
@@ -746,6 +780,111 @@ pub enum ExploreError {
     Library(LibraryError),
 }
 
+/// What the user typed into a search ([`LibraryRequest::Search`]). Its `Debug` says only how
+/// long it is: the text never reaches a log.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+pub struct SearchQuery(String);
+
+impl SearchQuery {
+    pub fn new(text: impl Into<String>) -> SearchQuery {
+        SearchQuery(text.into())
+    }
+
+    /// The text as typed.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Its length in characters.
+    pub fn chars(&self) -> usize {
+        self.0.chars().count()
+    }
+}
+
+impl From<String> for SearchQuery {
+    fn from(text: String) -> SearchQuery {
+        SearchQuery(text)
+    }
+}
+
+impl From<&str> for SearchQuery {
+    fn from(text: &str) -> SearchQuery {
+        SearchQuery(text.to_string())
+    }
+}
+
+impl std::fmt::Debug for SearchQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SearchQuery({} chars)", self.chars())
+    }
+}
+
+/// A film or a show TMDB found that the library hasn't ([`SearchEntry::Remote`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SearchTitle {
+    /// A film or a show: with the TMDB id, what names it ([`LibraryRequest::ExploreDetails`]).
+    pub kind: Kind,
+    pub tmdb_id: u64,
+    /// TMDB's title, in the library's language.
+    pub title: String,
+    /// The title in its own language, when it differs.
+    pub original_title: Option<String>,
+    /// A film's release year, a show's first.
+    pub year: Option<u16>,
+    pub overview: Option<String>,
+    /// About 342 wide, as a library title's.
+    pub poster: Option<PictureId>,
+    /// At the size the settings say, as a library title's.
+    pub backdrop: Option<PictureId>,
+    /// MDBList's, when the box keeps some for the title (an Explore list's, say); else empty.
+    pub ratings: Ratings,
+    /// TMDB's own users' mean vote, on a scale of 100 (7.4 is 74), with how many voted; none
+    /// when nobody has.
+    pub tmdb_vote: Option<Score>,
+}
+
+/// One title a search found.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SearchEntry {
+    /// The library's: a film's item (its first file), or a show's item (as `All` of
+    /// [`Kind::Shows`] gives it: [`ItemKind::Show`], its episodes by its [`Item::show`]).
+    Local(Item),
+    /// TMDB's, not in the library.
+    Remote(SearchTitle),
+}
+
+/// Why TMDB's half of a search can't be had.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TmdbUnavailable {
+    /// No TMDB key is set.
+    NoKey,
+    /// TMDB refused the key.
+    KeyRefused,
+    /// TMDB can't be reached: no network, TMDB failing, or a build without HTTPS.
+    Unreachable,
+}
+
+/// Where TMDB's half of a search stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TmdbSearch {
+    /// TMDB will be asked, or is being asked: another answer with the same id follows.
+    Pending,
+    /// TMDB answered: its titles are in the list (possibly none).
+    Done,
+    /// The query is shorter than [`SEARCH_TMDB_FROM`]: TMDB isn't asked.
+    TooShort,
+    /// TMDB can't be asked, or failed: the library's titles alone.
+    Unavailable(TmdbUnavailable),
+}
+
+/// A search's answer ([`LibraryEvent::Search`]): the whole list to show.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SearchResults {
+    /// The library's titles first (each [`SearchEntry::Local`]), then TMDB's.
+    pub entries: Vec<SearchEntry>,
+    pub tmdb: TmdbSearch,
+}
+
 /// What a UI asks of the library.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LibraryRequest {
@@ -812,6 +951,9 @@ pub enum LibraryRequest {
         kind: Kind,
         tmdb_id: u64,
     },
+    /// Films and shows by what the user typed, in the library and on TMDB (the module's
+    /// comment, "Search"); a newer one supersedes it.
+    Search { id: QueryId, query: SearchQuery },
 }
 
 /// What the library tells a UI.
@@ -908,7 +1050,25 @@ pub enum LibraryEvent {
         tmdb_id: u64,
         details: Result<Box<Details>, ExploreError>,
     },
+    /// An answer to [`LibraryRequest::Search`]: the whole list as it stands (the module's
+    /// comment, "Search"); another with the same id follows while `tmdb` is
+    /// [`TmdbSearch::Pending`].
+    Search {
+        id: QueryId,
+        results: Result<SearchResults, LibraryError>,
+    },
 }
+
+/// The most library titles a search answers.
+pub const SEARCH_LOCAL: usize = 30;
+/// The most of TMDB's titles a search answers (those the library has left out first).
+pub const SEARCH_REMOTE: usize = 20;
+/// TMDB is asked this long after the last `Search` (typing on doesn't ask it).
+pub const SEARCH_WAIT: Duration = Duration::from_millis(300);
+/// The shortest query TMDB is asked about, in characters.
+pub const SEARCH_TMDB_FROM: usize = 2;
+/// TMDB's answers to this many queries are kept in memory for the run.
+pub const SEARCH_KEPT: usize = 20;
 
 /// The most films, or shows, an Explore list has.
 pub const EXPLORE_ITEMS: usize = 40;

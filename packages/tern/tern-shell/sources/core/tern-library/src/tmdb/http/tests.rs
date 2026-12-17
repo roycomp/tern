@@ -111,8 +111,9 @@ fn queries_are_encoded_and_keys_redacted() {
     let r = api("/3/x?query=a%20b&api_key=0123abcd&page=1", None);
     assert_eq!(
         r.redacted(),
-        "https://api.themoviedb.org/3/x?query=a%20b&api_key=…&page=1"
+        "https://api.themoviedb.org/3/x?query=…&api_key=…&page=1"
     );
+    assert!(!format!("{r:?}").contains("a%20b"), "a search's text");
     assert!(!format!("{r:?}").contains("0123abcd"));
     assert_eq!(query("/3/x", &[]), "/3/x");
 }

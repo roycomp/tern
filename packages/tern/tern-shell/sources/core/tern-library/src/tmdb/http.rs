@@ -18,7 +18,8 @@
 //! always.
 //!
 //! A request's text names its key when the key is TMDB's v3 `api_key` or MDBList's `apikey`
-//! (in the query): logs take [`Request::redacted`], never the request itself.
+//! (in the query), and a search's text (`query`): logs take [`Request::redacted`], never the
+//! request itself.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -52,8 +53,9 @@ pub struct Request {
 }
 
 impl Request {
-    /// The request for a log: host and path, the query's `api_key` and `apikey` values and
-    /// the bearer token left out (and the body, which holds ids only).
+    /// The request for a log: host and path, the query's `api_key`, `apikey` and `query`
+    /// (a search's text) values and the bearer token left out (and the body, which holds ids
+    /// only).
     pub fn redacted(&self) -> String {
         let (path, query) = match self.target.split_once('?') {
             Some((p, q)) => (p, Some(q)),
@@ -64,6 +66,8 @@ impl Request {
                 .map(|kv| match kv.split_once('=') {
                     Some(("api_key", _)) => "api_key=…".to_string(),
                     Some(("apikey", _)) => "apikey=…".to_string(),
+                    // a search's text: what the user typed, or a title from a file's name
+                    Some(("query", _)) => "query=…".to_string(),
                     Some((k, v)) => format!("{k}={v}"),
                     None => kv.to_string(),
                 })

@@ -194,6 +194,42 @@ macro_rules! title_cols {
     };
 }
 
+/// The shows there, each one row of its group (`?1` the limit), `$filter` added to the
+/// `WHERE` (its parameters from `?2`), in `$order`: what [`read_show`] reads.
+macro_rules! shows_sql {
+    ($filter:expr, $order:expr) => {
+        concat!(
+            "SELECT g.id, g.name, g.year, g.state, count(*), count(DISTINCT r.season), \
+             max(f.first_seen), ",
+            title_cols!(),
+            ", ",
+            ratings_cols!(),
+            " FROM groups g JOIN recognised r ON r.grp = g.id \
+             JOIN files f ON f.id = r.file LEFT JOIN titles t ON t.id = g.title \
+             LEFT JOIN ratings rt ON rt.kind = t.kind AND rt.tmdb = t.tmdb \
+             WHERE g.kind = 2 AND f.missing_since IS NULL",
+            $filter,
+            " GROUP BY g.id ORDER BY ",
+            $order,
+            " LIMIT ?1"
+        )
+    };
+}
+
+/// A show from [`shows_sql`]'s row (its people not yet read).
+fn read_show(r: &Row<'_>) -> crate::sqlite::Result<ShowEntry> {
+    Ok(ShowEntry {
+        group: GroupId(r.int(0)?),
+        name: r.text(1)?,
+        year: small(r.opt_int(2)?),
+        state: MatchCode::from_code(r.int(3)?),
+        episodes: small(r.opt_int(4)?).unwrap_or(0),
+        seasons: small(r.opt_int(5)?).unwrap_or(0),
+        added: r.int(6)?,
+        title: read_title(r, 7, 22)?,
+    })
+}
+
 fn small<T: TryFrom<i64>>(v: Option<i64>) -> Option<T> {
     v.and_then(|v| T::try_from(v).ok())
 }
@@ -852,53 +888,38 @@ impl Library {
     /// Every show there, in `order`, at most `limit`.
     pub fn show_list(&mut self, order: super::Order, limit: usize) -> Result<Vec<ShowEntry>> {
         let params = [Value::Int(to_i64(limit as u64))];
-        macro_rules! shows {
-            ($order:expr) => {
-                concat!(
-                    "SELECT g.id, g.name, g.year, g.state, count(*), count(DISTINCT r.season), \
-                     max(f.first_seen), ",
-                    title_cols!(),
-                    ", ",
-                    ratings_cols!(),
-                    " FROM groups g JOIN recognised r ON r.grp = g.id \
-                     JOIN files f ON f.id = r.file LEFT JOIN titles t ON t.id = g.title \
-                     LEFT JOIN ratings rt ON rt.kind = t.kind AND rt.tmdb = t.tmdb \
-                     WHERE g.kind = 2 AND f.missing_since IS NULL GROUP BY g.id ORDER BY ",
-                    $order,
-                    " LIMIT ?1"
-                )
-            };
-        }
         let stmt = match order {
-            super::Order::Title => self.stmt(shows!(
+            super::Order::Title => self.stmt(shows_sql!(
+                "",
                 "coalesce(t.title, g.name) COLLATE NOCASE, g.year, g.id"
             ))?,
-            super::Order::Year => self.stmt(shows!(
+            super::Order::Year => self.stmt(shows_sql!(
+                "",
                 "coalesce(t.year, g.year) IS NULL, coalesce(t.year, g.year) DESC, \
                  coalesce(t.title, g.name) COLLATE NOCASE, g.id"
             ))?,
-            super::Order::Added => self.stmt(shows!("max(f.first_seen) DESC, g.id DESC"))?,
-            super::Order::Runtime => self.stmt(shows!(
+            super::Order::Added => {
+                self.stmt(shows_sql!("", "max(f.first_seen) DESC, g.id DESC"))?
+            }
+            super::Order::Runtime => self.stmt(shows_sql!(
+                "",
                 "t.runtime IS NULL, t.runtime DESC, coalesce(t.title, g.name) COLLATE NOCASE, \
                  g.id"
             ))?,
-            super::Order::Rating => self.stmt(shows!(concat!(
-                by_audience!(),
-                ", coalesce(t.title, g.name) COLLATE NOCASE, g.year, g.id"
-            )))?,
+            super::Order::Rating => self.stmt(shows_sql!(
+                "",
+                concat!(
+                    by_audience!(),
+                    ", coalesce(t.title, g.name) COLLATE NOCASE, g.year, g.id"
+                )
+            ))?,
         };
-        let shows = stmt.query(&params, |r| {
-            Ok(ShowEntry {
-                group: GroupId(r.int(0)?),
-                name: r.text(1)?,
-                year: small(r.opt_int(2)?),
-                state: MatchCode::from_code(r.int(3)?),
-                episodes: small(r.opt_int(4)?).unwrap_or(0),
-                seasons: small(r.opt_int(5)?).unwrap_or(0),
-                added: r.int(6)?,
-                title: read_title(r, 7, 22)?,
-            })
-        })?;
+        let shows = stmt.query(&params, read_show)?;
+        self.with_show_credits(shows)
+    }
+
+    /// The shows' titles with their people.
+    fn with_show_credits(&mut self, shows: Vec<ShowEntry>) -> Result<Vec<ShowEntry>> {
         let mut out = Vec::with_capacity(shows.len());
         for mut s in shows {
             if let Some(t) = s.title.as_mut() {
@@ -913,8 +934,10 @@ impl Library {
 
     /// The show `group`, as [`Library::show_list`] has it; none if it has no episode there.
     pub fn show(&mut self, group: GroupId) -> Result<Option<ShowEntry>> {
-        let all = self.show_list(super::Order::Title, super::MAX_ITEMS)?;
-        Ok(all.into_iter().find(|s| s.group == group))
+        let shows = self
+            .stmt(shows_sql!(" AND g.id = ?2", "g.id"))?
+            .query(&[Value::Int(1), Value::Int(group.0)], read_show)?;
+        Ok(self.with_show_credits(shows)?.into_iter().next())
     }
 
     /// The show `group`'s episodes there, in order (season, episode, date, path).

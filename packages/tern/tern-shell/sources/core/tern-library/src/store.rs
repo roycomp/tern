@@ -1205,8 +1205,10 @@ impl Library {
 pub mod meta;
 pub mod ratings;
 mod rows;
+mod search;
 
 pub use rows::{Kind, MAX_ITEMS, Order, PlaceSummary, year_of};
+pub use search::{SearchKey, SearchTarget};
 
 #[cfg(test)]
 mod tests;

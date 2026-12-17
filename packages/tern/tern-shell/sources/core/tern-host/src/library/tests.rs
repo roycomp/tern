@@ -181,6 +181,8 @@ pub(crate) fn config(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
         // no network and no decoder unless a test gives them
         transport: Arc::new(|| None),
         decoder: Arc::new(|| Box::new(tern_library::pictures::NoDecoder)),
+        search_wait: Duration::from_millis(30),
+        search_retry: Duration::from_millis(200),
     }
 }
 
@@ -1024,4 +1026,5 @@ fn an_item_removed_leaves_the_library_not_the_disk() {
     assert_eq!(titles(&films), ["Paper Boat", "Ten Lanterns"]);
 }
 
+mod search;
 mod tmdb;

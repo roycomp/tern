@@ -281,8 +281,10 @@ impl Worker {
             LibraryRequest::ExploreDetails { id, kind, tmdb_id } => {
                 self.explore_details(id, kind, tmdb_id);
             }
-            // the scanner's and the pictures' thread's, never sent here
-            LibraryRequest::Scan | LibraryRequest::Picture { .. } => {}
+            // the scanner's, the pictures' thread's and the search's, never sent here
+            LibraryRequest::Scan
+            | LibraryRequest::Picture { .. }
+            | LibraryRequest::Search { .. } => {}
         }
     }
 
@@ -575,6 +577,10 @@ impl Worker {
                     details: Err(ExploreError::Library(refusal)),
                 })
             }
+            LibraryRequest::Search { id, .. } => self.tell(LibraryEvent::Search {
+                id,
+                results: Err(refusal),
+            }),
             LibraryRequest::Play { session, item } => (self.notify)(LibraryNote::Resolved {
                 session,
                 item,
@@ -698,6 +704,7 @@ impl Worker {
             | LibraryRequest::Places { .. }
             | LibraryRequest::SetPlace { .. }
             | LibraryRequest::Picture { .. }
+            | LibraryRequest::Search { .. }
             | LibraryRequest::Episodes { .. }
             | LibraryRequest::Details { .. }
             | LibraryRequest::Explore { .. }
