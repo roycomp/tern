@@ -517,3 +517,9 @@ After trying image `bac9910-home`:
 ## 2026-12-17 — A second handoff
 
 - "make a handoff package and give me a handoff prompt"
+
+## 2026-12-17 — New session: the open questions first
+
+- "Start with the two items under "Needs the user" in docs/handoff.md: tell me what you need
+  from me about the Pi, and ask me whether to rewrite the unpushed commits before I push.
+  Then summarise what is next from the handoff and ask me which to do."
