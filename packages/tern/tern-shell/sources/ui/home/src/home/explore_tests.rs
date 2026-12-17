@@ -101,11 +101,8 @@ fn on_explore(n: u64) -> Home {
 /// and `n` shows; the library items asked.
 fn on_tv(n: u64, items: Vec<ExploreItem>) -> (Home, Vec<Action>) {
     let mut h = on_explore(n);
-    // Down: the hero (Up from it the switch), or with no film the switch at once
+    // Down from the quad-bar: the switch
     press(&mut h, &[Key::Down]);
-    if h.focus != SWITCH {
-        press(&mut h, &[Key::Up]);
-    }
     assert_eq!(h.focus, SWITCH);
     let asked = press(&mut h, &[Key::Right]);
     assert_eq!(
@@ -141,7 +138,10 @@ fn played(a: &[Action]) -> Option<ItemId> {
 #[test]
 fn the_rows_keep_their_column_the_chooser_moves_the_window_and_back_goes_to_the_bar() {
     let mut h = on_explore(10);
-    // as on Movies: Down from the bar reaches the hero's Play, then the first row
+    // Down from the quad-bar reaches the switch under it, then the hero's Play, then the
+    // first row
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, SWITCH);
     press(&mut h, &[Key::Down]);
     assert_eq!(h.focus, PLAY);
     press(&mut h, &[Key::Down]);
@@ -181,7 +181,9 @@ fn the_rows_keep_their_column_the_chooser_moves_the_window_and_back_goes_to_the_
     press(&mut h, &[Key::Left]);
     let a = press(&mut h, &[Key::Right]);
     assert!(a.contains(&Action::AskExplore(ExploreList::TopRated(Window::Month))));
-    // Down from the bar: where the focus was (the chooser)
+    // Down from the quad-bar: the switch; from it, where the focus was (the chooser)
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, SWITCH);
     press(&mut h, &[Key::Down]);
     assert_eq!(h.focus, Focus::Explore(ExploreAt::Window));
     // the month's films not here yet: up, Popular where it was; down from it the chooser
@@ -208,7 +210,7 @@ fn the_switch_turns_the_half_and_each_half_keeps_its_focus_scroll_and_window() {
     let mut h = on_explore(10);
     assert_eq!(h.explore.kind(), Kind::Films);
     // Movies: Popular's ninth film, then the switch
-    press(&mut h, &[Key::Down, Key::Down]);
+    press(&mut h, &[Key::Down, Key::Down, Key::Down]);
     press(&mut h, &[Key::Right; 8]);
     assert_eq!(h.focus, tile(0, 8));
     let movies_first = h.explore.shown_half().rows[0].first;
@@ -259,10 +261,12 @@ fn the_switch_turns_the_half_and_each_half_keeps_its_focus_scroll_and_window() {
     assert_eq!(h.explore.shown_half().rows[0].first, movies_first);
     press(&mut h, &[Key::Down, Key::Down]);
     assert_eq!(h.focus, tile(0, 8));
-    // the half is the session's: off the tab and back, still Movies; Down from the bar
-    // returns where the focus was in it
+    // the half is the session's: off the tab and back, still Movies; Down from the quad-bar
+    // reaches the switch, from it where the focus was in the half
     press(&mut h, &[Key::Back, Key::Left, Key::Right]);
     assert_eq!(h.explore.kind(), Kind::Films);
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, SWITCH);
     press(&mut h, &[Key::Down]);
     assert_eq!(h.focus, tile(0, 8));
     // and TV's where it was in TV
@@ -287,7 +291,7 @@ fn the_hero_s_buttons_play_and_open_what_the_library_has_and_say_what_it_hasn_t(
     assert_eq!(asked, vec![Action::AskItem(ItemId(2))]);
     let mine = crate::testing::started(crate::testing::films(1, 4), 30).remove(1);
     h.item_answered(&mine, NOW);
-    press(&mut h, &[Key::Down]);
+    press(&mut h, &[Key::Down, Key::Down]);
     assert_eq!(h.focus, PLAY);
     assert_eq!(played(&press(&mut h, &[Key::Select])), Some(ItemId(2)));
     h.playing = None;
@@ -382,7 +386,7 @@ fn ok_and_play_on_posters_open_and_play_as_on_movies() {
     let watching = crate::testing::started(vec![films.remove(1)], 20).remove(0);
     h.item_answered(&watching, NOW);
     h.item_answered(&films[1], NOW);
-    press(&mut h, &[Key::Down, Key::Down]);
+    press(&mut h, &[Key::Down, Key::Down, Key::Down]);
     assert_eq!(h.focus, tile(0, 0));
     assert_eq!(played(&press(&mut h, &[Key::Select])), Some(ItemId(2)));
     h.playing = None;
@@ -425,7 +429,7 @@ fn ok_and_play_on_posters_open_and_play_as_on_movies() {
 fn a_library_title_not_known_yet_opens_once_the_core_answers() {
     let mut h = on_explore(0);
     h.explore_answered(ExploreList::Popular, answer(vec![film(100, Some(3))]));
-    press(&mut h, &[Key::Down, Key::Down]);
+    press(&mut h, &[Key::Down, Key::Down, Key::Down]);
     let a = press(&mut h, &[Key::Select]);
     assert_eq!(a, vec![Action::AskItem(ItemId(3))]);
     assert!(h.detail.is_none());
@@ -528,7 +532,14 @@ fn the_focus_is_kept_in_reach_when_a_list_shrinks() {
     let mut h = on_explore(10);
     press(
         &mut h,
-        &[Key::Down, Key::Down, Key::Right, Key::Right, Key::Right],
+        &[
+            Key::Down,
+            Key::Down,
+            Key::Down,
+            Key::Right,
+            Key::Right,
+            Key::Right,
+        ],
     );
     assert_eq!(h.focus, tile(0, 3));
     h.explore_answered(ExploreList::Popular, list(300, 2));

@@ -544,10 +544,8 @@ fn explore_s_tv_half_asks_the_show_lists_and_its_shows_open_as_the_tv_tab_s() {
     r.turn();
     r.turn();
     r.core.take_requests();
-    // Down: the hero; Up: the switch; Right: TV, its lists asked
+    // Down from the quad-bar: the switch; Right: TV, its lists asked
     r.key(Key::Down);
-    assert_eq!(r.front.home.focus, Focus::Hero(HeroButton::Play));
-    r.key(Key::Up);
     assert_eq!(r.front.home.focus, Focus::Explore(ExploreAt::Switch));
     r.key(Key::Right);
     r.turn();
@@ -1258,7 +1256,8 @@ fn explore_asks_its_lists_on_the_tab_its_films_open_and_a_new_order_is_asked_aga
         .iter()
         .position(|e| e.in_library.is_none())
         .expect("a film not in the library");
-    // past the hero to Popular
+    // past the switch and the hero to Popular
+    r.key(Key::Down);
     r.key(Key::Down);
     r.key(Key::Down);
     for _ in 0..col {

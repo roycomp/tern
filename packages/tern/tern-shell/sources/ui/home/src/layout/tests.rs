@@ -993,7 +993,8 @@ fn play_ink(scene: &Scene, f: &Fonts) -> Option<f32> {
 }
 
 #[test]
-fn explore_s_hero_dims_play_for_a_title_the_library_hasn_t_and_its_switch_shows_above_it() {
+fn explore_s_hero_dims_play_for_a_title_the_library_hasn_t_and_its_switch_stays_under_the_quad_bar()
+{
     use tern_api::library::{Explore, ExploreItem, ExploreList, ItemId, Ratings};
     let f = fonts();
     let mut h = home(10);
@@ -1020,6 +1021,9 @@ fn explore_s_hero_dims_play_for_a_title_the_library_hasn_t_and_its_switch_shows_
             refreshing: false,
         }),
     );
+    // Down from the quad-bar: the switch; from it the hero's Play
+    h.key(Key::Down, false, NOW);
+    assert_eq!(h.focus, Focus::Explore(crate::home::ExploreAt::Switch));
     h.key(Key::Down, false, NOW);
     assert_eq!(h.focus, Focus::Hero(crate::home::HeroButton::Play));
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
@@ -1045,7 +1049,8 @@ fn explore_s_hero_dims_play_for_a_title_the_library_hasn_t_and_its_switch_shows_
         bottom(switch) < words_top,
         "the switch above the hero's words"
     );
-    assert!(top(switch) > 120.0, "below the bar");
+    assert!(top(switch) > 120.0, "below the quad-bar");
+    let place = (top(switch), bottom(switch));
     // the library's film: Play as Movies' (its item answered)
     h.item_answered(&long(1001, 1).remove(0), NOW);
     h.key(Key::Down, false, NOW);
@@ -1055,14 +1060,17 @@ fn explore_s_hero_dims_play_for_a_title_the_library_hasn_t_and_its_switch_shows_
     let on_row = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
     let ink = play_ink(&on_row, &f).expect("Play drawn");
     assert!(ink > 0.99, "it plays: {ink}");
-    // on a row the switch has gone up under the bar with the hero, faded out
-    assert!(
-        on_row
-            .layers
-            .iter()
-            .find(|l| l.hold != 0)
-            .is_none_or(|l| l.alpha < 0.01)
-    );
+    // on a row the switch stays where it was, whole; the page risen under it is faded out
+    // before it reaches the switch's foot
+    let switch = on_row
+        .layers
+        .iter()
+        .find(|l| l.hold != 0)
+        .expect("the switch");
+    assert!(switch.alpha > 0.99);
+    assert_eq!((top(switch), bottom(switch)), place);
+    let page = on_row.layers.first().expect("the page");
+    assert!(page.fade.is_some_and(|(hidden, _)| hidden >= place.1));
 }
 
 #[test]
@@ -1095,7 +1103,7 @@ fn a_change_of_explore_s_half_cross_fades_its_content_and_holds_its_switch() {
     home.explore_answered(ExploreList::Popular, Ok(items(Shelf::Films, 100)));
     home.explore_answered(ExploreList::PopularShows, Ok(items(Shelf::Shows, 200)));
     home.key(Key::Down, false, t0);
-    home.key(Key::Up, false, t0);
+    assert_eq!(home.focus, Focus::Explore(crate::home::ExploreAt::Switch));
     let mut view = View::new(&home);
     let mut last: Option<Scene> = None;
     let mut frame =

@@ -2487,3 +2487,12 @@ Log: `docs/logs/2026-12-17-home-explore-split.md` (ui-dev).
 - 1351 tests pass. Shots looked at (local).
 - **Open for the user:** the switch fades out when the focus is on the rows; the dimmed
   Play can take focus; where Folders should live.
+
+## 2026-12-17 — The Explore switch under the quad-bar
+
+- The user's names: the top-left bar is the **quad-bar**, the top-right one the **clock
+  bar** (`docs/ui/design.md`).
+- Explore's Movies/TV switch sits just under the quad-bar (26 px below, the least that
+  keeps the Power menu's glass levels apart), fixed and always visible; the page fades
+  out before it reaches it. Down from the quad-bar goes to the switch, then the hero.
+- 1351 tests pass. Shots looked at (local).

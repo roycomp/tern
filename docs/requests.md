@@ -480,3 +480,8 @@ After trying image `bac9910-home`:
   explore hero should have play and details buttons, just as the movies/tv hero does. ok
   on the poster should open the details view, also as is currently done in the movies
   view. explore should work like movies/tv does."
+
+## 2026-12-17 — The Explore switch under the quad-bar; names for the two bars
+
+- "the movies/tv toggle should sit just under then main quad-bar. this is what we will
+  call the top left bar/bubble. the bubble on the top right will be the clock bar."

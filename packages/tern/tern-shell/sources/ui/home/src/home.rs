@@ -32,9 +32,10 @@
 //! the shelf's full list; on TV, OK on a show there opens its seasons and episodes
 //! (`crate::show`).
 //!
-//! The Explore tab works as Movies and TV do (`crate::explore`): a switch at its top chooses
-//! its half, Movies or TV (Left and Right on it; Up from the hero's buttons reaches it, Up
-//! from it the bar); each half has a hero with Play and Details, then Popular and Top rated
+//! The Explore tab works as Movies and TV do (`crate::explore`): a switch just under the
+//! quad-bar (the top-left bar) chooses its half, Movies or TV (Left and Right on it; Down
+//! from the quad-bar reaches it, Down from it the half's focus where it was, else the hero;
+//! Up from the hero reaches it, Up from it the quad-bar); each half has a hero with Play and Details, then Popular and Top rated
 //! (Top rated's window chooser at its title, reached by Up from its row), the focus keeping
 //! its column from row to row, the hero following the title the focus rests on. Play plays
 //! a title the library has (a film from where it stopped, a show its next episode) and is
@@ -1752,22 +1753,12 @@ impl Home {
         Vec::new()
     }
 
-    /// Down from the bar: where the focus was in the tab's content, else its hero, else its
-    /// first row.
+    /// Down from the quad-bar: where the focus was in the tab's content, else its hero, else
+    /// its first row; on Explore its switch.
     fn enter_content(&mut self) {
         if self.tab == Tab::Explore {
-            // where the focus was in the half shown, else its hero, else its switch
-            let remembered = self
-                .explore
-                .shown_half()
-                .last
-                .filter(|f| self.focus_valid(*f));
-            let to = remembered.unwrap_or(if self.has_hero() {
-                Focus::Hero(HeroButton::Play)
-            } else {
-                Focus::Explore(ExploreAt::Switch)
-            });
-            self.set_content_focus(to);
+            // the switch, just under the quad-bar
+            self.set_content_focus(Focus::Explore(ExploreAt::Switch));
             return;
         }
         let Some(k) = self.tab.shelf() else {
@@ -1797,7 +1788,10 @@ impl Home {
             {
                 r.show(col);
             }
-            self.explore.shown_half_mut().last = Some(f);
+            // the half's own focus (the switch is both halves')
+            if f != Focus::Explore(ExploreAt::Switch) {
+                self.explore.shown_half_mut().last = Some(f);
+            }
         }
         if let Focus::Row { row, col } = f
             && let Some(r) = self.shown_mut().and_then(|c| c.rows.get_mut(row))
@@ -1996,13 +1990,21 @@ impl Home {
                 }
             }
             (ExploreAt::Switch, Cmd::Up | Cmd::Back) => self.focus_bar(),
-            (ExploreAt::Switch, Cmd::Down | Cmd::Ok) => match self.explore_top() {
-                Focus::Hero(b) => self.set_content_focus(Focus::Hero(b)),
-                Focus::Bar(_) | Focus::Row { .. } | Focus::Place(_) | Focus::Explore(_) => {
-                    let at = self.explore_tile(pop).unwrap_or(ExploreAt::Window);
-                    self.set_explore_focus(at);
-                }
-            },
+            (ExploreAt::Switch, Cmd::Down | Cmd::Ok) => {
+                // where the focus was in the half shown, else its hero, else its rows
+                let remembered = self
+                    .explore
+                    .shown_half()
+                    .last
+                    .filter(|f| self.focus_valid(*f));
+                let to = remembered.unwrap_or_else(|| match self.explore_top() {
+                    Focus::Hero(b) => Focus::Hero(b),
+                    Focus::Bar(_) | Focus::Row { .. } | Focus::Place(_) | Focus::Explore(_) => {
+                        Focus::Explore(self.explore_tile(pop).unwrap_or(ExploreAt::Window))
+                    }
+                });
+                self.set_content_focus(to);
+            }
             (ExploreAt::Tile { row, col }, Cmd::Left) if col > 0 => {
                 self.set_explore_focus(tile(row, col - 1));
             }

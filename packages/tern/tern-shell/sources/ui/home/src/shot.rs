@@ -452,7 +452,8 @@ fn explore_shows(from: u64, n: usize) -> Vec<lib::ExploreItem> {
 /// (`explore`), then the switch turned to TV, its lists and the library's show answered; the
 /// focus (on the switch) moved by `keys`.
 fn explore_tv(home: &mut Home, keys: &[Key], now: Duration) {
-    explore(home, &art_films(), &[Key::Down, Key::Up, Key::Right], now);
+    // Down from the quad-bar: the switch; Right: TV
+    explore(home, &art_films(), &[Key::Down, Key::Right], now);
     let list = |items| {
         Ok(lib::Explore {
             items,
@@ -1032,16 +1033,23 @@ pub fn png(
             explore(
                 &mut home,
                 &art_films(),
-                &[Key::Down, Key::Down, Key::Right],
+                // past the switch and the hero to Popular's second film
+                &[Key::Down, Key::Down, Key::Down, Key::Right],
                 now,
             );
         }
-        Shot::ExploreMono => explore(&mut home, &art_films(), &[Key::Down, Key::Down], now),
+        Shot::ExploreMono => explore(
+            &mut home,
+            &art_films(),
+            &[Key::Down, Key::Down, Key::Down],
+            now,
+        ),
         Shot::ExploreWindow => {
             explore(
                 &mut home,
                 &art_films(),
                 &[
+                    Key::Down,
                     Key::Down,
                     Key::Down,
                     Key::Right,
@@ -1100,7 +1108,7 @@ pub fn png(
             explore(
                 &mut home,
                 &art_films(),
-                &[Key::Down, Key::Down, Key::Select],
+                &[Key::Down, Key::Down, Key::Down, Key::Select],
                 now,
             );
             if let Some(tmdb) = home.explore_detail.as_ref().map(|d| d.item.tmdb_id) {

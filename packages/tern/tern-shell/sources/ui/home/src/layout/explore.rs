@@ -2,9 +2,10 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The Explore tab on the 1080p frame (`crate::explore`), laid out as the Movies and TV tabs
-//! are: at the page's top the switch between its halves, **Movies** and **TV** (a small
-//! glass capsule, the half shown on a faint fill, a lens of brighter glass while it has the
-//! focus); over the hero title's backdrop its words (logo or title, facts and ratings,
+//! are: just under the quad-bar (the top-left bar: Search, Movies, TV, Explore), at a fixed
+//! place, the switch between its halves, **Movies** and **TV** (a small glass capsule, the
+//! half shown on a faint fill, a lens of brighter glass while it has the focus); the page
+//! under it fades out before reaching it as it rises; over the hero title's backdrop its words (logo or title, facts and ratings,
 //! overview) and the hero's Play and Details (Play dimmed for a title the library hasn't),
 //! the cluster low while the rows peek and up with them as the Movies tab's; then two rows
 //! of plain posters, **Popular** and **Top rated**, the second with its window chooser at
@@ -25,14 +26,19 @@ use crate::text::{Face, Fonts};
 use crate::view::{EXPLORE, PLACES, View};
 
 use super::{
-    Art, BOTTOM_ROOM, CAPTION, COL, FADE, HERO_BUTTONS, LENS, MARGIN, POSTER_ASK, POSTER_H,
-    POSTER_W, ROW_GAP, ROWS_PEEK, TILE_GROW, TILE_H, TINT, WHITE, Words, backdrop_fade, glass,
-    grey, hero_buttons, hero_text, plain_ground_seeded, plain_picture, play_word, row_arrows,
-    shadow, text, tile, tile_state,
+    Art, BOTTOM_ROOM, CAPTION, COL, HERO_BUTTONS, LENS, MARGIN, POSTER_ASK, POSTER_H, POSTER_W,
+    ROW_GAP, ROWS_PEEK, TILE_GROW, TILE_H, TINT, WHITE, Words, backdrop_fade, glass, grey,
+    hero_buttons, hero_text, plain_ground_seeded, plain_picture, play_word, row_arrows, shadow,
+    text, tile, tile_state,
 };
 
-/// The switch's top, above the hero's words (it moves with them).
-const SWITCH_TOP: f32 = 150.0;
+/// The switch's top: a small gap under the quad-bar (whose glass ends at 120), just wider
+/// than the reach at which two glasses bend each other (`crate::levels::TOUCH`), so it costs
+/// no capture of its own. It stays there, whatever has the focus.
+const SWITCH_TOP: f32 = 146.0;
+/// Where the page fades out as it rises (`crate::scene::Layer::fade`): fully hidden at the
+/// switch's foot, so nothing of it runs under the switch.
+pub const PAGE_FADE: (f32, f32) = (SWITCH_TOP + CAP_H, SWITCH_TOP + CAP_H + 44.0);
 /// The key the switch's layer holds while the half changes (`crate::scene::Layer::hold`).
 const SWITCH_HOLD: u8 = 1;
 /// The rows: the first's top, a row's title band above its tiles (room for the window
@@ -52,14 +58,11 @@ const CAP_GAP: f32 = 26.0;
 const NOTICE_AT: f32 = 58.0;
 const NOTICE_LINE: f32 = 28.0;
 
-/// Whether no row shows posters (both lists refused or empty): no hero, the rows go up
-/// under the switch, nothing peeks.
+/// Whether no row shows posters (both lists refused or empty): no hero, the rows go up,
+/// nothing peeks.
 pub fn bare(home: &Home) -> bool {
     !(0..explore::ROWS).any(|r| tall(home, r))
 }
-
-/// The room the switch takes above the rows on a bare page.
-const SWITCH_ROOM: f32 = 76.0;
 
 /// Whether a row shows posters (or their stand-ins while it loads), not a line.
 fn tall(home: &Home, row: usize) -> bool {
@@ -72,10 +75,9 @@ fn tall(home: &Home, row: usize) -> bool {
 
 /// A row's top (Popular 0, Top rated 1, Folders 2), before the page's scroll and the peek.
 fn row_top(home: &Home, row: usize) -> f32 {
-    // with no title to show at all (both lists refused) there is no hero: the rows go up,
-    // under the switch
+    // with no title to show at all (both lists refused) there is no hero: the rows go up
     let first = if bare(home) {
-        super::HERO_TOP + SWITCH_ROOM + 40.0
+        super::HERO_TOP + 40.0
     } else {
         ROW_TOP
     };
@@ -219,17 +221,10 @@ fn hero(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: Art, dy
     hero_buttons(layer, fonts, view, play, h.in_library.is_some(), dy);
 }
 
-/// The switch between the halves at the page's top, `dy` below its place (the rows' peek):
-/// its own layer (glass over the content, held while the half changes), there while the
-/// rows peek and gone as they come up (it would sit under the bar).
-fn switch(fonts: &Fonts, home: &Home, view: &View, dy: f32) -> Layer {
+/// The switch between the halves, just under the quad-bar at a fixed place: its own layer
+/// (glass over the page, held while the half changes, so it stays as it is).
+pub fn switch(fonts: &Fonts, home: &Home, view: &View) -> Layer {
     let words = HALVES.map(half_word);
-    // on a bare page it stays, at the hero's place
-    let (top, alpha) = if bare(home) {
-        (super::HERO_TOP + dy, 1.0)
-    } else {
-        (SWITCH_TOP + dy, (dy / ROWS_PEEK).clamp(0.0, 1.0))
-    };
     let mut l = capsule(
         fonts,
         &words,
@@ -237,21 +232,19 @@ fn switch(fonts: &Fonts, home: &Home, view: &View, dy: f32) -> Layer {
         view.switch_lens.value,
         view.switch_focus.value,
         MARGIN,
-        top + CAP_H * 0.5,
+        SWITCH_TOP + CAP_H * 0.5,
     )
     .0;
     l.hold = SWITCH_HOLD;
-    l.fade = Some(FADE);
-    l.alpha = alpha;
     l
 }
 
 /// The Explore tab drawn into `layer` (the content, which scrolls); the layers that scroll
-/// with it (the switch and the window chooser: glass over the content).
+/// with it (the window chooser: glass over the content). The switch is apart ([`switch`]).
 pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: Art) -> Vec<Layer> {
     let peek = view.peek.value;
     let half = home.explore.half.min(1);
-    let mut riders = vec![switch(fonts, home, view, peek)];
+    let mut riders = Vec::new();
     // the hero sits just above the rows, and moves up with them
     hero(layer, fonts, home, view, art, peek);
     let focused = match home.focus {
@@ -281,7 +274,7 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
         let mut note_x = MARGIN + tw + 22.0;
         if row == explore::TOP {
             let (mut l, end) = chooser(fonts, home, view, MARGIN + tw + CAP_GAP, ry + 22.0);
-            l.fade = Some(FADE);
+            l.fade = Some(PAGE_FADE);
             riders.push(l);
             note_x = end + 20.0;
             let by = match home.explore.by() {

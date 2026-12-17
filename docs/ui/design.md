@@ -57,7 +57,9 @@ Tern boots into Home with the Movies tab open.
 ### The top bar
 
 Left to right: **Search, Movies, TV, Explore**; at the far right **Settings, Power**. Each
-is an icon.
+is an icon. The two glass bubbles have names (the user, 2026-12-17): the top-left one
+(Search, Movies, TV, Explore) is the **quad-bar**; the top-right one (the clock, Settings,
+Power) is the **clock bar**.
 
 - Moving the selection up into the bar highlights an icon, which widens smoothly to show
   its word ("Movies", "TV" and so on).
@@ -228,12 +230,14 @@ which change as the user types.
 ratings), split in two halves, Movies and TV (the user, 2026-12-17: "explore should work
 like movies/tv does"):** each half is the page of the Movies tab, top to bottom:
 
-1. **The switch**, a small glass capsule, **Movies · TV**, at the top of the content (the
-   half shown on a faint fill, a lens of brighter glass gliding to it while it has the
-   focus). It sits above the hero's words and moves with them: while the rows peek it shows,
-   as the rows come up it goes up under the bar and fades out. Movies at start; the half
-   chosen is kept for the session. Changing it cross-fades the page as a change of tab does
-   (its content slides in a little), the switch itself staying as it is.
+1. **The switch**, a small glass capsule, **Movies · TV** (the half shown on a faint fill,
+   a lens of brighter glass gliding to it while it has the focus), just under the
+   **quad-bar**, left-aligned with it, a small gap below it (26 px at 1080p: wide enough
+   that the two glasses don't bend each other). It stays there and stays visible whatever
+   has the focus (the user, 2026-12-17); the page rising under it fades out before it
+   reaches the switch's foot. Movies at start; the half chosen is kept for the session.
+   Changing it cross-fades the page as a change of tab does (its content slides in a
+   little), the switch itself staying as it is.
 2. **The hero cluster** of the title the focus rests on (the first Popular title until
    then; it follows the focus after the Movies tab's delay, 250 ms), its text (logo or
    title, facts with ratings, overview) over its backdrop, which cross-fades from title to
@@ -253,23 +257,24 @@ like movies/tv does"):** each half is the page of the Movies tab, top to bottom:
    browser in Home, so every file stays reachable.
 5. TMDB's and MDBList's notices, in small dim type.
 
-Keys, as on Movies: from the bar Down returns to where the focus was in the half shown, else
-the hero's Play (else the switch, with no title to show); Up from the hero reaches the
-switch, Up from it the bar; on the switch Left and Right change the half (its lists asked at
-once), Down or OK the hero. Left and Right on the hero move between its buttons (Explore's
+Keys, following the picture: Down from the quad-bar reaches the switch (entering Explore
+leaves the focus on the quad-bar); Down (or OK) from the switch returns to where the focus
+was in the half shown, else the hero's Play (else its rows, with no title to show); Up from
+the hero reaches the switch, Up from it the quad-bar; on the switch Left and Right change
+the half (its lists asked at once). Left and Right on the hero move between its buttons (Explore's
 hero follows the focus, it keeps no history to step through). Down from the hero reaches
 Popular where its focus was; Left and Right along a row; Down from Popular to Top rated on
 the same column on screen, then to Folders; Up from Top rated reaches its chooser (Left and
 Right change the window, Up goes to Popular); Up from Popular the hero; Back anywhere goes
-to the bar. Each half keeps its own focus, rows' scroll, window and hero. A half's lists are
+to the quad-bar. Each half keeps its own focus, rows' scroll, window and hero. A half's lists are
 asked each time it is shown, and again when the core says one of either half's changed (a
 key set, the order's source changed).
 
 States: while a list is on its way its row shows dim stand-ins; a list that can't be had
 says what to do in a line in its place ("Explore's films come from TMDB: set a TMDB key in
 Settings, Media, Library", the key refused, TMDB unreachable), each half on its own; when
-neither list of a half has titles there is no hero, the switch stays at the hero's place,
-the rows move up under it and nothing peeks. "Updating…" stands by a title while the core
+neither list of a half has titles there is no hero, the rows move up under the switch and
+nothing peeks. "Updating…" stands by a title while the core
 refreshes a list it already showed; a failure later keeps the titles shown.
 
 **A title from Explore:** one the library has is that library item everywhere. A film: OK
@@ -400,9 +405,8 @@ pictures come premultiplied and are drawn so.
   data is credited (not baked yet). MDBList's notice is in words too.
 - **Explore:** the Folders row, last on both halves, keeps every file reachable (it is the
   folder browser's only way in): to confirm, or move it elsewhere. The window chooser is
-  reached by Up from Top rated; the switch fades out under the bar while the focus is on
-  the rows. Play for a title not in the library is dimmed and still focusable (OK says
-  why): to confirm, or skip it. The rating icons' look (the IMDb badge especially) to
+  reached by Up from Top rated. Play for a title not in the library is dimmed and still
+  focusable (OK says why): to confirm, or skip it. The rating icons' look (the IMDb badge especially) to
   confirm on the TV at 10 feet.
 - **TMDB text in other scripts:** the baked fonts cover Latin; titles and overviews in
   other scripts would show missing glyphs.

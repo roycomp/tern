@@ -1875,7 +1875,7 @@ pub fn scene_with(
         ..Layer::new()
     };
     // the content slides up a little as it comes in (a tab, Explore's half: not its switch,
-    // which stays), and with the page's scroll
+    // which stays under the quad-bar), and with the page's scroll
     let shift = 24.0 * (1.0 - view.content.value) - view.page.value;
     let half_shift = if home.tab == Tab::Explore {
         24.0 * (1.0 - view.half_in.value)
@@ -1883,9 +1883,10 @@ pub fn scene_with(
         0.0
     };
     let mut background = Vec::new();
-    // what scrolls with the content in layers of its own (Explore's window chooser and
-    // switch)
+    // what scrolls with the content in layers of its own (Explore's window chooser)
     let mut riders: Vec<Layer> = Vec::new();
+    // what stays put over it (Explore's switch, under the quad-bar)
+    let mut fixed: Vec<Layer> = Vec::new();
     match home.tab.shelf() {
         Some(k) => {
             if let Some(c) = home.content.get(k) {
@@ -1898,6 +1899,9 @@ pub fn scene_with(
         }
         None if home.tab == Tab::Explore => {
             riders = explore::content(&mut content, fonts, home, view, art);
+            // the page fades out before it reaches the switch
+            content.fade = Some(explore::PAGE_FADE);
+            fixed.push(explore::switch(fonts, home, view));
             let over = (1.0 - b) * (1.0 - a) * (1.0 - d);
             background = explore::backdrop(home, view, art, over);
         }
@@ -1911,18 +1915,17 @@ pub fn scene_with(
         }
     }
     let content_alpha = content.alpha;
+    let shift = shift + half_shift;
     for l in std::iter::once(&mut content).chain(riders.iter_mut()) {
-        let shift = if l.hold == 0 {
-            shift + half_shift
-        } else {
-            shift
-        };
         for s in &mut l.shapes {
             s.y += shift;
         }
         for g in &mut l.glyphs {
             g.y = (g.y + shift).round();
         }
+        l.alpha = content_alpha.min(l.alpha);
+    }
+    for l in &mut fixed {
         l.alpha = content_alpha.min(l.alpha);
     }
     if let Some(v) = home.show.as_ref().filter(|_| e > 0.0)
@@ -1950,6 +1953,7 @@ pub fn scene_with(
     let s = view.settings.value;
     let mut layers = vec![content];
     layers.extend(riders);
+    layers.extend(fixed);
     if b > 0.0 {
         layers.extend(browser::layers(fonts, home, view, b));
     }
