@@ -24,3 +24,4 @@
 # crap
 .DS_Store
 .directory
+__pycache__/

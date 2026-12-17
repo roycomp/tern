@@ -2363,3 +2363,19 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - 1261 tests pass. Not reviewed.
 - **To watch:** the picture cache (1 GB by default) holds originals now; a 1920 by 1080
   backdrop is 8.3 MB to upload to the GPU (the upload stutter noted before).
+
+## 2026-12-17 — The owed review; research for ratings and Explore
+
+- **Review** of the 14 commits written without one (`c8e89ca^..d388b39`, log
+  `docs/logs/2026-12-17-review-owed.md`): "never writes to a share" holds for Remove; 4
+  blocking (three private details in docs, a test and an example; an unbounded
+  allocation in the clock's zone-file reader), 13 to fix. The private details are out of
+  the files as of this commit; out of the unpushed history only once the user agrees to
+  a rewrite. The rest goes to the code agents.
+- **Research** (log `docs/logs/2026-12-17-ratings-discover-research.md`): TMDB's
+  documented backdrop widths are 300, 780, 1280 and the original; its servers also answer
+  `w1920` and exact boxes (undocumented, may go); MDBList's batch ratings (200 ids a call,
+  1,000 calls a day free, caching up to 7 days), its catalogue sorted by a source's score;
+  TMDB's popular and discover lists; the rating sources' marks are trademarks whose
+  owners ask for permission (the user decides what the repository carries).
+

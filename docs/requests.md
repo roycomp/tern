@@ -449,3 +449,17 @@ After trying image `bac9910-home`:
 
 - "the artwork, particularly the backdrop images, are quite blocky and low res. are we
   downloading and displaying the high res versions of them? they should be 4k at least."
+
+## 2026-12-17 — Cache size, backdrop size, ratings, Explore
+
+- The picture cache's default: something reasonable for a library the size of the user's.
+  A setting for the backdrop's size: if a given size (1920x1080) can be downloaded, the
+  default 1920x1080, with 720p, 4K and original as the other choices.
+- Ratings from MDBList, shown for all media. Films: Rotten Tomatoes critics, Rotten
+  Tomatoes audience, IMDb, left to right, as icons not text; colour and black-and-white
+  icons for each, the choice a setting.
+- The discover (Explore) page: currently popular films (by decreasing popularity) and top
+  rated films (this week, month, year, all time), the top rated sorted by one of the three
+  scores, chosen in Settings, IMDb by default.
+- A film on Explore that is in the library behaves as a library item does on Movies/TV; one
+  that is not shows its details only.
