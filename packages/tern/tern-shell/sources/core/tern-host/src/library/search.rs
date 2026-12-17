@@ -13,7 +13,9 @@
 //!   TMDB's the library has becomes the library's entry, never both; its posters' rows made
 //!   in the store, kept while a UI may ask for them) and the whole list answered again.
 //! - `library-search-tmdb`: TMDB's `/3/search/multi`, one request at a time, at most one a
-//!   [`MIN_GAP`] (as the matcher's pace), a `429` waited out before the next.
+//!   [`MIN_GAP`] (as the matcher's pace), a `429` waited out before the next (at least
+//!   [`MIN_WAIT_429`], at most [`MAX_WAIT_429`]; a query given up as unreachable after
+//!   [`TRIES_429`] of them).
 //!
 //! When TMDB is asked, and what is kept of its answers, is [`Machine`]'s, a state machine
 //! given the time (tested with made-up instants): asked
@@ -22,7 +24,8 @@
 //! (a newer query waits for it, its answer kept but not told), the answers to the last
 //! [`SEARCH_KEPT`] queries kept for the run; the key refused, nothing asked until the
 //! settings change; TMDB unreachable, nothing asked for [`SEARCH_RETRY`] (each search
-//! answered "unreachable" at once meanwhile).
+//! answered "unreachable" at once meanwhile); a query TMDB refuses (a `4xx` but `401` and
+//! `429`: too long, odd) answered with none of TMDB's titles, that query alone.
 //!
 //! **What the user types is theirs.** It goes to TMDB, by design (that is the search: in the
 //! request's query, over HTTPS), and nowhere else: never written to the store or the
@@ -76,8 +79,13 @@ pub(super) static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
 pub(super) const INDEX_FRESH: Duration = Duration::from_secs(5);
 /// TMDB found unreachable: searches are answered so at once, nothing asked, this long.
 pub(crate) const SEARCH_RETRY: Duration = Duration::from_secs(10);
-/// The longest a `429` keeps the search from asking TMDB.
-const MAX_WAIT_429: Duration = Duration::from_secs(60);
+/// The longest a `429` keeps the search from asking TMDB (a longer `Retry-After` is held
+/// to it).
+const MAX_WAIT_429: Duration = Duration::from_secs(30);
+/// The shortest: a `Retry-After: 0` never makes the search ask again at once.
+const MIN_WAIT_429: Duration = Duration::from_secs(1);
+/// A query TMDB answers `429` this many times is given up (told unreachable).
+const TRIES_429: u8 = 3;
 
 /// Why TMDB's answer didn't come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,15 +96,19 @@ pub(super) enum NetFail {
     Unreachable,
     /// `429`: asked again after this.
     RateLimited(Duration),
+    /// Another `4xx`: TMDB won't answer this query (none of its titles for it); the next
+    /// query is asked as usual.
+    Rejected,
 }
 
 /// A query waiting for TMDB: its id, its folded text (its key) and the text as typed (what
-/// is sent), and when it is due.
+/// is sent), when it is due, and how many `429`s TMDB answered it.
 struct Latest {
     id: QueryId,
     key: String,
     text: String,
     due: Instant,
+    limited: u8,
 }
 
 /// An answer the machine gives: to the query `id`, TMDB's half as `tmdb` says, with its
@@ -186,6 +198,7 @@ impl<R> Machine<R> {
             key: q.key().to_string(),
             text: text.trim().to_string(),
             due: now + self.wait,
+            limited: 0,
         });
         told(TmdbSearch::Pending, None)
     }
@@ -211,7 +224,9 @@ impl<R> Machine<R> {
 
     /// TMDB's answer to the query `key` (the one in flight), at `now`: kept, and told when
     /// it answers the latest query (an answer to an older one is only kept). A failure is
-    /// the latest query's too.
+    /// the latest query's too, but a query refused, which is that query's only, and a `429`,
+    /// which waits (the latest asked again after it, given up after [`TRIES_429`] of its
+    /// own).
     pub(super) fn answered(
         &mut self,
         key: &str,
@@ -247,9 +262,22 @@ impl<R> Machine<R> {
                 let why = TmdbSearch::Unavailable(TmdbUnavailable::Unreachable);
                 latest(self, why, None)
             }
-            Err(NetFail::RateLimited(d)) => {
-                self.not_before = Some(now + d.min(MAX_WAIT_429));
+            Err(NetFail::Rejected) => {
+                if self.latest.as_ref().is_some_and(|l| l.key == key) {
+                    return latest(self, TmdbSearch::Done, Some(Arc::new(Vec::new())));
+                }
                 None
+            }
+            Err(NetFail::RateLimited(d)) => {
+                self.not_before = Some(now + d.clamp(MIN_WAIT_429, MAX_WAIT_429));
+                let l = self.latest.as_mut().filter(|l| l.key == key)?;
+                l.limited += 1;
+                if l.limited < TRIES_429 {
+                    return None;
+                }
+                say!("library: search: TMDB asked to wait {TRIES_429} times: given up");
+                let why = TmdbSearch::Unavailable(TmdbUnavailable::Unreachable);
+                latest(self, why, None)
             }
         }
     }
@@ -337,10 +365,16 @@ impl NetThread {
                 say!("library: search: TMDB refused the key");
                 Err(NetFail::KeyRefused)
             }
+            // said once, if the query is given up ([`Machine::answered`])
             Ok(r) if r.status == 429 => {
-                let d = r.retry_after.unwrap_or(BACKOFF_429).min(MAX_WAIT_429);
-                say!("library: search: TMDB asks to wait {}s", d.as_secs());
-                Err(NetFail::RateLimited(d))
+                Err(NetFail::RateLimited(r.retry_after.unwrap_or(BACKOFF_429)))
+            }
+            Ok(r) if (400..500).contains(&r.status) => {
+                say!(
+                    "library: search ({chars} characters): TMDB refused the query ({})",
+                    r.status
+                );
+                Err(NetFail::Rejected)
             }
             Ok(r) => {
                 say!(

@@ -213,6 +213,102 @@ fn a_rate_limit_delays_the_next_request() {
     assert_eq!(t.m.deadline(), Some(t.at(3300) + MAX_WAIT_429));
 }
 
+/// `Retry-After: 0` waits [`MIN_WAIT_429`] all the same, and a query answered `429`
+/// [`TRIES_429`] times is told unreachable and asked no more.
+#[test]
+fn a_rate_limit_waits_at_least_a_second_and_gives_up_after_three() {
+    let mut t = T::new();
+    t.query(1, "winter", 0);
+    let mut n = 300;
+    for _ in 1..TRIES_429 {
+        assert!(t.poll(n).is_some(), "asked at {n}");
+        assert_eq!(
+            t.answer("winter", Err(NetFail::RateLimited(ms(0))), n),
+            None
+        );
+        // not asked again before the floor
+        assert_eq!(t.m.deadline(), Some(t.at(n) + MIN_WAIT_429));
+        assert_eq!(t.poll(n + 999), None);
+        n += 1000;
+    }
+    assert!(t.poll(n).is_some(), "asked at {n}");
+    let told = t
+        .answer("winter", Err(NetFail::RateLimited(ms(0))), n)
+        .expect("given up");
+    assert_eq!(
+        state(&told),
+        (
+            QueryId(1),
+            TmdbSearch::Unavailable(TmdbUnavailable::Unreachable),
+            None
+        )
+    );
+    // nothing waits: asked no more
+    assert_eq!(t.m.deadline(), None);
+    assert_eq!(t.poll(n + 60_000), None);
+    // the next query is asked, after the wait, from a count of its own
+    assert_eq!(t.query(2, "winter", n + 100).tmdb, TmdbSearch::Pending);
+    assert_eq!(t.poll(n + 999), None);
+    assert!(t.poll(n + 1000).is_some());
+    assert_eq!(
+        t.answer("winter", Err(NetFail::RateLimited(ms(0))), n + 1000),
+        None
+    );
+}
+
+/// A `429` to a query superseded while in flight counts against neither it nor the newer.
+#[test]
+fn a_rate_limit_of_a_superseded_query_is_not_the_newer_one_s() {
+    let mut t = T::new();
+    let mut n = 0;
+    for i in 0..u64::from(TRIES_429) {
+        t.query(10 + i, "winter", n);
+        assert!(t.poll(n + 300).is_some(), "asked at {}", n + 300);
+        t.query(20 + i, "summer", n + 301);
+        assert_eq!(
+            t.answer("winter", Err(NetFail::RateLimited(ms(0))), n + 302),
+            None
+        );
+        n += 2000;
+    }
+    // the latest has had none of its own: asked, and given up only after its own three
+    for _ in 1..TRIES_429 {
+        assert_eq!(t.poll(n), Some(("summer".into(), "summer".into())));
+        assert_eq!(
+            t.answer("summer", Err(NetFail::RateLimited(ms(0))), n),
+            None
+        );
+        n += 1000;
+    }
+    assert!(t.poll(n).is_some());
+    assert!(
+        t.answer("summer", Err(NetFail::RateLimited(ms(0))), n)
+            .is_some()
+    );
+}
+
+/// A query TMDB refuses (a `4xx` but `401`, `429`) is answered with none of TMDB's titles,
+/// and the next query is asked at once: TMDB isn't taken as unreachable.
+#[test]
+fn a_refused_query_is_answered_empty_and_blocks_nothing() {
+    let mut t = T::new();
+    t.query(1, "winter", 0);
+    t.poll(300);
+    let told = t
+        .answer("winter", Err(NetFail::Rejected), 400)
+        .expect("told");
+    assert_eq!(
+        state(&told),
+        (QueryId(1), TmdbSearch::Done, Some(Vec::new()))
+    );
+    assert_eq!(t.query(2, "orchard", 500).tmdb, TmdbSearch::Pending);
+    assert_eq!(t.poll(800), Some(("orchard".into(), "orchard".into())));
+    // superseded while in flight: nothing told, the newer one still asked
+    t.query(3, "spring", 850);
+    assert_eq!(t.answer("orchard", Err(NetFail::Rejected), 900), None);
+    assert_eq!(t.poll(1150), Some(("spring".into(), "spring".into())));
+}
+
 #[test]
 fn the_last_queries_are_kept_and_the_settings_forget_them() {
     let mut t = T::new();

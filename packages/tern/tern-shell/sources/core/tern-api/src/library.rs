@@ -780,14 +780,20 @@ pub enum ExploreError {
     Library(LibraryError),
 }
 
-/// What the user typed into a search ([`LibraryRequest::Search`]). Its `Debug` says only how
-/// long it is: the text never reaches a log.
+/// What the user typed into a search ([`LibraryRequest::Search`]), its first
+/// [`SEARCH_MAX_CHARS`] characters (the rest is dropped as it is made: nothing longer is
+/// searched or sent to TMDB). Its `Debug` says only how long it is: the text never reaches a
+/// log.
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct SearchQuery(String);
 
 impl SearchQuery {
     pub fn new(text: impl Into<String>) -> SearchQuery {
-        SearchQuery(text.into())
+        let mut text = text.into();
+        if let Some((end, _)) = text.char_indices().nth(SEARCH_MAX_CHARS) {
+            text.truncate(end);
+        }
+        SearchQuery(text)
     }
 
     /// The text as typed.
@@ -803,13 +809,13 @@ impl SearchQuery {
 
 impl From<String> for SearchQuery {
     fn from(text: String) -> SearchQuery {
-        SearchQuery(text)
+        SearchQuery::new(text)
     }
 }
 
 impl From<&str> for SearchQuery {
     fn from(text: &str) -> SearchQuery {
-        SearchQuery(text.to_string())
+        SearchQuery::new(text)
     }
 }
 
@@ -1069,6 +1075,8 @@ pub const SEARCH_WAIT: Duration = Duration::from_millis(300);
 pub const SEARCH_TMDB_FROM: usize = 2;
 /// TMDB's answers to this many queries are kept in memory for the run.
 pub const SEARCH_KEPT: usize = 20;
+/// The longest query, in characters ([`SearchQuery`] keeps no more).
+pub const SEARCH_MAX_CHARS: usize = 256;
 
 /// The most films, or shows, an Explore list has.
 pub const EXPLORE_ITEMS: usize = 40;
@@ -1175,6 +1183,24 @@ pub fn start_at(resume: Duration) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A query keeps its first characters, cut between two of them, however it is made.
+    #[test]
+    fn a_query_keeps_at_most_its_first_characters() {
+        let short = "Harbour é".to_string();
+        assert_eq!(SearchQuery::new(short.clone()).as_str(), short);
+        let exact = "a".repeat(SEARCH_MAX_CHARS);
+        assert_eq!(SearchQuery::from(exact.as_str()).as_str(), exact);
+        // two-byte and four-byte characters past the most: cut at a character's start
+        for c in ['é', '🌊'] {
+            let long: String = std::iter::repeat_n(c, SEARCH_MAX_CHARS + 7).collect();
+            let q = SearchQuery::from(long.clone());
+            assert_eq!(q.chars(), SEARCH_MAX_CHARS);
+            assert!(long.starts_with(q.as_str()));
+            assert_eq!(SearchQuery::new(long), q);
+        }
+        assert_eq!(SearchQuery::default().chars(), 0);
+    }
 
     #[test]
     fn the_recording_rule() {

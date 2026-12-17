@@ -107,13 +107,18 @@ impl Source for Fs {
     }
 }
 
-/// A scratch folder for the store, removed on drop.
+/// A scratch folder for the store, removed on drop: one of its own for each (the line it is
+/// made on names it, with a count, as two test files can share a line number).
 pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
     pub(crate) fn new(line: u32) -> Scratch {
-        let dir =
-            std::env::temp_dir().join(format!("tern-host-library-{}-{line}", std::process::id()));
+        static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "tern-host-library-{}-{line}-{n}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         Scratch(dir)
     }

@@ -195,8 +195,9 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
         (LibraryEvent::PictureReady { .. }, LibraryEvent::PictureReady { .. })
         | (LibraryEvent::RatingsChanged { .. }, LibraryEvent::RatingsChanged { .. })
         | (LibraryEvent::ExploreChanged { .. }, LibraryEvent::ExploreChanged { .. }) => old == new,
-        // only the latest search is answered further, and its last answer is the whole list
-        (LibraryEvent::Search { .. }, LibraryEvent::Search { .. }) => true,
+        // only the latest search is answered further, and its last answer is the whole list;
+        // an answer to an older search never stands for a newer one's (a UI's ids rise)
+        (LibraryEvent::Search { id: a, .. }, LibraryEvent::Search { id: b, .. }) => b >= a,
         (
             LibraryEvent::Row { .. }
             | LibraryEvent::All { .. }
@@ -248,7 +249,8 @@ impl State {
     /// - the library's scan progress, its progress waiting; a row or a list said changed, the
     ///   same news waiting; an item's state, the same item's waiting; an item's details, the
     ///   same item's waiting; a picture there, the same picture's waiting; a search's answer,
-    ///   any search's answer waiting (only the latest search counts, its last answer whole).
+    ///   the answer waiting to the same search or an older one (only the latest search
+    ///   counts, its last answer whole).
     ///
     /// The merged one keeps the first send's place in the count and its time, so a UI that
     /// never reads ages as it would have. Nothing else is merged or dropped. Full after that:
@@ -739,6 +741,54 @@ mod tests {
                 Next::Plane(PlaneEvent::Ready),
                 Next::Plane(PlaneEvent::Redraw),
             ]
+        );
+    }
+
+    /// A search's answer covers one waiting to the same search or an older one, never one
+    /// to a newer search: the newest search's refusal isn't replaced by an older's answer.
+    #[test]
+    fn a_search_s_answer_merges_only_over_an_older_or_the_same_search() {
+        use crate::library::{
+            LibraryError, QueryId, SearchEntry, SearchResults, TmdbSearch, TmdbUnavailable,
+        };
+        let answer = |id: u64, tmdb| -> CoreEvent {
+            LibraryEvent::Search {
+                id: QueryId(id),
+                results: Ok(SearchResults {
+                    entries: Vec::<SearchEntry>::new(),
+                    tmdb,
+                }),
+            }
+            .into()
+        };
+        let backlog = |id: u64| -> CoreEvent {
+            LibraryEvent::Search {
+                id: QueryId(id),
+                results: Err(LibraryError::Backlog),
+            }
+            .into()
+        };
+        // older first: the newer search's answers stand for it, the latest of them last
+        let (l, core, _, _) = link();
+        l.send(answer(4, TmdbSearch::Pending)).expect("room");
+        l.send(TvEvent::On.into()).expect("room");
+        l.send(answer(5, TmdbSearch::Pending)).expect("room");
+        l.send(answer(5, TmdbSearch::Done)).expect("room");
+        assert_eq!(
+            drain(&core),
+            vec![
+                Next::Event(TvEvent::On.into()),
+                Next::Event(answer(5, TmdbSearch::Done)),
+            ]
+        );
+        // newer first: the newest search's refusal stays, the older one's answer after it
+        let (l, core, _, _) = link();
+        l.send(backlog(7)).expect("room");
+        let late = answer(6, TmdbSearch::Unavailable(TmdbUnavailable::Unreachable));
+        l.send(late.clone()).expect("room");
+        assert_eq!(
+            drain(&core),
+            vec![Next::Event(backlog(7)), Next::Event(late)]
         );
     }
 

@@ -21,6 +21,8 @@ enum Mode {
     Refuse,
     Fail,
     Down,
+    /// `400`: the query refused.
+    BadQuery,
 }
 
 /// What every transport made shares: the search's mode, and the searches asked (their
@@ -86,6 +88,10 @@ impl Transport for SearchTmdb {
                 ..ok("{}")
             }),
             Mode::Down => Err(NetError::Connect("no route".into())),
+            Mode::BadQuery => Ok(Response {
+                status: 400,
+                ..ok("{}")
+            }),
         }
     }
 }
@@ -373,6 +379,57 @@ fn tmdb_unavailable_says_why_and_the_library_still_answers() {
         TmdbSearch::Unavailable(TmdbUnavailable::Unreachable)
     );
     assert_eq!(tmdb.searched().len(), 3);
+}
+
+/// A query TMDB refuses (`400`) is answered with the library's titles and none of TMDB's,
+/// and the next query is asked at once: TMDB isn't said unreachable.
+#[test]
+fn a_query_tmdb_refuses_is_answered_without_its_titles() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let tmdb = Tmdb::new();
+    let mut r = rig(&scratch, &tmdb, Duration::from_millis(20), true);
+    tmdb.set(Mode::BadQuery);
+    let id = r.search("paper");
+    let a = r.searched(id);
+    assert_eq!(a.tmdb, TmdbSearch::Done);
+    assert_eq!(names(&a), ["local film Paper Boat"]);
+    tmdb.set(Mode::Answer);
+    let id = r.search("lantern");
+    let a = r.searched(id);
+    assert_eq!(a.tmdb, TmdbSearch::Done);
+    assert!(
+        names(&a).iter().any(|n| n.starts_with("tmdb ")),
+        "{:?}",
+        names(&a)
+    );
+    assert_eq!(tmdb.searched().len(), 2);
+}
+
+/// What is sent to TMDB is the query's first [`SEARCH_MAX_CHARS`] characters at most.
+#[test]
+fn a_long_query_is_sent_cut() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let tmdb = Tmdb::new();
+    let mut r = rig(&scratch, &tmdb, Duration::from_millis(20), true);
+    let long = "ab ".repeat(tern_api::library::SEARCH_MAX_CHARS);
+    let id = r.search(&long);
+    r.searched(id);
+    let searched = tmdb.searched();
+    assert_eq!(searched.len(), 1);
+    // each character sent once: as itself or as `%20`
+    let sent = searched[0]
+        .split_once("query=")
+        .and_then(|(_, q)| q.split('&').next())
+        .expect("the query");
+    let chars = sent.matches("%20").count() + sent.replace("%20", "").len();
+    assert!(chars <= tern_api::library::SEARCH_MAX_CHARS, "{chars}");
+    assert!(chars > 200, "{chars}");
 }
 
 #[test]
