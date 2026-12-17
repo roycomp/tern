@@ -435,8 +435,8 @@ fn the_scene_carries_the_frost_and_settings_shows_it() {
         let track = sliders(&s);
         assert_eq!(
             track.len(),
-            1,
-            "the frost's slider, the one number in Interface"
+            2,
+            "the frost's slider, then the hero's: the two numbers in Interface"
         );
         assert_eq!(track[0].a, want);
         assert_eq!(track[0].color[3], 1.0, "changeable: full ink");

@@ -173,7 +173,7 @@ const BOX: [Row; 38] = {
         (
             "interface.hero_seconds",
             None,
-            Shape::Number(4, 30, 1, 8, Unit::Percent),
+            Shape::Number(4, 30, 1, 8, Unit::Seconds),
             Some(Applies::Now),
         ),
         (
@@ -1190,7 +1190,7 @@ mod tests {
                     min: 4,
                     max: 30,
                     step: 1,
-                    unit: Unit::Percent
+                    unit: Unit::Seconds
                 },
                 Some(Applies::Now)
             )

@@ -214,13 +214,13 @@ fn a_zone_that_can_t_be_set_is_refused_and_nothing_written() {
         choice: blocked.join("tern-timezone"),
         ..cfg.clone()
     });
-    assert_eq!(tz2.apply("Europe/Paris"), Err(Refusal::Invalid));
+    assert_eq!(tz2.apply("Europe/Paris"), Err(Refusal::Failed));
     // under the shares: refused by the store's writer
     let mut tz3 = TimeZone::new(TimeZoneConfig {
         choice: PathBuf::from("/storage/network/share/tern-timezone"),
         ..cfg
     });
-    assert_eq!(tz3.apply("Europe/Paris"), Err(Refusal::Invalid));
+    assert_eq!(tz3.apply("Europe/Paris"), Err(Refusal::Failed));
     drop((tz, tz2, tz3));
     assert_eq!(
         std::fs::read_to_string(dir.join("ran")).unwrap_or_default(),

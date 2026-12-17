@@ -60,7 +60,7 @@
 //!   (the default) and `mono` (one colour); read by nothing in the core.
 //! - `interface.hero_seconds`: how long a UI's hero (Home's one title shown large) stays
 //!   before the next, in **seconds**: a [`Kind::Number`], 4 to 30 by 1, 8 by default; read by
-//!   nothing in the core. Its `unit` says nothing (no unit of seconds yet): the key says it.
+//!   nothing in the core. Its `unit` is [`Unit::Seconds`].
 //!
 //! # The box's
 //!
@@ -153,6 +153,8 @@ pub enum Unit {
     Percent,
     /// Megabytes (2^20 bytes; the picture cache's size).
     Megabytes,
+    /// Whole seconds (how long the hero stays: `interface.hero_seconds`).
+    Seconds,
 }
 
 /// What a text setting takes.
@@ -412,6 +414,8 @@ pub enum Refusal {
     NotAnOption,
     /// A text its rule doesn't take.
     Invalid,
+    /// The change was valid but could not be applied (a file could not be written).
+    Failed,
     /// Fixed by configuration (a `TERN_*` variable): it can't be changed while that is set.
     Fixed { variable: String },
     /// Its Auto group's switch is on: switch it off first.

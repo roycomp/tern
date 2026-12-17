@@ -1794,7 +1794,7 @@ fn hero_seconds_is_a_number_of_its_own_kept_in_the_store() {
                 min: 4,
                 max: 30,
                 step: 1,
-                unit: Unit::Percent
+                unit: Unit::Seconds
             },
             Value::Number(8),
             None,

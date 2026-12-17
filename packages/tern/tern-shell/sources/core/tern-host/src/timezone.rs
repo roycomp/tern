@@ -17,8 +17,8 @@
 //!   the loop never waits for it. The tool may look the zone up over the network (automatic):
 //!   it is stopped after [`RUN_WITHIN`]. Its output is not read; how it ended is logged.
 //!
-//! A zone the system lacks, or a choice that can't be written, is refused (`Invalid`, the
-//! reason in the journal) before the setting changes. Paths and the tool are the config's, so
+//! A zone the system lacks, or a choice that can't be written, is refused (`Invalid`, or
+//! `Failed` for a write, the reason in the journal) before the setting changes. Paths and the tool are the config's, so
 //! tests use a folder of their own and a harmless stand-in.
 
 use std::io::Read;
@@ -182,8 +182,8 @@ impl TimeZone {
     }
 
     /// Makes `zone` the user's choice (empty: automatic) and asks the tool to apply it.
-    /// Refused `Invalid` when the rule doesn't take the name, the system lacks the zone, or
-    /// the choice can't be written; nothing is written or run then.
+    /// Refused `Invalid` when the rule doesn't take the name or the system lacks the zone,
+    /// `Failed` when the choice can't be written; nothing is written or run then.
     pub(crate) fn apply(&mut self, zone: &str) -> Result<(), Refusal> {
         if !valid_time_zone(zone) {
             return Err(Refusal::Invalid);
@@ -202,7 +202,7 @@ impl TimeZone {
         };
         if let Err(e) = store::save(&self.cfg.choice, &text) {
             log!("time zone: writing the choice failed: {e}; not set");
-            return Err(Refusal::Invalid);
+            return Err(Refusal::Failed);
         }
         match zone {
             "" => log!("time zone: automatic; asking tern-timezone to look it up"),

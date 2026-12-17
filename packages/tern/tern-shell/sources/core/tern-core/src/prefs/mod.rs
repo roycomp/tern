@@ -422,6 +422,7 @@ pub enum Unit {
     Milliseconds,
     Percent,
     Megabytes,
+    Seconds,
 }
 
 /// What a text setting takes.
@@ -558,6 +559,8 @@ pub enum Refusal {
     NotAnOption,
     /// A text its rule doesn't take.
     Invalid,
+    /// Valid, but could not be applied (a file could not be written).
+    Failed,
     Fixed(&'static str),
     Auto(Group),
     ReadOnly,
@@ -781,13 +784,10 @@ const DEFS: [Def; 40] = [
         None,
         Some(Applies::Now),
     ),
-    // seconds: tern-api has no unit for them yet, and a new one would break a UI's
-    // exhaustive match on the units; the key says it (the unit says nothing, as for
-    // `ui.sort.*`)
     def(
         INTERFACE_HERO_SECONDS,
         None,
-        Shape::Number(4, 30, 1, Unit::Percent),
+        Shape::Number(4, 30, 1, Unit::Seconds),
         None,
         Some(Applies::Now),
     ),

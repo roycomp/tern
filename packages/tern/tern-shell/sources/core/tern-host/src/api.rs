@@ -246,6 +246,7 @@ fn kind(k: prefs::Kind) -> api_settings::Kind {
                 prefs::Unit::Milliseconds => api_settings::Unit::Milliseconds,
                 prefs::Unit::Percent => api_settings::Unit::Percent,
                 prefs::Unit::Megabytes => api_settings::Unit::Megabytes,
+                prefs::Unit::Seconds => api_settings::Unit::Seconds,
             },
         },
         prefs::Kind::Text { rule, suggestions } => Api::Text {
@@ -366,6 +367,7 @@ pub(crate) fn refusal(r: prefs::Refusal) -> api_settings::Refusal {
         prefs::Refusal::OutOfRange { min, max } => Api::OutOfRange { min, max },
         prefs::Refusal::NotAnOption => Api::NotAnOption,
         prefs::Refusal::Invalid => Api::Invalid,
+        prefs::Refusal::Failed => Api::Failed,
         prefs::Refusal::Fixed(variable) => Api::Fixed {
             variable: variable.to_string(),
         },
@@ -1229,6 +1231,15 @@ mod tests {
                 step: 64,
                 unit: prefs::Unit::Megabytes
             }],
+            K::Number {
+                unit: prefs::Unit::Seconds,
+                ..
+            } => [K::Number {
+                min: 4,
+                max: 30,
+                step: 1,
+                unit: prefs::Unit::Seconds
+            }],
             K::Secret => [K::Secret],
             K::List { .. } => [K::List {
                 items: vec!["1920x1080@60.000".into()]
@@ -1289,6 +1300,7 @@ mod tests {
             R::OutOfRange { .. } => [R::OutOfRange { min: 0, max: 10 }],
             R::NotAnOption => [R::NotAnOption],
             R::Invalid => [R::Invalid],
+            R::Failed => [R::Failed],
             R::Fixed(_) => [R::Fixed("TERN_SUBTITLES")],
             R::Auto(_) => [R::Auto(prefs::Group::Video), R::Auto(prefs::Group::Audio)],
             R::ReadOnly => [R::ReadOnly],

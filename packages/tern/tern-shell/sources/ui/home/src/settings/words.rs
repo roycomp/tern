@@ -48,7 +48,7 @@ const fn at(
     }
 }
 
-const PLACES: [Place; 34] = [
+const PLACES: [Place; 36] = [
     at("video.resolution", "System", "Display", "Resolution"),
     at("video.refresh_rate", "System", "Display", "Refresh rate"),
     at("video.modes", "System", "Display", "Allowed modes"),
@@ -118,6 +118,13 @@ const PLACES: [Place; 34] = [
     at("ui.glass_blur", "Interface", "Skin", "Background blur"),
     at("ui.debug_overlay", "Interface", "Skin", "Debug overlay"),
     at("ui.ratings.icons", "Interface", "Skin", "Rating icons"),
+    at(
+        "interface.hero_seconds",
+        "Interface",
+        "Skin",
+        "Hero rotation",
+    ),
+    at("interface.time_zone", "Interface", "Skin", "Time zone"),
     // the library's (TMDB), where the old library settings were
     at("library.tmdb_key", "Media", "Library", "TMDB key"),
     at("library.mdblist_key", "Media", "Library", "MDBList key"),
@@ -320,7 +327,7 @@ fn shown_of(s: &Setting) -> Shown {
             ..
         } => Shown::Percent,
         Kind::Number {
-            unit: Unit::Milliseconds | Unit::Megabytes,
+            unit: Unit::Milliseconds | Unit::Megabytes | Unit::Seconds,
             ..
         }
         | Kind::Switch
@@ -340,6 +347,13 @@ pub fn number(s: &Setting, n: i64) -> String {
     } = s.kind
     {
         return format!("{n} MB");
+    }
+    if let Kind::Number {
+        unit: Unit::Seconds,
+        ..
+    } = s.kind
+    {
+        return format!("{n} s");
     }
     match shown_of(s) {
         Shown::Seconds if n == 0 => "Off".to_string(),
@@ -379,6 +393,8 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
             }
         }
         Value::Text(t) if key == SUBTITLE_LANGUAGE && t == "any" => option(key, t),
+        Value::Text(t) if key == "interface.time_zone" && t.is_empty() => "Automatic".to_string(),
+        Value::Text(t) if key == "interface.time_zone" => t.clone(),
         Value::Text(t) => languages(t),
         Value::Choice(_)
             if (key == RESOLUTION || key == REFRESH) && snap.detection == Detection::Nothing =>
@@ -516,6 +532,7 @@ pub fn refusal(r: &Refusal) -> String {
             "Switch {}'s Auto off first to change this",
             group_label(*group)
         ),
+        Refusal::Failed => "Couldn't apply that: try again".to_string(),
         Refusal::ReadOnly => "This is read from the TV".to_string(),
         Refusal::Backlog => "Tern is busy: try again in a moment".to_string(),
     }

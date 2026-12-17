@@ -418,6 +418,10 @@ fn shown_by_unit(kind: &Kind) -> Shown {
             ..
         } => Shown::Megabytes,
         Kind::Number {
+            unit: Unit::Seconds,
+            ..
+        } => Shown::WholeSeconds,
+        Kind::Number {
             unit: Unit::Milliseconds,
             ..
         }
