@@ -29,6 +29,8 @@ pub(super) struct Worker {
     pub(super) source: Box<dyn Source + Send>,
     pub(super) wall: WallClock,
     pub(super) notify: Notify,
+    /// The TMDB thread's: a title's artwork to list is asked of it.
+    pub(super) fetch: std::sync::Arc<super::fetcher::FetchShared>,
 }
 
 impl Worker {
@@ -174,6 +176,53 @@ impl Worker {
                 });
             }
             LibraryRequest::Remove { item } => self.remove(lib, item),
+            LibraryRequest::Artwork { item } => match self.title_of(lib, item) {
+                // the TMDB thread asks and answers (or says it can't)
+                Ok((_, _, kind, tmdb)) => {
+                    if !self.fetch.want_artwork(item, kind, tmdb) {
+                        self.tell(LibraryEvent::Artwork {
+                            item,
+                            choices: Err(LibraryError::Unreachable),
+                        });
+                    }
+                }
+                Err(e) => self.tell(LibraryEvent::Artwork {
+                    item,
+                    choices: Err(e),
+                }),
+            },
+            LibraryRequest::SetArtwork {
+                item,
+                poster,
+                backdrop,
+            } => {
+                let r = LibraryRequest::SetArtwork {
+                    item,
+                    poster,
+                    backdrop,
+                };
+                let (group, title, kind, _) = match self.title_of(lib, item) {
+                    Ok(t) => t,
+                    Err(e) => return self.refuse(r, e),
+                };
+                let pic = |p: Option<tern_api::library::PictureId>| match p {
+                    Some(p) => conv::store_picture(p).map(Some),
+                    None => Some(None),
+                };
+                let (Some(poster), Some(backdrop)) = (pic(poster), pic(backdrop)) else {
+                    return self.refuse(r, LibraryError::NoPicture);
+                };
+                use tern_library::tmdb::api::{BACKDROP, POSTER};
+                match lib.set_artwork(title, poster, backdrop, (POSTER, BACKDROP)) {
+                    Ok(true) => {
+                        // the chosen ones are fetched if they aren't there yet
+                        self.fetch.kick();
+                        super::fetcher::tell_group(&self.notify, lib, group, kind);
+                    }
+                    Ok(false) => self.refuse(r, LibraryError::NoPicture),
+                    Err(e) => self.refuse(r, conv::error(&e)),
+                }
+            }
             LibraryRequest::Places { id } => {
                 let places = lib
                     .place_summaries()
@@ -385,6 +434,10 @@ impl Worker {
                 item,
                 details: Err(refusal),
             }),
+            LibraryRequest::Artwork { item } => self.tell(LibraryEvent::Artwork {
+                item,
+                choices: Err(refusal),
+            }),
             LibraryRequest::Play { session, item } => (self.notify)(LibraryNote::Resolved {
                 session,
                 item,
@@ -393,11 +446,48 @@ impl Worker {
             LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
             | LibraryRequest::Remove { .. }
+            | LibraryRequest::SetArtwork { .. }
             | LibraryRequest::Scan
             | LibraryRequest::SetPlace { .. } => {
                 self.tell(LibraryEvent::Refused { request, refusal })
             }
         }
+    }
+
+    /// The title an item is matched to: its group, the title's id here, its kind and its
+    /// TMDB id. An item not matched: [`NotYet::Details`].
+    fn title_of(
+        &self,
+        lib: &mut Library,
+        item: tern_api::library::ItemId,
+    ) -> Result<
+        (
+            tern_library::store::meta::GroupId,
+            i64,
+            tern_library::store::meta::TitleKind,
+            i64,
+        ),
+        LibraryError,
+    > {
+        let group = match conv::show_of_item(item) {
+            Some(g) => g,
+            None => {
+                let file = conv::file_id(item).ok_or(LibraryError::NoSuchItem)?;
+                let (stored, _) = lib
+                    .item(file)
+                    .map_err(|e| conv::error(&e))?
+                    .ok_or(LibraryError::NoSuchItem)?;
+                stored
+                    .group
+                    .map(|(g, _)| g)
+                    .ok_or(LibraryError::NotYet(tern_api::library::NotYet::Details))?
+            }
+        };
+        let (title, kind, tmdb) = lib
+            .title_ref_of_group(group)
+            .map_err(|e| conv::error(&e))?
+            .ok_or(LibraryError::NotYet(tern_api::library::NotYet::Details))?;
+        Ok((group, title, kind, tmdb))
     }
 
     /// An item taken out of the library: its files' rows dropped (the files are never
@@ -457,6 +547,8 @@ impl Worker {
         let item = match &r {
             LibraryRequest::SetWatched { item, .. } | LibraryRequest::ClearResume { item } => *item,
             LibraryRequest::Remove { .. }
+            | LibraryRequest::Artwork { .. }
+            | LibraryRequest::SetArtwork { .. }
             | LibraryRequest::Row { .. }
             | LibraryRequest::All { .. }
             | LibraryRequest::Play { .. }

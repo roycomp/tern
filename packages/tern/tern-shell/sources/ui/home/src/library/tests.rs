@@ -46,6 +46,7 @@ fn ids(u: &Update) -> Option<(Kind, Row, Result<Vec<ItemId>, LibraryError>)> {
         Update::All { .. }
         | Update::Episodes { .. }
         | Update::Item(_)
+        | Update::Artwork { .. }
         | Update::ListChanged(_)
         | Update::Scanning(_)
         | Update::Scanned(_)

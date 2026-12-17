@@ -457,6 +457,7 @@ impl Shelves {
             | LibraryEvent::Refused { .. }
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. }
+            | LibraryEvent::Artwork { .. }
             | LibraryEvent::Details { .. } => Vec::new(),
         }
     }
@@ -719,6 +720,7 @@ pub fn library_failure(e: &LibraryError) -> String {
         }
         LibraryError::NotYet(NotYet::Picture) => "The picture is being fetched".to_string(),
         LibraryError::NoPicture => "No picture".to_string(),
+        LibraryError::Unreachable => "TMDB can't be reached".to_string(),
         LibraryError::NoLibrary => "The library isn't available".to_string(),
         LibraryError::Store { code } => format!("The library failed (SQLite error {code})"),
         LibraryError::Busy => "The library is busy: try again".to_string(),

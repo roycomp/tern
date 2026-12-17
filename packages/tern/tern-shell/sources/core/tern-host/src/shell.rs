@@ -2007,6 +2007,8 @@ impl<S: EventSource> Shell<S> {
             | LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
             | LibraryRequest::Remove { .. }
+            | LibraryRequest::Artwork { .. }
+            | LibraryRequest::SetArtwork { .. }
             | LibraryRequest::Places { .. }
             | LibraryRequest::Picture { .. }
             | LibraryRequest::Episodes { .. }
@@ -2052,10 +2054,15 @@ impl<S: EventSource> Shell<S> {
                 item,
                 details: Err(refusal),
             },
+            LibraryRequest::Artwork { item } => LibraryEvent::Artwork {
+                item,
+                choices: Err(refusal),
+            },
             LibraryRequest::Play { .. }
             | LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
             | LibraryRequest::Remove { .. }
+            | LibraryRequest::SetArtwork { .. }
             | LibraryRequest::Scan
             | LibraryRequest::SetPlace { .. } => LibraryEvent::Refused {
                 request: r,
@@ -2211,6 +2218,7 @@ impl<S: EventSource> Shell<S> {
             }
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. }
+            | LibraryEvent::Artwork { .. }
             | LibraryEvent::Places { .. }
             | LibraryEvent::Place { .. }
             | LibraryEvent::RowChanged { .. }

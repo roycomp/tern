@@ -81,6 +81,8 @@ impl Asked {
             | LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
             | LibraryRequest::Remove { .. }
+            | LibraryRequest::Artwork { .. }
+            | LibraryRequest::SetArtwork { .. }
             | LibraryRequest::Scan
             | LibraryRequest::Places { .. }
             | LibraryRequest::SetPlace { .. }
@@ -112,6 +114,11 @@ pub enum Update {
     },
     /// One item as it is now.
     Item(Item),
+    /// A title's posters and backdrops to choose from, or why there are none.
+    Artwork {
+        item: tern_api::library::ItemId,
+        choices: Result<tern_api::library::ArtworkChoices, LibraryError>,
+    },
     /// A kind's full list changed: the full list, if open, is asked again.
     ListChanged(Kind),
     Scanning(ScanCounts),
@@ -135,6 +142,7 @@ fn passes(e: LibraryError) -> bool {
         | LibraryError::NoSuchItem
         | LibraryError::Missing
         | LibraryError::Playback(_)
+        | LibraryError::Unreachable
         | LibraryError::NoPicture => false,
     }
 }
@@ -310,6 +318,7 @@ impl Library {
                 }
                 Vec::new()
             }
+            LibraryEvent::Artwork { item, choices } => vec![Update::Artwork { item, choices }],
             LibraryEvent::ListChanged { kind } => vec![Update::ListChanged(kind)],
             LibraryEvent::Scanning { counts } => vec![Update::Scanning(counts)],
             LibraryEvent::Matching { progress } => vec![Update::Matching(progress)],
@@ -330,6 +339,8 @@ impl Library {
                         | LibraryRequest::SetWatched { .. }
                         | LibraryRequest::ClearResume { .. }
                         | LibraryRequest::Remove { .. }
+                        | LibraryRequest::Artwork { .. }
+                        | LibraryRequest::SetArtwork { .. }
                         | LibraryRequest::Scan
                         | LibraryRequest::Places { .. }
                         | LibraryRequest::SetPlace { .. }

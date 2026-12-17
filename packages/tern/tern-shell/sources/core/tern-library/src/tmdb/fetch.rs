@@ -80,6 +80,17 @@ pub trait Control {
     fn interrupted(&self) -> bool;
     /// Told as it happens, with the store (to read what changed).
     fn tell(&mut self, lib: &mut Library, news: News);
+    /// A title whose posters and backdrops the user asked to choose from, if any (its
+    /// kind and TMDB id): listed at the next step's turn, answered by
+    /// [`Control::artwork`]. None by default.
+    fn artwork_wanted(&mut self) -> Option<(TitleKind, i64)> {
+        None
+    }
+    /// The answer to the last [`Control::artwork_wanted`]: the posters and the backdrops
+    /// (their rows made, not yet fetched), or none when TMDB has no answer for the title.
+    fn artwork(&mut self, found: Option<(Vec<PictureId>, Vec<PictureId>)>) {
+        let _ = found;
+    }
     /// Called between two steps of a round (a group, a season, a picture), with the
     /// counts so far: for the journal's and a UI's progress. Nothing by default.
     fn progress(&mut self, lib: &mut Library, pace: &Pace) {
@@ -172,6 +183,11 @@ impl Fetcher<'_> {
                 return Err(Halt::Outcome(Outcome::Interrupted));
             }
             ctl.progress(self.lib, self.pace);
+            // what the user waits for comes first
+            if let Some((kind, tmdb)) = ctl.artwork_wanted() {
+                self.artwork(ctx, kind, tmdb, ctl)?;
+                continue;
+            }
             let pics = self.lib.pictures_to_fetch(ctl.wall(), 1)?;
             if let Some(p) = pics.first().filter(|p| p.wanted) {
                 self.picture(p, ctl)?;
@@ -213,6 +229,31 @@ impl Fetcher<'_> {
             }
             return Ok(());
         }
+    }
+
+    /// A title's posters and backdrops listed for the user to choose from: their rows made
+    /// (each fetched when a UI asks for it).
+    fn artwork(
+        &mut self,
+        ctx: &Context,
+        kind: TitleKind,
+        tmdb: i64,
+        ctl: &mut dyn Control,
+    ) -> Step<()> {
+        let resp = self.send(&ctx.images(kind, tmdb), ctl)?;
+        let found = match resp.status {
+            200 => api::read_images(&resp.body, ctx).ok(),
+            _ => None,
+        };
+        let found = match found {
+            Some((posters, backdrops)) => Some((
+                self.lib.picture_rows(&posters)?,
+                self.lib.picture_rows(&backdrops)?,
+            )),
+            None => None,
+        };
+        ctl.artwork(found);
+        Ok(())
     }
 
     /// Waits for the request's turn: while a file plays, and [`MIN_GAP`] after the last.

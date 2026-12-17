@@ -208,6 +208,7 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
             | LibraryEvent::PictureReady { .. }
             | LibraryEvent::Episodes { .. }
             | LibraryEvent::Details { .. }
+            | LibraryEvent::Artwork { .. }
             | LibraryEvent::ItemChanged { .. }
             | LibraryEvent::Matching { .. },
             _,
@@ -357,10 +358,15 @@ fn library_backlog(request: LibraryRequest) -> CoreEvent {
             item,
             details: Err(refusal),
         },
+        LibraryRequest::Artwork { item } => LibraryEvent::Artwork {
+            item,
+            choices: Err(refusal),
+        },
         LibraryRequest::Play { .. }
         | LibraryRequest::SetWatched { .. }
         | LibraryRequest::ClearResume { .. }
         | LibraryRequest::Remove { .. }
+        | LibraryRequest::SetArtwork { .. }
         | LibraryRequest::Scan
         | LibraryRequest::SetPlace { .. } => LibraryEvent::Refused { request, refusal },
     }

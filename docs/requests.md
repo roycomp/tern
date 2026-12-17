@@ -432,3 +432,8 @@ After trying image `bac9910-home`:
   playback; a film in progress still plays at once. The screen has an Options button:
   mark watched/unwatched, choose the poster/fanart, remove from Tern's library (Tern-side
   only: nothing on the source is touched; the next library update brings it back).
+
+## 2026-12-16 — Choose artwork
+
+- "add fetching of all posters and backdrops from tmdb, but only when the "choose artwork"
+  button is pressed, and build the "choose artwork" menu."

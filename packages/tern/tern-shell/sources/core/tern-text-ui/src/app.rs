@@ -395,6 +395,8 @@ impl App {
                 | LibraryRequest::SetWatched { .. }
                 | LibraryRequest::ClearResume { .. }
                 | LibraryRequest::Remove { .. }
+                | LibraryRequest::Artwork { .. }
+                | LibraryRequest::SetArtwork { .. }
                 | LibraryRequest::Scan
                 | LibraryRequest::Places { .. }
                 | LibraryRequest::SetPlace { .. }

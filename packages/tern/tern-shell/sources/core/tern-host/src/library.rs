@@ -254,6 +254,7 @@ impl LibraryHost {
             source: (cfg.source)(),
             wall: cfg.wall.clone(),
             notify: notify.clone(),
+            fetch: fetch.clone(),
         };
         let worker = threads::spawn("library", move || {
             w.run(jobs_rx, vec![ready_tx, fetch_ready_tx, pictures_ready_tx])

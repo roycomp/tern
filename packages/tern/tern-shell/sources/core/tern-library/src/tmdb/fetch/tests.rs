@@ -79,6 +79,13 @@ impl Transport for FakeTmdb {
                 ok(SEARCH.as_bytes())
             } else if t.starts_with("/3/search/movie") {
                 ok(empty)
+            } else if t.starts_with("/3/movie/501/images?") {
+                ok(br#"{"id":501,"posters":[
+                    {"file_path":"/pa.jpg","iso_639_1":"en","vote_average":5.0},
+                    {"file_path":"/pb.jpg","iso_639_1":null,"vote_average":9.0},
+                    {"file_path":"/pa.jpg","iso_639_1":"en","vote_average":1.0},
+                    {"file_path":"/pc.jpg","iso_639_1":"en","vote_average":7.0}],
+                    "backdrops":[{"file_path":"/ba.jpg","iso_639_1":null}]}"#)
             } else if t.starts_with("/3/movie/501?") {
                 ok(MOVIE.as_bytes())
             } else if t.starts_with("/3/search/tv?query=Harbour%20Lights") {
@@ -106,6 +113,9 @@ struct FakeControl {
     /// Polls while a file "plays".
     playing: std::cell::Cell<u32>,
     base: Instant,
+    /// Artwork the "user" asks for, and each answer.
+    wanted: Vec<(TitleKind, i64)>,
+    artwork: Vec<Option<(Vec<PictureId>, Vec<PictureId>)>>,
 }
 
 impl FakeControl {
@@ -116,6 +126,8 @@ impl FakeControl {
             sleeps: Vec::new(),
             playing: std::cell::Cell::new(0),
             base: Instant::now(),
+            wanted: Vec::new(),
+            artwork: Vec::new(),
         }
     }
 }
@@ -146,6 +158,12 @@ impl Control for FakeControl {
     }
     fn tell(&mut self, _: &mut Library, news: News) {
         self.news.push(news);
+    }
+    fn artwork_wanted(&mut self) -> Option<(TitleKind, i64)> {
+        self.wanted.pop()
+    }
+    fn artwork(&mut self, found: Option<(Vec<PictureId>, Vec<PictureId>)>) {
+        self.artwork.push(found);
     }
 }
 
@@ -601,4 +619,70 @@ fn the_tally_counts_groups_and_pictures() {
     // in another language every matched title is due again
     let fr = w.lib.match_tally(ctl.wall(), "fr-FR").expect("tally");
     assert_eq!((fr.films.to_do, fr.shows.to_do), (1, 1));
+}
+
+/// "Choose artwork": a title's pictures are listed only when asked, first thing in the
+/// round; their rows are made and nothing of them fetched; the choice outlasts a refresh.
+#[test]
+fn artwork_is_listed_when_asked_and_the_choice_is_kept() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world("fetch-artwork", &NAMES[..1]);
+    let mut ctl = FakeControl::new(w.clock.clone());
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    assert!(!w.asked().iter().any(|(_, t, _)| t.contains("/images?")));
+    let before = w.asked().len();
+    ctl.wanted = vec![(TitleKind::Film, 501), (TitleKind::Film, 9)];
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    let asked = w.asked();
+    assert_eq!(
+        asked.len(),
+        before + 2,
+        "the two lists, no picture: {asked:?}"
+    );
+    assert!(asked[before].1.starts_with("/3/movie/9/images?"));
+    assert!(asked[before + 1].1.starts_with("/3/movie/501/images?"));
+    // TMDB doesn't know the one; the other: best first, each path once
+    assert_eq!(ctl.artwork[0], None);
+    let (posters, backdrops) = ctl.artwork[1].clone().expect("listed");
+    let paths: Vec<String> = posters
+        .iter()
+        .map(|p| w.lib.picture(*p).expect("read").expect("a row").path)
+        .collect();
+    assert_eq!(paths, ["/pc.jpg", "/pa.jpg", "/pb.jpg"]);
+    assert_eq!(backdrops.len(), 1);
+    // chosen: the title's, also after it is fetched again; a backdrop is no poster
+    let group = w.lib.groups_of_picture(posters[0]).expect("groups");
+    assert!(group.is_empty(), "not the title's yet");
+    let file = w.lib.list(Kind::Films, Order::Title, 1).expect("list")[0].file;
+    let title = |lib: &mut Library| {
+        lib.item(file)
+            .expect("read")
+            .expect("there")
+            .0
+            .title
+            .expect("matched")
+    };
+    let id = title(&mut w.lib).id;
+    assert_eq!(
+        w.lib
+            .set_artwork(id, Some(backdrops[0]), None, (api::POSTER, api::BACKDROP)),
+        Ok(false)
+    );
+    assert_eq!(
+        w.lib
+            .set_artwork(id, Some(posters[2]), None, (api::POSTER, api::BACKDROP)),
+        Ok(true)
+    );
+    let first_backdrop = title(&mut w.lib).backdrop;
+    let record = api::read_movie(MOVIE.as_bytes(), &ctx("en-US")).expect("read");
+    w.lib
+        .put_title(TitleKind::Film, &record, "en-US", NOW + 5)
+        .expect("again");
+    let t = title(&mut w.lib);
+    assert_eq!((t.poster, t.backdrop), (Some(posters[2]), first_backdrop));
+    // the chosen poster is the title's now: fetched in the next round
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    assert!(w.asked().iter().any(|(_, t, _)| t.ends_with("/pb.jpg")));
 }

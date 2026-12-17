@@ -238,6 +238,14 @@ pub struct Artwork {
     pub still: Option<PictureId>,
 }
 
+/// A title's pictures to choose from ([`LibraryEvent::Artwork`]), the best first; at most
+/// 40 of each.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ArtworkChoices {
+    pub posters: Vec<PictureId>,
+    pub backdrops: Vec<PictureId>,
+}
+
 /// Where an item is with TMDB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MatchState {
@@ -377,6 +385,8 @@ pub enum LibraryError {
     NoPicture,
     /// The item's file is missing (its place offline, or the file gone since the last scan).
     Missing,
+    /// TMDB couldn't be asked just now: no key is set, the network is down, or TMDB fails.
+    Unreachable,
     /// The `Open` the `Play` became was refused, as a `PlaybackRequest::Open` would be.
     Playback(Refusal),
     /// The core never saw the request: [`crate::ui::REQUESTS`] waited already. Ask again
@@ -489,6 +499,20 @@ pub enum LibraryRequest {
     /// knows of its files goes (their marks and resume points too); the files themselves are
     /// never touched. A later scan that finds them adds them again, as new.
     Remove { item: ItemId },
+    /// Every poster and backdrop TMDB has for the item's title (a film's; an episode's or
+    /// a show's item: the show's), to choose from: asked of TMDB now, and only for this.
+    /// Answered once by [`LibraryEvent::Artwork`]. The pictures are fetched as each is asked
+    /// for ([`LibraryRequest::Picture`]).
+    Artwork { item: ItemId },
+    /// The user's choice of the item's title's poster, backdrop or both (each one of
+    /// [`ArtworkChoices`]'): kept when the title is fetched again. Answered by
+    /// [`LibraryEvent::ItemChanged`] for each item of the title, or refused
+    /// ([`LibraryError::NoPicture`]: not a picture of that kind).
+    SetArtwork {
+        item: ItemId,
+        poster: Option<PictureId>,
+        backdrop: Option<PictureId>,
+    },
     /// Scan every place now.
     Scan,
     /// The places, with what each holds.
@@ -571,8 +595,14 @@ pub enum LibraryEvent {
         item: ItemId,
         details: Result<Item, LibraryError>,
     },
-    /// An item's details or artwork came (it was matched, or matched again): the item as it
-    /// is now.
+    /// The answer to [`LibraryRequest::Artwork`]: [`LibraryError::NotYet`]`(`[`NotYet::Details`]`)`
+    /// for an item not matched, [`LibraryError::Unreachable`] when TMDB can't be asked.
+    Artwork {
+        item: ItemId,
+        choices: Result<ArtworkChoices, LibraryError>,
+    },
+    /// An item's details or artwork came (it was matched, matched again, or its artwork
+    /// chosen): the item as it is now.
     ItemChanged { item: Item },
     /// Where matching with TMDB stands: at most once a second while a round runs, and at
     /// each round's end (merged while they wait: only the latest matters).

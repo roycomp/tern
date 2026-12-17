@@ -201,6 +201,20 @@ impl Context {
         )
     }
 
+    /// Every poster and backdrop of a film or a show (in the library's language, English
+    /// and without words): asked only when the user chooses artwork.
+    pub fn images(&self, kind: TitleKind, id: i64) -> Request {
+        let images = self.image_languages();
+        let what = match kind {
+            TitleKind::Film => "movie",
+            TitleKind::Show => "tv",
+        };
+        self.api(
+            &format!("/3/{what}/{id}/images"),
+            &[("include_image_language", images.as_str())],
+        )
+    }
+
     /// A show's season with its episodes.
     pub fn season(&self, id: i64, number: u16) -> Request {
         self.api(
@@ -326,14 +340,9 @@ pub fn read_find(kind: TitleKind, body: &[u8]) -> Result<Option<Found>, ReadErro
         .find_map(|r| found(kind, r)))
 }
 
-/// The best picture of `list` (`images.posters` …) in the library's language order, else
-/// the details' own `fallback` path.
-fn choose(
-    list: Option<&Value>,
-    ctx: &Context,
-    size: &'static str,
-    fallback: Option<String>,
-) -> Option<PictureRef> {
+/// The pictures of `list` (`images.posters` …) the library's language order allows, the
+/// best first (the language's, English, those without words; in each the best voted).
+fn ranked(list: Option<&Value>, ctx: &Context, size: &'static str) -> Vec<String> {
     let lang = ctx.image_language();
     let rank = |v: &Value| -> Option<u8> {
         match v.get("iso_639_1") {
@@ -343,7 +352,7 @@ fn choose(
             Some(_) => None,
         }
     };
-    let best = list
+    let mut all: Vec<(u8, f64, f64, String)> = list
         .map(Value::items)
         .unwrap_or_default()
         .iter()
@@ -354,12 +363,50 @@ fn choose(
             let count = p.get("vote_count").and_then(Value::as_f64).unwrap_or(0.0);
             Some((rank(p)?, votes, count, path))
         })
-        .min_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then(b.1.total_cmp(&a.1))
-                .then(b.2.total_cmp(&a.2))
-        })
-        .map(|(_, _, _, path)| path);
+        .collect();
+    // stable: equals stay in TMDB's order (as the first of them was the one chosen)
+    all.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(b.1.total_cmp(&a.1))
+            .then(b.2.total_cmp(&a.2))
+    });
+    all.into_iter().map(|(_, _, _, path)| path).collect()
+}
+
+/// The most posters, and the most backdrops, [`read_images`] gives.
+pub const CHOICES: usize = 40;
+
+/// A title's posters and backdrops to choose from (`/3/movie/{id}/images`, `/3/tv/…`), the
+/// best first, at most [`CHOICES`] of each, each path once.
+pub fn read_images(
+    body: &[u8],
+    ctx: &Context,
+) -> Result<(Vec<PictureRef>, Vec<PictureRef>), ReadError> {
+    let v = parse(body)?;
+    if v.get("posters").is_none() && v.get("backdrops").is_none() {
+        return Err(ReadError::Shape("no pictures"));
+    }
+    let list = |key: &str, size: &'static str| {
+        let mut out: Vec<PictureRef> = Vec::new();
+        for path in ranked(v.get(key), ctx, size) {
+            if out.len() < CHOICES && !out.iter().any(|p| p.path == path) {
+                out.push(PictureRef { path, size });
+            }
+        }
+        out
+    };
+    Ok((list("posters", POSTER), list("backdrops", BACKDROP)))
+}
+
+/// The best picture of `list` (`images.posters` …) in the library's language order, else
+/// the details' own `fallback` path.
+fn choose(
+    list: Option<&Value>,
+    ctx: &Context,
+    size: &'static str,
+    fallback: Option<String>,
+) -> Option<PictureRef> {
+    let best = ranked(list, ctx, size).into_iter().next();
     best.or(fallback)
         .filter(|p| picture(size, p).is_some())
         .map(|path| PictureRef { path, size })

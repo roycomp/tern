@@ -102,6 +102,8 @@ pub enum Shot {
     ArtShow,
     /// A film's own screen, its Options menu open.
     ArtDetail,
+    /// Its artwork to choose from.
+    ArtChoose,
     /// The full list of films as posters.
     ArtAll,
 }
@@ -130,6 +132,7 @@ impl Shot {
             "art-tv" => Some(Shot::ArtTv),
             "art-show" => Some(Shot::ArtShow),
             "art-detail" => Some(Shot::ArtDetail),
+            "art-choose" => Some(Shot::ArtChoose),
             "art-all" => Some(Shot::ArtAll),
             _ => None,
         }
@@ -471,6 +474,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::ArtTv
         | Shot::ArtShow
         | Shot::ArtDetail
+        | Shot::ArtChoose
         | Shot::ArtAll
         | Shot::Row
         | Shot::Bar
@@ -594,6 +598,7 @@ pub fn png(
         | Shot::ArtTv
         | Shot::ArtShow
         | Shot::ArtDetail
+        | Shot::ArtChoose
         | Shot::ArtAll => None,
     };
     if let Some(make) = reference {
@@ -625,7 +630,13 @@ pub fn png(
         });
     } else if matches!(
         shot,
-        Shot::ArtRow | Shot::ArtHero | Shot::ArtTv | Shot::ArtShow | Shot::ArtDetail | Shot::ArtAll
+        Shot::ArtRow
+            | Shot::ArtHero
+            | Shot::ArtTv
+            | Shot::ArtShow
+            | Shot::ArtDetail
+            | Shot::ArtChoose
+            | Shot::ArtAll
     ) {
         stock(&mut home, lib::Kind::Films, art_films());
         stock(&mut home, lib::Kind::Shows, art_episodes(100, 1));
@@ -650,6 +661,14 @@ pub fn png(
         Shot::ArtTv => &[Key::Up, Key::Right, Key::Down, Key::Down, Key::Right],
         Shot::ArtShow => &[Key::Up, Key::Right, Key::Select],
         Shot::ArtDetail => &[Key::Right, Key::Select, Key::Right, Key::Select],
+        Shot::ArtChoose => &[
+            Key::Right,
+            Key::Select,
+            Key::Right,
+            Key::Select,
+            Key::Down,
+            Key::Select,
+        ],
         Shot::Bar => &[Key::Up],
         Shot::Power => &[
             Key::Up,
@@ -764,6 +783,19 @@ pub fn png(
             }
         }
         Shot::ArtRow | Shot::ArtHero | Shot::ArtTv | Shot::ArtDetail => {}
+        Shot::ArtChoose => {
+            if let Some(id) = home.detail.as_ref().map(|d| d.item.id) {
+                let ids = |of: &[u64]| of.iter().map(|p| lib::PictureId(*p)).collect();
+                home.artwork_answered(
+                    id,
+                    Ok(lib::ArtworkChoices {
+                        posters: ids(&[11, 21, 31, 11, 21, 31, 11, 21, 31]),
+                        backdrops: ids(&[12, 22, 32, 12, 22]),
+                    }),
+                );
+                home.key(Key::Right, false, now);
+            }
+        }
         Shot::LibraryRow
         | Shot::LibraryScanning
         | Shot::Row

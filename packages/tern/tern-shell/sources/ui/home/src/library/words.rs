@@ -324,6 +324,7 @@ pub fn refusal(e: LibraryError) -> &'static str {
         }
         LibraryError::NotYet(NotYet::Picture) => "its picture is still being fetched",
         LibraryError::NoPicture => "there is no picture of it",
+        LibraryError::Unreachable => "TMDB can't be reached just now",
         LibraryError::NoLibrary => "the library isn't available on this box",
         LibraryError::Store { .. } => "the library couldn't be read",
         LibraryError::Busy | LibraryError::Backlog => "Tern is busy, try again in a moment",

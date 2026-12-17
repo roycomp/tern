@@ -392,6 +392,11 @@ impl Front {
                     return;
                 }
             }
+            Update::Artwork { item, choices } => {
+                if !self.home.artwork_answered(item, choices) {
+                    return;
+                }
+            }
             Update::ListChanged(kind) => {
                 if let Some((k, sort)) = self.home.all_open().filter(|(k, _)| *k == kind) {
                     self.library.ask_all(k, sort);

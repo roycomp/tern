@@ -564,6 +564,18 @@ impl Library {
     }
 
     /// The group's title, if matched.
+    /// The title `group` is matched to: its id here, its kind and its TMDB id.
+    pub fn title_ref_of_group(&mut self, group: GroupId) -> Result<Option<(i64, TitleKind, i64)>> {
+        Ok(self
+            .stmt(
+                "SELECT t.id, t.kind, t.tmdb FROM groups g JOIN titles t ON t.id = g.title \
+                 WHERE g.id = ?1 AND g.state = 1",
+            )?
+            .query_one(&[Value::Int(group.0)], |r| {
+                Ok((r.int(0)?, TitleKind::from_code(r.int(1)?), r.int(2)?))
+            })?)
+    }
+
     pub fn title_of_group(&mut self, group: GroupId) -> Result<Option<i64>> {
         Ok(self
             .stmt("SELECT title FROM groups WHERE id = ?1 AND state = 1")?
@@ -601,8 +613,12 @@ impl Library {
                  title = excluded.title, original_title = excluded.original_title, \
                  year = excluded.year, date = excluded.date, overview = excluded.overview, \
                  runtime = excluded.runtime, genres = excluded.genres, \
-                 certification = excluded.certification, poster = excluded.poster, \
-                 backdrop = excluded.backdrop, logo = excluded.logo, \
+                 certification = excluded.certification, \
+                 poster = CASE WHEN titles.poster_picked = 1 AND titles.poster IS NOT NULL \
+                 THEN titles.poster ELSE excluded.poster END, \
+                 backdrop = CASE WHEN titles.backdrop_picked = 1 \
+                 AND titles.backdrop IS NOT NULL THEN titles.backdrop \
+                 ELSE excluded.backdrop END, logo = excluded.logo, \
                  language = excluded.language, fetched = excluded.fetched",
             )?
             .execute(&[
@@ -900,6 +916,47 @@ impl Library {
             .stmt("SELECT id FROM pictures WHERE path = ?1 AND size = ?2")?
             .query_one(&[Value::Text(&p.path), Value::Text(p.size)], |r| r.int(0))?
             .map(PictureId))
+    }
+
+    /// The rows of the pictures TMDB names (made if new), in their order.
+    pub fn picture_rows(&mut self, refs: &[PictureRef]) -> Result<Vec<PictureId>> {
+        self.transaction(|lib| {
+            let mut out = Vec::with_capacity(refs.len());
+            for r in refs {
+                out.extend(lib.picture_ref(Some(r))?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// The user's choice of a title's poster, its backdrop, or both (each a picture of the
+    /// given size's kind, as [`Library::picture_rows`] made it): kept when the title is
+    /// fetched again. False if a picture isn't known or isn't of its kind (nothing set).
+    pub fn set_artwork(
+        &mut self,
+        title: i64,
+        poster: Option<PictureId>,
+        backdrop: Option<PictureId>,
+        sizes: (&str, &str),
+    ) -> Result<bool> {
+        self.transaction(|lib| {
+            for (pic, size) in [(poster, sizes.0), (backdrop, sizes.1)] {
+                if let Some(p) = pic
+                    && lib.picture(p)?.is_none_or(|row| row.size != size)
+                {
+                    return Ok(false);
+                }
+            }
+            if let Some(p) = poster {
+                lib.stmt("UPDATE titles SET poster = ?2, poster_picked = 1 WHERE id = ?1")?
+                    .execute(&[Value::Int(title), Value::Int(p.0)])?;
+            }
+            if let Some(p) = backdrop {
+                lib.stmt("UPDATE titles SET backdrop = ?2, backdrop_picked = 1 WHERE id = ?1")?
+                    .execute(&[Value::Int(title), Value::Int(p.0)])?;
+            }
+            Ok(true)
+        })
     }
 
     pub fn picture(&mut self, id: PictureId) -> Result<Option<PictureRow>> {

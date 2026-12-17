@@ -2317,3 +2317,21 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   owed.
 - **Open:** choosing the poster and fanart (TMDB's other pictures, a picker); an
   episode's or a series' own screen; the screen comes in without a fade.
+
+## 2026-12-17 — Choose artwork
+
+- **Core:** `LibraryRequest::Artwork { item }` asks TMDB for every poster and backdrop of
+  the item's title (`/3/movie|tv/{id}/images`, in the library's language, English and
+  without words; at most 40 of each, the best first), and only then: the TMDB thread takes
+  it first thing at its next step, also while it waits after a failure; answered by
+  `LibraryEvent::Artwork` (`ArtworkChoices`, or `NotYet(Details)` unmatched, `Unreachable`
+  no key or no network, `NoPicture` TMDB has none). The pictures' rows are made; each is
+  fetched when a UI asks for it. `LibraryRequest::SetArtwork` makes one the title's
+  poster or backdrop (`titles.poster_picked`/`backdrop_picked`, schema 6): kept when the
+  title is fetched again. New error `LibraryError::Unreachable`.
+- **Home:** Options › Choose artwork (a matched title's) opens two rows over the darkened
+  fanart, Posters and Fanart; OK makes the focused one the title's (ticked), Back returns.
+  Only the tiles on screen are fetched.
+- 1260 tests pass (one new: `artwork_is_listed_when_asked_and_the_choice_is_kept`). Not
+  reviewed (tern-api, a schema step, a network request): in the reviewer pass owed.
+- **Note:** the library database is version 6; an older image can't open it.

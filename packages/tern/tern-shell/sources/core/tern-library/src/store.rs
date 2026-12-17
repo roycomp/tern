@@ -244,6 +244,9 @@ pub const MIGRATIONS: &[&str] = &[
     // 5: the matcher tries more names for a title (its folders', other spellings): the
     // unmatched are due again at once, not after their week
     "UPDATE groups SET tried = NULL WHERE state = 2",
+    // 6: a poster or a backdrop the user chose stays when the title is fetched again
+    "ALTER TABLE titles ADD COLUMN poster_picked INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE titles ADD COLUMN backdrop_picked INTEGER NOT NULL DEFAULT 0",
 ];
 
 /// The connection's settings, at every open.

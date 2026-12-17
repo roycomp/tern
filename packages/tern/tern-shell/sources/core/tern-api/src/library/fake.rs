@@ -24,10 +24,10 @@ use std::time::Duration;
 use std::sync::Arc;
 
 use super::{
-    Artwork, CastMember, Date, Details, Image, Item, ItemId, Kind, LibraryError, LibraryEvent,
-    LibraryRequest, List, MAX_ITEMS, MAX_ROW, MatchState, NotYet, PictureId, PlaceId, PlaceInfo,
-    PlaceSetting, Recording, Row, SAVE_EVERY, ScanCounts, Season, ShowId, Sort, Title, UserState,
-    start_at,
+    Artwork, ArtworkChoices, CastMember, Date, Details, Image, Item, ItemId, Kind, LibraryError,
+    LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW, MatchState, NotYet, PictureId, PlaceId,
+    PlaceInfo, PlaceSetting, Recording, Row, SAVE_EVERY, ScanCounts, Season, ShowId, Sort, Title,
+    UserState, start_at,
 };
 use crate::CoreEvent;
 use crate::playback::fake::FakeSessions;
@@ -766,6 +766,48 @@ impl FakeLibrary {
                     LibraryEvent::RowChanged {
                         row: Row::Resume,
                         kind,
+                    }
+                    .into(),
+                ]
+            }
+            LibraryRequest::Artwork { item } => {
+                let choices = match self.entry_mut(*item) {
+                    None => Err(LibraryError::NoSuchItem),
+                    Some(e) if e.item.artwork.is_none() => {
+                        Err(LibraryError::NotYet(NotYet::Details))
+                    }
+                    Some(_) => Ok(ArtworkChoices {
+                        posters: [11, 21, 31].map(PictureId).to_vec(),
+                        backdrops: [12, 22, 32].map(PictureId).to_vec(),
+                    }),
+                };
+                vec![
+                    LibraryEvent::Artwork {
+                        item: *item,
+                        choices,
+                    }
+                    .into(),
+                ]
+            }
+            LibraryRequest::SetArtwork {
+                item,
+                poster,
+                backdrop,
+            } => {
+                let known = |p: &Option<PictureId>, of: &[u64]| p.is_none_or(|p| of.contains(&p.0));
+                if !known(poster, &[11, 21, 31]) || !known(backdrop, &[12, 22, 32]) {
+                    return refused(LibraryError::NoPicture);
+                }
+                let Some(e) = self.entry_mut(*item) else {
+                    return refused(LibraryError::NoSuchItem);
+                };
+                let mut art = e.item.artwork.take().unwrap_or_default();
+                art.poster = poster.or(art.poster);
+                art.backdrop = backdrop.or(art.backdrop);
+                e.item.artwork = Some(art);
+                vec![
+                    LibraryEvent::ItemChanged {
+                        item: e.item.clone(),
                     }
                     .into(),
                 ]

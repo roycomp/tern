@@ -889,6 +889,8 @@ impl Home {
             | LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
             | LibraryRequest::Remove { .. }
+            | LibraryRequest::Artwork { .. }
+            | LibraryRequest::SetArtwork { .. }
             | LibraryRequest::Places { .. }
             | LibraryRequest::Picture { .. }
             | LibraryRequest::Episodes { .. }
@@ -1778,6 +1780,18 @@ impl Home {
         Vec::new()
     }
 
+    /// The core's answer to the artwork a film's screen asked for; whether it changed what
+    /// shows.
+    pub fn artwork_answered(
+        &mut self,
+        item: lib::ItemId,
+        choices: Result<tern_api::library::ArtworkChoices, LibraryError>,
+    ) -> bool {
+        self.detail
+            .as_mut()
+            .is_some_and(|d| d.artwork_answered(item, choices))
+    }
+
     /// What a key on a film's screen asked, carried out.
     fn detail_step(&mut self, step: crate::detail::Step, now: Duration) -> Vec<Action> {
         use crate::detail::Step as S;
@@ -1799,6 +1813,16 @@ impl Home {
                 self.toast(&text, now);
                 vec![Action::Library(LibraryRequest::Remove { item: item.id })]
             }
+            S::AskArtwork(item) => vec![Action::Library(LibraryRequest::Artwork { item })],
+            S::SetArtwork {
+                item,
+                poster,
+                backdrop,
+            } => vec![Action::Library(LibraryRequest::SetArtwork {
+                item,
+                poster,
+                backdrop,
+            })],
             S::Say(text) => {
                 self.toast(text, now);
                 Vec::new()

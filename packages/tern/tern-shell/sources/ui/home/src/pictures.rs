@@ -403,6 +403,7 @@ impl Pictures {
             Err(
                 LibraryError::NotYet(NotYet::Ratings | NotYet::Details | NotYet::Episodes)
                 | LibraryError::NoPicture
+                | LibraryError::Unreachable
                 | LibraryError::NoLibrary
                 | LibraryError::Store { .. }
                 | LibraryError::NoSuchItem
@@ -466,6 +467,7 @@ impl Pictures {
             | LibraryEvent::Scanned { .. }
             | LibraryEvent::Matching { .. }
             | LibraryEvent::Refused { .. }
+            | LibraryEvent::Artwork { .. }
             | LibraryEvent::Episodes { .. }
             | LibraryEvent::Details { .. } => false,
         }

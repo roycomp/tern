@@ -30,11 +30,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use tern_api::library::{LibraryEvent, MatchActivity};
+use tern_api::library::{ArtworkChoices, ItemId, LibraryError, LibraryEvent, MatchActivity};
 use tern_core::prefs::LibraryPrefs;
 use tern_library::pictures::Cache;
 use tern_library::store::Library;
-use tern_library::store::meta::{MatchTally, TitleKind};
+use tern_library::store::meta::{GroupId, MatchTally, TitleKind};
 use tern_library::tmdb::api::{Context, Key};
 use tern_library::tmdb::fetch::{Control, Fetcher, News, Outcome, Pace};
 use tern_library::tmdb::http::Transport;
@@ -59,7 +59,16 @@ struct FetchWish {
     network_up: bool,
     playing: bool,
     stop: bool,
+    /// Titles whose posters and backdrops the user asked to choose from: the item asked
+    /// with, the title's kind and TMDB id.
+    artwork: std::collections::VecDeque<(ItemId, TitleKind, i64)>,
+    /// The thread asks nothing of TMDB (no HTTPS in this build, no store): nothing is
+    /// queued for it.
+    idle: bool,
 }
+
+/// The most artwork lists asked and waiting (a UI asks one at a time).
+const ARTWORK_WAITING: usize = 8;
 
 impl FetchShared {
     fn lock(&self) -> std::sync::MutexGuard<'_, FetchWish> {
@@ -83,6 +92,21 @@ impl FetchShared {
             w.kick = true;
             w.network_up = true;
         });
+    }
+
+    /// The posters and backdrops of a title, for the user to choose from: asked now, even
+    /// while waiting after a failure (the user waits for the answer).
+    /// False: it can't be asked (the thread asks nothing, or too many wait).
+    pub(super) fn want_artwork(&self, item: ItemId, kind: TitleKind, tmdb: i64) -> bool {
+        let mut w = self.lock();
+        if w.idle || w.prefs.is_none() || w.artwork.len() >= ARTWORK_WAITING {
+            return false;
+        }
+        w.artwork.push_back((item, kind, tmdb));
+        w.kick = true;
+        drop(w);
+        self.changed.notify_all();
+        true
     }
 
     pub(super) fn stop(&self) {
@@ -139,6 +163,8 @@ struct Ctl<'a> {
     notify: &'a Notify,
     language: &'a str,
     report: &'a mut Report,
+    /// The item whose artwork is being listed, until answered.
+    asked: Option<ItemId>,
 }
 
 /// What the progress has said, across rounds.
@@ -265,6 +291,36 @@ impl Control for Ctl<'_> {
         tell(self.notify, lib, news);
     }
 
+    fn artwork_wanted(&mut self) -> Option<(TitleKind, i64)> {
+        let (item, kind, tmdb) = self.shared.lock().artwork.pop_front()?;
+        self.asked = Some(item);
+        Some((kind, tmdb))
+    }
+
+    fn artwork(
+        &mut self,
+        found: Option<(
+            Vec<tern_library::store::meta::PictureId>,
+            Vec<tern_library::store::meta::PictureId>,
+        )>,
+    ) {
+        let Some(item) = self.asked.take() else {
+            return;
+        };
+        let choices = match found {
+            Some((posters, backdrops)) => Ok(ArtworkChoices {
+                posters: posters.into_iter().map(conv::picture_id).collect(),
+                backdrops: backdrops.into_iter().map(conv::picture_id).collect(),
+            }),
+            // TMDB answered, and not with pictures (the title gone there)
+            None => Err(LibraryError::NoPicture),
+        };
+        (self.notify)(LibraryNote::Event(
+            LibraryEvent::Artwork { item, choices },
+            Vec::new(),
+        ));
+    }
+
     fn progress(&mut self, lib: &mut Library, pace: &Pace) {
         let wall = (self.wall)();
         self.report
@@ -288,9 +344,11 @@ impl FetchThread {
         }
         let Some(mut net) = self.transport.take() else {
             log!("library: this build has no HTTPS: nothing is asked of TMDB");
+            self.shared.set(|w| w.idle = true);
             return;
         };
         let Some(mut lib) = super::open(&self.path) else {
+            self.shared.set(|w| w.idle = true);
             return;
         };
         let mut pace = Pace::default();
@@ -356,6 +414,7 @@ impl FetchThread {
                 notify: &self.notify,
                 language: &prefs.language,
                 report: &mut report,
+                asked: None,
             };
             let outcome = Fetcher {
                 lib: &mut lib,
@@ -366,6 +425,20 @@ impl FetchThread {
                 pace: &mut pace,
             }
             .round(&mut ctl);
+            // artwork asked and not answered: the round ended on it, or can't ask at all
+            let mut unanswered: Vec<ItemId> = ctl.asked.take().into_iter().collect();
+            if !matches!(outcome, Outcome::Done | Outcome::Interrupted) {
+                unanswered.extend(self.shared.lock().artwork.drain(..).map(|(i, ..)| i));
+            }
+            for item in unanswered {
+                (self.notify)(LibraryNote::Event(
+                    LibraryEvent::Artwork {
+                        item,
+                        choices: Err(LibraryError::Unreachable),
+                    },
+                    Vec::new(),
+                ));
+            }
             // an answer this round: the network works, the waits start again
             let answered = pace.answered > report.start.answered;
             let activity = match &outcome {
@@ -487,7 +560,10 @@ impl FetchThread {
 /// wait, and only new settings (another key, the language) or a share mounted (the network
 /// is up) start one at once.
 fn wakes(w: &FetchWish, offline: usize, last: Option<u64>) -> bool {
-    w.stop || w.network_up || (w.kick && (offline == 0 || last != Some(w.generation)))
+    w.stop
+        || w.network_up
+        || !w.artwork.is_empty()
+        || (w.kick && (offline == 0 || last != Some(w.generation)))
 }
 
 /// A round's news, as it comes: the items of a group matched (or not), the picture there.
@@ -504,6 +580,11 @@ fn tell(notify: &Notify, lib: &mut Library, news: News) {
         }
         News::PictureFailed(_) => return,
     };
+    tell_group(notify, lib, group, kind);
+}
+
+/// The items of `group` as they are now, each said changed (a show's own item too).
+pub(super) fn tell_group(notify: &Notify, lib: &mut Library, group: GroupId, kind: TitleKind) {
     for f in lib.files_of_group(group).unwrap_or_default() {
         if let Ok(Some((item, _))) = lib.item(f) {
             let path = item.path.clone();
