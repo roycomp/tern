@@ -11,6 +11,10 @@
 //! A search is asked under a new id at each key typed: only the last one's answers are kept
 //! (the core answers a superseded one late, or not at all), and the text is never logged.
 //! Nothing it says names a file or a folder: the library hands out items, never paths.
+//!
+//! Data credits: the library's titles, pictures and details come from TMDB, its ratings
+//! from MDBList. "This product uses the TMDB API but is not endorsed or certified by TMDB."
+//! "Ratings data via MDBList." Kept here in the source; the UI shows no notice.
 
 use std::collections::HashMap;
 use std::time::Duration;

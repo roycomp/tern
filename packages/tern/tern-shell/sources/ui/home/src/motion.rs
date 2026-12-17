@@ -17,6 +17,15 @@ pub mod speed {
     pub const WIDEN: f32 = 17.0;
     /// Fades: a tab's content, a menu, a message.
     pub const FADE: f32 = 14.0;
+    /// How many times as long the hero's transitions take as the rest's (a spring's time
+    /// goes as 1/ω): Home's Movies and TV hero and Explore's, the same rate of frames.
+    pub const HERO_SLOWER: f32 = 1.5;
+    /// The hero changing (its backdrop and words cross-fading, on rotation or on the focus
+    /// coming to rest on another title).
+    pub const HERO_FADE: f32 = FADE / HERO_SLOWER;
+    /// The hero's cluster rising and lowering (with the rows under it, which it sits on),
+    /// and its buttons lighting under the focus.
+    pub const HERO_MOVE: f32 = MOVE / HERO_SLOWER;
 }
 
 /// A value moving toward its target.
@@ -149,6 +158,33 @@ mod tests {
         assert_eq!(b.value, 50.0);
         b.step(-1.0);
         assert_eq!(b.value, 50.0, "time never runs back");
+    }
+
+    #[test]
+    fn the_hero_s_transitions_take_hero_slower_times_as_long() {
+        // the time to within 1% of the way, at 60 Hz
+        let there = |omega: f32| {
+            let mut s = Spring::new(0.0, omega);
+            s.to(1.0);
+            let mut n = 0;
+            while s.value < 0.99 {
+                s.step(FRAME);
+                n += 1;
+            }
+            n as f32 * FRAME
+        };
+        for (hero, rest) in [
+            (speed::HERO_FADE, speed::FADE),
+            (speed::HERO_MOVE, speed::MOVE),
+        ] {
+            let ratio = there(hero) / there(rest);
+            assert!(
+                (ratio - speed::HERO_SLOWER).abs() < 0.1,
+                "{ratio} against {}",
+                speed::HERO_SLOWER
+            );
+        }
+        assert_eq!(speed::HERO_SLOWER, 1.5);
     }
 
     #[test]

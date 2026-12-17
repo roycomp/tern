@@ -717,7 +717,7 @@ fn a_change_made_elsewhere_is_followed_with_the_focus_kept() {
 }
 
 #[test]
-fn tmdb_s_notice_stands_under_the_library_s_settings_and_a_key_shows_only_its_end() {
+fn the_library_s_settings_carry_no_notice_and_a_key_shows_only_its_end() {
     let mut r = Rig::new();
     let at = r
         .view
@@ -727,21 +727,12 @@ fn tmdb_s_notice_stands_under_the_library_s_settings_and_a_key_shows_only_its_en
         .expect("the library's section");
     r.view.section = at;
     let rows = r.rows();
-    let notice = rows
-        .iter()
-        .position(|x| x.kind == RowKind::Notice)
-        .expect("the notice");
-    assert_eq!(rows[notice].label, tern_api::library::TMDB_NOTICE);
-    assert!(!rows[notice].focusable());
-    // after the library's last row, once
-    let last = rows
-        .iter()
-        .rposition(|x| matches!(&x.id, RowId::Setting(k) if k.starts_with("library.")))
-        .expect("the library's rows");
-    assert!(notice > last);
-    assert_eq!(rows[notice + 1].kind, RowKind::Notice);
-    assert_eq!(rows[notice + 1].label, tern_api::library::MDBLIST_NOTICE);
-    assert_eq!(rows.iter().filter(|x| x.kind == RowKind::Notice).count(), 2);
+    // the data's credits are in the source, not on screen
+    assert!(
+        rows.iter()
+            .all(|x| x.label != tern_api::library::TMDB_NOTICE
+                && x.label != tern_api::library::MDBLIST_NOTICE)
+    );
     // a key: set or not, never itself
     let key = rows
         .iter()

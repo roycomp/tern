@@ -92,7 +92,7 @@ fn height(r: &Row) -> f32 {
     match r.kind {
         RowKind::Heading => 64.0,
         RowKind::Category => 46.0,
-        RowKind::Group | RowKind::Notice => 46.0,
+        RowKind::Group => 46.0,
         RowKind::Setting | RowKind::Auto | RowKind::Old => ROW_PITCH,
     }
 }
@@ -638,18 +638,6 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
                         grey(1.0, 0.45 * f),
                     );
                 }
-            }
-            RowKind::Notice => {
-                fitted(
-                    &mut list,
-                    fonts,
-                    Face::Small,
-                    &r.label,
-                    LIST_X + 10.0,
-                    ry + 32.0,
-                    LIST_W - 20.0,
-                    grey(1.0, 0.55 * f),
-                );
             }
             RowKind::Setting | RowKind::Auto | RowKind::Old => {
                 let x = LIST_X + if r.indent { INDENT } else { 0.0 };

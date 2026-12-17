@@ -10,13 +10,11 @@
 //! the cluster low while the rows peek and up with them as the Movies tab's; then two rows
 //! of plain posters, **Popular** and **Top rated**, the second with its window chooser at
 //! its title (a capsule as the switch) and a note of the score it is ordered by; then the
-//! places as **Folders**; at the foot, in small type, TMDB's notice and MDBList's. A list
+//! places as **Folders**. A list
 //! loading shows placeholders; one that can't be had a line saying what to do. A title not
 //! in the library has a screen of its own ([`detail_layers`]).
 
-use tern_api::library::{
-    self as lib, ExploreItem, Kind as Of, MDBLIST_NOTICE, PictureId, TMDB_NOTICE,
-};
+use tern_api::library::{self as lib, ExploreItem, Kind as Of, PictureId};
 
 use crate::explore::{self, HALVES, Shelf, half_word, window_word};
 use crate::home::{ExploreAt, Focus, Home, VISIBLE};
@@ -54,9 +52,6 @@ const CAP_H: f32 = 46.0;
 const CHOICE_H: f32 = 36.0;
 const CHOICE_PAD: f32 = 18.0;
 const CAP_GAP: f32 = 26.0;
-/// The notices at the foot: their first baseline below the Folders' tiles.
-const NOTICE_AT: f32 = 58.0;
-const NOTICE_LINE: f32 = 28.0;
 
 /// Whether no row shows posters (both lists refused or empty): no hero, the rows go up,
 /// nothing peeks.
@@ -98,7 +93,7 @@ fn refusal_line(home: &Home, row: usize) -> Option<String> {
 
 /// The page's scroll for the focus on Explore: none on the switch and the hero; on a row,
 /// enough for its tiles (the focused one grown) and its caption to end above the frame's
-/// bottom; on Folders, the notices under them too.
+/// bottom; on Folders, their tiles (the focused one grown).
 pub fn page_scroll(home: &Home) -> f32 {
     let bottom = match home.focus {
         Focus::Explore(ExploreAt::Tile { row, .. }) => {
@@ -113,7 +108,7 @@ pub fn page_scroll(home: &Home) -> f32 {
                 }
         }
         Focus::Place(_) => {
-            row_top(home, explore::ROWS) + TILE_TOP + TILE_H + NOTICE_AT + NOTICE_LINE + 12.0
+            row_top(home, explore::ROWS) + TILE_TOP + TILE_H * (1.0 + TILE_GROW * 0.5) + 12.0
         }
         Focus::Explore(ExploreAt::Switch)
         | Focus::Bar(_)
@@ -389,7 +384,6 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
     }
     // the places, every file still reached folder by folder
     let fy = row_top(home, explore::ROWS) + peek;
-    let mut foot = fy - ROW_GAP;
     if !home.places.is_empty() {
         let focused = match home.focus {
             Focus::Place(i) if home.overlay.is_none() => Some(i),
@@ -439,19 +433,6 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
                 view.tile((PLACES, 0, i)),
             );
         }
-        foot = fy + TILE_TOP + TILE_H;
-    }
-    // where TMDB's and MDBList's data shows, their notices
-    for (n, notice) in [TMDB_NOTICE, MDBLIST_NOTICE].into_iter().enumerate() {
-        text(
-            layer,
-            fonts,
-            Face::Small,
-            notice,
-            MARGIN,
-            foot + NOTICE_AT + n as f32 * NOTICE_LINE,
-            grey(1.0, 0.45),
-        );
     }
     riders
 }
@@ -650,7 +631,7 @@ const DETAIL_LINES: usize = 3;
 /// An Explore title not in the library, on its own screen (`crate::explore::ExploreDetail`):
 /// the look of a film's screen (its backdrop, its title, facts and ratings, its overview)
 /// with no Play and no Options, marked "Not in your library"; who it is by and with once its
-/// details came (a show's creators); the notices of the data shown. A show's facts: its
+/// details came (a show's creators). A show's facts: its
 /// seasons, its years ("2019–2023", "2019–" while it runs), its genres.
 pub fn detail_layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer> {
     let Some(v) = &home.explore_detail else {
@@ -702,18 +683,6 @@ pub fn detail_layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer>
         MARGIN + 24.0,
         y + h * 0.5 + 9.0,
         grey(1.0, 0.9),
-    );
-    // the notices of the data shown, at the foot
-    let notice = format!("{TMDB_NOTICE}  {MDBLIST_NOTICE}.");
-    let nw = fonts.measure(Face::Small, &notice);
-    text(
-        &mut l,
-        fonts,
-        Face::Small,
-        &notice,
-        (VIEW_W - MARGIN - nw).max(MARGIN),
-        VIEW_H - 40.0,
-        grey(1.0, 0.45),
     );
     vec![l]
 }

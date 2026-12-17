@@ -363,6 +363,7 @@ pub struct View {
     pub bar_lit: [Spring; 6],
     /// The tab shown, marked in the bar when the focus is elsewhere.
     pub bar_active: [Spring; 6],
+    /// The hero's Play and Details lit under the focus.
     pub hero: [Spring; 2],
     /// The page's scroll, down.
     pub page: Spring,
@@ -450,9 +451,9 @@ impl View {
             bar_open: springs(speed::WIDEN),
             bar_lit: springs(speed::WIDEN),
             bar_active: springs(speed::FADE),
-            hero: springs(speed::MOVE),
+            hero: springs(speed::HERO_MOVE),
             page: Spring::new(0.0, speed::MOVE),
-            peek: Spring::new(layout::ROWS_PEEK, speed::MOVE),
+            peek: Spring::new(layout::ROWS_PEEK, speed::HERO_MOVE),
             rows: [springs(speed::MOVE), springs(speed::MOVE)],
             tiles: HashMap::new(),
             content: Spring::new(1.0, speed::FADE),
@@ -470,7 +471,7 @@ impl View {
             season_focus: Spring::new(0.0, speed::FADE),
             hero_now: [None; 2],
             hero_was: [None; 2],
-            hero_mix: [Spring::new(1.0, speed::FADE); 2],
+            hero_mix: [Spring::new(1.0, speed::HERO_FADE); 2],
             explore_rows: [springs(speed::MOVE), springs(speed::MOVE)],
             window_lens: [Spring::new(
                 crate::explore::window_index(crate::explore::DEFAULT_WINDOW) as f32,
@@ -482,7 +483,7 @@ impl View {
             half_in: Spring::new(1.0, speed::FADE),
             explore_now: None,
             explore_was: None,
-            explore_mix: Spring::new(1.0, speed::FADE),
+            explore_mix: Spring::new(1.0, speed::HERO_FADE),
             set: SetSprings::new(),
             search: SearchSprings::new(),
             screen: Screen::of(home),

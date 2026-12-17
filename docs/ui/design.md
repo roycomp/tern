@@ -151,14 +151,17 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   holds. Left on Play steps back through the last ten shown, Right on Details forward again
   (past the last: a new pick, remembered). Its **backdrop fills the screen behind Home**
   (the generated background only where there is none), slightly dimmed at the foot for the
-  rows and at the left for the words, cross-fading over about half a second when the hero
+  rows and at the left for the words, cross-fading over about 0.7 s when the hero
   changes; the glass refracts it (it is drawn into the background the glass blurs). The
   next hero's backdrop and logo are fetched ahead. On it: the title's **logo** (TMDB's, in
   a 640 x 160 box at its bottom left) or, without one, the title in large type; then year ·
   runtime · certification · up to three genres (an episode's number and title first, the
   state last: "Resumes at 40:00 of 2:12:00", "Watched"), the rating's place left empty
   until ratings come; then two lines of the overview. Its first button reads **Resume** for
-  an item in progress, else **Play**; Details says it comes later.
+  an item in progress, else **Play**; Details says it comes later. The hero's motion (its
+  cross-fade, its cluster rising and lowering with the rows, its buttons lighting), on Home
+  and Explore, takes 1.5 times as long as the rest's (`motion::speed::HERO_SLOWER`, the
+  user, 2026-12-17); the rotation's time and the frame rate are unchanged.
 - **OK** (or Play) on a tile, or the hero's Play, plays the item by its id: the core opens
   its file from its resume point, less 5 s. A refusal (its file missing, its share offline,
   the player busy) is a message in words, and Home stays where it was.
@@ -300,7 +303,6 @@ like movies/tv does"):** each half is the page of the Movies tab, top to bottom:
 4. **Folders**: the places (network shares, the SD card's videos, USB drives), each opened
    in the folder browser, the last row of both halves: it is the only way into the folder
    browser in Home, so every file stays reachable.
-5. TMDB's and MDBList's notices, in small dim type.
 
 Keys, following the picture: Down from the quad-bar reaches the switch (entering Explore
 leaves the focus on the quad-bar); Down (or OK) from the switch returns to where the focus
@@ -330,7 +332,7 @@ series view); Play plays its next episode. A title the library hasn't opens **it
 screen** (OK on its poster, or Details), in the film screen's look (backdrop, logo or title,
 facts with ratings, overview, who directed and who is in it, once TMDB's fuller details
 come; what the list carried until then), with no Play and no Options, a dark capsule saying
-**"Not in your library"**, and the notices at the bottom right. A show's facts there: its
+**"Not in your library"**. A show's facts there: its
 seasons, its years ("2019–2023", or "2019–" while it runs), certification and genres; "Created
 by" its creators. Back returns to where it was opened from. The Play key on such a poster
 says it isn't in the library.
@@ -447,9 +449,9 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   with its own layout (above, "Search"). A keyboard's letters can't be typed on it yet: the core's input
   carries keys by meaning, digits among them, but no characters (open, below).
 - **The library's keys** (TMDB, MDBList) show as "Set (…last 4)" or "Not set", as the core
-  gives them, never the key. Under the library's rows, in small dim type, the notice TMDB's
-  terms ask for ("This product uses the TMDB API but is not endorsed or certified by
-  TMDB.").
+  gives them, never the key. No notice or credit of TMDB's or MDBList's is shown anywhere
+  in the UI (the user, 2026-12-17): the credit is kept in the source, at the top of
+  `ui/home/src/library.rs`.
 
 ## Pictures
 
@@ -472,8 +474,6 @@ pictures come premultiplied and are drawn so.
   series watched last) is not built yet; Resume shows episodes stopped partway.
 - **TV's Recently added and Top rows** show episodes as their show's poster, so a show's
   new episodes look alike: one tile a show, or the episode's still, to choose.
-- **TMDB's logo:** the notice is in words only; TMDB's terms also ask for its logo where its
-  data is credited (not baked yet). MDBList's notice is in words too.
 - **Explore:** the Folders row, last on both halves, keeps every file reachable (it is the
   folder browser's only way in): to confirm, or move it elsewhere. The window chooser is
   reached by Up from Top rated. Play for a title not in the library is dimmed and still

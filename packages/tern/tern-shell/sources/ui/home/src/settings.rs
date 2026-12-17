@@ -58,8 +58,6 @@ pub enum RowKind {
     Auto,
     /// An old setting Tern has nothing for yet.
     Old,
-    /// A line of words under a category's rows (TMDB's notice under the library's).
-    Notice,
 }
 
 /// What a row shows at its right.
@@ -106,7 +104,7 @@ impl Row {
     pub fn focusable(&self) -> bool {
         match self.kind {
             RowKind::Setting | RowKind::Auto | RowKind::Old => true,
-            RowKind::Heading | RowKind::Category | RowKind::Group | RowKind::Notice => false,
+            RowKind::Heading | RowKind::Category | RowKind::Group => false,
         }
     }
 
@@ -539,19 +537,7 @@ impl SettingsView {
             out.push(Row::heading(RowKind::Heading, "Active", String::new()));
             for (cat, rows) in active {
                 out.push(Row::heading(RowKind::Category, cat, String::new()));
-                let library = rows
-                    .iter()
-                    .any(|r| matches!(&r.id, RowId::Setting(k) if k.starts_with("library.")));
                 out.extend(rows);
-                if library {
-                    // the notices TMDB's and MDBList's terms ask for where their data is used
-                    for notice in [
-                        tern_api::library::TMDB_NOTICE,
-                        tern_api::library::MDBLIST_NOTICE,
-                    ] {
-                        out.push(Row::heading(RowKind::Notice, notice, String::new()));
-                    }
-                }
             }
         }
         let mut first = true;
