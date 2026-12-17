@@ -513,3 +513,7 @@ After trying image `bac9910-home`:
 
 - "optimize the system promp for this project so that new sessions dont start with 10% of
   their context already used up before i even send the first message."
+
+## 2026-12-17 — A second handoff
+
+- "make a handoff package and give me a handoff prompt"

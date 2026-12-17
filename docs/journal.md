@@ -2529,3 +2529,9 @@ the agents' files, the handoff and the ADRs); the handoff's prompt no longer rer
 Docs) from this project's sessions; `/mcp` turns one back on. Left to the user: the skills list
 (about 30 skills from the account, none used by Tern), which `skillOverrides` in settings can set
 `off` per skill (format not yet checked here).
+
+## 2026-12-17 — A second handoff
+
+The handoff brought up to date: HEAD, the token-economy rules and the smaller start (what is
+done, what is not tried yet), and that both "Needs the user" items are still open. The prompt
+for a new session now says `CLAUDE.md` is already loaded.

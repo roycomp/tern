@@ -1,4 +1,4 @@
-# Handoff: where work stands (2026-12-17, evening)
+# Handoff: where work stands (2026-12-17, late evening)
 
 Read [CLAUDE.md](../CLAUDE.md) first, then this, then [README.md](README.md). The journal
 ([journal.md](journal.md)) has each piece of work; [topics.md](topics.md) finds an entry by
@@ -57,12 +57,27 @@ new session is at the end.
 
 ## State of the tree
 
-- `main`, HEAD `66ba209` plus this handoff's commit. 1351 tests pass; fmt and clippy
-  clean.
+- `main`, HEAD `6eb265e` plus this handoff's commit. 1351 tests pass (last run before the
+  docs-only commits since `66ba209`); fmt and clippy clean.
 - Newest image: `target/*15cad13-home.*` (same product code as HEAD). Last image known
   to boot: `*b0894d5-home.*`. Images are personal (keys, share mounts): never shared.
 - One flaky test: `the_files_missing_for_30_days_go_after_a_round` (tern-host) times out
   about one run in six; not looked into.
+
+## Session set-up (changed 2026-12-17, late evening; not yet tried in a fresh session)
+
+- **Token economy** ([CLAUDE.md](../CLAUDE.md), [README.md](README.md#writing-the-knowledge-base-cheaply)):
+  knowledge-base writes are shell appends in one or two calls, with no read first; the journal,
+  topics, requests, considerations and logs are not read unless the user asks or earlier work
+  must be referred back to (`grep -n`, then `sed -n 'A,Bp'`). Agents carry the same rule.
+- **Smaller start:** agent descriptions and the README were cut, and `.claude/settings.json`
+  sets `disableClaudeAiConnectors` (Gmail, Calendar, Drive, Docs off here; `/mcp` re-enables).
+  The user should run `/context` in the new session to see what still takes the window. Not
+  done: the account's skills list (about 30, none used by Tern) could be set `off` through
+  `skillOverrides` in settings, whose format is unchecked; whether `claude-artifacts` is a
+  connector and so now off is unknown.
+- **Models:** the main session on a cheaper model works for this routine work (Sonnet 5.5
+  wrote this session); use the specialists above for risky or large changes.
 
 ## Not yet seen on the Pi (everything since `b0894d5`)
 
@@ -82,7 +97,7 @@ Checklists: `logs/2026-12-17-core-ratings-explore.md`, `-core-ratings-explore-fi
 
 ## Next, in order
 
-1. The two items under "Needs the user".
+1. The two items under "Needs the user" (both still open: the user has not answered either).
 2. The Pi checks above; fix what they show.
 3. Asked for and not built yet:
    - "Top of the last 12 months" rows on Movies and TV and the Rating sort in the full

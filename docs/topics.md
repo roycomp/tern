@@ -101,5 +101,6 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | The Explore switch under the quad-bar; the quad-bar and clock bar named | `journal.md:2491` 2026-12-17 — The Explore switch under the quad-bar | [ui/design.md](ui/design.md) |
 | Cheaper knowledge-base writes: shell appends, no reading the big files | `journal.md:2507` 2026-12-17 — Cheaper knowledge-base writes | [README: writing the KB cheaply](README.md#writing-the-knowledge-base-cheaply) | |
 | A smaller start for new sessions: trimmed agent descriptions and README, connectors off | `journal.md:2518` 2026-12-17 — A smaller start for new sessions | [README](README.md) | |
+| The 2026-12-17 late-evening handoff | `journal.md:2533` 2026-12-17 — A second handoff | [handoff.md](handoff.md) | |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
