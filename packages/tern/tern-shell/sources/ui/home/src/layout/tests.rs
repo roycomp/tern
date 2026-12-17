@@ -1228,3 +1228,90 @@ fn the_keyboard_is_a_glass_panel_over_the_rows_its_lens_on_the_key_focused() {
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
     assert_eq!(s.layers.len(), before, "gone, nothing kept");
 }
+
+/// Home on the Search tab, "1" typed, answered with five of the library's and three of
+/// TMDB's (made up), the focus on the keyboard.
+fn searching() -> Home {
+    use tern_api::library::{SearchEntry, SearchResults, SearchTitle, TmdbSearch};
+    let mut h = home(4);
+    for k in [Key::Up, Key::Left, Key::Select] {
+        h.key(k, false, NOW);
+    }
+    if let Some(k) = Key::number(1) {
+        h.key(k, false, NOW);
+    }
+    let mut entries: Vec<SearchEntry> = long(500, 5).into_iter().map(SearchEntry::Local).collect();
+    entries.extend((0..3).map(|i| {
+        SearchEntry::Remote(SearchTitle {
+            kind: Shelf::Films,
+            tmdb_id: 900 + i,
+            title: "An invented title of some length".to_string(),
+            original_title: None,
+            year: Some(2020),
+            overview: None,
+            poster: None,
+            backdrop: None,
+            ratings: tern_api::library::Ratings::default(),
+            tmdb_vote: None,
+        })
+    }));
+    h.search_answered(Ok(SearchResults {
+        entries,
+        tmdb: TmdbSearch::Pending,
+    }));
+    h
+}
+
+#[test]
+fn search_s_keyboard_and_results_fit_the_frame_and_the_focused_result_is_whole() {
+    let f = fonts();
+    let mut h = searching();
+    let ([px, py, pw, ph], right) = super::search::bounds(&h.search);
+    assert!(
+        px >= MARGIN && py + ph < VIEW_H - BOTTOM_ROOM * 0.5,
+        "{py} {ph}"
+    );
+    assert!(
+        px + pw < super::search::RESULTS_X,
+        "the results right of the panel"
+    );
+    assert!(right <= VIEW_W - MARGIN, "{right}");
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    // the panel's glass and the lens on a key while the keys have the focus
+    let glass = |s: &Scene| s.shapes().filter(|s| s.kind == Kind::Glass).count();
+    let on_keys = glass(&s);
+    for l in &s.layers {
+        for g in &l.glyphs {
+            assert_eq!(
+                (g.x, g.y),
+                (g.x.round(), g.y.round()),
+                "whole pixels, so 2160p too"
+            );
+        }
+    }
+    // over to the results: no lens; each result in turn whole on the frame
+    for _ in 0..6 {
+        h.key(Key::Right, false, NOW);
+    }
+    assert_eq!(h.search.at, crate::search::At::Result(0));
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert_eq!(glass(&s), on_keys - 1, "the lens gone from the keys");
+    let mut seen = 0;
+    for key in [Key::Down, Key::Down, Key::Up, Key::Up] {
+        let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+        let a = focused_art(&s).expect("the focused poster");
+        assert!(
+            a.x >= super::search::RESULTS_X - 20.0 && a.x + a.w <= VIEW_W,
+            "{a:?}"
+        );
+        assert!(a.y >= 120.0 && a.y + a.h <= VIEW_H, "{a:?}");
+        seen += 1;
+        h.key(key, false, NOW);
+    }
+    assert_eq!(seen, 4);
+    // TMDB's row, scrolled to: the grid moved up
+    h.key(Key::Down, false, NOW);
+    h.key(Key::Down, false, NOW);
+    assert_eq!(h.search.at, crate::search::At::Result(5));
+    assert!(super::search::scroll(&h.search) > 0.0);
+}

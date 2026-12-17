@@ -8,6 +8,8 @@
 //! again [`RETRY_AFTER`] later). What the answers mean to the screen is Home's (`crate::home`);
 //! this only keeps the bookkeeping, and says what came ([`Update`]). A show's seasons and
 //! episodes are asked the same way; the pictures are the picture store's (`crate::pictures`).
+//! A search is asked under a new id at each key typed: only the last one's answers are kept
+//! (the core answers a superseded one late, or not at all), and the text is never logged.
 //! Nothing it says names a file or a folder: the library hands out items, never paths.
 
 use std::collections::HashMap;
@@ -16,7 +18,8 @@ use std::time::Duration;
 use tern_api::Request;
 use tern_api::library::{
     Details, Explore, ExploreError, ExploreList, Item, ItemId, Kind, LibraryError, LibraryEvent,
-    LibraryRequest, List, MatchProgress, QueryId, Row, ScanCounts, Season, ShowId, Sort,
+    LibraryRequest, List, MatchProgress, QueryId, Row, ScanCounts, SearchQuery, SearchResults,
+    Season, ShowId, Sort,
 };
 
 pub mod words;
@@ -93,6 +96,7 @@ impl Asked {
                 Some(Asked::ExploreDetails(*kind, *tmdb_id))
             }
             LibraryRequest::Details { item, .. } => Some(Asked::Details(*item)),
+            // a search is kept apart (its query isn't `Copy`): `Library::search`
             LibraryRequest::Play { .. }
             | LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
@@ -103,7 +107,6 @@ impl Asked {
             | LibraryRequest::Places { .. }
             | LibraryRequest::SetPlace { .. }
             | LibraryRequest::Picture { .. }
-            // placeholder for the core's Search (ui-dev replaces it)
             | LibraryRequest::Search { .. } => None,
         }
     }
@@ -152,6 +155,8 @@ pub enum Update {
         tmdb_id: u64,
         details: Result<Box<Details>, ExploreError>,
     },
+    /// The last search's answer (each the whole list), or why there is none.
+    Search(Result<SearchResults, LibraryError>),
     /// Ratings of a kind's titles came (its rows are said changed too).
     RatingsChanged(Kind),
     /// A title's posters and backdrops to choose from, or why there are none.
@@ -199,6 +204,10 @@ pub struct Library {
     lines: Vec<String>,
     /// A busy core was said already (once, until it answers again).
     said_busy: bool,
+    /// The last search asked, under its id: only its answers are kept.
+    search: Option<(QueryId, SearchQuery)>,
+    /// The core was too busy for it: asked again then.
+    search_retry: Option<Duration>,
 }
 
 impl Library {
@@ -256,6 +265,49 @@ impl Library {
     /// A library item as it is now.
     pub fn ask_item(&mut self, item: ItemId) {
         self.ask(Asked::Details(item));
+    }
+
+    /// A search for `query` under a new id (the earlier ones' answers dropped); none: nothing
+    /// is searched, an answer on its way dropped.
+    pub fn ask_search(&mut self, query: Option<SearchQuery>) {
+        self.search_retry = None;
+        self.search = query.map(|query| {
+            let id = QueryId(self.next_id);
+            self.next_id += 1;
+            self.requests.push(Request::Library(LibraryRequest::Search {
+                id,
+                query: query.clone(),
+            }));
+            (id, query)
+        });
+    }
+
+    /// Whether `id` is the last search's.
+    fn is_search(&self, id: QueryId) -> bool {
+        self.search.as_ref().is_some_and(|(s, _)| *s == id)
+    }
+
+    /// The last search's answer: kept, or (a busy core) asked again in a moment.
+    fn search_answered(
+        &mut self,
+        results: Result<SearchResults, LibraryError>,
+        now: Duration,
+    ) -> Vec<Update> {
+        match results {
+            Err(e) if passes(e) => {
+                if !std::mem::replace(&mut self.said_busy, true) {
+                    self.lines.push(format!(
+                        "home-ui: the library answered a search {e:?}: asked again in a moment"
+                    ));
+                }
+                self.search_retry = Some(now + RETRY_AFTER);
+                Vec::new()
+            }
+            results => {
+                self.said_busy = false;
+                vec![Update::Search(results)]
+            }
+        }
     }
 
     /// The full list closed: nothing more is asked for it (nor for a show's episodes), and
@@ -384,6 +436,16 @@ impl Library {
                 self.ask_rows();
                 vec![Update::Scanned(counts)]
             }
+            LibraryEvent::Refused {
+                request: LibraryRequest::Search { id, .. },
+                refusal,
+            } => {
+                if self.is_search(id) {
+                    self.search_answered(Err(refusal), now)
+                } else {
+                    Vec::new()
+                }
+            }
             LibraryEvent::Refused { request, refusal } => match Asked::of(&request) {
                 Some(what) => {
                     // a row or a list the core never saw: asked again, if still wanted
@@ -404,7 +466,6 @@ impl Library {
                         | LibraryRequest::Places { .. }
                         | LibraryRequest::SetPlace { .. }
                         | LibraryRequest::Picture { .. }
-                        // placeholder for the core's Search (ui-dev replaces it)
                         | LibraryRequest::Search { .. } => return Vec::new(),
                     };
                     if self.answered(id).is_some() {
@@ -471,8 +532,14 @@ impl Library {
             | LibraryEvent::Place { .. }
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. } => Vec::new(),
-            // placeholder for the core's Search (ui-dev replaces it)
-            LibraryEvent::Search { .. } => Vec::new(),
+            // only the last search's answers: an older one's (late, or still asking TMDB) dropped
+            LibraryEvent::Search { id, results } => {
+                if self.is_search(id) {
+                    self.search_answered(results, now)
+                } else {
+                    Vec::new()
+                }
+            }
         }
     }
 
@@ -487,11 +554,19 @@ impl Library {
         for what in due {
             self.ask(what);
         }
+        if self.search_retry.is_some_and(|at| now >= at) {
+            let query = self.search.take().map(|(_, q)| q);
+            self.ask_search(query);
+        }
     }
 
     /// When something is next asked again, for the loop's wait.
     pub fn next_deadline(&self) -> Option<Duration> {
-        self.retry.iter().map(|(_, at)| *at).min()
+        self.retry
+            .iter()
+            .map(|(_, at)| *at)
+            .chain(self.search_retry)
+            .min()
     }
 }
 

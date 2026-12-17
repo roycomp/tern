@@ -31,6 +31,65 @@ pub const FULL: usize = 4;
 pub const EPISODES: usize = 5;
 /// Explore's titles: (`EXPLORE`, the row, the title's index), the half shown's.
 pub const EXPLORE: usize = 6;
+/// The Search tab's results: (`SEARCH`, 0, the result's index).
+pub const SEARCH: usize = 7;
+
+/// The Search tab's springs: the keyboard's lens (its first column, row and width in
+/// columns) and whether the keys have the focus (0 to 1); the results' scroll, in pixels.
+pub struct SearchSprings {
+    pub kb_col: Spring,
+    pub kb_row: Spring,
+    pub kb_w: Spring,
+    pub kb_focus: Spring,
+    pub scroll: Spring,
+}
+
+impl SearchSprings {
+    fn new() -> SearchSprings {
+        SearchSprings {
+            kb_col: Spring::new(0.0, speed::MOVE),
+            kb_row: Spring::new(0.0, speed::MOVE),
+            kb_w: Spring::new(1.0, speed::MOVE),
+            kb_focus: Spring::new(0.0, speed::FADE),
+            scroll: Spring::new(0.0, speed::MOVE),
+        }
+    }
+
+    fn all_mut(&mut self) -> [&mut Spring; 5] {
+        [
+            &mut self.kb_col,
+            &mut self.kb_row,
+            &mut self.kb_w,
+            &mut self.kb_focus,
+            &mut self.scroll,
+        ]
+    }
+
+    fn all(&self) -> [&Spring; 5] {
+        [
+            &self.kb_col,
+            &self.kb_row,
+            &self.kb_w,
+            &self.kb_focus,
+            &self.scroll,
+        ]
+    }
+
+    fn sync(&mut self, home: &Home) {
+        let s = &home.search;
+        let (col, w) = s.kb.focus_span();
+        self.kb_col.to(f32::from(col));
+        self.kb_row.to(s.kb.row as f32);
+        self.kb_w.to(f32::from(w));
+        target(
+            &mut self.kb_focus,
+            home.focus == Focus::Search
+                && s.at == crate::search::At::Keys
+                && home.overlay.is_none(),
+        );
+        self.scroll.to(layout::search_scroll(home));
+    }
+}
 
 /// The player's springs: the overlay, the thin bar, each control's focus, a list opening and
 /// its lens and scroll (in items).
@@ -356,6 +415,8 @@ pub struct View {
     pub explore_mix: Spring,
     /// Settings' motion.
     pub set: SetSprings,
+    /// The Search tab's motion.
+    pub search: SearchSprings,
     /// The screen showing, and how far the change to it has come (0 to 1): what was on
     /// screen before it (`ghost`, the last frame drawn, given by [`View::leave`]) fades out
     /// as it fades in, the same wherever a screen changes.
@@ -423,6 +484,7 @@ impl View {
             explore_was: None,
             explore_mix: Spring::new(1.0, speed::FADE),
             set: SetSprings::new(),
+            search: SearchSprings::new(),
             screen: Screen::of(home),
             turn: Spring::new(1.0, speed::FADE),
             ghost: None,
@@ -475,7 +537,8 @@ impl View {
             .chain(self.explore_rows.iter_mut().flatten())
             .chain(&mut self.hero_mix)
             .chain(self.play.all_mut())
-            .chain(self.set.all_mut());
+            .chain(self.set.all_mut())
+            .chain(self.search.all_mut());
         for s in all {
             s.snap(s.target);
         }
@@ -572,7 +635,11 @@ impl View {
         }
         let in_bar = match home.focus {
             Focus::Bar(i) => Some(i),
-            Focus::Hero(_) | Focus::Row { .. } | Focus::Place(_) | Focus::Explore(_) => None,
+            Focus::Hero(_)
+            | Focus::Row { .. }
+            | Focus::Place(_)
+            | Focus::Explore(_)
+            | Focus::Search => None,
         };
         let menu_open = matches!(home.overlay, Some(Overlay::Power(_)));
         for item in Item::ALL {
@@ -627,12 +694,17 @@ impl View {
                 (Focus::Explore(ExploreAt::Tile { row, col }), _) if home.overlay.is_none() => {
                     Some((EXPLORE, row, col))
                 }
+                (Focus::Search, _) if home.overlay.is_none() => match home.search.at {
+                    crate::search::At::Result(i) => Some((SEARCH, 0, i)),
+                    crate::search::At::Keys => None,
+                },
                 (
                     Focus::Row { .. }
                     | Focus::Bar(_)
                     | Focus::Hero(_)
                     | Focus::Place(_)
-                    | Focus::Explore(_),
+                    | Focus::Explore(_)
+                    | Focus::Search,
                     _,
                 ) => None,
             });
@@ -685,6 +757,7 @@ impl View {
             self.content.snap(0.0);
             self.content.to(1.0);
         }
+        self.search.sync(home);
         target(&mut self.menu, menu_open);
         let open = home.overlay == Some(Overlay::Settings);
         let was_closed = self.settings.target == 0.0 && self.settings.value <= 0.01;
@@ -798,7 +871,8 @@ impl View {
             .chain(self.explore_rows.iter_mut().flatten())
             .chain(&mut self.hero_mix)
             .chain(self.play.all_mut())
-            .chain(self.set.all_mut());
+            .chain(self.set.all_mut())
+            .chain(self.search.all_mut());
         for s in all {
             s.step(dt);
         }
@@ -839,7 +913,8 @@ impl View {
             .chain(self.explore_rows.iter().flatten())
             .chain(&self.hero_mix)
             .chain(self.play.all())
-            .chain(self.set.all());
+            .chain(self.set.all())
+            .chain(self.search.all());
         all.into_iter().any(|s| !s.settled())
     }
 

@@ -9,7 +9,7 @@
 //!     [row|bar|power|player-overlay|player-audio|player-skip|browser|library-row|library-all|
 //!      library-scanning|settings|settings-choice|settings-system|settings-adjust|
 //!      settings-keyboard|settings-zones|glass-ref|glass-ref2|art-row|art-hero|art-tv|art-show|art-all|explore|explore-mono|
-//!      explore-window|explore-nokey|explore-detail|explore-tv|explore-detail-show]
+//!      explore-window|explore-nokey|explore-detail|explore-tv|explore-detail-show|search|search-nokey]
 //!     [out.png] [frost percent]
 //! ```
 //!

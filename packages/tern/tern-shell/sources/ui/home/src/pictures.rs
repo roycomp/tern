@@ -498,7 +498,7 @@ impl Pictures {
             | LibraryEvent::Explore { .. }
             | LibraryEvent::ExploreChanged { .. }
             | LibraryEvent::ExploreDetails { .. }
-            // placeholder for the core's Search (ui-dev replaces it)
+            // a result's pictures are asked as any other's, once drawn
             | LibraryEvent::Search { .. } => false,
         }
     }

@@ -54,11 +54,11 @@ const POP_PAD: f32 = 10.0;
 const POP_HEAD: f32 = 52.0;
 /// The keyboard: a column's pitch, a key's height, the gap between keys, the room round the
 /// grid, the field's height and the title's band.
-const KB_UNIT: f32 = 70.0;
-const KB_CAP: f32 = 62.0;
-const KB_GAP: f32 = 8.0;
-const KB_PAD: f32 = 34.0;
-const KB_FIELD: f32 = 64.0;
+pub(super) const KB_UNIT: f32 = 70.0;
+pub(super) const KB_CAP: f32 = 62.0;
+pub(super) const KB_GAP: f32 = 8.0;
+pub(super) const KB_PAD: f32 = 34.0;
+pub(super) const KB_FIELD: f32 = 64.0;
 const KB_HEAD: f32 = 56.0;
 /// A key's corner.
 const KB_R: f32 = 18.0;
@@ -194,8 +194,76 @@ pub fn keyboard_at(columns: u8, rows: usize, dy: f32) -> (f32, f32) {
     (x, y)
 }
 
+/// A key of a keyboard's grid whose top left is (`gx`, `gy`): its x, y and width, for its
+/// first column, its row and its width in columns.
+pub(super) fn key_rect(gx: f32, gy: f32, col: f32, row: f32, width: f32) -> (f32, f32, f32) {
+    (
+        gx + col * KB_UNIT,
+        gy + row * (KB_CAP + KB_GAP),
+        width * KB_UNIT - KB_GAP,
+    )
+}
+
+/// A keyboard's keys, its grid's top left at (`gx`, `gy`); its lens (a brighter glass) over
+/// the key at `lens` (first column, row, width in columns: the springs'), at opacity
+/// `lens_a`.
+pub(super) fn keys(
+    l: &mut Layer,
+    fonts: &Fonts,
+    kb: &crate::keyboard::Keyboard,
+    (gx, gy): (f32, f32),
+    lens: (f32, f32, f32),
+    lens_a: f32,
+) {
+    for cap in kb.caps() {
+        let (cx, cy, cw) = key_rect(
+            gx,
+            gy,
+            f32::from(cap.col),
+            cap.row as f32,
+            f32::from(cap.width),
+        );
+        let fill = match cap.cap {
+            Cap::Done => 0.18,
+            Cap::Shift if cap.on => 0.34,
+            Cap::Char(_) | Cap::Space | Cap::Shift | Cap::Delete | Cap::Clear | Cap::Cancel => 0.08,
+        };
+        l.shapes
+            .push(Shape::new(Kind::Fill, cx, cy, cw, KB_CAP, KB_R).color(grey(1.0, fill)));
+        let face = match cap.cap {
+            Cap::Char(_) => Face::Body,
+            Cap::Space | Cap::Shift | Cap::Delete | Cap::Clear | Cap::Cancel | Cap::Done => {
+                Face::Small
+            }
+        };
+        let lw = fonts.measure(face, &cap.label);
+        text(
+            l,
+            fonts,
+            face,
+            &cap.label,
+            (cx + (cw - lw) * 0.5).round(),
+            cy + KB_CAP * 0.5 + if face == Face::Body { 9.0 } else { 8.0 },
+            WHITE,
+        );
+    }
+    if lens_a <= 0.01 {
+        return;
+    }
+    let (lx, ly, lw) = key_rect(gx, gy, lens.0, lens.1, lens.2);
+    l.shapes.push(shadow(
+        [lx, ly, lw, KB_CAP],
+        KB_R,
+        12.0,
+        3.0,
+        grey(0.0, 0.25 * lens_a),
+    ));
+    l.shapes
+        .push(glass(lx, ly, lw, KB_CAP, KB_R, lens_a, LENS).opacity(lens_a));
+}
+
 /// The end of `s` that fits in `max` pixels, an ellipsis before it when cut.
-fn tail(fonts: &Fonts, face: Face, s: &str, max: f32) -> String {
+pub(super) fn tail(fonts: &Fonts, face: Face, s: &str, max: f32) -> String {
     if fonts.measure(face, s) <= max {
         return s.to_string();
     }
@@ -273,55 +341,19 @@ fn keyboard(fonts: &Fonts, home: &Home, view: &View, dy: f32, a: f32) -> Option<
             .color(grey(1.0, 0.85)),
     );
     // the keys, the lens over the focused one
-    let gx = x + KB_PAD;
-    let gy = fy + KB_FIELD + 24.0;
-    let key_rect = |col: f32, row: f32, width: f32| {
-        (
-            gx + col * KB_UNIT,
-            gy + row * (KB_CAP + KB_GAP),
-            width * KB_UNIT - KB_GAP,
-        )
-    };
-    for cap in kb.caps() {
-        let (cx, cy, cw) = key_rect(f32::from(cap.col), cap.row as f32, f32::from(cap.width));
-        let fill = match cap.cap {
-            Cap::Done => 0.18,
-            Cap::Shift if cap.on => 0.34,
-            Cap::Char(_) | Cap::Space | Cap::Shift | Cap::Delete | Cap::Clear | Cap::Cancel => 0.08,
-        };
-        l.shapes
-            .push(Shape::new(Kind::Fill, cx, cy, cw, KB_CAP, KB_R).color(grey(1.0, fill)));
-        let face = match cap.cap {
-            Cap::Char(_) => Face::Body,
-            Cap::Space | Cap::Shift | Cap::Delete | Cap::Clear | Cap::Cancel | Cap::Done => {
-                Face::Small
-            }
-        };
-        let lw = fonts.measure(face, &cap.label);
-        text(
-            &mut l,
-            fonts,
-            face,
-            &cap.label,
-            (cx + (cw - lw) * 0.5).round(),
-            cy + KB_CAP * 0.5 + if face == Face::Body { 9.0 } else { 8.0 },
-            WHITE,
-        );
-    }
     let springs = &view.set;
-    let (lx, ly, lw) = key_rect(
-        springs.kb_col.value,
-        springs.kb_row.value,
-        springs.kb_w.value,
+    keys(
+        &mut l,
+        fonts,
+        kb,
+        (x + KB_PAD, fy + KB_FIELD + 24.0),
+        (
+            springs.kb_col.value,
+            springs.kb_row.value,
+            springs.kb_w.value,
+        ),
+        1.0,
     );
-    l.shapes.push(shadow(
-        [lx, ly, lw, KB_CAP],
-        KB_R,
-        12.0,
-        3.0,
-        grey(0.0, 0.25),
-    ));
-    l.shapes.push(glass(lx, ly, lw, KB_CAP, KB_R, 1.0, LENS));
     Some(l)
 }
 

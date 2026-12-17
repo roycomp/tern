@@ -43,7 +43,13 @@
 //! library's film screen or series view, or a screen of the title's own when the library
 //! hasn't it. Each half keeps its own focus, scroll and window. OK on a place under the
 //! rows (Folders) opens it in the folder browser (`crate::browser`), the one way into it, so
-//! every file is still reached as in the text UI. A file plays under
+//! every file is still reached as in the text UI.
+//!
+//! The Search tab (`crate::search`): OK on its icon, or Down, puts the focus on its keyboard;
+//! what is typed is searched as it is typed, the results beside it. OK on a result opens its
+//! screen (a library film's own, a show's seasons, a TMDB title's "Not in your library"),
+//! and Back from that screen returns to the tab as it was; Back from the tab returns to the
+//! tab shown before it, the query cleared. A file plays under
 //! the player's keys (`crate::player`); when it ends Home is back where it was, the full list
 //! or the browser included.
 
@@ -53,7 +59,8 @@ use std::time::Duration;
 use tern_api::browse::{Entry, EntryKind, ListError, ListErrorKind, Listing, Root, RootKind};
 use tern_api::input::Key;
 use tern_api::library::{
-    self as lib, ItemId, Kind, LibraryError, LibraryRequest, List, ScanCounts, Sort,
+    self as lib, ItemId, Kind, LibraryError, LibraryRequest, List, ScanCounts, SearchEntry,
+    SearchQuery, SearchResults, Sort,
 };
 use tern_api::playback::{PlaybackEvent, PlaybackRequest, SessionId};
 use tern_api::power::{PowerEvent, PowerRefusal, PowerRequest};
@@ -62,8 +69,10 @@ use tern_api::settings::{Detection, Refusal, Snapshot};
 use crate::all::AllView;
 use crate::browser::{Browser, Step};
 use crate::explore::{self, ExploreDetail, ExploreView, Open, Pending};
+use crate::keyboard::Press;
 use crate::library::{ROW_ORDER, row_order, shelf_of, words};
 use crate::player::Player;
+use crate::search::SearchView;
 use crate::settings::{Ask, Nav, SettingsView};
 use crate::show::ShowView;
 
@@ -185,6 +194,8 @@ pub enum Focus {
     /// The Explore tab's switch, rows of titles or window chooser (its hero's buttons are
     /// [`Focus::Hero`], as on Movies and TV).
     Explore(ExploreAt),
+    /// The Search tab's keyboard or results (where: [`SearchView::at`]).
+    Search,
 }
 
 /// Where the focus is on the Explore tab, apart from its hero (`crate::explore`).
@@ -445,6 +456,9 @@ pub enum Action {
     AskExploreDetails(Kind, u64),
     /// Ask a library item as it is now (an Explore title's in the library).
     AskItem(ItemId),
+    /// Search this (a new search, the earlier ones' answers dropped); none: nothing typed,
+    /// nothing searched.
+    Search(Option<SearchQuery>),
     /// The show's episodes closed.
     CloseEpisodes,
     /// The glass's frost set in Settings, percent: asked of the core (`ui.glass_frost`).
@@ -481,8 +495,12 @@ pub struct Home {
     pub detail: Option<crate::detail::DetailView>,
     /// The Explore tab's halves and titles (`crate::explore`).
     pub explore: ExploreView,
-    /// An Explore title not in the library, on its own screen.
+    /// An Explore title not in the library, on its own screen (a TMDB search result's too).
     pub explore_detail: Option<ExploreDetail>,
+    /// The Search tab: its keyboard, what it typed, the results (`crate::search`).
+    pub search: SearchView,
+    /// The tab shown before Search: Back from Search returns to it.
+    search_from: Tab,
     /// The ratings' icons are drawn all white (`ui.ratings.icons`).
     pub ratings_mono: bool,
     /// The order each shelf's full list was last shown in.
@@ -660,6 +678,8 @@ impl Home {
             detail: None,
             explore: ExploreView::new(crate::ratings::top_rated_by(&settings)),
             explore_detail: None,
+            search: SearchView::new(),
+            search_from: Tab::Movies,
             ratings_mono: crate::ratings::mono(&settings),
             all_sort: [Sort::Title; 2],
             all_reversed: [[false; crate::all::SORTS.len()]; 2],
@@ -877,6 +897,7 @@ impl Home {
             changed |= v.item_changed(item);
         }
         changed |= self.explore.item(item);
+        changed |= self.search.item_changed(item);
         changed
     }
 
@@ -966,7 +987,7 @@ impl Home {
             | LibraryRequest::Explore { .. }
             | LibraryRequest::ExploreDetails { .. }
             | LibraryRequest::SetPlace { .. }
-            // placeholder for the core's Search (ui-dev replaces it)
+            // a search refused is answered as a failed search (`crate::library`)
             | LibraryRequest::Search { .. } => {}
         }
     }
@@ -1254,6 +1275,7 @@ impl Home {
             Focus::Explore(ExploreAt::Tile { row, col }) => {
                 self.tab == Tab::Explore && col < self.explore.items(row).len()
             }
+            Focus::Search => self.tab == Tab::Search,
         }
     }
 
@@ -1476,6 +1498,13 @@ impl Home {
             self.settings.key_at(Nav::Char(ch), live, now);
             return Vec::new();
         }
+        // and on the Search tab, wherever its focus is
+        if let (None, Focus::Search, Key::Number(d), false) =
+            (self.overlay, self.focus, key, repeat)
+        {
+            let step = self.search.char(char::from(b'0' + d.get()), now);
+            return self.search_step(step);
+        }
         let cmd = Cmd::of(key);
         // keys that act once: never on a held key's repeats
         if repeat && !cmd.repeats() {
@@ -1487,12 +1516,101 @@ impl Home {
             None => {}
         }
         match self.focus {
-            Focus::Bar(item) => self.key_bar(cmd, item, now),
+            Focus::Bar(item) => self.key_bar(cmd, item),
             Focus::Hero(b) => self.key_hero(cmd, b, now),
             Focus::Row { row, col } => self.key_row(cmd, row, col, now),
             Focus::Place(i) => self.key_place(cmd, i),
             Focus::Explore(at) => self.key_explore(cmd, at, now),
+            Focus::Search => self.key_search(cmd, now),
         }
+    }
+
+    /// The Search tab's keys: the keyboard's and the results' (`crate::search`).
+    fn key_search(&mut self, cmd: Cmd, now: Duration) -> Vec<Action> {
+        let (press, play) = match cmd {
+            Cmd::Up => (Press::Up, false),
+            Cmd::Down => (Press::Down, false),
+            Cmd::Left => (Press::Left, false),
+            Cmd::Right => (Press::Right, false),
+            Cmd::Ok => (Press::Ok, false),
+            Cmd::Back => (Press::Back, false),
+            // Play on a result plays it (one the library has); on the keyboard nothing
+            Cmd::Play | Cmd::PlayPause => match self.search.at {
+                crate::search::At::Result(_) => (Press::Ok, true),
+                crate::search::At::Keys => return Vec::new(),
+            },
+            Cmd::Pause | Cmd::Stop | Cmd::Forward | Cmd::Rewind | Cmd::Other => {
+                return Vec::new();
+            }
+        };
+        let step = self.search.press(press, play, now);
+        match step {
+            crate::search::Step::Open(e) => self.open_result(e, now),
+            crate::search::Step::Play(SearchEntry::Local(item)) => self.play_item(&item, now),
+            crate::search::Step::Play(SearchEntry::Remote(t)) => {
+                self.toast(&format!("{} isn't in your library", t.title), now);
+                Vec::new()
+            }
+            crate::search::Step::Nothing
+            | crate::search::Step::Ask(_)
+            | crate::search::Step::Up
+            | crate::search::Step::Leave => self.search_step(step),
+        }
+    }
+
+    /// What the Search tab asked that isn't a result's: a search, the bar, leaving.
+    fn search_step(&mut self, step: crate::search::Step) -> Vec<Action> {
+        use crate::search::Step as S;
+        match step {
+            S::Nothing | S::Open(_) | S::Play(_) => Vec::new(),
+            S::Ask(query) => vec![Action::Search(query)],
+            S::Up => {
+                self.focus_bar();
+                Vec::new()
+            }
+            S::Leave => self.leave_search(),
+        }
+    }
+
+    /// Back from the Search tab: the tab shown before it, the query cleared (an answer on
+    /// its way dropped).
+    fn leave_search(&mut self) -> Vec<Action> {
+        let had = !self.search.text().is_empty();
+        self.search.clear();
+        let to = match self.search_from {
+            Tab::Search => Tab::Movies,
+            t @ (Tab::Movies | Tab::Tv | Tab::Explore) => t,
+        };
+        self.tab = to;
+        self.focus = Focus::Bar(to.item());
+        let mut out = if had {
+            vec![Action::Search(None)]
+        } else {
+            Vec::new()
+        };
+        if to == Tab::Explore {
+            out.extend(self.ask_explore());
+        }
+        out
+    }
+
+    /// A search result chosen: its screen, never playing it. The library's film its own
+    /// screen, its show its seasons and episodes; TMDB's title its "Not in your library"
+    /// screen, its fuller details asked.
+    fn open_result(&mut self, e: SearchEntry, now: Duration) -> Vec<Action> {
+        match e {
+            SearchEntry::Local(item) => self.open_details(&item, now),
+            SearchEntry::Remote(t) => {
+                let (kind, tmdb) = (t.kind, t.tmdb_id);
+                self.explore_detail = Some(ExploreDetail::open(crate::search::as_explore(&t)));
+                vec![Action::AskExploreDetails(kind, tmdb)]
+            }
+        }
+    }
+
+    /// The last search's answer (`crate::library` keeps only it): whether what shows changed.
+    pub fn search_answered(&mut self, results: Result<SearchResults, LibraryError>) -> bool {
+        self.search.answered(results)
     }
 
     /// A place's word, on its tile and in the breadcrumb.
@@ -1724,7 +1842,7 @@ impl Home {
         self.focus = Focus::Bar(Item::Power);
     }
 
-    fn key_bar(&mut self, cmd: Cmd, item: Item, now: Duration) -> Vec<Action> {
+    fn key_bar(&mut self, cmd: Cmd, item: Item) -> Vec<Action> {
         let i = item.index();
         match cmd {
             Cmd::Left | Cmd::Right => {
@@ -1737,6 +1855,9 @@ impl Home {
                     self.focus = Focus::Bar(next);
                     if let Some(tab) = next.tab() {
                         let came = tab != self.tab && tab == Tab::Explore;
+                        if tab == Tab::Search && self.tab != Tab::Search {
+                            self.search_from = self.tab;
+                        }
                         self.tab = tab;
                         if came {
                             return self.ask_explore();
@@ -1756,11 +1877,12 @@ impl Home {
                     self.settings.open();
                     self.overlay = Some(Overlay::Settings);
                 }
-                Item::Search => self.toast("Search comes in a later version", now),
+                Item::Search => self.enter_content(),
                 Item::Movies => return self.open_all(Kind::Films),
                 Item::Tv => return self.open_all(Kind::Shows),
                 Item::Explore => self.enter_content(),
             },
+            Cmd::Back if self.tab == Tab::Search => return self.leave_search(),
             Cmd::Back => {
                 self.focus = Focus::Bar(Item::Movies);
                 self.tab = Tab::Movies;
@@ -1783,6 +1905,11 @@ impl Home {
         if self.tab == Tab::Explore {
             // the switch, just under the quad-bar
             self.set_content_focus(Focus::Explore(ExploreAt::Switch));
+            return;
+        }
+        if self.tab == Tab::Search {
+            // the keyboard, or the result the focus was on
+            self.focus = Focus::Search;
             return;
         }
         let Some(k) = self.tab.shelf() else {
@@ -2023,7 +2150,11 @@ impl Home {
                     .filter(|f| self.focus_valid(*f));
                 let to = remembered.unwrap_or_else(|| match self.explore_top() {
                     Focus::Hero(b) => Focus::Hero(b),
-                    Focus::Bar(_) | Focus::Row { .. } | Focus::Place(_) | Focus::Explore(_) => {
+                    Focus::Bar(_)
+                    | Focus::Row { .. }
+                    | Focus::Place(_)
+                    | Focus::Explore(_)
+                    | Focus::Search => {
                         Focus::Explore(self.explore_tile(pop).unwrap_or(ExploreAt::Window))
                     }
                 });
@@ -2278,7 +2409,7 @@ impl Home {
             Focus::Hero(_) | Focus::Explore(_) | Focus::Bar(_) | Focus::Row { .. } => {
                 return;
             }
-            Focus::Place(_) => return,
+            Focus::Place(_) | Focus::Search => return,
         };
         if to != self.focus {
             self.set_content_focus(to);
@@ -2382,3 +2513,6 @@ mod tests;
 
 #[cfg(test)]
 mod explore_tests;
+
+#[cfg(test)]
+mod search_tests;

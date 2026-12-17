@@ -57,6 +57,7 @@ fn ids(u: &Update) -> Option<(Kind, Row, Result<Vec<ItemId>, LibraryError>)> {
         | Update::ExploreChanged { .. }
         | Update::ExploreDetails { .. }
         | Update::RatingsChanged(_)
+        | Update::Search(_)
         | Update::Refused { .. } => None,
     }
 }
@@ -306,4 +307,154 @@ fn a_show_s_episodes_are_asked_answered_and_an_older_answer_dropped() {
         refusal: LibraryError::Backlog,
     };
     assert!(l.on_event(refused, Duration::ZERO).is_empty());
+}
+
+/// The searches asked, answered by `lib` alone: what was said of them.
+fn searched(l: &mut Library, lib: &mut FakeLibrary) -> Vec<Update> {
+    let mut s = FakeSessions::new();
+    let events: Vec<CoreEvent> = l
+        .take_requests()
+        .iter()
+        .flat_map(|r| {
+            let Request::Library(r) = r else {
+                panic!("{r:?}");
+            };
+            lib.request(r, &mut s)
+        })
+        .collect();
+    feed(l, events)
+}
+
+/// A search's answer: its titles' names, local or TMDB's, and TMDB's state.
+fn search_names(u: &Update) -> (Vec<String>, tern_api::library::TmdbSearch) {
+    use tern_api::library::SearchEntry;
+    let Update::Search(Ok(r)) = u else {
+        panic!("a search's answer: {u:?}");
+    };
+    let names = r
+        .entries
+        .iter()
+        .map(|e| match e {
+            SearchEntry::Local(i) => format!("local {}", words::tile_lines(i).0),
+            SearchEntry::Remote(t) => format!("tmdb {}", t.title),
+        })
+        .collect();
+    (names, r.tmdb)
+}
+
+#[test]
+fn only_the_last_search_s_answers_are_kept() {
+    use tern_api::library::{SearchQuery, TmdbSearch, TmdbUnavailable};
+    let mut lib = FakeLibrary::new();
+    let mut l = Library::new();
+    rows_from(&mut l, &mut lib);
+    // answered at once by the library, then with TMDB's: a title both have comes once
+    l.ask_search(Some(SearchQuery::from("lantern")));
+    let got = searched(&mut l, &mut lib);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(
+        search_names(&got[0]),
+        (vec!["local Ten Lanterns".to_string()], TmdbSearch::Pending)
+    );
+    assert_eq!(
+        search_names(&got[1]),
+        (
+            vec![
+                "local Ten Lanterns".to_string(),
+                "tmdb Lantern Moth".to_string()
+            ],
+            TmdbSearch::Done
+        )
+    );
+    // two asked before either is answered: the first's answers dropped
+    l.ask_search(Some(SearchQuery::from("har")));
+    let older = l.take_requests();
+    l.ask_search(Some(SearchQuery::from("harbour")));
+    let mut s = FakeSessions::new();
+    let late: Vec<CoreEvent> = older
+        .iter()
+        .flat_map(|r| {
+            let Request::Library(r) = r else {
+                panic!("{r:?}");
+            };
+            lib.request(r, &mut s)
+        })
+        .collect();
+    assert!(feed(&mut l, late).is_empty());
+    let got = searched(&mut l, &mut lib);
+    assert_eq!(got.len(), 2);
+    // TMDB unavailable: the library's alone, said so
+    lib.set_search_tmdb(Some(TmdbUnavailable::NoKey));
+    l.ask_search(Some(SearchQuery::from("station")));
+    let got = searched(&mut l, &mut lib);
+    assert_eq!(
+        search_names(&got[0]),
+        (
+            vec!["local Orbit Station 2049".to_string()],
+            TmdbSearch::Unavailable(TmdbUnavailable::NoKey)
+        )
+    );
+    // nothing typed: nothing asked, an answer on its way dropped
+    l.ask_search(Some(SearchQuery::from("paper")));
+    let on_its_way = l.take_requests();
+    l.ask_search(None);
+    assert!(l.take_requests().is_empty());
+    let late: Vec<CoreEvent> = on_its_way
+        .iter()
+        .flat_map(|r| {
+            let Request::Library(r) = r else {
+                panic!("{r:?}");
+            };
+            lib.request(r, &mut s)
+        })
+        .collect();
+    assert!(feed(&mut l, late).is_empty());
+}
+
+#[test]
+fn a_search_the_core_was_too_busy_for_is_asked_again_and_the_text_never_logged() {
+    use tern_api::library::{SearchQuery, SearchResults};
+    let mut l = Library::new();
+    l.take_requests();
+    l.ask_search(Some(SearchQuery::from("a private phrase")));
+    let Some(Request::Library(LibraryRequest::Search { id, .. })) = l.take_requests().pop() else {
+        panic!("a search");
+    };
+    let busy = LibraryEvent::Search {
+        id,
+        results: Err(LibraryError::Backlog),
+    };
+    assert!(l.on_event(busy, NOW).is_empty());
+    assert_eq!(l.next_deadline(), Some(NOW + RETRY_AFTER));
+    l.tick(NOW + RETRY_AFTER);
+    let again = l.take_requests();
+    let [Request::Library(LibraryRequest::Search { id: id2, query })] = &again[..] else {
+        panic!("asked again: {again:?}");
+    };
+    assert_ne!(*id2, id);
+    assert_eq!(query.as_str(), "a private phrase");
+    assert_eq!(l.next_deadline(), None);
+    // a refusal of the last one is a failed search; of an older one, nothing
+    let refused = |id| LibraryEvent::Refused {
+        request: LibraryRequest::Search {
+            id,
+            query: SearchQuery::from("a private phrase"),
+        },
+        refusal: LibraryError::NoLibrary,
+    };
+    assert!(l.on_event(refused(id), NOW).is_empty());
+    assert_eq!(
+        l.on_event(refused(*id2), NOW),
+        vec![Update::Search(Err(LibraryError::NoLibrary))]
+    );
+    let ok = LibraryEvent::Search {
+        id: *id2,
+        results: Ok(SearchResults {
+            entries: Vec::new(),
+            tmdb: tern_api::library::TmdbSearch::Done,
+        }),
+    };
+    assert_eq!(l.on_event(ok, NOW).len(), 1);
+    let lines = l.take_lines().join("\n");
+    assert!(!lines.contains("private"), "{lines}");
 }

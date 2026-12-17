@@ -285,6 +285,7 @@ impl Front {
                     self.library.ask_explore_details(kind, tmdb)
                 }
                 Action::AskItem(item) => self.library.ask_item(item),
+                Action::Search(query) => self.library.ask_search(query),
                 Action::Power(r) => {
                     self.say(&format!("power: {r:?} asked"));
                     self.requests.push(Request::Power(r));
@@ -437,6 +438,11 @@ impl Front {
                 details,
             } => {
                 if !self.home.explore_details_answered(kind, tmdb_id, details) {
+                    return;
+                }
+            }
+            Update::Search(results) => {
+                if !self.home.search_answered(results) {
                     return;
                 }
             }

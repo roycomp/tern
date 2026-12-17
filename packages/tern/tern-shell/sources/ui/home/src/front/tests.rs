@@ -1289,3 +1289,92 @@ fn explore_asks_its_lists_on_the_tab_its_films_open_and_a_new_order_is_asked_aga
     r.turn();
     assert_eq!(r.front.home.explore.by(), Some(RatingSource::RtCritics));
 }
+
+#[test]
+fn search_asks_as_it_is_typed_shows_both_halves_and_opens_a_result_s_screen() {
+    use crate::home::{Focus, Tab};
+    use crate::search::At;
+    use tern_api::library::{SearchEntry, TmdbSearch};
+    let mut r = Rig::new();
+    r.stock();
+    r.rest();
+    // the quad-bar's Search, OK: its keyboard; "h", then "a"
+    r.key(Key::Up);
+    r.key(Key::Left);
+    r.key(Key::Select);
+    assert_eq!(
+        (r.front.home.tab, r.front.home.focus),
+        (Tab::Search, Focus::Search)
+    );
+    for k in [
+        Key::Down,
+        Key::Right,
+        Key::Select,
+        Key::Up,
+        Key::Left,
+        Key::Select,
+    ] {
+        r.key(k);
+    }
+    r.turn();
+    r.turn();
+    let searches = r
+        .core
+        .requests()
+        .iter()
+        .filter(|q| matches!(q, Request::Library(LibraryRequest::Search { .. })))
+        .count();
+    assert_eq!(searches, 2, "one search a key typed");
+    let s = &r.front.home.search;
+    assert_eq!(s.tmdb, Some(TmdbSearch::Done));
+    let names: Vec<(bool, String)> = s
+        .entries
+        .iter()
+        .map(|e| {
+            (
+                matches!(e, SearchEntry::Local(_)),
+                crate::search::entry_title(e),
+            )
+        })
+        .collect();
+    assert!(
+        names.contains(&(true, "Harbour Lights".to_string())),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&(false, "Glass Harbour".to_string())),
+        "{names:?}"
+    );
+    // the library's first
+    let first_remote = names.iter().position(|(l, _)| !l).unwrap_or(names.len());
+    assert!(names[first_remote..].iter().all(|(l, _)| !l), "{names:?}");
+    r.rest();
+    // over to the results; OK on the library's show: its seasons, nothing played
+    for _ in 0..6 {
+        r.key(Key::Right);
+    }
+    assert_eq!(r.front.home.search.at, At::Result(0));
+    let show = names
+        .iter()
+        .position(|n| n.1 == "Harbour Lights")
+        .expect("the show");
+    assert!(show < crate::search::COLUMNS, "on the first row");
+    for _ in 0..show {
+        r.key(Key::Right);
+    }
+    assert_eq!(r.front.home.search.at, At::Result(show));
+    r.key(Key::Select);
+    r.turn();
+    assert!(r.front.home.show.is_some());
+    assert!(r.front.home.playing.is_none());
+    r.key(Key::Back);
+    r.turn();
+    assert!(r.front.home.show.is_none());
+    assert_eq!(r.front.home.tab, Tab::Search);
+    assert_eq!(r.front.home.search.text(), "ha");
+    // Back: the tab before, the query cleared
+    r.key(Key::Back);
+    assert_eq!(r.front.home.tab, Tab::Movies);
+    assert!(r.front.home.search.entries.is_empty());
+    r.rest();
+}

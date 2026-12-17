@@ -3,8 +3,9 @@
 
 //! An on-screen keyboard, as decisions, no drawing (docs/ui/design.md, "Settings"): a grid of
 //! keys from a [`Layout`], the text typed, the focus on a key, Shift, and a mask for a secret.
-//! Settings uses it for a service's key and for a text with nothing to suggest; Search will
-//! use it with its own layout. Where it is drawn is `layout::settings_pane`'s.
+//! Settings uses it for a service's key and for a text with nothing to suggest; Search with
+//! its own layout ([`SEARCH`]: the letters, then the digits, no Done: what is typed is searched
+//! as it is typed). Where it is drawn is `layout::settings_pane`'s and `layout::search`'s.
 //!
 //! Keys, remote first: the arrows move the focus over the keys (Up and Down to the key nearest
 //! the same place in the next row; Left and Right along the row, round from one end to the
@@ -152,6 +153,20 @@ pub const TEXT: Layout = Layout {
     ],
 };
 
+/// Search's: the letters in their order, then the digits, six a row; Space, Delete and
+/// Clear. No Shift (a search ignores case), no Cancel and no Done (each key typed searches).
+pub const SEARCH: Layout = Layout {
+    rows: &[
+        &[c('a'), c('b'), c('c'), c('d'), c('e'), c('f')],
+        &[c('g'), c('h'), c('i'), c('j'), c('k'), c('l')],
+        &[c('m'), c('n'), c('o'), c('p'), c('q'), c('r')],
+        &[c('s'), c('t'), c('u'), c('v'), c('w'), c('x')],
+        &[c('y'), c('z'), c('1'), c('2'), c('3'), c('4')],
+        &[c('5'), c('6'), c('7'), c('8'), c('9'), c('0')],
+        &[(Cap::Space, 2), (Cap::Delete, 2), (Cap::Clear, 2)],
+    ],
+};
+
 /// The keys the keyboard takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
@@ -244,6 +259,14 @@ impl Keyboard {
     /// The text typed.
     pub fn text(&self) -> String {
         self.text.iter().collect()
+    }
+
+    /// Whether the focused key is the last of its row (the Search tab's results lie beyond).
+    pub fn at_row_end(&self) -> bool {
+        self.layout
+            .rows
+            .get(self.row)
+            .is_none_or(|r| self.at + 1 >= r.len())
     }
 
     #[cfg(test)]

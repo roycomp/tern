@@ -152,6 +152,12 @@ pub enum Shot {
     /// An Explore show not in the library, on its own screen, its details come (seasons,
     /// years, creators).
     ExploreDetailShow,
+    /// The Search tab: a word typed, the library's titles and TMDB's (made up), the focus on
+    /// a result.
+    Search,
+    /// The Search tab without a TMDB key: the library's titles alone, the line saying so,
+    /// the focus on the keyboard.
+    SearchNoKey,
 }
 
 impl Shot {
@@ -189,6 +195,8 @@ impl Shot {
             "explore-detail" => Some(Shot::ExploreDetail),
             "explore-tv" => Some(Shot::ExploreTv),
             "explore-detail-show" => Some(Shot::ExploreDetailShow),
+            "search" => Some(Shot::Search),
+            "search-nokey" => Some(Shot::SearchNoKey),
             _ => None,
         }
     }
@@ -437,6 +445,88 @@ fn explore(home: &mut Home, library: &[Item], keys: &[Key], now: Duration) {
     // the hero follows the film the focus rests on
     home.tick(now);
     home.tick(now + crate::home::HERO_FOLLOWS_AFTER);
+}
+
+/// The Search tab as the core would answer a word typed (made-up titles, none real): three
+/// of the library's (one in progress, one watched), then TMDB's four, or (`no_key`) the
+/// library's alone with no TMDB key; the focus on the second result, or on the keyboard.
+fn search(home: &mut Home, no_key: bool, now: Duration) {
+    use lib::{SearchEntry, SearchResults, SearchTitle, TmdbSearch, TmdbUnavailable};
+    for k in [Key::Up, Key::Left, Key::Select] {
+        home.key(k, false, now);
+    }
+    // the word typed key by key on the grid
+    for ch in "harbour".chars() {
+        let at = crate::keyboard::SEARCH
+            .rows
+            .iter()
+            .enumerate()
+            .find_map(|(r, row)| {
+                row.iter()
+                    .position(|(c, _)| *c == crate::keyboard::Cap::Char(ch))
+                    .map(|a| (r, a))
+            });
+        if let Some((r, a)) = at {
+            home.search.kb.row = r;
+            home.search.kb.at = a;
+            home.key(Key::Select, false, now);
+        }
+    }
+    let names = [
+        "The Harbour Keeper",
+        "Harbour Lights at Noon",
+        "Winter Harbour",
+    ];
+    let mut entries: Vec<SearchEntry> = art_films()
+        .into_iter()
+        .take(3)
+        .zip(names)
+        .map(|(mut item, name)| {
+            item.title = Title::Film {
+                title: name.to_string(),
+                edition: None,
+                part: None,
+            };
+            if let Some(d) = item.details.as_mut() {
+                d.title = name.to_string();
+            }
+            SearchEntry::Local(item)
+        })
+        .collect();
+    let remote = [
+        ("Harbour Nights", Some(61), Some(74)),
+        ("Glass Harbour", Some(21), Some(68)),
+        ("A Harbour in Rain", None, None),
+        ("Harbour Song", Some(31), Some(81)),
+    ];
+    if !no_key {
+        entries.extend(remote.iter().enumerate().map(|(i, (title, poster, vote))| {
+            SearchEntry::Remote(SearchTitle {
+                kind: lib::Kind::Films,
+                tmdb_id: 900 + i as u64,
+                title: (*title).to_string(),
+                original_title: None,
+                year: Some(2024 - i as u16),
+                overview: None,
+                poster: poster.map(PictureId),
+                backdrop: None,
+                ratings: lib::Ratings::default(),
+                tmdb_vote: vote.map(|value| lib::Score { value, votes: None }),
+            })
+        }));
+    }
+    let tmdb = if no_key {
+        TmdbSearch::Unavailable(TmdbUnavailable::NoKey)
+    } else {
+        TmdbSearch::Done
+    };
+    home.search_answered(Ok(SearchResults { entries, tmdb }));
+    if !no_key {
+        // over to the results, on the second
+        home.search.kb.at = 5;
+        home.key(Key::Right, false, now);
+        home.key(Key::Right, false, now);
+    }
 }
 
 /// Made-up Explore shows (none real): `n` of them from `from`, each with ratings; the second
@@ -742,6 +832,8 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::ExploreDetail
         | Shot::ExploreTv
         | Shot::ExploreDetailShow
+        | Shot::Search
+        | Shot::SearchNoKey
         | Shot::Browser => &[Key::Select],
     };
     for k in keys {
@@ -865,7 +957,9 @@ pub fn png(
         | Shot::ExploreNoKey
         | Shot::ExploreDetail
         | Shot::ExploreTv
-        | Shot::ExploreDetailShow => None,
+        | Shot::ExploreDetailShow
+        | Shot::Search
+        | Shot::SearchNoKey => None,
     };
     if let Some(make) = reference {
         let p = frost.unwrap_or(crate::frost::DEFAULT_PERCENT);
@@ -918,6 +1012,8 @@ pub fn png(
             | Shot::ExploreDetail
             | Shot::ExploreTv
             | Shot::ExploreDetailShow
+            | Shot::Search
+            | Shot::SearchNoKey
     ) {
         stock(&mut home, lib::Kind::Films, art_films());
         stock(&mut home, lib::Kind::Shows, art_episodes(100, 1));
@@ -945,7 +1041,9 @@ pub fn png(
         | Shot::ExploreNoKey
         | Shot::ExploreDetail
         | Shot::ExploreTv
-        | Shot::ExploreDetailShow => &[],
+        | Shot::ExploreDetailShow
+        | Shot::Search
+        | Shot::SearchNoKey => &[],
         Shot::ArtRow => &[Key::Down, Key::Down, Key::Right, Key::Right],
         Shot::ArtTv => &[Key::Up, Key::Right, Key::Down, Key::Down, Key::Right],
         Shot::ArtShow => &[Key::Up, Key::Right, Key::Select],
@@ -1107,6 +1205,8 @@ pub fn png(
             );
         }
         Shot::ExploreTv => explore_tv(&mut home, &[], now),
+        Shot::Search => search(&mut home, false, now),
+        Shot::SearchNoKey => search(&mut home, true, now),
         Shot::ExploreDetailShow => {
             explore_tv(&mut home, &[Key::Down, Key::Down, Key::Select], now);
             if let Some(tmdb) = home.explore_detail.as_ref().map(|d| d.item.tmdb_id) {

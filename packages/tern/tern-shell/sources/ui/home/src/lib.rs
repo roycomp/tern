@@ -8,7 +8,7 @@
 //! API, reads the core's library through the library API and plays through the playback API.
 //! v1: the top bar, the Movies and TV tabs with the library's rows (Resume, Recently added,
 //! Top of the last 12 months once the core ranks) and a hero, each shelf's full list behind
-//! its icon, a placeholder for Search, the places on Explore opening the folder browser,
+//! its icon, Search (the library and TMDB searched as typed), the places on Explore opening the folder browser,
 //! Settings (every setting the core has, through the settings API), the Power menu (Update
 //! library, Reboot, Shut down), playback with the text UI's behaviour in glass (an overlay
 //! with the file's facts and controls, lists for the audio, subtitles and chapters, the thin
@@ -17,7 +17,7 @@
 //! The parts: `home` (the decisions: tabs, focus, keys, messages), `player` (playback's
 //! decisions and words), `all` (a shelf's full list's), `browser` (the folder browser's),
 //! `settings` (Settings' decisions, words and the old settings' catalogue), `keyboard` (the
-//! on-screen keyboard's), `frost` (the
+//! on-screen keyboard's), `search` (the Search tab's), `frost` (the
 //! glass's one setting and how it is drawn), `library` (the core's library asked and
 //! followed, its words), `pictures` (the library's pictures: asked, uploaded a few a frame,
 //! kept within a budget, as data), `show` (a show's seasons and episodes, as decisions),
@@ -61,6 +61,7 @@ mod png;
 mod ratings;
 mod render;
 mod scene;
+mod search;
 mod settings;
 mod shaders;
 #[doc(hidden)]

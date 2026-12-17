@@ -277,8 +277,13 @@ pub fn page_scroll(home: &Home) -> f32 {
             (bottom - (VIEW_H - BOTTOM_ROOM)).max(0.0)
         }
         Focus::Explore(_) | Focus::Place(_) => explore::page_scroll(home),
-        Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) => 0.0,
+        Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Search => 0.0,
     }
+}
+
+/// The Search tab's results' scroll (`layout::search`), for the focus as it is.
+pub fn search_scroll(home: &Home) -> f32 {
+    search::scroll(&home.search)
 }
 
 /// How far the rows sit below their place while the focus is above them: only their top
@@ -291,7 +296,8 @@ pub fn rows_peek(home: &Home) -> f32 {
     match home.focus {
         Focus::Row { .. }
         | Focus::Explore(ExploreAt::Tile { .. } | ExploreAt::Window)
-        | Focus::Place(_) => 0.0,
+        | Focus::Place(_)
+        | Focus::Search => 0.0,
         // a bare Explore page (no title to show) doesn't peek
         Focus::Bar(_) | Focus::Explore(ExploreAt::Switch)
             if home.tab == Tab::Explore && explore::bare(home) =>
@@ -1566,7 +1572,8 @@ fn shelf(
         | Focus::Bar(_)
         | Focus::Hero(_)
         | Focus::Place(_)
-        | Focus::Explore(_) => None,
+        | Focus::Explore(_)
+        | Focus::Search => None,
     };
     let tops = row_tops(&c.rows);
     let peek = view.peek.value;
@@ -1910,14 +1917,7 @@ pub fn scene_with(
             let over = (1.0 - b) * (1.0 - a) * (1.0 - d);
             background = explore::backdrop(home, view, art, over);
         }
-        None => {
-            let (title, body) = match home.tab {
-                Tab::Search | Tab::Explore | Tab::Movies | Tab::Tv => {
-                    ("Search", "Searching your media comes in a later version.")
-                }
-            };
-            pane(&mut content, fonts, title, body, HERO_TOP, 760.0);
-        }
+        None => riders = search::content(&mut content, fonts, home, view, art),
     }
     let content_alpha = content.alpha;
     let shift = shift + half_shift;
@@ -2016,6 +2016,7 @@ mod detail;
 mod explore;
 mod full;
 mod player;
+mod search;
 mod settings_pane;
 mod show;
 #[cfg(test)]

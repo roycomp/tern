@@ -115,7 +115,11 @@ pub fn page_scroll(home: &Home) -> f32 {
         Focus::Place(_) => {
             row_top(home, explore::ROWS) + TILE_TOP + TILE_H + NOTICE_AT + NOTICE_LINE + 12.0
         }
-        Focus::Explore(ExploreAt::Switch) | Focus::Bar(_) | Focus::Hero(_) | Focus::Row { .. } => {
+        Focus::Explore(ExploreAt::Switch)
+        | Focus::Bar(_)
+        | Focus::Hero(_)
+        | Focus::Row { .. }
+        | Focus::Search => {
             return 0.0;
         }
     };
@@ -253,7 +257,8 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
         | Focus::Bar(_)
         | Focus::Hero(_)
         | Focus::Row { .. }
-        | Focus::Place(_) => None,
+        | Focus::Place(_)
+        | Focus::Search => None,
     };
     let lit = 1.0 - (peek / ROWS_PEEK).clamp(0.0, 1.0);
     for row in 0..explore::ROWS {
@@ -392,7 +397,8 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
             | Focus::Explore(_)
             | Focus::Bar(_)
             | Focus::Hero(_)
-            | Focus::Row { .. } => None,
+            | Focus::Row { .. }
+            | Focus::Search => None,
         };
         if focused.is_some() {
             row_arrows(layer, fy, TILE_TOP, true, false, lit);

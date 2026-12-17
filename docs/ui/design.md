@@ -68,7 +68,7 @@ Power) is the **clock bar**.
 
 | Icon | Moving onto it | OK |
 |---|---|---|
-| Search | shows the Search tab | opens a keyboard to search the media |
+| Search | shows the Search tab | puts the selection on its keyboard (below, "Search") |
 | Movies | shows the Movies tab | opens the full movie library, sortable in several ways |
 | TV | shows the TV tab | opens the full TV library (every episode, for now), sortable |
 | Explore | shows the Explore tab (films and TV from TMDB, and the folders) | puts the selection down into the tab's main area |
@@ -225,8 +225,49 @@ ratings, which haven't been fetched yet. OK tries again; Back returns."
 
 ## Search
 
-Opened by OK on the Search icon: a keyboard on the left, and on the right the results,
-which change as the user types.
+Opened by OK on the Search icon (or Down from it): a keyboard on the left, and on the right
+the results, which change as the user types (the user, 2026-12-17: "Search should give
+results dynamically as type. Results should come from both media I have as well as tmdb.
+Results which are local should play from local. Clicking a result shows the info screen not
+plays it.").
+
+**As built (2026-12-17):**
+
+- **The keyboard** is Settings' (the same component and keys), unmasked, in a glass panel
+  under the quad-bar at the left: the field at its top (the text typed, a caret while the keys
+  have the focus; "Type a title" dimly while empty), a line under it, then the keys, six a
+  row, the letters in their order then the digits (`a`-`f` ... `y z 1 2 3 4`, `5`-`0`), and
+  **Space, Delete, Clear**. No Shift (a search ignores case), no Cancel and no Done: each key
+  that changes the text searches again at once. The remote's number keys type their digit
+  wherever the focus is on the tab. A USB keyboard's letters can't be typed yet (the core's
+  input carries keys by meaning only: open, below).
+- **The line under the field** says where TMDB's half stands: "Searching TMDB…" while TMDB
+  is asked; "Only your library: no TMDB key", "TMDB refused the key", "TMDB not reachable"
+  when it can't be; "Type 2 letters to search TMDB too", dimly, for one letter; nothing once
+  TMDB answered.
+- **The results**, at the right, a grid of the rows' plain posters, four a row, each with its
+  name and a line under it: its year and "In your library" for the library's (with their
+  resume bar and watched mark), its year and TMDB's users' score ("TMDB 7.4") for TMDB's. The
+  library's come first, in the core's order; TMDB's start a row of their own under the heading
+  **More on TMDB** ("On TMDB" when the library found none). A title both have shows once, as
+  the library's. The grid scrolls to keep the focused poster whole, fading out under the bar;
+  the pictures come as everywhere else (below, "Pictures"). The results shown stay until the
+  answer to the text as it now is comes, so typing doesn't flash. With nothing typed: "Search"
+  and "Type a title: your library and TMDB are searched as you type."; nothing found: "Nothing
+  found"; the library failing: "Search failed" and why.
+- **Keys:** on the keyboard the arrows move between keys (rows don't wrap round), OK presses;
+  Right from a row's last key goes over to the results (to the one focused last), Up from the
+  top row to the quad-bar. In the results Left and Right along a row (Left from its first back
+  to the keyboard), Up and Down by a row in the same column (as far as the row is long), Up
+  from the first row to the quad-bar. **OK on a result opens its screen, never plays it**,
+  even for a film in progress: a library film its own screen (Play there plays the library's
+  file, from where it stopped), a library show its seasons and episodes, a TMDB title its "Not
+  in your library" screen (as Explore's). Back from that screen returns to the Search tab as it
+  was (text, results, focus). The Play key on a library result plays it; on TMDB's it says it
+  isn't in the library. **Back** from the tab (or from the quad-bar's Search) returns to the
+  tab shown before Search, the query cleared.
+- The text typed is never logged; each key typed is a new search, and only the last one's
+  answers are shown.
 
 ## Explore
 
@@ -402,8 +443,8 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   as dots, its last character in the clear for 1.5 s; Done with nothing typed keeps the
   key set and says so ("Nothing typed: the key set is kept. Type one, or Cancel"), so a
   stray Done never drops a working key. Removing a key isn't offered in Home yet (open,
-  below). The keyboard is Home's own component, given a layout and a mask: Search will use
-  it with its own layout. A keyboard's letters can't be typed on it yet: the core's input
+  below). The keyboard is Home's own component, given a layout and a mask: Search uses it
+  with its own layout (above, "Search"). A keyboard's letters can't be typed on it yet: the core's input
   carries keys by meaning, digits among them, but no characters (open, below).
 - **The library's keys** (TMDB, MDBList) show as "Set (…last 4)" or "Not set", as the core
   gives them, never the key. Under the library's rows, in small dim type, the notice TMDB's
@@ -444,6 +485,11 @@ pictures come premultiplied and are drawn so.
   (Phosphor's check icon isn't baked).
 - **Power:** Sleep, when suspend is wired again?
 - **Detail page:** not described yet.
+- **Search:** four posters a row beside the keyboard, TMDB's on rows of their own under
+  "More on TMDB", the keys in alphabetical order (no Shift): to confirm on the TV. Back
+  returns to the tab shown before Search (moving along the quad-bar to Search passes Movies,
+  so that is usually Movies). The Play key on a library result plays it (OK only opens): to
+  confirm.
 - **Player:** the overlay's layout and the browser are Home's own (2026-12-15), to be
   confirmed; the controls are words (Phosphor's icons for audio, subtitles, chapters and stop
   aren't baked yet).
