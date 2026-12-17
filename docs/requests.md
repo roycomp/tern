@@ -437,3 +437,15 @@ After trying image `bac9910-home`:
 
 - "add fetching of all posters and backdrops from tmdb, but only when the "choose artwork"
   button is pressed, and build the "choose artwork" menu."
+
+## 2026-12-17 — The same fade between every screen
+
+- "in some places there is no fade animation between screens. it just pops to the next
+  screen abruptly. check where this occurs and make sure everywhere has a consistent
+  animation. use the same one that we have currently and add it anywhere that is
+  appropriate and is currently missing it."
+
+## 2026-12-17 — Sharper artwork
+
+- "the artwork, particularly the backdrop images, are quite blocky and low res. are we
+  downloading and displaying the high res versions of them? they should be 4k at least."

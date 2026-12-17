@@ -2335,3 +2335,16 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
 - 1260 tests pass (one new: `artwork_is_listed_when_asked_and_the_choice_is_kept`). Not
   reviewed (tern-api, a schema step, a network request): in the reviewer pass owed.
 - **Note:** the library database is version 6; an older image can't open it.
+
+## 2026-12-17 — One cross-fade for every change of screen
+
+- **Found:** only openings faded (a full list, a show, a folder, a tab's content); every
+  closing popped, and a film's screen, its Options menu, the artwork chooser, the player
+  and the closing notice popped both ways.
+- **Now** (`ui/home/src/view.rs`: `Screen`, `View::turn`, `keep`, `blend`): the view knows
+  which screen shows; when it changes, the screen before (its layers and background as
+  last drawn) fades out under the new one fading in, at the one speed (`speed::FADE`).
+  A layer both have alike stays as it is; so does Home's bar (`Layer::steady`) and a
+  background of the same pictures. The layout no longer fades screens itself
+  (`scene_with`: each there or not). Settings and the power menu keep their own motion.
+- Test `a_change_of_screen_cross_fades_the_same_everywhere`; 1261 pass.

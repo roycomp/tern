@@ -1640,25 +1640,16 @@ pub fn scene_with(
     }
     // the browser or a full list comes in over the tab, which fades out under it; a show's
     // episodes over the full list
-    let b = if home.browser.is_some() {
-        view.browser.value.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let a = if home.all.is_some() {
-        view.full.value.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let e = if home.show.is_some() {
-        view.show.value.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    // (each there or not: the change from one screen to another is one cross-fade, the
+    // view's turn, the same everywhere)
+    let there = |on: bool| if on { 1.0 } else { 0.0 };
+    let b = there(home.browser.is_some());
+    let a = there(home.all.is_some());
+    let e = there(home.show.is_some());
     // a film's own screen takes the whole frame (no bars, nothing of what it was opened from)
     let d = if home.detail.is_some() { 1.0 } else { 0.0 };
     let mut content = Layer {
-        alpha: view.content.value * (1.0 - b) * (1.0 - a) * (1.0 - e) * (1.0 - d),
+        alpha: (1.0 - b) * (1.0 - a) * (1.0 - e) * (1.0 - d),
         fade: Some(FADE),
         ..Layer::new()
     };
@@ -1670,7 +1661,7 @@ pub fn scene_with(
             if let Some(c) = home.content.get(k) {
                 shelf(&mut content, fonts, home, view, art, k, c);
                 if c.state(home.scan.as_ref()) == ShelfState::Rows {
-                    let over = view.content.value * (1.0 - b) * (1.0 - a) * (1.0 - d);
+                    let over = (1.0 - b) * (1.0 - a) * (1.0 - d);
                     background = hero_backdrop(home, view, art, k, over);
                 }
             }
@@ -1707,6 +1698,7 @@ pub fn scene_with(
     // a show's bar of seasons takes the place of Home's bars
     let mut top = Layer {
         alpha: (1.0 - e) * (1.0 - d),
+        steady: true,
         ..Layer::new()
     };
     bar(&mut top, fonts, view, home.wall);

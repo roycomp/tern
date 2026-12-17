@@ -19,6 +19,7 @@ use crate::home::{Focus, HeroButton, Home, Item, Overlay, ROWS, Tab};
 use crate::layout;
 use crate::motion::{Spring, speed};
 use crate::player::{Control, ListKind};
+use crate::scene::{Layer, Scene, Shape};
 
 /// A tile: its shelf, row and column; the browser's are (`BROWSER`, its folder's depth, its
 /// index), the places' (`PLACES`, 0, their index), the full list's (`FULL`, 0, its index).
@@ -196,6 +197,55 @@ impl SetSprings {
     }
 }
 
+/// What is on screen, as far as a change of it is a change of screen (Settings and the
+/// power menu come over a screen with their own motion).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    /// Tern is closing.
+    Down,
+    Player,
+    /// A film's artwork to choose from.
+    Chooser,
+    /// A film's own screen, its Options menu open or not.
+    Detail(bool),
+    Show,
+    Full,
+    /// A folder, by its depth.
+    Browser(usize),
+    Tab(Tab),
+}
+
+impl Screen {
+    pub fn of(home: &Home) -> Screen {
+        if home.going_down.is_some() {
+            Screen::Down
+        } else if home.playing.is_some() {
+            Screen::Player
+        } else if let Some(d) = &home.detail {
+            if d.art.is_some() {
+                Screen::Chooser
+            } else {
+                Screen::Detail(d.menu.is_some())
+            }
+        } else if home.show.is_some() {
+            Screen::Show
+        } else if home.all.is_some() {
+            Screen::Full
+        } else if let Some(b) = &home.browser {
+            Screen::Browser(b.levels.len())
+        } else {
+            Screen::Tab(home.tab)
+        }
+    }
+}
+
+/// A screen's layers and background, kept to fade out.
+#[derive(Clone, Debug, Default)]
+struct Kept {
+    layers: Vec<Layer>,
+    background: Vec<Shape>,
+}
+
 pub struct View {
     /// Each bar item's word, shown (1) or not (0).
     pub bar_open: [Spring; 6],
@@ -244,6 +294,13 @@ pub struct View {
     pub hero_mix: [Spring; 2],
     /// Settings' motion.
     pub set: SetSprings,
+    /// The screen showing, and how far the change to it has come (0 to 1): the screen
+    /// before it (`ghost`: its layers and background as last drawn) fades out as it fades
+    /// in, the same wherever a screen changes.
+    screen: Screen,
+    pub turn: Spring,
+    ghost: Option<Kept>,
+    kept: Option<Kept>,
     shown_tab: Tab,
     /// The browser's depth the springs last followed (0: closed).
     shown_depth: usize,
@@ -289,6 +346,10 @@ impl View {
             hero_was: [None; 2],
             hero_mix: [Spring::new(1.0, speed::FADE); 2],
             set: SetSprings::new(),
+            screen: Screen::of(home),
+            turn: Spring::new(1.0, speed::FADE),
+            ghost: None,
+            kept: None,
             shown_tab: home.tab,
             shown_depth: 0,
             last: None,
@@ -326,6 +387,7 @@ impl View {
                 &mut self.show_list,
                 &mut self.season_lens,
                 &mut self.season_focus,
+                &mut self.turn,
             ])
             .chain(&mut self.hero_mix)
             .chain(self.play.all_mut())
@@ -335,8 +397,72 @@ impl View {
         }
     }
 
+    /// The scene of the screen as it is (`crate::layout`'s), kept: what fades out when the
+    /// screen changes.
+    pub fn keep(&mut self, own: &Scene) {
+        let k = self.kept.get_or_insert_with(Kept::default);
+        k.layers.clone_from(&own.layers);
+        k.background.clone_from(&own.background);
+    }
+
+    /// `own` with the screen before it fading out beneath it, while the change lasts. A
+    /// layer both have alike stays as it is, and so does Home's bar when both have one; the
+    /// background too when both show the same pictures.
+    pub fn blend(&self, mut own: Scene) -> Scene {
+        let t = self.turn.value.clamp(0.0, 1.0);
+        let Some(ghost) = self.ghost.as_ref().filter(|_| t < 0.999) else {
+            return own;
+        };
+        let bar = own.layers.iter().any(|l| l.steady) && ghost.layers.iter().any(|l| l.steady);
+        let mut under: Vec<Layer> = Vec::new();
+        let mut same = vec![false; own.layers.len()];
+        for g in &ghost.layers {
+            if g.steady && bar {
+                continue;
+            }
+            if let Some(i) = own.layers.iter().position(|l| l == g) {
+                same[i] = true;
+                continue;
+            }
+            let mut g = g.clone();
+            g.alpha *= 1.0 - t;
+            under.push(g);
+        }
+        for (l, same) in own.layers.iter_mut().zip(same) {
+            if !same && !(l.steady && bar) {
+                l.alpha *= t;
+            }
+        }
+        under.append(&mut own.layers);
+        own.layers = under;
+        let pics = |b: &[Shape]| -> Vec<_> {
+            b.iter()
+                .filter_map(|s| s.pic.map(|p| p.key.picture))
+                .collect()
+        };
+        if pics(&ghost.background) != pics(&own.background) {
+            let mut back: Vec<Shape> = ghost
+                .background
+                .iter()
+                .map(|s| s.opacity(s.opacity * (1.0 - t)))
+                .collect();
+            back.extend(own.background.iter().map(|s| s.opacity(s.opacity * t)));
+            own.background = back;
+        }
+        own
+    }
+
     /// The targets for Home as it is now.
     pub fn sync(&mut self, home: &Home, now: Duration) {
+        let screen = Screen::of(home);
+        if screen != self.screen {
+            self.screen = screen;
+            self.ghost = self.kept.take();
+            self.turn.snap(0.0);
+            self.turn.to(1.0);
+        } else if self.turn.settled() {
+            self.ghost = None;
+        }
         let in_bar = match home.focus {
             Focus::Bar(i) => Some(i),
             Focus::Hero(_) | Focus::Row { .. } | Focus::Place(_) => None,
@@ -517,6 +643,7 @@ impl View {
                 &mut self.show_list,
                 &mut self.season_lens,
                 &mut self.season_focus,
+                &mut self.turn,
             ])
             .chain(&mut self.hero_mix)
             .chain(self.play.all_mut())
@@ -553,6 +680,7 @@ impl View {
                 &self.show_list,
                 &self.season_lens,
                 &self.season_focus,
+                &self.turn,
             ])
             .chain(&self.hero_mix)
             .chain(self.play.all())

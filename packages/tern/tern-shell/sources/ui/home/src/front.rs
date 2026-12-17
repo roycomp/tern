@@ -884,7 +884,7 @@ impl Front {
             uploads += 1;
             Ok(t0.elapsed().as_secs_f64() * 1000.0)
         });
-        let mut scene = layout::scene_with(
+        let own = layout::scene_with(
             &self.home,
             &self.view,
             &self.fonts,
@@ -892,6 +892,9 @@ impl Front {
             at,
             self.transfer(),
         );
+        // a change of screen: the one before fades out under it
+        self.view.keep(&own);
+        let mut scene = self.view.blend(own);
         self.pictures.resolve(&mut scene);
         for tex in self.pictures.evict() {
             self.painter.free(tex);

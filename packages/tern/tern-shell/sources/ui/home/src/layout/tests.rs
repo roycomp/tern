@@ -769,3 +769,61 @@ fn posters_are_plain_square_pictures_and_the_hero_s_backdrop_the_frame() {
         "glass only above the rows"
     );
 }
+
+/// Every change of screen is the same cross-fade: the screen before fades out under the new
+/// one fading in, Home's bar staying as it is when both have it; nothing left once it ends.
+#[test]
+fn a_change_of_screen_cross_fades_the_same_everywhere() {
+    let fonts = fonts();
+    let mut home = crate::testing::home_with(10, 0);
+    let mut view = View::new(&home);
+    let t0 = Duration::from_secs(1);
+    let frame = |home: &Home, view: &mut View, at: Duration| {
+        view.sync(home, at);
+        view.step(at);
+        let own = scene(home, view, &fonts, at, Transfer::Sdr);
+        view.keep(&own);
+        (own.clone(), view.blend(own))
+    };
+    let (own, shown) = frame(&home, &mut view, t0);
+    assert_eq!(own, shown, "at rest: the screen as it is");
+    // a film's own screen opens, and closes again: each a turn
+    for (n, keys) in [&[Key::Down, Key::Down, Key::Select][..], &[Key::Back][..]]
+        .into_iter()
+        .enumerate()
+    {
+        for k in keys {
+            home.key(*k, false, t0);
+        }
+        assert_eq!(home.detail.is_some(), n == 0);
+        let at = t0 + Duration::from_secs(10 * n as u64) + Duration::from_millis(16);
+        // (as the front end does when motion starts from rest)
+        view.restart(at - Duration::from_millis(16));
+        let (own, shown) = frame(&home, &mut view, at);
+        assert!(view.turn.value < 0.5 && view.animating());
+        assert!(
+            shown.layers.len() > own.layers.len(),
+            "the screen before is under it"
+        );
+        let faded = |l: &Layer| l.alpha < 0.999;
+        // Home's bar is in both a tab and... not a film's screen: there it fades too
+        assert!(shown.layers.iter().filter(|l| !l.steady).all(faded));
+        let (own, shown) = frame(&home, &mut view, at + Duration::from_secs(5));
+        assert_eq!(own, shown, "the turn over");
+        assert!(!view.animating());
+    }
+    // a tab to its full list and back: the bar stays as it is all along
+    home.key(Key::Up, false, t0);
+    home.key(Key::Up, false, t0);
+    let at = t0 + Duration::from_secs(60);
+    frame(&home, &mut view, at);
+    frame(&home, &mut view, at + Duration::from_secs(5));
+    home.key(Key::Select, false, t0);
+    assert!(home.all.is_some());
+    view.restart(at + Duration::from_secs(6) - Duration::from_millis(16));
+    let (_, shown) = frame(&home, &mut view, at + Duration::from_secs(6));
+    assert!(view.turn.value < 0.5);
+    let bars: Vec<&Layer> = shown.layers.iter().filter(|l| l.steady).collect();
+    assert_eq!(bars.len(), 1);
+    assert!((bars[0].alpha - 1.0).abs() < 1e-6);
+}

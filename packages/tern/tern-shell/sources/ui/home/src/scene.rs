@@ -187,6 +187,9 @@ pub struct Layer {
     pub alpha: f32,
     /// Fully hidden above the first y, fully shown below the second.
     pub fade: Option<(f32, f32)>,
+    /// Part of every screen that has it (Home's bar): it stays as it is while one such
+    /// screen cross-fades into another (`crate::view`'s turn).
+    pub steady: bool,
 }
 
 impl Layer {
@@ -196,6 +199,7 @@ impl Layer {
             glyphs: Vec::new(),
             alpha: 1.0,
             fade: None,
+            steady: false,
         }
     }
 
