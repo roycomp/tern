@@ -1,6 +1,6 @@
 ---
 name: pi-inspector
-description: Read-only inspection of the user's live Raspberry Pi over SSH. It reads tern-shell's journal and system logs, the KMS state (HDR_OUTPUT_METADATA, Colorspace, max bpc, the active mode, planes), ALSA's hw_params and ELD for HDMI audio, the CEC adapter's state, the HEVC decoder's devices, running services and os-release, or compares with an earlier reading. Use when a question can only be answered from the device, for example how a test image plays after an update was installed. It never changes anything on the Pi.
+description: "Read-only SSH inspection of the live Pi: tern-shell's journal, KMS, ALSA, CEC, decoder, services, os-release; compares with earlier readings. Never changes anything."
 tools: Bash, Read, Grep, Glob
 effort: medium
 model: sonnet

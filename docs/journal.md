@@ -2514,3 +2514,18 @@ handoff's "How the work is done", the end of every agent's definition, and a mem
 with shell appends batched into one or two calls, never read a file to append to it, read the
 journal, topics, requests, considerations and logs only when asked or to refer back (then
 `grep -n` and `sed -n`), quiet builds and tests, `SendMessage` over cold spawns, tight briefs.
+
+## 2026-12-17 — A smaller start for new sessions
+
+Measured what the project controls at session start: `CLAUDE.md` about 5 KB, the memory index
+about 1.5 KB, the agents' descriptions about 7 KB (listed in the Agent tool), and the README plus
+handoff the new-session prompt reads, about 22 KB. The rest of a session's start (built-in tool
+schemas, the skills list, the claude.ai connectors' tools and instructions) is not in the
+repository. Done: the agents' descriptions cut to about 2.5 KB (their bodies keep the detail);
+`docs/README.md` from 13.7 to 8.2 KB (the agents' table and the Status history were duplicates of
+the agents' files, the handoff and the ADRs); the handoff's prompt no longer rereads `CLAUDE.md`
+(loaded already) and opens the README only when needed; `.claude/settings.json` sets
+`disableClaudeAiConnectors`, which drops the claude.ai connectors (Gmail, Calendar, Drive,
+Docs) from this project's sessions; `/mcp` turns one back on. Left to the user: the skills list
+(about 30 skills from the account, none used by Tern), which `skillOverrides` in settings can set
+`off` per skill (format not yet checked here).

@@ -1,6 +1,6 @@
 ---
 name: coder
-description: Makes mechanical, fully specified changes anywhere in Tern's repository, given by the main session with exact files, the change wanted and a pass/fail check. For example a reviewer's small fixes, tests added to a pattern that exists, a rename across files, doc tables and the handoff kept current. Not for design, timing, unsafe or binding code, a tern-api change or anything needing judgement, which go to media-dev, shell-dev, ui-dev or os-dev. It stops and says so when a brief turns out to need a decision.
+description: "Mechanical, fully specified changes from the main session: exact files, the change and a pass/fail check (reviewer fixes, tests to an existing pattern, renames, doc tables). Stops if a decision is needed."
 tools: Bash, Read, Grep, Glob, Edit, Write
 effort: medium
 model: sonnet

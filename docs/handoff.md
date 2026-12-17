@@ -133,8 +133,9 @@ no reviewer pass.
 
 ```
 We're continuing work on Tern, my LibreELEC-based OS for the Raspberry Pi 5 with its own
-Rust program tern-shell (this repo, branch main). Read CLAUDE.md, then docs/handoff.md,
-then docs/README.md, and follow every rule they set: the Pi is read-only except installing
+Rust program tern-shell (this repo, branch main). CLAUDE.md is already loaded; read
+docs/handoff.md, and open docs/README.md only when you need its rules on agents, checking or
+writing the knowledge base. Follow every rule they set: the Pi is read-only except installing
 an update with tools/tern/pi.sh update, never push, never print or commit my API keys or
 any detail of my setup (those live only in the gitignored docs/private.md, docs/logs/ and
 .libreelec/options), log requests in docs/requests.md and work in docs/journal.md, and

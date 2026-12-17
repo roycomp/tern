@@ -100,5 +100,6 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | Home: Explore in two halves, a Movies/TV switch working as Movies and TV do | `journal.md:2475` 2026-12-17 — Home: Explore in two halves, working as Movies and TV do | `docs/logs/2026-12-17-home-explore-split.md` |
 | The Explore switch under the quad-bar; the quad-bar and clock bar named | `journal.md:2491` 2026-12-17 — The Explore switch under the quad-bar | [ui/design.md](ui/design.md) |
 | Cheaper knowledge-base writes: shell appends, no reading the big files | `journal.md:2507` 2026-12-17 — Cheaper knowledge-base writes | [README: writing the KB cheaply](README.md#writing-the-knowledge-base-cheaply) | |
+| A smaller start for new sessions: trimmed agent descriptions and README, connectors off | `journal.md:2518` 2026-12-17 — A smaller start for new sessions | [README](README.md) | |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.

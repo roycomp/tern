@@ -35,45 +35,27 @@ decided and what was done. Read it before starting work, and keep it current.
 
 ## Project subagents
 
-Claude Code subagents for recurring Tern work live in `.claude/agents/`. The team was formed on
+Defined in `.claude/agents/` (each file has its scope, rules, model and effort in its
+frontmatter; the harness lists their descriptions, so this table is not repeated there). Formed
 2026-12-12 for `tern-shell` and a LibreELEC base with no Kodi
-([ADR-0008](decisions/0008-tern-shell-no-kodi.md)); on 2026-12-13 `ui-dev` joined and the two
-developers' scopes moved to the core ([ADR-0011](decisions/0011-core-and-ui-apart.md)).
-Each one carries the rules below, so delegating doesn't loosen them: full findings go to
-`docs/logs/`, the reply is terse with `file:line` refs, nothing is pushed, the Pi is only read.
-Models and efforts are set in each agent's frontmatter:
-- Opus at `high` for `media-dev`, `shell-dev` and `libreelec-sync`, where a mistake is
-  hardest to see (timing, bindings, the API, the database, the base);
-- Opus at `medium` for `ui-dev`: the most work by volume, checked by tests and screenshots;
-- Sonnet at `high` for `os-dev` and `reference-reader`; Sonnet at `medium` for
-  `pi-inspector`, `package-builder`, `image-inspector` and `coder`, the mechanical ones;
-- Fable 5.2 at `high` for `tern-reviewer` (`model: fable`, an alias that follows the current
-  Fable): it is the last guard for secrets, private details and Kodi code, and the check that
-  finds the bugs the others leave.
+([ADR-0008](decisions/0008-tern-shell-no-kodi.md)); `ui-dev` joined 2026-12-13
+([ADR-0011](decisions/0011-core-and-ui-apart.md)); models set 2026-12-17 to spend fewer tokens.
 
-The user set these on 2026-12-17 to spend fewer tokens.
-`coder` takes what fits a short brief with exact files and a pass/fail check; anything
-needing judgement about design, timing or the API goes to the specialist. Each agent run's
-tokens are noted in the local `docs/logs/agent-usage.tsv` (date, agent, model, effort,
+| Model, effort | Agents |
+|---|---|
+| Opus, high | `media-dev`, `shell-dev`, `libreelec-sync` (timing, bindings, the API, the database, the base) |
+| Opus, medium | `ui-dev` (most work by volume, checked by tests and screenshots) |
+| Sonnet, high | `os-dev`, `reference-reader` |
+| Sonnet, medium | `package-builder`, `image-inspector`, `pi-inspector`, `coder` |
+| Fable 5.2, high | `tern-reviewer` (`model: fable`; the last guard for secrets, private details and Kodi code) |
+
+Every agent carries the rules: full findings go to `docs/logs/`, the reply is terse with
+`file:line` refs, nothing is pushed, the Pi is only read, the big KB files are not read. `coder`
+takes what fits a short brief with exact files and a pass/fail check; anything needing judgement
+goes to the specialist. Agents can't start agents: when one needs to know how Kodi, the kernel
+or FFmpeg solved something, the main session asks `reference-reader` and passes its brief on.
+Each run's tokens go in the local `docs/logs/agent-usage.tsv` (date, agent, model, effort,
 tokens, tool uses, minutes, task), from the figures the harness reports when a run ends.
-
-Agents can't start agents: when `media-dev`, `shell-dev` or `ui-dev` needs to know how Kodi,
-the kernel or FFmpeg solved something, the main session asks `reference-reader` and passes its
-brief on.
-
-| Agent | Use it for | Writes? | Model |
-|---|---|---|---|
-| `media-dev` | the core's playback: FFmpeg demux, hardware and software decoding, the video and subtitle planes, HDR, mode and refresh-rate switching, A/V sync, HDMI audio; the playback, display and plane parts of the API | Rust code and tests in `sources/core/` (with `--play`, `core/tern-host/src/play.rs`) | Opus `high` |
-| `shell-dev` | the rest of the core: its runtime, input (evdev keyboards, CEC on HDMI0), power, the API between core and UI, the text UI as the core's own front end, the layering test | Rust code and tests in `sources/core/` and the thin binary, `sources/tern-shell/` | Opus `high` |
-| `ui-dev` | the real UIs under `sources/ui/`, on the API only, never editing the core ([ADR-0011](decisions/0011-core-and-ui-apart.md)); design and spikes until the GPU groundwork exists (ADR-0011's step 11) | Rust code and tests in `sources/ui/` | Opus `medium` |
-| `os-dev` | the LibreELEC side: Kodi kept out, Tern's recipes and the Rust build, units and the default target, services, updates, `distributions/Tern/`, `tern-sleep` | recipes, options, units, `docs/workflows/build.md` | Sonnet `high` |
-| `reference-reader` | how Kodi, LibreELEC's patches, the kernel, FFmpeg or the web solved a problem; approaches with refs, never code | only its log in `docs/logs/`, and the reference copy of Kodi's source in `.work/reference/xbmc` | Sonnet `high` |
-| `package-builder` | building, unpacking, cleaning one package; building and testing `tern-shell`; reading failed build logs | small build fixes | Sonnet `medium` |
-| `image-inspector` | checking a finished image in `target/` before the user flashes it: no Kodi, `tern-shell` and its libraries, defaults, nothing personal | only its log in `docs/logs/` | Sonnet `medium` |
-| `pi-inspector` | read-only questions about the user's live Pi: `tern-shell`'s journal, KMS, ALSA, CEC and decoder state | only its log in `docs/logs/` | Sonnet `medium` |
-| `libreelec-sync` | moving the LibreELEC pin (`libreelec.pin`) and keeping `patches/libreelec/` applying | yes, local only; stops before the push | Opus `high` |
-| `tern-reviewer` | pre-commit review: secrets and private details, no Kodi code, Rust safety, standards, LibreELEC footprint, KB | only its log in `docs/logs/` | Fable 5.2 `high` |
-| `coder` | mechanical, fully specified changes handed over by the main session (a reviewer's small fixes, tests to an existing pattern, renames, doc tables) | the files its brief names | Sonnet `medium` |
 
 ## Rules for this KB
 
@@ -94,48 +76,15 @@ brief on.
 
 ## Status
 
-- **No Kodi, since 2026-12-12.** Tern's own program `tern-shell` (Rust) replaces it on
-  LibreELEC ([ADR-0008](decisions/0008-tern-shell-no-kodi.md)), and LibreELEC is a pinned base
-  outside this repository ([ADR-0009](decisions/0009-libreelec-as-a-pinned-base.md), done
-  2026-12-12). Milestone 0, the playback test (4K HDR HEVC in hardware, HDR and refresh-rate
-  switching, Dolby passthrough up to TrueHD Atmos, CEC on HDMI0, a barebones UI), is
-  code-complete and in a checked image. On the Pi (2026-12-12) the program boots, draws its UI
-  and takes the TV's remote, and plays: hardware HEVC at an exact 23.976 Hz, HDR10, E-AC-3 and
-  TrueHD Atmos passed through (journal, "First playback on the Pi" and "Second playback").
-  Settings are kept on the box, detected from the TV and sound system by default, and changed on
-  a settings screen ([ADR-0010](decisions/0010-settings-store-and-auto.md)). Audio the sink
-  can't take is decoded and sent as PCM (journal, "Playback gaps, step A"), and the video codecs
-  without a hardware decoder are decoded on the CPU ("step B"). Subtitles, picture and text,
-  show on a plane of their own ("steps C1 and C2").
-- **Where work stands today:** [handoff.md](handoff.md) (2026-12-17): the GPU UI, Home,
-  is the image's front end (`TERN_UI=home`), with the library, ratings and Explore built;
-  what has run on the Pi and what has not is listed there.
-- **The library** ([ADR-0013](decisions/0013-the-library.md)): films and shows from the
-  shares' files, matched and illustrated by TMDB, rated by MDBList, with the user's own
-  keys; a database and a picture cache on the box; Explore's lists of what is popular
-  and top rated.
-- **What a GPU UI needs** ([ADR-0012](decisions/0012-gpu-prerequisites.md), its three open
-  points settled by the user; its first step, the GPU spike and `TERN_UI`, is built and
-  awaits its run on the Pi): Mesa only in a GPU-UI image, buffers lent by the core, only
-  finished UI frames shown, the video tap for glass, the fallback to the text UI, and a
-  spike measured on the Pi first.
-- **A core and a UI apart** ([ADR-0011](decisions/0011-core-and-ui-apart.md), a draft with six
-  points open for the user): the sources are split into `sources/core` and `sources/ui`, a
-  test guards the line between them, and the runtime is a library, `core/tern-host`, with a
-  thin binary, browsing is the core's, `core/tern-api` holds the boundary's types, the
-  settings are the core's, with their wording in the text UI, playback runs in sessions
-  reported as events, the player's status and tracks are typed data the text UI words, and the
-  front end runs on its own thread, named by the binary. The ten steps are done and the
-  layering test has no exceptions; `TERN_UI` in the recipe and the GPU prerequisites come
-  next, as their own decision (step 11).
-- **On the Pi:** the user's first test session on the restructured images (2026-12-13) found
-  skip keys taken by the overlay (fixed: journal, "Skip keys skip"), a stutter after a resume
-  and sound late after a resume (fixed with hysteresis in the sync and an audio keep-alive,
-  2026-12-14: journal, "Playback fixes from the first test session"; not heard on the Pi
-  yet).
-- **A repository of its own** (2026-12-14): Tern's files moved from the working repository
-  they grew in into this one, MIT with seven files under the GPL, version 2
-  ([README](../README.md#licence); journal, "A repository of its own").
+No Kodi since 2026-12-12 ([ADR-0008](decisions/0008-tern-shell-no-kodi.md)): Tern's own program
+`tern-shell` (Rust) runs on a pinned LibreELEC
+([ADR-0009](decisions/0009-libreelec-as-a-pinned-base.md)), core and UI apart
+([ADR-0011](decisions/0011-core-and-ui-apart.md)), the GPU UI behind `TERN_UI`
+([ADR-0012](decisions/0012-gpu-prerequisites.md)), settings kept on the box
+([ADR-0010](decisions/0010-settings-store-and-auto.md)), the library
+([ADR-0013](decisions/0013-the-library.md)). Tern's repository is MIT with seven files under the GPL
+version 2 ([README](../README.md#licence)). What has run on the Pi, what has not and what is
+next: [handoff.md](handoff.md); the history: [journal.md](journal.md) via [topics.md](topics.md).
 
 ## How much checking a change gets
 

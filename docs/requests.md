@@ -508,3 +508,8 @@ After trying image `bac9910-home`:
   specifically need to reference back to something weve already done. avoid reading those
   large files as much as possible." (Points: batch the writes, quiet builds, continue agents,
   tight briefs, never read the big files whole.)
+
+## 2026-12-17 — A smaller start for new sessions
+
+- "optimize the system promp for this project so that new sessions dont start with 10% of
+  their context already used up before i even send the first message."

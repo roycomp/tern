@@ -1,6 +1,6 @@
 ---
 name: image-inspector
-description: Verifies a built Tern image in target/ offline, without flashing. It checks checksums, partition layout, os-release and build id, hostname, splashes and update guard; that no Kodi file is anywhere in SYSTEM; that tern-shell is there as an aarch64 binary started by the default target, with FFmpeg's V4L2 request HEVC decoder and every library it links; Mesa's libraries present and linked only in a GPU-UI image; the SSH and network defaults; and that nothing personal is baked in. Use when a recipe, unit, dependency or distribution option changed since the last checked image, or before an image goes to someone else.
+description: "Offline check of a built Tern image in target/ before flashing: checksums, layout, no Kodi, tern-shell as aarch64 with its libraries, Mesa only in a GPU-UI image, defaults, nothing personal. Use when a recipe, unit, dependency or distro option changed."
 tools: Bash, Read, Grep, Glob
 effort: medium
 model: sonnet

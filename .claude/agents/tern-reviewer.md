@@ -1,6 +1,6 @@
 ---
 name: tern-reviewer
-description: Read-only pre-commit reviewer for Tern changes (Tern has no Kodi). It checks the diff and unpushed commits for secrets and the user's private details, Kodi code or concepts brought into Tern (ADR-0008), Rust safety in tern-shell (unsafe only in binding modules, no panics on file or device data, threads and buffer lifetimes, fmt and clippy), the core and its UIs kept apart (ADR-0011, the layering test, no GPU library in the core), package.mk and shell scripts against LibreELEC's AGENTS.md and STANDARDS.md, Tern's rules for changing LibreELEC files (only through patches/libreelec/), and the knowledge-base rules. Use for a risky change (unsafe or binding code, audio and video timing, anything that could write outside the box, tern-api, a LibreELEC patch, licence or history), not for docs, tool crates or small fixes: see docs/README.md, "How much checking a change gets".
+description: "Read-only pre-commit reviewer: secrets and private details, Kodi code or concepts, Rust safety (unsafe, panics), core/UI layering, package.mk and scripts against LibreELEC standards, rules for LibreELEC files, KB rules. Only for risky changes."
 tools: Bash, Read, Grep, Glob
 effort: high
 model: fable

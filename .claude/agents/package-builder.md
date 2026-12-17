@@ -1,6 +1,6 @@
 ---
 name: package-builder
-description: Builds, unpacks or cleans individual LibreELEC/Tern packages (make package, clean-package, run scripts/unpack, tools/pkgcheck) and diagnoses failures from the per-package logs. It also builds and tests tern-shell (test, fmt and clippy through tools/tern/cargo.sh, as docs/workflows/build.md documents) and reads its compiler output. Use proactively whenever a package or tern-shell change needs a build check, or a build has failed and the logs need reading. Never builds the full image unless the caller says the user explicitly asked for it.
+description: "Builds, unpacks and cleans single packages (make package, pkgcheck), builds and tests tern-shell (test, fmt, clippy via tools/tern/cargo.sh) and diagnoses failures from the logs. Never the full image unless the user asked."
 tools: Bash, Read, Grep, Glob, Edit, Write
 effort: medium
 model: sonnet
