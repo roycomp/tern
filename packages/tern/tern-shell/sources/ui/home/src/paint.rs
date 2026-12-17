@@ -41,6 +41,8 @@ pub struct FrameStats {
     pub blur_passes: u32,
     /// Sheets' blurred copies made, the ground's level 0 laid again (`crate::ground`).
     pub sheets: u32,
+    /// Draw calls not drawn: laid from the copy of the frame's still part (`crate::still`).
+    pub kept: u32,
     /// Bytes of the renderer's own textures (its targets, the sheets' copies), the pictures
     /// apart.
     pub target_bytes: u64,

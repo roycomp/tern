@@ -11,8 +11,9 @@
 //! last second against the refresh rate, drawn, late (shown after their target) and flips
 //! missed while moving; each frame's time on the CPU and on the GPU (average, 99th
 //! percentile, largest over the last second, `crate::stats`) and the GPU's by pass (the
-//! ground, the captures, the frame); what the last frame asked of the GPU (draw calls,
-//! shapes, glass, captures made, blur passes, sheets made: `crate::paint::FrameStats`);
+//! ground, the captures, the frame); what the last frame asked of the GPU (draw calls, those
+//! laid from the still part's copy (`crate::still`), shapes, glass, captures made, blur
+//! passes, sheets made: `crate::paint::FrameStats`);
 //! pictures uploaded in it and the textures' memory against their budget; the glass's frost
 //! and blur; the box's load (`crate::system`: CPU, GPU, temperature, clock, under-voltage,
 //! memory), "n/a" where the kernel gives no figure; the library's scan and matching, as the
@@ -114,9 +115,9 @@ pub fn lines(f: &Facts) -> Vec<String> {
     }));
     let fr = &f.frame;
     out.push(format!(
-        "Last frame: {} draw calls · {} shapes · {} glass · {} captures made · {} blur \
-         passes · {} sheets made",
-        fr.draw_calls, fr.shapes, fr.glass, fr.captures, fr.blur_passes, fr.sheets
+        "Last frame: {} draw calls · {} kept still · {} shapes · {} glass · {} captures made \
+         · {} blur passes · {} sheets made",
+        fr.draw_calls, fr.kept, fr.shapes, fr.glass, fr.captures, fr.blur_passes, fr.sheets
     ));
     out.push(format!(
         "Pictures: {} uploaded · {:.1} of {:.0} MB in {} textures · targets {:.1} MB",
@@ -274,6 +275,7 @@ mod tests {
                 captures: 0,
                 blur_passes: 0,
                 sheets: 0,
+                kept: 5,
                 target_bytes: 20 * 1024 * 1024,
             },
             uploads: 1,
@@ -310,7 +312,7 @@ mod tests {
             "57 fps shown of 60.00 Hz · 58 drawn · 1 late · 2 flips missed",
             "CPU a frame: avg 1.50 · p99 2.00 · max 2.00 ms",
             "GPU by pass: ground 0.25 · captures 0.00 · frame 6.75 ms",
-            "31 draw calls · 90 shapes · 4 glass · 0 captures made · 0 blur passes",
+            "31 draw calls · 5 kept still · 90 shapes · 4 glass · 0 captures made · 0 blur passes",
             "1 uploaded · 54.0 of 192 MB in 12 textures · targets 20.0 MB",
             "background blur off",
             "matching 120 of 140 films · 0 of 0 shows · 300 pictures, 40 to fetch",

@@ -72,6 +72,7 @@ pub mod shot;
 mod show;
 mod sources;
 mod stats;
+mod still;
 #[allow(unsafe_code, dead_code)]
 mod sys;
 mod system;

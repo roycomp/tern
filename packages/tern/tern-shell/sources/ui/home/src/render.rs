@@ -64,6 +64,7 @@ use crate::scene::{
     glyph_vertices, shape_vertices,
 };
 use crate::shaders;
+use crate::still::{self, Still, Use};
 use crate::sys::egl::{Context, Display, DmaPlane, Egl};
 use crate::sys::gl::{
     self, Framebuffer, Gl, Mesh, Program, Query, Renderbuffer, Sampler, TexFormat, Texture, Uniform,
@@ -223,6 +224,7 @@ struct Counts {
     captures: Cell<u32>,
     passes: Cell<u32>,
     sheets: Cell<u32>,
+    kept: Cell<u32>,
 }
 
 fn add(c: &Cell<u32>, n: u32) {
@@ -269,6 +271,12 @@ pub struct Renderer {
     half: Option<Target>,
     /// The captures' targets, made at the start: as many captures as there are.
     levels: Vec<Level>,
+    /// The frame's still part (`crate::still`): its copy at the frame's size, what it holds.
+    still: Option<(Target, Still)>,
+    /// The last frame's running signatures (`still::running`).
+    last_running: Vec<u64>,
+    /// What the last screenshot's frame asked of the GPU.
+    offscreen_stats: FrameStats,
     slots: Vec<Slot>,
     free_queries: Vec<Query>,
     pending: VecDeque<Timing>,
@@ -388,6 +396,9 @@ impl Renderer {
             zero: None,
             half: None,
             levels: Vec::new(),
+            still: None,
+            last_running: Vec::new(),
+            offscreen_stats: FrameStats::default(),
             slots: Vec::new(),
             free_queries: Vec::new(),
             pending: VecDeque::new(),
@@ -968,18 +979,38 @@ impl Renderer {
             Transfer::Pq => 1,
             Transfer::Hlg => 2,
         };
-        match scene.backdrop {
-            Backdrop::Background => {
-                target.bind_invalidated();
-                self.lay_sharp(scene, &ground, transfer);
+        // the still part: laid from its copy where one holds it, copied where it is worth it
+        let now = still::running(scene, &plan, &sigs, fb);
+        let kept = self.still.as_ref().map(|s| s.1);
+        let mut from = 0;
+        match still::choose(kept, &self.last_running, &now, |n| {
+            still::area(scene, &plan, n)
+        }) {
+            Use::Draw => {}
+            Use::Lay(n) => from = n,
+            Use::Make(n) => {
+                if self.make_still(scene, &plan, &ground, fb, transfer, n, now[n - 1]) {
+                    from = n;
+                }
             }
-            Backdrop::Clear => {
-                target.bind();
-                self.gl.clear(CLEAR);
+        }
+        self.last_running = now;
+        match (from, self.still.as_ref()) {
+            (1.., Some((copy, _))) => {
+                target.bind_invalidated();
+                copy.tex.bind();
+                self.plain_uniforms(0, 1.0, (0.0, 0.0));
+                self.full.draw();
+                add(&self.counts.draws, 1);
+                add(&self.counts.kept, from as u32);
+            }
+            _ => {
+                from = 0;
+                self.begin_frame(target, scene, &ground, transfer);
             }
         }
         self.gl.blend(true);
-        for (d, draw) in plan.draws.iter().enumerate() {
+        for (d, draw) in plan.draws.iter().enumerate().skip(from) {
             self.draw_one(d, draw, scene, fb, transfer, true);
         }
         self.gl.blend(false);
@@ -988,6 +1019,61 @@ impl Renderer {
             timed.push(q);
         }
         Ok(timed)
+    }
+
+    /// `target` bound and begun: the ground laid (or transparent while a file plays).
+    fn begin_frame(&self, target: &Framebuffer, scene: &Scene, ground: &Ground, transfer: i32) {
+        match scene.backdrop {
+            Backdrop::Background => {
+                target.bind_invalidated();
+                self.lay_sharp(scene, ground, transfer);
+            }
+            Backdrop::Clear => {
+                target.bind();
+                self.gl.clear(CLEAR);
+            }
+        }
+    }
+
+    /// The frame's first `n` draws copied (`crate::still`): the ground and they drawn into a
+    /// target of the frame's size, as into the frame. False where the target couldn't be
+    /// made (the frame is then drawn whole).
+    #[allow(clippy::too_many_arguments)]
+    fn make_still(
+        &mut self,
+        scene: &Scene,
+        plan: &Plan,
+        ground: &Ground,
+        fb: (u32, u32),
+        transfer: i32,
+        n: usize,
+        sig: u64,
+    ) -> bool {
+        let fits = self
+            .still
+            .as_ref()
+            .is_some_and(|(t, _)| (t.tex.width, t.tex.height) == fb);
+        if !fits {
+            // the frame's own format: the lent buffers are 8 bits a channel
+            self.still = None;
+            match Target::new(&self.gl, fb, TexFormat::Rgba8) {
+                Ok(t) => {
+                    self.still = Some((t, Still { draws: 0, sig: 0 }));
+                }
+                Err(_) => return false,
+            }
+        }
+        let Some((copy, _)) = self.still.take() else {
+            return false;
+        };
+        self.begin_frame(&copy.fbo, scene, ground, transfer);
+        self.gl.blend(true);
+        for (d, draw) in plan.draws.iter().enumerate().take(n) {
+            self.draw_one(d, draw, scene, fb, transfer, true);
+        }
+        self.gl.blend(false);
+        self.still = Some((copy, Still { draws: n, sig }));
+        true
     }
 
     /// The counts of the frame just drawn, and the bytes of the renderer's own textures.
@@ -1000,6 +1086,7 @@ impl Renderer {
             captures: c.captures.take(),
             blur_passes: c.passes.take(),
             sheets: c.sheets.take(),
+            kept: c.kept.take(),
             target_bytes: self.target_bytes(),
         }
     }
@@ -1015,6 +1102,7 @@ impl Renderer {
             + one(self.mixed.as_ref().map(|m| &m.0))
             + one(self.sharp0.as_ref().map(|m| &m.0))
             + one(self.half.as_ref())
+            + one(self.still.as_ref().map(|s| &s.0))
             + self
                 .levels
                 .iter()
@@ -1022,12 +1110,25 @@ impl Renderer {
                 .sum::<u64>()
     }
 
+    /// The copy of the still part forgotten: the next frames draw whole (the tests').
+    #[cfg(test)]
+    pub fn forget_still(&mut self) {
+        self.still = None;
+        self.last_running.clear();
+    }
+
+    /// The draw calls the last frame laid from its copy (the tests').
+    #[cfg(test)]
+    pub fn last_kept(&self) -> u32 {
+        self.offscreen_stats.kept
+    }
+
     /// The scene drawn into a texture of its own and read back: RGBA8, rows top first. For
     /// the build machine's screenshot.
     pub fn offscreen(&mut self, scene: &Scene, size: (u32, u32)) -> Result<Vec<u8>, String> {
         let target = Target::new(&self.gl, size, TexFormat::Rgba8)?;
         self.draw(&target.fbo, scene, false)?;
-        self.take_stats();
+        self.offscreen_stats = self.take_stats();
         target.fbo.bind();
         let read = Readback::load(self.display.egl(), &self.gl)?;
         let px = read.rgba(size.0, size.1)?;

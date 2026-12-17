@@ -508,6 +508,15 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   gives them, never the key. No notice or credit of TMDB's or MDBList's is shown anywhere
   in the UI (the user, 2026-12-17): the credit is kept in the source, at the top of
   `ui/home/src/library.rs`.
+- **Moving at the display's rate (2026-12-17).** The pane (the scrim, its shadow and its
+  glass: about three screens of fill with the ground) was drawn again in every frame while
+  only the focus glided over it; on the Pi that put a frame past the period, so the loop
+  aimed every other flip and Settings moved at 30 fps where the rows moved at 60. The
+  renderer now keeps the frame's still part, the run of first draws unchanged since the frame
+  before (`ui/home/src/still.rs`), as a copy at the frame's size once it is worth a screen of
+  fill, and a frame lays the copy and draws only what follows (the lens, the rows): about one
+  screen of fill, pixel for pixel the same frame. It costs one frame-sized texture (8 MB at
+  1080p, 33 MB at 2160p); the overlay's "kept still" counts the draws laid from it.
 
 ## Pictures
 
