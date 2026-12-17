@@ -2,7 +2,8 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The library screen's model (the reference use of `tern_api::library`): a menu of the
-//! shelves (Films and TV, each with its "Resume", "Recently added" and "All" page, then
+//! shelves (Films and TV, each with its "Resume", "Recently added", "Top of the year" (the
+//! best rated of the last 12 months, `Row::TopOfYear`) and "All" page, then
 //! "Explore": [`crate::explore`]), a page of items as the core answered it, and an item's
 //! actions. No paths: an item is played by its
 //! id (`LibraryRequest::Play`), and the core opens its file at its resume point.
@@ -12,7 +13,8 @@
 //!   top list.
 //! - A page: Up and Down move (Page and Channel keys by a page), OK or Play plays the item,
 //!   Right opens its actions, Back, Left or Exit return to the menu. "All" has a first row,
-//!   its order: OK on it changes the order (title, year, date added) and asks again.
+//!   its order: OK on it changes the order (title, year, date added, rating, length) and asks
+//!   again.
 //! - An item's actions (Play; Mark watched or unwatched; Clear the resume point, when it has
 //!   one; for a show, its Episodes): Up and Down choose, OK does it, Back, Left or Exit return
 //!   to the page. Under them, what TMDB says of it (step 2): whether it is matched, then its
@@ -44,26 +46,36 @@ use crate::media;
 /// The items a row page asks for.
 pub const ROW_LIMIT: u16 = 50;
 /// The orders "All" goes through, in turn.
-pub const SORTS: [Sort; 4] = [Sort::Title, Sort::Year, Sort::DateAdded, Sort::Runtime];
+pub const SORTS: [Sort; 5] = [
+    Sort::Title,
+    Sort::Year,
+    Sort::DateAdded,
+    Sort::Rating,
+    Sort::Runtime,
+];
 
 /// A page of a kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Resume,
     Recent,
+    /// The best rated of the last 12 months (`Row::TopOfYear`).
+    Top,
     All,
     /// A show's episodes, in order (from TV's "All").
     Episodes(ShowId),
 }
 
-/// The menu's rows, in order: each kind's three pages (then Explore's, films' at
+/// The menu's rows, in order: each kind's four pages (then Explore's, films' at
 /// `MENU.len()` and TV's after: [`EXPLORE`]).
-pub const MENU: [(Kind, Page); 6] = [
+pub const MENU: [(Kind, Page); 8] = [
     (Kind::Films, Page::Resume),
     (Kind::Films, Page::Recent),
+    (Kind::Films, Page::Top),
     (Kind::Films, Page::All),
     (Kind::Shows, Page::Resume),
     (Kind::Shows, Page::Recent),
+    (Kind::Shows, Page::Top),
     (Kind::Shows, Page::All),
 ];
 
@@ -242,6 +254,12 @@ impl Shelves {
             Page::Recent => LibraryRequest::Row {
                 id,
                 row: Row::RecentlyAdded,
+                kind: open.kind,
+                limit: ROW_LIMIT,
+            },
+            Page::Top => LibraryRequest::Row {
+                id,
+                row: Row::TopOfYear,
                 kind: open.kind,
                 limit: ROW_LIMIT,
             },
@@ -461,7 +479,8 @@ impl Shelves {
                 let page = match row {
                     Row::Resume => Some(Page::Resume),
                     Row::RecentlyAdded => Some(Page::Recent),
-                    Row::TopOfYear | Row::Continue => None,
+                    Row::TopOfYear => Some(Page::Top),
+                    Row::Continue => None,
                 };
                 if let Some(open) = self.open.as_mut()
                     && let Some(parent) = open.parent.as_mut()
@@ -571,6 +590,7 @@ pub fn page_label(p: Page) -> &'static str {
     match p {
         Page::Resume => "Resume",
         Page::Recent => "Recently added",
+        Page::Top => "Top of the year",
         Page::All => "All",
         Page::Episodes(_) => "Episodes",
     }
@@ -787,6 +807,7 @@ pub fn page_notice(open: &Open) -> Option<String> {
         Loaded::Failed(e) => Some(library_failure(e)),
         Loaded::Ready if open.items.is_empty() => Some(match open.page {
             Page::Resume => "Nothing in progress".to_string(),
+            Page::Top => "Nothing rated out in the last 12 months".to_string(),
             Page::Recent | Page::All | Page::Episodes(_) => {
                 "Nothing here yet: Power › Update library scans the places".to_string()
             }
@@ -969,7 +990,7 @@ mod tests {
     #[test]
     fn a_page_plays_changes_order_and_follows_the_core() {
         let mut s = Shelves {
-            menu_focus: 2, // Films · All
+            menu_focus: 3, // Films · All
             ..Shelves::default()
         };
         let Outcome::Ask(r) = s.key(Key::Select, true) else {
@@ -1188,7 +1209,7 @@ mod tests {
     fn a_show_opens_its_episodes_and_back_returns_to_the_shows() {
         use tern_api::library::{CastMember, Details, List, Season};
         let mut s = Shelves {
-            menu_focus: 5, // TV · All
+            menu_focus: 7, // TV · All
             ..Shelves::default()
         };
         let Outcome::Ask(r) = s.key(Key::Select, true) else {

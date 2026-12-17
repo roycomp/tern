@@ -23,7 +23,11 @@
 //! Explore's lists answered at once from small made-up catalogues of films (two of them in
 //! the library) and of shows (the library's show among them), "Top rated" ordered by the score [`FakeLibrary::set_top_rated_by`] names
 //! (`crate::fake::FakeCore` follows `explore.top_rated_by`); [`FakeLibrary::hold_explore`]
-//! makes a list "loading" until [`FakeLibrary::release_explore`].
+//! makes a list "loading" until [`FakeLibrary::release_explore`]. "Top of the year" and the
+//! full list by rating follow the core's rules ([`Ratings::audience`](super::Ratings::audience)),
+//! "today" the fake's [`TODAY`] (none of its titles came out in the 12 months before it, so
+//! the row is empty) until [`FakeLibrary::set_today`] moves it;
+//! [`FakeLibrary::set_rated`]`(false)` makes them "not yet", as before any ratings came.
 
 mod explore;
 
@@ -34,9 +38,10 @@ use std::sync::Arc;
 
 use super::{
     Artwork, ArtworkChoice, ArtworkChoices, CastMember, Date, Details, ExploreList, Image, Item,
-    ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW, MatchState,
-    NotYet, PictureId, PlaceId, PlaceInfo, PlaceSetting, RatingSource, Ratings, Recording, Row,
-    SAVE_EVERY, ScanCounts, Score, Season, ShowId, Sort, Title, UserState, start_at,
+    ItemId, ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW,
+    MAX_TOP_OF_YEAR, MatchState, NotYet, PictureId, PlaceId, PlaceInfo, PlaceSetting, RatingSource,
+    Ratings, Recording, Row, SAVE_EVERY, ScanCounts, Score, Season, ShowId, Sort, Title, UserState,
+    start_at,
 };
 use crate::CoreEvent;
 use crate::playback::fake::FakeSessions;
@@ -91,6 +96,42 @@ pub struct FakeLibrary {
     top_rated_by: RatingSource,
     /// Explore lists "loading": answered so until released.
     held_lists: Vec<ExploreList>,
+    /// "Today", for "Top of the year".
+    today: Date,
+    /// Ratings were fetched (else "Top of the year" and the order by rating are "not yet").
+    rated: bool,
+}
+
+/// The fake's "today" unless set ([`FakeLibrary::set_today`]): none of its titles came out in
+/// the 12 months before it.
+pub const TODAY: Date = Date {
+    year: 2026,
+    month: 6,
+    day: 1,
+};
+
+/// How an item ranks by rating, as the core ranks it: those with a score
+/// ([`Ratings::audience`]) first, the best first, more votes first among equals.
+fn rank(item: &Item) -> (bool, std::cmp::Reverse<u8>, std::cmp::Reverse<u32>) {
+    let s = item.ratings().and_then(Ratings::audience);
+    (
+        s.is_none(),
+        std::cmp::Reverse(s.map_or(0, |s| s.value)),
+        std::cmp::Reverse(s.and_then(|s| s.votes).unwrap_or(0)),
+    )
+}
+
+/// Whether a title came out (a show first aired) in the 12 months up to `today`, both days
+/// counted: by its date; one with a year only, when that is `today`'s.
+fn of_the_year(d: &Details, today: Date) -> bool {
+    let since = Date {
+        year: today.year.saturating_sub(1),
+        ..today
+    };
+    match d.date {
+        Some(date) => date >= since && date <= today,
+        None => d.year == Some(today.year),
+    }
 }
 
 /// The fake's one show.
@@ -398,6 +439,8 @@ impl FakeLibrary {
             held: Vec::new(),
             top_rated_by: RatingSource::default(),
             held_lists: Vec::new(),
+            today: TODAY,
+            rated: true,
             places: vec![
                 place(1, FILMS_PLACE, Kind::Films, 5),
                 place(2, SHOWS_PLACE, Kind::Shows, 3),
@@ -511,6 +554,17 @@ impl FakeLibrary {
             .or_else(|| eps.iter().find(|e| !e.item.state.watched))
             .or_else(|| eps.first())
             .map(|e| e.item.id)
+    }
+
+    /// "Today", for "Top of the year" (the core's is its clock).
+    pub fn set_today(&mut self, today: Date) {
+        self.today = today;
+    }
+
+    /// Whether ratings were fetched: if not (as with no MDBList key), "Top of the year" and
+    /// the order by rating answer [`NotYet::Ratings`], as the core's do.
+    pub fn set_rated(&mut self, rated: bool) {
+        self.rated = rated;
     }
 
     /// A picture answers `NotYet` until [`FakeLibrary::release_picture`].
@@ -628,7 +682,46 @@ impl FakeLibrary {
                 v.sort_by_key(|a| std::cmp::Reverse(a.added));
                 v
             }
-            (Row::TopOfYear, _) => return Err(LibraryError::NotYet(NotYet::Ratings)),
+            (Row::TopOfYear, _) if !self.rated => {
+                return Err(LibraryError::NotYet(NotYet::Ratings));
+            }
+            // the show as one item, when it is of the year and rated
+            (Row::TopOfYear, Kind::Shows) => {
+                let show = self.show();
+                let top = show.ratings().and_then(Ratings::audience).is_some()
+                    && show
+                        .details
+                        .as_deref()
+                        .is_some_and(|d| of_the_year(d, self.today));
+                return Ok(if top && limit > 0 {
+                    vec![show]
+                } else {
+                    Vec::new()
+                });
+            }
+            // the matched films of the year with a score, the best first, then by title
+            (Row::TopOfYear, Kind::Films) => {
+                let mut v: Vec<&Entry> = self
+                    .of_kind(kind)
+                    .filter(|e| {
+                        e.item.kind() == ItemKind::Film
+                            && e.item.matched == MatchState::Matched
+                            && !rank(&e.item).0
+                            && e.item
+                                .details
+                                .as_deref()
+                                .is_some_and(|d| of_the_year(d, self.today))
+                    })
+                    .collect();
+                v.sort_by_key(|e| {
+                    (
+                        rank(&e.item),
+                        e.item.details.as_ref().map(|d| d.title.to_lowercase()),
+                    )
+                });
+                v.truncate(usize::from(MAX_TOP_OF_YEAR));
+                v
+            }
             // one per show played, the last played first: its episode in progress or only
             // begun, else the next after the one watched (episodes in the order of their ids)
             (Row::Continue, Kind::Shows) => {
@@ -671,13 +764,17 @@ impl FakeLibrary {
     }
 
     fn list(&self, kind: Kind, sort: Sort) -> Result<List, LibraryError> {
+        if sort == Sort::Rating && !self.rated {
+            return Err(LibraryError::NotYet(NotYet::Ratings));
+        }
         if kind == Kind::Shows {
             return match sort {
-                Sort::Rating => Err(LibraryError::NotYet(NotYet::Ratings)),
-                Sort::Title | Sort::Year | Sort::DateAdded | Sort::Runtime => Ok(List {
-                    items: vec![self.show()],
-                    truncated: false,
-                }),
+                Sort::Title | Sort::Year | Sort::DateAdded | Sort::Rating | Sort::Runtime => {
+                    Ok(List {
+                        items: vec![self.show()],
+                        truncated: false,
+                    })
+                }
             };
         }
         let mut picked: Vec<&Entry> = self.of_kind(kind).collect();
@@ -718,7 +815,10 @@ impl FakeLibrary {
                     ))
             }),
             Sort::DateAdded => picked.sort_by_key(|a| std::cmp::Reverse(a.added)),
-            Sort::Rating => return Err(LibraryError::NotYet(NotYet::Ratings)),
+            // the best rated first, those without a score last, then by title
+            Sort::Rating => picked.sort_by(|a, b| {
+                (rank(&a.item), title(a), number(a)).cmp(&(rank(&b.item), title(b), number(b)))
+            }),
             // the longest first, those without a runtime last
             Sort::Runtime => picked.sort_by(|a, b| {
                 (runtime(a).is_none(), runtime(a), title(a)).cmp(&(
@@ -1198,7 +1298,8 @@ mod tests {
         );
         assert_eq!(
             row(&mut lib, Row::TopOfYear, Kind::Films),
-            Err(LibraryError::NotYet(NotYet::Ratings))
+            Ok(vec![]),
+            "none of the year at the fake's today"
         );
         assert_eq!(
             row(&mut lib, Row::Continue, Kind::Shows),
@@ -1209,6 +1310,72 @@ mod tests {
             row(&mut lib, Row::Continue, Kind::Films),
             Ok(vec![ItemId(4), ItemId(1)]),
             "films: those in progress"
+        );
+    }
+
+    #[test]
+    fn the_year_s_best_and_the_order_by_rating() {
+        let mut lib = FakeLibrary::new();
+        assert_eq!(row(&mut lib, Row::TopOfYear, Kind::Shows), Ok(vec![]));
+        // Ten Lanterns has a year only, 1999's
+        lib.set_today(Date {
+            year: 1999,
+            month: 12,
+            day: 31,
+        });
+        assert_eq!(
+            row(&mut lib, Row::TopOfYear, Kind::Films),
+            Ok(vec![ItemId(1)])
+        );
+        // the show first aired on 2015-03-02: in the 12 months up to that day a year on
+        lib.set_today(Date {
+            year: 2016,
+            month: 3,
+            day: 2,
+        });
+        assert_eq!(
+            row(&mut lib, Row::TopOfYear, Kind::Shows),
+            Ok(vec![show_item()])
+        );
+        assert_eq!(row(&mut lib, Row::TopOfYear, Kind::Films), Ok(vec![]));
+        lib.set_today(Date {
+            year: 2016,
+            month: 3,
+            day: 3,
+        });
+        assert_eq!(row(&mut lib, Row::TopOfYear, Kind::Shows), Ok(vec![]));
+        let mut s = FakeSessions::new();
+        let mut all = |lib: &mut FakeLibrary, kind| match lib
+            .request(
+                &LibraryRequest::All {
+                    id: QueryId(2),
+                    kind,
+                    sort: Sort::Rating,
+                },
+                &mut s,
+            )
+            .as_slice()
+        {
+            [CoreEvent::Library(LibraryEvent::All { list, .. })] => list
+                .as_ref()
+                .map(|l| l.items.iter().map(|i| i.id).collect::<Vec<_>>())
+                .map_err(|e| *e),
+            other => panic!("not a list: {other:?}"),
+        };
+        // 78, 71, 64; then those without a score by name
+        assert_eq!(
+            all(&mut lib, Kind::Films),
+            Ok(vec![ItemId(1), ItemId(3), ItemId(2), ItemId(8), ItemId(4)])
+        );
+        assert_eq!(all(&mut lib, Kind::Shows), Ok(vec![show_item()]));
+        lib.set_rated(false);
+        assert_eq!(
+            all(&mut lib, Kind::Films),
+            Err(LibraryError::NotYet(NotYet::Ratings))
+        );
+        assert_eq!(
+            row(&mut lib, Row::TopOfYear, Kind::Shows),
+            Err(LibraryError::NotYet(NotYet::Ratings))
         );
     }
 

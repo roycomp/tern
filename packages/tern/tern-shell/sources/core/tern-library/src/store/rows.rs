@@ -44,6 +44,10 @@ pub enum Order {
     Added,
     /// The longest first (TMDB's runtime); those without one last, by title.
     Runtime,
+    /// The best rated first by the library's score ([`super::ratings::audience`]: IMDb's
+    /// users'), more votes first among equals, then by title; those without a score last, by
+    /// title. An episode goes by its show's score.
+    Rating,
 }
 
 /// A place with what it holds.
@@ -207,6 +211,14 @@ impl Library {
                 " ORDER BY coalesce(e.runtime, t.runtime) IS NULL, \
                  coalesce(e.runtime, t.runtime) DESC, r.title COLLATE NOCASE, r.season, \
                  r.episode, f.path LIMIT ?2"
+            )))?,
+            Order::Rating => self.stmt(item_query!(concat!(
+                "WHERE f.missing_since IS NULL AND ",
+                kind_is!(),
+                " ORDER BY ",
+                by_audience!(),
+                ", coalesce(t.title, r.title) COLLATE NOCASE, r.year, r.season, r.episode, \
+                 r.air_date, r.edition, r.part, f.path LIMIT ?2"
             )))?,
         };
         let items = stmt.query(&params, read_item)?;

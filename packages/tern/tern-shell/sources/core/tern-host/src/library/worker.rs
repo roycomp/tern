@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use tern_api::library::{
     EXPLORE_ITEMS, EXPLORE_POPULAR_FOR, EXPLORE_TOP_FOR, Explore, ExploreError, ExploreList, Item,
-    ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW, NotYet,
-    Recording, Row, Season, ShowId,
+    ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW,
+    MAX_TOP_OF_YEAR, NotYet, QueryId, Recording, Row, Season, ShowId, Sort,
 };
 use tern_library::scan::Source;
 use tern_library::store::ratings::InLibrary;
@@ -91,14 +91,7 @@ impl Worker {
                     // films have no "next": theirs is the films in progress
                     Row::Continue if kind == Kind::Films => lib.resume_row(k, limit),
                     Row::Continue => lib.continue_row(limit),
-                    Row::TopOfYear => {
-                        return self.tell(LibraryEvent::Row {
-                            id,
-                            row,
-                            kind,
-                            items: Err(LibraryError::NotYet(NotYet::Ratings)),
-                        });
-                    }
+                    Row::TopOfYear => return self.top_of_year(lib, id, kind, limit),
                 };
                 match found {
                     Ok(stored) => self.tell_with(
@@ -124,12 +117,10 @@ impl Worker {
                 sort,
             } => self.shows(lib, id, sort),
             LibraryRequest::All { id, kind, sort } => {
-                let found = match conv::order(sort) {
-                    Err(wait) => Err(LibraryError::NotYet(wait)),
-                    Ok(order) => lib
-                        .list(conv::kind(kind), order, MAX_ITEMS + 1)
-                        .map_err(|e| conv::error(&e)),
-                };
+                let found = order(lib, kind, sort).and_then(|order| {
+                    lib.list(conv::kind(kind), order, MAX_ITEMS + 1)
+                        .map_err(|e| conv::error(&e))
+                });
                 match found {
                     Ok(mut stored) => {
                         let truncated = stored.len() > MAX_ITEMS;
@@ -295,6 +286,47 @@ impl Worker {
         }
     }
 
+    /// "Top of the year" (`tern_api::library::Row::TopOfYear`) of `kind` at the wall clock's
+    /// now: not yet while no ratings of the kind were fetched; the films' files go with it,
+    /// for the loop (a show's item is played by its own request).
+    fn top_of_year(&self, lib: &mut Library, id: QueryId, kind: Kind, limit: usize) {
+        let row = Row::TopOfYear;
+        let answer = |items| {
+            self.tell(LibraryEvent::Row {
+                id,
+                row,
+                kind,
+                items,
+            })
+        };
+        match lib.ratings_kept(conv::title_kind(kind)) {
+            Ok(true) => {}
+            Ok(false) => return answer(Err(LibraryError::NotYet(NotYet::Ratings))),
+            Err(e) => return answer(Err(conv::error(&e))),
+        }
+        let limit = limit.min(usize::from(MAX_TOP_OF_YEAR));
+        let now = (self.wall)();
+        match kind {
+            Kind::Films => match lib.top_films(now, limit) {
+                Ok(stored) => self.tell_with(
+                    LibraryEvent::Row {
+                        id,
+                        row,
+                        kind,
+                        items: Ok(stored.iter().map(conv::item).collect()),
+                    },
+                    &stored,
+                ),
+                Err(e) => answer(Err(conv::error(&e))),
+            },
+            Kind::Shows => answer(
+                lib.top_shows(now, limit)
+                    .map(|shows| shows.iter().map(conv::show_item).collect())
+                    .map_err(|e| conv::error(&e)),
+            ),
+        }
+    }
+
     /// An Explore list, answered at once: as kept on the box (fetched again when older than
     /// its time, `refreshing`), else `Loading` while the TMDB thread fetches it, or why it
     /// can't be had. Its library films' files go with it, for the loop (a show's item is
@@ -389,14 +421,14 @@ impl Worker {
         sort: tern_api::library::Sort,
     ) {
         let kind = Kind::Shows;
-        let order = match conv::order(sort) {
+        let order = match order(lib, kind, sort) {
             Ok(o) => o,
-            Err(wait) => {
+            Err(e) => {
                 return self.tell(LibraryEvent::All {
                     id,
                     kind,
                     sort,
-                    list: Err(LibraryError::NotYet(wait)),
+                    list: Err(e),
                 });
             }
         };
@@ -802,6 +834,23 @@ impl Worker {
             &mut there,
         )
     }
+}
+
+/// The store's order for `sort` of `kind`; by rating, not yet while no ratings of the kind
+/// were fetched.
+fn order(
+    lib: &mut Library,
+    kind: Kind,
+    sort: Sort,
+) -> Result<tern_library::store::Order, LibraryError> {
+    if sort == Sort::Rating
+        && !lib
+            .ratings_kept(conv::title_kind(kind))
+            .map_err(|e| conv::error(&e))?
+    {
+        return Err(LibraryError::NotYet(NotYet::Ratings));
+    }
+    Ok(conv::order(sort))
 }
 
 fn ms(d: Duration) -> i64 {

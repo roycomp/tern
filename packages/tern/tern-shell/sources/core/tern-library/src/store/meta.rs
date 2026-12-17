@@ -882,6 +882,10 @@ impl Library {
                 "t.runtime IS NULL, t.runtime DESC, coalesce(t.title, g.name) COLLATE NOCASE, \
                  g.id"
             ))?,
+            super::Order::Rating => self.stmt(shows!(concat!(
+                by_audience!(),
+                ", coalesce(t.title, g.name) COLLATE NOCASE, g.year, g.id"
+            )))?,
         };
         let shows = stmt.query(&params, |r| {
             Ok(ShowEntry {

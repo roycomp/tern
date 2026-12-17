@@ -415,6 +415,8 @@ fn a_scan_at_start_fills_the_rows_and_lists_by_kind() {
     );
     let (resume, _) = r.row(Row::Resume, Kind::Films);
     assert_eq!(resume, Ok(vec![]));
+    // no ratings fetched yet (no MDBList key): the year's best and the order by rating wait
+    // for them (once some came: below)
     let (top, _) = r.row(Row::TopOfYear, Kind::Films);
     assert_eq!(top, Err(LibraryError::NotYet(NotYet::Ratings)));
     let (cont, _) = r.row(Row::Continue, Kind::Shows);
@@ -461,6 +463,73 @@ fn a_scan_at_start_fills_the_rows_and_lists_by_kind() {
         LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
     });
     assert_eq!(told.setting, PlaceSetting::Films);
+}
+
+/// The rig's clock (`config`) is 2027-01-15: the year's best are those out from 2026-01-15.
+#[test]
+fn the_year_s_best_and_the_order_by_rating_once_ratings_came() {
+    if no_sqlite() {
+        return;
+    }
+    use tern_library::store::meta::{TitleKind, TitleRecord};
+    use tern_library::store::ratings::{RatingsRecord, ScoreRecord};
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let mut r = Rig::start(config(&scratch, &fs));
+    r.scanned();
+    // matched and rated as a TMDB and an MDBList round leave them (made-up dates and scores),
+    // through a connection of the test's own
+    {
+        let mut lib = tern_library::store::Library::open(&scratch.db()).expect("the store");
+        assert_eq!(lib.ratings_kept(TitleKind::Film), Ok(false));
+        let now = 1_800_000_000;
+        for t in lib.groups_to_match(now, "en-US", 10).expect("groups") {
+            let (kind, tmdb, date, score) = match t.name.as_str() {
+                "Paper Boat" => (TitleKind::Film, 41, "2026-06-01", 72),
+                // the best, but out before the 12 months
+                "Ten Lanterns" => (TitleKind::Film, 42, "2026-01-14", 90),
+                "Harbour Lights" => (TitleKind::Show, 43, "2026-09-09", 80),
+                _ => continue,
+            };
+            let rec = TitleRecord {
+                tmdb,
+                imdb: None,
+                title: t.name.clone(),
+                original_title: None,
+                year: Some(2026),
+                date: Some(date.into()),
+                overview: None,
+                runtime: None,
+                genres: Vec::new(),
+                certification: None,
+                poster: None,
+                backdrop: None,
+                logo: None,
+                cast: Vec::new(),
+                directors: Vec::new(),
+            };
+            let title = lib.put_title(kind, &rec, "en-US", now).expect("title");
+            lib.set_matched(t.id, title, now).expect("matched");
+            let rated = RatingsRecord {
+                imdb: Some(ScoreRecord {
+                    value: score,
+                    votes: Some(500),
+                }),
+                ..RatingsRecord::default()
+            };
+            lib.put_ratings(kind, tmdb, &rated, now).expect("ratings");
+        }
+    }
+    let (top, files) = r.row(Row::TopOfYear, Kind::Films);
+    let top = top.expect("a row");
+    assert_eq!(titles(&top), ["Paper Boat"]);
+    assert_eq!(files.len(), 1, "its file goes with it, for the loop");
+    let (shows, _) = r.row(Row::TopOfYear, Kind::Shows);
+    assert_eq!(titles(&shows.expect("a row")), ["Harbour Lights (2 in 1)"]);
+    let by_rating = r.all(Kind::Films, Sort::Rating).expect("a list");
+    assert_eq!(titles(&by_rating.items), ["Ten Lanterns", "Paper Boat"]);
+    let shows = r.all(Kind::Shows, Sort::Rating).expect("a list");
+    assert_eq!(titles(&shows.items), ["Harbour Lights (2 in 1)"]);
 }
 
 #[test]

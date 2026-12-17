@@ -19,8 +19,8 @@
 
 use std::time::Duration;
 
-use super::meta::{GroupId, PictureId, PictureRef, TitleKind};
-use super::{FileId, Library, Result, to_i64};
+use super::meta::{GroupId, MatchCode, PictureId, PictureRef, ShowEntry, TitleKind, TitleMeta};
+use super::{FileId, Item, Library, MAX_ITEMS, Order, Result, read_item, to_i64};
 use crate::sqlite::{Row, Value};
 
 /// A library title's ratings are asked again this long after they were fetched (so that
@@ -52,6 +52,53 @@ pub struct RatingsRecord {
 impl RatingsRecord {
     pub fn is_empty(&self) -> bool {
         self.imdb.is_none() && self.rt_critics.is_none() && self.rt_audience.is_none()
+    }
+}
+
+/// The one score the library's titles are ranked by ("Top of the year", the full list by
+/// rating; the API's `Ratings::audience`): IMDb's users' (on a scale of 100, 7.4 is 74), its
+/// votes breaking ties. An audience's own mean rating, as IMDb's is, and not a share of
+/// positive reviews (Rotten Tomatoes' two scores), kept in tenths, the source MDBList has for
+/// the most titles, with the most votes; and the score Explore's "Top rated" is ordered by
+/// unless the settings say otherwise. Sources aren't mixed: a mean of whichever scores a title
+/// has would rank titles with different sources on different scales. A title without it has
+/// no rank (left out of "Top of the year", last in the list by rating). The store's SQL
+/// orders by it too (`by_audience!`).
+pub fn audience(r: &RatingsRecord) -> Option<ScoreRecord> {
+    r.imdb
+}
+
+/// The days "Top of the year" takes titles from: the 12 months up to today (UTC), from the
+/// same day a year before to today, both counted in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PastYear {
+    /// `YYYY-MM-DD`, the first day.
+    pub since: String,
+    /// `YYYY-MM-DD`, today.
+    pub until: String,
+    /// Today's year.
+    pub year: i64,
+}
+
+impl PastYear {
+    /// The 12 months up to the UTC day `now` (seconds since the epoch) falls in.
+    pub fn at(now: i64) -> PastYear {
+        let (y, m, d) = crate::explore::civil(now.div_euclid(86_400));
+        PastYear {
+            since: format!("{:04}-{m:02}-{d:02}", y - 1),
+            until: format!("{y:04}-{m:02}-{d:02}"),
+            year: y,
+        }
+    }
+
+    /// Whether a title came out within it: by its date (a film's release, a show's first air
+    /// date, `YYYY-MM-DD`, which compares as text); a title with a year only, when that is
+    /// this year (a year before it may lie earlier than 12 months).
+    pub fn holds(&self, t: &TitleMeta) -> bool {
+        match t.date.as_deref().filter(|d| !d.is_empty()) {
+            Some(d) => d >= self.since.as_str() && d <= self.until.as_str(),
+            None => t.year.is_some_and(|y| i64::from(y) == self.year),
+        }
     }
 }
 
@@ -185,6 +232,64 @@ impl Library {
             u32::try_from(shows).unwrap_or(u32::MAX),
             kept,
         ))
+    }
+
+    /// Whether ratings of any library title of `kind` are kept (fetched, possibly with no
+    /// score): none before MDBList was first asked (no key), or after they were all dropped.
+    pub fn ratings_kept(&mut self, kind: TitleKind) -> Result<bool> {
+        let any = self
+            .stmt(
+                "SELECT EXISTS (SELECT 1 FROM ratings rt JOIN titles t ON t.kind = rt.kind \
+                 AND t.tmdb = rt.tmdb WHERE rt.kind = ?1)",
+            )?
+            .query_one(&[Value::Int(kind.code())], |r| r.int(0))?;
+        Ok(any.unwrap_or(0) != 0)
+    }
+
+    /// "Top of the year" for films: the matched films with a file there and a score
+    /// ([`audience`]) that came out within the 12 months up to `now` ([`PastYear`]), the
+    /// best first (more votes first among equals, then by title), one item each (its file
+    /// with no edition and its first part first), at most `limit`.
+    pub fn top_films(&mut self, now: i64, limit: usize) -> Result<Vec<Item>> {
+        let past = PastYear::at(now);
+        let rated = self
+            .stmt(item_query!(concat!(
+                "WHERE f.missing_since IS NULL AND r.kind = 1 AND g.state = 1 AND t.kind = 1 \
+                 AND rt.imdb IS NOT NULL ORDER BY ",
+                by_audience!(),
+                ", t.title COLLATE NOCASE, t.id, r.edition IS NOT NULL, coalesce(r.part, 0), \
+                 f.id"
+            )))?
+            .query(&[], read_item)?;
+        let mut seen = std::collections::HashSet::new();
+        let top = rated
+            .into_iter()
+            .filter(|i| {
+                i.title
+                    .as_ref()
+                    .is_some_and(|t| past.holds(t) && seen.insert(t.id))
+            })
+            .take(limit)
+            .collect();
+        self.with_credits(top)
+    }
+
+    /// "Top of the year" for shows: the matched shows with an episode there and a score
+    /// ([`audience`]) first aired within the 12 months up to `now` ([`PastYear`]), in the
+    /// order of [`Order::Rating`], at most `limit`.
+    pub fn top_shows(&mut self, now: i64, limit: usize) -> Result<Vec<ShowEntry>> {
+        let past = PastYear::at(now);
+        Ok(self
+            .show_list(Order::Rating, MAX_ITEMS)?
+            .into_iter()
+            .filter(|s| {
+                s.state == MatchCode::Matched
+                    && s.title
+                        .as_ref()
+                        .is_some_and(|t| audience(&t.ratings).is_some() && past.holds(t))
+            })
+            .take(limit)
+            .collect())
     }
 
     /// A title's ratings as fetched at `now` (all none: MDBList has none).

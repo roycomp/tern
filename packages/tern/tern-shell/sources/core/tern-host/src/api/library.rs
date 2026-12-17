@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tern_api::library::{
     self as api, Artwork, CastMember, Details, Item, ItemId, Kind, LibraryError, MatchState,
-    NotYet, PlaceInfo, PlaceSetting, ShowId, Sort, Title, UserState,
+    PlaceInfo, PlaceSetting, ShowId, Sort, Title, UserState,
 };
 use tern_core::prefs::RatingSource;
 use tern_library::explore;
@@ -111,14 +111,14 @@ pub(crate) fn api_kind(k: store::Kind) -> Kind {
     }
 }
 
-/// The store's order for a sort, or what the sort waits for.
-pub(crate) fn order(s: Sort) -> Result<Order, NotYet> {
+/// The store's order for a sort (by rating, the worker first asks whether ratings came).
+pub(crate) fn order(s: Sort) -> Order {
     match s {
-        Sort::Title => Ok(Order::Title),
-        Sort::Year => Ok(Order::Year),
-        Sort::DateAdded => Ok(Order::Added),
-        Sort::Rating => Err(NotYet::Ratings),
-        Sort::Runtime => Ok(Order::Runtime),
+        Sort::Title => Order::Title,
+        Sort::Year => Order::Year,
+        Sort::DateAdded => Order::Added,
+        Sort::Rating => Order::Rating,
+        Sort::Runtime => Order::Runtime,
     }
 }
 
@@ -736,11 +736,11 @@ mod tests {
 
     #[test]
     fn sorts_and_settings() {
-        assert_eq!(order(Sort::Title), Ok(Order::Title));
-        assert_eq!(order(Sort::Year), Ok(Order::Year));
-        assert_eq!(order(Sort::DateAdded), Ok(Order::Added));
-        assert_eq!(order(Sort::Rating), Err(NotYet::Ratings));
-        assert_eq!(order(Sort::Runtime), Ok(Order::Runtime));
+        assert_eq!(order(Sort::Title), Order::Title);
+        assert_eq!(order(Sort::Year), Order::Year);
+        assert_eq!(order(Sort::DateAdded), Order::Added);
+        assert_eq!(order(Sort::Rating), Order::Rating);
+        assert_eq!(order(Sort::Runtime), Order::Runtime);
         for s in [PlaceSetting::Auto, PlaceSetting::Films, PlaceSetting::Shows] {
             assert_eq!(api_setting(setting(s)), s);
         }

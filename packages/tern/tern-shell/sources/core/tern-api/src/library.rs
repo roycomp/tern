@@ -91,7 +91,9 @@
 //! them; a source MDBList has nothing from is none. When ratings come,
 //! [`LibraryEvent::RatingsChanged`] says so for the kind, with its rows said changed: a UI
 //! asks again what it shows of the kind (its rows, a full list, a title's details). The
-//! notice MDBList asks for: [`MDBLIST_NOTICE`].
+//! notice MDBList asks for: [`MDBLIST_NOTICE`]. The library's titles are ranked by one score,
+//! [`Ratings::audience`] (IMDb's users'): [`Row::TopOfYear`] and [`Sort::Rating`], which
+//! answer [`NotYet::Ratings`] only while no ratings of the kind have been fetched.
 //!
 //! # Explore (films and shows)
 //!
@@ -178,7 +180,14 @@ pub enum Row {
     /// The files added last; for TV one item per show (its newest file), the show with the
     /// newest first.
     RecentlyAdded,
-    /// The best rated of the last 12 months: [`NotYet::Ratings`] until ratings come.
+    /// The best rated of the last 12 months, from the library: its matched films (for TV, its
+    /// shows, one [`Title::Show`] item each, as [`LibraryRequest::All`] gives them) released
+    /// (a show first aired) from the same day a year before to today (UTC), by
+    /// [`Details::date`] (one with a year only: when it is this year's); ranked by
+    /// [`Ratings::audience`], the best first, more votes first among equals, then by title;
+    /// those without that score left out; at most [`MAX_TOP_OF_YEAR`] (a film once, whatever
+    /// its files). [`NotYet::Ratings`] while no ratings of the kind have been fetched (no
+    /// MDBList key); once some have, possibly empty.
     TopOfYear,
     /// TV: one item per show played, the show played last first: its episode in progress,
     /// or the next not yet watched after the one watched last. Films: those in progress
@@ -195,7 +204,9 @@ pub enum Sort {
     Year,
     /// The files added last first.
     DateAdded,
-    /// [`NotYet::Ratings`] until ratings come.
+    /// The best rated first by [`Ratings::audience`] (an episode by its show's), more votes
+    /// first among equals, then by title; those without that score last, by title.
+    /// [`NotYet::Ratings`] while no ratings of the kind have been fetched (no MDBList key).
     Rating,
     /// [`NotYet::Details`] until the titles' details come.
     Runtime,
@@ -363,6 +374,15 @@ impl Ratings {
             RatingSource::RtCritics => self.rt_critics,
             RatingSource::RtAudience => self.rt_audience,
         }
+    }
+
+    /// The one score the library ranks its titles by ([`Row::TopOfYear`], [`Sort::Rating`]):
+    /// IMDb's users' (its votes breaking ties). An audience's own mean rating, kept in tenths,
+    /// the source MDBList has for the most titles and with the most votes, and Explore's
+    /// default ([`RatingSource::Imdb`]). Sources aren't mixed: a mean of whichever scores a
+    /// title has would rank titles on different scales. A title without it has no rank.
+    pub fn audience(&self) -> Option<Score> {
+        self.imdb
     }
 
     /// None of the three.
@@ -905,6 +925,8 @@ pub const MAX_CAST: usize = 10;
 
 /// The most items a row carries, whatever its `limit`.
 pub const MAX_ROW: u16 = 200;
+/// The most items [`Row::TopOfYear`] carries, whatever its `limit`.
+pub const MAX_TOP_OF_YEAR: u16 = 20;
 /// The most items the full list carries ([`List::truncated`] beyond).
 pub const MAX_ITEMS: usize = 10_000;
 /// An item plays from this much before its resume point (to find the thread again).

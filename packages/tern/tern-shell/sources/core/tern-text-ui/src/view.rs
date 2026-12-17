@@ -381,6 +381,7 @@ fn library_view(app: &App) -> FilesView {
                 detail: match page {
                     Page::Resume => "In progress, last played first".to_string(),
                     Page::Recent => "Newest first".to_string(),
+                    Page::Top => "Best rated of the last 12 months".to_string(),
                     Page::All => "Every one, sorted".to_string(),
                     Page::Episodes(_) => String::new(),
                 },

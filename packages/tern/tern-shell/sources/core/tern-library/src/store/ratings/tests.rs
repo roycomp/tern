@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::recognise::{PlaceKind, recognise};
-use crate::store::meta::{TitleKind, TitleRecord};
+use crate::store::meta::{TitleKind, TitleMeta, TitleRecord};
 use crate::store::{Order, PlaceId};
 use crate::testutil::{Scratch, no_sqlite};
 use std::path::Path;
@@ -338,4 +338,302 @@ fn mdblist_s_requests_are_counted_by_day() {
     assert_eq!(lib.mdblist_used(day + 1), Ok(0), "a new day starts at 0");
     lib.mdblist_count(day + 1).expect("count");
     assert_eq!(lib.mdblist_used(day + 1), Ok(1));
+}
+
+/// Made-up films and shows for "Top of the year" and the order by rating, at [`NOW`]
+/// (2030-03-17): the name in a file, its TMDB id and kind, its date, year and ratings.
+type Rated = (
+    &'static str,
+    i64,
+    TitleKind,
+    Option<&'static str>,
+    u16,
+    RatingsRecord,
+);
+
+fn imdb(value: u8, votes: Option<u32>) -> RatingsRecord {
+    RatingsRecord {
+        imdb: s(value, votes),
+        ..RatingsRecord::default()
+    }
+}
+
+fn rated_library(tag: &str) -> (Scratch, Library, Vec<FileId>) {
+    let sc = Scratch::new(tag);
+    let mut lib = Library::open(&sc.0).expect("open");
+    let place = lib.place(Path::new("/m")).expect("place");
+    let names = [
+        "Alder Run (2029) part1.mkv",
+        "Alder Run (2029) part2.mkv",
+        "Birch Hollow (2029).mkv",
+        "Cedar Line (2029).mkv",
+        "Dune Path (2030).mkv",
+        "Elm Quay (2030).mkv",
+        "Fir Gate (2029).mkv",
+        "Gorse Bank (2030).mkv",
+        "Hazel Moor (2029).mkv",
+        "Ivy Lane (2029).mkv",
+        "Juniper Sound/Juniper Sound S01E01.mkv",
+        "Kestrel Point/Kestrel Point S01E01.mkv",
+        "Linden Wharf/Linden Wharf S01E01.mkv",
+        "Moss Harbour/Moss Harbour S01E01.mkv",
+    ];
+    let files = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| add(&mut lib, place, n, i as i64))
+        .collect();
+    let rt_only = RatingsRecord {
+        rt_critics: s(88, Some(40)),
+        ..RatingsRecord::default()
+    };
+    let titles: [Rated; 12] = [
+        (
+            "Alder Run",
+            601,
+            TitleKind::Film,
+            Some("2029-09-01"),
+            2029,
+            imdb(81, Some(1200)),
+        ),
+        (
+            "Birch Hollow",
+            602,
+            TitleKind::Film,
+            Some("2029-03-20"),
+            2029,
+            imdb(81, Some(5000)),
+        ),
+        // a day before the 12 months
+        (
+            "Cedar Line",
+            603,
+            TitleKind::Film,
+            Some("2029-03-16"),
+            2029,
+            imdb(70, Some(100)),
+        ),
+        // no IMDb score: no rank
+        (
+            "Dune Path",
+            604,
+            TitleKind::Film,
+            Some("2030-01-10"),
+            2030,
+            rt_only,
+        ),
+        // a year only, this year's
+        ("Elm Quay", 605, TitleKind::Film, None, 2030, imdb(60, None)),
+        (
+            "Fir Gate",
+            606,
+            TitleKind::Film,
+            Some("2029-12-01"),
+            2029,
+            imdb(81, Some(1200)),
+        ),
+        // not out yet
+        (
+            "Gorse Bank",
+            607,
+            TitleKind::Film,
+            Some("2030-04-01"),
+            2030,
+            imdb(90, Some(300)),
+        ),
+        // the first day of the 12 months
+        (
+            "Ivy Lane",
+            609,
+            TitleKind::Film,
+            Some("2029-03-17"),
+            2029,
+            imdb(50, Some(10)),
+        ),
+        (
+            "Juniper Sound",
+            711,
+            TitleKind::Show,
+            Some("2029-10-01"),
+            2029,
+            imdb(77, Some(900)),
+        ),
+        (
+            "Kestrel Point",
+            712,
+            TitleKind::Show,
+            Some("2028-05-01"),
+            2028,
+            imdb(95, Some(80)),
+        ),
+        (
+            "Linden Wharf",
+            713,
+            TitleKind::Show,
+            Some("2030-02-01"),
+            2030,
+            rt_only,
+        ),
+        // Hazel Moor and Moss Harbour stay unmatched
+        ("", 0, TitleKind::Film, None, 0, RatingsRecord::default()),
+    ];
+    for t in lib.groups_to_match(NOW, "en-US", 50).expect("tasks") {
+        let Some((name, tmdb, kind, date, year, _)) = titles.iter().find(|r| r.0 == t.name) else {
+            continue;
+        };
+        let rec = TitleRecord {
+            date: date.map(str::to_string),
+            year: Some(*year),
+            ..record(*tmdb, name)
+        };
+        let id = lib.put_title(*kind, &rec, "en-US", NOW).expect("title");
+        lib.set_matched(t.id, id, NOW).expect("matched");
+    }
+    assert_eq!(lib.ratings_kept(TitleKind::Film), Ok(false));
+    for (name, tmdb, kind, _, _, r) in &titles {
+        if !name.is_empty() {
+            lib.put_ratings(*kind, *tmdb, r, NOW).expect("ratings");
+        }
+    }
+    (sc, lib, files)
+}
+
+fn names_of(items: &[crate::store::Item]) -> Vec<String> {
+    items
+        .iter()
+        .map(|i| match &i.title {
+            Some(t) => t.title.clone(),
+            None => format!("({})", i.path.display()),
+        })
+        .collect()
+}
+
+#[test]
+fn the_year_s_best_are_the_matched_with_a_score_out_in_the_last_12_months() {
+    if no_sqlite() {
+        return;
+    }
+    let (_s, mut lib, files) = rated_library("top-of-year");
+    assert_eq!(lib.ratings_kept(TitleKind::Film), Ok(true));
+    assert_eq!(lib.ratings_kept(TitleKind::Show), Ok(true));
+    let top = lib.top_films(NOW, 20).expect("films");
+    // the best first; among equals more votes first, then by title; one item a film, its
+    // first part
+    assert_eq!(
+        names_of(&top),
+        [
+            "Birch Hollow",
+            "Alder Run",
+            "Fir Gate",
+            "Elm Quay",
+            "Ivy Lane"
+        ]
+    );
+    assert_eq!(top[1].file, files[0]);
+    assert_eq!(
+        names_of(&lib.top_films(NOW, 2).expect("two")),
+        ["Birch Hollow", "Alder Run"]
+    );
+    let shows: Vec<_> = lib
+        .top_shows(NOW, 20)
+        .expect("shows")
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(shows, ["Juniper Sound"]);
+    // a year on, the window has moved past them all
+    assert!(
+        lib.top_films(NOW + 400 * DAY, 20)
+            .expect("later")
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_list_by_rating_puts_those_without_a_score_last_by_title() {
+    if no_sqlite() {
+        return;
+    }
+    let (_s, mut lib, _) = rated_library("by-rating");
+    let films = lib
+        .list(crate::store::Kind::Films, Order::Rating, 50)
+        .expect("films");
+    let names: Vec<String> = films
+        .iter()
+        .map(|i| match (&i.title, &i.what) {
+            (Some(t), _) => t.title.clone(),
+            (None, crate::recognise::Recognised::Film(f)) => f.title.clone(),
+            (None, other) => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Gorse Bank",
+            "Birch Hollow",
+            "Alder Run",
+            "Alder Run",
+            "Fir Gate",
+            "Cedar Line",
+            "Elm Quay",
+            "Ivy Lane",
+            "Dune Path",
+            "Hazel Moor",
+        ]
+    );
+    let shows: Vec<_> = lib
+        .show_list(Order::Rating, 50)
+        .expect("shows")
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(
+        shows,
+        [
+            "Kestrel Point",
+            "Juniper Sound",
+            "Linden Wharf",
+            "Moss Harbour"
+        ]
+    );
+}
+
+#[test]
+fn the_past_year_runs_from_the_same_day_a_year_before() {
+    let past = PastYear::at(NOW);
+    assert_eq!(
+        (past.since.as_str(), past.until.as_str(), past.year),
+        ("2029-03-17", "2030-03-17", 2030)
+    );
+    // 29 February: the same day a year before doesn't exist, and compares as text all the
+    // same (from 1 March)
+    let feb29 = PastYear::at(1_961_625_600 + 3600);
+    assert_eq!(
+        (feb29.since.as_str(), feb29.until.as_str()),
+        ("2031-02-29", "2032-02-29")
+    );
+    let title = |date: Option<&str>, year| TitleMeta {
+        id: 1,
+        kind: TitleKind::Film,
+        tmdb: 1,
+        imdb: None,
+        title: "Made Up".into(),
+        original_title: None,
+        year: Some(year),
+        date: date.map(str::to_string),
+        overview: None,
+        runtime: None,
+        genres: Vec::new(),
+        certification: None,
+        poster: None,
+        backdrop: None,
+        logo: None,
+        cast: Vec::new(),
+        directors: Vec::new(),
+        ratings: RatingsRecord::default(),
+    };
+    assert!(feb29.holds(&title(Some("2031-03-01"), 2031)));
+    assert!(!feb29.holds(&title(Some("2031-02-28"), 2031)));
+    assert!(feb29.holds(&title(None, 2032)));
+    assert!(!feb29.holds(&title(None, 2031)));
 }

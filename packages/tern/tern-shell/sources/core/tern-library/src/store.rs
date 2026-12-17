@@ -82,6 +82,13 @@ macro_rules! ratings_cols {
          rt.rt_audience_votes"
     };
 }
+/// The order of the library's ratings ([`ratings::audience`]: IMDb's users' score), as SQL
+/// over `rt.`: the best first, more votes first among equals, those without one last.
+macro_rules! by_audience {
+    () => {
+        "rt.imdb IS NULL, rt.imdb DESC, coalesce(rt.imdb_votes, 0) DESC"
+    };
+}
 use std::ffi::OsString;
 use std::fmt;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
