@@ -152,7 +152,7 @@ impl Ui for HomeUi {
             }
         };
         emit(&lines);
-        let mut front = Front::new(&start, painter, fonts);
+        let mut front = Front::new(&start, painter, fonts, clock::Clock::system());
         drive(&core, &mut *plane, &mut front);
         front.finish(&mut *plane);
         emit(&front.take_lines());

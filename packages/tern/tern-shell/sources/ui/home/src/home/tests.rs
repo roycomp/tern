@@ -267,6 +267,65 @@ fn an_item_changed_is_updated_in_place_everywhere() {
     assert!(h.all.as_ref().is_some_and(|a| a.items[0].state.watched));
 }
 
+/// A removal is said as asked; the core's refusal of it, of a choice of artwork or of the
+/// artwork asked for is said too, never silent.
+#[test]
+fn a_removal_is_said_as_asked_and_a_refusal_says_why() {
+    let toast = |h: &Home| h.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+    let mut h = home_with(10, 0);
+    press(&mut h, &[Key::Down, Key::Right, Key::Select]);
+    let title = h.detail.as_ref().map(|d| words::full_title(&d.item));
+    let title = title.expect("a film's screen");
+    press(
+        &mut h,
+        &[Key::Right, Key::Select, Key::Down, Key::Down, Key::Select],
+    );
+    let asked = press(&mut h, &[Key::Select]);
+    let request = LibraryRequest::Remove { item: ItemId(2) };
+    assert_eq!(asked, vec![Action::Library(request.clone())]);
+    assert!(toast(&h).starts_with(&format!("Removing {title} from the library")));
+    // refused: said, with the title
+    h.library_refused(&request, LibraryError::NoLibrary, NOW);
+    assert_eq!(
+        toast(&h),
+        format!(
+            "Couldn't remove {title} from the library: the library isn't available on this box"
+        )
+    );
+    // a choice of artwork refused
+    h.toast = None;
+    let set = LibraryRequest::SetArtwork {
+        item: ItemId(2),
+        poster: Some(lib::PictureId(7)),
+        backdrop: None,
+    };
+    h.library_refused(&set, LibraryError::Busy, NOW);
+    assert!(toast(&h).starts_with("The artwork chosen couldn't be kept: Tern is busy"));
+    // the artwork asked for refused: the chooser shows why
+    let mut h = home_with(10, 0);
+    press(&mut h, &[Key::Down, Key::Right, Key::Select]);
+    let d = h.detail.as_mut().expect("a film's screen");
+    d.art = Some(crate::detail::ArtView {
+        choices: crate::detail::Choices::Loading,
+        row: 0,
+        col: [0, 0],
+    });
+    h.library_refused(
+        &LibraryRequest::Artwork { item: ItemId(2) },
+        LibraryError::Unreachable,
+        NOW,
+    );
+    let shown = h
+        .detail
+        .as_ref()
+        .and_then(|d| d.art.as_ref())
+        .map(|a| &a.choices);
+    assert_eq!(
+        shown,
+        Some(&crate::detail::Choices::Failed(LibraryError::Unreachable))
+    );
+}
+
 #[test]
 fn ok_on_a_tile_opens_its_screen_which_plays_it_and_back_stops_and_returns() {
     let mut h = home_with(10, 0);

@@ -6,8 +6,9 @@
 //! Resume) and Options. Options opens a short menu over its button: mark watched or
 //! unwatched, choose the artwork, remove from the library (asked twice: OK, then OK again).
 //! Choosing artwork asks the core for every poster and backdrop TMDB has of the title (asked
-//! only then) and shows them as two rows ([`ArtView`]): OK on one makes it the title's. Removing asks the core to forget the item; nothing of the file is touched, and the
-//! next library update finds it again.
+//! only then) and shows them as two rows ([`ArtView`]): OK on one makes it the title's.
+//! Removing asks the core to forget the item; nothing of the file is touched, and the next
+//! library update finds it again.
 //!
 //! Keys: Left and Right between the buttons; OK acts; Play plays from either; Back closes the
 //! menu, then the screen. In the menu Up and Down move, OK acts.

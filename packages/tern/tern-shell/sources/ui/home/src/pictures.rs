@@ -337,6 +337,30 @@ impl Pictures {
         scene.background = scene.background.iter().filter_map(fit).collect();
     }
 
+    /// A frame resolved before (a screen fading out, as it was drawn) kept from eviction
+    /// while it shows: each picture it shows marked used this frame, and any whose texture
+    /// is no longer the one it names taken out (never a freed texture drawn).
+    pub fn hold(&mut self, scene: &mut Scene) {
+        let frame = self.frame;
+        let entries = &mut self.entries;
+        let mut keep = |s: &Shape| -> bool {
+            let Some(p) = s.pic else {
+                return true;
+            };
+            match entries.get_mut(&p.key) {
+                Some(e) if matches!(e.state, State::Ready { tex, .. } if tex == p.tex) => {
+                    e.used = frame;
+                    true
+                }
+                Some(_) | None => false,
+            }
+        };
+        for l in &mut scene.layers {
+            l.shapes.retain(&mut keep);
+        }
+        scene.background.retain(&mut keep);
+    }
+
     fn query(&mut self) -> QueryId {
         let id = QueryId(self.next_query);
         self.next_query += 1;

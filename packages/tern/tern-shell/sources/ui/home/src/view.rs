@@ -3,9 +3,9 @@
 
 //! What moves on screen, apart from what Home decided: a spring for each value that glides
 //! (a bar item widening, the focus's glow, a row's and the page's scroll, a tab's content
-//! coming in, a menu, a message, the player's overlay, bar and lists, the folder browser, a
-//! shelf's full list and its sort chooser, a show's episodes and its season chooser, the
-//! hero's change from one title to the next).
+//! coming in, a menu, a message, the player's overlay, bar and lists, the folder browser's
+//! grid, a shelf's full list and its sort chooser, a show's episodes and its season chooser,
+//! the hero's change from one title to the next, and a change of screen).
 //! [`View::sync`] gives them their targets
 //! from Home after each change; [`View::step`] moves them to a frame's time. Home redraws
 //! while any of them moves ([`View::animating`]) and not at all once they rest.
@@ -239,7 +239,8 @@ impl Screen {
     }
 }
 
-/// A screen's layers and background, kept to fade out.
+/// What was on screen when the screen changed (its layers and background as drawn), fading
+/// out.
 #[derive(Clone, Debug, Default)]
 struct Kept {
     layers: Vec<Layer>,
@@ -272,18 +273,15 @@ pub struct View {
     pub toast_text: String,
     /// The player's motion.
     pub play: PlaySprings,
-    /// The folder browser coming in (0 to 1), and again at each folder; its grid's scroll.
-    pub browser: Spring,
+    /// The folder browser's grid's scroll.
     pub grid: Spring,
-    /// A shelf's full list coming in (0 to 1); its grid's scroll; the sort chooser's lens (the
-    /// sort's index) and whether the chooser has the focus (0 to 1).
-    pub full: Spring,
+    /// A shelf's full list: its grid's scroll; the sort chooser's lens (the sort's index) and
+    /// whether the chooser has the focus (0 to 1).
     pub full_grid: Spring,
     pub sort_lens: Spring,
     pub sort_focus: Spring,
-    /// A show's episodes coming in (0 to 1); its list's scroll (pixels); the season
-    /// chooser's lens (the season's index) and whether the chooser has the focus (0 to 1).
-    pub show: Spring,
+    /// A show's episodes: its list's scroll (pixels); the season chooser's lens (the
+    /// season's index) and whether the chooser has the focus (0 to 1).
     pub show_list: Spring,
     pub season_lens: Spring,
     pub season_focus: Spring,
@@ -294,16 +292,21 @@ pub struct View {
     pub hero_mix: [Spring; 2],
     /// Settings' motion.
     pub set: SetSprings,
-    /// The screen showing, and how far the change to it has come (0 to 1): the screen
-    /// before it (`ghost`: its layers and background as last drawn) fades out as it fades
-    /// in, the same wherever a screen changes.
+    /// The screen showing, and how far the change to it has come (0 to 1): what was on
+    /// screen before it (`ghost`, the last frame drawn, given by [`View::leave`]) fades out
+    /// as it fades in, the same wherever a screen changes.
     screen: Screen,
     pub turn: Spring,
     ghost: Option<Kept>,
-    kept: Option<Kept>,
+    /// A turn has begun and waits for what was on screen ([`View::leaving`]).
+    leaving: bool,
     shown_tab: Tab,
     /// The browser's depth the springs last followed (0: closed).
     shown_depth: usize,
+    /// Whether the full list and a show's episodes were open when the springs last
+    /// followed them (one opened: it comes in where it is).
+    full_open: bool,
+    show_open: bool,
     last: Option<Duration>,
 }
 
@@ -332,13 +335,10 @@ impl View {
             toast: Spring::new(0.0, speed::FADE),
             toast_text: String::new(),
             play: PlaySprings::new(),
-            browser: Spring::new(0.0, speed::FADE),
             grid: Spring::new(0.0, speed::MOVE),
-            full: Spring::new(0.0, speed::FADE),
             full_grid: Spring::new(0.0, speed::MOVE),
             sort_lens: Spring::new(0.0, speed::MOVE),
             sort_focus: Spring::new(0.0, speed::FADE),
-            show: Spring::new(0.0, speed::FADE),
             show_list: Spring::new(0.0, speed::MOVE),
             season_lens: Spring::new(0.0, speed::MOVE),
             season_focus: Spring::new(0.0, speed::FADE),
@@ -349,9 +349,11 @@ impl View {
             screen: Screen::of(home),
             turn: Spring::new(1.0, speed::FADE),
             ghost: None,
-            kept: None,
+            leaving: false,
             shown_tab: home.tab,
             shown_depth: 0,
+            full_open: false,
+            show_open: false,
             last: None,
         };
         v.sync(home, Duration::ZERO);
@@ -377,13 +379,10 @@ impl View {
                 &mut self.menu,
                 &mut self.settings,
                 &mut self.toast,
-                &mut self.browser,
                 &mut self.grid,
-                &mut self.full,
                 &mut self.full_grid,
                 &mut self.sort_lens,
                 &mut self.sort_focus,
-                &mut self.show,
                 &mut self.show_list,
                 &mut self.season_lens,
                 &mut self.season_focus,
@@ -397,23 +396,40 @@ impl View {
         }
     }
 
-    /// The scene of the screen as it is (`crate::layout`'s), kept: what fades out when the
-    /// screen changes.
-    pub fn keep(&mut self, own: &Scene) {
-        let k = self.kept.get_or_insert_with(Kept::default);
-        k.layers.clone_from(&own.layers);
-        k.background.clone_from(&own.background);
+    /// Whether a change of screen has begun that waits for what was on screen: the front
+    /// end gives it ([`View::leave`]) before the next frame's [`View::blend`]. Nothing is
+    /// kept of a frame until then.
+    pub fn leaving(&self) -> bool {
+        self.leaving
+    }
+
+    /// What was on screen when the screen changed: the last frame drawn, as drawn (a change
+    /// in the middle of another, both screens as they were blended), without what the front
+    /// end drew over it; none when nothing showed. It fades out from there.
+    pub fn leave(&mut self, shown: Option<Scene>) {
+        self.leaving = false;
+        self.ghost = Some(shown.map_or_else(Kept::default, |s| Kept {
+            layers: s.layers,
+            background: s.background,
+        }));
+    }
+
+    /// Whether a screen is fading out ([`View::blend`] draws it).
+    pub fn turning(&self) -> bool {
+        self.ghost.is_some() && self.turn.value.clamp(0.0, 1.0) < 0.999
     }
 
     /// `own` with the screen before it fading out beneath it, while the change lasts. A
-    /// layer both have alike stays as it is, and so does Home's bar when both have one; the
-    /// background too when both show the same pictures.
+    /// layer both have alike stays as it is, and so does Home's bar when both have one (and
+    /// the one before was fully there); the background too when both show the same
+    /// pictures.
     pub fn blend(&self, mut own: Scene) -> Scene {
         let t = self.turn.value.clamp(0.0, 1.0);
         let Some(ghost) = self.ghost.as_ref().filter(|_| t < 0.999) else {
             return own;
         };
-        let bar = own.layers.iter().any(|l| l.steady) && ghost.layers.iter().any(|l| l.steady);
+        let bar = own.layers.iter().any(|l| l.steady)
+            && ghost.layers.iter().any(|l| l.steady && l.alpha >= 0.999);
         let mut under: Vec<Layer> = Vec::new();
         let mut same = vec![false; own.layers.len()];
         for g in &ghost.layers {
@@ -456,8 +472,10 @@ impl View {
     pub fn sync(&mut self, home: &Home, now: Duration) {
         let screen = Screen::of(home);
         if screen != self.screen {
+            // what is on screen now is what fades out: the front end gives it
             self.screen = screen;
-            self.ghost = self.kept.take();
+            self.ghost = None;
+            self.leaving = true;
             self.turn.snap(0.0);
             self.turn.to(1.0);
         } else if self.turn.settled() {
@@ -560,48 +578,44 @@ impl View {
             // a folder opened or left: it comes in where it is, its grid at its place
             self.shown_depth = depth;
             if depth > 0 {
-                self.browser.snap(0.0);
                 self.grid.snap(layout::grid_scroll(home));
             }
         }
-        target(&mut self.browser, depth > 0);
         self.grid.to(layout::grid_scroll(home));
         match &home.all {
             Some(a) => {
                 let lens = crate::all::sort_index(a.chooser.unwrap_or(a.sort)) as f32;
                 let scroll = layout::full_scroll(home);
-                if self.full.target == 0.0 {
+                if !self.full_open {
                     // opened: it comes in where it is
-                    self.full.snap(0.0);
+                    self.full_open = true;
                     self.full_grid.snap(scroll);
                     self.sort_lens.snap(lens);
                 }
-                self.full.to(1.0);
                 self.full_grid.to(scroll);
                 self.sort_lens.to(lens);
                 target(&mut self.sort_focus, a.chooser.is_some());
             }
             None => {
-                self.full.to(0.0);
+                self.full_open = false;
                 self.sort_focus.to(0.0);
             }
         }
         match &home.show {
             Some(v) => {
                 let scroll = layout::episodes_scroll(v.focus);
-                if self.show.target == 0.0 {
+                if !self.show_open {
                     // opened: it comes in where it is
-                    self.show.snap(0.0);
+                    self.show_open = true;
                     self.show_list.snap(scroll);
                     self.season_lens.snap(v.season as f32);
                 }
-                self.show.to(1.0);
                 self.show_list.to(scroll);
                 self.season_lens.to(v.season as f32);
                 target(&mut self.season_focus, v.chooser);
             }
             None => {
-                self.show.to(0.0);
+                self.show_open = false;
                 self.season_focus.to(0.0);
             }
         }
@@ -633,13 +647,10 @@ impl View {
                 &mut self.menu,
                 &mut self.settings,
                 &mut self.toast,
-                &mut self.browser,
                 &mut self.grid,
-                &mut self.full,
                 &mut self.full_grid,
                 &mut self.sort_lens,
                 &mut self.sort_focus,
-                &mut self.show,
                 &mut self.show_list,
                 &mut self.season_lens,
                 &mut self.season_focus,
@@ -670,13 +681,10 @@ impl View {
                 &self.menu,
                 &self.settings,
                 &self.toast,
-                &self.browser,
                 &self.grid,
-                &self.full,
                 &self.full_grid,
                 &self.sort_lens,
                 &self.sort_focus,
-                &self.show,
                 &self.show_list,
                 &self.season_lens,
                 &self.season_focus,

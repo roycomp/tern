@@ -142,9 +142,13 @@ pub struct Front {
     next_settings_id: u64,
     lines: Vec<String>,
     said: Vec<&'static str>,
-    /// The last frame drawn's scene: one due that would hold the same isn't drawn (none: the
-    /// next is drawn whatever it holds).
+    /// The last frame drawn's scene (none: nothing shows, or what showed is gone): one due
+    /// that would hold the same isn't drawn, unless `redraw`; at a change of screen it is
+    /// what fades out ([`View::leave`]), without the overlay when `last_overlaid`.
     last_scene: Option<Scene>,
+    last_overlaid: bool,
+    /// The next frame is drawn whatever it holds (the plane asked, or the last wasn't shown).
+    redraw: bool,
     /// The last second of frames (the overlay's).
     frames: Frames,
     overlay: Option<Overlay>,
@@ -166,7 +170,14 @@ fn line(body: &str) -> String {
 }
 
 impl Front {
-    pub fn new(start: &Start, painter: Box<dyn Painter>, fonts: Fonts) -> Front {
+    /// Home on `start`, drawn by `painter`; `clock` gives the time of day it shows (the
+    /// system's, or a test's that doesn't move).
+    pub fn new(
+        start: &Start,
+        painter: Box<dyn Painter>,
+        fonts: Fonts,
+        clock: crate::clock::Clock,
+    ) -> Front {
         let mut home = Home::with_settings(start.settings.clone());
         home.set_places(&start.roots);
         // the hero's pick differs from one start to the next
@@ -184,7 +195,7 @@ impl Front {
             library: Library::new(),
             pictures: Pictures::new(),
             fading: false,
-            clock: crate::clock::Clock::new(),
+            clock,
             folders: Folders::new(),
             fonts,
             painter,
@@ -206,6 +217,8 @@ impl Front {
             lines: Vec::new(),
             said: Vec::new(),
             last_scene: None,
+            last_overlaid: false,
+            redraw: false,
             frames: Frames::new(),
             overlay: None,
             last_stats: FrameStats::default(),
@@ -317,7 +330,7 @@ impl Front {
             Next::Event(e) => self.on_event(e, now),
             Next::Plane(PlaneEvent::Ready) => {
                 self.dirty = true;
-                self.last_scene = None;
+                self.redraw = true;
                 if self.set.is_none()
                     && let Some(gpu) = plane.gpu()
                 {
@@ -326,7 +339,7 @@ impl Front {
             }
             Next::Plane(PlaneEvent::Redraw) => {
                 self.dirty = true;
-                self.last_scene = None;
+                self.redraw = true;
             }
             Next::Stop => {}
         }
@@ -537,7 +550,7 @@ impl Front {
                     self.in_flight = None;
                     // never shown: drawn again
                     self.dirty = true;
-                    self.last_scene = None;
+                    self.redraw = true;
                 }
                 match why {
                     Release::OffScreen | Release::Hidden | Release::Replaced => {}
@@ -550,7 +563,7 @@ impl Front {
             GpuEvent::Output(o) => {
                 if self.output != Some(o) {
                     self.output = Some(o);
-                    self.last_scene = None;
+                    self.redraw = true;
                     self.say(&format!(
                         "output: {} (period {:.3} ms), {:?}",
                         o.mode.text(),
@@ -598,6 +611,8 @@ impl Front {
                         self.bufs = bufs;
                         self.in_flight = None;
                         self.dirty = true;
+                        // new buffers (and maybe the pictures' textures let go): nothing of
+                        // the last frame is drawn again
                         self.last_scene = None;
                         self.buffer_size = buffer_size;
                         self.say(&format!(
@@ -884,7 +899,7 @@ impl Front {
             uploads += 1;
             Ok(t0.elapsed().as_secs_f64() * 1000.0)
         });
-        let own = layout::scene_with(
+        let mut own = layout::scene_with(
             &self.home,
             &self.view,
             &self.fonts,
@@ -892,20 +907,33 @@ impl Front {
             at,
             self.transfer(),
         );
-        // a change of screen: the one before fades out under it
-        self.view.keep(&own);
+        self.pictures.resolve(&mut own);
+        // a change of screen: what was on screen fades out under it, from where it was
+        if self.view.leaving() {
+            let mut shown = self.last_scene.take();
+            if let Some(s) = shown.as_mut().filter(|_| self.last_overlaid) {
+                s.layers.pop();
+            }
+            self.view.leave(shown);
+        }
         let mut scene = self.view.blend(own);
-        self.pictures.resolve(&mut scene);
+        if self.view.turning() {
+            // the pictures of the screen fading out kept on the GPU while they show
+            self.pictures.hold(&mut scene);
+        }
         for tex in self.pictures.evict() {
             self.painter.free(tex);
         }
         self.pictures.pump(now);
         self.fading = self.pictures.animating(at);
-        if let Some(o) = &self.overlay {
+        let overlaid = if let Some(o) = &self.overlay {
             // drawn last, over everything
             scene.layers.push(o.layer.clone());
-        }
-        if self.last_scene.as_ref() == Some(&scene) {
+            true
+        } else {
+            false
+        };
+        if !self.redraw && self.last_scene.as_ref() == Some(&scene) {
             // nothing would change on screen: no frame
             self.dirty = false;
             self.resting = !self.view.animating();
@@ -949,6 +977,8 @@ impl Front {
                 self.last_stats = rendered.stats;
                 self.last_uploads = uploads;
                 self.last_scene = Some(scene);
+                self.last_overlaid = overlaid;
+                self.redraw = false;
             }
             Err(SubmitError::InUse) => {
                 // the core's until its Released (the CPU path's last frame at the start)

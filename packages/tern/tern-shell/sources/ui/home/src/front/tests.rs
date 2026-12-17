@@ -113,7 +113,12 @@ impl Rig {
             settings,
         };
         let fonts = Fonts::load().expect("the baked fonts");
-        let front = Front::new(&start, Box::new(Recorder(log.clone())), fonts);
+        let front = Front::new(
+            &start,
+            Box::new(Recorder(log.clone())),
+            fonts,
+            crate::clock::Clock::fixed(None),
+        );
         let mut r = Rig {
             display,
             plane,

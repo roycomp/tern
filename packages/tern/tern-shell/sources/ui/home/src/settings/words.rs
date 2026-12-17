@@ -48,7 +48,7 @@ const fn at(
     }
 }
 
-const PLACES: [Place; 31] = [
+const PLACES: [Place; 32] = [
     at("video.resolution", "System", "Display", "Resolution"),
     at("video.refresh_rate", "System", "Display", "Refresh rate"),
     at("video.modes", "System", "Display", "Allowed modes"),
@@ -122,6 +122,7 @@ const PLACES: [Place; 31] = [
     at("library.mdblist_key", "Media", "Library", "MDBList key"),
     at("library.language", "Media", "Library", "Language of titles"),
     at("library.adult", "Media", "Library", "Include adult titles"),
+    at("library.backdrop_size", "Media", "Library", "Backdrop size"),
     at(
         "library.picture_cache_mb",
         "Media",
@@ -283,6 +284,8 @@ pub fn option(key: &str, option: &str) -> String {
         ("player.subtitles", "off") => "Off",
         ("player.subtitles", "forced") => "Forced only",
         ("player.subtitles", "on") => "On",
+        ("library.backdrop_size", "4k") => "4K",
+        ("library.backdrop_size", "original") => "Original",
         ("cec.device_type", "playback") => "Playback device",
         ("cec.device_type", "recording") => "Recording device",
         (KEEP_ALIVE, "off") => "Off",

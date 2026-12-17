@@ -455,6 +455,8 @@ pub struct Home {
     pub scan: Option<ScanCounts>,
     /// Update library was chosen: its end is said.
     scan_asked: bool,
+    /// The last item asked removed from the library, and its title (a refusal names it).
+    removing: Option<(lib::ItemId, String)>,
     /// Picks the hero among the recently added (`Home::seed`).
     seed: u64,
 
@@ -620,6 +622,7 @@ impl Home {
             all_reversed: [[false; crate::all::SORTS.len()]; 2],
             scan: None,
             scan_asked: false,
+            removing: None,
             seed: 0,
             playing: None,
             toast: None,
@@ -859,8 +862,8 @@ impl Home {
         }
     }
 
-    /// A library request of Home's the core didn't carry out: a play ends with why, a scan
-    /// says why.
+    /// A library request of Home's the core didn't carry out: a play ends with why; a scan,
+    /// a removal and a choice of artwork say why; the artwork chooser shows it.
     pub fn library_refused(
         &mut self,
         request: &LibraryRequest,
@@ -884,13 +887,33 @@ impl Home {
                 );
                 self.toast(&text, now);
             }
+            LibraryRequest::Remove { item } => {
+                let title = self
+                    .removing
+                    .take()
+                    .filter(|(id, _)| id == item)
+                    .map_or_else(|| "it".to_string(), |(_, title)| title);
+                let text = format!(
+                    "Couldn't remove {title} from the library: {}",
+                    words::refusal(refusal)
+                );
+                self.toast(&text, now);
+            }
+            LibraryRequest::SetArtwork { .. } => {
+                let text = format!(
+                    "The artwork chosen couldn't be kept: {}",
+                    words::refusal(refusal)
+                );
+                self.toast(&text, now);
+            }
+            LibraryRequest::Artwork { item } => {
+                // the chooser says why, as for a failed answer
+                self.artwork_answered(*item, Err(refusal));
+            }
             LibraryRequest::Row { .. }
             | LibraryRequest::All { .. }
             | LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
-            | LibraryRequest::Remove { .. }
-            | LibraryRequest::Artwork { .. }
-            | LibraryRequest::SetArtwork { .. }
             | LibraryRequest::Places { .. }
             | LibraryRequest::Picture { .. }
             | LibraryRequest::Episodes { .. }
@@ -1806,11 +1829,12 @@ impl Home {
             }
             S::Remove(item) => {
                 self.detail = None;
-                let text = format!(
-                    "{} removed from the library; the next update finds it again",
-                    words::full_title(&item)
-                );
+                // asked, not done: a refusal is said when the core answers one
+                let title = words::full_title(&item);
+                let text =
+                    format!("Removing {title} from the library; the next update finds it again");
                 self.toast(&text, now);
+                self.removing = Some((item.id, title));
                 vec![Action::Library(LibraryRequest::Remove { item: item.id })]
             }
             S::AskArtwork(item) => vec![Action::Library(LibraryRequest::Artwork { item })],

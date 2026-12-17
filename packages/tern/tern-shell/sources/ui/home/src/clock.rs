@@ -4,13 +4,21 @@
 //! The time of day where the box is, for Home's clock and the player's "ends at": the
 //! system's clock and the time zone the system is set to (`/etc/localtime`, a TZif file,
 //! RFC 8536: its transitions, and past the last of them its footer's rule, `M` dates only).
-//! A file that can't be read, or isn't one, is UTC. The zone is read again every few
-//! seconds, so a change of it (tern-timezone's, once the network is up) shows by itself.
+//! A file that can't be read, is larger than any zone's, or isn't one, is UTC: each count
+//! its header gives is held against the file's length before anything is read or kept by
+//! it. The zone is read again every few seconds, so a change of it (tern-timezone's, once
+//! the network is up) shows by itself.
 
+use std::io::Read;
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const ZONE_FILE: &str = "/etc/localtime";
 const RELOAD: Duration = Duration::from_secs(20);
+/// The most read of a zone file: a real one is a few KB (the largest of tzdata's, under 4).
+const ZONE_MAX: u64 = 64 * 1024;
+/// A TZif header's length: magic, version, 15 reserved bytes, six counts.
+const HEADER: usize = 44;
 
 /// A rule for the years after a zone's last transition (the footer's POSIX `TZ` string).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,11 +40,64 @@ pub struct Zone {
 }
 
 fn be32(d: &[u8], at: usize) -> Option<i32> {
-    Some(i32::from_be_bytes(d.get(at..at + 4)?.try_into().ok()?))
+    Some(i32::from_be_bytes(
+        d.get(at..at.checked_add(4)?)?.try_into().ok()?,
+    ))
 }
 
 fn be64(d: &[u8], at: usize) -> Option<i64> {
-    Some(i64::from_be_bytes(d.get(at..at + 8)?.try_into().ok()?))
+    Some(i64::from_be_bytes(
+        d.get(at..at.checked_add(8)?)?.try_into().ok()?,
+    ))
+}
+
+/// One data block of a TZif file: its header's counts, held against the file.
+#[derive(Clone, Copy, Debug)]
+struct Block {
+    /// Where its data starts (just past its header).
+    at: usize,
+    /// Each transition time's width: 4 bytes (version 1's block) or 8.
+    wide: usize,
+    times: usize,
+    types: usize,
+    /// Just past its data: the next header, or the footer.
+    end: usize,
+}
+
+impl Block {
+    /// The block whose header is at `h`; none unless the header and all the data it counts
+    /// are within `d` (every sum checked, so no count, however large, is trusted).
+    fn at(d: &[u8], h: usize, wide: usize) -> Option<Block> {
+        if d.get(h..h.checked_add(4)?)? != b"TZif" {
+            return None;
+        }
+        let count = |n: usize| -> Option<usize> {
+            usize::try_from(u32::try_from(be32(d, h + 20 + 4 * n)?).ok()?).ok()
+        };
+        // the counts: UT/local indicators, standard/wall indicators, leap seconds,
+        // transitions, types, abbreviation bytes
+        let (isut, isstd, leap) = (count(0)?, count(1)?, count(2)?);
+        let (times, types, chars) = (count(3)?, count(4)?, count(5)?);
+        let at = h.checked_add(HEADER)?;
+        let len = [
+            times.checked_mul(wide.checked_add(1)?)?,
+            types.checked_mul(6)?,
+            chars,
+            leap.checked_mul(wide.checked_add(4)?)?,
+            isstd,
+            isut,
+        ]
+        .into_iter()
+        .try_fold(0usize, usize::checked_add)?;
+        let end = at.checked_add(len)?;
+        (end <= d.len()).then_some(Block {
+            at,
+            wide,
+            times,
+            types,
+            end,
+        })
+    }
 }
 
 /// Days from 1970-01-01 to the civil date (the proleptic Gregorian calendar).
@@ -174,44 +235,33 @@ impl Zone {
     }
 
     fn read(d: &[u8]) -> Option<Zone> {
-        if d.get(..4)? != b"TZif" {
+        // version 1 (a NUL), 2, 3 or 4; from 2 on, a second block with 64-bit times and a
+        // footer follow the first
+        let version = *d.get(4)?;
+        if !matches!(version, 0 | b'2'..=b'4') {
             return None;
         }
-        let counts = |at: usize| -> Option<[usize; 6]> {
-            let mut c = [0usize; 6];
-            for (n, v) in c.iter_mut().enumerate() {
-                *v = usize::try_from(be32(d, at + 20 + 4 * n)?).ok()?;
-            }
-            Some(c)
-        };
-        // the counts: UT/local indicators, standard/wall indicators, leap seconds,
-        // transitions, types, abbreviation bytes
-        let [isut, isstd, leap, times, types, chars] = counts(0)?;
-        let v1 = times * 5 + types * 6 + chars + leap * 8 + isstd + isut;
-        let (at, wide, [isut, isstd, leap, times, types, chars]) = if *d.get(4)? >= b'2' {
-            let h = 44 + v1;
-            if d.get(h..h + 4)? != b"TZif" {
-                return None;
-            }
-            (h + 44, 8, counts(h)?)
+        let first = Block::at(d, 0, 4)?;
+        let b = if version == 0 {
+            first
         } else {
-            (44, 4, [isut, isstd, leap, times, types, chars])
+            Block::at(d, first.end, 8)?
         };
-        let kinds = at + times * wide;
-        let offsets = kinds + times;
-        let offset = |i: usize| (i < types).then(|| be32(d, offsets + 6 * i)).flatten();
-        let mut transitions = Vec::with_capacity(times);
-        for n in 0..times {
-            let t = if wide == 8 {
-                be64(d, at + 8 * n)?
+        // within the file (`Block::at` checked it): no index below can overflow
+        let kinds = b.at + b.times * b.wide;
+        let offsets = kinds + b.times;
+        let offset = |i: usize| (i < b.types).then(|| be32(d, offsets + 6 * i)).flatten();
+        let mut transitions = Vec::with_capacity(b.times);
+        for n in 0..b.times {
+            let t = if b.wide == 8 {
+                be64(d, b.at + 8 * n)?
             } else {
-                i64::from(be32(d, at + 4 * n)?)
+                i64::from(be32(d, b.at + 4 * n)?)
             };
             transitions.push((t, offset(usize::from(*d.get(kinds + n)?))?));
         }
-        let end = offsets + types * 6 + chars + leap * (wide + 4) + isstd + isut;
-        let rule = (wide == 8)
-            .then(|| d.get(end..))
+        let rule = (version != 0)
+            .then(|| d.get(b.end..))
             .flatten()
             .and_then(|f| std::str::from_utf8(f).ok())
             .and_then(|f| f.strip_prefix('\n')?.split('\n').next())
@@ -238,40 +288,70 @@ impl Zone {
     }
 }
 
-/// The box's clock: the zone it is set to, read again now and then.
+/// The box's clock: the system's, in the zone it is set to (read again now and then); under
+/// test, one given to the front end that doesn't move.
 pub struct Clock {
-    zone: Zone,
-    read: Instant,
+    source: Source,
+}
+
+enum Source {
+    System {
+        zone: Zone,
+        read: Instant,
+    },
+    /// A test's: the front end's tests draw no time of day that moves.
+    #[cfg(test)]
+    Fixed(Option<u32>),
 }
 
 impl Clock {
-    pub fn new() -> Clock {
+    /// The system's clock and time zone.
+    pub fn system() -> Clock {
         Clock {
-            zone: load(),
-            read: Instant::now(),
+            source: Source::System {
+                zone: load(Path::new(ZONE_FILE)),
+                read: Instant::now(),
+            },
+        }
+    }
+
+    /// A clock that always says `seconds` (none: no time of day known).
+    #[cfg(test)]
+    pub fn fixed(seconds: Option<u32>) -> Clock {
+        Clock {
+            source: Source::Fixed(seconds),
         }
     }
 
     /// The second of the local day now; none before the system's clock is past 2001 (a box
     /// without a clock battery, before the network set it).
     pub fn seconds_of_day(&mut self) -> Option<u32> {
-        if cfg!(test) {
-            return None;
-        }
-        if self.read.elapsed() >= RELOAD {
-            self.zone = load();
-            self.read = Instant::now();
+        let (zone, read) = match &mut self.source {
+            Source::System { zone, read } => (zone, read),
+            #[cfg(test)]
+            Source::Fixed(s) => return *s,
+        };
+        if read.elapsed() >= RELOAD {
+            *zone = load(Path::new(ZONE_FILE));
+            *read = Instant::now();
         }
         let t = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;
         if t < 1_000_000_000 {
             return None;
         }
-        u32::try_from((t + i64::from(self.zone.offset(t))).rem_euclid(86_400)).ok()
+        u32::try_from((t + i64::from(zone.offset(t))).rem_euclid(86_400)).ok()
     }
 }
 
-fn load() -> Zone {
-    std::fs::read(ZONE_FILE).map_or_else(|_| Zone::default(), |d| Zone::parse(&d))
+/// The zone in the file at `path`: UTC when it can't be read, is larger than [`ZONE_MAX`]
+/// (read no further than that), or isn't a zone file.
+fn load(path: &Path) -> Zone {
+    let mut d = Vec::new();
+    let read = std::fs::File::open(path).and_then(|f| f.take(ZONE_MAX + 1).read_to_end(&mut d));
+    match read {
+        Ok(n) if u64::try_from(n).is_ok_and(|n| n <= ZONE_MAX) => Zone::parse(&d),
+        Ok(_) | Err(_) => Zone::default(),
+    }
 }
 
 /// `21:05` for a second of the day (24-hour), wrapping past midnight.
@@ -313,15 +393,8 @@ mod tests {
         // version 2: an empty first block, then one transition (2000-01-01, to +1 h) between
         // two types, and a footer
         let mut d = Vec::new();
-        let header = |d: &mut Vec<u8>, times: u32, types: u32| {
-            d.extend(b"TZif2");
-            d.extend([0u8; 15]);
-            for c in [0, 0, 0, times, types, 0] {
-                d.extend(u32::to_be_bytes(c));
-            }
-        };
-        header(&mut d, 0, 0);
-        header(&mut d, 1, 2);
+        header(&mut d, b'2', [0; 6]);
+        header(&mut d, b'2', [0, 0, 0, 1, 2, 0]);
         d.extend(i64::to_be_bytes(at(2000, 1, 1, 0)));
         d.push(1);
         for off in [0i32, 3600] {
@@ -336,6 +409,140 @@ mod tests {
         // not a zone file: UTC
         assert_eq!(Zone::parse(b"junk").offset(at(2027, 7, 1, 0)), 0);
         assert_eq!(Zone::parse(&d[..60]).offset(0), 0);
+    }
+
+    /// A TZif header: its version byte and its six counts (UT/local, standard/wall, leap
+    /// seconds, transitions, types, abbreviation bytes).
+    fn header(d: &mut Vec<u8>, version: u8, counts: [u32; 6]) {
+        d.extend(b"TZif");
+        d.push(version);
+        d.extend([0u8; 15]);
+        for c in counts {
+            d.extend(c.to_be_bytes());
+        }
+    }
+
+    /// A whole version 1 file: one transition (2000-01-01, to +1 h) between two types.
+    fn v1() -> Vec<u8> {
+        let mut d = Vec::new();
+        header(&mut d, 0, [0, 0, 0, 1, 2, 4]);
+        d.extend(
+            i32::try_from(at(2000, 1, 1, 0))
+                .expect("in range")
+                .to_be_bytes(),
+        );
+        d.push(1);
+        for off in [0i32, 3600] {
+            d.extend(off.to_be_bytes());
+            d.extend([0u8, 0]);
+        }
+        d.extend(b"UTC\0");
+        d
+    }
+
+    #[test]
+    fn a_version_1_file_is_read_without_a_footer() {
+        let z = Zone::read(&v1()).expect("a zone");
+        assert_eq!(z.offset(at(1999, 6, 1, 0)), 0);
+        assert_eq!(z.offset(at(2027, 7, 1, 0)), 3600);
+        assert_eq!(z.rule, None);
+    }
+
+    /// No count in a header is trusted: each that the file can't hold, every cut of it and a
+    /// version that isn't one are UTC, and nothing is kept by a count before it is checked.
+    #[test]
+    fn a_hostile_header_is_utc() {
+        let huge = [u32::MAX, 0x7fff_ffff, 0x4000_0000, 1 << 28];
+        for n in huge {
+            for slot in 0..6 {
+                let mut counts = [0, 0, 0, 1, 2, 4];
+                counts[slot] = n;
+                let mut d = Vec::new();
+                header(&mut d, 0, counts);
+                // the rest of a plausible body, far shorter than the counts say
+                d.extend(v1()[HEADER..].iter());
+                assert_eq!(Zone::read(&d), None, "count {slot} at {n:#x}");
+                // and a 44-byte file that only says so
+                assert_eq!(Zone::read(&d[..HEADER]), None);
+                // the same lie in a second block
+                let mut d2 = v1();
+                d2[4] = b'2';
+                header(&mut d2, b'2', counts);
+                d2.extend(b"\nUTC0\n");
+                assert_eq!(Zone::read(&d2), None, "v2: count {slot} at {n:#x}");
+            }
+        }
+        // every cut of a whole file
+        let d = v1();
+        for n in 0..d.len() {
+            assert_eq!(Zone::read(&d[..n]), None, "cut at {n}");
+        }
+        // a version that isn't one
+        for v in [b'1', b'5', b'x', 0xff] {
+            let mut d = v1();
+            d[4] = v;
+            assert_eq!(Zone::read(&d), None, "version {v:#x}");
+        }
+        // a transition of a type the file doesn't have
+        let mut d = v1();
+        d[HEADER + 4] = 2;
+        assert_eq!(Zone::read(&d), None);
+        assert_eq!(Zone::parse(&d), Zone::default());
+    }
+
+    #[test]
+    fn a_v2_file_whose_second_block_is_cut_is_utc() {
+        let mut whole = v1();
+        whole[4] = b'2';
+        let first = whole.len();
+        header(&mut whole, b'2', [0, 0, 0, 1, 2, 4]);
+        whole.extend(at(2000, 1, 1, 0).to_be_bytes());
+        whole.push(1);
+        for off in [0i32, 3600] {
+            whole.extend(off.to_be_bytes());
+            whole.extend([0u8, 0]);
+        }
+        whole.extend(b"UTC\0");
+        let body = whole.len();
+        whole.extend(b"\n<+01>-1\n");
+        let z = Zone::read(&whole).expect("a zone");
+        assert_eq!(z.offset(at(2027, 7, 1, 0)), 3600);
+        assert!(z.rule.is_some());
+        // the second header missing, cut within, or its data cut: none
+        for n in first..body {
+            assert_eq!(Zone::read(&whole[..n]), None, "cut at {n}");
+        }
+        // the second header not one
+        let mut d = whole.clone();
+        d[first] = b'X';
+        assert_eq!(Zone::read(&d), None);
+        // the footer cut: the transitions still hold, with no rule past them
+        let z = Zone::read(&whole[..body + 3]).expect("a zone");
+        assert_eq!(z.offset(at(2027, 7, 1, 0)), 3600);
+    }
+
+    #[test]
+    fn a_zone_file_is_read_up_to_its_limit() {
+        let dir = std::env::temp_dir().join(format!("tern-clock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let small = dir.join("small");
+        std::fs::write(&small, v1()).expect("written");
+        assert_eq!(load(&small).offset(at(2027, 7, 1, 0)), 3600);
+        // a zone file with more after it than any zone has: not read, UTC
+        let mut big = v1();
+        big.resize(usize::try_from(ZONE_MAX).expect("fits") + 1, 0);
+        let large = dir.join("large");
+        std::fs::write(&large, &big).expect("written");
+        assert_eq!(load(&large), Zone::default());
+        // none there
+        assert_eq!(load(&dir.join("none")), Zone::default());
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    #[test]
+    fn a_fixed_clock_says_its_time() {
+        assert_eq!(Clock::fixed(None).seconds_of_day(), None);
+        assert_eq!(Clock::fixed(Some(3600)).seconds_of_day(), Some(3600));
     }
 
     #[test]

@@ -778,13 +778,10 @@ fn a_change_of_screen_cross_fades_the_same_everywhere() {
     let mut home = crate::testing::home_with(10, 0);
     let mut view = View::new(&home);
     let t0 = Duration::from_secs(1);
-    let frame = |home: &Home, view: &mut View, at: Duration| {
-        view.sync(home, at);
-        view.step(at);
-        let own = scene(home, view, &fonts, at, Transfer::Sdr);
-        view.keep(&own);
-        (own.clone(), view.blend(own))
-    };
+    // the last frame drawn, as the front end keeps it
+    let mut last: Option<Scene> = None;
+    let mut frame =
+        |home: &Home, view: &mut View, at: Duration| turn_frame(home, view, &fonts, at, &mut last);
     let (own, shown) = frame(&home, &mut view, t0);
     assert_eq!(own, shown, "at rest: the screen as it is");
     // a film's own screen opens, and closes again: each a turn
@@ -826,4 +823,96 @@ fn a_change_of_screen_cross_fades_the_same_everywhere() {
     let bars: Vec<&Layer> = shown.layers.iter().filter(|l| l.steady).collect();
     assert_eq!(bars.len(), 1);
     assert!((bars[0].alpha - 1.0).abs() < 1e-6);
+}
+
+/// A frame as the front end draws it: the view moved on, what was on screen given at a
+/// change of screen, the screen blended; `last` the frame drawn.
+fn turn_frame(
+    home: &Home,
+    view: &mut View,
+    fonts: &Fonts,
+    at: Duration,
+    last: &mut Option<Scene>,
+) -> (Scene, Scene) {
+    view.sync(home, at);
+    view.step(at);
+    let own = scene(home, view, fonts, at, Transfer::Sdr);
+    if view.leaving() {
+        view.leave(last.take());
+    }
+    let shown = view.blend(own.clone());
+    *last = Some(shown.clone());
+    (own, shown)
+}
+
+/// A screen left while it still comes in fades out from where it was: the first frame of
+/// the next change shows what was on screen, nothing of it at full strength; and two changes
+/// before a frame is drawn turn from the frame drawn.
+#[test]
+fn a_screen_left_mid_turn_fades_from_where_it_was() {
+    let fonts = fonts();
+    let mut home = crate::testing::home_with(10, 0);
+    let mut view = View::new(&home);
+    let mut last = None;
+    let t0 = Duration::from_secs(1);
+    turn_frame(&home, &mut view, &fonts, t0, &mut last);
+    // a film's screen opens; frames until it is about half there
+    for k in [Key::Down, Key::Down, Key::Select] {
+        home.key(k, false, t0);
+    }
+    assert!(home.detail.is_some());
+    let mut at = t0 + Duration::from_secs(1);
+    view.restart(at - Duration::from_millis(16));
+    let mut mid = turn_frame(&home, &mut view, &fonts, at, &mut last).1;
+    while view.turn.value < 0.4 {
+        at += Duration::from_millis(16);
+        mid = turn_frame(&home, &mut view, &fonts, at, &mut last).1;
+    }
+    assert!(view.turn.value < 0.7, "{}", view.turn.value);
+    // Back, in the same instant: the first frame of the turn is the frame drawn
+    home.key(Key::Back, false, at);
+    assert!(home.detail.is_none());
+    let (_, next) = turn_frame(&home, &mut view, &fonts, at, &mut last);
+    assert_eq!(view.turn.value, 0.0);
+    let seen =
+        |s: &Scene| -> Vec<Layer> { s.layers.iter().filter(|l| l.alpha > 0.0).cloned().collect() };
+    assert_eq!(seen(&next), seen(&mid), "it starts from what is on screen");
+    assert!(
+        mid.layers
+            .iter()
+            .filter(|l| !l.steady)
+            .all(|l| l.alpha < 0.9),
+        "nothing was at full strength mid-turn"
+    );
+    // it then fades out, and is gone once the turn ends
+    let (own, shown) = turn_frame(
+        &home,
+        &mut view,
+        &fonts,
+        at + Duration::from_millis(100),
+        &mut last,
+    );
+    assert!(shown.layers.len() > own.layers.len());
+    let (own, shown) = turn_frame(
+        &home,
+        &mut view,
+        &fonts,
+        at + Duration::from_secs(5),
+        &mut last,
+    );
+    assert_eq!(own, shown);
+    assert!(!view.animating());
+
+    // two changes before a frame is drawn: the second turns from the frame drawn too
+    let at = at + Duration::from_secs(10);
+    let rest = turn_frame(&home, &mut view, &fonts, at, &mut last).1;
+    home.key(Key::Select, false, at);
+    assert!(home.detail.is_some());
+    view.sync(&home, at);
+    home.key(Key::Back, false, at);
+    assert!(home.detail.is_none());
+    view.restart(at);
+    let (_, next) = turn_frame(&home, &mut view, &fonts, at, &mut last);
+    assert!(view.turning());
+    assert_eq!(seen(&next), seen(&rest), "the frame drawn, not nothing");
 }
