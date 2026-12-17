@@ -55,6 +55,7 @@ use tern_api::playback::{
 };
 use tern_api::power::{PowerEvent, PowerRefusal, PowerRequest};
 use tern_api::settings::{Refusal as SettingsRefusal, SettingsEvent, SettingsRequest};
+use tern_api::sources::{SourcesError, SourcesEvent, SourcesRequest};
 use tern_api::ui::{self, Start, Ui};
 use tern_api::{CoreEvent, Request};
 use tern_core::browse::{ListError, NETWORK_SHARE, Root, RootKind};
@@ -83,6 +84,7 @@ use crate::screen::{MakePlayer, OnDisplay, OpenDisplay, Screen, ScreenConfig};
 use crate::session::{OnTv, Sessions, TvPolicy};
 use crate::settings::{Keeper, Outcome};
 use crate::signals::SignalFd;
+use crate::sources::SourcesKeeper;
 use crate::threads;
 use crate::timezone::TimeZone;
 use crate::wake::{self, WakeReader, Waker};
@@ -217,6 +219,9 @@ pub(crate) struct ShellConfig {
     /// How a change of the time zone is carried out (`timezone::TimeZone` on the box's
     /// paths); none: it changes the store only.
     pub(crate) time_zone: Option<TimeZone>,
+    /// The media sources' keeper (`sources::SourcesKeeper` on the box's paths); none: every
+    /// sources request is refused `Failed`.
+    pub(crate) sources: Option<SourcesKeeper>,
 }
 
 /// How often the loop tries again what the core does on the user's or the TV's behalf and
@@ -570,6 +575,8 @@ pub(crate) struct Shell<S: EventSource> {
     library: Option<LibraryHost>,
     /// How a change of the time zone is carried out, if it is.
     time_zone: Option<TimeZone>,
+    /// The media sources' keeper, if there is one.
+    sources: Option<SourcesKeeper>,
     /// The library's items the UI was told of: their files and resume points, so a `Play`
     /// opens at once.
     items: HashMap<ItemId, (PathBuf, Option<Duration>)>,
@@ -787,6 +794,7 @@ impl<S: EventSource> Shell<S> {
             powering: None,
             library,
             time_zone: cfg.time_zone,
+            sources: cfg.sources,
             items: HashMap::new(),
             library_open: None,
             looking_up: None,
@@ -1972,6 +1980,41 @@ impl<S: EventSource> Shell<S> {
             Request::Playback(r) => self.playback(r, now),
             Request::Power(r) => self.power_request(r, now),
             Request::Library(r) => self.library_request(r, now),
+            Request::Sources(r) => self.sources_request(&r),
+        }
+    }
+
+    /// A UI's sources request, to the keeper (on the loop: small files on the box's own
+    /// card). The states it reads take the library's offline places; a source removed has
+    /// its titles dropped from the library at once (Tern-side only: its files are never
+    /// touched).
+    fn sources_request(&mut self, r: &SourcesRequest) {
+        let offline = self
+            .library
+            .as_ref()
+            .map(LibraryHost::offline_places)
+            .unwrap_or_default();
+        let Some(keeper) = self.sources.as_mut() else {
+            self.send(
+                SourcesEvent::Sources {
+                    id: r.id(),
+                    sources: Err(SourcesError::Failed("no sources keeper in this run".into())),
+                }
+                .into(),
+            );
+            return;
+        };
+        let answer = keeper.request(r, &offline);
+        if let (Some(folder), Some(lib)) = (answer.removed, &self.library)
+            && let Err(e) = lib.forget_place(folder.clone())
+        {
+            log!(
+                "library: {}'s titles stay until they have been missing long enough ({e:?})",
+                folder.display()
+            );
+        }
+        for e in answer.events {
+            self.send(e.into());
         }
     }
 

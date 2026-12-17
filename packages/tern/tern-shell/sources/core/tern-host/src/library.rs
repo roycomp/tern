@@ -209,6 +209,9 @@ pub(crate) enum LibraryNote {
 enum Job {
     Ask(LibraryRequest),
     Save(Save),
+    /// A media source removed (ADR-0014): its place's titles go at once, Tern-side only
+    /// ([`LibraryHost::forget_place`]).
+    ForgetPlace(PathBuf),
 }
 
 /// What the loop and the scanner share: a scan asked for, a file playing, the end.
@@ -220,6 +223,9 @@ struct Wish {
     full_round: bool,
     playing: bool,
     stop: bool,
+    /// The places the last scan of each couldn't list (a share offline), for the media
+    /// sources' states ([`LibraryHost::offline_places`]).
+    offline: std::collections::BTreeSet<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -405,6 +411,21 @@ impl LibraryHost {
             TrySendError::Full(_) => LibraryError::Busy,
             TrySendError::Disconnected(_) => LibraryError::NoLibrary,
         })
+    }
+
+    /// A media source removed: the places at `root` and below taken out of the library at
+    /// once (the worker's `Library::forget_place`: their files' rows and the user's state of
+    /// them; the files never touched), then every kind's rows and lists said changed. Not a
+    /// UI's request: the sources keeper asks it after the list was written. `Busy` when the
+    /// worker's queue is full.
+    pub(crate) fn forget_place(&self, root: PathBuf) -> Result<(), LibraryError> {
+        self.shared.lock().offline.retain(|p| !p.starts_with(&root));
+        self.send(Job::ForgetPlace(root))
+    }
+
+    /// The places whose last scan found them offline.
+    pub(crate) fn offline_places(&self) -> Vec<PathBuf> {
+        self.shared.lock().offline.iter().cloned().collect()
     }
 
     /// Every place scanned now (a scan of every place already running is this one).

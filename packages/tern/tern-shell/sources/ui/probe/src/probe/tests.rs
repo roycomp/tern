@@ -269,7 +269,9 @@ impl Harness {
             | Request::Browse(_)
             | Request::Settings(_)
             | Request::Power(_)
-            | Request::Library(_) => {}
+            | Request::Library(_)
+            // placeholder for the media sources
+            | Request::Sources(_) => {}
         }
     }
 

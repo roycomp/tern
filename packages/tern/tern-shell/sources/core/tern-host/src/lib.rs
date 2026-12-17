@@ -37,6 +37,7 @@ mod session;
 mod settings;
 mod shell;
 mod signals;
+mod sources;
 mod threads;
 mod timezone;
 mod wake;
@@ -195,6 +196,9 @@ pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
         front: front::FrontConfig::default(),
         power: Some(power::systemctl()),
         time_zone: Some(time_zone),
+        sources: Some(sources::SourcesKeeper::new(
+            sources::SourcesConfig::on_the_box(),
+        )),
     };
     match shell::Shell::start(input, open, make, ui, cfg) {
         Ok(shell) => shell.run(&signals),

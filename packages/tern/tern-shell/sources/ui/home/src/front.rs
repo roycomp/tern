@@ -389,6 +389,8 @@ impl Front {
             }
             // the core's own policies answer the TV
             CoreEvent::Tv(_) => {}
+            // placeholder for the media sources
+            CoreEvent::Sources(_) => {}
         }
     }
 

@@ -21,7 +21,9 @@ fn feed(l: &mut Library, events: Vec<CoreEvent>) -> Vec<Update> {
             | CoreEvent::Tv(_)
             | CoreEvent::Settings(_)
             | CoreEvent::Power(_)
-            | CoreEvent::Playback(_) => Vec::new(),
+            | CoreEvent::Playback(_)
+            // placeholder for the media sources
+            | CoreEvent::Sources(_) => Vec::new(),
         })
         .collect()
 }

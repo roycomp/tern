@@ -775,6 +775,32 @@ impl Library {
             })?)
     }
 
+    /// Takes the place whose root is `root`, and every place below it, out of the library,
+    /// in one transaction: their rows go, and with them what the box knows of their files
+    /// (their recognition and the user's state; a title left with no file is as after an
+    /// item's removal). The files themselves are never touched. How many files' rows went.
+    /// A media source removed (ADR-0014): its place is its mount's folder.
+    pub fn forget_place(&mut self, root: &Path) -> Result<usize> {
+        let root = normal(root);
+        let ids: Vec<PlaceId> = self
+            .places()?
+            .into_iter()
+            .filter(|p| p.root.starts_with(&root))
+            .map(|p| p.id)
+            .collect();
+        self.transaction(|lib| {
+            let mut files = 0;
+            for id in &ids {
+                files += lib
+                    .stmt("DELETE FROM files WHERE place = ?1")?
+                    .execute(&[Value::Int(id.0)])?;
+                lib.stmt("DELETE FROM places WHERE id = ?1")?
+                    .execute(&[Value::Int(id.0)])?;
+            }
+            Ok(files)
+        })
+    }
+
     /// Says what a place holds (the per-place setting); files are recognised again at the
     /// next scan.
     pub fn set_place_kind(&mut self, place: PlaceId, kind: PlaceKind) -> Result<()> {

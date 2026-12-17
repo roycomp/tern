@@ -384,3 +384,87 @@ fn requests_waiting_for_a_look_up_are_answered_when_it_is_replaced() {
     });
     assert_eq!(r.shell.sessions.current(), Some(s3));
 }
+
+/// A media source removed through the loop: answered with the list, then `Changed`; its
+/// place's titles out of the library at once, the other places' kept; nothing on the disk
+/// touched.
+#[test]
+fn a_source_removed_takes_its_titles_out_of_the_library() {
+    use crate::sources::tests::Files;
+    use tern_api::library::Sort;
+    use tern_api::sources::{SourceName, SourcesEvent, SourcesId, SourcesRequest};
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[
+        ("/media/videos/Paper Boat (2009).mkv", 3_000_000_000),
+        (
+            "/media/network/films/Ten Lanterns (1999).mkv",
+            4_000_000_000,
+        ),
+    ]);
+    let (files, keeper) = Files::new(
+        line!(),
+        "[films]\ntype=nfs\nhost=nas.example.test\npath=/srv/films\n",
+        "/media/network",
+    );
+    let mut r = Rig::new(Options {
+        library: Some(crate::library::tests::config(&scratch, &fs)),
+        sources: Some(keeper),
+        ..Options::default()
+    });
+    r.ready();
+    r.until("the first scan", |r| {
+        r.library_told()
+            .iter()
+            .any(|e| matches!(e, LibraryEvent::Scanned { .. }))
+    });
+    let films = |r: &mut Rig, id: u64| {
+        let id = QueryId(id);
+        r.ask(LibraryRequest::All {
+            id,
+            kind: Kind::Films,
+            sort: Sort::Title,
+        });
+        let answer = |r: &Rig| {
+            r.library_told().into_iter().find_map(|e| match e {
+                LibraryEvent::All { id: i, list, .. } if i == id => Some(list),
+                _ => None,
+            })
+        };
+        r.until("the films", |r| answer(r).is_some());
+        answer(r).expect("an answer").expect("a list").items.len()
+    };
+    assert_eq!(films(&mut r, 1), 2);
+    r.ask(SourcesRequest::Remove {
+        id: SourcesId(5),
+        name: SourceName::new("films").expect("valid"),
+    });
+    let told = |r: &Rig| -> Vec<SourcesEvent> {
+        r.core_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                CoreEvent::Sources(s) => Some(s),
+                _ => None,
+            })
+            .collect()
+    };
+    r.until("the answer", |r| told(r).len() == 2);
+    assert_eq!(
+        told(&r),
+        [
+            SourcesEvent::Sources {
+                id: SourcesId(5),
+                sources: Ok(Vec::new()),
+            },
+            SourcesEvent::Changed,
+        ]
+    );
+    r.until("the list changed", |r| {
+        r.library_told()
+            .contains(&LibraryEvent::ListChanged { kind: Kind::Films })
+    });
+    assert_eq!(films(&mut r, 2), 1);
+    assert_eq!(files.conf().as_deref(), Some(""));
+}

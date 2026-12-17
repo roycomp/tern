@@ -37,6 +37,11 @@
 //!   after removing a leftover one (a power cut's, or a link): a link put back in between
 //!   makes the open fail rather than be followed.
 //!
+//!
+//! [`save_with_mode`] is `save` with the file's permission bits set exactly (the media
+//! sources' list and their passwords, ADR-0014): the temporary file made with them and set
+//! to them (`fchmod`) before the rename.
+//!
 //! The write guard (`tests/no_writes.rs`) allows these calls here and nowhere else.
 
 use std::collections::HashMap;
@@ -339,6 +344,19 @@ pub fn save(path: &Path, text: &str) -> io::Result<()> {
 /// Writes `bytes` to `path` as [`save`] writes a store, with the same checks: for the
 /// library's picture cache (`tern-library`'s `pictures`), on the box's own card.
 pub fn save_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    save_in(path, bytes, None)
+}
+
+/// Writes `bytes` to `path` as [`save_bytes`] does, the file's permission bits `mode`
+/// whatever the program's umask: the temporary file is made with them (never wider, not
+/// even for a moment) and set to them exactly before it is renamed over `path`. For the
+/// media sources' list (0644: the root helper reads it) and their passwords (0600), on the
+/// box's own storage (docs/decisions/0014-media-sources-in-settings.md).
+pub fn save_with_mode(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+    save_in(path, bytes, Some(mode & 0o777))
+}
+
+fn save_in(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
     if !writable_path(path) {
         return Err(refuse(path, "a relative path or one under the shares"));
     }
@@ -349,7 +367,7 @@ pub fn save_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
         io::ErrorKind::PermissionDenied => e,
         _ => io::Error::new(e.kind(), format!("{}: {e}", dir.display())),
     })?;
-    write_in(&held, name, bytes).map_err(|e| match e.kind() {
+    write_in(&held, name, bytes, mode).map_err(|e| match e.kind() {
         io::ErrorKind::PermissionDenied => e,
         _ => io::Error::new(e.kind(), format!("{}: {e}", path.display())),
     })
@@ -456,7 +474,7 @@ fn hold_dir(dir: &Path) -> io::Result<File> {
 
 /// The store `name` written inside the directory `held`: the temporary file, its flush, the
 /// rename, the directory's flush.
-fn write_in(held: &File, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
+fn write_in(held: &File, name: &OsStr, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
     let target = inside(held, name);
     let mut tmp_name = name.to_os_string();
     tmp_name.push(".tmp");
@@ -484,7 +502,12 @@ fn write_in(held: &File, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
             .write(true)
             .create_new(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .mode(mode.unwrap_or(0o666))
             .open(&tmp)?;
+        if let Some(mode) = mode {
+            // fchmod on the file made: the umask can narrow `mode` at creation, never widen it
+            file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode))?;
+        }
         file.write_all(bytes)?;
         file.sync_all()?;
     }
@@ -743,7 +766,7 @@ mod tests {
         let moved = dir.join("moved");
         std::fs::rename(&store_dir, &moved).expect("moved");
         symlink(&elsewhere, &store_dir).expect("link");
-        write_in(&held, OsStr::new("settings.conf"), b"a=1\n").expect("written");
+        write_in(&held, OsStr::new("settings.conf"), b"a=1\n", None).expect("written");
         assert_eq!(std::fs::read_dir(&elsewhere).expect("list").count(), 0);
         assert_eq!(
             std::fs::read_to_string(moved.join("settings.conf")).expect("store"),
@@ -809,6 +832,29 @@ mod tests {
         );
         assert_eq!(back.get("audio.dts"), Some("off"));
         assert!(!dir.join("sub").join("settings.conf.tmp").exists());
+        std::fs::remove_dir_all(&dir).expect("cleaned up");
+    }
+
+    /// A file saved with a mode has exactly it, over an older file of other bits too, and
+    /// the shares are refused as for any save.
+    #[test]
+    fn a_mode_is_the_file_s_whatever_the_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch(line!());
+        let path = dir.join("cfg").join("list.conf");
+        let secret = dir.join("cfg").join("list.secrets");
+        let mode = |p: &Path| std::fs::metadata(p).expect("there").permissions().mode() & 0o777;
+        save(&secret, "older\n").expect("saved");
+        save_with_mode(&path, b"[a]\n", 0o644).expect("saved");
+        save_with_mode(&secret, b"[a]\npassword=invented\n", 0o600).expect("saved");
+        assert_eq!(mode(&path), 0o644);
+        assert_eq!(mode(&secret), 0o600);
+        assert_eq!(
+            std::fs::read(&secret).ok(),
+            Some(b"[a]\npassword=invented\n".to_vec())
+        );
+        assert!(!dir.join("cfg").join("list.secrets.tmp").exists());
+        assert!(save_with_mode(Path::new("/storage/network/a/x.conf"), b"", 0o600).is_err());
         std::fs::remove_dir_all(&dir).expect("cleaned up");
     }
 

@@ -1031,6 +1031,58 @@ fn an_item_removed_leaves_the_library_not_the_disk() {
     assert_eq!(titles(&films), ["Paper Boat", "Ten Lanterns"]);
 }
 
+/// A media source removed: its place's titles go at once (the other places' stay), every
+/// kind's rows and lists said changed; its files are never touched; its place no longer
+/// counted offline. Another place's root that only starts with the same letters stays.
+#[test]
+fn a_source_removed_takes_its_place_s_titles_out_at_once() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    fs.add("/media/network/tv2/Paper Boat (2009).mkv", 1_000);
+    fs.lock()
+        .offline
+        .insert(PathBuf::from("/media/network/gone"), 1000);
+    fs.add("/media/network/gone/Old (1990).mkv", 1_000);
+    let mut r = Rig::start(config(&scratch, &fs));
+    r.scanned();
+    assert_eq!(
+        r.host.offline_places(),
+        [PathBuf::from("/media/network/gone")]
+    );
+    assert_eq!(
+        r.all(Kind::Shows, Sort::Title).expect("shows").items.len(),
+        1
+    );
+    r.heard.clear();
+    r.host
+        .forget_place(PathBuf::from("/media/network/tv"))
+        .expect("asked");
+    for kind in [Kind::Films, Kind::Shows] {
+        assert!(r.told(&LibraryEvent::ListChanged { kind }), "{kind:?}");
+        assert!(r.told(&LibraryEvent::RowChanged {
+            row: Row::RecentlyAdded,
+            kind
+        }));
+    }
+    assert!(
+        r.all(Kind::Shows, Sort::Title)
+            .expect("shows")
+            .items
+            .is_empty()
+    );
+    let films = r.all(Kind::Films, Sort::Title).expect("films").items;
+    assert_eq!(titles(&films), ["Paper Boat", "Paper Boat", "Ten Lanterns"]);
+    // nothing on the disk touched
+    assert_eq!(fs.lock().files.len(), 6);
+    r.host
+        .forget_place(PathBuf::from("/media/network/gone"))
+        .expect("asked");
+    assert!(r.host.offline_places().is_empty());
+}
+
 /// A show with specials (season 0) and two seasons, for the season requests.
 fn seasons() -> Fs {
     let ep = |s: u32, e: u32| {

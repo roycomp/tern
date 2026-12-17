@@ -32,7 +32,7 @@
 //! pass between the UI and its plane, never through the link.
 //!
 //! The fakes (`fake::FakeCore`, which stands in for the core in a UI's tests, and its parts,
-//! `FakeSessions`, `FakeSettings`, `FakeTv`) are behind the feature `fake`, which a crate
+//! `FakeSessions`, `FakeSettings`, `FakeTv`, `FakeSources`) are behind the feature `fake`, which a crate
 //! enables only for its tests and examples, as a dev-dependency (`tern-api = { path = …,
 //! features = ["fake"] }` under `[dev-dependencies]`): no fake is compiled into the program,
 //! and the layering test (core/tern-core/tests/layering.rs) fails a normal dependency, or a
@@ -48,6 +48,7 @@ pub mod plane;
 pub mod playback;
 pub mod power;
 pub mod settings;
+pub mod sources;
 pub mod tv;
 pub mod ui;
 
@@ -57,6 +58,7 @@ pub use library::{LibraryEvent, LibraryRequest};
 pub use playback::{PlaybackEvent, PlaybackRequest};
 pub use power::{PowerEvent, PowerRequest};
 pub use settings::{SettingsEvent, SettingsRequest};
+pub use sources::{SourcesEvent, SourcesRequest};
 pub use tv::TvEvent;
 
 /// What a UI asks of the core, by area. None is answered at once: the outcome comes as a
@@ -74,6 +76,8 @@ pub enum Request {
     Power(PowerRequest),
     /// The library: its rows and lists, an item played, the user's marks, a scan.
     Library(LibraryRequest),
+    /// The media sources: the list, a source added, changed or removed.
+    Sources(SourcesRequest),
 }
 
 impl From<BrowseRequest> for Request {
@@ -106,6 +110,12 @@ impl From<LibraryRequest> for Request {
     }
 }
 
+impl From<SourcesRequest> for Request {
+    fn from(r: SourcesRequest) -> Request {
+        Request::Sources(r)
+    }
+}
+
 /// What the core tells a UI, by area.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CoreEvent {
@@ -123,6 +133,8 @@ pub enum CoreEvent {
     Power(PowerEvent),
     /// The library's answers, its changes and its scans.
     Library(LibraryEvent),
+    /// The media sources' answers, and that the list changed.
+    Sources(SourcesEvent),
 }
 
 impl From<InputEvent> for CoreEvent {
@@ -164,6 +176,12 @@ impl From<PowerEvent> for CoreEvent {
 impl From<LibraryEvent> for CoreEvent {
     fn from(e: LibraryEvent) -> CoreEvent {
         CoreEvent::Library(e)
+    }
+}
+
+impl From<SourcesEvent> for CoreEvent {
+    fn from(e: SourcesEvent) -> CoreEvent {
+        CoreEvent::Sources(e)
     }
 }
 
@@ -233,6 +251,19 @@ mod tests {
         plain::<library::ScanCounts>();
         plain::<library::PlaceInfo>();
         plain::<library::LibraryError>();
+        plain::<sources::SourcesRequest>();
+        plain::<sources::SourcesEvent>();
+        plain::<sources::SourceInfo>();
+        plain::<sources::SourceDraft>();
+        plain::<sources::SecretText>();
+        plain::<sources::SourcesError>();
+        let r: Request = SourcesRequest::List {
+            id: sources::SourcesId(1),
+        }
+        .into();
+        assert!(matches!(r, Request::Sources(_)));
+        let e: CoreEvent = SourcesEvent::Changed.into();
+        assert_eq!(e, CoreEvent::Sources(SourcesEvent::Changed));
         let r: Request = LibraryRequest::Scan.into();
         assert_eq!(r, Request::Library(LibraryRequest::Scan));
         let e: CoreEvent = LibraryEvent::ListChanged {

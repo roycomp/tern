@@ -106,6 +106,14 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ),
     (
         "core/tern-core/src/store.rs",
+        "set_permissions",
+        1,
+        "store::save_with_mode: the temporary file's own bits (fchmod on the descriptor just \
+         made), for the media sources' list (0644) and passwords (0600) in /storage/.config \
+         (tern-host's sources keeper, ADR-0014)",
+    ),
+    (
+        "core/tern-core/src/store.rs",
         "fs::rename",
         1,
         "store::save: the temporary file over the store (atomic)",

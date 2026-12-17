@@ -51,6 +51,7 @@ use crate::plane::{Plane, PlaneEvent};
 use crate::playback::{PlaybackEvent, PlaybackRequest, Refusal};
 use crate::power::{PowerEvent, PowerRefusal};
 use crate::settings::{self, SettingsEvent, Snapshot};
+use crate::sources::{SourcesError, SourcesEvent};
 use crate::{CoreEvent, Request};
 
 /// Events waiting for the UI at most, after merging ([`Link::send`]).
@@ -253,7 +254,8 @@ impl State {
     ///   same item's waiting; a picture there, the same picture's waiting; a show's episodes
     ///   said changed, the same show's waiting; a search's answer,
     ///   the answer waiting to the same search or an older one (only the latest search
-    ///   counts, its last answer whole).
+    ///   counts, its last answer whole);
+    /// - the sources' list said changed, the same news waiting.
     ///
     /// The merged one keeps the first send's place in the count and its time, so a UI that
     /// never reads ages as it would have. Nothing else is merged or dropped. Full after that:
@@ -270,6 +272,11 @@ impl State {
             Next::Event(CoreEvent::Library(e)) => {
                 self.events.iter().position(|w| library_covers(&w.next, e))
             }
+            // the sources' list said changed: the same news waiting
+            Next::Event(CoreEvent::Sources(SourcesEvent::Changed)) => self
+                .events
+                .iter()
+                .position(|w| w.next == Next::Event(CoreEvent::Sources(SourcesEvent::Changed))),
             Next::Event(CoreEvent::Input(InputEvent::Key(k))) if k.state == KeyState::Repeated => {
                 last_key(&self.events)
                     .filter(|(_, last)| last == k)
@@ -319,6 +326,11 @@ fn refused(request: Request, shares: Option<&Path>) -> CoreEvent {
         }
         .into(),
         Request::Library(r) => library_backlog(r),
+        Request::Sources(r) => SourcesEvent::Sources {
+            id: r.id(),
+            sources: Err(SourcesError::Backlog),
+        }
+        .into(),
         Request::Browse(BrowseRequest::List { id, dir }) => {
             let place = match shares {
                 Some(shares) => Place::of(&dir, shares),
@@ -752,6 +764,37 @@ mod tests {
     /// A search's answer covers one waiting to the same search or an older one, never one
     /// to a newer search: the newest search's refusal isn't replaced by an older's answer.
     #[test]
+    fn the_sources_changed_merges_and_their_answers_never() {
+        use crate::sources::SourcesId;
+        let (link, core, _, _) = link();
+        let answer = |id| -> CoreEvent {
+            SourcesEvent::Sources {
+                id: SourcesId(id),
+                sources: Ok(Vec::new()),
+            }
+            .into()
+        };
+        for e in [
+            answer(1),
+            SourcesEvent::Changed.into(),
+            answer(2),
+            SourcesEvent::Changed.into(),
+            answer(2),
+        ] {
+            link.send(e).expect("room");
+        }
+        assert_eq!(
+            drain(&core),
+            vec![
+                Next::Event(answer(1)),
+                Next::Event(answer(2)),
+                Next::Event(SourcesEvent::Changed.into()),
+                Next::Event(answer(2)),
+            ]
+        );
+    }
+
+    #[test]
     fn a_search_s_answer_merges_only_over_an_older_or_the_same_search() {
         use crate::library::{
             LibraryError, QueryId, SearchEntry, SearchResults, TmdbSearch, TmdbUnavailable,
@@ -933,6 +976,8 @@ mod tests {
             .into(),
         );
         core.ask(crate::power::PowerRequest::Reboot.into());
+        let sources = crate::sources::SourcesId(5);
+        core.ask(crate::sources::SourcesRequest::List { id: sources }.into());
         assert_eq!(
             wakes.load(Ordering::SeqCst),
             REQUESTS,
@@ -973,6 +1018,13 @@ mod tests {
                     PowerEvent::Refused {
                         request: crate::power::PowerRequest::Reboot,
                         refusal: PowerRefusal::Backlog
+                    }
+                    .into()
+                ),
+                Next::Event(
+                    SourcesEvent::Sources {
+                        id: sources,
+                        sources: Err(SourcesError::Backlog),
                     }
                     .into()
                 ),

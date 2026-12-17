@@ -323,7 +323,8 @@ impl Demo {
                 Request::Playback(_)
                 | Request::Settings(_)
                 | Request::Power(_)
-                | Request::Library(_) => None,
+                | Request::Library(_)
+                | Request::Sources(_) => None,
             };
             self.fake.send(r);
             let mut answers = self.fake.take_ready();

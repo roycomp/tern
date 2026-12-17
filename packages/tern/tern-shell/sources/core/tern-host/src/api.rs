@@ -1576,7 +1576,8 @@ mod tests {
             | CoreEvent::Settings(_)
             | CoreEvent::Playback(_)
             | CoreEvent::Power(_)
-            | CoreEvent::Library(_) => None,
+            | CoreEvent::Library(_)
+            | CoreEvent::Sources(_) => None,
         };
         assert_eq!(strip(first), strip(second));
     }

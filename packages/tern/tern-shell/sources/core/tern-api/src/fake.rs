@@ -23,6 +23,9 @@
 //! ([`FakeSettings`]): the box's settings, nothing detected until a test connects a TV
 //! ([`FakeCore::connect`]).
 //!
+//! A sources request is answered at once too ([`FakeCore::take_ready`]), by the core's rules
+//! ([`FakeSources`]: four invented sources from the image, one in each state).
+//!
 //! A power request is answered at once too ([`FakeCore::take_ready`]), as the core answers
 //! it: the current file stopped first, then `Accepted`, or the refusal a test chose
 //! ([`FakeCore::refuse_power`]); once one is accepted, every later one is refused `Busy`. The
@@ -54,6 +57,7 @@ use crate::playback::{Failure, Fallback, PlaybackEvent, PlaybackRequest, Session
 use crate::power::{PowerEvent, PowerRefusal, PowerRequest};
 use crate::settings::Snapshot;
 pub use crate::settings::fake::{FakeSettings, FakeTv};
+pub use crate::sources::fake::FakeSources;
 use crate::tv::TvEvent;
 use crate::{CoreEvent, Request};
 
@@ -83,6 +87,7 @@ pub struct FakeCore {
     /// What the next power requests get instead of `Accepted`.
     power_refusal: Option<PowerRefusal>,
     library: FakeLibrary,
+    sources: FakeSources,
 }
 
 impl FakeCore {
@@ -170,6 +175,10 @@ impl FakeCore {
                 }
             }
             Request::Power(r) => self.power_request(*r),
+            Request::Sources(r) => {
+                let answers = self.sources.request(r);
+                self.ready.extend(answers.into_iter().map(CoreEvent::from));
+            }
         }
         self.requests.push(request);
     }
@@ -330,6 +339,17 @@ impl FakeCore {
         &self.library
     }
 
+    /// The media sources, as the core has them now.
+    pub fn sources(&self) -> &FakeSources {
+        &self.sources
+    }
+
+    /// The media sources, for a test to move their states ([`FakeSources::set_state`]) or
+    /// make their writes fail ([`FakeSources::fail_writes`]).
+    pub fn sources_mut(&mut self) -> &mut FakeSources {
+        &mut self.sources
+    }
+
     /// Every request taken, oldest first.
     pub fn requests(&self) -> &[Request] {
         &self.requests
@@ -419,7 +439,8 @@ pub fn listed_dir(event: &CoreEvent) -> Option<&Path> {
         | CoreEvent::Settings(_)
         | CoreEvent::Playback(_)
         | CoreEvent::Power(_)
-        | CoreEvent::Library(_) => None,
+        | CoreEvent::Library(_)
+        | CoreEvent::Sources(_) => None,
     }
 }
 
@@ -432,7 +453,8 @@ pub fn listed_id(event: &CoreEvent) -> Option<ListId> {
         | CoreEvent::Settings(_)
         | CoreEvent::Playback(_)
         | CoreEvent::Power(_)
-        | CoreEvent::Library(_) => None,
+        | CoreEvent::Library(_)
+        | CoreEvent::Sources(_) => None,
     }
 }
 
@@ -467,7 +489,8 @@ mod tests {
                 | CoreEvent::Settings(_)
                 | CoreEvent::Playback(_)
                 | CoreEvent::Power(_)
-                | CoreEvent::Library(_) => panic!("not a listing: {e:?}"),
+                | CoreEvent::Library(_)
+                | CoreEvent::Sources(_) => panic!("not a listing: {e:?}"),
             })
             .collect()
     }

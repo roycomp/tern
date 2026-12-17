@@ -64,6 +64,7 @@ use tern_api::playback::{
 };
 use tern_api::power::{PowerEvent, PowerRequest};
 use tern_api::settings::{SettingsEvent, SettingsId, Snapshot};
+use tern_api::sources::SourcesEvent;
 use tern_api::tv::TvEvent;
 use tern_api::{CoreEvent, Request};
 
@@ -374,6 +375,8 @@ impl App {
                 Vec::new()
             }
             CoreEvent::Library(e) => self.library_event(e, now),
+            // the text UI has no media sources' page: it asks for none, so none is answered
+            CoreEvent::Sources(SourcesEvent::Sources { .. } | SourcesEvent::Changed) => Vec::new(),
         }
     }
 
@@ -1325,7 +1328,8 @@ mod tests {
                 Request::Playback(_)
                 | Request::Settings(_)
                 | Request::Power(_)
-                | Request::Library(_) => None,
+                | Request::Library(_)
+                | Request::Sources(_) => None,
             })
             .collect()
     }
@@ -2385,7 +2389,11 @@ mod tests {
         into_a_film(&mut rig);
         let refused = |request: Request, refusal| match request {
             Request::Playback(request) => PlaybackEvent::Refused { request, refusal }.into(),
-            Request::Browse(_) | Request::Settings(_) | Request::Power(_) | Request::Library(_) => {
+            Request::Browse(_)
+            | Request::Settings(_)
+            | Request::Power(_)
+            | Request::Library(_)
+            | Request::Sources(_) => {
                 panic!("not a playback request")
             }
         };

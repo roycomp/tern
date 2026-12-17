@@ -242,6 +242,7 @@ impl Scanner {
                         .iter()
                         .any(|root| root.kind == RootKind::Shares && place.starts_with(&root.path));
                     add(&mut counts, &r);
+                    self.shared.lock().offline.remove(place);
                     changed |=
                         r.new + r.changed + r.moved + r.back + r.missing + r.rerecognised > 0;
                     *entry = Due {
@@ -263,6 +264,7 @@ impl Scanner {
                         wait.as_secs()
                     );
                     counts.offline += 1;
+                    self.shared.lock().offline.insert(place.clone());
                     *entry = Due {
                         at: Instant::now() + wait,
                         offline: entry.offline + 1,

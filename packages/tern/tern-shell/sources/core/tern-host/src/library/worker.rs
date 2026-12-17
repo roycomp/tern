@@ -54,6 +54,11 @@ impl Worker {
                         self.save(lib, s);
                     }
                 }
+                Job::ForgetPlace(root) => {
+                    if let Some(lib) = lib.as_mut() {
+                        self.forget_place(lib, &root);
+                    }
+                }
             }
         }
     }
@@ -677,6 +682,26 @@ impl Worker {
         }
         log!("library: an item removed by the user (its files stay where they are)");
         self.removed(kind);
+    }
+
+    /// A media source removed: its place's files' rows dropped in one go (the files are
+    /// never touched), then every kind's rows and lists said to have changed.
+    fn forget_place(&self, lib: &mut Library, root: &std::path::Path) {
+        match lib.forget_place(root) {
+            Ok(n) => {
+                log!(
+                    "library: {} removed as a source: {n} file(s) out of the library (the files stay where they are)",
+                    root.display()
+                );
+                for kind in [Kind::Films, Kind::Shows] {
+                    self.removed(kind);
+                }
+            }
+            Err(e) => log!(
+                "library: taking {} out of the library failed: {e}",
+                root.display()
+            ),
+        }
     }
 
     /// Items of `kind` gone: its rows and its full list said to have changed.
