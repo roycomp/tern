@@ -392,7 +392,7 @@ fn the_glass_frost_steps_by_ten_under_interface_skin() {
         },
         &FakeCore::new().settings(),
     );
-    let labels: Vec<&str> = rows.iter().take(6).map(|r| r.label.as_str()).collect();
+    let labels: Vec<&str> = rows.iter().take(7).map(|r| r.label.as_str()).collect();
     assert_eq!(
         labels,
         [
@@ -401,9 +401,11 @@ fn the_glass_frost_steps_by_ten_under_interface_skin() {
             "Background blur",
             "Debug overlay",
             "Rating icons",
+            "Featured title changes every",
             "Inactive"
         ]
     );
+    assert_eq!(rows[5].value, "8 s");
     assert_eq!(rows[4].value, "Colour");
     assert_eq!(
         (rows[1].value.as_str(), rows[1].style, rows[1].indent),

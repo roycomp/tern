@@ -252,6 +252,7 @@ fn kind(k: prefs::Kind) -> api_settings::Kind {
             rule: match rule {
                 prefs::TextRule::Languages => api_settings::TextRule::Languages,
                 prefs::TextRule::Locale => api_settings::TextRule::Locale,
+                prefs::TextRule::TimeZone => api_settings::TextRule::TimeZone,
             },
             suggestions,
         },
@@ -1211,6 +1212,13 @@ mod tests {
             } => [K::Text {
                 rule: prefs::TextRule::Locale,
                 suggestions: vec!["en-US".into()]
+            }],
+            K::Text {
+                rule: prefs::TextRule::TimeZone,
+                ..
+            } => [K::Text {
+                rule: prefs::TextRule::TimeZone,
+                suggestions: vec![String::new(), "Europe/Paris".into()]
             }],
             K::Number {
                 unit: prefs::Unit::Megabytes,

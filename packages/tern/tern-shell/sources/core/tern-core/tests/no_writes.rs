@@ -188,6 +188,16 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         1,
         "systemctl --no-block reboot|poweroff, at a UI's power request only",
     ),
+    // the time zone the user picks: the service's own tool by its absolute path, its verb
+    // fixed, no shell; it writes the system's zone link and LibreELEC's timezone file on the
+    // box's own storage, never a share (packages/tern/tern-timezone). The choice it reads is
+    // written through store::save
+    (
+        "core/tern-host/src/timezone.rs",
+        "process::Command",
+        1,
+        "/usr/bin/tern-timezone once, at a change of interface.time_zone only",
+    ),
     (
         "core/tern-text-ui/src/snapshot.rs",
         "create_dir_all",

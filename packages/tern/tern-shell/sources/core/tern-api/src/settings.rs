@@ -58,6 +58,19 @@
 //!   what it shows for debugging (its choice) (`TERN_UI_DEBUG_OVERLAY` fixes it).
 //! - `ui.ratings.icons`: how a UI draws the ratings' marks, a [`Kind::Choice`] of `colour`
 //!   (the default) and `mono` (one colour); read by nothing in the core.
+//! - `interface.hero_seconds`: how long a UI's hero (Home's one title shown large) stays
+//!   before the next, in **seconds**: a [`Kind::Number`], 4 to 30 by 1, 8 by default; read by
+//!   nothing in the core. Its `unit` says nothing (no unit of seconds yet): the key says it.
+//!
+//! # The box's
+//!
+//! - `interface.time_zone`: the box's time zone, [`TextRule::TimeZone`]: empty (the default)
+//!   for automatic (looked up from where the box is), else a zone's name (`Europe/Paris`).
+//!   Its suggestions are the empty name first, then the system's zones, sorted. Applies at
+//!   once ([`Applies::Now`]): the core checks the system has the zone, keeps it where the
+//!   box's time-zone service reads it and asks that service to set it; a name its rule
+//!   doesn't take, a zone the system lacks, or a choice the core can't keep is refused
+//!   [`Refusal::Invalid`]. Clocks follow within about 20 s.
 //!
 //! # A UI's memory
 //!
@@ -152,6 +165,10 @@ pub enum TextRule {
     /// A language as TMDB takes it: ISO 639-1, with an ISO 3166-1 region or not (`en-US`,
     /// `fr`), any case; kept and shown in its canonical case (`en-US`).
     Locale,
+    /// A time zone's name as the system has it (`Europe/Paris`, `UTC`): at most 64 of
+    /// `A-Z a-z 0-9 _ + - /`, no leading or trailing `/`, no empty part; empty for automatic.
+    /// Kept trimmed.
+    TimeZone,
 }
 
 /// What a setting is, and what it can take now (the options of a mode choice come from the

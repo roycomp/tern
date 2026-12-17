@@ -38,6 +38,7 @@ mod settings;
 mod shell;
 mod signals;
 mod threads;
+mod timezone;
 mod wake;
 
 use std::process::ExitCode;
@@ -69,9 +70,9 @@ const DISPLAY_RETRY: [Duration; 6] = [
 
 /// The settings: the environment's (`TERN_*`, test overrides), the image's defaults file and
 /// the user's store laid over them (`tern_core::prefs`), the image's keys file under the
-/// library's keys. Every warning and the result are
-/// logged. Returns the settings and the player's settings from them.
-fn load_settings() -> (Prefs, Settings) {
+/// library's keys, and the system's time zones offered (`timezone`). Every warning and the
+/// result are logged. Returns the settings and the player's settings from them.
+fn load_settings(time_zone: &timezone::TimeZone) -> (Prefs, Settings) {
     let (base, warnings) = Settings::from_env();
     for w in warnings {
         eprintln!("tern-shell: {w}");
@@ -91,7 +92,11 @@ fn load_settings() -> (Prefs, Settings) {
         eprintln!("tern-shell: {w}");
     }
     let (prefs, warnings) = Prefs::new(base, &|name| std::env::var(name).ok(), image, user);
-    let prefs = prefs.with_keys(keys);
+    let zones = time_zone.zones();
+    if zones.is_empty() {
+        eprintln!("tern-shell: no time zones found in {}", timezone::ZONEINFO);
+    }
+    let prefs = prefs.with_keys(keys).with_time_zones(zones);
     for w in warnings {
         eprintln!("tern-shell: {w}");
     }
@@ -116,7 +121,8 @@ pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
         }
     };
     panic_guard::install();
-    let (prefs, settings) = load_settings();
+    let time_zone = timezone::TimeZone::new(timezone::TimeZoneConfig::on_the_box());
+    let (prefs, settings) = load_settings(&time_zone);
     let (mut cec, warnings) = CecConfig::from_env();
     for w in warnings {
         eprintln!("tern-shell: {w}");
@@ -174,6 +180,7 @@ pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
         tv: session::TvPolicy::default(),
         front: front::FrontConfig::default(),
         power: Some(power::systemctl()),
+        time_zone: Some(time_zone),
     };
     match shell::Shell::start(input, open, make, ui, cfg) {
         Ok(shell) => shell.run(&signals),

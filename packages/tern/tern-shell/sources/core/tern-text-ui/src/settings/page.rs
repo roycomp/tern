@@ -24,6 +24,8 @@ pub enum Shown {
     Percent,
     /// `1024 MB`.
     Megabytes,
+    /// Whole seconds: `8 s`.
+    WholeSeconds,
 }
 
 /// Where a setting shows and what it is called.
@@ -52,7 +54,7 @@ const fn entry(
 }
 
 /// The core's settings by key, in its order.
-pub const PAGE: [Entry; 34] = [
+pub const PAGE: [Entry; 36] = [
     entry("video.resolution", "System", "Display", "Resolution"),
     entry("video.refresh_rate", "System", "Display", "Refresh rate"),
     entry("video.modes", "System", "Display", "Allowed modes"),
@@ -127,6 +129,16 @@ pub const PAGE: [Entry; 34] = [
     entry("ui.glass_blur", "Interface", "Skin", "Background blur"),
     entry("ui.debug_overlay", "Interface", "Skin", "Debug overlay"),
     entry("ui.ratings.icons", "Interface", "Skin", "Rating icons"),
+    Entry {
+        shown: Shown::WholeSeconds,
+        ..entry(
+            HERO_SECONDS,
+            "Interface",
+            "Skin",
+            "Featured title changes every",
+        )
+    },
+    entry(TIME_ZONE, "Interface", "Regional", "Time zone"),
     // the library's (TMDB), under Kodi's Media › Library
     entry("library.tmdb_key", "Media", "Library", "TMDB key"),
     entry("library.mdblist_key", "Media", "Library", "MDBList key"),
@@ -295,6 +307,8 @@ const GLASS_FROST: &str = "ui.glass_frost";
 const GLASS_BLUR: &str = "ui.glass_blur";
 const DEBUG_OVERLAY: &str = "ui.debug_overlay";
 const LIBRARY_LANGUAGE: &str = "library.language";
+const HERO_SECONDS: &str = "interface.hero_seconds";
+const TIME_ZONE: &str = "interface.time_zone";
 
 /// One of a choice's options (or a text's suggestions) as the options list shows it.
 pub fn option_label(key: &str, option: &str) -> String {
@@ -323,6 +337,8 @@ pub fn option_label(key: &str, option: &str) -> String {
         ("explore.top_rated_by", "imdb") => "IMDb".into(),
         ("explore.top_rated_by", "rt_critics") => "Rotten Tomatoes critics".into(),
         ("explore.top_rated_by", "rt_audience") => "Rotten Tomatoes audience".into(),
+        (TIME_ZONE, "") => "Automatic (from where the box is)".into(),
+        (TIME_ZONE, o) => o.replace('_', " "),
         (_, o) => o.to_string(),
     }
 }
@@ -348,6 +364,7 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
             Shown::Ms => format!("{n} ms"),
             Shown::Percent => format!("{n} %"),
             Shown::Megabytes => format!("{n} MB"),
+            Shown::WholeSeconds => format!("{n} s"),
         },
         Value::Info(Some(n)) if *n > 0 => n.to_string(),
         Value::Info(Some(_)) => "None listed".into(),
@@ -363,6 +380,7 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
             }
         }
         Value::Text(t) if key == LIBRARY_LANGUAGE => t.clone(),
+        Value::Text(t) if key == TIME_ZONE => option_label(key, t),
         Value::Text(t) if key == SUBTITLE_LANGUAGE && t == "any" => option_label(key, t),
         Value::Text(t) => languages(t),
         Value::Choice(_) if is_mode_part(key) && snap.detection == Detection::Nothing => {
@@ -511,6 +529,13 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         Lock::Open if key == DEBUG_OVERLAY => {
             "For interfaces with a debug overlay; no effect in this text one".into()
         }
+        Lock::Open if key == HERO_SECONDS => {
+            "For interfaces with a featured title; no effect in this text one".into()
+        }
+        Lock::Open if key == TIME_ZONE => format!(
+            "{}; the clock's time zone (Automatic: looked up from the box's address)",
+            applies_note(s.applies)
+        ),
         Lock::Open if key == "ui.ratings.icons" => {
             "For interfaces that draw the ratings' icons; this text one writes them out".into()
         }

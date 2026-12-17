@@ -89,6 +89,19 @@ pub const UI_DEBUG_OVERLAY: &str = "ui.debug_overlay";
 /// How a UI draws the ratings' marks: one of [`RATINGS_ICONS`] (`colour` by default): a look
 /// for the front ends, read by nothing in the core.
 pub const UI_RATINGS_ICONS: &str = "ui.ratings.icons";
+/// How long a UI's hero (Home's one title shown large) stays before the next, in seconds
+/// ([`DEFAULT_HERO_SECONDS`] by default): a look for the front ends, read by nothing in the
+/// core.
+pub const INTERFACE_HERO_SECONDS: &str = "interface.hero_seconds";
+/// The hero's time when nothing sets it, in seconds.
+pub const DEFAULT_HERO_SECONDS: i64 = 8;
+/// The box's time zone as the user chose it ([`valid_time_zone`]): a zone's name
+/// (`Region/City`), or empty for automatic (the `tern-timezone` service looks it up). The
+/// core keeps it in the store; `tern-host` writes it where that service reads it and asks it
+/// to apply it at once.
+pub const INTERFACE_TIME_ZONE: &str = "interface.time_zone";
+/// A time zone's name is at most this long (as `tern-timezone` takes it).
+pub const MAX_TIME_ZONE: usize = 64;
 /// The library's TMDB key (docs/decisions/0013-the-library.md, section 3): an API key (v3,
 /// 32 hexadecimal digits) or a read access token (v4, a JWT); a secret.
 pub const LIBRARY_TMDB_KEY: &str = "library.tmdb_key";
@@ -125,6 +138,20 @@ pub const MAX_SECRET: usize = 1024;
 /// A key shows its last 4 characters only when it has at least this many (fewer would give
 /// away too much of a short one).
 pub const SECRET_SHOWN_FROM: usize = 12;
+
+/// Whether `v` can be a time zone's name as `tern-timezone` takes it: empty (automatic), or
+/// 1 to [`MAX_TIME_ZONE`] of `A-Z a-z 0-9 _ + - /`, not starting or ending with `/` and with
+/// no empty part (`//`); no `.`, so no `..` either. Whether the system has the zone is for the
+/// caller to check (the zone's file under the zoneinfo folder).
+pub fn valid_time_zone(v: &str) -> bool {
+    v.is_empty()
+        || (v.len() <= MAX_TIME_ZONE
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-' | b'/'))
+            && !v.starts_with('/')
+            && !v.ends_with('/')
+            && !v.contains("//"))
+}
 
 /// `ll` or `ll-CC` (ISO 639-1 and ISO 3166-1), as TMDB takes a language, in its canonical
 /// case (`en-US`); none for anything else.
@@ -404,6 +431,8 @@ pub enum TextRule {
     Languages,
     /// A language as TMDB takes it ([`parse_locale`]), kept in its canonical case.
     Locale,
+    /// A time zone's name ([`valid_time_zone`]); empty for automatic.
+    TimeZone,
 }
 
 /// What a setting is and what it can take now (stored values).
@@ -581,7 +610,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 38] = [
+const DEFS: [Def; 40] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -752,6 +781,24 @@ const DEFS: [Def; 38] = [
         None,
         Some(Applies::Now),
     ),
+    // seconds: tern-api has no unit for them yet, and a new one would break a UI's
+    // exhaustive match on the units; the key says it (the unit says nothing, as for
+    // `ui.sort.*`)
+    def(
+        INTERFACE_HERO_SECONDS,
+        None,
+        Shape::Number(4, 30, 1, Unit::Percent),
+        None,
+        Some(Applies::Now),
+    ),
+    // applied at once by tern-host (the zone's file written, tern-timezone asked)
+    def(
+        INTERFACE_TIME_ZONE,
+        None,
+        Shape::Text(TextRule::TimeZone),
+        None,
+        Some(Applies::Now),
+    ),
     // the library's (docs/decisions/0013-the-library.md): taken at once by its threads; no
     // variable fixes a key (a fixed setting shows its value)
     def(
@@ -837,6 +884,9 @@ pub struct Prefs {
     store: Store,
     /// The image's keys file: the library's keys under the store's.
     keys: Store,
+    /// The system's time zones, offered for [`INTERFACE_TIME_ZONE`]
+    /// ([`Prefs::with_time_zones`]).
+    time_zones: Vec<String>,
     /// This run's detection.
     live: Option<Detected>,
     /// What the display last made of [`Prefs::ui_mode`] (the screen shows a refusal).
@@ -911,6 +961,7 @@ impl Prefs {
             image,
             store,
             keys: Store::new(),
+            time_zones: Vec::new(),
             live: None,
             ui_outcome: None,
         };
@@ -940,6 +991,14 @@ impl Prefs {
     /// ([`Shape::Secret`]) under the store's; anything else in it is not used.
     pub fn with_keys(mut self, keys: Store) -> Prefs {
         self.keys = keys;
+        self
+    }
+
+    /// With the system's time zones (as `tern-host` lists them from the zoneinfo folder,
+    /// sorted): offered for [`INTERFACE_TIME_ZONE`] after the empty one (automatic). None
+    /// by default.
+    pub fn with_time_zones(mut self, zones: Vec<String>) -> Prefs {
+        self.time_zones = zones;
         self
     }
 
@@ -974,6 +1033,7 @@ impl Prefs {
             (_, EXPLORE_TOP_RATED_BY) => RatingSource::parse(value).is_some(),
             (Shape::Secret, _) => valid_secret(value),
             (Shape::Text(TextRule::Locale), _) => parse_locale(value).is_some(),
+            (Shape::Text(TextRule::TimeZone), _) => valid_time_zone(value.trim()),
             _ => false,
         }
     }
@@ -995,6 +1055,12 @@ impl Prefs {
             .find(|v| valid_secret(v))
             .map(str::trim)
             .filter(|v| !v.is_empty())
+    }
+
+    /// The time zone the user chose: the files', else empty (automatic).
+    pub fn time_zone(&self) -> String {
+        self.layered(INTERFACE_TIME_ZONE)
+            .map_or(String::new(), |v| v.trim().to_string())
     }
 
     /// The library's language: the files', else [`DEFAULT_LIBRARY_LANGUAGE`].
@@ -1165,6 +1231,7 @@ impl Prefs {
             VIDEO_SETTLE => self.base.settle.as_millis() as i64,
             UI_GLASS_FROST => i64::from(self.base.ui_glass_frost),
             LIBRARY_PICTURE_CACHE => DEFAULT_PICTURE_CACHE_MB as i64,
+            INTERFACE_HERO_SECONDS => DEFAULT_HERO_SECONDS,
             _ => 0,
         }
     }
@@ -1506,6 +1573,16 @@ impl Prefs {
                 },
                 Value::Text(self.library_language()),
             ),
+            // the empty name first: automatic, so a UI without text entry can go back to it
+            Shape::Text(TextRule::TimeZone) => (
+                Kind::Text {
+                    rule: TextRule::TimeZone,
+                    suggestions: std::iter::once(String::new())
+                        .chain(self.time_zones.iter().cloned())
+                        .collect(),
+                },
+                Value::Text(self.time_zone()),
+            ),
             Shape::Text(rule) => {
                 let value = match d.key {
                     PLAYER_SUBTITLE_LANGUAGE => self.subtitle_language_value(),
@@ -1671,6 +1748,20 @@ impl Prefs {
                 Some(l) => Ok(self.store.set(d.key, &l)),
                 None => Err(Refusal::Invalid),
             },
+            (
+                Kind::Text {
+                    rule: TextRule::TimeZone,
+                    ..
+                },
+                Value::Text(t),
+            ) => {
+                let t = t.trim();
+                if valid_time_zone(t) {
+                    Ok(self.store.set(d.key, t))
+                } else {
+                    Err(Refusal::Invalid)
+                }
+            }
             (Kind::Text { .. }, Value::Text(t)) => {
                 let text = canonical_languages(t);
                 if self.value_ok(d.key, &text) && crate::store::valid_value(&text) {

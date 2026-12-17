@@ -11,11 +11,13 @@
 //! only when they changed ([`Keeper::for_open`]).
 //!
 //! No thread, no device, no file: the loop (shell.rs) carries out what it says, the saver
-//! writes, the screen thread gives the display its mode.
+//! writes, the screen thread gives the display its mode. The one change carried out before
+//! it is made is the time zone's ([`Keeper::request_with`]): the loop's applier (timezone.rs)
+//! may refuse it, and the setting then stays as it was.
 
 use tern_api::settings::{SettingsEvent, SettingsId, SettingsRequest, Snapshot, changes};
 use tern_core::mode::{ModeKey, UiModeOutcome};
-use tern_core::prefs::{Detected, Prefs};
+use tern_core::prefs::{Detected, INTERFACE_TIME_ZONE, Prefs, Refusal};
 use tern_core::settings::Settings;
 
 use crate::api;
@@ -67,10 +69,46 @@ impl Keeper {
     }
 
     /// A UI's request: refused with its reason, or carried out (a save if the store changed,
-    /// the UI mode if it changed) and answered once, under its id.
+    /// the UI mode if it changed) and answered once, under its id. A change of the time zone
+    /// is the store's only ([`Keeper::request_with`] applies it).
     pub(crate) fn request(&mut self, request: &SettingsRequest) -> Outcome {
+        self.request_with(request, &mut |_| Ok(()))
+    }
+
+    /// [`Keeper::request`], with the time zone applied: a request that would change it
+    /// (`interface.time_zone`, set or reset) is tried on a copy of the settings first, and
+    /// `apply_zone` given the new zone (empty: automatic); its refusal is the request's, and
+    /// nothing changes. Asked only when the zone changes.
+    pub(crate) fn request_with(
+        &mut self,
+        request: &SettingsRequest,
+        apply_zone: &mut dyn FnMut(&str) -> Result<(), Refusal>,
+    ) -> Outcome {
         let id = request.id();
         let done = match request {
+            SettingsRequest::Set { key, .. } | SettingsRequest::Reset { key, .. }
+                if key.as_str() == INTERFACE_TIME_ZONE =>
+            {
+                let mut trial = self.prefs.clone();
+                let done = match request {
+                    SettingsRequest::Set { value, .. } => {
+                        trial.set(key.as_str(), &api::core_value(value))
+                    }
+                    _ => trial.reset(key.as_str()),
+                };
+                let zone = trial.time_zone();
+                match done {
+                    Ok(stored) if zone != self.prefs.time_zone() => apply_zone(&zone).map(|()| {
+                        self.prefs = trial;
+                        stored
+                    }),
+                    Ok(stored) => {
+                        self.prefs = trial;
+                        Ok(stored)
+                    }
+                    Err(refusal) => Err(refusal),
+                }
+            }
             SettingsRequest::Set { key, value, .. } => {
                 self.prefs.set(key.as_str(), &api::core_value(value))
             }

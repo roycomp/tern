@@ -8,10 +8,10 @@
 
 use super::{
     AUDIO_IDLE_PCM, AUDIO_IDLE_TRUEHD, AUDIO_KEEP_ALIVE, AUDIO_OFFSET, BackdropSize,
-    CEC_DEVICE_TYPE, DEFS, Def, Detected, Detection, EXPLORE_TOP_RATED_BY, LIBRARY_BACKDROP_SIZE,
-    Lock, PLAYER_SUBTITLE_LANGUAGE, Prefs, RatingSource, Shape, UI_RATINGS_ICONS, Unit,
-    VIDEO_HDR10, VIDEO_HLG, VIDEO_REFRESH, VIDEO_RESOLUTION, VIDEO_SETTLE, parse_idle_fill,
-    parse_pcm_idle,
+    CEC_DEVICE_TYPE, DEFS, Def, Detected, Detection, EXPLORE_TOP_RATED_BY, INTERFACE_HERO_SECONDS,
+    LIBRARY_BACKDROP_SIZE, Lock, PLAYER_SUBTITLE_LANGUAGE, Prefs, RatingSource, Shape,
+    UI_RATINGS_ICONS, Unit, VIDEO_HDR10, VIDEO_HLG, VIDEO_REFRESH, VIDEO_RESOLUTION, VIDEO_SETTLE,
+    parse_idle_fill, parse_pcm_idle,
 };
 use crate::language;
 use crate::mode::{ModeKey, parse_rate};
@@ -135,6 +135,9 @@ fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
                 on_off(p.bool_value(key))
             }
         }
+        (Shape::Number(..), INTERFACE_HERO_SECONDS) => {
+            format!("{} s", p.number_value(INTERFACE_HERO_SECONDS))
+        }
         (Shape::Number(.., Unit::Percent), key) => format!("{} %", p.number_value(key)),
         (Shape::Number(.., Unit::Megabytes), key) => format!("{} MB", p.number_value(key)),
         (Shape::Number(..), key) => {
@@ -171,6 +174,14 @@ fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
             }
         }
         (Shape::Text(super::TextRule::Locale), _) => p.library_language(),
+        (Shape::Text(super::TextRule::TimeZone), _) => {
+            let zone = p.time_zone();
+            if zone.is_empty() {
+                "Automatic".into()
+            } else {
+                zone
+            }
+        }
         (Shape::Text(_), PLAYER_SUBTITLE_LANGUAGE) => {
             let value = p.subtitle_language_value();
             match super::canonical_languages(&value).as_str() {

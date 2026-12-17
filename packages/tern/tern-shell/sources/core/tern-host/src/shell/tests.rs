@@ -557,6 +557,7 @@ impl Rig {
             front: o.front,
             power: o.power,
             library: o.library,
+            time_zone: None,
         };
         let ui = TestUi::default();
         let shell = match Shell::start(input, open, make, Box::new(ui.clone()), cfg) {

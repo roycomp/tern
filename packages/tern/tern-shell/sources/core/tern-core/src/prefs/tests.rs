@@ -700,6 +700,8 @@ fn the_schema_names_every_setting_with_its_kind_and_group() {
             UI_GLASS_BLUR,
             UI_DEBUG_OVERLAY,
             UI_RATINGS_ICONS,
+            INTERFACE_HERO_SECONDS,
+            INTERFACE_TIME_ZONE,
             LIBRARY_TMDB_KEY,
             LIBRARY_MDBLIST_KEY,
             EXPLORE_TOP_RATED_BY,
@@ -1243,13 +1245,13 @@ fn a_store_written_by_today_s_code_keeps_every_value() {
 
 // --- what today's code (before ADR-0011's step 6) wrote and logged ---
 
-const DEFAULTS_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
-const TV_LINE: &str = r#"detected from Test TV; video.auto=On (default), video.resolution=1920×1080 (auto), video.refresh_rate=60 Hz (auto), video.modes=All 5 (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
-const ENV_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (default), video.refresh_rate=60 Hz (default), video.modes=All 5 (default), video.hdr10=Off (TERN_HDR), video.hlg=Off (TERN_HDR), video.adjust_refresh_rate=Off (store), video.match_resolution=On (default), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (TERN_PASSTHROUGH), audio.ac3=On (TERN_PASSTHROUGH), audio.eac3=Off (TERN_PASSTHROUGH), audio.truehd=Off (TERN_PASSTHROUGH), audio.dts=On (TERN_PASSTHROUGH), audio.dtshd=Off (TERN_PASSTHROUGH), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (TERN_CEC_DEVICE_TYPE), player.audio_language=Spanish, English (TERN_AUDIO_LANG), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
-const FORCE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (forced) (TERN_HDR), video.hlg=On (forced) (TERN_HDR), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
-const IMAGE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=French, German (image), player.subtitles=Forced only (default), player.subtitle_language=French, German (image), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
-const EDITED_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
-const RELOADED_LINE: &str = r#"last detected from Test TV (cached); video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
+const DEFAULTS_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
+const TV_LINE: &str = r#"detected from Test TV; video.auto=On (default), video.resolution=1920×1080 (auto), video.refresh_rate=60 Hz (auto), video.modes=All 5 (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
+const ENV_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (default), video.refresh_rate=60 Hz (default), video.modes=All 5 (default), video.hdr10=Off (TERN_HDR), video.hlg=Off (TERN_HDR), video.adjust_refresh_rate=Off (store), video.match_resolution=On (default), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (TERN_PASSTHROUGH), audio.ac3=On (TERN_PASSTHROUGH), audio.eac3=Off (TERN_PASSTHROUGH), audio.truehd=Off (TERN_PASSTHROUGH), audio.dts=On (TERN_PASSTHROUGH), audio.dtshd=Off (TERN_PASSTHROUGH), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (TERN_CEC_DEVICE_TYPE), player.audio_language=Spanish, English (TERN_AUDIO_LANG), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
+const FORCE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (forced) (TERN_HDR), video.hlg=On (forced) (TERN_HDR), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
+const IMAGE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=French, German (image), player.subtitles=Forced only (default), player.subtitle_language=French, German (image), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
+const EDITED_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
+const RELOADED_LINE: &str = r#"last detected from Test TV (cached); video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
 /// The store as today's code (before ADR-0011's step 6) wrote it after the edits in
 /// `a_store_written_by_today_s_code_keeps_every_value`.
 const STORE_OF_TODAY: &str = r#"# Tern's settings, written by tern-shell's settings screen: key=value, one a line.
@@ -1775,4 +1777,218 @@ fn glass_blur_and_debug_overlay_are_switches_kept_in_the_store() {
     let (p, _) = prefs_with(&[("TERN_UI_GLASS_BLUR", "maybe")], "", "");
     assert_eq!(lock(&p, UI_GLASS_BLUR), Lock::Open);
     assert!(p.settings().ui_glass_blur);
+}
+
+/// The hero's time: a number of seconds, 4 to 30 by 1, 8 by default, outside the groups,
+/// applying at once, kept in the store and loaded again; a value out of range or not a number
+/// in a file is ignored with a warning.
+#[test]
+fn hero_seconds_is_a_number_of_its_own_kept_in_the_store() {
+    let mut p = prefs();
+    p.sink_detected(hdr_dolby());
+    let s = setting(&p, INTERFACE_HERO_SECONDS);
+    assert_eq!(
+        (s.kind, s.value, s.group, s.auto, s.lock, s.applies),
+        (
+            Kind::Number {
+                min: 4,
+                max: 30,
+                step: 1,
+                unit: Unit::Percent
+            },
+            Value::Number(8),
+            None,
+            None,
+            Lock::Open,
+            Some(Applies::Now)
+        )
+    );
+    assert_eq!(DEFAULT_HERO_SECONDS, 8);
+    assert_eq!(
+        p.set(INTERFACE_HERO_SECONDS, &Value::Number(3)),
+        Err(Refusal::OutOfRange { min: 4, max: 30 })
+    );
+    assert_eq!(
+        p.set(INTERFACE_HERO_SECONDS, &Value::Number(31)),
+        Err(Refusal::OutOfRange { min: 4, max: 30 })
+    );
+    assert_eq!(
+        p.set(INTERFACE_HERO_SECONDS, &Value::Text("12".into())),
+        Err(Refusal::WrongKind)
+    );
+    for n in [4, 30, 12] {
+        assert_eq!(p.set(INTERFACE_HERO_SECONDS, &Value::Number(n)), Ok(true));
+        assert_eq!(value(&p, INTERFACE_HERO_SECONDS), Value::Number(n));
+    }
+    assert_eq!(p.set(INTERFACE_HERO_SECONDS, &Value::Number(12)), Ok(false));
+    // open under either group's Auto
+    assert!(p.set_auto(Group::Video, false));
+    assert_eq!(lock(&p, INTERFACE_HERO_SECONDS), Lock::Open);
+    assert!(p.describe().contains("interface.hero_seconds=12 s (store)"));
+    // saved and loaded again
+    let text = p.store_text();
+    assert!(
+        text.lines().any(|l| l == "interface.hero_seconds=12"),
+        "{text}"
+    );
+    let (q, w) = prefs_with(&[], "", &text);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(value(&q, INTERFACE_HERO_SECONDS), Value::Number(12));
+    // the image's default under the store's; reset: the image's, then the core's
+    let (mut q, w) = prefs_with(
+        &[],
+        "interface.hero_seconds=20\n",
+        "interface.hero_seconds=6\n",
+    );
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(value(&q, INTERFACE_HERO_SECONDS), Value::Number(6));
+    assert_eq!(q.reset(INTERFACE_HERO_SECONDS), Ok(true));
+    assert_eq!(value(&q, INTERFACE_HERO_SECONDS), Value::Number(20));
+    // a bad value in a file: the default, and a warning
+    for bad in ["2", "31", "eight", "8.5"] {
+        let (q, w) = prefs_with(&[], "", &format!("interface.hero_seconds={bad}\n"));
+        assert_eq!(value(&q, INTERFACE_HERO_SECONDS), Value::Number(8), "{bad}");
+        assert_eq!(w.len(), 1, "{bad}: {w:?}");
+    }
+}
+
+/// A time zone's name as `tern-timezone` takes it: empty (automatic), or `Region/City` of
+/// `A-Z a-z 0-9 _ + - /`, at most 64 long, no `.` (so no `..`), no leading or trailing `/`,
+/// no empty part.
+#[test]
+fn a_time_zone_s_name_is_checked_by_its_shape() {
+    for ok in [
+        "",
+        "UTC",
+        "Europe/Paris",
+        "America/Argentina/Buenos_Aires",
+        "Etc/GMT+5",
+        "Etc/GMT-14",
+        "America/Port-au-Prince",
+    ] {
+        assert!(valid_time_zone(ok), "{ok:?}");
+    }
+    let long = format!("Region/{}", "a".repeat(MAX_TIME_ZONE));
+    for bad in [
+        "/etc/passwd",
+        "Europe/",
+        "Europe//Paris",
+        "../../etc/shadow",
+        "Europe/../Paris",
+        "Europe/Pa ris",
+        "Europe/Paris\n",
+        "Europe\\Paris",
+        "Europe/Zürich",
+        ".",
+        "/",
+        long.as_str(),
+    ] {
+        assert!(!valid_time_zone(bad), "{bad:?}");
+    }
+}
+
+/// The time zone: a text by its own rule, outside the groups, applying at once, empty
+/// (automatic) by default; offered as the empty name then the system's zones; kept in the
+/// store (trimmed), loaded again, reset to automatic; a name its rule doesn't take refused.
+#[test]
+fn the_time_zone_is_a_text_kept_in_the_store() {
+    let mut p = prefs();
+    let s = setting(&p, INTERFACE_TIME_ZONE);
+    assert_eq!(
+        (s.kind, s.value, s.group, s.auto, s.lock, s.applies),
+        (
+            Kind::Text {
+                rule: TextRule::TimeZone,
+                suggestions: vec![String::new()],
+            },
+            Value::Text(String::new()),
+            None,
+            None,
+            Lock::Open,
+            Some(Applies::Now)
+        ),
+        "no zones listed: only automatic offered"
+    );
+    assert_eq!(p.time_zone(), "");
+    assert!(
+        p.describe()
+            .contains("interface.time_zone=Automatic (default)")
+    );
+    p = p.with_time_zones(vec!["America/New_York".into(), "Europe/Paris".into()]);
+    let Kind::Text { suggestions, .. } = setting(&p, INTERFACE_TIME_ZONE).kind else {
+        panic!("a text")
+    };
+    assert_eq!(suggestions, ["", "America/New_York", "Europe/Paris"]);
+    assert_eq!(
+        p.set(INTERFACE_TIME_ZONE, &Value::Text(" Europe/Paris ".into())),
+        Ok(true)
+    );
+    assert_eq!(p.time_zone(), "Europe/Paris");
+    assert_eq!(
+        value(&p, INTERFACE_TIME_ZONE),
+        Value::Text("Europe/Paris".into())
+    );
+    assert_eq!(
+        p.set(INTERFACE_TIME_ZONE, &Value::Text("Europe/Paris".into())),
+        Ok(false)
+    );
+    assert!(
+        p.describe()
+            .contains("interface.time_zone=Europe/Paris (store)")
+    );
+    // a zone the list doesn't hold is the host's to check (the zone's file): the rule takes it
+    assert_eq!(
+        p.set(INTERFACE_TIME_ZONE, &Value::Text("Asia/Tokyo".into())),
+        Ok(true)
+    );
+    for bad in ["../../etc/passwd", "/etc/localtime", "Asia/Tokyo\nx=y"] {
+        assert_eq!(
+            p.set(INTERFACE_TIME_ZONE, &Value::Text(bad.into())),
+            Err(Refusal::Invalid),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(
+        p.set(INTERFACE_TIME_ZONE, &Value::Choice("Asia/Tokyo".into())),
+        Err(Refusal::WrongKind)
+    );
+    assert_eq!(p.time_zone(), "Asia/Tokyo");
+    // saved and loaded again
+    let text = p.store_text();
+    assert!(
+        text.lines().any(|l| l == "interface.time_zone=Asia/Tokyo"),
+        "{text}"
+    );
+    let (q, w) = prefs_with(&[], "", &text);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(q.time_zone(), "Asia/Tokyo");
+    // empty: automatic, kept as such over an image's zone
+    assert_eq!(
+        p.set(INTERFACE_TIME_ZONE, &Value::Text("  ".into())),
+        Ok(true)
+    );
+    assert_eq!(p.time_zone(), "");
+    let (mut q, w) = prefs_with(
+        &[],
+        "interface.time_zone=Europe/Paris\n",
+        "interface.time_zone=\n",
+    );
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(
+        q.time_zone(),
+        "",
+        "the user's automatic over the image's zone"
+    );
+    assert_eq!(q.reset(INTERFACE_TIME_ZONE), Ok(true));
+    assert_eq!(q.time_zone(), "Europe/Paris", "reset: the image's");
+    // reset with no image's zone: automatic
+    assert_eq!(
+        p.set(INTERFACE_TIME_ZONE, &Value::Text("UTC".into())),
+        Ok(true)
+    );
+    assert_eq!(p.reset(INTERFACE_TIME_ZONE), Ok(true));
+    assert_eq!(p.time_zone(), "");
+    // a bad name in a file: automatic, and a warning
+    let (q, w) = prefs_with(&[], "", "interface.time_zone=../../etc/passwd\n");
+    assert_eq!((q.time_zone(), w.len()), (String::new(), 1));
 }

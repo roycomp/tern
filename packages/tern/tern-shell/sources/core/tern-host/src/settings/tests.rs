@@ -955,6 +955,36 @@ fn the_fake_core_s_settings_are_the_core_s() {
         auto(62, AutoGroup::Video, true),
         set(63, "ui.glass_frost", Value::Number(0)),
         reset(64, "ui.glass_frost"),
+        set(65, "interface.hero_seconds", Value::Number(12)),
+        set(66, "interface.hero_seconds", Value::Number(12)),
+        set(67, "interface.hero_seconds", Value::Number(3)),
+        set(68, "interface.hero_seconds", Value::Number(31)),
+        set(69, "interface.hero_seconds", Value::Text("12".into())),
+        reset(70, "interface.hero_seconds"),
+        set(
+            71,
+            "interface.time_zone",
+            Value::Text(" Europe/Paris ".into()),
+        ),
+        set(
+            72,
+            "interface.time_zone",
+            Value::Text("Europe/Paris".into()),
+        ),
+        set(
+            73,
+            "interface.time_zone",
+            Value::Text("../etc/passwd".into()),
+        ),
+        set(
+            74,
+            "interface.time_zone",
+            Value::Text("/Europe/Paris".into()),
+        ),
+        set(75, "interface.time_zone", Value::Choice("UTC".into())),
+        set(76, "interface.time_zone", Value::Text(String::new())),
+        set(77, "interface.time_zone", Value::Text("UTC".into())),
+        reset(78, "interface.time_zone"),
     ];
     for r in &requests {
         assert_eq!(k.request(r).event, Some(fake.request(r)), "{r:?}");
@@ -972,4 +1002,141 @@ fn the_fake_core_s_settings_are_the_core_s() {
     );
     assert_eq!(k.sink_detected(detected()).event, fake.connect(fake_tv()));
     assert_eq!(k.snapshot(), fake.snapshot(), "the TV back");
+}
+
+/// The time zone is applied before it changes: the applier is given the new zone (empty:
+/// automatic) only when it changes, set or reset; its refusal is the request's and the
+/// setting stays as it was (no save, no change told); its success changes the setting as any.
+#[test]
+fn the_time_zone_is_applied_before_it_changes_and_a_refusal_keeps_it() {
+    let mut k =
+        Keeper::new(Prefs::defaults().with_time_zones(vec!["Europe/Paris".into(), "UTC".into()]));
+    let suggestions = match &k
+        .snapshot()
+        .get("interface.time_zone")
+        .expect("a zone")
+        .kind
+    {
+        tern_api::settings::Kind::Text { rule, suggestions } => {
+            assert_eq!(*rule, tern_api::settings::TextRule::TimeZone);
+            suggestions.clone()
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(suggestions, ["", "Europe/Paris", "UTC"]);
+    let mut asked: Vec<String> = Vec::new();
+    let mut refuse = false;
+    let request = |k: &mut Keeper, r: &SettingsRequest, refuse: bool, asked: &mut Vec<String>| {
+        k.request_with(r, &mut |zone| {
+            asked.push(zone.to_string());
+            if refuse {
+                Err(tern_core::prefs::Refusal::Invalid)
+            } else {
+                Ok(())
+            }
+        })
+    };
+    let zone = |k: &Keeper| {
+        k.snapshot()
+            .get("interface.time_zone")
+            .map(|s| s.value.clone())
+    };
+    // set: applied, then changed and saved
+    let out = request(
+        &mut k,
+        &set(1, "interface.time_zone", Value::Text("Europe/Paris".into())),
+        refuse,
+        &mut asked,
+    );
+    assert_eq!(asked, ["Europe/Paris"]);
+    assert!(
+        out.save
+            .is_some_and(|t| t.contains("interface.time_zone=Europe/Paris"))
+    );
+    assert!(matches!(
+        out.event,
+        Some(SettingsEvent::Changed { by: Some(SettingsId(1)), ref changes, .. })
+            if changes == &[Change::Value("interface.time_zone".into())]
+    ));
+    // the same again: not applied, unchanged
+    let out = request(
+        &mut k,
+        &set(2, "interface.time_zone", Value::Text("Europe/Paris".into())),
+        refuse,
+        &mut asked,
+    );
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        out.event,
+        Some(SettingsEvent::Unchanged { id: SettingsId(2) })
+    );
+    // a name the rule doesn't take: refused by the settings, never applied
+    let out = request(
+        &mut k,
+        &set(3, "interface.time_zone", Value::Text("../x".into())),
+        refuse,
+        &mut asked,
+    );
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        out.event,
+        Some(SettingsEvent::Refused {
+            id: SettingsId(3),
+            refusal: Refusal::Invalid
+        })
+    );
+    // the applier refuses (a zone the system lacks, a file that can't be written): the
+    // request is refused, the setting kept, nothing saved
+    refuse = true;
+    let out = request(
+        &mut k,
+        &set(4, "interface.time_zone", Value::Text("Asia/Nowhere".into())),
+        refuse,
+        &mut asked,
+    );
+    assert_eq!(asked, ["Europe/Paris", "Asia/Nowhere"]);
+    assert_eq!(
+        out,
+        Outcome {
+            event: Some(SettingsEvent::Refused {
+                id: SettingsId(4),
+                refusal: Refusal::Invalid
+            }),
+            ..Outcome::default()
+        }
+    );
+    assert_eq!(zone(&k), Some(Value::Text("Europe/Paris".into())));
+    assert_eq!(k.prefs().time_zone(), "Europe/Paris");
+    let out = request(&mut k, &reset(5, "interface.time_zone"), refuse, &mut asked);
+    assert_eq!(asked.last().map(String::as_str), Some(""));
+    assert!(matches!(out.event, Some(SettingsEvent::Refused { .. })));
+    assert_eq!(k.prefs().time_zone(), "Europe/Paris");
+    // reset, applied: automatic
+    refuse = false;
+    let out = request(&mut k, &reset(6, "interface.time_zone"), refuse, &mut asked);
+    assert_eq!(asked.last().map(String::as_str), Some(""));
+    assert!(out.save.is_some_and(|t| !t.contains("interface.time_zone")));
+    assert_eq!(zone(&k), Some(Value::Text(String::new())));
+    // another setting never asks the applier
+    let n = asked.len();
+    request(
+        &mut k,
+        &set(7, "interface.hero_seconds", Value::Number(20)),
+        true,
+        &mut asked,
+    );
+    request(&mut k, &auto(8, AutoGroup::Video, false), true, &mut asked);
+    assert_eq!(asked.len(), n);
+    assert_eq!(
+        k.snapshot()
+            .get("interface.hero_seconds")
+            .map(|s| s.value.clone()),
+        Some(Value::Number(20))
+    );
+    // without an applier (`request`): the store only
+    let out = k.request(&set(9, "interface.time_zone", Value::Text("UTC".into())));
+    assert!(
+        out.save
+            .is_some_and(|t| t.contains("interface.time_zone=UTC"))
+    );
 }

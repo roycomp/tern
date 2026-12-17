@@ -64,6 +64,8 @@ enum Shape {
     Secret,
     /// TMDB's language (`library.language`), with its default.
     Locale(&'static str),
+    /// The time zone (`interface.time_zone`): empty by default (automatic).
+    TimeZone,
 }
 
 /// The library's languages offered, as the core offers them.
@@ -77,7 +79,7 @@ type Row = (&'static str, Option<AutoGroup>, Shape, Option<Applies>);
 
 /// The core's settings in its order: key, Auto group, shape (a number's range, step, default
 /// and unit; a choice's options and default), when a change applies.
-const BOX: [Row; 36] = {
+const BOX: [Row; 38] = {
     use AutoGroup::{Audio, Video};
     const NEXT: Option<Applies> = Some(Applies::NextFile);
     [
@@ -168,6 +170,18 @@ const BOX: [Row; 36] = {
             Shape::Choice(&["colour", "mono"], "colour"),
             Some(Applies::Now),
         ),
+        (
+            "interface.hero_seconds",
+            None,
+            Shape::Number(4, 30, 1, 8, Unit::Percent),
+            Some(Applies::Now),
+        ),
+        (
+            "interface.time_zone",
+            None,
+            Shape::TimeZone,
+            Some(Applies::Now),
+        ),
         ("library.tmdb_key", None, Shape::Secret, Some(Applies::Now)),
         (
             "library.mdblist_key",
@@ -250,6 +264,17 @@ fn locale(v: &str) -> Option<String> {
     })
 }
 
+/// Whether the core's rule takes `v` as a time zone's name (`TextRule::TimeZone`).
+fn time_zone(v: &str) -> bool {
+    v.is_empty()
+        || (v.len() <= 64
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-' | b'/'))
+            && !v.starts_with('/')
+            && !v.ends_with('/')
+            && !v.contains("//"))
+}
+
 const RESOLUTION: &str = "video.resolution";
 const REFRESH: &str = "video.refresh_rate";
 const MODES: &str = "video.modes";
@@ -269,12 +294,22 @@ pub struct FakeSettings {
     outcome: Option<UiModeOutcome>,
     /// The library's keys as set, by key (never in a snapshot).
     secrets: BTreeMap<&'static str, String>,
+    /// The system's time zones offered ([`FakeSettings::with_time_zones`]).
+    time_zones: Vec<String>,
 }
 
 impl FakeSettings {
     /// The box's settings at start: nothing detected, nothing set.
     pub fn new() -> FakeSettings {
         FakeSettings::default()
+    }
+
+    /// With the system's time zones, offered after the empty name (automatic) as the core
+    /// offers them; none by default. The fake takes any name the rule takes, listed or not
+    /// (the core also checks the system has the zone).
+    pub fn with_time_zones(mut self, zones: Vec<String>) -> FakeSettings {
+        self.time_zones = zones;
+        self
     }
 
     /// As the core sends them.
@@ -563,6 +598,19 @@ impl FakeSettings {
                 };
                 (kind, Value::Text(v.clone()), Value::Text(v))
             }
+            Shape::TimeZone => {
+                let v = match user {
+                    Some(Value::Text(v)) => v,
+                    _ => String::new(),
+                };
+                let kind = Kind::Text {
+                    rule: TextRule::TimeZone,
+                    suggestions: std::iter::once(String::new())
+                        .chain(self.time_zones.iter().cloned())
+                        .collect(),
+                };
+                (kind, Value::Text(v.clone()), Value::Text(v))
+            }
         };
         let lock = match (shape, group) {
             (Shape::Channels, _) => Lock::ReadOnly,
@@ -641,6 +689,19 @@ impl FakeSettings {
             ) => {
                 let l = locale(t).ok_or(Refusal::Invalid)?;
                 self.user.insert(key, Value::Text(l));
+            }
+            (
+                Kind::Text {
+                    rule: TextRule::TimeZone,
+                    ..
+                },
+                Value::Text(t),
+            ) => {
+                let t = t.trim();
+                if !time_zone(t) {
+                    return Err(Refusal::Invalid);
+                }
+                self.user.insert(key, Value::Text(t.to_string()));
             }
             (Kind::Text { .. }, Value::Text(t)) => {
                 let mut codes: Vec<String> = Vec::new();
@@ -766,7 +827,8 @@ impl FakeSettings {
                 | Shape::Choice(..)
                 | Shape::Languages
                 | Shape::Secret
-                | Shape::Locale(_) => {}
+                | Shape::Locale(_)
+                | Shape::TimeZone => {}
             }
         }
         self.auto_off.insert(group);
@@ -832,7 +894,7 @@ mod tests {
     #[test]
     fn with_nothing_detected_the_core_s_defaults() {
         let s = FakeSettings::new().snapshot();
-        assert_eq!(s.settings.len(), 36);
+        assert_eq!(s.settings.len(), 38);
         assert_eq!(s.detection, Detection::Nothing);
         assert!(s.groups.iter().all(|g| g.auto));
         assert_eq!(
@@ -1108,5 +1170,69 @@ mod tests {
             }
         );
         assert!(s.ui_mode_applied(UiModeOutcome::Auto).is_some());
+    }
+
+    /// The hero's seconds and the time zone, as the core has them: 8 by default (4 to 30),
+    /// automatic (empty) by default, the zones offered after the empty name, a name its rule
+    /// doesn't take refused.
+    #[test]
+    fn a_ui_reads_and_sets_the_hero_s_seconds_and_the_time_zone() {
+        let mut s = FakeSettings::new().with_time_zones(vec!["Europe/Paris".into(), "UTC".into()]);
+        let snap = s.snapshot();
+        let hero = snap
+            .get("interface.hero_seconds")
+            .expect("the hero's seconds");
+        assert_eq!(
+            (&hero.value, &hero.kind, hero.applies),
+            (
+                &Value::Number(8),
+                &Kind::Number {
+                    min: 4,
+                    max: 30,
+                    step: 1,
+                    unit: Unit::Percent
+                },
+                Some(Applies::Now)
+            )
+        );
+        let zone = snap.get("interface.time_zone").expect("the time zone");
+        assert_eq!(
+            (&zone.value, &zone.kind),
+            (
+                &Value::Text(String::new()),
+                &Kind::Text {
+                    rule: TextRule::TimeZone,
+                    suggestions: vec!["".into(), "Europe/Paris".into(), "UTC".into()]
+                }
+            )
+        );
+        let set = |id, key: &str, value| SettingsRequest::Set {
+            id: SettingsId(id),
+            key: key.into(),
+            value,
+        };
+        assert!(matches!(
+            s.request(&set(1, "interface.hero_seconds", Value::Number(15))),
+            SettingsEvent::Changed { .. }
+        ));
+        assert_eq!(
+            s.request(&set(2, "interface.hero_seconds", Value::Number(40))),
+            SettingsEvent::Refused {
+                id: SettingsId(2),
+                refusal: Refusal::OutOfRange { min: 4, max: 30 }
+            }
+        );
+        assert!(matches!(
+            s.request(&set(3, "interface.time_zone", Value::Text(" UTC ".into()))),
+            SettingsEvent::Changed { .. }
+        ));
+        assert_eq!(value(&s, "interface.time_zone"), Value::Text("UTC".into()));
+        assert_eq!(
+            s.request(&set(4, "interface.time_zone", Value::Text("../etc".into()))),
+            SettingsEvent::Refused {
+                id: SettingsId(4),
+                refusal: Refusal::Invalid
+            }
+        );
     }
 }

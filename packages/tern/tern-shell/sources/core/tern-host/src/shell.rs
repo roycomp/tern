@@ -84,6 +84,7 @@ use crate::session::{OnTv, Sessions, TvPolicy};
 use crate::settings::{Keeper, Outcome};
 use crate::signals::SignalFd;
 use crate::threads;
+use crate::timezone::TimeZone;
 use crate::wake::{self, WakeReader, Waker};
 
 macro_rules! log {
@@ -205,6 +206,9 @@ pub(crate) struct ShellConfig {
     /// The library (its store, places and clocks); none: the UI's library requests are
     /// answered `NoLibrary`, and nothing played is recorded.
     pub(crate) library: Option<LibraryConfig>,
+    /// How a change of the time zone is carried out (`timezone::TimeZone` on the box's
+    /// paths); none: it changes the store only.
+    pub(crate) time_zone: Option<TimeZone>,
 }
 
 /// How often the loop tries again what the core does on the user's or the TV's behalf and
@@ -556,6 +560,8 @@ pub(crate) struct Shell<S: EventSource> {
     pub(crate) powering: Option<Powering>,
     /// The library's threads, if it runs.
     library: Option<LibraryHost>,
+    /// How a change of the time zone is carried out, if it is.
+    time_zone: Option<TimeZone>,
     /// The library's items the UI was told of: their files and resume points, so a `Play`
     /// opens at once.
     items: HashMap<ItemId, (PathBuf, Option<Duration>)>,
@@ -772,6 +778,7 @@ impl<S: EventSource> Shell<S> {
             power: cfg.power,
             powering: None,
             library,
+            time_zone: cfg.time_zone,
             items: HashMap::new(),
             library_open: None,
             looking_up: None,
@@ -1828,7 +1835,10 @@ impl<S: EventSource> Shell<S> {
 
     /// A settings request: the keeper's answer carried out, then given to the front end.
     fn settings_request(&mut self, r: &SettingsRequest) {
-        let out = self.settings.request(r);
+        let out = match &mut self.time_zone {
+            Some(tz) => self.settings.request_with(r, &mut |zone| tz.apply(zone)),
+            None => self.settings.request(r),
+        };
         if let Some(SettingsEvent::Refused { refusal, .. }) = &out.event {
             log!("{}", settings_refused_text(r, refusal));
         }
@@ -2393,6 +2403,8 @@ impl<S: EventSource> Shell<S> {
         drop(self.saver.take());
         // the library's last records written, its threads stopped
         drop(self.library.take());
+        // a run of tern-timezone under way stopped, its thread joined
+        drop(self.time_zone.take());
         if self.input.take().is_some() {
             log!("input closed");
         }
