@@ -12,8 +12,10 @@
 //! - **A film's details** in one request: `append_to_response=release_dates,credits,images,
 //!   external_ids` and `include_image_language=<lang>,en,null`. A show's with
 //!   `content_ratings,credits,images,external_ids`; a season's on its own.
-//! - **Pictures** chosen from `images`: the library's language first, then English, then
-//!   those without text (`null`), the best voted within each; the details' own path when the
+//! - **Pictures** chosen from `images` ([`Words`]): a poster or a logo in the library's
+//!   language first, then English, then those without text (`null`); a backdrop without text
+//!   first (TMDB tags a backdrop with a language when the title is drawn on it), then the
+//!   language's, then English; the best voted within each; the details' own path when the
 //!   list has none. Fetched at [`POSTER`], the backdrop size the settings say
 //!   ([`backdrop`], in [`Context::backdrop`]), [`LOGO`], [`STILL`].
 //! - **The certification** is the one for the language's country (`en-US`: US; `fr`: FR),
@@ -477,15 +479,29 @@ pub fn read_find(kind: TitleKind, body: &[u8]) -> Result<Option<Found>, ReadErro
         .find_map(|r| found(kind, r)))
 }
 
-/// The pictures of `list` (`images.posters` …) the library's language order allows, the
-/// best first (the language's, English, those without words; in each the best voted).
-fn ranked(list: Option<&Value>, ctx: &Context, size: &'static str) -> Vec<String> {
+/// Which pictures of a list come first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Words {
+    /// A poster's or a logo's: in the library's language, then English, then without text.
+    Language,
+    /// A backdrop's: without text (`iso_639_1` null: TMDB tags the ones with the title drawn
+    /// on them with its language), then the library's language, then English.
+    Without,
+}
+
+/// The pictures of `list` (`images.posters` …) the order `words` says allows, the best first
+/// (by rank; in each the best voted, then the most votes).
+fn ranked(list: Option<&Value>, ctx: &Context, size: &'static str, words: Words) -> Vec<String> {
     let lang = ctx.image_language();
     let rank = |v: &Value| -> Option<u8> {
+        let (language, english, none) = match words {
+            Words::Language => (0, 1, 2),
+            Words::Without => (1, 2, 0),
+        };
         match v.get("iso_639_1") {
-            Some(Value::String(l)) if l.eq_ignore_ascii_case(&lang) => Some(0),
-            Some(Value::String(l)) if l.eq_ignore_ascii_case("en") => Some(1),
-            None | Some(Value::Null) => Some(2),
+            Some(Value::String(l)) if l.eq_ignore_ascii_case(&lang) => Some(language),
+            Some(Value::String(l)) if l.eq_ignore_ascii_case("en") => Some(english),
+            None | Some(Value::Null) => Some(none),
             Some(_) => None,
         }
     };
@@ -551,6 +567,8 @@ fn list_title(
         year: year_of(date(r.get(date_key)).as_deref()),
         overview: text(r, "overview"),
         poster: pic("poster_path", POSTER),
+        // TMDB's own pick, which may have the title drawn on it: a list names no other (one
+        // without text would take a request for each title's images)
         backdrop: pic("backdrop_path", ctx.backdrop_size()),
     })
 }
@@ -616,7 +634,8 @@ pub fn read_brief(
 pub const CHOICES: usize = 40;
 
 /// A title's posters and backdrops to choose from (`/3/movie/{id}/images`, `/3/tv/…`), the
-/// best first, at most [`CHOICES`] of each, each path once.
+/// best first (the backdrops without text first: [`Words`]), at most [`CHOICES`] of each,
+/// each path once.
 pub fn read_images(
     body: &[u8],
     ctx: &Context,
@@ -625,9 +644,9 @@ pub fn read_images(
     if v.get("posters").is_none() && v.get("backdrops").is_none() {
         return Err(ReadError::Shape("no pictures"));
     }
-    let list = |key: &str, size: &'static str| {
+    let list = |key: &str, size: &'static str, words: Words| {
         let mut out: Vec<PictureRef> = Vec::new();
-        for path in ranked(v.get(key), ctx, size) {
+        for path in ranked(v.get(key), ctx, size, words) {
             if out.len() < CHOICES && !out.iter().any(|p| p.path == path) {
                 out.push(PictureRef { path, size });
             }
@@ -635,20 +654,21 @@ pub fn read_images(
         out
     };
     Ok((
-        list("posters", POSTER),
-        list("backdrops", ctx.backdrop_size()),
+        list("posters", POSTER, Words::Language),
+        list("backdrops", ctx.backdrop_size(), Words::Without),
     ))
 }
 
-/// The best picture of `list` (`images.posters` …) in the library's language order, else
-/// the details' own `fallback` path.
+/// The best picture of `list` (`images.posters` …) in the order `words` says, else the
+/// details' own `fallback` path.
 fn choose(
     list: Option<&Value>,
     ctx: &Context,
     size: &'static str,
+    words: Words,
     fallback: Option<String>,
 ) -> Option<PictureRef> {
-    let best = ranked(list, ctx, size).into_iter().next();
+    let best = ranked(list, ctx, size, words).into_iter().next();
     best.or(fallback)
         .filter(|p| picture(size, p).is_some())
         .map(|path| PictureRef { path, size })
@@ -780,15 +800,23 @@ pub fn read_movie(body: &[u8], ctx: &Context) -> Result<TitleRecord, ReadError> 
             images.and_then(|i| i.get("posters")),
             ctx,
             POSTER,
+            Words::Language,
             text(&v, "poster_path"),
         ),
         backdrop: choose(
             images.and_then(|i| i.get("backdrops")),
             ctx,
             ctx.backdrop_size(),
+            Words::Without,
             text(&v, "backdrop_path"),
         ),
-        logo: choose(images.and_then(|i| i.get("logos")), ctx, LOGO, None),
+        logo: choose(
+            images.and_then(|i| i.get("logos")),
+            ctx,
+            LOGO,
+            Words::Language,
+            None,
+        ),
         cast,
         directors,
     })
@@ -834,15 +862,23 @@ pub fn read_tv(body: &[u8], ctx: &Context) -> Result<TitleRecord, ReadError> {
             images.and_then(|i| i.get("posters")),
             ctx,
             POSTER,
+            Words::Language,
             text(&v, "poster_path"),
         ),
         backdrop: choose(
             images.and_then(|i| i.get("backdrops")),
             ctx,
             ctx.backdrop_size(),
+            Words::Without,
             text(&v, "backdrop_path"),
         ),
-        logo: choose(images.and_then(|i| i.get("logos")), ctx, LOGO, None),
+        logo: choose(
+            images.and_then(|i| i.get("logos")),
+            ctx,
+            LOGO,
+            Words::Language,
+            None,
+        ),
         cast,
         directors: creators,
     })

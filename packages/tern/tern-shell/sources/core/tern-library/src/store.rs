@@ -4,7 +4,7 @@
 //! The library's store: one SQLite database on the box's own storage ([`DEFAULT_PATH`], beside
 //! the settings store), never on a share.
 //!
-//! Tables (schema version 10, [`MIGRATIONS`]: one step per version):
+//! Tables (schema version 11, [`MIGRATIONS`]: one step per version):
 //! - `places`: a place's root folder on the box (bytes, as the file system has it, its
 //!   components normalised: no trailing or doubled `/`), what it holds as the user said
 //!   ([`PlaceKind`], `kind`), what its files mostly are (`detected`, counted after each whole
@@ -39,6 +39,10 @@
 //!   poster's and backdrop's pictures, which are no library title's).
 //! - Step 10: Explore's lists of shows beside the films': `explore_lists.kind`, what a list
 //!   holds (1 films, the lists kept before; 2 shows), its items' TMDB ids of that kind.
+//! - Step 11: backdrops without text come first now (`tmdb::api`): every title whose
+//!   backdrop the user didn't pick (`backdrop_picked`) is due to be fetched again at once
+//!   (its `fetched` 0, its groups' `tried` cleared), at the fetcher's pace; its old backdrop
+//!   stays shown until the new one comes ([`Library::put_title`]).
 //!
 //! **The user's state survives** because it hangs on the file's row (`files.id`), and the
 //! scanner keeps that row: a rescan finds the same place and path (a changed size or time
@@ -322,6 +326,13 @@ pub const MIGRATIONS: &[&str] = &[
     // 10: Explore's lists of shows: a list's kind (the films' kept before are films')
     "ALTER TABLE explore_lists ADD COLUMN kind INTEGER NOT NULL DEFAULT 1 \
      CHECK (kind IN (1, 2));",
+    // 11: backdrops without text first (TMDB tags those with the title drawn on them with a
+    // language): each title whose backdrop the user didn't pick fetched again, due at once
+    // (a refresh tried within the day included); its backdrop chosen anew, the old one
+    // shown until the new one comes (`Library::put_title`)
+    "UPDATE groups SET tried = NULL WHERE state = 1 AND title IN \
+     (SELECT id FROM titles WHERE backdrop_picked = 0);
+    UPDATE titles SET fetched = 0 WHERE backdrop_picked = 0;",
 ];
 
 /// The connection's settings, at every open.

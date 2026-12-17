@@ -474,3 +474,96 @@ fn a_search_of_films_and_shows_at_once() {
     assert!(read_search_multi(b"{}", &c).is_err());
     assert!(read_search_multi(b"[", &c).is_err());
 }
+
+/// A film's pictures in every language class, ties within a class (made up): `images` of
+/// its details, and the whole answer of its `/images`.
+const PICTURES: &str = r#"{
+   "posters":[
+     {"file_path":"/p_none.jpg","iso_639_1":null,"vote_average":9.0,"vote_count":9},
+     {"file_path":"/p_en.jpg","iso_639_1":"en","vote_average":5.0,"vote_count":2},
+     {"file_path":"/p_fr.jpg","iso_639_1":"fr","vote_average":1.0,"vote_count":1}
+   ],
+   "backdrops":[
+     {"file_path":"/b_en.jpg","iso_639_1":"en","vote_average":9.5,"vote_count":40},
+     {"file_path":"/b_fr.jpg","iso_639_1":"fr","vote_average":9.0,"vote_count":30},
+     {"file_path":"/b_none_few.jpg","iso_639_1":null,"vote_average":5.5,"vote_count":2},
+     {"file_path":"/b_none_best.jpg","iso_639_1":null,"vote_average":6.0,"vote_count":1},
+     {"file_path":"/b_none_many.jpg","iso_639_1":null,"vote_average":5.5,"vote_count":12},
+     {"file_path":"/b_fr2.jpg","iso_639_1":"fr","vote_average":9.0,"vote_count":31},
+     {"file_path":"/b_de.jpg","iso_639_1":"de","vote_average":10.0,"vote_count":99},
+     {"file_path":"/b_none_best.jpg","iso_639_1":null,"vote_average":6.0,"vote_count":1}
+   ],
+   "logos":[{"file_path":"/l_none.png","iso_639_1":null,"vote_average":9},{"file_path":"/l_fr.png","iso_639_1":"fr"}]
+}"#;
+
+fn details(name_key: &str, images: &str) -> String {
+    format!(
+        r#"{{"id":601,"{name_key}":"Salt Roads","poster_path":"/defaultposter.jpg","backdrop_path":"/defaultbackdrop.jpg","images":{images}}}"#
+    )
+}
+
+/// Backdrops without text first (TMDB tags those with the title drawn on them with a
+/// language), then the library's language, then English, each by its votes then its count;
+/// posters and logos keep the language first. The chooser's list in the same order.
+#[test]
+fn backdrops_without_text_come_first() {
+    let fr = ctx("fr-FR");
+    let t = read_movie(details("title", PICTURES).as_bytes(), &fr).expect("film");
+    assert_eq!(t.backdrop.map(|p| p.path), Some("/b_none_best.jpg".into()));
+    assert_eq!(t.poster.map(|p| p.path), Some("/p_fr.jpg".into()));
+    assert_eq!(t.logo.map(|p| p.path), Some("/l_fr.png".into()));
+    let s = read_tv(details("name", PICTURES).as_bytes(), &fr).expect("show");
+    assert_eq!(s.backdrop.map(|p| p.path), Some("/b_none_best.jpg".into()));
+    assert_eq!(s.poster.map(|p| p.path), Some("/p_fr.jpg".into()));
+
+    // each path once, another language's left out
+    let (posters, backdrops) = read_images(PICTURES.as_bytes(), &fr).expect("images");
+    fn paths(l: &[PictureRef]) -> Vec<&str> {
+        l.iter().map(|p| p.path.as_str()).collect()
+    }
+    assert_eq!(
+        paths(&backdrops),
+        [
+            "/b_none_best.jpg",
+            "/b_none_many.jpg",
+            "/b_none_few.jpg",
+            "/b_fr2.jpg",
+            "/b_fr.jpg",
+            "/b_en.jpg"
+        ]
+    );
+    assert!(backdrops.iter().all(|p| p.size == "original"));
+    assert_eq!(paths(&posters), ["/p_fr.jpg", "/p_en.jpg", "/p_none.jpg"]);
+
+    // English as the library's language: without text, then English
+    let (_, en) = read_images(PICTURES.as_bytes(), &ctx("en-US")).expect("images");
+    assert_eq!(paths(&en)[3..], ["/b_en.jpg"]);
+}
+
+/// A title with no backdrop without text: the language's, then English, then the details'
+/// own `backdrop_path`.
+#[test]
+fn without_a_textless_backdrop_the_language_then_english_then_the_default() {
+    let fr = ctx("fr-FR");
+    let both = r#"{"backdrops":[
+     {"file_path":"/b_en.jpg","iso_639_1":"en","vote_average":9.0,"vote_count":5},
+     {"file_path":"/b_fr.jpg","iso_639_1":"fr","vote_average":2.0,"vote_count":1}]}"#;
+    let t = read_movie(details("title", both).as_bytes(), &fr).expect("film");
+    assert_eq!(t.backdrop.map(|p| p.path), Some("/b_fr.jpg".into()));
+    let en = r#"{"backdrops":[
+     {"file_path":"/b_de.jpg","iso_639_1":"de","vote_average":9.0},
+     {"file_path":"/b_en.jpg","iso_639_1":"en","vote_average":1.0}]}"#;
+    let t = read_movie(details("title", en).as_bytes(), &fr).expect("film");
+    assert_eq!(t.backdrop.map(|p| p.path), Some("/b_en.jpg".into()));
+    let other = r#"{"backdrops":[{"file_path":"/b_de.jpg","iso_639_1":"de"}]}"#;
+    let t = read_tv(details("name", other).as_bytes(), &fr).expect("show");
+    assert_eq!(
+        t.backdrop.map(|p| p.path),
+        Some("/defaultbackdrop.jpg".into())
+    );
+    let t = read_movie(details("title", "{}").as_bytes(), &fr).expect("film");
+    assert_eq!(
+        t.backdrop.map(|p| p.path),
+        Some("/defaultbackdrop.jpg".into())
+    );
+}

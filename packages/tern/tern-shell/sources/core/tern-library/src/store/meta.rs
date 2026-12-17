@@ -659,7 +659,9 @@ impl Library {
     // ---- titles ----
 
     /// Keeps a title of `kind` fetched in `language` at `now` (made, or the one with its TMDB
-    /// id replaced), with its pictures' rows and its people; returns its id.
+    /// id replaced), with its pictures' rows and its people; returns its id. A new backdrop
+    /// in place of one in the cache takes the old one's row when nothing else names it
+    /// ([`Library::backdrop_in_place`]): the old file is shown until the new one replaces it.
     pub fn put_title(
         &mut self,
         kind: TitleKind,
@@ -669,7 +671,13 @@ impl Library {
     ) -> Result<i64> {
         self.transaction(|lib| {
             let poster = lib.picture_ref(t.poster.as_ref())?;
-            let backdrop = lib.picture_ref(t.backdrop.as_ref())?;
+            let backdrop = match t.backdrop.as_ref() {
+                Some(new) => match lib.backdrop_in_place(kind, t.tmdb, new, now)? {
+                    Some(id) => Some(id),
+                    None => lib.picture_ref(Some(new))?,
+                },
+                None => None,
+            };
             let logo = lib.picture_ref(t.logo.as_ref())?;
             let int = |v: Option<i64>| v.map_or(Value::Null, Value::Int);
             fn text(v: &Option<String>) -> Value<'_> {
@@ -747,6 +755,62 @@ impl Library {
             }
             Ok(id)
         })
+    }
+
+    /// The row of the title's backdrop taken to the `new` one in its place, when the title
+    /// (of `kind`, TMDB id `tmdb`) has one the user didn't pick, of `new`'s size, of another
+    /// path, with a file in the cache, named by nothing else, and no row of `new` is there
+    /// yet: its path is `new`'s and it is due to be fetched (as a refresh is,
+    /// [`Library::pictures_to_fetch`]), its file kept and shown until the new one replaces it
+    /// (as [`Library::use_backdrop_size`] keeps it). None otherwise (the caller makes or finds
+    /// `new`'s row; the old one, named by nothing, goes with its file later).
+    fn backdrop_in_place(
+        &mut self,
+        kind: TitleKind,
+        tmdb: i64,
+        new: &PictureRef,
+        now: i64,
+    ) -> Result<Option<PictureId>> {
+        let old = self
+            .stmt(
+                "SELECT p.id FROM titles t JOIN pictures p ON p.id = t.backdrop \
+                 WHERE t.kind = ?1 AND t.tmdb = ?2 AND t.backdrop_picked = 0 \
+                 AND p.file IS NOT NULL AND p.size = ?3 AND p.path != ?4",
+            )?
+            .query_one(
+                &[
+                    Value::Int(kind.code()),
+                    Value::Int(tmdb),
+                    Value::Text(new.size),
+                    Value::Text(&new.path),
+                ],
+                |r| r.int(0),
+            )?;
+        let Some(old) = old else {
+            return Ok(None);
+        };
+        let there = self
+            .stmt("SELECT id FROM pictures WHERE path = ?1 AND size = ?2")?
+            .query_one(&[Value::Text(&new.path), Value::Text(new.size)], |r| {
+                r.int(0)
+            })?;
+        let named = self
+            .stmt(
+                "SELECT (SELECT count(*) FROM titles WHERE poster = ?1 OR backdrop = ?1 \
+                 OR logo = ?1) + (SELECT count(*) FROM seasons WHERE poster = ?1) \
+                 + (SELECT count(*) FROM episodes WHERE still = ?1) \
+                 + (SELECT count(*) FROM explore_items WHERE poster = ?1 OR backdrop = ?1)",
+            )?
+            .query_one(&[Value::Int(old)], |r| r.int(0))?
+            .unwrap_or(0);
+        if there.is_some() || named != 1 {
+            return Ok(None);
+        }
+        // stale for a refresh, not old enough for `drop_old_pictures`
+        let stale = now - to_i64(REFRESH_AFTER.as_secs()) - 1;
+        self.stmt("UPDATE pictures SET path = ?2, fetched = ?3, failures = 0 WHERE id = ?1")?
+            .execute(&[Value::Int(old), Value::Text(&new.path), Value::Int(stale)])?;
+        Ok(Some(PictureId(old)))
     }
 
     /// Keeps a show's season fetched in `language` at `now`, with its episodes.

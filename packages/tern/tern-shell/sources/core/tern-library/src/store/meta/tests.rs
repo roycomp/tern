@@ -790,3 +790,129 @@ fn search_keys_one_per_title_with_its_names() {
     other.set_watched(meadow, true, NOW).expect("a mark");
     assert_ne!(lib.data_version(), Ok(v));
 }
+
+/// The title's backdrop row (none: no title, or no backdrop).
+fn backdrop_of(lib: &mut Library, title: i64) -> Option<PictureId> {
+    lib.stmt("SELECT backdrop FROM titles WHERE id = ?1")
+        .expect("statement")
+        .query_one(&[Value::Int(title)], |r| r.opt_int(0))
+        .expect("read")
+        .flatten()
+        .map(PictureId)
+}
+
+/// Step 11 (backdrops without text first): a title whose backdrop the user didn't pick is
+/// due again at once, even one refreshed within the day; its old backdrop's file stays shown
+/// until the new one is fetched; a title whose backdrop the user picked is left as it is.
+#[test]
+fn schema_11_chooses_backdrops_again_keeping_the_old_until_the_new_comes() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("meta-v11");
+    let (boat, meadow, old, picked) = {
+        let mut lib = Library::open(&s.0).expect("open");
+        let place = lib.place(Path::new("/m")).expect("place");
+        add(&mut lib, place, "The Paper Boat (2011).mkv", 1);
+        add(&mut lib, place, "Quiet Meadow (2004).mkv", 2);
+        let mut titles = Vec::new();
+        for (task, tmdb) in lib
+            .groups_to_match(NOW, "en-US", 10)
+            .expect("tasks")
+            .into_iter()
+            .zip([501, 502])
+        {
+            let mut record = film_record(tmdb);
+            record.backdrop = pic(&format!("/text{tmdb}.jpg"), "original");
+            let t = lib
+                .put_title(TitleKind::Film, &record, "en-US", NOW)
+                .expect("title");
+            lib.set_matched(task.id, t, NOW).expect("matched");
+            titles.push(t);
+        }
+        let (boat, meadow) = (titles[0], titles[1]);
+        let old = backdrop_of(&mut lib, boat).expect("a backdrop");
+        lib.picture_fetched(old, "aa/aa00000000000001", 700, NOW)
+            .expect("fetched");
+        // the user picks the meadow's backdrop
+        let picked = lib
+            .picture_rows(&[PictureRef {
+                path: "/mine.jpg".into(),
+                size: "original",
+            }])
+            .expect("rows")[0];
+        lib.picture_fetched(picked, "bb/bb00000000000001", 700, NOW)
+            .expect("fetched");
+        assert_eq!(
+            lib.set_artwork(meadow, None, Some(picked), ("w342", "original")),
+            Ok(true)
+        );
+        (boat, meadow, old, picked)
+    };
+    // a library of schema 10 (the steps before are the same)
+    Connection::open_writable(&s.0)
+        .expect("open")
+        .execute_batch("PRAGMA user_version = 10;")
+        .expect("schema 10");
+    let later = NOW + DAY / 2;
+    let mut lib = Library::open(&s.0).expect("migrated");
+    assert_eq!(lib.schema_version(), Ok(MIGRATIONS.len() as i64));
+    // only the boat is due (fetched within the day), by its id
+    let due = lib.groups_to_match(later, "en-US", 10).expect("tasks");
+    assert_eq!(
+        due.iter().map(|t| t.need).collect::<Vec<_>>(),
+        [Need::Refresh { tmdb: 501 }]
+    );
+    // its old backdrop there until it is fetched again
+    assert_eq!(backdrop_of(&mut lib, boat), Some(old));
+    let mut record = film_record(501);
+    record.backdrop = pic("/plain501.jpg", "original");
+    assert_eq!(
+        lib.put_title(TitleKind::Film, &record, "en-US", later),
+        Ok(boat)
+    );
+    lib.set_matched(due[0].id, boat, later).expect("matched");
+    assert_eq!(lib.groups_to_match(later, "en-US", 10), Ok(vec![]));
+    // the new backdrop in the old one's row: the old file shown, due to be fetched, not
+    // dropped as old
+    assert_eq!(backdrop_of(&mut lib, boat), Some(old));
+    let row = lib.picture(old).expect("read").expect("there");
+    assert_eq!(
+        (row.path.as_str(), row.file.as_deref()),
+        ("/plain501.jpg", Some("aa/aa00000000000001"))
+    );
+    assert_eq!(lib.drop_old_pictures(later), Ok(vec![]));
+    assert!(
+        lib.pictures_to_fetch(later, 10)
+            .expect("todo")
+            .iter()
+            .any(|p| p.id == old)
+    );
+    lib.picture_fetched(old, "cc/cc00000000000001", 600, later)
+        .expect("the new one came");
+    assert!(
+        !lib.pictures_to_fetch(later, 10)
+            .expect("todo")
+            .iter()
+            .any(|p| p.id == old)
+    );
+    // the user's pick stays, and isn't fetched again
+    assert_eq!(backdrop_of(&mut lib, meadow), Some(picked));
+    // a refresh whose backdrop is the same keeps its row; one whose old backdrop has no
+    // file gets a row of its own
+    assert_eq!(
+        lib.put_title(TitleKind::Film, &record, "en-US", later),
+        Ok(boat)
+    );
+    assert_eq!(backdrop_of(&mut lib, boat), Some(old));
+    lib.picture_dropped(old).expect("dropped");
+    record.backdrop = pic("/plain501b.jpg", "original");
+    lib.put_title(TitleKind::Film, &record, "en-US", later)
+        .expect("title");
+    let fresh = backdrop_of(&mut lib, boat).expect("a backdrop");
+    assert_ne!(fresh, old);
+    assert_eq!(
+        lib.picture(old).expect("read").map(|r| r.path),
+        Some("/plain501.jpg".into())
+    );
+}
