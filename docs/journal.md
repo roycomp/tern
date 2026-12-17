@@ -2496,3 +2496,10 @@ Log: `docs/logs/2026-12-17-home-explore-split.md` (ui-dev).
   keeps the Power menu's glass levels apart), fixed and always visible; the page fades
   out before it reaches it. Down from the quad-bar goes to the switch, then the hero.
 - 1351 tests pass. Shots looked at (local).
+
+## 2026-12-17 — A handover
+
+- `docs/handoff.md` rewritten for today's state: what needs the user (the unreachable Pi,
+  the unpushed history's private details), what Tern does, what has not run on the Pi,
+  what is next, and a prompt for a new session. `docs/topics.md` has a row for every
+  journal entry again (coder). README's status points at the handoff.

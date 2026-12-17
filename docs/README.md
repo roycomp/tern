@@ -107,9 +107,13 @@ brief on.
   can't take is decoded and sent as PCM (journal, "Playback gaps, step A"), and the video codecs
   without a hardware decoder are decoded on the CPU ("step B"). Subtitles, picture and text,
   show on a plane of their own ("steps C1 and C2").
-- **The library** ([ADR-0013](decisions/0013-the-library.md), proposed): films and shows
-  from the shares' files, TMDB and MDBList with the user's own keys, a database and a
-  picture cache on the box.
+- **Where work stands today:** [handoff.md](handoff.md) (2026-12-17): the GPU UI, Home,
+  is the image's front end (`TERN_UI=home`), with the library, ratings and Explore built;
+  what has run on the Pi and what has not is listed there.
+- **The library** ([ADR-0013](decisions/0013-the-library.md)): films and shows from the
+  shares' files, matched and illustrated by TMDB, rated by MDBList, with the user's own
+  keys; a database and a picture cache on the box; Explore's lists of what is popular
+  and top rated.
 - **What a GPU UI needs** ([ADR-0012](decisions/0012-gpu-prerequisites.md), its three open
   points settled by the user; its first step, the GPU spike and `TERN_UI`, is built and
   awaits its run on the Pi): Mesa only in a GPU-UI image, buffers lent by the core, only

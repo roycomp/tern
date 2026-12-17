@@ -485,3 +485,10 @@ After trying image `bac9910-home`:
 
 - "the movies/tv toggle should sit just under then main quad-bar. this is what we will
   call the top left bar/bubble. the bubble on the top right will be the clock bar."
+
+## 2026-12-17 — A handover package
+
+- "prepare a handover package including a prompt for a new fresh session. also tell me
+  what model would be be suited to this main thread": the handoff rewritten for the
+  state of 2026-12-17, a prompt for a new session, and a recommendation of the main
+  session's model.
