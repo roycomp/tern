@@ -106,7 +106,8 @@ pub enum Shot {
     ArtChoose,
     /// The full list of films as posters.
     ArtAll,
-    /// The Explore tab: Popular and Top rated, the focus on a film the library has.
+    /// The Explore tab's Movies half: its switch, the hero's buttons, Popular and Top rated,
+    /// the focus on a film the library has.
     Explore,
     /// The Explore tab with the ratings' icons all white (`ui.ratings.icons` mono).
     ExploreMono,
@@ -117,6 +118,12 @@ pub enum Shot {
     ExploreNoKey,
     /// An Explore film not in the library, on its own screen, its details come.
     ExploreDetail,
+    /// The Explore tab's TV half, the focus on its switch; the hero a show the library
+    /// hasn't (its Play dimmed).
+    ExploreTv,
+    /// An Explore show not in the library, on its own screen, its details come (seasons,
+    /// years, creators).
+    ExploreDetailShow,
 }
 
 impl Shot {
@@ -150,6 +157,8 @@ impl Shot {
             "explore-window" => Some(Shot::ExploreWindow),
             "explore-nokey" => Some(Shot::ExploreNoKey),
             "explore-detail" => Some(Shot::ExploreDetail),
+            "explore-tv" => Some(Shot::ExploreTv),
+            "explore-detail-show" => Some(Shot::ExploreDetailShow),
             _ => None,
         }
     }
@@ -400,6 +409,77 @@ fn explore(home: &mut Home, library: &[Item], keys: &[Key], now: Duration) {
     home.tick(now + crate::home::HERO_FOLLOWS_AFTER);
 }
 
+/// Made-up Explore shows (none real): `n` of them from `from`, each with ratings; the second
+/// the library's show (`art_show`); the fourth with no pictures.
+fn explore_shows(from: u64, n: usize) -> Vec<lib::ExploreItem> {
+    const NAMES: [&str; 8] = [
+        "Tidewater Station",
+        "Kites over Kyoto",
+        "The Long Ledger",
+        "Copper Valley",
+        "Night Ferry Diaries",
+        "Five Small Kingdoms",
+        "The Orchard Keepers",
+        "Lamplight Lane",
+    ];
+    let own = art_show();
+    (0..n)
+        .map(|i| {
+            let (poster, backdrop) = match i % 4 {
+                0 => (Some(63), Some(64)),
+                1 => (Some(51), Some(52)),
+                3 if i == 3 => (None, None),
+                k => (Some(11 + 10 * (k as u64)), Some(12 + 10 * (k as u64))),
+            };
+            let ours = i == 1;
+            lib::ExploreItem {
+                kind: lib::Kind::Shows,
+                tmdb_id: from + i as u64,
+                title: NAMES[i % NAMES.len()].to_string(),
+                year: Some(2019 + (i as u16 % 6)),
+                overview: Some(ABOUT[(i + 1) % ABOUT.len()].to_string()),
+                poster: poster.map(PictureId),
+                backdrop: backdrop.map(PictureId),
+                ratings: made_up_ratings(i),
+                rank: i as u16 + 1,
+                in_library: ours.then_some(own.id),
+            }
+        })
+        .collect()
+}
+
+/// The Explore tab's TV half as the core would answer it for a shot: the Movies half first
+/// (`explore`), then the switch turned to TV, its lists and the library's show answered; the
+/// focus (on the switch) moved by `keys`.
+fn explore_tv(home: &mut Home, keys: &[Key], now: Duration) {
+    explore(home, &art_films(), &[Key::Down, Key::Up, Key::Right], now);
+    let list = |items| {
+        Ok(lib::Explore {
+            items,
+            by: Some(lib::RatingSource::Imdb),
+            refreshing: false,
+        })
+    };
+    let asked = home.explore_answered(lib::ExploreList::PopularShows, list(explore_shows(900, 8)));
+    home.explore_answered(
+        lib::ExploreList::TopRatedShows(lib::Window::Year),
+        list(explore_shows(950, 8)),
+    );
+    for a in asked {
+        if let Action::AskItem(id) = a
+            && id == art_show().id
+        {
+            home.item_answered(&art_show(), now);
+        }
+    }
+    for k in keys {
+        home.key(*k, false, now);
+    }
+    let later = now + Duration::from_secs(1);
+    home.tick(later);
+    home.tick(later + crate::home::HERO_FOLLOWS_AFTER);
+}
+
 /// The made-up show: its id, what TMDB would say of it, the fake's pictures (poster 51,
 /// backdrop 52, logo 53).
 const SHOW: ShowId = ShowId(1);
@@ -618,6 +698,8 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::ExploreWindow
         | Shot::ExploreNoKey
         | Shot::ExploreDetail
+        | Shot::ExploreTv
+        | Shot::ExploreDetailShow
         | Shot::Browser => &[Key::Select],
     };
     for k in keys {
@@ -737,7 +819,9 @@ pub fn png(
         | Shot::ExploreMono
         | Shot::ExploreWindow
         | Shot::ExploreNoKey
-        | Shot::ExploreDetail => None,
+        | Shot::ExploreDetail
+        | Shot::ExploreTv
+        | Shot::ExploreDetailShow => None,
     };
     if let Some(make) = reference {
         let p = frost.unwrap_or(crate::frost::DEFAULT_PERCENT);
@@ -788,6 +872,8 @@ pub fn png(
             | Shot::ExploreWindow
             | Shot::ExploreNoKey
             | Shot::ExploreDetail
+            | Shot::ExploreTv
+            | Shot::ExploreDetailShow
     ) {
         stock(&mut home, lib::Kind::Films, art_films());
         stock(&mut home, lib::Kind::Shows, art_episodes(100, 1));
@@ -813,7 +899,9 @@ pub fn png(
         | Shot::ExploreMono
         | Shot::ExploreWindow
         | Shot::ExploreNoKey
-        | Shot::ExploreDetail => &[],
+        | Shot::ExploreDetail
+        | Shot::ExploreTv
+        | Shot::ExploreDetailShow => &[],
         Shot::ArtRow => &[Key::Down, Key::Down, Key::Right, Key::Right],
         Shot::ArtTv => &[Key::Up, Key::Right, Key::Down, Key::Down, Key::Right],
         Shot::ArtShow => &[Key::Up, Key::Right, Key::Select],
@@ -941,16 +1029,59 @@ pub fn png(
         }
         Shot::ArtRow | Shot::ArtHero | Shot::ArtTv | Shot::ArtDetail => {}
         Shot::Explore => {
-            explore(&mut home, &art_films(), &[Key::Down, Key::Right], now);
+            explore(
+                &mut home,
+                &art_films(),
+                &[Key::Down, Key::Down, Key::Right],
+                now,
+            );
         }
-        Shot::ExploreMono => explore(&mut home, &art_films(), &[Key::Down], now),
+        Shot::ExploreMono => explore(&mut home, &art_films(), &[Key::Down, Key::Down], now),
         Shot::ExploreWindow => {
             explore(
                 &mut home,
                 &art_films(),
-                &[Key::Down, Key::Right, Key::Down, Key::Up, Key::Right],
+                &[
+                    Key::Down,
+                    Key::Down,
+                    Key::Right,
+                    Key::Down,
+                    Key::Up,
+                    Key::Right,
+                ],
                 now,
             );
+        }
+        Shot::ExploreTv => explore_tv(&mut home, &[], now),
+        Shot::ExploreDetailShow => {
+            explore_tv(&mut home, &[Key::Down, Key::Down, Key::Select], now);
+            if let Some(tmdb) = home.explore_detail.as_ref().map(|d| d.item.tmdb_id) {
+                let details = Details {
+                    title: "Tidewater Station".to_string(),
+                    year: Some(2019),
+                    overview: Some(format!(
+                        "{} The night shift of a small coastal radio station, one storm \
+                         season at a time.",
+                        ABOUT[1]
+                    )),
+                    runtime: Some(Duration::from_secs(52 * 60)),
+                    genres: vec!["Drama".into(), "Mystery".into()],
+                    certification: Some("12".into()),
+                    cast: ["Ines Marlow", "Kofi Adeyemi", "Rosa Lind"]
+                        .iter()
+                        .map(|n| lib::CastMember {
+                            name: (*n).to_string(),
+                            character: None,
+                        })
+                        .collect(),
+                    directors: vec!["Hanne Sorensen".into()],
+                    ratings: made_up_ratings(0),
+                    seasons: Some(4),
+                    last_year: Some(2023),
+                    ..Details::default()
+                };
+                home.explore_details_answered(lib::Kind::Shows, tmdb, Ok(Box::new(details)));
+            }
         }
         Shot::ExploreNoKey => {
             for k in [Key::Up, Key::Right, Key::Right] {
@@ -961,10 +1092,17 @@ pub fn png(
                 lib::ExploreList::TopRated(lib::Window::Year),
                 Err(lib::ExploreError::NoKey),
             );
+            // past the switch (no hero: no title to show) to the window chooser
+            home.key(Key::Down, false, now);
             home.key(Key::Down, false, now);
         }
         Shot::ExploreDetail => {
-            explore(&mut home, &art_films(), &[Key::Down, Key::Select], now);
+            explore(
+                &mut home,
+                &art_films(),
+                &[Key::Down, Key::Down, Key::Select],
+                now,
+            );
             if let Some(tmdb) = home.explore_detail.as_ref().map(|d| d.item.tmdb_id) {
                 let details = Details {
                     title: "Harbour of Small Lights".to_string(),
@@ -988,7 +1126,7 @@ pub fn png(
                     ratings: made_up_ratings(0),
                     ..Details::default()
                 };
-                home.explore_details_answered(tmdb, Ok(Box::new(details)));
+                home.explore_details_answered(lib::Kind::Films, tmdb, Ok(Box::new(details)));
             }
         }
         Shot::ArtChoose => {

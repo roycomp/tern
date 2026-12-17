@@ -2471,3 +2471,19 @@ two, films and TV, each working as Movies and TV do.
 - 1343 tests pass. Home compiles with five one-line edits; its rework is next (ui-dev).
 - **Open:** TV vote floors are the films'; no genres excluded for TV; a show's window is
   its premiere.
+
+## 2026-12-17 — Home: Explore in two halves, working as Movies and TV do
+
+Log: `docs/logs/2026-12-17-home-explore-split.md` (ui-dev).
+
+- A Movies/TV switch above the hero (Up from the hero's buttons; Left/Right change the
+  half; each half keeps its focus, window and scroll; a change of half cross-fades).
+- The hero has Play and Details through the Movies key path; Play is dimmed for a title
+  not in the library and says so. OK on a poster opens the details view (a library film's
+  screen, a library show's series view, else the not-in-library screen; a film in progress
+  plays). A show's facts: seasons, years, certification, genres.
+- Folders stays as the last row of both halves: the folder browser is reachable nowhere
+  else in Home.
+- 1351 tests pass. Shots looked at (local).
+- **Open for the user:** the switch fades out when the focus is on the rows; the dimmed
+  Play can take focus; where Folders should live.

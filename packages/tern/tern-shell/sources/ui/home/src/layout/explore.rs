@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The Explore tab on the 1080p frame (`crate::explore`), in the manner of the Movies tab:
-//! over the focused film's backdrop its words (logo or title, facts and ratings, overview),
-//! with no buttons; then two rows of plain posters, **Popular** and **Top rated**, the second
-//! with its window chooser at its title (a small glass capsule, the window shown on a faint
-//! fill, a lens of brighter glass while it has the focus) and a note of the score it is
-//! ordered by; then the places as **Folders**; at the foot, in small type, TMDB's notice and
-//! MDBList's. A list loading shows placeholders; one that can't be had a line saying what to
-//! do. An Explore film not in the library has a screen of its own ([`detail_layers`]).
+//! The Explore tab on the 1080p frame (`crate::explore`), laid out as the Movies and TV tabs
+//! are: at the page's top the switch between its halves, **Movies** and **TV** (a small
+//! glass capsule, the half shown on a faint fill, a lens of brighter glass while it has the
+//! focus); over the hero title's backdrop its words (logo or title, facts and ratings,
+//! overview) and the hero's Play and Details (Play dimmed for a title the library hasn't),
+//! the cluster low while the rows peek and up with them as the Movies tab's; then two rows
+//! of plain posters, **Popular** and **Top rated**, the second with its window chooser at
+//! its title (a capsule as the switch) and a note of the score it is ordered by; then the
+//! places as **Folders**; at the foot, in small type, TMDB's notice and MDBList's. A list
+//! loading shows placeholders; one that can't be had a line saying what to do. A title not
+//! in the library has a screen of its own ([`detail_layers`]).
 
-use tern_api::library::{self as lib, ExploreItem, MDBLIST_NOTICE, PictureId, TMDB_NOTICE};
+use tern_api::library::{
+    self as lib, ExploreItem, Kind as Of, MDBLIST_NOTICE, PictureId, TMDB_NOTICE,
+};
 
-use crate::explore::{self, Shelf, window_word};
+use crate::explore::{self, HALVES, Shelf, half_word, window_word};
 use crate::home::{ExploreAt, Focus, Home, VISIBLE};
 use crate::library::words;
 use crate::scene::{Kind, Layer, Shape, VIEW_H, VIEW_W};
@@ -20,23 +25,25 @@ use crate::text::{Face, Fonts};
 use crate::view::{EXPLORE, PLACES, View};
 
 use super::{
-    Art, BOTTOM_ROOM, CAPTION, COL, HERO_BUTTONS, LENS, MARGIN, POSTER_ASK, POSTER_H, POSTER_W,
-    ROW_GAP, TILE_GROW, TILE_H, TINT, WHITE, Words, backdrop_fade, glass, grey, hero_text,
-    plain_ground_seeded, plain_picture, shadow, text, tile, tile_state,
+    Art, BOTTOM_ROOM, CAPTION, COL, FADE, HERO_BUTTONS, LENS, MARGIN, POSTER_ASK, POSTER_H,
+    POSTER_W, ROW_GAP, ROWS_PEEK, TILE_GROW, TILE_H, TINT, WHITE, Words, backdrop_fade, glass,
+    grey, hero_buttons, hero_text, plain_ground_seeded, plain_picture, play_word, row_arrows,
+    shadow, text, tile, tile_state,
 };
 
-/// The words sit this much lower than the Movies tab's hero's: there are no buttons under
-/// them.
-const DOWN: f32 = 76.0;
+/// The switch's top, above the hero's words (it moves with them).
+const SWITCH_TOP: f32 = 150.0;
+/// The key the switch's layer holds while the half changes (`crate::scene::Layer::hold`).
+const SWITCH_HOLD: u8 = 1;
 /// The rows: the first's top, a row's title band above its tiles (room for the window
 /// chooser), a row's pitch; the Folders row's tiles' height.
 const ROW_TOP: f32 = 620.0;
 const TILE_TOP: f32 = 62.0;
 const PITCH: f32 = TILE_TOP + POSTER_H + CAPTION + ROW_GAP;
-/// A row with no films to show (a line saying why instead) is only this tall.
+/// A row with no titles to show (a line saying why instead) is only this tall.
 const SHORT: f32 = TILE_TOP + 64.0 + ROW_GAP;
-/// The window chooser: its height, a choice's, the room round a choice's word, its left
-/// after the row's title.
+/// A capsule (the switch, the window chooser): its height, a choice's, the room round a
+/// choice's word; the chooser's left after the row's title.
 const CAP_H: f32 = 46.0;
 const CHOICE_H: f32 = 36.0;
 const CHOICE_PAD: f32 = 18.0;
@@ -44,6 +51,15 @@ const CAP_GAP: f32 = 26.0;
 /// The notices at the foot: their first baseline below the Folders' tiles.
 const NOTICE_AT: f32 = 58.0;
 const NOTICE_LINE: f32 = 28.0;
+
+/// Whether no row shows posters (both lists refused or empty): no hero, the rows go up
+/// under the switch, nothing peeks.
+pub fn bare(home: &Home) -> bool {
+    !(0..explore::ROWS).any(|r| tall(home, r))
+}
+
+/// The room the switch takes above the rows on a bare page.
+const SWITCH_ROOM: f32 = 76.0;
 
 /// Whether a row shows posters (or their stand-ins while it loads), not a line.
 fn tall(home: &Home, row: usize) -> bool {
@@ -56,11 +72,12 @@ fn tall(home: &Home, row: usize) -> bool {
 
 /// A row's top (Popular 0, Top rated 1, Folders 2), before the page's scroll and the peek.
 fn row_top(home: &Home, row: usize) -> f32 {
-    // with no film to show at all (both lists refused) there is no hero: the rows go up
-    let first = if (0..explore::ROWS).any(|r| tall(home, r)) {
-        ROW_TOP
+    // with no title to show at all (both lists refused) there is no hero: the rows go up,
+    // under the switch
+    let first = if bare(home) {
+        super::HERO_TOP + SWITCH_ROOM + 40.0
     } else {
-        super::HERO_TOP + 40.0
+        ROW_TOP
     };
     (0..row.min(explore::ROWS)).fold(first, |y, r| y + if tall(home, r) { PITCH } else { SHORT })
 }
@@ -74,12 +91,12 @@ fn refusal_line(home: &Home, row: usize) -> Option<String> {
         .checked_sub(1)
         .map(|r| home.explore.shelf(r))
         .is_some_and(|s| *s == Shelf::Failed(*e));
-    (!above).then(|| words::explore_refusal(*e))
+    (!above).then(|| words::explore_refusal(home.explore.kind(), *e))
 }
 
-/// The page's scroll for the focus on Explore: enough for the focused row's tiles (the
-/// focused one grown) and its caption to end above the frame's bottom; on Folders, the
-/// notices under them too.
+/// The page's scroll for the focus on Explore: none on the switch and the hero; on a row,
+/// enough for its tiles (the focused one grown) and its caption to end above the frame's
+/// bottom; on Folders, the notices under them too.
 pub fn page_scroll(home: &Home) -> f32 {
     let bottom = match home.focus {
         Focus::Explore(ExploreAt::Tile { row, .. }) => {
@@ -96,14 +113,16 @@ pub fn page_scroll(home: &Home) -> f32 {
         Focus::Place(_) => {
             row_top(home, explore::ROWS) + TILE_TOP + TILE_H + NOTICE_AT + NOTICE_LINE + 12.0
         }
-        Focus::Bar(_) | Focus::Hero(_) | Focus::Row { .. } => return 0.0,
+        Focus::Explore(ExploreAt::Switch) | Focus::Bar(_) | Focus::Hero(_) | Focus::Row { .. } => {
+            return 0.0;
+        }
     };
     (bottom - BOTTOM_ROOM * 0.5 - (VIEW_H - BOTTOM_ROOM)).max(0.0)
 }
 
-/// What an Explore film's words say: the library item's when it is one (its state among its
+/// What an Explore title's words say: the library item's when it is one (its state among its
 /// facts), else what the list carried and its fuller details once they came.
-fn film_words<'a>(
+fn title_words<'a>(
     home: &'a Home,
     e: &'a ExploreItem,
     details: Option<&'a lib::Details>,
@@ -122,7 +141,7 @@ fn film_words<'a>(
     Words {
         logo: None,
         title: e.title.clone(),
-        facts: words::explore_facts(e.year, details),
+        facts: words::explore_facts(e.kind, e.year, details),
         ratings: Some(ratings),
         overview: details
             .and_then(|d| d.overview.as_deref())
@@ -131,16 +150,23 @@ fn film_words<'a>(
     }
 }
 
-fn film_backdrop(home: &Home, tmdb: Option<u64>) -> Option<PictureId> {
-    home.explore.find(tmdb?)?.backdrop
+/// A hero title's backdrop: its half's and TMDB id's.
+fn title_backdrop(home: &Home, hero: Option<(usize, u64)>) -> Option<PictureId> {
+    let (half, tmdb) = hero?;
+    home.explore.find_in(half, tmdb)?.backdrop
 }
 
-/// The hero's backdrop over Home's background, cross-fading from the film before it
+/// The hero's backdrop over Home's background, cross-fading from the title before it
 /// (`view.explore_mix`) as the Movies tab's does; all at opacity `a`.
 pub fn backdrop(home: &Home, view: &View, art: Art, a: f32) -> Vec<Shape> {
     let mix = view.explore_mix.value.clamp(0.0, 1.0);
-    let now = film_backdrop(home, home.explore.hero);
-    let was = film_backdrop(home, view.explore_was).filter(|w| Some(*w) != now);
+    let hero = home
+        .explore
+        .shown_half()
+        .hero
+        .map(|t| (home.explore.half, t));
+    let now = title_backdrop(home, hero);
+    let was = title_backdrop(home, view.explore_was).filter(|w| Some(*w) != now);
     let fade = |id: PictureId| backdrop_fade(art, id);
     let f = now.map_or(0.0, fade);
     let mut out = Vec::new();
@@ -156,21 +182,21 @@ pub fn backdrop(home: &Home, view: &View, art: Art, a: f32) -> Vec<Shape> {
     out
 }
 
-/// The Explore tab drawn into `layer` (the content, which scrolls); the layers that scroll
-/// with it (the window chooser's glass, over the content).
-pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: Art) -> Vec<Layer> {
-    let peek = view.peek.value;
-    // the hero's words, cross-fading from the film before
+/// The hero: the shown title's words, cross-fading from the one before (of the same half),
+/// and its buttons, Play dimmed for a title the library hasn't; `dy` below its place.
+fn hero(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: Art, dy: f32) {
+    let Some(h) = home.explore.hero_item() else {
+        return;
+    };
     let mix = view.explore_mix.value.clamp(0.0, 1.0);
     let was = view
         .explore_was
-        .filter(|w| Some(*w) != home.explore.hero)
-        .and_then(|t| home.explore.find(t));
-    let dy = peek + DOWN;
+        .filter(|(half, t)| *half == home.explore.half && Some(*t) != Some(h.tmdb_id))
+        .and_then(|(_, t)| home.explore.find(t));
     let mono = home.ratings_mono;
-    let words_of = |e| film_words(home, e, None);
-    match (was.filter(|_| mix < 0.5), home.explore.hero_item()) {
-        (Some(w), _) => hero_text(
+    let words_of = |e| title_words(home, e, None);
+    match was.filter(|_| mix < 0.5) {
+        Some(w) => hero_text(
             layer,
             fonts,
             art,
@@ -180,7 +206,7 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
             mono,
             2,
         ),
-        (None, Some(h)) => {
+        None => {
             let a = if was.is_some() {
                 (2.0 * mix - 1.0).min(1.0)
             } else {
@@ -188,8 +214,46 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
             };
             hero_text(layer, fonts, art, &words_of(h), a, dy, mono, 2);
         }
-        (None, None) => {}
     }
+    let play = play_word(home.explore.library_item(h));
+    hero_buttons(layer, fonts, view, play, h.in_library.is_some(), dy);
+}
+
+/// The switch between the halves at the page's top, `dy` below its place (the rows' peek):
+/// its own layer (glass over the content, held while the half changes), there while the
+/// rows peek and gone as they come up (it would sit under the bar).
+fn switch(fonts: &Fonts, home: &Home, view: &View, dy: f32) -> Layer {
+    let words = HALVES.map(half_word);
+    // on a bare page it stays, at the hero's place
+    let (top, alpha) = if bare(home) {
+        (super::HERO_TOP + dy, 1.0)
+    } else {
+        (SWITCH_TOP + dy, (dy / ROWS_PEEK).clamp(0.0, 1.0))
+    };
+    let mut l = capsule(
+        fonts,
+        &words,
+        home.explore.half,
+        view.switch_lens.value,
+        view.switch_focus.value,
+        MARGIN,
+        top + CAP_H * 0.5,
+    )
+    .0;
+    l.hold = SWITCH_HOLD;
+    l.fade = Some(FADE);
+    l.alpha = alpha;
+    l
+}
+
+/// The Explore tab drawn into `layer` (the content, which scrolls); the layers that scroll
+/// with it (the switch and the window chooser: glass over the content).
+pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: Art) -> Vec<Layer> {
+    let peek = view.peek.value;
+    let half = home.explore.half.min(1);
+    let mut riders = vec![switch(fonts, home, view, peek)];
+    // the hero sits just above the rows, and moves up with them
+    hero(layer, fonts, home, view, art, peek);
     let focused = match home.focus {
         Focus::Explore(ExploreAt::Tile { row, col }) if home.overlay.is_none() => Some((row, col)),
         Focus::Explore(_)
@@ -198,9 +262,13 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
         | Focus::Row { .. }
         | Focus::Place(_) => None,
     };
-    let mut riders = Vec::new();
+    let lit = 1.0 - (peek / ROWS_PEEK).clamp(0.0, 1.0);
     for row in 0..explore::ROWS {
         let ry = row_top(home, row) + peek;
+        if focused.is_some_and(|(r, _)| r == row) {
+            let below = row + 1 < explore::ROWS || !home.places.is_empty();
+            row_arrows(layer, ry, TILE_TOP, row > 0, below, lit);
+        }
         let tw = text(
             layer,
             fonts,
@@ -212,7 +280,8 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
         );
         let mut note_x = MARGIN + tw + 22.0;
         if row == explore::TOP {
-            let (l, end) = chooser(fonts, home, view, MARGIN + tw + CAP_GAP, ry + 22.0);
+            let (mut l, end) = chooser(fonts, home, view, MARGIN + tw + CAP_GAP, ry + 22.0);
+            l.fade = Some(FADE);
             riders.push(l);
             note_x = end + 20.0;
             let by = match home.explore.by() {
@@ -259,18 +328,22 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
                 }
             }
             Shelf::Ready(list) if list.items.is_empty() => {
+                let none = match home.explore.kind() {
+                    Of::Films => "No films here yet.",
+                    Of::Shows => "No shows here yet.",
+                };
                 text(
                     layer,
                     fonts,
                     Face::Body,
-                    "No films here yet.",
+                    none,
                     MARGIN,
                     ty + 30.0,
                     grey(1.0, 0.82),
                 );
             }
             Shelf::Ready(list) => {
-                let scroll = view.explore_rows[row].value;
+                let scroll = view.explore_rows[half][row].value;
                 let mut last = None;
                 for (col, e) in list.items.iter().enumerate() {
                     let x = MARGIN + col as f32 * COL - scroll;
@@ -320,6 +393,17 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
     let fy = row_top(home, explore::ROWS) + peek;
     let mut foot = fy - ROW_GAP;
     if !home.places.is_empty() {
+        let focused = match home.focus {
+            Focus::Place(i) if home.overlay.is_none() => Some(i),
+            Focus::Place(_)
+            | Focus::Explore(_)
+            | Focus::Bar(_)
+            | Focus::Hero(_)
+            | Focus::Row { .. } => None,
+        };
+        if focused.is_some() {
+            row_arrows(layer, fy, TILE_TOP, true, false, lit);
+        }
         text(
             layer,
             fonts,
@@ -329,14 +413,6 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
             fy + 32.0,
             WHITE,
         );
-        let focused = match home.focus {
-            Focus::Place(i) if home.overlay.is_none() => Some(i),
-            Focus::Place(_)
-            | Focus::Explore(_)
-            | Focus::Bar(_)
-            | Focus::Hero(_)
-            | Focus::Row { .. } => None,
-        };
         let mut last = None;
         for (i, r) in home.places.iter().enumerate() {
             let x = MARGIN + i as f32 * super::PITCH;
@@ -476,16 +552,41 @@ fn poster(
     }
 }
 
-/// The window chooser at (`x`, centred on `cy`): its own layer (glass over the content) and
-/// where it ends.
+/// The window chooser of the half shown at (`x`, centred on `cy`): its own layer (glass
+/// over the content) and where it ends.
 fn chooser(fonts: &Fonts, home: &Home, view: &View, x: f32, cy: f32) -> (Layer, f32) {
+    let half = home.explore.half.min(1);
+    let words = lib::Window::ALL.map(window_word);
+    capsule(
+        fonts,
+        &words,
+        explore::window_index(home.explore.window()),
+        view.window_lens[half].value,
+        view.window_focus.value,
+        x,
+        cy,
+    )
+}
+
+/// A capsule of choices at (`x`, centred on `cy`), `words` left to right, the one `shown`
+/// on a faint fill; while it has the focus (`focus`, 0 to 1) a lens of brighter glass at
+/// `lens` (a choice's index, gliding between them). Its own layer and where it ends.
+fn capsule(
+    fonts: &Fonts,
+    words: &[&str],
+    shown: usize,
+    lens: f32,
+    focus: f32,
+    x: f32,
+    cy: f32,
+) -> (Layer, f32) {
     let mut l = Layer::new();
     let inset = (CAP_H - CHOICE_H) * 0.5;
-    let mut choices = [(0.0f32, 0.0f32); 4];
+    let mut choices = Vec::with_capacity(words.len());
     let mut cx = x + inset;
-    for (c, w) in choices.iter_mut().zip(lib::Window::ALL) {
-        let cw = fonts.measure(Face::Label, window_word(w)) + 2.0 * CHOICE_PAD;
-        *c = (cx, cw);
+    for w in words {
+        let cw = fonts.measure(Face::Label, w) + 2.0 * CHOICE_PAD;
+        choices.push((cx, cw));
         cx += cw;
     }
     let total = cx + inset - x;
@@ -499,8 +600,7 @@ fn chooser(fonts: &Fonts, home: &Home, view: &View, x: f32, cy: f32) -> (Layer, 
     ));
     l.shapes
         .push(glass(x, y, total, CAP_H, CAP_H * 0.5, 0.0, TINT));
-    let shown = explore::window_index(home.explore.window);
-    let f = view.window_focus.value.clamp(0.0, 1.0);
+    let f = focus.clamp(0.0, 1.0);
     let top = y + inset;
     if let Some((sx, sw)) = choices.get(shown) {
         l.shapes.push(
@@ -508,10 +608,11 @@ fn chooser(fonts: &Fonts, home: &Home, view: &View, x: f32, cy: f32) -> (Layer, 
                 .color(grey(1.0, 0.14 * (1.0 - f))),
         );
     }
-    if f > 0.01 {
-        let t = view.window_lens.value.clamp(0.0, 3.0);
+    let last = choices.len().saturating_sub(1);
+    if f > 0.01 && !choices.is_empty() {
+        let t = lens.clamp(0.0, last as f32);
         let i = t.floor() as usize;
-        let j = (i + 1).min(3);
+        let j = (i + 1).min(last);
         let u = t - i as f32;
         let (ax, aw) = choices[i];
         let (bx, bw) = choices[j];
@@ -526,8 +627,7 @@ fn chooser(fonts: &Fonts, home: &Home, view: &View, x: f32, cy: f32) -> (Layer, 
         l.shapes
             .push(glass(lx, top, lw, CHOICE_H, CHOICE_H * 0.5, f, LENS).opacity(f));
     }
-    for (n, ((cx, cw), w)) in choices.iter().zip(lib::Window::ALL).enumerate() {
-        let word = window_word(w);
+    for (n, ((cx, cw), word)) in choices.iter().zip(words).enumerate() {
         let ww = fonts.measure(Face::Label, word);
         let ink = if n == shown { 1.0 } else { 0.66 + 0.2 * f };
         text(
@@ -543,15 +643,16 @@ fn chooser(fonts: &Fonts, home: &Home, view: &View, x: f32, cy: f32) -> (Layer, 
     (l, x + total)
 }
 
-/// How far below the hero's place an Explore film's screen's words sit.
+/// How far below the hero's place an Explore title's screen's words sit.
 const DETAIL_DOWN: f32 = 330.0;
 /// Its overview's lines (there are no buttons under it).
 const DETAIL_LINES: usize = 3;
 
-/// An Explore film not in the library, on its own screen (`crate::explore::ExploreDetail`):
+/// An Explore title not in the library, on its own screen (`crate::explore::ExploreDetail`):
 /// the look of a film's screen (its backdrop, its title, facts and ratings, its overview)
 /// with no Play and no Options, marked "Not in your library"; who it is by and with once its
-/// details came; the notices of the data shown.
+/// details came (a show's creators); the notices of the data shown. A show's facts: its
+/// seasons, its years ("2019–2023", "2019–" while it runs), its genres.
 pub fn detail_layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer> {
     let Some(v) = &home.explore_detail else {
         return Vec::new();
@@ -560,7 +661,7 @@ pub fn detail_layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer>
         alpha: a,
         ..Layer::new()
     };
-    let w = film_words(home, &v.item, v.details.as_deref());
+    let w = title_words(home, &v.item, v.details.as_deref());
     hero_text(
         &mut l,
         fonts,
@@ -578,8 +679,11 @@ pub fn detail_layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer>
             .len()
     });
     let base = super::HERO_OVERVIEW + DETAIL_DOWN + lines as f32 * super::OVERVIEW_LINE + 14.0;
-    let people = v.details.as_deref().and_then(words::explore_people);
-    let why = v.failed.map(words::explore_refusal);
+    let people = v
+        .details
+        .as_deref()
+        .and_then(|d| words::explore_people(v.item.kind, d));
+    let why = v.failed.map(|e| words::explore_refusal(v.item.kind, e));
     if let Some(p) = people.or(why) {
         let p = fonts.fit(Face::Body, &p, 1500.0);
         text(&mut l, fonts, Face::Body, &p, MARGIN, base, grey(1.0, 0.62));

@@ -979,3 +979,153 @@ fn the_hero_s_facts_carry_the_ratings_in_order_missing_ones_left_out() {
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
     assert!(rating_icons(&s).is_empty());
 }
+
+/// The brightest the hero's Play icon is drawn in `scene` (none: not drawn).
+fn play_ink(scene: &Scene, f: &Fonts) -> Option<f32> {
+    let g = f.icon(Icon::Play, true, IconSize::Button)?;
+    scene
+        .layers
+        .iter()
+        .flat_map(|l| l.glyphs.iter().map(move |q| (l.alpha, q)))
+        .filter(|(_, q)| q.atlas == g.atlas)
+        .map(|(a, q)| a * q.color[3])
+        .max_by(f32::total_cmp)
+}
+
+#[test]
+fn explore_s_hero_dims_play_for_a_title_the_library_hasn_t_and_its_switch_shows_above_it() {
+    use tern_api::library::{Explore, ExploreItem, ExploreList, ItemId, Ratings};
+    let f = fonts();
+    let mut h = home(10);
+    for k in [Key::Up, Key::Right, Key::Right] {
+        h.key(k, false, NOW);
+    }
+    let title = |t: u64, own: Option<u64>| ExploreItem {
+        kind: Shelf::Films,
+        tmdb_id: t,
+        title: format!("Explored {t}"),
+        year: Some(2026),
+        overview: None,
+        poster: None,
+        backdrop: None,
+        ratings: Ratings::default(),
+        rank: 1,
+        in_library: own.map(ItemId),
+    };
+    h.explore_answered(
+        ExploreList::Popular,
+        Ok(Explore {
+            items: vec![title(1, None), title(2, Some(1001))],
+            by: None,
+            refreshing: false,
+        }),
+    );
+    h.key(Key::Down, false, NOW);
+    assert_eq!(h.focus, Focus::Hero(crate::home::HeroButton::Play));
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    let ink = play_ink(&s, &f).expect("Play drawn");
+    assert!((ink - 0.45).abs() < 0.01, "dimmed: {ink}");
+    // the switch: its own layer, held through a change of half, above the hero's words
+    let switch = s.layers.iter().find(|l| l.hold != 0).expect("the switch");
+    assert!(switch.alpha > 0.99);
+    let top = |l: &Layer| l.shapes.iter().map(|s| s.y).fold(f32::MAX, f32::min);
+    let bottom = |l: &Layer| {
+        l.shapes
+            .iter()
+            .filter(|s| s.kind == Kind::Glass)
+            .map(|s| s.y + s.h)
+            .fold(0.0, f32::max)
+    };
+    let words_top = s
+        .layers
+        .first()
+        .map(|l| l.glyphs.iter().map(|g| g.y).fold(f32::MAX, f32::min))
+        .unwrap_or(0.0);
+    assert!(
+        bottom(switch) < words_top,
+        "the switch above the hero's words"
+    );
+    assert!(top(switch) > 120.0, "below the bar");
+    // the library's film: Play as Movies' (its item answered)
+    h.item_answered(&long(1001, 1).remove(0), NOW);
+    h.key(Key::Down, false, NOW);
+    h.key(Key::Right, false, NOW);
+    h.tick(NOW);
+    h.tick(NOW + crate::home::HERO_FOLLOWS_AFTER);
+    let on_row = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    let ink = play_ink(&on_row, &f).expect("Play drawn");
+    assert!(ink > 0.99, "it plays: {ink}");
+    // on a row the switch has gone up under the bar with the hero, faded out
+    assert!(
+        on_row
+            .layers
+            .iter()
+            .find(|l| l.hold != 0)
+            .is_none_or(|l| l.alpha < 0.01)
+    );
+}
+
+#[test]
+fn a_change_of_explore_s_half_cross_fades_its_content_and_holds_its_switch() {
+    use tern_api::library::{Explore, ExploreItem, ExploreList, Ratings};
+    let fonts = fonts();
+    let mut home = crate::testing::home_with(10, 0);
+    let t0 = Duration::from_secs(1);
+    for k in [Key::Up, Key::Right, Key::Right] {
+        home.key(k, false, t0);
+    }
+    let items = |kind: Shelf, from: u64| Explore {
+        items: (from..from + 8)
+            .map(|t| ExploreItem {
+                kind,
+                tmdb_id: t,
+                title: format!("Explored {t}"),
+                year: None,
+                overview: None,
+                poster: None,
+                backdrop: None,
+                ratings: Ratings::default(),
+                rank: 1,
+                in_library: None,
+            })
+            .collect(),
+        by: None,
+        refreshing: false,
+    };
+    home.explore_answered(ExploreList::Popular, Ok(items(Shelf::Films, 100)));
+    home.explore_answered(ExploreList::PopularShows, Ok(items(Shelf::Shows, 200)));
+    home.key(Key::Down, false, t0);
+    home.key(Key::Up, false, t0);
+    let mut view = View::new(&home);
+    let mut last: Option<Scene> = None;
+    let mut frame =
+        |home: &Home, view: &mut View, at: Duration| turn_frame(home, view, &fonts, at, &mut last);
+    let (own, shown) = frame(&home, &mut view, t0);
+    assert_eq!(own, shown);
+    home.key(Key::Right, false, t0);
+    assert_eq!(home.explore.kind(), Shelf::Shows);
+    let at = t0 + Duration::from_millis(16);
+    view.restart(at - Duration::from_millis(16));
+    let (own, shown) = frame(&home, &mut view, at);
+    assert!(
+        view.turn.value < 0.5 && view.animating(),
+        "a turn, as a tab's"
+    );
+    assert!(
+        shown.layers.len() > own.layers.len(),
+        "the half before under it"
+    );
+    // the switch once, at full strength; the page's content faded in
+    let held: Vec<&Layer> = shown.layers.iter().filter(|l| l.hold != 0).collect();
+    assert_eq!(held.len(), 1);
+    assert!(held[0].alpha > 0.99);
+    assert!(
+        shown
+            .layers
+            .iter()
+            .filter(|l| !l.steady && l.hold == 0)
+            .all(|l| l.alpha < 0.999)
+    );
+    let (own, shown) = frame(&home, &mut view, at + Duration::from_secs(5));
+    assert_eq!(own, shown, "the turn over");
+}

@@ -1,24 +1,27 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The Explore tab as decisions, no drawing (docs/ui/design.md, "Explore"): the core's two
-//! film lists ([`tern_api::library::ExploreList`]) as two rows, **Popular** and **Top rated**
-//! (in a window chosen at the row's title: this week, month, year or all time; This year
-//! first, kept for the session), each row's scroll and focus, the film the hero shows, and
-//! the library's items behind the films that are in the library (asked of the core by id, so
-//! their watched mark, progress, details screen and Play are the library's). The places'
-//! row (Folders) under them is Home's own (`crate::home`). A film not in the library opens a
-//! screen of its own ([`ExploreDetail`]): its fuller details asked of the core, what the
-//! list carried shown until they come.
+//! The Explore tab as decisions, no drawing (docs/ui/design.md, "Explore"): two halves,
+//! **Movies** and **TV**, chosen at a switch at the top of the page (Movies first; the one
+//! chosen kept for the session), each with the core's two lists of its kind
+//! ([`tern_api::library::ExploreList`]) as two rows, **Popular** and **Top rated** (in a
+//! window chosen at the row's title: this week, month, year or all time; This year first,
+//! kept for the session, each half its own), each row's scroll and focus, the title the hero
+//! shows and where the focus was last ([`Half`]); and the library's items behind the titles
+//! that are in the library (a film's, a show's: asked of the core by id, so their watched
+//! mark, progress, details screen, series view and Play are the library's). The places' row
+//! (Folders) under them is Home's own (`crate::home`). A title not in the library opens a
+//! screen of its own ([`ExploreDetail`]): its fuller details asked of the core, what the list
+//! carried shown until they come.
 
 use std::collections::HashMap;
 
 use tern_api::library::{
-    self as lib, Details, Explore, ExploreError, ExploreItem, ExploreList, ItemId, RatingSource,
-    Window,
+    self as lib, Details, Explore, ExploreError, ExploreItem, ExploreList, ItemId, Kind,
+    RatingSource, Window,
 };
 
-use crate::home::VISIBLE;
+use crate::home::{Focus, VISIBLE};
 
 /// The rows, top to bottom.
 pub const POPULAR: usize = 0;
@@ -26,6 +29,24 @@ pub const TOP: usize = 1;
 pub const ROWS: usize = 2;
 /// The window "Top rated" opens on.
 pub const DEFAULT_WINDOW: Window = Window::Year;
+/// The halves, in the switch's order: Movies, TV.
+pub const HALVES: [Kind; 2] = [Kind::Films, Kind::Shows];
+
+/// A half's place in the switch.
+pub fn half_of(kind: Kind) -> usize {
+    match kind {
+        Kind::Films => 0,
+        Kind::Shows => 1,
+    }
+}
+
+/// A half's word in the switch (the bar's own words for the two).
+pub fn half_word(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Films => "Movies",
+        Kind::Shows => "TV",
+    }
+}
 
 /// A window's word in the chooser.
 pub fn window_word(w: Window) -> &'static str {
@@ -92,7 +113,59 @@ impl RowAt {
     }
 }
 
-/// A film not in the library, on its own screen.
+/// One half of the page, films or shows: its window, its rows' scroll and focus, its hero,
+/// where the focus was last in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Half {
+    pub kind: Kind,
+    pub window: Window,
+    pub rows: [RowAt; ROWS],
+    /// The title the hero shows (its TMDB id).
+    pub hero: Option<u64>,
+    /// Where the focus was last in it (Down from the bar returns there).
+    pub last: Option<Focus>,
+}
+
+impl Half {
+    fn new(kind: Kind) -> Half {
+        Half {
+            kind,
+            window: DEFAULT_WINDOW,
+            rows: [RowAt::default(); ROWS],
+            hero: None,
+            last: None,
+        }
+    }
+
+    /// The list a row of it shows now.
+    pub fn list(&self, row: usize) -> ExploreList {
+        if row == POPULAR {
+            ExploreList::popular(self.kind)
+        } else {
+            ExploreList::top_rated(self.kind, self.window)
+        }
+    }
+}
+
+/// What OK asked of a title the library has, before the core said what it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Open {
+    /// OK on its poster: a film's screen (or it plays, in progress), a show's series.
+    Poster,
+    /// The hero's Details: a film's screen, a show's series.
+    Details,
+}
+
+/// A library title chosen before its item came: opened when it comes, if the focus is still
+/// where it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pending {
+    pub id: ItemId,
+    pub open: Open,
+    pub focus: Focus,
+}
+
+/// A title not in the library, on its own screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExploreDetail {
     pub item: ExploreItem,
@@ -104,29 +177,28 @@ pub struct ExploreDetail {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExploreView {
-    /// The lists answered, Popular and every window asked this session.
+    /// The lists answered, of both kinds: Popular and every window asked this session.
     lists: HashMap<ExploreList, Shelf>,
-    pub window: Window,
-    pub rows: [RowAt; ROWS],
-    /// The film the hero shows (its TMDB id).
-    pub hero: Option<u64>,
-    /// The library's items behind the films in the library, as the core answered them.
+    /// Movies, TV ([`HALVES`]).
+    pub halves: [Half; 2],
+    /// The half shown.
+    pub half: usize,
+    /// The library's items behind the titles in the library, as the core answered them.
     pub known: HashMap<ItemId, lib::Item>,
     /// The library items asked for and not answered yet.
     asking: Vec<ItemId>,
     /// The score "Top rated" is ordered by, as the setting says (until a list says).
     pub by_setting: RatingSource,
-    /// OK on a library film before its item came: opened when it comes.
-    pub pending: Option<ItemId>,
+    /// OK on a library title before its item came: opened when it comes.
+    pub pending: Option<Pending>,
 }
 
 impl ExploreView {
     pub fn new(by_setting: RatingSource) -> ExploreView {
         ExploreView {
             lists: HashMap::new(),
-            window: DEFAULT_WINDOW,
-            rows: [RowAt::default(); ROWS],
-            hero: None,
+            halves: HALVES.map(Half::new),
+            half: 0,
             known: HashMap::new(),
             asking: Vec::new(),
             by_setting,
@@ -134,23 +206,55 @@ impl ExploreView {
         }
     }
 
-    /// The list a row shows now.
-    pub fn list(&self, row: usize) -> ExploreList {
-        if row == POPULAR {
-            ExploreList::Popular
-        } else {
-            ExploreList::TopRated(self.window)
-        }
+    /// The half shown.
+    pub fn shown_half(&self) -> &Half {
+        &self.halves[self.half.min(1)]
     }
 
-    /// The lists shown now.
+    pub fn shown_half_mut(&mut self) -> &mut Half {
+        &mut self.halves[self.half.min(1)]
+    }
+
+    /// The kind the half shown explores.
+    pub fn kind(&self) -> Kind {
+        self.shown_half().kind
+    }
+
+    /// The window of the half shown.
+    pub fn window(&self) -> Window {
+        self.shown_half().window
+    }
+
+    /// The list a row of the half shown shows now.
+    pub fn list(&self, row: usize) -> ExploreList {
+        self.shown_half().list(row)
+    }
+
+    /// The lists the half shown shows now.
     pub fn shown(&self) -> [ExploreList; ROWS] {
         [self.list(POPULAR), self.list(TOP)]
     }
 
-    /// What a row has.
+    /// The lists either half shows now (the other's shows when the switch turns to it).
+    fn current(&self) -> impl Iterator<Item = ExploreList> + '_ {
+        self.halves
+            .iter()
+            .flat_map(|h| [h.list(POPULAR), h.list(TOP)])
+    }
+
+    /// What a row of half `half` has.
+    pub fn shelf_of(&self, half: usize, row: usize) -> &Shelf {
+        let list = self.halves[half.min(1)].list(row);
+        self.lists.get(&list).unwrap_or(&Shelf::Loading)
+    }
+
+    /// What a row of the half shown has.
     pub fn shelf(&self, row: usize) -> &Shelf {
-        self.lists.get(&self.list(row)).unwrap_or(&Shelf::Loading)
+        self.shelf_of(self.half, row)
+    }
+
+    pub fn items_of(&self, half: usize, row: usize) -> &[ExploreItem] {
+        self.shelf_of(half, row).items()
     }
 
     pub fn items(&self, row: usize) -> &[ExploreItem] {
@@ -171,24 +275,29 @@ impl ExploreView {
         }
     }
 
-    /// A film shown, by its TMDB id.
-    pub fn find(&self, tmdb: u64) -> Option<&ExploreItem> {
+    /// A title of half `half`, by its TMDB id (a film's and a show's may be the same number).
+    pub fn find_in(&self, half: usize, tmdb: u64) -> Option<&ExploreItem> {
         (0..ROWS)
-            .flat_map(|r| self.items(r))
+            .flat_map(|r| self.items_of(half, r))
             .find(|i| i.tmdb_id == tmdb)
     }
 
-    /// The film the hero shows.
-    pub fn hero_item(&self) -> Option<&ExploreItem> {
-        self.find(self.hero?)
+    /// A title of the half shown, by its TMDB id.
+    pub fn find(&self, tmdb: u64) -> Option<&ExploreItem> {
+        self.find_in(self.half, tmdb)
     }
 
-    /// The library's item behind a film, once the core answered it.
+    /// The title the hero of the half shown shows.
+    pub fn hero_item(&self) -> Option<&ExploreItem> {
+        self.find(self.shown_half().hero?)
+    }
+
+    /// The library's item behind a title, once the core answered it.
     pub fn library_item(&self, e: &ExploreItem) -> Option<&lib::Item> {
         self.known.get(&e.in_library?)
     }
 
-    /// A list's films as shown, when it has any.
+    /// A list's titles as shown, when it has any.
     fn kept(&self, list: ExploreList) -> Option<Explore> {
         match self.lists.get(&list) {
             Some(Shelf::Ready(e)) if !e.items.is_empty() => Some(e.clone()),
@@ -196,7 +305,7 @@ impl ExploreView {
         }
     }
 
-    /// A list's answer; the library items behind its films still unknown, to ask for.
+    /// A list's answer; the library items behind its titles still unknown, to ask for.
     pub fn answered(
         &mut self,
         list: ExploreList,
@@ -204,7 +313,7 @@ impl ExploreView {
     ) -> Vec<ItemId> {
         let shelf = match explore {
             Ok(e) => Shelf::Ready(e),
-            // films kept stay through a failure to fetch them again
+            // titles kept stay through a failure to fetch them again
             Err(e) => match self.kept(list) {
                 Some(mut kept) => {
                     kept.refreshing &= e == ExploreError::Loading;
@@ -222,16 +331,18 @@ impl ExploreView {
             .collect();
         self.asking.extend(wanted.iter().copied());
         self.lists.insert(list, shelf);
-        if self.hero.is_none_or(|h| self.find(h).is_none()) {
-            self.hero = self
-                .items(POPULAR)
+        let h = half_of(list.kind());
+        let hero = self.halves[h].hero;
+        if hero.is_none_or(|t| self.find_in(h, t).is_none()) {
+            self.halves[h].hero = self
+                .items_of(h, POPULAR)
                 .first()
-                .or_else(|| self.items(TOP).first())
+                .or_else(|| self.items_of(h, TOP).first())
                 .map(|i| i.tmdb_id);
         }
         for r in 0..ROWS {
-            let n = self.items(r).len();
-            let at = &mut self.rows[r];
+            let n = self.items_of(h, r).len();
+            let at = &mut self.halves[h].rows[r];
             if at.col >= n {
                 let col = n.saturating_sub(1);
                 at.show(col);
@@ -241,14 +352,14 @@ impl ExploreView {
     }
 
     /// The core says a list changed (`error` none: ask it again) or couldn't be fetched; the
-    /// lists to ask now (those shown). A window not shown is forgotten, asked again when
-    /// chosen.
+    /// list to ask now (one either half shows). A window not shown is forgotten, asked again
+    /// when chosen.
     pub fn changed(
         &mut self,
         list: ExploreList,
         error: Option<ExploreError>,
     ) -> Option<ExploreList> {
-        let shown = self.shown().contains(&list);
+        let shown = self.current().any(|l| l == list);
         match error {
             None if shown => Some(list),
             None => {
@@ -269,27 +380,44 @@ impl ExploreView {
         }
     }
 
-    /// The window moved by `step` (Left -1, Right +1); the list to ask, when it moved.
+    /// The window of the half shown moved by `step` (Left -1, Right +1); the list to ask,
+    /// when it moved.
     pub fn move_window(&mut self, step: i32) -> Option<ExploreList> {
-        let at = window_index(self.window) as i32 + step;
+        let at = window_index(self.window()) as i32 + step;
         let w = *Window::ALL.get(usize::try_from(at).ok()?)?;
-        self.window = w;
+        self.shown_half_mut().window = w;
         let n = self.items(TOP).len();
-        self.rows[TOP] = RowAt::default();
+        let half = self.shown_half_mut();
+        half.rows[TOP] = RowAt::default();
         if n > 0 {
-            self.rows[TOP].show(0);
+            half.rows[TOP].show(0);
         }
-        Some(ExploreList::TopRated(w))
+        Some(half.list(TOP))
     }
 
-    /// A library item as it is now: kept if a film shown is it (or it was asked for);
+    /// The switch moved by `step` (Left -1, Right +1); whether the half shown changed.
+    pub fn move_half(&mut self, step: i32) -> bool {
+        let at = self.half as i32 + step;
+        match usize::try_from(at).ok().filter(|h| *h < HALVES.len()) {
+            Some(h) => {
+                self.half = h;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A library item as it is now: kept if a title shown is it (or it was asked for);
     /// whether what shows changed.
     pub fn item(&mut self, item: &lib::Item) -> bool {
         let asked = self.asking.contains(&item.id);
         self.asking.retain(|id| *id != item.id);
         let ours = asked
             || self.known.contains_key(&item.id)
-            || (0..ROWS).any(|r| self.items(r).iter().any(|i| i.in_library == Some(item.id)));
+            || self
+                .lists
+                .values()
+                .any(|s| s.items().iter().any(|i| i.in_library == Some(item.id)));
         if !ours || self.known.get(&item.id) == Some(item) {
             return false;
         }
@@ -302,11 +430,25 @@ impl ExploreView {
         self.asking.retain(|a| *a != id);
     }
 
-    /// The library items behind the films shown, for asking again (their ratings changed).
-    pub fn library_ids(&self) -> Vec<ItemId> {
-        let mut ids: Vec<ItemId> = self.known.keys().copied().collect();
+    /// The library items of `kind` behind the titles shown, for asking again (their ratings
+    /// changed).
+    pub fn library_ids(&self, kind: Kind) -> Vec<ItemId> {
+        let mut ids: Vec<ItemId> = self
+            .known
+            .values()
+            .filter(|i| kind_of(i) == kind)
+            .map(|i| i.id)
+            .collect();
         ids.sort_by_key(|i| i.0);
         ids
+    }
+}
+
+/// The kind a library item is of: a show's and an episode's are TV's.
+fn kind_of(item: &lib::Item) -> Kind {
+    match item.kind() {
+        lib::ItemKind::Show | lib::ItemKind::Episode => Kind::Shows,
+        lib::ItemKind::Film | lib::ItemKind::Unknown => Kind::Films,
     }
 }
 
@@ -319,9 +461,14 @@ impl ExploreDetail {
         }
     }
 
-    /// Its details answered; whether they were this screen's.
-    pub fn answered(&mut self, tmdb: u64, details: Result<Box<Details>, ExploreError>) -> bool {
-        if tmdb != self.item.tmdb_id {
+    /// Its details answered; whether they were this screen's (its kind's and its id's).
+    pub fn answered(
+        &mut self,
+        kind: Kind,
+        tmdb: u64,
+        details: Result<Box<Details>, ExploreError>,
+    ) -> bool {
+        if (kind, tmdb) != (self.item.kind, self.item.tmdb_id) {
             return false;
         }
         match details {
@@ -405,6 +552,45 @@ mod tests {
         // asked again: nothing new while they are on their way
         let again = v.answered(ExploreList::Popular, Ok(list(vec![film(1, Some(7))])));
         assert!(again.is_empty());
-        assert_eq!(v.hero, Some(1));
+        assert_eq!(v.halves[0].hero, Some(1));
+        assert_eq!(v.library_ids(lib::Kind::Films), Vec::<ItemId>::new());
+    }
+
+    #[test]
+    fn each_half_has_its_own_lists_window_and_hero() {
+        let mut v = ExploreView::new(RatingSource::Imdb);
+        let mut show = film(1, None);
+        show.kind = lib::Kind::Shows;
+        v.answered(ExploreList::Popular, Ok(list(vec![film(1, None)])));
+        v.answered(
+            ExploreList::PopularShows,
+            Ok(list(vec![show, film(2, None)])),
+        );
+        assert_eq!(v.items(POPULAR).len(), 1);
+        assert_eq!(
+            v.shown(),
+            [ExploreList::Popular, ExploreList::TopRated(Window::Year)]
+        );
+        assert!(!v.move_half(-1));
+        assert!(v.move_half(1));
+        assert!(!v.move_half(1));
+        assert_eq!(v.kind(), lib::Kind::Shows);
+        assert_eq!(v.items(POPULAR).len(), 2);
+        assert_eq!(v.halves[1].hero, Some(1));
+        // the window is the half's own
+        assert_eq!(
+            v.move_window(1),
+            Some(ExploreList::TopRatedShows(Window::AllTime))
+        );
+        assert_eq!(v.halves[0].window, Window::Year);
+        // a change of either half's shown lists is asked again; another window's isn't
+        assert_eq!(
+            v.changed(ExploreList::TopRated(Window::Year), None),
+            Some(ExploreList::TopRated(Window::Year))
+        );
+        assert_eq!(
+            v.changed(ExploreList::TopRatedShows(Window::Week), None),
+            None
+        );
     }
 }

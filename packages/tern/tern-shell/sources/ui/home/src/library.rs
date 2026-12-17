@@ -58,8 +58,8 @@ enum Asked {
     Episodes(ShowId),
     /// An Explore list.
     Explore(ExploreList),
-    /// An Explore film's details, by its TMDB id.
-    ExploreDetails(u64),
+    /// An Explore title's details, by its kind and TMDB id.
+    ExploreDetails(Kind, u64),
     /// A library item as it is now, by its id.
     Details(ItemId),
 }
@@ -76,11 +76,9 @@ impl Asked {
             Asked::All(kind, sort) => LibraryRequest::All { id, kind, sort },
             Asked::Episodes(show) => LibraryRequest::Episodes { id, show },
             Asked::Explore(list) => LibraryRequest::Explore { id, list },
-            Asked::ExploreDetails(tmdb_id) => LibraryRequest::ExploreDetails {
-                id,
-                kind: Kind::Films,
-                tmdb_id,
-            },
+            Asked::ExploreDetails(kind, tmdb_id) => {
+                LibraryRequest::ExploreDetails { id, kind, tmdb_id }
+            }
             Asked::Details(item) => LibraryRequest::Details { id, item },
         }
     }
@@ -91,7 +89,9 @@ impl Asked {
             LibraryRequest::All { kind, sort, .. } => Some(Asked::All(*kind, *sort)),
             LibraryRequest::Episodes { show, .. } => Some(Asked::Episodes(*show)),
             LibraryRequest::Explore { list, .. } => Some(Asked::Explore(*list)),
-            LibraryRequest::ExploreDetails { tmdb_id, .. } => Some(Asked::ExploreDetails(*tmdb_id)),
+            LibraryRequest::ExploreDetails { kind, tmdb_id, .. } => {
+                Some(Asked::ExploreDetails(*kind, *tmdb_id))
+            }
             LibraryRequest::Details { item, .. } => Some(Asked::Details(*item)),
             LibraryRequest::Play { .. }
             | LibraryRequest::SetWatched { .. }
@@ -144,8 +144,9 @@ pub enum Update {
         list: ExploreList,
         error: Option<ExploreError>,
     },
-    /// An Explore film's details, or why there are none.
+    /// An Explore title's details, or why there are none.
     ExploreDetails {
+        kind: Kind,
         tmdb_id: u64,
         details: Result<Box<Details>, ExploreError>,
     },
@@ -245,9 +246,9 @@ impl Library {
         self.ask(Asked::Explore(list));
     }
 
-    /// An Explore film's fuller details.
-    pub fn ask_explore_details(&mut self, tmdb_id: u64) {
-        self.ask(Asked::ExploreDetails(tmdb_id));
+    /// An Explore title's fuller details.
+    pub fn ask_explore_details(&mut self, kind: Kind, tmdb_id: u64) {
+        self.ask(Asked::ExploreDetails(kind, tmdb_id));
     }
 
     /// A library item as it is now.
@@ -437,9 +438,9 @@ impl Library {
             }
             LibraryEvent::ExploreDetails {
                 id,
+                kind,
                 tmdb_id,
                 details,
-                ..
             } => {
                 let Some(what) = self.answered(id) else {
                     return Vec::new();
@@ -449,7 +450,11 @@ impl Library {
                         self.later(what, e, now);
                         Vec::new()
                     }
-                    details => vec![Update::ExploreDetails { tmdb_id, details }],
+                    details => vec![Update::ExploreDetails {
+                        kind,
+                        tmdb_id,
+                        details,
+                    }],
                 }
             }
             LibraryEvent::ExploreChanged { list, error } => {

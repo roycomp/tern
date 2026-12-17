@@ -281,7 +281,9 @@ impl Front {
                 Action::AskEpisodes(show) => self.library.ask_episodes(show),
                 Action::CloseEpisodes => self.library.forget_episodes(),
                 Action::AskExplore(list) => self.library.ask_explore(list),
-                Action::AskExploreDetails(tmdb) => self.library.ask_explore_details(tmdb),
+                Action::AskExploreDetails(kind, tmdb) => {
+                    self.library.ask_explore_details(kind, tmdb)
+                }
                 Action::AskItem(item) => self.library.ask_item(item),
                 Action::Power(r) => {
                     self.say(&format!("power: {r:?} asked"));
@@ -429,8 +431,12 @@ impl Front {
                 let actions = self.home.explore_changed(list, error);
                 self.act(actions);
             }
-            Update::ExploreDetails { tmdb_id, details } => {
-                if !self.home.explore_details_answered(tmdb_id, details) {
+            Update::ExploreDetails {
+                kind,
+                tmdb_id,
+                details,
+            } => {
+                if !self.home.explore_details_answered(kind, tmdb_id, details) {
                     return;
                 }
             }
@@ -440,10 +446,8 @@ impl Front {
                 if let Some((k, sort)) = self.home.all_open().filter(|(k, _)| *k == kind) {
                     self.library.ask_all(k, sort);
                 }
-                if kind == tern_api::library::Kind::Films {
-                    for id in self.home.rated_items() {
-                        self.library.ask_item(id);
-                    }
+                for id in self.home.rated_items(kind) {
+                    self.library.ask_item(id);
                 }
                 return;
             }

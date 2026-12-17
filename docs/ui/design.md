@@ -69,7 +69,7 @@ is an icon.
 | Search | shows the Search tab | opens a keyboard to search the media |
 | Movies | shows the Movies tab | opens the full movie library, sortable in several ways |
 | TV | shows the TV tab | opens the full TV library (every episode, for now), sortable |
-| Explore | shows the Explore tab (films from TMDB, and the folders) | puts the selection down into the tab's main area |
+| Explore | shows the Explore tab (films and TV from TMDB, and the folders) | puts the selection down into the tab's main area |
 | Settings | (no tab) | opens Settings, a view of its own outside Home |
 | Power | (no tab) | drops down a list: Update library, Reboot, Shut down |
 
@@ -225,38 +225,65 @@ which change as the user types.
 ## Explore
 
 **As built (2026-12-17), from the core's Explore lists (TMDB, ordered with MDBList's
-ratings):** the page of the Movies tab, top to bottom:
+ratings), split in two halves, Movies and TV (the user, 2026-12-17: "explore should work
+like movies/tv does"):** each half is the page of the Movies tab, top to bottom:
 
-1. **The hero cluster** of the film the focus rests on (the first Popular film until then),
-   the hero's text (logo or title, facts with ratings, overview) over its backdrop, which
-   cross-fades from film to film. No buttons: OK on the tile is the way in.
-2. **Popular** and **Top rated**, up to 40 plain posters each, scrolling like Movies' rows;
-   a library film carries its watched tick and progress bar and the caption "year · In your
-   library". Top rated's title carries a **window chooser**, a small glass capsule (This
-   week, This month, This year, All time; This year at start, kept for the session), and a
-   note of the score it is ordered by ("by IMDb", following `explore.top_rated_by`).
-3. **Folders**: the places (network shares, the SD card's videos, USB drives), each opened
-   in the folder browser, so every file stays reachable.
-4. TMDB's and MDBList's notices, in small dim type.
+1. **The switch**, a small glass capsule, **Movies · TV**, at the top of the content (the
+   half shown on a faint fill, a lens of brighter glass gliding to it while it has the
+   focus). It sits above the hero's words and moves with them: while the rows peek it shows,
+   as the rows come up it goes up under the bar and fades out. Movies at start; the half
+   chosen is kept for the session. Changing it cross-fades the page as a change of tab does
+   (its content slides in a little), the switch itself staying as it is.
+2. **The hero cluster** of the title the focus rests on (the first Popular title until
+   then; it follows the focus after the Movies tab's delay, 250 ms), its text (logo or
+   title, facts with ratings, overview) over its backdrop, which cross-fades from title to
+   title, and the Movies hero's **Play** and **Details** buttons. The cluster sits low while
+   the rows peek (the focus on the bar, the switch or the hero) and goes up with them, as on
+   Movies. Play reads "Resume" for a library film in progress, and is **dimmed** (its icon
+   and word at 45 %, as a player list's item that can't be chosen) for a title the library
+   hasn't: it still takes the focus, and OK on it says "<title> isn't in your library".
+3. **Popular** and **Top rated** of the half's kind, up to 40 plain posters each, scrolling
+   like Movies' rows, the arrows at the focused row's left as Movies'; a library title
+   carries its watched tick and progress bar and the caption "year · In your library". Top
+   rated's title carries a **window chooser**, a capsule as the switch (This week, This
+   month, This year, All time; This year at start, each half its own, kept for the session),
+   and a note of the score it is ordered by ("by IMDb", following `explore.top_rated_by`).
+4. **Folders**: the places (network shares, the SD card's videos, USB drives), each opened
+   in the folder browser, the last row of both halves: it is the only way into the folder
+   browser in Home, so every file stays reachable.
+5. TMDB's and MDBList's notices, in small dim type.
 
-Keys: Left and Right along a row; Down from Popular to Top rated on the same column on
-screen, then to Folders; Up from Top rated reaches the chooser, where Left and Right change
-the window (the list is asked at once) and Up goes to Popular; Up from Popular goes to the
-bar; Back anywhere goes to the bar. The lists are asked each time the tab is shown, and again
-when the core says one changed (a key set, the order's source changed).
+Keys, as on Movies: from the bar Down returns to where the focus was in the half shown, else
+the hero's Play (else the switch, with no title to show); Up from the hero reaches the
+switch, Up from it the bar; on the switch Left and Right change the half (its lists asked at
+once), Down or OK the hero. Left and Right on the hero move between its buttons (Explore's
+hero follows the focus, it keeps no history to step through). Down from the hero reaches
+Popular where its focus was; Left and Right along a row; Down from Popular to Top rated on
+the same column on screen, then to Folders; Up from Top rated reaches its chooser (Left and
+Right change the window, Up goes to Popular); Up from Popular the hero; Back anywhere goes
+to the bar. Each half keeps its own focus, rows' scroll, window and hero. A half's lists are
+asked each time it is shown, and again when the core says one of either half's changed (a
+key set, the order's source changed).
 
 States: while a list is on its way its row shows dim stand-ins; a list that can't be had
 says what to do in a line in its place ("Explore's films come from TMDB: set a TMDB key in
-Settings, Media, Library", the key refused, TMDB unreachable); when neither list has films
-the rows move up where the hero would be. "Updating…" stands by a title while the core
-refreshes a list it already showed; a failure later keeps the films shown.
+Settings, Media, Library", the key refused, TMDB unreachable), each half on its own; when
+neither list of a half has titles there is no hero, the switch stays at the hero's place,
+the rows move up under it and nothing peeks. "Updating…" stands by a title while the core
+refreshes a list it already showed; a failure later keeps the titles shown.
 
-**A film from Explore:** one the library has is that library item everywhere (OK opens its
-own screen, or plays it if in progress; Play plays it). Another opens **its own screen**, in
-the film screen's look (backdrop, logo or title, facts with ratings, overview, who directed
-and who is in it, once TMDB's fuller details come; what the list carried until then), with
-no Play and no Options, a dark capsule saying **"Not in your library"**, and the notices at
-the bottom right. Back returns to its tile. Play on such a tile says it isn't in the library.
+**A title from Explore:** one the library has is that library item everywhere. A film: OK
+on its poster opens its own screen, or plays it if in progress (as on Movies); the hero's
+Details opens its screen; Play (the button or the key) plays it from where it stopped. A
+show: OK on its poster and the hero's Details open its seasons and episodes (the TV tab's
+series view); Play plays its next episode. A title the library hasn't opens **its own
+screen** (OK on its poster, or Details), in the film screen's look (backdrop, logo or title,
+facts with ratings, overview, who directed and who is in it, once TMDB's fuller details
+come; what the list carried until then), with no Play and no Options, a dark capsule saying
+**"Not in your library"**, and the notices at the bottom right. A show's facts there: its
+seasons, its years ("2019–2023", or "2019–" while it runs), certification and genres; "Created
+by" its creators. Back returns to where it was opened from. The Play key on such a poster
+says it isn't in the library.
 
 ## Ratings (2026-12-17)
 
@@ -371,10 +398,12 @@ pictures come premultiplied and are drawn so.
   new episodes look alike: one tile a show, or the episode's still, to choose.
 - **TMDB's logo:** the notice is in words only; TMDB's terms also ask for its logo where its
   data is credited (not baked yet). MDBList's notice is in words too.
-- **Explore:** the Folders row under its two rows keeps every file reachable (the brief
-  didn't place the folders): to confirm, or move them elsewhere. No hero buttons there; the
-  window chooser is reached by Up from Top rated. The rating icons' look (the IMDb badge
-  especially) to confirm on the TV at 10 feet.
+- **Explore:** the Folders row, last on both halves, keeps every file reachable (it is the
+  folder browser's only way in): to confirm, or move it elsewhere. The window chooser is
+  reached by Up from Top rated; the switch fades out under the bar while the focus is on
+  the rows. Play for a title not in the library is dimmed and still focusable (OK says
+  why): to confirm, or skip it. The rating icons' look (the IMDb badge especially) to
+  confirm on the TV at 10 feet.
 - **TMDB text in other scripts:** the baked fonts cover Latin; titles and overviews in
   other scripts would show missing glyphs.
 - **Watched mark and progress bar:** a word in a capsule and a white bar, to be confirmed

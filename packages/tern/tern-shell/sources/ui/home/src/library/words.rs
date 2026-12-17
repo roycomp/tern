@@ -202,14 +202,34 @@ pub fn hero_facts(item: &Item) -> String {
     parts.join("  \u{b7}  ")
 }
 
-/// An Explore film's facts: its year, then once its fuller details came its length, its
-/// certification and up to three genres, apart by dots.
-pub fn explore_facts(year: Option<u16>, d: Option<&Details>) -> String {
+/// An Explore title's facts line: a film's year, length, certification and first genres
+/// (`2026 · 1h 58m · 12 · Drama, Mystery`); a show's seasons, years, certification and
+/// genres (`3 seasons · 2019–2023 · 12 · Drama`, `2024–` while it runs). Before its fuller
+/// details came, the year the list carried.
+pub fn explore_facts(kind: Kind, year: Option<u16>, d: Option<&Details>) -> String {
     let mut parts = Vec::new();
-    if let Some(y) = d.and_then(|d| d.year).or(year) {
-        parts.push(y.to_string());
+    if kind == Kind::Shows
+        && let Some(n) = d.and_then(|d| d.seasons).filter(|n| *n > 0)
+    {
+        parts.push(if n == 1 {
+            "1 season".to_string()
+        } else {
+            format!("{n} seasons")
+        });
     }
-    if let Some(r) = d.and_then(|d| d.runtime) {
+    if let Some(y) = d.and_then(|d| d.year).or(year) {
+        match (kind, d) {
+            (Kind::Shows, Some(d)) => match d.last_year {
+                Some(last) if last != y => parts.push(format!("{y}\u{2013}{last}")),
+                Some(_) => parts.push(y.to_string()),
+                None => parts.push(format!("{y}\u{2013}")),
+            },
+            (Kind::Films, _) | (Kind::Shows, None) => parts.push(y.to_string()),
+        }
+    }
+    if kind == Kind::Films
+        && let Some(r) = d.and_then(|d| d.runtime)
+    {
         parts.push(runtime(r));
     }
     if let Some(c) = d
@@ -233,12 +253,16 @@ pub fn explore_facts(year: Option<u16>, d: Option<&Details>) -> String {
     parts.join("  \u{b7}  ")
 }
 
-/// Who an Explore film is by and with, from its fuller details: `Directed by A · With B, C,
-/// D`; none before they came.
-pub fn explore_people(d: &Details) -> Option<String> {
+/// Who an Explore title is by and with, from its fuller details: `Directed by A · With B, C,
+/// D` (a show's `Created by A`); none before they came.
+pub fn explore_people(kind: Kind, d: &Details) -> Option<String> {
     let mut parts = Vec::new();
     if !d.directors.is_empty() {
-        parts.push(format!("Directed by {}", d.directors.join(", ")));
+        let by = match kind {
+            Kind::Films => "Directed by",
+            Kind::Shows => "Created by",
+        };
+        parts.push(format!("{by} {}", d.directors.join(", ")));
     }
     if !d.cast.is_empty() {
         let names: Vec<&str> = d.cast.iter().take(4).map(|c| c.name.as_str()).collect();
@@ -359,14 +383,19 @@ pub fn progress(s: &UserState) -> Option<f32> {
     Some((r.as_secs_f32() / d.as_secs_f32()).clamp(0.02, 1.0))
 }
 
-/// What an Explore list or film that can't be had says, as a sentence that says what to do.
-pub fn explore_refusal(e: tern_api::library::ExploreError) -> String {
+/// What an Explore list or title of `kind` that can't be had says, as a sentence that says
+/// what to do.
+pub fn explore_refusal(kind: Kind, e: tern_api::library::ExploreError) -> String {
     use tern_api::library::ExploreError as E;
     match e {
         E::Loading => "Asking TMDB\u{2026}".to_string(),
-        E::NoKey => "Explore's films come from TMDB: set a TMDB key in Settings, Media, \
-                     Library."
-            .to_string(),
+        E::NoKey => {
+            let what = match kind {
+                Kind::Films => "films",
+                Kind::Shows => "shows",
+            };
+            format!("Explore's {what} come from TMDB: set a TMDB key in Settings, Media, Library.")
+        }
         E::KeyRefused => "TMDB refused the key: check it in Settings, Media, Library.".to_string(),
         E::Unreachable => {
             "TMDB can't be reached just now: check the network; Explore asks again when you \

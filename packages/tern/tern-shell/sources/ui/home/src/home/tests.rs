@@ -453,8 +453,11 @@ fn the_hero_is_one_of_the_recently_added_kept_while_it_is_there() {
 fn a_place_on_explore_opens_in_the_browser_and_back_returns() {
     let mut h = home_with(4, 0);
     h.set_places(&tern_api::fake::FakeCore::roots());
-    // the lists not answered yet: Down reaches the window chooser, then the folders
+    // the lists not answered yet (no hero): Down reaches the switch, the window chooser,
+    // then the folders
     press(&mut h, &[Key::Up, Key::Right, Key::Right, Key::Down]);
+    assert_eq!(h.focus, Focus::Explore(ExploreAt::Switch));
+    press(&mut h, &[Key::Down]);
     assert_eq!(h.focus, Focus::Explore(ExploreAt::Window));
     press(&mut h, &[Key::Down]);
     assert_eq!(h.focus, Focus::Place(0));

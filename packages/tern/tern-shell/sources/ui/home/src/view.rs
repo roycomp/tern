@@ -29,7 +29,7 @@ pub const PLACES: usize = 3;
 pub const FULL: usize = 4;
 /// A show's episodes: (`EPISODES`, the season's index, the episode's).
 pub const EPISODES: usize = 5;
-/// Explore's films: (`EXPLORE`, the row, the film's index).
+/// Explore's titles: (`EXPLORE`, the row, the title's index), the half shown's.
 pub const EXPLORE: usize = 6;
 
 /// The player's springs: the overlay, the thin bar, each control's focus, a list opening and
@@ -216,7 +216,8 @@ pub enum Screen {
     Full,
     /// A folder, by its depth.
     Browser(usize),
-    Tab(Tab),
+    /// A tab; for Explore, its half shown (a change of half is a change of screen).
+    Tab(Tab, usize),
 }
 
 impl Screen {
@@ -240,7 +241,11 @@ impl Screen {
         } else if let Some(b) = &home.browser {
             Screen::Browser(b.levels.len())
         } else {
-            Screen::Tab(home.tab)
+            let half = match home.tab {
+                Tab::Explore => home.explore.half,
+                Tab::Search | Tab::Movies | Tab::Tv => 0,
+            };
+            Screen::Tab(home.tab, half)
         }
     }
 }
@@ -296,14 +301,19 @@ pub struct View {
     pub hero_now: [Option<ItemId>; 2],
     pub hero_was: [Option<ItemId>; 2],
     pub hero_mix: [Spring; 2],
-    /// Explore: each row's scroll, right; the window chooser's lens (the window's index) and
-    /// whether it has the focus (0 to 1); the hero's film, the one before it and the change
-    /// from it (0 to 1).
-    pub explore_rows: [Spring; crate::explore::ROWS],
-    pub window_lens: Spring,
+    /// Explore, by half: each row's scroll, right; the window chooser's lens (the window's
+    /// index). Whether the chooser has the focus (0 to 1); the switch's lens (the half's
+    /// index) and whether it has the focus; the half's content coming in (0 to 1) at each
+    /// change of half; the hero's title (its half and TMDB id), the one before it and the
+    /// change from it (0 to 1).
+    pub explore_rows: [[Spring; crate::explore::ROWS]; 2],
+    pub window_lens: [Spring; 2],
     pub window_focus: Spring,
-    pub explore_now: Option<u64>,
-    pub explore_was: Option<u64>,
+    pub switch_lens: Spring,
+    pub switch_focus: Spring,
+    pub half_in: Spring,
+    pub explore_now: Option<(usize, u64)>,
+    pub explore_was: Option<(usize, u64)>,
     pub explore_mix: Spring,
     /// Settings' motion.
     pub set: SetSprings,
@@ -316,6 +326,7 @@ pub struct View {
     /// A turn has begun and waits for what was on screen ([`View::leaving`]).
     leaving: bool,
     shown_tab: Tab,
+    shown_half: usize,
     /// The browser's depth the springs last followed (0: closed).
     shown_depth: usize,
     /// Whether the full list and a show's episodes were open when the springs last
@@ -360,12 +371,15 @@ impl View {
             hero_now: [None; 2],
             hero_was: [None; 2],
             hero_mix: [Spring::new(1.0, speed::FADE); 2],
-            explore_rows: springs(speed::MOVE),
-            window_lens: Spring::new(
+            explore_rows: [springs(speed::MOVE), springs(speed::MOVE)],
+            window_lens: [Spring::new(
                 crate::explore::window_index(crate::explore::DEFAULT_WINDOW) as f32,
                 speed::MOVE,
-            ),
+            ); 2],
             window_focus: Spring::new(0.0, speed::FADE),
+            switch_lens: Spring::new(home.explore.half as f32, speed::MOVE),
+            switch_focus: Spring::new(0.0, speed::FADE),
+            half_in: Spring::new(1.0, speed::FADE),
             explore_now: None,
             explore_was: None,
             explore_mix: Spring::new(1.0, speed::FADE),
@@ -375,6 +389,7 @@ impl View {
             ghost: None,
             leaving: false,
             shown_tab: home.tab,
+            shown_half: home.explore.half,
             shown_depth: 0,
             full_open: false,
             show_open: false,
@@ -411,11 +426,14 @@ impl View {
                 &mut self.season_lens,
                 &mut self.season_focus,
                 &mut self.turn,
-                &mut self.window_lens,
                 &mut self.window_focus,
+                &mut self.switch_lens,
+                &mut self.switch_focus,
+                &mut self.half_in,
                 &mut self.explore_mix,
             ])
-            .chain(&mut self.explore_rows)
+            .chain(&mut self.window_lens)
+            .chain(self.explore_rows.iter_mut().flatten())
             .chain(&mut self.hero_mix)
             .chain(self.play.all_mut())
             .chain(self.set.all_mut());
@@ -448,9 +466,9 @@ impl View {
     }
 
     /// `own` with the screen before it fading out beneath it, while the change lasts. A
-    /// layer both have alike stays as it is, and so does Home's bar when both have one (and
-    /// the one before was fully there); the background too when both show the same
-    /// pictures.
+    /// layer both have alike stays as it is (two that hold the same key: the new one), and so
+    /// does Home's bar when both have one (and the one before was fully there); the
+    /// background too when both show the same pictures.
     pub fn blend(&self, mut own: Scene) -> Scene {
         let t = self.turn.value.clamp(0.0, 1.0);
         let Some(ghost) = self.ghost.as_ref().filter(|_| t < 0.999) else {
@@ -464,7 +482,11 @@ impl View {
             if g.steady && bar {
                 continue;
             }
-            if let Some(i) = own.layers.iter().position(|l| l == g) {
+            if let Some(i) = own
+                .layers
+                .iter()
+                .position(|l| l == g || (g.hold != 0 && l.hold == g.hold))
+            {
                 same[i] = true;
                 continue;
             }
@@ -585,19 +607,37 @@ impl View {
                 .to(1.0);
         }
         self.tiles.retain(|_, s| !(s.settled() && s.target == 0.0));
-        // Explore: its rows' scroll, the window chooser, the hero's change of film
-        for (r, s) in self.explore_rows.iter_mut().enumerate() {
-            s.to(home.explore.rows[r].first as f32 * layout::COL);
+        // Explore: each half's rows' scroll and window, the chooser, the switch, the hero's
+        // change of title
+        for (h, half) in home.explore.halves.iter().enumerate() {
+            for (r, s) in self.explore_rows[h].iter_mut().enumerate() {
+                s.to(half.rows[r].first as f32 * layout::COL);
+            }
+            self.window_lens[h].to(crate::explore::window_index(half.window) as f32);
         }
-        self.window_lens
-            .to(crate::explore::window_index(home.explore.window) as f32);
         target(
             &mut self.window_focus,
             home.focus == Focus::Explore(ExploreAt::Window) && home.overlay.is_none(),
         );
-        if home.explore.hero != self.explore_now {
+        self.switch_lens.to(home.explore.half as f32);
+        target(
+            &mut self.switch_focus,
+            home.focus == Focus::Explore(ExploreAt::Switch) && home.overlay.is_none(),
+        );
+        if home.explore.half != self.shown_half {
+            // the half's content comes in as a tab's does
+            self.shown_half = home.explore.half;
+            self.half_in.snap(0.0);
+            self.half_in.to(1.0);
+        }
+        let hero = home
+            .explore
+            .shown_half()
+            .hero
+            .map(|t| (home.explore.half, t));
+        if hero != self.explore_now {
             self.explore_was = self.explore_now;
-            self.explore_now = home.explore.hero;
+            self.explore_now = hero;
             self.explore_mix.snap(0.0);
             self.explore_mix.to(1.0);
         }
@@ -709,11 +749,14 @@ impl View {
                 &mut self.season_lens,
                 &mut self.season_focus,
                 &mut self.turn,
-                &mut self.window_lens,
                 &mut self.window_focus,
+                &mut self.switch_lens,
+                &mut self.switch_focus,
+                &mut self.half_in,
                 &mut self.explore_mix,
             ])
-            .chain(&mut self.explore_rows)
+            .chain(&mut self.window_lens)
+            .chain(self.explore_rows.iter_mut().flatten())
             .chain(&mut self.hero_mix)
             .chain(self.play.all_mut())
             .chain(self.set.all_mut());
@@ -747,11 +790,14 @@ impl View {
                 &self.season_lens,
                 &self.season_focus,
                 &self.turn,
-                &self.window_lens,
                 &self.window_focus,
+                &self.switch_lens,
+                &self.switch_focus,
+                &self.half_in,
                 &self.explore_mix,
             ])
-            .chain(&self.explore_rows)
+            .chain(&self.window_lens)
+            .chain(self.explore_rows.iter().flatten())
             .chain(&self.hero_mix)
             .chain(self.play.all())
             .chain(self.set.all());

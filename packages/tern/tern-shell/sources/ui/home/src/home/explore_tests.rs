@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! Explore's page and its films' screens, against made-up lists.
+//! Explore's page, its two halves and its titles' screens, against made-up lists.
 
 use std::time::Duration;
 
 use tern_api::input::Key;
 use tern_api::library::{
-    Details, Explore, ExploreError, ExploreItem, ExploreList, ItemId, LibraryRequest, RatingSource,
-    Ratings, Score, Window,
+    Details, Explore, ExploreError, ExploreItem, ExploreList, ItemId, Kind, LibraryRequest,
+    RatingSource, Ratings, Score, Title, Window,
 };
 use tern_api::playback::PlaybackRequest;
 
@@ -21,14 +21,14 @@ fn press(h: &mut Home, keys: &[Key]) -> Vec<Action> {
     keys.iter().flat_map(|k| h.key(*k, false, NOW)).collect()
 }
 
-/// A made-up Explore film; `library`: the library item it is.
-fn film(tmdb: u64, library: Option<u64>) -> ExploreItem {
+/// A made-up Explore title of `kind`; `library`: the library item it is.
+fn title(kind: Kind, tmdb: u64, library: Option<u64>) -> ExploreItem {
     ExploreItem {
-        kind: tern_api::library::Kind::Films,
+        kind,
         tmdb_id: tmdb,
         title: format!("Explored {tmdb}"),
         year: Some(2026),
-        overview: Some("A made-up film.".to_string()),
+        overview: Some("A made-up title.".to_string()),
         poster: None,
         backdrop: None,
         ratings: Ratings {
@@ -44,15 +44,43 @@ fn film(tmdb: u64, library: Option<u64>) -> ExploreItem {
     }
 }
 
-fn list(from: u64, n: u64) -> Result<Explore, ExploreError> {
+fn film(tmdb: u64, library: Option<u64>) -> ExploreItem {
+    title(Kind::Films, tmdb, library)
+}
+
+fn show(tmdb: u64, library: Option<u64>) -> ExploreItem {
+    title(Kind::Shows, tmdb, library)
+}
+
+fn answer(items: Vec<ExploreItem>) -> Result<Explore, ExploreError> {
     Ok(Explore {
-        items: (from..from + n).map(|t| film(t, None)).collect(),
+        items,
         by: Some(RatingSource::Imdb),
         refreshing: false,
     })
 }
 
-/// Home on its Explore tab (the focus on the bar), both lists answered with `n` films.
+fn list(from: u64, n: u64) -> Result<Explore, ExploreError> {
+    answer((from..from + n).map(|t| film(t, None)).collect())
+}
+
+fn shows(from: u64, n: u64) -> Result<Explore, ExploreError> {
+    answer((from..from + n).map(|t| show(t, None)).collect())
+}
+
+/// The library's show of id `id`: its episodes as one.
+fn library_show(id: u64) -> lib::Item {
+    let mut i = crate::testing::films(id, 1).remove(0);
+    i.title = Title::Show {
+        name: "A made-up show".to_string(),
+        episodes: 12,
+        seasons: 2,
+    };
+    i.show = Some(lib::ShowId(id));
+    i
+}
+
+/// Home on its Explore tab (the focus on the bar), both film lists answered with `n` films.
 fn on_explore(n: u64) -> Home {
     let mut h = home_with(4, 0);
     let asked = press(&mut h, &[Key::Up, Key::Right, Key::Right]);
@@ -69,21 +97,62 @@ fn on_explore(n: u64) -> Home {
     h
 }
 
+/// The same, then the switch turned to TV (the focus on it), its lists answered with `items`
+/// and `n` shows; the library items asked.
+fn on_tv(n: u64, items: Vec<ExploreItem>) -> (Home, Vec<Action>) {
+    let mut h = on_explore(n);
+    // Down: the hero (Up from it the switch), or with no film the switch at once
+    press(&mut h, &[Key::Down]);
+    if h.focus != SWITCH {
+        press(&mut h, &[Key::Up]);
+    }
+    assert_eq!(h.focus, SWITCH);
+    let asked = press(&mut h, &[Key::Right]);
+    assert_eq!(
+        asked,
+        vec![
+            Action::AskExplore(ExploreList::PopularShows),
+            Action::AskExplore(ExploreList::TopRatedShows(Window::Year)),
+        ]
+    );
+    let a = h.explore_answered(ExploreList::PopularShows, answer(items));
+    h.explore_answered(ExploreList::TopRatedShows(Window::Year), shows(600, n));
+    (h, a)
+}
+
 fn tile(row: usize, col: usize) -> Focus {
     Focus::Explore(ExploreAt::Tile { row, col })
+}
+
+const SWITCH: Focus = Focus::Explore(ExploreAt::Switch);
+const PLAY: Focus = Focus::Hero(HeroButton::Play);
+const DETAILS: Focus = Focus::Hero(HeroButton::Details);
+
+fn played(a: &[Action]) -> Option<ItemId> {
+    match a {
+        [
+            Action::Library(LibraryRequest::Play { item, .. }),
+            Action::Playback(PlaybackRequest::Play { .. }),
+        ] => Some(*item),
+        _ => None,
+    }
 }
 
 #[test]
 fn the_rows_keep_their_column_the_chooser_moves_the_window_and_back_goes_to_the_bar() {
     let mut h = on_explore(10);
+    // as on Movies: Down from the bar reaches the hero's Play, then the first row
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, PLAY);
     press(&mut h, &[Key::Down]);
     assert_eq!(h.focus, tile(0, 0));
     press(&mut h, &[Key::Right, Key::Right]);
     assert_eq!(h.focus, tile(0, 2));
-    // the hero follows the film the focus rests on
+    // the hero follows the film the focus rests on, after the Movies tab's delay
     h.tick(NOW);
+    assert_eq!(h.explore.shown_half().hero, Some(100));
     h.tick(NOW + HERO_FOLLOWS_AFTER);
-    assert_eq!(h.explore.hero, Some(102));
+    assert_eq!(h.explore.shown_half().hero, Some(102));
     // down: the same column on Top rated
     press(&mut h, &[Key::Down]);
     assert_eq!(h.focus, tile(1, 2));
@@ -95,7 +164,7 @@ fn the_rows_keep_their_column_the_chooser_moves_the_window_and_back_goes_to_the_
         a,
         vec![Action::AskExplore(ExploreList::TopRated(Window::AllTime))]
     );
-    assert_eq!(h.explore.window, Window::AllTime);
+    assert_eq!(h.explore.window(), Window::AllTime);
     // the last window: Right goes no further
     assert!(press(&mut h, &[Key::Right]).is_empty());
     let a = press(&mut h, &[Key::Left, Key::Left]);
@@ -112,76 +181,227 @@ fn the_rows_keep_their_column_the_chooser_moves_the_window_and_back_goes_to_the_
     press(&mut h, &[Key::Left]);
     let a = press(&mut h, &[Key::Right]);
     assert!(a.contains(&Action::AskExplore(ExploreList::TopRated(Window::Month))));
-    // the month's films not here yet: down from Popular is the chooser; up, Popular where
-    // it was
+    // Down from the bar: where the focus was (the chooser)
     press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, Focus::Explore(ExploreAt::Window));
+    // the month's films not here yet: up, Popular where it was; down from it the chooser
+    press(&mut h, &[Key::Up]);
     assert_eq!(h.focus, tile(0, 2));
     press(&mut h, &[Key::Down]);
     assert_eq!(h.focus, Focus::Explore(ExploreAt::Window));
+    // up from Popular: the hero; up from it the switch, then the bar
+    press(&mut h, &[Key::Up, Key::Up]);
+    assert_eq!(h.focus, PLAY);
     press(&mut h, &[Key::Up]);
-    assert_eq!(h.focus, tile(0, 2));
+    assert_eq!(h.focus, SWITCH);
+    press(&mut h, &[Key::Up]);
+    assert_eq!(h.focus, Focus::Bar(Item::Explore));
     // Back from a film: the bar
+    press(&mut h, &[Key::Down, Key::Down, Key::Down]);
+    assert_eq!(h.focus, tile(0, 2));
     press(&mut h, &[Key::Back]);
     assert_eq!(h.focus, Focus::Bar(Item::Explore));
 }
 
 #[test]
-fn a_library_film_is_the_library_s_and_another_opens_its_own_screen() {
+fn the_switch_turns_the_half_and_each_half_keeps_its_focus_scroll_and_window() {
+    let mut h = on_explore(10);
+    assert_eq!(h.explore.kind(), Kind::Films);
+    // Movies: Popular's ninth film, then the switch
+    press(&mut h, &[Key::Down, Key::Down]);
+    press(&mut h, &[Key::Right; 8]);
+    assert_eq!(h.focus, tile(0, 8));
+    let movies_first = h.explore.shown_half().rows[0].first;
+    assert!(movies_first > 0);
+    press(&mut h, &[Key::Up, Key::Up]);
+    assert_eq!(h.focus, SWITCH);
+    // Left on Movies: nothing; Right: TV, its lists asked, the focus kept on the switch
+    assert!(press(&mut h, &[Key::Left]).is_empty());
+    let a = press(&mut h, &[Key::Right]);
+    assert_eq!(
+        a,
+        vec![
+            Action::AskExplore(ExploreList::PopularShows),
+            Action::AskExplore(ExploreList::TopRatedShows(Window::Year)),
+        ]
+    );
+    assert_eq!((h.explore.kind(), h.focus), (Kind::Shows, SWITCH));
+    assert!(press(&mut h, &[Key::Right]).is_empty());
+    // TV's shows; its hero its own, its rows at their start
+    h.explore_answered(ExploreList::PopularShows, shows(500, 10));
+    h.explore_answered(ExploreList::TopRatedShows(Window::Year), shows(600, 10));
+    assert_eq!(h.explore.hero_item().map(|e| e.tmdb_id), Some(500));
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, PLAY);
+    press(&mut h, &[Key::Down, Key::Right]);
+    assert_eq!(h.focus, tile(0, 1));
+    // TV's own window
+    press(&mut h, &[Key::Down, Key::Up]);
+    let a = press(&mut h, &[Key::Left]);
+    assert_eq!(
+        a,
+        vec![Action::AskExplore(ExploreList::TopRatedShows(
+            Window::Month
+        ))]
+    );
+    // back to Movies: its window, its scroll, its column; its hero
+    press(&mut h, &[Key::Up, Key::Up, Key::Up]);
+    assert_eq!(h.focus, SWITCH);
+    let a = press(&mut h, &[Key::Left]);
+    assert_eq!(
+        a,
+        vec![
+            Action::AskExplore(ExploreList::Popular),
+            Action::AskExplore(ExploreList::TopRated(Window::Year)),
+        ]
+    );
+    assert_eq!(h.explore.window(), Window::Year);
+    assert_eq!(h.explore.shown_half().rows[0].first, movies_first);
+    press(&mut h, &[Key::Down, Key::Down]);
+    assert_eq!(h.focus, tile(0, 8));
+    // the half is the session's: off the tab and back, still Movies; Down from the bar
+    // returns where the focus was in it
+    press(&mut h, &[Key::Back, Key::Left, Key::Right]);
+    assert_eq!(h.explore.kind(), Kind::Films);
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, tile(0, 8));
+    // and TV's where it was in TV
+    press(&mut h, &[Key::Up, Key::Up, Key::Right, Key::Up]);
+    assert_eq!(h.focus, Focus::Bar(Item::Explore));
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, SWITCH);
+    // its month's shows not here yet: Down from Popular is the chooser
+    press(&mut h, &[Key::Down, Key::Down, Key::Down]);
+    assert_eq!(h.focus, Focus::Explore(ExploreAt::Window));
+    assert_eq!(h.explore.window(), Window::Month);
+}
+
+#[test]
+fn the_hero_s_buttons_play_and_open_what_the_library_has_and_say_what_it_hasn_t() {
+    // the hero a film the library has (its item answered, in progress)
     let mut h = on_explore(0);
-    let ours = h.explore.known.len();
-    assert_eq!(ours, 0);
-    // Popular: the library's film 2, then one the library hasn't
     let asked = h.explore_answered(
         ExploreList::Popular,
-        Ok(Explore {
-            items: vec![film(100, Some(2)), film(101, None)],
-            by: None,
-            refreshing: false,
-        }),
+        answer(vec![film(100, Some(2)), film(101, None)]),
     );
     assert_eq!(asked, vec![Action::AskItem(ItemId(2))]);
-    let mine = crate::testing::films(1, 4).remove(1);
-    let (_, a) = h.item_answered(&mine, NOW);
-    assert!(a.is_empty());
-    // OK: the film's own screen, as from Movies
+    let mine = crate::testing::started(crate::testing::films(1, 4), 30).remove(1);
+    h.item_answered(&mine, NOW);
     press(&mut h, &[Key::Down]);
-    assert_eq!(h.focus, tile(0, 0));
-    press(&mut h, &[Key::Select]);
+    assert_eq!(h.focus, PLAY);
+    assert_eq!(played(&press(&mut h, &[Key::Select])), Some(ItemId(2)));
+    h.playing = None;
+    // Details: the film's own screen (in progress or not)
+    press(&mut h, &[Key::Right]);
+    assert_eq!(h.focus, DETAILS);
+    assert!(press(&mut h, &[Key::Select]).is_empty());
     assert_eq!(h.detail.as_ref().map(|d| d.item.id), Some(ItemId(2)));
     press(&mut h, &[Key::Back]);
-    assert!(h.detail.is_none());
-    assert_eq!(h.focus, tile(0, 0));
-    // the Play key plays it
-    let a = press(&mut h, &[Key::Play]);
-    assert!(matches!(
-        a.as_slice(),
-        [
-            Action::Library(LibraryRequest::Play {
-                item: ItemId(2),
-                ..
-            }),
-            Action::Playback(PlaybackRequest::Play { .. }),
-        ]
-    ));
-    // one not in the library: its own screen, its details asked; no Play
-    let mut h = on_explore(3);
+    assert_eq!(h.focus, DETAILS);
+    // the hero a film the library hasn't: Play dimmed, OK on it says so; Details its screen
     press(&mut h, &[Key::Down, Key::Right]);
-    let a = press(&mut h, &[Key::Select]);
-    assert_eq!(a, vec![Action::AskExploreDetails(101)]);
+    h.tick(NOW);
+    h.tick(NOW + HERO_FOLLOWS_AFTER);
+    assert_eq!(h.explore.hero_item().map(|e| e.tmdb_id), Some(101));
+    press(&mut h, &[Key::Up]);
+    assert_eq!(h.focus, PLAY);
+    assert!(press(&mut h, &[Key::Select]).is_empty());
+    assert!(h.playing.is_none());
+    assert!(
+        h.toast
+            .as_ref()
+            .is_some_and(|t| t.text == "Explored 101 isn't in your library")
+    );
+    assert!(press(&mut h, &[Key::Play]).is_empty());
+    let a = press(&mut h, &[Key::Right, Key::Select]);
+    assert_eq!(a, vec![Action::AskExploreDetails(Kind::Films, 101)]);
     assert_eq!(h.explore_detail.as_ref().map(|d| d.item.tmdb_id), Some(101));
-    assert!(press(&mut h, &[Key::Play, Key::Left, Key::Down]).is_empty());
-    assert!(h.explore_detail.is_some());
-    // the fuller details come; another film's don't land on it
-    let details = Box::new(Details {
-        title: "Explored 101".to_string(),
-        directors: vec!["A Director".to_string()],
-        ..Details::default()
-    });
-    assert!(!h.explore_details_answered(999, Ok(details.clone())));
-    assert!(h.explore_details_answered(101, Ok(details)));
     press(&mut h, &[Key::Back]);
     assert!(h.explore_detail.is_none());
+    assert_eq!(h.focus, DETAILS);
+    // Left on Play and Right on Details stay (Explore's hero follows the focus, it keeps
+    // no history)
+    press(&mut h, &[Key::Right]);
+    assert_eq!(h.focus, DETAILS);
+    press(&mut h, &[Key::Left, Key::Left]);
+    assert_eq!(h.focus, PLAY);
+}
+
+#[test]
+fn a_library_show_s_hero_plays_its_next_episode_and_details_opens_its_series() {
+    let (mut h, asked) = on_tv(0, vec![show(900, Some(1001)), show(901, None)]);
+    assert_eq!(asked, vec![Action::AskItem(ItemId(1001))]);
+    h.item_answered(&library_show(1001), NOW);
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, PLAY);
+    // Play: the show's item, which the core plays from its next episode
+    assert_eq!(played(&press(&mut h, &[Key::Select])), Some(ItemId(1001)));
+    h.playing = None;
+    // Details: its seasons and episodes, as the TV tab opens them
+    let a = press(&mut h, &[Key::Right, Key::Select]);
+    assert_eq!(a, vec![Action::AskEpisodes(lib::ShowId(1001))]);
+    assert_eq!(h.show_open(), Some(lib::ShowId(1001)));
+    let a = press(&mut h, &[Key::Back]);
+    assert_eq!(a, vec![Action::CloseEpisodes]);
+    assert_eq!((h.focus, h.tab), (DETAILS, Tab::Explore));
+    // a show not in the library: its own screen, a show's details asked
+    press(&mut h, &[Key::Down, Key::Right]);
+    let a = press(&mut h, &[Key::Select]);
+    assert_eq!(a, vec![Action::AskExploreDetails(Kind::Shows, 901)]);
+    // a film's details of the same number don't land on it
+    let details = Box::new(Details {
+        title: "Explored 901".to_string(),
+        seasons: Some(3),
+        last_year: Some(2023),
+        year: Some(2019),
+        ..Details::default()
+    });
+    assert!(!h.explore_details_answered(Kind::Films, 901, Ok(details.clone())));
+    assert!(h.explore_details_answered(Kind::Shows, 901, Ok(details)));
+    let facts = crate::library::words::explore_facts(
+        Kind::Shows,
+        Some(2019),
+        h.explore_detail.as_ref().and_then(|d| d.details.as_deref()),
+    );
+    assert_eq!(facts, "3 seasons  \u{b7}  2019\u{2013}2023");
+}
+
+#[test]
+fn ok_and_play_on_posters_open_and_play_as_on_movies() {
+    // a library film in progress: OK plays it at once, as on Movies; one not: its screen
+    let mut h = on_explore(0);
+    h.explore_answered(
+        ExploreList::Popular,
+        answer(vec![
+            film(100, Some(2)),
+            film(101, Some(3)),
+            film(102, None),
+        ]),
+    );
+    let mut films = crate::testing::films(1, 4);
+    let watching = crate::testing::started(vec![films.remove(1)], 20).remove(0);
+    h.item_answered(&watching, NOW);
+    h.item_answered(&films[1], NOW);
+    press(&mut h, &[Key::Down, Key::Down]);
+    assert_eq!(h.focus, tile(0, 0));
+    assert_eq!(played(&press(&mut h, &[Key::Select])), Some(ItemId(2)));
+    h.playing = None;
+    press(&mut h, &[Key::Right]);
+    assert!(press(&mut h, &[Key::Select]).is_empty());
+    assert_eq!(h.detail.as_ref().map(|d| d.item.id), Some(ItemId(3)));
+    press(&mut h, &[Key::Back]);
     assert_eq!(h.focus, tile(0, 1));
+    // the Play key plays it
+    assert_eq!(played(&press(&mut h, &[Key::Play])), Some(ItemId(3)));
+    h.playing = None;
+    // not in the library: its own screen, its details asked; nothing plays; only Back
+    press(&mut h, &[Key::Right]);
+    let a = press(&mut h, &[Key::Select]);
+    assert_eq!(a, vec![Action::AskExploreDetails(Kind::Films, 102)]);
+    assert!(press(&mut h, &[Key::Play, Key::Left, Key::Down]).is_empty());
+    assert!(h.explore_detail.is_some());
+    press(&mut h, &[Key::Back]);
+    assert_eq!(h.focus, tile(0, 2));
     // the Play key on it says why nothing plays
     assert!(press(&mut h, &[Key::Play]).is_empty());
     assert!(
@@ -189,37 +409,54 @@ fn a_library_film_is_the_library_s_and_another_opens_its_own_screen() {
             .as_ref()
             .is_some_and(|t| t.text.contains("isn't in your library"))
     );
+    // TV: OK on the library's show opens its series; Play plays it
+    let (mut h, _) = on_tv(0, vec![show(900, Some(1001)), show(901, None)]);
+    h.item_answered(&library_show(1001), NOW);
+    press(&mut h, &[Key::Down, Key::Down]);
+    assert_eq!(h.focus, tile(0, 0));
+    let a = press(&mut h, &[Key::Select]);
+    assert_eq!(a, vec![Action::AskEpisodes(lib::ShowId(1001))]);
+    press(&mut h, &[Key::Back]);
+    assert_eq!(h.focus, tile(0, 0));
+    assert_eq!(played(&press(&mut h, &[Key::Play])), Some(ItemId(1001)));
 }
 
 #[test]
-fn a_library_film_not_known_yet_opens_once_the_core_answers() {
+fn a_library_title_not_known_yet_opens_once_the_core_answers() {
     let mut h = on_explore(0);
-    h.explore_answered(
-        ExploreList::Popular,
-        Ok(Explore {
-            items: vec![film(100, Some(3))],
-            by: None,
-            refreshing: false,
-        }),
-    );
-    press(&mut h, &[Key::Down]);
+    h.explore_answered(ExploreList::Popular, answer(vec![film(100, Some(3))]));
+    press(&mut h, &[Key::Down, Key::Down]);
     let a = press(&mut h, &[Key::Select]);
     assert_eq!(a, vec![Action::AskItem(ItemId(3))]);
     assert!(h.detail.is_none());
     let mine = crate::testing::films(1, 4).remove(2);
     h.item_answered(&mine, NOW);
     assert_eq!(h.detail.as_ref().map(|d| d.item.id), Some(ItemId(3)));
+    // a show's, by the hero's Details: its series once it comes; not if the focus moved on
+    let (mut h, _) = on_tv(0, vec![show(900, Some(1001)), show(901, None)]);
+    press(&mut h, &[Key::Down, Key::Right]);
+    let a = press(&mut h, &[Key::Select]);
+    assert_eq!(a, vec![Action::AskItem(ItemId(1001))]);
+    let (_, a) = h.item_answered(&library_show(1001), NOW);
+    assert_eq!(a, vec![Action::AskEpisodes(lib::ShowId(1001))]);
+    let (mut h, _) = on_tv(0, vec![show(900, Some(1001))]);
+    press(&mut h, &[Key::Down, Key::Right, Key::Select, Key::Left]);
+    let (_, a) = h.item_answered(&library_show(1001), NOW);
+    assert!(a.is_empty());
+    assert!(h.show.is_none());
 }
 
 #[test]
-fn errors_say_why_and_a_changed_list_is_asked_again_when_shown() {
+fn errors_say_why_per_half_and_a_changed_list_is_asked_again_when_shown() {
     let mut h = on_explore(0);
     h.explore_answered(ExploreList::Popular, Err(ExploreError::NoKey));
     assert_eq!(
         h.explore.shelf(crate::explore::POPULAR),
         &crate::explore::Shelf::Failed(ExploreError::NoKey)
     );
-    // nothing to focus: Down reaches the chooser
+    // nothing to focus but the switch and the chooser
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, SWITCH);
     press(&mut h, &[Key::Down]);
     assert_eq!(h.focus, Focus::Explore(ExploreAt::Window));
     // the key set: the core says the lists changed; the ones shown are asked again
@@ -233,6 +470,19 @@ fn errors_say_why_and_a_changed_list_is_asked_again_when_shown() {
     );
     assert!(
         h.explore_changed(ExploreList::TopRated(Window::Week), None)
+            .is_empty()
+    );
+    // TV's lists change alike, shown or not: its shown ones asked, another window not
+    assert_eq!(
+        h.explore_changed(ExploreList::PopularShows, None),
+        vec![Action::AskExplore(ExploreList::PopularShows)]
+    );
+    assert_eq!(
+        h.explore_changed(ExploreList::TopRatedShows(Window::Year), None),
+        vec![Action::AskExplore(ExploreList::TopRatedShows(Window::Year))]
+    );
+    assert!(
+        h.explore_changed(ExploreList::TopRatedShows(Window::AllTime), None)
             .is_empty()
     );
     // still loading when it fails: it says so, and the films come later
@@ -253,20 +503,52 @@ fn errors_say_why_and_a_changed_list_is_asked_again_when_shown() {
         h.explore.shelf(crate::explore::TOP),
         &crate::explore::Shelf::Failed(ExploreError::KeyRefused)
     );
+    // TV's failure is TV's: the films stay, TV says why
+    h.explore_answered(ExploreList::PopularShows, Err(ExploreError::Unreachable));
+    h.explore_changed(
+        ExploreList::TopRatedShows(Window::Year),
+        Some(ExploreError::Unreachable),
+    );
+    assert_eq!(h.explore.items(crate::explore::POPULAR).len(), 5);
+    assert_eq!(
+        h.explore.shelf_of(1, crate::explore::POPULAR),
+        &crate::explore::Shelf::Failed(ExploreError::Unreachable)
+    );
+    press(&mut h, &[Key::Up, Key::Up, Key::Up]);
+    assert_eq!(h.focus, SWITCH);
+    press(&mut h, &[Key::Right]);
+    assert_eq!(h.explore.hero_item(), None);
+    // nothing of TV's to show: Down passes the hero
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, Focus::Explore(ExploreAt::Window));
 }
 
 #[test]
-fn the_films_focus_is_kept_in_reach_when_a_list_shrinks() {
+fn the_focus_is_kept_in_reach_when_a_list_shrinks() {
     let mut h = on_explore(10);
-    press(&mut h, &[Key::Down, Key::Right, Key::Right, Key::Right]);
+    press(
+        &mut h,
+        &[Key::Down, Key::Down, Key::Right, Key::Right, Key::Right],
+    );
     assert_eq!(h.focus, tile(0, 3));
     h.explore_answered(ExploreList::Popular, list(300, 2));
     assert_eq!(h.focus, tile(0, 1));
+    // Popular empty, Top rated's films still there: the hero shows one of them
     h.explore_answered(ExploreList::Popular, list(400, 0));
-    assert!(!matches!(
-        h.focus,
-        Focus::Explore(ExploreAt::Tile { row: 0, .. })
-    ));
+    assert_eq!(h.focus, PLAY);
+    // nothing at all: the switch
+    h.explore_answered(ExploreList::TopRated(Window::Year), list(400, 0));
+    assert_eq!(h.focus, SWITCH);
+}
+
+#[test]
+fn ratings_changed_asks_again_the_library_items_of_its_kind() {
+    let (mut h, _) = on_tv(0, vec![show(900, Some(1001))]);
+    h.explore_answered(ExploreList::Popular, answer(vec![film(100, Some(2))]));
+    h.item_answered(&library_show(1001), NOW);
+    h.item_answered(&crate::testing::films(1, 4).remove(1), NOW);
+    assert_eq!(h.rated_items(Kind::Shows), vec![ItemId(1001)]);
+    assert_eq!(h.rated_items(Kind::Films), vec![ItemId(2)]);
 }
 
 #[test]

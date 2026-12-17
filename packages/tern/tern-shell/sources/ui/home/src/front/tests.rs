@@ -530,8 +530,118 @@ fn update_library_scans_and_says_its_counts_once_done() {
     assert!(r.front.home.toast.is_none());
 }
 
-/// From wherever the focus is to Explore's Folders row: Down past its film rows, answered
-/// or not.
+#[test]
+fn explore_s_tv_half_asks_the_show_lists_and_its_shows_open_as_the_tv_tab_s() {
+    use crate::explore::POPULAR;
+    use crate::home::{ExploreAt, Focus, HeroButton};
+    use tern_api::library::{ExploreList, Kind, Window};
+    let mut r = Rig::new();
+    r.stock();
+    r.key(Key::Up);
+    for _ in 0..2 {
+        r.key(Key::Right);
+    }
+    r.turn();
+    r.turn();
+    r.core.take_requests();
+    // Down: the hero; Up: the switch; Right: TV, its lists asked
+    r.key(Key::Down);
+    assert_eq!(r.front.home.focus, Focus::Hero(HeroButton::Play));
+    r.key(Key::Up);
+    assert_eq!(r.front.home.focus, Focus::Explore(ExploreAt::Switch));
+    r.key(Key::Right);
+    r.turn();
+    let asked: Vec<ExploreList> = r
+        .core
+        .take_requests()
+        .into_iter()
+        .filter_map(|q| {
+            if let Request::Library(LibraryRequest::Explore { list, .. }) = q {
+                Some(list)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        vec![
+            ExploreList::PopularShows,
+            ExploreList::TopRatedShows(Window::Year)
+        ]
+    );
+    r.turn();
+    r.turn();
+    let home = &r.front.home;
+    assert_eq!(home.explore.kind(), Kind::Shows);
+    assert!(
+        home.explore
+            .items(POPULAR)
+            .iter()
+            .all(|e| e.kind == Kind::Shows)
+    );
+    // the library's show behind the list: the TV tab's show item
+    let show = tern_api::library::fake::show_item();
+    assert_eq!(home.explore.library_ids(Kind::Shows), vec![show]);
+    let ours = home
+        .explore
+        .items(POPULAR)
+        .iter()
+        .position(|e| e.in_library == Some(show))
+        .expect("the library's show");
+    let other = home
+        .explore
+        .items(POPULAR)
+        .iter()
+        .position(|e| e.in_library.is_none())
+        .expect("a show not in the library");
+    // OK on the library's show: its series view, its episodes asked of the core
+    r.key(Key::Down);
+    r.key(Key::Down);
+    for _ in 0..ours {
+        r.key(Key::Right);
+    }
+    r.key(Key::Select);
+    assert!(r.front.home.show.is_some(), "the series view");
+    r.turn();
+    r.turn();
+    assert!(
+        r.front
+            .home
+            .show
+            .as_ref()
+            .is_some_and(|v| !v.seasons.is_empty()),
+        "its seasons answered"
+    );
+    r.key(Key::Back);
+    r.turn();
+    assert!(r.front.home.show.is_none());
+    // OK on one the library hasn't: its own screen, a show's details (seasons, years)
+    let focus = Focus::Explore(ExploreAt::Tile {
+        row: POPULAR,
+        col: other,
+    });
+    while r.front.home.focus != focus {
+        r.key(if other < ours { Key::Left } else { Key::Right });
+    }
+    r.key(Key::Select);
+    r.turn();
+    r.turn();
+    let d = r.front.home.explore_detail.as_ref().expect("its screen");
+    assert_eq!(d.item.kind, Kind::Shows);
+    let details = d.details.as_deref().expect("its details answered");
+    assert!(details.seasons.is_some());
+    r.key(Key::Back);
+    // the Movies half kept its own lists
+    r.key(Key::Up);
+    r.key(Key::Up);
+    r.key(Key::Left);
+    assert_eq!(r.front.home.explore.kind(), Kind::Films);
+    assert!(!r.front.home.explore.items(POPULAR).is_empty());
+}
+
+/// From wherever the focus is to Explore's Folders row: Down past its hero (or switch) and
+/// its rows, answered or not.
 fn to_folders(r: &mut Rig) {
     if r.front.home.tab != crate::home::Tab::Explore {
         r.key(Key::Up);
@@ -540,7 +650,7 @@ fn to_folders(r: &mut Rig) {
         }
     }
     r.turn();
-    for _ in 0..3 {
+    for _ in 0..5 {
         if r.front.home.focus == crate::home::Focus::Place(0) {
             break;
         }
@@ -1135,7 +1245,12 @@ fn explore_asks_its_lists_on_the_tab_its_films_open_and_a_new_order_is_asked_aga
     assert!(!home.explore.items(TOP).is_empty());
     assert_eq!(home.explore.by(), Some(RatingSource::Imdb));
     // the library's films behind the lists asked and kept
-    assert!(!home.explore.library_ids().is_empty());
+    assert!(
+        !home
+            .explore
+            .library_ids(tern_api::library::Kind::Films)
+            .is_empty()
+    );
     // a film the library hasn't: its own screen, its details from the core
     let col = home
         .explore
@@ -1143,6 +1258,8 @@ fn explore_asks_its_lists_on_the_tab_its_films_open_and_a_new_order_is_asked_aga
         .iter()
         .position(|e| e.in_library.is_none())
         .expect("a film not in the library");
+    // past the hero to Popular
+    r.key(Key::Down);
     r.key(Key::Down);
     for _ in 0..col {
         r.key(Key::Right);

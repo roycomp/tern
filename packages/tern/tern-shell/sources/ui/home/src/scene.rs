@@ -195,6 +195,10 @@ pub struct Layer {
     /// Part of every screen that has it (Home's bar): it stays as it is while one such
     /// screen cross-fades into another (`crate::view`'s turn).
     pub steady: bool,
+    /// A part of a screen that the screen it changes to has too, at the same place (not 0:
+    /// its key, e.g. Explore's switch while the half changes): while one cross-fades into
+    /// the other, the one coming in shows at once and the one going out not at all.
+    pub hold: u8,
 }
 
 impl Layer {
@@ -205,6 +209,7 @@ impl Layer {
             alpha: 1.0,
             fade: None,
             steady: false,
+            hold: 0,
         }
     }
 

@@ -22,7 +22,7 @@ use tern_api::plane::Transfer;
 use tern_api::library::{self as lib, Kind as Shelf, PictureId};
 
 use crate::home::{
-    Content, Focus, Home, Item, LEAD_WINDOW, Overlay, PowerItem, ROWS, ShelfState, Tab,
+    Content, ExploreAt, Focus, Home, Item, LEAD_WINDOW, Overlay, PowerItem, ROWS, ShelfState, Tab,
 };
 use crate::library::words;
 use crate::pictures::Pictures;
@@ -285,11 +285,20 @@ pub fn page_scroll(home: &Home) -> f32 {
 /// fifth shows at the bottom of the screen.
 pub const ROWS_PEEK: f32 = VIEW_H - (TILE_TOP + POSTER_H) * 0.2 - ROW_TOP;
 
-/// The rows' drop for the focus (`crate::view`): none on a row, [`ROWS_PEEK`] above them.
+/// The rows' drop for the focus (`crate::view`): none on a row, [`ROWS_PEEK`] above them
+/// (the bar, the hero, Explore's switch; not on an Explore page with no title to show).
 pub fn rows_peek(home: &Home) -> f32 {
     match home.focus {
-        Focus::Row { .. } | Focus::Explore(_) | Focus::Place(_) => 0.0,
-        Focus::Bar(_) | Focus::Hero(_) => ROWS_PEEK,
+        Focus::Row { .. }
+        | Focus::Explore(ExploreAt::Tile { .. } | ExploreAt::Window)
+        | Focus::Place(_) => 0.0,
+        // a bare Explore page (no title to show) doesn't peek
+        Focus::Bar(_) | Focus::Explore(ExploreAt::Switch)
+            if home.tab == Tab::Explore && explore::bare(home) =>
+        {
+            0.0
+        }
+        Focus::Bar(_) | Focus::Hero(_) | Focus::Explore(ExploreAt::Switch) => ROWS_PEEK,
     }
 }
 
@@ -1042,6 +1051,26 @@ fn button(
     y: f32,
     focus: f32,
 ) -> f32 {
+    button_ink(layer, fonts, with, word, x, y, focus, 1.0)
+}
+
+/// How bright a button's icon and word are while it can't act (dimmed, as a player list's
+/// item that can't be chosen).
+const DIMMED: f32 = 0.45;
+
+/// A glass button whose icon and word are drawn at `ink` (1: it acts; [`DIMMED`]: it
+/// can't); its width.
+#[allow(clippy::too_many_arguments)]
+fn button_ink(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    with: Option<Icon>,
+    word: &str,
+    x: f32,
+    y: f32,
+    focus: f32,
+    ink: f32,
+) -> f32 {
     let word_w = fonts.measure(Face::Label, word);
     let lead = if with.is_some() { 60.0 } else { 30.0 };
     let w = lead + word_w + 30.0;
@@ -1073,7 +1102,7 @@ fn button(
             IconSize::Button,
             x + 34.0,
             y + BUTTON_H * 0.5,
-            WHITE,
+            scale(WHITE, ink),
         );
     }
     text(
@@ -1083,7 +1112,7 @@ fn button(
         word,
         x + lead,
         y + BUTTON_H * 0.5 + 9.0,
-        WHITE,
+        scale(WHITE, ink),
     );
     w
 }
@@ -1358,13 +1387,30 @@ fn hero(
             0.0,
         );
     }
+    hero_buttons(layer, fonts, view, play_word(Some(item)), true, dy);
+}
+
+/// The hero's Play button's word: Resume for an item in progress.
+pub(crate) fn play_word(item: Option<&lib::Item>) -> &'static str {
+    match item {
+        Some(i) if i.state.resume.is_some() && !i.state.watched => "Resume",
+        Some(_) | None => "Play",
+    }
+}
+
+/// The hero's two buttons, `dy` below their place: Play (its word `play`, dimmed unless
+/// `playable`) and Details.
+pub(crate) fn hero_buttons(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    view: &View,
+    play: &str,
+    playable: bool,
+    dy: f32,
+) {
     let by = HERO_BUTTONS + dy;
-    let play = if item.state.resume.is_some() && !item.state.watched {
-        "Resume"
-    } else {
-        "Play"
-    };
-    let w = button(
+    let ink = if playable { 1.0 } else { DIMMED };
+    let w = button_ink(
         layer,
         fonts,
         Some(Icon::Play),
@@ -1372,6 +1418,7 @@ fn hero(
         MARGIN,
         by,
         view.hero[0].value,
+        ink,
     );
     button(
         layer,
@@ -1382,6 +1429,26 @@ fn hero(
         by,
         view.hero[1].value,
     );
+}
+
+/// The arrows at the left of the focused row whose top is `ry`: up while there is a row
+/// above, down while there is one below; at `lit` (they fade as the rows drop to peek).
+pub(crate) fn row_arrows(
+    layer: &mut Layer,
+    ry: f32,
+    tile_top: f32,
+    up: bool,
+    down: bool,
+    lit: f32,
+) {
+    let cx = MARGIN - 44.0;
+    let mid = ry + tile_top + POSTER_H * 0.5;
+    if up {
+        arrow(layer, cx, mid - 26.0, true, lit);
+    }
+    if down {
+        arrow(layer, cx, mid + 26.0, false, lit);
+    }
 }
 
 /// An item of shelf `k`'s rows by its id.
@@ -1510,14 +1577,7 @@ fn shelf(
             && fr == r
         {
             let lit = 1.0 - (peek / ROWS_PEEK).clamp(0.0, 1.0);
-            let cx = MARGIN - 44.0;
-            let mid = ry + TILE_TOP + POSTER_H * 0.5;
-            if r > 0 {
-                arrow(layer, cx, mid - 26.0, true, lit);
-            }
-            if r + 1 < c.rows.len() {
-                arrow(layer, cx, mid + 26.0, false, lit);
-            }
+            row_arrows(layer, ry, TILE_TOP, r > 0, r + 1 < c.rows.len(), lit);
         }
         let scroll = view.rows[k][r].value;
         let pitch = COL * row.span as f32;
@@ -1814,10 +1874,17 @@ pub fn scene_with(
         fade: Some(FADE),
         ..Layer::new()
     };
-    // the content slides up a little as it comes in, and with the page's scroll
+    // the content slides up a little as it comes in (a tab, Explore's half: not its switch,
+    // which stays), and with the page's scroll
     let shift = 24.0 * (1.0 - view.content.value) - view.page.value;
+    let half_shift = if home.tab == Tab::Explore {
+        24.0 * (1.0 - view.half_in.value)
+    } else {
+        0.0
+    };
     let mut background = Vec::new();
-    // what scrolls with the content in layers of its own (Explore's window chooser)
+    // what scrolls with the content in layers of its own (Explore's window chooser and
+    // switch)
     let mut riders: Vec<Layer> = Vec::new();
     match home.tab.shelf() {
         Some(k) => {
@@ -1845,6 +1912,11 @@ pub fn scene_with(
     }
     let content_alpha = content.alpha;
     for l in std::iter::once(&mut content).chain(riders.iter_mut()) {
+        let shift = if l.hold == 0 {
+            shift + half_shift
+        } else {
+            shift
+        };
         for s in &mut l.shapes {
             s.y += shift;
         }
