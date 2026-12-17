@@ -2457,3 +2457,17 @@ Logs: `docs/logs/2026-12-17-review-ratings-explore.md`,
   (no ping, no SSH for 45 minutes and more). The offline check found the image differs
   from `b0894d5-home` (which booted) only in `tern-shell` and version strings: kernel,
   update script, network, SSH and units identical. Cause unknown; the user is to look.
+
+## 2026-12-17 — Explore for shows, in the core
+
+Log: `docs/logs/2026-12-17-core-explore-tv.md` (shell-dev). The user asked for Explore in
+two, films and TV, each working as Movies and TV do.
+
+- `ExploreList::PopularShows`, `TopRatedShows(Window)` beside the films' (`popular(kind)`,
+  `top_rated(kind, window)`, `.kind()`); `ExploreItem.kind`; a show's `in_library` is the
+  library's show item; `ExploreDetails` carries the kind; `Details.seasons`, `last_year`
+  for an Explore show. TMDB `/tv/popular`, `/discover/tv` by first air date; MDBList
+  `/catalog/show`. Schema 10 (`explore_lists.kind`). Text UI: "Explore films", "Explore TV".
+- 1343 tests pass. Home compiles with five one-line edits; its rework is next (ui-dev).
+- **Open:** TV vote floors are the films'; no genres excluded for TV; a show's window is
+  its premiere.

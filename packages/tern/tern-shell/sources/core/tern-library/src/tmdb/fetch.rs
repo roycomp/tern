@@ -43,7 +43,7 @@
 //!
 //! **MDBList** (step 3, [`ratings`]): after TMDB's work (or alone, without a TMDB key), the
 //! ratings of the matched titles that are due, in batches; Explore's lists and an Explore
-//! film's details ([`explore`]) are asked when a UI waits for them, as artwork is. Ratings
+//! title's details ([`explore`]) are asked when a UI waits for them, as artwork is. Ratings
 //! older than 7 days are dropped at each round's start, key or not.
 
 use std::time::{Duration, Instant};
@@ -59,7 +59,7 @@ use super::matcher;
 pub mod explore;
 pub mod ratings;
 
-pub use explore::{ExploreDone, ExploreFail, ExploreWish};
+pub use explore::{ExploreDone, ExploreFail, ExploreTitle, ExploreWish};
 pub use ratings::{Mdb, MdbRound};
 
 /// At most one request this often.

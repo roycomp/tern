@@ -37,6 +37,7 @@ fn requests_carry_ids_a_window_and_a_sort_only() {
     assert_eq!(one.body, None);
     let c = catalog(
         &key(),
+        TitleKind::Film,
         Some("2026-12-10"),
         "2026-12-17",
         RatingSource::RtCritics,
@@ -46,10 +47,29 @@ fn requests_carry_ids_a_window_and_a_sort_only() {
         "https://api.mdblist.com/catalog/movie?released_from=2026-12-10&released_to=2026-12-17\
          &sort=rtomatoes&sort_order=desc&append_to_response=ratings_all&limit=100&apikey=…"
     );
-    let all = catalog(&key(), None, "2026-12-17", RatingSource::RtAudience);
+    let all = catalog(
+        &key(),
+        TitleKind::Film,
+        None,
+        "2026-12-17",
+        RatingSource::RtAudience,
+    );
     assert!(
         all.target
             .starts_with("/catalog/movie?released_to=2026-12-17&sort=rtaudience")
+    );
+    // a show's: the same query of its catalogue
+    let shows = catalog(
+        &key(),
+        TitleKind::Show,
+        Some("2026-12-10"),
+        "2026-12-17",
+        RatingSource::Imdb,
+    );
+    assert_eq!(
+        shows.redacted(),
+        "https://api.mdblist.com/catalog/show?released_from=2026-12-10&released_to=2026-12-17\
+         &sort=imdbrating&sort_order=desc&append_to_response=ratings_all&limit=100&apikey=…"
     );
     assert_eq!(sort_of(RatingSource::Imdb), "imdbrating");
     assert_eq!(Key::parse("  "), None);
@@ -180,6 +200,16 @@ fn the_catalogue_is_read_in_its_order_with_its_ids_and_ratings() {
         .is_err()
     );
     assert_eq!(min_votes(RatingSource::RtCritics), 10);
+    // the shows' catalogue: its list under `shows`
+    let shows = read_catalog(
+        br#"{"shows":[{"title":"Tidewater Station","year":2026,"ids":{"tmdbid":920001},
+             "ratings":[{"source":"imdb","value":8.0,"votes":2100}]}],
+            "pagination":{"has_more":false}}"#,
+    )
+    .expect("read");
+    assert_eq!(shows.titles.len(), 1);
+    assert_eq!(shows.titles[0].tmdb, 920_001);
+    assert_eq!(shows.titles[0].ratings.imdb, s(80, Some(2_100)));
     assert_eq!(
         score(&read.titles[0].ratings, RatingSource::Imdb),
         s(74, Some(3_400))

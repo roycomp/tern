@@ -4,7 +4,7 @@
 //! The library's store: one SQLite database on the box's own storage ([`DEFAULT_PATH`], beside
 //! the settings store), never on a share.
 //!
-//! Tables (schema version 9, [`MIGRATIONS`]: one step per version):
+//! Tables (schema version 10, [`MIGRATIONS`]: one step per version):
 //! - `places`: a place's root folder on the box (bytes, as the file system has it, its
 //!   components normalised: no trailing or doubled `/`), what it holds as the user said
 //!   ([`PlaceKind`], `kind`), what its files mostly are (`detected`, counted after each whole
@@ -37,6 +37,8 @@
 //!   order of if any, when it was fetched) and
 //!   `explore_items` (each film of it in its order: TMDB id, title, year, overview, its
 //!   poster's and backdrop's pictures, which are no library title's).
+//! - Step 10: Explore's lists of shows beside the films': `explore_lists.kind`, what a list
+//!   holds (1 films, the lists kept before; 2 shows), its items' TMDB ids of that kind.
 //!
 //! **The user's state survives** because it hangs on the file's row (`files.id`), and the
 //! scanner keeps that row: a rescan finds the same place and path (a changed size or time
@@ -310,6 +312,9 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (list, rank)
     ) STRICT;
     CREATE INDEX explore_by_tmdb ON explore_items (tmdb);",
+    // 10: Explore's lists of shows: a list's kind (the films' kept before are films')
+    "ALTER TABLE explore_lists ADD COLUMN kind INTEGER NOT NULL DEFAULT 1 \
+     CHECK (kind IN (1, 2));",
 ];
 
 /// The connection's settings, at every open.

@@ -16,7 +16,7 @@ use crate::app::{
     UPDATE_LIBRARY_LABEL,
 };
 use crate::format;
-use crate::library::{self as shelves, MENU, Page};
+use crate::library::{self as shelves, EXPLORE, MENU, Page};
 use crate::media;
 use crate::settings::{self, Catalogue, SETTINGS_ROWS, Style};
 
@@ -279,7 +279,7 @@ fn actions_view(app: &App, title: &str, item: &tern_api::library::Item, focus: u
     }
 }
 
-/// The Explore page: its list's row, then its films; a film's details over it.
+/// An Explore page: its list's row, then its films (shows); a title's details over it.
 fn explore_view(app: &App, page: &crate::explore::ExplorePage) -> FilesView {
     use crate::explore as ex;
     let message = app
@@ -287,7 +287,11 @@ fn explore_view(app: &App, page: &crate::explore::ExplorePage) -> FilesView {
         .as_ref()
         .map(|(m, _)| m.clone())
         .or_else(|| page.said.clone());
-    let title = format!("{LIBRARY_LABEL} › Explore › {}", ex::list_label(page.list));
+    let title = format!(
+        "{LIBRARY_LABEL} › {} › {}",
+        ex::explore_label(page.list.kind()),
+        ex::list_label(page.list)
+    );
     if let Some((item, focus)) = &app.shelves.actions {
         return actions_view(app, &title, item, *focus);
     }
@@ -382,10 +386,16 @@ fn library_view(app: &App) -> FilesView {
                 },
                 focused: i == s.menu_focus,
             })
-            .chain(std::iter::once(Row {
-                label: "Explore".to_string(),
-                detail: "Popular films, and the best rated".to_string(),
-                focused: s.menu_focus == MENU.len(),
+            .chain(EXPLORE.iter().enumerate().map(|(i, &kind)| {
+                Row {
+                    label: crate::explore::explore_label(kind).to_string(),
+                    detail: match kind {
+                        tern_api::library::Kind::Films => "Popular films, and the best rated",
+                        tern_api::library::Kind::Shows => "Popular shows, and the best rated",
+                    }
+                    .to_string(),
+                    focused: s.menu_focus == MENU.len() + i,
+                }
             }))
             .chain(std::iter::once(Row {
                 // TMDB's and MDBList's terms: where their data shows, their notices

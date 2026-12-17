@@ -9,6 +9,22 @@
 
 use super::*;
 use tern_api::library::{Explore, ExploreError, ExploreList, RatingSource as By, Window};
+
+/// A made-up show as TMDB has it (a list's entry, or its details): one has ended.
+fn show(id: u64, name: &str) -> String {
+    let (status, last) = if id == 920_003 {
+        ("Ended", "2023-06-01")
+    } else {
+        ("Returning Series", "2026-12-01")
+    };
+    format!(
+        r#"{{"id":{id},"name":"{name}","first_air_date":"2026-11-20","overview":"Made up.",
+            "poster_path":"/s{id}.jpg","episode_run_time":[48],"genres":[{{"name":"Drama"}}],
+            "number_of_seasons":2,"status":"{status}","last_air_date":"{last}",
+            "created_by":[{{"id":3,"name":"Ola Brin"}}],
+            "credits":{{"cast":[{{"id":4,"name":"Ena Moss","character":"Keeper","order":0}}]}}}}"#
+    )
+}
 use tern_core::prefs::RatingSource;
 
 const MDB_KEY: &str = "invented-mdblist-key";
@@ -37,6 +53,8 @@ fn mdb_ratings(kind: &str, id: &str) -> String {
         }
         ("movie", "910001") => r#"[{"source":"imdb","value":8.1,"votes":900}]"#,
         ("show", "21") => r#"[{"source":"imdb","value":8.2,"votes":5000}]"#,
+        ("show", "920001") => r#"[{"source":"imdb","value":8.6,"votes":1200}]"#,
+        ("show", "920003") => r#"[{"source":"imdb","value":7.1,"votes":900}]"#,
         _ => "[]",
     };
     format!(r#"{{"ids":{{"tmdb":{id}}},"ratings":{r}}}"#)
@@ -64,7 +82,7 @@ impl Transport for Services {
             if self.refuse {
                 return Ok(status(401));
             }
-            if t.starts_with("/catalog/movie?") {
+            if t.starts_with("/catalog/movie?") || t.starts_with("/catalog/show?") {
                 return Ok(Response {
                     body: br#"{"error":"query limit"}"#.to_vec(),
                     ..status(403)
@@ -107,6 +125,32 @@ impl Transport for Services {
             } else {
                 list(&[(11, "Ten Lanterns"), (910_001, "Glass Harbour")])
             });
+        }
+        let shows = |list: &[(u64, &str)]| {
+            let r: Vec<String> = list.iter().map(|(id, n)| show(*id, n)).collect();
+            ok(&format!(r#"{{"page":1,"results":[{}]}}"#, r.join(",")))
+        };
+        if t.starts_with("/3/tv/popular?") || t.starts_with("/3/discover/tv?") {
+            if let Ok(mut a) = self.tmdb.0.lock() {
+                a.push(format!("{}{t}", req.host));
+            }
+            return Ok(if page2 {
+                shows(&[])
+            } else if t.starts_with("/3/tv/popular?") {
+                shows(&[
+                    (920_001, "Tidewater Station"),
+                    (21, "Harbour Lights"),
+                    (920_003, "The Long Ledger"),
+                ])
+            } else {
+                shows(&[(920_003, "The Long Ledger"), (920_001, "Tidewater Station")])
+            });
+        }
+        if t.starts_with("/3/tv/920003?") {
+            if let Ok(mut a) = self.tmdb.0.lock() {
+                a.push(format!("{}{t}", req.host));
+            }
+            return Ok(ok(&show(920_003, "The Long Ledger")));
         }
         if t.starts_with("/3/movie/910001?") {
             if let Ok(mut a) = self.tmdb.0.lock() {
@@ -182,18 +226,43 @@ impl Rig {
         &mut self,
         tmdb_id: u64,
     ) -> Result<Box<tern_api::library::Details>, ExploreError> {
+        self.title_details(Kind::Films, tmdb_id)
+    }
+
+    fn title_details(
+        &mut self,
+        kind: Kind,
+        tmdb_id: u64,
+    ) -> Result<Box<tern_api::library::Details>, ExploreError> {
         let id = self.id();
         self.host
-            .ask(LibraryRequest::ExploreDetails { id, tmdb_id })
+            .ask(LibraryRequest::ExploreDetails { id, kind, tmdb_id })
             .expect("asked");
-        self.wait("a film's details", |n| match n {
-            LibraryNote::Event(LibraryEvent::ExploreDetails { id: i, details, .. }, _)
-                if *i == id =>
-            {
+        self.wait("a title's details", |n| match n {
+            LibraryNote::Event(
+                LibraryEvent::ExploreDetails {
+                    id: i,
+                    kind: k,
+                    details,
+                    ..
+                },
+                _,
+            ) if *i == id => {
+                assert_eq!(*k, kind);
                 Some(details.clone())
             }
             LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
         })
+    }
+
+    /// The list, asked again after its change when it was loading.
+    fn explore_loaded(&mut self, list: ExploreList) -> (Explore, Vec<(ItemId, PathBuf)>) {
+        let (first, _) = self.explore(list);
+        if first.is_err() {
+            assert_eq!(self.explore_changed(list), None, "{first:?}");
+        }
+        let (got, files) = self.explore(list);
+        (got.expect("the list"), files)
     }
 }
 
@@ -349,19 +418,20 @@ fn explore_lists_come_with_the_library_s_film_and_fall_back_to_tmdb() {
         r.film_details(0),
         Err(ExploreError::Library(LibraryError::NoSuchItem))
     );
-    // the setting's change: every window said changed, no new round needed
+    // the setting's change: every window of each kind said changed, no new round needed
     let changed = r.host.set_prefs(LibraryPrefs {
         top_rated_by: RatingSource::RtCritics,
         ..keyed()
     });
-    assert_eq!(changed.len(), 4);
-    assert!(changed.iter().all(|e| matches!(
-        e,
-        LibraryEvent::ExploreChanged {
-            list: ExploreList::TopRated(_),
-            error: None
+    assert_eq!(changed.len(), 8);
+    for kind in [Kind::Films, Kind::Shows] {
+        for w in Window::ALL {
+            assert!(changed.contains(&LibraryEvent::ExploreChanged {
+                list: ExploreList::top_rated(kind, w),
+                error: None
+            }));
         }
-    )));
+    }
     assert!(
         r.host
             .set_prefs(LibraryPrefs {
@@ -376,6 +446,86 @@ fn explore_lists_come_with_the_library_s_film_and_fall_back_to_tmdb() {
         matches!(by_critics, Err(ExploreError::Loading)),
         "{by_critics:?}"
     );
+}
+
+/// Shows as films: Popular shows with the library's show linked to its show's item (the
+/// one `All` of shows gives, which opens its episodes) and no file for the loop; "Top rated"
+/// shows from TMDB's `discover/tv` when the catalogue refuses, by IMDb; a show's details with
+/// its seasons and years, once then from memory, a film's of the same id apart.
+#[test]
+fn explore_s_shows_come_with_the_library_s_show() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let (mut r, mdb) = rig(&scratch, &fs, false, keyed());
+    r.seen("Harbour Lights matched", |n| match n {
+        LibraryNote::Event(LibraryEvent::ItemChanged { item }, _)
+            if item.matched == MatchState::Matched && item.kind() == ItemKind::Episode =>
+        {
+            Some(())
+        }
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    let (popular, files) = r.explore_loaded(ExploreList::PopularShows);
+    assert_eq!(popular.by, None);
+    assert!(popular.items.iter().all(|i| i.kind == Kind::Shows));
+    let titles: Vec<(&str, u16)> = popular
+        .items
+        .iter()
+        .map(|i| (i.title.as_str(), i.rank))
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            ("Tidewater Station", 1),
+            ("Harbour Lights", 2),
+            ("The Long Ledger", 3)
+        ]
+    );
+    let harbour = popular.items[1].in_library.expect("in the library");
+    let shows = r.all(Kind::Shows, Sort::Title).expect("shows");
+    let own = shows
+        .items
+        .iter()
+        .find(|i| i.kind() == ItemKind::Show)
+        .expect("the show");
+    assert_eq!(harbour, own.id, "the show's item, as the TV tab has it");
+    assert!(files.is_empty(), "{files:?}");
+    let d = r.details(harbour).expect("its item");
+    assert_eq!(d.kind(), ItemKind::Show);
+    assert_eq!(popular.items[0].ratings.imdb.map(|s| s.value), Some(86));
+    assert_eq!(popular.items[1].ratings.imdb.map(|s| s.value), Some(82));
+    // Top rated this month: the shows' catalogue refused, TMDB's shows of the month
+    let month = ExploreList::TopRatedShows(Window::Month);
+    let (top, _) = r.explore_loaded(month);
+    assert_eq!(top.by, Some(By::Imdb));
+    let order: Vec<u64> = top.items.iter().map(|i| i.tmdb_id).collect();
+    assert_eq!(order, [920_001, 920_003]);
+    let asked = mdb.lock().expect("asked").clone();
+    assert!(
+        asked
+            .iter()
+            .any(|a| a.starts_with("/catalog/show?released_from=")),
+        "{asked:?}"
+    );
+    assert!(asked.iter().any(|a| a.starts_with("/tmdb/show?")));
+    // a show's details: seasons and years, from memory the second time
+    let d = r
+        .title_details(Kind::Shows, 920_003)
+        .expect("the show's details");
+    assert_eq!(
+        (d.year, d.last_year, d.seasons),
+        (Some(2026), Some(2023), Some(2))
+    );
+    assert_eq!(d.directors, ["Ola Brin"]);
+    assert_eq!(d.cast.first().map(|c| c.name.as_str()), Some("Ena Moss"));
+    assert_eq!(d.runtime, Some(Duration::from_secs(48 * 60)));
+    assert_eq!(d.ratings.imdb.map(|s| s.value), Some(71));
+    assert_eq!(r.title_details(Kind::Shows, 920_003).expect("again"), d);
+    // the same id as a film: not the show's
+    assert_ne!(r.film_details(920_003).ok(), Some(d));
 }
 
 /// A key MDBList refuses: no ratings, the rest goes on; "Top rated" in TMDB's order.

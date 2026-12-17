@@ -346,6 +346,7 @@ fn explore_films(from: u64, n: usize, library: Option<&[Item]>) -> Vec<lib::Expl
                 l.iter().find(|it| it.id == ItemId(id))
             });
             lib::ExploreItem {
+                kind: lib::Kind::Films,
                 tmdb_id: from + i as u64,
                 title: own.map_or_else(
                     || NAMES[(i + from as usize) % NAMES.len()].to_string(),

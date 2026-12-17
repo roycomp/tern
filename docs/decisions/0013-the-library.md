@@ -145,30 +145,41 @@ core carries a small library for a UI's tests.
   carried, never the key.
 - **Told:** `RatingsChanged { kind }` and the kind's rows changed, once a batch.
 
-**Explore** (films; TMDB's key needed, MDBList's for the scores):
+**Explore** (films and TV, split in two and alike, 2026-12-17; TMDB's key needed, MDBList's
+for the scores). Each list is of one kind (`ExploreList::{Popular, TopRated(w)}` films',
+`{PopularShows, TopRatedShows(w)}` shows'; `kind()`, `popular(kind)`, `top_rated(kind, w)`);
+a show's list asks TMDB's and MDBList's `tv`/`show` paths where a film's asks `movie`, and
+its window is the shows' first air dates:
 
-- **Popular:** TMDB's `/movie/popular`, two pages, in its order; their ratings in one MDBList
-  batch.
+- **Popular:** TMDB's `/movie/popular` (`/tv/popular`), two pages, in its order; their
+  ratings in one MDBList batch (`POST /tmdb/movie`, `/tmdb/show`).
 - **Top rated in a window** (this week, month, year, all time), by the score
-  `explore.top_rated_by` names (IMDb's by default): MDBList's `GET /catalog/movie` with the
-  window's release dates, its sort for the score, descending, with `ratings_all`; entries with
-  too few votes for the score left out (IMDb 500, critics 10, audience 100); each film's text
-  and pictures from TMDB in the library's language (`/movie/{id}`, once: another list reuses
-  it). Answered `202` (being built): asked again after its `Retry-After` (30 s at most) three
-  times; then, or refused (`403`, its query limit, or any other), TMDB's `/discover/movie` for
-  the window with a vote floor (20 a week, 50 a month, 200 a year and all time) and genres 99
-  and 10755 left out, their ratings in one batch, sorted on the box by the score (those
-  without it last); the catalogue isn't asked again that UTC day. Without MDBList: TMDB's
-  order.
-- **Kept:** `explore_lists` (a list's key with its score, its language, when fetched) and
-  `explore_items` (each film's TMDB id, title, year, overview, poster and backdrop as rows of
-  the picture cache, fetched only when a UI asks, evicted as any; never library titles).
-  Popular is fetched again when asked after 4 hours, Top rated after a day; lists are dropped
-  after 7 days. A film's details (one TMDB request) are kept in memory, the last 32.
+  `explore.top_rated_by` names (IMDb's by default): MDBList's `GET /catalog/movie`
+  (`/catalog/show`) with the window's release dates, its sort for the score, descending, with
+  `ratings_all`; entries with too few votes for the score left out (IMDb 500, critics 10,
+  audience 100); each title's text and pictures from TMDB in the library's language
+  (`/movie/{id}`, `/tv/{id}`, once: another list of the kind reuses it). Answered `202`
+  (being built): asked again after its `Retry-After` (30 s at most) three times; then, or
+  refused (`403`, its query limit, or any other), TMDB's `/discover/movie` for the window
+  (`primary_release_date`) with a vote floor (20 a week, 50 a month, 200 a year and all time)
+  and genres 99 and 10755 left out, or `/discover/tv` (`first_air_date`, the same floors, no
+  genre left out, as TMDB's own top rated shows), their ratings in one batch, sorted on the
+  box by the score (those without it last); the catalogue isn't asked again that UTC day.
+  Without MDBList: TMDB's order.
+- **Kept:** `explore_lists` (a list's key with its score, its kind (schema step 10; shows'
+  keys under `shows/`), its language, when fetched) and `explore_items` (each title's TMDB id,
+  title, year, overview, poster and backdrop as rows of the picture cache, fetched only when a
+  UI asks, evicted as any, swept with the rows nothing names; never library titles; their
+  ratings those of their kind). Popular is fetched again when asked after 4 hours, Top rated
+  after a day; lists are dropped after 7 days. A title's details (one TMDB request; a show's
+  with its seasons and, once ended, its last year) are kept in memory by kind and id, the
+  last 32.
 - **Answered:** a UI's `Explore` request at once from the store (the list, `refreshing` when
   it is fetched again, `Loading` the first time, or why not: no key, refused, unreachable);
   `ExploreChanged` when a fetch ends (a list that failed isn't asked again for 2 minutes);
-  `in_library` links a film to the library's item with the same TMDB id.
+  `in_library` links a film to the library's item with the same TMDB id, a show to the show's
+  item (as `All` of shows gives it: its episodes open from it). `ExploreDetails { kind,
+  tmdb_id }`. A change of `explore.top_rated_by` says every window of both kinds changed.
 
 ## Order of work
 

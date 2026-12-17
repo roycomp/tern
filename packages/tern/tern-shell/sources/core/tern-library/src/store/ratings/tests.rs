@@ -153,7 +153,7 @@ fn explore_lists_are_kept_with_their_library_film_and_pictures_apart() {
         },
     ];
     assert_eq!(lib.explore_list("popular"), Ok(None));
-    lib.put_explore("popular", "en-US", None, NOW, &items)
+    lib.put_explore(TitleKind::Film, "popular", "en-US", None, NOW, &items)
         .expect("put");
     lib.put_ratings(
         TitleKind::Film,
@@ -179,23 +179,34 @@ fn explore_lists_are_kept_with_their_library_film_and_pictures_apart() {
         got,
         [
             (1, 910_001, "Glass Harbour", None),
-            (2, 501, "The Paper Boat", Some(film))
+            (2, 501, "The Paper Boat", Some(InLibrary::Film(film)))
         ]
     );
+    assert_eq!(kept.kind, TitleKind::Film);
     assert_eq!(kept.items[0].ratings.imdb, s(81, Some(900)));
     assert!(kept.items[0].poster.is_some() && kept.items[1].poster.is_none());
     // its pictures aren't any title's: fetched only when asked
     assert!(lib.pictures_to_fetch(NOW, 10).expect("due").is_empty());
     // known for another list in the same language, not in another
     let known = lib
-        .explore_known(910_001, "en-US")
+        .explore_known(TitleKind::Film, 910_001, "en-US")
         .expect("known")
         .expect("there");
     assert_eq!(known, items[0]);
-    assert_eq!(lib.explore_known(910_001, "de-DE"), Ok(None));
+    assert_eq!(
+        lib.explore_known(TitleKind::Film, 910_001, "de-DE"),
+        Ok(None)
+    );
     // replaced whole, a score's list apart
-    lib.put_explore("popular", "en-US", None, NOW + 10, &items[1..])
-        .expect("again");
+    lib.put_explore(
+        TitleKind::Film,
+        "popular",
+        "en-US",
+        None,
+        NOW + 10,
+        &items[1..],
+    )
+    .expect("again");
     assert_eq!(
         lib.explore_list("popular")
             .expect("read")
@@ -204,8 +215,15 @@ fn explore_lists_are_kept_with_their_library_film_and_pictures_apart() {
             .len(),
         1
     );
-    lib.put_explore("top/week/imdb", "en-US", Some("imdb"), NOW, &items)
-        .expect("top");
+    lib.put_explore(
+        TitleKind::Film,
+        "top/week/imdb",
+        "en-US",
+        Some("imdb"),
+        NOW,
+        &items,
+    )
+    .expect("top");
     let top = lib
         .explore_list("top/week/imdb")
         .expect("read")
@@ -224,6 +242,86 @@ fn explore_lists_are_kept_with_their_library_film_and_pictures_apart() {
     assert_eq!(lib.explore_list("popular"), Ok(None));
     assert_eq!(lib.film_of_tmdb(501), Ok(Some(film)));
     assert_eq!(lib.film_of_tmdb(910_001), Ok(None));
+}
+
+/// A list of shows kept as the films': its kind, its shows' ratings (a film's of the same TMDB
+/// id not taken), the library's show linked by its group, known for another list of shows
+/// only.
+#[test]
+fn explore_lists_of_shows_are_kept_by_their_kind() {
+    if no_sqlite() {
+        return;
+    }
+    let (_s, mut lib, _, ep) = library("explore-shows");
+    let (stored, _) = lib.item(ep).expect("read").expect("there");
+    let (group, _) = stored.group.expect("its show's group");
+    let items = [
+        ExploreRecord {
+            tmdb: 920_001,
+            title: "Tidewater Station".into(),
+            year: Some(2026),
+            poster: Some(PictureRef {
+                path: "/ts.jpg".into(),
+                size: "w342",
+            }),
+            ..ExploreRecord::default()
+        },
+        ExploreRecord {
+            tmdb: 701,
+            title: "Harbour Lights".into(),
+            year: Some(2011),
+            ..ExploreRecord::default()
+        },
+        // a film's TMDB id: not the film
+        ExploreRecord {
+            tmdb: 501,
+            title: "A Show Numbered as the Film".into(),
+            ..ExploreRecord::default()
+        },
+    ];
+    let key = crate::explore::List::Popular(TitleKind::Show).key();
+    lib.put_explore(TitleKind::Show, &key, "en-US", None, NOW, &items)
+        .expect("put");
+    let rated = |v| RatingsRecord {
+        imdb: s(v, Some(900)),
+        ..RatingsRecord::default()
+    };
+    lib.put_ratings(TitleKind::Show, 920_001, &rated(80), NOW)
+        .expect("ratings");
+    lib.put_ratings(TitleKind::Film, 920_001, &rated(30), NOW)
+        .expect("a film's");
+    let kept = lib.explore_list(&key).expect("read").expect("there");
+    assert_eq!(kept.kind, TitleKind::Show);
+    let got: Vec<_> = kept
+        .items
+        .iter()
+        .map(|i| (i.tmdb, i.in_library, i.ratings.imdb.map(|s| s.value)))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (920_001, None, Some(80)),
+            (701, Some(InLibrary::Show(group)), None),
+            (501, None, None)
+        ]
+    );
+    assert_eq!(lib.show_of_tmdb(701), Ok(Some(group)));
+    assert_eq!(lib.show_of_tmdb(501), Ok(None));
+    // known for a list of shows, not for the films'
+    assert!(
+        lib.explore_known(TitleKind::Show, 920_001, "en-US")
+            .expect("known")
+            .is_some()
+    );
+    assert_eq!(
+        lib.explore_known(TitleKind::Film, 920_001, "en-US"),
+        Ok(None)
+    );
+    // the films' list of the same name apart
+    assert_eq!(lib.explore_list("popular"), Ok(None));
+    // the show's episode gone: no longer the library's
+    lib.set_missing(ep, NOW).expect("missing");
+    assert_eq!(lib.show_of_tmdb(701), Ok(None));
 }
 
 #[test]

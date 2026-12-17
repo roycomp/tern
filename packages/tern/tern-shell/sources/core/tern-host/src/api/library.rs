@@ -14,7 +14,7 @@ use tern_core::prefs::RatingSource;
 use tern_library::explore;
 use tern_library::recognise::{self, PlaceKind, Recognised};
 use tern_library::store::meta::{self, GroupId, MatchCode, ShowEntry, TitleMeta};
-use tern_library::store::ratings::{ExploreRow, RatingsRecord, ScoreRecord};
+use tern_library::store::ratings::{ExploreRow, InLibrary, RatingsRecord, ScoreRecord};
 use tern_library::store::{self, FileId, Order, PlaceId, PlaceSummary};
 
 /// A show's item id: this bit and its group's id (a file's id never has it).
@@ -224,6 +224,8 @@ pub(crate) fn details(t: &TitleMeta) -> Details {
         tmdb_id: u64::try_from(t.tmdb).ok(),
         imdb_id: t.imdb.clone(),
         ratings: ratings(&t.ratings),
+        seasons: None,
+        last_year: None,
     }
 }
 
@@ -269,11 +271,29 @@ fn api_window(w: explore::Window) -> api::Window {
     }
 }
 
+/// A title's kind as the library's titles have it.
+pub(crate) fn title_kind(k: Kind) -> meta::TitleKind {
+    match k {
+        Kind::Films => meta::TitleKind::Film,
+        Kind::Shows => meta::TitleKind::Show,
+    }
+}
+
+/// A UI's kind of a title's.
+pub(crate) fn api_title_kind(k: meta::TitleKind) -> Kind {
+    match k {
+        meta::TitleKind::Film => Kind::Films,
+        meta::TitleKind::Show => Kind::Shows,
+    }
+}
+
 /// The list to fetch for a UI's, "Top rated" by the score the settings name.
 pub(crate) fn explore_list(l: api::ExploreList, by: RatingSource) -> explore::List {
-    match l {
-        api::ExploreList::Popular => explore::List::Popular,
-        api::ExploreList::TopRated(w) => explore::List::TopRated {
+    let kind = title_kind(l.kind());
+    match l.window() {
+        None => explore::List::Popular(kind),
+        Some(w) => explore::List::TopRated {
+            kind,
             window: window(w),
             by,
         },
@@ -282,15 +302,28 @@ pub(crate) fn explore_list(l: api::ExploreList, by: RatingSource) -> explore::Li
 
 /// A UI's list of a list fetched (whatever score it is by).
 pub(crate) fn api_explore_list(l: explore::List) -> api::ExploreList {
+    let kind = api_title_kind(l.kind());
     match l {
-        explore::List::Popular => api::ExploreList::Popular,
-        explore::List::TopRated { window, .. } => api::ExploreList::TopRated(api_window(window)),
+        explore::List::Popular(_) => api::ExploreList::popular(kind),
+        explore::List::TopRated { window, .. } => {
+            api::ExploreList::top_rated(kind, api_window(window))
+        }
     }
 }
 
-/// A kept list's film for a UI; none for an id that can't be TMDB's.
-pub(crate) fn explore_item(r: &ExploreRow) -> Option<api::ExploreItem> {
+/// The library's item a kept list's title is: a film's file's, a show's own.
+fn in_library(i: InLibrary) -> ItemId {
+    match i {
+        InLibrary::Film(f) => item_id(f),
+        InLibrary::Show(g) => show_item_id(g),
+    }
+}
+
+/// A kept list's film or show (of `kind`, the list's) for a UI; none for an id that can't be
+/// TMDB's.
+pub(crate) fn explore_item(kind: meta::TitleKind, r: &ExploreRow) -> Option<api::ExploreItem> {
     Some(api::ExploreItem {
+        kind: api_title_kind(kind),
         tmdb_id: u64::try_from(r.tmdb).ok()?,
         title: r.title.clone(),
         year: r.year,
@@ -299,7 +332,7 @@ pub(crate) fn explore_item(r: &ExploreRow) -> Option<api::ExploreItem> {
         backdrop: r.backdrop.map(picture_id),
         ratings: ratings(&r.ratings),
         rank: r.rank,
-        in_library: r.in_library.map(item_id),
+        in_library: r.in_library.map(in_library),
     })
 }
 
@@ -633,20 +666,30 @@ mod tests {
 
     #[test]
     fn explore_s_lists_and_films_cross() {
-        for w in api::Window::ALL {
-            let l = explore_list(api::ExploreList::TopRated(w), RatingSource::RtCritics);
-            assert_eq!(api_explore_list(l), api::ExploreList::TopRated(w));
-            assert!(matches!(
-                l,
-                explore::List::TopRated {
-                    by: RatingSource::RtCritics,
-                    ..
-                }
-            ));
+        for k in [Kind::Films, Kind::Shows] {
+            assert_eq!(api_title_kind(title_kind(k)), k);
+            for w in api::Window::ALL {
+                let a = api::ExploreList::top_rated(k, w);
+                let l = explore_list(a, RatingSource::RtCritics);
+                assert_eq!(api_explore_list(l), a);
+                assert_eq!(l.kind(), title_kind(k));
+                assert!(matches!(
+                    l,
+                    explore::List::TopRated {
+                        by: RatingSource::RtCritics,
+                        ..
+                    }
+                ));
+            }
+            let popular = api::ExploreList::popular(k);
+            assert_eq!(
+                api_explore_list(explore_list(popular, RatingSource::Imdb)),
+                popular
+            );
         }
         assert_eq!(
-            api_explore_list(explore_list(api::ExploreList::Popular, RatingSource::Imdb)),
-            api::ExploreList::Popular
+            explore_list(api::ExploreList::PopularShows, RatingSource::Imdb).key(),
+            "shows/popular"
         );
         let row = ExploreRow {
             rank: 2,
@@ -657,12 +700,14 @@ mod tests {
             poster: Some(meta::PictureId(7)),
             backdrop: None,
             ratings: RatingsRecord::default(),
-            in_library: Some(FileId(12)),
+            in_library: Some(InLibrary::Film(FileId(12))),
         };
-        let i = explore_item(&row).expect("an item");
+        let film = meta::TitleKind::Film;
+        let i = explore_item(film, &row).expect("an item");
         assert_eq!(
-            (i.tmdb_id, i.rank, i.in_library, i.poster),
+            (i.kind, i.tmdb_id, i.rank, i.in_library, i.poster),
             (
+                Kind::Films,
                 910_001,
                 2,
                 Some(item_id(FileId(12))),
@@ -670,7 +715,16 @@ mod tests {
             )
         );
         assert!(i.ratings.is_empty());
-        assert_eq!(explore_item(&ExploreRow { tmdb: -1, ..row }), None);
+        // a show's: the show's item, as `All` of shows gives it
+        let show = ExploreRow {
+            in_library: Some(InLibrary::Show(GroupId(5))),
+            ..row.clone()
+        };
+        let s = explore_item(meta::TitleKind::Show, &show).expect("an item");
+        assert_eq!(s.kind, Kind::Shows);
+        assert_eq!(s.in_library, Some(show_item_id(GroupId(5))));
+        assert_eq!(s.in_library.and_then(show_of_item), Some(GroupId(5)));
+        assert_eq!(explore_item(film, &ExploreRow { tmdb: -1, ..row }), None);
         for s in [
             RatingSource::Imdb,
             RatingSource::RtCritics,

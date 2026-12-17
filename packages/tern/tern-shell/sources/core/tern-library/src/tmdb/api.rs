@@ -255,21 +255,17 @@ impl Context {
     /// and without words): asked only when the user chooses artwork.
     pub fn images(&self, kind: TitleKind, id: i64) -> Request {
         let images = self.image_languages();
-        let what = match kind {
-            TitleKind::Film => "movie",
-            TitleKind::Show => "tv",
-        };
         self.api(
-            &format!("/3/{what}/{id}/images"),
+            &format!("/3/{}/{id}/images", tmdb_path(kind)),
             &[("include_image_language", images.as_str())],
         )
     }
 
-    /// A page (from 1) of TMDB's popular films (Explore).
-    pub fn popular(&self, page: u8) -> Request {
+    /// A page (from 1) of TMDB's popular films or shows (Explore).
+    pub fn popular(&self, kind: TitleKind, page: u8) -> Request {
         let page = page.to_string();
         self.api(
-            "/3/movie/popular",
+            &format!("/3/{}/popular", tmdb_path(kind)),
             &[
                 ("language", self.language.as_str()),
                 ("page", page.as_str()),
@@ -277,33 +273,56 @@ impl Context {
         )
     }
 
-    /// A page of the films released from `from` (none: ever) to `to` (`YYYY-MM-DD`) with at
-    /// least `votes` votes, the best voted first, the genres TMDB's own "top rated" leaves out
-    /// left out too (99, documentaries; 10755) (Explore, when MDBList's catalogue can't be
-    /// had).
-    pub fn discover_top(&self, from: Option<&str>, to: &str, votes: u32, page: u8) -> Request {
+    /// A page of the titles of `kind` released (a show: first aired) from `from` (none:
+    /// ever) to `to` (`YYYY-MM-DD`) with at least `votes` votes, the best voted first
+    /// (Explore, when MDBList's catalogue can't be had). Of films, the genres TMDB's own "top
+    /// rated" leaves out are left out too (99, documentaries; 10755); of shows, none (as
+    /// TMDB's own "top rated" shows), nor shows with no first air date.
+    pub fn discover_top(
+        &self,
+        kind: TitleKind,
+        from: Option<&str>,
+        to: &str,
+        votes: u32,
+        page: u8,
+    ) -> Request {
         let votes = votes.to_string();
         let page = page.to_string();
         let mut p = vec![
             ("language", self.language.as_str()),
             ("sort_by", "vote_average.desc"),
             ("vote_count.gte", votes.as_str()),
-            ("without_genres", "99,10755"),
-            ("include_adult", self.adult()),
-            ("include_video", "false"),
-            ("primary_release_date.lte", to),
-            ("page", page.as_str()),
         ];
+        let (gte, lte) = match kind {
+            TitleKind::Film => {
+                p.extend([
+                    ("without_genres", "99,10755"),
+                    ("include_adult", self.adult()),
+                    ("include_video", "false"),
+                ]);
+                ("primary_release_date.gte", "primary_release_date.lte")
+            }
+            TitleKind::Show => {
+                p.extend([
+                    ("include_adult", self.adult()),
+                    ("include_null_first_air_dates", "false"),
+                ]);
+                ("first_air_date.gte", "first_air_date.lte")
+            }
+        };
+        p.push((lte, to));
+        p.push(("page", page.as_str()));
         if let Some(f) = from {
-            p.push(("primary_release_date.gte", f));
+            p.push((gte, f));
         }
-        self.api("/3/discover/movie", &p)
+        self.api(&format!("/3/discover/{}", tmdb_path(kind)), &p)
     }
 
-    /// A film's details alone (title, overview, pictures' paths), for an Explore list's film.
-    pub fn movie_brief(&self, id: i64) -> Request {
+    /// A film's or a show's details alone (title, overview, pictures' paths), for an Explore
+    /// list's title.
+    pub fn brief(&self, kind: TitleKind, id: i64) -> Request {
         self.api(
-            &format!("/3/movie/{id}"),
+            &format!("/3/{}/{id}", tmdb_path(kind)),
             &[("language", self.language.as_str())],
         )
     }
@@ -314,6 +333,14 @@ impl Context {
             &format!("/3/tv/{id}/season/{number}"),
             &[("language", self.language.as_str())],
         )
+    }
+}
+
+/// TMDB's name of a kind in its paths: `movie`, `tv`.
+fn tmdb_path(kind: TitleKind) -> &'static str {
+    match kind {
+        TitleKind::Film => "movie",
+        TitleKind::Show => "tv",
     }
 }
 
@@ -468,9 +495,11 @@ fn ranked(list: Option<&Value>, ctx: &Context, size: &'static str) -> Vec<String
     all.into_iter().map(|(_, _, _, path)| path).collect()
 }
 
-/// A list's films (`/3/movie/popular`, `/3/discover/movie`: `results`), each with its title,
-/// year, overview and pictures (at [`POSTER`] and the backdrop size in use), in its order.
+/// A list's films or shows (`/3/movie/popular`, `/3/discover/tv` …: `results`), each with its
+/// title, year, overview and pictures (at [`POSTER`] and the backdrop size in use), in its
+/// order.
 pub fn read_list(
+    kind: TitleKind,
     body: &[u8],
     ctx: &Context,
 ) -> Result<Vec<crate::store::ratings::ExploreRecord>, ReadError> {
@@ -479,33 +508,46 @@ pub fn read_list(
         .get("results")
         .ok_or(ReadError::Shape("no results"))?
         .items();
-    Ok(results.iter().filter_map(|r| list_film(r, ctx)).collect())
+    Ok(results
+        .iter()
+        .filter_map(|r| list_title(kind, r, ctx))
+        .collect())
 }
 
-/// A film of a list, or one film's details alone (`/3/movie/{id}`).
-fn list_film(r: &Value, ctx: &Context) -> Option<crate::store::ratings::ExploreRecord> {
+/// A film or a show of a list, or one's details alone (`/3/movie/{id}`, `/3/tv/{id}`): a
+/// film's title and release date, a show's name and first air date.
+fn list_title(
+    kind: TitleKind,
+    r: &Value,
+    ctx: &Context,
+) -> Option<crate::store::ratings::ExploreRecord> {
     let pic = |key: &str, size: &'static str| {
         text(r, key)
             .filter(|p| picture(size, p).is_some())
             .map(|path| PictureRef { path, size })
     };
+    let (title, date_key) = match kind {
+        TitleKind::Film => ("title", "release_date"),
+        TitleKind::Show => ("name", "first_air_date"),
+    };
     Some(crate::store::ratings::ExploreRecord {
         tmdb: r.get("id")?.as_i64().filter(|&id| id > 0)?,
-        title: text(r, "title")?,
-        year: year_of(date(r.get("release_date")).as_deref()),
+        title: text(r, title)?,
+        year: year_of(date(r.get(date_key)).as_deref()),
         overview: text(r, "overview"),
         poster: pic("poster_path", POSTER),
         backdrop: pic("backdrop_path", ctx.backdrop_size()),
     })
 }
 
-/// One film's details alone ([`Context::movie_brief`]) as an Explore list's film.
+/// One film's or show's details alone ([`Context::brief`]) as an Explore list's title.
 pub fn read_brief(
+    kind: TitleKind,
     body: &[u8],
     ctx: &Context,
 ) -> Result<crate::store::ratings::ExploreRecord, ReadError> {
     let v = parse(body)?;
-    list_film(&v, ctx).ok_or(ReadError::Shape("no film"))
+    list_title(kind, &v, ctx).ok_or(ReadError::Shape("no title"))
 }
 
 /// The most posters, and the most backdrops, [`read_images`] gives.
@@ -742,6 +784,26 @@ pub fn read_tv(body: &[u8], ctx: &Context) -> Result<TitleRecord, ReadError> {
         cast,
         directors: creators,
     })
+}
+
+/// A show's extent as its details (`/3/tv/{id}`) give it: its seasons as TMDB counts them
+/// (`number_of_seasons`), and its last year once it has ended (`status` "Ended" or
+/// "Canceled": `last_air_date`'s year; none while it runs).
+pub fn read_tv_span(body: &[u8]) -> Result<(Option<u16>, Option<u16>), ReadError> {
+    let v = parse(body)?;
+    let seasons = v
+        .get("number_of_seasons")
+        .and_then(Value::as_u32)
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|&n| n > 0);
+    let ended = matches!(
+        v.get("status").and_then(Value::as_text),
+        Some("Ended" | "Canceled" | "Cancelled")
+    );
+    let last = ended
+        .then(|| year_of(date(v.get("last_air_date")).as_deref()))
+        .flatten();
+    Ok((seasons, last))
 }
 
 /// A season with its episodes (`/3/tv/{id}/season/{n}`).

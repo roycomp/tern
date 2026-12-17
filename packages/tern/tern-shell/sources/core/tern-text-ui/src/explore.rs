@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The library screen's Explore page (the reference use of `tern_api::library`'s Explore):
-//! one list at a time, its first row the list's ("Popular", "Top rated" this week, this month,
-//! this year, of all time; OK goes to the next), then its films with their ratings.
+//! The library screen's Explore pages (the reference use of `tern_api::library`'s Explore),
+//! one for films and one for TV, alike: one list at a time, its first row the list's
+//! ("Popular", "Top rated" this week, this month, this year, of all time; OK goes to the next
+//! of the page's kind), then its films (shows) with their ratings.
 //!
-//! Keys, remote first: Up and Down move (the page keys by a page); OK on a film in the
+//! Keys, remote first: Up and Down move (the page keys by a page); OK on a title in the
 //! library opens its actions as the library's pages do (asked by its item,
-//! `LibraryRequest::Details`), Play plays it; OK on another film shows its details (asked of
-//! the core, `LibraryRequest::ExploreDetails`); Back, Left or Exit return (from the details to
-//! the list, from the list to the library's menu).
+//! `LibraryRequest::Details`: a show's item, whose actions open its episodes), Play plays it
+//! (a show: its next episode); OK on another title shows its details (asked of the core,
+//! `LibraryRequest::ExploreDetails`); Back, Left or Exit return (from the details to the
+//! list, from the list to the library's menu).
 //!
 //! It follows the core: an answer still loading (`ExploreError::Loading`) waits for the
 //! list's `ExploreChanged`, which asks it again; a list being fetched again
@@ -18,21 +20,23 @@
 use tern_api::Request;
 use tern_api::input::Key;
 use tern_api::library::{
-    Details, Explore, ExploreError, ExploreItem, ExploreList, Item, LibraryEvent, LibraryRequest,
-    QueryId, RatingSource, Window,
+    Details, Explore, ExploreError, ExploreItem, ExploreList, Item, Kind, LibraryEvent,
+    LibraryRequest, QueryId, RatingSource, Window,
 };
 
 use crate::app::scroll_top;
 use crate::library::{Act, library_failure, ratings_text};
 
-/// The lists, in the order OK on the first row goes through them.
-pub const LISTS: [ExploreList; 5] = [
-    ExploreList::Popular,
-    ExploreList::TopRated(Window::Week),
-    ExploreList::TopRated(Window::Month),
-    ExploreList::TopRated(Window::Year),
-    ExploreList::TopRated(Window::AllTime),
-];
+/// A kind's lists, in the order OK on the first row goes through them.
+pub fn lists(kind: Kind) -> [ExploreList; 5] {
+    [
+        ExploreList::popular(kind),
+        ExploreList::top_rated(kind, Window::Week),
+        ExploreList::top_rated(kind, Window::Month),
+        ExploreList::top_rated(kind, Window::Year),
+        ExploreList::top_rated(kind, Window::AllTime),
+    ]
+}
 
 /// Where the list's answer stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,7 +46,7 @@ pub enum Shown {
     Failed(ExploreError),
 }
 
-/// A film not in the library, its details asked.
+/// A film or a show not in the library, its details asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Film {
     pub item: ExploreItem,
@@ -143,8 +147,9 @@ impl ExplorePage {
             }
             Act::Back => Step::Leave,
             Act::Ok | Act::Right if self.focus == 0 => {
-                let at = LISTS.iter().position(|l| *l == self.list).unwrap_or(0);
-                self.list = LISTS[(at + 1) % LISTS.len()];
+                let lists = lists(self.list.kind());
+                let at = lists.iter().position(|l| *l == self.list).unwrap_or(0);
+                self.list = lists[(at + 1) % lists.len()];
                 self.items.clear();
                 self.shown = Shown::Pending;
                 self.refreshing = false;
@@ -163,14 +168,19 @@ impl ExplorePage {
                         Step::Ask(vec![LibraryRequest::Details { id: next, item: id }.into()])
                     }
                     None => {
-                        let tmdb_id = item.tmdb_id;
+                        let (kind, tmdb_id) = (item.kind, item.tmdb_id);
                         self.film = Some(Film {
                             item,
                             query: next,
                             details: None,
                         });
                         Step::Ask(vec![
-                            LibraryRequest::ExploreDetails { id: next, tmdb_id }.into(),
+                            LibraryRequest::ExploreDetails {
+                                id: next,
+                                kind,
+                                tmdb_id,
+                            }
+                            .into(),
                         ])
                     }
                 }
@@ -285,28 +295,32 @@ pub fn source_label(s: RatingSource) -> &'static str {
     }
 }
 
-/// A list's name: "Popular", "Top rated this week".
+/// The Explore page's name for a kind: "Explore films", "Explore TV".
+pub fn explore_label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Films => "Explore films",
+        Kind::Shows => "Explore TV",
+    }
+}
+
+/// A list's name: "Popular", "Top rated this week" (the page says films or TV).
 pub fn list_label(l: ExploreList) -> String {
-    match l {
-        ExploreList::Popular => "Popular".to_string(),
-        ExploreList::TopRated(w) => format!("Top rated {}", window_label(w)),
+    match l.window() {
+        None => "Popular".to_string(),
+        Some(w) => format!("Top rated {}", window_label(w)),
     }
 }
 
 /// The first row's detail: how the list is ordered.
 pub fn order_label(page: &ExplorePage) -> String {
-    match (page.list, page.by) {
-        (ExploreList::Popular, _) => "The most popular first · OK: another list".to_string(),
-        (ExploreList::TopRated(_), Some(by)) => {
-            format!("By {} · OK: another list", source_label(by))
-        }
-        (ExploreList::TopRated(_), None) => {
-            "By TMDB's votes (no MDBList key) · OK: another list".to_string()
-        }
+    match (page.list.window(), page.by) {
+        (None, _) => "The most popular first · OK: another list".to_string(),
+        (Some(_), Some(by)) => format!("By {} · OK: another list", source_label(by)),
+        (Some(_), None) => "By TMDB's votes (no MDBList key) · OK: another list".to_string(),
     }
 }
 
-/// A film's line: "3. Glass Harbour (2026)".
+/// A film's (show's) line: "3. Glass Harbour (2026)".
 pub fn item_label(i: &ExploreItem) -> String {
     match i.year {
         Some(y) => format!("{}. {} ({y})", i.rank, i.title),
@@ -314,7 +328,7 @@ pub fn item_label(i: &ExploreItem) -> String {
     }
 }
 
-/// A film's line's detail: its ratings, and whether it is in the library.
+/// A film's (show's) line's detail: its ratings, and whether it is in the library.
 pub fn item_detail(i: &ExploreItem) -> String {
     let mut parts = Vec::new();
     if let Some(r) = ratings_text(&i.ratings) {
@@ -347,7 +361,18 @@ pub fn notice(page: &ExplorePage) -> Option<String> {
     }
 }
 
-/// A film's details as rows: (label, detail).
+/// A show's years: "2015–2019" once it has ended, "2015–" while it runs (seasons known), the
+/// first alone otherwise.
+fn years(d: &Details) -> Option<String> {
+    let first = d.year?;
+    Some(match (d.last_year, d.seasons) {
+        (Some(last), _) if last != first => format!("{first}–{last}"),
+        (Some(_), _) | (None, None) => first.to_string(),
+        (None, Some(_)) => format!("{first}–"),
+    })
+}
+
+/// A film's or a show's details as rows: (label, detail).
 pub fn film_about(f: &Film) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let d = f.details.as_ref().and_then(|d| d.as_ref().ok());
@@ -370,9 +395,22 @@ pub fn film_about(f: &Film) -> Vec<(String, String)> {
     let Some(d) = d else {
         return out;
     };
+    let show = f.item.kind == Kind::Shows;
     let mut facts: Vec<String> = Vec::new();
+    if show {
+        if let Some(n) = d.seasons {
+            facts.push(match n {
+                1 => "1 season".to_string(),
+                n => format!("{n} seasons"),
+            });
+        }
+        if let Some(y) = years(d) {
+            facts.push(y);
+        }
+    }
     if let Some(r) = d.runtime {
-        facts.push(format!("{} min", r.as_secs() / 60));
+        let per = if show { " episodes" } else { "" };
+        facts.push(format!("{} min{per}", r.as_secs() / 60));
     }
     if let Some(c) = &d.certification {
         facts.push(format!("Rated {c}"));
@@ -388,7 +426,8 @@ pub fn film_about(f: &Film) -> Vec<(String, String)> {
         out.push(("Cast".to_string(), names.join(", ")));
     }
     if !d.directors.is_empty() {
-        out.push(("Directed by".to_string(), d.directors.join(", ")));
+        let by = if show { "Created by" } else { "Directed by" };
+        out.push((by.to_string(), d.directors.join(", ")));
     }
     out
 }
@@ -400,6 +439,7 @@ mod tests {
 
     fn film(rank: u16, tmdb: u64, in_library: Option<u64>) -> ExploreItem {
         ExploreItem {
+            kind: Kind::Films,
             tmdb_id: tmdb,
             title: format!("Film {rank}"),
             year: Some(2026),
@@ -513,6 +553,7 @@ mod tests {
             asked(&d),
             [LibraryRequest::ExploreDetails {
                 id: QueryId(6),
+                kind: Kind::Films,
                 tmdb_id: 910_001
             }]
         );
@@ -521,6 +562,7 @@ mod tests {
         page.event(
             &LibraryEvent::ExploreDetails {
                 id: QueryId(6),
+                kind: Kind::Films,
                 tmdb_id: 910_001,
                 details: Ok(Box::new(Details {
                     runtime: Some(std::time::Duration::from_secs(99 * 60)),
@@ -572,6 +614,103 @@ mod tests {
         assert_eq!(
             failure(&ExploreError::NoKey),
             "Explore needs a TMDB key (Settings › Library)"
+        );
+    }
+
+    /// TV's page as the films': its lists go round among the shows', a show not in the
+    /// library shows its seasons and years, one in the library opens as its item.
+    #[test]
+    fn tv_s_lists_go_round_and_a_show_opens() {
+        let (mut page, _) = ExplorePage::new(ExploreList::PopularShows, QueryId(1));
+        let show = |rank, tmdb, in_library: Option<u64>| ExploreItem {
+            kind: Kind::Shows,
+            title: format!("Show {rank}"),
+            ..film(rank, tmdb, in_library)
+        };
+        answer(
+            &mut page,
+            vec![show(1, 920_001, None), show(2, 900_001, Some(1001))],
+        );
+        for next in [
+            ExploreList::TopRatedShows(Window::Week),
+            ExploreList::TopRatedShows(Window::Month),
+            ExploreList::TopRatedShows(Window::Year),
+            ExploreList::TopRatedShows(Window::AllTime),
+            ExploreList::PopularShows,
+        ] {
+            page.focus = 0;
+            page.key(Key::Select, true, QueryId(2));
+            assert_eq!(page.list, next);
+        }
+        assert_eq!(
+            list_label(ExploreList::TopRatedShows(Window::Year)),
+            "Top rated this year"
+        );
+        assert_eq!(explore_label(Kind::Shows), "Explore TV");
+        answer(
+            &mut page,
+            vec![show(1, 920_001, None), show(2, 900_001, Some(1001))],
+        );
+        page.key(Key::Down, true, QueryId(3));
+        let d = page.key(Key::Select, true, QueryId(4));
+        assert_eq!(
+            asked(&d),
+            [LibraryRequest::ExploreDetails {
+                id: QueryId(4),
+                kind: Kind::Shows,
+                tmdb_id: 920_001
+            }]
+        );
+        page.event(
+            &LibraryEvent::ExploreDetails {
+                id: QueryId(4),
+                kind: Kind::Shows,
+                tmdb_id: 920_001,
+                details: Ok(Box::new(Details {
+                    year: Some(2019),
+                    last_year: Some(2023),
+                    seasons: Some(4),
+                    runtime: Some(std::time::Duration::from_secs(52 * 60)),
+                    genres: vec!["Drama".into()],
+                    directors: vec!["Sela March".into()],
+                    ..Details::default()
+                })),
+            },
+            QueryId(5),
+        );
+        let rows = film_about(page.film.as_ref().expect("shown"));
+        assert!(rows.contains(&(
+            "About".to_string(),
+            "4 seasons · 2019–2023 · 52 min episodes · Drama".to_string()
+        )));
+        assert!(rows.contains(&("Created by".to_string(), "Sela March".to_string())));
+        let runs = Details {
+            year: Some(2026),
+            seasons: Some(1),
+            ..Details::default()
+        };
+        assert_eq!(years(&runs).as_deref(), Some("2026–"));
+        assert_eq!(
+            years(&Details {
+                seasons: None,
+                ..runs
+            })
+            .as_deref(),
+            Some("2026")
+        );
+        page.key(Key::Back, true, QueryId(6));
+        // the library's show: its item asked (its actions open its episodes); Play plays it
+        page.key(Key::Down, true, QueryId(7));
+        assert_eq!(
+            asked(&page.key(Key::Select, true, QueryId(8))),
+            [LibraryRequest::Details {
+                id: QueryId(8),
+                item: ItemId(1001)
+            }]
+        );
+        assert_eq!(
+            page.key(Key::Play, true, QueryId(9)),
+            Step::Play(ItemId(1001), "Show 2".into())
         );
     }
 }

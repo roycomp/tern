@@ -596,6 +596,40 @@ fn schema_3_keeps_every_file_and_never_reuses_an_id() {
     assert!(lib.add_file(p, b"b.mkv", 1, 1, 1).expect("add") > a);
 }
 
+/// A library of schema 9 brought to 10: the Explore lists kept before are films' lists, read
+/// as before.
+#[test]
+fn schema_10_keeps_the_explore_lists_as_films() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("store-v9");
+    {
+        let conn = Connection::open_writable(&s.0).expect("open");
+        for step in &MIGRATIONS[..9] {
+            conn.execute_batch(step).expect("a step");
+        }
+        conn.execute_batch(&format!(
+            "PRAGMA user_version = 9; PRAGMA application_id = {APPLICATION_ID};
+             INSERT INTO explore_lists (list, language, by, fetched)
+                 VALUES ('top/week/imdb', 'en-US', 'imdb', 5);
+             INSERT INTO explore_items (list, rank, tmdb, title)
+                 VALUES ('top/week/imdb', 1, 910001, 'Glass Harbour');
+             INSERT INTO ratings (kind, tmdb, imdb, fetched) VALUES (1, 910001, 81, 5),
+                 (2, 910001, 20, 5);"
+        ))
+        .expect("a schema 9 library");
+    }
+    let mut lib = open(&s);
+    assert_eq!(lib.schema_version(), Ok(MIGRATIONS.len() as i64));
+    let kept = lib
+        .explore_list("top/week/imdb")
+        .expect("read")
+        .expect("kept");
+    assert_eq!(kept.kind, meta::TitleKind::Film);
+    assert_eq!(kept.items[0].ratings.imdb.map(|s| s.value), Some(81));
+}
+
 #[test]
 fn tv_rows_are_one_per_show() {
     if no_sqlite() {

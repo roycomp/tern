@@ -24,6 +24,7 @@ fn press(h: &mut Home, keys: &[Key]) -> Vec<Action> {
 /// A made-up Explore film; `library`: the library item it is.
 fn film(tmdb: u64, library: Option<u64>) -> ExploreItem {
     ExploreItem {
+        kind: tern_api::library::Kind::Films,
         tmdb_id: tmdb,
         title: format!("Explored {tmdb}"),
         year: Some(2026),

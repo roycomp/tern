@@ -1661,13 +1661,14 @@ mod tests {
         }
         assert!(rig.press(Key::Select).is_empty());
         assert_eq!(rig.app.screen(), Screen::Library);
-        // the six pages, Explore, and TMDB's and MDBList's notices under them
+        // the six pages, Explore's two, and TMDB's and MDBList's notices under them
         let menu = rig.page();
-        assert_eq!(menu.rows.len(), 8);
-        assert_eq!(menu.rows[6].label, "Explore");
-        assert_eq!(menu.rows[7].label, tern_api::library::TMDB_NOTICE);
-        assert_eq!(menu.rows[7].detail, tern_api::library::MDBLIST_NOTICE);
-        assert!(!menu.rows[7].focused);
+        assert_eq!(menu.rows.len(), 9);
+        assert_eq!(menu.rows[6].label, "Explore films");
+        assert_eq!(menu.rows[7].label, "Explore TV");
+        assert_eq!(menu.rows[8].label, tern_api::library::TMDB_NOTICE);
+        assert_eq!(menu.rows[8].detail, tern_api::library::MDBLIST_NOTICE);
+        assert!(!menu.rows[8].focused);
         // Films · Resume: the two films in progress, the last played first
         let asked = rig.press(Key::Select);
         assert!(matches!(

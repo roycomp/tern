@@ -10,8 +10,9 @@
 //! - **Ratings** by TMDB id: [`batch`] (`POST /tmdb/movie` or `/tmdb/show`, `{"ids":[…]}`, at
 //!   most [`BATCH`] ids), or one title ([`single`], `GET /tmdb/movie/{id}`) where a batch is
 //!   refused.
-//! - **The catalogue** ([`catalog`], `GET /catalog/movie`): films released in a window,
-//!   sorted by a score, with every source's ratings appended (`ratings_all`).
+//! - **The catalogue** ([`catalog`], `GET /catalog/movie` or `/catalog/show`): films released
+//!   (shows first aired) in a window, sorted by a score, with every source's ratings appended
+//!   (`ratings_all`).
 //!
 //! **Read tolerantly** ([`read_rated`], [`read_catalog`]): MDBList's answers are known from
 //! its schema and an old documentation's examples only. A rating is `{"source", "value",
@@ -101,9 +102,15 @@ pub fn sort_of(source: RatingSource) -> &'static str {
     }
 }
 
-/// Films released from `from` (none: ever) to `to` (`YYYY-MM-DD`), the best by `source`
-/// first, every source's ratings appended.
-pub fn catalog(key: &Key, from: Option<&str>, to: &str, source: RatingSource) -> Request {
+/// Titles of `kind` released (a show: first aired) from `from` (none: ever) to `to`
+/// (`YYYY-MM-DD`), the best by `source` first, every source's ratings appended.
+pub fn catalog(
+    key: &Key,
+    kind: TitleKind,
+    from: Option<&str>,
+    to: &str,
+    source: RatingSource,
+) -> Request {
     let limit = CATALOG_LIMIT.to_string();
     let mut p: Vec<(&str, &str)> = Vec::new();
     if let Some(f) = from {
@@ -116,7 +123,7 @@ pub fn catalog(key: &Key, from: Option<&str>, to: &str, source: RatingSource) ->
         ("append_to_response", "ratings_all"),
         ("limit", limit.as_str()),
     ]);
-    get(key, "/catalog/movie", &p)
+    get(key, &format!("/catalog/{}", kind_path(kind)), &p)
 }
 
 /// A title's ratings as an answer gave them.
@@ -318,12 +325,13 @@ pub fn read_rated(body: &[u8]) -> Result<Read, ReadError> {
     Ok(Read { titles, sources })
 }
 
-/// The answer to [`catalog`]: its films in its order, each with its ratings when appended.
+/// The answer to [`catalog`]: its films (shows) in its order, each with its ratings when
+/// appended.
 pub fn read_catalog(body: &[u8]) -> Result<Read, ReadError> {
     let v = parse(body)?;
     let mut sources = BTreeSet::new();
-    let titles = titles(&v, &["movies", "items", "results"], &mut sources)
-        .ok_or(ReadError::Shape("no films"))?;
+    let titles = titles(&v, &["movies", "shows", "items", "results"], &mut sources)
+        .ok_or(ReadError::Shape("no titles"))?;
     Ok(Read { titles, sources })
 }
 

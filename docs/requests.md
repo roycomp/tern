@@ -473,3 +473,10 @@ After trying image `bac9910-home`:
   Sonnet medium; a new `coder` (Sonnet medium) for mechanical, fully specified tasks given
   by the main session; the rest unchanged.
 - "is there a way we can also keep track of token usage per agent and per model?"
+
+## 2026-12-17 — Explore in two: films and TV, working like Movies/TV
+
+- "explore should be split into two: movies and tv. Each should behave broadly the same.
+  explore hero should have play and details buttons, just as the movies/tv hero does. ok
+  on the poster should open the details view, also as is currently done in the movies
+  view. explore should work like movies/tv does."

@@ -56,7 +56,8 @@ pub enum Page {
     Episodes(ShowId),
 }
 
-/// The menu's rows, in order: each kind's three pages (then Explore's, at `MENU.len()`).
+/// The menu's rows, in order: each kind's three pages (then Explore's, films' at
+/// `MENU.len()` and TV's after: [`EXPLORE`]).
 pub const MENU: [(Kind, Page); 6] = [
     (Kind::Films, Page::Resume),
     (Kind::Films, Page::Recent),
@@ -65,6 +66,9 @@ pub const MENU: [(Kind, Page); 6] = [
     (Kind::Shows, Page::Recent),
     (Kind::Shows, Page::All),
 ];
+
+/// The Explore pages after the menu's rows, in order.
+pub const EXPLORE: [Kind; 2] = [Kind::Films, Kind::Shows];
 
 /// Where a page's answer stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -372,12 +376,15 @@ impl Shelves {
         }
         match act {
             Act::Move(by) => {
-                // the last row: Explore
-                self.menu_focus =
-                    (self.menu_focus as isize + by).clamp(0, MENU.len() as isize) as usize;
+                // the last rows: Explore's
+                let last = (MENU.len() + EXPLORE.len() - 1) as isize;
+                self.menu_focus = (self.menu_focus as isize + by).clamp(0, last) as usize;
             }
-            Act::Ok | Act::Right if self.menu_focus == MENU.len() => {
-                let (page, request) = ExplorePage::new(ExploreList::Popular, self.query());
+            Act::Ok | Act::Right if self.menu_focus >= MENU.len() => {
+                let Some(&kind) = EXPLORE.get(self.menu_focus - MENU.len()) else {
+                    return Outcome::Nothing;
+                };
+                let (page, request) = ExplorePage::new(ExploreList::popular(kind), self.query());
                 self.explore = Some(page);
                 return Outcome::Ask(vec![request]);
             }
@@ -914,8 +921,23 @@ mod tests {
         for _ in 0..10 {
             s.key(Key::Down, true);
         }
-        // the last row: Explore, Popular first; Back returns to the menu
-        assert_eq!(s.menu_focus, MENU.len());
+        // the last rows: Explore's, TV's last, its Popular first; Back returns to the menu
+        assert_eq!(s.menu_focus, MENU.len() + 1);
+        let Outcome::Ask(r) = s.key(Key::Select, true) else {
+            panic!("Explore asked")
+        };
+        assert!(matches!(
+            r.as_slice(),
+            [Request::Library(LibraryRequest::Explore {
+                list: ExploreList::PopularShows,
+                ..
+            })]
+        ));
+        assert!(s.explore.is_some());
+        assert_eq!(s.key(Key::Back, true), Outcome::Nothing);
+        assert!(s.explore.is_none() && s.open.is_none());
+        // the films' above it
+        s.key(Key::Up, true);
         let Outcome::Ask(r) = s.key(Key::Select, true) else {
             panic!("Explore asked")
         };
@@ -926,9 +948,7 @@ mod tests {
                 ..
             })]
         ));
-        assert!(s.explore.is_some());
         assert_eq!(s.key(Key::Back, true), Outcome::Nothing);
-        assert!(s.explore.is_none() && s.open.is_none());
         s.key(Key::Up, true);
         assert_eq!(s.menu_focus, MENU.len() - 1);
         let Outcome::Ask(r) = s.key(Key::Right, true) else {

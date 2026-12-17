@@ -33,8 +33,8 @@
 //! lists and films a UI waits for ([`FetchShared::want_explore`]) are taken first, as artwork
 //! is, and always answered: a list's end as `ExploreChanged` (with the error if it failed: a
 //! list that failed isn't asked again for [`EXPLORE_RETRY`], nor one a failed round left
-//! unasked), a film's details as `ExploreDetails` (kept in memory, the last [`FILMS_KEPT`],
-//! for [`FILM_KEPT_FOR`]). A round that ended on an Explore wish (TMDB unreachable) doesn't
+//! unasked), a film's or a show's details as `ExploreDetails` (kept in memory, the last
+//! [`FILMS_KEPT`], for [`FILM_KEPT_FOR`]). Films' lists and shows' alike. A round that ended on an Explore wish (TMDB unreachable) doesn't
 //! move the library's retry further out. The pictures of a film kept and of the last
 //! artwork listed are kept in the store while nothing else names them. A change of
 //! `explore.top_rated_by` is said as `ExploreChanged` for every window
@@ -103,15 +103,16 @@ struct FetchWish {
     /// Lists that failed lately, with when and why: not asked again before
     /// [`EXPLORE_RETRY`].
     explore_failed: Vec<(ExploreWish, Instant, ExploreError)>,
-    /// Films' details fetched lately, the last [`FILMS_KEPT`].
-    films: VecDeque<KeptFilm>,
+    /// Films' and shows' details fetched lately, the last [`FILMS_KEPT`].
+    films: VecDeque<KeptTitle>,
     /// The pictures of the last artwork listed (a UI may still ask for them).
     listed: Vec<PictureId>,
 }
 
-/// A film's details fetched lately.
-struct KeptFilm {
-    /// Its TMDB id.
+/// A film's or a show's details fetched lately.
+struct KeptTitle {
+    /// Its kind and TMDB id (a film's and a show's may be the same number).
+    kind: TitleKind,
     tmdb: u64,
     /// When they came.
     at: Instant,
@@ -140,7 +141,7 @@ impl FetchWish {
     }
 }
 
-impl KeptFilm {
+impl KeptTitle {
     fn fresh(&self) -> bool {
         self.at.elapsed() < FILM_KEPT_FOR
     }
@@ -153,9 +154,9 @@ const EXPLORE_WAITING: usize = 8;
 /// A list that failed isn't asked again before this (a UI asking again at once gets the
 /// failure, or what was kept).
 pub(super) const EXPLORE_RETRY: Duration = Duration::from_secs(120);
-/// Films' details kept in memory.
+/// Films' and shows' details kept in memory.
 pub(super) const FILMS_KEPT: usize = 32;
-/// A film's details kept in memory this long at most (its ratings and pictures change).
+/// A title's details kept in memory this long at most (its ratings and pictures change).
 pub(super) const FILM_KEPT_FOR: Duration = Duration::from_secs(24 * 3600);
 /// The most pictures of an artwork listing kept in the store for a UI.
 const LISTED_KEPT: usize = 512;
@@ -290,13 +291,14 @@ impl FetchShared {
         Ok(())
     }
 
-    /// A film's details fetched lately, by its TMDB id (none once [`FILM_KEPT_FOR`] old).
-    pub(super) fn film(&self, tmdb: u64) -> Option<Box<Details>> {
+    /// A film's or a show's details fetched lately, by its kind and TMDB id (none once
+    /// [`FILM_KEPT_FOR`] old).
+    pub(super) fn kept_title(&self, kind: TitleKind, tmdb: u64) -> Option<Box<Details>> {
         let mut w = self.lock();
-        w.films.retain(KeptFilm::fresh);
+        w.films.retain(KeptTitle::fresh);
         w.films
             .iter()
-            .find(|f| f.tmdb == tmdb)
+            .find(|f| f.kind == kind && f.tmdb == tmdb)
             .map(|f| f.details.clone())
     }
 
@@ -304,7 +306,7 @@ impl FetchShared {
     /// artwork listed, the films' kept.
     fn pictures_in_use(&self) -> Vec<PictureId> {
         let mut w = self.lock();
-        w.films.retain(KeptFilm::fresh);
+        w.films.retain(KeptTitle::fresh);
         let mut out = w.listed.clone();
         for f in &w.films {
             out.extend_from_slice(&f.pictures);
@@ -351,12 +353,10 @@ impl FetchShared {
                 && p.picture_cache_bytes == prefs.picture_cache_bytes
         });
         let changed: Vec<LibraryEvent> = if by_changed {
-            Window::ALL
+            [Kind::Films, Kind::Shows]
                 .into_iter()
-                .map(|window| LibraryEvent::ExploreChanged {
-                    list: ExploreList::TopRated(window),
-                    error: None,
-                })
+                .flat_map(|k| Window::ALL.map(|w| ExploreList::top_rated(k, w)))
+                .map(|list| LibraryEvent::ExploreChanged { list, error: None })
                 .collect()
         } else {
             Vec::new()
@@ -622,16 +622,23 @@ impl Control for Ctl<'_> {
                     Vec::new(),
                 ));
             }
-            ExploreDone::Details { tmdb, result } => {
+            ExploreDone::Details { kind, tmdb, result } => {
                 let tmdb_id = u64::try_from(tmdb).unwrap_or(0);
                 let details = match result {
-                    Ok(meta) => {
-                        let d = Box::new(conv::details(&meta));
-                        w.films.retain(|f| f.tmdb != tmdb_id && f.fresh());
+                    Ok(got) => {
+                        let meta = &got.meta;
+                        let d = Box::new(Details {
+                            seasons: got.seasons,
+                            last_year: got.last_year,
+                            ..conv::details(meta)
+                        });
+                        w.films
+                            .retain(|f| !(f.kind == kind && f.tmdb == tmdb_id) && f.fresh());
                         if w.films.len() >= FILMS_KEPT {
                             w.films.pop_front();
                         }
-                        w.films.push_back(KeptFilm {
+                        w.films.push_back(KeptTitle {
+                            kind,
                             tmdb: tmdb_id,
                             at: Instant::now(),
                             details: d.clone(),
@@ -643,7 +650,8 @@ impl Control for Ctl<'_> {
                         Ok(d)
                     }
                     Err(ExploreFail::Stopped) if !w.idle => {
-                        w.explore.push_front((ExploreWish::Details(tmdb), queries));
+                        w.explore
+                            .push_front((ExploreWish::Details(kind, tmdb), queries));
                         return;
                     }
                     Err(f) => Err(explore_error(&f)),
@@ -653,6 +661,7 @@ impl Control for Ctl<'_> {
                     (self.notify)(LibraryNote::Event(
                         LibraryEvent::ExploreDetails {
                             id,
+                            kind: conv::api_title_kind(kind),
                             tmdb_id,
                             details: details.clone(),
                         },
@@ -726,11 +735,12 @@ fn unreachable(notify: &Notify, waiting: Waiting, explore: ExploreError) {
                 },
                 Vec::new(),
             )),
-            ExploreWish::Details(tmdb) => {
+            ExploreWish::Details(kind, tmdb) => {
                 for id in queries {
                     notify(LibraryNote::Event(
                         LibraryEvent::ExploreDetails {
                             id,
+                            kind: conv::api_title_kind(kind),
                             tmdb_id: u64::try_from(tmdb).unwrap_or(0),
                             details: Err(explore),
                         },
@@ -1357,15 +1367,18 @@ mod tests {
         use tern_library::explore::{List, Window as LibWindow};
         let shared = Arc::new(FetchShared::default());
         shared.set_prefs(prefs("0123456789abcdef0123456789abcdef"));
-        let popular = ExploreWish::List(List::Popular);
+        let popular = ExploreWish::List(List::Popular(TitleKind::Film));
+        let shows = ExploreWish::List(List::Popular(TitleKind::Show));
         let top = ExploreWish::List(List::TopRated {
+            kind: TitleKind::Film,
             window: LibWindow::Week,
             by: tern_core::prefs::RatingSource::Imdb,
         });
         assert_eq!(shared.want_explore(popular, None), Ok(()));
         assert_eq!(shared.want_explore(top, None), Ok(()));
+        assert_eq!(shared.want_explore(shows, None), Ok(()));
         assert_eq!(
-            shared.want_explore(ExploreWish::Details(5), Some(QueryId(1))),
+            shared.want_explore(ExploreWish::Details(TitleKind::Film, 5), Some(QueryId(1))),
             Ok(())
         );
         let drained = {
@@ -1375,39 +1388,40 @@ mod tests {
             w.kick = false;
             more
         };
-        assert_eq!(drained.explore.len(), 3);
-        for wish in [popular, top] {
+        assert_eq!(drained.explore.len(), 4);
+        for wish in [popular, top, shows] {
             assert_eq!(
                 shared.want_explore(wish, None),
                 Err(ExploreError::Unreachable)
             );
         }
         assert_eq!(
-            shared.want_explore(ExploreWish::Details(5), Some(QueryId(2))),
+            shared.want_explore(ExploreWish::Details(TitleKind::Film, 5), Some(QueryId(2))),
             Ok(())
         );
         let w = shared.lock();
         assert_eq!(w.explore.len(), 1, "only the film's queued");
-        assert_eq!(w.explore_failed.len(), 2);
+        assert_eq!(w.explore_failed.len(), 3);
         drop(w);
         // a list that failed with TMDB unreachable: the round ends on it
         let (t, _heard) = thread(&shared);
         let mut r = report();
         let mut c = ctl(&t, &mut r);
         c.explore_done(ExploreDone::List {
-            list: List::Popular,
+            list: List::Popular(TitleKind::Film),
             result: Err(ExploreFail::Unreachable("no answer".into())),
         });
         assert!(c.explore_failed);
         c.explore_done(ExploreDone::List {
-            list: List::Popular,
+            list: List::Popular(TitleKind::Film),
             result: Ok(()),
         });
         assert!(!c.explore_failed);
     }
 
-    /// A film's details are kept a day at most; their pictures, and those of the last
-    /// artwork listed, are the ones kept in the store for a UI.
+    /// A film's details are kept a day at most (a show's of the same TMDB id apart); their
+    /// pictures, and those of the last artwork listed, are the ones kept in the store for a
+    /// UI.
     #[test]
     fn films_kept_a_day_and_the_pictures_in_use() {
         let shared = Arc::new(FetchShared::default());
@@ -1447,13 +1461,15 @@ mod tests {
             }))
         };
         let now = Instant::now();
-        shared.lock().films.push_back(KeptFilm {
+        shared.lock().films.push_back(KeptTitle {
+            kind: TitleKind::Film,
             tmdb: 9,
             at: now,
             details: details(),
             pictures: vec![PictureId(7)],
         });
-        assert!(shared.film(9).is_some());
+        assert!(shared.kept_title(TitleKind::Film, 9).is_some());
+        assert!(shared.kept_title(TitleKind::Show, 9).is_none());
         assert_eq!(
             shared.pictures_in_use(),
             [PictureId(1), PictureId(2), PictureId(3), PictureId(7)]
@@ -1463,7 +1479,7 @@ mod tests {
             return;
         };
         shared.lock().films[0].at = old;
-        assert!(shared.film(9).is_none());
+        assert!(shared.kept_title(TitleKind::Film, 9).is_none());
         assert_eq!(
             shared.pictures_in_use(),
             [PictureId(1), PictureId(2), PictureId(3)]

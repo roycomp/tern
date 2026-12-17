@@ -93,17 +93,20 @@
 //! asks again what it shows of the kind (its rows, a full list, a title's details). The
 //! notice MDBList asks for: [`MDBLIST_NOTICE`].
 //!
-//! # Explore (films)
+//! # Explore (films and shows)
 //!
-//! Lists of films beyond the library, for a UI's Explore page ([`ExploreList`]):
-//! [`ExploreList::Popular`] (TMDB's popular films, the most popular first) and
-//! [`ExploreList::TopRated`] in a window (this week, month, year, or all time), ordered by the
-//! score the setting `explore.top_rated_by` names (IMDb's by default; [`Explore::by`]). Each
-//! [`ExploreItem`] carries its TMDB id, title, year, overview, poster and backdrop (pictures
-//! asked for as any other, [`LibraryRequest::Picture`]; kept in the box's picture cache as
-//! any picture, never as a library title), its ratings, its place in the list, and
-//! [`ExploreItem::in_library`]: the library film with the same TMDB id, when there is one (a
-//! UI treats it as that item: plays it, opens its details).
+//! Lists of films and of shows beyond the library, for a UI's Explore page ([`ExploreList`],
+//! its kind [`ExploreList::kind`]): for each kind, the popular ([`ExploreList::Popular`],
+//! [`ExploreList::PopularShows`]: TMDB's, the most popular first) and the top rated in a
+//! window ([`ExploreList::TopRated`], [`ExploreList::TopRatedShows`]: released, or for a show
+//! first aired, this week, month, year, or of all time), ordered by the score the setting
+//! `explore.top_rated_by` names (IMDb's by default; [`Explore::by`]). The two kinds behave the
+//! same. Each [`ExploreItem`] carries its kind, TMDB id, title, year, overview, poster and
+//! backdrop (pictures asked for as any other, [`LibraryRequest::Picture`]; kept in the box's
+//! picture cache as any picture, never as a library title), its ratings, its place in the
+//! list, and [`ExploreItem::in_library`]: the library's title with the same TMDB id, when
+//! there is one (a UI treats it as that item: a film's item plays and opens its details; a
+//! show's item is the show as `All` of [`Kind::Shows`] gives it, which opens its episodes).
 //!
 //! - [`LibraryRequest::Explore`] is always answered at once, [`LibraryEvent::Explore`]: the
 //!   list as kept on the box ([`Explore::refreshing`] when it is being fetched again), or
@@ -112,12 +115,13 @@
 //!   [`EXPLORE_POPULAR_FOR`] (Popular) or [`EXPLORE_TOP_FOR`] (Top rated) is fetched again
 //!   when asked. When a fetch ends, [`LibraryEvent::ExploreChanged`] says so (ask again), or
 //!   why it failed (what was kept stays).
-//! - [`LibraryRequest::ExploreDetails`] answers one film's details by its TMDB id (runtime,
-//!   genres, cast, as for a library title, with its ratings), asked of TMDB the first time,
-//!   [`LibraryEvent::ExploreDetails`]. For a film in the library, a UI asks
+//! - [`LibraryRequest::ExploreDetails`] answers one title's details by its kind and TMDB id
+//!   (a film's runtime, genres, cast; a show's seasons, years, genres, cast and creators: as
+//!   for a library title, with its ratings), asked of TMDB the first time,
+//!   [`LibraryEvent::ExploreDetails`]. For a title in the library, a UI asks
 //!   [`LibraryRequest::Details`] of its item instead.
 //! - A change of `explore.top_rated_by` is said by [`LibraryEvent::ExploreChanged`] for each
-//!   window of [`ExploreList::TopRated`].
+//!   window of [`ExploreList::TopRated`] and of [`ExploreList::TopRatedShows`].
 //!
 //! Only TMDB ids, a date window and a sort's name leave the box for MDBList; for TMDB, the
 //! list asked, a date window, the language and the adult switch.
@@ -400,6 +404,14 @@ pub struct Details {
     /// A film's or a show's ratings, once MDBList gave them (an episode's own details carry
     /// none: its show's do).
     pub ratings: Ratings,
+    /// A show's seasons as TMDB counts them (its specials not counted); given for an Explore
+    /// show's details ([`LibraryRequest::ExploreDetails`]), none otherwise (a library show's
+    /// seasons on the box are its [`LibraryRequest::Episodes`]).
+    pub seasons: Option<u16>,
+    /// A show's last year, once it has ended (TMDB's status "Ended" or "Canceled": the year
+    /// its last episode aired); none while it runs, and none but for an Explore show's
+    /// details. With [`Details::year`], its years: "2015–2019", or "2015–" while it runs.
+    pub last_year: Option<u16>,
 }
 
 /// One of a show's seasons on the box, with its episodes in order.
@@ -598,7 +610,7 @@ pub struct MatchProgress {
     pub pictures_to_fetch: u32,
 }
 
-/// The time a "Top rated" list covers: films released in it.
+/// The time a "Top rated" list covers: films released in it, shows first aired in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Window {
     /// The last 7 days.
@@ -614,21 +626,64 @@ impl Window {
     pub const ALL: [Window; 4] = [Window::Week, Window::Month, Window::Year, Window::AllTime];
 }
 
-/// An Explore list (films only, for now).
+/// An Explore list: films' or shows' ([`ExploreList::kind`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExploreList {
     /// TMDB's popular films, the most popular first.
     Popular,
-    /// The best rated released in the window, by the score `explore.top_rated_by` names.
+    /// The best rated films released in the window, by the score `explore.top_rated_by`
+    /// names.
     TopRated(Window),
+    /// TMDB's popular shows, the most popular first.
+    PopularShows,
+    /// The best rated shows first aired in the window, by the score `explore.top_rated_by`
+    /// names.
+    TopRatedShows(Window),
 }
 
-/// A film of an Explore list.
+impl ExploreList {
+    /// The popular list of a kind.
+    pub const fn popular(kind: Kind) -> ExploreList {
+        match kind {
+            Kind::Films => ExploreList::Popular,
+            Kind::Shows => ExploreList::PopularShows,
+        }
+    }
+
+    /// The top rated list of a kind in a window.
+    pub const fn top_rated(kind: Kind, window: Window) -> ExploreList {
+        match kind {
+            Kind::Films => ExploreList::TopRated(window),
+            Kind::Shows => ExploreList::TopRatedShows(window),
+        }
+    }
+
+    /// Whether it lists films or shows.
+    pub const fn kind(self) -> Kind {
+        match self {
+            ExploreList::Popular | ExploreList::TopRated(_) => Kind::Films,
+            ExploreList::PopularShows | ExploreList::TopRatedShows(_) => Kind::Shows,
+        }
+    }
+
+    /// A top rated list's window; none for a popular list.
+    pub const fn window(self) -> Option<Window> {
+        match self {
+            ExploreList::Popular | ExploreList::PopularShows => None,
+            ExploreList::TopRated(w) | ExploreList::TopRatedShows(w) => Some(w),
+        }
+    }
+}
+
+/// A film or a show of an Explore list.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ExploreItem {
+    /// A film or a show (its list's kind): with the TMDB id, what names it.
+    pub kind: Kind,
     pub tmdb_id: u64,
     /// TMDB's title, in the library's language.
     pub title: String,
+    /// A film's release year, a show's first.
     pub year: Option<u16>,
     pub overview: Option<String>,
     /// About 342 wide, as a library title's.
@@ -638,8 +693,9 @@ pub struct ExploreItem {
     pub ratings: Ratings,
     /// Its place in the list, from 1 (Popular: its rank in popularity).
     pub rank: u16,
-    /// The library's film with the same TMDB id (its first file's item), if there is one: a
-    /// UI treats the entry as that item.
+    /// The library's title with the same TMDB id, if there is one: a UI treats the entry as
+    /// that item. A film's: its first file's item; a show's: the show's item, as `All` of
+    /// [`Kind::Shows`] gives it ([`ItemKind::Show`]; its episodes by its [`Item::show`]).
     pub in_library: Option<ItemId>,
 }
 
@@ -729,8 +785,13 @@ pub enum LibraryRequest {
     Details { id: QueryId, item: ItemId },
     /// An Explore list (the module's comment, "Explore").
     Explore { id: QueryId, list: ExploreList },
-    /// A film's details by its TMDB id, for an Explore entry not in the library.
-    ExploreDetails { id: QueryId, tmdb_id: u64 },
+    /// A film's or a show's details by its kind and TMDB id, for an Explore entry not in the
+    /// library.
+    ExploreDetails {
+        id: QueryId,
+        kind: Kind,
+        tmdb_id: u64,
+    },
 }
 
 /// What the library tells a UI.
@@ -823,12 +884,13 @@ pub enum LibraryEvent {
     /// The answer to [`LibraryRequest::ExploreDetails`].
     ExploreDetails {
         id: QueryId,
+        kind: Kind,
         tmdb_id: u64,
         details: Result<Box<Details>, ExploreError>,
     },
 }
 
-/// The most films an Explore list has.
+/// The most films, or shows, an Explore list has.
 pub const EXPLORE_ITEMS: usize = 40;
 /// How long the Popular list is kept before it is fetched again (when asked).
 pub const EXPLORE_POPULAR_FOR: Duration = Duration::from_secs(4 * 3600);

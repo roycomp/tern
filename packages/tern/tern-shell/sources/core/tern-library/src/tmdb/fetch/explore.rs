@@ -2,16 +2,17 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! A round's Explore part (docs/decisions/0013-the-library.md, "Explore"; what is asked:
-//! [`crate::explore`]): a list or a film's details a UI waits for, fetched at the next step's
-//! turn and answered ([`super::Control::explore_done`]) whatever happens, the list kept in the
-//! store.
+//! [`crate::explore`]): a list, or a film's or a show's details, a UI waits for, fetched at
+//! the next step's turn and answered ([`super::Control::explore_done`]) whatever happens, the
+//! list kept in the store. Films and shows alike: each from its own TMDB and MDBList paths,
+//! its ratings kept by its kind.
 //!
 //! "Top rated" asks MDBList's catalogue first. Answered `202` (being built), it is asked
 //! again after its `Retry-After` (at most [`BUILD_WAIT`], [`BUILD_TRIES`] times); refused
 //! (`403`, its query limit, or any other refusal), it isn't asked again before the next UTC
 //! day; either way the list comes from TMDB's films of the window instead
-//! (`crate::explore`'s comment), as it does when too few of the catalogue's films have the
-//! votes the score needs (it has no vote floor of its own: [`too_few`]). A list with no film
+//! (`crate::explore`'s comment), as it does when too few of the catalogue's titles have the
+//! votes the score needs (it has no vote floor of its own: [`too_few`]). A list with no title
 //! is never kept: it is the wish's failure.
 
 use std::collections::HashSet;
@@ -50,8 +51,8 @@ pub(crate) fn too_few(left: usize, given: usize) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExploreWish {
     List(List),
-    /// A film's details by its TMDB id.
-    Details(i64),
+    /// A film's or a show's details by its kind and TMDB id.
+    Details(TitleKind, i64),
 }
 
 /// Why a wish couldn't be had.
@@ -73,12 +74,23 @@ pub enum ExploreDone {
         list: List,
         result: Result<(), ExploreFail>,
     },
-    /// A film's details as for a library title (its `id` 0: no library title), with its
-    /// ratings as kept.
+    /// A film's or a show's details as for a library title, with its ratings as kept.
     Details {
+        kind: TitleKind,
         tmdb: i64,
-        result: Result<Box<TitleMeta>, ExploreFail>,
+        result: Result<Box<ExploreTitle>, ExploreFail>,
     },
+}
+
+/// A film's or a show's details for Explore.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExploreTitle {
+    /// As for a library title (its `id` 0: no library title).
+    pub meta: TitleMeta,
+    /// A show's seasons as TMDB counts them.
+    pub seasons: Option<u16>,
+    /// A show's last year, once it has ended.
+    pub last_year: Option<u16>,
 }
 
 fn fail_of(h: &Halt) -> ExploreFail {
@@ -129,13 +141,13 @@ impl Fetcher<'_> {
                 ctl.explore_done(super::ExploreDone::List { list, result });
                 halt.map_or(Ok(()), Err)
             }
-            ExploreWish::Details(tmdb) => {
-                let got = self.explore_film(ctx, tmdb, ctl);
+            ExploreWish::Details(kind, tmdb) => {
+                let got = self.explore_title(ctx, kind, tmdb, ctl);
                 let (result, halt) = match got {
                     Ok(r) => (r, None),
                     Err(h) => (Err(fail_of(&h)), Some(h)),
                 };
-                ctl.explore_done(super::ExploreDone::Details { tmdb, result });
+                ctl.explore_done(super::ExploreDone::Details { kind, tmdb, result });
                 halt.map_or(Ok(()), Err)
             }
         }
@@ -148,18 +160,19 @@ impl Fetcher<'_> {
         list: List,
         ctl: &mut dyn Control,
     ) -> Step<Result<(), ExploreFail>> {
+        let kind = list.kind();
         let (items, by) = match list {
-            List::Popular => match self.tmdb_list(ctx, |p| ctx.popular(p), ctl)? {
+            List::Popular(_) => match self.tmdb_list(ctx, kind, |p| ctx.popular(kind, p), ctl)? {
                 Ok(items) => {
                     let ids: Vec<i64> = items.iter().map(|i| i.tmdb).collect();
-                    self.rate_and_keep(&ids, ctl)?;
+                    self.rate_and_keep(kind, &ids, ctl)?;
                     (items, None)
                 }
                 Err(e) => return Ok(Err(e)),
             },
-            List::TopRated { window, by } => match self.catalog(ctx, window, by, ctl)? {
+            List::TopRated { window, by, .. } => match self.catalog(ctx, kind, window, by, ctl)? {
                 Some(items) => (items, Some(by)),
-                None => match self.discover(ctx, window, by, ctl)? {
+                None => match self.discover(ctx, kind, window, by, ctl)? {
                     Ok(got) => got,
                     Err(e) => return Ok(Err(e)),
                 },
@@ -167,12 +180,13 @@ impl Fetcher<'_> {
         };
         if items.is_empty() {
             return Ok(Err(ExploreFail::Unreachable(format!(
-                "no film in the list {}",
+                "nothing in the list {}",
                 list.key()
             ))));
         }
         let now = ctl.wall();
         self.lib.put_explore(
+            kind,
             &list.key(),
             &ctx.language,
             by.map(RatingSource::text),
@@ -182,10 +196,11 @@ impl Fetcher<'_> {
         Ok(Ok(()))
     }
 
-    /// TMDB's list, its pages (`page(n)`) read in its order.
+    /// TMDB's list of `kind`, its pages (`page(n)`) read in its order.
     fn tmdb_list(
         &mut self,
         ctx: &Context,
+        kind: TitleKind,
         page: impl Fn(u8) -> super::Request,
         ctl: &mut dyn Control,
     ) -> Step<Result<Vec<ExploreRecord>, ExploreFail>> {
@@ -200,7 +215,7 @@ impl Fetcher<'_> {
                     req.redacted()
                 ))));
             }
-            match api::read_list(&resp.body, ctx) {
+            match api::read_list(kind, &resp.body, ctx) {
                 Ok(page) => {
                     let last = page.is_empty();
                     items.extend(page);
@@ -219,14 +234,15 @@ impl Fetcher<'_> {
         Ok(Ok(keep(items)))
     }
 
-    /// The ratings of `ids` (films): those fetched lately as kept, the rest asked of
+    /// The ratings of `ids` (of `kind`): those fetched lately as kept, the rest asked of
     /// MDBList in one batch and kept. None when none is kept and MDBList can't be asked.
     fn rate_and_keep(
         &mut self,
+        kind: TitleKind,
         ids: &[i64],
         ctl: &mut dyn Control,
     ) -> Step<Option<std::collections::HashMap<i64, RatingsRecord>>> {
-        let mut kept = self.lib.recent_ratings(TitleKind::Film, ids, ctl.wall())?;
+        let mut kept = self.lib.recent_ratings(kind, ids, ctl.wall())?;
         let ask: Vec<i64> = ids
             .iter()
             .copied()
@@ -235,11 +251,11 @@ impl Fetcher<'_> {
         if ask.is_empty() {
             return Ok(Some(kept));
         }
-        let got = self.rate(TitleKind::Film, &ask, false, ctl)?;
+        let got = self.rate(kind, &ask, false, ctl)?;
         match got {
             Some(got) => {
                 let now = ctl.wall();
-                self.store_ratings(TitleKind::Film, &got, now)?;
+                self.store_ratings(kind, &got, now)?;
                 kept.extend(got);
                 Ok(Some(kept))
             }
@@ -248,12 +264,13 @@ impl Fetcher<'_> {
         }
     }
 
-    /// The catalogue's best of the window by `by`, filled from TMDB (in the library's
-    /// language); none where it can't be had (no key, refused, still being built, MDBList
-    /// not asked now).
+    /// The catalogue's best of `kind` of the window by `by`, filled from TMDB (in the
+    /// library's language); none where it can't be had (no key, refused, still being built,
+    /// MDBList not asked now).
     fn catalog(
         &mut self,
         ctx: &Context,
+        kind: TitleKind,
         window: Window,
         by: RatingSource,
         ctl: &mut dyn Control,
@@ -266,7 +283,7 @@ impl Fetcher<'_> {
             return Ok(None);
         }
         let (from, to) = dates(window, now);
-        let req = mdblist::catalog(&key, from.as_deref(), &to, by);
+        let req = mdblist::catalog(&key, kind, from.as_deref(), &to, by);
         let mut tries = 0;
         let resp = loop {
             let Some(resp) = self.mdb_send(&req, ctl)? else {
@@ -292,7 +309,7 @@ impl Fetcher<'_> {
             .then(|| mdblist::read_catalog(&resp.body).ok())
             .flatten();
         let Some(read) = read else {
-            // its query limit (403), or any other refusal: TMDB's films until tomorrow
+            // its query limit (403), or any other refusal: TMDB's titles until tomorrow
             self.mdb.catalog_resume_at = next_day(now);
             self.mdb.note_catalog(resp.status);
             return Ok(None);
@@ -327,16 +344,16 @@ impl Fetcher<'_> {
             .map(|t| (t.tmdb, t.ratings))
             .collect();
         let now = ctl.wall();
-        self.store_ratings(TitleKind::Film, &given, now)?;
+        self.store_ratings(kind, &given, now)?;
         let mut asked = given;
         if !missing.is_empty()
-            && let Some(more) = self.rate_and_keep(&missing, ctl)?
+            && let Some(more) = self.rate_and_keep(kind, &missing, ctl)?
         {
             asked.extend(more);
         }
         let mut items = Vec::with_capacity(rated.len());
         for t in &rated {
-            if let Some(rec) = self.brief(ctx, t, ctl)? {
+            if let Some(rec) = self.brief(ctx, kind, t, ctl)? {
                 let r = asked.get(&t.tmdb).copied().unwrap_or_default();
                 items.push((rec, r));
             }
@@ -349,33 +366,35 @@ impl Fetcher<'_> {
         Ok(Some(items.into_iter().map(|(i, _)| i).collect()))
     }
 
-    /// A catalogue's film as TMDB has it in the library's language (as kept for another list
-    /// when it is); none when TMDB has it not.
+    /// A catalogue's film (show) as TMDB has it in the library's language (as kept for
+    /// another list when it is); none when TMDB has it not.
     fn brief(
         &mut self,
         ctx: &Context,
+        kind: TitleKind,
         t: &Rated,
         ctl: &mut dyn Control,
     ) -> Step<Option<ExploreRecord>> {
-        if let Some(known) = self.lib.explore_known(t.tmdb, &ctx.language)? {
+        if let Some(known) = self.lib.explore_known(kind, t.tmdb, &ctx.language)? {
             return Ok(Some(known));
         }
         if ctl.interrupted() {
             return Err(Halt::Outcome(Outcome::Interrupted));
         }
-        let req = ctx.movie_brief(t.tmdb);
+        let req = ctx.brief(kind, t.tmdb);
         let resp = self.send(&req, ctl)?;
         if resp.status != 200 {
             return Ok(None);
         }
-        Ok(api::read_brief(&resp.body, ctx).ok())
+        Ok(api::read_brief(kind, &resp.body, ctx).ok())
     }
 
-    /// TMDB's films of the window with its vote floor, their ratings from MDBList, sorted by
-    /// `by` when MDBList answered (else TMDB's order: the score is none).
+    /// TMDB's films (shows) of the window with its vote floor, their ratings from MDBList,
+    /// sorted by `by` when MDBList answered (else TMDB's order: the score is none).
     fn discover(
         &mut self,
         ctx: &Context,
+        kind: TitleKind,
         window: Window,
         by: RatingSource,
         ctl: &mut dyn Control,
@@ -384,14 +403,15 @@ impl Fetcher<'_> {
         let floor = explore::vote_floor(window);
         let items = match self.tmdb_list(
             ctx,
-            |p| ctx.discover_top(from.as_deref(), &to, floor, p),
+            kind,
+            |p| ctx.discover_top(kind, from.as_deref(), &to, floor, p),
             ctl,
         )? {
             Ok(items) => items,
             Err(e) => return Ok(Err(e)),
         };
         let ids: Vec<i64> = items.iter().map(|i| i.tmdb).collect();
-        let Some(got) = self.rate_and_keep(&ids, ctl)? else {
+        let Some(got) = self.rate_and_keep(kind, &ids, ctl)? else {
             return Ok(Ok((items, None)));
         };
         let mut rated: Vec<(ExploreRecord, RatingsRecord)> = items
@@ -405,38 +425,47 @@ impl Fetcher<'_> {
         Ok(Ok((rated.into_iter().map(|(i, _)| i).collect(), Some(by))))
     }
 
-    /// A film's details from TMDB (one request), with its ratings as kept (or asked).
-    fn explore_film(
+    /// A film's or a show's details from TMDB (one request), with its ratings as kept (or
+    /// asked).
+    fn explore_title(
         &mut self,
         ctx: &Context,
+        kind: TitleKind,
         tmdb: i64,
         ctl: &mut dyn Control,
-    ) -> Step<Result<Box<TitleMeta>, ExploreFail>> {
-        let req = ctx.movie(tmdb);
+    ) -> Step<Result<Box<ExploreTitle>, ExploreFail>> {
+        let req = match kind {
+            TitleKind::Film => ctx.movie(tmdb),
+            TitleKind::Show => ctx.tv(tmdb),
+        };
         let resp = self.send(&req, ctl)?;
-        let rec = match resp.status {
-            200 => {
-                api::read_movie(&resp.body, ctx).map_err(|e| format!("{} ({e})", req.redacted()))
+        let read = |body: &[u8]| match kind {
+            TitleKind::Film => api::read_movie(body, ctx).map(|r| (r, (None, None))),
+            TitleKind::Show => {
+                api::read_tv(body, ctx).and_then(|r| Ok((r, api::read_tv_span(body)?)))
             }
+        };
+        let rec = match resp.status {
+            200 => read(&resp.body).map_err(|e| format!("{} ({e})", req.redacted())),
             s => Err(format!("TMDB answered {s} to {}", req.redacted())),
         };
-        let rec = match rec {
+        let (rec, (seasons, last_year)) = match rec {
             Ok(r) => r,
             Err(why) => return Ok(Err(ExploreFail::Unreachable(why))),
         };
-        let ratings = match self.lib.ratings_of(TitleKind::Film, tmdb)? {
+        let ratings = match self.lib.ratings_of(kind, tmdb)? {
             Some(r) => r,
             None => self
-                .rate_and_keep(&[tmdb], ctl)?
+                .rate_and_keep(kind, &[tmdb], ctl)?
                 .and_then(|got| got.get(&tmdb).copied())
                 .unwrap_or_default(),
         };
         let poster = self.lib.picture_ref(rec.poster.as_ref())?;
         let backdrop = self.lib.picture_ref(rec.backdrop.as_ref())?;
         let logo = self.lib.picture_ref(rec.logo.as_ref())?;
-        Ok(Ok(Box::new(TitleMeta {
+        let meta = TitleMeta {
             id: 0,
-            kind: TitleKind::Film,
+            kind,
             tmdb: rec.tmdb,
             imdb: rec.imdb,
             title: rec.title,
@@ -457,6 +486,11 @@ impl Fetcher<'_> {
                 .collect(),
             directors: rec.directors.into_iter().map(|(_, name)| name).collect(),
             ratings,
+        };
+        Ok(Ok(Box::new(ExploreTitle {
+            meta,
+            seasons,
+            last_year,
         })))
     }
 }

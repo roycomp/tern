@@ -5,10 +5,12 @@
 //! windows' dates, the keys they are kept under. The fetching is a round's
 //! (`tmdb::fetch`, its `explore` part), the keeping the store's (`store::ratings`).
 //!
-//! - **Popular:** TMDB's popular films, two pages (its order is its popularity), their
+//! Films and shows alike ([`List::kind`]; a show's window is the one it was first aired in).
+//!
+//! - **Popular:** TMDB's popular films (or shows), two pages (its order is its popularity), their
 //!   ratings from MDBList in one batch (those fetched in the last 48 hours reused:
 //!   `store::ratings::RATINGS_REUSED_FOR`).
-//! - **Top rated in a window:** MDBList's catalogue of films released in the window, sorted
+//! - **Top rated in a window:** MDBList's catalogue of films (shows) released in the window, sorted
 //!   by the score chosen, its entries with too few votes for that score left out
 //!   (`mdblist::min_votes`), each film's title, overview and pictures from TMDB (in the
 //!   library's language). Where the catalogue is refused (its query limit, any other refusal,
@@ -19,7 +21,9 @@
 
 use tern_core::prefs::RatingSource;
 
-/// The most films a list keeps (as `tern_api::library::EXPLORE_ITEMS`).
+use crate::store::meta::TitleKind;
+
+/// The most films (shows) a list keeps (as `tern_api::library::EXPLORE_ITEMS`).
 pub const ITEMS: usize = 40;
 /// TMDB's pages asked for a list (20 films each).
 pub const PAGES: u8 = 2;
@@ -54,27 +58,42 @@ impl Window {
     }
 }
 
-/// A list to fetch.
+/// A list to fetch, of films or of shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum List {
-    Popular,
-    TopRated { window: Window, by: RatingSource },
+    Popular(TitleKind),
+    TopRated {
+        kind: TitleKind,
+        window: Window,
+        by: RatingSource,
+    },
 }
 
 impl List {
-    /// The key it is kept under (a "Top rated" list per score: another setting is another
-    /// list).
-    pub fn key(self) -> String {
+    /// Films or shows.
+    pub fn kind(self) -> TitleKind {
         match self {
-            List::Popular => "popular".to_string(),
-            List::TopRated { window, by } => format!("top/{}/{}", window.word(), by.text()),
+            List::Popular(kind) | List::TopRated { kind, .. } => kind,
+        }
+    }
+
+    /// The key it is kept under (a "Top rated" list per score: another setting is another
+    /// list); a show's list's under `shows/` (the films' keys are as they were before shows).
+    pub fn key(self) -> String {
+        let list = match self {
+            List::Popular(_) => "popular".to_string(),
+            List::TopRated { window, by, .. } => format!("top/{}/{}", window.word(), by.text()),
+        };
+        match self.kind() {
+            TitleKind::Film => list,
+            TitleKind::Show => format!("shows/{list}"),
         }
     }
 }
 
-/// TMDB's vote floor for a window, when its films are asked of TMDB: a film of the last week
-/// has had little time to be voted on (TMDB's own "top rated" asks 200, which a week or a
-/// month seldom has).
+/// TMDB's vote floor for a window, when its films (shows) are asked of TMDB: a title of the
+/// last week has had little time to be voted on (TMDB's own "top rated" asks 200 of a film
+/// and of a show alike, which a week or a month seldom has).
 pub fn vote_floor(w: Window) -> u32 {
     match w {
         Window::Week => 20,
@@ -146,15 +165,16 @@ mod tests {
             [Window::Week, Window::Month, Window::Year, Window::AllTime].map(vote_floor),
             [20, 50, 200, 200]
         );
-        assert_eq!(List::Popular.key(), "popular");
-        assert_eq!(
-            List::TopRated {
-                window: Window::Month,
-                by: RatingSource::RtAudience
-            }
-            .key(),
-            "top/month/rt_audience"
-        );
+        assert_eq!(List::Popular(TitleKind::Film).key(), "popular");
+        assert_eq!(List::Popular(TitleKind::Show).key(), "shows/popular");
+        let top = |kind| List::TopRated {
+            kind,
+            window: Window::Month,
+            by: RatingSource::RtAudience,
+        };
+        assert_eq!(top(TitleKind::Film).key(), "top/month/rt_audience");
+        assert_eq!(top(TitleKind::Show).key(), "shows/top/month/rt_audience");
+        assert_eq!(top(TitleKind::Show).kind(), TitleKind::Show);
         assert_eq!(utc_day(86_399), 0);
     }
 }

@@ -9,7 +9,7 @@
 use super::*;
 use crate::explore::{List, Window};
 use crate::mdblist::{self, Key};
-use crate::store::ratings::{RatingsRecord, ScoreRecord};
+use crate::store::ratings::{InLibrary, RatingsRecord, ScoreRecord};
 use tern_core::prefs::RatingSource;
 
 const KEY: &str = "invented-mdb-KEY";
@@ -29,6 +29,10 @@ fn ratings_of(kind: &str, id: i64) -> &'static str {
         }
         ("show", 701) => {
             r#"[{"source":"imdb","value":8.2,"votes":5000},{"source":"tomatoes","value":100,"votes":12}]"#
+        }
+        ("show", 920_001) => r#"[{"source":"imdb","value":8.6,"votes":1200}]"#,
+        ("show", 920_003) => {
+            r#"[{"source":"imdb","value":7.0,"votes":800},{"source":"tomatoes","value":90,"votes":20}]"#
         }
         _ => "[]",
     }
@@ -59,6 +63,20 @@ pub(super) fn answer(req: &Request) -> Response {
               {"title":"North of Nowhere","year":2030,"ids":{"tmdbid":"910005"}},
               {"title":"The Salt Road","year":2030,"ids":{"tmdbid":910003},
                "ratings":[{"source":"imdb","value":6.2,"votes":700}]}],
+             "pagination":{"has_more":false}}"#
+                .to_string(),
+        );
+    }
+    if t.starts_with("/catalog/show?") {
+        return json(
+            r#"{"shows":[
+              {"title":"Few Votes Show","year":2030,"ids":{"tmdbid":920007},
+               "ratings":[{"source":"imdb","value":9.8,"votes":15}]},
+              {"title":"Tidewater Station","year":2030,"ids":{"tmdbid":920001},
+               "ratings":[{"source":"imdb","value":8.6,"votes":1200}]},
+              {"title":"Harbour Lights","year":2019,"ids":{"tmdbid":701},
+               "ratings":[{"source":"imdb","value":8.2,"votes":5000}]},
+              {"title":"The Long Ledger","year":2030,"ids":{"tmdbid":920003}}],
              "pagination":{"has_more":false}}"#
                 .to_string(),
         );
@@ -120,6 +138,29 @@ fn results(ids: &[i64]) -> String {
     format!(r#"{{"page":1,"results":[{}]}}"#, list.join(","))
 }
 
+/// A made-up show as TMDB has it (a list's entry, or its details with what is appended):
+/// one has ended.
+fn show(id: i64) -> String {
+    let (name, status, last) = match id {
+        920_001 => ("Tidewater Station", "Returning Series", "2030-03-15"),
+        920_003 => ("The Long Ledger", "Ended", "2029-11-02"),
+        701 => ("Harbour Lights", "Returning Series", "2030-03-01"),
+        _ => ("Copper Valley", "In Production", "2030-02-01"),
+    };
+    format!(
+        r#"{{"id":{id},"name":"{name}","overview":"Made up.","first_air_date":"2026-03-12",
+            "last_air_date":"{last}","status":"{status}","number_of_seasons":3,
+            "poster_path":"/s{id}.jpg","backdrop_path":"/sb{id}.jpg","episode_run_time":[50],
+            "genres":[{{"id":18,"name":"Drama"}}],"created_by":[{{"id":3,"name":"Ola Brin"}}],
+            "credits":{{"cast":[{{"id":4,"name":"Ena Moss","character":"Stationmaster","order":0}}]}}}}"#
+    )
+}
+
+fn shows(ids: &[i64]) -> String {
+    let list: Vec<String> = ids.iter().map(|i| show(*i)).collect();
+    format!(r#"{{"page":1,"results":[{}]}}"#, list.join(","))
+}
+
 /// TMDB's answers for Explore: its popular films, its films of a window, a film.
 pub(super) fn tmdb_answer(t: &str) -> Option<String> {
     let page2 = t.contains("page=2");
@@ -136,6 +177,23 @@ pub(super) fn tmdb_answer(t: &str) -> Option<String> {
         } else {
             results(&[910_005, 910_001, 910_003])
         });
+    }
+    if t.starts_with("/3/tv/popular?") {
+        return Some(if page2 {
+            shows(&[920_005])
+        } else {
+            shows(&[920_001, 701, 920_003])
+        });
+    }
+    if t.starts_with("/3/discover/tv?") {
+        return Some(if page2 {
+            shows(&[])
+        } else {
+            shows(&[920_005, 920_001, 920_003])
+        });
+    }
+    if let Some(rest) = t.strip_prefix("/3/tv/920") {
+        return Some(show(920_000 + digits(rest)));
     }
     let rest = t.strip_prefix("/3/movie/910")?;
     Some(film(910_000 + digits(rest)))
@@ -387,12 +445,15 @@ fn popular_is_tmdb_s_with_mdblist_s_ratings_and_the_library_s_film() {
         return;
     }
     let mut w = matched("mdb-popular", true);
-    let (o, ctl) = wish(&mut w, vec![ExploreWish::List(List::Popular)]);
+    let (o, ctl) = wish(
+        &mut w,
+        vec![ExploreWish::List(List::Popular(TitleKind::Film))],
+    );
     assert_eq!(o, Outcome::Done);
     assert_eq!(
         ctl.explored,
         [ExploreDone::List {
-            list: List::Popular,
+            list: List::Popular(TitleKind::Film),
             result: Ok(())
         }]
     );
@@ -416,7 +477,7 @@ fn popular_is_tmdb_s_with_mdblist_s_ratings_and_the_library_s_film() {
         got,
         [
             (910_001, None, Some(81)),
-            (501, paper, Some(74)),
+            (501, paper.map(InLibrary::Film), Some(74)),
             (910_003, None, Some(62)),
             (910_005, None, None)
         ]
@@ -426,7 +487,10 @@ fn popular_is_tmdb_s_with_mdblist_s_ratings_and_the_library_s_film() {
     assert!(!w.asked().iter().any(|(h, _, _)| h == IMAGE_HOST));
     // fetched again a few hours on: TMDB's list again, the ratings as kept
     w.clock.0.fetch_add(5 * 3600 * 1000, Ordering::SeqCst);
-    wish(&mut w, vec![ExploreWish::List(List::Popular)]);
+    wish(
+        &mut w,
+        vec![ExploreWish::List(List::Popular(TitleKind::Film))],
+    );
     assert_eq!(w.net.bodies.len(), 1, "no MDBList request");
     let kept = w.lib.explore_list("popular").expect("read").expect("kept");
     assert_eq!(kept.items[0].ratings.imdb.map(|s| s.value), Some(81));
@@ -439,6 +503,7 @@ fn top_rated_comes_from_the_catalogue_with_its_vote_floor() {
     }
     let mut w = matched("mdb-catalog", true);
     let list = List::TopRated {
+        kind: TitleKind::Film,
         window: Window::Week,
         by: RatingSource::Imdb,
     };
@@ -476,6 +541,7 @@ fn top_rated_comes_from_the_catalogue_with_its_vote_floor() {
     };
     assert_eq!(briefs(&w), 3);
     let month = List::TopRated {
+        kind: TitleKind::Film,
         window: Window::Month,
         by: RatingSource::Imdb,
     };
@@ -489,6 +555,7 @@ fn a_catalogue_being_built_is_asked_again_and_refused_falls_back_to_tmdb() {
         return;
     }
     let list = List::TopRated {
+        kind: TitleKind::Film,
         window: Window::Week,
         by: RatingSource::RtAudience,
     };
@@ -534,6 +601,7 @@ fn a_catalogue_being_built_is_asked_again_and_refused_falls_back_to_tmdb() {
         ..status(403)
     }));
     let month = List::TopRated {
+        kind: TitleKind::Film,
         window: Window::Month,
         by: RatingSource::RtAudience,
     };
@@ -580,6 +648,7 @@ fn without_mdblist_top_rated_is_tmdb_s_order() {
     }
     let mut w = matched("mdb-none", false);
     let list = List::TopRated {
+        kind: TitleKind::Film,
         window: Window::AllTime,
         by: RatingSource::Imdb,
     };
@@ -610,21 +679,28 @@ fn a_film_s_details_are_always_answered() {
     let mut w = matched("mdb-details", true);
     let (_, ctl) = wish(
         &mut w,
-        vec![ExploreWish::Details(910_999), ExploreWish::Details(910_001)],
+        vec![
+            ExploreWish::Details(TitleKind::Film, 910_999),
+            ExploreWish::Details(TitleKind::Film, 910_001),
+        ],
     );
     let [
         ExploreDone::Details {
+            kind: TitleKind::Film,
             tmdb: 910_001,
-            result: Ok(meta),
+            result: Ok(got),
         },
         ExploreDone::Details {
             tmdb: 910_999,
             result: Ok(other),
+            ..
         },
     ] = ctl.explored.as_slice()
     else {
         panic!("{:?}", ctl.explored);
     };
+    let meta = &got.meta;
+    assert_eq!((got.seasons, got.last_year), (None, None));
     assert_eq!(
         (meta.title.as_str(), meta.runtime),
         ("Glass Harbour", Some(99))
@@ -634,25 +710,260 @@ fn a_film_s_details_are_always_answered() {
     assert_eq!(meta.directors, ["Ivo Penn"]);
     assert_eq!(meta.ratings.imdb, s(81, Some(900)));
     assert!(meta.poster.is_some() && meta.id == 0);
-    assert_eq!(other.tmdb, 910_999);
+    assert_eq!(other.meta.tmdb, 910_999);
     // not found: answered so
-    let (_, ctl) = wish(&mut w, vec![ExploreWish::Details(404)]);
+    let (_, ctl) = wish(&mut w, vec![ExploreWish::Details(TitleKind::Film, 404)]);
     assert!(matches!(
         ctl.explored.as_slice(),
         [ExploreDone::Details {
+            kind: TitleKind::Film,
             tmdb: 404,
             result: Err(ExploreFail::Unreachable(_))
         }]
     ));
     // no answer at all: answered, and the round ends offline
     w.net.broken.push(("/3/movie/910002", NetError::Timeout));
-    let (o, ctl) = wish(&mut w, vec![ExploreWish::Details(910_002)]);
+    let (o, ctl) = wish(&mut w, vec![ExploreWish::Details(TitleKind::Film, 910_002)]);
     assert!(matches!(o, Outcome::Offline(_)));
     assert!(matches!(
         ctl.explored.as_slice(),
         [ExploreDone::Details {
             result: Err(ExploreFail::Unreachable(_)),
             ..
+        }]
+    ));
+}
+
+/// The library's show (701) as the store has it: its group.
+fn harbour(w: &mut World) -> Option<store::meta::GroupId> {
+    w.lib.show_of_tmdb(701).expect("read")
+}
+
+/// Popular shows as the films: TMDB's, MDBList's ratings of shows in one batch (the library's
+/// show's reused), the library's show linked by its group.
+#[test]
+fn popular_shows_are_tmdb_s_with_their_ratings_and_the_library_s_show() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = matched("mdb-popular-shows", true);
+    let list = List::Popular(TitleKind::Show);
+    let (o, ctl) = wish(&mut w, vec![ExploreWish::List(list)]);
+    assert_eq!(o, Outcome::Done);
+    assert_eq!(
+        ctl.explored,
+        [ExploreDone::List {
+            list,
+            result: Ok(())
+        }]
+    );
+    let tmdb: Vec<String> = w.asked().into_iter().map(|(_, t, _)| t).collect();
+    assert!(tmdb[0].starts_with("/3/tv/popular?language=en-US&page=1"));
+    assert!(tmdb[1].starts_with("/3/tv/popular?language=en-US&page=2"));
+    assert_eq!(mdb_asked(&w), ["/tmdb/show?apikey=KEY"]);
+    assert_eq!(
+        w.net.bodies,
+        [Some(r#"{"ids":[920001,920003,920005]}"#.into())]
+    );
+    let kept = w
+        .lib
+        .explore_list("shows/popular")
+        .expect("read")
+        .expect("kept");
+    assert_eq!(kept.kind, TitleKind::Show);
+    let group = harbour(&mut w).expect("the library's show");
+    let got: Vec<_> = kept
+        .items
+        .iter()
+        .map(|i| {
+            (
+                i.tmdb,
+                i.title.as_str(),
+                i.in_library,
+                i.ratings.imdb.map(|s| s.value),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (920_001, "Tidewater Station", None, Some(86)),
+            (
+                701,
+                "Harbour Lights",
+                Some(InLibrary::Show(group)),
+                Some(82)
+            ),
+            (920_003, "The Long Ledger", None, Some(70)),
+            (920_005, "Copper Valley", None, None)
+        ]
+    );
+    assert_eq!(kept.items[0].year, Some(2026), "its first air date's year");
+    assert!(kept.items[0].poster.is_some() && kept.by.is_none());
+    // the films' list untouched, and none of the shows' ratings taken as a film's
+    assert_eq!(w.lib.explore_list("popular"), Ok(None));
+    assert_eq!(w.lib.ratings_of(TitleKind::Film, 920_001), Ok(None));
+}
+
+/// Top rated shows from the shows' catalogue as the films' from theirs: its vote floor, the
+/// missing score asked in a batch of shows, each show's text from TMDB's `/tv/`, sorted.
+#[test]
+fn top_rated_shows_come_from_their_catalogue() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = matched("mdb-catalog-shows", true);
+    let list = List::TopRated {
+        kind: TitleKind::Show,
+        window: Window::Week,
+        by: RatingSource::Imdb,
+    };
+    let (_, ctl) = wish(&mut w, vec![ExploreWish::List(list)]);
+    assert_eq!(
+        ctl.explored,
+        [ExploreDone::List {
+            list,
+            result: Ok(())
+        }]
+    );
+    let mdb = mdb_asked(&w);
+    assert_eq!(
+        mdb[0],
+        "/catalog/show?released_from=2030-03-10&released_to=2030-03-17&sort=imdbrating\
+         &sort_order=desc&append_to_response=ratings_all&limit=100&apikey=KEY"
+    );
+    assert_eq!(mdb[1], "/tmdb/show?apikey=KEY");
+    assert_eq!(w.net.bodies[1].as_deref(), Some(r#"{"ids":[920003]}"#));
+    assert_eq!(list.key(), "shows/top/week/imdb");
+    assert_eq!(tmdb_ids(&mut w, &list.key()), [920_001, 701, 920_003]);
+    let briefs: Vec<String> = w
+        .asked()
+        .into_iter()
+        .map(|(_, t, _)| t)
+        .filter(|t| t.starts_with("/3/tv/"))
+        .collect();
+    assert_eq!(briefs.len(), 3, "{briefs:?}");
+    let kept = w
+        .lib
+        .explore_list(&list.key())
+        .expect("read")
+        .expect("kept");
+    let group = harbour(&mut w);
+    assert_eq!(kept.items[1].in_library, group.map(InLibrary::Show));
+    assert_eq!(kept.items[2].ratings.imdb.map(|s| s.value), Some(70));
+    assert_eq!(
+        w.lib.ratings_of(TitleKind::Show, 920_003).expect("read"),
+        Some(RatingsRecord {
+            imdb: s(70, Some(800)),
+            rt_critics: s(90, Some(20)),
+            rt_audience: None
+        })
+    );
+}
+
+/// The shows' catalogue refused: TMDB's shows first aired in the window with its vote floor
+/// (no genre left out), sorted on the box; without an MDBList key, TMDB's order.
+#[test]
+fn top_rated_shows_fall_back_to_tmdb_s_discover() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = matched("mdb-403-shows", true);
+    w.net.mdb_queue.push(Ok(Response {
+        body: br#"{"error":"query limit"}"#.to_vec(),
+        ..status(403)
+    }));
+    let list = List::TopRated {
+        kind: TitleKind::Show,
+        window: Window::Month,
+        by: RatingSource::Imdb,
+    };
+    let (_, ctl) = wish(&mut w, vec![ExploreWish::List(list)]);
+    assert_eq!(ctl.explored.len(), 1);
+    let discover: Vec<String> = w
+        .asked()
+        .into_iter()
+        .map(|(_, t, _)| t)
+        .filter(|t| t.starts_with("/3/discover/tv?"))
+        .collect();
+    let d = &discover[0];
+    assert!(d.contains("vote_count.gte=50"), "{d}");
+    assert!(d.contains("first_air_date.gte=2030-02-15"), "{d}");
+    assert!(d.contains("first_air_date.lte=2030-03-17"), "{d}");
+    assert!(d.contains("include_null_first_air_dates=false"), "{d}");
+    assert!(
+        !d.contains("without_genres") && !d.contains("primary_release"),
+        "{d}"
+    );
+    assert_eq!(tmdb_ids(&mut w, &list.key()), [920_001, 920_003, 920_005]);
+    // without MDBList: TMDB's order, no score
+    let mut w = matched("mdb-none-shows", false);
+    let all = List::TopRated {
+        kind: TitleKind::Show,
+        window: Window::AllTime,
+        by: RatingSource::Imdb,
+    };
+    wish(&mut w, vec![ExploreWish::List(all)]);
+    let d: Vec<String> = w.asked().into_iter().map(|(_, t, _)| t).collect();
+    assert!(d[0].starts_with("/3/discover/tv?") && d[0].contains("vote_count.gte=200"));
+    assert!(!d[0].contains("first_air_date.gte"));
+    assert_eq!(tmdb_ids(&mut w, &all.key()), [920_005, 920_001, 920_003]);
+    let kept = w.lib.explore_list(&all.key()).expect("read").expect("kept");
+    assert_eq!(kept.by, None);
+}
+
+/// A show's details as the library's show's (cast, creators, genres, overview), with its
+/// seasons and its years; its ratings asked of MDBList's shows; not found: answered so.
+#[test]
+fn a_show_s_details_are_always_answered() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = matched("mdb-show-details", true);
+    let (_, ctl) = wish(
+        &mut w,
+        vec![
+            ExploreWish::Details(TitleKind::Show, 920_001),
+            ExploreWish::Details(TitleKind::Show, 920_003),
+        ],
+    );
+    let [
+        ExploreDone::Details {
+            kind: TitleKind::Show,
+            tmdb: 920_003,
+            result: Ok(ended),
+        },
+        ExploreDone::Details {
+            tmdb: 920_001,
+            result: Ok(runs),
+            ..
+        },
+    ] = ctl.explored.as_slice()
+    else {
+        panic!("{:?}", ctl.explored);
+    };
+    let m = &ended.meta;
+    assert_eq!(m.kind, TitleKind::Show);
+    assert_eq!((m.title.as_str(), m.year), ("The Long Ledger", Some(2026)));
+    assert_eq!((ended.seasons, ended.last_year), (Some(3), Some(2029)));
+    assert_eq!((runs.seasons, runs.last_year), (Some(3), None));
+    assert_eq!(m.runtime, Some(50));
+    assert_eq!(m.genres, ["Drama"]);
+    assert_eq!(m.cast[0].name, "Ena Moss");
+    assert_eq!(m.directors, ["Ola Brin"], "its creators");
+    assert_eq!(m.ratings.rt_critics, s(90, Some(20)));
+    assert!(m.poster.is_some() && m.id == 0);
+    let asked: Vec<String> = w.asked().into_iter().map(|(_, t, _)| t).collect();
+    assert!(asked.iter().any(|t| t.starts_with("/3/tv/920003?")));
+    assert!(mdb_asked(&w).iter().all(|t| t.starts_with("/tmdb/show")));
+    // not found: answered so
+    let (_, ctl) = wish(&mut w, vec![ExploreWish::Details(TitleKind::Show, 404)]);
+    assert!(matches!(
+        ctl.explored.as_slice(),
+        [ExploreDone::Details {
+            kind: TitleKind::Show,
+            tmdb: 404,
+            result: Err(ExploreFail::Unreachable(_))
         }]
     ));
 }
@@ -804,6 +1115,7 @@ fn a_catalogue_under_the_vote_floor_falls_back_and_no_list_is_kept_empty() {
     let mut w = matched("mdb-low-votes", true);
     w.net.mdb_queue.push(Ok(ok(body.as_bytes())));
     let list = List::TopRated {
+        kind: TitleKind::Film,
         window: Window::Year,
         by: RatingSource::Imdb,
     };
@@ -839,7 +1151,10 @@ fn a_catalogue_under_the_vote_floor_falls_back_and_no_list_is_kept_empty() {
     // TMDB's list empty: failed, nothing kept
     let mut w = matched("mdb-empty", true);
     w.net.queued.push(Ok(ok(br#"{"page":1,"results":[]}"#)));
-    let (o, ctl) = wish(&mut w, vec![ExploreWish::List(List::Popular)]);
+    let (o, ctl) = wish(
+        &mut w,
+        vec![ExploreWish::List(List::Popular(TitleKind::Film))],
+    );
     assert_eq!(o, Outcome::Done);
     assert!(matches!(
         ctl.explored.as_slice(),
@@ -870,6 +1185,7 @@ fn a_202_s_wait_is_read_from_its_body() {
         return;
     }
     let list = List::TopRated {
+        kind: TitleKind::Film,
         window: Window::Week,
         by: RatingSource::Imdb,
     };

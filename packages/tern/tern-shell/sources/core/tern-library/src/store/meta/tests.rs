@@ -565,6 +565,7 @@ fn pictures_nothing_names_are_dropped() {
     )
     .expect("season");
     lib.put_explore(
+        TitleKind::Film,
         "popular",
         "en-US",
         None,
@@ -654,7 +655,7 @@ fn pictures_nothing_names_are_dropped() {
     assert_eq!(lib.drop_unused_pictures(&[]), Ok(1));
     assert_eq!(lib.picture(wanted), Ok(None));
     // the Explore list gone, its film's picture goes too
-    lib.put_explore("popular", "en-US", None, NOW, &[])
+    lib.put_explore(TitleKind::Film, "popular", "en-US", None, NOW, &[])
         .expect("emptied");
     assert_eq!(lib.drop_unused_pictures(&[]), Ok(1));
     assert_eq!(lib.picture(explore), Ok(None));

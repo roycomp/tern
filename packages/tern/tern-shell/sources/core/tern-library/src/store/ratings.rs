@@ -10,15 +10,16 @@
 //! cached 7 days at most). A title MDBList had nothing for is kept too (every score none),
 //! so it isn't asked again before it is due.
 //!
-//! **Explore's lists** are kept by a key (`popular`, `top/week/imdb` …: the list and, for
-//! "Top rated", the score it is ordered by), with their language and when they were fetched,
-//! each film in its order. Their pictures are rows of `pictures` like any (fetched when a UI
+//! **Explore's lists** are kept by a key (`popular`, `top/week/imdb`, `shows/popular` …: the
+//! list and, for "Top rated", the score it is ordered by), with their kind (films or shows),
+//! language and when they were fetched, each title in its order (its ratings those of its
+//! kind and TMDB id). Their pictures are rows of `pictures` like any (fetched when a UI
 //! asks, dropped by the cache's eviction and its 180 days), never a title's. A list is
 //! dropped after [`EXPLORE_KEPT_AT_MOST`].
 
 use std::time::Duration;
 
-use super::meta::{PictureId, PictureRef, TitleKind};
+use super::meta::{GroupId, PictureId, PictureRef, TitleKind};
 use super::{FileId, Library, Result, to_i64};
 use crate::sqlite::{Row, Value};
 
@@ -71,7 +72,7 @@ pub(crate) fn read_ratings(r: &Row<'_>, at: usize) -> crate::sqlite::Result<Rati
     })
 }
 
-/// A film of an Explore list to keep.
+/// A film or a show of an Explore list to keep.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExploreRecord {
     pub tmdb: i64,
@@ -82,7 +83,16 @@ pub struct ExploreRecord {
     pub backdrop: Option<PictureRef>,
 }
 
-/// A film of an Explore list, read back.
+/// The library's title an Explore list's has the TMDB id of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InLibrary {
+    /// A film's: its first file there.
+    Film(FileId),
+    /// A show's: its group (the show as one, its episodes there).
+    Show(GroupId),
+}
+
+/// A film or a show of an Explore list, read back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExploreRow {
     /// From 1.
@@ -94,13 +104,14 @@ pub struct ExploreRow {
     pub poster: Option<PictureId>,
     pub backdrop: Option<PictureId>,
     pub ratings: RatingsRecord,
-    /// The library's film with this TMDB id (its first file there), if any.
-    pub in_library: Option<FileId>,
+    /// The library's title of its kind with this TMDB id, if any.
+    pub in_library: Option<InLibrary>,
 }
 
-/// An Explore list as kept: when it was fetched, in which language, its films.
+/// An Explore list as kept: its kind, when it was fetched, in which language, its titles.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExploreKept {
+    pub kind: TitleKind,
     pub fetched: i64,
     pub language: String,
     /// The score it is in the order of (`RatingSource::text`); none: TMDB's order.
@@ -303,13 +314,41 @@ impl Library {
             .map(FileId))
     }
 
-    /// The list kept under `key`, if any, its films with their ratings as kept now and the
-    /// library's film of each.
+    /// The library's show with TMDB id `tmdb` matched with an episode there: its group (the
+    /// first, if two are matched to it), if any.
+    pub fn show_of_tmdb(&mut self, tmdb: i64) -> Result<Option<GroupId>> {
+        Ok(self
+            .stmt(
+                "SELECT min(g.id) FROM titles t JOIN groups g ON g.title = t.id \
+                 WHERE t.kind = 2 AND t.tmdb = ?1 AND g.kind = 2 AND g.state = 1 \
+                 AND EXISTS (SELECT 1 FROM recognised r JOIN files f ON f.id = r.file \
+                 WHERE r.grp = g.id AND f.missing_since IS NULL)",
+            )?
+            .query_one(&[Value::Int(tmdb)], |r| r.opt_int(0))?
+            .flatten()
+            .map(GroupId))
+    }
+
+    /// The library's title of `kind` with TMDB id `tmdb`, if any.
+    pub fn in_library(&mut self, kind: TitleKind, tmdb: i64) -> Result<Option<InLibrary>> {
+        Ok(match kind {
+            TitleKind::Film => self.film_of_tmdb(tmdb)?.map(InLibrary::Film),
+            TitleKind::Show => self.show_of_tmdb(tmdb)?.map(InLibrary::Show),
+        })
+    }
+
+    /// The list kept under `key`, if any, its titles with their ratings as kept now and the
+    /// library's title of each.
     pub fn explore_list(&mut self, key: &str) -> Result<Option<ExploreKept>> {
-        let Some((fetched, language, by)) = self
-            .stmt("SELECT fetched, language, by FROM explore_lists WHERE list = ?1")?
+        let Some((kind, fetched, language, by)) = self
+            .stmt("SELECT kind, fetched, language, by FROM explore_lists WHERE list = ?1")?
             .query_one(&[Value::Text(key)], |r| {
-                Ok((r.int(0)?, r.text(1)?, r.opt_text(2)?))
+                Ok((
+                    TitleKind::from_code(r.int(0)?),
+                    r.int(1)?,
+                    r.text(2)?,
+                    r.opt_text(3)?,
+                ))
             })?
         else {
             return Ok(None);
@@ -318,10 +357,10 @@ impl Library {
             .stmt(concat!(
                 "SELECT e.rank, e.tmdb, e.title, e.year, e.overview, e.poster, e.backdrop, ",
                 ratings_cols!(),
-                " FROM explore_items e LEFT JOIN ratings rt ON rt.kind = 1 \
+                " FROM explore_items e LEFT JOIN ratings rt ON rt.kind = ?2 \
                  AND rt.tmdb = e.tmdb WHERE e.list = ?1 ORDER BY e.rank"
             ))?
-            .query(&[Value::Text(key)], |r| {
+            .query(&[Value::Text(key), Value::Int(kind.code())], |r| {
                 Ok(ExploreRow {
                     rank: u16::try_from(r.int(0)?).unwrap_or(u16::MAX),
                     tmdb: r.int(1)?,
@@ -336,10 +375,11 @@ impl Library {
             })?;
         let mut items = Vec::with_capacity(rows.len());
         for mut row in rows {
-            row.in_library = self.film_of_tmdb(row.tmdb)?;
+            row.in_library = self.in_library(kind, row.tmdb)?;
             items.push(row);
         }
         Ok(Some(ExploreKept {
+            kind,
             fetched,
             language,
             by,
@@ -347,26 +387,39 @@ impl Library {
         }))
     }
 
-    /// A film of any list kept in `language`, as it was kept (its pictures' paths and sizes),
-    /// so that another list needn't ask TMDB for it again.
-    pub fn explore_known(&mut self, tmdb: i64, language: &str) -> Result<Option<ExploreRecord>> {
+    /// A title of `kind` of any list kept in `language`, as it was kept (its pictures' paths
+    /// and sizes), so that another list needn't ask TMDB for it again.
+    pub fn explore_known(
+        &mut self,
+        kind: TitleKind,
+        tmdb: i64,
+        language: &str,
+    ) -> Result<Option<ExploreRecord>> {
         let row = self
             .stmt(
                 "SELECT e.title, e.year, e.overview, pp.path, pp.size, pb.path, pb.size \
                  FROM explore_items e JOIN explore_lists l ON l.list = e.list \
                  LEFT JOIN pictures pp ON pp.id = e.poster \
                  LEFT JOIN pictures pb ON pb.id = e.backdrop \
-                 WHERE e.tmdb = ?1 AND l.language = ?2 ORDER BY l.fetched DESC LIMIT 1",
+                 WHERE e.tmdb = ?1 AND l.language = ?2 AND l.kind = ?3 \
+                 ORDER BY l.fetched DESC LIMIT 1",
             )?
-            .query_one(&[Value::Int(tmdb), Value::Text(language)], |r| {
-                Ok((
-                    r.text(0)?,
-                    r.opt_int(1)?,
-                    r.opt_text(2)?,
-                    r.opt_text(3)?.zip(r.opt_text(4)?),
-                    r.opt_text(5)?.zip(r.opt_text(6)?),
-                ))
-            })?;
+            .query_one(
+                &[
+                    Value::Int(tmdb),
+                    Value::Text(language),
+                    Value::Int(kind.code()),
+                ],
+                |r| {
+                    Ok((
+                        r.text(0)?,
+                        r.opt_int(1)?,
+                        r.opt_text(2)?,
+                        r.opt_text(3)?.zip(r.opt_text(4)?),
+                        r.opt_text(5)?.zip(r.opt_text(6)?),
+                    ))
+                },
+            )?;
         Ok(
             row.map(|(title, year, overview, poster, backdrop)| ExploreRecord {
                 tmdb,
@@ -379,11 +432,12 @@ impl Library {
         )
     }
 
-    /// A list fetched at `now` in `language`, in the order of the score `by` (none: TMDB's),
-    /// kept under `key` in the order given (what was kept under it before replaced); its
-    /// pictures' rows made.
+    /// A list of `kind` fetched at `now` in `language`, in the order of the score `by` (none:
+    /// TMDB's), kept under `key` in the order given (what was kept under it before replaced);
+    /// its pictures' rows made.
     pub fn put_explore(
         &mut self,
+        kind: TitleKind,
         key: &str,
         language: &str,
         by: Option<&str>,
@@ -394,13 +448,15 @@ impl Library {
             lib.stmt("DELETE FROM explore_lists WHERE list = ?1")?
                 .execute(&[Value::Text(key)])?;
             lib.stmt(
-                "INSERT INTO explore_lists (list, language, by, fetched) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO explore_lists (list, language, by, fetched, kind) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
             )?
             .execute(&[
                 Value::Text(key),
                 Value::Text(language),
                 by.map_or(Value::Null, Value::Text),
                 Value::Int(now),
+                Value::Int(kind.code()),
             ])?;
             for (i, it) in items.iter().enumerate() {
                 let poster = lib.picture_ref(it.poster.as_ref())?;

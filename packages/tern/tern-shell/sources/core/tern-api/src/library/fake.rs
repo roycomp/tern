@@ -20,8 +20,8 @@
 //!
 //! Step 3's (ratings, Explore: `explore`): the matched films and the show carry made-up
 //! ratings (some sources missing, some under [`FRESH`](super::FRESH), some at or over it);
-//! Explore's lists answered at once from a small made-up catalogue of films, two of them in
-//! the library, "Top rated" ordered by the score [`FakeLibrary::set_top_rated_by`] names
+//! Explore's lists answered at once from small made-up catalogues of films (two of them in
+//! the library) and of shows (the library's show among them), "Top rated" ordered by the score [`FakeLibrary::set_top_rated_by`] names
 //! (`crate::fake::FakeCore` follows `explore.top_rated_by`); [`FakeLibrary::hold_explore`]
 //! makes a list "loading" until [`FakeLibrary::release_explore`].
 
@@ -95,14 +95,16 @@ pub struct FakeLibrary {
 
 /// The fake's one show.
 pub const SHOW: ShowId = ShowId(1);
+/// Its item's id in `All` of shows ([`show_item`]).
+const SHOW_ITEM: u64 = 1001;
 /// Its item in `All` of shows.
 pub fn show_item() -> ItemId {
-    ItemId(1001)
+    ItemId(SHOW_ITEM)
 }
 
 /// A generated picture: its id, its full size as "fetched", its colour, whether it is a
 /// logo (alpha).
-const PICTURES: [(u64, u32, u32, [u8; 3], bool); 15] = [
+const PICTURES: [(u64, u32, u32, [u8; 3], bool); 17] = [
     (11, 342, 513, [180, 90, 40], false),
     (12, 1280, 720, [140, 70, 30], false),
     (13, 500, 150, [250, 230, 200], true),
@@ -119,6 +121,9 @@ const PICTURES: [(u64, u32, u32, [u8; 3], bool); 15] = [
     // Explore's films not in the library
     (61, 342, 513, [150, 40, 120], false),
     (62, 1280, 720, [110, 30, 90], false),
+    // Explore's shows not in the library
+    (63, 342, 513, [40, 120, 150], false),
+    (64, 1280, 720, [30, 90, 110], false),
 ];
 
 fn art(poster: u64, backdrop: u64, logo: Option<u64>, still: Option<u64>) -> Option<Box<Artwork>> {
@@ -991,8 +996,8 @@ impl FakeLibrary {
                 .into(),
             ],
             LibraryRequest::Explore { id, list } => vec![self.explore(*id, *list).into()],
-            LibraryRequest::ExploreDetails { id, tmdb_id } => {
-                vec![self.explore_details(*id, *tmdb_id).into()]
+            LibraryRequest::ExploreDetails { id, kind, tmdb_id } => {
+                vec![self.explore_details(*id, *kind, *tmdb_id).into()]
             }
         }
     }

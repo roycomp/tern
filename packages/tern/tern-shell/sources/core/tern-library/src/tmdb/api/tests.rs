@@ -330,6 +330,67 @@ fn a_show_and_its_season() {
     assert_eq!(s.poster.map(|p| p.path), Some("/s1.jpg".into()));
 }
 
+/// Explore's lists and briefs of shows: a show's name and first air date where a film has
+/// its title and release date; a show's seasons and, once it has ended, its last year.
+#[test]
+fn explore_s_shows_are_read_as_its_films() {
+    let c = ctx("en-US");
+    let body = br#"{"page":1,"results":[
+        {"id":920001,"name":"Tidewater Station","first_air_date":"2026-03-12",
+         "overview":"Made up.","poster_path":"/s.jpg","backdrop_path":"/b.jpg"},
+        {"id":920002,"title":"A Film's Shape","release_date":"2026-01-01"},
+        {"id":-4,"name":"Bad Id"}]}"#;
+    let shows = read_list(TitleKind::Show, body, &c).expect("read");
+    assert_eq!(shows.len(), 1);
+    assert_eq!(
+        (shows[0].tmdb, shows[0].title.as_str(), shows[0].year),
+        (920_001, "Tidewater Station", Some(2026))
+    );
+    assert!(shows[0].poster.is_some() && shows[0].backdrop.is_some());
+    let films = read_list(TitleKind::Film, body, &c).expect("read");
+    assert_eq!(films.len(), 1);
+    assert_eq!(films[0].title, "A Film's Shape");
+    let brief = read_brief(
+        TitleKind::Show,
+        br#"{"id":5,"name":"Copper Valley","first_air_date":""}"#,
+        &c,
+    )
+    .expect("read");
+    assert_eq!((brief.title.as_str(), brief.year), ("Copper Valley", None));
+    assert!(read_brief(TitleKind::Show, br#"{"id":5,"title":"Not a show"}"#, &c).is_err());
+    assert_eq!(
+        read_tv_span(
+            br#"{"number_of_seasons":4,"status":"Canceled","last_air_date":"2023-05-01"}"#
+        ),
+        Ok((Some(4), Some(2023)))
+    );
+    assert_eq!(
+        read_tv_span(
+            br#"{"number_of_seasons":2,"status":"Returning Series","last_air_date":"2026-05-01"}"#
+        ),
+        Ok((Some(2), None))
+    );
+    assert_eq!(
+        read_tv_span(br#"{"number_of_seasons":"x","status":"Ended"}"#),
+        Ok((None, None))
+    );
+    assert!(read_tv_span(b"<html>").is_err());
+    // the requests: TMDB's `tv` paths
+    assert!(
+        c.popular(TitleKind::Show, 2)
+            .target
+            .starts_with("/3/tv/popular?")
+    );
+    assert!(
+        c.brief(TitleKind::Show, 5)
+            .target
+            .starts_with("/3/tv/5?language=en-US")
+    );
+    let d = c.discover_top(TitleKind::Show, Some("2026-01-01"), "2026-02-01", 50, 1);
+    assert!(d.target.starts_with("/3/discover/tv?"));
+    assert!(d.target.contains("first_air_date.gte=2026-01-01"));
+}
+
 #[test]
 fn hostile_answers_are_errors_never_panics() {
     let c = ctx("en-US");

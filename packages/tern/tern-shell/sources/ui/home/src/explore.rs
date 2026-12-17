@@ -342,6 +342,7 @@ mod tests {
 
     pub fn film(tmdb: u64, in_library: Option<u64>) -> ExploreItem {
         ExploreItem {
+            kind: lib::Kind::Films,
             tmdb_id: tmdb,
             title: format!("Film {tmdb}"),
             year: Some(2026),

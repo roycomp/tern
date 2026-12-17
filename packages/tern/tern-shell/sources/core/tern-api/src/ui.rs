@@ -373,8 +373,9 @@ fn library_backlog(request: LibraryRequest) -> CoreEvent {
             list,
             explore: Err(ExploreError::Library(refusal)),
         },
-        LibraryRequest::ExploreDetails { id, tmdb_id } => LibraryEvent::ExploreDetails {
+        LibraryRequest::ExploreDetails { id, kind, tmdb_id } => LibraryEvent::ExploreDetails {
             id,
+            kind,
             tmdb_id,
             details: Err(ExploreError::Library(refusal)),
         },

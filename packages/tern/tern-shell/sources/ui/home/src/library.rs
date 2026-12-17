@@ -76,7 +76,11 @@ impl Asked {
             Asked::All(kind, sort) => LibraryRequest::All { id, kind, sort },
             Asked::Episodes(show) => LibraryRequest::Episodes { id, show },
             Asked::Explore(list) => LibraryRequest::Explore { id, list },
-            Asked::ExploreDetails(tmdb_id) => LibraryRequest::ExploreDetails { id, tmdb_id },
+            Asked::ExploreDetails(tmdb_id) => LibraryRequest::ExploreDetails {
+                id,
+                kind: Kind::Films,
+                tmdb_id,
+            },
             Asked::Details(item) => LibraryRequest::Details { id, item },
         }
     }
@@ -435,6 +439,7 @@ impl Library {
                 id,
                 tmdb_id,
                 details,
+                ..
             } => {
                 let Some(what) = self.answered(id) else {
                     return Vec::new();

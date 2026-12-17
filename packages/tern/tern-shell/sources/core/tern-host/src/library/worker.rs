@@ -15,6 +15,7 @@ use tern_api::library::{
     Recording, Row, Season, ShowId,
 };
 use tern_library::scan::Source;
+use tern_library::store::ratings::InLibrary;
 use tern_library::store::{FileId, Library};
 
 use super::recorder::Save;
@@ -286,7 +287,9 @@ impl Worker {
                 }
             }
             LibraryRequest::Explore { id, list } => self.explore(lib, id, list),
-            LibraryRequest::ExploreDetails { id, tmdb_id } => self.explore_details(id, tmdb_id),
+            LibraryRequest::ExploreDetails { id, kind, tmdb_id } => {
+                self.explore_details(id, kind, tmdb_id);
+            }
             // the scanner's and the pictures' thread's, never sent here
             LibraryRequest::Scan | LibraryRequest::Picture { .. } => {}
         }
@@ -294,7 +297,8 @@ impl Worker {
 
     /// An Explore list, answered at once: as kept on the box (fetched again when older than
     /// its time, `refreshing`), else `Loading` while the TMDB thread fetches it, or why it
-    /// can't be had. Its library films' files go with it, for the loop.
+    /// can't be had. Its library films' files go with it, for the loop (a show's item is
+    /// played by its own request).
     fn explore(&self, lib: &mut Library, id: tern_api::library::QueryId, list: ExploreList) {
         let answer = |explore, files: &[tern_library::store::Item]| {
             self.tell_with(LibraryEvent::Explore { id, list, explore }, files);
@@ -319,16 +323,18 @@ impl Worker {
             };
             return answer(Err(e), &[]);
         };
-        let max_age = match list {
-            ExploreList::Popular => EXPLORE_POPULAR_FOR,
-            ExploreList::TopRated(_) => EXPLORE_TOP_FOR,
+        let max_age = match list.window() {
+            None => EXPLORE_POPULAR_FOR,
+            Some(_) => EXPLORE_TOP_FOR,
         };
         let age = (self.wall)().saturating_sub(kept.fetched);
         let old = u64::try_from(age).map_or(true, |a| a >= max_age.as_secs());
         let refreshing = old && fetch().is_ok();
         let mut files = Vec::new();
-        for f in kept.items.iter().filter_map(|i| i.in_library) {
-            if let Ok(Some((item, _))) = lib.item(f) {
+        for i in &kept.items {
+            if let Some(InLibrary::Film(f)) = i.in_library
+                && let Ok(Some((item, _))) = lib.item(f)
+            {
                 files.push(item);
             }
         }
@@ -341,7 +347,7 @@ impl Worker {
             items: kept
                 .items
                 .iter()
-                .filter_map(conv::explore_item)
+                .filter_map(|r| conv::explore_item(kept.kind, r))
                 .take(EXPLORE_ITEMS)
                 .collect(),
             by,
@@ -350,23 +356,25 @@ impl Worker {
         answer(Ok(explore), &files);
     }
 
-    /// A film's details by its TMDB id: from memory when fetched lately, else asked of the
-    /// TMDB thread (which answers), or why it can't be had.
-    fn explore_details(&self, id: tern_api::library::QueryId, tmdb_id: u64) {
+    /// A film's or a show's details by its kind and TMDB id: from memory when fetched
+    /// lately, else asked of the TMDB thread (which answers), or why it can't be had.
+    fn explore_details(&self, id: tern_api::library::QueryId, kind: Kind, tmdb_id: u64) {
         let answer = |details| {
             self.tell(LibraryEvent::ExploreDetails {
                 id,
+                kind,
                 tmdb_id,
                 details,
             });
         };
-        if let Some(d) = self.fetch.film(tmdb_id) {
+        let title_kind = conv::title_kind(kind);
+        if let Some(d) = self.fetch.kept_title(title_kind, tmdb_id) {
             return answer(Ok(d));
         }
         let Some(tmdb) = i64::try_from(tmdb_id).ok().filter(|t| *t > 0) else {
             return answer(Err(ExploreError::Library(LibraryError::NoSuchItem)));
         };
-        let wish = tern_library::tmdb::fetch::ExploreWish::Details(tmdb);
+        let wish = tern_library::tmdb::fetch::ExploreWish::Details(title_kind, tmdb);
         if let Err(e) = self.fetch.want_explore(wish, Some(id)) {
             answer(Err(e));
         }
@@ -527,9 +535,10 @@ impl Worker {
                 list,
                 explore: Err(ExploreError::Library(refusal)),
             }),
-            LibraryRequest::ExploreDetails { id, tmdb_id } => {
+            LibraryRequest::ExploreDetails { id, kind, tmdb_id } => {
                 self.tell(LibraryEvent::ExploreDetails {
                     id,
+                    kind,
                     tmdb_id,
                     details: Err(ExploreError::Library(refusal)),
                 })
