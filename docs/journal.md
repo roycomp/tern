@@ -2550,3 +2550,17 @@ for a new session now says `CLAUDE.md` is already loaded.
   quote naming two library-manager programs, and 17 pre-rewrite hashes cited in the docs
   (they exist only in the backup branches). Delete both backup branches before any
   `git push --all`. Nothing was pushed.
+
+## 2026-12-17 — Settings: hero rotation, time zone, on-screen keyboard
+
+- Core (`e0cffee`, shell-dev): `interface.hero_seconds` (4 to 30 s, default 8) and
+  `interface.time_zone` ("" = automatic, else a zone; a change writes the box's
+  `/storage/.config/tern-timezone` atomically and runs `tern-timezone once` on a worker
+  thread). `ce9438d` (coder): `Unit::Seconds`, `Refusal::Failed`, Home's words for both.
+- UI (`ac2cc96`, ui-dev): Home's hero follows the setting; an on-screen keyboard (reusable
+  for Search) for the TMDB and MDBList keys, masked while typed; a two-step zone picker
+  (region, then city); the zone row moved to Interface › Regional. 1377 tests, 0 failures.
+- Open: letters from a real keyboard need character events in `tern-api` (shell-dev); no way
+  to remove a key from Home (user's call); a hand-edited zone file isn't shown at start;
+  frame time with the keyboard and zone list untried on the Pi. Logs:
+  `logs/2026-12-17-core-settings-tz-hero.md`, `logs/2026-12-17-ui-settings-keyboard.md`.

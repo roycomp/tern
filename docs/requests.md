@@ -523,3 +523,10 @@ After trying image `bac9910-home`:
 - "Start with the two items under "Needs the user" in docs/handoff.md: tell me what you need
   from me about the Pi, and ask me whether to rewrite the unpushed commits before I push.
   Then summarise what is next from the handoff and ask me which to do."
+
+## 2026-12-17 — Settings additions
+
+- Chosen from the handoff's list: "Settings additions" (a time-zone switch, the hero's rotation
+  time, entering the TMDB and MDBList keys with an on-screen keyboard); then "go".
+- "if its possible to auto-set the time zone then do tht": it already is (tern-timezone); the
+  new setting is only a manual override, empty = automatic.
