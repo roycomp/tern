@@ -236,3 +236,31 @@ test" became milestone 0.
     discards, so its reading is off by them and says nothing either way. To be read on
     the Pi.
 
+
+## Time zone lookups (2026-12-16)
+
+`tern-timezone` (`packages/tern/tern-timezone`, in every image) asks a third party where
+the box is. No ADR records that this is on by default.
+
+- **What is sent:** an HTTPS GET (certificates verified, no redirect followed) carrying
+  only a generic User-Agent, `tern-timezone/1`: no key, cookie or identifier. The service
+  sees the box's public address, as any site it visits does, and answers with a zone's
+  name; the answer is cut at 4 KB and read within about 15 s, and counts only when it
+  names a zone in `/usr/share/zoneinfo`.
+- **To whom:** `ipwho.is`, then `ipinfo.io` only when the first fails or names no zone
+  (`SERVICES` in the script).
+- **How often:** at each start of `tern-timezone.service` (after a boot or a restart of
+  the service), then once a day. While neither answers with a zone (no network yet), it
+  asks both again after 20 s, doubling up to once an hour.
+- **Opting out:** a zone written by hand in `/storage/.config/tern-timezone` (one line, for
+  example `UTC`) is used instead, and nothing is asked, at start or later. It is the only
+  way: there is no switch in Settings yet (Auto, or a zone picked by hand).
+- **Terms** (read 2026-12-16): both answer without an account or key; ipwho.is's free
+  tier is for non-commercial use, about 1,000 requests a day an address
+  (<https://ipwhois.io/docs>); ipinfo.io's keyless API is limited to about 1,000 a day
+  (<https://ipinfo.io/faq/article/134-what-is-the-difference-between-using-the-authenticated-free-plan-and-just-the-public-api-with-no-account>).
+  A box asks once or twice a day. Read them again before Tern is used commercially.
+- **The default backdrop size** (1080p) is a TMDB size its documentation doesn't list; a
+  refusal falls back to the original, but a change in what it returns would not be seen.
+- **Open:** whether lookups stay on by default (an ADR either way), and the Settings
+  switch.

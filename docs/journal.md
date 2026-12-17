@@ -2379,3 +2379,24 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   TMDB's popular and discover lists; the rating sources' marks are trademarks whose
   owners ask for permission (the user decides what the repository carries).
 
+
+## 2026-12-17 — The review's fixes; a backdrop size setting; the cache 2 GB
+
+Logs: `docs/logs/2026-12-17-core-review-fixes-backdrop-size.md`,
+`-ui-review-fixes.md`, `-timezone-review-fixes.md`.
+
+- **Core** (shell-dev): every artwork wish is answered (a refused key, the thread's early
+  returns); a picture too large is that picture's failure, not the round's; `same_work`
+  needs the same sequel number on both sides; host tests for Remove, Artwork, SetArtwork.
+- **Backdrop size** (`library.backdrop_size`: 720p, 1080p by default, 4K, Original): TMDB's
+  `w1280`, `w1920`, `w3840_and_h2160_bestv2`, `original`; the two TMDB doesn't document
+  fall back to the original on a 400. Schema 8 remembers the size in use; a change moves
+  the titles' backdrops and fetches them again. The picture cache's default is 2048 MB.
+- **Home** (ui-dev): the zone file's counts are checked before anything is allocated
+  (the review's blocking finding), the file read capped; the cross-fade takes the frame
+  drawn instead of cloning the scene each frame, and a screen left mid-fade fades from
+  where it was; a refused Remove or artwork choice says so.
+- **tern-timezone** (os-dev): no redirect followed, https only, the answer cut at 4 KB and
+  15 s (49 checks); the lookups and the services' terms in `considerations.md`.
+- 1278 tests pass. Left from the review: commit style, `docs/topics.md` and the handoff,
+  the private details still in unpushed history (the user decides on a rewrite).

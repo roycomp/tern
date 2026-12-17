@@ -167,9 +167,13 @@ fetch); to read what LibreELEC changed between two pins, use a full clone of Lib
 - `distributions/Tern/options` sets `MEDIACENTER="no"`: no Kodi, no skin, no settings add-on
   (`DISTRO_PKG_SETTINGS=""`). LibreELEC's Kodi recipes stay in its checkout, unbuilt.
 - Tern's packages: `tern-shell` (the program, its boot target, SSH on by default, the test
-  media mount), `tern-sleep` (the bootloader's CEC wake) and `tern-system` (what the settings
-  add-on brought and the boot still needs: the backup-restore and factory-reset targets; the
-  default hostname; and a 32 MB journal in RAM, see
+  media mount), `tern-sleep` (the bootloader's CEC wake), `tern-timezone` (the time zone
+  set by itself from where the box's public address is: what it sends and how to stop it
+  in [the considerations](../considerations.md#time-zone-lookups-2026-12-16); its checks,
+  `python3 -I -B packages/tern/tern-timezone/tests/test_tern_timezone.py`) and
+  `tern-system` (what the settings add-on brought and the boot still needs: the
+  backup-restore and factory-reset targets; the default hostname; and a 32 MB journal in
+  RAM, see
   [the overview](../libreelec/overview.md#the-journal)). `tern-shell` depends on what Kodi
   used to bring in and the program needs: `ffmpeg`, `libdrm`, `alsa-lib`, plus `v4l-utils`
   (`cec-ctl`, `v4l2-ctl`, `edid-decode`) and `nss-mdns` (`.local` names); for text subtitles
