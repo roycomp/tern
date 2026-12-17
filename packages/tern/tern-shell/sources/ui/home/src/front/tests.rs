@@ -533,7 +533,7 @@ fn update_library_scans_and_says_its_counts_once_done() {
 #[test]
 fn explore_s_tv_half_asks_the_show_lists_and_its_shows_open_as_the_tv_tab_s() {
     use crate::explore::POPULAR;
-    use crate::home::{ExploreAt, Focus, HeroButton};
+    use crate::home::{ExploreAt, Focus};
     use tern_api::library::{ExploreList, Kind, Window};
     let mut r = Rig::new();
     r.stock();
