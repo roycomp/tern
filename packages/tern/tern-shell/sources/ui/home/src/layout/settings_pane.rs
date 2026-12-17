@@ -5,9 +5,13 @@
 //! the left and the chosen section's rows on the right, scrolling under a fade at the top and
 //! fading out at the bottom, above the line that says what the focused row does. Rows are
 //! capsules; the focus is a lens of brighter glass that glides from row to row. A choice's
-//! options or the allowed modes open as a small glass list beside the row.
+//! options or the allowed modes open as a small glass list beside the row (the time zone's in
+//! two steps, regions then zones). A key or a text is typed on a glass keyboard over the rows:
+//! the text in a field at its top (a key as dots), the keys in a grid under it, the focus a
+//! lens gliding from key to key.
 
 use crate::home::Home;
+use crate::keyboard::Cap;
 use crate::scene::{Kind, Layer, Shape, VIEW_W};
 use crate::settings::{Control, Pane, Row, RowKind};
 use crate::text::{Face, Fonts};
@@ -48,6 +52,16 @@ const POP_ITEM: f32 = 56.0;
 pub const POP_MAX: usize = 8;
 const POP_PAD: f32 = 10.0;
 const POP_HEAD: f32 = 52.0;
+/// The keyboard: a column's pitch, a key's height, the gap between keys, the room round the
+/// grid, the field's height and the title's band.
+const KB_UNIT: f32 = 70.0;
+const KB_CAP: f32 = 62.0;
+const KB_GAP: f32 = 8.0;
+const KB_PAD: f32 = 34.0;
+const KB_FIELD: f32 = 64.0;
+const KB_HEAD: f32 = 56.0;
+/// A key's corner.
+const KB_R: f32 = 18.0;
 /// A switch's track.
 const SWITCH_W: f32 = 64.0;
 const SWITCH_H: f32 = 36.0;
@@ -69,6 +83,8 @@ pub struct Targets {
     pub side: f32,
     pub pop_lens: f32,
     pub pop_scroll: f32,
+    /// The keyboard's lens: the focused key's first column, its row, its width in columns.
+    pub kb_lens: Option<(f32, f32, f32)>,
 }
 
 /// The room a row takes in the list.
@@ -133,8 +149,9 @@ fn window(n: usize, at: usize, current: f32, max: usize) -> f32 {
     s.min(n.saturating_sub(max)) as f32
 }
 
-/// The springs' targets for Settings as it is; `scroll` and `col_scroll` their last.
-pub fn targets(home: &Home, scroll: f32, col_scroll: f32) -> Targets {
+/// The springs' targets for Settings as it is; `scroll`, `col_scroll` and `pop_scroll` their
+/// last.
+pub fn targets(home: &Home, scroll: f32, col_scroll: f32, pop_scroll: f32) -> Targets {
     let s = &home.settings;
     let rows = s.rows(home.frost_now());
     let (tops, _) = tops(&rows);
@@ -153,9 +170,159 @@ pub fn targets(home: &Home, scroll: f32, col_scroll: f32) -> Targets {
     };
     if let Some(list) = s.popup_list() {
         t.pop_lens = list.focus as f32;
-        t.pop_scroll = window(list.items.len(), list.focus, 0.0, POP_MAX);
+        t.pop_scroll = window(list.items.len(), list.focus, pop_scroll, POP_MAX);
+    }
+    if let Some(e) = &s.keyboard {
+        let (col, w) = e.kb.focus_span();
+        t.kb_lens = Some((f32::from(col), e.kb.row as f32, f32::from(w)));
     }
     t
+}
+
+/// The keyboard's panel for `columns` columns and `rows` rows: its size.
+pub fn keyboard_size(columns: u8, rows: usize) -> (f32, f32) {
+    let w = f32::from(columns) * KB_UNIT - KB_GAP + 2.0 * KB_PAD;
+    let h = KB_HEAD + KB_FIELD + 24.0 + rows as f32 * (KB_CAP + KB_GAP) - KB_GAP + KB_PAD;
+    (w, h)
+}
+
+/// Where the keyboard's panel sits: centred over the rows, in the pane's middle.
+pub fn keyboard_at(columns: u8, rows: usize, dy: f32) -> (f32, f32) {
+    let (w, h) = keyboard_size(columns, rows);
+    let x = (LIST_X + (LIST_W - w) * 0.5).round();
+    let y = (PANE_Y + dy + (PANE_H - 60.0 - h) * 0.5).round();
+    (x, y)
+}
+
+/// The end of `s` that fits in `max` pixels, an ellipsis before it when cut.
+fn tail(fonts: &Fonts, face: Face, s: &str, max: f32) -> String {
+    if fonts.measure(face, s) <= max {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    for start in 1..chars.len() {
+        let t: String = std::iter::once('\u{2026}')
+            .chain(chars[start..].iter().copied())
+            .collect();
+        if fonts.measure(face, &t) <= max {
+            return t;
+        }
+    }
+    String::new()
+}
+
+/// The keyboard open over the rows.
+fn keyboard(fonts: &Fonts, home: &Home, view: &View, dy: f32, a: f32) -> Option<Layer> {
+    let t = view.set.kb.value;
+    let e = home.settings.keyboard.as_ref()?;
+    if t <= 0.01 {
+        return None;
+    }
+    let kb = &e.kb;
+    let columns = kb.layout.columns();
+    let rows = kb.layout.rows.len();
+    let (w, h) = keyboard_size(columns, rows);
+    let (x, y0) = keyboard_at(columns, rows, dy);
+    let y = y0 + 8.0 * (1.0 - t);
+    let mut l = Layer {
+        alpha: a * t,
+        ..Layer::new()
+    };
+    l.shapes
+        .push(shadow([x, y, w, h], 36.0, 34.0, 16.0, grey(0.0, 0.45)));
+    l.shapes
+        .push(glass(x, y, w, h, 36.0, 0.0, [0.10, 0.11, 0.14, 0.55]));
+    let title = crate::settings::words::label(&e.key);
+    fitted(
+        &mut l,
+        fonts,
+        Face::Small,
+        &title,
+        x + KB_PAD,
+        y + 38.0,
+        w - 2.0 * KB_PAD,
+        grey(1.0, 0.62),
+    );
+    // the field: the text typed (a key as dots), a caret after it
+    let fx = x + KB_PAD;
+    let fy = y + KB_HEAD;
+    let fw = w - 2.0 * KB_PAD;
+    l.shapes
+        .push(Shape::new(Kind::Fill, fx, fy, fw, KB_FIELD, KB_FIELD * 0.5).color(grey(0.0, 0.28)));
+    let base = fy + KB_FIELD * 0.5 + 9.0;
+    let shown = kb.shown();
+    let room = fw - 56.0;
+    let caret_x = if shown.is_empty() {
+        let hint = if kb.mask { "Type the key" } else { "" };
+        text(
+            &mut l,
+            fonts,
+            Face::Body,
+            hint,
+            fx + 28.0,
+            base,
+            grey(1.0, 0.40),
+        );
+        fx + 26.0
+    } else {
+        let s = tail(fonts, Face::Body, &shown, room);
+        fx + 28.0 + text(&mut l, fonts, Face::Body, &s, fx + 28.0, base, WHITE) + 2.0
+    };
+    l.shapes.push(
+        Shape::new(Kind::Fill, caret_x, fy + 16.0, 2.0, KB_FIELD - 32.0, 1.0)
+            .color(grey(1.0, 0.85)),
+    );
+    // the keys, the lens over the focused one
+    let gx = x + KB_PAD;
+    let gy = fy + KB_FIELD + 24.0;
+    let key_rect = |col: f32, row: f32, width: f32| {
+        (
+            gx + col * KB_UNIT,
+            gy + row * (KB_CAP + KB_GAP),
+            width * KB_UNIT - KB_GAP,
+        )
+    };
+    for cap in kb.caps() {
+        let (cx, cy, cw) = key_rect(f32::from(cap.col), cap.row as f32, f32::from(cap.width));
+        let fill = match cap.cap {
+            Cap::Done => 0.18,
+            Cap::Shift if cap.on => 0.34,
+            Cap::Char(_) | Cap::Space | Cap::Shift | Cap::Delete | Cap::Clear | Cap::Cancel => 0.08,
+        };
+        l.shapes
+            .push(Shape::new(Kind::Fill, cx, cy, cw, KB_CAP, KB_R).color(grey(1.0, fill)));
+        let face = match cap.cap {
+            Cap::Char(_) => Face::Body,
+            Cap::Space | Cap::Shift | Cap::Delete | Cap::Clear | Cap::Cancel | Cap::Done => {
+                Face::Small
+            }
+        };
+        let lw = fonts.measure(face, &cap.label);
+        text(
+            &mut l,
+            fonts,
+            face,
+            &cap.label,
+            (cx + (cw - lw) * 0.5).round(),
+            cy + KB_CAP * 0.5 + if face == Face::Body { 9.0 } else { 8.0 },
+            WHITE,
+        );
+    }
+    let springs = &view.set;
+    let (lx, ly, lw) = key_rect(
+        springs.kb_col.value,
+        springs.kb_row.value,
+        springs.kb_w.value,
+    );
+    l.shapes.push(shadow(
+        [lx, ly, lw, KB_CAP],
+        KB_R,
+        12.0,
+        3.0,
+        grey(0.0, 0.25),
+    ));
+    l.shapes.push(glass(lx, ly, lw, KB_CAP, KB_R, 1.0, LENS));
+    Some(l)
 }
 
 /// Text cut to `max` pixels, at `x`.
@@ -540,6 +707,7 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
     list.shapes.extend(controls);
     let mut out = vec![pane, list];
     out.extend(popup(fonts, home, view, &rows, dy, a));
+    out.extend(keyboard(fonts, home, view, dy, a));
     out
 }
 

@@ -16,7 +16,8 @@
 //!
 //! The parts: `home` (the decisions: tabs, focus, keys, messages), `player` (playback's
 //! decisions and words), `all` (a shelf's full list's), `browser` (the folder browser's),
-//! `settings` (Settings' decisions, words and the old settings' catalogue), `frost` (the
+//! `settings` (Settings' decisions, words and the old settings' catalogue), `keyboard` (the
+//! on-screen keyboard's), `frost` (the
 //! glass's one setting and how it is drawn), `library` (the core's library asked and
 //! followed, its words), `pictures` (the library's pictures: asked, uploaded a few a frame,
 //! kept within a budget, as data), `show` (a show's seasons and episodes, as decisions),
@@ -46,6 +47,7 @@ mod frost;
 mod glass;
 mod ground;
 mod home;
+mod keyboard;
 mod layout;
 mod lens;
 mod levels;

@@ -124,7 +124,7 @@ const PLACES: [Place; 36] = [
         "Skin",
         "Hero rotation",
     ),
-    at("interface.time_zone", "Interface", "Skin", "Time zone"),
+    at("interface.time_zone", "Interface", "Regional", "Time zone"),
     // the library's (TMDB), where the old library settings were
     at("library.tmdb_key", "Media", "Library", "TMDB key"),
     at("library.mdblist_key", "Media", "Library", "MDBList key"),
@@ -393,8 +393,7 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
             }
         }
         Value::Text(t) if key == SUBTITLE_LANGUAGE && t == "any" => option(key, t),
-        Value::Text(t) if key == "interface.time_zone" && t.is_empty() => "Automatic".to_string(),
-        Value::Text(t) if key == "interface.time_zone" => t.clone(),
+        Value::Text(t) if key == "interface.time_zone" => zone(t),
         Value::Text(t) => languages(t),
         Value::Choice(_)
             if (key == RESOLUTION || key == REFRESH) && snap.detection == Detection::Nothing =>
@@ -440,6 +439,15 @@ pub fn locked(s: &Setting, snap: &Snapshot) -> Option<String> {
 }
 
 /// The line under the list while the setting has the focus.
+/// A time zone's name (or a part of it) in words: empty is Automatic, `_` a space and each
+/// `/` spaced (`America/New_York`: "America / New York").
+pub fn zone(z: &str) -> String {
+    if z.is_empty() {
+        return "Automatic".to_string();
+    }
+    z.replace('_', " ").replace('/', " / ")
+}
+
 pub fn note(s: &Setting, snap: &Snapshot) -> String {
     if let Some(why) = locked(s, snap) {
         return why;

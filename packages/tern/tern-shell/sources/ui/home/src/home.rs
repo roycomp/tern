@@ -23,7 +23,7 @@
 //! keeping its place on screen from row to row in columns. OK (or Play) on a tile or the
 //! hero's Play plays the item by its id: the core opens its file from where it stopped.
 //!
-//! The hero shows one of the recently added, a new one picked at random every [`HERO_EVERY`]
+//! The hero shows one of the recently added, a new one picked at random every [`Home::hero_every`]
 //! while the focus isn't on it (and Home shows the tab, nothing over it); while Play or
 //! Details has the focus it holds, and Left on Play and Right on Details step back and on
 //! through the last [`HERO_HISTORY`] shown (on from the last: a new one).
@@ -261,8 +261,6 @@ pub const ROW_TILES: usize = crate::library::ROW_LIMIT as usize;
 /// Whole posters a row shows at once (columns): the focus moves across them before the row
 /// scrolls.
 pub const VISIBLE: usize = 7;
-/// The hero changes this often while the focus isn't on it.
-pub const HERO_EVERY: Duration = Duration::from_secs(8);
 /// The hero shows the tile under the focus once the focus has rested on it this long
 /// (moving along a row doesn't fetch and fade a backdrop per tile passed).
 pub const HERO_FOLLOWS_AFTER: Duration = Duration::from_millis(250);
@@ -378,7 +376,8 @@ pub struct Content {
     /// shows.
     pub history: Vec<ItemId>,
     pub at: usize,
-    /// When the hero last changed, or last held the focus: it changes [`HERO_EVERY`] later.
+    /// When the hero last changed, or last held the focus: it changes [`Home::hero_every`]
+    /// later.
     pub since: Duration,
     /// Heroes picked so far (each pick's number mixes into the next).
     picks: u64,
@@ -511,6 +510,8 @@ pub struct Home {
     pub debug_overlay: bool,
     /// Settings' view: the core's settings, its focus, the changes on their way.
     pub settings: SettingsView,
+    /// How long the hero stays (`interface.hero_seconds`, followed as it changes).
+    hero_every: Duration,
     /// The core took a reboot or a shutdown: Home says so and takes no more keys.
     pub going_down: Option<PowerItem>,
     /// Where the focus was in each shelf's content, for Down from the bar.
@@ -672,6 +673,7 @@ impl Home {
             frost_fixed: false,
             blur,
             debug_overlay,
+            hero_every: crate::frost::hero_every(&settings),
             settings: SettingsView::new(settings),
             going_down: None,
             last_content: [None; 2],
@@ -1030,7 +1032,14 @@ impl Home {
         by: Option<tern_api::settings::SettingsId>,
     ) {
         let live = self.frost_now();
+        self.hero_every = crate::frost::hero_every(&settings);
         self.settings.follow(settings, by, live);
+    }
+
+    /// How long the hero stays while the focus isn't on it: the core's setting, as it is now.
+    #[cfg(test)]
+    pub fn hero_every(&self) -> Duration {
+        self.hero_every
     }
 
     /// A change of Settings' the core refused: why, in words, for a moment.
@@ -1227,7 +1236,7 @@ impl Home {
     fn hero_deadline(&self) -> Option<Duration> {
         let k = self.tab.shelf()?;
         self.hero_rotates()
-            .then(|| self.content[k].since + HERO_EVERY)
+            .then(|| self.content[k].since + self.hero_every)
     }
 
     fn focus_valid(&self, f: Focus) -> bool {
@@ -1269,7 +1278,7 @@ impl Home {
     /// The time moved on: a message, the player's overlay or bar that ran out goes (whether
     /// anything did), and the player's progress is asked for when due.
     pub fn tick(&mut self, now: Duration) -> (bool, Vec<Action>) {
-        let mut changed = false;
+        let mut changed = self.settings.tick(now);
         if self.toast.as_ref().is_some_and(|t| now >= t.until) {
             self.toast = None;
             changed = true;
@@ -1303,7 +1312,7 @@ impl Home {
             if !self.hero_rotates() {
                 // held (focused, or nothing of the tab shows): the time counts from now on
                 self.content[k].since = now;
-            } else if now >= self.content[k].since + HERO_EVERY {
+            } else if now >= self.content[k].since + self.hero_every {
                 changed |= self.hero_on(k, now);
             }
         }
@@ -1325,7 +1334,11 @@ impl Home {
             Some((f, at)) if f == self.focus => at + HERO_FOLLOWS_AFTER,
             _ => now,
         });
-        [toast, player, self.hero_deadline(), follow]
+        let typed = match self.overlay {
+            Some(Overlay::Settings) => self.settings.deadline(),
+            Some(Overlay::Power(_)) | None => None,
+        };
+        [toast, player, self.hero_deadline(), follow, typed]
             .into_iter()
             .flatten()
             .min()
@@ -1452,6 +1465,15 @@ impl Home {
             let step = a.key(key, repeat);
             return self.all_step(step, now);
         }
+        // a digit types itself while the keyboard is open
+        if let (Some(Overlay::Settings), Key::Number(d), Some(_)) =
+            (self.overlay, key, &self.settings.keyboard)
+        {
+            let live = self.frost_now();
+            let ch = char::from(b'0' + d.get());
+            self.settings.key_at(Nav::Char(ch), live, now);
+            return Vec::new();
+        }
         let cmd = Cmd::of(key);
         // keys that act once: never on a held key's repeats
         if repeat && !cmd.repeats() {
@@ -1532,7 +1554,7 @@ impl Home {
             | Cmd::Other => return Vec::new(),
         };
         let live = self.frost_now();
-        let out = self.settings.key(nav, live);
+        let out = self.settings.key_at(nav, live, now);
         if out.leave {
             self.overlay = None;
             self.focus = Focus::Bar(Item::Settings);

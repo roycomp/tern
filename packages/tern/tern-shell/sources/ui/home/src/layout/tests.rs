@@ -1137,3 +1137,94 @@ fn a_change_of_explore_s_half_cross_fades_its_content_and_holds_its_switch() {
     let (own, shown) = frame(&home, &mut view, at + Duration::from_secs(5));
     assert_eq!(own, shown, "the turn over");
 }
+
+/// Settings open on the row of `key`, in its rows.
+fn settings_on(h: &mut Home, key: &str) {
+    for k in [Key::Up, Key::Right, Key::Right, Key::Right, Key::Select] {
+        h.key(k, false, NOW);
+    }
+    let place = crate::settings::words::place(key).0;
+    h.settings.section = h
+        .settings
+        .sections()
+        .iter()
+        .position(|s| s.name == place)
+        .expect("its section");
+    h.settings.pane = crate::settings::Pane::Rows;
+    let live = h.frost_now();
+    h.settings.row = h
+        .settings
+        .rows(live)
+        .iter()
+        .position(|r| r.id == crate::settings::RowId::Setting(key.to_string()))
+        .expect("its row");
+}
+
+#[test]
+fn the_keyboard_is_a_glass_panel_over_the_rows_its_lens_on_the_key_focused() {
+    use crate::layout::settings_pane::{LIST_W, LIST_X, PANE_Y, keyboard_at, keyboard_size};
+    let f = fonts();
+    let mut h = home(10);
+    settings_on(&mut h, "library.tmdb_key");
+    let before = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr).layers.len();
+    h.key(Key::Select, false, NOW);
+    let kb = h
+        .settings
+        .keyboard
+        .as_ref()
+        .map(|e| e.kb.clone())
+        .expect("open");
+    let v = settled(&h);
+    let s = scene(&h, &v, &f, NOW, Transfer::Sdr);
+    assert_eq!(s.layers.len(), before + 1, "the keyboard over the rows");
+    let l = s.layers.last().expect("the keyboard");
+    let (w, hh) = keyboard_size(kb.layout.columns(), kb.layout.rows.len());
+    let (x, y) = keyboard_at(kb.layout.columns(), kb.layout.rows.len(), 0.0);
+    // within the rows' side of the pane and the frame
+    assert!(x >= LIST_X && x + w <= LIST_X + LIST_W, "{x} {w}");
+    assert!(y > PANE_Y && y + hh < VIEW_H, "{y} {hh}");
+    for sh in l.shapes.iter().filter(|s| s.kind != Kind::Shadow) {
+        assert!(sh.x >= x && sh.x + sh.w <= x + w + 0.5, "{sh:?}");
+        assert!(sh.y >= y && sh.y + sh.h <= y + hh + 0.5, "{sh:?}");
+    }
+    // its glass and the lens, a key each, every key's label (and the title's, the hint's)
+    let glass: Vec<&Shape> = l.shapes.iter().filter(|s| s.kind == Kind::Glass).collect();
+    assert_eq!(glass.len(), 2);
+    let caps = kb.caps().len();
+    assert!(l.shapes.iter().filter(|s| s.kind == Kind::Fill).count() > caps);
+    for g in &l.glyphs {
+        assert_eq!(
+            (g.x, g.y),
+            (g.x.round(), g.y.round()),
+            "whole pixels, so at 2160p too"
+        );
+    }
+    // the lens glides one key right
+    let lens_x = glass[1].x;
+    h.key(Key::Right, false, NOW);
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    let l = s.layers.last().expect("the keyboard");
+    let lens = l
+        .shapes
+        .iter()
+        .filter(|s| s.kind == Kind::Glass)
+        .nth(1)
+        .expect("lens");
+    assert!(
+        (lens.x - lens_x - 70.0).abs() < 0.5,
+        "{} {}",
+        lens.x,
+        lens_x
+    );
+    // a key typed shows masked: a dot drawn, the letter only for a moment
+    h.key(Key::Select, false, NOW);
+    let shown = h.settings.keyboard.as_ref().map(|e| e.kb.shown());
+    assert_eq!(shown.as_deref(), Some("2"));
+    h.tick(NOW + crate::keyboard::REVEAL);
+    let shown = h.settings.keyboard.as_ref().map(|e| e.kb.shown());
+    assert_eq!(shown.as_deref(), Some("\u{2022}"));
+    assert!(f.has(Face::Body, crate::keyboard::DOT), "the dot is baked");
+    h.key(Key::Back, false, NOW);
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert_eq!(s.layers.len(), before, "gone, nothing kept");
+}

@@ -54,6 +54,29 @@ const TITLES: [&str; 18] = [
     "Small Hours",
 ];
 
+/// Settings, open, in the rows of the section `key` is in, on its row.
+fn settings_row(home: &mut Home, key: &str) {
+    let place = crate::settings::words::place(key).0;
+    if let Some(i) = home
+        .settings
+        .sections()
+        .iter()
+        .position(|s| s.name == place)
+    {
+        home.settings.section = i;
+    }
+    home.settings.pane = crate::settings::Pane::Rows;
+    let live = home.frost_now();
+    if let Some(i) = home
+        .settings
+        .rows(live)
+        .iter()
+        .position(|r| r.id == crate::settings::RowId::Setting(key.to_string()))
+    {
+        home.settings.row = i;
+    }
+}
+
 /// What the picture shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shot {
@@ -87,6 +110,11 @@ pub enum Shot {
     SettingsSystem,
     /// Settings on Interface, the glass frost being adjusted (OK on it, Right once).
     SettingsAdjust,
+    /// Settings on the TMDB key, the keyboard open and a made-up key part typed (its last
+    /// character in the clear).
+    SettingsKeyboard,
+    /// Settings on the time zone, its list open on Europe's zones.
+    SettingsZones,
     /// Not Home: the glass's reference set-up (`glass_reference`), to hold beside the look
     /// it is drawn after.
     GlassRef,
@@ -143,6 +171,8 @@ impl Shot {
             "settings-choice" => Some(Shot::SettingsChoice),
             "settings-system" => Some(Shot::SettingsSystem),
             "settings-adjust" => Some(Shot::SettingsAdjust),
+            "settings-keyboard" => Some(Shot::SettingsKeyboard),
+            "settings-zones" => Some(Shot::SettingsZones),
             "glass-ref" => Some(Shot::GlassRef),
             "glass-ref2" => Some(Shot::GlassRef2),
             "art-row" => Some(Shot::ArtRow),
@@ -692,6 +722,8 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::SettingsChoice
         | Shot::SettingsSystem
         | Shot::SettingsAdjust
+        | Shot::SettingsKeyboard
+        | Shot::SettingsZones
         | Shot::GlassRef
         | Shot::GlassRef2
         | Shot::Explore
@@ -809,6 +841,8 @@ pub fn png(
         | Shot::SettingsChoice
         | Shot::SettingsSystem
         | Shot::SettingsAdjust
+        | Shot::SettingsKeyboard
+        | Shot::SettingsZones
         | Shot::ArtRow
         | Shot::ArtHero
         | Shot::ArtTv
@@ -963,6 +997,9 @@ pub fn png(
             Key::Select,
             Key::Right,
         ],
+        Shot::SettingsKeyboard | Shot::SettingsZones => {
+            &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Select]
+        }
         Shot::SettingsSystem => &[
             Key::Up,
             Key::Right,
@@ -1168,6 +1205,43 @@ pub fn png(
         | Shot::SettingsAdjust
         | Shot::GlassRef
         | Shot::GlassRef2 => {}
+        Shot::SettingsKeyboard => {
+            settings_row(&mut home, "library.tmdb_key");
+            home.key(Key::Select, false, now);
+            // a made-up key's start: digits by the number keys, letters by the grid
+            for d in [4, 2] {
+                if let Some(k) = Key::number(d) {
+                    home.key(k, false, now);
+                }
+            }
+            for k in [
+                Key::Down,
+                Key::Right,
+                Key::Right,
+                Key::Select,
+                Key::Down,
+                Key::Right,
+                Key::Select,
+                Key::Right,
+                Key::Right,
+                Key::Right,
+                Key::Select,
+            ] {
+                home.key(k, false, now);
+            }
+        }
+        Shot::SettingsZones => {
+            settings_row(&mut home, "interface.time_zone");
+            home.key(Key::Select, false, now);
+            // Europe (after Automatic, UTC and six regions), then a few zones down
+            for _ in 0..7 {
+                home.key(Key::Down, false, now);
+            }
+            home.key(Key::Select, false, now);
+            for _ in 0..3 {
+                home.key(Key::Down, false, now);
+            }
+        }
     }
     let mut view = View::new(&home);
     view.sync(&home, now);

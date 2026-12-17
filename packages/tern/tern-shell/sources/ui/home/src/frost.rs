@@ -28,6 +28,29 @@ pub const BLUR_KEY: &str = "ui.glass_blur";
 /// `crate::overlay`.
 pub const OVERLAY_KEY: &str = "ui.debug_overlay";
 
+/// The core's setting for how long Home's hero stays before the next, in seconds
+/// (`interface.hero_seconds`, 4 to 30, 8 by default).
+pub const HERO_KEY: &str = "interface.hero_seconds";
+/// The hero's time when the core's settings lack it (the core's own default).
+pub const HERO_DEFAULT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// How long the hero stays, from the core's settings; [`HERO_DEFAULT`] when they lack it (or
+/// hold it as something other than a number). Never under a second.
+pub fn hero_every(settings: &Snapshot) -> std::time::Duration {
+    match settings.get(HERO_KEY).map(|s| &s.value) {
+        Some(Value::Number(n)) => std::time::Duration::from_secs((*n).clamp(1, 3600) as u64),
+        Some(
+            Value::Switch(_)
+            | Value::Choice(_)
+            | Value::Text(_)
+            | Value::List(_)
+            | Value::Info(_)
+            | Value::Secret { .. },
+        )
+        | None => HERO_DEFAULT,
+    }
+}
+
 /// A switch of the core's settings; none when they lack it (or hold it as something other
 /// than a switch): Home then keeps its own default.
 pub fn switch(settings: &Snapshot, key: &str) -> Option<bool> {

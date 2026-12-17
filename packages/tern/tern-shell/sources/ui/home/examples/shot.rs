@@ -7,8 +7,8 @@
 //! ```text
 //! tools/tern/cargo.sh run -p tern-home-ui --example shot -- \
 //!     [row|bar|power|player-overlay|player-audio|player-skip|browser|library-row|library-all|
-//!      library-scanning|settings|settings-choice|settings-system|settings-adjust|glass-ref|
-//!      glass-ref2|art-row|art-hero|art-tv|art-show|art-all|explore|explore-mono|
+//!      library-scanning|settings|settings-choice|settings-system|settings-adjust|
+//!      settings-keyboard|settings-zones|glass-ref|glass-ref2|art-row|art-hero|art-tv|art-show|art-all|explore|explore-mono|
 //!      explore-window|explore-nokey|explore-detail|explore-tv|explore-detail-show]
 //!     [out.png] [frost percent]
 //! ```
@@ -31,8 +31,8 @@ use tern_api::library::{Image, PictureId};
 use tern_api::playback::fake::{sample_audio, sample_decoding, sample_media, sample_output};
 use tern_api::playback::tracks::{ChosenBy, SubtitleSelection, SubtitleState};
 use tern_api::playback::{PlaybackEvent, SessionId};
-use tern_api::settings::Snapshot;
 use tern_api::settings::fake::FakeTv;
+use tern_api::settings::{Kind, Snapshot};
 use tern_home_ui::shot::{Shot, png};
 
 /// The fake core's settings with a made-up TV connected.
@@ -56,8 +56,45 @@ fn settings() -> Snapshot {
         formats: vec!["ac3".into(), "eac3".into(), "truehd".into()],
         channels: 8,
     });
-    core.settings()
+    let mut snap = core.settings();
+    // the time zone's suggestions as a box lists them (the fake's core lists none)
+    for s in &mut snap.settings {
+        if s.key.as_str() == "interface.time_zone"
+            && let Kind::Text { suggestions, .. } = &mut s.kind
+        {
+            suggestions.extend(ZONES.iter().map(|z| z.to_string()));
+        }
+    }
+    snap
 }
+
+/// A sample of zones' names, sorted as the core sends them.
+const ZONES: [&str; 24] = [
+    "Africa/Cairo",
+    "Africa/Johannesburg",
+    "America/Argentina/Buenos_Aires",
+    "America/Chicago",
+    "America/New_York",
+    "America/Sao_Paulo",
+    "Asia/Kolkata",
+    "Asia/Tokyo",
+    "Atlantic/Reykjavik",
+    "Australia/Sydney",
+    "Europe/Amsterdam",
+    "Europe/Athens",
+    "Europe/Berlin",
+    "Europe/Dublin",
+    "Europe/Helsinki",
+    "Europe/Lisbon",
+    "Europe/Madrid",
+    "Europe/Oslo",
+    "Europe/Paris",
+    "Europe/Rome",
+    "Europe/Stockholm",
+    "Europe/Warsaw",
+    "Pacific/Auckland",
+    "UTC",
+];
 
 /// What the core tells of the file Home opens first (session 1).
 fn playback() -> Vec<PlaybackEvent> {

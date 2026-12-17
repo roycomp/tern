@@ -144,8 +144,9 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   still, else the show's backdrop, darkened toward the foot under the show's name, the
   episode (`S01E02 · title`) and the progress bar. The focus moves by what is on screen
   (one wide tile is two columns of the row below).
-- **The hero** shows one of the recently added, picked at random, and a new one every 8 s
-  while the focus is elsewhere (a constant for now); while Play or Details has the focus it
+- **The hero** shows one of the recently added, picked at random, and a new one every
+  *Hero rotation* seconds (Settings, Interface: the core's `interface.hero_seconds`, 4 to
+  30 s, 8 by default, followed at once) while the focus is elsewhere; while Play or Details has the focus it
   holds. Left on Play steps back through the last ten shown, Right on Details forward again
   (past the last: a new pick, remembered). Its **backdrop fills the screen behind Home**
   (the generated background only where there is none), slightly dimmed at the foot for the
@@ -374,7 +375,33 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   greyed and takes no change; OK on it says why for a moment (a locked number doesn't start
   adjusting). A change the core refuses goes back and says why.
 - **Glass frost** (Interface, Skin): a number like any other, adjusted in steps of 10 %, the
-  glass following at once.
+  glass following at once. **Hero rotation** (Interface, Skin) the same, in seconds (4 to
+  30, by 1).
+- **Time zone** (Interface, Regional; it stands for LibreELEC's old Timezone row, so that
+  one isn't listed under Inactive): the row shows "Automatic" for the core's empty name (the
+  box looks its zone up) or the zone's name in words ("Europe / Paris"). OK opens a glass
+  list in two steps: first Automatic, the zones of no region (UTC) and the regions (the
+  first part of the names the core suggests: Africa, America, Europe...); OK or Right on a
+  region lists its zones (the rest of the name: "Argentina / Buenos Aires"), Back or Left
+  return to the regions on the one left, and Back there closes the list. Both steps scroll
+  (eight items show); the zone held and its region carry the dot, and the list opens on
+  them. OK on a zone or on Automatic sets it; a refusal goes back and says why.
+- **The keyboard:** OK on a key's row (TMDB, MDBList) or on a text the core suggests
+  nothing for opens a glass keyboard over the rows, in the style of the small lists: the
+  setting's name, a field with the text and a caret, and a grid of rounded keys under it,
+  the focus a lens of brighter glass gliding from key to key. A key's grid: digits, the
+  letters (Shift turns them to capitals until pressed again), `-` `_` `.` `:`, then Shift,
+  Delete, Clear, Cancel and Done; a text's has Space, `,` and `/` instead of Clear and of
+  `.` `:`. The arrows move (Up and Down to the key under the same place, Left and Right
+  round a row), OK presses the key focused, and a digit key (the remote's or a
+  keyboard's) types its digit wherever the focus is. Back or Cancel leave it with nothing
+  changed; Done sets the text. A key is typed afresh (the one set is never shown) and shows
+  as dots, its last character in the clear for 1.5 s; Done with nothing typed keeps the
+  key set and says so ("Nothing typed: the key set is kept. Type one, or Cancel"), so a
+  stray Done never drops a working key. Removing a key isn't offered in Home yet (open,
+  below). The keyboard is Home's own component, given a layout and a mask: Search will use
+  it with its own layout. A keyboard's letters can't be typed on it yet: the core's input
+  carries keys by meaning, digits among them, but no characters (open, below).
 - **The library's keys** (TMDB, MDBList) show as "Set (…last 4)" or "Not set", as the core
   gives them, never the key. Under the library's rows, in small dim type, the notice TMDB's
   terms ask for ("This product uses the TMDB API but is not endorsed or certified by
@@ -394,9 +421,9 @@ pictures come premultiplied and are drawn so.
 
 ## Open, for the user
 
-- **Hero:** ten titles back, a new one every 8 s (the design said about 5 s and a setting):
-  to confirm, and whether the time becomes a setting. Behind the full list and a show the
-  background is the generated one (the full list) or the show's backdrop.
+- **Hero:** ten titles back; its time is now a setting (8 s by default; the design said
+  about 5 s): the default to confirm. Behind the full list and a show the background is the
+  generated one (the full list) or the show's backdrop.
 - **TV's first row:** "Resume / Continue" as designed: Continue (the next episode of the
   series watched last) is not built yet; Resume shows episodes stopped partway.
 - **TV's Recently added and Top rows** show episodes as their show's poster, so a show's
@@ -417,8 +444,11 @@ pictures come premultiplied and are drawn so.
 - **Player:** the overlay's layout and the browser are Home's own (2026-12-15), to be
   confirmed; the controls are words (Phosphor's icons for audio, subtitles, chapters and stop
   aren't baked yet).
-- **Settings:** text entry (a language list beyond the suggestions), and whether the old
-  settings should stay listed under Inactive.
+- **Settings:** whether the old settings should stay listed under Inactive. Removing a
+  service's key from Home (the core takes an empty text for none; Done with nothing typed
+  doesn't send it): a "Remove key" item, or not at all? Typing letters from a USB keyboard
+  needs characters in the core's input events (`tern-api` input: keys only today). The
+  keyboard's look (keys as rounded squares, Shift as a word) to confirm on the TV.
 
 ### A series (the user, 2026-12-15)
 

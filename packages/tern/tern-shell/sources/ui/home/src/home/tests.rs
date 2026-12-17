@@ -9,6 +9,7 @@ use tern_api::playback::status::{PlayState, Progress};
 use tern_api::playback::{End, Failure, FailureKind};
 
 use super::*;
+use crate::frost::HERO_DEFAULT;
 use crate::testing::{films, home_with, started, stock};
 
 const NOW: Duration = Duration::from_secs(50);
@@ -40,7 +41,7 @@ fn home_starts_on_movies_and_the_focus_stays_on_the_bar() {
     assert!(h.hero().is_some());
     assert_eq!(h.focus, Focus::Bar(Item::Movies));
     let first = h.hero().map(|i| i.id);
-    h.tick(HERO_EVERY + Duration::from_millis(1));
+    h.tick(HERO_DEFAULT + Duration::from_millis(1));
     assert_ne!(h.hero().map(|i| i.id), first);
     assert_eq!(h.focus, Focus::Bar(Item::Movies));
     stock(&mut h, Kind::Films, Vec::new(), films(1, 10), None);
@@ -927,7 +928,7 @@ fn the_hero_changes_every_eight_seconds_unless_it_has_the_focus() {
     assert_eq!(h.next_deadline(NOW + Duration::from_secs(60)), None);
     // the focus on the bar: eight seconds from the last time it held
     h.key(Key::Up, false, NOW + Duration::from_secs(60));
-    let at = NOW + Duration::from_secs(60) + HERO_EVERY;
+    let at = NOW + Duration::from_secs(60) + HERO_DEFAULT;
     assert_eq!(h.next_deadline(NOW + Duration::from_secs(61)), Some(at));
     let (changed, _) = h.tick(at - Duration::from_millis(1));
     assert!(!changed);
@@ -939,7 +940,7 @@ fn the_hero_changes_every_eight_seconds_unless_it_has_the_focus() {
     // never more than ten remembered; each one of Recently added
     let mut t = at;
     for _ in 0..20 {
-        t += HERO_EVERY;
+        t += HERO_DEFAULT;
         h.tick(t);
     }
     let c = &h.content[0];
@@ -955,7 +956,7 @@ fn left_on_play_and_right_on_details_step_through_the_heroes_shown() {
     press(&mut h, &[Key::Up]);
     let mut t = NOW;
     for _ in 0..4 {
-        t += HERO_EVERY;
+        t += HERO_DEFAULT;
         h.tick(t);
     }
     let shown = h.content[0].history.clone();
@@ -1099,4 +1100,93 @@ fn what_is_in_progress_leads_the_recently_added_in_a_window_of_three() {
     assert_eq!(h.focus, Focus::Bar(Item::Movies));
     // the hero's picks are of the recently added alone
     assert!(h.content[0].history.iter().all(|id| id.0 >= 100));
+}
+
+#[test]
+fn the_hero_s_time_is_the_core_s_setting_and_follows_its_changes() {
+    use tern_api::fake::FakeCore;
+    use tern_api::settings::{SettingKey, SettingsEvent, SettingsId, SettingsRequest, Value};
+    use tern_api::{CoreEvent, Request};
+    let mut core = FakeCore::new();
+    let mut h = home_with(12, 0);
+    assert_eq!(h.hero_every(), HERO_DEFAULT);
+    assert_eq!(HERO_DEFAULT, Duration::from_secs(8));
+    let mut set = |h: &mut Home, id: u64, secs: i64| {
+        core.send(Request::Settings(SettingsRequest::Set {
+            id: SettingsId(id),
+            key: SettingKey::new(crate::frost::HERO_KEY),
+            value: Value::Number(secs),
+        }));
+        for e in core.take_ready() {
+            if let CoreEvent::Settings(SettingsEvent::Changed { by, settings, .. }) = e {
+                h.follow_settings(settings, by);
+            }
+        }
+    };
+    // held while focused; from the bar it counts from the last time it held
+    h.tick(NOW);
+    press(&mut h, &[Key::Up]);
+    set(&mut h, 1, 15);
+    assert_eq!(h.hero_every(), Duration::from_secs(15));
+    let first = h.hero().map(|i| i.id);
+    assert_eq!(
+        h.next_deadline(NOW + Duration::from_secs(1)),
+        Some(NOW + Duration::from_secs(15))
+    );
+    let (changed, _) = h.tick(NOW + HERO_DEFAULT);
+    assert!(!changed, "not at the old eight seconds");
+    assert_eq!(h.hero().map(|i| i.id), first);
+    let (changed, _) = h.tick(NOW + Duration::from_secs(15));
+    assert!(changed);
+    assert_ne!(h.hero().map(|i| i.id), first);
+    // shorter: the next one sooner
+    set(&mut h, 2, 4);
+    assert_eq!(
+        h.next_deadline(NOW + Duration::from_secs(16)),
+        Some(NOW + Duration::from_secs(19))
+    );
+}
+
+#[test]
+fn a_digit_key_types_on_settings_keyboard_and_its_last_character_hides_in_time() {
+    let mut h = home_with(4, 0);
+    press(
+        &mut h,
+        &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Select],
+    );
+    assert_eq!(h.overlay, Some(Overlay::Settings));
+    let key = "library.tmdb_key";
+    let live = h.frost_now();
+    let place = crate::settings::words::place(key).0;
+    h.settings.section = h
+        .settings
+        .sections()
+        .iter()
+        .position(|s| s.name == place)
+        .expect("its section");
+    h.settings.pane = crate::settings::Pane::Rows;
+    h.settings.row = h
+        .settings
+        .rows(live)
+        .iter()
+        .position(|r| r.id == crate::settings::RowId::Setting(key.to_string()))
+        .expect("its row");
+    assert!(press(&mut h, &[Key::Select]).is_empty());
+    assert!(h.settings.keyboard.is_some());
+    let seven = Key::number(7).expect("a digit");
+    assert!(press(&mut h, &[seven]).is_empty());
+    let kb = &h.settings.keyboard.as_ref().expect("open").kb;
+    assert_eq!((kb.text().as_str(), kb.shown().as_str()), ("7", "7"));
+    let hide = NOW + crate::keyboard::REVEAL;
+    assert!(h.next_deadline(NOW).is_some_and(|d| d <= hide));
+    let (changed, _) = h.tick(hide);
+    assert!(changed);
+    let kb = &h.settings.keyboard.as_ref().expect("open").kb;
+    assert_eq!(kb.shown(), crate::keyboard::DOT.to_string());
+    // Back leaves the keyboard, then the rows, then Settings
+    press(&mut h, &[Key::Back]);
+    assert!(h.settings.keyboard.is_none());
+    assert_eq!(h.overlay, Some(Overlay::Settings));
+    press(&mut h, &[Key::Back, Key::Back]);
+    assert_eq!(h.overlay, None);
 }

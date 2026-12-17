@@ -125,9 +125,16 @@ pub struct SetSprings {
     /// A list's lens: the item's index; its scroll, in items.
     pub pop_lens: Spring,
     pub pop_scroll: Spring,
+    /// The on-screen keyboard: shown (0 to 1), its lens's first column, row and width in
+    /// columns.
+    pub kb: Spring,
+    pub kb_col: Spring,
+    pub kb_row: Spring,
+    pub kb_w: Spring,
     /// The section and the list the springs last followed (a new one snaps them).
     section: usize,
     popup_key: Option<String>,
+    kb_open: bool,
 }
 
 impl SetSprings {
@@ -141,12 +148,17 @@ impl SetSprings {
             popup: Spring::new(0.0, speed::FADE),
             pop_lens: Spring::new(0.0, speed::MOVE),
             pop_scroll: Spring::new(0.0, speed::MOVE),
+            kb: Spring::new(0.0, speed::FADE),
+            kb_col: Spring::new(0.0, speed::MOVE),
+            kb_row: Spring::new(0.0, speed::MOVE),
+            kb_w: Spring::new(1.0, speed::MOVE),
             section: 0,
             popup_key: None,
+            kb_open: false,
         }
     }
 
-    fn all_mut(&mut self) -> [&mut Spring; 8] {
+    fn all_mut(&mut self) -> [&mut Spring; 12] {
         [
             &mut self.col_lens,
             &mut self.col_scroll,
@@ -156,10 +168,14 @@ impl SetSprings {
             &mut self.popup,
             &mut self.pop_lens,
             &mut self.pop_scroll,
+            &mut self.kb,
+            &mut self.kb_col,
+            &mut self.kb_row,
+            &mut self.kb_w,
         ]
     }
 
-    fn all(&self) -> [&Spring; 8] {
+    fn all(&self) -> [&Spring; 12] {
         [
             &self.col_lens,
             &self.col_scroll,
@@ -169,12 +185,21 @@ impl SetSprings {
             &self.popup,
             &self.pop_lens,
             &self.pop_scroll,
+            &self.kb,
+            &self.kb_col,
+            &self.kb_row,
+            &self.kb_w,
         ]
     }
 
     /// The targets for Settings as it is now.
     fn sync(&mut self, home: &Home) {
-        let t = layout::settings_targets(home, self.scroll.target, self.col_scroll.target);
+        let t = layout::settings_targets(
+            home,
+            self.scroll.target,
+            self.col_scroll.target,
+            self.pop_scroll.target,
+        );
         self.col_lens.to(t.col_lens);
         self.col_scroll.to(t.col_scroll);
         self.scroll.to(t.scroll);
@@ -187,8 +212,8 @@ impl SetSprings {
             self.scroll.snap(t.scroll);
             self.row_lens.snap(t.row_lens);
         }
-        let key = s.popup.as_ref().map(|p| p.key.clone());
-        target(&mut self.popup, key.is_some());
+        let key = s.popup_id();
+        target(&mut self.popup, s.popup.is_some());
         if key.is_some() && key != self.popup_key {
             self.pop_lens.snap(t.pop_lens);
             self.pop_scroll.snap(t.pop_scroll);
@@ -196,6 +221,20 @@ impl SetSprings {
         self.popup_key = key;
         self.pop_lens.to(t.pop_lens);
         self.pop_scroll.to(t.pop_scroll);
+        let open = s.keyboard.is_some();
+        target(&mut self.kb, open);
+        if let Some((col, row, w)) = t.kb_lens {
+            if open && !self.kb_open {
+                // opened: the lens on its first key at once
+                self.kb_col.snap(col);
+                self.kb_row.snap(row);
+                self.kb_w.snap(w);
+            }
+            self.kb_col.to(col);
+            self.kb_row.to(row);
+            self.kb_w.to(w);
+        }
+        self.kb_open = open;
     }
 }
 

@@ -1682,8 +1682,13 @@ fn shelf(
 }
 
 /// The targets of Settings' springs (`crate::view`): `scroll` and `col_scroll` their last.
-pub fn settings_targets(home: &Home, scroll: f32, col_scroll: f32) -> settings_pane::Targets {
-    settings_pane::targets(home, scroll, col_scroll)
+pub fn settings_targets(
+    home: &Home,
+    scroll: f32,
+    col_scroll: f32,
+    pop_scroll: f32,
+) -> settings_pane::Targets {
+    settings_pane::targets(home, scroll, col_scroll, pop_scroll)
 }
 
 fn pane(layer: &mut Layer, fonts: &Fonts, title: &str, body: &str, y: f32, h: f32) {

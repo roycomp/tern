@@ -224,8 +224,9 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
     let mut want = keys.clone();
     want.sort();
     assert_eq!(sorted, want, "each of the core's settings exactly once");
-    // the catalogue's rows the core's settings don't stand for: as the text UI counts them
-    assert_eq!(old, 430 - 17);
+    // the catalogue's rows the core's settings don't stand for (the text UI's 17, and
+    // LibreELEC's old Timezone, which Home's time zone stands for)
+    assert_eq!(old, 430 - 18);
     // the frost in its place: Interface, under Skin
     assert_eq!(words::place(frost::KEY), ("Interface", "Skin"));
     // a key Home doesn't know still shows, in a section of its own
@@ -750,5 +751,339 @@ fn tmdb_s_notice_stands_under_the_library_s_settings_and_a_key_shows_only_its_en
         key.value == "Not set" || key.value.starts_with("Set"),
         "{}",
         key.value
+    );
+}
+
+/// Types `s` on the keyboard open, as a remote would: Shift for a letter's case, the arrows to
+/// each key, OK; then the requests sent (none until Done).
+fn type_in(r: &mut Rig, s: &str) -> Vec<SettingsRequest> {
+    let mut sent = Vec::new();
+    for ch in s.chars() {
+        let shift = r.view.keyboard.as_ref().is_some_and(|e| e.kb.shift);
+        let label = if ch.is_ascii_alphabetic() && ch.is_ascii_uppercase() != shift {
+            "Shift".to_string()
+        } else {
+            ch.to_string()
+        };
+        sent.extend(tap(r, &label));
+        if label == "Shift" {
+            sent.extend(tap(r, &ch.to_string()));
+        }
+    }
+    sent
+}
+
+/// The arrows to the key showing `label`, then OK; the request sent, if any.
+fn tap(r: &mut Rig, label: &str) -> Option<SettingsRequest> {
+    let kb = &r.view.keyboard.as_ref().expect("the keyboard").kb;
+    let cap = kb
+        .caps()
+        .into_iter()
+        .find(|c| c.label == label)
+        .unwrap_or_else(|| panic!("no key {label}"));
+    for _ in 0..10 {
+        let kb = &r.view.keyboard.as_ref().expect("the keyboard").kb;
+        let nav = match kb.row.cmp(&cap.row) {
+            std::cmp::Ordering::Greater => Nav::Up,
+            std::cmp::Ordering::Less => Nav::Down,
+            std::cmp::Ordering::Equal => break,
+        };
+        r.key(nav);
+    }
+    for _ in 0..12 {
+        let kb = &r.view.keyboard.as_ref().expect("the keyboard").kb;
+        if kb.focus_span().0 == cap.col {
+            break;
+        }
+        r.key(Nav::Right);
+    }
+    r.key(Nav::Ok)
+}
+
+/// A key made up for the tests.
+const MADE_UP_KEY: &str = "Ab12cd34Ef56-x_Y";
+
+#[test]
+fn ok_on_a_key_opens_the_keyboard_masked_and_done_sets_it() {
+    let mut r = Rig::new();
+    let key = "library.tmdb_key";
+    r.go(words::place(key).0, &setting(key));
+    let row = r.focused().expect("the key's row");
+    assert_eq!(
+        (row.value.as_str(), row.control),
+        ("Not set", Control::Opens)
+    );
+    // OK opens it, empty and masked; the line under the rows says how
+    assert_eq!(r.key(Nav::Ok), None);
+    let e = r.view.keyboard.clone().expect("the keyboard");
+    assert!(e.kb.mask && e.kb.text().is_empty());
+    assert_eq!(r.view.note(&r.rows()), KEY_NOTE);
+    // Back leaves it, nothing asked, nothing kept
+    assert!(type_in(&mut r, "ab").is_empty());
+    assert_eq!(r.key(Nav::Back), None);
+    assert!(r.view.keyboard.is_none());
+    assert_eq!(
+        r.view.pane,
+        Pane::Rows,
+        "back on the row, not in the column"
+    );
+    assert_eq!(
+        r.value(key),
+        Some(Value::Secret {
+            set: false,
+            last4: String::new()
+        })
+    );
+    // so does its Cancel
+    r.key(Nav::Ok);
+    assert_eq!(tap(&mut r, "Cancel"), None);
+    assert!(r.view.keyboard.is_none());
+    // Done with nothing typed keeps the key and the keyboard, and says so
+    r.key(Nav::Ok);
+    assert_eq!(tap(&mut r, "Done"), None);
+    assert!(r.view.keyboard.is_some());
+    assert_eq!(r.toasts.last().map(String::as_str), Some(NOTHING_TYPED));
+    // typed (shown as dots), then Done: set as text
+    assert!(type_in(&mut r, MADE_UP_KEY).is_empty());
+    let shown = r
+        .view
+        .keyboard
+        .as_ref()
+        .map(|e| e.kb.shown())
+        .unwrap_or_default();
+    assert_eq!(shown.chars().count(), MADE_UP_KEY.len());
+    assert!(
+        shown
+            .chars()
+            .take(MADE_UP_KEY.len() - 1)
+            .all(|c| c == keyboard::DOT)
+    );
+    let Some(SettingsRequest::Set { key: k, value, .. }) = tap(&mut r, "Done") else {
+        panic!("the key not sent");
+    };
+    assert_eq!(k.as_str(), key);
+    assert_eq!(value, Value::Text(MADE_UP_KEY.to_string()));
+    // never in a request's Debug
+    assert!(!format!("{value:?}").contains("cd34"));
+    assert!(r.view.keyboard.is_none());
+    assert_eq!(
+        r.focused().map(|x| x.value),
+        Some(format!("Set (…{})", &MADE_UP_KEY[MADE_UP_KEY.len() - 4..]))
+    );
+}
+
+#[test]
+fn a_key_on_its_way_shows_as_set_never_as_its_text() {
+    let mut r = Rig::new();
+    let key = "library.mdblist_key";
+    let id = SettingsId(99);
+    r.view.asked(
+        id,
+        &Ask::Set {
+            key: SettingKey::new(key),
+            value: Value::Text(MADE_UP_KEY.to_string()),
+        },
+    );
+    let shown = r.view.shown(key).map(|s| s.value);
+    assert_eq!(
+        shown,
+        Some(Value::Secret {
+            set: true,
+            last4: String::new()
+        })
+    );
+    r.view.section = r
+        .view
+        .sections()
+        .iter()
+        .position(|s| s.name == words::place(key).0)
+        .expect("its section");
+    let row = r.rows().into_iter().find(|x| x.id == setting(key));
+    assert_eq!(row.map(|x| x.value), Some("Set".to_string()));
+    assert!(r.view.answered(id));
+}
+
+#[test]
+fn a_text_with_nothing_to_suggest_is_typed_from_its_value() {
+    let mut r = Rig::new();
+    let key = "library.language";
+    // the core offers no suggestions for it here
+    let mut snap = r.core.settings();
+    for s in &mut snap.settings {
+        if s.key.as_str() == key
+            && let Kind::Text { suggestions, .. } = &mut s.kind
+        {
+            suggestions.clear();
+        }
+    }
+    r.view.follow(snap, None, LIVE);
+    r.go(words::place(key).0, &setting(key));
+    let Some(Value::Text(was)) = r.value(key) else {
+        panic!("a text");
+    };
+    r.key(Nav::Ok);
+    let e = r.view.keyboard.clone().expect("the keyboard");
+    assert!(!e.kb.mask);
+    assert_eq!(e.kb.text(), was);
+    assert_eq!(e.kb.shown(), was, "a text shows as it is");
+    assert_eq!(r.view.note(&r.rows()), TEXT_NOTE);
+    // Delete twice, two letters, Done: asked as text
+    tap(&mut r, "Delete");
+    tap(&mut r, "Delete");
+    assert!(type_in(&mut r, "GB").is_empty(), "typing asks nothing");
+    let want = format!("{}GB", &was[..was.len() - 2]);
+    let Some(SettingsRequest::Set { key: k, value, .. }) = tap(&mut r, "Done") else {
+        panic!("the text not sent");
+    };
+    assert_eq!((k.as_str(), value), (key, Value::Text(want)));
+    assert!(r.view.keyboard.is_none());
+}
+
+#[test]
+fn a_digit_types_only_while_the_keyboard_is_open() {
+    let mut r = Rig::new();
+    let key = "library.tmdb_key";
+    r.go(words::place(key).0, &setting(key));
+    let row = r.view.row;
+    assert_eq!(r.view.key(Nav::Char('5'), LIVE), Outcome::default());
+    assert_eq!(r.view.row, row);
+    r.key(Nav::Ok);
+    r.view.key_at(Nav::Char('5'), LIVE, Duration::from_secs(3));
+    let kb = &r.view.keyboard.as_ref().expect("the keyboard").kb;
+    assert_eq!((kb.text().as_str(), kb.shown().as_str()), ("5", "5"));
+    assert_eq!(
+        r.view.deadline(),
+        Some(Duration::from_secs(3) + keyboard::REVEAL)
+    );
+    assert!(r.view.tick(Duration::from_secs(3) + keyboard::REVEAL));
+    let kb = &r.view.keyboard.as_ref().expect("the keyboard").kb;
+    assert_eq!(kb.shown(), keyboard::DOT.to_string());
+    // leaving Settings closes it
+    r.view.open();
+    assert!(r.view.keyboard.is_none());
+}
+
+/// Made-up zones, as the core lists them (sorted, `UTC` among them).
+fn zones() -> Vec<String> {
+    [
+        "Africa/Cairo",
+        "America/Argentina/Buenos_Aires",
+        "America/New_York",
+        "Asia/Tokyo",
+        "Europe/Berlin",
+        "Europe/Lisbon",
+        "Europe/Paris",
+        "UTC",
+    ]
+    .iter()
+    .map(|z| z.to_string())
+    .collect()
+}
+
+#[test]
+fn the_time_zone_is_picked_in_two_steps_regions_then_zones() {
+    use tern_api::settings::fake::FakeSettings;
+    let key = "interface.time_zone";
+    let mut core = FakeSettings::new().with_time_zones(zones());
+    let mut view = SettingsView::new(core.snapshot());
+    assert_eq!(words::place(key), ("Interface", "Regional"));
+    view.section = view
+        .sections()
+        .iter()
+        .position(|s| s.name == "Interface")
+        .expect("Interface");
+    view.pane = Pane::Rows;
+    view.row = view
+        .rows(LIVE)
+        .iter()
+        .position(|x| x.id == setting(key))
+        .expect("the time zone's row");
+    let row = &view.rows(LIVE)[view.row];
+    assert_eq!(
+        (row.value.as_str(), row.control),
+        ("Automatic", Control::Opens)
+    );
+    // the first step: Automatic (held), the zone of no region, the regions
+    view.key(Nav::Ok, LIVE);
+    let list = view.popup_list().expect("the list");
+    let labels: Vec<&str> = list.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["Automatic", "UTC", "Africa", "America", "Asia", "Europe"]
+    );
+    assert_eq!((list.focus, list.items[0].on), (0, true));
+    // Down to Europe, OK: its zones
+    for _ in 0..5 {
+        view.key(Nav::Down, LIVE);
+    }
+    assert_eq!(view.key(Nav::Ok, LIVE).ask, None);
+    let list = view.popup_list().expect("Europe's zones");
+    assert_eq!(list.title, "Time zone: Europe");
+    let labels: Vec<&str> = list.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, ["Berlin", "Lisbon", "Paris"]);
+    // Back: the regions again, on Europe; Right opens it as OK does
+    view.key(Nav::Back, LIVE);
+    let list = view.popup_list().expect("the regions");
+    assert_eq!((list.focus, list.title.as_str()), (5, "Time zone"));
+    view.key(Nav::Right, LIVE);
+    view.key(Nav::Down, LIVE);
+    view.key(Nav::Down, LIVE);
+    view.key(Nav::Down, LIVE);
+    assert_eq!(view.popup_list().map(|l| l.focus), Some(2), "no further");
+    // OK picks Paris: asked, the list closes
+    let out = view.key(Nav::Ok, LIVE);
+    assert!(view.popup.is_none());
+    let Some(Ask::Set { key: k, value }) = out.ask else {
+        panic!("{out:?}");
+    };
+    assert_eq!(
+        (k.as_str(), &value),
+        (key, &Value::Text("Europe/Paris".into()))
+    );
+    let id = SettingsId(1);
+    view.asked(
+        id,
+        &Ask::Set {
+            key: k.clone(),
+            value: value.clone(),
+        },
+    );
+    let event = core.request(&SettingsRequest::Set { id, key: k, value });
+    let SettingsEvent::Changed { by, settings, .. } = event else {
+        panic!("{event:?}");
+    };
+    view.follow(settings, by, LIVE);
+    assert_eq!(view.rows(LIVE)[view.row].value, "Europe / Paris");
+    // opened again: on Europe; inside it, on Paris; a deeper name keeps its parts
+    view.key(Nav::Ok, LIVE);
+    assert_eq!(view.popup_list().map(|l| l.focus), Some(5));
+    assert!(
+        view.popup_list()
+            .is_some_and(|l| l.items[5].on && !l.items[0].on)
+    );
+    view.key(Nav::Ok, LIVE);
+    assert_eq!(view.popup_list().map(|l| l.focus), Some(2));
+    view.key(Nav::Left, LIVE);
+    view.key(Nav::Up, LIVE);
+    view.key(Nav::Up, LIVE);
+    view.key(Nav::Ok, LIVE);
+    let list = view.popup_list().expect("America's zones");
+    let labels: Vec<&str> = list.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, ["Argentina / Buenos Aires", "New York"]);
+    // Back twice: closed, nothing asked; back to Automatic from the first step
+    assert_eq!(view.key(Nav::Back, LIVE).ask, None);
+    assert_eq!(view.key(Nav::Back, LIVE).ask, None);
+    assert!(view.popup.is_none());
+    view.key(Nav::Ok, LIVE);
+    for _ in 0..6 {
+        view.key(Nav::Up, LIVE);
+    }
+    let out = view.key(Nav::Ok, LIVE);
+    assert_eq!(
+        out.ask,
+        Some(Ask::Set {
+            key: SettingKey::new(key),
+            value: Value::Text(String::new())
+        })
     );
 }

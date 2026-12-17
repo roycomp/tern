@@ -21,6 +21,11 @@
 //! suggestions and the allowed modes open their list; a number (the glass frost too) starts
 //! adjusting, where Left and Right step it live, OK or Back end it, and Up or Down end it and
 //! move. In a list: Up and Down move, OK picks (a mode: switches it), Back or Left closes it.
+//! The time zone's list has two steps: Automatic, the zones of no region (UTC) and the regions
+//! first; OK (or Right) on a region lists its zones, Back or Left return to the regions. A
+//! service's key (a secret) and a text with nothing to suggest open the on-screen keyboard
+//! ([`crate::keyboard`]): Back or its Cancel leave it without a change, its Done asks for the
+//! text; a key is typed masked, and Done with nothing typed keeps the key set.
 //!
 //! A change asked shows at once while its answer is on its way (so a held key steps on), and
 //! the snapshot governs again once the core has answered; a refusal goes back and says why.
@@ -28,11 +33,14 @@
 pub mod catalogue;
 pub mod words;
 
+use std::time::Duration;
+
 use tern_api::settings::{
-    AutoGroup, Kind, Lock, Refusal, Setting, SettingKey, SettingsId, Snapshot, Value,
+    AutoGroup, Kind, Lock, Refusal, Setting, SettingKey, SettingsId, Snapshot, TextRule, Value,
 };
 
 use crate::frost::{self, Frost};
+use crate::keyboard::{self, Keyboard, Press, Step};
 pub use catalogue::Catalogue;
 
 /// What a row is.
@@ -138,6 +146,15 @@ pub enum Pane {
 pub struct Popup {
     pub key: String,
     pub focus: usize,
+    /// The time zone's list: the region whose zones show; none for the first step.
+    pub region: Option<String>,
+}
+
+/// The on-screen keyboard open for a setting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub key: String,
+    pub kb: Keyboard,
 }
 
 /// A list as it shows.
@@ -168,6 +185,9 @@ pub enum Nav {
     Right,
     Ok,
     Back,
+    /// A character from a key that carries one (a digit key): typed while the keyboard is
+    /// open, nothing otherwise.
+    Char(char),
 }
 
 /// A change to ask of the core.
@@ -205,6 +225,13 @@ struct Pending {
 
 /// The line under the rows while a number is adjusted.
 pub const ADJUSTING: &str = "Left and Right change it; OK or Back when done";
+/// The line under the rows while a key is typed, and while a text is.
+pub const KEY_NOTE: &str = "OK types the key focused, digits type themselves; Done sets the key, \
+                            Back leaves it as it was";
+pub const TEXT_NOTE: &str = "OK types the key focused; Done keeps the text, Back leaves it as it \
+                             was";
+/// Done on a key's keyboard with nothing typed.
+pub const NOTHING_TYPED: &str = "Nothing typed: the key set is kept. Type one, or Cancel";
 /// Why the glass frost can't be changed.
 const FROST_FIXED: &str = "The glass frost is set by this box's configuration";
 
@@ -221,6 +248,8 @@ pub struct SettingsView {
     /// Up or Down ends it Left and Right step the value. Otherwise Left and Right never change
     /// a setting (the user, 2026-12-15): Left goes back to the column, Right does nothing.
     pub adjust: bool,
+    /// The on-screen keyboard, open over the rows for a key or a text.
+    pub keyboard: Option<Entry>,
     pending: Vec<Pending>,
 }
 
@@ -269,6 +298,64 @@ fn option_value(s: &Setting, option: String) -> Value {
     }
 }
 
+/// Whether `s` is the time zone (its list has two steps).
+fn is_zone(s: &Setting) -> bool {
+    matches!(
+        s.kind,
+        Kind::Text {
+            rule: TextRule::TimeZone,
+            ..
+        }
+    )
+}
+
+/// What an item of the time zone's list picks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ZonePick {
+    Zone(String),
+    Region(String),
+}
+
+/// The time zone's list: the first step (`region` none) Automatic, the zones of no region,
+/// then the regions (the first part of the zones' names, in the suggestions' order); a
+/// region's step its zones. Each with its words and whether it holds `value`.
+fn zone_items(
+    suggestions: &[String],
+    region: Option<&str>,
+    value: &str,
+) -> Vec<(String, ZonePick, bool)> {
+    let mut out = Vec::new();
+    match region {
+        None => {
+            let mut regions: Vec<&str> = Vec::new();
+            for z in suggestions {
+                match z.split_once('/') {
+                    Some((r, _)) => {
+                        if !regions.contains(&r) {
+                            regions.push(r);
+                        }
+                    }
+                    None => out.push((words::zone(z), ZonePick::Zone(z.clone()), z == value)),
+                }
+            }
+            for r in regions {
+                let on = value
+                    .strip_prefix(r)
+                    .is_some_and(|rest| rest.starts_with('/'));
+                out.push((words::zone(r), ZonePick::Region(r.to_string()), on));
+            }
+        }
+        Some(r) => {
+            for z in suggestions {
+                if let Some(rest) = z.strip_prefix(r).and_then(|x| x.strip_prefix('/')) {
+                    out.push((words::zone(rest), ZonePick::Zone(z.clone()), z == value));
+                }
+            }
+        }
+    }
+    out
+}
+
 fn set(s: &Setting, value: Value) -> Option<Ask> {
     (value != s.value).then(|| Ask::Set {
         key: s.key.clone(),
@@ -285,6 +372,7 @@ impl SettingsView {
             row: 0,
             popup: None,
             adjust: false,
+            keyboard: None,
             pending: Vec::new(),
         }
     }
@@ -294,6 +382,7 @@ impl SettingsView {
         self.pane = Pane::Sections;
         self.popup = None;
         self.adjust = false;
+        self.keyboard = None;
     }
 
     /// The sections: the catalogue's, in its order, then any of the core's it lacks.
@@ -373,6 +462,8 @@ impl SettingsView {
             }
             // the allowed modes open even while Auto governs them, to be seen
             (Kind::List { .. }, _) => Control::Opens,
+            // a key opens the keyboard
+            (Kind::Secret, _) if !dim => Control::Opens,
             (Kind::Switch | Kind::Number { .. } | Kind::Info | Kind::Secret, _) => Control::Text,
         };
         Row {
@@ -519,6 +610,28 @@ impl SettingsView {
                 switches: true,
                 dim,
             }),
+            (
+                Kind::Text {
+                    rule: TextRule::TimeZone,
+                    suggestions,
+                },
+                Value::Text(v),
+            ) => {
+                let items = zone_items(suggestions, p.region.as_deref(), v);
+                Some(PopupList {
+                    title: match &p.region {
+                        Some(r) => format!("{title}: {}", words::zone(r)),
+                        None => title,
+                    },
+                    items: items
+                        .into_iter()
+                        .map(|(label, _, on)| PopupItem { label, on })
+                        .collect(),
+                    focus: p.focus,
+                    switches: false,
+                    dim,
+                })
+            }
             _ => {
                 let (options, at) = options(&s)?;
                 Some(PopupList {
@@ -539,13 +652,42 @@ impl SettingsView {
         }
     }
 
+    /// The list open, as the springs know it: its setting and, for the time zone, its step
+    /// (a new one snaps the list's lens and scroll).
+    pub fn popup_id(&self) -> Option<String> {
+        let p = self.popup.as_ref()?;
+        Some(match &p.region {
+            Some(r) => format!("{}/{r}", p.key),
+            None => p.key.clone(),
+        })
+    }
+
+    /// The time moved on: whether what shows changed (a key's last character turned a dot).
+    pub fn tick(&mut self, now: Duration) -> bool {
+        self.keyboard.as_mut().is_some_and(|e| e.kb.tick(now))
+    }
+
+    /// When what shows next changes by itself.
+    pub fn deadline(&self) -> Option<Duration> {
+        self.keyboard.as_ref().and_then(|e| e.kb.deadline())
+    }
+
     /// The focus made valid for `rows`: on a focusable row, else back in the column.
     fn fit(&mut self, rows: &[Row]) {
+        if self.pane != Pane::Rows
+            || self
+                .keyboard
+                .as_ref()
+                .is_some_and(|e| self.snap.get(&e.key).is_none())
+        {
+            self.keyboard = None;
+        }
         if rows.is_empty() || !rows.iter().any(Row::focusable) {
             self.row = 0;
             self.pane = Pane::Sections;
             self.popup = None;
             self.adjust = false;
+            self.keyboard = None;
             return;
         }
         self.row = self.row.min(rows.len() - 1);
@@ -566,6 +708,7 @@ impl SettingsView {
         // by the next step
         if self.pane != Pane::Rows
             || self.popup.is_some()
+            || self.keyboard.is_some()
             || rows.get(self.row).is_none_or(|r| !self.is_number(r))
         {
             self.adjust = false;
@@ -576,10 +719,19 @@ impl SettingsView {
         rows.iter().position(Row::focusable).unwrap_or(0)
     }
 
-    /// A key.
+    /// A key (with no clock: a key's last character typed shows in the clear from time 0).
+    #[cfg(test)]
     pub fn key(&mut self, nav: Nav, live: Frost) -> Outcome {
+        self.key_at(nav, live, Duration::ZERO)
+    }
+
+    /// A key at `now`.
+    pub fn key_at(&mut self, nav: Nav, live: Frost, now: Duration) -> Outcome {
         let rows = self.rows(live);
         self.fit(&rows);
+        if self.keyboard.is_some() {
+            return self.key_keyboard(nav, now);
+        }
         if self.popup.is_some() {
             return self.key_popup(nav);
         }
@@ -605,6 +757,7 @@ impl SettingsView {
                         }
                     }
                     Nav::Left | Nav::Back => out.leave = true,
+                    Nav::Char(_) => {}
                 }
             }
             Pane::Rows => {
@@ -627,7 +780,7 @@ impl SettingsView {
                     Nav::Left | Nav::Right if self.adjust => out = self.step(row, nav, live),
                     Nav::Ok | Nav::Back if self.adjust => self.adjust = false,
                     Nav::Left | Nav::Back => self.pane = Pane::Sections,
-                    Nav::Right => {}
+                    Nav::Right | Nav::Char(_) => {}
                     Nav::Ok if self.is_number(row) => match self.number_locked(row, live) {
                         Some(why) => out.toast = Some(why),
                         None => self.adjust = true,
@@ -693,7 +846,7 @@ impl SettingsView {
         let p = match nav {
             Nav::Left => frost::less(live.percent),
             Nav::Right => frost::more(live.percent),
-            Nav::Ok | Nav::Up | Nav::Down | Nav::Back => return out,
+            Nav::Ok | Nav::Up | Nav::Down | Nav::Back | Nav::Char(_) => return out,
         };
         if p != live.percent {
             out.ask = Some(Ask::Frost(p));
@@ -719,11 +872,23 @@ impl SettingsView {
                         self.popup = Some(Popup {
                             key: key.clone(),
                             focus: 0,
+                            region: None,
                         });
                         return out;
                     }
-                    // a key isn't typed here
-                    Kind::Info | Kind::Secret => return out,
+                    Kind::Info => return out,
+                    Kind::Secret => {
+                        if let Some(why) = words::locked(&s, &self.snap) {
+                            out.toast = Some(why);
+                        } else {
+                            // typed afresh: the key set is never shown
+                            self.keyboard = Some(Entry {
+                                key: key.clone(),
+                                kb: Keyboard::new(keyboard::KEY, true, ""),
+                            });
+                        }
+                        return out;
+                    }
                     Kind::Switch
                     | Kind::Number { .. }
                     | Kind::Choice { .. }
@@ -735,16 +900,43 @@ impl SettingsView {
                 }
                 match (&s.kind, &s.value) {
                     (Kind::Switch, Value::Switch(on)) => out.ask = set(&s, Value::Switch(!on)),
-                    (Kind::Choice { .. } | Kind::Text { .. }, _) => {
-                        if let Some((options, at)) = options(&s)
-                            && !options.is_empty()
-                        {
+                    (_, Value::Text(v)) if is_zone(&s) => {
+                        let focus = match &s.kind {
+                            Kind::Text { suggestions, .. } => zone_items(suggestions, None, v)
+                                .iter()
+                                .position(|(_, _, on)| *on)
+                                .unwrap_or(0),
+                            Kind::Switch
+                            | Kind::Choice { .. }
+                            | Kind::Number { .. }
+                            | Kind::List { .. }
+                            | Kind::Info
+                            | Kind::Secret => 0,
+                        };
+                        self.popup = Some(Popup {
+                            key: key.clone(),
+                            focus,
+                            region: None,
+                        });
+                    }
+                    (Kind::Choice { .. } | Kind::Text { .. }, _) => match options(&s) {
+                        Some((options, at)) if !options.is_empty() => {
                             self.popup = Some(Popup {
                                 key: key.clone(),
                                 focus: at.unwrap_or(0),
+                                region: None,
                             });
                         }
-                    }
+                        // a text with nothing to suggest is typed
+                        _ => {
+                            if let (Kind::Text { .. }, Value::Text(v)) = (&s.kind, &s.value) {
+                                self.keyboard = Some(Entry {
+                                    key: key.clone(),
+                                    kb: Keyboard::new(keyboard::TEXT, false, v),
+                                });
+                            }
+                        }
+                    },
                     // a number is adjusted instead (`key`)
                     (
                         Kind::Switch
@@ -768,6 +960,9 @@ impl SettingsView {
             self.popup = None;
             return out;
         };
+        if self.shown_zone() {
+            return self.key_zone(nav, list.items.len());
+        }
         let Some(p) = self.popup.as_mut() else {
             return out;
         };
@@ -775,7 +970,7 @@ impl SettingsView {
             Nav::Up => p.focus = p.focus.saturating_sub(1),
             Nav::Down => p.focus = (p.focus + 1).min(list.items.len().saturating_sub(1)),
             Nav::Back | Nav::Left => self.popup = None,
-            Nav::Right => {}
+            Nav::Right | Nav::Char(_) => {}
             Nav::Ok => {
                 let (key, focus) = (p.key.clone(), p.focus);
                 let Some(s) = self.shown(&key) else {
@@ -811,13 +1006,150 @@ impl SettingsView {
         out
     }
 
-    /// A change asked under `id`: shown until it is answered.
+    /// Whether the list open is the time zone's.
+    fn shown_zone(&self) -> bool {
+        self.popup
+            .as_ref()
+            .and_then(|p| self.snap.get(&p.key))
+            .is_some_and(is_zone)
+    }
+
+    /// A key in the time zone's list (`n` items): a region opens its zones, a zone is picked.
+    fn key_zone(&mut self, nav: Nav, n: usize) -> Outcome {
+        let mut out = Outcome::default();
+        let Some(p) = self.popup.clone() else {
+            return out;
+        };
+        let Some(s) = self.shown(&p.key) else {
+            self.popup = None;
+            return out;
+        };
+        let (Kind::Text { suggestions, .. }, Value::Text(v)) = (&s.kind, &s.value) else {
+            self.popup = None;
+            return out;
+        };
+        let items = zone_items(suggestions, p.region.as_deref(), v);
+        let pick = items.get(p.focus).map(|(_, pick, _)| pick.clone());
+        let mut to = p.clone();
+        match nav {
+            Nav::Up => to.focus = p.focus.saturating_sub(1),
+            Nav::Down => to.focus = (p.focus + 1).min(n.saturating_sub(1)),
+            Nav::Back | Nav::Left => match &p.region {
+                // back to the regions, on the one left
+                Some(r) => {
+                    to.focus = zone_items(suggestions, None, v)
+                        .iter()
+                        .position(|(_, pick, _)| *pick == ZonePick::Region(r.clone()))
+                        .unwrap_or(0);
+                    to.region = None;
+                }
+                None => {
+                    self.popup = None;
+                    return out;
+                }
+            },
+            Nav::Char(_) => {}
+            Nav::Ok | Nav::Right => match pick {
+                Some(ZonePick::Region(r)) => {
+                    to.focus = zone_items(suggestions, Some(&r), v)
+                        .iter()
+                        .position(|(_, _, on)| *on)
+                        .unwrap_or(0);
+                    to.region = Some(r);
+                }
+                Some(ZonePick::Zone(z)) if nav == Nav::Ok => {
+                    self.popup = None;
+                    if let Some(why) = words::locked(&s, &self.snap) {
+                        out.toast = Some(why);
+                    } else {
+                        out.ask = set(&s, Value::Text(z));
+                    }
+                    return out;
+                }
+                Some(ZonePick::Zone(_)) | None => {}
+            },
+        }
+        self.popup = Some(to);
+        out
+    }
+
+    /// A key while the keyboard is open: typed, moved over, or the keyboard left; Done asks
+    /// for the text.
+    fn key_keyboard(&mut self, nav: Nav, now: Duration) -> Outcome {
+        let mut out = Outcome::default();
+        let press = match nav {
+            Nav::Up => Press::Up,
+            Nav::Down => Press::Down,
+            Nav::Left => Press::Left,
+            Nav::Right => Press::Right,
+            Nav::Ok => Press::Ok,
+            Nav::Back => Press::Back,
+            Nav::Char(c) => Press::Char(c),
+        };
+        let Some(e) = self.keyboard.as_mut() else {
+            return out;
+        };
+        let text = match e.kb.press(press, now) {
+            Step::Stay => return out,
+            Step::Cancel => {
+                self.keyboard = None;
+                return out;
+            }
+            Step::Done(text) => text,
+        };
+        let key = e.key.clone();
+        let Some(s) = self.shown(&key) else {
+            self.keyboard = None;
+            return out;
+        };
+        if let Some(why) = words::locked(&s, &self.snap) {
+            out.toast = Some(why);
+            self.keyboard = None;
+            return out;
+        }
+        match s.kind {
+            Kind::Secret => {
+                let text = text.trim();
+                if text.is_empty() {
+                    // a stray Done never drops a working key: the keyboard stays
+                    out.toast = Some(NOTHING_TYPED.to_string());
+                    return out;
+                }
+                out.ask = Some(Ask::Set {
+                    key: s.key.clone(),
+                    value: Value::Text(text.to_string()),
+                });
+            }
+            Kind::Text { .. } => out.ask = set(&s, Value::Text(text)),
+            Kind::Switch
+            | Kind::Choice { .. }
+            | Kind::Number { .. }
+            | Kind::List { .. }
+            | Kind::Info => {}
+        }
+        self.keyboard = None;
+        out
+    }
+
+    /// A change asked under `id`: shown until it is answered (a key as set, never its text).
     pub fn asked(&mut self, id: SettingsId, ask: &Ask) {
         if let Ask::Set { key, value } = ask {
+            let secret = self
+                .snap
+                .get(key.as_str())
+                .is_some_and(|s| matches!(s.kind, Kind::Secret));
+            let value = if secret {
+                Value::Secret {
+                    set: true,
+                    last4: String::new(),
+                }
+            } else {
+                value.clone()
+            };
             self.pending.push(Pending {
                 id,
                 key: key.as_str().to_string(),
-                value: value.clone(),
+                value,
             });
         }
     }
@@ -855,6 +1187,8 @@ impl SettingsView {
     /// The line under the rows: while a number is adjusted, how; else the focused row's note.
     pub fn note(&self, rows: &[Row]) -> String {
         match self.pane {
+            Pane::Rows if self.keyboard.as_ref().is_some_and(|e| e.kb.mask) => KEY_NOTE.to_string(),
+            Pane::Rows if self.keyboard.is_some() => TEXT_NOTE.to_string(),
             Pane::Rows if self.adjust => ADJUSTING.to_string(),
             Pane::Rows => rows
                 .get(self.row)

@@ -470,3 +470,4 @@ System | Audio | Keep audio device alive -> audio.keep_alive
 Player | Language | Preferred audio language -> player.audio_language
 Player | Language | Preferred subtitle language -> player.subtitle_language
 System | Input | CEC client device mode -> cec.device_type
+LibreELEC: System | OS Configuration | Timezone -> interface.time_zone
