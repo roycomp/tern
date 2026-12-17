@@ -2578,7 +2578,7 @@ for a new session now says `CLAUDE.md` is already loaded.
 
 ## 2026-12-17 — Top of the last 12 months; Search
 
-- Core `643fcc3`: `Row::TopOfYear` and `Sort::Rating` answer from the library's own titles
+- Core `300ec7c`: `Row::TopOfYear` and `Sort::Rating` answer from the library's own titles
   (IMDb users' score 0 to 100, ties by votes then title; no TMDB fallback for library
   titles; `NotYet(Ratings)` only while no ratings were fetched). UI `bba3e0b`: Rating
   offered in the full list's chooser. Open: follow `explore.top_rated_by`? a minimum vote
@@ -2593,3 +2593,13 @@ for a new session now says `CLAUDE.md` is already loaded.
   before Search; the look (four posters a row, alphabetical keys, no Shift); real-keyboard
   letters need character events in tern-api. Logs: `logs/2026-12-17-core-top-of-year-rating-sort.md`,
   `-core-search.md`, `-ui-search.md`.
+
+## 2026-12-17 — Review of Top of the year and Search; fixes
+
+- Reviewer (log `logs/2026-12-17-review-top-year-search.md`): no blocking findings. Fixed:
+  `ccb9c3f` (TMDB's 429 is retried with a floor and 3 attempts; the link's merge of
+  Search requests keeps the newest id; the query is capped at 256 characters in the core;
+  another 4xx is that query's empty answer, not "unreachable"), `f4f6a1c` (clearing the text
+  or leaving the Search tab sends an empty search under a new id, so an abandoned query isn't
+  sent to TMDB). 1429 tests, 0 failures. Not fixed: `afb611f` edits core and `ui/home`
+  together (ADR-0011): split before a push, or record the exception; the nits are in the log.

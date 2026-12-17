@@ -108,3 +108,4 @@ Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only,
 | Settings: hero rotation time, time zone, on-screen keyboard for the library keys | `journal.md:2554` 2026-12-17 — Settings: hero rotation, time zone, on-screen keyboard | [design](ui/design.md) | |
 | Review of the Settings additions: key names out of the journal, zone follows its file | `journal.md:2569` 2026-12-17 — Review of the Settings additions | [log](logs/2026-12-17-review-settings-additions.md) | |
 | Top of the last 12 months, Rating sort, Search (local + TMDB, live) | `journal.md:2579` 2026-12-17 — Top of the last 12 months; Search | [design](ui/design.md) | |
+| Review fixes for Top of the year and Search (429 retries, stale ids, abandoned queries) | `journal.md:2597` 2026-12-17 — Review of Top of the year and Search; fixes | [log](logs/2026-12-17-review-top-year-search.md) | |

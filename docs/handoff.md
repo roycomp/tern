@@ -101,6 +101,12 @@ local. Open: real-keyboard letters need character events in `tern-api`; no "Remo
 (user's call); frame time of the keyboard and zone list untried on the Pi; delete the
 `backup/*` branches before any `git push --all`.
 
+Also built 2026-12-17: Top of the last 12 months and the Rating sort (IMDb users' score), and
+Search (live; the library's titles and TMDB's; OK opens the info screen, Play key plays a
+local result). Open for the user: Play key on results, Back's target, the look, whether the
+ranking follows `explore.top_rated_by`, a minimum vote count, a midnight refresh; `afb611f`
+mixes core and UI (ADR-0011). Still not seen on the Pi, like everything since `b0894d5`.
+
 ## Next, in order
 
 1. The two items under "Needs the user" (both still open: the user has not answered either).
