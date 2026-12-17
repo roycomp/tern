@@ -1190,3 +1190,165 @@ fn a_digit_key_types_on_settings_keyboard_and_its_last_character_hides_in_time()
     press(&mut h, &[Key::Back, Key::Back]);
     assert_eq!(h.overlay, None);
 }
+
+/// The show's options, through the fake core: what each sends, and the view following the
+/// core's answers.
+#[test]
+fn a_shows_options_send_the_core_its_requests() {
+    use tern_api::CoreEvent;
+    use tern_api::fake::FakeCore;
+    use tern_api::library::LibraryEvent;
+    use tern_api::library::fake::{SHOW, show_item};
+    let mut core = FakeCore::new();
+    let mut h = home_with(3, 3);
+    // a show opened from the TV's full list; the fake core answers its episodes
+    press(&mut h, &[Key::Up, Key::Right, Key::Select]);
+    let show = core.library().show();
+    h.all_answered(
+        Kind::Shows,
+        Sort::Title,
+        Ok(lib::List {
+            items: vec![show],
+            truncated: false,
+        }),
+    );
+    let mut sent = |h: &mut Home, actions: Vec<Action>| -> Vec<LibraryRequest> {
+        let mut asked = Vec::new();
+        for a in actions {
+            let r = match a.clone() {
+                Action::AskEpisodes(s) => LibraryRequest::Episodes {
+                    id: lib::QueryId(1),
+                    show: s,
+                },
+                Action::Library(r) => {
+                    asked.push(r.clone());
+                    r
+                }
+                Action::CloseEpisodes => continue,
+                Action::Playback(_)
+                | Action::Power(_)
+                | Action::AskAll { .. }
+                | Action::CloseAll
+                | Action::AskExplore(_)
+                | Action::AskExploreDetails(..)
+                | Action::AskItem(_)
+                | Action::Search(_)
+                | Action::Frost(_)
+                | Action::Setting(_)
+                | Action::Browse(_) => panic!("not asked here: {a:?}"),
+            };
+            core.send(tern_api::Request::Library(r));
+            // the fake answers artwork for an episode's or a film's item only: the show's
+            // is answered below, as the core does
+            for e in core.take_ready() {
+                if let CoreEvent::Library(LibraryEvent::Episodes { show, seasons, .. }) = e {
+                    h.episodes_answered(show, seasons);
+                } else if let CoreEvent::Library(
+                    LibraryEvent::Item { item } | LibraryEvent::ItemChanged { item },
+                ) = e
+                {
+                    h.item_changed(&item);
+                }
+            }
+        }
+        asked
+    };
+    let a = press(&mut h, &[Key::Select]);
+    sent(&mut h, a);
+    let eps: Vec<ItemId> = h
+        .show
+        .as_ref()
+        .map(|v| v.episodes().iter().map(|i| i.id).collect())
+        .unwrap_or_default();
+    assert_eq!(eps.len(), 3);
+    let on = |h: &Home| h.show.as_ref().map(|v| (v.season, v.focus));
+    let at = on(&h);
+    // Right on an episode: its options, the season unchanged; mark it watched
+    let a = press(&mut h, &[Key::Right]);
+    assert!(a.is_empty());
+    assert_eq!(on(&h), at);
+    let focused = eps[at.map_or(0, |a| a.1)];
+    let a = press(&mut h, &[Key::Select]);
+    assert_eq!(
+        sent(&mut h, a),
+        [LibraryRequest::SetWatched {
+            item: focused,
+            watched: true
+        }]
+    );
+    let watched = |h: &Home, id: ItemId| {
+        h.show
+            .as_ref()
+            .is_some_and(|v| v.episodes().iter().any(|i| i.id == id && i.state.watched))
+    };
+    assert!(watched(&h, focused), "the core's answer shows");
+    // Up to the bar, Up: the season's options; every episode marked, in order
+    press(&mut h, &[Key::Up, Key::Up, Key::Up]);
+    assert!(h.show.as_ref().is_some_and(|v| v.chooser));
+    let a = press(&mut h, &[Key::Up, Key::Select]);
+    assert_eq!(
+        sent(&mut h, a),
+        eps.iter()
+            .map(|&item| LibraryRequest::SetWatched {
+                item,
+                watched: true
+            })
+            .collect::<Vec<_>>()
+    );
+    assert!(eps.iter().all(|&id| watched(&h, id)));
+    // Left off the first season: the bubble; the series unmarked through the show's item
+    let a = press(&mut h, &[Key::Left, Key::Select, Key::Select]);
+    assert_eq!(
+        sent(&mut h, a),
+        [LibraryRequest::SetWatched {
+            item: show_item(),
+            watched: false
+        }]
+    );
+    assert!(eps.iter().all(|&id| !watched(&h, id)));
+    // its artwork, then a poster chosen
+    let a = press(&mut h, &[Key::Select, Key::Down, Key::Select]);
+    assert_eq!(
+        sent(&mut h, a),
+        [LibraryRequest::Artwork { item: show_item() }]
+    );
+    let pick = |p| lib::ArtworkChoice {
+        picture: lib::PictureId(p),
+        preview: lib::PictureId(p),
+    };
+    assert!(h.artwork_answered(
+        show_item(),
+        Ok(lib::ArtworkChoices {
+            posters: vec![pick(11)],
+            backdrops: vec![pick(12)],
+        })
+    ));
+    let a = press(&mut h, &[Key::Select]);
+    assert!(matches!(
+        sent(&mut h, a).as_slice(),
+        [LibraryRequest::SetArtwork { item, poster: Some(_), backdrop: None }] if *item == show_item()
+    ));
+    press(&mut h, &[Key::Back]);
+    // an episode removed from the season's: its request alone
+    let a = press(&mut h, &[Key::Down, Key::Left, Key::Down, Key::Down]);
+    assert!(a.is_empty());
+    let a = press(&mut h, &[Key::Select, Key::Select]);
+    assert_eq!(sent(&mut h, a), [LibraryRequest::Remove { item: eps[0] }]);
+    assert_eq!(h.show_open(), Some(SHOW));
+    // the series removed: the show's item, and the view closes
+    let a = press(
+        &mut h,
+        &[Key::Up, Key::Left, Key::Select, Key::Down, Key::Down],
+    );
+    assert!(a.is_empty());
+    let a = press(&mut h, &[Key::Select, Key::Select]);
+    assert_eq!(
+        a,
+        [
+            Action::Library(LibraryRequest::Remove { item: show_item() }),
+            Action::CloseEpisodes
+        ]
+    );
+    assert_eq!(h.show_open(), None);
+    assert_eq!(h.all_open(), Some((Kind::Shows, Sort::Title)));
+}

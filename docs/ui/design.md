@@ -195,9 +195,27 @@ and two lines of its overview; the focused one on a capsule of brighter glass.
 
 - Opens on the episode to watch next (the one half seen, else the first not watched) in its
   season.
+- At the chooser's left, a lone **Options** bubble (glass, the bar's tint, a lens while it
+  has the focus): the series' options, as a film's (below).
 - **Keys:** Up and Down move through the episodes (the page keys by three); Up from the
-  first reaches the chooser, where Left and Right change the season at once and Down or OK
-  return to the list; OK or Play plays the focused episode. Back returns to the full list.
+  first reaches the chooser, where Left and Right change the season at once, Left from the
+  first season reaches the Options bubble, Up opens the season's options, and Down or OK
+  return to the list. On the bubble OK opens the series' options, Right returns to the
+  chooser's first season, Down to the list. On an episode Left or Right (or Menu) open its
+  options; OK or Play plays it. Back closes an open menu, else returns to the full list.
+- **Options** (a menu of smoked glass, the film screen's):
+  - the series' (under the bubble): mark the series watched or unwatched (every episode;
+    the show's item, one request), choose its poster and fanart (the film's chooser, for
+    the show), remove the series from Tern's library (every episode; OK, then OK again;
+    the view closes);
+  - a season's (under the chooser's lens): mark the season watched or unwatched, remove
+    the season from Tern's library: one request per episode, sent in order (the core has
+    no season request), for a season of at most 30 episodes; a longer season's rows are
+    dimmed and say to change its episodes one by one;
+  - an episode's (beside its row): mark it watched or unwatched, start from the beginning
+    (an episode with a resume point, not watched), remove the episode from Tern's library.
+  Removing is Tern-side only, as a film's: the files stay, and the next library update
+  finds them again.
 - While asked: "Loading…"; a refusal says why, and OK asks again.
 
 ## The full library (Movies, TV)
@@ -506,7 +524,12 @@ pictures come premultiplied and are drawn so.
   right under it; Specials come last.
 - Only the fanart is the background: no hero cluster.
 - Each episode is on a panel with the same slight dark tint.
-- Left and Right on an episode move between seasons.
+- ~~Left and Right on an episode move between seasons.~~ Replaced (the user, 2026-12-17):
+  the bar is split, a lone Options bubble at its left with the film's options for the whole
+  series. Left and Right change the season only while the bar of seasons has the focus;
+  Left or Right on an episode open that episode's options; Up on a season (on the bar)
+  opens that season's options. Up from the first episode still reaches the bar, Left past
+  its first season reaches the bubble, Down or OK return to the list.
 
 ## Clock, "Ends at" and where the focus starts (the user, 2026-12-16)
 

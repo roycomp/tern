@@ -465,9 +465,13 @@ impl Front {
             Update::ListChanged(kind) => {
                 if let Some((k, sort)) = self.home.all_open().filter(|(k, _)| *k == kind) {
                     self.library.ask_all(k, sort);
-                    if let Some(show) = self.home.show_open() {
-                        self.library.ask_episodes(show);
-                    }
+                }
+                // a show's episodes (some removed, from its view or elsewhere), however it
+                // was opened (the full list, Search, Explore)
+                if kind == tern_api::library::Kind::Shows
+                    && let Some(show) = self.home.show_open()
+                {
+                    self.library.ask_episodes(show);
                 }
                 return;
             }

@@ -128,6 +128,10 @@ pub enum Shot {
     ArtTv,
     /// A show's seasons and episodes, opened from the TV's full list.
     ArtShow,
+    /// The same, the focus on the series' Options bubble.
+    ArtShowBubble,
+    /// The same, an episode's options open (Right on it).
+    ArtShowEpisode,
     /// A film's own screen, its Options menu open.
     ArtDetail,
     /// Its artwork to choose from.
@@ -185,6 +189,8 @@ impl Shot {
             "art-hero" => Some(Shot::ArtHero),
             "art-tv" => Some(Shot::ArtTv),
             "art-show" => Some(Shot::ArtShow),
+            "art-show-bubble" => Some(Shot::ArtShowBubble),
+            "art-show-episode" => Some(Shot::ArtShowEpisode),
             "art-detail" => Some(Shot::ArtDetail),
             "art-choose" => Some(Shot::ArtChoose),
             "art-all" => Some(Shot::ArtAll),
@@ -811,6 +817,8 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::ArtHero
         | Shot::ArtTv
         | Shot::ArtShow
+        | Shot::ArtShowBubble
+        | Shot::ArtShowEpisode
         | Shot::ArtDetail
         | Shot::ArtChoose
         | Shot::ArtAll
@@ -948,6 +956,8 @@ pub fn png(
         | Shot::ArtHero
         | Shot::ArtTv
         | Shot::ArtShow
+        | Shot::ArtShowBubble
+        | Shot::ArtShowEpisode
         | Shot::ArtDetail
         | Shot::ArtChoose
         | Shot::ArtAll
@@ -1002,6 +1012,8 @@ pub fn png(
             | Shot::ArtHero
             | Shot::ArtTv
             | Shot::ArtShow
+            | Shot::ArtShowBubble
+            | Shot::ArtShowEpisode
             | Shot::ArtDetail
             | Shot::ArtChoose
             | Shot::ArtAll
@@ -1046,7 +1058,9 @@ pub fn png(
         | Shot::SearchNoKey => &[],
         Shot::ArtRow => &[Key::Down, Key::Down, Key::Right, Key::Right],
         Shot::ArtTv => &[Key::Up, Key::Right, Key::Down, Key::Down, Key::Right],
-        Shot::ArtShow => &[Key::Up, Key::Right, Key::Select],
+        Shot::ArtShow | Shot::ArtShowBubble | Shot::ArtShowEpisode => {
+            &[Key::Up, Key::Right, Key::Select]
+        }
         Shot::ArtDetail => &[Key::Right, Key::Select, Key::Right, Key::Select],
         Shot::ArtChoose => &[
             Key::Right,
@@ -1151,7 +1165,7 @@ pub fn png(
                 home.key(k, false, now);
             }
         }
-        Shot::ArtShow => {
+        Shot::ArtShow | Shot::ArtShowBubble | Shot::ArtShowEpisode => {
             let mut items = vec![art_show()];
             items.extend(art_films().into_iter().take(4).map(|mut i| {
                 // others on the shelf: not matched as shows
@@ -1168,8 +1182,16 @@ pub fn png(
             );
             home.key(Key::Select, false, now);
             home.episodes_answered(SHOW, Ok(art_seasons()));
-            for k in [Key::Down, Key::Down] {
-                home.key(k, false, now);
+            // up to the bar, then Left off its first season; Right on an episode
+            let keys: &[Key] = if shot == Shot::ArtShowBubble {
+                &[Key::Up, Key::Up, Key::Up, Key::Left]
+            } else if shot == Shot::ArtShowEpisode {
+                &[Key::Down, Key::Down, Key::Right]
+            } else {
+                &[Key::Down, Key::Down]
+            };
+            for k in keys {
+                home.key(*k, false, now);
             }
         }
         Shot::ArtRow | Shot::ArtHero | Shot::ArtTv | Shot::ArtDetail => {}

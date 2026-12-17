@@ -11,30 +11,22 @@
 //! library update finds it again.
 //!
 //! Keys: Left and Right between the buttons; OK acts; Play plays from either; Back closes the
-//! menu, then the screen. In the menu Up and Down move, OK acts.
+//! menu, then the screen. In the menu Up and Down move, OK acts. The menu is
+//! [`crate::options`]'s, a show's and its seasons' and episodes' too; the artwork chooser
+//! ([`ArtView`]) a show's too.
 
 use tern_api::input::Key;
 use tern_api::library::{
     ArtworkChoice, ArtworkChoices, Item, ItemId, LibraryError, MatchState, PictureId,
 };
 
+use crate::options::{Choice, Options, Picked, Scope};
+
 /// The screen's buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
     Play,
     Options,
-}
-
-/// The Options menu's rows, top to bottom.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Choice {
-    Watched,
-    Artwork,
-    Remove,
-}
-
-impl Choice {
-    pub const ALL: [Choice; 3] = [Choice::Watched, Choice::Artwork, Choice::Remove];
 }
 
 /// What a key on the screen asks.
@@ -61,10 +53,8 @@ pub enum Step {
 pub struct DetailView {
     pub item: Item,
     pub button: Button,
-    /// The Options menu open: its focused row.
-    pub menu: Option<usize>,
-    /// Remove was chosen once: OK again removes.
-    pub sure: bool,
+    /// The Options menu, open.
+    pub menu: Option<Options>,
     /// The artwork to choose from, over the screen.
     pub art: Option<ArtView>,
 }
@@ -78,6 +68,22 @@ pub enum Choices {
     Ready(ArtworkChoices),
 }
 
+/// What a key in the artwork chooser asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtKey {
+    Stay,
+    /// Back: the chooser closes.
+    Leave,
+    /// One chosen: the title's poster or its backdrop.
+    Chose {
+        poster: Option<PictureId>,
+        backdrop: Option<PictureId>,
+    },
+}
+
+/// What a film's or a show's chooser of artwork says while TMDB can't offer any.
+pub const NO_ARTWORK: &str = "TMDB doesn't know this title: there is no artwork to choose";
+
 /// The title's posters (row 0) and backdrops (row 1), each a row scrolled sideways.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArtView {
@@ -88,6 +94,15 @@ pub struct ArtView {
 }
 
 impl ArtView {
+    /// Asked of the core: nothing to choose from yet.
+    pub fn new() -> ArtView {
+        ArtView {
+            choices: Choices::Loading,
+            row: 0,
+            col: [0, 0],
+        }
+    }
+
     /// A row's pictures (none until they came).
     pub fn pictures(&self, row: usize) -> &[ArtworkChoice] {
         match (&self.choices, row) {
@@ -98,7 +113,7 @@ impl ArtView {
     }
 
     /// The answer: the focus on the first row that has pictures.
-    fn answered(&mut self, choices: Result<ArtworkChoices, LibraryError>) {
+    pub fn answered(&mut self, choices: Result<ArtworkChoices, LibraryError>) {
         self.choices = match choices {
             Ok(c) => Choices::Ready(c),
             Err(e) => Choices::Failed(e),
@@ -107,10 +122,10 @@ impl ArtView {
         self.row = usize::from(self.pictures(0).is_empty() && !self.pictures(1).is_empty());
     }
 
-    fn key(&mut self, key: Key, item: ItemId) -> Option<Step> {
+    pub fn key(&mut self, key: Key) -> ArtKey {
         let n = self.pictures(self.row).len();
         match key {
-            Key::Back | Key::Exit | Key::Menu => return None,
+            Key::Back | Key::Exit | Key::Menu => return ArtKey::Leave,
             Key::Left => self.col[self.row] = self.col[self.row].saturating_sub(1),
             Key::Right if n > 0 => self.col[self.row] = (self.col[self.row] + 1).min(n - 1),
             Key::Up if !self.pictures(0).is_empty() => self.row = 0,
@@ -126,11 +141,7 @@ impl ArtView {
                     } else {
                         (None, Some(p))
                     };
-                    return Some(Step::SetArtwork {
-                        item,
-                        poster,
-                        backdrop,
-                    });
+                    return ArtKey::Chose { poster, backdrop };
                 }
             }
             Key::Right
@@ -158,7 +169,7 @@ impl ArtView {
             | Key::Audio
             | Key::Power => {}
         }
-        Some(Step::Nothing)
+        ArtKey::Stay
     }
 }
 
@@ -168,7 +179,6 @@ impl DetailView {
             item,
             button: Button::Play,
             menu: None,
-            sure: false,
             art: None,
         }
     }
@@ -192,28 +202,21 @@ impl DetailView {
     pub fn item_changed(&mut self, item: &Item) -> bool {
         if self.item.id == item.id && self.item != *item {
             self.item = item.clone();
+            if let Some(m) = self.menu.as_mut() {
+                m.watched = item.state.watched;
+            }
             return true;
         }
         false
     }
 
-    /// A menu row's words as it is now.
-    pub fn word(&self, c: Choice) -> &'static str {
-        match c {
-            Choice::Watched if self.item.state.watched => "Mark as unwatched",
-            Choice::Watched => "Mark as watched",
-            Choice::Artwork => "Choose artwork",
-            Choice::Remove if self.sure => "Press OK again to remove",
-            Choice::Remove => "Remove from library",
+    /// The Options menu, opened: artwork only of a title TMDB knows.
+    fn open_menu(&mut self) {
+        let mut m = Options::new(Scope::Film, self.item.state.watched, false);
+        if self.item.matched != MatchState::Matched {
+            m = m.off(Choice::Artwork, NO_ARTWORK);
         }
-    }
-
-    /// Whether a menu row can be chosen: artwork only of a title TMDB knows.
-    pub fn offered(&self, c: Choice) -> bool {
-        match c {
-            Choice::Watched | Choice::Remove => true,
-            Choice::Artwork => self.item.matched == MatchState::Matched,
-        }
+        self.menu = Some(m);
     }
 
     pub fn key(&mut self, key: Key, repeat: bool) -> Step {
@@ -222,16 +225,21 @@ impl DetailView {
             return Step::Nothing;
         }
         if let Some(a) = self.art.as_mut() {
-            return match a.key(key, self.item.id) {
-                Some(step) => step,
-                None => {
+            return match a.key(key) {
+                ArtKey::Stay => Step::Nothing,
+                ArtKey::Leave => {
                     self.art = None;
                     Step::Nothing
                 }
+                ArtKey::Chose { poster, backdrop } => Step::SetArtwork {
+                    item: self.item.id,
+                    poster,
+                    backdrop,
+                },
             };
         }
-        match self.menu {
-            Some(row) => self.key_menu(key, row),
+        match self.menu.as_mut().map(|m| m.key(key)) {
+            Some(picked) => self.picked(picked),
             None => self.key_buttons(key),
         }
     }
@@ -240,16 +248,12 @@ impl DetailView {
         match key {
             Key::Left => self.button = Button::Play,
             Key::Right => self.button = Button::Options,
-            Key::Select if self.button == Button::Options => {
-                self.menu = Some(0);
-                self.sure = false;
-            }
+            Key::Select if self.button == Button::Options => self.open_menu(),
             Key::Select | Key::Play | Key::PlayPause => return Step::Play(self.item.clone()),
             Key::Back | Key::Exit => return Step::Close,
             Key::Menu | Key::Info => {
                 self.button = Button::Options;
-                self.menu = Some(0);
-                self.sure = false;
+                self.open_menu();
             }
             Key::Up
             | Key::Down
@@ -275,66 +279,29 @@ impl DetailView {
         Step::Nothing
     }
 
-    fn key_menu(&mut self, key: Key, row: usize) -> Step {
-        let last = Choice::ALL.len() - 1;
-        match key {
-            Key::Up => {
-                self.menu = Some(row.saturating_sub(1));
-                self.sure = false;
-            }
-            Key::Down => {
-                self.menu = Some((row + 1).min(last));
-                self.sure = false;
-            }
-            Key::Back | Key::Exit | Key::Menu | Key::Left | Key::Right => {
+    /// What the menu's key chose, carried out.
+    fn picked(&mut self, picked: Picked) -> Step {
+        match picked {
+            Picked::Nothing => Step::Nothing,
+            Picked::Say(why) => Step::Say(why),
+            Picked::Close => {
                 self.menu = None;
-                self.sure = false;
+                Step::Nothing
             }
-            Key::Select => match Choice::ALL[row.min(last)] {
-                Choice::Watched => {
-                    self.menu = None;
-                    return Step::SetWatched(self.item.id, !self.item.state.watched);
+            Picked::Chose(c) => {
+                self.menu = None;
+                match c {
+                    Choice::Watched => Step::SetWatched(self.item.id, !self.item.state.watched),
+                    Choice::Artwork => {
+                        self.art = Some(ArtView::new());
+                        Step::AskArtwork(self.item.id)
+                    }
+                    Choice::Remove => Step::Remove(self.item.clone()),
+                    // not a film's row
+                    Choice::StartOver => Step::Nothing,
                 }
-                Choice::Artwork if self.offered(Choice::Artwork) => {
-                    self.menu = None;
-                    self.art = Some(ArtView {
-                        choices: Choices::Loading,
-                        row: 0,
-                        col: [0, 0],
-                    });
-                    return Step::AskArtwork(self.item.id);
-                }
-                Choice::Artwork => {
-                    return Step::Say(
-                        "TMDB doesn't know this title: there is no artwork to choose",
-                    );
-                }
-                Choice::Remove if self.sure => return Step::Remove(self.item.clone()),
-                Choice::Remove => self.sure = true,
-            },
-            Key::Play
-            | Key::PlayPause
-            | Key::PageUp
-            | Key::PageDown
-            | Key::ChannelUp
-            | Key::ChannelDown
-            | Key::Pause
-            | Key::Stop
-            | Key::FastForward
-            | Key::Rewind
-            | Key::SkipForward
-            | Key::SkipBackward
-            | Key::Number(_)
-            | Key::Red
-            | Key::Green
-            | Key::Yellow
-            | Key::Blue
-            | Key::Info
-            | Key::Subtitle
-            | Key::Audio
-            | Key::Power => {}
+            }
         }
-        Step::Nothing
     }
 }
 
@@ -342,6 +309,15 @@ impl DetailView {
 mod tests {
     use super::*;
     use crate::testing::films;
+
+    /// The menu's focused row and its words for `c`.
+    fn row(v: &DetailView) -> Option<usize> {
+        v.menu.as_ref().map(|m| m.row)
+    }
+
+    fn word(v: &DetailView, c: Choice) -> &'static str {
+        v.menu.as_ref().map_or("", |m| m.word(c))
+    }
 
     fn choice(picture: u64, preview: u64) -> ArtworkChoice {
         ArtworkChoice {
@@ -364,7 +340,7 @@ mod tests {
         // Play plays from either button
         assert_eq!(v.key(Key::Play, false), Step::Play(v.item.clone()));
         assert_eq!(v.key(Key::Select, false), Step::Nothing);
-        assert_eq!(v.menu, Some(0));
+        assert_eq!(row(&v), Some(0));
         // Back closes the menu, then the screen
         assert_eq!(v.key(Key::Back, false), Step::Nothing);
         assert_eq!(v.menu, None);
@@ -379,15 +355,15 @@ mod tests {
         let mut v = view();
         v.key(Key::Right, false);
         v.key(Key::Select, false);
-        assert_eq!(v.word(Choice::Watched), "Mark as watched");
+        assert_eq!(word(&v, Choice::Watched), "Mark as watched");
         assert_eq!(v.key(Key::Select, false), Step::SetWatched(v.item.id, true));
         assert_eq!(v.menu, None);
         // the core's answer: the row says the other thing
         let mut seen = v.item.clone();
         seen.state.watched = true;
         assert!(v.item_changed(&seen));
-        assert_eq!(v.word(Choice::Watched), "Mark as unwatched");
         v.key(Key::Select, false);
+        assert_eq!(word(&v, Choice::Watched), "Mark as unwatched");
         assert_eq!(
             v.key(Key::Select, false),
             Step::SetWatched(v.item.id, false)
@@ -396,15 +372,15 @@ mod tests {
         v.key(Key::Select, false);
         v.key(Key::Down, false);
         assert!(matches!(v.key(Key::Select, false), Step::Say(_)));
-        assert!(!v.offered(Choice::Artwork));
+        assert!(v.menu.as_ref().is_some_and(|m| !m.offered(Choice::Artwork)));
         // remove: OK, then OK again; moving away forgets the first
         v.key(Key::Down, false);
-        assert_eq!(v.menu, Some(2));
+        assert_eq!(row(&v), Some(2));
         assert_eq!(v.key(Key::Select, false), Step::Nothing);
-        assert_eq!(v.word(Choice::Remove), "Press OK again to remove");
+        assert_eq!(word(&v, Choice::Remove), "Press OK again to remove");
         v.key(Key::Up, false);
         v.key(Key::Down, false);
-        assert_eq!(v.word(Choice::Remove), "Remove from library");
+        assert_eq!(word(&v, Choice::Remove), "Remove from library");
         assert_eq!(v.key(Key::Select, false), Step::Nothing);
         assert_eq!(v.key(Key::Select, false), Step::Remove(v.item.clone()));
     }

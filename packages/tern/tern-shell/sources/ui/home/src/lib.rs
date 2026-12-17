@@ -21,6 +21,7 @@
 //! glass's one setting and how it is drawn), `library` (the core's library asked and
 //! followed, its words), `pictures` (the library's pictures: asked, uploaded a few a frame,
 //! kept within a budget, as data), `show` (a show's seasons and episodes, as decisions),
+//! `options` (a title's Options menu: a film's, a series', a season's, an episode's),
 //! `folders` (the browser's listings), `view` and `motion` (what
 //! glides, on springs), `layout` (where
 //! everything goes, as data: `scene`), `levels` (what each piece of glass has beneath it:
@@ -53,6 +54,7 @@ mod lens;
 mod levels;
 mod library;
 mod motion;
+mod options;
 mod overlay;
 mod paint;
 mod pictures;

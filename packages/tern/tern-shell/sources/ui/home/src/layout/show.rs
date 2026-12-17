@@ -8,7 +8,10 @@
 //! episodes as a list, each its still (a wide tile, with its resume bar and watched mark) and
 //! beside it its number and title, its length and air date, two lines of its overview; the
 //! focused one on a capsule of smoked glass. The list scrolls to keep the focused episode
-//! whole and fades out under the chooser.
+//! whole and fades out under the chooser. At the bar's left, a bubble of its own: the
+//! series' Options. A menu open (the film's, `super::detail::options_menu`) hangs under the
+//! bubble (the series'), under the bar's lens (the season's) or beside the focused episode
+//! (its own); the artwork chooser is the film's.
 
 use crate::all::Loading;
 use crate::home::Home;
@@ -17,17 +20,24 @@ use crate::scene::{Layer, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts};
 use crate::view::{EPISODES, View};
 
+use super::detail::{chooser, options_menu, options_size};
 use super::full::{CHOICE_H, CHOICE_PAD, CHOOSER_H};
 use super::{
     Art, LENS, MARGIN, TILE_GROW, TINT, WHITE, glass, grey, plain_ground, plain_picture, shadow,
     text, tile_state,
 };
+use crate::options::Scope;
 use crate::scene::{Kind, Shape};
 
 /// The bar of seasons: its middle (where Home's bars are), and the dark tint over its glass
 /// and under each episode, for the words to read on any fanart.
 const BAR_Y: f32 = 80.0;
 const DARK: f32 = 0.34;
+/// The series' Options bubble's word, and the gap between it and the bar of seasons.
+const OPTIONS: &str = "Options";
+const BUBBLE_GAP: f32 = 18.0;
+/// A menu's gap under the bar.
+const MENU_GAP: f32 = 16.0;
 /// The list: its first row's top, a row's pitch and height; it fades out above its top.
 const LIST_TOP: f32 = 166.0;
 const PITCH: f32 = 186.0;
@@ -51,6 +61,9 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
     let Some(v) = &home.show else {
         return Vec::new();
     };
+    if let Some(choose) = &v.art {
+        return chooser(fonts, &v.item, choose, art, a);
+    }
     let mut head = Layer {
         alpha: a,
         ..Layer::new()
@@ -91,11 +104,14 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
         );
         return vec![head];
     }
-    // the bar of seasons, where Home's bars were
+    // the series' Options bubble and the bar of seasons beside it, where Home's bars were
     let names: Vec<String> = v.seasons.iter().map(words::season_name).collect();
-    let chooser = season_bar(
+    let bubble = bubble(fonts, view.bubble_focus.value, a);
+    let bar_x = MARGIN + bubble_w(fonts) + BUBBLE_GAP;
+    let seasons = season_bar(
         fonts,
         &names,
+        bar_x,
         (view.season_lens.value, view.season_focus.value),
         a,
     );
@@ -113,7 +129,7 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
             continue;
         }
         let f = view.tile((EPISODES, v.season, i));
-        if i == v.focus && !v.chooser {
+        if i == v.focus && !v.chooser && !v.bubble {
             focused = Some((i, y, f));
             continue;
         }
@@ -124,7 +140,68 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
     {
         episode(&mut list, fonts, art, item, y, f);
     }
-    vec![head, list, chooser]
+    let mut out = vec![head, list, bubble, seasons];
+    if let Some(m) = &v.menu {
+        let (w, h) = options_size(fonts, m);
+        let under = BAR_Y + CHOOSER_H * 0.5 + MENU_GAP;
+        let (x, y) = match m.scope {
+            Scope::Series | Scope::Film => (MARGIN, under),
+            // under the lens, which stays at the bar's middle
+            Scope::Season => ((bar_x + VIEW_W - MARGIN) * 0.5 - w * 0.5, under),
+            // at the right of the focused episode's row, over its words
+            Scope::Episode => {
+                let row = LIST_TOP + v.focus as f32 * PITCH - scroll - 12.0;
+                let y = (row + (ROW_H - h) * 0.5).clamp(under, VIEW_H - 40.0 - h);
+                (VIEW_W - MARGIN - w, y)
+            }
+        };
+        out.push(options_menu(fonts, m, x, y, a));
+    }
+    out
+}
+
+/// The series' Options bubble's width.
+fn bubble_w(fonts: &Fonts) -> f32 {
+    fonts.measure(Face::Label, OPTIONS) + 2.0 * CHOICE_PAD + (CHOOSER_H - CHOICE_H)
+}
+
+/// The series' Options bubble at the bar's left: glass with the bar's dark tint, its word on
+/// a lens of brighter glass while it has the focus (`f`).
+fn bubble(fonts: &Fonts, f: f32, a: f32) -> Layer {
+    let mut l = Layer {
+        alpha: a,
+        ..Layer::new()
+    };
+    let (x, w, h) = (MARGIN, bubble_w(fonts), CHOOSER_H);
+    let y = BAR_Y - h * 0.5;
+    l.shapes
+        .push(shadow([x, y, w, h], h * 0.5, 22.0, 8.0, grey(0.0, 0.30)));
+    l.shapes.push(glass(x, y, w, h, h * 0.5, 0.0, TINT));
+    l.shapes
+        .push(Shape::new(Kind::Fill, x, y, w, h, h * 0.5).color(grey(0.0, DARK)));
+    let inset = (CHOOSER_H - CHOICE_H) * 0.5;
+    let (lx, ly, lw) = (x + inset, y + inset, w - 2.0 * inset);
+    if f > 0.01 {
+        l.shapes.push(shadow(
+            [lx, ly, lw, CHOICE_H],
+            CHOICE_H * 0.5,
+            14.0,
+            4.0,
+            grey(0.0, 0.25 * f),
+        ));
+        l.shapes
+            .push(glass(lx, ly, lw, CHOICE_H, CHOICE_H * 0.5, f, LENS).opacity(f));
+    }
+    text(
+        &mut l,
+        fonts,
+        Face::Label,
+        OPTIONS,
+        (lx + CHOICE_PAD).round(),
+        ly + CHOICE_H * 0.5 + 9.0,
+        grey(1.0, 0.72 + 0.28 * f),
+    );
+    l
 }
 
 /// An episode's row at `y`: on a capsule of brighter glass as far as it is focused (`f`),
@@ -211,16 +288,16 @@ fn episode(
     }
 }
 
-/// The bar of seasons across the top: glass with a dark tint; the season shown stays at its
-/// middle (a faint fill, a lens of brighter glass while the bar has the focus, `lens.1`) and
+/// The bar of seasons across the top from `x0`: glass with a dark tint; the season shown
+/// stays at its middle (a faint fill, a lens of brighter glass while the bar has the focus, `lens.1`) and
 /// the names scroll under it (`lens.0`: the season's index, between two as it glides),
 /// fading out towards the bar's ends.
-fn season_bar(fonts: &Fonts, names: &[String], lens: (f32, f32), a: f32) -> Layer {
+fn season_bar(fonts: &Fonts, names: &[String], x0: f32, lens: (f32, f32), a: f32) -> Layer {
     let mut l = Layer {
         alpha: a,
         ..Layer::new()
     };
-    let (x0, w, h) = (MARGIN, VIEW_W - 2.0 * MARGIN, CHOOSER_H);
+    let (w, h) = (VIEW_W - MARGIN - x0, CHOOSER_H);
     let y = BAR_Y - h * 0.5;
     l.shapes
         .push(shadow([x0, y, w, h], h * 0.5, 22.0, 8.0, grey(0.0, 0.30)));
@@ -248,7 +325,7 @@ fn season_bar(fonts: &Fonts, names: &[String], lens: (f32, f32), a: f32) -> Laye
     let u = t - i as f32;
     let cur_x = starts[i] + (starts[j] - starts[i]) * u;
     let cur_w = widths[i] + (widths[j] - widths[i]) * u;
-    let mid = VIEW_W * 0.5;
+    let mid = x0 + w * 0.5;
     let shift = mid - (cur_x + cur_w * 0.5);
     let cy = y + (h - CHOICE_H) * 0.5;
     let lx = mid - cur_w * 0.5;

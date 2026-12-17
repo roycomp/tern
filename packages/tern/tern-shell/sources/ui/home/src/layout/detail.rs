@@ -2,11 +2,15 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! A film's own screen drawn (`crate::detail`): what the hero shows of it, at the bottom
-//! left, over Play and Options; the Options menu over its button.
+//! left, over Play and Options; the Options menu over its button. The menu
+//! ([`options_menu`]) and the artwork chooser ([`chooser`]) are a show's too.
 
-use crate::detail::{ArtView, Button, Choice, Choices, DetailView};
+use tern_api::library::Item;
+
+use crate::detail::{ArtView, Button, Choices};
 use crate::home::Home;
 use crate::library::words;
+use crate::options::Options;
 use crate::scene::{Fit, VIEW_H, VIEW_W};
 use crate::scene::{Kind, Layer, Shape};
 use crate::text::{Face, Fonts};
@@ -26,7 +30,7 @@ pub fn layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer> {
         return Vec::new();
     };
     if let Some(choose) = &v.art {
-        return chooser(fonts, v, choose, art, a);
+        return chooser(fonts, &v.item, choose, art, a);
     }
     let mut l = Layer {
         alpha: a,
@@ -58,51 +62,64 @@ pub fn layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer> {
     let ox = MARGIN + w + 22.0;
     button(&mut l, fonts, None, "Options", ox, by, on(Button::Options));
     let mut out = vec![l];
-    if let Some(row) = v.menu {
-        out.push(menu(fonts, v, row, ox, by, a));
+    if let Some(m) = &v.menu {
+        let (_, h) = options_size(fonts, m);
+        out.push(options_menu(fonts, m, ox, by - 16.0 - h, a));
     }
     out
 }
 
-/// The Options menu, its foot just over the button at `ox`, `by`.
-fn menu(fonts: &Fonts, v: &DetailView, row: usize, ox: f32, by: f32, a: f32) -> Layer {
-    let h = ROW_H * Choice::ALL.len() as f32 + 2.0 * BAR_PAD;
-    let (x, y) = (ox, by - 16.0 - h);
-    let mut m = Layer {
+/// An Options menu's width and height: [`MENU_W`] at least, wider for longer words.
+pub(super) fn options_size(fonts: &Fonts, m: &Options) -> (f32, f32) {
+    let words = m
+        .rows
+        .iter()
+        .map(|c| fonts.measure(Face::Body, m.word(*c)))
+        .fold(0.0, f32::max);
+    let w = MENU_W.max(words + 2.0 * 34.0);
+    (w, ROW_H * m.rows.len() as f32 + 2.0 * BAR_PAD)
+}
+
+/// An Options menu (a film's, a series', a season's, an episode's), its top left at `x`,
+/// `y`: smoked glass, its focused row on a lens of brighter glass, a row that can't be chosen
+/// dimmed.
+pub(super) fn options_menu(fonts: &Fonts, m: &Options, x: f32, y: f32, a: f32) -> Layer {
+    let (w, h) = options_size(fonts, m);
+    let mut l = Layer {
         alpha: a,
         ..Layer::new()
     };
-    m.shapes
-        .push(shadow([x, y, MENU_W, h], 40.0, 30.0, 14.0, grey(0.0, 0.40)));
+    l.shapes
+        .push(shadow([x, y, w, h], 40.0, 30.0, 14.0, grey(0.0, 0.40)));
     // smoked: the words under the menu must not read through its rows
-    m.shapes
-        .push(Shape::new(Kind::Fill, x, y, MENU_W, h, 40.0).color(grey(0.0, 0.72)));
-    m.shapes.push(glass(x, y, MENU_W, h, 40.0, 0.0, TINT));
-    for (n, c) in Choice::ALL.iter().enumerate() {
+    l.shapes
+        .push(Shape::new(Kind::Fill, x, y, w, h, 40.0).color(grey(0.0, 0.72)));
+    l.shapes.push(glass(x, y, w, h, 40.0, 0.0, TINT));
+    for (n, c) in m.rows.iter().enumerate() {
         let iy = y + BAR_PAD + n as f32 * ROW_H;
-        if n == row {
-            m.shapes.push(glass(
+        if n == m.row {
+            l.shapes.push(glass(
                 x + BAR_PAD,
                 iy,
-                MENU_W - 2.0 * BAR_PAD,
+                w - 2.0 * BAR_PAD,
                 ROW_H,
                 ROW_H * 0.5,
                 1.0,
                 LENS,
             ));
         }
-        let ink = if v.offered(*c) { 1.0 } else { 0.4 };
+        let ink = if m.offered(*c) { 1.0 } else { 0.4 };
         text(
-            &mut m,
+            &mut l,
             fonts,
             Face::Body,
-            v.word(*c),
+            m.word(*c),
             x + 34.0,
             iy + ROW_H * 0.5 + 9.0,
             grey(1.0, ink),
         );
     }
-    m
+    l
 }
 
 /// The chooser's rows: a title's baseline, its tiles' top, a tile's size.
@@ -113,9 +130,9 @@ const ROWS: [(&str, f32, f32, (f32, f32)); 2] = [
 const GAP: f32 = 26.0;
 const GROW: f32 = 0.06;
 
-/// The artwork to choose from, over the film's backdrop (darkened): a row of its posters
+/// The artwork to choose from, over the title's backdrop (darkened): a row of its posters
 /// and a row of its backdrops, the focused one outlined, the title's own ticked.
-fn chooser(fonts: &Fonts, v: &DetailView, c: &ArtView, art: Art, a: f32) -> Vec<Layer> {
+pub(super) fn chooser(fonts: &Fonts, item: &Item, c: &ArtView, art: Art, a: f32) -> Vec<Layer> {
     let mut l = Layer {
         alpha: a,
         ..Layer::new()
@@ -146,7 +163,7 @@ fn chooser(fonts: &Fonts, v: &DetailView, c: &ArtView, art: Art, a: f32) -> Vec<
         text(&mut l, fonts, Face::Body, &n, MARGIN, 214.0, grey(1.0, 0.8));
         return vec![l];
     }
-    let own = v.item.artwork.as_deref();
+    let own = item.artwork.as_deref();
     let chosen = [own.and_then(|w| w.poster), own.and_then(|w| w.backdrop)];
     for (row, (title, title_y, top, (w, h))) in ROWS.into_iter().enumerate() {
         let pics = c.pictures(row);

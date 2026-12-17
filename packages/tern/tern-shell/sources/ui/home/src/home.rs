@@ -511,8 +511,9 @@ pub struct Home {
     pub scan: Option<ScanCounts>,
     /// Update library was chosen: its end is said.
     scan_asked: bool,
-    /// The last item asked removed from the library, and its title (a refusal names it).
-    removing: Option<(lib::ItemId, String)>,
+    /// The last items asked removed from the library (a film, a show, a season's episodes,
+    /// an episode), and what they are (a refusal names it).
+    removing: Option<(Vec<lib::ItemId>, String)>,
     /// Picks the hero among the recently added (`Home::seed`).
     seed: u64,
 
@@ -957,7 +958,7 @@ impl Home {
                 let title = self
                     .removing
                     .take()
-                    .filter(|(id, _)| id == item)
+                    .filter(|(ids, _)| ids.contains(item))
                     .map_or_else(|| "it".to_string(), |(_, title)| title);
                 let text = format!(
                     "Couldn't remove {title} from the library: {}",
@@ -1742,6 +1743,42 @@ impl Home {
             S::Nothing => Vec::new(),
             S::Ask(show) => vec![Action::AskEpisodes(show)],
             S::Play(item) => self.play_item(&item, now),
+            S::SetWatched(items, watched) => items
+                .into_iter()
+                .map(|item| Action::Library(LibraryRequest::SetWatched { item, watched }))
+                .collect(),
+            S::ClearResume(item) => vec![Action::Library(LibraryRequest::ClearResume { item })],
+            S::Remove { items, what, whole } => {
+                // asked, not done: a refusal is said when the core answers one; the core
+                // carries them out in the order sent
+                let text =
+                    format!("Removing {what} from the library; the next update finds it again");
+                self.toast(&text, now);
+                let mut out: Vec<Action> = items
+                    .iter()
+                    .map(|&item| Action::Library(LibraryRequest::Remove { item }))
+                    .collect();
+                self.removing = Some((items, what));
+                if whole {
+                    self.show = None;
+                    out.push(Action::CloseEpisodes);
+                }
+                out
+            }
+            S::AskArtwork(item) => vec![Action::Library(LibraryRequest::Artwork { item })],
+            S::SetArtwork {
+                item,
+                poster,
+                backdrop,
+            } => vec![Action::Library(LibraryRequest::SetArtwork {
+                item,
+                poster,
+                backdrop,
+            })],
+            S::Say(text) => {
+                self.toast(text, now);
+                Vec::new()
+            }
             S::Close => {
                 self.show = None;
                 vec![Action::CloseEpisodes]
@@ -2445,9 +2482,12 @@ impl Home {
         item: lib::ItemId,
         choices: Result<tern_api::library::ArtworkChoices, LibraryError>,
     ) -> bool {
-        self.detail
+        if let Some(d) = self.detail.as_mut() {
+            return d.artwork_answered(item, choices);
+        }
+        self.show
             .as_mut()
-            .is_some_and(|d| d.artwork_answered(item, choices))
+            .is_some_and(|v| v.artwork_answered(item, choices))
     }
 
     /// What a key on a film's screen asked, carried out.
@@ -2469,7 +2509,7 @@ impl Home {
                 let text =
                     format!("Removing {title} from the library; the next update finds it again");
                 self.toast(&text, now);
-                self.removing = Some((item.id, title));
+                self.removing = Some((vec![item.id], title));
                 vec![Action::Library(LibraryRequest::Remove { item: item.id })]
             }
             S::AskArtwork(item) => vec![Action::Library(LibraryRequest::Artwork { item })],
