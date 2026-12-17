@@ -142,6 +142,8 @@ struct FakeControl {
     /// Explore's wishes the "user" makes, and each answer.
     explore: Vec<ExploreWish>,
     explored: Vec<ExploreDone>,
+    /// The pictures the "UI" may still ask for (a chooser's listing).
+    in_use: Vec<PictureId>,
 }
 
 impl FakeControl {
@@ -156,6 +158,7 @@ impl FakeControl {
             artwork: Vec::new(),
             explore: Vec::new(),
             explored: Vec::new(),
+            in_use: Vec::new(),
         }
     }
 }
@@ -198,6 +201,9 @@ impl Control for FakeControl {
     }
     fn explore_done(&mut self, done: ExploreDone) {
         self.explored.push(done);
+    }
+    fn pictures_in_use(&mut self) -> Vec<PictureId> {
+        self.in_use.clone()
     }
 }
 
@@ -854,15 +860,18 @@ fn a_backdrop_size_the_image_server_refuses_falls_back_to_the_original() {
     );
     assert_eq!(w.pace.fallbacks, 2);
     assert_eq!(the_film(&mut w).backdrop, Some(backdrop));
-    // a 400 at a documented size is the picture's failure, as any other answer
+    // a 400 at a documented size is the picture's failure, as any other answer; the file
+    // it had (of the size before) is still shown
+    let shown = row(&mut w, backdrop).file.expect("fetched");
     w.backdrop = BackdropSize::P720;
     w.net.special = vec![("/t/p/w1280/", 400)];
     assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
     let r = row(&mut w, backdrop);
     assert_eq!(
         (r.size.as_str(), r.failures, r.file),
-        ("w1280", store::meta::PICTURE_TRIES, None)
+        ("w1280", store::meta::PICTURE_TRIES, Some(shown.clone()))
     );
+    assert!(PathBuf::from(&w.cache.dir).join(&shown).exists());
     assert_eq!(w.pace.fallbacks, 2);
 }
 
@@ -892,7 +901,8 @@ fn a_new_backdrop_size_moves_every_backdrop_and_keeps_a_pick() {
     );
     assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
     let old_file = row(&mut w, picked).file.expect("fetched");
-    // a row of the new size is there already (listed before, say)
+    // a row of the new size is there already (listed in a chooser still open, say: kept
+    // while nothing else names it)
     let there = w
         .lib
         .picture_rows(&[store::meta::PictureRef {
@@ -900,6 +910,7 @@ fn a_new_backdrop_size_moves_every_backdrop_and_keeps_a_pick() {
             size: api::BACKDROP_1080,
         }])
         .expect("a row")[0];
+    ctl.in_use = vec![there];
     // no key: nothing moves (it couldn't be fetched again)
     w.backdrop = BackdropSize::P1080;
     assert_eq!(w.round(&mut ctl, false, u64::MAX), Outcome::NoKey);
@@ -924,7 +935,8 @@ fn a_new_backdrop_size_moves_every_backdrop_and_keeps_a_pick() {
     let targets: Vec<String> = w.asked()[before..].iter().map(|a| a.1.clone()).collect();
     assert_eq!(targets, ["/t/p/w1920/ba.jpg"]);
     assert!(row(&mut w, there).file.is_some());
-    assert_eq!(row(&mut w, picked).file, None);
+    // the old row, named by nothing now, goes with its file
+    assert_eq!(w.lib.picture(picked), Ok(None));
     assert!(!PathBuf::from(&w.cache.dir).join(&old_file).exists());
     // still the user's pick when the title is fetched again
     let record = api::read_movie(
@@ -982,6 +994,81 @@ fn a_backdrop_not_picked_moves_in_place() {
     assert!(!PathBuf::from(&w.cache.dir).join(&old_file).exists());
     assert!(ctl.news.contains(&News::Picture(backdrop)));
     assert!(!ctl.news.iter().any(|n| matches!(n, News::Changed { .. })));
+}
+
+/// A backdrop moved to a new size keeps its file, shown, until the new one is fetched: a
+/// round that can't fetch it (the network gone) leaves it; the next replaces it and removes
+/// the old.
+#[test]
+fn a_moved_backdrop_keeps_its_file_until_the_new_one_comes() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world("backdrop-kept", &NAMES[..1]);
+    let mut ctl = FakeControl::new(w.clock.clone());
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    let backdrop = the_film(&mut w).backdrop.expect("a backdrop");
+    let old_file = row(&mut w, backdrop).file.expect("fetched");
+    w.backdrop = BackdropSize::P720;
+    w.net.broken = vec![("/t/p/w1280/", NetError::Timeout)];
+    assert!(matches!(
+        w.round(&mut ctl, true, u64::MAX),
+        Outcome::Offline(_)
+    ));
+    let r = row(&mut w, backdrop);
+    assert_eq!(
+        (r.size.as_str(), r.file.as_deref()),
+        ("w1280", Some(old_file.as_str()))
+    );
+    assert!(PathBuf::from(&w.cache.dir).join(&old_file).exists());
+    w.net.broken.clear();
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    let r = row(&mut w, backdrop);
+    let new_file = r.file.expect("fetched");
+    assert_ne!(new_file, old_file);
+    assert!(PathBuf::from(&w.cache.dir).join(&new_file).exists());
+    assert!(!PathBuf::from(&w.cache.dir).join(&old_file).exists());
+}
+
+/// The rows of pictures nothing names go at a round's start (an artwork listing's, once
+/// the UI no longer holds it), and with the files the cache drops.
+#[test]
+fn a_round_drops_the_pictures_nothing_names() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world("unused-pictures", &NAMES[..1]);
+    let mut ctl = FakeControl::new(w.clock.clone());
+    ctl.wanted = vec![(TitleKind::Film, 501)];
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    let (posters, backdrops) = ctl.artwork[0].clone().expect("listed");
+    let listed: Vec<PictureId> = posters
+        .iter()
+        .chain(&backdrops)
+        .flat_map(|(p, s)| [*p, *s])
+        .collect();
+    let unnamed: Vec<PictureId> = listed
+        .iter()
+        .copied()
+        .filter(|p| Some(*p) != the_film(&mut w).poster && Some(*p) != the_film(&mut w).backdrop)
+        .collect();
+    assert!(!unnamed.is_empty());
+    // held by the UI: kept
+    ctl.in_use = listed.clone();
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    for p in &listed {
+        assert!(w.lib.picture(*p).expect("read").is_some());
+    }
+    // let go: gone at the next round; the title's own stay
+    ctl.in_use.clear();
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    for p in &unnamed {
+        assert_eq!(w.lib.picture(*p), Ok(None));
+    }
+    let film = the_film(&mut w);
+    for p in [film.poster, film.backdrop].into_iter().flatten() {
+        assert!(w.lib.picture(p).expect("read").is_some());
+    }
 }
 
 mod mdb;

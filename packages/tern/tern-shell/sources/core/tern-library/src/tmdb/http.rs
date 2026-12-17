@@ -170,11 +170,12 @@ pub struct Limits {
 }
 
 impl Default for Limits {
-    /// 20 s, 8 MiB.
+    /// 20 s, 24 MiB: the largest picture kept (`crate::pictures::MAX_FILE`), for every
+    /// host; a JSON answer is refused past 8 MiB by its parser.
     fn default() -> Limits {
         Limits {
             timeout: Duration::from_secs(20),
-            max_body: 24 << 20,
+            max_body: crate::pictures::MAX_FILE,
         }
     }
 }

@@ -142,7 +142,10 @@ pub(super) fn tmdb_answer(t: &str) -> Option<String> {
 }
 
 fn keyed(names: &[&str]) -> World {
-    let mut w = world(&format!("mdb-{}", names.len()), names);
+    // a store and a cache of its own each (tests run at once)
+    static WORLDS: AtomicU64 = AtomicU64::new(0);
+    let n = WORLDS.fetch_add(1, Ordering::SeqCst);
+    let mut w = world(&format!("mdb-{}-{n}", names.len()), names);
     w.mdb = Mdb::new(Key::parse(KEY));
     w
 }
@@ -652,4 +655,250 @@ fn a_film_s_details_are_always_answered() {
             ..
         }]
     ));
+}
+
+/// Asked one by one, a title is kept with no score only when MDBList says so (a `200` read,
+/// a `404`); a `403` is the key refused (nothing stored, nothing more asked: a transport
+/// that refuses everything costs two requests), another refusal stops MDBList until the
+/// next day, nothing stored.
+#[test]
+fn a_refusal_asked_alone_is_never_stored_as_nothing() {
+    if no_sqlite() {
+        return;
+    }
+    let unrated = |w: &mut World, id| w.lib.ratings_of(TitleKind::Film, id).expect("read");
+    // 403 to everything
+    let mut w = keyed(NAMES);
+    for _ in 0..20 {
+        w.net.mdb_queue.push(Ok(status(403)));
+    }
+    let (o, _) = the_round(&mut w);
+    assert_eq!(o, Outcome::Done);
+    assert_eq!(
+        mdb_asked(&w),
+        ["/tmdb/movie?apikey=KEY", "/tmdb/movie/501?apikey=KEY"]
+    );
+    assert!(w.mdb.refused());
+    assert_eq!(unrated(&mut w, 501), None, "not stored as nothing");
+    let why = w.mdb.take_round().stopped.expect("stopped");
+    assert!(why.contains("403") && !why.contains(KEY), "{why}");
+    the_round(&mut w);
+    assert_eq!(mdb_asked(&w).len(), 2, "nothing more until the key changes");
+    // another refusal: until the next day, nothing stored
+    let mut w = keyed(NAMES);
+    w.net.mdb_queue.push(Ok(status(405)));
+    w.net.mdb_queue.push(Ok(status(400)));
+    the_round(&mut w);
+    assert_eq!(mdb_asked(&w).len(), 2);
+    assert!(!w.mdb.refused());
+    assert_eq!(unrated(&mut w, 501), None);
+    the_round(&mut w);
+    assert_eq!(mdb_asked(&w).len(), 2, "not before the next day");
+    let next = super::super::ratings::next_day(NOW);
+    w.clock
+        .0
+        .store(((next - NOW) as u64 + 1) * 1000, Ordering::SeqCst);
+    the_round(&mut w);
+    assert_eq!(
+        mdb_asked(&w)[2..],
+        ["/tmdb/movie/501?apikey=KEY", "/tmdb/show/701?apikey=KEY"]
+    );
+    assert!(unrated(&mut w, 501).is_some_and(|r| !r.is_empty()));
+    // a 404: nothing for it, kept so; an answer that can't be read: not stored, stopped
+    let mut w = keyed(NAMES);
+    w.net.mdb_queue.push(Ok(status(405)));
+    w.net.mdb_queue.push(Ok(status(404)));
+    w.net.mdb_queue.push(Ok(ok(b"not json")));
+    the_round(&mut w);
+    assert_eq!(unrated(&mut w, 501), Some(RatingsRecord::default()));
+    assert_eq!(w.lib.ratings_of(TitleKind::Show, 701).expect("read"), None);
+    assert_eq!(mdb_asked(&w).len(), 3);
+}
+
+/// `X-RateLimit-Reset` (and a long `Retry-After`) is taken at most to the next UTC day and
+/// its margin: a value in another unit (a reset in the year 50000) doesn't leave MDBList
+/// unasked until the program restarts.
+#[test]
+fn a_reset_far_off_is_the_next_day_at_most() {
+    if no_sqlite() {
+        return;
+    }
+    use super::super::ratings::{RESET_MARGIN, next_day};
+    let latest = next_day(NOW) + RESET_MARGIN;
+    let at = |w: &World, t: i64| {
+        w.clock.0.store(((t - NOW) as u64) * 1000, Ordering::SeqCst);
+    };
+    for far in [
+        Response {
+            rate: crate::tmdb::http::RateLimit {
+                limit: Some(1000),
+                remaining: Some(5),
+                // the year 50000, in seconds since the epoch
+                reset: Some(1_515_683_000_000),
+            },
+            ..answer(&mdblist::batch(
+                &Key::parse(KEY).expect("key"),
+                TitleKind::Film,
+                &[501],
+            ))
+        },
+        Response {
+            rate: crate::tmdb::http::RateLimit {
+                limit: None,
+                remaining: None,
+                reset: Some(i64::MAX),
+            },
+            ..status(429)
+        },
+        Response {
+            retry_after: Some(Duration::from_secs(24 * 3600)),
+            ..status(429)
+        },
+    ] {
+        let mut w = keyed(NAMES);
+        w.net.mdb_queue.push(Ok(far));
+        the_round(&mut w);
+        let asked = mdb_asked(&w).len();
+        assert_eq!(asked, 1);
+        at(&w, latest - 1);
+        the_round(&mut w);
+        assert_eq!(mdb_asked(&w).len(), asked, "still waiting");
+        at(&w, latest);
+        the_round(&mut w);
+        assert!(mdb_asked(&w).len() > asked, "asked again the next day");
+    }
+}
+
+/// The round's account keeps at most `SOURCES_KEPT` source names.
+#[test]
+fn the_sources_named_are_capped() {
+    let mut mdb = Mdb::new(Key::parse(KEY));
+    let many: std::collections::BTreeSet<String> = (0..200).map(|i| format!("s{i:03}")).collect();
+    mdb.note_sources(many);
+    mdb.note_sources(["another".to_string()].into());
+    assert_eq!(
+        mdb.take_round().sources.len(),
+        super::super::ratings::SOURCES_KEPT
+    );
+}
+
+/// The catalogue's answer with none of its films over the vote floor (its best by IMDb's
+/// score are those few rated): "Top rated" comes from TMDB's films of the window, never
+/// kept empty; a list TMDB gives no film for is the wish's failure, not kept.
+#[test]
+fn a_catalogue_under_the_vote_floor_falls_back_and_no_list_is_kept_empty() {
+    if no_sqlite() {
+        return;
+    }
+    let low: Vec<String> = (0..60)
+        .map(|i| {
+            format!(
+                r#"{{"title":"Few Rated {i}","ids":{{"tmdbid":{}}},
+                   "ratings":[{{"source":"imdb","value":9.9,"votes":{}}}]}}"#,
+                920_000 + i,
+                i % 7
+            )
+        })
+        .collect();
+    let body = format!(r#"{{"movies":[{}]}}"#, low.join(","));
+    let mut w = matched("mdb-low-votes", true);
+    w.net.mdb_queue.push(Ok(ok(body.as_bytes())));
+    let list = List::TopRated {
+        window: Window::Year,
+        by: RatingSource::Imdb,
+    };
+    let (_, ctl) = wish(&mut w, vec![ExploreWish::List(list)]);
+    assert_eq!(
+        ctl.explored,
+        [ExploreDone::List {
+            list,
+            result: Ok(())
+        }]
+    );
+    assert!(
+        w.asked()
+            .iter()
+            .any(|(_, t, _)| t.starts_with("/3/discover/movie?"))
+    );
+    assert_eq!(tmdb_ids(&mut w, &list.key()), [910_001, 910_003, 910_005]);
+    // a few over the floor of many: the same
+    let mut some = low.clone();
+    some[0] = r#"{"title":"Glass Harbour","ids":{"tmdbid":910001},
+                 "ratings":[{"source":"imdb","value":8.1,"votes":900}]}"#
+        .to_string();
+    let body = format!(r#"{{"movies":[{}]}}"#, some.join(","));
+    let mut w = matched("mdb-few-votes", true);
+    w.net.mdb_queue.push(Ok(ok(body.as_bytes())));
+    wish(&mut w, vec![ExploreWish::List(list)]);
+    assert_eq!(tmdb_ids(&mut w, &list.key()), [910_001, 910_003, 910_005]);
+    assert!(
+        w.asked()
+            .iter()
+            .any(|(_, t, _)| t.starts_with("/3/discover/movie?"))
+    );
+    // TMDB's list empty: failed, nothing kept
+    let mut w = matched("mdb-empty", true);
+    w.net.queued.push(Ok(ok(br#"{"page":1,"results":[]}"#)));
+    let (o, ctl) = wish(&mut w, vec![ExploreWish::List(List::Popular)]);
+    assert_eq!(o, Outcome::Done);
+    assert!(matches!(
+        ctl.explored.as_slice(),
+        [ExploreDone::List {
+            result: Err(ExploreFail::Unreachable(_)),
+            ..
+        }]
+    ));
+    assert_eq!(w.lib.explore_list("popular"), Ok(None));
+}
+
+/// When too few of the catalogue's films are left to make a list of.
+#[test]
+fn too_few_of_the_catalogue() {
+    use super::super::explore::{CATALOG_FEWEST, too_few};
+    assert!(too_few(0, 0) && too_few(0, 4));
+    assert!(!too_few(3, 4), "a quiet week: most of it left");
+    assert!(too_few(1, 4));
+    assert!(too_few(CATALOG_FEWEST - 1, 40));
+    assert!(!too_few(CATALOG_FEWEST, 40));
+}
+
+/// A `202`'s wait is read from its body (`retry_after`) before its header, at most
+/// `BUILD_WAIT`.
+#[test]
+fn a_202_s_wait_is_read_from_its_body() {
+    if no_sqlite() {
+        return;
+    }
+    let list = List::TopRated {
+        window: Window::Week,
+        by: RatingSource::Imdb,
+    };
+    let building = |body: &str, header: Option<u64>| Response {
+        body: body.as_bytes().to_vec(),
+        retry_after: header.map(Duration::from_secs),
+        ..status(202)
+    };
+    let mut w = matched("mdb-202-body", true);
+    w.net.mdb_queue.push(Ok(building(
+        r#"{"error":"Catalog is being built. Please retry shortly.","retry_after":5}"#,
+        Some(12),
+    )));
+    w.net
+        .mdb_queue
+        .push(Ok(building(r#"{"retry_after":3600}"#, None)));
+    let (_, ctl) = wish(&mut w, vec![ExploreWish::List(list)]);
+    assert_eq!(
+        ctl.sleeps
+            .iter()
+            .filter(|d| **d >= Duration::from_secs(1))
+            .copied()
+            .collect::<Vec<_>>(),
+        [Duration::from_secs(5), super::super::explore::BUILD_WAIT]
+    );
+    assert_eq!(
+        mdblist::read_retry_after(br#"{"retry_after":"7"}"#),
+        Some(Duration::from_secs(7))
+    );
+    assert_eq!(mdblist::read_retry_after(br#"{"retry_after":-1}"#), None);
+    assert_eq!(mdblist::read_retry_after(b"[]"), None);
 }

@@ -2435,3 +2435,25 @@ Log: `docs/logs/2026-12-17-home-ratings-explore.md` (ui-dev).
   of the same look without Play or Options ("Not in your library").
 - MDBList's notice beside TMDB's. 1320 tests pass. Shots looked at (local).
 - **Open for the user:** the Folders row on Explore; the badge's look; no hero buttons there.
+
+## 2026-12-17 — The review of ratings and Explore; its fixes; the Pi unreachable
+
+Logs: `docs/logs/2026-12-17-review-ratings-explore.md`,
+`-core-ratings-explore-fixes.md`, `-image-3c651df-check.md`.
+
+- **Review** (`e343c37..3c651df`): nothing blocking in the range; the key is never logged,
+  only ids, windows and sort names leave the box, every request is answered, the earlier
+  findings are fixed. Two more fixtures held a private count (fixed in `1920089`,
+  `d2183ae`); the unpushed history still holds private details (the user decides).
+- **Fixed** (shell-dev): unreferenced picture rows no longer slow the rounds and are swept;
+  one-by-one ratings store "none" only for a read 200 or a 404, and a 403 is a refused
+  key; a thin catalogue falls to TMDB's discover and an empty list is never stored;
+  rate-limit waits capped at the next day; failed Explore wishes don't lengthen the
+  library's retry; a backdrop keeps its old file until the new size is fetched.
+  1333 tests pass.
+- **Known flaky:** `the_files_missing_for_30_days_go_after_a_round` (tern-host) timed out
+  in 2 of 12 runs before these changes too; not looked into.
+- **The Pi:** after the update to `3c651df-home` it did not come back on the network
+  (no ping, no SSH for 45 minutes and more). The offline check found the image differs
+  from `b0894d5-home` (which booted) only in `tern-shell` and version strings: kernel,
+  update script, network, SSH and units identical. Cause unknown; the user is to look.

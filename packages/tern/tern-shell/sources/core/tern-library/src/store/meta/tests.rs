@@ -506,3 +506,206 @@ fn pictures_wanted_fetched_and_dropped_oldest_first() {
     assert_eq!((row.file, row.failures), (None, PICTURE_TRIES));
     assert_eq!(lib.picture(PictureId(999)), Ok(None));
 }
+
+/// The rows of pictures nothing names (an Explore list's films that went, a chooser's
+/// listing closed, a film's details forgotten) go at a round's start: no file, not wanted,
+/// named by no title, season, episode or Explore film, and not kept for a UI. Those named,
+/// wanted, kept or with a file stay; a file's row goes once the cache drops the file. Many
+/// such rows don't change what is to fetch.
+#[test]
+fn pictures_nothing_names_are_dropped() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("meta-unused-pictures");
+    let mut lib = Library::open(&s.0).expect("open");
+    let place = lib.place(Path::new("/m")).expect("place");
+    add(&mut lib, place, "The Paper Boat (2011).mkv", 1);
+    add(
+        &mut lib,
+        place,
+        "Harbour Lights/Harbour Lights S01E02.mkv",
+        2,
+    );
+    let tasks = lib.groups_to_match(NOW, "en-US", 10).expect("tasks");
+    let group = |kind| tasks.iter().find(|t| t.kind == kind).expect("group").id;
+    let film = lib
+        .put_title(TitleKind::Film, &film_record(501), "en-US", NOW)
+        .expect("film");
+    lib.set_matched(group(TitleKind::Film), film, NOW)
+        .expect("matched");
+    let show = lib
+        .put_title(
+            TitleKind::Show,
+            &TitleRecord {
+                tmdb: 701,
+                title: "Harbour Lights".into(),
+                ..TitleRecord::default()
+            },
+            "en-US",
+            NOW,
+        )
+        .expect("show");
+    lib.set_matched(group(TitleKind::Show), show, NOW)
+        .expect("matched");
+    lib.put_season(
+        show,
+        &SeasonRecord {
+            number: 1,
+            poster: pic("/s1.jpg", "w342"),
+            episodes: vec![EpisodeRecord {
+                number: 2,
+                still: pic("/e2.jpg", "w300"),
+                ..EpisodeRecord::default()
+            }],
+            ..SeasonRecord::default()
+        },
+        "en-US",
+        NOW,
+    )
+    .expect("season");
+    lib.put_explore(
+        "popular",
+        "en-US",
+        None,
+        NOW,
+        &[crate::store::ratings::ExploreRecord {
+            tmdb: 910_001,
+            title: "Glass Harbour".into(),
+            poster: pic("/x.jpg", "w342"),
+            ..Default::default()
+        }],
+    )
+    .expect("explore");
+    let named = |lib: &mut Library, path: &str, size| {
+        lib.picture_ref(pic(path, size).as_ref())
+            .expect("row")
+            .expect("made")
+    };
+    let poster = named(&mut lib, "/p.jpg", "w342");
+    let backdrop = named(&mut lib, "/b.jpg", "original");
+    let season = named(&mut lib, "/s1.jpg", "w342");
+    let still = named(&mut lib, "/e2.jpg", "w300");
+    let explore = named(&mut lib, "/x.jpg", "w342");
+    let due = |lib: &mut Library| -> Vec<PictureId> {
+        let mut v: Vec<PictureId> = lib
+            .pictures_to_fetch(NOW, 100)
+            .expect("todo")
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        v.sort();
+        v
+    };
+    let before = due(&mut lib);
+    let mut expected = vec![poster, backdrop, still];
+    expected.sort();
+    assert_eq!(before, expected);
+    // a few thousand rows nothing names (as Explore's lists and choosers leave them)
+    let unnamed: Vec<PictureRef> = (0..3000)
+        .map(|i| PictureRef {
+            path: format!("/u{i}.jpg"),
+            size: "w342",
+        })
+        .collect();
+    let unnamed = lib.picture_rows(&unnamed).expect("rows");
+    assert_eq!(unnamed.len(), 3000);
+    let wanted = named(&mut lib, "/w.jpg", "w342");
+    lib.want_picture(wanted).expect("want");
+    let with_file = named(&mut lib, "/f.jpg", "w342");
+    lib.picture_fetched(with_file, "ff/ff00000000000001", 100, NOW)
+        .expect("fetched");
+    let kept = named(&mut lib, "/k.jpg", "w342");
+    // the same to fetch, the wanted one first
+    let mut with_wanted = expected.clone();
+    with_wanted.push(wanted);
+    with_wanted.sort();
+    assert_eq!(due(&mut lib), with_wanted);
+    assert_eq!(lib.pictures_to_fetch(NOW, 1).expect("todo")[0].id, wanted);
+    assert_eq!(
+        lib.match_tally(NOW, "en-US").map(|t| t.pictures_to_fetch),
+        Ok(4)
+    );
+    // swept: the 3000; the rest stay
+    assert_eq!(lib.drop_unused_pictures(&[kept]), Ok(3000));
+    for id in [&unnamed[0], &unnamed[2999]] {
+        assert_eq!(lib.picture(*id), Ok(None));
+    }
+    for id in [
+        poster, backdrop, season, still, explore, wanted, with_file, kept,
+    ] {
+        assert!(lib.picture(id).expect("read").is_some(), "{id:?}");
+    }
+    assert_eq!(lib.drop_unused_pictures(&[kept]), Ok(0));
+    // the cache drops the file: its row goes at the next sweep, as the one no longer kept;
+    // a title's picture dropped stays (fetched again when asked)
+    lib.picture_fetched(poster, "pp/pp00000000000001", 100, NOW)
+        .expect("fetched");
+    let gone = lib.evict_pictures(0).expect("evict");
+    assert_eq!(gone.len(), 2);
+    assert_eq!(lib.drop_unused_pictures(&[]), Ok(2));
+    assert_eq!(lib.picture(with_file), Ok(None));
+    assert_eq!(lib.picture(kept), Ok(None));
+    assert!(lib.picture(poster).expect("read").is_some());
+    // a wanted one fetched, then dropped by the cache: not wanted any more, it goes
+    lib.picture_fetched(wanted, "ww/ww00000000000001", 100, NOW)
+        .expect("fetched");
+    lib.evict_pictures(0).expect("evict");
+    assert_eq!(lib.drop_unused_pictures(&[]), Ok(1));
+    assert_eq!(lib.picture(wanted), Ok(None));
+    // the Explore list gone, its film's picture goes too
+    lib.put_explore("popular", "en-US", None, NOW, &[])
+        .expect("emptied");
+    assert_eq!(lib.drop_unused_pictures(&[]), Ok(1));
+    assert_eq!(lib.picture(explore), Ok(None));
+    // ids are never used again
+    let again = named(&mut lib, "/x.jpg", "w342");
+    assert!(again.0 > kept.0);
+}
+
+/// A new backdrop size keeps each backdrop's file (shown) until the new one comes: the row
+/// is due as a refresh is, and its file isn't old enough to be dropped.
+#[test]
+fn a_new_backdrop_size_keeps_the_file_until_the_new_one_comes() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("meta-backdrop-kept");
+    let mut lib = Library::open(&s.0).expect("open");
+    let place = lib.place(Path::new("/m")).expect("place");
+    add(&mut lib, place, "The Paper Boat (2011).mkv", 1);
+    let g = lib.groups_to_match(NOW, "en-US", 1).expect("tasks")[0].id;
+    let t = lib
+        .put_title(TitleKind::Film, &film_record(501), "en-US", NOW)
+        .expect("title");
+    lib.set_matched(g, t, NOW).expect("matched");
+    let todo = lib.pictures_to_fetch(NOW, 10).expect("todo");
+    let (poster, backdrop) = (todo[0].id, todo[1].id);
+    lib.picture_fetched(backdrop, "aa/aa00000000000001", 700, NOW)
+        .expect("fetched");
+    let later = NOW + 10 * DAY;
+    assert_eq!(lib.use_backdrop_size("w1920", later), Ok(vec![]));
+    assert_eq!(lib.drop_old_pictures(later), Ok(vec![]));
+    let row = lib.picture(backdrop).expect("read").expect("there");
+    assert_eq!(
+        (row.size.as_str(), row.file.as_deref()),
+        ("w1920", Some("aa/aa00000000000001"))
+    );
+    let ids: Vec<PictureId> = lib
+        .pictures_to_fetch(later, 10)
+        .expect("todo")
+        .iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(ids, vec![poster, backdrop]);
+    // a row never fetched moves as it was: due as never fetched
+    assert_eq!(lib.use_backdrop_size("w1280", later), Ok(vec![]));
+    lib.picture_dropped(backdrop).expect("dropped");
+    assert_eq!(lib.use_backdrop_size("original", later), Ok(vec![]));
+    assert!(
+        lib.pictures_to_fetch(later, 10)
+            .expect("todo")
+            .iter()
+            .any(|p| p.id == backdrop)
+    );
+}

@@ -18,9 +18,11 @@
 //!
 //! Before all that, with a key, the titles' backdrops are moved to the size the settings say
 //! when they are at another (`Library::use_backdrop_size`: once for each new size; fetched
-//! again in this round); then any picture fetched 180 days ago is dropped (TMDB's 6 months),
-//! the old size's files among them. A refresh of a title answered with neither its details
-//! nor a 404 keeps the match (tried again a day later).
+//! again in this round, each old file shown until its new one replaces it); then any picture
+//! fetched 180 days ago is dropped (TMDB's 6 months), and the rows of the pictures nothing
+//! names any more (`Library::drop_unused_pictures`; also after the cache drops files). A
+//! refresh of a title answered with neither its details nor a 404 keeps the match (tried
+//! again a day later).
 //!
 //! **A picture's own failure** (not found, not a picture, too large, an answer that isn't
 //! HTTP) is that picture's: it is tried again in a later round, at most
@@ -128,6 +130,12 @@ pub trait Control {
     fn explore_done(&mut self, done: ExploreDone) {
         let _ = done;
     }
+    /// The pictures a UI may still ask for that nothing in the store names (a chooser's
+    /// listing, a film's details held in memory): their rows are kept when the unused ones
+    /// go. None by default.
+    fn pictures_in_use(&mut self) -> Vec<PictureId> {
+        Vec::new()
+    }
     /// Called between two steps of a round (a group, a season, a picture), with the
     /// counts so far: for the journal's and a UI's progress. Nothing by default.
     fn progress(&mut self, lib: &mut Library, pace: &Pace) {
@@ -202,7 +210,7 @@ impl Fetcher<'_> {
         // the backdrops at the size the settings say, with a key only (without one they
         // couldn't be fetched again)
         if let Some(ctx) = &self.ctx {
-            match self.lib.use_backdrop_size(ctx.backdrop_size()) {
+            match self.lib.use_backdrop_size(ctx.backdrop_size(), ctl.wall()) {
                 Ok(changed) => {
                     for (group, kind) in changed {
                         ctl.tell(self.lib, News::Changed { group, kind });
@@ -214,14 +222,18 @@ impl Fetcher<'_> {
         // pictures kept too long go first, key or not (TMDB's 6 months)
         match self.lib.drop_old_pictures(ctl.wall()) {
             Ok(old) => {
-                for (_, file) in old {
-                    let _ = self.cache.remove(&file);
+                if let Err(e) = self.remove_files(&old) {
+                    return Outcome::Store(e.to_string());
                 }
             }
             Err(e) => return Outcome::Store(e.to_string()),
         }
         // ratings kept too long go too (MDBList's 7 days), and Explore's lists with them
         if let Err(e) = self.lib.drop_old_ratings(ctl.wall()) {
+            return Outcome::Store(e.to_string());
+        }
+        // then the pictures' rows nothing uses any more (they would slow every step)
+        if let Err(e) = self.lib.drop_unused_pictures(&ctl.pictures_in_use()) {
             return Outcome::Store(e.to_string());
         }
         let Some(ctx) = self.ctx.clone() else {
@@ -631,8 +643,12 @@ impl Fetcher<'_> {
         }
         let ok = resp.status == 200 && resp.body.len() <= MAX_FILE && sniff(&resp.body).is_some();
         let name = pictures::file_name(&p.size, &p.path);
-        // a file it had under another name (another size's) goes
-        if ok && let Some(old) = p.file.as_deref().filter(|f| *f != name) {
+        // a file it had under another name (another size's, kept until now) goes, unless
+        // another row has it
+        if ok
+            && let Some(old) = p.file.as_deref().filter(|f| *f != name)
+            && !self.lib.file_shared(old, p.id)?
+        {
             let _ = self.cache.remove(old);
         }
         if !ok || self.cache.save(&name, &resp.body).is_err() {
@@ -643,8 +659,22 @@ impl Fetcher<'_> {
         let bytes = resp.body.len() as u64;
         self.lib.picture_fetched(p.id, &name, bytes, ctl.wall())?;
         ctl.tell(self.lib, News::Picture(p.id));
-        for (_, file) in self.lib.evict_pictures(self.cache_bytes)? {
-            let _ = self.cache.remove(&file);
+        let evicted = self.lib.evict_pictures(self.cache_bytes)?;
+        if !evicted.is_empty() {
+            self.remove_files(&evicted)?;
+            // the rows of those nothing names go with their files
+            self.lib.drop_unused_pictures(&ctl.pictures_in_use())?;
+        }
+        Ok(())
+    }
+
+    /// The cache's files of rows that dropped them removed, each unless another row has it
+    /// (a backdrop moved to another size keeps its file until the new one comes).
+    fn remove_files(&mut self, dropped: &[(PictureId, String)]) -> store::Result<()> {
+        for (id, file) in dropped {
+            if !self.lib.file_shared(file, *id)? {
+                let _ = self.cache.remove(file);
+            }
         }
         Ok(())
     }

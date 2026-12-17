@@ -327,6 +327,14 @@ pub fn read_catalog(body: &[u8]) -> Result<Read, ReadError> {
     Ok(Read { titles, sources })
 }
 
+/// The wait a `202` from the catalogue asks for in its body (`retry_after`, in seconds), at
+/// most a day; none when it says none (or nothing readable).
+pub fn read_retry_after(body: &[u8]) -> Option<std::time::Duration> {
+    let v = parse(body).ok()?;
+    let n = number(v.get("retry_after")?)?;
+    (n >= 0.0).then(|| std::time::Duration::from_secs_f64(n.min(86_400.0)))
+}
+
 /// A catalogue entry whose `source` score has fewer votes than this, when its votes are
 /// given, is left out of a "Top rated" list: MDBList's catalogue has no floor of its own, and
 /// sorted by a score it puts titles first that few have rated (100 % from three critics).

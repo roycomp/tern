@@ -10,7 +10,9 @@
 //! again after its `Retry-After` (at most [`BUILD_WAIT`], [`BUILD_TRIES`] times); refused
 //! (`403`, its query limit, or any other refusal), it isn't asked again before the next UTC
 //! day; either way the list comes from TMDB's films of the window instead
-//! (`crate::explore`'s comment).
+//! (`crate::explore`'s comment), as it does when too few of the catalogue's films have the
+//! votes the score needs (it has no vote floor of its own: [`too_few`]). A list with no film
+//! is never kept: it is the wish's failure.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -32,6 +34,17 @@ pub const BUILD_WAIT: Duration = Duration::from_secs(30);
 const BUILD_DEFAULT: Duration = Duration::from_secs(10);
 /// `202`s in a row before the list comes from TMDB instead.
 pub const BUILD_TRIES: u32 = 3;
+/// Fewer of the catalogue's films than this over the vote floor: the list comes from TMDB's
+/// films of the window instead (a quarter of a list), unless the catalogue gave few and half
+/// of them or more are left (a quiet week: [`too_few`]).
+pub const CATALOG_FEWEST: usize = explore::ITEMS / 4;
+
+/// Whether `left` films of the `given` are too few to make a list of: none, or fewer than
+/// [`CATALOG_FEWEST`] and fewer than half of `given` (the floor took most: the catalogue's
+/// best by the score are the films few have rated).
+pub(crate) fn too_few(left: usize, given: usize) -> bool {
+    left == 0 || left < CATALOG_FEWEST.min(given.div_ceil(2))
+}
 
 /// What a UI waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -152,6 +165,12 @@ impl Fetcher<'_> {
                 },
             },
         };
+        if items.is_empty() {
+            return Ok(Err(ExploreFail::Unreachable(format!(
+                "no film in the list {}",
+                list.key()
+            ))));
+        }
         let now = ctl.wall();
         self.lib.put_explore(
             &list.key(),
@@ -260,7 +279,11 @@ impl Fetcher<'_> {
             if tries >= BUILD_TRIES {
                 return Ok(None);
             }
-            let d = resp.retry_after.unwrap_or(BUILD_DEFAULT).min(BUILD_WAIT);
+            // the wait its answer says (in the body, or the header), else the default
+            let d = mdblist::read_retry_after(&resp.body)
+                .or(resp.retry_after)
+                .unwrap_or(BUILD_DEFAULT)
+                .min(BUILD_WAIT);
             if !ctl.sleep(d) {
                 return Err(Halt::Outcome(Outcome::Stopped));
             }
@@ -276,6 +299,7 @@ impl Fetcher<'_> {
         };
         self.mdb.note_sources(read.sources);
         let floor = mdblist::min_votes(by);
+        let given = read.titles.len();
         let mut rated: Vec<Rated> = read
             .titles
             .into_iter()
@@ -287,6 +311,10 @@ impl Fetcher<'_> {
         let mut seen = HashSet::new();
         rated.retain(|t| seen.insert(t.tmdb));
         rated.truncate(explore::ITEMS);
+        // too few with the votes the score needs: TMDB's films of the window (with its floor)
+        if too_few(rated.len(), given.min(explore::ITEMS)) {
+            return Ok(None);
+        }
         // the scores the catalogue gave kept; where it gave none, one batch for them
         let missing: Vec<i64> = rated
             .iter()
@@ -312,6 +340,10 @@ impl Fetcher<'_> {
                 let r = asked.get(&t.tmdb).copied().unwrap_or_default();
                 items.push((rec, r));
             }
+        }
+        // TMDB has too few of them: its own films of the window
+        if too_few(items.len(), rated.len()) {
+            return Ok(None);
         }
         by_score(&mut items, by);
         Ok(Some(items.into_iter().map(|(i, _)| i).collect()))

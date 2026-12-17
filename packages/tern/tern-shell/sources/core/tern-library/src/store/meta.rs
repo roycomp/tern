@@ -17,8 +17,9 @@
 //! **A picture** is a TMDB path at one size; its row is made when a title names it, its file
 //! when it is fetched. The cache's total is held under its cap by dropping the files used
 //! longest ago ([`Library::evict_pictures`]); the row stays, so the picture can be fetched
-//! again when asked. A title's poster, backdrop and logo are fetched again after
-//! [`REFRESH_AFTER`]; any file is dropped after [`PICTURE_KEPT_AT_MOST`]
+//! again when asked, while something names it (else it goes at the next round's start:
+//! [`Library::drop_unused_pictures`]). A title's poster, backdrop and logo are fetched again
+//! after [`REFRESH_AFTER`]; any file is dropped after [`PICTURE_KEPT_AT_MOST`]
 //! ([`Library::drop_old_pictures`]: TMDB's 6 months).
 
 use std::collections::HashMap;
@@ -346,18 +347,46 @@ macro_rules! group_due {
      AND (coalesce(g.tried, 0) <= t.fetched OR g.tried < ?5)))))"
     };
 }
+/// The titles of the groups with a file there (a subquery).
+macro_rules! titles_there {
+    () => {
+        "(SELECT gg.title FROM groups gg JOIN recognised rr ON rr.grp = gg.id \
+     JOIN files ff ON ff.id = rr.file WHERE ff.missing_since IS NULL AND gg.title IS NOT NULL)"
+    };
+}
 /// A picture to fetch now (`p` the picture; `?1` the tries, `?3` fetched before then is
 /// stale): a UI wants it, or it is a matched title's with a file there (its poster, backdrop
-/// or logo, or a still of one of its episodes), never fetched or stale.
+/// or logo, or a still of one of its episodes), never fetched or stale. The titles' pictures
+/// are collected once (not walked for each picture: a row no title names would walk them
+/// all).
 macro_rules! picture_due {
     () => {
-        "p.failures < ?1 AND ((p.file IS NULL AND p.wanted = 1) \
+        concat!(
+            "p.failures < ?1 AND ((p.file IS NULL AND p.wanted = 1) \
      OR ((p.file IS NULL AND p.fetched IS NULL OR p.file IS NOT NULL AND p.fetched < ?3) \
-     AND EXISTS (SELECT 1 FROM titles t JOIN groups g ON g.title = t.id \
-     WHERE (p.id IN (t.poster, t.backdrop, t.logo) OR EXISTS (SELECT 1 FROM episodes e \
-     WHERE e.title = t.id AND e.still = p.id)) AND EXISTS ( \
-     SELECT 1 FROM recognised r JOIN files f ON f.id = r.file \
-     WHERE r.grp = g.id AND f.missing_since IS NULL))))"
+     AND p.id IN (SELECT tt.poster FROM titles tt WHERE tt.id IN ",
+            titles_there!(),
+            " UNION SELECT tt.backdrop FROM titles tt WHERE tt.id IN ",
+            titles_there!(),
+            " UNION SELECT tt.logo FROM titles tt WHERE tt.id IN ",
+            titles_there!(),
+            " UNION SELECT ee.still FROM episodes ee WHERE ee.title IN ",
+            titles_there!(),
+            ")))"
+        )
+    };
+}
+/// The pictures a row names (a title, a season, an episode, an Explore list's film): a
+/// subquery, without nulls (`NOT IN` it is never true with one).
+macro_rules! pictures_named {
+    () => {
+        "(SELECT poster FROM titles WHERE poster IS NOT NULL \
+     UNION SELECT backdrop FROM titles WHERE backdrop IS NOT NULL \
+     UNION SELECT logo FROM titles WHERE logo IS NOT NULL \
+     UNION SELECT poster FROM seasons WHERE poster IS NOT NULL \
+     UNION SELECT still FROM episodes WHERE still IS NOT NULL \
+     UNION SELECT poster FROM explore_items WHERE poster IS NOT NULL \
+     UNION SELECT backdrop FROM explore_items WHERE backdrop IS NOT NULL)"
     };
 }
 
@@ -970,15 +999,18 @@ impl Library {
         })
     }
 
-    /// The titles' backdrops moved to `size` (the image server's) when they are at another:
-    /// each row taken to the new size, its file (of the old size) dropped at the next
-    /// [`Library::drop_old_pictures`] and the picture fetched again
-    /// ([`Library::pictures_to_fetch`]); a title whose backdrop has a row at `size` already
-    /// points at that one instead (the old row's file dropped the same way). A picked
-    /// backdrop stays picked. Once for each new size: the size the rows are at is kept
-    /// (`state`), and nothing is done while it is `size`. Returns the matched groups whose
-    /// title now points at another row (their items changed), with their kinds.
-    pub fn use_backdrop_size(&mut self, size: &str) -> Result<Vec<(GroupId, TitleKind)>> {
+    /// The titles' backdrops moved to `size` (the image server's) at `now` when they are at
+    /// another: each row taken to the new size and due to be fetched again
+    /// ([`Library::pictures_to_fetch`]), its file (of the old size) kept and shown until the
+    /// new one replaces it (as a refresh does: the fetch removes a file of another name); a
+    /// title whose backdrop has a row at `size` already points at that one instead (the old
+    /// row's file dropped at the next [`Library::drop_old_pictures`]). A picked backdrop
+    /// stays picked. Once for each new size: the size the rows are at is kept (`state`), and
+    /// nothing is done while it is `size`. Returns the matched groups whose title now points
+    /// at another row (their items changed), with their kinds.
+    pub fn use_backdrop_size(&mut self, size: &str, now: i64) -> Result<Vec<(GroupId, TitleKind)>> {
+        // stale for a refresh, not old enough for `drop_old_pictures`
+        let stale = now - to_i64(REFRESH_AFTER.as_secs()) - 1;
         self.transaction(|lib| {
             if lib.backdrop_size()? == size {
                 return Ok(Vec::new());
@@ -1009,10 +1041,14 @@ impl Library {
                     }
                     None => {
                         lib.stmt(
-                            "UPDATE pictures SET size = ?2, fetched = NULL, failures = 0 \
-                             WHERE id = ?1",
+                            "UPDATE pictures SET size = ?2, failures = 0, fetched = CASE \
+                             WHEN file IS NULL THEN NULL ELSE ?3 END WHERE id = ?1",
                         )?
-                        .execute(&[Value::Int(id), Value::Text(size)])?;
+                        .execute(&[
+                            Value::Int(id),
+                            Value::Text(size),
+                            Value::Int(stale),
+                        ])?;
                     }
                 }
             }
@@ -1231,6 +1267,43 @@ impl Library {
             Ok(())
         })?;
         Ok(out)
+    }
+
+    /// The rows of pictures nothing uses any more dropped: no file, not wanted, named by no
+    /// title, season, episode or Explore list, and not in `keep` (those a UI may still ask
+    /// for: a chooser's listing, a film's details held in memory). A file's row is left to
+    /// [`Library::evict_pictures`] and [`Library::drop_old_pictures`], after which this drops
+    /// it. Returns how many went. Ids are never used again (`AUTOINCREMENT`): one a UI kept
+    /// names no other picture.
+    pub fn drop_unused_pictures(&mut self, keep: &[PictureId]) -> Result<usize> {
+        self.transaction(|lib| {
+            let unused = lib
+                .stmt(concat!(
+                    "SELECT id FROM pictures WHERE file IS NULL AND wanted = 0 AND id NOT IN ",
+                    pictures_named!(),
+                    " ORDER BY id"
+                ))?
+                .query(&[], |r| r.int(0))?;
+            let mut gone = 0;
+            for id in unused {
+                if keep.contains(&PictureId(id)) {
+                    continue;
+                }
+                gone += lib
+                    .stmt("DELETE FROM pictures WHERE id = ?1")?
+                    .execute(&[Value::Int(id)])?;
+            }
+            Ok(gone)
+        })
+    }
+
+    /// Whether a row other than `id` names the cache's `file` (a file is removed only when
+    /// none does).
+    pub fn file_shared(&mut self, file: &str, id: PictureId) -> Result<bool> {
+        Ok(self
+            .stmt("SELECT 1 FROM pictures WHERE file = ?1 AND id != ?2 LIMIT 1")?
+            .query_one(&[Value::Text(file), Value::Int(id.0)], |r| r.int(0))?
+            .is_some())
     }
 
     /// The matched shows whose episodes there are in a season not fetched in `language`
