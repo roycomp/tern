@@ -492,3 +492,10 @@ After trying image `bac9910-home`:
   what model would be be suited to this main thread": the handoff rewritten for the
   state of 2026-12-17, a prompt for a new session, and a recommendation of the main
   session's model.
+
+## 2026-12-17 — A new session picks up from the handoff
+
+- The handoff's prompt for a new session: read CLAUDE.md, the handoff and the README; start
+  with the two items under "Needs the user" (what is needed about the Pi; whether to rewrite
+  the unpushed commits before the user pushes), then summarise what is next and ask which to
+  do.
