@@ -117,7 +117,8 @@ Top to bottom:
 2. **Resume:** movies in progress; the row is absent when there are none.
 3. **Recently added.**
 4. **Top of the last 12 months:** movies released in that time, ranked by the ratings
-   provider chosen in Settings.
+   provider chosen in Settings. As built (2026-12-17): the core ranks by IMDb users' score
+   (0-100), ties by votes then title; titles without a score are left out of the row.
 
 Each row scrolls to the right through about 50 titles.
 
@@ -204,12 +205,14 @@ runtime.
 As built (2026-12-15): under the bar in place of the tab, the shelf's name in large type
 and how many it holds ("18 films"); at the right on the same line, the sort chooser, a glass
 capsule of **Title, Year, Date added, Rating, Runtime** (the order shown in full ink on a
-faint fill; Rating and Runtime dimmed, not chosen, until the core can sort by them). Under
+faint fill; all five can be chosen, 2026-12-17). Under
 them every item as a grid of the rows' posters, seven a row in the rows' columns, the
 focused one's caption under it, scrolling to keep the focused one whole and fading under
 the head. TV's holds **one tile a show** (its poster); OK opens the show (below, "A show's
-seasons and episodes"). It opens sorted as it was last; Runtime can be chosen now, Rating
-waits for ratings.
+seasons and episodes"). It opens sorted as it was last. By **Rating** the best first (IMDb
+users' score, more votes first among equals), titles without a score last; until any ratings
+were fetched the core answers "not yet", shown as "The list can't be shown" over "That needs
+ratings, which haven't been fetched yet. OK tries again; Back returns."
 
 - **Keys:** Left and Right along a row; Up and Down by a row in the same column (into a
   shorter last row at its last tile); the page and channel keys by three rows; OK or Play

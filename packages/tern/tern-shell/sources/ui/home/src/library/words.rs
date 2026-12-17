@@ -409,7 +409,9 @@ pub fn explore_refusal(kind: Kind, e: tern_api::library::ExploreError) -> String
 /// Why the library didn't do it, as a clause.
 pub fn refusal(e: LibraryError) -> &'static str {
     match e {
-        LibraryError::NotYet(NotYet::Ratings) => "that needs ratings, which come later",
+        LibraryError::NotYet(NotYet::Ratings) => {
+            "that needs ratings, which haven't been fetched yet"
+        }
         LibraryError::NotYet(NotYet::Details) => "that needs the titles' details, which come later",
         LibraryError::NotYet(NotYet::Episodes) => {
             "that needs seasons and episodes, which come later"

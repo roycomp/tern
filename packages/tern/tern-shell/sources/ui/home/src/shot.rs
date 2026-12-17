@@ -16,7 +16,7 @@ use tern_api::browse::{Entry, EntryKind, Listing, Root, RootKind};
 use tern_api::input::Key;
 use tern_api::library::{
     self as lib, Artwork, Date, Details, Image, Item, ItemId, LibraryError, LibraryEvent,
-    LibraryRequest, MatchState, NotYet, PictureId, ScanCounts, Season, ShowId, Title, UserState,
+    LibraryRequest, MatchState, PictureId, ScanCounts, Season, ShowId, Title, UserState,
 };
 use tern_api::plane::Transfer;
 use tern_api::playback::status::{Counters, Monotonic, PlayState, Progress};
@@ -610,8 +610,21 @@ fn art_seasons() -> Vec<Season> {
 }
 
 /// The library's rows as the core would answer them for `items`: those in progress, then
-/// the last added first; the year's best waits for ratings.
+/// the last added first; the year's best by IMDb users' score (all made up as of the year),
+/// those without one left out.
 fn stock(home: &mut Home, kind: lib::Kind, items: Vec<Item>) {
+    let mut top: Vec<Item> = items
+        .iter()
+        .filter(|i| i.ratings().and_then(lib::Ratings::audience).is_some())
+        .cloned()
+        .collect();
+    top.sort_by_key(|i| {
+        std::cmp::Reverse(
+            i.ratings()
+                .and_then(lib::Ratings::audience)
+                .map(|s| s.value),
+        )
+    });
     let resume: Vec<Item> = items
         .iter()
         .filter(|i| i.state.resume.is_some() && !i.state.watched)
@@ -634,11 +647,7 @@ fn stock(home: &mut Home, kind: lib::Kind, items: Vec<Item>) {
         .collect();
     home.rows_answered(kind, crate::library::row_order(kind)[0], Ok(resume));
     home.rows_answered(kind, lib::Row::RecentlyAdded, Ok(recent));
-    home.rows_answered(
-        kind,
-        lib::Row::TopOfYear,
-        Err(LibraryError::NotYet(NotYet::Ratings)),
-    );
+    home.rows_answered(kind, lib::Row::TopOfYear, Ok(top));
 }
 
 /// The full list of films by title, as the core would answer it.

@@ -4,8 +4,8 @@
 //! The full library of a shelf (docs/ui/design.md, "The full library"), as decisions: every
 //! film or every show the core has (a show one tile, its episodes behind it), as a grid of
 //! posters, seven a row, under a sort chooser
-//! in a capsule (Title, Year, Date added, Runtime; Rating shown, not chosen, until the core
-//! can sort by it). It opens on OK on the Movies or TV icon, sorted as it was last.
+//! in a capsule (Title, Year, Date added, Rating, Runtime; by rating, the core says "not yet"
+//! while no ratings were fetched, shown as the list's failure). It opens on OK on the Movies or TV icon, sorted as it was last.
 //!
 //! Keys: in the grid Left and Right move along a row, Up and Down by a row keeping the
 //! column (into a shorter last row at its last tile), the page and channel keys by three
@@ -31,11 +31,11 @@ pub const SORTS: [Sort; 5] = [
     Sort::Runtime,
 ];
 
-/// Whether the chooser offers a sort (the core answers the others "not yet").
+/// Whether the chooser offers a sort: all of them, the core answering each (by rating:
+/// "not yet" while no ratings were fetched).
 pub fn offered(s: Sort) -> bool {
     match s {
-        Sort::Title | Sort::Year | Sort::DateAdded | Sort::Runtime => true,
-        Sort::Rating => false,
+        Sort::Title | Sort::Year | Sort::DateAdded | Sort::Rating | Sort::Runtime => true,
     }
 }
 
@@ -431,9 +431,9 @@ mod tests {
         assert_eq!((o.sort, o.reversed), (1, [true, true, false, false, false]));
         assert_eq!(Order::unpack(o.pack()), o);
         assert_eq!(o.pack(), 1 | 1 << 3 | 1 << 4);
-        // nonsense, and an order not offered, are Title
+        // nonsense is Title; Rating is kept
         assert_eq!(Order::unpack(0), Order::default());
-        assert_eq!(Order::unpack(3).sort, 0);
+        assert_eq!(Order::unpack(3).sort, 3);
         assert_eq!(Order::unpack(7).sort, 0);
         assert_eq!(Order::unpack(-4), Order::default());
         assert_eq!(Order::unpack(4000), Order::default());
@@ -495,12 +495,13 @@ mod tests {
         v.key(Key::Right, false);
         v.key(Key::Up, false);
         assert_eq!(v.chooser, Some(Sort::Title));
-        // Right to Year, Date added, Runtime (now the core has the titles' details); never
-        // Rating
+        // Right to Year, Date added, Rating, Runtime, and no further
         for _ in 0..5 {
             v.key(Key::Right, false);
         }
         assert_eq!(v.chooser, Some(Sort::Runtime));
+        v.key(Key::Left, false);
+        assert_eq!(v.chooser, Some(Sort::Rating));
         v.key(Key::Left, false);
         assert_eq!(v.chooser, Some(Sort::DateAdded));
         v.key(Key::Left, false);
@@ -526,7 +527,7 @@ mod tests {
         assert_eq!((v.chooser, v.focus), (None, 1));
         v.key(Key::Up, false);
         assert_eq!(v.key(Key::Back, false), Step::Close);
-        assert!(!offered(Sort::Rating) && offered(Sort::Runtime));
+        assert!(SORTS.iter().all(|s| offered(*s)));
     }
 
     #[test]

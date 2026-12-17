@@ -2,8 +2,9 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 use tern_api::CoreEvent;
-use tern_api::fake::FakeCore;
-use tern_api::library::{ItemId, NotYet};
+use tern_api::fake::{FakeCore, FakeSessions};
+use tern_api::library::fake::FakeLibrary;
+use tern_api::library::{Date, ItemId, NotYet};
 
 use super::*;
 
@@ -81,12 +82,57 @@ fn every_shelf_s_rows_are_asked_at_the_start_with_fifty_each() {
     assert_eq!(got.len(), 6);
     assert!(got.contains(&(Kind::Films, Row::Resume, Ok(vec![ItemId(4), ItemId(1)]))));
     assert!(got.contains(&(Kind::Shows, Row::RecentlyAdded, Ok(vec![ItemId(7)]))));
-    // "not yet" is passed on (Home leaves the row out), never asked again by itself
-    assert!(got.contains(&(
-        Kind::Films,
-        Row::TopOfYear,
-        Err(LibraryError::NotYet(NotYet::Ratings))
-    )));
+    // rated, but nothing of the fake's came out in the 12 months before its today
+    assert!(got.contains(&(Kind::Films, Row::TopOfYear, Ok(vec![]))));
+    assert_eq!(l.next_deadline(), None);
+}
+
+/// The library's row requests answered by `lib` alone (as the core would), its answers given
+/// back as `ids`.
+fn rows_from(
+    l: &mut Library,
+    lib: &mut FakeLibrary,
+) -> Vec<(Kind, Row, Result<Vec<ItemId>, LibraryError>)> {
+    let mut s = FakeSessions::new();
+    let events: Vec<CoreEvent> = l
+        .take_requests()
+        .iter()
+        .flat_map(|r| {
+            let Request::Library(r) = r else {
+                panic!("{r:?}");
+            };
+            lib.request(r, &mut s)
+        })
+        .collect();
+    feed(l, events).iter().filter_map(ids).collect()
+}
+
+#[test]
+fn the_year_s_best_is_passed_on_and_not_yet_before_any_ratings() {
+    // a film of the year with a score: in the row
+    let mut lib = FakeLibrary::new();
+    lib.set_today(Date {
+        year: 1999,
+        month: 12,
+        day: 31,
+    });
+    let mut l = Library::new();
+    let got = rows_from(&mut l, &mut lib);
+    assert!(got.contains(&(Kind::Films, Row::TopOfYear, Ok(vec![ItemId(1)]))));
+    // no ratings fetched yet: "not yet" is passed on (Home leaves the row out), never asked
+    // again by itself
+    let mut lib = FakeLibrary::new();
+    lib.set_rated(false);
+    let mut l = Library::new();
+    let got = rows_from(&mut l, &mut lib);
+    for kind in [Kind::Films, Kind::Shows] {
+        assert!(got.contains(&(
+            kind,
+            Row::TopOfYear,
+            Err(LibraryError::NotYet(NotYet::Ratings))
+        )));
+    }
+    assert!(l.take_requests().is_empty());
     assert_eq!(l.next_deadline(), None);
 }
 
