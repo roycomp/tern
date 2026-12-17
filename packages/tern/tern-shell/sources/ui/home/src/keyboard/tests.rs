@@ -174,3 +174,31 @@ fn a_text_stops_at_its_most_characters() {
     k.press(Press::Char('1'), T0);
     assert_eq!(k.len(), MAX_CHARS);
 }
+
+#[test]
+fn the_source_layout_types_every_character_a_host_and_a_path_take() {
+    let mut k = Keyboard::new(SOURCE, false, "");
+    for ch in ['.', '_', '-', '/', '+', '@', '=', '~', ':'] {
+        assert_eq!(tap(&mut k, &ch.to_string(), T0), Step::Stay);
+    }
+    tap(&mut k, "a", T0);
+    tap(&mut k, "7", T0);
+    tap(&mut k, "space", T0);
+    assert_eq!(k.text(), "._-/+@=~:a7 ");
+    let path = "/srv/media";
+    let mut k = Keyboard::new(SOURCE, false, "");
+    for ch in path.chars() {
+        tap(&mut k, &ch.to_string(), T0);
+    }
+    assert_eq!(tap(&mut k, "done", T0), Step::Done(path.to_string()));
+}
+
+#[test]
+fn a_password_shows_no_character_in_the_clear() {
+    let mut k = Keyboard::new(SOURCE, true, "").unrevealed();
+    tap(&mut k, "q", T0);
+    tap(&mut k, "w", T0);
+    assert_eq!(k.shown(), format!("{DOT}{DOT}"));
+    assert_eq!(k.deadline(), None);
+    assert!(!format!("{k:?}").contains("qw"));
+}

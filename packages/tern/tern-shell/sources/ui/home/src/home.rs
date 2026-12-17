@@ -41,9 +41,11 @@
 //! a title the library has (a film from where it stopped, a show its next episode) and is
 //! dimmed for one it hasn't (OK on it says so); Details and OK on a poster open the
 //! library's film screen or series view, or a screen of the title's own when the library
-//! hasn't it. Each half keeps its own focus, scroll and window. OK on a place under the
-//! rows (Folders) opens it in the folder browser (`crate::browser`), the one way into it, so
-//! every file is still reached as in the text UI.
+//! hasn't it. Each half keeps its own focus, scroll and window.
+//!
+//! The folder browser (`crate::browser`) opens on a media source's folder from its editor in
+//! Settings (Browse, `crate::sources`), so every file is still reached as in the text UI;
+//! Back from its first folder returns to the editor.
 //!
 //! The Search tab (`crate::search`): OK on its icon, or Down, puts the focus on its keyboard;
 //! what is typed is searched as it is typed, the results beside it. OK on a result opens its
@@ -56,7 +58,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use tern_api::browse::{Entry, EntryKind, ListError, ListErrorKind, Listing, Root, RootKind};
+use tern_api::browse::{Entry, EntryKind, ListError, ListErrorKind, Listing};
 use tern_api::input::Key;
 use tern_api::library::{
     self as lib, ItemId, Kind, LibraryError, LibraryRequest, List, ScanCounts, SearchEntry,
@@ -189,8 +191,6 @@ pub enum Focus {
         row: usize,
         col: usize,
     },
-    /// A place on the Explore tab (its Folders row).
-    Place(usize),
     /// The Explore tab's switch, rows of titles or window chooser (its hero's buttons are
     /// [`Focus::Hero`], as on Movies and TV).
     Explore(ExploreAt),
@@ -467,6 +467,8 @@ pub enum Action {
     Setting(Ask),
     /// List this folder for the browser.
     Browse(PathBuf),
+    /// A media sources' request, as it goes to the core (Settings' Media sources).
+    Sources(tern_api::sources::SourcesRequest),
 }
 
 /// What was asked removed from the library: items (a film, a show's item, an episode), or a
@@ -493,10 +495,11 @@ pub struct Home {
     pub wall: Option<u32>,
     pub overlay: Option<Overlay>,
     pub content: [Content; 2],
-    /// The places, for the Explore tab.
-    pub places: Vec<Root>,
     /// The folder browser, when open: it takes the keys and shows instead of the tab.
     pub browser: Option<Browser>,
+    /// The browser was opened from Settings (a media source's Browse): Settings shows again
+    /// when it closes.
+    settings_behind: bool,
     /// A shelf's full list, when open: it takes the keys and shows instead of the tab.
     pub all: Option<AllView>,
     /// A show's seasons and episodes, opened from the TV's full list: it takes the keys and
@@ -683,7 +686,7 @@ impl Home {
             wall: None,
             overlay: None,
             content: [Content::new(Kind::Films), Content::new(Kind::Shows)],
-            places: Vec::new(),
+            settings_behind: false,
             browser: None,
             all: None,
             show: None,
@@ -1101,6 +1104,31 @@ impl Home {
         self.hero_every
     }
 
+    /// The media sources' answer or news: what shows follows it, a change made is said;
+    /// whether anything that shows changed (a poll's answer like the last draws nothing).
+    pub fn on_sources(&mut self, e: tern_api::sources::SourcesEvent, now: Duration) -> bool {
+        let live = self.frost_now();
+        let before = (
+            self.settings.sources.list.clone(),
+            self.settings.sources.failed.clone(),
+            self.settings.sources.editor.clone(),
+            self.settings.row,
+        );
+        let said = self.settings.sources_event(e, now, live);
+        let changed = said.is_some()
+            || before
+                != (
+                    self.settings.sources.list.clone(),
+                    self.settings.sources.failed.clone(),
+                    self.settings.sources.editor.clone(),
+                    self.settings.row,
+                );
+        if let Some(said) = said {
+            self.toast(&said, now);
+        }
+        changed
+    }
+
     /// A change of Settings' the core refused: why, in words, for a moment.
     pub fn setting_refused(&mut self, refusal: &Refusal, now: Duration) {
         self.toast(&crate::settings::refused(refusal), now);
@@ -1306,20 +1334,11 @@ impl Home {
                 .shown()
                 .and_then(|c| c.rows.get(row))
                 .is_some_and(|r| col < r.items.len()),
-            Focus::Place(i) => self.tab == Tab::Explore && i < self.places.len(),
             Focus::Explore(ExploreAt::Window | ExploreAt::Switch) => self.tab == Tab::Explore,
             Focus::Explore(ExploreAt::Tile { row, col }) => {
                 self.tab == Tab::Explore && col < self.explore.items(row).len()
             }
             Focus::Search => self.tab == Tab::Search,
-        }
-    }
-
-    /// The places the core offers, for the Explore tab.
-    pub fn set_places(&mut self, roots: &[Root]) {
-        self.places = roots.to_vec();
-        if !self.focus_valid(self.focus) {
-            self.focus = Focus::Bar(self.tab.item());
         }
     }
 
@@ -1344,6 +1363,11 @@ impl Home {
             changed = true;
         }
         let mut out = Vec::new();
+        // the media sources' states followed while their section shows
+        let open = self.overlay == Some(Overlay::Settings) && self.settings.on_sources();
+        if let Some(r) = self.settings.sources.poll(open, now) {
+            out.push(Action::Sources(r));
+        }
         if let Some(p) = self.playing.as_mut() {
             let (moved, asks) = p.tick(now);
             changed |= moved;
@@ -1398,7 +1422,8 @@ impl Home {
             Some(Overlay::Settings) => self.settings.deadline(),
             Some(Overlay::Power(_)) | None => None,
         };
-        [toast, player, self.hero_deadline(), follow, typed]
+        let sources = self.settings.sources.deadline();
+        [toast, player, self.hero_deadline(), follow, typed, sources]
             .into_iter()
             .flatten()
             .min()
@@ -1450,6 +1475,9 @@ impl Home {
             Step::Play(e) => self.open(e.path.clone(), title_of(&e), now),
             Step::Close => {
                 self.browser = None;
+                if std::mem::take(&mut self.settings_behind) && self.playing.is_none() {
+                    self.overlay = Some(Overlay::Settings);
+                }
                 Vec::new()
             }
         }
@@ -1526,8 +1554,8 @@ impl Home {
             return self.all_step(step, now);
         }
         // a digit types itself while the keyboard is open
-        if let (Some(Overlay::Settings), Key::Number(d), Some(_)) =
-            (self.overlay, key, &self.settings.keyboard)
+        if let (Some(Overlay::Settings), Key::Number(d), true) =
+            (self.overlay, key, self.settings.typing().is_some())
         {
             let live = self.frost_now();
             let ch = char::from(b'0' + d.get());
@@ -1555,7 +1583,6 @@ impl Home {
             Focus::Bar(item) => self.key_bar(cmd, item),
             Focus::Hero(b) => self.key_hero(cmd, b, now),
             Focus::Row { row, col } => self.key_row(cmd, row, col, now),
-            Focus::Place(i) => self.key_place(cmd, i),
             Focus::Explore(at) => self.key_explore(cmd, at, now),
             Focus::Search => self.key_search(cmd, now),
         }
@@ -1655,50 +1682,6 @@ impl Home {
         self.search.answered(results)
     }
 
-    /// A place's word, on its tile and in the breadcrumb.
-    pub fn place_word(kind: RootKind) -> &'static str {
-        match kind {
-            RootKind::Shares => "Network shares",
-            RootKind::Videos => "Videos",
-            RootKind::Usb => "USB drives",
-        }
-    }
-
-    fn key_place(&mut self, cmd: Cmd, i: usize) -> Vec<Action> {
-        match cmd {
-            Cmd::Left => {
-                if i > 0 {
-                    self.set_content_focus(Focus::Place(i - 1));
-                }
-            }
-            Cmd::Right => {
-                if i + 1 < self.places.len() {
-                    self.set_content_focus(Focus::Place(i + 1));
-                }
-            }
-            Cmd::Up => {
-                let at = self.explore_tile(explore::TOP).unwrap_or(ExploreAt::Window);
-                self.set_explore_focus(at);
-            }
-            Cmd::Back => self.focus_bar(),
-            Cmd::Ok => {
-                if let Some(r) = self.places.get(i) {
-                    let word = Home::place_word(r.kind);
-                    return self.browse("Explore", r.path.clone(), word.to_string());
-                }
-            }
-            Cmd::Down
-            | Cmd::PlayPause
-            | Cmd::Play
-            | Cmd::Pause
-            | Cmd::Stop
-            | Cmd::Forward
-            | Cmd::Rewind
-            | Cmd::Other => {}
-        }
-        Vec::new()
-    }
-
     fn key_settings(&mut self, cmd: Cmd, now: Duration) -> Vec<Action> {
         let nav = match cmd {
             Cmd::Up => Nav::Up,
@@ -1723,6 +1706,16 @@ impl Home {
         }
         if let Some(t) = &out.toast {
             self.toast(t, now);
+        }
+        if let Some(name) = out.browse {
+            // the source's folder, Settings behind it until the browser closes
+            self.overlay = None;
+            self.settings_behind = true;
+            let dir = name.folder();
+            return self.browse("Settings", dir, name.as_str().to_string());
+        }
+        if let Some(r) = out.sources {
+            return vec![Action::Sources(r)];
         }
         match out.ask {
             Some(Ask::Frost(p)) => {
@@ -2253,11 +2246,7 @@ impl Home {
                     .filter(|f| self.focus_valid(*f));
                 let to = remembered.unwrap_or_else(|| match self.explore_top() {
                     Focus::Hero(b) => Focus::Hero(b),
-                    Focus::Bar(_)
-                    | Focus::Row { .. }
-                    | Focus::Place(_)
-                    | Focus::Explore(_)
-                    | Focus::Search => {
+                    Focus::Bar(_) | Focus::Row { .. } | Focus::Explore(_) | Focus::Search => {
                         Focus::Explore(self.explore_tile(pop).unwrap_or(ExploreAt::Window))
                     }
                 });
@@ -2282,11 +2271,8 @@ impl Home {
                 };
                 self.set_explore_focus(to);
             }
-            (ExploreAt::Tile { .. }, Cmd::Down) => {
-                if !self.places.is_empty() {
-                    self.set_content_focus(Focus::Place(0));
-                }
-            }
+            // nothing under Top rated
+            (ExploreAt::Tile { .. }, Cmd::Down) => {}
             (ExploreAt::Tile { row, col }, Cmd::Ok) => {
                 if let Some(e) = self.explore.items(row).get(col).cloned() {
                     return self.open_explore(e, Open::Poster, now);
@@ -2312,8 +2298,6 @@ impl Home {
             (ExploreAt::Window, Cmd::Down | Cmd::Ok) => {
                 if let Some(at) = self.explore_tile(top) {
                     self.set_explore_focus(at);
-                } else if !self.places.is_empty() {
-                    self.set_content_focus(Focus::Place(0));
                 }
             }
             (ExploreAt::Tile { .. } | ExploreAt::Window, Cmd::Back) => self.focus_bar(),
@@ -2512,7 +2496,7 @@ impl Home {
             Focus::Hero(_) | Focus::Explore(_) | Focus::Bar(_) | Focus::Row { .. } => {
                 return;
             }
-            Focus::Place(_) | Focus::Search => return,
+            Focus::Search => return,
         };
         if to != self.focus {
             self.set_content_focus(to);

@@ -270,7 +270,7 @@ impl Harness {
             | Request::Settings(_)
             | Request::Power(_)
             | Request::Library(_)
-            // placeholder for the media sources
+            // the probe asks nothing of the media sources
             | Request::Sources(_) => {}
         }
     }

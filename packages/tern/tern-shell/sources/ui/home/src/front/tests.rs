@@ -213,12 +213,13 @@ fn core_frost() -> u8 {
 }
 
 /// From Home: the gear, Settings, Interface, onto its first row (the glass frost).
-const TO_FROST: [Key; 9] = [
+const TO_FROST: [Key; 10] = [
     Key::Up,
     Key::Right,
     Key::Right,
     Key::Right,
     Key::Select,
+    Key::Down,
     Key::Down,
     Key::Down,
     Key::Down,
@@ -657,32 +658,55 @@ fn explore_s_tv_half_asks_the_show_lists_and_its_shows_open_as_the_tv_tab_s() {
     assert!(!r.front.home.explore.items(POPULAR).is_empty());
 }
 
-/// From wherever the focus is to Explore's Folders row: Down past its hero (or switch) and
-/// its rows, answered or not.
-fn to_folders(r: &mut Rig) {
-    if r.front.home.tab != crate::home::Tab::Explore {
-        r.key(Key::Up);
-        for _ in 0..2 {
-            r.key(Key::Right);
-        }
-    }
-    r.turn();
-    for _ in 0..5 {
-        if r.front.home.focus == crate::home::Focus::Place(0) {
+/// From wherever the focus is to Settings' Media sources, the fake's sources listed, the
+/// focus on the first.
+fn to_sources(r: &mut Rig) {
+    r.key(Key::Up);
+    for _ in 0..6 {
+        if r.front.home.focus == crate::home::Focus::Bar(crate::home::Item::Settings) {
             break;
         }
+        r.key(Key::Right);
+    }
+    r.key(Key::Select);
+    while !r.front.home.settings.on_sources() {
         r.key(Key::Down);
     }
-    assert_eq!(r.front.home.focus, crate::home::Focus::Place(0));
+    r.turn();
+    assert_eq!(r.front.home.settings.sources.sources().len(), 4);
+    r.key(Key::Right);
+}
+
+/// The sources' list requests the core has seen.
+fn lists_asked(r: &Rig) -> usize {
+    r.core
+        .requests()
+        .iter()
+        .filter(|q| {
+            matches!(
+                q,
+                Request::Sources(tern_api::sources::SourcesRequest::List { .. })
+            )
+        })
+        .count()
 }
 
 #[test]
-fn the_browser_opens_from_explore_its_video_plays_and_the_end_returns_there() {
+fn the_browser_opens_from_a_source_its_video_plays_and_the_end_returns_there() {
     let mut r = Rig::new();
     r.stock();
-    to_folders(&mut r);
+    to_sources(&mut r);
+    // films' editor: Type, Host, Path, Save, Browse
+    r.key(Key::Select);
+    for _ in 0..4 {
+        r.key(Key::Down);
+    }
     r.key(Key::Select);
     r.turn();
+    assert_eq!(
+        r.core.waiting().last().map(|d| d.as_path()),
+        Some(std::path::Path::new("/storage/network/films"))
+    );
     let e = r.core.answer(&[("Show", EntryKind::Folder)]);
     r.events(e);
     r.key(Key::Select);
@@ -698,7 +722,7 @@ fn the_browser_opens_from_explore_its_video_plays_and_the_end_returns_there() {
     ]);
     r.events(e);
     let b = r.front.home.browser.as_ref().expect("the browser");
-    assert_eq!(b.crumbs(), vec!["Explore", "Network shares", "Show"]);
+    assert_eq!(b.crumbs(), vec!["Settings", "films", "Show"]);
     assert_eq!(b.level().map(|l| l.entries.len()), Some(2));
     // into the season: listed, then a video plays
     r.key(Key::Select);
@@ -724,50 +748,62 @@ fn the_browser_opens_from_explore_its_video_plays_and_the_end_returns_there() {
     );
     assert_eq!(
         r.front.home.browser.as_ref().map(|b| b.crumbs()),
-        Some(vec!["Explore", "Network shares", "Show", "Season 1"])
+        Some(vec!["Settings", "films", "Show", "Season 1"])
     );
     for _ in 0..3 {
         r.frame();
     }
     assert!(!r.front.hidden());
     assert_eq!(r.log.borrow().frames.last().map(|f| f.2), Some(false));
-    // Back up the folders and out to where the browser opened
+    // Back up the folders and out to the source's editor
     for _ in 0..3 {
         r.key(Key::Back);
     }
     assert!(r.front.home.browser.is_none());
-    assert_eq!(r.front.home.focus, crate::home::Focus::Place(0));
+    assert_eq!(r.front.home.overlay, Some(crate::home::Overlay::Settings));
+    assert!(r.front.home.settings.sources.editor.is_some());
 }
 
 #[test]
-fn explore_shows_the_places_and_each_opens_in_the_browser() {
+fn the_sources_are_followed_while_their_page_shows_and_not_once_it_closes() {
     let mut r = Rig::new();
     r.stock();
-    r.key(Key::Up);
-    for _ in 0..2 {
-        r.key(Key::Right);
-    }
-    assert_eq!(r.front.home.tab, crate::home::Tab::Explore);
-    to_folders(&mut r);
-    r.key(Key::Select);
+    assert_eq!(lists_asked(&r), 0);
+    to_sources(&mut r);
+    assert_eq!(lists_asked(&r), 1);
+    // the loop wakes for the next poll on its own; an answer like the last draws nothing
+    r.rest();
+    let drawn = r.frames();
+    assert!(r.front.wait(r.now()) <= poll());
+    r.display.advance(poll());
     r.turn();
-    let root = FakeCore::roots()[0].path.clone();
-    assert_eq!(r.core.waiting().last(), Some(&root));
-    let e = r.core.answer(&[("films", EntryKind::Folder)]);
-    r.events(e);
-    assert_eq!(
-        r.front
-            .home
-            .browser
-            .as_ref()
-            .and_then(|b| b.level())
-            .map(|l| l.entries.len()),
-        Some(1)
-    );
     r.frame();
+    assert_eq!(lists_asked(&r), 2);
+    assert_eq!(r.frames(), drawn, "no frame for an unchanged list");
+    // a state moves on the box: the next poll shows it
+    r.core
+        .sources_mut()
+        .set_state("old", tern_api::sources::SourceState::Mounted);
+    r.display.advance(poll());
+    r.turn();
+    assert_eq!(lists_asked(&r), 3);
+    assert_eq!(
+        r.front.home.settings.sources.sources()[3].state,
+        tern_api::sources::SourceState::Mounted
+    );
+    // Settings closed: no more asking, however long
     r.key(Key::Back);
-    assert!(r.front.home.browser.is_none());
-    assert_eq!(r.front.home.focus, crate::home::Focus::Place(0));
+    r.key(Key::Back);
+    assert_eq!(r.front.home.overlay, None);
+    for _ in 0..4 {
+        r.display.advance(poll());
+        r.turn();
+    }
+    assert_eq!(lists_asked(&r), 3);
+}
+
+fn poll() -> Duration {
+    crate::sources::POLL
 }
 
 #[test]

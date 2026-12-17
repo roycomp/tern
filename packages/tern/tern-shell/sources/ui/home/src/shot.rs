@@ -8,11 +8,11 @@
 //! end never calls it.
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use tern_api::Request;
-use tern_api::browse::{Entry, EntryKind, Listing, Root, RootKind};
+use tern_api::browse::{Entry, EntryKind, Listing};
 use tern_api::input::Key;
 use tern_api::library::{
     self as lib, Artwork, Date, Details, Image, Item, ItemId, LibraryError, LibraryEvent,
@@ -22,6 +22,9 @@ use tern_api::plane::Transfer;
 use tern_api::playback::status::{Counters, Monotonic, PlayState, Progress};
 use tern_api::playback::{PlaybackEvent, SessionId};
 use tern_api::settings::Snapshot;
+use tern_api::sources::{
+    SourceInfo, SourceKind, SourceName, SourceState, SourcesEvent, SourcesRequest,
+};
 
 use crate::home::{Action, Home};
 use crate::layout;
@@ -93,7 +96,7 @@ pub enum Shot {
     PlayerAudio,
     /// A skip while playing: only the thin bar.
     PlayerSkip,
-    /// The folder browser in a folder of a folder, opened from Explore.
+    /// The folder browser in a folder of a folder, opened from a media source's Browse.
     Browser,
     /// The Movies tab on the library's rows: Resume (with its progress bars), Recently added
     /// (a watched mark), the focus on a tile.
@@ -115,6 +118,12 @@ pub enum Shot {
     SettingsKeyboard,
     /// Settings on the time zone, its list open on Europe's zones.
     SettingsZones,
+    /// Settings on Media sources: made-up sources in each state, the focus on the invalid
+    /// one (the line under the rows says why).
+    Sources,
+    /// A media source's editor over the list: an SMB source with its password set, its host
+    /// edited into one Tern refuses (the refusal's line), the focus on its path.
+    SourcesEditor,
     /// Not Home: the glass's reference set-up (`glass_reference`), to hold beside the look
     /// it is drawn after.
     GlassRef,
@@ -183,6 +192,8 @@ impl Shot {
             "settings-adjust" => Some(Shot::SettingsAdjust),
             "settings-keyboard" => Some(Shot::SettingsKeyboard),
             "settings-zones" => Some(Shot::SettingsZones),
+            "sources" => Some(Shot::Sources),
+            "sources-editor" => Some(Shot::SourcesEditor),
             "glass-ref" => Some(Shot::GlassRef),
             "glass-ref2" => Some(Shot::GlassRef2),
             "art-row" => Some(Shot::ArtRow),
@@ -756,18 +767,85 @@ fn all_films() -> lib::List {
     }
 }
 
-/// The made-up places, for Explore.
-fn places() -> Vec<Root> {
-    vec![
-        Root {
-            kind: RootKind::Shares,
-            path: PathBuf::from("/stand-in"),
-        },
-        Root {
-            kind: RootKind::Usb,
-            path: PathBuf::from("/stand-in-usb"),
-        },
+/// Made-up media sources, one in each state, from the image.
+fn made_sources() -> Vec<SourceInfo> {
+    let one = |name: &str, kind, host: &str, path: &str, user: Option<&str>, state| {
+        Some(SourceInfo {
+            name: SourceName::new(name).ok()?,
+            kind,
+            host: host.to_string(),
+            path: path.to_string(),
+            user: user.map(String::from),
+            password_set: user.is_some(),
+            state,
+            from_image: true,
+        })
+    };
+    [
+        one(
+            "films",
+            SourceKind::Nfs,
+            "nas.example.test",
+            "/srv/media/films",
+            None,
+            SourceState::Mounted,
+        ),
+        one(
+            "shows",
+            SourceKind::Smb,
+            "192.0.2.20",
+            "media/shows",
+            Some("viewer"),
+            SourceState::Waiting,
+        ),
+        one(
+            "music",
+            SourceKind::Smb,
+            "files.example.test",
+            "music",
+            None,
+            SourceState::Offline,
+        ),
+        one(
+            "old",
+            SourceKind::Nfs,
+            "2001:db8::5",
+            "/srv/media/old",
+            None,
+            SourceState::Invalid("the host can't be reached".to_string()),
+        ),
     ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Settings open on Media sources, its rows focused, the made-up sources listed (asked as
+/// the section asks them, answered at once).
+fn open_sources(home: &mut Home, now: Duration) {
+    home.overlay = Some(crate::home::Overlay::Settings);
+    home.settings.open();
+    if let Some(i) = home
+        .settings
+        .sections()
+        .iter()
+        .position(|s| s.name == crate::sources::SECTION)
+    {
+        home.settings.section = i;
+    }
+    let (_, asked) = home.tick(now);
+    for a in asked {
+        if let Action::Sources(SourcesRequest::List { id }) = a {
+            home.on_sources(
+                SourcesEvent::Sources {
+                    id,
+                    sources: Ok(made_sources()),
+                },
+                now,
+            );
+        }
+    }
+    home.key(Key::Right, false, now);
 }
 
 fn named(dir: &str, names: &[(&str, EntryKind)]) -> Vec<Entry> {
@@ -831,6 +909,8 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::SettingsAdjust
         | Shot::SettingsKeyboard
         | Shot::SettingsZones
+        | Shot::Sources
+        | Shot::SourcesEditor
         | Shot::GlassRef
         | Shot::GlassRef2
         | Shot::Explore
@@ -859,9 +939,11 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
     later
 }
 
-/// The browser's shot: from Explore, the shares, a series' folder, then its first season.
+/// The browser's shot: from a media source's Browse, its folder, a series' folder, then its
+/// first season.
 fn browse(home: &mut Home, now: Duration) {
-    let series = "/stand-in/Kites over Kyoto";
+    let root = "/storage/network/films";
+    let series = "/storage/network/films/Kites over Kyoto";
     let answer = |home: &mut Home, actions: Vec<Action>, listing: Vec<Entry>| {
         for a in actions {
             if let Action::Browse(dir) = a {
@@ -869,11 +951,14 @@ fn browse(home: &mut Home, now: Duration) {
             }
         }
     };
-    for k in [Key::Up, Key::Right, Key::Right, Key::Down] {
-        home.key(k, false, now);
+    open_sources(home, now);
+    // films' editor (NFS: Type, Host, Path, Save, Browse, Remove): Browse
+    home.key(Key::Select, false, now);
+    for _ in 0..4 {
+        home.key(Key::Down, false, now);
     }
     let a = home.key(Key::Select, false, now);
-    let shares = named("/stand-in", &[("Kites over Kyoto", EntryKind::Folder)]);
+    let shares = named(root, &[("Kites over Kyoto", EntryKind::Folder)]);
     answer(home, a, shares);
     let a = home.key(Key::Select, false, now);
     let mut seasons = named(
@@ -952,6 +1037,8 @@ pub fn png(
         | Shot::SettingsAdjust
         | Shot::SettingsKeyboard
         | Shot::SettingsZones
+        | Shot::Sources
+        | Shot::SourcesEditor
         | Shot::ArtRow
         | Shot::ArtHero
         | Shot::ArtTv
@@ -993,7 +1080,6 @@ pub fn png(
             fixed: false,
         });
     }
-    home.set_places(&places());
     if shot == Shot::LibraryScanning {
         for kind in crate::library::KINDS {
             stock(&mut home, kind, Vec::new());
@@ -1085,7 +1171,7 @@ pub fn png(
         | Shot::Browser
         | Shot::GlassRef
         | Shot::GlassRef2 => &[],
-        // Player's rows, the focus on the subtitles
+        // Player's rows, the focus on the subtitles (Media sources second in the column)
         Shot::Settings => &[
             Key::Up,
             Key::Right,
@@ -1114,10 +1200,12 @@ pub fn png(
             Key::Down,
             Key::Down,
             Key::Down,
+            Key::Down,
             Key::Right,
             Key::Select,
             Key::Right,
         ],
+        Shot::Sources | Shot::SourcesEditor => &[],
         Shot::SettingsKeyboard | Shot::SettingsZones => {
             &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Select]
         }
@@ -1127,6 +1215,7 @@ pub fn png(
             Key::Right,
             Key::Right,
             Key::Select,
+            Key::Down,
             Key::Down,
             Key::Down,
             Key::Down,
@@ -1149,6 +1238,28 @@ pub fn png(
             now = play(&mut home, shot, playback, now);
         }
         Shot::Browser => browse(&mut home, now),
+        Shot::Sources => {
+            open_sources(&mut home, now);
+            for _ in 0..3 {
+                home.key(Key::Down, false, now);
+            }
+        }
+        Shot::SourcesEditor => {
+            open_sources(&mut home, now);
+            // the SMB source with a user: its editor, its host edited, then Save refused
+            home.key(Key::Down, false, now);
+            home.key(Key::Select, false, now);
+            if let Some(ed) = home.settings.sources.editor.as_mut() {
+                ed.host = "nas_box.example.test".to_string();
+            }
+            for _ in 0..6 {
+                home.key(Key::Down, false, now);
+            }
+            home.key(Key::Select, false, now);
+            for _ in 0..4 {
+                home.key(Key::Up, false, now);
+            }
+        }
         Shot::LibraryAll | Shot::ArtAll => {
             let list = if shot == Shot::ArtAll {
                 let mut items = art_films();

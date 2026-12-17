@@ -3,8 +3,9 @@
 
 //! The folder browser, as decisions: a folder's entries as a grid of tiles, its path as a
 //! breadcrumb over them (its parts apart by a slash: the baked fonts carry no chevron), so
-//! every file the places hold can be reached, as in the text UI's file list. It opens on a
-//! place's OK, on the Explore tab; OK on a folder opens it below, OK (or
+//! every file a media source holds can be reached, as in the text UI's file list. It opens
+//! on a source's folder from its editor in Settings (Browse); OK on a folder opens it below,
+//! OK (or
 //! Play) on a video plays it, the page and channel keys move by three rows, Back goes up a
 //! folder and, from the first, closes the browser where it was opened. The core lists
 //! (ADR-0011, point 2: read-only, through the browse API); a listing that fails says why, and

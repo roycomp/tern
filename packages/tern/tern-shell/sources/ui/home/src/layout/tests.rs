@@ -417,6 +417,7 @@ fn the_scene_carries_the_frost_and_settings_shows_it() {
         Key::Down,
         Key::Down,
         Key::Down,
+        Key::Down,
         Key::Right,
     ] {
         h.key(k, false, NOW);
@@ -1314,4 +1315,94 @@ fn search_s_keyboard_and_results_fit_the_frame_and_the_focused_result_is_whole()
     h.key(Key::Down, false, NOW);
     assert_eq!(h.search.at, crate::search::At::Result(5));
     assert!(super::search::scroll(&h.search) > 0.0);
+}
+
+/// Every text a scene of `h` draws.
+fn said(h: &Home, f: &Fonts) -> Vec<String> {
+    SAID.with(|s| s.borrow_mut().clear());
+    let _ = scene(h, &settled(h), f, NOW, Transfer::Sdr);
+    SAID.with(|s| std::mem::take(&mut *s.borrow_mut()))
+}
+
+#[test]
+fn media_sources_show_their_states_and_a_password_is_never_drawn() {
+    use crate::settings::Nav;
+    use tern_api::fake::FakeSources;
+    let f = fonts();
+    let mut h = home(4);
+    let mut fake = FakeSources::new();
+    h.overlay = Some(crate::home::Overlay::Settings);
+    h.settings.open();
+    h.settings.section = h
+        .settings
+        .sections()
+        .iter()
+        .position(|s| s.name == crate::sources::SECTION)
+        .expect("the section");
+    let (_, asked) = h.tick(NOW);
+    for a in asked {
+        if let crate::home::Action::Sources(q) = a {
+            for e in fake.request(&q) {
+                h.on_sources(e, NOW);
+            }
+        }
+    }
+    let live = h.frost_now();
+    let key = |h: &mut Home, n: Nav| h.settings.key_at(n, live, NOW);
+    key(&mut h, Nav::Right);
+    let words = said(&h, &f);
+    for want in [
+        "Media sources",
+        "films \u{b7} NFS nas.example.test /srv/films",
+        "Mounted",
+        "Waiting for first use",
+        "Offline",
+        "Invalid",
+        "from the image",
+        "Add a source",
+    ] {
+        assert!(words.iter().any(|w| w == want), "{want} drawn");
+    }
+    // shows' editor, its password typed: dots only, then "Set"
+    key(&mut h, Nav::Down);
+    key(&mut h, Nav::Ok);
+    for _ in 0..4 {
+        key(&mut h, Nav::Down);
+    }
+    key(&mut h, Nav::Ok);
+    let secret = "Hunter2Zebra";
+    for c in secret.chars() {
+        key(&mut h, Nav::Char(c));
+    }
+    let words = said(&h, &f);
+    assert!(
+        words.iter().any(|w| w == "shows: Password"),
+        "the keyboard's title"
+    );
+    assert!(
+        words
+            .iter()
+            .all(|w| !w.contains(secret) && !w.contains("Hunter"))
+    );
+    let kb = h.settings.sources.keyboard().map(|k| k.layout.rows.len());
+    for _ in 0..kb.unwrap_or(0) {
+        key(&mut h, Nav::Down);
+    }
+    while !h.settings.sources.keyboard().is_some_and(|k| {
+        k.caps()
+            .iter()
+            .any(|c| c.focused && c.cap == crate::keyboard::Cap::Done)
+    }) {
+        key(&mut h, Nav::Right);
+    }
+    key(&mut h, Nav::Ok);
+    let words = said(&h, &f);
+    assert!(words.iter().any(|w| w == "Set"));
+    assert!(words.iter().all(|w| !w.contains(secret)));
+    // the longest editor (an SMB source with a password: nine rows) fits in the pane
+    let ed = h.settings.sources.editor.as_ref().expect("the editor");
+    assert_eq!(ed.fields().len(), 9);
+    let (x, y, height) = settings_pane::editor_at(9, 0.0);
+    assert!(y >= settings_pane::PANE_Y && y + height <= settings_pane::PANE_Y + 880.0);
+    assert!(x >= settings_pane::LIST_X - 1.0);
 }

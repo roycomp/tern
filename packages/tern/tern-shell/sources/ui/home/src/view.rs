@@ -22,10 +22,9 @@ use crate::player::{Control, ListKind};
 use crate::scene::{Layer, Scene, Shape};
 
 /// A tile: its shelf, row and column; the browser's are (`BROWSER`, its folder's depth, its
-/// index), the places' (`PLACES`, 0, their index), the full list's (`FULL`, 0, its index).
+/// index), the full list's (`FULL`, 0, its index).
 pub type TileId = (usize, usize, usize);
 pub const BROWSER: usize = 2;
-pub const PLACES: usize = 3;
 pub const FULL: usize = 4;
 /// A show's episodes: (`EPISODES`, the season's index, the episode's).
 pub const EPISODES: usize = 5;
@@ -190,10 +189,14 @@ pub struct SetSprings {
     pub kb_col: Spring,
     pub kb_row: Spring,
     pub kb_w: Spring,
+    /// A media source's editor: shown (0 to 1), its lens's row.
+    pub ed: Spring,
+    pub ed_lens: Spring,
     /// The section and the list the springs last followed (a new one snaps them).
     section: usize,
     popup_key: Option<String>,
     kb_open: bool,
+    ed_open: bool,
 }
 
 impl SetSprings {
@@ -211,13 +214,16 @@ impl SetSprings {
             kb_col: Spring::new(0.0, speed::MOVE),
             kb_row: Spring::new(0.0, speed::MOVE),
             kb_w: Spring::new(1.0, speed::MOVE),
+            ed: Spring::new(0.0, speed::FADE),
+            ed_lens: Spring::new(0.0, speed::MOVE),
             section: 0,
             popup_key: None,
             kb_open: false,
+            ed_open: false,
         }
     }
 
-    fn all_mut(&mut self) -> [&mut Spring; 12] {
+    fn all_mut(&mut self) -> [&mut Spring; 14] {
         [
             &mut self.col_lens,
             &mut self.col_scroll,
@@ -231,10 +237,12 @@ impl SetSprings {
             &mut self.kb_col,
             &mut self.kb_row,
             &mut self.kb_w,
+            &mut self.ed,
+            &mut self.ed_lens,
         ]
     }
 
-    fn all(&self) -> [&Spring; 12] {
+    fn all(&self) -> [&Spring; 14] {
         [
             &self.col_lens,
             &self.col_scroll,
@@ -248,6 +256,8 @@ impl SetSprings {
             &self.kb_col,
             &self.kb_row,
             &self.kb_w,
+            &self.ed,
+            &self.ed_lens,
         ]
     }
 
@@ -280,7 +290,7 @@ impl SetSprings {
         self.popup_key = key;
         self.pop_lens.to(t.pop_lens);
         self.pop_scroll.to(t.pop_scroll);
-        let open = s.keyboard.is_some();
+        let open = s.typing().is_some();
         target(&mut self.kb, open);
         if let Some((col, row, w)) = t.kb_lens {
             if open && !self.kb_open {
@@ -294,6 +304,16 @@ impl SetSprings {
             self.kb_w.to(w);
         }
         self.kb_open = open;
+        let editing = s.sources.editor.is_some();
+        target(&mut self.ed, editing);
+        if let Some(row) = t.ed_lens {
+            if !self.ed_open {
+                // opened: the lens on its first row at once
+                self.ed_lens.snap(row);
+            }
+            self.ed_lens.to(row);
+        }
+        self.ed_open = editing;
     }
 }
 
@@ -644,11 +664,7 @@ impl View {
         }
         let in_bar = match home.focus {
             Focus::Bar(i) => Some(i),
-            Focus::Hero(_)
-            | Focus::Row { .. }
-            | Focus::Place(_)
-            | Focus::Explore(_)
-            | Focus::Search => None,
+            Focus::Hero(_) | Focus::Row { .. } | Focus::Explore(_) | Focus::Search => None,
         };
         let menu_open = matches!(home.overlay, Some(Overlay::Power(_)));
         for item in Item::ALL {
@@ -700,7 +716,6 @@ impl View {
             .or(listing)
             .or(match (home.focus, home.tab.shelf()) {
                 (Focus::Row { row, col }, Some(k)) if home.overlay.is_none() => Some((k, row, col)),
-                (Focus::Place(i), _) if home.overlay.is_none() => Some((PLACES, 0, i)),
                 (Focus::Explore(ExploreAt::Tile { row, col }), _) if home.overlay.is_none() => {
                     Some((EXPLORE, row, col))
                 }
@@ -712,7 +727,6 @@ impl View {
                     Focus::Row { .. }
                     | Focus::Bar(_)
                     | Focus::Hero(_)
-                    | Focus::Place(_)
                     | Focus::Explore(_)
                     | Focus::Search,
                     _,

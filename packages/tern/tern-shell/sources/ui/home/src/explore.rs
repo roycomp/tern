@@ -9,8 +9,8 @@
 //! kept for the session, each half its own), each row's scroll and focus, the title the hero
 //! shows and where the focus was last ([`Half`]); and the library's items behind the titles
 //! that are in the library (a film's, a show's: asked of the core by id, so their watched
-//! mark, progress, details screen, series view and Play are the library's). The places' row
-//! (Folders) under them is Home's own (`crate::home`). A title not in the library opens a
+//! mark, progress, details screen, series view and Play are the library's). A title not in
+//! the library opens a
 //! screen of its own ([`ExploreDetail`]): its fuller details asked of the core, what the list
 //! carried shown until they come.
 

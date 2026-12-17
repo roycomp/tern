@@ -5,8 +5,7 @@
 //! in place of the tab: the breadcrumb (where it began and the folders above, then the
 //! folder's name, large), and under it the folder's entries as a grid of tiles, five a row,
 //! scrolling to keep the focused one whole and fading out as it passes under the breadcrumb.
-//! A folder's tile carries a small "Folder" capsule. (The places' row is Explore's:
-//! `super::explore`.)
+//! A folder's tile carries a small "Folder" capsule.
 
 use crate::browser::{COLUMNS, Loading};
 use crate::home::{Home, list_error_text, title_of};

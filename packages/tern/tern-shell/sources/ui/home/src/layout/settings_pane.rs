@@ -9,11 +9,18 @@
 //! two steps, regions then zones). A key or a text is typed on a glass keyboard over the rows:
 //! the text in a field at its top (a key as dots), the keys in a grid under it, the focus a
 //! lens gliding from key to key.
+//!
+//! Media sources' rows end with the source's state, a word after a dot of its colour (and a
+//! small "from the image" before it for a source of the image's). A source's editor is a
+//! glass panel over the rows (as the keyboard is): its name and state at the top, its rows as
+//! capsules under them with the lens gliding over them, the type's list beside its row, and
+//! under the rows a line for a refusal and one for what the focused row is for.
 
 use crate::home::Home;
 use crate::keyboard::Cap;
 use crate::scene::{Kind, Layer, Shape, VIEW_W};
 use crate::settings::{Control, Pane, Row, RowKind};
+use crate::sources::{self as media, Dot, Field};
 use crate::text::{Face, Fonts};
 use crate::view::View;
 
@@ -85,6 +92,8 @@ pub struct Targets {
     pub pop_scroll: f32,
     /// The keyboard's lens: the focused key's first column, its row, its width in columns.
     pub kb_lens: Option<(f32, f32, f32)>,
+    /// A source's editor's lens: its focused row.
+    pub ed_lens: Option<f32>,
 }
 
 /// The room a row takes in the list.
@@ -172,11 +181,254 @@ pub fn targets(home: &Home, scroll: f32, col_scroll: f32, pop_scroll: f32) -> Ta
         t.pop_lens = list.focus as f32;
         t.pop_scroll = window(list.items.len(), list.focus, pop_scroll, POP_MAX);
     }
-    if let Some(e) = &s.keyboard {
-        let (col, w) = e.kb.focus_span();
-        t.kb_lens = Some((f32::from(col), e.kb.row as f32, f32::from(w)));
+    if let Some(typing) = s.typing() {
+        let (col, w) = typing.kb.focus_span();
+        t.kb_lens = Some((f32::from(col), typing.kb.row as f32, f32::from(w)));
     }
+    t.ed_lens = s.sources.editor.as_ref().map(|e| e.focus as f32);
     t
+}
+
+/// A source state's dot colour.
+fn dot_color(d: Dot) -> [f32; 4] {
+    match d {
+        Dot::Mounted => ON,
+        Dot::Waiting => [0.42, 0.62, 0.96, 1.0],
+        Dot::Offline => [0.96, 0.68, 0.24, 1.0],
+        Dot::Invalid => [0.94, 0.34, 0.32, 1.0],
+    }
+}
+
+/// A refusal's ink on the editor.
+const WARN: [f32; 4] = [1.0, 0.60, 0.54, 1.0];
+/// The editor: its width, a row's height and pitch, its head's height, the room under its
+/// rows (the refusal's line and the hint's), its corner.
+const ED_W: f32 = 860.0;
+const ED_ROW: f32 = 54.0;
+const ED_PITCH: f32 = 60.0;
+const ED_HEAD: f32 = 112.0;
+const ED_FOOT: f32 = 112.0;
+const ED_PAD: f32 = 30.0;
+/// The type's list beside its row: its width, an item's height.
+const TYPE_W: f32 = 240.0;
+const TYPE_ITEM: f32 = 52.0;
+
+/// The editor's panel for `rows` rows, `dy` the pane's slide: its x, y, height.
+pub fn editor_at(rows: usize, dy: f32) -> (f32, f32, f32) {
+    let h = ED_HEAD + rows as f32 * ED_PITCH + ED_FOOT;
+    let x = (LIST_X + (LIST_W - ED_W) * 0.5).round();
+    let y = (PANE_Y + dy + (PANE_H - 60.0 - h) * 0.5)
+        .max(PANE_Y + dy + 16.0)
+        .round();
+    (x, y, h)
+}
+
+/// A source's editor, open over the rows.
+fn editor(fonts: &Fonts, home: &Home, view: &View, dy: f32, a: f32) -> Option<Layer> {
+    let t = view.set.ed.value;
+    let ed = home.settings.sources.editor.as_ref()?;
+    if t <= 0.01 {
+        return None;
+    }
+    let rows = ed.rows();
+    let (x, y0, h) = editor_at(rows.len(), dy);
+    let y = y0 + 8.0 * (1.0 - t);
+    let w = ED_W;
+    let mut l = Layer {
+        alpha: a * t,
+        ..Layer::new()
+    };
+    l.shapes
+        .push(shadow([x, y, w, h], 36.0, 34.0, 16.0, grey(0.0, 0.45)));
+    l.shapes
+        .push(glass(x, y, w, h, 36.0, 0.0, [0.10, 0.11, 0.14, 0.62]));
+    fitted(
+        &mut l,
+        fonts,
+        Face::Heading,
+        &ed.title(),
+        x + ED_PAD + 8.0,
+        y + 50.0,
+        w - 2.0 * ED_PAD,
+        WHITE,
+    );
+    // under the title: the source's state (a dot, its word), or what a new one is
+    let sub_y = y + 86.0;
+    match &ed.original {
+        Some(s) => {
+            let (dot, word) = media::state_word(&s.state);
+            let dx = x + ED_PAD + 8.0;
+            l.shapes.push(
+                Shape::new(Kind::Fill, dx, sub_y - 13.0, 12.0, 12.0, 6.0).color(dot_color(dot)),
+            );
+            let mut said = word.to_string();
+            if s.from_image {
+                said.push_str(" \u{b7} from the image");
+            }
+            text(
+                &mut l,
+                fonts,
+                Face::Small,
+                &said,
+                dx + 22.0,
+                sub_y,
+                grey(1.0, 0.70),
+            );
+        }
+        None => {
+            text(
+                &mut l,
+                fonts,
+                Face::Small,
+                "NFS or SMB, mounted read-only: Tern never writes to it",
+                x + ED_PAD + 8.0,
+                sub_y,
+                grey(1.0, 0.70),
+            );
+        }
+    }
+    let top = y + ED_HEAD;
+    let row_y = |i: f32| top + i * ED_PITCH;
+    let rx = x + ED_PAD;
+    let rw = w - 2.0 * ED_PAD;
+    let mut type_y = None;
+    for (i, r) in rows.iter().enumerate() {
+        let ry = row_y(i as f32);
+        let fill = match r.field {
+            Field::Save => 0.16,
+            Field::Type
+            | Field::Host
+            | Field::Path
+            | Field::User
+            | Field::Password
+            | Field::ClearPassword
+            | Field::Name
+            | Field::Browse
+            | Field::Remove => 0.07,
+        };
+        l.shapes
+            .push(Shape::new(Kind::Fill, rx, ry, rw, ED_ROW, ED_ROW * 0.5).color(grey(1.0, fill)));
+        let base = ry + ED_ROW * 0.5 + 9.0;
+        let vw = if r.value.is_empty() {
+            0.0
+        } else {
+            let v = tail(fonts, Face::Label, &r.value, rw * 0.6);
+            right_aligned(
+                &mut l,
+                fonts,
+                Face::Label,
+                &v,
+                rx + rw - 28.0,
+                base,
+                grey(1.0, 0.86),
+            )
+        };
+        let ink = if r.field == Field::Remove && ed.sure {
+            WARN
+        } else {
+            WHITE
+        };
+        fitted(
+            &mut l,
+            fonts,
+            Face::Label,
+            r.label,
+            rx + 28.0,
+            base,
+            rw - 56.0 - vw - 20.0,
+            ink,
+        );
+        if r.field == Field::Type {
+            type_y = Some(ry);
+        }
+    }
+    // the lens over the focused row, dimmed while the keyboard or the type's list has the keys
+    let busy = ed.entry.is_some() || ed.choosing.is_some();
+    let la = if busy { 0.35 } else { 1.0 };
+    let ly = row_y(view.set.ed_lens.value);
+    l.shapes.push(shadow(
+        [rx, ly, rw, ED_ROW],
+        ED_ROW * 0.5,
+        14.0,
+        4.0,
+        grey(0.0, 0.25 * la),
+    ));
+    l.shapes
+        .push(glass(rx, ly, rw, ED_ROW, ED_ROW * 0.5, la, LENS).opacity(la));
+    let foot = top + rows.len() as f32 * ED_PITCH + 10.0;
+    if let Some(e) = &ed.error {
+        fitted(
+            &mut l,
+            fonts,
+            Face::Body,
+            e,
+            rx + 8.0,
+            foot + 32.0,
+            rw - 16.0,
+            WARN,
+        );
+    }
+    fitted(
+        &mut l,
+        fonts,
+        Face::Body,
+        &ed.hint(),
+        rx + 8.0,
+        foot + 76.0,
+        rw - 16.0,
+        grey(1.0, 0.72),
+    );
+    // the type's list, beside its row
+    if let (Some(at), Some(ty)) = (ed.choosing, type_y) {
+        let lx = rx + rw - TYPE_W - 12.0;
+        let lh = 2.0 * TYPE_ITEM + 2.0 * POP_PAD;
+        let ly = ty + ED_ROW + 6.0;
+        l.shapes.push(shadow(
+            [lx, ly, TYPE_W, lh],
+            28.0,
+            28.0,
+            12.0,
+            grey(0.0, 0.45),
+        ));
+        l.shapes.push(glass(
+            lx,
+            ly,
+            TYPE_W,
+            lh,
+            28.0,
+            0.0,
+            [0.12, 0.13, 0.16, 0.80],
+        ));
+        let item_y = |i: usize| ly + POP_PAD + i as f32 * TYPE_ITEM;
+        l.shapes.push(glass(
+            lx + POP_PAD,
+            item_y(at),
+            TYPE_W - 2.0 * POP_PAD,
+            TYPE_ITEM,
+            TYPE_ITEM * 0.5,
+            1.0,
+            LENS,
+        ));
+        for (i, kind) in tern_api::sources::SourceKind::ALL.into_iter().enumerate() {
+            let cy = item_y(i) + TYPE_ITEM * 0.5;
+            if kind == ed.kind {
+                l.shapes.push(
+                    Shape::new(Kind::Fill, lx + 28.0, cy - 6.0, 12.0, 12.0, 6.0)
+                        .color(grey(1.0, 1.0)),
+                );
+            }
+            text(
+                &mut l,
+                fonts,
+                Face::Body,
+                media::kind_word(kind),
+                lx + 56.0,
+                cy + 9.0,
+                WHITE,
+            );
+        }
+    }
+    Some(l)
 }
 
 /// The keyboard's panel for `columns` columns and `rows` rows: its size.
@@ -282,11 +534,11 @@ pub(super) fn tail(fonts: &Fonts, face: Face, s: &str, max: f32) -> String {
 /// The keyboard open over the rows.
 fn keyboard(fonts: &Fonts, home: &Home, view: &View, dy: f32, a: f32) -> Option<Layer> {
     let t = view.set.kb.value;
-    let e = home.settings.keyboard.as_ref()?;
+    let typing = home.settings.typing()?;
     if t <= 0.01 {
         return None;
     }
-    let kb = &e.kb;
+    let kb = typing.kb;
     let columns = kb.layout.columns();
     let rows = kb.layout.rows.len();
     let (w, h) = keyboard_size(columns, rows);
@@ -300,12 +552,11 @@ fn keyboard(fonts: &Fonts, home: &Home, view: &View, dy: f32, a: f32) -> Option<
         .push(shadow([x, y, w, h], 36.0, 34.0, 16.0, grey(0.0, 0.45)));
     l.shapes
         .push(glass(x, y, w, h, 36.0, 0.0, [0.10, 0.11, 0.14, 0.55]));
-    let title = crate::settings::words::label(&e.key);
     fitted(
         &mut l,
         fonts,
         Face::Small,
-        &title,
+        &typing.title,
         x + KB_PAD,
         y + 38.0,
         w - 2.0 * KB_PAD,
@@ -321,7 +572,7 @@ fn keyboard(fonts: &Fonts, home: &Home, view: &View, dy: f32, a: f32) -> Option<
     let shown = kb.shown();
     let room = fw - 56.0;
     let caret_x = if shown.is_empty() {
-        let hint = if kb.mask { "Type the key" } else { "" };
+        let hint = typing.empty;
         text(
             &mut l,
             fonts,
@@ -515,7 +766,7 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
         if iy < COL_TOP + dy - 1.0 || iy + COL_ITEM > COL_BOTTOM + dy + 1.0 {
             continue;
         }
-        let ink = if sec.active > 0 {
+        let ink = if sec.active > 0 || sec.name == media::SECTION {
             WHITE
         } else {
             grey(1.0, 0.55)
@@ -564,9 +815,10 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
         grey(1.0, 0.72),
     );
 
-    // the rows, scrolling: faded out under the titles' band and above the line
+    // the rows, scrolling: faded out under the titles' band and above the line; nearly gone
+    // under a source's editor, so nothing of them reads through its glass
     let mut list = Layer {
-        alpha: a,
+        alpha: a * (1.0 - 0.88 * view.set.ed.value.clamp(0.0, 1.0)),
         fade: Some((LIST_TOP + dy - 6.0, LIST_TOP + dy + 14.0)),
         ..Layer::new()
     };
@@ -678,6 +930,36 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
                         slider(&mut controls, done, tx, tw, cy, ink_a, adjusting);
                         right - tx
                     }
+                    Control::State(dot) => {
+                        let vw = right_aligned(
+                            &mut list,
+                            fonts,
+                            Face::Label,
+                            &r.value,
+                            right,
+                            base,
+                            grey(1.0, 0.86 * ink_a),
+                        );
+                        let dx = right - vw - 26.0;
+                        controls.push(
+                            Shape::new(Kind::Fill, dx, cy - 7.0, 14.0, 14.0, 7.0)
+                                .color(scale(dot_color(dot), ink_a)),
+                        );
+                        let mut used = vw + 26.0;
+                        if !r.detail.is_empty() {
+                            let dw = right_aligned(
+                                &mut list,
+                                fonts,
+                                Face::Small,
+                                &r.detail,
+                                dx - 20.0,
+                                base - 1.0,
+                                grey(1.0, 0.55 * ink_a),
+                            );
+                            used += 20.0 + dw;
+                        }
+                        used
+                    }
                     Control::Text | Control::Opens | Control::None => {
                         let a = if r.control == Control::Opens {
                             0.86
@@ -727,6 +1009,7 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
     list.shapes.extend(controls);
     let mut out = vec![pane, list];
     out.extend(popup(fonts, home, view, &rows, dy, a));
+    out.extend(editor(fonts, home, view, dy, a));
     out.extend(keyboard(fonts, home, view, dy, a));
     out
 }

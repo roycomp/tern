@@ -179,7 +179,6 @@ impl Front {
         clock: crate::clock::Clock,
     ) -> Front {
         let mut home = Home::with_settings(start.settings.clone());
-        home.set_places(&start.roots);
         // the hero's pick differs from one start to the next
         home.set_seed(seed());
         // the frost the core keeps (a core without the setting: Home's default, in memory)
@@ -313,6 +312,8 @@ impl Front {
                     self.requests.push(Request::Settings(request));
                 }
                 Action::Browse(dir) => self.folders.browse(dir),
+                // never logged: a draft's password is hidden, its host and path are the user's
+                Action::Sources(r) => self.requests.push(Request::Sources(r)),
                 Action::Frost(p) => {
                     // a core without the setting: kept in memory only
                     if self.core_frost.is_some() {
@@ -389,8 +390,11 @@ impl Front {
             }
             // the core's own policies answer the TV
             CoreEvent::Tv(_) => {}
-            // placeholder for the media sources
-            CoreEvent::Sources(_) => {}
+            CoreEvent::Sources(e) => {
+                if self.home.on_sources(e, now) {
+                    self.dirty = true;
+                }
+            }
         }
     }
 

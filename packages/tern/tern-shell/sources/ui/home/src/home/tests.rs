@@ -450,24 +450,64 @@ fn the_hero_is_one_of_the_recently_added_kept_while_it_is_there() {
     assert_eq!(h.detail.as_ref().map(|d| d.item.id), hero);
 }
 
+/// Settings open on Media sources, the fake's sources listed (asked as the section asks),
+/// the focus in its rows.
+fn to_sources(h: &mut Home, fake: &mut tern_api::fake::FakeSources) {
+    press(h, &[Key::Up]);
+    while h.focus != Focus::Bar(Item::Settings) {
+        press(h, &[Key::Right]);
+    }
+    press(h, &[Key::Select]);
+    assert_eq!(h.overlay, Some(Overlay::Settings));
+    while !h.settings.on_sources() {
+        press(h, &[Key::Down]);
+    }
+    answer_sources(h, fake);
+    press(h, &[Key::Right]);
+}
+
+/// The sources' requests a tick asks, answered by the fake.
+fn answer_sources(h: &mut Home, fake: &mut tern_api::fake::FakeSources) -> usize {
+    let (_, asked) = h.tick(NOW);
+    let mut n = 0;
+    for a in asked {
+        if let Action::Sources(r) = a {
+            n += 1;
+            for e in fake.request(&r) {
+                h.on_sources(e, NOW);
+            }
+        }
+    }
+    n
+}
+
 #[test]
-fn a_place_on_explore_opens_in_the_browser_and_back_returns() {
+fn explore_has_no_folders_and_a_source_s_browse_opens_the_browser_back_to_its_editor() {
     let mut h = home_with(4, 0);
-    h.set_places(&tern_api::fake::FakeCore::roots());
-    // the lists not answered yet (no hero): Down reaches the switch, the window chooser,
-    // then the folders
+    // the lists not answered yet (no hero): Down reaches the switch, the window chooser, and
+    // nothing under it
     press(&mut h, &[Key::Up, Key::Right, Key::Right, Key::Down]);
     assert_eq!(h.focus, Focus::Explore(ExploreAt::Switch));
     press(&mut h, &[Key::Down]);
     assert_eq!(h.focus, Focus::Explore(ExploreAt::Window));
     press(&mut h, &[Key::Down]);
-    assert_eq!(h.focus, Focus::Place(0));
-    let a = press(&mut h, &[Key::Select]);
-    let root = tern_api::fake::FakeCore::roots()[0].path.clone();
+    assert_eq!(h.focus, Focus::Explore(ExploreAt::Window), "no Folders row");
+    press(&mut h, &[Key::Back]);
+    // Settings, Media sources: films' editor, then Browse (Type, Host, Path, Save, Browse)
+    let mut fake = tern_api::fake::FakeSources::new();
+    to_sources(&mut h, &mut fake);
+    press(&mut h, &[Key::Select]);
+    assert!(h.settings.sources.editor.is_some());
+    let a = press(
+        &mut h,
+        &[Key::Down, Key::Down, Key::Down, Key::Down, Key::Select],
+    );
+    let root = Path::new("/storage/network/films").to_path_buf();
     assert_eq!(a, vec![Action::Browse(root.clone())]);
+    assert_eq!(h.overlay, None, "the browser shows, Settings behind it");
     assert_eq!(
         h.browser.as_ref().map(|b| b.crumbs()),
-        Some(vec!["Explore", "Network shares"])
+        Some(vec!["Settings", "films"])
     );
     // a video in it plays by its path
     h.browser_listed(
@@ -483,9 +523,53 @@ fn a_place_on_explore_opens_in_the_browser_and_back_returns() {
         [Action::Playback(PlaybackRequest::Open { path, .. })] if path.ends_with("clip.mkv")
     ));
     h.playing = None;
+    // Back from its first folder: the source's editor again, as it was
     press(&mut h, &[Key::Back]);
     assert!(h.browser.is_none());
-    assert_eq!(h.focus, Focus::Place(0));
+    assert_eq!(h.overlay, Some(Overlay::Settings));
+    assert_eq!(h.settings.sources.editor.as_ref().map(|e| e.focus), Some(4));
+    press(&mut h, &[Key::Back]);
+    assert!(h.settings.sources.editor.is_none());
+    assert_eq!(h.overlay, Some(Overlay::Settings));
+}
+
+#[test]
+fn the_sources_are_asked_every_few_seconds_while_their_section_shows_and_never_after() {
+    let mut h = home_with(4, 0);
+    let mut fake = tern_api::fake::FakeSources::new();
+    assert_eq!(answer_sources(&mut h, &mut fake), 0, "nothing asked before");
+    to_sources(&mut h, &mut fake);
+    assert_eq!(h.settings.sources.sources().len(), 4);
+    assert!(h.settings.sources.polling());
+    // not again before the poll is due: the deadline wakes the loop for it
+    assert_eq!(answer_sources(&mut h, &mut fake), 0);
+    let due = h.next_deadline(NOW).expect("a deadline");
+    assert_eq!(due, NOW + crate::sources::POLL);
+    let (_, asked) = h.tick(due);
+    assert!(matches!(
+        asked.as_slice(),
+        [Action::Sources(
+            tern_api::sources::SourcesRequest::List { .. }
+        )]
+    ));
+    // a state moved on the box: the next answer shows it
+    fake.set_state("shows", tern_api::sources::SourceState::Mounted);
+    if let [Action::Sources(r)] = asked.as_slice() {
+        for e in fake.request(r) {
+            h.on_sources(e, due);
+        }
+    }
+    assert_eq!(
+        h.settings.sources.sources()[1].state,
+        tern_api::sources::SourceState::Mounted
+    );
+    // Settings left: no more asking, no deadline of the sources'
+    press(&mut h, &[Key::Back, Key::Back]);
+    assert_eq!(h.overlay, None);
+    let (_, asked) = h.tick(due + Duration::from_secs(60));
+    assert!(!asked.iter().any(|a| matches!(a, Action::Sources(_))));
+    assert!(!h.settings.sources.polling());
+    assert_eq!(h.settings.sources.deadline(), None);
 }
 
 #[test]
@@ -794,7 +878,7 @@ fn settings_opens_a_pane_that_back_closes() {
 }
 
 /// From Settings' column: Interface, onto its first row, the glass frost.
-const TO_FROST: [Key; 4] = [Key::Down, Key::Down, Key::Down, Key::Right];
+const TO_FROST: [Key; 5] = [Key::Down, Key::Down, Key::Down, Key::Down, Key::Right];
 
 #[test]
 fn in_settings_ok_adjusts_the_frost_and_left_and_right_step_it_in_tens() {
@@ -1235,7 +1319,8 @@ fn a_shows_options_send_the_core_its_requests() {
                 | Action::Search(_)
                 | Action::Frost(_)
                 | Action::Setting(_)
-                | Action::Browse(_) => panic!("not asked here: {a:?}"),
+                | Action::Browse(_)
+                | Action::Sources(_) => panic!("not asked here: {a:?}"),
             };
             core.send(tern_api::Request::Library(r));
             // the fake answers artwork for an episode's or a film's item only: the show's

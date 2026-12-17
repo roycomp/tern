@@ -8,8 +8,9 @@
 //! API, reads the core's library through the library API and plays through the playback API.
 //! v1: the top bar, the Movies and TV tabs with the library's rows (Resume, Recently added,
 //! Top of the last 12 months once the core ranks) and a hero, each shelf's full list behind
-//! its icon, Search (the library and TMDB searched as typed), the places on Explore opening the folder browser,
-//! Settings (every setting the core has, through the settings API), the Power menu (Update
+//! its icon, Search (the library and TMDB searched as typed), Explore, Settings (every setting
+//! the core has, through the settings API; the media sources, through the sources API, each
+//! opening the folder browser on its folder), the Power menu (Update
 //! library, Reboot, Shut down), playback with the text UI's behaviour in glass (an overlay
 //! with the file's facts and controls, lists for the audio, subtitles and chapters, the thin
 //! bar of a skip).
@@ -69,6 +70,7 @@ mod shaders;
 #[doc(hidden)]
 pub mod shot;
 mod show;
+mod sources;
 mod stats;
 #[allow(unsafe_code, dead_code)]
 mod sys;

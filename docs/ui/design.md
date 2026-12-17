@@ -71,7 +71,7 @@ Power) is the **clock bar**.
 | Search | shows the Search tab | puts the selection on its keyboard (below, "Search") |
 | Movies | shows the Movies tab | opens the full movie library, sortable in several ways |
 | TV | shows the TV tab | opens the full TV library (every episode, for now), sortable |
-| Explore | shows the Explore tab (films and TV from TMDB, and the folders) | puts the selection down into the tab's main area |
+| Explore | shows the Explore tab (films and TV from TMDB) | puts the selection down into the tab's main area |
 | Settings | (no tab) | opens Settings, a view of its own outside Home |
 | Power | (no tab) | drops down a list: Update library, Reboot, Shut down |
 
@@ -168,7 +168,8 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
 - **Nothing to show yet:** "Loading the library…" until the core answers; while a scan runs
   and the shelf is still empty (the first scan), "Scanning…" with its counts (videos and
   folders found so far, places done); an empty library says "No films yet" (or "No TV yet")
-  and that Explore shows every folder; a library that can't be read says why.
+  and that Settings' Media sources hold the shares it is found on; a library that can't be
+  read says why.
 
 ### The TV tab
 
@@ -319,9 +320,9 @@ like movies/tv does"):** each half is the page of the Movies tab, top to bottom:
    rated's title carries a **window chooser**, a capsule as the switch (This week, This
    month, This year, All time; This year at start, each half its own, kept for the session),
    and a note of the score it is ordered by ("by IMDb", following `explore.top_rated_by`).
-4. **Folders**: the places (network shares, the SD card's videos, USB drives), each opened
-   in the folder browser, the last row of both halves: it is the only way into the folder
-   browser in Home, so every file stays reachable.
+
+Explore has no Folders row (the user, 2026-12-17, ADR-0014): the folder browser is reached
+from a media source's editor in Settings (Browse).
 
 Keys, following the picture: Down from the quad-bar reaches the switch (entering Explore
 leaves the focus on the quad-bar); Down (or OK) from the switch returns to where the focus
@@ -330,7 +331,7 @@ the hero reaches the switch, Up from it the quad-bar; on the switch Left and Rig
 the half (its lists asked at once). Left and Right on the hero move between its buttons (Explore's
 hero follows the focus, it keeps no history to step through). Down from the hero reaches
 Popular where its focus was; Left and Right along a row; Down from Popular to Top rated on
-the same column on screen, then to Folders; Up from Top rated reaches its chooser (Left and
+the same column on screen (nothing under Top rated); Up from Top rated reaches its chooser (Left and
 Right change the window, Up goes to Popular); Up from Popular the hero; Back anywhere goes
 to the quad-bar. Each half keeps its own focus, rows' scroll, window and hero. A half's lists are
 asked each time it is shown, and again when the core says one of either half's changed (a
@@ -373,13 +374,13 @@ out of its badge.
 
 ## The folder browser
 
-OK on a place on Explore (the shelves' tiles are the library's now) opens it under the bar
-in place of the tab:
+Browse in a media source's editor (Settings, Media sources) opens the source's folder
+(`/storage/network/<name>`) under the bar in place of Settings:
 the path as a breadcrumb (where it began, the folders above, then the folder's name in
 large type) and the folder's entries as a grid of tiles, five a row, scrolling to keep the
 focus whole and fading out under the breadcrumb; a folder's tile carries a small "Folder"
 capsule. OK on a folder opens it below; OK or Play on a video plays it; Back goes up a
-folder, and from the first back to the place it was opened from. A listing that fails says
+folder, and from the first back to the source's editor as it was. A listing that fails says
 why; OK asks again. When the file ends, Home is back in the browser where it was.
 
 ## The player
@@ -467,6 +468,42 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   below). The keyboard is Home's own component, given a layout and a mask: Search uses it
   with its own layout (above, "Search"). A keyboard's letters can't be typed on it yet: the core's input
   carries keys by meaning, digits among them, but no characters (open, below).
+- **Media sources** (ADR-0014; the section second in the column, before Media, its count
+  the number of sources): the network shares the box mounts read-only, as the core lists
+  them, a capsule each, `name · type host path`, ending with the source's state, a word
+  after a dot of its colour: **Mounted** (green), **Waiting for first use** (blue: set up,
+  mounted on the first access), **Offline** (amber: the last library update couldn't reach
+  it), **Invalid** (red; the line under the rows says why, the core's identifier worded or
+  the helper's reason as written). A source still the image's has a small "from the image"
+  before its state, and is edited like any other. Under them "Add a source"; with none,
+  "No media sources yet: add one" above it. While the section shows the list is asked every
+  3 s (a state changes as the mounts happen) and at once when the core says it changed;
+  never once Settings closes, another section shows or the browser covers it.
+  - **The editor:** OK on a source (or on Add) opens a glass panel over the rows (the rows
+    fade nearly out under it): the source's name and its state (a new one: "A new source"),
+    then rows as capsules with the lens gliding over them: **Type** (OK opens a small list,
+    NFS or SMB, beside the row), **Host**, **Path**, for SMB **User** (empty: "Guest") and,
+    with a user, **Password** ("Set" or "Not set", never the password) and **Clear
+    password** while one is set, **Name** (a new source only: a source's name is fixed once
+    made, it is the panel's title), then **Save**, and for a saved source **Browse** and
+    **Remove**. Under the rows a line for a refusal (in a warm red) and one for what the
+    focused row is for (the path's says what it is for the type: "The export, like
+    /srv/media" for NFS, "The share and the folder in it, like media/films" for SMB).
+  - Text rows open the keyboard (above) with a source's layout: the key's letters, digits,
+    `-` `_` `.` `:`, a row of `/ + @ = ~ ! # $ & *`, Shift, Space, Delete, Cancel, Done. A
+    password is typed afresh and masked, no character ever in the clear; Done with nothing
+    typed keeps it as it was.
+  - **Save** sends the source as edited (Add, or Update of that name), its password only
+    when one was typed or cleared; nothing changed says so and asks nothing. What the core
+    would refuse is said before asking (the API's own check), the core's refusal after
+    (a name taken, the box's storage failing): one plain line on the panel, every field
+    kept as typed. Made: the panel closes and a message says it ("films saved: it is
+    mounted when first used").
+  - **Remove** asks OK twice (its row then reads "Press OK again to remove"; moving off
+    forgets it) and says the files on the share are never touched. **Browse** opens the
+    folder browser on the source's folder; Back from its first folder returns here.
+  - **Back** closes the panel without saving and asks nothing (the keyboard or the type's
+    list first, when open).
 - **The library's keys** (TMDB, MDBList) show as "Set (…last 4)" or "Not set", as the core
   gives them, never the key. No notice or credit of TMDB's or MDBList's is shown anywhere
   in the UI (the user, 2026-12-17): the credit is kept in the source, at the top of
@@ -493,8 +530,9 @@ pictures come premultiplied and are drawn so.
   series watched last) is not built yet; Resume shows episodes stopped partway.
 - **TV's Recently added and Top rows** show episodes as their show's poster, so a show's
   new episodes look alike: one tile a show, or the episode's still, to choose.
-- **Explore:** the Folders row, last on both halves, keeps every file reachable (it is the
-  folder browser's only way in): to confirm, or move it elsewhere. The window chooser is
+- **Explore:** no Folders row (the user, 2026-12-17): the folder browser is reached from a
+  media source's Browse in Settings; files on the SD card or a USB drive have no way in
+  from Home for now. The window chooser is
   reached by Up from Top rated. Play for a title not in the library is dimmed and still
   focusable (OK says why): to confirm, or skip it. The rating icons' look (the IMDb badge especially) to
   confirm on the TV at 10 feet.

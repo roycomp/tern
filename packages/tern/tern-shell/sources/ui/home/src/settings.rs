@@ -29,6 +29,10 @@
 //!
 //! A change asked shows at once while its answer is on its way (so a held key steps on), and
 //! the snapshot governs again once the core has answered; a refusal goes back and says why.
+//!
+//! The section Media sources is the network shares' ([`crate::sources`]): a row per source
+//! with its state, then "Add a source"; OK on either opens the source's editor over the
+//! rows, which takes the keys until Back closes it.
 
 pub mod catalogue;
 pub mod words;
@@ -39,8 +43,11 @@ use tern_api::settings::{
     AutoGroup, Kind, Lock, Refusal, Setting, SettingKey, SettingsId, Snapshot, TextRule, Value,
 };
 
+use tern_api::sources::{SourceName, SourcesEvent, SourcesRequest};
+
 use crate::frost::{self, Frost};
 use crate::keyboard::{self, Keyboard, Press, Step};
+use crate::sources::{self as media, Dot, SourcesView};
 pub use catalogue::Catalogue;
 
 /// What a row is.
@@ -72,6 +79,8 @@ pub enum Control {
     Text,
     /// The value in words; OK opens a list.
     Opens,
+    /// A media source's state: the value in words after a dot of its colour.
+    State(Dot),
 }
 
 /// Which row it is, kept across snapshots.
@@ -82,6 +91,10 @@ pub enum RowId {
     Auto(AutoGroup),
     /// An old setting, by its place in the catalogue.
     Old(usize),
+    /// A media source, by its name.
+    Source(String),
+    /// Media sources' "Add a source".
+    AddSource,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -211,6 +224,10 @@ pub struct Outcome {
     pub ask: Option<Ask>,
     /// A line for a moment: why nothing changed.
     pub toast: Option<String>,
+    /// A media sources' request (a source's editor saved or removed it).
+    pub sources: Option<SourcesRequest>,
+    /// Open the folder browser on this media source.
+    pub browse: Option<SourceName>,
 }
 
 /// A change asked and not answered yet.
@@ -248,8 +265,21 @@ pub struct SettingsView {
     pub adjust: bool,
     /// The on-screen keyboard, open over the rows for a key or a text.
     pub keyboard: Option<Entry>,
+    /// The section Media sources: the list, its editor (`crate::sources`).
+    pub sources: SourcesView,
     pending: Vec<Pending>,
 }
+
+/// The keyboard open, wherever (a setting's, a media source's editor's), as it shows: the
+/// keyboard, its title, what its empty field says.
+pub struct Typing<'a> {
+    pub kb: &'a Keyboard,
+    pub title: String,
+    pub empty: &'static str,
+}
+
+/// The line under the rows while a source's editor is open.
+pub const EDITOR_NOTE: &str = "Back closes the source without saving";
 
 /// The places the core's settings show in, in the snapshot's order.
 fn places(s: &Snapshot) -> Vec<(&'static str, &'static str)> {
@@ -371,6 +401,7 @@ impl SettingsView {
             popup: None,
             adjust: false,
             keyboard: None,
+            sources: SourcesView::new(),
             pending: Vec::new(),
         }
     }
@@ -381,12 +412,23 @@ impl SettingsView {
         self.popup = None;
         self.adjust = false;
         self.keyboard = None;
+        self.sources.close();
     }
 
-    /// The sections: the catalogue's, in its order, then any of the core's it lacks.
+    /// Whether the section shown is Media sources.
+    pub fn on_sources(&self) -> bool {
+        self.sections()
+            .get(self.section)
+            .is_some_and(|s| s.name == media::SECTION)
+    }
+
+    /// The sections: the catalogue's, in its order (Media sources before Media), then any of
+    /// the core's it lacks.
     pub fn sections(&self) -> Vec<Section> {
         let c = Catalogue::builtin();
         let mut names: Vec<String> = c.sections().iter().map(|s| s.to_string()).collect();
+        let at = names.iter().position(|n| n == "Media").unwrap_or(0);
+        names.insert(at, media::SECTION.to_string());
         for (section, _) in places(&self.snap) {
             if !names.iter().any(|n| n == section) {
                 names.push(section.to_string());
@@ -395,6 +437,13 @@ impl SettingsView {
         names
             .into_iter()
             .map(|name| {
+                if name == media::SECTION {
+                    return Section {
+                        active: self.sources.sources().len(),
+                        inactive: 0,
+                        name,
+                    };
+                }
                 let active = places(&self.snap)
                     .into_iter()
                     .filter(|(s, _)| *s == name)
@@ -524,7 +573,55 @@ impl SettingsView {
         self.rows_of(&section.name, live)
     }
 
+    /// Media sources' rows: a row per source, "Add a source" under them.
+    fn source_rows(&self) -> Vec<Row> {
+        let v = &self.sources;
+        let mut out = Vec::new();
+        for s in v.sources() {
+            let (dot, word) = media::state_word(&s.state);
+            out.push(Row {
+                id: RowId::Source(s.name.as_str().to_string()),
+                kind: RowKind::Setting,
+                label: media::label(s),
+                value: word.to_string(),
+                detail: if s.from_image {
+                    "from the image".to_string()
+                } else {
+                    String::new()
+                },
+                control: Control::State(dot),
+                dim: false,
+                indent: false,
+                note: media::note(s),
+            });
+        }
+        let empty = match (&v.list, &v.failed) {
+            (_, Some(why)) => Some(format!("The media sources couldn't be read: {why}")),
+            (None, None) => Some(media::LOOKING.to_string()),
+            (Some(l), None) if l.is_empty() => Some(media::NONE_YET.to_string()),
+            (Some(_), None) => None,
+        };
+        if let Some(e) = empty {
+            out.push(Row::heading(RowKind::Group, &e, String::new()));
+        }
+        out.push(Row {
+            id: RowId::AddSource,
+            kind: RowKind::Setting,
+            label: "Add a source".to_string(),
+            value: String::new(),
+            detail: String::new(),
+            control: Control::Opens,
+            dim: false,
+            indent: false,
+            note: media::ADD_NOTE.to_string(),
+        });
+        out
+    }
+
     fn rows_of(&self, section: &str, live: Frost) -> Vec<Row> {
+        if section == media::SECTION {
+            return self.source_rows();
+        }
         let c = Catalogue::builtin();
         let mut out = Vec::new();
         let active: Vec<(&str, Vec<Row>)> = places(&self.snap)
@@ -650,16 +747,58 @@ impl SettingsView {
 
     /// The time moved on: whether what shows changed (a key's last character turned a dot).
     pub fn tick(&mut self, now: Duration) -> bool {
-        self.keyboard.as_mut().is_some_and(|e| e.kb.tick(now))
+        let key = self.keyboard.as_mut().is_some_and(|e| e.kb.tick(now));
+        self.sources.tick(now) || key
     }
 
     /// When what shows next changes by itself.
     pub fn deadline(&self) -> Option<Duration> {
-        self.keyboard.as_ref().and_then(|e| e.kb.deadline())
+        self.keyboard
+            .as_ref()
+            .and_then(|e| e.kb.deadline())
+            .or_else(|| self.sources.keyboard().and_then(Keyboard::deadline))
+    }
+
+    /// The keyboard open, a setting's or a media source's.
+    pub fn typing(&self) -> Option<Typing<'_>> {
+        if let Some(e) = &self.keyboard {
+            return Some(Typing {
+                kb: &e.kb,
+                title: words::label(&e.key),
+                empty: if e.kb.mask { "Type the key" } else { "" },
+            });
+        }
+        let ed = self.sources.editor.as_ref()?;
+        let (_, kb) = ed.entry.as_ref()?;
+        Some(Typing {
+            kb,
+            title: ed.entry_title().unwrap_or_default(),
+            empty: if kb.mask { "Type the password" } else { "" },
+        })
+    }
+
+    /// The media sources' answer or news: a line to say, if any; the focus kept on its row.
+    pub fn sources_event(&mut self, e: SourcesEvent, now: Duration, live: Frost) -> Option<String> {
+        let focused = self.rows(live).get(self.row).map(|r| r.id.clone());
+        let said = self.sources.on_event(e, now);
+        let rows = self.rows(live);
+        if self.pane == Pane::Sections {
+            // the rows not entered yet: Right enters on the first
+            self.row = Self::first_row(&rows);
+        } else if let Some(id) = focused
+            && let Some(i) = rows.iter().position(|r| r.id == id)
+        {
+            self.row = i;
+        }
+        self.fit(&rows);
+        said
     }
 
     /// The focus made valid for `rows`: on a focusable row, else back in the column.
     fn fit(&mut self, rows: &[Row]) {
+        if self.sources.editor.is_some() && (self.pane != Pane::Rows || !self.on_sources()) {
+            self.sources.close();
+        }
         if self.pane != Pane::Rows
             || self
                 .keyboard
@@ -717,6 +856,15 @@ impl SettingsView {
         self.fit(&rows);
         if self.keyboard.is_some() {
             return self.key_keyboard(nav, now);
+        }
+        if self.sources.editor.is_some() {
+            let o = self.sources.key(nav, now);
+            return Outcome {
+                toast: o.toast,
+                sources: o.ask,
+                browse: o.browse,
+                ..Outcome::default()
+            };
         }
         if self.popup.is_some() {
             return self.key_popup(nav);
@@ -787,7 +935,11 @@ impl SettingsView {
                         .shown(key)
                         .is_some_and(|s| matches!(s.kind, Kind::Number { .. }))
             }
-            RowId::Auto(_) | RowId::Old(_) | RowId::Heading(_) => false,
+            RowId::Auto(_)
+            | RowId::Old(_)
+            | RowId::Heading(_)
+            | RowId::Source(_)
+            | RowId::AddSource => false,
         }
     }
 
@@ -934,6 +1086,8 @@ impl SettingsView {
                     ) => {}
                 }
             }
+            RowId::Source(name) => self.sources.edit(Some(name.as_str())),
+            RowId::AddSource => self.sources.edit(None),
             // the old settings and the headings: nothing to change
             RowId::Old(_) | RowId::Heading(_) => {}
         }
@@ -1172,6 +1326,9 @@ impl SettingsView {
 
     /// The line under the rows: while a number is adjusted, how; else the focused row's note.
     pub fn note(&self, rows: &[Row]) -> String {
+        if self.sources.editor.is_some() {
+            return EDITOR_NOTE.to_string();
+        }
         match self.pane {
             Pane::Rows if self.keyboard.as_ref().is_some_and(|e| e.kb.mask) => KEY_NOTE.to_string(),
             Pane::Rows if self.keyboard.is_some() => TEXT_NOTE.to_string(),

@@ -100,6 +100,13 @@ fn grey(v: f32, a: f32) -> [f32; 4] {
     scale([v, v, v, 1.0], a)
 }
 
+// Every text drawn, for the tests to read what a frame says (a password never among it).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SAID: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Text at `x`, its baseline at `y`; its width. Glyphs land on whole pixels.
 pub(crate) fn text(
     layer: &mut Layer,
@@ -125,6 +132,8 @@ fn text_until(
     color: [f32; 4],
     right: f32,
 ) -> f32 {
+    #[cfg(test)]
+    SAID.with(|said| said.borrow_mut().push(s.to_string()));
     let mut pen = x;
     let base = y.round();
     let mut prev: Option<char> = None;
@@ -276,7 +285,7 @@ pub fn page_scroll(home: &Home) -> f32 {
                 top + TILE_TOP + h * (1.0 + TILE_GROW * 0.5) + under(r.span) - BOTTOM_ROOM * 0.5;
             (bottom - (VIEW_H - BOTTOM_ROOM)).max(0.0)
         }
-        Focus::Explore(_) | Focus::Place(_) => explore::page_scroll(home),
+        Focus::Explore(_) => explore::page_scroll(home),
         Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Search => 0.0,
     }
 }
@@ -296,7 +305,6 @@ pub fn rows_peek(home: &Home) -> f32 {
     match home.focus {
         Focus::Row { .. }
         | Focus::Explore(ExploreAt::Tile { .. } | ExploreAt::Window)
-        | Focus::Place(_)
         | Focus::Search => 0.0,
         // a bare Explore page (no title to show) doesn't peek
         Focus::Bar(_) | Focus::Explore(ExploreAt::Switch)
@@ -1137,13 +1145,13 @@ fn empty_words(kind: Shelf, state: ShelfState) -> Option<(String, String)> {
             what.to_string(),
             format!(
                 "Tern finds {where_} in your network shares, the SD card's videos and USB \
-                 drives. Explore shows every folder."
+                 drives. Settings, Media sources adds a share."
             ),
         ),
         ShelfState::Failed(e) => (
             "The library can't be shown".to_string(),
             format!(
-                "{}. Explore shows every folder.",
+                "{}. Settings, Media sources lists the shares.",
                 capital(words::refusal(e))
             ),
         ),
@@ -1568,12 +1576,9 @@ fn shelf(
     }
     let focused = match home.focus {
         Focus::Row { row, col } if home.overlay.is_none() => Some((row, col)),
-        Focus::Row { .. }
-        | Focus::Bar(_)
-        | Focus::Hero(_)
-        | Focus::Place(_)
-        | Focus::Explore(_)
-        | Focus::Search => None,
+        Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Explore(_) | Focus::Search => {
+            None
+        }
     };
     let tops = row_tops(&c.rows);
     let peek = view.peek.value;

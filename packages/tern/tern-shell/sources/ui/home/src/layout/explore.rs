@@ -9,8 +9,7 @@
 //! overview) and the hero's Play and Details (Play dimmed for a title the library hasn't),
 //! the cluster low while the rows peek and up with them as the Movies tab's; then two rows
 //! of plain posters, **Popular** and **Top rated**, the second with its window chooser at
-//! its title (a capsule as the switch) and a note of the score it is ordered by; then the
-//! places as **Folders**. A list
+//! its title (a capsule as the switch) and a note of the score it is ordered by. A list
 //! loading shows placeholders; one that can't be had a line saying what to do. A title not
 //! in the library has a screen of its own ([`detail_layers`]).
 
@@ -21,13 +20,12 @@ use crate::home::{ExploreAt, Focus, Home, VISIBLE};
 use crate::library::words;
 use crate::scene::{Kind, Layer, Shape, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts};
-use crate::view::{EXPLORE, PLACES, View};
+use crate::view::{EXPLORE, View};
 
 use super::{
     Art, BOTTOM_ROOM, CAPTION, COL, HERO_BUTTONS, LENS, MARGIN, POSTER_ASK, POSTER_H, POSTER_W,
-    ROW_GAP, ROWS_PEEK, TILE_GROW, TILE_H, TINT, WHITE, Words, backdrop_fade, glass, grey,
-    hero_buttons, hero_text, plain_ground_seeded, plain_picture, play_word, row_arrows, shadow,
-    text, tile, tile_state,
+    ROW_GAP, ROWS_PEEK, TILE_GROW, TINT, WHITE, Words, backdrop_fade, glass, grey, hero_buttons,
+    hero_text, plain_ground_seeded, plain_picture, play_word, row_arrows, shadow, text, tile_state,
 };
 
 /// The switch's top: a small gap under the quad-bar (whose glass ends at 120), just wider
@@ -40,7 +38,7 @@ pub const PAGE_FADE: (f32, f32) = (SWITCH_TOP + CAP_H, SWITCH_TOP + CAP_H + 44.0
 /// The key the switch's layer holds while the half changes (`crate::scene::Layer::hold`).
 const SWITCH_HOLD: u8 = 1;
 /// The rows: the first's top, a row's title band above its tiles (room for the window
-/// chooser), a row's pitch; the Folders row's tiles' height.
+/// chooser), a row's pitch.
 const ROW_TOP: f32 = 620.0;
 const TILE_TOP: f32 = 62.0;
 const PITCH: f32 = TILE_TOP + POSTER_H + CAPTION + ROW_GAP;
@@ -68,7 +66,7 @@ fn tall(home: &Home, row: usize) -> bool {
     }
 }
 
-/// A row's top (Popular 0, Top rated 1, Folders 2), before the page's scroll and the peek.
+/// A row's top (Popular 0, Top rated 1), before the page's scroll and the peek.
 fn row_top(home: &Home, row: usize) -> f32 {
     // with no title to show at all (both lists refused) there is no hero: the rows go up
     let first = if bare(home) {
@@ -93,7 +91,7 @@ fn refusal_line(home: &Home, row: usize) -> Option<String> {
 
 /// The page's scroll for the focus on Explore: none on the switch and the hero; on a row,
 /// enough for its tiles (the focused one grown) and its caption to end above the frame's
-/// bottom; on Folders, their tiles (the focused one grown).
+/// bottom.
 pub fn page_scroll(home: &Home) -> f32 {
     let bottom = match home.focus {
         Focus::Explore(ExploreAt::Tile { row, .. }) => {
@@ -106,9 +104,6 @@ pub fn page_scroll(home: &Home) -> f32 {
                 } else {
                     SHORT
                 }
-        }
-        Focus::Place(_) => {
-            row_top(home, explore::ROWS) + TILE_TOP + TILE_H * (1.0 + TILE_GROW * 0.5) + 12.0
         }
         Focus::Explore(ExploreAt::Switch)
         | Focus::Bar(_)
@@ -248,18 +243,15 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
     hero(layer, fonts, home, view, art, peek);
     let focused = match home.focus {
         Focus::Explore(ExploreAt::Tile { row, col }) if home.overlay.is_none() => Some((row, col)),
-        Focus::Explore(_)
-        | Focus::Bar(_)
-        | Focus::Hero(_)
-        | Focus::Row { .. }
-        | Focus::Place(_)
-        | Focus::Search => None,
+        Focus::Explore(_) | Focus::Bar(_) | Focus::Hero(_) | Focus::Row { .. } | Focus::Search => {
+            None
+        }
     };
     let lit = 1.0 - (peek / ROWS_PEEK).clamp(0.0, 1.0);
     for row in 0..explore::ROWS {
         let ry = row_top(home, row) + peek;
         if focused.is_some_and(|(r, _)| r == row) {
-            let below = row + 1 < explore::ROWS || !home.places.is_empty();
+            let below = row + 1 < explore::ROWS;
             row_arrows(layer, ry, TILE_TOP, row > 0, below, lit);
         }
         let tw = text(
@@ -380,58 +372,6 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
                     );
                 }
             }
-        }
-    }
-    // the places, every file still reached folder by folder
-    let fy = row_top(home, explore::ROWS) + peek;
-    if !home.places.is_empty() {
-        let focused = match home.focus {
-            Focus::Place(i) if home.overlay.is_none() => Some(i),
-            Focus::Place(_)
-            | Focus::Explore(_)
-            | Focus::Bar(_)
-            | Focus::Hero(_)
-            | Focus::Row { .. }
-            | Focus::Search => None,
-        };
-        if focused.is_some() {
-            row_arrows(layer, fy, TILE_TOP, true, false, lit);
-        }
-        text(
-            layer,
-            fonts,
-            Face::Heading,
-            "Folders",
-            MARGIN,
-            fy + 32.0,
-            WHITE,
-        );
-        let mut last = None;
-        for (i, r) in home.places.iter().enumerate() {
-            let x = MARGIN + i as f32 * super::PITCH;
-            let word = Home::place_word(r.kind);
-            if focused == Some(i) {
-                last = Some((x, word, i));
-                continue;
-            }
-            tile(
-                layer,
-                fonts,
-                word,
-                x,
-                fy + TILE_TOP,
-                view.tile((PLACES, 0, i)),
-            );
-        }
-        if let Some((x, word, i)) = last {
-            tile(
-                layer,
-                fonts,
-                word,
-                x,
-                fy + TILE_TOP,
-                view.tile((PLACES, 0, i)),
-            );
         }
     }
     riders

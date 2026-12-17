@@ -3,7 +3,8 @@
 
 //! An on-screen keyboard, as decisions, no drawing (docs/ui/design.md, "Settings"): a grid of
 //! keys from a [`Layout`], the text typed, the focus on a key, Shift, and a mask for a secret.
-//! Settings uses it for a service's key and for a text with nothing to suggest; Search with
+//! Settings uses it for a service's key and for a text with nothing to suggest, a media
+//! source's editor for its host, path, name, user and password ([`SOURCE`]); Search with
 //! its own layout ([`SEARCH`]: the letters, then the digits, no Done: what is typed is searched
 //! as it is typed). Where it is drawn is `layout::settings_pane`'s and `layout::search`'s.
 //!
@@ -14,7 +15,8 @@
 //! the letters to capitals until it is pressed again. Done hands the text over.
 //!
 //! A masked text shows as dots, its last character in the clear for [`REVEAL`] after it is
-//! typed, then a dot too; the text is never in this type's `Debug`, whatever the mask.
+//! typed, then a dot too (a password's never: [`Keyboard::unrevealed`]); the text is never
+//! in this type's `Debug`, whatever the mask.
 
 use std::time::Duration;
 
@@ -153,6 +155,37 @@ pub const TEXT: Layout = Layout {
     ],
 };
 
+/// A media source's fields (a host, a path, a name, a user, a password): [`KEY`]'s letters
+/// and digits, with `-`, `_`, `.` and `:` beside them, a row of the other characters a host
+/// or a path takes (`/ + @ = ~`) and a few more a password may have, and Space.
+pub const SOURCE: Layout = Layout {
+    rows: &[
+        KEY.rows[0],
+        KEY.rows[1],
+        KEY.rows[2],
+        KEY.rows[3],
+        &[
+            c('/'),
+            c('+'),
+            c('@'),
+            c('='),
+            c('~'),
+            c('!'),
+            c('#'),
+            c('$'),
+            c('&'),
+            c('*'),
+        ],
+        &[
+            (Cap::Shift, 2),
+            (Cap::Space, 2),
+            (Cap::Delete, 2),
+            (Cap::Cancel, 2),
+            (Cap::Done, 2),
+        ],
+    ],
+};
+
 /// Search's: the letters in their order, then the digits, six a row; Space, Delete and
 /// Clear. No Shift (a search ignores case), no Cancel and no Done (each key typed searches).
 pub const SEARCH: Layout = Layout {
@@ -228,6 +261,8 @@ pub struct Keyboard {
     pub at: usize,
     /// Until when the last character shows in the clear (masked only).
     reveal: Option<Duration>,
+    /// A masked text's last character shows in the clear when typed (not a password's).
+    peek: bool,
 }
 
 impl std::fmt::Debug for Keyboard {
@@ -253,7 +288,15 @@ impl Keyboard {
             row: 0,
             at: 0,
             reveal: None,
+            peek: true,
         }
+    }
+
+    /// The same keyboard, its masked text never shown in the clear, not even the character
+    /// just typed (a password).
+    pub fn unrevealed(mut self) -> Keyboard {
+        self.peek = false;
+        self
     }
 
     /// The text typed.
@@ -352,7 +395,7 @@ impl Keyboard {
             return;
         }
         self.text.push(ch);
-        self.reveal = self.mask.then_some(now + REVEAL);
+        self.reveal = (self.mask && self.peek).then_some(now + REVEAL);
     }
 
     /// A key, at `now`.

@@ -171,8 +171,12 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
     let mut seen = Vec::new();
     let mut old = 0;
     let sections = r.view.sections();
-    assert_eq!(sections.len(), 12, "the catalogue's, nothing of Tern's own");
+    assert_eq!(sections.len(), 13, "the catalogue's and Media sources");
+    assert_eq!(sections[1].name, crate::sources::SECTION, "before Media");
     for (i, sec) in sections.iter().enumerate() {
+        if sec.name == crate::sources::SECTION {
+            continue;
+        }
         r.view.section = i;
         let rows = r.rows();
         let active = rows
@@ -207,7 +211,7 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
                     assert!(x.dim, "an old row is dimmed");
                     assert!(x.note.starts_with("Not in Tern yet"));
                 }
-                RowId::Auto(_) | RowId::Heading(_) => {}
+                RowId::Auto(_) | RowId::Heading(_) | RowId::Source(_) | RowId::AddSource => {}
             }
         }
     }
