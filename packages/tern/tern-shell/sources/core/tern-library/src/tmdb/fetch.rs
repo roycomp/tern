@@ -10,15 +10,23 @@
 //!    request, and for a show the seasons of its episodes on the box; after each, one
 //!    matched title's poster (the shelves fill as matching goes);
 //! 3. the seasons new episodes need;
-//! 4. the posters, backdrops, logos and episode stills of the matched titles (never fetched, or fetched 150
-//!    days ago: `store::meta::REFRESH_AFTER`), into the cache, which is then held under its
-//!    size by dropping what was used longest ago.
+//! 4. the posters, backdrops, logos and episode stills of the matched titles (never
+//!    fetched, or fetched 150 days ago: `store::meta::REFRESH_AFTER`), into the cache,
+//!    which is then held under its size by dropping what was used longest ago.
 //!
 //! The whole library goes through in one round: nothing waits for a UI to ask.
 //!
-//! Before all that, any picture fetched 180 days ago is dropped (TMDB's 6 months), and a
-//! refresh of a title answered with neither its details nor a 404 keeps the match (tried
-//! again a day later).
+//! Before all that, with a key, the titles' backdrops are moved to the size the settings say
+//! when they are at another (`Library::use_backdrop_size`: once for each new size; fetched
+//! again in this round); then any picture fetched 180 days ago is dropped (TMDB's 6 months),
+//! the old size's files among them. A refresh of a title answered with neither its details
+//! nor a 404 keeps the match (tried again a day later).
+//!
+//! **A picture's own failure** (not found, not a picture, too large, an answer that isn't
+//! HTTP) is that picture's: it is tried again in a later round, at most
+//! `store::meta::PICTURE_TRIES` times, and the round goes on. A backdrop at a size TMDB
+//! doesn't document that the image server refuses (`400`) is fetched at its original size
+//! instead ([`api::may_refuse`], counted in [`Pace::fallbacks`]).
 //!
 //! **Pace** ([`Pace`]): a request starts at most [`MIN_GAP`] after the last one started (4
 //! a second, far below TMDB's limit; a request that takes longer than that is followed at
@@ -63,6 +71,9 @@ pub enum News {
     Picture(PictureId),
     /// A picture can't be had (not found, not a picture).
     PictureFailed(PictureId),
+    /// A group's title points at another picture than it did (its backdrop at another
+    /// size): its items changed.
+    Changed { group: GroupId, kind: TitleKind },
 }
 
 /// A title's posters and its backdrops to choose from: each the picture, and its preview.
@@ -131,6 +142,9 @@ pub struct Pace {
     pub answered: u64,
     /// Requests that failed: no answer, a server error, a `429`.
     pub failures: u64,
+    /// Backdrops the image server refused at an undocumented size, fetched at their
+    /// original size instead.
+    pub fallbacks: u64,
 }
 
 /// A round's step that stops it.
@@ -161,6 +175,18 @@ pub struct Fetcher<'a> {
 impl Fetcher<'_> {
     /// One round (the module's comment).
     pub fn round(&mut self, ctl: &mut dyn Control) -> Outcome {
+        // the backdrops at the size the settings say, with a key only (without one they
+        // couldn't be fetched again)
+        if let Some(ctx) = &self.ctx {
+            match self.lib.use_backdrop_size(ctx.backdrop_size()) {
+                Ok(changed) => {
+                    for (group, kind) in changed {
+                        ctl.tell(self.lib, News::Changed { group, kind });
+                    }
+                }
+                Err(e) => return Outcome::Store(e.to_string()),
+            }
+        }
         // pictures kept too long go first, key or not (TMDB's 6 months)
         match self.lib.drop_old_pictures(ctl.wall()) {
             Ok(old) => {
@@ -293,8 +319,22 @@ impl Fetcher<'_> {
         Ok(())
     }
 
-    /// `req` sent at its turn; a `429` waited out and asked again.
+    /// `req` sent at its turn; a `429` waited out and asked again; the network failing is
+    /// the round's end ([`Outcome::Offline`]).
     fn send(&mut self, req: &Request, ctl: &mut dyn Control) -> Step<Response> {
+        match self.exchange(req, ctl)? {
+            Ok(r) => Ok(r),
+            Err(e) => Err(offline(&e, req)),
+        }
+    }
+
+    /// [`Fetcher::send`]'s exchange, the network's failure given back as it is (for the
+    /// caller to say whose it is).
+    fn exchange(
+        &mut self,
+        req: &Request,
+        ctl: &mut dyn Control,
+    ) -> Step<Result<Response, NetError>> {
         let mut wait = BACKOFF_429;
         for _ in 0..TRIES_429 {
             self.turn(ctl)?;
@@ -328,8 +368,8 @@ impl Fetcher<'_> {
                         req.redacted()
                     ))));
                 }
-                Ok(r) => return Ok(r),
-                Err(e) => return Err(offline(&e, req)),
+                Ok(r) => return Ok(Ok(r)),
+                Err(e) => return Ok(Err(e)),
             }
         }
         Err(Halt::Outcome(Outcome::Offline(format!(
@@ -523,7 +563,31 @@ impl Fetcher<'_> {
             ctl.tell(self.lib, News::PictureFailed(p.id));
             return Ok(());
         };
-        let resp = self.send(&req, ctl)?;
+        let resp = match self.exchange(&req, ctl)? {
+            Ok(r) => r,
+            // this picture's answer, not the network's: larger than any picture kept, or
+            // not HTTP as it should be
+            Err(NetError::TooLarge | NetError::BadResponse(_)) => {
+                self.lib.picture_failed(p.id)?;
+                ctl.tell(self.lib, News::PictureFailed(p.id));
+                return Ok(());
+            }
+            Err(e) => return Err(offline(&e, &req)),
+        };
+        // a size the image server doesn't take for this picture: its original instead
+        if resp.status == 400 && api::may_refuse(&p.size) {
+            let (moved, old) = self.lib.resize_picture(p.id, api::ORIGINAL)?;
+            if let Some(old) = old {
+                let _ = self.cache.remove(&old);
+            }
+            self.pace.fallbacks += 1;
+            if let Some(to) = moved {
+                for (group, kind) in self.lib.groups_and_kinds_of_picture(to)? {
+                    ctl.tell(self.lib, News::Changed { group, kind });
+                }
+            }
+            return Ok(());
+        }
         let ok = resp.status == 200 && resp.body.len() <= MAX_FILE && sniff(&resp.body).is_some();
         let name = pictures::file_name(&p.size, &p.path);
         // a file it had under another name (another size's) goes

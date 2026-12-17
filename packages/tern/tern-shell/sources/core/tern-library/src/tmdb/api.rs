@@ -14,7 +14,8 @@
 //!   `content_ratings,credits,images,external_ids`; a season's on its own.
 //! - **Pictures** chosen from `images`: the library's language first, then English, then
 //!   those without text (`null`), the best voted within each; the details' own path when the
-//!   list has none. Fetched at [`POSTER`], [`BACKDROP`], [`LOGO`], [`STILL`].
+//!   list has none. Fetched at [`POSTER`], the backdrop size the settings say
+//!   ([`backdrop`], in [`Context::backdrop`]), [`LOGO`], [`STILL`].
 //! - **The certification** is the one for the language's country (`en-US`: US; `fr`: FR),
 //!   else the US one: a film's theatrical release first, then the others; a show's content
 //!   rating.
@@ -23,18 +24,55 @@ use crate::store::meta::{
     CastRecord, EpisodeRecord, PersonRecord, PictureRef, SeasonRecord, TitleKind, TitleRecord,
 };
 use tern_core::json::{self, Value};
+use tern_core::prefs::BackdropSize;
 
 use super::http::{API_HOST, IMAGE_HOST, Request, query};
 
 /// The sizes pictures are fetched at (docs/logs/2026-12-15-library-research.md, F).
 pub const POSTER: &str = "w342";
-/// TMDB's own file (often 3840 wide): a backdrop fills the screen, and anything smaller
-/// shows as soft there. Decoded to the size a UI asks for.
-pub const BACKDROP: &str = "original";
 /// A backdrop to choose from, shown small.
 pub const BACKDROP_PREVIEW: &str = "w780";
 pub const LOGO: &str = "w500";
 pub const STILL: &str = "w300";
+/// Backdrops 1280 wide (720p): one of TMDB's documented sizes.
+pub const BACKDROP_720: &str = "w1280";
+/// Backdrops 1920 wide (1080p): a size TMDB's image server answers but doesn't document
+/// (docs/logs/2026-12-17-ratings-discover-research.md, A2): exactly 1920 wide, upscaled from
+/// a smaller upload.
+pub const BACKDROP_1080: &str = "w1920";
+/// Backdrops 3840 by 2160 (4K): undocumented too, an exact box (cropped to fill it, upscaled
+/// from a smaller upload).
+pub const BACKDROP_4K: &str = "w3840_and_h2160_bestv2";
+/// The file as it was uploaded (a backdrop: 1280 to 3840 wide).
+pub const ORIGINAL: &str = "original";
+/// Every size a picture is asked at: nothing else is sent.
+const SIZES: [&str; 8] = [
+    POSTER,
+    BACKDROP_PREVIEW,
+    LOGO,
+    STILL,
+    BACKDROP_720,
+    BACKDROP_1080,
+    BACKDROP_4K,
+    ORIGINAL,
+];
+
+/// The size backdrops are fetched at, for the setting.
+pub fn backdrop(size: BackdropSize) -> &'static str {
+    match size {
+        BackdropSize::P720 => BACKDROP_720,
+        BackdropSize::P1080 => BACKDROP_1080,
+        BackdropSize::Uhd => BACKDROP_4K,
+        BackdropSize::Original => ORIGINAL,
+    }
+}
+
+/// Whether TMDB's image server may refuse `size` (`400`, "Image size not supported") where
+/// it has the picture: the sizes it doesn't document. Such a picture is fetched at
+/// [`ORIGINAL`] instead.
+pub fn may_refuse(size: &str) -> bool {
+    size == BACKDROP_1080 || size == BACKDROP_4K
+}
 /// The cast kept, in billing order.
 pub const CAST: usize = 10;
 
@@ -78,9 +116,16 @@ pub struct Context {
     /// `en-US`, `fr`.
     pub language: String,
     pub adult: bool,
+    /// The size backdrops are fetched at.
+    pub backdrop: BackdropSize,
 }
 
 impl Context {
+    /// The image server's size for backdrops ([`backdrop`]).
+    pub fn backdrop_size(&self) -> &'static str {
+        backdrop(self.backdrop)
+    }
+
     /// The language's own part (`en` of `en-US`), as `include_image_language` takes it.
     pub fn image_language(&self) -> String {
         self.language
@@ -228,15 +273,16 @@ impl Context {
     }
 }
 
-/// A picture's request: `path` (TMDB's, `/abc.jpg`) at `size`.
+/// A picture's request: `path` (TMDB's, `/abc.jpg`) at `size`, one of the sizes the
+/// library uses (none for any other).
 pub fn picture(size: &str, path: &str) -> Option<Request> {
-    let ok = |s: &str, extra: &[u8]| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
-    };
     let file = path.strip_prefix('/')?;
-    if !ok(size, b"") || !ok(file, b"._-") || file.starts_with('.') {
+    let ok = !file.is_empty()
+        && !file.starts_with('.')
+        && file
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    if !ok || !SIZES.contains(&size) {
         return None;
     }
     Some(Request {
@@ -399,7 +445,10 @@ pub fn read_images(
         }
         out
     };
-    Ok((list("posters", POSTER), list("backdrops", BACKDROP)))
+    Ok((
+        list("posters", POSTER),
+        list("backdrops", ctx.backdrop_size()),
+    ))
 }
 
 /// The best picture of `list` (`images.posters` …) in the library's language order, else
@@ -547,7 +596,7 @@ pub fn read_movie(body: &[u8], ctx: &Context) -> Result<TitleRecord, ReadError> 
         backdrop: choose(
             images.and_then(|i| i.get("backdrops")),
             ctx,
-            BACKDROP,
+            ctx.backdrop_size(),
             text(&v, "backdrop_path"),
         ),
         logo: choose(images.and_then(|i| i.get("logos")), ctx, LOGO, None),
@@ -601,7 +650,7 @@ pub fn read_tv(body: &[u8], ctx: &Context) -> Result<TitleRecord, ReadError> {
         backdrop: choose(
             images.and_then(|i| i.get("backdrops")),
             ctx,
-            BACKDROP,
+            ctx.backdrop_size(),
             text(&v, "backdrop_path"),
         ),
         logo: choose(images.and_then(|i| i.get("logos")), ctx, LOGO, None),

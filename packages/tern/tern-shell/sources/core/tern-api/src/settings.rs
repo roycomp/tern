@@ -77,7 +77,11 @@
 //! - `library.language`: TMDB's language for titles, overviews and pictures
 //!   ([`TextRule::Locale`], `en-US` by default).
 //! - `library.adult`: TMDB's adult titles in its answers (off by default).
-//! - `library.picture_cache_mb`: the picture cache's size ([`Unit::Megabytes`], 1024 by
+//! - `library.backdrop_size`: the size backdrops are fetched at, a [`Kind::Choice`] of
+//!   `720p`, `1080p` (the default), `4k` (1280, 1920 and 3840 pixels wide) and `original` (the
+//!   file as it was uploaded to TMDB: 1280 to 3840 wide). A change fetches every title's
+//!   backdrop again at the new size, in the background.
+//! - `library.picture_cache_mb`: the picture cache's size ([`Unit::Megabytes`], 2048 by
 //!   default).
 
 use crate::display::{Mode, UiModeOutcome};

@@ -13,6 +13,7 @@ pub(crate) fn ctx(language: &str) -> Context {
         key: Key::parse(V3_KEY).expect("a key"),
         language: language.into(),
         adult: false,
+        backdrop: BackdropSize::Original,
     }
 }
 
@@ -179,6 +180,31 @@ fn pictures_only_by_tmdb_s_own_paths() {
         assert_eq!(picture(POSTER, bad), None, "{bad}");
     }
     assert_eq!(picture("w342/..", "/a.jpg"), None);
+    // the sizes the library uses, the underscores of the 4K box among them; no other
+    for (size, segment) in [
+        (backdrop(BackdropSize::P720), "w1280"),
+        (backdrop(BackdropSize::P1080), "w1920"),
+        (backdrop(BackdropSize::Uhd), "w3840_and_h2160_bestv2"),
+        (backdrop(BackdropSize::Original), "original"),
+        (BACKDROP_PREVIEW, "w780"),
+        (LOGO, "w500"),
+        (STILL, "w300"),
+    ] {
+        let r = picture(size, "/b.jpg").expect("a size the library uses");
+        assert_eq!(r.target, format!("/t/p/{segment}/b.jpg"));
+    }
+    for bad in [
+        "w92",
+        "w3840",
+        "w1920_and_h1080_bestv2",
+        "",
+        "W342",
+        "w342 ",
+    ] {
+        assert_eq!(picture(bad, "/a.jpg"), None, "{bad}");
+    }
+    assert!(may_refuse("w1920") && may_refuse("w3840_and_h2160_bestv2"));
+    assert!(!may_refuse("w1280") && !may_refuse("original") && !may_refuse("w342"));
 }
 
 #[test]

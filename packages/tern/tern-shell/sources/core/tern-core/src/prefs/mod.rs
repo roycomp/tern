@@ -95,8 +95,12 @@ pub const LIBRARY_MDBLIST_KEY: &str = "library.mdblist_key";
 pub const LIBRARY_LANGUAGE: &str = "library.language";
 /// TMDB's adult titles in its search answers: off by default.
 pub const LIBRARY_ADULT: &str = "library.adult";
+/// The size backdrops are fetched at: one of [`BACKDROP_SIZES`] ([`BackdropSize`]).
+pub const LIBRARY_BACKDROP_SIZE: &str = "library.backdrop_size";
 /// The picture cache's size, in MB: the least recently used pictures go past it.
 pub const LIBRARY_PICTURE_CACHE: &str = "library.picture_cache_mb";
+/// The picture cache's size when nothing sets it, in MB.
+pub const DEFAULT_PICTURE_CACHE_MB: u64 = 2048;
 /// The order a UI's full list of films was last shown in, as the UI packs it (0 at first:
 /// tern-api's `settings` says how): kept for the UI, read by nothing in the core.
 pub const UI_SORT_FILMS: &str = "ui.sort.films";
@@ -150,6 +154,47 @@ pub fn secret_shown(key: Option<&str>) -> (bool, String) {
     }
 }
 
+/// The backdrop sizes, as the store writes them ([`BackdropSize`]).
+pub const BACKDROP_SIZES: [&str; 4] = ["720p", "1080p", "4k", "original"];
+
+/// The size backdrops are fetched at: a screen's width (1280, 1920, 3840 pixels), or the
+/// file as it was uploaded (any of those, or between).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BackdropSize {
+    P720,
+    #[default]
+    P1080,
+    Uhd,
+    Original,
+}
+
+impl BackdropSize {
+    pub const ALL: [BackdropSize; 4] = [
+        BackdropSize::P720,
+        BackdropSize::P1080,
+        BackdropSize::Uhd,
+        BackdropSize::Original,
+    ];
+
+    /// As the store writes it (one of [`BACKDROP_SIZES`]).
+    pub fn text(self) -> &'static str {
+        match self {
+            BackdropSize::P720 => BACKDROP_SIZES[0],
+            BackdropSize::P1080 => BACKDROP_SIZES[1],
+            BackdropSize::Uhd => BACKDROP_SIZES[2],
+            BackdropSize::Original => BACKDROP_SIZES[3],
+        }
+    }
+
+    /// From the store's words, in any case.
+    pub fn parse(v: &str) -> Option<BackdropSize> {
+        let v = v.trim();
+        BackdropSize::ALL
+            .into_iter()
+            .find(|b| b.text().eq_ignore_ascii_case(v))
+    }
+}
+
 /// What the library takes from the settings (`tern-host` hands it to the library's threads
 /// at start and at each change). Its `Debug` never shows a key.
 #[derive(Clone, PartialEq, Eq)]
@@ -159,6 +204,8 @@ pub struct LibraryPrefs {
     /// `en-US`, `fr`: TMDB's `language`.
     pub language: String,
     pub adult: bool,
+    /// The size backdrops are fetched at.
+    pub backdrop: BackdropSize,
     /// The picture cache's size, in bytes.
     pub picture_cache_bytes: u64,
 }
@@ -171,6 +218,7 @@ impl std::fmt::Debug for LibraryPrefs {
             .field("mdblist_key", &set(&self.mdblist_key))
             .field("language", &self.language)
             .field("adult", &self.adult)
+            .field("backdrop", &self.backdrop)
             .field("picture_cache_bytes", &self.picture_cache_bytes)
             .finish()
     }
@@ -183,7 +231,8 @@ impl Default for LibraryPrefs {
             mdblist_key: None,
             language: DEFAULT_LIBRARY_LANGUAGE.into(),
             adult: false,
-            picture_cache_bytes: 1024 << 20,
+            backdrop: BackdropSize::default(),
+            picture_cache_bytes: DEFAULT_PICTURE_CACHE_MB << 20,
         }
     }
 }
@@ -480,7 +529,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 35] = [
+const DEFS: [Def; 36] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -669,6 +718,13 @@ const DEFS: [Def; 35] = [
     ),
     def(LIBRARY_ADULT, None, Shape::Switch, None, Some(Applies::Now)),
     def(
+        LIBRARY_BACKDROP_SIZE,
+        None,
+        Shape::Choice,
+        None,
+        Some(Applies::Now),
+    ),
+    def(
         LIBRARY_PICTURE_CACHE,
         None,
         Shape::Number(64, 16_384, 64, Unit::Megabytes),
@@ -845,6 +901,7 @@ impl Prefs {
             (_, AUDIO_KEEP_ALIVE) => KeepAlive::parse(value).is_some(),
             (_, AUDIO_IDLE_PCM) => parse_pcm_idle(value).is_some(),
             (_, AUDIO_IDLE_TRUEHD) => parse_idle_fill(value).is_some(),
+            (_, LIBRARY_BACKDROP_SIZE) => BackdropSize::parse(value).is_some(),
             (Shape::Secret, _) => valid_secret(value),
             (Shape::Text(TextRule::Locale), _) => parse_locale(value).is_some(),
             _ => false,
@@ -877,14 +934,23 @@ impl Prefs {
             .unwrap_or_else(|| DEFAULT_LIBRARY_LANGUAGE.into())
     }
 
+    /// The size backdrops are fetched at: the files', else 1080p.
+    pub fn backdrop_size(&self) -> BackdropSize {
+        self.layered(LIBRARY_BACKDROP_SIZE)
+            .and_then(BackdropSize::parse)
+            .unwrap_or_default()
+    }
+
     /// What the library takes from the settings.
     pub fn library(&self) -> LibraryPrefs {
-        let mb = u64::try_from(self.number_value(LIBRARY_PICTURE_CACHE)).unwrap_or(1024);
+        let mb = u64::try_from(self.number_value(LIBRARY_PICTURE_CACHE))
+            .unwrap_or(DEFAULT_PICTURE_CACHE_MB);
         LibraryPrefs {
             tmdb_key: self.secret(LIBRARY_TMDB_KEY).map(str::to_string),
             mdblist_key: self.secret(LIBRARY_MDBLIST_KEY).map(str::to_string),
             language: self.library_language(),
             adult: self.bool_value(LIBRARY_ADULT),
+            backdrop: self.backdrop_size(),
             picture_cache_bytes: mb << 20,
         }
     }
@@ -1011,7 +1077,7 @@ impl Prefs {
             AUDIO_OFFSET => self.base.audio_offset_us / 1000,
             VIDEO_SETTLE => self.base.settle.as_millis() as i64,
             UI_GLASS_FROST => i64::from(self.base.ui_glass_frost),
-            LIBRARY_PICTURE_CACHE => 1024,
+            LIBRARY_PICTURE_CACHE => DEFAULT_PICTURE_CACHE_MB as i64,
             _ => 0,
         }
     }
@@ -1446,6 +1512,10 @@ impl Prefs {
             AUDIO_IDLE_TRUEHD => (
                 IDLE_FILLS.iter().map(|k| k.to_string()).collect(),
                 idle_fill_text(self.idle_truehd()).to_string(),
+            ),
+            LIBRARY_BACKDROP_SIZE => (
+                BACKDROP_SIZES.iter().map(|k| k.to_string()).collect(),
+                self.backdrop_size().text().to_string(),
             ),
             _ => (Vec::new(), String::new()),
         }

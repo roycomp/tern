@@ -13,6 +13,7 @@ use crate::tmdb::http::{HOSTS, IMAGE_HOST};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use tern_core::prefs::BackdropSize;
 
 const NOW: i64 = 1_900_000_000;
 const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4, 5, 6];
@@ -35,6 +36,8 @@ struct FakeTmdb {
     queued: Vec<Result<Response, NetError>>,
     /// Override the answer for targets starting so.
     special: Vec<(&'static str, u16)>,
+    /// No answer for targets starting so: this error instead.
+    broken: Vec<(&'static str, NetError)>,
     /// How long each request takes, in the test's milliseconds.
     takes: u64,
 }
@@ -67,6 +70,9 @@ impl Transport for FakeTmdb {
             return self.queued.remove(0);
         }
         let t = req.target.as_str();
+        if let Some((_, e)) = self.broken.iter().find(|(p, _)| t.starts_with(p)) {
+            return Err(e.clone());
+        }
         if let Some((_, s)) = self.special.iter().find(|(p, _)| t.starts_with(p)) {
             return Ok(status(*s));
         }
@@ -175,6 +181,8 @@ struct World {
     asked: Arc<Mutex<Vec<(String, String, u64)>>>,
     net: FakeTmdb,
     pace: Pace,
+    /// The size backdrops are fetched at (TMDB's own file unless a test says otherwise).
+    backdrop: BackdropSize,
 }
 
 impl Drop for World {
@@ -215,12 +223,14 @@ fn world(tag: &str, names: &[&str]) -> World {
             asked: asked.clone(),
             queued: Vec::new(),
             special: Vec::new(),
+            broken: Vec::new(),
             takes: 0,
         },
         cache,
         clock,
         asked,
         pace: Pace::default(),
+        backdrop: BackdropSize::Original,
     }
 }
 
@@ -230,7 +240,10 @@ impl World {
             lib: &mut self.lib,
             net: &mut self.net,
             cache: &self.cache,
-            ctx: key.then(|| ctx("en-US")),
+            ctx: key.then(|| Context {
+                backdrop: self.backdrop,
+                ..ctx("en-US")
+            }),
             cache_bytes,
             pace: &mut self.pace,
         }
@@ -667,12 +680,12 @@ fn artwork_is_listed_when_asked_and_the_choice_is_kept() {
     let id = title(&mut w.lib).id;
     assert_eq!(
         w.lib
-            .set_artwork(id, Some(backdrops[0].0), None, (api::POSTER, api::BACKDROP)),
+            .set_artwork(id, Some(backdrops[0].0), None, (api::POSTER, api::ORIGINAL)),
         Ok(false)
     );
     assert_eq!(
         w.lib
-            .set_artwork(id, Some(posters[2].0), None, (api::POSTER, api::BACKDROP)),
+            .set_artwork(id, Some(posters[2].0), None, (api::POSTER, api::ORIGINAL)),
         Ok(true)
     );
     let first_backdrop = title(&mut w.lib).backdrop;
@@ -698,4 +711,241 @@ fn artwork_is_listed_when_asked_and_the_choice_is_kept() {
     // the chosen poster is the title's now: fetched in the next round
     assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
     assert!(w.asked().iter().any(|(_, t, _)| t.ends_with("/pb.jpg")));
+}
+
+/// The matched film's title as the store has it now.
+fn the_film(w: &mut World) -> store::meta::TitleMeta {
+    let file = w.lib.list(Kind::Films, Order::Title, 1).expect("list")[0].file;
+    w.lib
+        .item(file)
+        .expect("read")
+        .expect("there")
+        .0
+        .title
+        .expect("matched")
+}
+
+fn row(w: &mut World, p: PictureId) -> store::meta::PictureRow {
+    w.lib.picture(p).expect("read").expect("a row")
+}
+
+/// A picture whose answer is larger than any picture kept, or isn't HTTP, is that
+/// picture's failure (tried again, at most `PICTURE_TRIES` times, then left), not the
+/// network's: the round goes on with the others. The network failing on a picture still
+/// ends the round.
+#[test]
+fn a_picture_too_large_or_broken_is_its_own_failure() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world("too-large", &NAMES[..1]);
+    w.net.broken = vec![
+        ("/t/p/w342/", NetError::TooLarge),
+        ("/t/p/w500/", NetError::BadResponse("no status line")),
+    ];
+    let mut ctl = FakeControl::new(w.clock.clone());
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    let t = the_film(&mut w);
+    let (poster, logo, backdrop) = (
+        t.poster.expect("a poster"),
+        t.logo.expect("a logo"),
+        t.backdrop.expect("a backdrop"),
+    );
+    for p in [poster, logo] {
+        assert!(ctl.news.contains(&News::PictureFailed(p)), "{:?}", ctl.news);
+        let r = row(&mut w, p);
+        assert_eq!((r.failures, r.file), (store::meta::PICTURE_TRIES, None));
+    }
+    // the backdrop behind them came all the same
+    assert!(row(&mut w, backdrop).file.is_some());
+    // not tried again in the next rounds
+    let posters = |w: &World| {
+        w.asked()
+            .iter()
+            .filter(|(_, t, _)| t.starts_with("/t/p/w342/"))
+            .count()
+    };
+    for _ in 0..3 {
+        assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    }
+    assert_eq!(posters(&w), store::meta::PICTURE_TRIES as usize);
+    // the network down while a picture is asked: the round's end, the picture not blamed
+    let mut w = world("picture-offline", &NAMES[..1]);
+    w.net.broken = vec![("/t/p/", NetError::Timeout)];
+    let mut ctl = FakeControl::new(w.clock.clone());
+    assert!(matches!(
+        w.round(&mut ctl, true, u64::MAX),
+        Outcome::Offline(_)
+    ));
+    let poster = the_film(&mut w).poster.expect("a poster");
+    assert_eq!(row(&mut w, poster).failures, 0);
+}
+
+/// The two backdrop sizes TMDB doesn't document: where the image server refuses one
+/// (`400`), the backdrop is fetched at its original size, in the same round, never a
+/// failure; the title points at the same picture.
+#[test]
+fn a_backdrop_size_the_image_server_refuses_falls_back_to_the_original() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world("fallback", &NAMES[..1]);
+    w.backdrop = BackdropSize::P1080;
+    w.net.special = vec![("/t/p/w1920/", 400), ("/t/p/w3840_and_h2160_bestv2/", 400)];
+    let mut ctl = FakeControl::new(w.clock.clone());
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    let backdrop = the_film(&mut w).backdrop.expect("a backdrop");
+    let targets: Vec<String> = w.asked().into_iter().map(|(_, t, _)| t).collect();
+    let at = |p: &str| targets.iter().position(|t| t == p);
+    let refused = at("/t/p/w1920/backdropnone.jpg").expect("asked at 1080p");
+    let original = at("/t/p/original/backdropnone.jpg").expect("then the original");
+    assert!(refused < original, "{targets:?}");
+    let r = row(&mut w, backdrop);
+    assert_eq!((r.size.as_str(), r.failures), ("original", 0));
+    assert!(r.file.is_some());
+    assert!(!ctl.news.contains(&News::PictureFailed(backdrop)));
+    assert!(ctl.news.contains(&News::Picture(backdrop)));
+    assert_eq!(w.pace.fallbacks, 1);
+    // 4K refused too: moved to it, then its original again; the 1080p file is gone
+    w.backdrop = BackdropSize::Uhd;
+    let before = w.asked().len();
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    let targets: Vec<String> = w.asked()[before..].iter().map(|a| a.1.clone()).collect();
+    assert_eq!(
+        targets,
+        [
+            "/t/p/w3840_and_h2160_bestv2/backdropnone.jpg",
+            "/t/p/original/backdropnone.jpg"
+        ]
+    );
+    assert_eq!(w.pace.fallbacks, 2);
+    assert_eq!(the_film(&mut w).backdrop, Some(backdrop));
+    // a 400 at a documented size is the picture's failure, as any other answer
+    w.backdrop = BackdropSize::P720;
+    w.net.special = vec![("/t/p/w1280/", 400)];
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    let r = row(&mut w, backdrop);
+    assert_eq!(
+        (r.size.as_str(), r.failures, r.file),
+        ("w1280", store::meta::PICTURE_TRIES, None)
+    );
+    assert_eq!(w.pace.fallbacks, 2);
+}
+
+/// A new backdrop size moves every title's backdrop to it, fetched again in the same round
+/// and the old size's file removed; once (not again while the size stays), and only with a
+/// key. A backdrop the user picked stays picked, at the new size; where a row of the new
+/// size is there already, the title points at it and its items are said changed.
+#[test]
+fn a_new_backdrop_size_moves_every_backdrop_and_keeps_a_pick() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world("backdrop-size", &NAMES[..1]);
+    let mut ctl = FakeControl::new(w.clock.clone());
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    assert_eq!(w.lib.backdrop_size(), Ok("original".to_string()));
+    // the user picks a backdrop from those listed (at the size in use)
+    ctl.wanted = vec![(TitleKind::Film, 501)];
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    let (_, backdrops) = ctl.artwork[0].clone().expect("listed");
+    let picked = backdrops[0].0;
+    let id = the_film(&mut w).id;
+    assert_eq!(
+        w.lib
+            .set_artwork(id, None, Some(picked), (api::POSTER, api::ORIGINAL)),
+        Ok(true)
+    );
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    let old_file = row(&mut w, picked).file.expect("fetched");
+    // a row of the new size is there already (listed before, say)
+    let there = w
+        .lib
+        .picture_rows(&[store::meta::PictureRef {
+            path: "/ba.jpg".into(),
+            size: api::BACKDROP_1080,
+        }])
+        .expect("a row")[0];
+    // no key: nothing moves (it couldn't be fetched again)
+    w.backdrop = BackdropSize::P1080;
+    assert_eq!(w.round(&mut ctl, false, u64::MAX), Outcome::NoKey);
+    assert_eq!(the_film(&mut w).backdrop, Some(picked));
+    // with one: moved, fetched again, the old file gone, the items said changed
+    ctl.news.clear();
+    let before = w.asked().len();
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    assert_eq!(the_film(&mut w).backdrop, Some(there));
+    assert_eq!(w.lib.backdrop_size(), Ok("w1920".to_string()));
+    assert!(
+        ctl.news.iter().any(|n| matches!(
+            n,
+            News::Changed {
+                kind: TitleKind::Film,
+                ..
+            }
+        )),
+        "{:?}",
+        ctl.news
+    );
+    let targets: Vec<String> = w.asked()[before..].iter().map(|a| a.1.clone()).collect();
+    assert_eq!(targets, ["/t/p/w1920/ba.jpg"]);
+    assert!(row(&mut w, there).file.is_some());
+    assert_eq!(row(&mut w, picked).file, None);
+    assert!(!PathBuf::from(&w.cache.dir).join(&old_file).exists());
+    // still the user's pick when the title is fetched again
+    let record = api::read_movie(
+        MOVIE.as_bytes(),
+        &Context {
+            backdrop: BackdropSize::P1080,
+            ..ctx("en-US")
+        },
+    )
+    .expect("read");
+    w.lib
+        .put_title(TitleKind::Film, &record, "en-US", NOW + 9)
+        .expect("again");
+    assert_eq!(the_film(&mut w).backdrop, Some(there));
+    // a backdrop chosen now is one of the size in use
+    assert_eq!(
+        w.lib
+            .set_artwork(id, None, Some(picked), (api::POSTER, api::BACKDROP_1080)),
+        Ok(false)
+    );
+    assert_eq!(
+        w.lib
+            .set_artwork(id, None, Some(there), (api::POSTER, api::BACKDROP_1080)),
+        Ok(true)
+    );
+    // the same size again: nothing moves, nothing is asked
+    ctl.news.clear();
+    let before = w.asked().len();
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    assert_eq!(w.asked().len(), before);
+    assert!(ctl.news.is_empty(), "{:?}", ctl.news);
+}
+
+/// A title not picked moves in place: the same picture, at the new size, fetched again.
+#[test]
+fn a_backdrop_not_picked_moves_in_place() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = world("backdrop-in-place", &NAMES[..1]);
+    let mut ctl = FakeControl::new(w.clock.clone());
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    let backdrop = the_film(&mut w).backdrop.expect("a backdrop");
+    let old_file = row(&mut w, backdrop).file.expect("fetched");
+    w.backdrop = BackdropSize::P720;
+    ctl.news.clear();
+    let before = w.asked().len();
+    assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
+    let targets: Vec<String> = w.asked()[before..].iter().map(|a| a.1.clone()).collect();
+    assert_eq!(targets, ["/t/p/w1280/backdropnone.jpg"]);
+    assert_eq!(the_film(&mut w).backdrop, Some(backdrop));
+    let r = row(&mut w, backdrop);
+    assert_eq!(r.size, "w1280");
+    assert_ne!(r.file.as_deref(), Some(old_file.as_str()));
+    assert!(!PathBuf::from(&w.cache.dir).join(&old_file).exists());
+    assert!(ctl.news.contains(&News::Picture(backdrop)));
+    assert!(!ctl.news.iter().any(|n| matches!(n, News::Changed { .. })));
 }

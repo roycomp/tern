@@ -50,7 +50,14 @@ impl Transport for FakeTmdb {
                  "overview":"Lights on a lake.","genres":[{"name":"Drama"}],
                  "credits":{"cast":[{"id":1,"name":"Ada Marlow","character":"Keeper","order":0}],
                             "crew":[{"id":2,"name":"Dara Quill","job":"Director"}]},
-                 "images":{"posters":[{"file_path":"/tl.jpg","iso_639_1":"en"}]}}"#,
+                 "images":{"posters":[{"file_path":"/tl.jpg","iso_639_1":"en"}]},
+                 "backdrop_path":"/tlb.jpg"}"#,
+            )
+        } else if t.starts_with("/3/movie/11/images?") {
+            ok(
+                r#"{"id":11,"posters":[{"file_path":"/tl.jpg","iso_639_1":"en"},
+                 {"file_path":"/tl2.jpg","iso_639_1":null}],
+                 "backdrops":[{"file_path":"/tlb2.jpg","iso_639_1":null}]}"#,
             )
         } else if t.starts_with("/3/search/tv?query=Harbour%20Lights") {
             ok(r#"{"results":[{"id":21,"name":"Harbour Lights","first_air_date":"2019-01-15"}]}"#)
@@ -93,6 +100,7 @@ fn prefs() -> LibraryPrefs {
         mdblist_key: None,
         language: "en-US".into(),
         adult: false,
+        backdrop: tern_core::prefs::BackdropSize::default(),
         picture_cache_bytes: 1 << 30,
     }
 }
@@ -549,4 +557,168 @@ fn a_cached_picture_that_doesn_t_decode_is_fetched_again() {
         matches!(n, LibraryNote::Event(LibraryEvent::PictureReady { picture }, _) if *picture == poster)
     });
     assert!(came, "fetched again");
+}
+
+impl Rig {
+    /// The answer to "Choose artwork" for `item`.
+    fn artwork(&mut self, item: ItemId) -> Result<tern_api::library::ArtworkChoices, LibraryError> {
+        self.host
+            .ask(LibraryRequest::Artwork { item })
+            .expect("asked");
+        self.wait("artwork", |n| match n {
+            LibraryNote::Event(LibraryEvent::Artwork { item: i, choices }, _) if *i == item => {
+                Some(choices.clone())
+            }
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        })
+    }
+}
+
+/// A key and a scan: the film matched, the other left unmatched.
+fn matched_rig(scratch: &Scratch, fs: &Fs, asked: &Arc<Mutex<Vec<String>>>) -> (Rig, ItemId) {
+    let mut cfg = config(scratch, fs);
+    let a = asked.clone();
+    cfg.transport = Arc::new(move || Some(Box::new(FakeTmdb(a.clone())) as Box<dyn Transport>));
+    cfg.decoder = Arc::new(|| Box::new(FakeDecoder));
+    let mut r = Rig::start(cfg);
+    r.host.set_prefs(prefs());
+    r.scanned();
+    let film = r.seen("Ten Lanterns matched", |n| match n {
+        LibraryNote::Event(LibraryEvent::ItemChanged { item }, _)
+            if item.matched == MatchState::Matched && item.kind() == ItemKind::Film =>
+        {
+            Some(item.id)
+        }
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    r.seen("Paper Boat unmatched", |n| match n {
+        LibraryNote::Event(LibraryEvent::ItemChanged { item }, _) => {
+            (item.matched == MatchState::Unmatched).then_some(())
+        }
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    (r, film)
+}
+
+/// "Choose artwork" through the host: a matched item's pictures listed by the TMDB thread;
+/// an item not matched, or not there, refused by the worker; a choice set and the item
+/// said changed; a choice of the wrong kind, a preview, or an unknown picture refused.
+#[test]
+fn artwork_is_listed_and_chosen_through_the_host() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (mut r, film) = matched_rig(&scratch, &fs, &asked);
+    let choices = r.artwork(film).expect("listed");
+    assert_eq!((choices.posters.len(), choices.backdrops.len()), (2, 1));
+    let (poster, backdrop) = (choices.posters[1], choices.backdrops[0]);
+    assert_eq!(
+        poster.picture, poster.preview,
+        "a poster is its own preview"
+    );
+    assert_ne!(backdrop.picture, backdrop.preview);
+    // the unmatched film; an item that isn't there
+    let boat = r
+        .all(Kind::Films, Sort::Title)
+        .expect("films")
+        .items
+        .iter()
+        .find(|i| i.matched == MatchState::Unmatched)
+        .expect("Paper Boat")
+        .id;
+    assert_eq!(r.artwork(boat), Err(LibraryError::NotYet(NotYet::Details)));
+    assert_eq!(r.artwork(ItemId(9999)), Err(LibraryError::NoSuchItem));
+    // chosen: the item changed, with them
+    r.heard.clear();
+    r.host
+        .ask(LibraryRequest::SetArtwork {
+            item: film,
+            poster: Some(poster.picture),
+            backdrop: Some(backdrop.picture),
+        })
+        .expect("asked");
+    let art = r.seen("the choice", |n| match n {
+        LibraryNote::Event(LibraryEvent::ItemChanged { item }, _) if item.id == film => {
+            item.artwork.clone()
+        }
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    assert_eq!(
+        (art.poster, art.backdrop),
+        (Some(poster.picture), Some(backdrop.picture))
+    );
+    // refused: a backdrop as the poster, a preview as the backdrop, a picture not known,
+    // an item not matched
+    for (item, poster, backdrop, why) in [
+        (film, Some(backdrop.picture), None, LibraryError::NoPicture),
+        (film, None, Some(backdrop.preview), LibraryError::NoPicture),
+        (film, Some(PictureId(9999)), None, LibraryError::NoPicture),
+        (
+            boat,
+            Some(poster.picture),
+            None,
+            LibraryError::NotYet(NotYet::Details),
+        ),
+    ] {
+        let request = LibraryRequest::SetArtwork {
+            item,
+            poster,
+            backdrop,
+        };
+        assert_eq!(r.refused(request), why);
+    }
+    // what left the box for it: the title's id, never a name or a path
+    let asked = asked.lock().expect("asked").clone();
+    let lists: Vec<&String> = asked.iter().filter(|a| a.contains("/images?")).collect();
+    assert_eq!(lists.len(), 1, "{lists:?}");
+    assert!(lists[0].contains("/3/movie/11/images?"));
+}
+
+/// A new backdrop size (Settings, applied at once): the round starts again, and the titles'
+/// backdrops are fetched again at that size in the background.
+#[test]
+fn a_new_backdrop_size_fetches_the_backdrops_again() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (mut r, _) = matched_rig(&scratch, &fs, &asked);
+    let fetched = |target: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            if asked
+                .lock()
+                .expect("asked")
+                .iter()
+                .any(|a| a.ends_with(target))
+            {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    };
+    // 1080p unless set otherwise
+    assert!(fetched("/t/p/w1920/tlb.jpg"));
+    r.host.set_prefs(LibraryPrefs {
+        backdrop: tern_core::prefs::BackdropSize::P720,
+        ..prefs()
+    });
+    assert!(fetched("/t/p/w1280/tlb.jpg"), "fetched again at 720p");
+    let backdrop = r
+        .all(Kind::Films, Sort::Title)
+        .expect("films")
+        .items
+        .iter()
+        .find_map(|i| i.artwork.as_ref().and_then(|a| a.backdrop))
+        .expect("a backdrop");
+    let ready = |n: &LibraryNote| matches!(n, LibraryNote::Event(LibraryEvent::PictureReady { picture }, _) if *picture == backdrop);
+    r.heard.clear();
+    let came = r.comes(Duration::from_secs(10), ready);
+    assert!(came || r.picture(backdrop).is_ok(), "the new one ready");
 }

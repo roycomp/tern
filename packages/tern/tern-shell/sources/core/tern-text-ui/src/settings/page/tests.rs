@@ -776,16 +776,25 @@ fn the_library_s_keys_show_masked_and_its_settings_in_media_library() {
     assert_eq!(value_of(&snap, "library.tmdb_key"), "Set (…wxyz)");
     assert_eq!(value_of(&snap, "library.language"), "en-US");
     assert_eq!(value_of(&snap, "library.adult"), "Off");
-    assert_eq!(value_of(&snap, "library.picture_cache_mb"), "1024 MB");
+    assert_eq!(value_of(&snap, "library.picture_cache_mb"), "2048 MB");
     for key in [
         "library.tmdb_key",
         "library.mdblist_key",
         "library.language",
         "library.adult",
+        "library.backdrop_size",
         "library.picture_cache_mb",
     ] {
         assert_eq!(place(key), ("Media", "Library"), "{key}");
     }
+    // the backdrops' size: 1080p by default, four sizes worded
+    assert_eq!(value_of(&snap, "library.backdrop_size"), "1080p");
+    assert!(note_of(&snap, "library.backdrop_size").contains("fetched again"));
+    let words: Vec<String> = ["720p", "1080p", "4k", "original"]
+        .iter()
+        .map(|o| option_label("library.backdrop_size", o))
+        .collect();
+    assert_eq!(words, ["720p", "1080p", "4K", "Original"]);
     // nothing on the page names the key
     for setting in &snap.settings {
         assert!(!value(setting, &snap).contains("0123456789"));

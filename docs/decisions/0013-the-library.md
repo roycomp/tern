@@ -68,10 +68,18 @@ Everything on the box, nothing on a share:
   time), what each was recognised and matched as, titles, seasons, episodes, people,
   ratings, and **the user's state**: resume point, watched mark, last played, per file.
   State is keyed so that it survives a rescan and a file moving within a place.
-- **Pictures as files** in a cache folder on the box, fetched at the sizes a 1080p UI
-  needs (poster w342 or w500, backdrop w1280, logo w500, still w300): about 250 to 400 MB
-  for 500 films, 100 shows and 5,000 episodes. The cache has a size limit and drops the
-  least recently used.
+- **Pictures as files** in a cache folder on the box, fetched at the sizes a UI needs
+  (poster w342, logo w500, still w300, a backdrop's preview in the chooser w780) and
+  backdrops at the size set in Settings (`library.backdrop_size`): 720p (`w1280`, a size
+  TMDB documents), 1080p (`w1920`, the default), 4K (`w3840_and_h2160_bestv2`) or the file as
+  uploaded (`original`, 1280 to 3840 wide). The 1080p and 4K sizes are ones TMDB's image
+  server answers but doesn't document (docs/logs/2026-12-17-ratings-discover-research.md,
+  A2): where it refuses one (`400`), that backdrop is fetched at `original` instead. A new
+  size fetches every backdrop again in the background, a backdrop the user picked kept. For
+  500 films, 100 shows and 5,000 episodes the cache needs roughly 400 to 600 MB with 1080p
+  backdrops (one measured 1080p backdrop: about 0.4 MB) and 1.5 GB or more with 4K or
+  originals (one 4K backdrop: about 1.8 MB). The cache has a size limit (2048 MB by default,
+  a setting) and drops the least recently used.
 - The core writes a resume point at pause, stop, and every so often during playback.
 
 ### 6. The plumbing: nothing new in the image but SQLite's listing

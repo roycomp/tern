@@ -52,7 +52,7 @@ const fn entry(
 }
 
 /// The core's settings by key, in its order.
-pub const PAGE: [Entry; 31] = [
+pub const PAGE: [Entry; 32] = [
     entry("video.resolution", "System", "Display", "Resolution"),
     entry("video.refresh_rate", "System", "Display", "Refresh rate"),
     entry("video.modes", "System", "Display", "Allowed modes"),
@@ -136,6 +136,7 @@ pub const PAGE: [Entry; 31] = [
         "Language of titles and overviews",
     ),
     entry("library.adult", "Media", "Library", "Include adult titles"),
+    entry("library.backdrop_size", "Media", "Library", "Backdrop size"),
     Entry {
         shown: Shown::Megabytes,
         ..entry(
@@ -286,6 +287,7 @@ fn languages(value: &str) -> String {
 const SUBTITLE_LANGUAGE: &str = "player.subtitle_language";
 const KEEP_ALIVE: &str = "audio.keep_alive";
 const IDLE_PCM: &str = "audio.idle_pcm";
+const BACKDROP_SIZE: &str = "library.backdrop_size";
 const IDLE_TRUEHD: &str = "audio.idle_truehd";
 const GLASS_FROST: &str = "ui.glass_frost";
 const GLASS_BLUR: &str = "ui.glass_blur";
@@ -312,6 +314,8 @@ pub fn option_label(key: &str, option: &str) -> String {
         (IDLE_PCM | IDLE_TRUEHD, "zeros") => "Silence".into(),
         (IDLE_TRUEHD, "mat") => "Empty TrueHD frames".into(),
         (IDLE_TRUEHD, "pause") => "Pause bursts".into(),
+        (BACKDROP_SIZE, "4k") => "4K".into(),
+        (BACKDROP_SIZE, "original") => "Original".into(),
         (_, o) => o.to_string(),
     }
 }
@@ -483,6 +487,10 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         }
         Lock::Open if key == LIBRARY_LANGUAGE => format!(
             "{}; TMDB's titles, overviews and certifications in this language",
+            applies_note(s.applies)
+        ),
+        Lock::Open if key == BACKDROP_SIZE => format!(
+            "{}; every backdrop fetched again at this size, in the background",
             applies_note(s.applies)
         ),
         Lock::Open if key == GLASS_FROST => {

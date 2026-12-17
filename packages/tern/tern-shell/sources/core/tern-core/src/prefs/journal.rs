@@ -7,9 +7,10 @@
 //! carries no words, and a UI words the settings its own way).
 
 use super::{
-    AUDIO_IDLE_PCM, AUDIO_IDLE_TRUEHD, AUDIO_KEEP_ALIVE, AUDIO_OFFSET, CEC_DEVICE_TYPE, DEFS, Def,
-    Detected, Detection, Lock, PLAYER_SUBTITLE_LANGUAGE, Prefs, Shape, Unit, VIDEO_HDR10,
-    VIDEO_HLG, VIDEO_REFRESH, VIDEO_RESOLUTION, VIDEO_SETTLE, parse_idle_fill, parse_pcm_idle,
+    AUDIO_IDLE_PCM, AUDIO_IDLE_TRUEHD, AUDIO_KEEP_ALIVE, AUDIO_OFFSET, BackdropSize,
+    CEC_DEVICE_TYPE, DEFS, Def, Detected, Detection, LIBRARY_BACKDROP_SIZE, Lock,
+    PLAYER_SUBTITLE_LANGUAGE, Prefs, Shape, Unit, VIDEO_HDR10, VIDEO_HLG, VIDEO_REFRESH,
+    VIDEO_RESOLUTION, VIDEO_SETTLE, parse_idle_fill, parse_pcm_idle,
 };
 use crate::language;
 use crate::mode::{ModeKey, parse_rate};
@@ -208,6 +209,13 @@ fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
                     Some(IdleFill::PauseBursts) => "Pause bursts".into(),
                     Some(IdleFill::Zeros) => "Zeros".into(),
                     Some(IdleFill::EmptyMat) => "Empty MAT frames".into(),
+                    None => current,
+                },
+                LIBRARY_BACKDROP_SIZE => match BackdropSize::parse(&current) {
+                    Some(BackdropSize::P720) => "720p".into(),
+                    Some(BackdropSize::P1080) => "1080p".into(),
+                    Some(BackdropSize::Uhd) => "4K".into(),
+                    Some(BackdropSize::Original) => "Original".into(),
                     None => current,
                 },
                 _ => SubtitleMode::parse(&current).map_or(current, |m| m.label().to_string()),

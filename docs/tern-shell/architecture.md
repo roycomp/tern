@@ -1739,8 +1739,10 @@ a share.
   `content_ratings,credits,images,external_ids`, both with `include_image_language=<lang>,en,null`;
   a season); the answers read through `tern_core::json` into the store's records: the cast
   (10, billing order) and directors (a show's creators), the pictures (the language, then
-  English, then without text, the best voted; fetched at w342 poster, w1280 backdrop, w500
-  logo, w300 still), the certification for the language's country (else the US; a film's
+  English, then without text, the best voted; fetched at w342 poster, w500 logo, w300 still,
+  and the backdrop at `library.backdrop_size`'s: `w1280`, `w1920` (default), `w3840_and_h2160_bestv2`
+  or `original`, the two undocumented ones falling back to `original` where the image server
+  answers `400`), the certification for the language's country (else the US; a film's
   theatrical release first). Only a parsed title or show name, a year, an id, the language and
   the adult switch leave the box: never a path or a file's name (tested on the requests).
 - `tmdb::matcher`: titles compared normalised (case, accents, punctuation, `&`, a leading
@@ -1763,7 +1765,7 @@ a share.
   FNV-1a of the TMDB path and size (`ab/ab…`), written through `tern_core::store::save_bytes`
   and removed through `tern_core::store::remove` (both refuse the shares), read through
   `readonly::MediaFile`; the format from the first bytes (JPEG, PNG, WebP); held under
-  `library.picture_cache_mb` (1 GB by default) by dropping the least recently used (a dropped
+  `library.picture_cache_mb` (2 GB by default) by dropping the least recently used (a dropped
   picture is fetched again only when asked).
 
 `tern-host`'s `library` adds two threads, each on its own connection:
@@ -1799,7 +1801,9 @@ a share.
   whether it is set and its last 4 characters, from 12 characters on; never logged, never in
   `describe`), their starting values from `/usr/share/tern-shell/keys.conf` (os-dev writes it
   at build time) under the user's store; `library.language` (`en-US`), `library.adult` (off),
-  `library.picture_cache_mb` (1024).
+  `library.backdrop_size` (`1080p`; a change moves every title's backdrop to the new size, kept
+  in the store's `state` table, and fetches them again, a pick kept), `library.picture_cache_mb`
+  (2048).
 
 ## Rules
 

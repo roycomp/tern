@@ -17,8 +17,14 @@
 //! short and starts the waits again, as does a round that had an answer before it failed; a
 //! picture asked or a scan of the SD card meanwhile waits for it. A key TMDB refuses waits
 //! for another. A change of the settings ends the round under way (between two requests)
-//! and starts the next with them. While a file plays, it waits before each request. With no
-//! TMDB key, or a build without FFmpeg (no transport), nothing is asked of anyone.
+//! and starts the next with them (a new backdrop size moves every title's backdrop to it,
+//! fetched again in the background). While a file plays, it waits before each request. With
+//! no TMDB key, or a build without FFmpeg (no transport), nothing is asked of anyone.
+//!
+//! **Artwork asked is always answered:** listed, or `LibraryError::Unreachable` when it
+//! can't be (no HTTPS, no store, the key refused, TMDB down, the round ended on it); a wish
+//! is never queued where nothing would take it (the queue is drained in the same locked step
+//! that makes the thread stop taking wishes).
 //!
 //! **Progress:** counts only, never a title: a journal line at most every
 //! [`super::MATCH_LOG_EVERY`] while a round runs and at the end of a round that matched or
@@ -31,7 +37,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use tern_api::library::{ArtworkChoices, ItemId, LibraryError, LibraryEvent, MatchActivity};
-use tern_core::prefs::LibraryPrefs;
+use tern_core::prefs::{BackdropSize, LibraryPrefs};
 use tern_library::pictures::Cache;
 use tern_library::store::Library;
 use tern_library::store::meta::{GroupId, MatchTally, TitleKind};
@@ -65,6 +71,8 @@ struct FetchWish {
     /// The thread asks nothing of TMDB (no HTTPS in this build, no store): nothing is
     /// queued for it.
     idle: bool,
+    /// TMDB refused the key: nothing is queued for the thread until the settings change.
+    refused: bool,
 }
 
 /// The most artwork lists asked and waiting (a UI asks one at a time).
@@ -99,7 +107,7 @@ impl FetchShared {
     /// False: it can't be asked (the thread asks nothing, or too many wait).
     pub(super) fn want_artwork(&self, item: ItemId, kind: TitleKind, tmdb: i64) -> bool {
         let mut w = self.lock();
-        if w.idle || w.prefs.is_none() || w.artwork.len() >= ARTWORK_WAITING {
+        if w.idle || w.refused || w.prefs.is_none() || w.artwork.len() >= ARTWORK_WAITING {
             return false;
         }
         w.artwork.push_back((item, kind, tmdb));
@@ -107,6 +115,30 @@ impl FetchShared {
         drop(w);
         self.changed.notify_all();
         true
+    }
+
+    /// The artwork waiting, taken off the queue (to answer it can't be had).
+    fn drain(w: &mut FetchWish) -> Vec<ItemId> {
+        w.artwork.drain(..).map(|(item, ..)| item).collect()
+    }
+
+    /// The thread asks nothing of TMDB from now on: no wish is taken, and those queued are
+    /// given back in the same step (none is left unanswered).
+    fn go_idle(&self) -> Vec<ItemId> {
+        let mut w = self.lock();
+        w.idle = true;
+        Self::drain(&mut w)
+    }
+
+    /// The size backdrops are at (the settings', 1080p before any): a chosen backdrop must
+    /// be of it.
+    pub(super) fn backdrop_size(&self) -> &'static str {
+        let size = self
+            .lock()
+            .prefs
+            .as_ref()
+            .map_or(BackdropSize::default(), |p| p.backdrop);
+        tern_library::tmdb::api::backdrop(size)
     }
 
     pub(super) fn stop(&self) {
@@ -127,6 +159,7 @@ impl FetchShared {
             p.tmdb_key == prefs.tmdb_key
                 && p.language == prefs.language
                 && p.adult == prefs.adult
+                && p.backdrop == prefs.backdrop
                 && p.picture_cache_bytes == prefs.picture_cache_bytes
         });
         if same {
@@ -134,6 +167,7 @@ impl FetchShared {
         }
         w.prefs = Some(prefs);
         w.generation += 1;
+        w.refused = false;
         w.kick = true;
         drop(w);
         self.changed.notify_all();
@@ -334,22 +368,34 @@ fn context(p: &LibraryPrefs) -> Option<Context> {
         key: Key::parse(p.tmdb_key.as_deref()?)?,
         language: p.language.clone(),
         adult: p.adult,
+        backdrop: p.backdrop,
     })
+}
+
+/// Artwork that can't be had now: answered so.
+fn unreachable(notify: &Notify, items: Vec<ItemId>) {
+    for item in items {
+        notify(LibraryNote::Event(
+            LibraryEvent::Artwork {
+                item,
+                choices: Err(LibraryError::Unreachable),
+            },
+            Vec::new(),
+        ));
+    }
 }
 
 impl FetchThread {
     pub(super) fn run(mut self, ready: std::sync::mpsc::Receiver<bool>) {
         if !ready.recv().unwrap_or(false) {
-            return;
+            return unreachable(&self.notify, self.shared.go_idle());
         }
         let Some(mut net) = self.transport.take() else {
             log!("library: this build has no HTTPS: nothing is asked of TMDB");
-            self.shared.set(|w| w.idle = true);
-            return;
+            return unreachable(&self.notify, self.shared.go_idle());
         };
         let Some(mut lib) = super::open(&self.path) else {
-            self.shared.set(|w| w.idle = true);
-            return;
+            return unreachable(&self.notify, self.shared.go_idle());
         };
         let mut pace = Pace::default();
         let mut report = Report {
@@ -428,16 +474,16 @@ impl FetchThread {
             // artwork asked and not answered: the round ended on it, or can't ask at all
             let mut unanswered: Vec<ItemId> = ctl.asked.take().into_iter().collect();
             if !matches!(outcome, Outcome::Done | Outcome::Interrupted) {
-                unanswered.extend(self.shared.lock().artwork.drain(..).map(|(i, ..)| i));
+                unanswered.extend(FetchShared::drain(&mut self.shared.lock()));
             }
-            for item in unanswered {
-                (self.notify)(LibraryNote::Event(
-                    LibraryEvent::Artwork {
-                        item,
-                        choices: Err(LibraryError::Unreachable),
-                    },
-                    Vec::new(),
-                ));
+            unreachable(&self.notify, unanswered);
+            // backdrops TMDB's image server has no such size of: said once a round
+            let fallbacks = pace.fallbacks - report.start.fallbacks;
+            if fallbacks > 0 {
+                log!(
+                    "library: TMDB has {fallbacks} backdrop(s) not at the size set: fetched at \
+                     their original size"
+                );
             }
             // an answer this round: the network works, the waits start again
             let answered = pace.answered > report.start.answered;
@@ -540,8 +586,20 @@ impl FetchThread {
         }
     }
 
-    /// Waits until the settings change (or the end).
+    /// Waits until the settings change (or the end). Meanwhile no artwork is taken (it is
+    /// answered at once that it can't be had), and what waits is answered so now: both in
+    /// one locked step, so that no wish is left in the queue.
     fn wait_for_change(&self, generation: u64) {
+        let waiting = {
+            let mut w = self.shared.lock();
+            if w.generation == generation {
+                w.refused = true;
+                FetchShared::drain(&mut w)
+            } else {
+                Vec::new()
+            }
+        };
+        unreachable(&self.notify, waiting);
         let mut w = self.shared.lock();
         while !w.stop && w.generation == generation {
             w = self
@@ -550,6 +608,7 @@ impl FetchThread {
                 .wait(w)
                 .unwrap_or_else(|p| p.into_inner());
         }
+        w.refused = false;
         w.kick = true;
     }
 }
@@ -579,6 +638,7 @@ fn tell(notify: &Notify, lib: &mut Library, news: News) {
             ));
         }
         News::PictureFailed(_) => return,
+        News::Changed { group, kind } => (group, kind),
     };
     tell_group(notify, lib, group, kind);
 }
@@ -630,6 +690,156 @@ mod tests {
         assert!(wakes(&w(true, false, 2), 1, Some(1)), "new settings");
         assert!(wakes(&w(true, true, 1), 3, Some(1)), "a share mounted");
         assert!(!wakes(&w(false, false, 1), 0, Some(1)), "nothing");
+        // artwork the user waits for: at once, after a failure too
+        let mut wish = w(false, false, 1);
+        wish.artwork.push_back((ItemId(5), TitleKind::Film, 501));
+        assert!(wakes(&wish, 3, Some(1)), "artwork asked");
+        assert!(wakes(&wish, 0, Some(1)), "artwork asked");
+    }
+
+    fn prefs(key: &str) -> LibraryPrefs {
+        LibraryPrefs {
+            tmdb_key: Some(key.into()),
+            ..LibraryPrefs::default()
+        }
+    }
+
+    type Heard = Arc<Mutex<Vec<LibraryNote>>>;
+
+    /// A TMDB thread with no HTTPS (unless a test runs a part of it alone), its news kept.
+    fn thread(shared: &Arc<FetchShared>) -> (FetchThread, Heard) {
+        let heard: Heard = Arc::default();
+        let h = heard.clone();
+        let notify: Notify = Arc::new(move |n| {
+            if let Ok(mut h) = h.lock() {
+                h.push(n);
+            }
+        });
+        let t = FetchThread {
+            path: PathBuf::from("/nonexistent/library.sqlite"),
+            transport: None,
+            cache: Cache::new(std::env::temp_dir().join("tern-fetcher-unused")),
+            wall: Arc::new(|| 1_800_000_000),
+            notify,
+            shared: shared.clone(),
+            recheck: Duration::from_secs(3600),
+            retry: Vec::new(),
+            progress_every: Duration::ZERO,
+            log_every: Duration::ZERO,
+        };
+        (t, heard)
+    }
+
+    /// The items answered "can't be had now".
+    fn unreachable_of(heard: &Heard) -> Vec<ItemId> {
+        heard
+            .lock()
+            .map(|h| {
+                h.iter()
+                    .filter_map(|n| match n {
+                        LibraryNote::Event(
+                            LibraryEvent::Artwork {
+                                item,
+                                choices: Err(LibraryError::Unreachable),
+                            },
+                            _,
+                        ) => Some(*item),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A wish is taken only while something will answer it: not before the settings come,
+    /// nor past the queue's room; one queued while the thread finds it can ask nothing (no
+    /// HTTPS here) is answered as it stops taking them, and none is taken after.
+    #[test]
+    fn a_wish_queued_as_the_thread_goes_idle_is_answered() {
+        let shared = Arc::new(FetchShared::default());
+        assert!(
+            !shared.want_artwork(ItemId(1), TitleKind::Film, 1),
+            "no settings yet"
+        );
+        shared.set_prefs(prefs("k"));
+        for i in 0..ARTWORK_WAITING as u64 {
+            assert!(shared.want_artwork(ItemId(i), TitleKind::Film, 1));
+        }
+        assert!(
+            !shared.want_artwork(ItemId(99), TitleKind::Film, 1),
+            "the queue full"
+        );
+        let (t, heard) = thread(&shared);
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(true).expect("ready");
+        t.run(rx);
+        let answered = unreachable_of(&heard);
+        assert_eq!(answered.len(), ARTWORK_WAITING, "{answered:?}");
+        assert!(shared.lock().artwork.is_empty());
+        assert!(!shared.want_artwork(ItemId(50), TitleKind::Show, 2), "idle");
+        // the store never opened: the same
+        let shared = Arc::new(FetchShared::default());
+        shared.set_prefs(prefs("k"));
+        assert!(shared.want_artwork(ItemId(7), TitleKind::Film, 1));
+        let (t, heard) = thread(&shared);
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(false).expect("no store");
+        t.run(rx);
+        assert_eq!(unreachable_of(&heard), [ItemId(7)]);
+        assert!(!shared.want_artwork(ItemId(8), TitleKind::Film, 1));
+    }
+
+    /// While TMDB refuses the key, what waits is answered at once and nothing is queued
+    /// (the worker answers it can't be had); a new key takes wishes again.
+    #[test]
+    fn a_refused_key_answers_every_wish() {
+        let shared = Arc::new(FetchShared::default());
+        shared.set_prefs(prefs("refused"));
+        assert!(shared.want_artwork(ItemId(3), TitleKind::Film, 1));
+        let generation = shared.lock().generation;
+        let (t, heard) = thread(&shared);
+        std::thread::scope(|s| {
+            let waiting = s.spawn(move || t.wait_for_change(generation));
+            let end = Instant::now() + Duration::from_secs(10);
+            while unreachable_of(&heard).is_empty() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(unreachable_of(&heard), [ItemId(3)]);
+            assert!(
+                !shared.want_artwork(ItemId(4), TitleKind::Film, 1),
+                "refused"
+            );
+            assert!(shared.lock().artwork.is_empty());
+            assert!(!waiting.is_finished(), "waits for another key");
+            shared.set_prefs(prefs("another"));
+            waiting.join().expect("the wait ends");
+        });
+        assert!(
+            shared.want_artwork(ItemId(5), TitleKind::Film, 1),
+            "a new key"
+        );
+        let w = shared.lock();
+        assert!(w.kick && !w.refused);
+    }
+
+    /// The backdrop size a chosen backdrop must be of: the settings', 1080p before any.
+    #[test]
+    fn the_backdrop_size_in_use_is_the_settings() {
+        let shared = FetchShared::default();
+        assert_eq!(shared.backdrop_size(), "w1920");
+        shared.set_prefs(LibraryPrefs {
+            backdrop: BackdropSize::Uhd,
+            ..prefs("k")
+        });
+        assert_eq!(shared.backdrop_size(), "w3840_and_h2160_bestv2");
+        // a new size is new settings: the round under way ends, another starts
+        let generation = shared.lock().generation;
+        shared.set_prefs(LibraryPrefs {
+            backdrop: BackdropSize::Original,
+            ..prefs("k")
+        });
+        assert_eq!(shared.lock().generation, generation + 1);
+        assert_eq!(shared.backdrop_size(), "original");
     }
 
     /// The waits after TMDB was unreachable: short while the network comes up, then longer.
@@ -653,7 +863,7 @@ mod tests {
             to_do,
         };
         let t = MatchTally {
-            films: k(140, 25, 5, 110),
+            films: k(120, 25, 5, 90),
             shows: k(30, 2, 0, 28),
             pictures: 14,
             pictures_to_fetch: 380,
@@ -664,7 +874,7 @@ mod tests {
         pace.failures = 2;
         assert_eq!(
             line(&t, &pace, &start),
-            "films 25 matched, 5 unmatched, 110 to do of 140; shows 2 matched, 0 unmatched, 28 \
+            "films 25 matched, 5 unmatched, 90 to do of 120; shows 2 matched, 0 unmatched, 28 \
              to do of 30; pictures 14 cached, 380 to fetch; 300 requests, 2 failed this round"
         );
     }

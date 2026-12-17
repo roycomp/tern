@@ -4,25 +4,32 @@
 //! The library's store: one SQLite database on the box's own storage ([`DEFAULT_PATH`], beside
 //! the settings store), never on a share.
 //!
-//! Tables (schema version 5, [`MIGRATIONS`]):
+//! Tables (schema version 8, [`MIGRATIONS`]: one step per version):
 //! - `places`: a place's root folder on the box (bytes, as the file system has it, its
 //!   components normalised: no trailing or doubled `/`), what it holds as the user said
 //!   ([`PlaceKind`], `kind`), what its files mostly are (`detected`, counted after each whole
-//!   scan), and whether a whole scan has been through it (`scanned`);
-//! - `files`: a video file in a place (its id never used again for another: `AUTOINCREMENT`):
-//!   its path relative to the root (bytes), size, modified time (ns), when a scan first saw it
-//!   (`first_seen`, s) and since when it is missing (`missing_since`, s; NULL while there);
+//!   scan; step 2), and whether a whole scan has been through it (`scanned`; step 2);
+//! - `files`: a video file in a place (its id never used again for another: `AUTOINCREMENT`,
+//!   step 3): its path relative to the root (bytes), size, modified time (ns), when a scan
+//!   first saw it (`first_seen`, s) and since when it is missing (`missing_since`, s; NULL
+//!   while there);
 //! - `recognised`: what a file was recognised as ([`Recognised`]), with the rules' version;
 //! - `user_state`: the user's state per file: resume position, duration, watched, last
 //!   played, play count.
-//! - Step 2 (TMDB, `meta`): `groups`, what is matched as one (a film's files by title and year,
+//! - Step 4 (TMDB, `meta`): `groups`, what is matched as one (a film's files by title and year,
 //!   or by an id in their names; a show's episodes by its name and year), each recognised file
 //!   in one (`recognised.grp`), with its match state and the title it was matched to;
 //!   `titles` (a film or a show as TMDB has it: ids, title, year, overview, runtime, genres,
-//!   certification, its pictures, the language it was fetched in and when), `seasons`,
-//!   `episodes`, `people` and `credits` (the top-billed cast and the directors), `pictures`
-//!   (TMDB's picture paths at the size fetched, the cache's file of each, its size and when it
-//!   was last used).
+//!   certification, its pictures, the language it was fetched in and when; whether the user
+//!   picked its poster or its backdrop, `poster_picked` and `backdrop_picked`, step 6),
+//!   `seasons`, `episodes`, `people` and `credits` (the top-billed cast and the directors),
+//!   `pictures` (TMDB's picture paths at the size fetched, the cache's file of each, its size
+//!   and when it was last used).
+//! - Step 5 made the unmatched due again (the matcher tries more names); step 7 moved the
+//!   backdrops from 1280 wide to TMDB's own files (`original`), to be fetched again.
+//! - Step 8: `state`, what the library's rows are at, by key: `backdrop_size`, the image
+//!   server's size the titles' backdrops are at (none: `original`, where step 7 left them;
+//!   [`Library::use_backdrop_size`] moves them to another).
 //!
 //! **The user's state survives** because it hangs on the file's row (`files.id`), and the
 //! scanner keeps that row: a rescan finds the same place and path (a changed size or time
@@ -251,6 +258,12 @@ pub const MIGRATIONS: &[&str] = &[
     // fetched (their files go at the next round as too old, and the titles' are fetched
     // again in the background)
     "UPDATE pictures SET size = 'original', fetched = NULL WHERE size = 'w1280'",
+    // 8: the size the titles' backdrops are at (a setting now), kept to tell when the setting
+    // changes; none yet is `original`, where step 7 left them
+    "CREATE TABLE state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) STRICT;",
 ];
 
 /// The connection's settings, at every open.

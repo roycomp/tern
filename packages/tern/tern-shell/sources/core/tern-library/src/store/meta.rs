@@ -563,7 +563,6 @@ impl Library {
             .query(&[Value::Int(group.0)], |r| r.int(0).map(FileId))?)
     }
 
-    /// The group's title, if matched.
     /// The title `group` is matched to: its id here, its kind and its TMDB id.
     pub fn title_ref_of_group(&mut self, group: GroupId) -> Result<Option<(i64, TitleKind, i64)>> {
         Ok(self
@@ -576,6 +575,7 @@ impl Library {
             })?)
     }
 
+    /// The group's title, if matched.
     pub fn title_of_group(&mut self, group: GroupId) -> Result<Option<i64>> {
         Ok(self
             .stmt("SELECT title FROM groups WHERE id = ?1 AND state = 1")?
@@ -959,6 +959,122 @@ impl Library {
         })
     }
 
+    /// The titles' backdrops moved to `size` (the image server's) when they are at another:
+    /// each row taken to the new size, its file (of the old size) dropped at the next
+    /// [`Library::drop_old_pictures`] and the picture fetched again
+    /// ([`Library::pictures_to_fetch`]); a title whose backdrop has a row at `size` already
+    /// points at that one instead (the old row's file dropped the same way). A picked
+    /// backdrop stays picked. Once for each new size: the size the rows are at is kept
+    /// (`state`), and nothing is done while it is `size`. Returns the matched groups whose
+    /// title now points at another row (their items changed), with their kinds.
+    pub fn use_backdrop_size(&mut self, size: &str) -> Result<Vec<(GroupId, TitleKind)>> {
+        self.transaction(|lib| {
+            if lib.backdrop_size()? == size {
+                return Ok(Vec::new());
+            }
+            let rows = lib
+                .stmt(
+                    "SELECT DISTINCT p.id, p.path FROM pictures p JOIN titles t \
+                     ON t.backdrop = p.id WHERE p.size != ?1 ORDER BY p.id",
+                )?
+                .query(&[Value::Text(size)], |r| Ok((r.int(0)?, r.text(1)?)))?;
+            let mut moved: Vec<i64> = Vec::new();
+            for (id, path) in rows {
+                let there = lib
+                    .stmt("SELECT id FROM pictures WHERE path = ?1 AND size = ?2")?
+                    .query_one(&[Value::Text(&path), Value::Text(size)], |r| r.int(0))?;
+                match there {
+                    Some(to) => {
+                        moved.extend(
+                            lib.stmt("SELECT id FROM titles WHERE backdrop = ?1")?
+                                .query(&[Value::Int(id)], |r| r.int(0))?,
+                        );
+                        lib.stmt("UPDATE titles SET backdrop = ?2 WHERE backdrop = ?1")?
+                            .execute(&[Value::Int(id), Value::Int(to)])?;
+                        lib.stmt("UPDATE pictures SET fetched = NULL WHERE id = ?1")?
+                            .execute(&[Value::Int(id)])?;
+                        lib.stmt("UPDATE pictures SET failures = 0 WHERE id = ?1")?
+                            .execute(&[Value::Int(to)])?;
+                    }
+                    None => {
+                        lib.stmt(
+                            "UPDATE pictures SET size = ?2, fetched = NULL, failures = 0 \
+                             WHERE id = ?1",
+                        )?
+                        .execute(&[Value::Int(id), Value::Text(size)])?;
+                    }
+                }
+            }
+            lib.stmt(
+                "INSERT INTO state (key, value) VALUES ('backdrop_size', ?1) \
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            )?
+            .execute(&[Value::Text(size)])?;
+            let mut groups = Vec::new();
+            for title in moved {
+                for g in lib
+                    .stmt("SELECT id, kind FROM groups WHERE title = ?1 AND state = 1")?
+                    .query(&[Value::Int(title)], |r| {
+                        Ok((GroupId(r.int(0)?), TitleKind::from_code(r.int(1)?)))
+                    })?
+                {
+                    if !groups.contains(&g) {
+                        groups.push(g);
+                    }
+                }
+            }
+            Ok(groups)
+        })
+    }
+
+    /// The image server's size the titles' backdrops are at ([`Library::use_backdrop_size`]'s;
+    /// `original` before it ever ran: where schema step 7 left them).
+    pub fn backdrop_size(&mut self) -> Result<String> {
+        Ok(self
+            .stmt("SELECT value FROM state WHERE key = 'backdrop_size'")?
+            .query_one(&[], |r| r.text(0))?
+            .unwrap_or_else(|| "original".to_string()))
+    }
+
+    /// A picture the image server has no `size` of where it has the picture: the row taken
+    /// to `size`, to fetch (wanted still if it was), or, when a row of `size` is there
+    /// already, the titles pointed at that one and this row dropped. Returns that other row
+    /// if so, and the cache's file this row had (for the caller to remove).
+    pub fn resize_picture(
+        &mut self,
+        id: PictureId,
+        size: &str,
+    ) -> Result<(Option<PictureId>, Option<String>)> {
+        self.transaction(|lib| {
+            let Some(row) = lib.picture(id)? else {
+                return Ok((None, None));
+            };
+            let there = lib
+                .stmt("SELECT id FROM pictures WHERE path = ?1 AND size = ?2 AND id != ?3")?
+                .query_one(
+                    &[Value::Text(&row.path), Value::Text(size), Value::Int(id.0)],
+                    |r| r.int(0),
+                )?;
+            match there {
+                Some(to) => {
+                    lib.stmt("UPDATE titles SET backdrop = ?2 WHERE backdrop = ?1")?
+                        .execute(&[Value::Int(id.0), Value::Int(to)])?;
+                    lib.stmt("DELETE FROM pictures WHERE id = ?1")?
+                        .execute(&[Value::Int(id.0)])?;
+                    Ok((Some(PictureId(to)), row.file))
+                }
+                None => {
+                    lib.stmt(
+                        "UPDATE pictures SET size = ?2, file = NULL, bytes = 0, fetched = NULL, \
+                         failures = 0 WHERE id = ?1",
+                    )?
+                    .execute(&[Value::Int(id.0), Value::Text(size)])?;
+                    Ok((None, row.file))
+                }
+            }
+        })
+    }
+
     pub fn picture(&mut self, id: PictureId) -> Result<Option<PictureRow>> {
         Ok(self
             .stmt("SELECT id, path, size, file, failures, wanted FROM pictures WHERE id = ?1")?
@@ -1220,13 +1336,27 @@ impl Library {
     /// changed); at most 64.
     pub fn groups_of_picture(&mut self, id: PictureId) -> Result<Vec<GroupId>> {
         Ok(self
+            .groups_and_kinds_of_picture(id)?
+            .into_iter()
+            .map(|(g, _)| g)
+            .collect())
+    }
+
+    /// [`Library::groups_of_picture`], each with its kind.
+    pub fn groups_and_kinds_of_picture(
+        &mut self,
+        id: PictureId,
+    ) -> Result<Vec<(GroupId, TitleKind)>> {
+        Ok(self
             .stmt(
-                "SELECT DISTINCT g.id FROM groups g JOIN titles t ON t.id = g.title \
+                "SELECT DISTINCT g.id, g.kind FROM groups g JOIN titles t ON t.id = g.title \
                  WHERE ?1 IN (t.poster, t.backdrop, t.logo) OR EXISTS (SELECT 1 FROM episodes e \
                  WHERE e.title = t.id AND e.still = ?1) OR EXISTS (SELECT 1 FROM seasons s \
                  WHERE s.title = t.id AND s.poster = ?1) LIMIT 64",
             )?
-            .query(&[Value::Int(id.0)], |r| r.int(0).map(GroupId))?)
+            .query(&[Value::Int(id.0)], |r| {
+                Ok((GroupId(r.int(0)?), TitleKind::from_code(r.int(1)?)))
+            })?)
     }
 }
 

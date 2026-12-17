@@ -230,7 +230,8 @@ pub struct PictureId(pub u64);
 pub struct Artwork {
     /// 2:3, about 342 pixels wide as fetched.
     pub poster: Option<PictureId>,
-    /// 16:9, TMDB's own file (often 3840 wide): asked for at the size it is shown.
+    /// 16:9, at the size the settings say (`library.backdrop_size`: 1280, 1920 or 3840
+    /// wide, or TMDB's own file); asked for at the size it is shown.
     pub backdrop: Option<PictureId>,
     /// The title's name as a picture, with alpha; about 500 wide.
     pub logo: Option<PictureId>,

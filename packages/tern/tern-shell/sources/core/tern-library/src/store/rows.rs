@@ -247,7 +247,6 @@ impl Library {
         Ok(code.map(|c| if c == 2 { Kind::Shows } else { Kind::Films }))
     }
 
-    /// Clears `file`'s resume point (its watched mark and the rest stay).
     /// Drops what the library knows of `file` (its row; with it what it was recognised as and
     /// the user's state for it). The file itself is not touched: a scan that finds it adds
     /// it again, as new.
@@ -257,6 +256,7 @@ impl Library {
         Ok(())
     }
 
+    /// Clears `file`'s resume point (its watched mark and the rest stay).
     pub fn clear_resume(&mut self, file: FileId) -> Result<()> {
         self.stmt("UPDATE user_state SET position_ms = 0 WHERE file = ?1")?
             .execute(&[Value::Int(file.0)])?;

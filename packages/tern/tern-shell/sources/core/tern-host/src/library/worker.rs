@@ -212,8 +212,9 @@ impl Worker {
                 let (Some(poster), Some(backdrop)) = (pic(poster), pic(backdrop)) else {
                     return self.refuse(r, LibraryError::NoPicture);
                 };
-                use tern_library::tmdb::api::{BACKDROP, POSTER};
-                match lib.set_artwork(title, poster, backdrop, (POSTER, BACKDROP)) {
+                // a backdrop of the size in use (the chooser lists them at it)
+                let sizes = (tern_library::tmdb::api::POSTER, self.fetch.backdrop_size());
+                match lib.set_artwork(title, poster, backdrop, sizes) {
                     Ok(true) => {
                         // the chosen ones are fetched if they aren't there yet
                         self.fetch.kick();
@@ -520,10 +521,15 @@ impl Worker {
         if files.is_empty() {
             return self.refuse(r, LibraryError::NoSuchItem);
         }
-        for file in files {
-            if let Err(e) = lib.forget_file(file) {
-                return self.refuse(r, conv::error(&e));
+        // a show's files all at once, or none (never half removed)
+        let forgotten = lib.transaction(|lib| {
+            for file in &files {
+                lib.forget_file(*file)?;
             }
+            Ok(())
+        });
+        if let Err(e) = forgotten {
+            return self.refuse(r, conv::error(&e));
         }
         log!("library: an item removed by the user (its files stay where they are)");
         for row in [

@@ -853,4 +853,106 @@ fn the_end_leaves_a_worker_a_share_holds() {
     held.store(false, Ordering::SeqCst);
 }
 
+impl Rig {
+    /// The refusal of `request`, if the worker refuses it.
+    fn refused(&mut self, request: LibraryRequest) -> LibraryError {
+        self.host.ask(request.clone()).expect("asked");
+        self.wait("a refusal", |n| match n {
+            LibraryNote::Event(
+                LibraryEvent::Refused {
+                    request: q,
+                    refusal,
+                },
+                _,
+            ) if *q == request => Some(*refusal),
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        })
+    }
+
+    /// Whether `e` was told (among the notes heard or within 5 s).
+    fn told(&mut self, e: &LibraryEvent) -> bool {
+        let hit = |n: &LibraryNote| matches!(n, LibraryNote::Event(x, _) if x == e);
+        self.heard.iter().any(hit) || self.comes(Duration::from_secs(5), hit)
+    }
+}
+
+/// An item taken out of the library: its file's rows dropped (the file itself never
+/// touched), the rows and list of its kind said changed; a show's every episode at once; an
+/// item not there refused; a later scan finds the files again, as new.
+#[test]
+fn an_item_removed_leaves_the_library_not_the_disk() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let mut r = Rig::start(config(&scratch, &fs));
+    r.scanned();
+    let films = r.all(Kind::Films, Sort::Title).expect("films").items;
+    let boat = films
+        .iter()
+        .find(|i| matches!(&i.title, Title::Film { title, .. } if title == "Paper Boat"))
+        .expect("the film")
+        .id;
+    r.heard.clear();
+    r.host
+        .ask(LibraryRequest::Remove { item: boat })
+        .expect("asked");
+    for row in [
+        Row::Resume,
+        Row::Continue,
+        Row::RecentlyAdded,
+        Row::TopOfYear,
+    ] {
+        let e = LibraryEvent::RowChanged {
+            row,
+            kind: Kind::Films,
+        };
+        assert!(r.told(&e), "{row:?}");
+    }
+    assert!(r.told(&LibraryEvent::ListChanged { kind: Kind::Films }));
+    let films = r.all(Kind::Films, Sort::Title).expect("films").items;
+    assert_eq!(titles(&films), ["Ten Lanterns"]);
+    assert_eq!(r.resolve(boat), Err(LibraryError::NoSuchItem));
+    // gone already, or never there
+    for item in [boat, ItemId(9999)] {
+        assert_eq!(
+            r.refused(LibraryRequest::Remove { item }),
+            LibraryError::NoSuchItem
+        );
+    }
+    // a show: all its episodes
+    let show = r.all(Kind::Shows, Sort::Title).expect("shows").items[0].clone();
+    let sid = show.show.expect("a show");
+    r.heard.clear();
+    r.host
+        .ask(LibraryRequest::Remove { item: show.id })
+        .expect("asked");
+    assert!(r.told(&LibraryEvent::ListChanged { kind: Kind::Shows }));
+    assert!(
+        r.all(Kind::Shows, Sort::Title)
+            .expect("shows")
+            .items
+            .is_empty()
+    );
+    let id = r.id();
+    r.host
+        .ask(LibraryRequest::Episodes { id, show: sid })
+        .expect("asked");
+    let seasons = r.wait("the show's episodes", |n| match n {
+        LibraryNote::Event(LibraryEvent::Episodes { id: i, seasons, .. }, _) if *i == id => {
+            Some(seasons.clone())
+        }
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    assert_eq!(seasons, Err(LibraryError::NoSuchItem));
+    // the files are where they were: the next scan adds them again
+    assert_eq!(fs.lock().files.len(), 4);
+    r.heard.clear();
+    r.host.scan();
+    assert_eq!(r.scanned().new, 3);
+    let films = r.all(Kind::Films, Sort::Title).expect("films").items;
+    assert_eq!(titles(&films), ["Paper Boat", "Ten Lanterns"]);
+}
+
 mod tmdb;

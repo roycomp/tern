@@ -177,28 +177,27 @@ pub fn candidates(name: &str) -> Vec<String> {
             add(&mut out, s);
         }
         let numbered = base.iter().skip(1).any(|w| numeral(w).is_some());
-        if !numbered {
-            continue;
-        }
         // the other notation
-        let other: Vec<String> = base
-            .iter()
-            .enumerate()
-            .map(|(i, w)| match numeral(w).filter(|_| i > 0) {
-                Some(n) if w.parse::<usize>().is_ok() => ROMAN[n - 2].to_string(),
-                Some(n) => n.to_string(),
-                None => (*w).to_string(),
-            })
-            .collect();
-        add(&mut out, other.join(" "));
-        // without "Episode N"
+        if numbered {
+            let other: Vec<String> = base
+                .iter()
+                .enumerate()
+                .map(|(i, w)| match numeral(w).filter(|_| i > 0) {
+                    Some(n) if w.parse::<usize>().is_ok() => ROMAN[n - 2].to_string(),
+                    Some(n) => n.to_string(),
+                    None => (*w).to_string(),
+                })
+                .collect();
+            add(&mut out, other.join(" "));
+        }
+        // without "Episode N" (the first one's too: "Episode I", "Episode 1")
         let mut no_episode: Vec<&str> = Vec::new();
         let mut i = 0;
         while i < base.len() {
             if base[i].eq_ignore_ascii_case("episode")
-                && base
-                    .get(i + 1)
-                    .is_some_and(|w| numeral(w).is_some() || *w == "I" || *w == "1")
+                && base.get(i + 1).is_some_and(|w| {
+                    numeral(w).is_some() || w.eq_ignore_ascii_case("i") || *w == "1"
+                })
             {
                 i += 2;
                 continue;
@@ -208,6 +207,9 @@ pub fn candidates(name: &str) -> Vec<String> {
         }
         if no_episode.len() < base.len() && no_episode.len() >= 2 {
             add(&mut out, no_episode.join(" "));
+        }
+        if !numbered {
+            continue;
         }
         // without a number in its middle
         let inner: Vec<&str> = base
@@ -224,22 +226,39 @@ pub fn candidates(name: &str) -> Vec<String> {
     out
 }
 
-/// A [`normalise`]d title without its sequel numbers and the word "episode".
-fn core(s: &str) -> String {
-    normalise(s)
-        .split(' ')
-        .filter(|w| numeral(w).is_none() && *w != "episode" && !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+/// A [`normalise`]d title's sequel number when it ends with one (2 to 10, either
+/// notation; never a title's only word), and its words without that number, without a
+/// number that words follow ("Harbour Lights 5 Low Tide": a subtitle's) and without the
+/// word "episode".
+fn core(s: &str) -> (Option<usize>, String) {
+    let n = normalise(s);
+    let mut words: Vec<&str> = n.split(' ').filter(|w| !w.is_empty()).collect();
+    let last = match words.as_slice() {
+        [_, .., w] => numeral(w),
+        _ => None,
+    };
+    if last.is_some() {
+        words.pop();
+    }
+    let kept: Vec<&str> = words
+        .iter()
+        .enumerate()
+        .filter(|(i, w)| !(*i > 0 && numeral(w).is_some()) && **w != "episode")
+        .map(|(_, w)| *w)
+        .collect();
+    (last, kept.join(" "))
 }
 
 /// Whether a folder's title `alt` names the same work as `name`: the same words as one of
-/// the name's [`candidates`], sequel numbers aside. A folder that only holds the file (a
+/// the name's [`candidates`] and the same sequel number at the end (in either notation, or
+/// none on both sides); a number that words follow doesn't count ("Harbour Lights 5 Low
+/// Tide" is "Harbour Lights Low Tide"). A folder named for the series ("Harbour Lights"
+/// over "Harbour Lights 3"), for another of its entries, or that only holds the file (a
 /// show's, for one of its bonus features; a collection's) names something else, and is
 /// never tried for it.
 pub fn same_work(name: &str, alt: &str) -> bool {
     let alt = core(alt);
-    !alt.is_empty() && candidates(name).iter().any(|c| core(c) == alt)
+    !alt.1.is_empty() && candidates(name).iter().any(|c| core(c) == alt)
 }
 
 fn same_title(r: &Found, name: &str) -> bool {
@@ -366,10 +385,28 @@ mod tests {
                 "Harbour Lights Low Tide"
             ]
         );
-        // "Episode N" goes
+        // "Episode N" goes, the first one's too ("I" is no sequel number)
         assert!(
             candidates("Star Saga Episode VII The Long Night")
                 .contains(&"Star Saga The Long Night".to_string())
+        );
+        assert_eq!(
+            candidates("Star Saga Episode I The Quiet Shore"),
+            vec![
+                "Star Saga Episode I The Quiet Shore",
+                "Star Saga The Quiet Shore"
+            ]
+        );
+        assert_eq!(
+            candidates("Star Saga Episode 1 The Quiet Shore")[1],
+            "Star Saga The Quiet Shore"
+        );
+        // with a sequel number elsewhere in it too
+        assert!(candidates("Star Saga 2 Episode I Dust").contains(&"Star Saga 2 Dust".to_string()));
+        // "Episode" with no number after it stays
+        assert_eq!(
+            candidates("The Last Episode Ever"),
+            vec!["The Last Episode Ever"]
         );
         // each side of an AKA, the second first
         assert_eq!(
@@ -398,6 +435,22 @@ mod tests {
         assert!(!same_work("A Recap", "Fog"));
         assert!(!same_work("Paper Boat", "Boat Films"));
         assert!(!same_work("Paper Boat", ""));
+        // a sequel's number must be on both sides, the same: a folder named for the series,
+        // or for another of its entries, is another work
+        assert!(!same_work("Harbour Lights 3", "Harbour Lights"));
+        assert!(!same_work("Harbour Lights", "Harbour Lights 3"));
+        assert!(!same_work("Harbour Lights 3", "Harbour Lights 2"));
+        assert!(same_work("Harbour Lights 3", "Harbour Lights III"));
+        assert!(same_work("Harbour Lights III", "harbour lights 3"));
+        // a number words follow is a subtitle's: it doesn't count, but the end's does
+        assert!(!same_work("Harbour Lights 5 Low Tide", "Harbour Lights 5"));
+        assert!(same_work(
+            "Star Saga Episode VII The Long Night",
+            "Star Saga The Long Night"
+        ));
+        // a title that is only a number keeps it
+        assert!(same_work("9", "9"));
+        assert!(!same_work("9", "10"));
     }
 
     #[test]
