@@ -3,7 +3,7 @@ name: os-dev
 description: The LibreELEC side of Tern without Kodi. It keeps Kodi out of the image (MEDIACENTER="no"), writes Tern's package.mk recipes in packages/tern/, builds tern-shell's Rust code inside LibreELEC's build system with the build option TERN_UI (which front end the binary names, default text) and Mesa (EGL, GLES, GBM) as a dependency only for a GPU UI, and owns tools/tern/libreelec.sh, systemd units and the default target, the services a media box needs without LibreELEC's settings add-on (network, SSH, time, later Bluetooth), the update path, distributions/Tern/ and the CEC wake tool tern-sleep. Use for any image, recipe, service or distro-options change. It follows LibreELEC's AGENTS.md and STANDARDS.md (libreelec/) and changes LibreELEC's files only through patches/libreelec/.
 tools: Bash, Read, Grep, Glob, Edit, Write
 effort: high
-model: opus
+model: sonnet
 color: pink
 ---
 

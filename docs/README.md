@@ -42,13 +42,20 @@ developers' scopes moved to the core ([ADR-0011](decisions/0011-core-and-ui-apar
 Each one carries the rules below, so delegating doesn't loosen them: full findings go to
 `docs/logs/`, the reply is terse with `file:line` refs, nothing is pushed, the Pi is only read.
 Models and efforts are set in each agent's frontmatter:
-- Opus at `high` for every agent that writes or reads code: `media-dev`, `shell-dev`,
-  `ui-dev`, `os-dev`, `libreelec-sync`, `reference-reader` and `pi-inspector` (the first
-  three and `libreelec-sync` ran at `xhigh` until the user lowered them on 2026-12-14);
-- Sonnet at `high` for `package-builder` and `image-inspector`, the two most mechanical;
+- Opus at `high` for `media-dev`, `shell-dev` and `libreelec-sync`, where a mistake is
+  hardest to see (timing, bindings, the API, the database, the base);
+- Opus at `medium` for `ui-dev`: the most work by volume, checked by tests and screenshots;
+- Sonnet at `high` for `os-dev` and `reference-reader`; Sonnet at `medium` for
+  `pi-inspector`, `package-builder`, `image-inspector` and `coder`, the mechanical ones;
 - Fable 5.2 at `high` for `tern-reviewer` (`model: fable`, an alias that follows the current
   Fable): it is the last guard for secrets, private details and Kodi code, and the check that
   finds the bugs the others leave.
+
+The user set these on 2026-12-17 to spend fewer tokens.
+`coder` takes what fits a short brief with exact files and a pass/fail check; anything
+needing judgement about design, timing or the API goes to the specialist. Each agent run's
+tokens are noted in the local `docs/logs/agent-usage.tsv` (date, agent, model, effort,
+tokens, tool uses, minutes, task), from the figures the harness reports when a run ends.
 
 Agents can't start agents: when `media-dev`, `shell-dev` or `ui-dev` needs to know how Kodi,
 the kernel or FFmpeg solved something, the main session asks `reference-reader` and passes its
@@ -58,14 +65,15 @@ brief on.
 |---|---|---|---|
 | `media-dev` | the core's playback: FFmpeg demux, hardware and software decoding, the video and subtitle planes, HDR, mode and refresh-rate switching, A/V sync, HDMI audio; the playback, display and plane parts of the API | Rust code and tests in `sources/core/` (with `--play`, `core/tern-host/src/play.rs`) | Opus `high` |
 | `shell-dev` | the rest of the core: its runtime, input (evdev keyboards, CEC on HDMI0), power, the API between core and UI, the text UI as the core's own front end, the layering test | Rust code and tests in `sources/core/` and the thin binary, `sources/tern-shell/` | Opus `high` |
-| `ui-dev` | the real UIs under `sources/ui/`, on the API only, never editing the core ([ADR-0011](decisions/0011-core-and-ui-apart.md)); design and spikes until the GPU groundwork exists (ADR-0011's step 11) | Rust code and tests in `sources/ui/` | Opus `high` |
-| `os-dev` | the LibreELEC side: Kodi kept out, Tern's recipes and the Rust build, units and the default target, services, updates, `distributions/Tern/`, `tern-sleep` | recipes, options, units, `docs/workflows/build.md` | Opus `high` |
-| `reference-reader` | how Kodi, LibreELEC's patches, the kernel, FFmpeg or the web solved a problem; approaches with refs, never code | only its log in `docs/logs/`, and the reference copy of Kodi's source in `.work/reference/xbmc` | Opus `high` |
-| `package-builder` | building, unpacking, cleaning one package; building and testing `tern-shell`; reading failed build logs | small build fixes | Sonnet `high` |
-| `image-inspector` | checking a finished image in `target/` before the user flashes it: no Kodi, `tern-shell` and its libraries, defaults, nothing personal | only its log in `docs/logs/` | Sonnet `high` |
-| `pi-inspector` | read-only questions about the user's live Pi: `tern-shell`'s journal, KMS, ALSA, CEC and decoder state | only its log in `docs/logs/` | Opus `high` |
+| `ui-dev` | the real UIs under `sources/ui/`, on the API only, never editing the core ([ADR-0011](decisions/0011-core-and-ui-apart.md)); design and spikes until the GPU groundwork exists (ADR-0011's step 11) | Rust code and tests in `sources/ui/` | Opus `medium` |
+| `os-dev` | the LibreELEC side: Kodi kept out, Tern's recipes and the Rust build, units and the default target, services, updates, `distributions/Tern/`, `tern-sleep` | recipes, options, units, `docs/workflows/build.md` | Sonnet `high` |
+| `reference-reader` | how Kodi, LibreELEC's patches, the kernel, FFmpeg or the web solved a problem; approaches with refs, never code | only its log in `docs/logs/`, and the reference copy of Kodi's source in `.work/reference/xbmc` | Sonnet `high` |
+| `package-builder` | building, unpacking, cleaning one package; building and testing `tern-shell`; reading failed build logs | small build fixes | Sonnet `medium` |
+| `image-inspector` | checking a finished image in `target/` before the user flashes it: no Kodi, `tern-shell` and its libraries, defaults, nothing personal | only its log in `docs/logs/` | Sonnet `medium` |
+| `pi-inspector` | read-only questions about the user's live Pi: `tern-shell`'s journal, KMS, ALSA, CEC and decoder state | only its log in `docs/logs/` | Sonnet `medium` |
 | `libreelec-sync` | moving the LibreELEC pin (`libreelec.pin`) and keeping `patches/libreelec/` applying | yes, local only; stops before the push | Opus `high` |
 | `tern-reviewer` | pre-commit review: secrets and private details, no Kodi code, Rust safety, standards, LibreELEC footprint, KB | only its log in `docs/logs/` | Fable 5.2 `high` |
+| `coder` | mechanical, fully specified changes handed over by the main session (a reviewer's small fixes, tests to an existing pattern, renames, doc tables) | the files its brief names | Sonnet `medium` |
 
 ## Rules for this KB
 

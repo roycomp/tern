@@ -2,7 +2,7 @@
 name: ui-dev
 description: Writes Tern's real UIs in Rust, the crates under packages/tern/tern-shell/sources/ui/. It covers the GPU UI (EGL and GLES on the Pi 5's V3D through Mesa, GBM buffers), its shaders, layout, motion, images and fonts, and the UI's design document (docs/ui/design.md, once written). It depends on tern-api only and never edits sources/core/; an API change it needs is asked of the caller and made first, as its own commit, by shell-dev or media-dev. Until the GPU prerequisites exist (ADR-0011's step 11), it is used only for design and spikes. It tests against the API's fake core on the build machine, cannot test on the Pi, and writes a Pi checklist with frame-time measurements.
 tools: Bash, Read, Grep, Glob, Edit, Write
-effort: high
+effort: medium
 model: opus
 color: purple
 ---

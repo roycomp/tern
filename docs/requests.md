@@ -463,3 +463,13 @@ After trying image `bac9910-home`:
   scores, chosen in Settings, IMDb by default.
 - A film on Explore that is in the library behaves as a library item does on Movies/TV; one
   that is not shows its details only.
+
+## 2026-12-17 — Subagent models and efforts; a coder agent; usage per agent
+
+- Asked for the best changes to the subagents' models and efforts for token use, and
+  whether a generic Sonnet-medium coder handed tasks by the other agents would help. Then:
+  "yes apply the proposed subagent changes": `ui-dev` Opus medium; `os-dev` and
+  `reference-reader` Sonnet high; `pi-inspector`, `package-builder` and `image-inspector`
+  Sonnet medium; a new `coder` (Sonnet medium) for mechanical, fully specified tasks given
+  by the main session; the rest unchanged.
+- "is there a way we can also keep track of token usage per agent and per model?"

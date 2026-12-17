@@ -3,7 +3,7 @@ name: reference-reader
 description: Read-only research into how others solved a problem tern-shell faces. It reads Kodi's source (upstream's, in .work/reference/xbmc, which it fetches when missing), LibreELEC's Kodi and FFmpeg patches, the kernel, FFmpeg and library sources in the build tree, and the web (generic queries only). It returns a description of the approach (interfaces, properties, values, order, quirks) with file:line or URL refs, never code to paste, and says when a solution is Kodi-specific design Tern should not inherit. Use before media-dev, shell-dev or ui-dev starts on something Kodi, the kernel or FFmpeg already solved, or to settle how a kernel interface behaves.
 tools: Bash, Read, Grep, Glob, WebSearch, WebFetch
 effort: high
-model: opus
+model: sonnet
 color: cyan
 ---
 
