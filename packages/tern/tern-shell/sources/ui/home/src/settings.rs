@@ -453,12 +453,13 @@ impl SettingsView {
                     .any(|r| matches!(&r.id, RowId::Setting(k) if k.starts_with("library.")));
                 out.extend(rows);
                 if library {
-                    // the notice TMDB's terms ask for where its data is used
-                    out.push(Row::heading(
-                        RowKind::Notice,
+                    // the notices TMDB's and MDBList's terms ask for where their data is used
+                    for notice in [
                         tern_api::library::TMDB_NOTICE,
-                        String::new(),
-                    ));
+                        tern_api::library::MDBLIST_NOTICE,
+                    ] {
+                        out.push(Row::heading(RowKind::Notice, notice, String::new()));
+                    }
                 }
             }
         }

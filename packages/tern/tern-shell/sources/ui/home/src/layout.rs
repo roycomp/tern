@@ -53,6 +53,8 @@ const HERO_FACTS: f32 = 420.0;
 const HERO_OVERVIEW: f32 = 462.0;
 const OVERVIEW_LINE: f32 = 34.0;
 const OVERVIEW_W: f32 = 1040.0;
+/// The facts line's room, ratings included.
+const FACTS_W: f32 = 1500.0;
 const HERO_BUTTONS: f32 = 522.0;
 /// The hero's backdrop: darkened toward the bottom (the rows) and the left (the words).
 const BACKDROP_FOOT: f32 = 0.55;
@@ -274,7 +276,8 @@ pub fn page_scroll(home: &Home) -> f32 {
                 top + TILE_TOP + h * (1.0 + TILE_GROW * 0.5) + under(r.span) - BOTTOM_ROOM * 0.5;
             (bottom - (VIEW_H - BOTTOM_ROOM)).max(0.0)
         }
-        Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Place(_) => 0.0,
+        Focus::Explore(_) | Focus::Place(_) => explore::page_scroll(home),
+        Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) => 0.0,
     }
 }
 
@@ -285,8 +288,8 @@ pub const ROWS_PEEK: f32 = VIEW_H - (TILE_TOP + POSTER_H) * 0.2 - ROW_TOP;
 /// The rows' drop for the focus (`crate::view`): none on a row, [`ROWS_PEEK`] above them.
 pub fn rows_peek(home: &Home) -> f32 {
     match home.focus {
-        Focus::Row { .. } => 0.0,
-        Focus::Bar(_) | Focus::Hero(_) | Focus::Place(_) => ROWS_PEEK,
+        Focus::Row { .. } | Focus::Explore(_) | Focus::Place(_) => 0.0,
+        Focus::Bar(_) | Focus::Hero(_) => ROWS_PEEK,
     }
 }
 
@@ -682,6 +685,16 @@ fn plain_ground(
     rect: [f32; 4],
     focus: f32,
 ) -> ([f32; 4], usize) {
+    plain_ground_seeded(layer, item.id.0, rect, focus)
+}
+
+/// [`plain_ground`], its pattern seeded by `seed` (an item's id, an Explore film's TMDB id).
+fn plain_ground_seeded(
+    layer: &mut Layer,
+    seed: u64,
+    rect: [f32; 4],
+    focus: f32,
+) -> ([f32; 4], usize) {
     let [x, y, w, h] = rect;
     let grow = 1.0 + TILE_GROW * focus;
     let (gw, gh) = (w * grow, h * grow);
@@ -693,7 +706,7 @@ fn plain_ground(
                 .color(grey(1.0, 0.92 * focus.min(1.0))),
         );
     }
-    let (colour, hue2, seed) = art_colours(&item.id.0.to_le_bytes());
+    let (colour, hue2, seed) = art_colours(&seed.to_le_bytes());
     let at = layer.shapes.len();
     layer.shapes.push(
         Shape::new(Kind::Art, gx, gy, gw, gh, 0.0)
@@ -1111,14 +1124,129 @@ fn capital(s: &str) -> String {
     }
 }
 
-/// The hero's words for `item` at opacity `a`: its title's logo (else its title in large
-/// type, the two cross-fading as the logo comes), its facts, two lines of its overview.
-fn hero_words(layer: &mut Layer, fonts: &Fonts, art: Art, item: &lib::Item, a: f32, dy: f32) {
+/// A rating's icon: its side (about the facts line's capitals and a little more, so it reads
+/// at ten feet), the room between it and its score, between two scores, and between the
+/// facts and the first.
+const RATING_ICON: f32 = 34.0;
+const RATING_GAP: f32 = 9.0;
+const RATING_SPACE: f32 = 30.0;
+const RATINGS_LEAD: f32 = 40.0;
+
+/// A title's ratings in a line from `x`, their scores' baseline at `baseline` in `face`, at
+/// opacity `a`, the icons all white when `mono` (`crate::ratings`); their width. Nothing is
+/// allocated: the scores' words are on the stack.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ratings(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    r: &lib::Ratings,
+    mono: bool,
+    face: Face,
+    x: f32,
+    baseline: f32,
+    a: f32,
+) -> f32 {
+    let mut pen = x;
+    for (n, m) in crate::ratings::marks(r).enumerate() {
+        if n > 0 {
+            pen += RATING_SPACE;
+        }
+        // the icon's middle on the figures' middle
+        let top = (baseline - 9.5 - RATING_ICON * 0.5).round();
+        layer.shapes.push(
+            Shape::new(
+                Kind::Rating,
+                pen.round(),
+                top,
+                RATING_ICON,
+                RATING_ICON,
+                0.0,
+            )
+            .params(m.glyph.code(), if mono { 1.0 } else { 0.0 })
+            .color(scale(WHITE, a)),
+        );
+        pen += RATING_ICON + RATING_GAP;
+        pen += text(
+            layer,
+            fonts,
+            face,
+            m.text.as_str(),
+            pen,
+            baseline,
+            grey(1.0, 0.92 * a),
+        );
+    }
+    pen - x
+}
+
+/// The width [`ratings`] takes.
+pub(crate) fn ratings_width(fonts: &Fonts, r: &lib::Ratings, face: Face) -> f32 {
+    let mut w = 0.0;
+    for (n, m) in crate::ratings::marks(r).enumerate() {
+        if n > 0 {
+            w += RATING_SPACE;
+        }
+        w += RATING_ICON + RATING_GAP + fonts.measure(face, m.text.as_str());
+    }
+    w
+}
+
+/// What a title's words say (the hero's, a film's screen's, an Explore film's): its logo,
+/// its title, its facts, its ratings, its overview.
+pub(crate) struct Words<'a> {
+    pub logo: Option<PictureId>,
+    pub title: String,
+    pub facts: String,
+    pub ratings: Option<&'a lib::Ratings>,
+    pub overview: Option<&'a str>,
+}
+
+impl<'a> Words<'a> {
+    /// A library item's.
+    pub fn of(item: &'a lib::Item) -> Words<'a> {
+        Words {
+            logo: item.artwork.as_deref().and_then(|w| w.logo),
+            title: words::hero_title(item),
+            facts: words::hero_facts(item),
+            ratings: item.ratings(),
+            overview: words::overview(item),
+        }
+    }
+}
+
+/// The hero's words for `item` at opacity `a` (the ratings' icons white when `mono`).
+#[allow(clippy::too_many_arguments)]
+fn hero_words(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    art: Art,
+    item: &lib::Item,
+    a: f32,
+    dy: f32,
+    mono: bool,
+) {
+    hero_text(layer, fonts, art, &Words::of(item), a, dy, mono, 2);
+}
+
+/// A title's words at opacity `a`, `dy` below the hero's place: its logo (else its title in
+/// large type, the two cross-fading as the logo comes), its facts and ratings on one line,
+/// `lines` lines of its overview.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hero_text(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    art: Art,
+    w: &Words,
+    a: f32,
+    dy: f32,
+    mono: bool,
+    lines: usize,
+) {
     let logo_at = [LOGO[0], LOGO[1] + dy, LOGO[2], LOGO[3]];
     if a <= 0.01 {
         return;
     }
-    let logo = item.artwork.as_deref().and_then(|w| w.logo);
+    let logo = w.logo;
     let shown = match logo {
         Some(id) => picture(
             layer,
@@ -1133,7 +1261,7 @@ fn hero_words(layer: &mut Layer, fonts: &Fonts, art: Art, item: &lib::Item, a: f
         None => 0.0,
     };
     if shown < 0.99 {
-        let title = fonts.fit(Face::Title, &words::hero_title(item), 1300.0);
+        let title = fonts.fit(Face::Title, &w.title, 1300.0);
         let ink = scale(WHITE, a * (1.0 - shown));
         text(
             layer,
@@ -1145,8 +1273,12 @@ fn hero_words(layer: &mut Layer, fonts: &Fonts, art: Art, item: &lib::Item, a: f
             ink,
         );
     }
-    let facts = fonts.fit(Face::Body, &words::hero_facts(item), 1500.0);
-    text(
+    // the facts, then the ratings on the same line
+    let rated = w.ratings.filter(|r| !r.is_empty());
+    let rw = rated.map_or(0.0, |r| ratings_width(fonts, r, Face::Body));
+    let room = FACTS_W - if rw > 0.0 { rw + RATINGS_LEAD } else { 0.0 };
+    let facts = fonts.fit(Face::Body, &w.facts, room.max(200.0));
+    let fw = text(
         layer,
         fonts,
         Face::Body,
@@ -1155,8 +1287,20 @@ fn hero_words(layer: &mut Layer, fonts: &Fonts, art: Art, item: &lib::Item, a: f
         HERO_FACTS + dy,
         grey(1.0, 0.80 * a),
     );
-    if let Some(o) = words::overview(item) {
-        for (n, l) in fonts.wrap(Face::Body, o, OVERVIEW_W, 2).iter().enumerate() {
+    if let Some(r) = rated {
+        let x = if fw > 0.0 {
+            MARGIN + fw + RATINGS_LEAD
+        } else {
+            MARGIN
+        };
+        ratings(layer, fonts, r, mono, Face::Body, x, HERO_FACTS + dy, a);
+    }
+    if let Some(o) = w.overview {
+        for (n, l) in fonts
+            .wrap(Face::Body, o, OVERVIEW_W, lines)
+            .iter()
+            .enumerate()
+        {
             text(
                 layer,
                 fonts,
@@ -1184,13 +1328,20 @@ fn hero(
     mix: f32,
     upcoming: Option<&lib::Item>,
     dy: f32,
+    mono: bool,
 ) {
     match was.filter(|_| mix < 0.5) {
-        Some(w) => hero_words(layer, fonts, art, w, 1.0 - 2.0 * mix, dy),
-        None if was.is_some() => {
-            hero_words(layer, fonts, art, item, (2.0 * mix - 1.0).min(1.0), dy)
-        }
-        None => hero_words(layer, fonts, art, item, 1.0, dy),
+        Some(w) => hero_words(layer, fonts, art, w, 1.0 - 2.0 * mix, dy, mono),
+        None if was.is_some() => hero_words(
+            layer,
+            fonts,
+            art,
+            item,
+            (2.0 * mix - 1.0).min(1.0),
+            dy,
+            mono,
+        ),
+        None => hero_words(layer, fonts, art, item, 1.0, dy, mono),
     }
     if let Some(id) = upcoming
         .and_then(|u| u.artwork.as_deref())
@@ -1339,11 +1490,16 @@ fn shelf(
             upcoming,
             // it sits just above the rows, and moves up with them
             view.peek.value,
+            home.ratings_mono,
         );
     }
     let focused = match home.focus {
         Focus::Row { row, col } if home.overlay.is_none() => Some((row, col)),
-        Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Place(_) => None,
+        Focus::Row { .. }
+        | Focus::Bar(_)
+        | Focus::Hero(_)
+        | Focus::Place(_)
+        | Focus::Explore(_) => None,
     };
     let tops = row_tops(&c.rows);
     let peek = view.peek.value;
@@ -1646,8 +1802,13 @@ pub fn scene_with(
     let b = there(home.browser.is_some());
     let a = there(home.all.is_some());
     let e = there(home.show.is_some());
-    // a film's own screen takes the whole frame (no bars, nothing of what it was opened from)
-    let d = if home.detail.is_some() { 1.0 } else { 0.0 };
+    // a film's own screen takes the whole frame (no bars, nothing of what it was opened
+    // from), an Explore film's too
+    let d = if home.detail.is_some() || home.explore_detail.is_some() {
+        1.0
+    } else {
+        0.0
+    };
     let mut content = Layer {
         alpha: (1.0 - b) * (1.0 - a) * (1.0 - e) * (1.0 - d),
         fade: Some(FADE),
@@ -1656,6 +1817,8 @@ pub fn scene_with(
     // the content slides up a little as it comes in, and with the page's scroll
     let shift = 24.0 * (1.0 - view.content.value) - view.page.value;
     let mut background = Vec::new();
+    // what scrolls with the content in layers of its own (Explore's window chooser)
+    let mut riders: Vec<Layer> = Vec::new();
     match home.tab.shelf() {
         Some(k) => {
             if let Some(c) = home.content.get(k) {
@@ -1666,24 +1829,29 @@ pub fn scene_with(
                 }
             }
         }
-        None if home.tab == Tab::Explore && !home.places.is_empty() => {
-            browser::places(&mut content, fonts, home, view);
+        None if home.tab == Tab::Explore => {
+            riders = explore::content(&mut content, fonts, home, view, art);
+            let over = (1.0 - b) * (1.0 - a) * (1.0 - d);
+            background = explore::backdrop(home, view, art, over);
         }
         None => {
             let (title, body) = match home.tab {
-                Tab::Search => ("Search", "Searching your media comes in a later version."),
-                Tab::Explore | Tab::Movies | Tab::Tv => {
-                    ("Explore", "Something to explore comes in a later version.")
+                Tab::Search | Tab::Explore | Tab::Movies | Tab::Tv => {
+                    ("Search", "Searching your media comes in a later version.")
                 }
             };
             pane(&mut content, fonts, title, body, HERO_TOP, 760.0);
         }
     }
-    for s in &mut content.shapes {
-        s.y += shift;
-    }
-    for g in &mut content.glyphs {
-        g.y = (g.y + shift).round();
+    let content_alpha = content.alpha;
+    for l in std::iter::once(&mut content).chain(riders.iter_mut()) {
+        for s in &mut l.shapes {
+            s.y += shift;
+        }
+        for g in &mut l.glyphs {
+            g.y = (g.y + shift).round();
+        }
+        l.alpha = content_alpha.min(l.alpha);
     }
     if let Some(v) = home.show.as_ref().filter(|_| e > 0.0)
         && let Some(id) = backdrop_of(Some(&v.item))
@@ -1693,6 +1861,9 @@ pub fn scene_with(
     if let Some(v) = home.detail.as_ref()
         && let Some(id) = backdrop_of(Some(&v.item))
     {
+        background.push(backdrop(id, backdrop_fade(art, id)));
+    }
+    if let Some(id) = home.explore_detail.as_ref().and_then(|v| v.item.backdrop) {
         background.push(backdrop(id, backdrop_fade(art, id)));
     }
     // a show's bar of seasons takes the place of Home's bars
@@ -1706,6 +1877,7 @@ pub fn scene_with(
     // page shows through the pane's glass (at a low frost its words would)
     let s = view.settings.value;
     let mut layers = vec![content];
+    layers.extend(riders);
     if b > 0.0 {
         layers.extend(browser::layers(fonts, home, view, b));
     }
@@ -1723,6 +1895,7 @@ pub fn scene_with(
     }
     if d > 0.0 {
         layers.extend(detail::layers(fonts, home, art, d));
+        layers.extend(explore::detail_layers(fonts, home, art, d));
     }
     for l in &mut layers {
         l.alpha *= 1.0 - s;
@@ -1759,6 +1932,7 @@ pub fn scene_with(
 
 mod browser;
 mod detail;
+mod explore;
 mod full;
 mod player;
 mod settings_pane;

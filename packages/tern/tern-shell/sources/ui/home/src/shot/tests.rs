@@ -156,3 +156,59 @@ fn the_glass_draws_through_each_curve_and_without_anything_beneath() {
     assert!((seen[1][1] - pq).abs() < 0.02, "PQ {seen:?}, {pq}");
     assert!((seen[2][1] - hlg).abs() < 0.02, "HLG {seen:?}, {hlg}");
 }
+
+#[test]
+fn the_rating_icons_draw_their_colours_and_white_in_black_and_white() {
+    let Ok(fonts) = Fonts::load() else {
+        panic!("the baked fonts load");
+    };
+    let mut r = renderer(&fonts);
+    // each glyph 200 across on black, in colour (top) and in black and white (below)
+    const SIZE: f32 = 200.0;
+    let mut l = Layer::new();
+    l.shapes
+        .push(Shape::new(Kind::Fill, 0.0, 0.0, VIEW_W, VIEW_H, 0.0).color(grey(0.0, 1.0)));
+    for glyph in 0..5u8 {
+        for (row, mono) in [(0.0, 0.0), (1.0, 1.0)] {
+            let x = 100.0 + f32::from(glyph) * 300.0;
+            l.shapes.push(
+                Shape::new(Kind::Rating, x, 100.0 + row * 300.0, SIZE, SIZE, 0.0)
+                    .params(f32::from(glyph), mono)
+                    .color([1.0; 4]),
+            );
+        }
+    }
+    let scene = Scene::new(Backdrop::Clear, vec![l], Transfer::Sdr, 0.0);
+    let Some(f) = drawn(&mut r, &scene) else {
+        return;
+    };
+    // a point of a glyph by its own coordinates (-1..1 across)
+    let at = |glyph: u8, mono: bool, qx: f32, qy: f32| {
+        let x = 100.0 + f32::from(glyph) * 300.0 + (qx + 1.0) * SIZE * 0.5;
+        let y = 100.0 + if mono { 300.0 } else { 0.0 } + (qy + 1.0) * SIZE * 0.5;
+        f.px(x, y)
+    };
+    let red = |c: [f32; 3]| c[0] > 0.6 && c[1] < 0.35 && c[2] < 0.35;
+    let green = |c: [f32; 3]| c[1] > 0.45 && c[1] > c[0] + 0.15 && c[1] > c[2] + 0.2;
+    let amber = |c: [f32; 3]| c[0] > 0.8 && c[1] > 0.55 && c[2] < 0.3;
+    let white = |c: [f32; 3]| c.iter().all(|v| *v > 0.85);
+    let dark = |c: [f32; 3]| c.iter().all(|v| *v < 0.2);
+    // the tomato's body, its leaves; the splat; the tub's red stripe; the badge round its star
+    let tomato = at(0, false, 0.4, 0.4);
+    assert!(red(tomato), "tomato {tomato:?}");
+    let leaf = at(0, false, 0.0, -0.56);
+    assert!(green(leaf), "leaf {leaf:?}");
+    let splat = at(1, false, 0.0, 0.0);
+    assert!(green(splat), "splat {splat:?}");
+    let badge = at(4, false, 0.72, 0.0);
+    assert!(amber(badge), "badge {badge:?}");
+    let star = at(4, false, 0.0, 0.05);
+    assert!(dark(star), "star {star:?}");
+    // in black and white: white, the star cut out of its badge; nothing outside
+    for (glyph, qx, qy) in [(0, 0.4, 0.4), (1, 0.0, 0.0), (4, 0.72, 0.0)] {
+        let c = at(glyph, true, qx, qy);
+        assert!(white(c), "{glyph}: {c:?}");
+    }
+    assert!(dark(at(4, true, 0.0, 0.05)));
+    assert!(dark(at(0, true, 0.98, -0.98)));
+}

@@ -49,6 +49,7 @@ use tern_api::settings::{Detection, Refusal, Snapshot};
 
 use crate::all::AllView;
 use crate::browser::{Browser, Step};
+use crate::explore::{self, ExploreDetail, ExploreView};
 use crate::library::{ROW_ORDER, row_order, shelf_of, words};
 use crate::player::Player;
 use crate::settings::{Ask, Nav, SettingsView};
@@ -167,8 +168,19 @@ pub enum Focus {
         row: usize,
         col: usize,
     },
-    /// A place on the Explore tab.
+    /// A place on the Explore tab (its Folders row).
     Place(usize),
+    /// The Explore tab's rows of films or its window chooser.
+    Explore(ExploreAt),
+}
+
+/// Where the focus is among the Explore tab's films (`crate::explore`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ExploreAt {
+    /// A film: its row (Popular 0, Top rated 1) and its place in it.
+    Tile { row: usize, col: usize },
+    /// The window chooser at Top rated's title.
+    Window,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -413,6 +425,12 @@ pub enum Action {
     CloseAll,
     /// Ask a show's seasons and episodes.
     AskEpisodes(lib::ShowId),
+    /// Ask an Explore list (again).
+    AskExplore(lib::ExploreList),
+    /// Ask an Explore film's fuller details, by its TMDB id.
+    AskExploreDetails(u64),
+    /// Ask a library item as it is now (an Explore film's in the library).
+    AskItem(ItemId),
     /// The show's episodes closed.
     CloseEpisodes,
     /// The glass's frost set in Settings, percent: asked of the core (`ui.glass_frost`).
@@ -447,6 +465,12 @@ pub struct Home {
     pub show: Option<ShowView>,
     /// A film's own screen, over whatever it was opened from.
     pub detail: Option<crate::detail::DetailView>,
+    /// The Explore tab's films (`crate::explore`).
+    pub explore: ExploreView,
+    /// An Explore film not in the library, on its own screen.
+    pub explore_detail: Option<ExploreDetail>,
+    /// The ratings' icons are drawn all white (`ui.ratings.icons`).
+    pub ratings_mono: bool,
     /// The order each shelf's full list was last shown in.
     all_sort: [Sort; 2],
     /// Each shelf's orders shown reversed, as remembered (`crate::all::Order`).
@@ -618,6 +642,9 @@ impl Home {
             all: None,
             show: None,
             detail: None,
+            explore: ExploreView::new(crate::ratings::top_rated_by(&settings)),
+            explore_detail: None,
+            ratings_mono: crate::ratings::mono(&settings),
             all_sort: [Sort::Title; 2],
             all_reversed: [[false; crate::all::SORTS.len()]; 2],
             scan: None,
@@ -832,6 +859,7 @@ impl Home {
         if let Some(v) = self.detail.as_mut() {
             changed |= v.item_changed(item);
         }
+        changed |= self.explore.item(item);
         changed
     }
 
@@ -939,15 +967,26 @@ impl Home {
         changed
     }
 
-    /// The core's switches for the look (`ui.glass_blur`, `ui.debug_overlay`) as it keeps
-    /// them: whether either changed. A switch the core lacks keeps Home's default.
+    /// The core's switches for the look (`ui.glass_blur`, `ui.debug_overlay`,
+    /// `ui.ratings.icons`) and the score Explore's Top rated is ordered by, as it keeps them:
+    /// whether any changed. A setting the core lacks keeps Home's default.
     pub fn take_switches(&mut self, settings: &Snapshot) -> bool {
         use crate::frost::{BLUR_KEY, OVERLAY_KEY, switch};
         let blur = switch(settings, BLUR_KEY).unwrap_or(true);
         let overlay = switch(settings, OVERLAY_KEY).unwrap_or(false);
-        let changed = (blur, overlay) != (self.blur, self.debug_overlay);
+        let mono = crate::ratings::mono(settings);
+        let by = crate::ratings::top_rated_by(settings);
+        let changed = (blur, overlay, mono, by)
+            != (
+                self.blur,
+                self.debug_overlay,
+                self.ratings_mono,
+                self.explore.by_setting,
+            );
         self.blur = blur;
         self.debug_overlay = overlay;
+        self.ratings_mono = mono;
+        self.explore.by_setting = by;
         changed
     }
 
@@ -1097,6 +1136,7 @@ impl Home {
             && self.all.is_none()
             && self.show.is_none()
             && self.detail.is_none()
+            && self.explore_detail.is_none()
             && self.browser.is_none()
             && !matches!(self.focus, Focus::Hero(_) | Focus::Row { .. })
             && self
@@ -1114,6 +1154,7 @@ impl Home {
             || self.all.is_some()
             || self.show.is_some()
             || self.detail.is_some()
+            || self.explore_detail.is_some()
             || self.browser.is_some()
         {
             return None;
@@ -1124,6 +1165,38 @@ impl Home {
         let k = self.tab.shelf()?;
         let id = self.content[k].rows.get(row)?.items.get(col)?.id;
         Some((k, id))
+    }
+
+    /// Since when the focus rests where it is (for the hero to follow it).
+    fn resting_since(&mut self, now: Duration) -> Duration {
+        match self.follow {
+            Some((f, at)) if f == self.focus => at,
+            _ => {
+                self.follow = Some((self.focus, now));
+                now
+            }
+        }
+    }
+
+    /// The Explore film the focus is on, with the tab showing and nothing over it: its TMDB
+    /// id.
+    fn explore_focused(&self) -> Option<u64> {
+        if self.playing.is_some()
+            || self.going_down.is_some()
+            || self.overlay.is_some()
+            || self.all.is_some()
+            || self.show.is_some()
+            || self.detail.is_some()
+            || self.explore_detail.is_some()
+            || self.browser.is_some()
+            || self.tab != Tab::Explore
+        {
+            return None;
+        }
+        let Focus::Explore(ExploreAt::Tile { row, col }) = self.focus else {
+            return None;
+        };
+        Some(self.explore.items(row).get(col)?.tmdb_id)
     }
 
     /// The time of day moved on (`secs`: the second of the local day); whether what shows
@@ -1151,6 +1224,10 @@ impl Home {
                 .and_then(|c| c.rows.get(row))
                 .is_some_and(|r| col < r.items.len()),
             Focus::Place(i) => self.tab == Tab::Explore && i < self.places.len(),
+            Focus::Explore(ExploreAt::Window) => self.tab == Tab::Explore,
+            Focus::Explore(ExploreAt::Tile { row, col }) => {
+                self.tab == Tab::Explore && col < self.explore.items(row).len()
+            }
         }
     }
 
@@ -1189,21 +1266,22 @@ impl Home {
             out.extend(asks.into_iter().map(Action::Playback));
         }
         // the hero follows the tile the focus rests on
-        match self.focused_tile() {
-            Some((k, id)) => {
-                let at = match self.follow {
-                    Some((f, at)) if f == self.focus => at,
-                    _ => {
-                        self.follow = Some((self.focus, now));
-                        now
-                    }
-                };
+        match (self.focused_tile(), self.explore_focused()) {
+            (Some((k, id)), _) => {
+                let at = self.resting_since(now);
                 if now >= at + HERO_FOLLOWS_AFTER && self.content[k].hero != Some(id) {
                     self.content[k].hero = Some(id);
                     changed = true;
                 }
             }
-            None => self.follow = None,
+            (None, Some(tmdb)) => {
+                let at = self.resting_since(now);
+                if now >= at + HERO_FOLLOWS_AFTER && self.explore.hero != Some(tmdb) {
+                    self.explore.hero = Some(tmdb);
+                    changed = true;
+                }
+            }
+            (None, None) => self.follow = None,
         }
         if let Some(k) = self.tab.shelf() {
             if !self.hero_rotates() {
@@ -1221,13 +1299,16 @@ impl Home {
     pub fn next_deadline(&self, now: Duration) -> Option<Duration> {
         let toast = self.toast.as_ref().map(|t| t.until);
         let player = self.playing.as_ref().and_then(|p| p.next_deadline(now));
-        let follow = self
+        let shelf = self
             .focused_tile()
-            .filter(|(k, id)| self.content[*k].hero != Some(*id))
-            .map(|_| match self.follow {
-                Some((f, at)) if f == self.focus => at + HERO_FOLLOWS_AFTER,
-                _ => now,
-            });
+            .is_some_and(|(k, id)| self.content[k].hero != Some(id));
+        let explore = self
+            .explore_focused()
+            .is_some_and(|t| self.explore.hero != Some(t));
+        let follow = (shelf || explore).then(|| match self.follow {
+            Some((f, at)) if f == self.focus => at + HERO_FOLLOWS_AFTER,
+            _ => now,
+        });
         [toast, player, self.hero_deadline(), follow]
             .into_iter()
             .flatten()
@@ -1251,14 +1332,16 @@ impl Home {
     /// Plays a library item as a new session: the core opens its file from where it stopped
     /// (`LibraryRequest::Play`), and plays it.
     fn play_item(&mut self, item: &lib::Item, now: Duration) -> Vec<Action> {
+        self.play_id(item.id, words::full_title(item), now)
+    }
+
+    /// Plays the library item `id`, called `title` while it opens.
+    fn play_id(&mut self, item: ItemId, title: String, now: Duration) -> Vec<Action> {
         let session = self.new_session();
         self.overlay = None;
-        self.playing = Some(Player::open(session, words::full_title(item), now));
+        self.playing = Some(Player::open(session, title, now));
         vec![
-            Action::Library(LibraryRequest::Play {
-                session,
-                item: item.id,
-            }),
+            Action::Library(LibraryRequest::Play { session, item }),
             Action::Playback(PlaybackRequest::Play { session }),
         ]
     }
@@ -1338,6 +1421,13 @@ impl Home {
             let step = v.key(key, repeat);
             return self.detail_step(step, now);
         }
+        if self.explore_detail.is_some() {
+            // only Back: the film isn't the library's, nothing plays
+            if !repeat && matches!(Cmd::of(key), Cmd::Back) {
+                self.explore_detail = None;
+            }
+            return Vec::new();
+        }
         if let Some(v) = self.show.as_mut() {
             let step = v.key(key, repeat);
             return self.show_step(step, now);
@@ -1361,6 +1451,7 @@ impl Home {
             Focus::Hero(b) => self.key_hero(cmd, b, now),
             Focus::Row { row, col } => self.key_row(cmd, row, col, now),
             Focus::Place(i) => self.key_place(cmd, i),
+            Focus::Explore(at) => self.key_explore(cmd, at, now),
         }
     }
 
@@ -1385,7 +1476,19 @@ impl Home {
                     self.focus = Focus::Place(i + 1);
                 }
             }
-            Cmd::Up | Cmd::Back => self.focus_bar(),
+            Cmd::Up => {
+                let n = self.explore.items(explore::TOP).len();
+                let at = if n > 0 {
+                    ExploreAt::Tile {
+                        row: explore::TOP,
+                        col: self.explore.rows[explore::TOP].col.min(n - 1),
+                    }
+                } else {
+                    ExploreAt::Window
+                };
+                self.set_explore_focus(at);
+            }
+            Cmd::Back => self.focus_bar(),
             Cmd::Ok => {
                 if let Some(r) = self.places.get(i) {
                     let word = Home::place_word(r.kind);
@@ -1601,7 +1704,11 @@ impl Home {
                 if let Some(next) = next.and_then(|n| Item::ALL.get(n).copied()) {
                     self.focus = Focus::Bar(next);
                     if let Some(tab) = next.tab() {
+                        let came = tab != self.tab && tab == Tab::Explore;
                         self.tab = tab;
+                        if came {
+                            return self.ask_explore();
+                        }
                     }
                 }
             }
@@ -1641,8 +1748,18 @@ impl Home {
     /// Down from the bar: where the focus was in the tab's content, else its hero, else its
     /// first row.
     fn enter_content(&mut self) {
-        if self.tab == Tab::Explore && !self.places.is_empty() {
-            self.focus = Focus::Place(0);
+        if self.tab == Tab::Explore {
+            // its first row's film where the focus was, else the window chooser
+            let n = self.explore.items(explore::POPULAR).len();
+            let at = if n > 0 {
+                ExploreAt::Tile {
+                    row: explore::POPULAR,
+                    col: self.explore.rows[explore::POPULAR].col.min(n - 1),
+                }
+            } else {
+                ExploreAt::Window
+            };
+            self.set_explore_focus(at);
             return;
         }
         let Some(k) = self.tab.shelf() else {
@@ -1794,6 +1911,231 @@ impl Home {
         Vec::new()
     }
 
+    /// The Explore lists shown, asked (the core answers at once from what it keeps, and
+    /// fetches again what is old).
+    fn ask_explore(&self) -> Vec<Action> {
+        self.explore
+            .shown()
+            .into_iter()
+            .map(Action::AskExplore)
+            .collect()
+    }
+
+    fn set_explore_focus(&mut self, at: ExploreAt) {
+        self.focus = Focus::Explore(at);
+        if let ExploreAt::Tile { row, col } = at
+            && let Some(r) = self.explore.rows.get_mut(row)
+        {
+            r.show(col);
+        }
+    }
+
+    /// The Explore films' keys: along a row, between the rows keeping the column on screen
+    /// (Up from Top rated reaches its window chooser), Folders under them; OK opens a film,
+    /// Play plays one the library has; Back to the bar.
+    fn key_explore(&mut self, cmd: Cmd, at: ExploreAt, now: Duration) -> Vec<Action> {
+        let (pop, top) = (explore::POPULAR, explore::TOP);
+        let n = |h: &Home, r: usize| h.explore.items(r).len();
+        // the column on screen, kept from row to row
+        let into = |h: &Home, from: usize, col: usize, to: usize| {
+            let on_screen = col.saturating_sub(h.explore.rows[from].first);
+            (h.explore.rows[to].first + on_screen).min(n(h, to).saturating_sub(1))
+        };
+        let tile = |row, col| ExploreAt::Tile { row, col };
+        match (at, cmd) {
+            (ExploreAt::Tile { row, col }, Cmd::Left) if col > 0 => {
+                self.set_explore_focus(tile(row, col - 1));
+            }
+            (ExploreAt::Tile { row, col }, Cmd::Right) if col + 1 < n(self, row) => {
+                self.set_explore_focus(tile(row, col + 1));
+            }
+            (ExploreAt::Tile { row, .. }, Cmd::Up) if row == pop => self.focus_bar(),
+            (ExploreAt::Tile { .. }, Cmd::Up) => self.set_explore_focus(ExploreAt::Window),
+            (ExploreAt::Tile { row, col }, Cmd::Down) if row == pop => {
+                let to = if n(self, top) > 0 {
+                    tile(top, into(self, pop, col, top))
+                } else {
+                    ExploreAt::Window
+                };
+                self.set_explore_focus(to);
+            }
+            (ExploreAt::Tile { .. }, Cmd::Down) => {
+                if !self.places.is_empty() {
+                    self.focus = Focus::Place(0);
+                }
+            }
+            (ExploreAt::Tile { row, col }, Cmd::Ok | Cmd::Play | Cmd::PlayPause) => {
+                if let Some(e) = self.explore.items(row).get(col).cloned() {
+                    return self.open_explore(e, cmd != Cmd::Ok, now);
+                }
+            }
+            (ExploreAt::Window, Cmd::Left | Cmd::Right) => {
+                let step = if cmd == Cmd::Left { -1 } else { 1 };
+                if let Some(list) = self.explore.move_window(step) {
+                    return vec![Action::AskExplore(list)];
+                }
+            }
+            (ExploreAt::Window, Cmd::Up) => {
+                if n(self, pop) > 0 {
+                    let col = self.explore.rows[pop].col.min(n(self, pop) - 1);
+                    self.set_explore_focus(tile(pop, col));
+                } else {
+                    self.focus_bar();
+                }
+            }
+            (ExploreAt::Window, Cmd::Down | Cmd::Ok) => {
+                if n(self, top) > 0 {
+                    let col = self.explore.rows[top].col.min(n(self, top) - 1);
+                    self.set_explore_focus(tile(top, col));
+                } else if !self.places.is_empty() {
+                    self.focus = Focus::Place(0);
+                }
+            }
+            (ExploreAt::Tile { .. } | ExploreAt::Window, Cmd::Back) => self.focus_bar(),
+            (
+                ExploreAt::Tile { .. },
+                Cmd::Left
+                | Cmd::Right
+                | Cmd::Pause
+                | Cmd::Stop
+                | Cmd::Forward
+                | Cmd::Rewind
+                | Cmd::Other,
+            )
+            | (
+                ExploreAt::Window,
+                Cmd::PlayPause
+                | Cmd::Play
+                | Cmd::Pause
+                | Cmd::Stop
+                | Cmd::Forward
+                | Cmd::Rewind
+                | Cmd::Other,
+            ) => {}
+        }
+        Vec::new()
+    }
+
+    /// An Explore film chosen (`play`: the Play key): one the library has is that item
+    /// (its own screen, or played); another opens a screen of its own, its fuller details
+    /// asked; nothing plays of it.
+    fn open_explore(&mut self, e: lib::ExploreItem, play: bool, now: Duration) -> Vec<Action> {
+        match e.in_library {
+            Some(id) => match self.explore.known.get(&id).cloned() {
+                Some(item) => self.open_item(&item, play, now),
+                None if play => {
+                    let title = match e.year {
+                        Some(y) => format!("{} ({y})", e.title),
+                        None => e.title.clone(),
+                    };
+                    self.play_id(id, title, now)
+                }
+                None => {
+                    // opened once the core says what it is
+                    self.explore.pending = Some(id);
+                    vec![Action::AskItem(id)]
+                }
+            },
+            None if play => {
+                self.toast(
+                    &format!("{} isn't in your library: nothing to play", e.title),
+                    now,
+                );
+                Vec::new()
+            }
+            None => {
+                let tmdb = e.tmdb_id;
+                self.explore_detail = Some(ExploreDetail::open(e));
+                vec![Action::AskExploreDetails(tmdb)]
+            }
+        }
+    }
+
+    /// An Explore list answered; what to ask next (the library items behind its films).
+    pub fn explore_answered(
+        &mut self,
+        list: lib::ExploreList,
+        explore: Result<lib::Explore, lib::ExploreError>,
+    ) -> Vec<Action> {
+        let wanted = self.explore.answered(list, explore);
+        self.explore_focus_valid();
+        wanted.into_iter().map(Action::AskItem).collect()
+    }
+
+    /// The core says an Explore list changed (or couldn't be fetched); what to ask.
+    pub fn explore_changed(
+        &mut self,
+        list: lib::ExploreList,
+        error: Option<lib::ExploreError>,
+    ) -> Vec<Action> {
+        let ask = self.explore.changed(list, error);
+        self.explore_focus_valid();
+        ask.into_iter().map(Action::AskExplore).collect()
+    }
+
+    /// An Explore film's fuller details; whether its screen shows them.
+    pub fn explore_details_answered(
+        &mut self,
+        tmdb: u64,
+        details: Result<Box<lib::Details>, lib::ExploreError>,
+    ) -> bool {
+        self.explore_detail
+            .as_mut()
+            .is_some_and(|d| d.answered(tmdb, details))
+    }
+
+    /// A library item the core answered by id: kept wherever it shows; an Explore film
+    /// chosen before it came opens now. Whether anything changed, and what to ask.
+    pub fn item_answered(&mut self, item: &lib::Item, now: Duration) -> (bool, Vec<Action>) {
+        let changed = self.item_changed(item);
+        if self.explore.pending == Some(item.id) {
+            self.explore.pending = None;
+            if self.explore_focused().is_some() {
+                return (true, self.open_item(item, false, now));
+            }
+        }
+        (changed, Vec::new())
+    }
+
+    /// A library item asked by id couldn't be had.
+    pub fn item_unanswered(&mut self, id: ItemId) {
+        self.explore.item_failed(id);
+        if self.explore.pending == Some(id) {
+            self.explore.pending = None;
+        }
+    }
+
+    /// The library items to ask again when their kind's ratings change: the film's own
+    /// screen's, Explore's.
+    pub fn rated_items(&self) -> Vec<ItemId> {
+        let mut ids = self.explore.library_ids();
+        if let Some(d) = &self.detail
+            && !ids.contains(&d.item.id)
+        {
+            ids.push(d.item.id);
+        }
+        ids
+    }
+
+    /// The focus on Explore's films kept where it can be after a list changed.
+    fn explore_focus_valid(&mut self) {
+        if let Focus::Explore(ExploreAt::Tile { row, col }) = self.focus {
+            let n = self.explore.items(row).len();
+            let at = match (n, row) {
+                (0, explore::POPULAR) if self.tab == Tab::Explore => None,
+                (0, _) => Some(ExploreAt::Window),
+                (n, _) => Some(ExploreAt::Tile {
+                    row,
+                    col: col.min(n - 1),
+                }),
+            };
+            match at {
+                Some(at) => self.set_explore_focus(at),
+                None => self.focus_bar(),
+            }
+        }
+    }
+
     /// An item chosen: a film opens its own screen, unless it is in progress or `play` (the
     /// Play key), which play it; anything else plays.
     fn open_item(&mut self, item: &lib::Item, play: bool, now: Duration) -> Vec<Action> {
@@ -1888,3 +2230,6 @@ impl Home {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod explore_tests;

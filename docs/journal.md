@@ -2420,3 +2420,18 @@ Log: `docs/logs/2026-12-17-core-ratings-explore.md` (shell-dev).
 - 1305 tests pass. Not reviewed yet (with Home's part, once).
 - **Decided by the main session:** refresh at 6 days stays; the whole library costs two
   requests a refresh, well inside MDBList's limits.
+
+## 2026-12-17 — Home: rating icons and the Explore page
+
+Log: `docs/logs/2026-12-17-home-ratings-explore.md` (ui-dev).
+
+- **Ratings** after the facts line in the hero, a film's screen and Explore: Rotten
+  Tomatoes critics, audience, IMDb, each a glyph of Tern's own and its score (`ratings.rs`,
+  `Kind::Rating` in the shader: tomato or splat, tub or tipped tub, star badge; colour or
+  white by `ui.ratings.icons`). No source's logo is in the repository.
+- **Explore** (`explore.rs`, `layout/explore.rs`): a hero that follows the focus, Popular,
+  Top rated with a window chooser (Up from the row) and "by <source>", then the places as
+  a Folders row. A film in the library opens as it does on Movies; another opens a screen
+  of the same look without Play or Options ("Not in your library").
+- MDBList's notice beside TMDB's. 1320 tests pass. Shots looked at (local).
+- **Open for the user:** the Folders row on Explore; the badge's look; no hero buttons there.

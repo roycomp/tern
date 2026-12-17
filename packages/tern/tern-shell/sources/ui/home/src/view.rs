@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use tern_api::library::ItemId;
 
-use crate::home::{Focus, HeroButton, Home, Item, Overlay, ROWS, Tab};
+use crate::home::{ExploreAt, Focus, HeroButton, Home, Item, Overlay, ROWS, Tab};
 use crate::layout;
 use crate::motion::{Spring, speed};
 use crate::player::{Control, ListKind};
@@ -29,6 +29,8 @@ pub const PLACES: usize = 3;
 pub const FULL: usize = 4;
 /// A show's episodes: (`EPISODES`, the season's index, the episode's).
 pub const EPISODES: usize = 5;
+/// Explore's films: (`EXPLORE`, the row, the film's index).
+pub const EXPLORE: usize = 6;
 
 /// The player's springs: the overlay, the thin bar, each control's focus, a list opening and
 /// its lens and scroll (in items).
@@ -208,6 +210,8 @@ pub enum Screen {
     Chooser,
     /// A film's own screen, its Options menu open or not.
     Detail(bool),
+    /// An Explore film not in the library, on its own screen.
+    ExploreDetail,
     Show,
     Full,
     /// A folder, by its depth.
@@ -227,6 +231,8 @@ impl Screen {
             } else {
                 Screen::Detail(d.menu.is_some())
             }
+        } else if home.explore_detail.is_some() {
+            Screen::ExploreDetail
         } else if home.show.is_some() {
             Screen::Show
         } else if home.all.is_some() {
@@ -290,6 +296,15 @@ pub struct View {
     pub hero_now: [Option<ItemId>; 2],
     pub hero_was: [Option<ItemId>; 2],
     pub hero_mix: [Spring; 2],
+    /// Explore: each row's scroll, right; the window chooser's lens (the window's index) and
+    /// whether it has the focus (0 to 1); the hero's film, the one before it and the change
+    /// from it (0 to 1).
+    pub explore_rows: [Spring; crate::explore::ROWS],
+    pub window_lens: Spring,
+    pub window_focus: Spring,
+    pub explore_now: Option<u64>,
+    pub explore_was: Option<u64>,
+    pub explore_mix: Spring,
     /// Settings' motion.
     pub set: SetSprings,
     /// The screen showing, and how far the change to it has come (0 to 1): what was on
@@ -345,6 +360,15 @@ impl View {
             hero_now: [None; 2],
             hero_was: [None; 2],
             hero_mix: [Spring::new(1.0, speed::FADE); 2],
+            explore_rows: springs(speed::MOVE),
+            window_lens: Spring::new(
+                crate::explore::window_index(crate::explore::DEFAULT_WINDOW) as f32,
+                speed::MOVE,
+            ),
+            window_focus: Spring::new(0.0, speed::FADE),
+            explore_now: None,
+            explore_was: None,
+            explore_mix: Spring::new(1.0, speed::FADE),
             set: SetSprings::new(),
             screen: Screen::of(home),
             turn: Spring::new(1.0, speed::FADE),
@@ -387,7 +411,11 @@ impl View {
                 &mut self.season_lens,
                 &mut self.season_focus,
                 &mut self.turn,
+                &mut self.window_lens,
+                &mut self.window_focus,
+                &mut self.explore_mix,
             ])
+            .chain(&mut self.explore_rows)
             .chain(&mut self.hero_mix)
             .chain(self.play.all_mut())
             .chain(self.set.all_mut());
@@ -483,7 +511,7 @@ impl View {
         }
         let in_bar = match home.focus {
             Focus::Bar(i) => Some(i),
-            Focus::Hero(_) | Focus::Row { .. } | Focus::Place(_) => None,
+            Focus::Hero(_) | Focus::Row { .. } | Focus::Place(_) | Focus::Explore(_) => None,
         };
         let menu_open = matches!(home.overlay, Some(Overlay::Power(_)));
         for item in Item::ALL {
@@ -535,7 +563,17 @@ impl View {
             .or(match (home.focus, home.tab.shelf()) {
                 (Focus::Row { row, col }, Some(k)) if home.overlay.is_none() => Some((k, row, col)),
                 (Focus::Place(i), _) if home.overlay.is_none() => Some((PLACES, 0, i)),
-                (Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Place(_), _) => None,
+                (Focus::Explore(ExploreAt::Tile { row, col }), _) if home.overlay.is_none() => {
+                    Some((EXPLORE, row, col))
+                }
+                (
+                    Focus::Row { .. }
+                    | Focus::Bar(_)
+                    | Focus::Hero(_)
+                    | Focus::Place(_)
+                    | Focus::Explore(_),
+                    _,
+                ) => None,
             });
         for (id, s) in self.tiles.iter_mut() {
             target(s, Some(*id) == focused);
@@ -547,6 +585,22 @@ impl View {
                 .to(1.0);
         }
         self.tiles.retain(|_, s| !(s.settled() && s.target == 0.0));
+        // Explore: its rows' scroll, the window chooser, the hero's change of film
+        for (r, s) in self.explore_rows.iter_mut().enumerate() {
+            s.to(home.explore.rows[r].first as f32 * layout::COL);
+        }
+        self.window_lens
+            .to(crate::explore::window_index(home.explore.window) as f32);
+        target(
+            &mut self.window_focus,
+            home.focus == Focus::Explore(ExploreAt::Window) && home.overlay.is_none(),
+        );
+        if home.explore.hero != self.explore_now {
+            self.explore_was = self.explore_now;
+            self.explore_now = home.explore.hero;
+            self.explore_mix.snap(0.0);
+            self.explore_mix.to(1.0);
+        }
         if home.tab != self.shown_tab {
             self.shown_tab = home.tab;
             self.content.snap(0.0);
@@ -655,7 +709,11 @@ impl View {
                 &mut self.season_lens,
                 &mut self.season_focus,
                 &mut self.turn,
+                &mut self.window_lens,
+                &mut self.window_focus,
+                &mut self.explore_mix,
             ])
+            .chain(&mut self.explore_rows)
             .chain(&mut self.hero_mix)
             .chain(self.play.all_mut())
             .chain(self.set.all_mut());
@@ -689,7 +747,11 @@ impl View {
                 &self.season_lens,
                 &self.season_focus,
                 &self.turn,
+                &self.window_lens,
+                &self.window_focus,
+                &self.explore_mix,
             ])
+            .chain(&self.explore_rows)
             .chain(&self.hero_mix)
             .chain(self.play.all())
             .chain(self.set.all());

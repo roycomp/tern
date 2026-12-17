@@ -286,8 +286,15 @@ pub fn option(key: &str, option: &str) -> String {
         ("player.subtitles", "off") => "Off",
         ("player.subtitles", "forced") => "Forced only",
         ("player.subtitles", "on") => "On",
+        ("library.backdrop_size", "720p") => "720p",
+        ("library.backdrop_size", "1080p") => "1080p",
         ("library.backdrop_size", "4k") => "4K",
         ("library.backdrop_size", "original") => "Original",
+        ("ui.ratings.icons", "colour") => "Colour",
+        ("ui.ratings.icons", "mono") => "Black and white",
+        ("explore.top_rated_by", "imdb") => "IMDb",
+        ("explore.top_rated_by", "rt_critics") => "Rotten Tomatoes critics",
+        ("explore.top_rated_by", "rt_audience") => "Rotten Tomatoes audience",
         ("cec.device_type", "playback") => "Playback device",
         ("cec.device_type", "recording") => "Recording device",
         (KEEP_ALIVE, "off") => "Off",
@@ -453,6 +460,12 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         "ui.debug_overlay" => {
             "Applies at once; frame times, the GPU's work and the box's load in a corner"
                 .to_string()
+        }
+        "ui.ratings.icons" => {
+            format!("{when}; the critics', audience's and IMDb's marks beside a film's scores")
+        }
+        "explore.top_rated_by" => {
+            format!("{when}; the score Explore's Top rated row is ordered by")
         }
         "video.match_resolution"
             if snap

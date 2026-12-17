@@ -197,6 +197,139 @@ vec2 lens_away(vec2 p, vec2 half_size, vec2 n) {
     vec2 away = p - clamp(p, -(half_size - vec2(m)), half_size - vec2(m));
     return dot(away, away) > 1e-6 ? normalize(away) : n;
 }
+// the ratings' icons (crate::ratings::Glyph), Tern's own drawings: `q` runs from -1 to 1
+// across the square, y down. Each part is laid over what is under it; in the all-white
+// look a part cuts a thin gap round itself instead, so the drawing still reads in one colour
+vec4 put(vec4 under, float d, vec3 col, float gap, bool mono) {
+    float k = cover(d);
+    float cut = cover(d - gap);
+    if (mono) {
+        return vec4(k) + under * (1.0 - cut);
+    }
+    return vec4(col * k, k) + under * (1.0 - k);
+}
+float circ(vec2 p, vec2 c, float r) {
+    return length(p - c) - r;
+}
+float blend_min(float a, float b, float k) {
+    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+}
+float stroke(vec2 p, vec2 a, vec2 b, float r) {
+    vec2 pa = p - a;
+    vec2 ba = b - a;
+    float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+    return length(pa - ba * h) - r;
+}
+// a five-pointed star, a point up: its tips `ro` from the middle, its notches `ri`
+float star5(vec2 p, float ro, float ri) {
+    float seg = 1.2566371;
+    float a = atan(p.x + 1e-5, -p.y);
+    a = abs(mod(a + 0.5 * seg, seg) - 0.5 * seg);
+    vec2 q = length(p) * vec2(cos(a), sin(a));
+    vec2 t = vec2(ro, 0.0);
+    vec2 e = ri * vec2(cos(0.5 * seg), sin(0.5 * seg)) - t;
+    vec2 w = q - t;
+    float h = clamp(dot(w, e) / dot(e, e), 0.0, 1.0);
+    float d = length(w - e * h);
+    return e.x * w.y - e.y * w.x > 0.0 ? -d : d;
+}
+// a tub, wider at its opening (`top`) than at its foot (`bot`), its half widths `wt`, `wb`
+float tub(vec2 p, float top, float bot, float wt, float wb) {
+    float u = clamp((p.y - top) / (bot - top), 0.0, 1.0);
+    float slope = (wt - wb) / (bot - top);
+    float dx = (abs(p.x) - mix(wt, wb, u)) / sqrt(1.0 + slope * slope);
+    return max(dx, max(top - p.y, p.y - bot));
+}
+const vec3 SPLAT[7] = vec3[7](
+    vec3(0.30, 0.66, 0.22), vec3(1.20, 0.60, 0.17), vec3(2.05, 0.70, 0.24),
+    vec3(2.95, 0.58, 0.16), vec3(3.80, 0.68, 0.22), vec3(4.70, 0.60, 0.18),
+    vec3(5.55, 0.70, 0.20));
+const vec3 CORN_UP[5] = vec3[5](
+    vec3(-0.44, -0.24, 0.25), vec3(0.44, -0.24, 0.25), vec3(-0.19, -0.48, 0.27),
+    vec3(0.20, -0.50, 0.26), vec3(0.00, -0.76, 0.21));
+const vec3 CORN_OUT[5] = vec3[5](
+    vec3(0.46, 0.70, 0.19), vec3(0.78, 0.76, 0.15), vec3(0.56, 0.40, 0.17),
+    vec3(0.86, 0.48, 0.12), vec3(0.30, 0.12, 0.15));
+vec4 rating_icon(int which, vec2 q, bool mono) {
+    const float GAP = 0.11;
+    vec4 c = vec4(0.0);
+    if (which == 0) {
+        // a tomato: its body, a gleam on it, its leaves and stalk
+        float body = (length((q - vec2(0.0, 0.16)) / vec2(0.90, 0.78)) - 1.0) * 0.78;
+        c = put(c, body, vec3(0.88, 0.18, 0.12), GAP, mono);
+        if (!mono) {
+            float gleam = (length((q - vec2(-0.42, -0.06)) / vec2(0.14, 0.22)) - 1.0) * 0.14;
+            float g = cover(gleam) * 0.45;
+            c.rgb = mix(c.rgb, vec3(c.a), g);
+        }
+        float leaf = star5(q - vec2(0.0, -0.56), 0.50, 0.18) - 0.03;
+        leaf = min(leaf, stroke(q, vec2(0.0, -0.6), vec2(0.16, -0.96), 0.08));
+        c = put(c, leaf, vec3(0.30, 0.64, 0.20), GAP, mono);
+    } else if (which == 1) {
+        // a splat: a blob, its arms, and drops thrown off
+        float d = circ(q, vec2(0.0, 0.02), 0.46);
+        for (int i = 0; i < 7; i++) {
+            vec3 s = SPLAT[i];
+            d = blend_min(d, circ(q, vec2(sin(s.x), -cos(s.x)) * s.y, s.z), 0.18);
+        }
+        d = min(d, circ(q, vec2(0.80, -0.78), 0.10));
+        d = min(d, circ(q, vec2(-0.90, 0.56), 0.08));
+        d = min(d, circ(q, vec2(0.66, 0.90), 0.07));
+        c = put(c, d, vec3(0.44, 0.70, 0.20), GAP, mono);
+    } else if (which == 2 || which == 3) {
+        // a popcorn tub, striped, full; or tipped over on its side, the corn spilt
+        bool up = which == 2;
+        vec3 red = up ? vec3(0.86, 0.15, 0.15) : vec3(0.55, 0.32, 0.30);
+        vec3 paper = up ? vec3(0.97, 0.95, 0.91) : vec3(0.70, 0.68, 0.65);
+        vec3 corn = up ? vec3(1.00, 0.91, 0.60) : vec3(0.76, 0.70, 0.55);
+        vec3 edge = corn * 0.70;
+        float scale = up ? 1.0 : 0.78;
+        vec2 t = up ? q : vec2(dot(q - vec2(0.02, 0.30), vec2(0.24, 0.97)),
+            dot(q - vec2(0.02, 0.30), vec2(-0.97, 0.24))) / scale;
+        float body = tub(t, -0.10, 0.95, 0.66, 0.44) * scale;
+        float hw = mix(0.66, 0.44, clamp((t.y + 0.10) / 1.05, 0.0, 1.0));
+        float st = (t.x / hw + 1.0) * 2.5;
+        float dd = abs(fract((st - 0.5) * 0.5 + 0.5) - 0.5) * 2.0;
+        float fw = max(fwidth(st), 1e-3);
+        float stripe_red = clamp(0.5 - (dd - 0.5) / fw, 0.0, 1.0);
+        float seam = clamp(0.5 - (abs(dd - 0.5) - 0.09) / fw, 0.0, 1.0);
+        if (up) {
+            for (int i = 0; i < 5; i++) {
+                vec3 kn = CORN_UP[i];
+                float d = circ(q, kn.xy, kn.z);
+                c = put(c, d - 0.05, edge, 0.0, mono);
+                c = put(c, d, corn, GAP, mono);
+            }
+        }
+        float k = cover(body);
+        float cut = cover(body - GAP);
+        if (mono) {
+            float a = k * (1.0 - seam);
+            c = vec4(a) + c * (1.0 - cut);
+        } else {
+            vec3 col = mix(paper, red, stripe_red);
+            c = vec4(col * k, k) + c * (1.0 - k);
+        }
+        if (!up) {
+            for (int i = 0; i < 5; i++) {
+                vec3 kn = CORN_OUT[i];
+                float d = circ(q, kn.xy, kn.z);
+                c = put(c, d - 0.05, edge, 0.0, mono);
+                c = put(c, d, corn, GAP, mono);
+            }
+        }
+    } else {
+        // a star badge: a rounded square, a star in it
+        vec2 n;
+        float badge = g2box(q, vec2(0.86), 0.36, n);
+        c = put(c, badge, vec3(0.97, 0.74, 0.10), GAP, mono);
+        float star = star5(q - vec2(0.0, 0.05), 0.66, 0.27) - 0.04;
+        float s = cover(star);
+        c = mono ? c * (1.0 - s) : vec4(mix(c.rgb, vec3(0.10, 0.07, 0.02) * c.a, s), c.a);
+    }
+    return c;
+}
 void main() {
     int kind = int(v_params.y + 0.5);
     float a = v_params.z;
@@ -306,6 +439,10 @@ void main() {
         float d = g2box(p, size * 0.5, v_params.x, n);
         float done = step(v_local.x, a);
         c = v_color * cover(d) * mix(0.25, 1.0, done);
+    } else if (kind == 6) {
+        // a rating's icon (above), in the square inside the quad
+        vec2 q = p / (0.5 * min(size.x, size.y));
+        c = rating_icon(int(a + 0.5), q, b > 0.5) * v_color;
     } else {
         // a picture (premultiplied, as the core decodes it), clipped by the same outline as
         // the rest, darkened toward its foot (a) and its left (b) for words over it
@@ -454,6 +591,7 @@ mod tests {
             "kind == 2",
             "kind == 3",
             "kind == 4",
+            "kind == 6",
         ] {
             assert!(shape_fs.contains(k), "{k}");
         }

@@ -37,6 +37,10 @@ pub enum Kind {
     /// clipped by the shape's rounded outline, multiplied by the colour (white: as it is);
     /// darkened toward its foot by `a` and toward its left by `b` (words over it).
     Picture,
+    /// A rating's icon, Tern's own drawing (`crate::ratings::Glyph`), drawn by its distance
+    /// field in the square quad, crisp at any size: `a` which (`Glyph::code`), `b` 1 for the
+    /// all-white look; multiplied by the colour (white: as drawn).
+    Rating,
 }
 
 impl Kind {
@@ -49,6 +53,7 @@ impl Kind {
             Kind::Art => 3.0,
             Kind::Progress => 4.0,
             Kind::Picture => 5.0,
+            Kind::Rating => 6.0,
         }
     }
 }

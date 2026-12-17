@@ -326,10 +326,12 @@ fn the_power_menu_and_settings_are_layers_over_home() {
         "the page faded out; a scrim, the pane and its rows"
     );
     h.key(Key::Back, false, NOW);
+    // the page under the bar now Explore's (passed on the way), with its chooser's layer
+    let under = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr).layers.len();
     h.key(Key::Right, false, NOW);
     h.key(Key::Select, false, NOW);
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
-    assert_eq!(s.layers.len(), base + 1, "the menu");
+    assert_eq!(s.layers.len(), under + 1, "the menu");
 }
 
 /// Whether `scene` draws the icon, by its place in the atlas.
@@ -379,9 +381,10 @@ fn the_bar_draws_its_icons_regular_and_the_focused_one_filled() {
     v.step(NOW + Duration::from_millis(60));
     let s = scene(&h, &v, &f, NOW, Transfer::Sdr);
     let g = |fill| f.icon(Icon::Explore, fill, IconSize::Bar).map(|g| g.atlas);
-    let alphas: Vec<f32> = s.layers[1]
-        .glyphs
+    let alphas: Vec<f32> = s
+        .layers
         .iter()
+        .flat_map(|l| &l.glyphs)
         .filter(|q| Some(q.atlas) == g(false) || Some(q.atlas) == g(true))
         .map(|q| q.color[3])
         .collect();
@@ -915,4 +918,64 @@ fn a_screen_left_mid_turn_fades_from_where_it_was() {
     let (_, next) = turn_frame(&home, &mut view, &fonts, at, &mut last);
     assert!(view.turning());
     assert_eq!(seen(&next), seen(&rest), "the frame drawn, not nothing");
+}
+
+/// The rating icons a scene draws, left to right: (glyph code, mono).
+fn rating_icons(s: &Scene) -> Vec<(u32, bool)> {
+    let mut icons: Vec<&Shape> = s
+        .layers
+        .iter()
+        .flat_map(|l| l.shapes.iter())
+        .filter(|g| g.kind == Kind::Rating && g.opacity > 0.0)
+        .collect();
+    icons.sort_by(|a, b| a.x.total_cmp(&b.x));
+    icons.iter().map(|g| (g.a as u32, g.b > 0.5)).collect()
+}
+
+#[test]
+fn the_hero_s_facts_carry_the_ratings_in_order_missing_ones_left_out() {
+    use tern_api::library::{Details, Ratings, Score};
+    let f = fonts();
+    let rated = |r: Ratings| {
+        let mut items = films(1, 4);
+        for i in &mut items {
+            i.details = Some(Box::new(Details {
+                ratings: r,
+                ..Details::default()
+            }));
+        }
+        let mut h = Home::with_settings(tern_api::fake::FakeCore::new().settings());
+        stock(&mut h, Shelf::Films, Vec::new(), items, None);
+        h
+    };
+    let score = |value| Some(Score { value, votes: None });
+    // all three: critics (tomato), audience (popcorn), IMDb (the badge)
+    let h = rated(Ratings {
+        imdb: score(74),
+        rt_critics: score(92),
+        rt_audience: score(86),
+    });
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert_eq!(rating_icons(&s), vec![(0, false), (2, false), (4, false)]);
+    // the critics under 60: the splat; no audience score: no gap, no icon
+    let h = rated(Ratings {
+        imdb: score(61),
+        rt_critics: score(41),
+        rt_audience: None,
+    });
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert_eq!(rating_icons(&s), vec![(1, false), (4, false)]);
+    // the audience under 60: the tipped tub; in black and white
+    let mut h = rated(Ratings {
+        imdb: None,
+        rt_critics: None,
+        rt_audience: score(30),
+    });
+    h.ratings_mono = true;
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert_eq!(rating_icons(&s), vec![(3, true)]);
+    // none: nothing drawn
+    let h = rated(Ratings::default());
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert!(rating_icons(&s).is_empty());
 }

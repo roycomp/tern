@@ -737,8 +737,10 @@ fn tmdb_s_notice_stands_under_the_library_s_settings_and_a_key_shows_only_its_en
         .iter()
         .rposition(|x| matches!(&x.id, RowId::Setting(k) if k.starts_with("library.")))
         .expect("the library's rows");
-    assert_eq!(notice, last + 1);
-    assert_eq!(rows.iter().filter(|x| x.kind == RowKind::Notice).count(), 1);
+    assert!(notice > last);
+    assert_eq!(rows[notice + 1].kind, RowKind::Notice);
+    assert_eq!(rows[notice + 1].label, tern_api::library::MDBLIST_NOTICE);
+    assert_eq!(rows.iter().filter(|x| x.kind == RowKind::Notice).count(), 2);
     // a key: set or not, never itself
     let key = rows
         .iter()

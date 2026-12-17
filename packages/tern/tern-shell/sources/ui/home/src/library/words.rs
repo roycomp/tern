@@ -202,6 +202,51 @@ pub fn hero_facts(item: &Item) -> String {
     parts.join("  \u{b7}  ")
 }
 
+/// An Explore film's facts: its year, then once its fuller details came its length, its
+/// certification and up to three genres, apart by dots.
+pub fn explore_facts(year: Option<u16>, d: Option<&Details>) -> String {
+    let mut parts = Vec::new();
+    if let Some(y) = d.and_then(|d| d.year).or(year) {
+        parts.push(y.to_string());
+    }
+    if let Some(r) = d.and_then(|d| d.runtime) {
+        parts.push(runtime(r));
+    }
+    if let Some(c) = d
+        .and_then(|d| d.certification.as_deref())
+        .filter(|c| !c.trim().is_empty())
+    {
+        parts.push(c.to_string());
+    }
+    if let Some(d) = d
+        && !d.genres.is_empty()
+    {
+        parts.push(
+            d.genres
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    }
+    parts.join("  \u{b7}  ")
+}
+
+/// Who an Explore film is by and with, from its fuller details: `Directed by A · With B, C,
+/// D`; none before they came.
+pub fn explore_people(d: &Details) -> Option<String> {
+    let mut parts = Vec::new();
+    if !d.directors.is_empty() {
+        parts.push(format!("Directed by {}", d.directors.join(", ")));
+    }
+    if !d.cast.is_empty() {
+        let names: Vec<&str> = d.cast.iter().take(4).map(|c| c.name.as_str()).collect();
+        parts.push(format!("With {}", names.join(", ")));
+    }
+    (!parts.is_empty()).then(|| parts.join("  \u{b7}  "))
+}
+
 /// The overview the hero shows: an episode's own, else its show's; a film's.
 pub fn overview(item: &Item) -> Option<&str> {
     let (title, own) = about(item);
@@ -312,6 +357,24 @@ pub fn progress(s: &UserState) -> Option<f32> {
         return None;
     }
     Some((r.as_secs_f32() / d.as_secs_f32()).clamp(0.02, 1.0))
+}
+
+/// What an Explore list or film that can't be had says, as a sentence that says what to do.
+pub fn explore_refusal(e: tern_api::library::ExploreError) -> String {
+    use tern_api::library::ExploreError as E;
+    match e {
+        E::Loading => "Asking TMDB\u{2026}".to_string(),
+        E::NoKey => "Explore's films come from TMDB: set a TMDB key in Settings, Media, \
+                     Library."
+            .to_string(),
+        E::KeyRefused => "TMDB refused the key: check it in Settings, Media, Library.".to_string(),
+        E::Unreachable => {
+            "TMDB can't be reached just now: check the network; Explore asks again when you \
+             come back."
+                .to_string()
+        }
+        E::Library(e) => format!("The library can't answer: {}.", refusal(e)),
+    }
 }
 
 /// Why the library didn't do it, as a clause.

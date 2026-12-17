@@ -530,13 +530,31 @@ fn update_library_scans_and_says_its_counts_once_done() {
     assert!(r.front.home.toast.is_none());
 }
 
+/// From wherever the focus is to Explore's Folders row: Down past its film rows, answered
+/// or not.
+fn to_folders(r: &mut Rig) {
+    if r.front.home.tab != crate::home::Tab::Explore {
+        r.key(Key::Up);
+        for _ in 0..2 {
+            r.key(Key::Right);
+        }
+    }
+    r.turn();
+    for _ in 0..3 {
+        if r.front.home.focus == crate::home::Focus::Place(0) {
+            break;
+        }
+        r.key(Key::Down);
+    }
+    assert_eq!(r.front.home.focus, crate::home::Focus::Place(0));
+}
+
 #[test]
 fn the_browser_opens_from_explore_its_video_plays_and_the_end_returns_there() {
     let mut r = Rig::new();
     r.stock();
-    for k in [Key::Up, Key::Right, Key::Right, Key::Down, Key::Select] {
-        r.key(k);
-    }
+    to_folders(&mut r);
+    r.key(Key::Select);
     r.turn();
     let e = r.core.answer(&[("Show", EntryKind::Folder)]);
     r.events(e);
@@ -603,8 +621,7 @@ fn explore_shows_the_places_and_each_opens_in_the_browser() {
         r.key(Key::Right);
     }
     assert_eq!(r.front.home.tab, crate::home::Tab::Explore);
-    r.key(Key::Down);
-    assert_eq!(r.front.home.focus, crate::home::Focus::Place(0));
+    to_folders(&mut r);
     r.key(Key::Select);
     r.turn();
     let root = FakeCore::roots()[0].path.clone();
@@ -1081,4 +1098,78 @@ fn the_library_s_pictures_are_asked_uploaded_two_a_frame_faded_in_and_then_rest(
             .any(|l| l.contains("pictures") && l.contains("uploaded") && l.contains("MB")),
         "{lines:?}"
     );
+}
+
+#[test]
+fn explore_asks_its_lists_on_the_tab_its_films_open_and_a_new_order_is_asked_again() {
+    use crate::explore::{POPULAR, TOP};
+    use crate::home::{ExploreAt, Focus};
+    use tern_api::library::{ExploreList, RatingSource, Window};
+    let mut r = Rig::new();
+    r.stock();
+    r.core.take_requests();
+    r.key(Key::Up);
+    for _ in 0..2 {
+        r.key(Key::Right);
+    }
+    r.turn();
+    let asked: Vec<ExploreList> = r
+        .core
+        .take_requests()
+        .into_iter()
+        .filter_map(|q| {
+            if let Request::Library(LibraryRequest::Explore { list, .. }) = q {
+                Some(list)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        vec![ExploreList::Popular, ExploreList::TopRated(Window::Year)]
+    );
+    r.turn();
+    let home = &r.front.home;
+    assert!(!home.explore.items(POPULAR).is_empty());
+    assert!(!home.explore.items(TOP).is_empty());
+    assert_eq!(home.explore.by(), Some(RatingSource::Imdb));
+    // the library's films behind the lists asked and kept
+    assert!(!home.explore.library_ids().is_empty());
+    // a film the library hasn't: its own screen, its details from the core
+    let col = home
+        .explore
+        .items(POPULAR)
+        .iter()
+        .position(|e| e.in_library.is_none())
+        .expect("a film not in the library");
+    r.key(Key::Down);
+    for _ in 0..col {
+        r.key(Key::Right);
+    }
+    assert_eq!(
+        r.front.home.focus,
+        Focus::Explore(ExploreAt::Tile { row: POPULAR, col })
+    );
+    r.key(Key::Select);
+    r.turn();
+    r.turn();
+    let d = r.front.home.explore_detail.as_ref().expect("its screen");
+    assert!(d.details.is_some(), "its details answered");
+    r.key(Key::Back);
+    assert!(r.front.home.explore_detail.is_none());
+    // Top rated ordered by another score: the core says the lists changed; asked again
+    r.core.send(Request::Settings(
+        tern_api::settings::SettingsRequest::Set {
+            id: tern_api::settings::SettingsId(9),
+            key: tern_api::settings::SettingKey::new("explore.top_rated_by"),
+            value: tern_api::settings::Value::Choice("rt_critics".to_string()),
+        },
+    ));
+    for e in r.core.take_ready() {
+        r.next(Next::Event(e));
+    }
+    r.turn();
+    r.turn();
+    assert_eq!(r.front.home.explore.by(), Some(RatingSource::RtCritics));
 }

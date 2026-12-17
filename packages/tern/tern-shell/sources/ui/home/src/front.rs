@@ -280,6 +280,9 @@ impl Front {
                 Action::CloseAll => self.library.forget_all(),
                 Action::AskEpisodes(show) => self.library.ask_episodes(show),
                 Action::CloseEpisodes => self.library.forget_episodes(),
+                Action::AskExplore(list) => self.library.ask_explore(list),
+                Action::AskExploreDetails(tmdb) => self.library.ask_explore_details(tmdb),
+                Action::AskItem(item) => self.library.ask_item(item),
                 Action::Power(r) => {
                     self.say(&format!("power: {r:?} asked"));
                     self.requests.push(Request::Power(r));
@@ -404,6 +407,45 @@ impl Front {
                 if !self.home.item_changed(&item) {
                     return;
                 }
+            }
+            Update::Details { item, details } => match details {
+                Ok(i) => {
+                    let (changed, actions) = self.home.item_answered(&i, now);
+                    self.act(actions);
+                    if !changed {
+                        return;
+                    }
+                }
+                Err(_) => {
+                    self.home.item_unanswered(item);
+                    return;
+                }
+            },
+            Update::Explore { list, explore } => {
+                let actions = self.home.explore_answered(list, explore);
+                self.act(actions);
+            }
+            Update::ExploreChanged { list, error } => {
+                let actions = self.home.explore_changed(list, error);
+                self.act(actions);
+            }
+            Update::ExploreDetails { tmdb_id, details } => {
+                if !self.home.explore_details_answered(tmdb_id, details) {
+                    return;
+                }
+            }
+            Update::RatingsChanged(kind) => {
+                // what shows of the kind beyond its rows asked again: the full list, a film's
+                // screen, Explore's library films
+                if let Some((k, sort)) = self.home.all_open().filter(|(k, _)| *k == kind) {
+                    self.library.ask_all(k, sort);
+                }
+                if kind == tern_api::library::Kind::Films {
+                    for id in self.home.rated_items() {
+                        self.library.ask_item(id);
+                    }
+                }
+                return;
             }
             Update::Artwork { item, choices } => {
                 if !self.home.artwork_answered(item, choices) {

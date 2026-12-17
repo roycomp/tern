@@ -32,7 +32,7 @@ pub fn layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer> {
         alpha: a,
         ..Layer::new()
     };
-    hero_words(&mut l, fonts, art, &v.item, 1.0, DOWN);
+    hero_words(&mut l, fonts, art, &v.item, 1.0, DOWN, home.ratings_mono);
     let by = HERO_BUTTONS + DOWN;
     let on = |b: Button| {
         if v.button == b && v.menu.is_none() {

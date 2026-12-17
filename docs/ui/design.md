@@ -69,7 +69,7 @@ is an icon.
 | Search | shows the Search tab | opens a keyboard to search the media |
 | Movies | shows the Movies tab | opens the full movie library, sortable in several ways |
 | TV | shows the TV tab | opens the full TV library (every episode, for now), sortable |
-| Explore | shows the Explore tab (a placeholder for now) | puts the selection down into the tab's main area |
+| Explore | shows the Explore tab (films from TMDB, and the folders) | puts the selection down into the tab's main area |
 | Settings | (no tab) | opens Settings, a view of its own outside Home |
 | Power | (no tab) | drops down a list: Update library, Reboot, Shut down |
 
@@ -224,9 +224,54 @@ which change as the user types.
 
 ## Explore
 
-A placeholder for now. Until it has something to explore, it shows the places (network
-shares, the SD card's videos, USB drives) as a row of tiles; OK opens one in the folder
-browser, so every file is reachable as in the text UI.
+**As built (2026-12-17), from the core's Explore lists (TMDB, ordered with MDBList's
+ratings):** the page of the Movies tab, top to bottom:
+
+1. **The hero cluster** of the film the focus rests on (the first Popular film until then),
+   the hero's text (logo or title, facts with ratings, overview) over its backdrop, which
+   cross-fades from film to film. No buttons: OK on the tile is the way in.
+2. **Popular** and **Top rated**, up to 40 plain posters each, scrolling like Movies' rows;
+   a library film carries its watched tick and progress bar and the caption "year · In your
+   library". Top rated's title carries a **window chooser**, a small glass capsule (This
+   week, This month, This year, All time; This year at start, kept for the session), and a
+   note of the score it is ordered by ("by IMDb", following `explore.top_rated_by`).
+3. **Folders**: the places (network shares, the SD card's videos, USB drives), each opened
+   in the folder browser, so every file stays reachable.
+4. TMDB's and MDBList's notices, in small dim type.
+
+Keys: Left and Right along a row; Down from Popular to Top rated on the same column on
+screen, then to Folders; Up from Top rated reaches the chooser, where Left and Right change
+the window (the list is asked at once) and Up goes to Popular; Up from Popular goes to the
+bar; Back anywhere goes to the bar. The lists are asked each time the tab is shown, and again
+when the core says one changed (a key set, the order's source changed).
+
+States: while a list is on its way its row shows dim stand-ins; a list that can't be had
+says what to do in a line in its place ("Explore's films come from TMDB: set a TMDB key in
+Settings, Media, Library", the key refused, TMDB unreachable); when neither list has films
+the rows move up where the hero would be. "Updating…" stands by a title while the core
+refreshes a list it already showed; a failure later keeps the films shown.
+
+**A film from Explore:** one the library has is that library item everywhere (OK opens its
+own screen, or plays it if in progress; Play plays it). Another opens **its own screen**, in
+the film screen's look (backdrop, logo or title, facts with ratings, overview, who directed
+and who is in it, once TMDB's fuller details come; what the list carried until then), with
+no Play and no Options, a dark capsule saying **"Not in your library"**, and the notices at
+the bottom right. Back returns to its tile. Play on such a tile says it isn't in the library.
+
+## Ratings (2026-12-17)
+
+Wherever a title's facts line shows (the hero, a film's screen, an Explore film's screen;
+the series view has no facts line), the ratings follow the facts on the same line, left to
+right: **Rotten Tomatoes critics, Rotten Tomatoes audience, IMDb**, each an icon then its
+score ("92%", "7.4"); a score missing is left out, with no gap. Posters carry no ratings.
+
+The icons are Tern's own, drawn in the shape shader (signed distances, crisp at any size;
+34 px at 1080p, on the text's middle), none traced from the sources' marks: a **tomato**
+(red, a green leaf star) for critics, a green **splat** under 60; a striped **popcorn tub**
+for the audience, **tipped over** and muted under 60; a rounded amber **badge with a dark
+star** for IMDb. `ui.ratings.icons` (Settings, Interface, "Rating icons": Colour or Black and
+white) draws them all in white instead, each part cut apart by a thin gap and the star cut
+out of its badge.
 
 ## The folder browser
 
@@ -325,7 +370,11 @@ pictures come premultiplied and are drawn so.
 - **TV's Recently added and Top rows** show episodes as their show's poster, so a show's
   new episodes look alike: one tile a show, or the episode's still, to choose.
 - **TMDB's logo:** the notice is in words only; TMDB's terms also ask for its logo where its
-  data is credited (not baked yet).
+  data is credited (not baked yet). MDBList's notice is in words too.
+- **Explore:** the Folders row under its two rows keeps every file reachable (the brief
+  didn't place the folders): to confirm, or move them elsewhere. No hero buttons there; the
+  window chooser is reached by Up from Top rated. The rating icons' look (the IMDb badge
+  especially) to confirm on the TV at 10 feet.
 - **TMDB text in other scripts:** the baked fonts cover Latin; titles and overviews in
   other scripts would show missing glyphs.
 - **Watched mark and progress bar:** a word in a capsule and a white bar, to be confirmed
@@ -334,7 +383,7 @@ pictures come premultiplied and are drawn so.
 - **Detail page:** not described yet.
 - **Player:** the overlay's layout and the browser are Home's own (2026-12-15), to be
   confirmed; the controls are words (Phosphor's icons for audio, subtitles, chapters and stop
-  aren't baked yet); Explore stands in as the places until it has its own content.
+  aren't baked yet).
 - **Settings:** text entry (a language list beyond the suggestions), and whether the old
   settings should stay listed under Inactive.
 

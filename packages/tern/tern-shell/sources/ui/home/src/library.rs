@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use tern_api::Request;
 use tern_api::library::{
-    Item, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MatchProgress, QueryId, Row,
-    ScanCounts, Season, ShowId, Sort,
+    Details, Explore, ExploreError, ExploreList, Item, ItemId, Kind, LibraryError, LibraryEvent,
+    LibraryRequest, List, MatchProgress, QueryId, Row, ScanCounts, Season, ShowId, Sort,
 };
 
 pub mod words;
@@ -56,6 +56,12 @@ enum Asked {
     All(Kind, Sort),
     /// A show's seasons and episodes.
     Episodes(ShowId),
+    /// An Explore list.
+    Explore(ExploreList),
+    /// An Explore film's details, by its TMDB id.
+    ExploreDetails(u64),
+    /// A library item as it is now, by its id.
+    Details(ItemId),
 }
 
 impl Asked {
@@ -69,6 +75,9 @@ impl Asked {
             },
             Asked::All(kind, sort) => LibraryRequest::All { id, kind, sort },
             Asked::Episodes(show) => LibraryRequest::Episodes { id, show },
+            Asked::Explore(list) => LibraryRequest::Explore { id, list },
+            Asked::ExploreDetails(tmdb_id) => LibraryRequest::ExploreDetails { id, tmdb_id },
+            Asked::Details(item) => LibraryRequest::Details { id, item },
         }
     }
 
@@ -77,6 +86,9 @@ impl Asked {
             LibraryRequest::Row { row, kind, .. } => Some(Asked::Row(*kind, *row)),
             LibraryRequest::All { kind, sort, .. } => Some(Asked::All(*kind, *sort)),
             LibraryRequest::Episodes { show, .. } => Some(Asked::Episodes(*show)),
+            LibraryRequest::Explore { list, .. } => Some(Asked::Explore(*list)),
+            LibraryRequest::ExploreDetails { tmdb_id, .. } => Some(Asked::ExploreDetails(*tmdb_id)),
+            LibraryRequest::Details { item, .. } => Some(Asked::Details(*item)),
             LibraryRequest::Play { .. }
             | LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
@@ -86,10 +98,7 @@ impl Asked {
             | LibraryRequest::Scan
             | LibraryRequest::Places { .. }
             | LibraryRequest::SetPlace { .. }
-            | LibraryRequest::Picture { .. }
-            | LibraryRequest::Details { .. }
-            | LibraryRequest::Explore { .. }
-            | LibraryRequest::ExploreDetails { .. } => None,
+            | LibraryRequest::Picture { .. } => None,
         }
     }
 }
@@ -116,6 +125,28 @@ pub enum Update {
     },
     /// One item as it is now.
     Item(Item),
+    /// An item asked by id ([`Library::ask_item`]), or why it can't be had.
+    Details {
+        item: tern_api::library::ItemId,
+        details: Result<Item, LibraryError>,
+    },
+    /// An Explore list, or why it has nothing.
+    Explore {
+        list: ExploreList,
+        explore: Result<Explore, ExploreError>,
+    },
+    /// An Explore list was fetched again (ask it again) or couldn't be.
+    ExploreChanged {
+        list: ExploreList,
+        error: Option<ExploreError>,
+    },
+    /// An Explore film's details, or why there are none.
+    ExploreDetails {
+        tmdb_id: u64,
+        details: Result<Box<Details>, ExploreError>,
+    },
+    /// Ratings of a kind's titles came (its rows are said changed too).
+    RatingsChanged(Kind),
     /// A title's posters and backdrops to choose from, or why there are none.
     Artwork {
         item: tern_api::library::ItemId,
@@ -205,12 +236,28 @@ impl Library {
         self.ask(Asked::Episodes(show));
     }
 
+    /// An Explore list.
+    pub fn ask_explore(&mut self, list: ExploreList) {
+        self.ask(Asked::Explore(list));
+    }
+
+    /// An Explore film's fuller details.
+    pub fn ask_explore_details(&mut self, tmdb_id: u64) {
+        self.ask(Asked::ExploreDetails(tmdb_id));
+    }
+
+    /// A library item as it is now.
+    pub fn ask_item(&mut self, item: ItemId) {
+        self.ask(Asked::Details(item));
+    }
+
     /// The full list closed: nothing more is asked for it (nor for a show's episodes), and
     /// an answer on its way is dropped.
     pub fn forget_all(&mut self) {
-        self.retry.retain(|(w, _)| matches!(w, Asked::Row(..)));
-        self.latest.retain(|w, _| matches!(w, Asked::Row(..)));
-        self.asked.retain(|_, w| matches!(w, Asked::Row(..)));
+        let keep = |w: &Asked| !matches!(w, Asked::All(..) | Asked::Episodes(_));
+        self.retry.retain(|(w, _)| keep(w));
+        self.latest.retain(|w, _| keep(w));
+        self.asked.retain(|_, w| keep(w));
     }
 
     /// A show's episodes closed: an answer on its way is dropped.
@@ -336,7 +383,10 @@ impl Library {
                     let id = match &request {
                         LibraryRequest::Row { id, .. }
                         | LibraryRequest::All { id, .. }
-                        | LibraryRequest::Episodes { id, .. } => *id,
+                        | LibraryRequest::Episodes { id, .. }
+                        | LibraryRequest::Explore { id, .. }
+                        | LibraryRequest::ExploreDetails { id, .. }
+                        | LibraryRequest::Details { id, .. } => *id,
                         LibraryRequest::Play { .. }
                         | LibraryRequest::SetWatched { .. }
                         | LibraryRequest::ClearResume { .. }
@@ -346,10 +396,7 @@ impl Library {
                         | LibraryRequest::Scan
                         | LibraryRequest::Places { .. }
                         | LibraryRequest::SetPlace { .. }
-                        | LibraryRequest::Picture { .. }
-                        | LibraryRequest::Details { .. }
-                        | LibraryRequest::Explore { .. }
-                        | LibraryRequest::ExploreDetails { .. } => return Vec::new(),
+                        | LibraryRequest::Picture { .. } => return Vec::new(),
                     };
                     if self.answered(id).is_some() {
                         self.later(what, refusal, now);
@@ -360,18 +407,56 @@ impl Library {
                 None if matches!(request, LibraryRequest::Picture { .. }) => Vec::new(),
                 None => vec![Update::Refused { request, refusal }],
             },
-            // the pictures are the store's (`crate::pictures`); Home asks for no places or
-            // details (yet)
+            LibraryEvent::Details { id, item, details } => {
+                let Some(what) = self.answered(id) else {
+                    return Vec::new();
+                };
+                match details {
+                    Err(e) if passes(e) => {
+                        self.later(what, e, now);
+                        Vec::new()
+                    }
+                    details => vec![Update::Details { item, details }],
+                }
+            }
+            LibraryEvent::Explore { id, list, explore } => {
+                let Some(what) = self.answered(id) else {
+                    return Vec::new();
+                };
+                match explore {
+                    Err(ExploreError::Library(e)) if passes(e) => {
+                        self.later(what, e, now);
+                        Vec::new()
+                    }
+                    explore => vec![Update::Explore { list, explore }],
+                }
+            }
+            LibraryEvent::ExploreDetails {
+                id,
+                tmdb_id,
+                details,
+            } => {
+                let Some(what) = self.answered(id) else {
+                    return Vec::new();
+                };
+                match details {
+                    Err(ExploreError::Library(e)) if passes(e) => {
+                        self.later(what, e, now);
+                        Vec::new()
+                    }
+                    details => vec![Update::ExploreDetails { tmdb_id, details }],
+                }
+            }
+            LibraryEvent::ExploreChanged { list, error } => {
+                vec![Update::ExploreChanged { list, error }]
+            }
+            // the rows come with `RowChanged`; the rest is asked again by the front
+            LibraryEvent::RatingsChanged { kind } => vec![Update::RatingsChanged(kind)],
+            // the pictures are the store's (`crate::pictures`); Home asks for no places
             LibraryEvent::Places { .. }
             | LibraryEvent::Place { .. }
             | LibraryEvent::Picture { .. }
-            | LibraryEvent::PictureReady { .. }
-            | LibraryEvent::Details { .. }
-            // ratings come with `RowChanged` for the rows; Explore isn't Home's (yet)
-            | LibraryEvent::RatingsChanged { .. }
-            | LibraryEvent::Explore { .. }
-            | LibraryEvent::ExploreChanged { .. }
-            | LibraryEvent::ExploreDetails { .. } => Vec::new(),
+            | LibraryEvent::PictureReady { .. } => Vec::new(),
         }
     }
 

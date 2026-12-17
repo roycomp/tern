@@ -8,7 +8,8 @@
 //! tools/tern/cargo.sh run -p tern-home-ui --example shot -- \
 //!     [row|bar|power|player-overlay|player-audio|player-skip|browser|library-row|library-all|
 //!      library-scanning|settings|settings-choice|settings-system|settings-adjust|glass-ref|
-//!      glass-ref2|art-row|art-hero|art-tv|art-show|art-all] [out.png] [frost percent]
+//!      glass-ref2|art-row|art-hero|art-tv|art-show|art-all|explore|explore-mono|
+//!      explore-window|explore-nokey|explore-detail] [out.png] [frost percent]
 //! ```
 //!
 //! By default the Movies tab with the focus on a tile, the glass at the setting's default
@@ -167,7 +168,8 @@ fn main() -> ExitCode {
         eprintln!(
             "usage: shot [row|bar|power|player-overlay|player-audio|player-skip|browser|\
              library-row|library-all|library-scanning|settings|settings-choice|settings-system|\
-             settings-adjust|glass-ref|glass-ref2|art-row|art-hero|art-tv|art-show|art-all] \
+             settings-adjust|glass-ref|glass-ref2|art-row|art-hero|art-tv|art-show|art-all|\
+             explore|explore-mono|explore-window|explore-nokey|explore-detail] \
              [out.png] [frost percent]"
         );
         return ExitCode::from(2);

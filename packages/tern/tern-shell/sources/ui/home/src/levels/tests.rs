@@ -310,23 +310,27 @@ fn on_the_bar_the_focus_sees_the_bar() {
 }
 
 #[test]
-fn the_power_menu_sees_the_explore_pane_and_its_focus_sees_the_menu() {
-    // Explore shown, then the Power menu opened
-    let to_explore = [Key::Up, Key::Right, Key::Right, Key::Select];
-    let mut keys = to_explore.to_vec();
-    keys.extend([Key::Right, Key::Right, Key::Select]);
+fn the_power_menu_sees_explore_s_chooser_and_its_focus_sees_the_menu() {
+    // Explore shown (its window chooser's glass on the page), then the Power menu opened
+    let keys = [
+        Key::Up,
+        Key::Right,
+        Key::Right,
+        Key::Right,
+        Key::Right,
+        Key::Select,
+    ];
     let s = screen(&keys);
     let p = plan(&s);
     let l = levelled(&s);
-    // the pane (biggest) on the background; the menu (340 wide) above it; its focused row
-    // above the menu
-    let Some(pane) = l.iter().find(|g| g.1 > 1500.0) else {
-        panic!("the Explore pane: {l:?}");
+    // the menu (340 wide) above the chooser (46 high); its focused row above the menu
+    let Some(chooser) = l.iter().find(|g| g.2 == 46.0) else {
+        panic!("the window chooser: {l:?}");
     };
-    assert_eq!(pane.0, 0);
     let Some(menu) = l.iter().find(|g| g.1 == 340.0) else {
         panic!("the menu: {l:?}");
     };
+    assert!(menu.0 > chooser.0, "{l:?}");
     assert!(menu.0 > 0, "{l:?}");
     let Some(row) = l.iter().rfind(|g| g.0 > 0 && g.1 < 340.0) else {
         panic!("the menu's focus: {l:?}");

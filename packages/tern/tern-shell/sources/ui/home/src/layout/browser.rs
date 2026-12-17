@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The folder browser and the places, on the 1080p frame. The browser shows under the bar
+//! The folder browser, on the 1080p frame. The browser shows under the bar
 //! in place of the tab: the breadcrumb (where it began and the folders above, then the
 //! folder's name, large), and under it the folder's entries as a grid of tiles, five a row,
 //! scrolling to keep the focused one whole and fading out as it passes under the breadcrumb.
-//! A folder's tile carries a small "Folder" capsule. The Explore tab shows the places as a
-//! row of tiles.
+//! A folder's tile carries a small "Folder" capsule. (The places' row is Explore's:
+//! `super::explore`.)
 
 use crate::browser::{COLUMNS, Loading};
-use crate::home::{Focus, Home, list_error_text, title_of};
+use crate::home::{Home, list_error_text, title_of};
 use crate::scene::{Layer, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts};
-use crate::view::{BROWSER, PLACES, View};
+use crate::view::{BROWSER, View};
 
 use super::{
     BOTTOM_ROOM, HERO_TOP, MARGIN, PITCH, TILE_GROW, TILE_H, TILE_W, WHITE, grey, mark, text, tile,
@@ -23,9 +23,6 @@ use super::{
 pub(super) const GRID_TOP: f32 = 340.0;
 pub(super) const GRID_PITCH: f32 = 232.0;
 pub(super) const GRID_FADE: (f32, f32) = (300.0, 336.0);
-/// The places' row on Explore.
-const PLACES_TOP: f32 = HERO_TOP + 176.0;
-
 /// The grid's scroll for the browser's focus: enough for the focused row's tiles (grown) to
 /// end above the frame's bottom.
 pub fn grid_scroll(home: &Home) -> f32 {
@@ -165,43 +162,4 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, a: f32) -> Vec<Layer> {
         }
     }
     vec![head, grid]
-}
-
-/// The Explore tab with the places: their row of tiles under a heading.
-pub fn places(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View) {
-    text(
-        layer,
-        fonts,
-        Face::Title,
-        "Folders",
-        MARGIN,
-        HERO_TOP + 60.0,
-        WHITE,
-    );
-    text(
-        layer,
-        fonts,
-        Face::Body,
-        "Every place Tern reads, folder by folder, until there is more to explore.",
-        MARGIN,
-        HERO_TOP + 112.0,
-        grey(1.0, 0.72),
-    );
-    let focused = match home.focus {
-        Focus::Place(i) => Some(i),
-        Focus::Bar(_) | Focus::Hero(_) | Focus::Row { .. } => None,
-    };
-    let mut last = None;
-    for (i, r) in home.places.iter().enumerate() {
-        let x = MARGIN + i as f32 * PITCH;
-        let word = Home::place_word(r.kind);
-        if focused == Some(i) {
-            last = Some((x, word, i));
-            continue;
-        }
-        tile(layer, fonts, word, x, PLACES_TOP, view.tile((PLACES, 0, i)));
-    }
-    if let Some((x, word, i)) = last {
-        tile(layer, fonts, word, x, PLACES_TOP, view.tile((PLACES, 0, i)));
-    }
 }
