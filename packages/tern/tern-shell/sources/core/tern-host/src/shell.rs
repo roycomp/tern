@@ -55,7 +55,7 @@ use tern_api::playback::{
 };
 use tern_api::power::{PowerEvent, PowerRefusal, PowerRequest};
 use tern_api::settings::{Refusal as SettingsRefusal, SettingsEvent, SettingsRequest};
-use tern_api::sources::{SourcesError, SourcesEvent, SourcesRequest};
+use tern_api::sources::{SCAN_AFTER, SourcesError, SourcesEvent, SourcesRequest};
 use tern_api::ui::{self, Start, Ui};
 use tern_api::{CoreEvent, Request};
 use tern_core::browse::{ListError, NETWORK_SHARE, Root, RootKind};
@@ -577,6 +577,9 @@ pub(crate) struct Shell<S: EventSource> {
     time_zone: Option<TimeZone>,
     /// The media sources' keeper, if there is one.
     sources: Option<SourcesKeeper>,
+    /// When the library scans after a source added or changed (`SCAN_AFTER` after the
+    /// latest: close changes give one scan).
+    sources_scan: Option<Duration>,
     /// The library's items the UI was told of: their files and resume points, so a `Play`
     /// opens at once.
     items: HashMap<ItemId, (PathBuf, Option<Duration>)>,
@@ -795,6 +798,7 @@ impl<S: EventSource> Shell<S> {
             library,
             time_zone: cfg.time_zone,
             sources: cfg.sources,
+            sources_scan: None,
             items: HashMap::new(),
             library_open: None,
             looking_up: None,
@@ -964,6 +968,7 @@ impl<S: EventSource> Shell<S> {
         self.retry_pending();
         self.power_due(now);
         self.restart(now);
+        self.sources_scan_due(now);
         let status = self.player.as_ref().map(|p| p.status()).unwrap_or_default();
         if status.state != self.seen_state {
             log!(
@@ -1017,6 +1022,9 @@ impl<S: EventSource> Shell<S> {
         }
         if let Some((_, at)) = self.source_lost {
             consider(at + SOURCE_SETTLE);
+        }
+        if let Some(at) = self.sources_scan {
+            consider(at);
         }
         if let Some(r) = self.restart.filter(|_| self.ending.is_none()) {
             // the end's time, or while a session is current, when the core stops it or gives
@@ -1980,7 +1988,18 @@ impl<S: EventSource> Shell<S> {
             Request::Playback(r) => self.playback(r, now),
             Request::Power(r) => self.power_request(r, now),
             Request::Library(r) => self.library_request(r, now),
-            Request::Sources(r) => self.sources_request(&r),
+            Request::Sources(r) => self.sources_request(&r, now),
+        }
+    }
+
+    /// The scan asked by a source added or changed, once due.
+    fn sources_scan_due(&mut self, now: Duration) {
+        if self.sources_scan.is_some_and(|at| at <= now) {
+            self.sources_scan = None;
+            if let Some(lib) = &self.library {
+                log!("library: a scan of every place (a media source added or changed)");
+                lib.scan();
+            }
         }
     }
 
@@ -1988,7 +2007,7 @@ impl<S: EventSource> Shell<S> {
     /// card). The states it reads take the library's offline places; a source removed has
     /// its titles dropped from the library at once (Tern-side only: its files are never
     /// touched).
-    fn sources_request(&mut self, r: &SourcesRequest) {
+    fn sources_request(&mut self, r: &SourcesRequest, now: Duration) {
         let offline = self
             .library
             .as_ref()
@@ -2005,6 +2024,17 @@ impl<S: EventSource> Shell<S> {
             return;
         };
         let answer = keeper.request(r, &offline);
+        // a source added or changed: a scan finds it (its first access mounts it) once the
+        // helper has been through the list
+        let made = answer.events.contains(&SourcesEvent::Changed);
+        if made
+            && matches!(
+                r,
+                SourcesRequest::Add { .. } | SourcesRequest::Update { .. }
+            )
+        {
+            self.sources_scan = Some(now + SCAN_AFTER);
+        }
         if let (Some(folder), Some(lib)) = (answer.removed, &self.library)
             && let Err(e) = lib.forget_place(folder.clone())
         {

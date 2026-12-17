@@ -4,7 +4,8 @@
 //! The media sources as a UI's tests see them (`crate::fake::FakeCore` carries them): a few
 //! invented sources from the image, one in each state, and the requests answered at once by
 //! the core's rules (the module above): the checks of [`SourceDraft::check`], a name used
-//! twice refused, a rename, the password kept, cleared or set (only whether one is set is
+//! twice refused, a name fixed once made (an `Update` with another refused `BadName`), the
+//! password kept, cleared or set (only whether one is set is
 //! ever told), the list the box's own from the first change on, and each change followed by
 //! [`SourcesEvent::Changed`]. [`FakeSources::set_state`] moves a source's state, as the
 //! mounts and the scans move it on the box.
@@ -186,13 +187,13 @@ impl FakeSources {
     }
 
     fn update(&mut self, name: &SourceName, draft: &SourceDraft) -> Result<(), SourcesError> {
+        if draft.name != *name {
+            return Err(SourcesError::BadName);
+        }
         draft.check()?;
         let Some(at) = self.position(name) else {
             return Err(SourcesError::NoSuchSource);
         };
-        if draft.name != *name && self.position(&draft.name).is_some() {
-            return Err(SourcesError::Duplicate);
-        }
         self.writable()?;
         self.own();
         let had = self.sources[at].password_set;
@@ -286,32 +287,42 @@ mod tests {
             })),
             Err(SourcesError::Duplicate)
         );
-        // renamed, the password kept
+        // a name is fixed once made
         let mut renamed = draft.clone();
         renamed.name = name("extra2");
+        assert_eq!(
+            list(&f.request(&SourcesRequest::Update {
+                id: SourcesId(9),
+                name: name("extra"),
+                draft: renamed.clone(),
+            })),
+            Err(SourcesError::BadName)
+        );
+        // changed, the password kept
+        renamed.name = name("extra");
+        renamed.path = "media/other".into();
         renamed.password = None;
         let got = list(&f.request(&SourcesRequest::Update {
             id: SourcesId(4),
             name: name("extra"),
             draft: renamed.clone(),
         }))
-        .expect("renamed");
-        assert!(got.iter().all(|s| s.name != name("extra")));
+        .expect("changed");
         assert!(
             got.iter()
-                .any(|s| s.name == name("extra2") && s.password_set)
+                .any(|s| s.name == name("extra") && s.password_set && s.path == "media/other")
         );
         // cleared
         renamed.password = Some(SecretText::new(""));
         let got = list(&f.request(&SourcesRequest::Update {
             id: SourcesId(5),
-            name: name("extra2"),
+            name: name("extra"),
             draft: renamed,
         }))
         .expect("cleared");
         assert!(
             got.iter()
-                .any(|s| s.name == name("extra2") && !s.password_set)
+                .any(|s| s.name == name("extra") && !s.password_set)
         );
         assert_eq!(
             list(&f.request(&SourcesRequest::Remove {
@@ -324,20 +335,20 @@ mod tests {
         assert!(matches!(
             list(&f.request(&SourcesRequest::Remove {
                 id: SourcesId(7),
-                name: name("extra2"),
+                name: name("extra"),
             })),
             Err(SourcesError::Failed(_))
         ));
         f.fail_writes(false);
         let removed = f.request(&SourcesRequest::Remove {
             id: SourcesId(8),
-            name: name("extra2"),
+            name: name("extra"),
         });
         assert!(
             list(&removed)
                 .expect("removed")
                 .iter()
-                .all(|s| s.name != name("extra2"))
+                .all(|s| s.name != name("extra"))
         );
         assert!(f.set_state("films", SourceState::Offline));
         assert!(!f.set_state("nothing", SourceState::Offline));

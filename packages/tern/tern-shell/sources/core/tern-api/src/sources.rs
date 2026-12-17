@@ -31,10 +31,14 @@
 //!   page is open asks every few seconds to follow the states.
 //! - [`SourcesRequest::Add`]: a new source from a [`SourceDraft`]; refused
 //!   [`SourcesError::Duplicate`] when a source has its name.
-//! - [`SourcesRequest::Update`]: the source `name` becomes the draft. A rename is an update
-//!   whose draft has the new name. The draft's password: none keeps the one set (moved to
-//!   the new name on a rename), an empty one clears it, any other sets it. A source that has
-//!   no user, or is NFS, keeps no password.
+//! - [`SourcesRequest::Update`]: the source `name` becomes the draft. A source's name is
+//!   fixed once it is made (its folder, and the library's place there): a draft with another
+//!   name is refused [`SourcesError::BadName`]; to rename, remove and add. The draft's
+//!   password: none keeps the one set, an empty one clears it, any other sets it. A source
+//!   that has no user, or is NFS, keeps no password.
+//! - After an `Add` or an `Update` made, the core scans the library about
+//!   [`SCAN_AFTER`] later (once for changes that come close together), so a new or changed
+//!   share is found without a UI asking; that scan's first access mounts it.
 //! - [`SourcesRequest::Remove`]: the source goes from the list (its mount goes with it), and
 //!   the library drops its titles at once (what the box knows of them: marks and resume
 //!   points too); its files on the share are never touched, as nothing on a share is.
@@ -52,10 +56,11 @@
 //!   `/` optional either way; 1 to [`PATH_MAX`] of letters, digits and `. _ - / + @ = ~`
 //!   (no space, comma, `%`, `\`, quote or other character), with no empty, `.` or `..`
 //!   part;
-//! - the user: SMB only, 1 to [`USER_MAX`] characters, no control character, no white space
+//! - the user: SMB only, 1 to [`USER_MAX`] characters, each [`printable_char`] (no control,
+//!   format, private-use or separator character, no white space but the plain space), none
 //!   at either end;
-//! - the password: SMB with a user only, at most [`PASSWORD_MAX`] characters, no control
-//!   character (spaces count, kept exactly).
+//! - the password: SMB with a user only, at most [`PASSWORD_MAX`] characters, each
+//!   [`printable_char`] (spaces count, kept exactly).
 //!
 //! The password crosses as a [`SecretText`], whose `Debug` shows nothing of it: a log line
 //! or a panic's message built from a request can't carry it. The core never gives one back.
@@ -79,6 +84,9 @@ pub const PATH_MAX: usize = 1024;
 pub const USER_MAX: usize = 64;
 /// The longest password, in characters.
 pub const PASSWORD_MAX: usize = 256;
+/// How long after an `Add` or an `Update` made the core scans the library (the latest
+/// change's time: changes that come closer than this give one scan).
+pub const SCAN_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// A sources request's id, minted by the UI; the core answers under it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -326,11 +334,52 @@ pub fn check_password(password: &str) -> Result<(), SourcesError> {
     Ok(())
 }
 
-/// No control character, nor white space but the plain space (a line break, a tab).
+/// Unicode's format characters (category Cf, Unicode 15.1), first and last of each run.
+const FORMAT: [(u32, u32); 21] = [
+    (0x00AD, 0x00AD),
+    (0x0600, 0x0605),
+    (0x061C, 0x061C),
+    (0x06DD, 0x06DD),
+    (0x070F, 0x070F),
+    (0x0890, 0x0891),
+    (0x08E2, 0x08E2),
+    (0x180E, 0x180E),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x2064),
+    (0x2066, 0x206F),
+    (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
+];
+
+/// Private use (category Co).
+const PRIVATE: [(u32, u32); 3] = [(0xE000, 0xF8FF), (0xF0000, 0xFFFFD), (0x100000, 0x10FFFD)];
+
+/// Whether the helper (Python's `str.isprintable`) takes `c`: not a control character (Cc),
+/// a format character (Cf), a private-use one (Co), a line or paragraph separator (Zl, Zp)
+/// or white space other than the plain space (a tab, a no-break space: Zs). The one gap:
+/// characters Unicode hasn't assigned (Cn), which the core takes and the helper refuses
+/// (the source then shows `Invalid` with the helper's reason).
+pub fn printable_char(c: char) -> bool {
+    let n = u32::from(c);
+    let within = |runs: &[(u32, u32)]| runs.iter().any(|&(a, b)| (a..=b).contains(&n));
+    !(c.is_control()
+        || (c.is_whitespace() && c != ' ')
+        || matches!(c, '\u{2028}' | '\u{2029}')
+        || within(&FORMAT)
+        || within(&PRIVATE))
+}
+
+/// Every character [`printable_char`].
 fn printable(text: &str) -> bool {
-    !text
-        .chars()
-        .any(|c| c.is_control() || (c.is_whitespace() && c != ' '))
+    text.chars().all(printable_char)
 }
 
 /// What a UI asks of the sources. Each is answered once, under its id (the module's
@@ -341,7 +390,8 @@ pub enum SourcesRequest {
     List { id: SourcesId },
     /// A new source.
     Add { id: SourcesId, draft: SourceDraft },
-    /// The source `name` becomes `draft` (renamed when the draft's name differs).
+    /// The source `name` becomes `draft`, whose name must be `name` (else refused
+    /// [`SourcesError::BadName`]: a name is fixed once made).
     Update {
         id: SourcesId,
         name: SourceName,
@@ -365,7 +415,8 @@ impl SourcesRequest {
 /// Why a sources request has no list for an answer.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SourcesError {
-    /// A name the list doesn't take ([`SourceName`]).
+    /// A name the list doesn't take ([`SourceName`]), or an `Update` whose draft has another
+    /// name than the source's (a name is fixed once made).
     BadName,
     /// A host the list doesn't take for the source's kind.
     BadHost,
@@ -540,6 +591,51 @@ mod tests {
         assert_eq!(n.check(), Ok(()));
         n.kind = SourceKind::Smb;
         assert_eq!(n.check(), Err(SourcesError::BadHost));
+    }
+
+    /// What Python's `isprintable` refuses, the core refuses in a user and a password.
+    #[test]
+    fn format_control_and_private_characters_are_refused() {
+        for c in [
+            '\u{0}',
+            '\t',
+            '\n',
+            '\u{7f}',
+            '\u{85}',
+            '\u{a0}',
+            '\u{ad}',
+            '\u{600}',
+            '\u{180e}',
+            '\u{200b}',
+            '\u{200d}',
+            '\u{200e}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{202e}',
+            '\u{2060}',
+            '\u{2066}',
+            '\u{3000}',
+            '\u{feff}',
+            '\u{fffb}',
+            '\u{e000}',
+            '\u{f8ff}',
+            '\u{e0001}',
+            '\u{e007f}',
+            '\u{f0000}',
+            '\u{10fffd}',
+        ] {
+            assert!(!printable_char(c), "{:x}", u32::from(c));
+            let text = format!("a{c}b");
+            assert_eq!(check_password(&text), Err(SourcesError::BadPassword));
+            assert_eq!(
+                check_user(SourceKind::Smb, Some(&text)),
+                Err(SourcesError::BadUser)
+            );
+        }
+        for c in [' ', 'a', 'é', 'ß', '中', '\u{1f600}', '~'] {
+            assert!(printable_char(c), "{c}");
+        }
+        assert_eq!(check_password("pass word é"), Ok(()));
     }
 
     /// No `Debug` of a draft, a request or a secret shows the password, nor its length.

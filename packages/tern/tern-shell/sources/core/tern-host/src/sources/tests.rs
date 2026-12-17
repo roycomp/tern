@@ -263,22 +263,22 @@ fn a_source_round_trips_through_the_file() {
     assert!(sources(&a).is_ok());
     let text = s.read("config/tern-sources.conf").expect("there");
     assert!(text.starts_with("[films]\ntype=nfs\nhost=192.0.2.7\npath=export/films\n\n[b]"));
-    // renamed
+    // a name is fixed once made: nothing written
     let a = s.ask(|id| SourcesRequest::Update {
         id,
         name: name("films"),
         draft: nfs("cinema"),
     });
-    let got = sources(&a).expect("renamed");
+    assert_eq!(sources(&a), Err(SourcesError::BadName));
     assert_eq!(
-        got.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
-        ["cinema", "b"]
+        s.read("config/tern-sources.conf").as_deref(),
+        Some(text.as_str())
     );
     let a = s.ask(|id| SourcesRequest::Remove {
         id,
-        name: name("cinema"),
+        name: name("films"),
     });
-    assert_eq!(a.removed, Some(PathBuf::from("/storage/network/cinema")));
+    assert_eq!(a.removed, Some(PathBuf::from("/storage/network/films")));
     assert_eq!(a.events.last(), Some(&SourcesEvent::Changed));
     assert_eq!(sources(&a).expect("removed").len(), 1);
 }
@@ -330,7 +330,7 @@ fn what_the_helper_skips_is_refused_and_nothing_written() {
                 name: name("films"),
                 draft: nfs("tv"),
             },
-            SourcesError::Duplicate,
+            SourcesError::BadName,
         ),
         (
             SourcesRequest::Remove {
@@ -390,7 +390,7 @@ fn the_first_change_makes_the_seed_the_box_s_own() {
 }
 
 /// A password is written (the file 0600, the list 0644, no temporary file left), told only
-/// as set, kept through a change and a rename, cleared, and gone with its source; no
+/// as set, kept through a change (another name refused), cleared, and gone with its source; no
 /// answer, `Debug` or log line holds it.
 #[test]
 fn a_password_is_written_and_never_given_back() {
@@ -433,23 +433,23 @@ fn a_password_is_written_and_never_given_back() {
     });
     answers.push(format!("{a:?}"));
     assert!(sources(&a).expect("changed")[0].password_set);
-    // renamed: the password moves
+    // another name refused: the password where it was
     let a = s.ask(|id| SourcesRequest::Update {
         id,
         name: name("tv"),
         draft: smb("shows", Some("viewer"), None),
     });
     answers.push(format!("{a:?}"));
-    assert!(sources(&a).expect("renamed")[0].password_set);
+    assert_eq!(sources(&a), Err(SourcesError::BadName));
     assert_eq!(
         s.read("config/tern-sources.secrets").as_deref(),
-        Some(format!("[shows]\npassword={PASSWORD}\n\n").as_str())
+        Some(format!("[tv]\npassword={PASSWORD}\n\n").as_str())
     );
     // the user dropped (guest): the password goes
     let a = s.ask(|id| SourcesRequest::Update {
         id,
-        name: name("shows"),
-        draft: smb("shows", None, None),
+        name: name("tv"),
+        draft: smb("tv", None, None),
     });
     answers.push(format!("{a:?}"));
     assert!(!sources(&a).expect("guest")[0].password_set);
@@ -457,28 +457,28 @@ fn a_password_is_written_and_never_given_back() {
     // set again, then cleared with an empty one
     let a = s.ask(|id| SourcesRequest::Update {
         id,
-        name: name("shows"),
-        draft: smb("shows", Some("viewer"), Some(PASSWORD)),
+        name: name("tv"),
+        draft: smb("tv", Some("viewer"), Some(PASSWORD)),
     });
     answers.push(format!("{a:?}"));
     assert!(sources(&a).expect("set")[0].password_set);
     let a = s.ask(|id| SourcesRequest::Update {
         id,
-        name: name("shows"),
-        draft: smb("shows", Some("viewer"), Some("")),
+        name: name("tv"),
+        draft: smb("tv", Some("viewer"), Some("")),
     });
     answers.push(format!("{a:?}"));
     assert!(!sources(&a).expect("cleared")[0].password_set);
     // set, then removed with its source
     let a = s.ask(|id| SourcesRequest::Update {
         id,
-        name: name("shows"),
-        draft: smb("shows", Some("viewer"), Some(PASSWORD)),
+        name: name("tv"),
+        draft: smb("tv", Some("viewer"), Some(PASSWORD)),
     });
     answers.push(format!("{a:?}"));
     let a = s.ask(|id| SourcesRequest::Remove {
         id,
-        name: name("shows"),
+        name: name("tv"),
     });
     answers.push(format!("{a:?}"));
     assert_eq!(s.read("config/tern-sources.secrets").as_deref(), Some(""));

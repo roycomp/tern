@@ -556,7 +556,7 @@ impl SourcesKeeper {
             .as_ref()
             .map(SecretText::expose)
             .filter(|_| takes_password(draft));
-        let secrets_changed = set_password(&mut secrets.0, name, None, password);
+        let secrets_changed = set_password(&mut secrets.0, name, password);
         list.put(name, entry(draft));
         if secrets_changed {
             self.write_secrets(&secrets)?;
@@ -566,36 +566,34 @@ impl SourcesKeeper {
         Ok(())
     }
 
+    /// The source `name` as drafted; a draft of another name refused `BadName` (a name is
+    /// fixed once made: the folder, and the library's place there).
     fn update(&mut self, name: &SourceName, draft: &SourceDraft) -> Result<(), SourcesError> {
+        if draft.name != *name {
+            return Err(SourcesError::BadName);
+        }
         draft.check()?;
         let (mut list, _) = self.effective()?;
-        let (old, new) = (name.as_str(), draft.name.as_str());
-        if !list.has(old) {
+        let name = name.as_str();
+        if !list.has(name) {
             return Err(SourcesError::NoSuchSource);
-        }
-        if old != new && list.has(new) {
-            return Err(SourcesError::Duplicate);
         }
         let mut secrets = self.secrets()?;
         let mut password = match draft.password.as_ref() {
             _ if !takes_password(draft) => None,
-            None => secrets.password(old).map(String::from),
+            None => secrets.password(name).map(String::from),
             Some(p) => Some(p.expose().to_string()),
         };
-        let secrets_changed = set_password(&mut secrets.0, new, Some(old), password.as_deref());
+        let secrets_changed = set_password(&mut secrets.0, name, password.as_deref());
         if let Some(p) = password.as_mut() {
             wipe(p);
         }
-        list.put(old, entry(draft));
+        list.put(name, entry(draft));
         if secrets_changed {
             self.write_secrets(&secrets)?;
         }
         self.write_list(&list)?;
-        if old == new {
-            log!("sources: {new} changed ({})", draft.kind.as_str());
-        } else {
-            log!("sources: {old} renamed {new} ({})", draft.kind.as_str());
-        }
+        log!("sources: {name} changed ({})", draft.kind.as_str());
         Ok(())
     }
 
@@ -646,13 +644,10 @@ fn takes_password(draft: &SourceDraft) -> bool {
     draft.kind == SourceKind::Smb && draft.user.is_some()
 }
 
-/// The passwords with `name`'s set to `password` (none or empty: none), `old`'s gone too (a
-/// rename); whether the file changes.
-fn set_password(ini: &mut Ini, name: &str, old: Option<&str>, password: Option<&str>) -> bool {
+/// The passwords with `name`'s set to `password` (none or empty: none); whether the file
+/// changes.
+fn set_password(ini: &mut Ini, name: &str, password: Option<&str>) -> bool {
     let mut before = ini.to_text();
-    if let Some(old) = old {
-        ini.drop_named(old);
-    }
     match password.filter(|p| !p.is_empty()) {
         Some(p) => ini.put(
             name,

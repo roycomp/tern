@@ -40,7 +40,7 @@ impl Fs {
         fs
     }
 
-    fn add(&self, path: &str, size: u64) {
+    pub(crate) fn add(&self, path: &str, size: u64) {
         self.lock().files.insert(
             PathBuf::from(path),
             Stat {

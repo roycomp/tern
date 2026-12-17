@@ -468,3 +468,102 @@ fn a_source_removed_takes_its_titles_out_of_the_library() {
     assert_eq!(films(&mut r, 2), 1);
     assert_eq!(files.conf().as_deref(), Some(""));
 }
+
+/// A source added or changed: the library scans [`SCAN_AFTER`] after the latest change, once
+/// for changes that come close together, on the loop's clock; a refused change or a removal
+/// asks none.
+#[test]
+fn a_source_added_or_changed_is_scanned_after_a_while() {
+    use crate::sources::tests::Files;
+    use tern_api::sources::{
+        SCAN_AFTER, SourceDraft, SourceKind, SourceName, SourcesEvent, SourcesId, SourcesRequest,
+    };
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[("/media/videos/Paper Boat (2009).mkv", 3_000_000_000)]);
+    let (_files, keeper) = Files::new(line!(), "", "/media/network");
+    let mut r = Rig::new(Options {
+        library: Some(crate::library::tests::config(&scratch, &fs)),
+        sources: Some(keeper),
+        ..Options::default()
+    });
+    r.ready();
+    let scans = |r: &Rig| {
+        r.library_told()
+            .iter()
+            .filter(|e| matches!(e, LibraryEvent::Scanned { .. }))
+            .count()
+    };
+    r.until("the first scan", |r| scans(r) == 1);
+    let answers = |r: &Rig| {
+        r.core_events()
+            .iter()
+            .filter(|e| matches!(e, CoreEvent::Sources(SourcesEvent::Sources { .. })))
+            .count()
+    };
+    let draft = |path: &str| SourceDraft {
+        name: SourceName::new("films").expect("valid"),
+        kind: SourceKind::Nfs,
+        host: "nas.example.test".into(),
+        path: path.into(),
+        user: None,
+        password: None,
+    };
+    // the share appears once the helper has made its automount
+    fs.add(
+        "/media/network/films/Ten Lanterns (1999).mkv",
+        4_000_000_000,
+    );
+    r.ask(SourcesRequest::Add {
+        id: SourcesId(1),
+        draft: draft("/srv/films"),
+    });
+    r.until("added", |r| answers(r) == 1);
+    r.wait(Duration::from_secs(2));
+    // changed 2 s later: the scan waits for 3 s after this one
+    r.ask(SourcesRequest::Update {
+        id: SourcesId(2),
+        name: SourceName::new("films").expect("valid"),
+        draft: draft("/srv/films2"),
+    });
+    r.until("changed", |r| answers(r) == 2);
+    // refused, and a list: no scan of their own
+    r.ask(SourcesRequest::Add {
+        id: SourcesId(3),
+        draft: draft("/srv/films"),
+    });
+    r.ask(SourcesRequest::List { id: SourcesId(4) });
+    r.until("answered", |r| answers(r) == 4);
+    r.wait(SCAN_AFTER - Duration::from_millis(100));
+    std::thread::sleep(Duration::from_millis(100));
+    r.turn();
+    assert_eq!(scans(&r), 1, "not yet");
+    r.wait(Duration::from_millis(100));
+    r.until("the scan", |r| scans(r) == 2);
+    for _ in 0..20 {
+        r.wait(Duration::from_secs(1));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    r.turn();
+    assert_eq!(scans(&r), 2, "one scan for both changes");
+    let id = QueryId(9);
+    r.ask(LibraryRequest::All {
+        id,
+        kind: Kind::Films,
+        sort: tern_api::library::Sort::Title,
+    });
+    let answer = |r: &Rig| {
+        r.library_told().into_iter().find_map(|e| match e {
+            LibraryEvent::All { id: i, list, .. } if i == id => Some(list),
+            _ => None,
+        })
+    };
+    r.until("the films", |r| answer(r).is_some());
+    assert_eq!(
+        answer(&r).expect("an answer").expect("a list").items.len(),
+        2,
+        "the new share's film found"
+    );
+}
