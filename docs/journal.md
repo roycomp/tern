@@ -2637,3 +2637,20 @@ for a new session now says `CLAUDE.md` is already loaded.
   every 20 commits, batched, and before a push the user asks for. Both in `CLAUDE.md` and
   `docs/README.md`. Last reviewed commit: `f4f6a1c` (the reviewer passes on the Settings
   additions, Top of the year and Search); commits after it are unreviewed (the count starts there).
+
+## 2026-12-17 — The series view's options; media sources in Settings (ADR-0014)
+
+- Series view (UI `3609539`): a lone Options bubble left of the season bar (the series'
+  options: watched, artwork, remove); Left/Right change the season only on the bar; on an
+  episode they open its options; Up on the bar opens the season's options. Core `c03c015`:
+  `SetSeasonWatched`/`RemoveSeason` as one transaction each, `EpisodesChanged`; UI `7422193`
+  uses them (no 30-episode limit).
+- Media sources ([ADR-0014](decisions/0014-media-sources-in-settings.md)): the list is data on
+  the box (`/storage/.config/tern-sources.conf` and `.secrets`); the root helper
+  `tern-sources` (`dcc011e`) writes the read-only mounts; `TERN_MEDIA_MOUNT` now only seeds the
+  list; core `c1dd827`, `e13e364` (requests, states, the library drops a removed source's
+  titles, a scan 3 s after a change, a rename refused); UI `3524832`: Settings › Media sources
+  (list, editor with the on-screen keyboard, Save, Browse, Remove with OK twice), and Explore
+  has no Folders row. Open: files on the SD card/USB are no longer reachable from Home (a
+  "This box" entry?); "from the image" repeated on each row. Logs:
+  `logs/2026-12-17-ui-media-sources.md`, `-core-media-sources.md`, `-os-tern-sources.md`.
