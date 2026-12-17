@@ -56,6 +56,8 @@
 //!   with no blur of what is behind it (`TERN_UI_GLASS_BLUR` fixes it).
 //! - `ui.debug_overlay`: Debug overlay, a [`Kind::Switch`], off by default: on, a UI draws
 //!   what it shows for debugging (its choice) (`TERN_UI_DEBUG_OVERLAY` fixes it).
+//! - `ui.ratings.icons`: how a UI draws the ratings' marks, a [`Kind::Choice`] of `colour`
+//!   (the default) and `mono` (one colour); read by nothing in the core.
 //!
 //! # A UI's memory
 //!
@@ -83,6 +85,10 @@
 //!   backdrop again at the new size, in the background.
 //! - `library.picture_cache_mb`: the picture cache's size ([`Unit::Megabytes`], 2048 by
 //!   default).
+//! - `explore.top_rated_by`: the score Explore's "Top rated" lists are ordered by, a
+//!   [`Kind::Choice`] of `imdb` (the default), `rt_critics` and `rt_audience`
+//!   ([`crate::library::RatingSource`]). A change says every "Top rated" list changed
+//!   (`LibraryEvent::ExploreChanged`), each fetched again in the new order when asked.
 
 use crate::display::{Mode, UiModeOutcome};
 

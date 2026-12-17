@@ -86,6 +86,9 @@ pub const UI_GLASS_FROST: &str = "ui.glass_frost";
 pub const UI_GLASS_BLUR: &str = "ui.glass_blur";
 /// Whether a UI draws its debug overlay (`Settings::ui_debug_overlay`): off by default.
 pub const UI_DEBUG_OVERLAY: &str = "ui.debug_overlay";
+/// How a UI draws the ratings' marks: one of [`RATINGS_ICONS`] (`colour` by default): a look
+/// for the front ends, read by nothing in the core.
+pub const UI_RATINGS_ICONS: &str = "ui.ratings.icons";
 /// The library's TMDB key (docs/decisions/0013-the-library.md, section 3): an API key (v3,
 /// 32 hexadecimal digits) or a read access token (v4, a JWT); a secret.
 pub const LIBRARY_TMDB_KEY: &str = "library.tmdb_key";
@@ -101,6 +104,9 @@ pub const LIBRARY_BACKDROP_SIZE: &str = "library.backdrop_size";
 pub const LIBRARY_PICTURE_CACHE: &str = "library.picture_cache_mb";
 /// The picture cache's size when nothing sets it, in MB.
 pub const DEFAULT_PICTURE_CACHE_MB: u64 = 2048;
+/// The score Explore's "Top rated" lists are ordered by: one of [`RATING_SOURCES`]
+/// ([`RatingSource`]).
+pub const EXPLORE_TOP_RATED_BY: &str = "explore.top_rated_by";
 /// The order a UI's full list of films was last shown in, as the UI packs it (0 at first:
 /// tern-api's `settings` says how): kept for the UI, read by nothing in the core.
 pub const UI_SORT_FILMS: &str = "ui.sort.films";
@@ -195,6 +201,48 @@ impl BackdropSize {
     }
 }
 
+/// How a UI draws the ratings' marks, as the store writes it: in colour (the default), or in
+/// one colour.
+pub const RATINGS_ICONS: [&str; 2] = ["colour", "mono"];
+
+/// The rating sources, as the store writes them ([`RatingSource`]).
+pub const RATING_SOURCES: [&str; 3] = ["imdb", "rt_critics", "rt_audience"];
+
+/// A score the library keeps (from MDBList): IMDb's users', Rotten Tomatoes' critics', Rotten
+/// Tomatoes' audience's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RatingSource {
+    #[default]
+    Imdb,
+    RtCritics,
+    RtAudience,
+}
+
+impl RatingSource {
+    pub const ALL: [RatingSource; 3] = [
+        RatingSource::Imdb,
+        RatingSource::RtCritics,
+        RatingSource::RtAudience,
+    ];
+
+    /// As the store writes it (one of [`RATING_SOURCES`]).
+    pub fn text(self) -> &'static str {
+        match self {
+            RatingSource::Imdb => RATING_SOURCES[0],
+            RatingSource::RtCritics => RATING_SOURCES[1],
+            RatingSource::RtAudience => RATING_SOURCES[2],
+        }
+    }
+
+    /// From the store's words, in any case.
+    pub fn parse(v: &str) -> Option<RatingSource> {
+        let v = v.trim();
+        RatingSource::ALL
+            .into_iter()
+            .find(|s| s.text().eq_ignore_ascii_case(v))
+    }
+}
+
 /// What the library takes from the settings (`tern-host` hands it to the library's threads
 /// at start and at each change). Its `Debug` never shows a key.
 #[derive(Clone, PartialEq, Eq)]
@@ -208,6 +256,8 @@ pub struct LibraryPrefs {
     pub backdrop: BackdropSize,
     /// The picture cache's size, in bytes.
     pub picture_cache_bytes: u64,
+    /// The score Explore's "Top rated" lists are ordered by.
+    pub top_rated_by: RatingSource,
 }
 
 impl std::fmt::Debug for LibraryPrefs {
@@ -220,6 +270,7 @@ impl std::fmt::Debug for LibraryPrefs {
             .field("adult", &self.adult)
             .field("backdrop", &self.backdrop)
             .field("picture_cache_bytes", &self.picture_cache_bytes)
+            .field("top_rated_by", &self.top_rated_by)
             .finish()
     }
 }
@@ -233,6 +284,7 @@ impl Default for LibraryPrefs {
             adult: false,
             backdrop: BackdropSize::default(),
             picture_cache_bytes: DEFAULT_PICTURE_CACHE_MB << 20,
+            top_rated_by: RatingSource::default(),
         }
     }
 }
@@ -529,7 +581,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 36] = [
+const DEFS: [Def; 38] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -693,6 +745,13 @@ const DEFS: [Def; 36] = [
         Some("TERN_UI_DEBUG_OVERLAY"),
         Some(Applies::Now),
     ),
+    def(
+        UI_RATINGS_ICONS,
+        None,
+        Shape::Choice,
+        None,
+        Some(Applies::Now),
+    ),
     // the library's (docs/decisions/0013-the-library.md): taken at once by its threads; no
     // variable fixes a key (a fixed setting shows its value)
     def(
@@ -706,6 +765,15 @@ const DEFS: [Def; 36] = [
         LIBRARY_MDBLIST_KEY,
         None,
         Shape::Secret,
+        None,
+        Some(Applies::Now),
+    ),
+    // Explore's (docs/decisions/0013-the-library.md), beside MDBList's key whose scores it
+    // orders by: its "Top rated" lists asked again in the new order
+    def(
+        EXPLORE_TOP_RATED_BY,
+        None,
+        Shape::Choice,
         None,
         Some(Applies::Now),
     ),
@@ -902,6 +970,8 @@ impl Prefs {
             (_, AUDIO_IDLE_PCM) => parse_pcm_idle(value).is_some(),
             (_, AUDIO_IDLE_TRUEHD) => parse_idle_fill(value).is_some(),
             (_, LIBRARY_BACKDROP_SIZE) => BackdropSize::parse(value).is_some(),
+            (_, UI_RATINGS_ICONS) => RATINGS_ICONS.contains(&value.trim()),
+            (_, EXPLORE_TOP_RATED_BY) => RatingSource::parse(value).is_some(),
             (Shape::Secret, _) => valid_secret(value),
             (Shape::Text(TextRule::Locale), _) => parse_locale(value).is_some(),
             _ => false,
@@ -941,6 +1011,22 @@ impl Prefs {
             .unwrap_or_default()
     }
 
+    /// The score Explore's "Top rated" lists are ordered by: the files', else IMDb's.
+    pub fn top_rated_by(&self) -> RatingSource {
+        self.layered(EXPLORE_TOP_RATED_BY)
+            .and_then(RatingSource::parse)
+            .unwrap_or_default()
+    }
+
+    /// How a UI draws the ratings' marks: the files', else `colour`.
+    pub fn ratings_icons(&self) -> &'static str {
+        let v = self.layered(UI_RATINGS_ICONS).map(str::trim);
+        RATINGS_ICONS
+            .into_iter()
+            .find(|o| Some(*o) == v)
+            .unwrap_or(RATINGS_ICONS[0])
+    }
+
     /// What the library takes from the settings.
     pub fn library(&self) -> LibraryPrefs {
         let mb = u64::try_from(self.number_value(LIBRARY_PICTURE_CACHE))
@@ -952,6 +1038,7 @@ impl Prefs {
             adult: self.bool_value(LIBRARY_ADULT),
             backdrop: self.backdrop_size(),
             picture_cache_bytes: mb << 20,
+            top_rated_by: self.top_rated_by(),
         }
     }
 
@@ -1516,6 +1603,14 @@ impl Prefs {
             LIBRARY_BACKDROP_SIZE => (
                 BACKDROP_SIZES.iter().map(|k| k.to_string()).collect(),
                 self.backdrop_size().text().to_string(),
+            ),
+            UI_RATINGS_ICONS => (
+                RATINGS_ICONS.iter().map(|k| k.to_string()).collect(),
+                self.ratings_icons().to_string(),
+            ),
+            EXPLORE_TOP_RATED_BY => (
+                RATING_SOURCES.iter().map(|k| k.to_string()).collect(),
+                self.top_rated_by().text().to_string(),
             ),
             _ => (Vec::new(), String::new()),
         }

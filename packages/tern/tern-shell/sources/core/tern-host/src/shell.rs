@@ -743,7 +743,8 @@ impl<S: EventSource> Shell<S> {
                 Arc::new(move |n| library_notifier.send(Note::Library(n))),
             ) {
                 Ok(host) => {
-                    host.set_prefs(settings.prefs().library());
+                    // the first settings: nothing changed for a UI
+                    let _ = host.set_prefs(settings.prefs().library());
                     Some(host)
                 }
                 Err(e) => {
@@ -1856,8 +1857,12 @@ impl<S: EventSource> Shell<S> {
         if let Some(event) = out.event {
             self.send(event.into());
         }
-        if let Some(lib) = &self.library {
-            lib.set_prefs(self.settings.prefs().library());
+        let changed = match &self.library {
+            Some(lib) => lib.set_prefs(self.settings.prefs().library()),
+            None => Vec::new(),
+        };
+        for e in changed {
+            self.send(e.into());
         }
     }
 
@@ -2012,7 +2017,9 @@ impl<S: EventSource> Shell<S> {
             | LibraryRequest::Places { .. }
             | LibraryRequest::Picture { .. }
             | LibraryRequest::Episodes { .. }
-            | LibraryRequest::Details { .. } => {
+            | LibraryRequest::Details { .. }
+            | LibraryRequest::Explore { .. }
+            | LibraryRequest::ExploreDetails { .. } => {
                 if let Err(e) = lib.ask(r.clone()) {
                     self.library_refused(r, e);
                 }
@@ -2057,6 +2064,16 @@ impl<S: EventSource> Shell<S> {
             LibraryRequest::Artwork { item } => LibraryEvent::Artwork {
                 item,
                 choices: Err(refusal),
+            },
+            LibraryRequest::Explore { id, list } => LibraryEvent::Explore {
+                id,
+                list,
+                explore: Err(tern_api::library::ExploreError::Library(refusal)),
+            },
+            LibraryRequest::ExploreDetails { id, tmdb_id } => LibraryEvent::ExploreDetails {
+                id,
+                tmdb_id,
+                details: Err(tern_api::library::ExploreError::Library(refusal)),
             },
             LibraryRequest::Play { .. }
             | LibraryRequest::SetWatched { .. }
@@ -2225,6 +2242,10 @@ impl<S: EventSource> Shell<S> {
             | LibraryEvent::Scanning { .. }
             | LibraryEvent::Scanned { .. }
             | LibraryEvent::Matching { .. }
+            | LibraryEvent::RatingsChanged { .. }
+            | LibraryEvent::Explore { .. }
+            | LibraryEvent::ExploreChanged { .. }
+            | LibraryEvent::ExploreDetails { .. }
             | LibraryEvent::Refused { .. } => {}
         }
     }

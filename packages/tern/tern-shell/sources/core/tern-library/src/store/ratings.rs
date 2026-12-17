@@ -1,0 +1,429 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! Ratings (docs/decisions/0013-the-library.md, step 3: MDBList) and Explore's lists, in the
+//! store (schema step 9; the tables are in the store's module comment).
+//!
+//! **Ratings** are kept per title, by its kind and TMDB id (a film's in the library or on an
+//! Explore list alike), with when they were fetched: a library title's are due again after
+//! [`RATINGS_REFRESH`], and any are dropped after [`RATINGS_KEPT_AT_MOST`] (MDBList's terms:
+//! cached 7 days at most). A title MDBList had nothing for is kept too (every score none),
+//! so it isn't asked again before it is due.
+//!
+//! **Explore's lists** are kept by a key (`popular`, `top/week/imdb` …: the list and, for
+//! "Top rated", the score it is ordered by), with their language and when they were fetched,
+//! each film in its order. Their pictures are rows of `pictures` like any (fetched when a UI
+//! asks, dropped by the cache's eviction and its 180 days), never a title's. A list is
+//! dropped after [`EXPLORE_KEPT_AT_MOST`].
+
+use std::time::Duration;
+
+use super::meta::{PictureId, PictureRef, TitleKind};
+use super::{FileId, Library, Result, to_i64};
+use crate::sqlite::{Row, Value};
+
+/// A library title's ratings are asked again this long after they were fetched (so that
+/// with a round each day they are never older than [`RATINGS_KEPT_AT_MOST`]).
+pub const RATINGS_REFRESH: Duration = Duration::from_secs(6 * 24 * 3600);
+/// Ratings are dropped this long after they were fetched (MDBList's terms: 7 days).
+pub const RATINGS_KEPT_AT_MOST: Duration = Duration::from_secs(7 * 24 * 3600);
+/// Ratings fetched this recently aren't asked again (ADR-0013: no sooner than 48 hours):
+/// an Explore list fetched again reuses them.
+pub const RATINGS_REUSED_FOR: Duration = Duration::from_secs(48 * 3600);
+/// An Explore list is dropped this long after it was fetched (it holds ratings too).
+pub const EXPLORE_KEPT_AT_MOST: Duration = RATINGS_KEPT_AT_MOST;
+
+/// A score on a scale of 100, with its votes when given.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ScoreRecord {
+    pub value: u8,
+    pub votes: Option<u32>,
+}
+
+/// A title's scores (none of each when MDBList has none).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct RatingsRecord {
+    pub imdb: Option<ScoreRecord>,
+    pub rt_critics: Option<ScoreRecord>,
+    pub rt_audience: Option<ScoreRecord>,
+}
+
+impl RatingsRecord {
+    pub fn is_empty(&self) -> bool {
+        self.imdb.is_none() && self.rt_critics.is_none() && self.rt_audience.is_none()
+    }
+}
+
+fn score(value: Option<i64>, votes: Option<i64>) -> Option<ScoreRecord> {
+    let value = u8::try_from(value?).ok().filter(|v| *v <= 100)?;
+    Some(ScoreRecord {
+        value,
+        votes: votes.and_then(|v| u32::try_from(v).ok()),
+    })
+}
+
+/// The ratings from `ratings_cols!` at column `at` (all none when the row is missing).
+pub(crate) fn read_ratings(r: &Row<'_>, at: usize) -> crate::sqlite::Result<RatingsRecord> {
+    Ok(RatingsRecord {
+        imdb: score(r.opt_int(at)?, r.opt_int(at + 1)?),
+        rt_critics: score(r.opt_int(at + 2)?, r.opt_int(at + 3)?),
+        rt_audience: score(r.opt_int(at + 4)?, r.opt_int(at + 5)?),
+    })
+}
+
+/// A film of an Explore list to keep.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExploreRecord {
+    pub tmdb: i64,
+    pub title: String,
+    pub year: Option<u16>,
+    pub overview: Option<String>,
+    pub poster: Option<PictureRef>,
+    pub backdrop: Option<PictureRef>,
+}
+
+/// A film of an Explore list, read back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExploreRow {
+    /// From 1.
+    pub rank: u16,
+    pub tmdb: i64,
+    pub title: String,
+    pub year: Option<u16>,
+    pub overview: Option<String>,
+    pub poster: Option<PictureId>,
+    pub backdrop: Option<PictureId>,
+    pub ratings: RatingsRecord,
+    /// The library's film with this TMDB id (its first file there), if any.
+    pub in_library: Option<FileId>,
+}
+
+/// An Explore list as kept: when it was fetched, in which language, its films.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExploreKept {
+    pub fetched: i64,
+    pub language: String,
+    /// The score it is in the order of (`RatingSource::text`); none: TMDB's order.
+    pub by: Option<String>,
+    pub items: Vec<ExploreRow>,
+}
+
+fn opt(v: Option<i64>) -> Value<'static> {
+    v.map_or(Value::Null, Value::Int)
+}
+
+fn votes(s: Option<ScoreRecord>) -> Value<'static> {
+    opt(s.and_then(|s| s.votes).map(i64::from))
+}
+
+fn value(s: Option<ScoreRecord>) -> Value<'static> {
+    opt(s.map(|s| i64::from(s.value)))
+}
+
+/// A kept picture's path and size as a [`PictureRef`] (its size one of TMDB's the library
+/// asks for; another is none).
+fn known_size((path, size): (String, String)) -> Option<PictureRef> {
+    let size = crate::tmdb::api::SIZES.iter().find(|s| **s == size)?;
+    Some(PictureRef { path, size })
+}
+
+impl Library {
+    // ---- ratings ----
+
+    /// The matched titles with a file there whose ratings are due at `now` (never fetched,
+    /// or fetched before `now` less [`RATINGS_REFRESH`]), at most `limit` of `kind`: those
+    /// never fetched first (titles newly matched), then the oldest.
+    pub fn ratings_due(&mut self, kind: TitleKind, now: i64, limit: usize) -> Result<Vec<i64>> {
+        let stale = now - to_i64(RATINGS_REFRESH.as_secs());
+        Ok(self
+            .stmt(
+                "SELECT t.tmdb FROM titles t LEFT JOIN ratings rt ON rt.kind = t.kind \
+                 AND rt.tmdb = t.tmdb WHERE t.kind = ?1 \
+                 AND (rt.fetched IS NULL OR rt.fetched < ?2) \
+                 AND EXISTS (SELECT 1 FROM groups g JOIN recognised r ON r.grp = g.id \
+                 JOIN files f ON f.id = r.file WHERE g.title = t.id AND g.state = 1 \
+                 AND f.missing_since IS NULL) \
+                 GROUP BY t.tmdb ORDER BY rt.fetched IS NOT NULL, rt.fetched, t.tmdb LIMIT ?3",
+            )?
+            .query(
+                &[
+                    Value::Int(kind.code()),
+                    Value::Int(stale),
+                    Value::Int(to_i64(limit as u64)),
+                ],
+                |r| r.int(0),
+            )?)
+    }
+
+    /// How many matched titles with a file there have ratings due at `now`, of each kind
+    /// (films, shows), and how many have ratings kept.
+    pub fn ratings_tally(&mut self, now: i64) -> Result<(u32, u32, u32)> {
+        let count = |v: Option<i64>| u32::try_from(v.unwrap_or(0).max(0)).unwrap_or(u32::MAX);
+        let films = self
+            .ratings_due(TitleKind::Film, now, usize::MAX >> 1)?
+            .len();
+        let shows = self
+            .ratings_due(TitleKind::Show, now, usize::MAX >> 1)?
+            .len();
+        let kept = count(
+            self.stmt("SELECT count(*) FROM ratings")?
+                .query_one(&[], |r| r.int(0))?,
+        );
+        Ok((
+            u32::try_from(films).unwrap_or(u32::MAX),
+            u32::try_from(shows).unwrap_or(u32::MAX),
+            kept,
+        ))
+    }
+
+    /// A title's ratings as fetched at `now` (all none: MDBList has none).
+    pub fn put_ratings(
+        &mut self,
+        kind: TitleKind,
+        tmdb: i64,
+        r: &RatingsRecord,
+        now: i64,
+    ) -> Result<()> {
+        self.stmt(
+            "INSERT INTO ratings (kind, tmdb, imdb, imdb_votes, rt_critics, rt_critics_votes, \
+             rt_audience, rt_audience_votes, fetched) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+             ON CONFLICT (kind, tmdb) DO UPDATE SET imdb = excluded.imdb, \
+             imdb_votes = excluded.imdb_votes, rt_critics = excluded.rt_critics, \
+             rt_critics_votes = excluded.rt_critics_votes, rt_audience = excluded.rt_audience, \
+             rt_audience_votes = excluded.rt_audience_votes, fetched = excluded.fetched",
+        )?
+        .execute(&[
+            Value::Int(kind.code()),
+            Value::Int(tmdb),
+            value(r.imdb),
+            votes(r.imdb),
+            value(r.rt_critics),
+            votes(r.rt_critics),
+            value(r.rt_audience),
+            votes(r.rt_audience),
+            Value::Int(now),
+        ])?;
+        Ok(())
+    }
+
+    /// A title's ratings as kept, if any (fetched, possibly all none).
+    pub fn ratings_of(&mut self, kind: TitleKind, tmdb: i64) -> Result<Option<RatingsRecord>> {
+        Ok(self
+            .stmt(concat!(
+                "SELECT ",
+                ratings_cols!(),
+                " FROM ratings rt WHERE rt.kind = ?1 AND rt.tmdb = ?2"
+            ))?
+            .query_one(&[Value::Int(kind.code()), Value::Int(tmdb)], |r| {
+                read_ratings(r, 0)
+            })?)
+    }
+
+    /// Of `ids` of `kind`, those whose ratings were fetched within [`RATINGS_REUSED_FOR`]
+    /// of `now`, with them.
+    pub fn recent_ratings(
+        &mut self,
+        kind: TitleKind,
+        ids: &[i64],
+        now: i64,
+    ) -> Result<std::collections::HashMap<i64, RatingsRecord>> {
+        let since = now - to_i64(RATINGS_REUSED_FOR.as_secs());
+        let mut out = std::collections::HashMap::new();
+        for id in ids {
+            let got = self
+                .stmt(concat!(
+                    "SELECT ",
+                    ratings_cols!(),
+                    " FROM ratings rt WHERE rt.kind = ?1 AND rt.tmdb = ?2 AND rt.fetched >= ?3"
+                ))?
+                .query_one(
+                    &[Value::Int(kind.code()), Value::Int(*id), Value::Int(since)],
+                    |r| read_ratings(r, 0),
+                )?;
+            if let Some(r) = got {
+                out.insert(*id, r);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The ratings fetched before `now` less [`RATINGS_KEPT_AT_MOST`] dropped, and the Explore
+    /// lists fetched before `now` less [`EXPLORE_KEPT_AT_MOST`]; how many ratings went.
+    pub fn drop_old_ratings(&mut self, now: i64) -> Result<usize> {
+        let oldest = now - to_i64(RATINGS_KEPT_AT_MOST.as_secs());
+        let lists = now - to_i64(EXPLORE_KEPT_AT_MOST.as_secs());
+        self.transaction(|lib| {
+            let gone = lib
+                .stmt("DELETE FROM ratings WHERE fetched < ?1")?
+                .execute(&[Value::Int(oldest)])?;
+            lib.stmt("DELETE FROM explore_lists WHERE fetched < ?1")?
+                .execute(&[Value::Int(lists)])?;
+            Ok(gone)
+        })
+    }
+
+    /// MDBList requests sent on the UTC day `day` (days since the epoch), as counted on the
+    /// box (`state`): a restart keeps the count.
+    pub fn mdblist_used(&mut self, day: i64) -> Result<u32> {
+        let kept = self
+            .stmt("SELECT value FROM state WHERE key = 'mdblist_requests'")?
+            .query_one(&[], |r| r.text(0))?;
+        let count = kept.and_then(|v| {
+            let (d, n) = v.split_once(':')?;
+            (d.parse::<i64>().ok()? == day).then(|| n.parse::<u32>().ok())?
+        });
+        Ok(count.unwrap_or(0))
+    }
+
+    /// One more MDBList request on the UTC day `day`.
+    pub fn mdblist_count(&mut self, day: i64) -> Result<()> {
+        let n = self.mdblist_used(day)?.saturating_add(1);
+        let v = format!("{day}:{n}");
+        self.stmt(
+            "INSERT INTO state (key, value) VALUES ('mdblist_requests', ?1) \
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        )?
+        .execute(&[Value::Text(&v)])?;
+        Ok(())
+    }
+
+    // ---- Explore ----
+
+    /// The library's film with TMDB id `tmdb` matched: its first file there, if any.
+    pub fn film_of_tmdb(&mut self, tmdb: i64) -> Result<Option<FileId>> {
+        Ok(self
+            .stmt(
+                "SELECT min(f.id) FROM titles t JOIN groups g ON g.title = t.id \
+                 JOIN recognised r ON r.grp = g.id JOIN files f ON f.id = r.file \
+                 WHERE t.kind = 1 AND t.tmdb = ?1 AND g.state = 1 AND r.kind = 1 \
+                 AND f.missing_since IS NULL",
+            )?
+            .query_one(&[Value::Int(tmdb)], |r| r.opt_int(0))?
+            .flatten()
+            .map(FileId))
+    }
+
+    /// The list kept under `key`, if any, its films with their ratings as kept now and the
+    /// library's film of each.
+    pub fn explore_list(&mut self, key: &str) -> Result<Option<ExploreKept>> {
+        let Some((fetched, language, by)) = self
+            .stmt("SELECT fetched, language, by FROM explore_lists WHERE list = ?1")?
+            .query_one(&[Value::Text(key)], |r| {
+                Ok((r.int(0)?, r.text(1)?, r.opt_text(2)?))
+            })?
+        else {
+            return Ok(None);
+        };
+        let rows = self
+            .stmt(concat!(
+                "SELECT e.rank, e.tmdb, e.title, e.year, e.overview, e.poster, e.backdrop, ",
+                ratings_cols!(),
+                " FROM explore_items e LEFT JOIN ratings rt ON rt.kind = 1 \
+                 AND rt.tmdb = e.tmdb WHERE e.list = ?1 ORDER BY e.rank"
+            ))?
+            .query(&[Value::Text(key)], |r| {
+                Ok(ExploreRow {
+                    rank: u16::try_from(r.int(0)?).unwrap_or(u16::MAX),
+                    tmdb: r.int(1)?,
+                    title: r.text(2)?,
+                    year: r.opt_int(3)?.and_then(|y| u16::try_from(y).ok()),
+                    overview: r.opt_text(4)?,
+                    poster: r.opt_int(5)?.map(PictureId),
+                    backdrop: r.opt_int(6)?.map(PictureId),
+                    ratings: read_ratings(r, 7)?,
+                    in_library: None,
+                })
+            })?;
+        let mut items = Vec::with_capacity(rows.len());
+        for mut row in rows {
+            row.in_library = self.film_of_tmdb(row.tmdb)?;
+            items.push(row);
+        }
+        Ok(Some(ExploreKept {
+            fetched,
+            language,
+            by,
+            items,
+        }))
+    }
+
+    /// A film of any list kept in `language`, as it was kept (its pictures' paths and sizes),
+    /// so that another list needn't ask TMDB for it again.
+    pub fn explore_known(&mut self, tmdb: i64, language: &str) -> Result<Option<ExploreRecord>> {
+        let row = self
+            .stmt(
+                "SELECT e.title, e.year, e.overview, pp.path, pp.size, pb.path, pb.size \
+                 FROM explore_items e JOIN explore_lists l ON l.list = e.list \
+                 LEFT JOIN pictures pp ON pp.id = e.poster \
+                 LEFT JOIN pictures pb ON pb.id = e.backdrop \
+                 WHERE e.tmdb = ?1 AND l.language = ?2 ORDER BY l.fetched DESC LIMIT 1",
+            )?
+            .query_one(&[Value::Int(tmdb), Value::Text(language)], |r| {
+                Ok((
+                    r.text(0)?,
+                    r.opt_int(1)?,
+                    r.opt_text(2)?,
+                    r.opt_text(3)?.zip(r.opt_text(4)?),
+                    r.opt_text(5)?.zip(r.opt_text(6)?),
+                ))
+            })?;
+        Ok(
+            row.map(|(title, year, overview, poster, backdrop)| ExploreRecord {
+                tmdb,
+                title,
+                year: year.and_then(|y| u16::try_from(y).ok()),
+                overview,
+                poster: poster.and_then(known_size),
+                backdrop: backdrop.and_then(known_size),
+            }),
+        )
+    }
+
+    /// A list fetched at `now` in `language`, in the order of the score `by` (none: TMDB's),
+    /// kept under `key` in the order given (what was kept under it before replaced); its
+    /// pictures' rows made.
+    pub fn put_explore(
+        &mut self,
+        key: &str,
+        language: &str,
+        by: Option<&str>,
+        now: i64,
+        items: &[ExploreRecord],
+    ) -> Result<()> {
+        self.transaction(|lib| {
+            lib.stmt("DELETE FROM explore_lists WHERE list = ?1")?
+                .execute(&[Value::Text(key)])?;
+            lib.stmt(
+                "INSERT INTO explore_lists (list, language, by, fetched) VALUES (?1, ?2, ?3, ?4)",
+            )?
+            .execute(&[
+                Value::Text(key),
+                Value::Text(language),
+                by.map_or(Value::Null, Value::Text),
+                Value::Int(now),
+            ])?;
+            for (i, it) in items.iter().enumerate() {
+                let poster = lib.picture_ref(it.poster.as_ref())?;
+                let backdrop = lib.picture_ref(it.backdrop.as_ref())?;
+                lib.stmt(
+                    "INSERT INTO explore_items (list, rank, tmdb, title, year, overview, poster, \
+                     backdrop) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )?
+                .execute(&[
+                    Value::Text(key),
+                    Value::Int(to_i64(i as u64 + 1)),
+                    Value::Int(it.tmdb),
+                    Value::Text(&it.title),
+                    opt(it.year.map(i64::from)),
+                    it.overview.as_deref().map_or(Value::Null, Value::Text),
+                    opt(poster.map(|p| p.0)),
+                    opt(backdrop.map(|p| p.0)),
+                ])?;
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

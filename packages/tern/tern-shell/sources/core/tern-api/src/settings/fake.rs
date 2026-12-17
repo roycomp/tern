@@ -77,7 +77,7 @@ type Row = (&'static str, Option<AutoGroup>, Shape, Option<Applies>);
 
 /// The core's settings in its order: key, Auto group, shape (a number's range, step, default
 /// and unit; a choice's options and default), when a change applies.
-const BOX: [Row; 34] = {
+const BOX: [Row; 36] = {
     use AutoGroup::{Audio, Video};
     const NEXT: Option<Applies> = Some(Applies::NextFile);
     [
@@ -162,11 +162,23 @@ const BOX: [Row; 34] = {
         ),
         ("ui.glass_blur", None, Shape::Switch, Some(Applies::Now)),
         ("ui.debug_overlay", None, Shape::Switch, Some(Applies::Now)),
+        (
+            "ui.ratings.icons",
+            None,
+            Shape::Choice(&["colour", "mono"], "colour"),
+            Some(Applies::Now),
+        ),
         ("library.tmdb_key", None, Shape::Secret, Some(Applies::Now)),
         (
             "library.mdblist_key",
             None,
             Shape::Secret,
+            Some(Applies::Now),
+        ),
+        (
+            "explore.top_rated_by",
+            None,
+            Shape::Choice(&["imdb", "rt_critics", "rt_audience"], "imdb"),
             Some(Applies::Now),
         ),
         (
@@ -820,7 +832,7 @@ mod tests {
     #[test]
     fn with_nothing_detected_the_core_s_defaults() {
         let s = FakeSettings::new().snapshot();
-        assert_eq!(s.settings.len(), 34);
+        assert_eq!(s.settings.len(), 36);
         assert_eq!(s.detection, Detection::Nothing);
         assert!(s.groups.iter().all(|g| g.auto));
         assert_eq!(

@@ -402,7 +402,9 @@ impl App {
                 | LibraryRequest::SetPlace { .. }
                 | LibraryRequest::Picture { .. }
                 | LibraryRequest::Episodes { .. }
-                | LibraryRequest::Details { .. } => {
+                | LibraryRequest::Details { .. }
+                | LibraryRequest::Explore { .. }
+                | LibraryRequest::ExploreDetails { .. } => {
                     self.message = Some((why, now + MESSAGE_TIMEOUT));
                 }
             }
@@ -782,6 +784,7 @@ impl App {
                     // the menu, where it was left
                     self.shelves.open = None;
                     self.shelves.actions = None;
+                    self.shelves.explore = None;
                 } else if self.root_focus == self.roots.len() + 1 {
                     self.screen = Screen::Settings;
                     self.settings = Nav::new();
@@ -1658,11 +1661,13 @@ mod tests {
         }
         assert!(rig.press(Key::Select).is_empty());
         assert_eq!(rig.app.screen(), Screen::Library);
-        // the six pages, and TMDB's notice under them
+        // the six pages, Explore, and TMDB's and MDBList's notices under them
         let menu = rig.page();
-        assert_eq!(menu.rows.len(), 7);
-        assert_eq!(menu.rows[6].label, tern_api::library::TMDB_NOTICE);
-        assert!(!menu.rows[6].focused);
+        assert_eq!(menu.rows.len(), 8);
+        assert_eq!(menu.rows[6].label, "Explore");
+        assert_eq!(menu.rows[7].label, tern_api::library::TMDB_NOTICE);
+        assert_eq!(menu.rows[7].detail, tern_api::library::MDBLIST_NOTICE);
+        assert!(!menu.rows[7].focused);
         // Films · Resume: the two films in progress, the last played first
         let asked = rig.press(Key::Select);
         assert!(matches!(

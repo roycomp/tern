@@ -77,6 +77,7 @@ fn api(target: &str, bearer: Option<&str>) -> Request {
         target: target.into(),
         bearer: bearer.map(str::to_string),
         accept: "application/json",
+        body: None,
     }
 }
 
@@ -95,6 +96,7 @@ fn a_request_s_bytes_and_its_token() {
         target: "/t/p/w342/a.jpg".into(),
         bearer: Some("tok.en".into()),
         accept: "image/jpeg",
+        body: None,
     };
     assert!(!String::from_utf8_lossy(&request_bytes(&pic)).contains("Authorization"));
 }
@@ -314,6 +316,7 @@ fn other_hosts_and_bad_targets_are_never_sent() {
         target: "/".into(),
         bearer: None,
         accept: "*/*",
+        body: None,
     };
     assert_eq!(https.get(&r).err(), Some(NetError::Refused));
     assert_eq!(
@@ -378,4 +381,49 @@ fn a_chunked_answer_read_in_pieces_is_walked_once() {
         p.complete(&endless, 1 << 20),
         Err(NetError::BadResponse(_))
     ));
+}
+
+/// MDBList's: a POST with its JSON body and length, its key redacted in the log, its
+/// `X-RateLimit-*` read, and a POST never redirected.
+#[test]
+fn a_post_to_mdblist_its_limits_and_no_redirect() {
+    let r = Request {
+        host: MDBLIST_HOST,
+        target: "/tmdb/movie?apikey=invented-KEY-1".into(),
+        bearer: None,
+        accept: "application/json",
+        body: Some(br#"{"ids":[11,12]}"#.to_vec()),
+    };
+    assert_eq!(
+        String::from_utf8(request_bytes(&r)).expect("text"),
+        "POST /tmdb/movie?apikey=invented-KEY-1 HTTP/1.1\r\nHost: api.mdblist.com\r\n\
+         User-Agent: Tern\r\nAccept: application/json\r\nAccept-Encoding: identity\r\n\
+         Connection: close\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n\
+         {\"ids\":[11,12]}"
+    );
+    assert_eq!(r.redacted(), "https://api.mdblist.com/tmdb/movie?apikey=…");
+    assert!(!format!("{r:?}").contains("KEY"));
+    let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-RateLimit-Limit: 1000\r\n\
+                X-RateLimit-Remaining: 997\r\nx-ratelimit-reset: 1800003600\r\n\r\n[]";
+    let mut c = FakeConnector::with(&[raw]);
+    let got = Https::new(&mut c, Limits::default())
+        .get(&r)
+        .expect("an answer");
+    assert_eq!(
+        got.rate,
+        RateLimit {
+            limit: Some(1000),
+            remaining: Some(997),
+            reset: Some(1_800_003_600),
+        }
+    );
+    assert!(c.sent(0).ends_with("{\"ids\":[11,12]}"));
+    let moved: &[u8] =
+        b"HTTP/1.1 307 Temporary\r\nLocation: https://api.mdblist.com/x\r\nContent-Length: 0\r\n\r\n";
+    let mut c = FakeConnector::with(&[moved, raw]);
+    assert_eq!(
+        Https::new(&mut c, Limits::default()).get(&r).err(),
+        Some(NetError::Redirect)
+    );
+    assert_eq!(c.hosts.len(), 1, "not followed");
 }

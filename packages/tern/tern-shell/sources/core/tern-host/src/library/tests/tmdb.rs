@@ -16,14 +16,14 @@ const KEY: &str = "0123456789abcdef0123456789abcdef";
 const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 9, 9, 9, 9];
 
 /// TMDB, as far as these files need it.
-struct FakeTmdb(Arc<Mutex<Vec<String>>>);
+pub(super) struct FakeTmdb(pub(super) Arc<Mutex<Vec<String>>>);
 
-fn ok(body: &str) -> Response {
+pub(super) fn ok(body: &str) -> Response {
     Response {
         status: 200,
-        retry_after: None,
         content_type: None,
         body: body.as_bytes().to_vec(),
+        ..Response::default()
     }
 }
 
@@ -81,7 +81,7 @@ impl Transport for FakeTmdb {
 }
 
 /// Two pixels, whatever it is given: red at half alpha, opaque green.
-struct FakeDecoder;
+pub(super) struct FakeDecoder;
 
 impl Decoder for FakeDecoder {
     fn decode(&mut self, bytes: &[u8], f: Format, _: u32, _: u32) -> Result<Rgba, String> {
@@ -94,7 +94,7 @@ impl Decoder for FakeDecoder {
     }
 }
 
-fn prefs() -> LibraryPrefs {
+pub(super) fn prefs() -> LibraryPrefs {
     LibraryPrefs {
         tmdb_key: Some(KEY.into()),
         mdblist_key: None,
@@ -102,6 +102,7 @@ fn prefs() -> LibraryPrefs {
         adult: false,
         backdrop: tern_core::prefs::BackdropSize::default(),
         picture_cache_bytes: 1 << 30,
+        top_rated_by: tern_core::prefs::RatingSource::default(),
     }
 }
 
@@ -722,3 +723,5 @@ fn a_new_backdrop_size_fetches_the_backdrops_again() {
     let came = r.comes(Duration::from_secs(10), ready);
     assert!(came || r.picture(backdrop).is_ok(), "the new one ready");
 }
+
+mod mdb;

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! HTTPS GET to TMDB's two hosts, and nothing else: a request ([`Request`]: one of
-//! [`HOSTS`], a path and query, a bearer token or none), an answer ([`Response`]: the status,
-//! `Retry-After`, the body), behind [`Transport`], so everything above is tested with a fake
-//! and no test ever reaches the network.
+//! HTTPS to TMDB's two hosts and MDBList's, and nothing else: a request ([`Request`]: one of
+//! [`HOSTS`], a path and query, a bearer token or none, a JSON body for a POST), an answer
+//! ([`Response`]: the status, `Retry-After`, MDBList's `X-RateLimit-*`, the body), behind
+//! [`Transport`], so everything above is tested with a fake and no test ever reaches the
+//! network.
 //!
 //! [`Https`] is the real transport: HTTP/1.1 written and read here, over a TLS stream a
 //! [`Connector`] opens (FFmpeg's `tls` protocol on the Pi, with the certificate verified
@@ -13,10 +14,11 @@
 //! `Content-Length`, its chunks or the connection's end, at most [`Limits::max_body`]; the
 //! whole exchange within [`Limits::timeout`]. A redirect is followed only to one of
 //! [`HOSTS`] over HTTPS, at most [`MAX_REDIRECTS`] times, and the bearer token only to the
-//! host it was for; anything else is refused ([`NetError::Redirect`]).
+//! host it was for; anything else is refused ([`NetError::Redirect`]), and a POST's redirect
+//! always.
 //!
-//! A request's text names its key when the key is TMDB's v3 `api_key` (in the query): logs
-//! take [`Request::redacted`], never the request itself.
+//! A request's text names its key when the key is TMDB's v3 `api_key` or MDBList's `apikey`
+//! (in the query): logs take [`Request::redacted`], never the request itself.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -26,14 +28,16 @@ use std::time::{Duration, Instant};
 pub const API_HOST: &str = "api.themoviedb.org";
 /// TMDB's pictures.
 pub const IMAGE_HOST: &str = "image.tmdb.org";
+/// MDBList's API (ratings, its catalogue).
+pub const MDBLIST_HOST: &str = "api.mdblist.com";
 /// The only hosts a request goes to.
-pub const HOSTS: [&str; 2] = [API_HOST, IMAGE_HOST];
+pub const HOSTS: [&str; 3] = [API_HOST, IMAGE_HOST, MDBLIST_HOST];
 /// Redirects followed at most, each to one of [`HOSTS`].
 pub const MAX_REDIRECTS: usize = 3;
 /// An answer's head (status line and headers) is at most this long.
 const MAX_HEAD: usize = 32 * 1024;
 
-/// A GET to one of [`HOSTS`].
+/// A GET (or, with a body, a POST) to one of [`HOSTS`].
 #[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     pub host: &'static str,
@@ -43,11 +47,13 @@ pub struct Request {
     pub bearer: Option<String>,
     /// What `Accept` says.
     pub accept: &'static str,
+    /// A POST's JSON body (`Content-Type: application/json`); none: a GET.
+    pub body: Option<Vec<u8>>,
 }
 
 impl Request {
-    /// The request for a log: host and path, the query's `api_key` value and the bearer
-    /// token left out.
+    /// The request for a log: host and path, the query's `api_key` and `apikey` values and
+    /// the bearer token left out (and the body, which holds ids only).
     pub fn redacted(&self) -> String {
         let (path, query) = match self.target.split_once('?') {
             Some((p, q)) => (p, Some(q)),
@@ -57,6 +63,7 @@ impl Request {
             q.split('&')
                 .map(|kv| match kv.split_once('=') {
                     Some(("api_key", _)) => "api_key=…".to_string(),
+                    Some(("apikey", _)) => "apikey=…".to_string(),
                     Some((k, v)) => format!("{k}={v}"),
                     None => kv.to_string(),
                 })
@@ -76,12 +83,23 @@ impl fmt::Debug for Request {
     }
 }
 
+/// What an answer's `X-RateLimit-*` headers say (MDBList's), each none when absent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RateLimit {
+    pub limit: Option<u64>,
+    pub remaining: Option<u64>,
+    /// When the count starts again, in seconds since the epoch.
+    pub reset: Option<i64>,
+}
+
 /// An answer.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Response {
     pub status: u16,
     /// `Retry-After` in seconds (a date isn't read: none).
     pub retry_after: Option<Duration>,
+    /// `X-RateLimit-Limit`, `-Remaining`, `-Reset`.
+    pub rate: RateLimit,
     pub content_type: Option<String>,
     pub body: Vec<u8>,
 }
@@ -114,7 +132,7 @@ impl fmt::Display for NetError {
             NetError::TooLarge => write!(f, "the answer is too large"),
             NetError::BadResponse(why) => write!(f, "a bad answer: {why}"),
             NetError::Redirect => write!(f, "redirected elsewhere"),
-            NetError::Refused => write!(f, "not one of TMDB's hosts"),
+            NetError::Refused => write!(f, "not one of the library's hosts"),
             NetError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -124,6 +142,7 @@ impl std::error::Error for NetError {}
 
 /// Gets answers. A test's transport gives canned ones.
 pub trait Transport: Send {
+    /// `req` sent (a GET, or a POST when it has a body) and its answer read.
     fn get(&mut self, req: &Request) -> Result<Response, NetError>;
 }
 
@@ -183,6 +202,10 @@ impl<C: Connector> Transport for Https<C> {
             let mut stream = self.connector.connect(req.host, deadline)?;
             let (resp, location) = exchange(&mut stream, &req, self.limits.max_body)?;
             match (resp.status, location) {
+                // a POST isn't sent anywhere else
+                (301 | 302 | 303 | 307 | 308, Some(_)) if req.body.is_some() => {
+                    return Err(NetError::Redirect);
+                }
                 (301 | 302 | 303 | 307 | 308, Some(loc)) => {
                     req = redirected(&req, &loc)?;
                 }
@@ -226,23 +249,35 @@ pub fn redirected(req: &Request, location: &str) -> Result<Request, NetError> {
             None
         },
         accept: req.accept,
+        body: None,
     })
 }
 
 /// The request's bytes.
 pub fn request_bytes(req: &Request) -> Vec<u8> {
+    let method = if req.body.is_some() { "POST" } else { "GET" };
     let mut out = format!(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Tern\r\nAccept: {}\r\n\
+        "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Tern\r\nAccept: {}\r\n\
          Accept-Encoding: identity\r\nConnection: close\r\n",
         req.target, req.host, req.accept
     );
+    if let Some(body) = &req.body {
+        out.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        ));
+    }
     if let Some(token) = req.bearer.as_deref().filter(|_| req.host == API_HOST) {
         out.push_str("Authorization: Bearer ");
         out.push_str(token);
         out.push_str("\r\n");
     }
     out.push_str("\r\n");
-    out.into_bytes()
+    let mut out = out.into_bytes();
+    if let Some(body) = &req.body {
+        out.extend_from_slice(body);
+    }
+    out
 }
 
 fn io_error(e: io::Error) -> NetError {
@@ -356,6 +391,7 @@ struct Head {
     length: Option<usize>,
     chunked: bool,
     retry_after: Option<Duration>,
+    rate: RateLimit,
     content_type: Option<String>,
     location: Option<String>,
 }
@@ -383,6 +419,7 @@ fn parse_head(head: &[u8]) -> Result<Head, NetError> {
         length: None,
         chunked: false,
         retry_after: None,
+        rate: RateLimit::default(),
         content_type: None,
         location: None,
     };
@@ -420,6 +457,9 @@ fn parse_head(head: &[u8]) -> Result<Head, NetError> {
                     .ok()
                     .map(|s| Duration::from_secs(s.min(24 * 3600)));
             }
+            "x-ratelimit-limit" => h.rate.limit = value.parse().ok(),
+            "x-ratelimit-remaining" => h.rate.remaining = value.parse().ok(),
+            "x-ratelimit-reset" => h.rate.reset = value.parse().ok(),
             "content-type" => h.content_type = Some(value.to_string()),
             "location" => h.location = Some(value.to_string()),
             _ => {}
@@ -528,6 +568,7 @@ pub fn parse_response(raw: &[u8], max_body: usize) -> Result<(Response, Option<S
         Response {
             status: head.status,
             retry_after: head.retry_after,
+            rate: head.rate,
             content_type: head.content_type,
             body,
         },

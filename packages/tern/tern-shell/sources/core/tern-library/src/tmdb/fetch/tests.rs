@@ -40,14 +40,18 @@ struct FakeTmdb {
     broken: Vec<(&'static str, NetError)>,
     /// How long each request takes, in the test's milliseconds.
     takes: u64,
+    /// MDBList's answers given first, in order (then `mdb::answer`'s).
+    mdb_queue: Vec<Result<Response, NetError>>,
+    /// The bodies of MDBList's requests (none: a GET).
+    bodies: Vec<Option<String>>,
 }
 
 fn ok(body: &[u8]) -> Response {
     Response {
         status: 200,
-        retry_after: None,
         content_type: None,
         body: body.to_vec(),
+        ..Response::default()
     }
 }
 
@@ -66,6 +70,17 @@ impl Transport for FakeTmdb {
             self.clock.ms(),
         ));
         self.clock.0.fetch_add(self.takes, Ordering::SeqCst);
+        if req.host == crate::tmdb::http::MDBLIST_HOST {
+            self.bodies.push(
+                req.body
+                    .as_ref()
+                    .map(|b| String::from_utf8_lossy(b).into_owned()),
+            );
+            if !self.mdb_queue.is_empty() {
+                return self.mdb_queue.remove(0);
+            }
+            return Ok(mdb::answer(req));
+        }
         if !self.queued.is_empty() {
             return self.queued.remove(0);
         }
@@ -100,6 +115,8 @@ impl Transport for FakeTmdb {
                 ok(SEASON.as_bytes())
             } else if t.starts_with("/3/tv/701?") {
                 ok(TV.as_bytes())
+            } else if let Some(body) = mdb::tmdb_answer(t) {
+                ok(body.as_bytes())
             } else if t.starts_with("/3/find/tt0000042?") {
                 ok(br#"{"movie_results":[{"id":42,"title":"Old Song","release_date":"1960-01-01"}]}"#)
             } else if t.starts_with("/3/movie/42?") || t.starts_with("/3/movie/77?") {
@@ -122,6 +139,9 @@ struct FakeControl {
     /// Artwork the "user" asks for, and each answer.
     wanted: Vec<(TitleKind, i64)>,
     artwork: Vec<Option<Listed>>,
+    /// Explore's wishes the "user" makes, and each answer.
+    explore: Vec<ExploreWish>,
+    explored: Vec<ExploreDone>,
 }
 
 impl FakeControl {
@@ -134,6 +154,8 @@ impl FakeControl {
             base: Instant::now(),
             wanted: Vec::new(),
             artwork: Vec::new(),
+            explore: Vec::new(),
+            explored: Vec::new(),
         }
     }
 }
@@ -171,6 +193,12 @@ impl Control for FakeControl {
     fn artwork(&mut self, found: Option<Listed>) {
         self.artwork.push(found);
     }
+    fn explore_wanted(&mut self) -> Option<ExploreWish> {
+        self.explore.pop()
+    }
+    fn explore_done(&mut self, done: ExploreDone) {
+        self.explored.push(done);
+    }
 }
 
 struct World {
@@ -181,6 +209,8 @@ struct World {
     asked: Arc<Mutex<Vec<(String, String, u64)>>>,
     net: FakeTmdb,
     pace: Pace,
+    /// MDBList's state (no key unless a test gives one).
+    mdb: Mdb,
     /// The size backdrops are fetched at (TMDB's own file unless a test says otherwise).
     backdrop: BackdropSize,
 }
@@ -225,11 +255,14 @@ fn world(tag: &str, names: &[&str]) -> World {
             special: Vec::new(),
             broken: Vec::new(),
             takes: 0,
+            mdb_queue: Vec::new(),
+            bodies: Vec::new(),
         },
         cache,
         clock,
         asked,
         pace: Pace::default(),
+        mdb: Mdb::default(),
         backdrop: BackdropSize::Original,
     }
 }
@@ -246,6 +279,7 @@ impl World {
             }),
             cache_bytes,
             pace: &mut self.pace,
+            mdb: &mut self.mdb,
         }
         .round(ctl)
     }
@@ -949,3 +983,5 @@ fn a_backdrop_not_picked_moves_in_place() {
     assert!(ctl.news.contains(&News::Picture(backdrop)));
     assert!(!ctl.news.iter().any(|n| matches!(n, News::Changed { .. })));
 }
+
+mod mdb;

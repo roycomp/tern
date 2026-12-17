@@ -26,6 +26,17 @@
 //! is never queued where nothing would take it (the queue is drained in the same locked step
 //! that makes the thread stop taking wishes).
 //!
+//! **MDBList and Explore** (step 3): each round, after TMDB's work, the matched titles'
+//! ratings from MDBList when its key is set (`tern_library::tmdb::fetch`'s `ratings`), told as
+//! `RatingsChanged` with the kind's rows and list changed; at its end a journal line of what
+//! MDBList was asked and which rating sources its answers carried (never the key). Explore's
+//! lists and films a UI waits for ([`FetchShared::want_explore`]) are taken first, as artwork
+//! is, and always answered: a list's end as `ExploreChanged` (with the error if it failed: a
+//! list that failed isn't asked again for [`EXPLORE_RETRY`]), a film's details as
+//! `ExploreDetails` (kept in memory, the last [`FILMS_KEPT`]). A change of
+//! `explore.top_rated_by` is said as `ExploreChanged` for every window
+//! ([`FetchShared::set_prefs`]).
+//!
 //! **Progress:** counts only, never a title: a journal line at most every
 //! [`super::MATCH_LOG_EVERY`] while a round runs and at the end of a round that matched or
 //! failed (films and shows matched, unmatched and to do; pictures cached and to fetch;
@@ -36,13 +47,21 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use tern_api::library::{ArtworkChoices, ItemId, LibraryError, LibraryEvent, MatchActivity};
+use std::collections::VecDeque;
+
+use tern_api::library::{
+    ArtworkChoices, Details, ExploreError, ExploreList, ItemId, Kind, LibraryError, LibraryEvent,
+    MatchActivity, QueryId, Row, Window,
+};
 use tern_core::prefs::{BackdropSize, LibraryPrefs};
+use tern_library::mdblist;
 use tern_library::pictures::Cache;
 use tern_library::store::Library;
 use tern_library::store::meta::{GroupId, MatchTally, TitleKind};
 use tern_library::tmdb::api::{Context, Key};
-use tern_library::tmdb::fetch::{Control, Fetcher, News, Outcome, Pace};
+use tern_library::tmdb::fetch::{
+    Control, ExploreDone, ExploreFail, ExploreWish, Fetcher, Mdb, MdbRound, News, Outcome, Pace,
+};
 use tern_library::tmdb::http::Transport;
 
 use super::{LibraryNote, Notify, WallClock};
@@ -73,10 +92,35 @@ struct FetchWish {
     idle: bool,
     /// TMDB refused the key: nothing is queued for the thread until the settings change.
     refused: bool,
+    /// Explore's lists and films a UI waits for, each with the queries that asked (a
+    /// film's; a list's answer is `ExploreChanged`).
+    explore: VecDeque<(ExploreWish, Vec<QueryId>)>,
+    /// The list being fetched (asked again meanwhile: not queued twice).
+    exploring: Option<ExploreWish>,
+    /// Lists that failed lately, with when and why: not asked again before
+    /// [`EXPLORE_RETRY`].
+    explore_failed: Vec<(ExploreWish, Instant, ExploreError)>,
+    /// Films' details fetched lately (their TMDB id), the last [`FILMS_KEPT`].
+    films: VecDeque<(u64, Box<Details>)>,
 }
 
 /// The most artwork lists asked and waiting (a UI asks one at a time).
 const ARTWORK_WAITING: usize = 8;
+/// The most Explore lists and films asked and waiting.
+const EXPLORE_WAITING: usize = 8;
+/// A list that failed isn't asked again before this (a UI asking again at once gets the
+/// failure, or what was kept).
+pub(super) const EXPLORE_RETRY: Duration = Duration::from_secs(120);
+/// Films' details kept in memory.
+pub(super) const FILMS_KEPT: usize = 32;
+
+/// What the worker needs to answer an Explore request.
+pub(super) struct ExploreState {
+    /// Why nothing can be asked now (no key, the key refused, no HTTPS or no store).
+    pub(super) refusal: Option<ExploreError>,
+    pub(super) language: String,
+    pub(super) by: tern_core::prefs::RatingSource,
+}
 
 impl FetchShared {
     fn lock(&self) -> std::sync::MutexGuard<'_, FetchWish> {
@@ -117,17 +161,96 @@ impl FetchShared {
         true
     }
 
-    /// The artwork waiting, taken off the queue (to answer it can't be had).
-    fn drain(w: &mut FetchWish) -> Vec<ItemId> {
-        w.artwork.drain(..).map(|(item, ..)| item).collect()
+    /// The artwork waiting, taken off the queue (to answer it can't be had), and Explore's
+    /// wishes.
+    fn drain(w: &mut FetchWish) -> Waiting {
+        Waiting {
+            artwork: w.artwork.drain(..).map(|(item, ..)| item).collect(),
+            explore: w.explore.drain(..).collect(),
+        }
     }
 
     /// The thread asks nothing of TMDB from now on: no wish is taken, and those queued are
     /// given back in the same step (none is left unanswered).
-    fn go_idle(&self) -> Vec<ItemId> {
+    fn go_idle(&self) -> Waiting {
         let mut w = self.lock();
         w.idle = true;
         Self::drain(&mut w)
+    }
+
+    /// Where Explore stands, for the worker.
+    pub(super) fn explore_state(&self) -> ExploreState {
+        let w = self.lock();
+        let prefs = w.prefs.clone().unwrap_or_default();
+        let refusal = if w.idle {
+            Some(ExploreError::Unreachable)
+        } else if w.refused {
+            Some(ExploreError::KeyRefused)
+        } else if prefs.tmdb_key.as_deref().and_then(Key::parse).is_none() {
+            Some(ExploreError::NoKey)
+        } else {
+            None
+        };
+        ExploreState {
+            refusal,
+            language: prefs.language,
+            by: prefs.top_rated_by,
+        }
+    }
+
+    /// An Explore list or film for the thread to fetch, `query` the request a film's answer
+    /// goes to. A list already waiting or being fetched isn't queued twice; one that failed
+    /// lately gives its failure. Err: it can't be asked (nothing would take it, the queue is
+    /// full).
+    pub(super) fn want_explore(
+        &self,
+        wish: ExploreWish,
+        query: Option<QueryId>,
+    ) -> Result<(), ExploreError> {
+        let mut w = self.lock();
+        if w.idle {
+            return Err(ExploreError::Unreachable);
+        }
+        if w.refused {
+            return Err(ExploreError::KeyRefused);
+        }
+        if w.prefs
+            .as_ref()
+            .and_then(|p| p.tmdb_key.as_deref())
+            .and_then(Key::parse)
+            .is_none()
+        {
+            return Err(ExploreError::NoKey);
+        }
+        w.explore_failed
+            .retain(|(_, at, _)| at.elapsed() < EXPLORE_RETRY);
+        if let Some((_, _, e)) = w.explore_failed.iter().find(|(f, ..)| *f == wish) {
+            return Err(*e);
+        }
+        if let Some((_, queries)) = w.explore.iter_mut().find(|(q, _)| *q == wish) {
+            queries.extend(query);
+            return Ok(());
+        }
+        if query.is_none() && w.exploring == Some(wish) {
+            return Ok(());
+        }
+        if w.explore.len() >= EXPLORE_WAITING {
+            return Err(ExploreError::Library(LibraryError::Busy));
+        }
+        w.explore.push_back((wish, query.into_iter().collect()));
+        w.kick = true;
+        drop(w);
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    /// A film's details fetched lately, by its TMDB id.
+    pub(super) fn film(&self, tmdb: u64) -> Option<Box<Details>> {
+        self.lock()
+            .films
+            .iter()
+            .find(|(id, _)| *id == tmdb)
+            .map(|(_, d)| d.clone())
     }
 
     /// The size backdrops are at (the settings', 1080p before any): a chosen backdrop must
@@ -151,26 +274,47 @@ impl FetchShared {
         }
     }
 
-    /// The library's settings: a change of what TMDB is asked with ends the round under way
-    /// and starts another.
-    pub(super) fn set_prefs(&self, prefs: LibraryPrefs) {
+    /// The library's settings: a change of what TMDB or MDBList is asked with ends the
+    /// round under way and starts another. A change of the score "Top rated" is ordered by
+    /// alone is no new round: its lists are said changed (the events returned, for the UI).
+    pub(super) fn set_prefs(&self, prefs: LibraryPrefs) -> Vec<LibraryEvent> {
         let mut w = self.lock();
+        let by_changed = w
+            .prefs
+            .as_ref()
+            .is_some_and(|p| p.top_rated_by != prefs.top_rated_by);
         let same = w.prefs.as_ref().is_some_and(|p| {
             p.tmdb_key == prefs.tmdb_key
+                && p.mdblist_key == prefs.mdblist_key
                 && p.language == prefs.language
                 && p.adult == prefs.adult
                 && p.backdrop == prefs.backdrop
                 && p.picture_cache_bytes == prefs.picture_cache_bytes
         });
+        let changed: Vec<LibraryEvent> = if by_changed {
+            Window::ALL
+                .into_iter()
+                .map(|window| LibraryEvent::ExploreChanged {
+                    list: ExploreList::TopRated(window),
+                    error: None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         if same {
-            return;
+            w.prefs = Some(prefs);
+            return changed;
         }
         w.prefs = Some(prefs);
         w.generation += 1;
         w.refused = false;
+        w.explore_failed.clear();
+        w.films.clear();
         w.kick = true;
         drop(w);
         self.changed.notify_all();
+        changed
     }
 }
 
@@ -199,6 +343,8 @@ struct Ctl<'a> {
     report: &'a mut Report,
     /// The item whose artwork is being listed, until answered.
     asked: Option<ItemId>,
+    /// The Explore wish being fetched, with its queries, until answered.
+    exploring: Option<(ExploreWish, Vec<QueryId>)>,
 }
 
 /// What the progress has said, across rounds.
@@ -355,6 +501,78 @@ impl Control for Ctl<'_> {
         ));
     }
 
+    fn explore_wanted(&mut self) -> Option<ExploreWish> {
+        let mut w = self.shared.lock();
+        let (wish, queries) = w.explore.pop_front()?;
+        w.exploring = Some(wish);
+        self.exploring = Some((wish, queries));
+        Some(wish)
+    }
+
+    fn explore_done(&mut self, done: ExploreDone) {
+        let queries = self.exploring.take().map(|(_, q)| q).unwrap_or_default();
+        let mut w = self.shared.lock();
+        w.exploring = None;
+        match done {
+            ExploreDone::List { list, result } => {
+                let wish = ExploreWish::List(list);
+                let error = match result {
+                    Ok(()) => None,
+                    // asked again in the next round (the settings changed, or the end)
+                    Err(ExploreFail::Stopped) => {
+                        if !w.idle {
+                            w.explore.push_front((wish, queries));
+                        }
+                        return;
+                    }
+                    Err(f) => {
+                        let e = explore_error(&f);
+                        w.explore_failed.push((wish, Instant::now(), e));
+                        Some(e)
+                    }
+                };
+                drop(w);
+                (self.notify)(LibraryNote::Event(
+                    LibraryEvent::ExploreChanged {
+                        list: conv::api_explore_list(list),
+                        error,
+                    },
+                    Vec::new(),
+                ));
+            }
+            ExploreDone::Details { tmdb, result } => {
+                let tmdb_id = u64::try_from(tmdb).unwrap_or(0);
+                let details = match result {
+                    Ok(meta) => {
+                        let d = Box::new(conv::details(&meta));
+                        w.films.retain(|(id, _)| *id != tmdb_id);
+                        if w.films.len() >= FILMS_KEPT {
+                            w.films.pop_front();
+                        }
+                        w.films.push_back((tmdb_id, d.clone()));
+                        Ok(d)
+                    }
+                    Err(ExploreFail::Stopped) if !w.idle => {
+                        w.explore.push_front((ExploreWish::Details(tmdb), queries));
+                        return;
+                    }
+                    Err(f) => Err(explore_error(&f)),
+                };
+                drop(w);
+                for id in queries {
+                    (self.notify)(LibraryNote::Event(
+                        LibraryEvent::ExploreDetails {
+                            id,
+                            tmdb_id,
+                            details: details.clone(),
+                        },
+                        Vec::new(),
+                    ));
+                }
+            }
+        }
+    }
+
     fn progress(&mut self, lib: &mut Library, pace: &Pace) {
         let wall = (self.wall)();
         self.report
@@ -372,9 +590,29 @@ fn context(p: &LibraryPrefs) -> Option<Context> {
     })
 }
 
-/// Artwork that can't be had now: answered so.
-fn unreachable(notify: &Notify, items: Vec<ItemId>) {
-    for item in items {
+/// What waited for the thread, taken off its queues to be answered.
+#[derive(Default)]
+struct Waiting {
+    artwork: Vec<ItemId>,
+    explore: Vec<(ExploreWish, Vec<QueryId>)>,
+}
+
+/// An Explore wish's failure as a UI's.
+fn explore_error(f: &ExploreFail) -> ExploreError {
+    match f {
+        ExploreFail::KeyRefused => ExploreError::KeyRefused,
+        ExploreFail::Unreachable(why) => {
+            log!("library: Explore: {why}");
+            ExploreError::Unreachable
+        }
+        ExploreFail::Stopped => ExploreError::Unreachable,
+    }
+}
+
+/// What waited and can't be had now: answered so (artwork `Unreachable`, Explore's wishes
+/// `explore`).
+fn unreachable(notify: &Notify, waiting: Waiting, explore: ExploreError) {
+    for item in waiting.artwork {
         notify(LibraryNote::Event(
             LibraryEvent::Artwork {
                 item,
@@ -383,21 +621,75 @@ fn unreachable(notify: &Notify, items: Vec<ItemId>) {
             Vec::new(),
         ));
     }
+    for (wish, queries) in waiting.explore {
+        match wish {
+            ExploreWish::List(list) => notify(LibraryNote::Event(
+                LibraryEvent::ExploreChanged {
+                    list: conv::api_explore_list(list),
+                    error: Some(explore),
+                },
+                Vec::new(),
+            )),
+            ExploreWish::Details(tmdb) => {
+                for id in queries {
+                    notify(LibraryNote::Event(
+                        LibraryEvent::ExploreDetails {
+                            id,
+                            tmdb_id: u64::try_from(tmdb).unwrap_or(0),
+                            details: Err(explore),
+                        },
+                        Vec::new(),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// MDBList's part of a round, in the journal: what was asked and stored, the rating sources'
+/// names its answers carried (to settle the names not documented), why it stopped. Never the
+/// key, nor a title.
+fn mdb_line(r: &MdbRound) -> Option<String> {
+    if r.requests == 0 && r.stopped.is_none() {
+        return None;
+    }
+    let sources: Vec<&str> = r.sources.iter().map(String::as_str).collect();
+    let mut line = format!(
+        "library: MDBList: {} requests, ratings of {} titles stored; sources answered: {}",
+        r.requests,
+        r.stored,
+        if sources.is_empty() {
+            "none".to_string()
+        } else {
+            sources.join(", ")
+        }
+    );
+    if let Some(status) = r.catalog_refused {
+        line.push_str(&format!(
+            "; its catalogue answered {status}: Top rated from TMDB until tomorrow"
+        ));
+    }
+    if let Some(why) = &r.stopped {
+        line.push_str(&format!("; stopped: {why}"));
+    }
+    Some(line)
 }
 
 impl FetchThread {
     pub(super) fn run(mut self, ready: std::sync::mpsc::Receiver<bool>) {
+        let idle = ExploreError::Unreachable;
         if !ready.recv().unwrap_or(false) {
-            return unreachable(&self.notify, self.shared.go_idle());
+            return unreachable(&self.notify, self.shared.go_idle(), idle);
         }
         let Some(mut net) = self.transport.take() else {
             log!("library: this build has no HTTPS: nothing is asked of TMDB");
-            return unreachable(&self.notify, self.shared.go_idle());
+            return unreachable(&self.notify, self.shared.go_idle(), idle);
         };
         let Some(mut lib) = super::open(&self.path) else {
-            return unreachable(&self.notify, self.shared.go_idle());
+            return unreachable(&self.notify, self.shared.go_idle(), idle);
         };
         let mut pace = Pace::default();
+        let mut mdb = Mdb::default();
         let mut report = Report {
             progress_every: self.progress_every,
             log_every: self.log_every,
@@ -461,7 +753,10 @@ impl FetchThread {
                 language: &prefs.language,
                 report: &mut report,
                 asked: None,
+                exploring: None,
             };
+            let mdb_key = prefs.mdblist_key.as_deref().and_then(mdblist::Key::parse);
+            mdb.set_key(mdb_key);
             let outcome = Fetcher {
                 lib: &mut lib,
                 net: net.as_mut(),
@@ -469,14 +764,34 @@ impl FetchThread {
                 ctx,
                 cache_bytes: prefs.picture_cache_bytes,
                 pace: &mut pace,
+                mdb: &mut mdb,
             }
             .round(&mut ctl);
-            // artwork asked and not answered: the round ended on it, or can't ask at all
-            let mut unanswered: Vec<ItemId> = ctl.asked.take().into_iter().collect();
+            // artwork asked and not answered: the round ended on it, or can't ask at all;
+            // Explore's the same
+            let mut unanswered = Waiting {
+                artwork: ctl.asked.take().into_iter().collect(),
+                explore: ctl.exploring.take().into_iter().collect(),
+            };
             if !matches!(outcome, Outcome::Done | Outcome::Interrupted) {
-                unanswered.extend(FetchShared::drain(&mut self.shared.lock()));
+                let more = FetchShared::drain(&mut self.shared.lock());
+                unanswered.artwork.extend(more.artwork);
+                unanswered.explore.extend(more.explore);
             }
-            unreachable(&self.notify, unanswered);
+            self.shared.lock().exploring = None;
+            let why = match outcome {
+                Outcome::BadKey => ExploreError::KeyRefused,
+                Outcome::NoKey => ExploreError::NoKey,
+                Outcome::Done
+                | Outcome::Interrupted
+                | Outcome::Offline(_)
+                | Outcome::Stopped
+                | Outcome::Store(_) => ExploreError::Unreachable,
+            };
+            unreachable(&self.notify, unanswered, why);
+            if let Some(line) = mdb_line(&mdb.take_round()) {
+                log!("{line}");
+            }
             // backdrops TMDB's image server has no such size of: said once a round
             let fallbacks = pace.fallbacks - report.start.fallbacks;
             if fallbacks > 0 {
@@ -596,10 +911,10 @@ impl FetchThread {
                 w.refused = true;
                 FetchShared::drain(&mut w)
             } else {
-                Vec::new()
+                Waiting::default()
             }
         };
-        unreachable(&self.notify, waiting);
+        unreachable(&self.notify, waiting, ExploreError::KeyRefused);
         let mut w = self.shared.lock();
         while !w.stop && w.generation == generation {
             w = self
@@ -622,6 +937,7 @@ fn wakes(w: &FetchWish, offline: usize, last: Option<u64>) -> bool {
     w.stop
         || w.network_up
         || !w.artwork.is_empty()
+        || !w.explore.is_empty()
         || (w.kick && (offline == 0 || last != Some(w.generation)))
 }
 
@@ -639,6 +955,31 @@ fn tell(notify: &Notify, lib: &mut Library, news: News) {
         }
         News::PictureFailed(_) => return,
         News::Changed { group, kind } => (group, kind),
+        // a batch of ratings: the kind's rows and lists asked again by a UI that shows them
+        // (a few notices, merged in the UI's queue, never one per title; not `ListChanged`,
+        // which says files came or went)
+        News::Ratings { kind } => {
+            let kind = match kind {
+                TitleKind::Film => Kind::Films,
+                TitleKind::Show => Kind::Shows,
+            };
+            notify(LibraryNote::Event(
+                LibraryEvent::RatingsChanged { kind },
+                Vec::new(),
+            ));
+            for row in [
+                Row::Resume,
+                Row::Continue,
+                Row::RecentlyAdded,
+                Row::TopOfYear,
+            ] {
+                notify(LibraryNote::Event(
+                    LibraryEvent::RowChanged { row, kind },
+                    Vec::new(),
+                ));
+            }
+            return;
+        }
     };
     tell_group(notify, lib, group, kind);
 }

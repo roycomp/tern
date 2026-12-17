@@ -2400,3 +2400,23 @@ Logs: `docs/logs/2026-12-17-core-review-fixes-backdrop-size.md`,
   15 s (49 checks); the lookups and the services' terms in `considerations.md`.
 - 1278 tests pass. Left from the review: commit style, `docs/topics.md` and the handoff,
   the private details still in unpushed history (the user decides on a rewrite).
+
+## 2026-12-17 — Ratings from MDBList and the Explore lists, in the core
+
+Log: `docs/logs/2026-12-17-core-ratings-explore.md` (shell-dev).
+
+- **Ratings:** IMDb, Rotten Tomatoes critics and audience for every matched film and show,
+  by MDBList's batch request (200 ids a call), kept in the library database (schema 9),
+  fetched again after 6 days (MDBList allows 7 on disk). `Item::ratings()` in `tern-api`;
+  `RatingsChanged` when a batch arrives. Readers are tolerant: the audience source's name
+  and whether the catalogue carries ratings are for the first run on the Pi to show.
+- **Explore** (films): Popular (TMDB) and Top rated in a window (week, month, year, all
+  time) from MDBList's catalogue sorted by `explore.top_rated_by` (IMDb by default), with
+  TMDB's discover plus batch ratings as the fallback. An item names the library film of
+  the same TMDB id (`in_library`). Lists are kept 4 h and 24 h. Always answered.
+- **Settings:** `ui.ratings.icons` (colour, mono), `explore.top_rated_by`.
+- Text UI: an Explore page; ratings in words. Home: only the match arms and the two
+  settings' places; the page and the icons are ui-dev's next.
+- 1305 tests pass. Not reviewed yet (with Home's part, once).
+- **Decided by the main session:** refresh at 6 days stays; the whole library costs two
+  requests a refresh, well inside MDBList's limits.

@@ -46,7 +46,7 @@ use std::time::Duration;
 
 use crate::browse::{BrowseEvent, BrowseRequest, ListError, ListErrorKind, Place, Root};
 use crate::input::{InputEvent, KeyEvent, KeyState};
-use crate::library::{LibraryError, LibraryEvent, LibraryRequest};
+use crate::library::{ExploreError, LibraryError, LibraryEvent, LibraryRequest};
 use crate::plane::{Plane, PlaneEvent};
 use crate::playback::{PlaybackEvent, PlaybackRequest, Refusal};
 use crate::power::{PowerEvent, PowerRefusal};
@@ -192,7 +192,9 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
         | (LibraryEvent::ItemChanged { item: a }, LibraryEvent::ItemChanged { item: b }) => {
             a.id == b.id
         }
-        (LibraryEvent::PictureReady { .. }, LibraryEvent::PictureReady { .. }) => old == new,
+        (LibraryEvent::PictureReady { .. }, LibraryEvent::PictureReady { .. })
+        | (LibraryEvent::RatingsChanged { .. }, LibraryEvent::RatingsChanged { .. })
+        | (LibraryEvent::ExploreChanged { .. }, LibraryEvent::ExploreChanged { .. }) => old == new,
         (
             LibraryEvent::Row { .. }
             | LibraryEvent::All { .. }
@@ -210,7 +212,11 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
             | LibraryEvent::Details { .. }
             | LibraryEvent::Artwork { .. }
             | LibraryEvent::ItemChanged { .. }
-            | LibraryEvent::Matching { .. },
+            | LibraryEvent::Matching { .. }
+            | LibraryEvent::RatingsChanged { .. }
+            | LibraryEvent::Explore { .. }
+            | LibraryEvent::ExploreChanged { .. }
+            | LibraryEvent::ExploreDetails { .. },
             _,
         ) => false,
     }
@@ -361,6 +367,16 @@ fn library_backlog(request: LibraryRequest) -> CoreEvent {
         LibraryRequest::Artwork { item } => LibraryEvent::Artwork {
             item,
             choices: Err(refusal),
+        },
+        LibraryRequest::Explore { id, list } => LibraryEvent::Explore {
+            id,
+            list,
+            explore: Err(ExploreError::Library(refusal)),
+        },
+        LibraryRequest::ExploreDetails { id, tmdb_id } => LibraryEvent::ExploreDetails {
+            id,
+            tmdb_id,
+            details: Err(ExploreError::Library(refusal)),
         },
         LibraryRequest::Play { .. }
         | LibraryRequest::SetWatched { .. }

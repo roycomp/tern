@@ -918,6 +918,8 @@ impl Home {
             | LibraryRequest::Picture { .. }
             | LibraryRequest::Episodes { .. }
             | LibraryRequest::Details { .. }
+            | LibraryRequest::Explore { .. }
+            | LibraryRequest::ExploreDetails { .. }
             | LibraryRequest::SetPlace { .. } => {}
         }
     }

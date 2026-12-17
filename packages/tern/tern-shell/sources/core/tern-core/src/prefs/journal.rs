@@ -8,9 +8,10 @@
 
 use super::{
     AUDIO_IDLE_PCM, AUDIO_IDLE_TRUEHD, AUDIO_KEEP_ALIVE, AUDIO_OFFSET, BackdropSize,
-    CEC_DEVICE_TYPE, DEFS, Def, Detected, Detection, LIBRARY_BACKDROP_SIZE, Lock,
-    PLAYER_SUBTITLE_LANGUAGE, Prefs, Shape, Unit, VIDEO_HDR10, VIDEO_HLG, VIDEO_REFRESH,
-    VIDEO_RESOLUTION, VIDEO_SETTLE, parse_idle_fill, parse_pcm_idle,
+    CEC_DEVICE_TYPE, DEFS, Def, Detected, Detection, EXPLORE_TOP_RATED_BY, LIBRARY_BACKDROP_SIZE,
+    Lock, PLAYER_SUBTITLE_LANGUAGE, Prefs, RatingSource, Shape, UI_RATINGS_ICONS, Unit,
+    VIDEO_HDR10, VIDEO_HLG, VIDEO_REFRESH, VIDEO_RESOLUTION, VIDEO_SETTLE, parse_idle_fill,
+    parse_pcm_idle,
 };
 use crate::language;
 use crate::mode::{ModeKey, parse_rate};
@@ -216,6 +217,17 @@ fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
                     Some(BackdropSize::P1080) => "1080p".into(),
                     Some(BackdropSize::Uhd) => "4K".into(),
                     Some(BackdropSize::Original) => "Original".into(),
+                    None => current,
+                },
+                UI_RATINGS_ICONS => match current.as_str() {
+                    "colour" => "Colour".into(),
+                    "mono" => "One colour".into(),
+                    _ => current,
+                },
+                EXPLORE_TOP_RATED_BY => match RatingSource::parse(&current) {
+                    Some(RatingSource::Imdb) => "IMDb".into(),
+                    Some(RatingSource::RtCritics) => "Rotten Tomatoes critics".into(),
+                    Some(RatingSource::RtAudience) => "Rotten Tomatoes audience".into(),
                     None => current,
                 },
                 _ => SubtitleMode::parse(&current).map_or(current, |m| m.label().to_string()),

@@ -493,7 +493,11 @@ impl Pictures {
             | LibraryEvent::Refused { .. }
             | LibraryEvent::Artwork { .. }
             | LibraryEvent::Episodes { .. }
-            | LibraryEvent::Details { .. } => false,
+            | LibraryEvent::Details { .. }
+            | LibraryEvent::RatingsChanged { .. }
+            | LibraryEvent::Explore { .. }
+            | LibraryEvent::ExploreChanged { .. }
+            | LibraryEvent::ExploreDetails { .. } => false,
         }
     }
 

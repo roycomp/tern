@@ -48,7 +48,7 @@ const fn at(
     }
 }
 
-const PLACES: [Place; 32] = [
+const PLACES: [Place; 34] = [
     at("video.resolution", "System", "Display", "Resolution"),
     at("video.refresh_rate", "System", "Display", "Refresh rate"),
     at("video.modes", "System", "Display", "Allowed modes"),
@@ -117,6 +117,7 @@ const PLACES: [Place; 32] = [
     },
     at("ui.glass_blur", "Interface", "Skin", "Background blur"),
     at("ui.debug_overlay", "Interface", "Skin", "Debug overlay"),
+    at("ui.ratings.icons", "Interface", "Skin", "Rating icons"),
     // the library's (TMDB), where the old library settings were
     at("library.tmdb_key", "Media", "Library", "TMDB key"),
     at("library.mdblist_key", "Media", "Library", "MDBList key"),
@@ -129,6 +130,7 @@ const PLACES: [Place; 32] = [
         "Library",
         "Picture cache size",
     ),
+    at("explore.top_rated_by", "Media", "Library", "Top rated by"),
 ];
 
 /// Where a setting the table doesn't name shows.

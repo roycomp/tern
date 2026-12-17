@@ -2,8 +2,9 @@
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
 //! The library screen's model (the reference use of `tern_api::library`): a menu of the
-//! shelves (Films and TV, each with its "Resume", "Recently added" and "All" page), a page of
-//! items as the core answered it, and an item's actions. No paths: an item is played by its
+//! shelves (Films and TV, each with its "Resume", "Recently added" and "All" page, then
+//! "Explore": [`crate::explore`]), a page of items as the core answered it, and an item's
+//! actions. No paths: an item is played by its
 //! id (`LibraryRequest::Play`), and the core opens its file at its resume point.
 //!
 //! Keys, remote first:
@@ -15,7 +16,8 @@
 //! - An item's actions (Play; Mark watched or unwatched; Clear the resume point, when it has
 //!   one; for a show, its Episodes): Up and Down choose, OK does it, Back, Left or Exit return
 //!   to the page. Under them, what TMDB says of it (step 2): whether it is matched, then its
-//!   overview, length, genres, certification, cast and director, as the core sent them.
+//!   overview, length, genres, certification, cast and director, as the core sent them; then
+//!   its ratings (step 3, MDBList's), in words.
 //! - TV's "All" lists the shows (`Title::Show`, its episodes as one): OK opens a show's
 //!   episodes (`LibraryRequest::Episodes`), Play plays its next episode; Back returns to the
 //!   shows, the focus where it was.
@@ -29,11 +31,13 @@ use std::time::Duration;
 use tern_api::Request;
 use tern_api::input::Key;
 use tern_api::library::{
-    Item, ItemId, ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest, MatchActivity,
-    MatchProgress, MatchState, NotYet, QueryId, Row, ScanCounts, ShowId, Sort, Title,
+    ExploreList, Item, ItemId, ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest,
+    MatchActivity, MatchProgress, MatchState, NotYet, QueryId, Ratings, Row, ScanCounts, ShowId,
+    Sort, Title,
 };
 
 use crate::app::{ROWS_VISIBLE, scroll_top};
+use crate::explore::{ExplorePage, Step};
 use crate::format;
 use crate::media;
 
@@ -52,7 +56,7 @@ pub enum Page {
     Episodes(ShowId),
 }
 
-/// The menu's rows, in order: each kind's three pages.
+/// The menu's rows, in order: each kind's three pages (then Explore's, at `MENU.len()`).
 pub const MENU: [(Kind, Page); 6] = [
     (Kind::Films, Page::Resume),
     (Kind::Films, Page::Recent),
@@ -130,9 +134,9 @@ pub fn actions(item: &Item) -> Vec<Action> {
     out
 }
 
-/// What a key does on the library screen.
+/// What a key does on the library screen (and its Explore page).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Act {
+pub(crate) enum Act {
     /// Up and Down (held too), the page keys by a page.
     Move(isize),
     Ok,
@@ -143,7 +147,7 @@ enum Act {
 }
 
 impl Act {
-    fn of(key: Key, pressed: bool) -> Act {
+    pub(crate) fn of(key: Key, pressed: bool) -> Act {
         let page = ROWS_VISIBLE as isize - 1;
         match key {
             Key::Up => Act::Move(-1),
@@ -204,6 +208,8 @@ pub struct Shelves {
     pub scan: Option<(ScanCounts, bool)>,
     /// Where matching with TMDB stands, as last told.
     pub matching: Option<MatchProgress>,
+    /// The Explore page, when open (over the menu).
+    pub explore: Option<ExplorePage>,
     last_query: u64,
 }
 
@@ -272,6 +278,25 @@ impl Shelves {
 
     /// A key, pressed (`pressed`) or held.
     pub fn key(&mut self, key: Key, pressed: bool) -> Outcome {
+        if self.actions.is_none() && self.explore.is_some() {
+            let next = self.query();
+            let Some(page) = self.explore.as_mut() else {
+                return Outcome::Nothing;
+            };
+            return match page.key(key, pressed, next) {
+                Step::Nothing => Outcome::Nothing,
+                Step::Ask(r) => Outcome::Ask(r),
+                Step::Play(id, name) => Outcome::Play(id, name),
+                Step::Actions(item) => {
+                    self.actions = Some((*item, 0));
+                    Outcome::Nothing
+                }
+                Step::Leave => {
+                    self.explore = None;
+                    Outcome::Nothing
+                }
+            };
+        }
         let act = Act::of(key, pressed);
         if let Some((item, focus)) = self.actions.as_mut() {
             let list = actions(item);
@@ -347,8 +372,14 @@ impl Shelves {
         }
         match act {
             Act::Move(by) => {
+                // the last row: Explore
                 self.menu_focus =
-                    (self.menu_focus as isize + by).clamp(0, MENU.len() as isize - 1) as usize;
+                    (self.menu_focus as isize + by).clamp(0, MENU.len() as isize) as usize;
+            }
+            Act::Ok | Act::Right if self.menu_focus == MENU.len() => {
+                let (page, request) = ExplorePage::new(ExploreList::Popular, self.query());
+                self.explore = Some(page);
+                return Outcome::Ask(vec![request]);
             }
             Act::Ok | Act::Right => {
                 if let Some(&(kind, page)) = MENU.get(self.menu_focus) {
@@ -373,9 +404,24 @@ impl Shelves {
         Outcome::Nothing
     }
 
-    /// The core's library news: answers fill the open page, changes ask it again or update
-    /// an item in place, a scan's counts are kept. Returns what to ask of the core.
+    /// The core's library news: answers fill the open page (or Explore's), changes ask it
+    /// again or update an item in place, a scan's counts are kept. Returns what to ask of the
+    /// core.
     pub fn event(&mut self, e: LibraryEvent) -> Vec<Request> {
+        let mut out = Vec::new();
+        if self.explore.is_some() {
+            let next = self.query();
+            match self.explore.as_mut().map(|p| p.event(&e, next)) {
+                Some(Step::Ask(r)) => out.extend(r),
+                Some(Step::Actions(item)) => self.actions = Some((*item, 0)),
+                Some(Step::Nothing | Step::Play(..) | Step::Leave) | None => {}
+            }
+        }
+        out.extend(self.shelves_event(e));
+        out
+    }
+
+    fn shelves_event(&mut self, e: LibraryEvent) -> Vec<Request> {
         match e {
             LibraryEvent::Row { id, items, .. } => {
                 self.answered(id, items.map(|items| (items, false)));
@@ -450,6 +496,16 @@ impl Shelves {
                 self.matching = Some(progress);
                 Vec::new()
             }
+            // ratings came: a full list of the kind asked again (its rows come as
+            // `RowChanged`)
+            LibraryEvent::RatingsChanged { kind } => match &self.open {
+                Some(open)
+                    if open.kind == kind && matches!(open.page, Page::All | Page::Episodes(_)) =>
+                {
+                    self.ask()
+                }
+                Some(_) | None => Vec::new(),
+            },
             // the places aren't this screen's; a refusal is the app's to say; this interface
             // shows no pictures, and an item's details come with it
             LibraryEvent::Places { .. }
@@ -458,7 +514,11 @@ impl Shelves {
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. }
             | LibraryEvent::Artwork { .. }
-            | LibraryEvent::Details { .. } => Vec::new(),
+            | LibraryEvent::Details { .. }
+            // Explore's are its page's (above)
+            | LibraryEvent::Explore { .. }
+            | LibraryEvent::ExploreChanged { .. }
+            | LibraryEvent::ExploreDetails { .. } => Vec::new(),
         }
     }
 
@@ -648,11 +708,29 @@ pub fn about(item: &Item) -> Vec<(String, String)> {
         };
         out.push((who.into(), d.directors.join(", ")));
     }
+    if let Some(r) = item.ratings().and_then(ratings_text) {
+        out.push(("Ratings".into(), r));
+    }
     out
 }
 
+/// A title's ratings in words: "IMDb 7.4 · Critics 93% · Audience 88%"; none without any.
+pub fn ratings_text(r: &Ratings) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(s) = r.imdb {
+        parts.push(format!("IMDb {}.{}", s.value / 10, s.value % 10));
+    }
+    if let Some(s) = r.rt_critics {
+        parts.push(format!("Critics {}%", s.value));
+    }
+    if let Some(s) = r.rt_audience {
+        parts.push(format!("Audience {}%", s.value));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 /// A long text cut to a row's width.
-fn short(text: &str) -> String {
+pub(crate) fn short(text: &str) -> String {
     const MAX: usize = 90;
     let t = text.trim();
     if t.chars().count() <= MAX {
@@ -836,6 +914,22 @@ mod tests {
         for _ in 0..10 {
             s.key(Key::Down, true);
         }
+        // the last row: Explore, Popular first; Back returns to the menu
+        assert_eq!(s.menu_focus, MENU.len());
+        let Outcome::Ask(r) = s.key(Key::Select, true) else {
+            panic!("Explore asked")
+        };
+        assert!(matches!(
+            r.as_slice(),
+            [Request::Library(LibraryRequest::Explore {
+                list: ExploreList::Popular,
+                ..
+            })]
+        ));
+        assert!(s.explore.is_some());
+        assert_eq!(s.key(Key::Back, true), Outcome::Nothing);
+        assert!(s.explore.is_none() && s.open.is_none());
+        s.key(Key::Up, true);
         assert_eq!(s.menu_focus, MENU.len() - 1);
         let Outcome::Ask(r) = s.key(Key::Right, true) else {
             panic!("a page asked")

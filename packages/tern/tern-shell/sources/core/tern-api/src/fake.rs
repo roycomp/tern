@@ -148,6 +148,26 @@ impl FakeCore {
             Request::Settings(r) => {
                 let answer = self.settings.request(r);
                 self.ready.push(answer.into());
+                // the library follows the score Explore's "Top rated" is ordered by
+                let by = self
+                    .settings
+                    .snapshot()
+                    .settings
+                    .iter()
+                    .find(|s| s.key.as_str() == "explore.top_rated_by")
+                    .and_then(|s| match &s.value {
+                        crate::settings::Value::Choice(c) => match c.as_str() {
+                            "imdb" => Some(crate::library::RatingSource::Imdb),
+                            "rt_critics" => Some(crate::library::RatingSource::RtCritics),
+                            "rt_audience" => Some(crate::library::RatingSource::RtAudience),
+                            _ => None,
+                        },
+                        _ => None,
+                    });
+                if let Some(by) = by {
+                    let changed = self.library.set_top_rated_by(by);
+                    self.ready.extend(changed);
+                }
             }
             Request::Power(r) => self.power_request(*r),
         }

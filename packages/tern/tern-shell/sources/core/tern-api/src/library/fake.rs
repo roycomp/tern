@@ -17,6 +17,15 @@
 //! ([`SHOW`], its item [`show_item`]); `Episodes`, `Details` and `Picture` answered at once
 //! (a picture decoded to fit the size asked, as the core does). [`FakeLibrary::hold_picture`]
 //! makes a picture "being fetched" until [`FakeLibrary::release_picture`].
+//!
+//! Step 3's (ratings, Explore: `explore`): the matched films and the show carry made-up
+//! ratings (some sources missing, some under [`FRESH`](super::FRESH), some at or over it);
+//! Explore's lists answered at once from a small made-up catalogue of films, two of them in
+//! the library, "Top rated" ordered by the score [`FakeLibrary::set_top_rated_by`] names
+//! (`crate::fake::FakeCore` follows `explore.top_rated_by`); [`FakeLibrary::hold_explore`]
+//! makes a list "loading" until [`FakeLibrary::release_explore`].
+
+mod explore;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -24,10 +33,10 @@ use std::time::Duration;
 use std::sync::Arc;
 
 use super::{
-    Artwork, ArtworkChoice, ArtworkChoices, CastMember, Date, Details, Image, Item, ItemId, Kind,
-    LibraryError, LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW, MatchState, NotYet,
-    PictureId, PlaceId, PlaceInfo, PlaceSetting, Recording, Row, SAVE_EVERY, ScanCounts, Season,
-    ShowId, Sort, Title, UserState, start_at,
+    Artwork, ArtworkChoice, ArtworkChoices, CastMember, Date, Details, ExploreList, Image, Item,
+    ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW, MatchState,
+    NotYet, PictureId, PlaceId, PlaceInfo, PlaceSetting, RatingSource, Ratings, Recording, Row,
+    SAVE_EVERY, ScanCounts, Score, Season, ShowId, Sort, Title, UserState, start_at,
 };
 use crate::CoreEvent;
 use crate::playback::fake::FakeSessions;
@@ -78,6 +87,10 @@ pub struct FakeLibrary {
     places: Vec<PlaceInfo>,
     /// Pictures "being fetched": answered `NotYet` until released.
     held: Vec<PictureId>,
+    /// The score "Top rated" is ordered by (`explore.top_rated_by`).
+    top_rated_by: RatingSource,
+    /// Explore lists "loading": answered so until released.
+    held_lists: Vec<ExploreList>,
 }
 
 /// The fake's one show.
@@ -89,7 +102,7 @@ pub fn show_item() -> ItemId {
 
 /// A generated picture: its id, its full size as "fetched", its colour, whether it is a
 /// logo (alpha).
-const PICTURES: [(u64, u32, u32, [u8; 3], bool); 13] = [
+const PICTURES: [(u64, u32, u32, [u8; 3], bool); 15] = [
     (11, 342, 513, [180, 90, 40], false),
     (12, 1280, 720, [140, 70, 30], false),
     (13, 500, 150, [250, 230, 200], true),
@@ -103,6 +116,9 @@ const PICTURES: [(u64, u32, u32, [u8; 3], bool); 13] = [
     (53, 500, 200, [240, 250, 255], true),
     (54, 300, 169, [30, 80, 110], false),
     (55, 300, 169, [35, 85, 120], false),
+    // Explore's films not in the library
+    (61, 342, 513, [150, 40, 120], false),
+    (62, 1280, 720, [110, 30, 90], false),
 ];
 
 fn art(poster: u64, backdrop: u64, logo: Option<u64>, still: Option<u64>) -> Option<Box<Artwork>> {
@@ -122,6 +138,43 @@ fn cast(names: &[(&str, &str)]) -> Vec<CastMember> {
             character: Some(c.to_string()),
         })
         .collect()
+}
+
+/// A score on the scale of 100, with its votes.
+fn score(value: u8, votes: Option<u32>) -> Option<Score> {
+    Some(Score { value, votes })
+}
+
+/// The made-up ratings of the fake's titles by TMDB id: some sources missing, some under 60,
+/// some 60 or over.
+pub(crate) fn ratings_of(tmdb: u64) -> Ratings {
+    match tmdb {
+        // Ten Lanterns: every source, all fresh
+        900_101 => Ratings {
+            imdb: score(78, Some(48_210)),
+            rt_critics: score(92, Some(61)),
+            rt_audience: score(88, Some(2_500)),
+        },
+        // Quiet Meadow: rotten with the critics, no audience score
+        900_102 => Ratings {
+            imdb: score(64, Some(9_120)),
+            rt_critics: score(55, Some(23)),
+            rt_audience: None,
+        },
+        // Paper Boat: IMDb's only, and a spilled audience
+        900_103 => Ratings {
+            imdb: score(71, Some(15_400)),
+            rt_critics: None,
+            rt_audience: score(59, Some(310)),
+        },
+        // Harbour Lights (the show)
+        900_001 => Ratings {
+            imdb: score(82, Some(30_870)),
+            rt_critics: score(100, Some(12)),
+            rt_audience: score(61, None),
+        },
+        other => explore::ratings(other),
+    }
 }
 
 /// A made-up title's details.
@@ -146,6 +199,7 @@ fn show_details() -> Details {
         ]),
         directors: vec!["Lena Osk".into()],
         tmdb_id: Some(900_001),
+        ratings: ratings_of(900_001),
         date: Some(Date {
             year: 2015,
             month: 3,
@@ -337,6 +391,8 @@ impl FakeLibrary {
             playing: None,
             scans: 0,
             held: Vec::new(),
+            top_rated_by: RatingSource::default(),
+            held_lists: Vec::new(),
             places: vec![
                 place(1, FILMS_PLACE, Kind::Films, 5),
                 place(2, SHOWS_PLACE, Kind::Shows, 3),
@@ -369,6 +425,7 @@ impl FakeLibrary {
                     directors: vec!["Lena Osk".into()],
                     tmdb_id: Some(900_101),
                     imdb_id: Some("tt9900101".into()),
+                    ratings: ratings_of(900_101),
                     ..about(
                         "Ten Lanterns",
                         1999,
@@ -380,23 +437,31 @@ impl FakeLibrary {
             }
             1 => {
                 item.artwork = art(21, 22, None, None);
-                item.details = film(about(
-                    "Quiet Meadow",
-                    2004,
-                    "Two sisters spend a summer at their grandmother's farm.",
-                    98,
-                    &["Family"],
-                ));
+                item.details = film(Details {
+                    tmdb_id: Some(900_102),
+                    ratings: ratings_of(900_102),
+                    ..about(
+                        "Quiet Meadow",
+                        2004,
+                        "Two sisters spend a summer at their grandmother's farm.",
+                        98,
+                        &["Family"],
+                    )
+                });
             }
             2 => {
                 item.artwork = art(31, 32, Some(33), None);
-                item.details = film(about(
-                    "Paper Boat",
-                    2009,
-                    "A boy follows his paper boat down the river to the sea.",
-                    87,
-                    &["Adventure", "Family"],
-                ));
+                item.details = film(Details {
+                    tmdb_id: Some(900_103),
+                    ratings: ratings_of(900_103),
+                    ..about(
+                        "Paper Boat",
+                        2009,
+                        "A boy follows his paper boat down the river to the sea.",
+                        87,
+                        &["Adventure", "Family"],
+                    )
+                });
             }
             3 => item.matched = MatchState::Unmatched,
             4..=6 => {
@@ -925,6 +990,10 @@ impl FakeLibrary {
                 }
                 .into(),
             ],
+            LibraryRequest::Explore { id, list } => vec![self.explore(*id, *list).into()],
+            LibraryRequest::ExploreDetails { id, tmdb_id } => {
+                vec![self.explore_details(*id, *tmdb_id).into()]
+            }
         }
     }
 

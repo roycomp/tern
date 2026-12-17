@@ -10,8 +10,9 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use tern_api::library::{
-    Item, ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW,
-    NotYet, Recording, Row, Season, ShowId,
+    EXPLORE_ITEMS, EXPLORE_POPULAR_FOR, EXPLORE_TOP_FOR, Explore, ExploreError, ExploreList, Item,
+    ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW, NotYet,
+    Recording, Row, Season, ShowId,
 };
 use tern_library::scan::Source;
 use tern_library::store::{FileId, Library};
@@ -284,8 +285,90 @@ impl Worker {
                     }),
                 }
             }
+            LibraryRequest::Explore { id, list } => self.explore(lib, id, list),
+            LibraryRequest::ExploreDetails { id, tmdb_id } => self.explore_details(id, tmdb_id),
             // the scanner's and the pictures' thread's, never sent here
             LibraryRequest::Scan | LibraryRequest::Picture { .. } => {}
+        }
+    }
+
+    /// An Explore list, answered at once: as kept on the box (fetched again when older than
+    /// its time, `refreshing`), else `Loading` while the TMDB thread fetches it, or why it
+    /// can't be had. Its library films' files go with it, for the loop.
+    fn explore(&self, lib: &mut Library, id: tern_api::library::QueryId, list: ExploreList) {
+        let answer = |explore, files: &[tern_library::store::Item]| {
+            self.tell_with(LibraryEvent::Explore { id, list, explore }, files);
+        };
+        let st = self.fetch.explore_state();
+        if let Some(e) = st.refusal {
+            return answer(Err(e), &[]);
+        }
+        let wish = conv::explore_list(list, st.by);
+        let kept = match lib.explore_list(&wish.key()) {
+            Ok(k) => k.filter(|k| k.language == st.language),
+            Err(e) => return answer(Err(ExploreError::Library(conv::error(&e))), &[]),
+        };
+        let fetch = || {
+            self.fetch
+                .want_explore(tern_library::tmdb::fetch::ExploreWish::List(wish), None)
+        };
+        let Some(kept) = kept else {
+            let e = match fetch() {
+                Ok(()) => ExploreError::Loading,
+                Err(e) => e,
+            };
+            return answer(Err(e), &[]);
+        };
+        let max_age = match list {
+            ExploreList::Popular => EXPLORE_POPULAR_FOR,
+            ExploreList::TopRated(_) => EXPLORE_TOP_FOR,
+        };
+        let age = (self.wall)().saturating_sub(kept.fetched);
+        let old = u64::try_from(age).map_or(true, |a| a >= max_age.as_secs());
+        let refreshing = old && fetch().is_ok();
+        let mut files = Vec::new();
+        for f in kept.items.iter().filter_map(|i| i.in_library) {
+            if let Ok(Some((item, _))) = lib.item(f) {
+                files.push(item);
+            }
+        }
+        let by = kept
+            .by
+            .as_deref()
+            .and_then(tern_core::prefs::RatingSource::parse)
+            .map(conv::rating_source);
+        let explore = Explore {
+            items: kept
+                .items
+                .iter()
+                .filter_map(conv::explore_item)
+                .take(EXPLORE_ITEMS)
+                .collect(),
+            by,
+            refreshing,
+        };
+        answer(Ok(explore), &files);
+    }
+
+    /// A film's details by its TMDB id: from memory when fetched lately, else asked of the
+    /// TMDB thread (which answers), or why it can't be had.
+    fn explore_details(&self, id: tern_api::library::QueryId, tmdb_id: u64) {
+        let answer = |details| {
+            self.tell(LibraryEvent::ExploreDetails {
+                id,
+                tmdb_id,
+                details,
+            });
+        };
+        if let Some(d) = self.fetch.film(tmdb_id) {
+            return answer(Ok(d));
+        }
+        let Some(tmdb) = i64::try_from(tmdb_id).ok().filter(|t| *t > 0) else {
+            return answer(Err(ExploreError::Library(LibraryError::NoSuchItem)));
+        };
+        let wish = tern_library::tmdb::fetch::ExploreWish::Details(tmdb);
+        if let Err(e) = self.fetch.want_explore(wish, Some(id)) {
+            answer(Err(e));
         }
     }
 
@@ -439,6 +522,18 @@ impl Worker {
                 item,
                 choices: Err(refusal),
             }),
+            LibraryRequest::Explore { id, list } => self.tell(LibraryEvent::Explore {
+                id,
+                list,
+                explore: Err(ExploreError::Library(refusal)),
+            }),
+            LibraryRequest::ExploreDetails { id, tmdb_id } => {
+                self.tell(LibraryEvent::ExploreDetails {
+                    id,
+                    tmdb_id,
+                    details: Err(ExploreError::Library(refusal)),
+                })
+            }
             LibraryRequest::Play { session, item } => (self.notify)(LibraryNote::Resolved {
                 session,
                 item,
@@ -563,7 +658,9 @@ impl Worker {
             | LibraryRequest::SetPlace { .. }
             | LibraryRequest::Picture { .. }
             | LibraryRequest::Episodes { .. }
-            | LibraryRequest::Details { .. } => return,
+            | LibraryRequest::Details { .. }
+            | LibraryRequest::Explore { .. }
+            | LibraryRequest::ExploreDetails { .. } => return,
         };
         // a show's: every episode of it on the box
         if let Some(group) = conv::show_of_item(item) {

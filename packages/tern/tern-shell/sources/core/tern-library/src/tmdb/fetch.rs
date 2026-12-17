@@ -38,6 +38,11 @@
 //! **What leaves the box:** a request carries the title or name and year parsed from a
 //! name, an id, the language and the adult switch ([`super::api`]); never a path or a file's
 //! name.
+//!
+//! **MDBList** (step 3, [`ratings`]): after TMDB's work (or alone, without a TMDB key), the
+//! ratings of the matched titles that are due, in batches; Explore's lists and an Explore
+//! film's details ([`explore`]) are asked when a UI waits for them, as artwork is. Ratings
+//! older than 7 days are dropped at each round's start, key or not.
 
 use std::time::{Duration, Instant};
 
@@ -48,6 +53,12 @@ use crate::store::{self, Library};
 use super::api::{self, Context, Found, ReadError};
 use super::http::{NetError, Request, Response, Transport};
 use super::matcher;
+
+pub mod explore;
+pub mod ratings;
+
+pub use explore::{ExploreDone, ExploreFail, ExploreWish};
+pub use ratings::{Mdb, MdbRound};
 
 /// At most one request this often.
 pub const MIN_GAP: Duration = Duration::from_millis(250);
@@ -74,6 +85,8 @@ pub enum News {
     /// A group's title points at another picture than it did (its backdrop at another
     /// size): its items changed.
     Changed { group: GroupId, kind: TitleKind },
+    /// Ratings of titles of this kind were stored (a batch of them).
+    Ratings { kind: TitleKind },
 }
 
 /// A title's posters and its backdrops to choose from: each the picture, and its preview.
@@ -105,6 +118,15 @@ pub trait Control {
     /// Each is the picture and the one to show of it small (a poster: itself).
     fn artwork(&mut self, found: Option<Listed>) {
         let _ = found;
+    }
+    /// An Explore list or an Explore film's details a UI waits for, if any: fetched at the
+    /// next step's turn, answered by [`Control::explore_done`]. None by default.
+    fn explore_wanted(&mut self) -> Option<ExploreWish> {
+        None
+    }
+    /// The answer to the last [`Control::explore_wanted`].
+    fn explore_done(&mut self, done: ExploreDone) {
+        let _ = done;
     }
     /// Called between two steps of a round (a group, a season, a picture), with the
     /// counts so far: for the journal's and a UI's progress. Nothing by default.
@@ -170,6 +192,8 @@ pub struct Fetcher<'a> {
     /// The cache's size.
     pub cache_bytes: u64,
     pub pace: &'a mut Pace,
+    /// MDBList's key and where it stands (kept across rounds).
+    pub mdb: &'a mut Mdb,
 }
 
 impl Fetcher<'_> {
@@ -196,8 +220,16 @@ impl Fetcher<'_> {
             }
             Err(e) => return Outcome::Store(e.to_string()),
         }
+        // ratings kept too long go too (MDBList's 7 days), and Explore's lists with them
+        if let Err(e) = self.lib.drop_old_ratings(ctl.wall()) {
+            return Outcome::Store(e.to_string());
+        }
         let Some(ctx) = self.ctx.clone() else {
-            return Outcome::NoKey;
+            // the matched titles' ratings still come (no TMDB key: nothing is newly matched)
+            return match self.ratings(ctl) {
+                Ok(()) => Outcome::NoKey,
+                Err(Halt::Outcome(o)) => o,
+            };
         };
         match self.work(&ctx, ctl) {
             Ok(()) => Outcome::Done,
@@ -216,6 +248,10 @@ impl Fetcher<'_> {
             // what the user waits for comes first
             if let Some((kind, tmdb)) = ctl.artwork_wanted() {
                 self.artwork(ctx, kind, tmdb, ctl)?;
+                continue;
+            }
+            if let Some(wish) = ctl.explore_wanted() {
+                self.explore(ctx, wish, ctl)?;
                 continue;
             }
             let pics = self.lib.pictures_to_fetch(ctl.wall(), 1)?;
@@ -255,6 +291,11 @@ impl Fetcher<'_> {
             }
             if let Some(p) = pics.first() {
                 self.picture(p, ctl)?;
+                continue;
+            }
+            // MDBList's ratings once TMDB's work is done, a batch at a time (what a UI asks
+            // for still comes first)
+            if self.ratings_step(ctl)? {
                 continue;
             }
             return Ok(());

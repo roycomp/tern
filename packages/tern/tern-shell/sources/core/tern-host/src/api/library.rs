@@ -10,8 +10,11 @@ use tern_api::library::{
     self as api, Artwork, CastMember, Details, Item, ItemId, Kind, LibraryError, MatchState,
     NotYet, PlaceInfo, PlaceSetting, ShowId, Sort, Title, UserState,
 };
+use tern_core::prefs::RatingSource;
+use tern_library::explore;
 use tern_library::recognise::{self, PlaceKind, Recognised};
 use tern_library::store::meta::{self, GroupId, MatchCode, ShowEntry, TitleMeta};
+use tern_library::store::ratings::{ExploreRow, RatingsRecord, ScoreRecord};
 use tern_library::store::{self, FileId, Order, PlaceId, PlaceSummary};
 
 /// A show's item id: this bit and its group's id (a file's id never has it).
@@ -220,7 +223,84 @@ pub(crate) fn details(t: &TitleMeta) -> Details {
         date: iso_date(t.date.as_deref()),
         tmdb_id: u64::try_from(t.tmdb).ok(),
         imdb_id: t.imdb.clone(),
+        ratings: ratings(&t.ratings),
     }
+}
+
+fn score(s: Option<ScoreRecord>) -> Option<api::Score> {
+    s.map(|s| api::Score {
+        value: s.value,
+        votes: s.votes,
+    })
+}
+
+/// A title's ratings as kept (MDBList's).
+pub(crate) fn ratings(r: &RatingsRecord) -> api::Ratings {
+    api::Ratings {
+        imdb: score(r.imdb),
+        rt_critics: score(r.rt_critics),
+        rt_audience: score(r.rt_audience),
+    }
+}
+
+pub(crate) fn rating_source(s: RatingSource) -> api::RatingSource {
+    match s {
+        RatingSource::Imdb => api::RatingSource::Imdb,
+        RatingSource::RtCritics => api::RatingSource::RtCritics,
+        RatingSource::RtAudience => api::RatingSource::RtAudience,
+    }
+}
+
+fn window(w: api::Window) -> explore::Window {
+    match w {
+        api::Window::Week => explore::Window::Week,
+        api::Window::Month => explore::Window::Month,
+        api::Window::Year => explore::Window::Year,
+        api::Window::AllTime => explore::Window::AllTime,
+    }
+}
+
+fn api_window(w: explore::Window) -> api::Window {
+    match w {
+        explore::Window::Week => api::Window::Week,
+        explore::Window::Month => api::Window::Month,
+        explore::Window::Year => api::Window::Year,
+        explore::Window::AllTime => api::Window::AllTime,
+    }
+}
+
+/// The list to fetch for a UI's, "Top rated" by the score the settings name.
+pub(crate) fn explore_list(l: api::ExploreList, by: RatingSource) -> explore::List {
+    match l {
+        api::ExploreList::Popular => explore::List::Popular,
+        api::ExploreList::TopRated(w) => explore::List::TopRated {
+            window: window(w),
+            by,
+        },
+    }
+}
+
+/// A UI's list of a list fetched (whatever score it is by).
+pub(crate) fn api_explore_list(l: explore::List) -> api::ExploreList {
+    match l {
+        explore::List::Popular => api::ExploreList::Popular,
+        explore::List::TopRated { window, .. } => api::ExploreList::TopRated(api_window(window)),
+    }
+}
+
+/// A kept list's film for a UI; none for an id that can't be TMDB's.
+pub(crate) fn explore_item(r: &ExploreRow) -> Option<api::ExploreItem> {
+    Some(api::ExploreItem {
+        tmdb_id: u64::try_from(r.tmdb).ok()?,
+        title: r.title.clone(),
+        year: r.year,
+        overview: r.overview.clone(),
+        poster: r.poster.map(picture_id),
+        backdrop: r.backdrop.map(picture_id),
+        ratings: ratings(&r.ratings),
+        rank: r.rank,
+        in_library: r.in_library.map(item_id),
+    })
 }
 
 fn artwork(t: &TitleMeta, still: Option<meta::PictureId>) -> Box<Artwork> {
@@ -438,6 +518,17 @@ mod tests {
                 })
                 .collect(),
             directors: vec!["Fen Hale".into()],
+            ratings: RatingsRecord {
+                imdb: Some(ScoreRecord {
+                    value: 82,
+                    votes: Some(5_000),
+                }),
+                rt_critics: None,
+                rt_audience: Some(ScoreRecord {
+                    value: 59,
+                    votes: None,
+                }),
+            },
         }
     }
 
@@ -499,6 +590,16 @@ mod tests {
             ("Harbour Lights", Some(701), api::MAX_CAST)
         );
         assert_eq!(s.directors, ["Fen Hale"]);
+        // an episode's ratings are its show's
+        let r = i_ratings(&item(&ep));
+        assert_eq!(
+            (
+                r.imdb.map(|s| (s.value, s.votes)),
+                r.rt_critics,
+                r.rt_audience.map(|s| s.value)
+            ),
+            (Some((82, Some(5_000))), None, Some(59))
+        );
         let show = show_item(&ShowEntry {
             group: GroupId(9),
             name: "harbour lights".into(),
@@ -524,6 +625,59 @@ mod tests {
             show.details.map(|d| d.certification),
             Some(Some("TV-14".into()))
         );
+    }
+
+    fn i_ratings(i: &Item) -> api::Ratings {
+        i.ratings().copied().unwrap_or_default()
+    }
+
+    #[test]
+    fn explore_s_lists_and_films_cross() {
+        for w in api::Window::ALL {
+            let l = explore_list(api::ExploreList::TopRated(w), RatingSource::RtCritics);
+            assert_eq!(api_explore_list(l), api::ExploreList::TopRated(w));
+            assert!(matches!(
+                l,
+                explore::List::TopRated {
+                    by: RatingSource::RtCritics,
+                    ..
+                }
+            ));
+        }
+        assert_eq!(
+            api_explore_list(explore_list(api::ExploreList::Popular, RatingSource::Imdb)),
+            api::ExploreList::Popular
+        );
+        let row = ExploreRow {
+            rank: 2,
+            tmdb: 910_001,
+            title: "Glass Harbour".into(),
+            year: Some(2026),
+            overview: None,
+            poster: Some(meta::PictureId(7)),
+            backdrop: None,
+            ratings: RatingsRecord::default(),
+            in_library: Some(FileId(12)),
+        };
+        let i = explore_item(&row).expect("an item");
+        assert_eq!(
+            (i.tmdb_id, i.rank, i.in_library, i.poster),
+            (
+                910_001,
+                2,
+                Some(item_id(FileId(12))),
+                Some(api::PictureId(7))
+            )
+        );
+        assert!(i.ratings.is_empty());
+        assert_eq!(explore_item(&ExploreRow { tmdb: -1, ..row }), None);
+        for s in [
+            RatingSource::Imdb,
+            RatingSource::RtCritics,
+            RatingSource::RtAudience,
+        ] {
+            assert_eq!(format!("{:?}", rating_source(s)), format!("{s:?}"));
+        }
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! The library's store: one SQLite database on the box's own storage ([`DEFAULT_PATH`], beside
 //! the settings store), never on a share.
 //!
-//! Tables (schema version 8, [`MIGRATIONS`]: one step per version):
+//! Tables (schema version 9, [`MIGRATIONS`]: one step per version):
 //! - `places`: a place's root folder on the box (bytes, as the file system has it, its
 //!   components normalised: no trailing or doubled `/`), what it holds as the user said
 //!   ([`PlaceKind`], `kind`), what its files mostly are (`detected`, counted after each whole
@@ -30,6 +30,13 @@
 //! - Step 8: `state`, what the library's rows are at, by key: `backdrop_size`, the image
 //!   server's size the titles' backdrops are at (none: `original`, where step 7 left them;
 //!   [`Library::use_backdrop_size`] moves them to another).
+//! - Step 9 (MDBList, `ratings`): `ratings`, a film's or a show's scores by its kind and TMDB
+//!   id (IMDb's, Rotten Tomatoes' critics' and audience's, each on a scale of 100 with its
+//!   votes) and when they were fetched (kept 7 days at most, MDBList's terms); Explore's lists
+//!   kept on the box, `explore_lists` (a list's key, its language, the score it is in the
+//!   order of if any, when it was fetched) and
+//!   `explore_items` (each film of it in its order: TMDB id, title, year, overview, its
+//!   poster's and backdrop's pictures, which are no library title's).
 //!
 //! **The user's state survives** because it hangs on the file's row (`files.id`), and the
 //! scanner keeps that row: a rescan finds the same place and path (a changed size or time
@@ -63,6 +70,14 @@ macro_rules! group_key_sql {
          THEN 'tmdb:' || recognised.tmdb WHEN recognised.imdb IS NOT NULL \
          THEN 'imdb:' || recognised.imdb \
          ELSE lower(recognised.title) || '|' || coalesce(recognised.year, '') END)"
+    };
+}
+/// A title's ratings' columns as the queries name them (`rt.`, the `ratings` table joined on
+/// the title's kind and TMDB id): what `ratings::read_ratings` reads.
+macro_rules! ratings_cols {
+    () => {
+        "rt.imdb, rt.imdb_votes, rt.rt_critics, rt.rt_critics_votes, rt.rt_audience, \
+         rt.rt_audience_votes"
     };
 }
 use std::ffi::OsString;
@@ -264,6 +279,37 @@ pub const MIGRATIONS: &[&str] = &[
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
     ) STRICT;",
+    // 9: MDBList's ratings by title (kind and TMDB id), and Explore's lists kept on the box
+    "CREATE TABLE ratings (
+        kind INTEGER NOT NULL CHECK (kind IN (1, 2)),
+        tmdb INTEGER NOT NULL,
+        imdb INTEGER,
+        imdb_votes INTEGER,
+        rt_critics INTEGER,
+        rt_critics_votes INTEGER,
+        rt_audience INTEGER,
+        rt_audience_votes INTEGER,
+        fetched INTEGER NOT NULL,
+        PRIMARY KEY (kind, tmdb)
+    ) STRICT;
+    CREATE TABLE explore_lists (
+        list TEXT PRIMARY KEY,
+        language TEXT NOT NULL,
+        by TEXT,
+        fetched INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE explore_items (
+        list TEXT NOT NULL REFERENCES explore_lists (list) ON DELETE CASCADE,
+        rank INTEGER NOT NULL,
+        tmdb INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        year INTEGER,
+        overview TEXT,
+        poster INTEGER REFERENCES pictures (id) ON DELETE SET NULL,
+        backdrop INTEGER REFERENCES pictures (id) ON DELETE SET NULL,
+        PRIMARY KEY (list, rank)
+    ) STRICT;
+    CREATE INDEX explore_by_tmdb ON explore_items (tmdb);",
 ];
 
 /// The connection's settings, at every open.
@@ -426,14 +472,16 @@ macro_rules! item_query {
              s.position_ms, s.duration_ms, s.watched, s.last_played, s.play_count, \
              g.id, g.state, t.id, t.tmdb, t.imdb, t.title, t.original_title, t.year, t.date, \
              t.overview, t.runtime, t.genres, t.certification, t.poster, t.backdrop, t.logo, \
-             t.kind, e.name, e.overview, e.date, e.runtime, e.still \
-             FROM files f JOIN places p ON p.id = f.place \
+             t.kind, e.name, e.overview, e.date, e.runtime, e.still, ",
+            ratings_cols!(),
+            " FROM files f JOIN places p ON p.id = f.place \
              LEFT JOIN recognised r ON r.file = f.id \
              LEFT JOIN user_state s ON s.file = f.id \
              LEFT JOIN groups g ON g.id = r.grp \
              LEFT JOIN titles t ON t.id = g.title \
              LEFT JOIN episodes e ON e.title = t.id AND r.kind = 2 AND e.season = r.season \
-             AND e.number = r.episode ",
+             AND e.number = r.episode \
+             LEFT JOIN ratings rt ON rt.kind = t.kind AND rt.tmdb = t.tmdb ",
             $rest
         )
     };
@@ -505,7 +553,7 @@ fn read_item(r: &sqlite::Row<'_>) -> sqlite::Result<Item> {
             play_count: r.opt_int(22)?.unwrap_or(0),
         },
         group,
-        title: meta::read_title(r, 25)?,
+        title: meta::read_title(r, 25, 45)?,
         episode: meta::read_episode(r, 40)?,
     })
 }
@@ -1143,6 +1191,7 @@ impl Library {
 }
 
 pub mod meta;
+pub mod ratings;
 mod rows;
 
 pub use rows::{Kind, MAX_ITEMS, Order, PlaceSummary, year_of};

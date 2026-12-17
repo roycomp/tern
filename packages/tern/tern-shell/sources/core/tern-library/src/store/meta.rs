@@ -171,6 +171,8 @@ pub struct TitleMeta {
     /// Filled by [`Library::with_credits`].
     pub cast: Vec<Credit>,
     pub directors: Vec<String>,
+    /// MDBList's, once fetched (none of each before).
+    pub ratings: super::ratings::RatingsRecord,
 }
 
 /// An episode as TMDB has it, read back.
@@ -195,8 +197,13 @@ fn small<T: TryFrom<i64>>(v: Option<i64>) -> Option<T> {
     v.and_then(|v| T::try_from(v).ok())
 }
 
-/// The title from [`title_cols`] at column `at`; none when it is NULL (not matched).
-pub(crate) fn read_title(r: &Row<'_>, at: usize) -> crate::sqlite::Result<Option<TitleMeta>> {
+/// The title from [`title_cols`] at column `at`, its ratings from `ratings_cols!` at
+/// `ratings_at`; none when it is NULL (not matched).
+pub(crate) fn read_title(
+    r: &Row<'_>,
+    at: usize,
+    ratings_at: usize,
+) -> crate::sqlite::Result<Option<TitleMeta>> {
     let Some(id) = r.opt_int(at)? else {
         return Ok(None);
     };
@@ -223,6 +230,7 @@ pub(crate) fn read_title(r: &Row<'_>, at: usize) -> crate::sqlite::Result<Option
         kind: TitleKind::from_code(r.int(at + 14)?),
         cast: Vec::new(),
         directors: Vec::new(),
+        ratings: super::ratings::read_ratings(r, ratings_at)?,
     }))
 }
 
@@ -821,8 +829,11 @@ impl Library {
                     "SELECT g.id, g.name, g.year, g.state, count(*), count(DISTINCT r.season), \
                      max(f.first_seen), ",
                     title_cols!(),
+                    ", ",
+                    ratings_cols!(),
                     " FROM groups g JOIN recognised r ON r.grp = g.id \
                      JOIN files f ON f.id = r.file LEFT JOIN titles t ON t.id = g.title \
+                     LEFT JOIN ratings rt ON rt.kind = t.kind AND rt.tmdb = t.tmdb \
                      WHERE g.kind = 2 AND f.missing_since IS NULL GROUP BY g.id ORDER BY ",
                     $order,
                     " LIMIT ?1"
@@ -852,7 +863,7 @@ impl Library {
                 episodes: small(r.opt_int(4)?).unwrap_or(0),
                 seasons: small(r.opt_int(5)?).unwrap_or(0),
                 added: r.int(6)?,
-                title: read_title(r, 7)?,
+                title: read_title(r, 7, 22)?,
             })
         })?;
         let mut out = Vec::with_capacity(shows.len());
@@ -906,7 +917,7 @@ impl Library {
     // ---- pictures ----
 
     /// The row of a picture TMDB names, made if new; none for none.
-    fn picture_ref(&mut self, p: Option<&PictureRef>) -> Result<Option<PictureId>> {
+    pub(crate) fn picture_ref(&mut self, p: Option<&PictureRef>) -> Result<Option<PictureId>> {
         let Some(p) = p else {
             return Ok(None);
         };
@@ -1058,6 +1069,8 @@ impl Library {
             match there {
                 Some(to) => {
                     lib.stmt("UPDATE titles SET backdrop = ?2 WHERE backdrop = ?1")?
+                        .execute(&[Value::Int(id.0), Value::Int(to)])?;
+                    lib.stmt("UPDATE explore_items SET backdrop = ?2 WHERE backdrop = ?1")?
                         .execute(&[Value::Int(id.0), Value::Int(to)])?;
                     lib.stmt("DELETE FROM pictures WHERE id = ?1")?
                         .execute(&[Value::Int(id.0)])?;

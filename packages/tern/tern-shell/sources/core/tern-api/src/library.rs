@@ -79,6 +79,49 @@
 //! - **The notice** TMDB's terms require, for a UI's About: [`TMDB_NOTICE`] (with TMDB's logo,
 //!   less prominent than the UI's own marks).
 //!
+//! # Ratings (step 3: MDBList)
+//!
+//! With an MDBList key (the setting `library.mdblist_key`), the core asks MDBList for the
+//! ratings of every matched film and show, by their TMDB ids only, in batches, after TMDB's
+//! work in each round, and again once they are 6 days old (MDBList's terms let them be kept 7
+//! days: older ones are dropped, never shown). They come in a title's [`Details::ratings`]:
+//! a film's in its `details`, a show's in its item's `details`, an episode's in its
+//! `show_details` ([`Item::ratings`] picks the right one). Each [`Score`] is on a scale of
+//! 100 (IMDb's 7.4 is 74, Rotten Tomatoes' 93 % is 93) with its votes when MDBList gives
+//! them; a source MDBList has nothing from is none. When ratings come,
+//! [`LibraryEvent::RatingsChanged`] says so for the kind, with its rows said changed: a UI
+//! asks again what it shows of the kind (its rows, a full list, a title's details). The
+//! notice MDBList asks for: [`MDBLIST_NOTICE`].
+//!
+//! # Explore (films)
+//!
+//! Lists of films beyond the library, for a UI's Explore page ([`ExploreList`]):
+//! [`ExploreList::Popular`] (TMDB's popular films, the most popular first) and
+//! [`ExploreList::TopRated`] in a window (this week, month, year, or all time), ordered by the
+//! score the setting `explore.top_rated_by` names (IMDb's by default; [`Explore::by`]). Each
+//! [`ExploreItem`] carries its TMDB id, title, year, overview, poster and backdrop (pictures
+//! asked for as any other, [`LibraryRequest::Picture`]; kept in the box's picture cache as
+//! any picture, never as a library title), its ratings, its place in the list, and
+//! [`ExploreItem::in_library`]: the library film with the same TMDB id, when there is one (a
+//! UI treats it as that item: plays it, opens its details).
+//!
+//! - [`LibraryRequest::Explore`] is always answered at once, [`LibraryEvent::Explore`]: the
+//!   list as kept on the box ([`Explore::refreshing`] when it is being fetched again), or
+//!   [`ExploreError::Loading`] while it is fetched the first time, or why it can't be had
+//!   (no TMDB key, the key refused, the services unreachable). A list kept longer than
+//!   [`EXPLORE_POPULAR_FOR`] (Popular) or [`EXPLORE_TOP_FOR`] (Top rated) is fetched again
+//!   when asked. When a fetch ends, [`LibraryEvent::ExploreChanged`] says so (ask again), or
+//!   why it failed (what was kept stays).
+//! - [`LibraryRequest::ExploreDetails`] answers one film's details by its TMDB id (runtime,
+//!   genres, cast, as for a library title, with its ratings), asked of TMDB the first time,
+//!   [`LibraryEvent::ExploreDetails`]. For a film in the library, a UI asks
+//!   [`LibraryRequest::Details`] of its item instead.
+//! - A change of `explore.top_rated_by` is said by [`LibraryEvent::ExploreChanged`] for each
+//!   window of [`ExploreList::TopRated`].
+//!
+//! Only TMDB ids, a date window and a sort's name leave the box for MDBList; for TMDB, the
+//! list asked, a date window, the language and the adult switch.
+//!
 //! # What the core records
 //!
 //! For every file played (through the library or the browser), the core keeps where it
@@ -277,6 +320,60 @@ pub struct CastMember {
     pub character: Option<String>,
 }
 
+/// A score, on a scale of 100: IMDb's 0.0 to 10.0 as 0 to 100 (7.4 is 74: tenths, exact),
+/// Rotten Tomatoes' percentages as they are (93 % is 93).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Score {
+    /// 0 to 100.
+    pub value: u8,
+    /// How many gave it, when MDBList says: IMDb's users, the critics' reviews, the audience's
+    /// ratings.
+    pub votes: Option<u32>,
+}
+
+/// Where a score comes from (the setting `explore.top_rated_by` names one).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RatingSource {
+    /// IMDb's users.
+    #[default]
+    Imdb,
+    /// Rotten Tomatoes' critics (the Tomatometer).
+    RtCritics,
+    /// Rotten Tomatoes' audience.
+    RtAudience,
+}
+
+/// A title's ratings (from MDBList), each none when MDBList has none from that source.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Ratings {
+    pub imdb: Option<Score>,
+    pub rt_critics: Option<Score>,
+    pub rt_audience: Option<Score>,
+}
+
+impl Ratings {
+    /// The score of `source`.
+    pub fn get(&self, source: RatingSource) -> Option<Score> {
+        match source {
+            RatingSource::Imdb => self.imdb,
+            RatingSource::RtCritics => self.rt_critics,
+            RatingSource::RtAudience => self.rt_audience,
+        }
+    }
+
+    /// None of the three.
+    pub fn is_empty(&self) -> bool {
+        self.imdb.is_none() && self.rt_critics.is_none() && self.rt_audience.is_none()
+    }
+}
+
+/// Rotten Tomatoes' line between its two marks (fresh or rotten, a full or a tipped bucket): a
+/// score of this or more is the first (its own published threshold).
+pub const FRESH: u8 = 60;
+
+/// The notice MDBList asks for where its ratings are shown.
+pub const MDBLIST_NOTICE: &str = "Ratings data via MDBList";
+
 /// What TMDB says of a film, a show or an episode, in the library's language (TMDB's text,
 /// not the UI's words).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -300,6 +397,9 @@ pub struct Details {
     pub date: Option<Date>,
     pub tmdb_id: Option<u64>,
     pub imdb_id: Option<String>,
+    /// A film's or a show's ratings, once MDBList gave them (an episode's own details carry
+    /// none: its show's do).
+    pub ratings: Ratings,
 }
 
 /// One of a show's seasons on the box, with its episodes in order.
@@ -344,6 +444,17 @@ pub struct Item {
 }
 
 impl Item {
+    /// Its title's ratings: a film's or a show's own, an episode's show's; none before it is
+    /// matched.
+    pub fn ratings(&self) -> Option<&Ratings> {
+        match self.kind() {
+            ItemKind::Episode => self.show_details.as_deref().map(|d| &d.ratings),
+            ItemKind::Film | ItemKind::Show | ItemKind::Unknown => {
+                self.details.as_deref().map(|d| &d.ratings)
+            }
+        }
+    }
+
     /// What it is: a film, an episode, or unknown.
     pub fn kind(&self) -> ItemKind {
         match self.title {
@@ -487,6 +598,78 @@ pub struct MatchProgress {
     pub pictures_to_fetch: u32,
 }
 
+/// The time a "Top rated" list covers: films released in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Window {
+    /// The last 7 days.
+    Week,
+    /// The last 30 days.
+    Month,
+    /// The last 365 days.
+    Year,
+    AllTime,
+}
+
+impl Window {
+    pub const ALL: [Window; 4] = [Window::Week, Window::Month, Window::Year, Window::AllTime];
+}
+
+/// An Explore list (films only, for now).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ExploreList {
+    /// TMDB's popular films, the most popular first.
+    Popular,
+    /// The best rated released in the window, by the score `explore.top_rated_by` names.
+    TopRated(Window),
+}
+
+/// A film of an Explore list.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ExploreItem {
+    pub tmdb_id: u64,
+    /// TMDB's title, in the library's language.
+    pub title: String,
+    pub year: Option<u16>,
+    pub overview: Option<String>,
+    /// About 342 wide, as a library title's.
+    pub poster: Option<PictureId>,
+    /// At the size the settings say, as a library title's.
+    pub backdrop: Option<PictureId>,
+    pub ratings: Ratings,
+    /// Its place in the list, from 1 (Popular: its rank in popularity).
+    pub rank: u16,
+    /// The library's film with the same TMDB id (its first file's item), if there is one: a
+    /// UI treats the entry as that item.
+    pub in_library: Option<ItemId>,
+}
+
+/// An Explore list as answered.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Explore {
+    /// In the list's order; at most [`EXPLORE_ITEMS`].
+    pub items: Vec<ExploreItem>,
+    /// The score the list is ordered by ([`ExploreList::TopRated`]); none for Popular.
+    pub by: Option<RatingSource>,
+    /// Being fetched again: [`LibraryEvent::ExploreChanged`] follows.
+    pub refreshing: bool,
+}
+
+/// Why an Explore answer has nothing (else).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ExploreError {
+    /// Being fetched: [`LibraryEvent::ExploreChanged`] follows.
+    Loading,
+    /// No TMDB key is set (Explore's titles and pictures are TMDB's).
+    NoKey,
+    /// TMDB refused the key.
+    KeyRefused,
+    /// TMDB (or MDBList) can't be reached now, or answers nothing usable; asked again when a
+    /// UI asks.
+    Unreachable,
+    /// The library failed (no store, too much asked at once: [`LibraryError`]'s words).
+    Library(LibraryError),
+}
+
 /// What a UI asks of the library.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LibraryRequest {
@@ -544,6 +727,10 @@ pub enum LibraryRequest {
     Episodes { id: QueryId, show: ShowId },
     /// One item as it is now, with all its details (a title's page).
     Details { id: QueryId, item: ItemId },
+    /// An Explore list (the module's comment, "Explore").
+    Explore { id: QueryId, list: ExploreList },
+    /// A film's details by its TMDB id, for an Explore entry not in the library.
+    ExploreDetails { id: QueryId, tmdb_id: u64 },
 }
 
 /// What the library tells a UI.
@@ -617,7 +804,36 @@ pub enum LibraryEvent {
     /// Where matching with TMDB stands: at most once a second while a round runs, and at
     /// each round's end (merged while they wait: only the latest matters).
     Matching { progress: MatchProgress },
+    /// Ratings of titles of a kind came: the kind's rows are said changed too
+    /// ([`LibraryEvent::RowChanged`]); a UI showing a full list of the kind or one title of
+    /// it asks for it again (merged while they wait; a batch at a time, never one per title).
+    RatingsChanged { kind: Kind },
+    /// The answer to [`LibraryRequest::Explore`].
+    Explore {
+        id: QueryId,
+        list: ExploreList,
+        explore: Result<Explore, ExploreError>,
+    },
+    /// A list was fetched again (`error` none: ask it again), or couldn't be (what was kept
+    /// stays; a list never had: asked again when a UI asks). Merged while they wait.
+    ExploreChanged {
+        list: ExploreList,
+        error: Option<ExploreError>,
+    },
+    /// The answer to [`LibraryRequest::ExploreDetails`].
+    ExploreDetails {
+        id: QueryId,
+        tmdb_id: u64,
+        details: Result<Box<Details>, ExploreError>,
+    },
 }
+
+/// The most films an Explore list has.
+pub const EXPLORE_ITEMS: usize = 40;
+/// How long the Popular list is kept before it is fetched again (when asked).
+pub const EXPLORE_POPULAR_FOR: Duration = Duration::from_secs(4 * 3600);
+/// How long a Top rated list is kept before it is fetched again (when asked).
+pub const EXPLORE_TOP_FOR: Duration = Duration::from_secs(24 * 3600);
 
 /// The notice TMDB's terms require where its data is shown (a UI's About), with TMDB's logo.
 pub const TMDB_NOTICE: &str =

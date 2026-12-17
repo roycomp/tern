@@ -12,6 +12,8 @@
 //!   and the differences written in batches;
 //! - [`tmdb`]: matching to TMDB, its details and pictures (step 2), and [`pictures`]: the
 //!   box's picture cache and decoding for a UI;
+//! - [`mdblist`]: MDBList's ratings and its catalogue (step 3), and [`explore`]: Explore's
+//!   lists (TMDB's popular films, the best rated in a window), fetched in the same rounds;
 //! - `sqlite`: the binding to the system's SQLite, and `ff` (the Pi's build only): FFmpeg's
 //!   TLS for HTTPS and its decoders for pictures; the crate's only `unsafe` (its binding
 //!   modules).
@@ -20,8 +22,10 @@
 //! `tern_core::readonly`, and the database's path is refused under the shares
 //! (docs/tern-shell/architecture.md, "Read-only media" and "The library").
 
+pub mod explore;
 #[cfg(tern_hw)]
 pub mod ff;
+pub mod mdblist;
 pub mod pictures;
 pub mod recognise;
 pub mod scan;

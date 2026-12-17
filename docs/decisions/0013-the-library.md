@@ -41,8 +41,8 @@ and pictures and is told when they change. Nothing of it is in a UI.
   (`TERN_TMDB_KEY`, `TERN_MDBLIST_KEY`) for the user's own image, and later also from
   Settings on the box.
 - With no TMDB key the library still works from names alone: titles, years, episodes,
-  resume points, but no artwork or details. With no MDBList key there are no ratings and
-  no "top of the last 12 months".
+  resume points, but no artwork or details (and no Explore). With no MDBList key there are no
+  ratings, and Explore's "Top rated" lists are in TMDB's order of votes.
 - **What is sent out:** the title and year (or show name) parsed from a file's name, to
   TMDB, and ids to MDBList. Never a path, a file's full name, or anything about the share.
 - **The services' terms are kept:** cached TMDB data and pictures are refreshed within 6
@@ -118,6 +118,57 @@ core carries a small library for a UI's tests.
   library four requests), and step back while a file plays.
 - A scan that finds a file gone marks it missing; it is dropped after it stays gone, so a
   share that is briefly offline loses nothing.
+
+### 9. Ratings and Explore (step 3, built 2026-12-17)
+
+**Ratings** (MDBList, with its key):
+
+- **Asked:** after TMDB's work in each round of the `library-tmdb` thread (also without a
+  TMDB key, for titles matched before), the matched films' and shows' ratings by TMDB id,
+  `POST /tmdb/movie` and `/tmdb/show` with `{"ids":[…]}`, at most 200 ids a request, titles
+  never rated first. A batch refused (a 4xx other than 401 and 429) makes the thread ask title
+  by title (`GET /tmdb/{movie|show}/{id}`, 20 a step) until the key changes. Each request at
+  the round's pace (250 ms apart, waiting while a file plays).
+- **Limits:** at most 250 requests a UTC day, counted in the store (MDBList's free tier is
+  1,000); `X-RateLimit-Remaining` at 20 or under stops it until `X-RateLimit-Reset`; a `429`
+  waits its `Retry-After` when it is under 10 minutes, else MDBList isn't asked until then; a
+  `401` is the key refused (nothing more until it changes); a failure of MDBList ends its part
+  of the round only, never TMDB's.
+- **Kept:** schema step 9, `ratings` (kind, TMDB id, IMDb's score and votes, Rotten Tomatoes'
+  critics' and audience's, when fetched); a title MDBList has nothing for is kept with no
+  score. Asked again after 6 days, dropped after 7 (MDBList's terms); a title rated in the last
+  48 hours is never asked again for an Explore list. Read with the items: a film's and a
+  show's `Details::ratings`, an episode's its show's; on a scale of 100 (IMDb's 7.4 is 74).
+- **Read tolerantly:** sources `imdb`, `tomatoes` (critics), and the audience's under any of
+  `popcorn`, `tomatoesaudience`, `audience` (its name is not documented); numbers or strings;
+  a missing source is none. The journal says once a round which source names the answers
+  carried, never the key.
+- **Told:** `RatingsChanged { kind }` and the kind's rows changed, once a batch.
+
+**Explore** (films; TMDB's key needed, MDBList's for the scores):
+
+- **Popular:** TMDB's `/movie/popular`, two pages, in its order; their ratings in one MDBList
+  batch.
+- **Top rated in a window** (this week, month, year, all time), by the score
+  `explore.top_rated_by` names (IMDb's by default): MDBList's `GET /catalog/movie` with the
+  window's release dates, its sort for the score, descending, with `ratings_all`; entries with
+  too few votes for the score left out (IMDb 500, critics 10, audience 100); each film's text
+  and pictures from TMDB in the library's language (`/movie/{id}`, once: another list reuses
+  it). Answered `202` (being built): asked again after its `Retry-After` (30 s at most) three
+  times; then, or refused (`403`, its query limit, or any other), TMDB's `/discover/movie` for
+  the window with a vote floor (20 a week, 50 a month, 200 a year and all time) and genres 99
+  and 10755 left out, their ratings in one batch, sorted on the box by the score (those
+  without it last); the catalogue isn't asked again that UTC day. Without MDBList: TMDB's
+  order.
+- **Kept:** `explore_lists` (a list's key with its score, its language, when fetched) and
+  `explore_items` (each film's TMDB id, title, year, overview, poster and backdrop as rows of
+  the picture cache, fetched only when a UI asks, evicted as any; never library titles).
+  Popular is fetched again when asked after 4 hours, Top rated after a day; lists are dropped
+  after 7 days. A film's details (one TMDB request) are kept in memory, the last 32.
+- **Answered:** a UI's `Explore` request at once from the store (the list, `refreshing` when
+  it is fetched again, `Loading` the first time, or why not: no key, refused, unreachable);
+  `ExploreChanged` when a fetch ends (a list that failed isn't asked again for 2 minutes);
+  `in_library` links a film to the library's item with the same TMDB id.
 
 ## Order of work
 

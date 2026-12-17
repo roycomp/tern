@@ -46,7 +46,7 @@ pub const BACKDROP_4K: &str = "w3840_and_h2160_bestv2";
 /// The file as it was uploaded (a backdrop: 1280 to 3840 wide).
 pub const ORIGINAL: &str = "original";
 /// Every size a picture is asked at: nothing else is sent.
-const SIZES: [&str; 8] = [
+pub const SIZES: [&str; 8] = [
     POSTER,
     BACKDROP_PREVIEW,
     LOGO,
@@ -167,6 +167,7 @@ impl Context {
             target: query(path, &all),
             bearer,
             accept: "application/json",
+            body: None,
         }
     }
 
@@ -264,6 +265,49 @@ impl Context {
         )
     }
 
+    /// A page (from 1) of TMDB's popular films (Explore).
+    pub fn popular(&self, page: u8) -> Request {
+        let page = page.to_string();
+        self.api(
+            "/3/movie/popular",
+            &[
+                ("language", self.language.as_str()),
+                ("page", page.as_str()),
+            ],
+        )
+    }
+
+    /// A page of the films released from `from` (none: ever) to `to` (`YYYY-MM-DD`) with at
+    /// least `votes` votes, the best voted first, the genres TMDB's own "top rated" leaves out
+    /// left out too (99, documentaries; 10755) (Explore, when MDBList's catalogue can't be
+    /// had).
+    pub fn discover_top(&self, from: Option<&str>, to: &str, votes: u32, page: u8) -> Request {
+        let votes = votes.to_string();
+        let page = page.to_string();
+        let mut p = vec![
+            ("language", self.language.as_str()),
+            ("sort_by", "vote_average.desc"),
+            ("vote_count.gte", votes.as_str()),
+            ("without_genres", "99,10755"),
+            ("include_adult", self.adult()),
+            ("include_video", "false"),
+            ("primary_release_date.lte", to),
+            ("page", page.as_str()),
+        ];
+        if let Some(f) = from {
+            p.push(("primary_release_date.gte", f));
+        }
+        self.api("/3/discover/movie", &p)
+    }
+
+    /// A film's details alone (title, overview, pictures' paths), for an Explore list's film.
+    pub fn movie_brief(&self, id: i64) -> Request {
+        self.api(
+            &format!("/3/movie/{id}"),
+            &[("language", self.language.as_str())],
+        )
+    }
+
     /// A show's season with its episodes.
     pub fn season(&self, id: i64, number: u16) -> Request {
         self.api(
@@ -290,6 +334,7 @@ pub fn picture(size: &str, path: &str) -> Option<Request> {
         target: format!("/t/p/{size}/{file}"),
         bearer: None,
         accept: "image/webp,image/png,image/jpeg",
+        body: None,
     })
 }
 
@@ -421,6 +466,46 @@ fn ranked(list: Option<&Value>, ctx: &Context, size: &'static str) -> Vec<String
             .then(b.2.total_cmp(&a.2))
     });
     all.into_iter().map(|(_, _, _, path)| path).collect()
+}
+
+/// A list's films (`/3/movie/popular`, `/3/discover/movie`: `results`), each with its title,
+/// year, overview and pictures (at [`POSTER`] and the backdrop size in use), in its order.
+pub fn read_list(
+    body: &[u8],
+    ctx: &Context,
+) -> Result<Vec<crate::store::ratings::ExploreRecord>, ReadError> {
+    let v = parse(body)?;
+    let results = v
+        .get("results")
+        .ok_or(ReadError::Shape("no results"))?
+        .items();
+    Ok(results.iter().filter_map(|r| list_film(r, ctx)).collect())
+}
+
+/// A film of a list, or one film's details alone (`/3/movie/{id}`).
+fn list_film(r: &Value, ctx: &Context) -> Option<crate::store::ratings::ExploreRecord> {
+    let pic = |key: &str, size: &'static str| {
+        text(r, key)
+            .filter(|p| picture(size, p).is_some())
+            .map(|path| PictureRef { path, size })
+    };
+    Some(crate::store::ratings::ExploreRecord {
+        tmdb: r.get("id")?.as_i64().filter(|&id| id > 0)?,
+        title: text(r, "title")?,
+        year: year_of(date(r.get("release_date")).as_deref()),
+        overview: text(r, "overview"),
+        poster: pic("poster_path", POSTER),
+        backdrop: pic("backdrop_path", ctx.backdrop_size()),
+    })
+}
+
+/// One film's details alone ([`Context::movie_brief`]) as an Explore list's film.
+pub fn read_brief(
+    body: &[u8],
+    ctx: &Context,
+) -> Result<crate::store::ratings::ExploreRecord, ReadError> {
+    let v = parse(body)?;
+    list_film(&v, ctx).ok_or(ReadError::Shape("no film"))
 }
 
 /// The most posters, and the most backdrops, [`read_images`] gives.

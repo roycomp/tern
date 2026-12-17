@@ -87,7 +87,9 @@ impl Asked {
             | LibraryRequest::Places { .. }
             | LibraryRequest::SetPlace { .. }
             | LibraryRequest::Picture { .. }
-            | LibraryRequest::Details { .. } => None,
+            | LibraryRequest::Details { .. }
+            | LibraryRequest::Explore { .. }
+            | LibraryRequest::ExploreDetails { .. } => None,
         }
     }
 }
@@ -345,7 +347,9 @@ impl Library {
                         | LibraryRequest::Places { .. }
                         | LibraryRequest::SetPlace { .. }
                         | LibraryRequest::Picture { .. }
-                        | LibraryRequest::Details { .. } => return Vec::new(),
+                        | LibraryRequest::Details { .. }
+                        | LibraryRequest::Explore { .. }
+                        | LibraryRequest::ExploreDetails { .. } => return Vec::new(),
                     };
                     if self.answered(id).is_some() {
                         self.later(what, refusal, now);
@@ -362,7 +366,12 @@ impl Library {
             | LibraryEvent::Place { .. }
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. }
-            | LibraryEvent::Details { .. } => Vec::new(),
+            | LibraryEvent::Details { .. }
+            // ratings come with `RowChanged` for the rows; Explore isn't Home's (yet)
+            | LibraryEvent::RatingsChanged { .. }
+            | LibraryEvent::Explore { .. }
+            | LibraryEvent::ExploreChanged { .. }
+            | LibraryEvent::ExploreDetails { .. } => Vec::new(),
         }
     }
 

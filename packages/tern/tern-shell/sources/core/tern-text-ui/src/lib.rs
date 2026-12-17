@@ -32,6 +32,7 @@
 pub mod app;
 pub mod canvas;
 pub mod draw;
+pub mod explore;
 pub mod font;
 mod font_data;
 pub mod format;

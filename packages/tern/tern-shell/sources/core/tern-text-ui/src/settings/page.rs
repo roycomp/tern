@@ -52,7 +52,7 @@ const fn entry(
 }
 
 /// The core's settings by key, in its order.
-pub const PAGE: [Entry; 32] = [
+pub const PAGE: [Entry; 34] = [
     entry("video.resolution", "System", "Display", "Resolution"),
     entry("video.refresh_rate", "System", "Display", "Refresh rate"),
     entry("video.modes", "System", "Display", "Allowed modes"),
@@ -126,6 +126,7 @@ pub const PAGE: [Entry; 32] = [
     },
     entry("ui.glass_blur", "Interface", "Skin", "Background blur"),
     entry("ui.debug_overlay", "Interface", "Skin", "Debug overlay"),
+    entry("ui.ratings.icons", "Interface", "Skin", "Rating icons"),
     // the library's (TMDB), under Kodi's Media › Library
     entry("library.tmdb_key", "Media", "Library", "TMDB key"),
     entry("library.mdblist_key", "Media", "Library", "MDBList key"),
@@ -146,6 +147,7 @@ pub const PAGE: [Entry; 32] = [
             "Picture cache size",
         )
     },
+    entry("explore.top_rated_by", "Media", "Library", "Top rated by"),
 ];
 
 /// Where a setting the table doesn't name shows.
@@ -316,6 +318,11 @@ pub fn option_label(key: &str, option: &str) -> String {
         (IDLE_TRUEHD, "pause") => "Pause bursts".into(),
         (BACKDROP_SIZE, "4k") => "4K".into(),
         (BACKDROP_SIZE, "original") => "Original".into(),
+        ("ui.ratings.icons", "colour") => "Colour".into(),
+        ("ui.ratings.icons", "mono") => "One colour".into(),
+        ("explore.top_rated_by", "imdb") => "IMDb".into(),
+        ("explore.top_rated_by", "rt_critics") => "Rotten Tomatoes critics".into(),
+        ("explore.top_rated_by", "rt_audience") => "Rotten Tomatoes audience".into(),
         (_, o) => o.to_string(),
     }
 }
@@ -504,6 +511,13 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         Lock::Open if key == DEBUG_OVERLAY => {
             "For interfaces with a debug overlay; no effect in this text one".into()
         }
+        Lock::Open if key == "ui.ratings.icons" => {
+            "For interfaces that draw the ratings' icons; this text one writes them out".into()
+        }
+        Lock::Open if key == "explore.top_rated_by" => format!(
+            "{}; the order of Explore's Top rated lists (from MDBList, with its key)",
+            applies_note(s.applies)
+        ),
         Lock::Open
             if key == "video.match_resolution"
                 && snap

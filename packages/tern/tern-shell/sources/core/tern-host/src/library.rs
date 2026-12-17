@@ -28,6 +28,10 @@
 //! - `library-pictures` ([`pictures`]): a UI's `Picture` requests from a bounded queue
 //!   ([`PICTURE_JOBS`]), read from the box's picture cache ([`PICTURES_PATH`]) and decoded.
 //!
+//! Step 3 (MDBList's ratings, Explore's lists) runs on `library-tmdb` too: the ratings after
+//! TMDB's work in each round, Explore's lists and films when a UI asks (the worker answers at
+//! once from the store, the TMDB thread fetches and says so: [`fetcher`]).
+//!
 //! The loop keeps the items it has passed to the UI (their files and resume points), so a
 //! `Play` of one opens at once, in order with the requests after it; only an item it hasn't
 //! seen in this run is looked up by the worker first (`tern_api::library`'s comment).
@@ -341,10 +345,11 @@ impl LibraryHost {
         self.send(Job::Ask(r))
     }
 
-    /// The library's settings (the TMDB key, the language, the adult switch, the picture
-    /// cache's size): a change starts a round of matching with them.
-    pub(crate) fn set_prefs(&self, prefs: LibraryPrefs) {
-        self.fetch.set_prefs(prefs);
+    /// The library's settings (the TMDB and MDBList keys, the language, the adult switch,
+    /// the picture cache's size, the score "Top rated" is by): a change starts a round of
+    /// matching with them. The events for the UI it makes (Explore's lists changed).
+    pub(crate) fn set_prefs(&self, prefs: LibraryPrefs) -> Vec<LibraryEvent> {
+        self.fetch.set_prefs(prefs)
     }
 
     /// A record for the worker. One the queue has no room for is lost (logged): the next

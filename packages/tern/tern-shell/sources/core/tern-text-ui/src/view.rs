@@ -250,10 +250,120 @@ fn power_view(app: &App) -> FilesView {
 }
 
 /// The library screen: the menu of pages, a page of items, or an item's actions.
+/// An item's actions, and what TMDB and MDBList say of it under them (never focused).
+fn actions_view(app: &App, title: &str, item: &tern_api::library::Item, focus: usize) -> FilesView {
+    let mut rows: Vec<Row> = shelves::actions(item)
+        .into_iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let (label, detail) = shelves::action_label(a, item);
+            Row {
+                label: label.to_string(),
+                detail,
+                focused: i == focus,
+            }
+        })
+        .collect();
+    rows.extend(shelves::about(item).into_iter().map(|(label, detail)| Row {
+        label,
+        detail,
+        focused: false,
+    }));
+    FilesView {
+        title: format!("{title} › {}", shelves::item_label(item)),
+        rows,
+        scroll: None,
+        notice: None,
+        message: app.message.as_ref().map(|(m, _)| m.clone()),
+        hint: "↑↓ move · OK do it · Back return".to_string(),
+    }
+}
+
+/// The Explore page: its list's row, then its films; a film's details over it.
+fn explore_view(app: &App, page: &crate::explore::ExplorePage) -> FilesView {
+    use crate::explore as ex;
+    let message = app
+        .message
+        .as_ref()
+        .map(|(m, _)| m.clone())
+        .or_else(|| page.said.clone());
+    let title = format!("{LIBRARY_LABEL} › Explore › {}", ex::list_label(page.list));
+    if let Some((item, focus)) = &app.shelves.actions {
+        return actions_view(app, &title, item, *focus);
+    }
+    if let Some(f) = &page.film {
+        let notice = match &f.details {
+            None => None,
+            Some(Ok(_)) => None,
+            Some(Err(e)) => Some(ex::failure(e)),
+        };
+        let mut rows: Vec<Row> = ex::film_about(f)
+            .into_iter()
+            .map(|(label, detail)| Row {
+                label,
+                detail,
+                focused: false,
+            })
+            .collect();
+        if f.details.is_none() {
+            rows.push(Row {
+                label: "Loading…".to_string(),
+                detail: String::new(),
+                focused: false,
+            });
+        }
+        rows.push(Row {
+            label: tern_api::library::TMDB_NOTICE.to_string(),
+            detail: tern_api::library::MDBLIST_NOTICE.to_string(),
+            focused: false,
+        });
+        return FilesView {
+            title: format!("{title} › {}", ex::item_label(&f.item)),
+            rows,
+            scroll: None,
+            notice,
+            message,
+            hint: "Back return".to_string(),
+        };
+    }
+    let notice = ex::notice(page);
+    let mut all = vec![Row {
+        label: ex::list_label(page.list),
+        detail: ex::order_label(page),
+        focused: page.focus == 0,
+    }];
+    if notice.is_none() {
+        all.extend(page.items.iter().enumerate().map(|(i, item)| Row {
+            label: ex::item_label(item),
+            detail: ex::item_detail(item),
+            focused: page.focus == i + 1,
+        }));
+    }
+    let total = all.len();
+    let rows = all.into_iter().skip(page.top).take(ROWS_VISIBLE).collect();
+    let scroll = (total > ROWS_VISIBLE).then_some((page.top, total));
+    let mut hint = "↑↓ move · OK open · Play play · Back return".to_string();
+    if page.refreshing {
+        hint.push_str(" · updating…");
+    }
+    FilesView {
+        title,
+        rows,
+        scroll,
+        // the list's row stays above a notice
+        notice,
+        message,
+        hint,
+    }
+}
+
 fn library_view(app: &App) -> FilesView {
     let s = &app.shelves;
     let message = app.message.as_ref().map(|(m, _)| m.clone());
     let back = "Back return";
+    if let Some(page) = &s.explore {
+        return explore_view(app, page);
+    }
     let Some(open) = &s.open else {
         let rows = MENU
             .iter()
@@ -273,9 +383,14 @@ fn library_view(app: &App) -> FilesView {
                 focused: i == s.menu_focus,
             })
             .chain(std::iter::once(Row {
-                // TMDB's terms: where its data shows, its notice
+                label: "Explore".to_string(),
+                detail: "Popular films, and the best rated".to_string(),
+                focused: s.menu_focus == MENU.len(),
+            }))
+            .chain(std::iter::once(Row {
+                // TMDB's and MDBList's terms: where their data shows, their notices
                 label: tern_api::library::TMDB_NOTICE.to_string(),
-                detail: String::new(),
+                detail: tern_api::library::MDBLIST_NOTICE.to_string(),
                 focused: false,
             }))
             .collect();
@@ -294,32 +409,7 @@ fn library_view(app: &App) -> FilesView {
         shelves::page_label(open.page)
     );
     if let Some((item, focus)) = &s.actions {
-        let mut rows: Vec<Row> = shelves::actions(item)
-            .into_iter()
-            .enumerate()
-            .map(|(i, a)| {
-                let (label, detail) = shelves::action_label(a, item);
-                Row {
-                    label: label.to_string(),
-                    detail,
-                    focused: i == *focus,
-                }
-            })
-            .collect();
-        // what TMDB says of it, under the actions (never focused)
-        rows.extend(shelves::about(item).into_iter().map(|(label, detail)| Row {
-            label,
-            detail,
-            focused: false,
-        }));
-        return FilesView {
-            title: format!("{title} › {}", shelves::item_label(item)),
-            rows,
-            scroll: None,
-            notice: None,
-            message,
-            hint: format!("↑↓ move · OK do it · {back}"),
-        };
+        return actions_view(app, &title, item, *focus);
     }
     // a notice (loading, empty, a failure) shows alone
     let notice = shelves::page_notice(open);
