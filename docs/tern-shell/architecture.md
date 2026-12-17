@@ -1568,6 +1568,7 @@ page.
 | `TERN_CEC_DEVICE_TYPE` | `playback` | the CEC device type claimed: `playback` (logical address 4, 8 or 11) or `recording` (1, 2 or 9, as under Kodi); read by `tern-input`, logged in the "claiming a logical address" line |
 | `TERN_CEC_ADAPTER` | `vc4-hdmi-0` | the CEC adapter, by its `CEC_ADAP_G_CAPS` name (HDMI0) |
 | `TERN_CEC_VERSION` | `1.4` | the CEC version claimed (`2.0` also) |
+| `TERN_TRACE_KEYS` | `0` | `1` names each key in the log (keyboard events, the remote's CEC messages); off, a key is logged by its kind only (`key pressed`, operands `xx`), since the keys in order spell out what is typed on screen, a secret's too: a debugging session only; read by `tern-input` |
 
 ## Read-only media
 

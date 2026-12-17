@@ -137,8 +137,20 @@ pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
             ),
         }
     }
+    // keys are named in the log only under the debug switch: they spell out what is typed
+    let (key_names, warning) = InputConfig::key_names_from_env();
+    if let Some(w) = warning {
+        eprintln!("tern-shell: {w}");
+    }
+    if key_names {
+        eprintln!(
+            "tern-shell: {}: keys are named in the log, what is typed on screen too",
+            tern_input::TRACE_KEYS
+        );
+    }
     let input = match Input::open(InputConfig {
         cec: Some(cec),
+        key_names,
         ..InputConfig::default()
     }) {
         Ok(i) => i,

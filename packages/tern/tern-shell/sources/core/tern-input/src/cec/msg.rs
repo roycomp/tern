@@ -545,6 +545,32 @@ pub fn describe(frame: &Frame) -> String {
     }
 }
 
+/// Whether a message's operands say which key the user pressed: a remote key (User Control
+/// Pressed), or a deck key a TV sends for one (Play, Deck Control).
+pub fn names_a_key(frame: &Frame) -> bool {
+    matches!(
+        frame.opcode(),
+        Some(USER_CONTROL_PRESSED | PLAY | DECK_CONTROL)
+    )
+}
+
+/// A message for the log, in hex and described ([`hex`], [`describe`]). With `keys` off, a
+/// message that names a key ([`names_a_key`]) keeps its addresses and opcode but not its
+/// operands (each `xx`, no detail): the keys pressed, in order, would spell out what was
+/// typed on an on-screen keyboard (a secret's too).
+pub fn log_text(frame: &Frame, keys: bool) -> (String, String) {
+    if keys || !names_a_key(frame) {
+        return (hex(frame.as_bytes()), describe(frame));
+    }
+    let shown = frame.as_bytes().len() - frame.operands().len();
+    let mut h = hex(&frame.as_bytes()[..shown]);
+    for _ in frame.operands() {
+        h.push_str(":xx");
+    }
+    let bare = Frame::from_bytes(&frame.as_bytes()[..shown]);
+    (h, bare.map(|f| describe(&f)).unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

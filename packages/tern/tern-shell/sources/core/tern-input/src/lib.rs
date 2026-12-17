@@ -17,6 +17,13 @@
 //! Logging goes to stderr (the journal): the adapter found, the addresses claimed, every CEC
 //! message received and sent in hex with its meaning, every keyboard taken or skipped, and
 //! every event reported.
+//!
+//! Keys are logged by their kind only (`key pressed`, a remote key's message with its
+//! operands as `xx`), never by name: the keys pressed, in order, spell out what was typed on
+//! an on-screen keyboard, a secret's too, and the journal is copied and pasted when asking
+//! for help. The debug switch `TERN_TRACE_KEYS=1` (environment, off by default; read by
+//! [`InputConfig::key_names_from_env`] like the CEC's `TERN_CEC_*`) names them, for tracing
+//! a remote or a key map: **it reveals what is typed**, so it is for a debugging session only.
 
 pub mod cec;
 pub mod evdev;
@@ -59,13 +66,37 @@ const TOKEN_TIMER: u64 = 2;
 const TOKEN_CEC: u64 = 3;
 const FIRST_KEYBOARD_TOKEN: u64 = 16;
 
+/// The debug switch that names keys in the log (see the module's comment).
+pub const TRACE_KEYS: &str = "TERN_TRACE_KEYS";
+
+/// An event for the log: a key by its name only with `key_names` (`key Select pressed`),
+/// else by its kind (`key pressed`); the TV's events as they are.
+pub fn event_text(event: &Event, key_names: bool) -> String {
+    match event {
+        Event::Key { state, .. } if !key_names => format!("key {state}"),
+        _ => event.to_string(),
+    }
+}
+
 /// Queues an event (and logs it with where it came from).
-pub(crate) fn push_event(queue: &mut VecDeque<Event>, event: Event, source: &str) {
+pub(crate) fn push_event(queue: &mut VecDeque<Event>, event: Event, source: &str, keys: bool) {
+    push_event_to(queue, event, source, keys, &mut |line| log!("{line}"));
+}
+
+/// [`push_event`], its log lines given to `sink`.
+fn push_event_to(
+    queue: &mut VecDeque<Event>,
+    event: Event,
+    source: &str,
+    keys: bool,
+    sink: &mut dyn FnMut(&str),
+) {
+    let text = event_text(&event, keys);
     if queue.len() >= MAX_QUEUED {
-        log!("event queue full; dropped: {event} ({source})");
+        sink(&format!("event queue full; dropped: {text} ({source})"));
         return;
     }
-    log!("event: {event} ({source})");
+    sink(&format!("event: {text} ({source})"));
     queue.push_back(event);
 }
 
@@ -81,6 +112,33 @@ pub struct InputConfig {
     pub cec: Option<CecConfig>,
     /// Where the device nodes are: `/dev` (with `input/` below it).
     pub dev_dir: PathBuf,
+    /// Name the keys in the log (the debug switch [`TRACE_KEYS`]); off by default, as it
+    /// reveals what is typed (the module's comment).
+    pub key_names: bool,
+}
+
+impl InputConfig {
+    /// The debug switch [`TRACE_KEYS`] from the environment: on for `1`, `yes`, `on` or
+    /// `true`; off when unset or for anything else (with a warning).
+    pub fn key_names_from_env() -> (bool, Option<String>) {
+        key_names_from(std::env::var(TRACE_KEYS).ok().as_deref())
+    }
+}
+
+fn key_names_from(value: Option<&str>) -> (bool, Option<String>) {
+    let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return (false, None);
+    };
+    match v.to_ascii_lowercase().as_str() {
+        "1" | "yes" | "on" | "true" => (true, None),
+        "0" | "no" | "off" | "false" => (false, None),
+        _ => (
+            false,
+            Some(format!(
+                "{TRACE_KEYS}={v:?}: not 0 or 1; keys are not named"
+            )),
+        ),
+    }
 }
 
 impl Default for InputConfig {
@@ -90,6 +148,7 @@ impl Default for InputConfig {
             grab: true,
             cec: Some(CecConfig::default()),
             dev_dir: PathBuf::from("/dev"),
+            key_names: false,
         }
     }
 }
@@ -121,7 +180,11 @@ impl Input {
         let timer = sys::TimerFd::new()?;
         epoll.add(inotify.as_fd(), TOKEN_INOTIFY, sys::EPOLLIN)?;
         epoll.add(timer.as_fd(), TOKEN_TIMER, sys::EPOLLIN)?;
-        let cec = config.cec.clone().map(CecPort::new);
+        let cec = config.cec.clone().map(|c| {
+            let mut port = CecPort::new(c);
+            port.name_keys(config.key_names);
+            port
+        });
         let mut input = Input {
             config,
             epoll,
@@ -174,6 +237,12 @@ impl Input {
         if let Some(port) = self.cec.as_mut() {
             port.set_deck(info, &mut self.queue);
         }
+    }
+
+    /// Whether keys are named in the log ([`InputConfig::key_names`]): a caller logging an
+    /// event names its key only then ([`event_text`]).
+    pub fn key_names(&self) -> bool {
+        self.config.key_names
     }
 
     /// What CEC knows: addresses, whether the box is the TV's source, the TV's power. None
@@ -334,7 +403,7 @@ impl Input {
         let Some(kb) = self.keyboards.get_mut(&token) else {
             return;
         };
-        if kb.read(&mut self.queue) == evdev::Status::Gone {
+        if kb.read(&mut self.queue, self.config.key_names) == evdev::Status::Gone {
             self.remove_keyboard(token, "unplugged");
         }
     }
@@ -513,7 +582,151 @@ mod tests {
             grab: false,
             cec: Some(CecConfig::default()),
             dev_dir: dir.to_path_buf(),
+            key_names: false,
         }
+    }
+
+    use tern_core::key::{Key, KeyState};
+
+    /// Every key the input can report: the digits and each named key.
+    fn every_key() -> Vec<Key> {
+        let mut keys: Vec<Key> = (0..=9).filter_map(Key::number).collect();
+        keys.extend([
+            Key::Up,
+            Key::Down,
+            Key::Left,
+            Key::Right,
+            Key::Select,
+            Key::Back,
+            Key::Play,
+            Key::Pause,
+            Key::PlayPause,
+            Key::Stop,
+            Key::FastForward,
+            Key::Rewind,
+            Key::SkipForward,
+            Key::SkipBackward,
+            Key::Red,
+            Key::Green,
+            Key::Yellow,
+            Key::Blue,
+            Key::ChannelUp,
+            Key::ChannelDown,
+            Key::PageUp,
+            Key::PageDown,
+            Key::Menu,
+            Key::Info,
+            Key::Subtitle,
+            Key::Audio,
+            Key::Exit,
+            Key::Power,
+        ]);
+        keys
+    }
+
+    const STATES: [KeyState; 3] = [KeyState::Pressed, KeyState::Repeated, KeyState::Released];
+
+    /// The log lines of every key event, queued into a queue `filled` long.
+    fn key_lines(keys: bool, filled: usize) -> Vec<(Key, String)> {
+        let mut lines = Vec::new();
+        for key in every_key() {
+            for state in STATES {
+                let mut queue: VecDeque<Event> = std::iter::repeat_n(Event::TvOn, filled).collect();
+                let mut sink = |line: &str| lines.push((key, line.to_string()));
+                push_event_to(&mut queue, Event::key(key, state), "kbd", keys, &mut sink);
+            }
+        }
+        lines
+    }
+
+    /// Without the debug switch, no key's name (no digit either) reaches the log: a line
+    /// says a key was pressed, never which, whether it is queued or dropped.
+    #[test]
+    fn keys_are_not_named_by_default() {
+        assert!(!InputConfig::default().key_names);
+        assert_eq!(key_names_from(None), (false, None));
+        assert_eq!(key_names_from(Some("  ")), (false, None));
+        assert_eq!(key_names_from(Some("0")), (false, None));
+        assert!(matches!(key_names_from(Some("maybe")), (false, Some(_))));
+        for filled in [0, MAX_QUEUED] {
+            let lines = key_lines(false, filled);
+            assert_eq!(lines.len(), every_key().len() * STATES.len());
+            for (key, line) in lines {
+                assert!(!line.contains(key.name()), "{key:?} named: {line}");
+                assert!(!line.chars().any(|c| c.is_ascii_digit()), "{line}");
+                assert!(
+                    [
+                        "event: key pressed (kbd)",
+                        "event: key repeated (kbd)",
+                        "event: key released (kbd)",
+                        "event queue full; dropped: key pressed (kbd)",
+                        "event queue full; dropped: key repeated (kbd)",
+                        "event queue full; dropped: key released (kbd)",
+                    ]
+                    .contains(&line.as_str()),
+                    "{line}"
+                );
+            }
+        }
+        // the TV's events carry no key: they stay as they are
+        let mut lines = Vec::new();
+        push_event_to(
+            &mut VecDeque::new(),
+            Event::TvStandby,
+            "cec",
+            false,
+            &mut |l| lines.push(l.to_string()),
+        );
+        assert_eq!(lines, ["event: TV standby (cec)"]);
+    }
+
+    /// With the debug switch, every key is named.
+    #[test]
+    fn keys_are_named_with_the_switch() {
+        for v in ["1", "on", "TRUE", "yes"] {
+            assert_eq!(key_names_from(Some(v)), (true, None), "{v}");
+        }
+        for (key, line) in key_lines(true, 0) {
+            assert!(
+                line.starts_with(&format!("event: key {} ", key.name())),
+                "{line}"
+            );
+        }
+        assert_eq!(
+            event_text(&Event::key(Key::Number(7), KeyState::Pressed), true),
+            "key 7 pressed"
+        );
+    }
+
+    /// A remote key's message: logged with its operand masked unless keys are named; the
+    /// digits (0x20 to 0x29) and every other command alike.
+    #[test]
+    fn remote_keys_are_masked_in_cec_lines() {
+        use cec::msg::{self, Frame};
+        for cmd in 0..=u8::MAX {
+            let f = Frame::new(0, 4, msg::USER_CONTROL_PRESSED, &[cmd]);
+            let (hex, meaning) = msg::log_text(&f, false);
+            assert_eq!(hex, "04:44:xx");
+            assert_eq!(meaning, "TV(0) -> Playback 1(4): User Control Pressed");
+            let (hex, meaning) = msg::log_text(&f, true);
+            assert_eq!(hex, format!("04:44:{cmd:02x}"));
+            assert!(
+                meaning.contains(cec::keys::ui_command_name(cmd)),
+                "{meaning}"
+            );
+        }
+        for (op, arg, name) in [
+            (msg::PLAY, msg::PLAY_MODE_FWD, "Play"),
+            (msg::DECK_CONTROL, msg::DECK_CTL_STOP, "Deck Control"),
+        ] {
+            let f = Frame::new(0, 4, op, &[arg]);
+            let (hex, meaning) = msg::log_text(&f, false);
+            assert_eq!(hex, format!("04:{op:02x}:xx"));
+            assert_eq!(meaning, format!("TV(0) -> Playback 1(4): {name}"));
+        }
+        // a message that names no key is logged whole
+        let f = Frame::new(0, 15, msg::ACTIVE_SOURCE, &[0x10, 0x00]);
+        assert_eq!(msg::log_text(&f, false).0, "0f:82:10:00");
     }
 
     #[test]

@@ -81,8 +81,9 @@ impl Keyboard {
         self.file.as_fd()
     }
 
-    /// Reads what the device has and queues the key events.
-    pub fn read(&mut self, events: &mut VecDeque<Event>) -> Status {
+    /// Reads what the device has and queues the key events (logged with the keys' names
+    /// only with `key_names`, [`crate::InputConfig::key_names`]).
+    pub fn read(&mut self, events: &mut VecDeque<Event>, key_names: bool) -> Status {
         let mut buf = [0u8; keymap::INPUT_EVENT_SIZE * BATCH_RECORDS];
         let source = self.source();
         for _ in 0..MAX_READS {
@@ -92,7 +93,7 @@ impl Keyboard {
                     let was_dropping = self.decoder.is_dropping();
                     for raw in keymap::parse_events(&buf[..n]) {
                         if let Some(ev) = self.decoder.feed(raw) {
-                            push_event(events, ev, &source);
+                            push_event(events, ev, &source, key_names);
                         }
                     }
                     if self.decoder.is_dropping() && !was_dropping {

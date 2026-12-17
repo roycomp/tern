@@ -105,6 +105,11 @@ pub(crate) trait EventSource {
     fn next_event(&mut self) -> Option<Event>;
     /// The player's state, for the TV's Deck Status.
     fn set_player_state(&mut self, state: &PlayerState);
+    /// Whether a key may be named in the log (the debug switch `TERN_TRACE_KEYS`,
+    /// `tern_input`'s module comment); off, only its kind is.
+    fn key_names(&self) -> bool {
+        false
+    }
 }
 
 impl EventSource for Input {
@@ -116,6 +121,9 @@ impl EventSource for Input {
     }
     fn set_player_state(&mut self, state: &PlayerState) {
         Input::set_player_state(self, state)
+    }
+    fn key_names(&self) -> bool {
+        Input::key_names(self)
     }
 }
 
@@ -882,7 +890,13 @@ impl<S: EventSource> Shell<S> {
             }
             match api::event(&event) {
                 Some(e) => self.send(e),
-                None => log!("{event}: not a key the UI can take"),
+                None => {
+                    let names = self.input.as_ref().is_some_and(|i| i.key_names());
+                    log!(
+                        "{}: not a key the UI can take",
+                        tern_input::event_text(&event, names)
+                    );
+                }
             }
             // the core's policies, once the UI knows what the TV did
             match event {

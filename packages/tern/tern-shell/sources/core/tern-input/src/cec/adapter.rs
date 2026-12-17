@@ -108,6 +108,8 @@ pub struct CecPort {
     device: Option<Device>,
     follower: Follower,
     retry_at: Option<Duration>,
+    /// The keys named in the log ([`CecPort::name_keys`]); off: only their kind.
+    key_names: bool,
 }
 
 impl CecPort {
@@ -117,7 +119,15 @@ impl CecPort {
             device: None,
             follower: Follower::new(),
             retry_at: None,
+            key_names: false,
         }
+    }
+
+    /// Names the keys in the log (the remote's keys received, the events they make): the
+    /// debug switch `TERN_TRACE_KEYS` ([`crate::InputConfig::key_names`]). Off by default,
+    /// since the keys pressed would spell out what was typed on an on-screen keyboard.
+    pub fn name_keys(&mut self, on: bool) {
+        self.key_names = on;
     }
 
     /// An adapter already open (a fake one in tests): set up as [`CecPort::open`] does.
@@ -392,11 +402,8 @@ impl CecPort {
                 log!("cec: rx an empty message ignored");
                 continue;
             };
-            log!(
-                "cec: rx {}  {}",
-                msg::hex(frame.as_bytes()),
-                msg::describe(&frame)
-            );
+            let (hex, meaning) = msg::log_text(&frame, self.key_names);
+            log!("cec: rx {hex}  {meaning}");
             let at = if m.rx_ts != 0 {
                 Duration::from_nanos(m.rx_ts)
             } else {
@@ -413,7 +420,7 @@ impl CecPort {
             self.transmit(&frame);
         }
         for ev in out.events {
-            push_event(events, ev, "cec");
+            push_event(events, ev, "cec", self.key_names);
         }
     }
 
