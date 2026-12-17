@@ -530,3 +530,11 @@ After trying image `bac9910-home`:
   time, entering the TMDB and MDBList keys with an on-screen keyboard); then "go".
 - "if its possible to auto-set the time zone then do tht": it already is (tern-timezone); the
   new setting is only a manual override, empty = automatic.
+
+## 2026-12-17 — Top of the last 12 months, then Search
+
+- "Do both. top of the last 12 months first. Then search. Search should give results
+  dynamically as type. Results should come from both media I have as well as tmdb. Results
+  which are local should play from local. Clicking a result shows the info screen not plays it"
+- Search was built as asked (live, local plus TMDB, local plays from the library, OK opens the
+  info screen); see the journal.

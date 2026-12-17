@@ -2575,3 +2575,21 @@ for a new session now says `CLAUDE.md` is already loaded.
   fixed. 1381 tests, 0 failures. Not fixed, local commits only: `ce9438d` spans core and UI,
   `ac2cc96` bundles three changes without a body. On the Pi, check the journal shows no key
   names or digits while typing a key.
+
+## 2026-12-17 — Top of the last 12 months; Search
+
+- Core `643fcc3`: `Row::TopOfYear` and `Sort::Rating` answer from the library's own titles
+  (IMDb users' score 0 to 100, ties by votes then title; no TMDB fallback for library
+  titles; `NotYet(Ratings)` only while no ratings were fetched). UI `bba3e0b`: Rating
+  offered in the full list's chooser. Open: follow `explore.top_rated_by`? a minimum vote
+  count? refresh at midnight (the 12-month window moves daily)?
+- Search, core `afb611f`: `LibraryRequest::Search`, `SearchQuery` (Debug shows the length
+  only), `SearchEntry::{Local, Remote}`, `TmdbSearch` states; local matches at once, TMDB
+  after 300 ms and 2 characters, stale answers dropped, a TMDB hit the library has comes
+  back as the local item. UI `c5a33c7`: the Search tab on the Settings keyboard; OK on any
+  result opens its info screen (the film or series view for a local title, "Not in your
+  library" for a remote one), never plays. 1421 tests, 0 failures.
+- Open: the Play key on a local result plays it (OK only opens): keep? Back goes to the tab
+  before Search; the look (four posters a row, alphabetical keys, no Shift); real-keyboard
+  letters need character events in tern-api. Logs: `logs/2026-12-17-core-top-of-year-rating-sort.md`,
+  `-core-search.md`, `-ui-search.md`.
