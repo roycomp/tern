@@ -785,7 +785,14 @@ pub fn png(
         Shot::ArtRow | Shot::ArtHero | Shot::ArtTv | Shot::ArtDetail => {}
         Shot::ArtChoose => {
             if let Some(id) = home.detail.as_ref().map(|d| d.item.id) {
-                let ids = |of: &[u64]| of.iter().map(|p| lib::PictureId(*p)).collect();
+                let ids = |of: &[u64]| {
+                    of.iter()
+                        .map(|p| lib::ArtworkChoice {
+                            picture: lib::PictureId(*p),
+                            preview: lib::PictureId(*p),
+                        })
+                        .collect()
+                };
                 home.artwork_answered(
                     id,
                     Ok(lib::ArtworkChoices {

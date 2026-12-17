@@ -2348,3 +2348,18 @@ repo, what Kodi does for Tern besides the UI, other playback stacks on the Pi 5.
   background of the same pictures. The layout no longer fades screens itself
   (`scene_with`: each there or not). Settings and the power menu keep their own motion.
 - Test `a_change_of_screen_cross_fades_the_same_everywhere`; 1261 pass.
+
+## 2026-12-17 — Backdrops at TMDB's own size
+
+- **Found:** backdrops were fetched 1280 wide (`api::BACKDROP = "w1280"`) and drawn over
+  the 1920-wide frame, then scaled to the 4K output: soft and blocky.
+- **Now:** `BACKDROP = "original"` (TMDB's own file, often 3840 wide), decoded to the size
+  a UI asks (Home: its frame, 1920 by 1080, the size the UI is drawn at). A picture's file
+  may be 24 MB (was 8). Schema 7 marks the 1280 ones never fetched: their files go at the
+  next round and the titles' backdrops come again in the background.
+- **Chooser:** a backdrop to choose from is shown from a 780-wide preview
+  (`ArtworkChoice { picture, preview }`), so browsing 40 of them doesn't fetch 40
+  originals; choosing one takes the original.
+- 1261 tests pass. Not reviewed.
+- **To watch:** the picture cache (1 GB by default) holds originals now; a 1920 by 1080
+  backdrop is 8.3 MB to upload to the GPU (the upload stutter noted before).

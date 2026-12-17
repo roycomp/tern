@@ -163,7 +163,7 @@ fn chooser(fonts: &Fonts, v: &DetailView, c: &ArtView, art: Art, a: f32) -> Vec<
         // as many whole tiles as fit; the focused one is always among them
         let fit = (((VIEW_W - 2.0 * MARGIN + GAP) / (w + GAP)).floor() as usize).max(1);
         let first = (c.col[row] + 1).saturating_sub(fit);
-        for (n, id) in pics.iter().enumerate().skip(first).take(fit + 1) {
+        for (n, pic) in pics.iter().enumerate().skip(first).take(fit + 1) {
             let focused = c.row == row && c.col[row] == n;
             let x = MARGIN + (n - first) as f32 * (w + GAP);
             let grow = if focused { 1.0 + GROW } else { 1.0 };
@@ -182,14 +182,14 @@ fn chooser(fonts: &Fonts, v: &DetailView, c: &ArtView, art: Art, a: f32) -> Vec<
             picture(
                 &mut l,
                 art,
-                *id,
+                pic.preview,
                 ask,
                 Fit::Cover,
                 [gx, gy, gw, gh],
                 0.0,
                 1.0,
             );
-            if chosen[row] == Some(*id) {
+            if chosen[row] == Some(pic.picture) {
                 tick(&mut l, gx + gw, gy);
             }
         }

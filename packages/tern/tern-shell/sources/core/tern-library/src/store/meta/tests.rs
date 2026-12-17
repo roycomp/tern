@@ -44,7 +44,7 @@ fn film_record(tmdb: i64) -> TitleRecord {
         genres: vec!["Drama".into(), "Adventure".into()],
         certification: Some("PG".into()),
         poster: pic("/p.jpg", "w342"),
-        backdrop: pic("/b.jpg", "w1280"),
+        backdrop: pic("/b.jpg", "original"),
         logo: None,
         cast: (0..12)
             .map(|i| (100 + i, format!("Actor {i}"), Some(format!("Role {i}"))))
@@ -469,7 +469,7 @@ fn pictures_wanted_fetched_and_dropped_oldest_first() {
         todo.iter()
             .map(|p| (p.path.as_str(), p.size.as_str()))
             .collect::<Vec<_>>(),
-        [("/p.jpg", "w342"), ("/b.jpg", "w1280")]
+        [("/p.jpg", "w342"), ("/b.jpg", "original")]
     );
     let (poster, backdrop) = (todo[0].id, todo[1].id);
     // asked for: first

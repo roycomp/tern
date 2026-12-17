@@ -115,7 +115,7 @@ struct FakeControl {
     base: Instant,
     /// Artwork the "user" asks for, and each answer.
     wanted: Vec<(TitleKind, i64)>,
-    artwork: Vec<Option<(Vec<PictureId>, Vec<PictureId>)>>,
+    artwork: Vec<Option<Listed>>,
 }
 
 impl FakeControl {
@@ -162,7 +162,7 @@ impl Control for FakeControl {
     fn artwork_wanted(&mut self) -> Option<(TitleKind, i64)> {
         self.wanted.pop()
     }
-    fn artwork(&mut self, found: Option<(Vec<PictureId>, Vec<PictureId>)>) {
+    fn artwork(&mut self, found: Option<Listed>) {
         self.artwork.push(found);
     }
 }
@@ -423,7 +423,7 @@ fn not_found_and_bad_pictures_and_the_cache_s_cap() {
         return;
     }
     let mut w = world("pictures", &NAMES[..1]);
-    w.net.special.push(("/t/p/w1280/", 404));
+    w.net.special.push(("/t/p/original/", 404));
     let mut ctl = FakeControl::new(w.clock.clone());
     // a cap below the two pictures: the first fetched is dropped once the second comes
     assert_eq!(w.round(&mut ctl, true, JPEG.len() as u64), Outcome::Done);
@@ -563,7 +563,7 @@ fn a_poster_follows_each_match_and_the_rest_comes_after() {
     // then the next group's search, before any backdrop or logo
     assert!(targets[film + 2].starts_with("/3/search/movie?query=Quiet%20Meadow"));
     let last_group = at("/3/tv/701/season/1?");
-    let backdrop = at("/t/p/w1280/");
+    let backdrop = at("/t/p/original/");
     assert!(backdrop > last_group, "{targets:?}");
 }
 
@@ -648,12 +648,12 @@ fn artwork_is_listed_when_asked_and_the_choice_is_kept() {
     let (posters, backdrops) = ctl.artwork[1].clone().expect("listed");
     let paths: Vec<String> = posters
         .iter()
-        .map(|p| w.lib.picture(*p).expect("read").expect("a row").path)
+        .map(|p| w.lib.picture(p.0).expect("read").expect("a row").path)
         .collect();
     assert_eq!(paths, ["/pc.jpg", "/pa.jpg", "/pb.jpg"]);
     assert_eq!(backdrops.len(), 1);
     // chosen: the title's, also after it is fetched again; a backdrop is no poster
-    let group = w.lib.groups_of_picture(posters[0]).expect("groups");
+    let group = w.lib.groups_of_picture(posters[0].0).expect("groups");
     assert!(group.is_empty(), "not the title's yet");
     let file = w.lib.list(Kind::Films, Order::Title, 1).expect("list")[0].file;
     let title = |lib: &mut Library| {
@@ -667,12 +667,12 @@ fn artwork_is_listed_when_asked_and_the_choice_is_kept() {
     let id = title(&mut w.lib).id;
     assert_eq!(
         w.lib
-            .set_artwork(id, Some(backdrops[0]), None, (api::POSTER, api::BACKDROP)),
+            .set_artwork(id, Some(backdrops[0].0), None, (api::POSTER, api::BACKDROP)),
         Ok(false)
     );
     assert_eq!(
         w.lib
-            .set_artwork(id, Some(posters[2]), None, (api::POSTER, api::BACKDROP)),
+            .set_artwork(id, Some(posters[2].0), None, (api::POSTER, api::BACKDROP)),
         Ok(true)
     );
     let first_backdrop = title(&mut w.lib).backdrop;
@@ -681,7 +681,20 @@ fn artwork_is_listed_when_asked_and_the_choice_is_kept() {
         .put_title(TitleKind::Film, &record, "en-US", NOW + 5)
         .expect("again");
     let t = title(&mut w.lib);
-    assert_eq!((t.poster, t.backdrop), (Some(posters[2]), first_backdrop));
+    assert_eq!((t.poster, t.backdrop), (Some(posters[2].0), first_backdrop));
+    // a backdrop's preview is another picture, of the same file, smaller
+    let rows: Vec<_> = [backdrops[0].0, backdrops[0].1]
+        .map(|p| w.lib.picture(p).expect("read").expect("a row"))
+        .into_iter()
+        .map(|r| (r.path, r.size))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("/ba.jpg".to_string(), "original".to_string()),
+            ("/ba.jpg".to_string(), "w780".to_string())
+        ]
+    );
     // the chosen poster is the title's now: fetched in the next round
     assert_eq!(w.round(&mut ctl, true, u64::MAX), Outcome::Done);
     assert!(w.asked().iter().any(|(_, t, _)| t.ends_with("/pb.jpg")));

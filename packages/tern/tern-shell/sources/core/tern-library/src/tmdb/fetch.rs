@@ -65,6 +65,9 @@ pub enum News {
     PictureFailed(PictureId),
 }
 
+/// A title's posters and its backdrops to choose from: each the picture, and its preview.
+pub type Listed = (Vec<(PictureId, PictureId)>, Vec<(PictureId, PictureId)>);
+
 /// The round's world: time, the playing file, the news, being stopped.
 pub trait Control {
     /// Monotonic time, for the pace.
@@ -88,7 +91,8 @@ pub trait Control {
     }
     /// The answer to the last [`Control::artwork_wanted`]: the posters and the backdrops
     /// (their rows made, not yet fetched), or none when TMDB has no answer for the title.
-    fn artwork(&mut self, found: Option<(Vec<PictureId>, Vec<PictureId>)>) {
+    /// Each is the picture and the one to show of it small (a poster: itself).
+    fn artwork(&mut self, found: Option<Listed>) {
         let _ = found;
     }
     /// Called between two steps of a round (a group, a season, a picture), with the
@@ -246,10 +250,22 @@ impl Fetcher<'_> {
             _ => None,
         };
         let found = match found {
-            Some((posters, backdrops)) => Some((
-                self.lib.picture_rows(&posters)?,
-                self.lib.picture_rows(&backdrops)?,
-            )),
+            Some((posters, backdrops)) => {
+                let small: Vec<_> = backdrops
+                    .iter()
+                    .map(|b| crate::store::meta::PictureRef {
+                        path: b.path.clone(),
+                        size: api::BACKDROP_PREVIEW,
+                    })
+                    .collect();
+                let posters = self.lib.picture_rows(&posters)?;
+                let backdrops = self.lib.picture_rows(&backdrops)?;
+                let small = self.lib.picture_rows(&small)?;
+                Some((
+                    posters.into_iter().map(|p| (p, p)).collect(),
+                    backdrops.into_iter().zip(small).collect(),
+                ))
+            }
             None => None,
         };
         ctl.artwork(found);
@@ -510,6 +526,10 @@ impl Fetcher<'_> {
         let resp = self.send(&req, ctl)?;
         let ok = resp.status == 200 && resp.body.len() <= MAX_FILE && sniff(&resp.body).is_some();
         let name = pictures::file_name(&p.size, &p.path);
+        // a file it had under another name (another size's) goes
+        if ok && let Some(old) = p.file.as_deref().filter(|f| *f != name) {
+            let _ = self.cache.remove(old);
+        }
         if !ok || self.cache.save(&name, &resp.body).is_err() {
             self.lib.picture_failed(p.id)?;
             ctl.tell(self.lib, News::PictureFailed(p.id));

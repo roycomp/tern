@@ -297,21 +297,21 @@ impl Control for Ctl<'_> {
         Some((kind, tmdb))
     }
 
-    fn artwork(
-        &mut self,
-        found: Option<(
-            Vec<tern_library::store::meta::PictureId>,
-            Vec<tern_library::store::meta::PictureId>,
-        )>,
-    ) {
+    fn artwork(&mut self, found: Option<tern_library::tmdb::fetch::Listed>) {
         let Some(item) = self.asked.take() else {
             return;
         };
         let choices = match found {
-            Some((posters, backdrops)) => Ok(ArtworkChoices {
-                posters: posters.into_iter().map(conv::picture_id).collect(),
-                backdrops: backdrops.into_iter().map(conv::picture_id).collect(),
-            }),
+            Some((posters, backdrops)) => {
+                let choice = |(p, small)| tern_api::library::ArtworkChoice {
+                    picture: conv::picture_id(p),
+                    preview: conv::picture_id(small),
+                };
+                Ok(ArtworkChoices {
+                    posters: posters.into_iter().map(choice).collect(),
+                    backdrops: backdrops.into_iter().map(choice).collect(),
+                })
+            }
             // TMDB answered, and not with pictures (the title gone there)
             None => Err(LibraryError::NoPicture),
         };

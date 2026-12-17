@@ -250,7 +250,7 @@ fn a_film_s_details_people_certification_and_pictures() {
     );
     assert_eq!(
         t.backdrop.as_ref().map(|p| (p.path.as_str(), p.size)),
-        Some(("/backdropnone.jpg", "w1280"))
+        Some(("/backdropnone.jpg", "original"))
     );
     assert_eq!(t.logo.as_ref().map(|p| p.path.as_str()), Some("/logo.png"));
 

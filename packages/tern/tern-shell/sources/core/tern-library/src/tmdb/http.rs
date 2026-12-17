@@ -155,7 +155,7 @@ impl Default for Limits {
     fn default() -> Limits {
         Limits {
             timeout: Duration::from_secs(20),
-            max_body: 8 << 20,
+            max_body: 24 << 20,
         }
     }
 }

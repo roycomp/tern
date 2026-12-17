@@ -13,7 +13,9 @@
 //! menu, then the screen. In the menu Up and Down move, OK acts.
 
 use tern_api::input::Key;
-use tern_api::library::{ArtworkChoices, Item, ItemId, LibraryError, MatchState, PictureId};
+use tern_api::library::{
+    ArtworkChoice, ArtworkChoices, Item, ItemId, LibraryError, MatchState, PictureId,
+};
 
 /// The screen's buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,7 +88,7 @@ pub struct ArtView {
 
 impl ArtView {
     /// A row's pictures (none until they came).
-    pub fn pictures(&self, row: usize) -> &[PictureId] {
+    pub fn pictures(&self, row: usize) -> &[ArtworkChoice] {
         match (&self.choices, row) {
             (Choices::Ready(c), 0) => &c.posters,
             (Choices::Ready(c), _) => &c.backdrops,
@@ -113,7 +115,11 @@ impl ArtView {
             Key::Up if !self.pictures(0).is_empty() => self.row = 0,
             Key::Down if !self.pictures(1).is_empty() => self.row = 1,
             Key::Select => {
-                if let Some(p) = self.pictures(self.row).get(self.col[self.row]).copied() {
+                if let Some(p) = self
+                    .pictures(self.row)
+                    .get(self.col[self.row])
+                    .map(|c| c.picture)
+                {
                     let (poster, backdrop) = if self.row == 0 {
                         (Some(p), None)
                     } else {
@@ -336,6 +342,13 @@ mod tests {
     use super::*;
     use crate::testing::films;
 
+    fn choice(picture: u64, preview: u64) -> ArtworkChoice {
+        ArtworkChoice {
+            picture: PictureId(picture),
+            preview: PictureId(preview),
+        }
+    }
+
     fn view() -> DetailView {
         DetailView::open(films(1, 1).remove(0))
     }
@@ -408,8 +421,9 @@ mod tests {
         // nothing to choose until the answer; another item's answer isn't this screen's
         assert_eq!(v.key(Key::Select, false), Step::Nothing);
         let found = ArtworkChoices {
-            posters: [11, 21, 31].map(PictureId).to_vec(),
-            backdrops: [12, 22].map(PictureId).to_vec(),
+            posters: [11, 21, 31].map(|p| choice(p, p)).to_vec(),
+            // a backdrop's preview is another picture
+            backdrops: [(12, 112), (22, 122)].map(|(p, s)| choice(p, s)).to_vec(),
         };
         assert!(!v.artwork_answered(ItemId(999), Ok(found.clone())));
         assert!(v.artwork_answered(id, Ok(found)));

@@ -24,10 +24,10 @@ use std::time::Duration;
 use std::sync::Arc;
 
 use super::{
-    Artwork, ArtworkChoices, CastMember, Date, Details, Image, Item, ItemId, Kind, LibraryError,
-    LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW, MatchState, NotYet, PictureId, PlaceId,
-    PlaceInfo, PlaceSetting, Recording, Row, SAVE_EVERY, ScanCounts, Season, ShowId, Sort, Title,
-    UserState, start_at,
+    Artwork, ArtworkChoice, ArtworkChoices, CastMember, Date, Details, Image, Item, ItemId, Kind,
+    LibraryError, LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW, MatchState, NotYet,
+    PictureId, PlaceId, PlaceInfo, PlaceSetting, Recording, Row, SAVE_EVERY, ScanCounts, Season,
+    ShowId, Sort, Title, UserState, start_at,
 };
 use crate::CoreEvent;
 use crate::playback::fake::FakeSessions;
@@ -58,6 +58,14 @@ struct Playing {
     /// Recorded once already in this session.
     saved: bool,
     watched: bool,
+}
+
+/// A generated picture as one to choose: its own preview.
+fn choice(p: u64) -> ArtworkChoice {
+    ArtworkChoice {
+        picture: PictureId(p),
+        preview: PictureId(p),
+    }
 }
 
 /// The fake library: see the module's comment.
@@ -777,8 +785,8 @@ impl FakeLibrary {
                         Err(LibraryError::NotYet(NotYet::Details))
                     }
                     Some(_) => Ok(ArtworkChoices {
-                        posters: [11, 21, 31].map(PictureId).to_vec(),
-                        backdrops: [12, 22, 32].map(PictureId).to_vec(),
+                        posters: [11, 21, 31].map(choice).to_vec(),
+                        backdrops: [12, 22, 32].map(choice).to_vec(),
                     }),
                 };
                 vec![

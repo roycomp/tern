@@ -230,7 +230,7 @@ pub struct PictureId(pub u64);
 pub struct Artwork {
     /// 2:3, about 342 pixels wide as fetched.
     pub poster: Option<PictureId>,
-    /// 16:9, about 1280 wide.
+    /// 16:9, TMDB's own file (often 3840 wide): asked for at the size it is shown.
     pub backdrop: Option<PictureId>,
     /// The title's name as a picture, with alpha; about 500 wide.
     pub logo: Option<PictureId>,
@@ -242,8 +242,17 @@ pub struct Artwork {
 /// 40 of each.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ArtworkChoices {
-    pub posters: Vec<PictureId>,
-    pub backdrops: Vec<PictureId>,
+    pub posters: Vec<ArtworkChoice>,
+    pub backdrops: Vec<ArtworkChoice>,
+}
+
+/// One picture to choose: `picture` is what [`LibraryRequest::SetArtwork`] takes (and what
+/// the item's [`Artwork`] names once chosen); `preview` is the one to show of it small (a
+/// backdrop's is about 780 wide; a poster's is the poster itself).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ArtworkChoice {
+    pub picture: PictureId,
+    pub preview: PictureId,
 }
 
 /// Where an item is with TMDB.

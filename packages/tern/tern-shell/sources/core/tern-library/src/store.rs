@@ -247,6 +247,10 @@ pub const MIGRATIONS: &[&str] = &[
     // 6: a poster or a backdrop the user chose stays when the title is fetched again
     "ALTER TABLE titles ADD COLUMN poster_picked INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE titles ADD COLUMN backdrop_picked INTEGER NOT NULL DEFAULT 0",
+    // 7: backdrops are TMDB's own files now, not 1280 wide: the ones there count as never
+    // fetched (their files go at the next round as too old, and the titles' are fetched
+    // again in the background)
+    "UPDATE pictures SET size = 'original', fetched = NULL WHERE size = 'w1280'",
 ];
 
 /// The connection's settings, at every open.

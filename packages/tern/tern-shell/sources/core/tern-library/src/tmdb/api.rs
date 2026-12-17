@@ -28,7 +28,11 @@ use super::http::{API_HOST, IMAGE_HOST, Request, query};
 
 /// The sizes pictures are fetched at (docs/logs/2026-12-15-library-research.md, F).
 pub const POSTER: &str = "w342";
-pub const BACKDROP: &str = "w1280";
+/// TMDB's own file (often 3840 wide): a backdrop fills the screen, and anything smaller
+/// shows as soft there. Decoded to the size a UI asks for.
+pub const BACKDROP: &str = "original";
+/// A backdrop to choose from, shown small.
+pub const BACKDROP_PREVIEW: &str = "w780";
 pub const LOGO: &str = "w500";
 pub const STILL: &str = "w300";
 /// The cast kept, in billing order.

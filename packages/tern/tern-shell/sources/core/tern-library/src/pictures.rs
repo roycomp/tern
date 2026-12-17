@@ -20,7 +20,7 @@ use std::path::PathBuf;
 /// Where the program keeps the pictures: the box's cache folder, on its own card.
 pub const DEFAULT_DIR: &str = "/storage/.cache/tern-shell/pictures";
 /// A picture's file is at most this large (fetched or read).
-pub const MAX_FILE: usize = 8 << 20;
+pub const MAX_FILE: usize = 24 << 20;
 /// The largest picture decoded, in pixels each way.
 pub const MAX_SIDE: u32 = 8192;
 
