@@ -2667,3 +2667,14 @@ for a new session now says `CLAUDE.md` is already loaded.
   first: `3c651df`): suspect the update's install step, the SD card or power. Hardening to
   do once the Pi is back: `--no-block` on the helper's `daemon-reload` and `start`
   (`packages/tern/tern-sources/scripts/tern-sources` ~533). Nothing of this build seen on the Pi.
+
+## 2026-12-17 — The Pi after 4c5aea3: it boots; the hung reboot can't be explained
+
+- After the update the box hung on its reboot (black screen, solid green LED) until a
+  power-cycle, which finished the update. On the new boot (`logs/2026-12-17-pi-after-4c5aea3-boot2.md`):
+  `tern-shell`, `tern-sources.path`, `tern-timezone` active; `tern-sources` ran (success) and
+  wrote the share units (automounts and mounts); no panic, FAILED or key lines; boot 6.4 s;
+  no throttling, no SD errors; GPU about 9 ms a frame, p99 20 to 25 ms (two samples only).
+  The shares were `NotMounted` early (no network yet) and are up later. The journal isn't
+  persistent, so the previous boot, and with it the hung reboot, can't be read. Not seen yet:
+  schema step 11 and the backdrops, the Settings pages (on the TV).
