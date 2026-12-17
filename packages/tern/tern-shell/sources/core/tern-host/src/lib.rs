@@ -96,7 +96,9 @@ fn load_settings(time_zone: &timezone::TimeZone) -> (Prefs, Settings) {
     if zones.is_empty() {
         eprintln!("tern-shell: no time zones found in {}", timezone::ZONEINFO);
     }
-    let prefs = prefs.with_keys(keys).with_time_zones(zones);
+    let mut prefs = prefs.with_keys(keys).with_time_zones(zones);
+    // the time zone shown is the one the box goes by (its service's choice file)
+    time_zone.follow_choice(&mut prefs);
     for w in warnings {
         eprintln!("tern-shell: {w}");
     }

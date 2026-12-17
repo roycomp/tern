@@ -282,3 +282,82 @@ fn the_box_s_paths() {
     assert_eq!(cfg.tool, Path::new("/usr/bin/tern-timezone"));
     assert_eq!(cfg.within, Duration::from_secs(20));
 }
+
+/// At start the setting follows the choice file (the box goes by it): a zone the system has
+/// is what it shows; no file, an empty one, a comment only or a zone the system lacks is
+/// automatic, whatever the store or the image's defaults said.
+#[test]
+fn at_start_the_setting_follows_the_choice_file() {
+    use tern_core::settings::Settings;
+    use tern_core::store::Store;
+    let dir = scratch("follow");
+    let cfg = config(&dir, 0);
+    let choice = cfg.choice.clone();
+    std::fs::create_dir_all(choice.parent().expect("its folder")).expect("a folder");
+    let tz = TimeZone::new(cfg);
+    let zones = vec![
+        "America/New_York".into(),
+        "Europe/Paris".into(),
+        "UTC".into(),
+    ];
+    let prefs = |image: &str, store: &str| {
+        let none = |_: &str| None;
+        let (p, _) = Prefs::new(
+            Settings::default(),
+            &none,
+            Store::parse(image.as_bytes()).0,
+            Store::parse(store.as_bytes()).0,
+        );
+        p.with_time_zones(zones.clone())
+    };
+    let stored_paris = "interface.time_zone=Europe/Paris\n";
+    let image_utc = "interface.time_zone=UTC\n";
+    // no file: automatic
+    assert_eq!(tz.chosen(), "");
+    let mut p = prefs("", stored_paris);
+    assert!(tz.follow_choice(&mut p));
+    assert_eq!(p.time_zone(), "");
+    let mut p = prefs(image_utc, "");
+    assert!(tz.follow_choice(&mut p));
+    assert_eq!(
+        p.time_zone(),
+        "",
+        "an image's zone gives way to the file's absence"
+    );
+    let mut p = prefs("", "");
+    assert!(!tz.follow_choice(&mut p), "already automatic");
+    // a zone by hand: shown, whatever the store said
+    for (text, zone) in [
+        ("Europe/Paris\n", "Europe/Paris"),
+        (
+            "# by hand\n\n  America/New_York  # here\nUTC\n",
+            "America/New_York",
+        ),
+        ("UTC", "UTC"),
+    ] {
+        std::fs::write(&choice, text).expect("a choice");
+        assert_eq!(tz.chosen(), zone, "{text:?}");
+        let mut p = prefs(image_utc, stored_paris);
+        assert_eq!(tz.follow_choice(&mut p), zone != "Europe/Paris");
+        assert_eq!(p.time_zone(), zone);
+        let mut p = prefs("", "");
+        assert!(tz.follow_choice(&mut p));
+        assert_eq!(p.time_zone(), zone);
+    }
+    // nothing usable in it: automatic, as the service looks the zone up then
+    for text in [
+        "",
+        "\n  \n",
+        "# nothing\n",
+        "Europe/Nowhere\n",
+        "../etc/passwd\n",
+    ] {
+        std::fs::write(&choice, text).expect("a choice");
+        assert_eq!(tz.chosen(), "", "{text:?}");
+        let mut p = prefs("", stored_paris);
+        assert!(tz.follow_choice(&mut p));
+        assert_eq!(p.time_zone(), "");
+    }
+    drop(tz);
+    let _ = std::fs::remove_dir_all(&dir);
+}

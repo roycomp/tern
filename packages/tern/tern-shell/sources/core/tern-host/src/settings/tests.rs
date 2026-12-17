@@ -1004,9 +1004,10 @@ fn the_fake_core_s_settings_are_the_core_s() {
     assert_eq!(k.snapshot(), fake.snapshot(), "the TV back");
 }
 
-/// The time zone is applied before it changes: the applier is given the new zone (empty:
-/// automatic) only when it changes, set or reset; its refusal is the request's and the
-/// setting stays as it was (no save, no change told); its success changes the setting as any.
+/// The time zone is applied before it changes: the applier is given the zone (empty:
+/// automatic) at every set or reset, the same zone picked again included (it re-applies it);
+/// its refusal is the request's and the setting stays as it was (no save, no change told);
+/// its success changes the setting as any.
 #[test]
 fn the_time_zone_is_applied_before_it_changes_and_a_refusal_keeps_it() {
     let mut k =
@@ -1058,14 +1059,15 @@ fn the_time_zone_is_applied_before_it_changes_and_a_refusal_keeps_it() {
         Some(SettingsEvent::Changed { by: Some(SettingsId(1)), ref changes, .. })
             if changes == &[Change::Value("interface.time_zone".into())]
     ));
-    // the same again: not applied, unchanged
+    // the same again: applied again (the box may have lost it), the setting unchanged
     let out = request(
         &mut k,
         &set(2, "interface.time_zone", Value::Text("Europe/Paris".into())),
         refuse,
         &mut asked,
     );
-    assert_eq!(asked.len(), 1);
+    assert_eq!(asked, ["Europe/Paris", "Europe/Paris"]);
+    assert_eq!(out.save, None);
     assert_eq!(
         out.event,
         Some(SettingsEvent::Unchanged { id: SettingsId(2) })
@@ -1077,7 +1079,7 @@ fn the_time_zone_is_applied_before_it_changes_and_a_refusal_keeps_it() {
         refuse,
         &mut asked,
     );
-    assert_eq!(asked.len(), 1);
+    assert_eq!(asked.len(), 2);
     assert_eq!(
         out.event,
         Some(SettingsEvent::Refused {
@@ -1094,7 +1096,7 @@ fn the_time_zone_is_applied_before_it_changes_and_a_refusal_keeps_it() {
         refuse,
         &mut asked,
     );
-    assert_eq!(asked, ["Europe/Paris", "Asia/Nowhere"]);
+    assert_eq!(asked, ["Europe/Paris", "Europe/Paris", "Asia/Nowhere"]);
     assert_eq!(
         out,
         Outcome {
@@ -1116,6 +1118,21 @@ fn the_time_zone_is_applied_before_it_changes_and_a_refusal_keeps_it() {
     let out = request(&mut k, &reset(6, "interface.time_zone"), refuse, &mut asked);
     assert_eq!(asked.last().map(String::as_str), Some(""));
     assert!(out.save.is_some_and(|t| !t.contains("interface.time_zone")));
+    assert_eq!(zone(&k), Some(Value::Text(String::new())));
+    // automatic picked again, as Settings shows it: applied again
+    let n = asked.len();
+    let out = request(
+        &mut k,
+        &set(10, "interface.time_zone", Value::Text(String::new())),
+        refuse,
+        &mut asked,
+    );
+    assert_eq!(asked.len(), n + 1);
+    assert_eq!(asked.last().map(String::as_str), Some(""));
+    assert!(matches!(
+        out.event,
+        Some(SettingsEvent::Changed { .. } | SettingsEvent::Unchanged { .. })
+    ));
     assert_eq!(zone(&k), Some(Value::Text(String::new())));
     // another setting never asks the applier
     let n = asked.len();

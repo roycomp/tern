@@ -75,10 +75,13 @@ impl Keeper {
         self.request_with(request, &mut |_| Ok(()))
     }
 
-    /// [`Keeper::request`], with the time zone applied: a request that would change it
+    /// [`Keeper::request`], with the time zone applied: a request for it
     /// (`interface.time_zone`, set or reset) is tried on a copy of the settings first, and
-    /// `apply_zone` given the new zone (empty: automatic); its refusal is the request's, and
-    /// nothing changes. Asked only when the zone changes.
+    /// `apply_zone` given the zone it leaves (empty: automatic); its refusal is the
+    /// request's, and nothing changes. Asked at every such request, the zone shown picked
+    /// again included: the choice file may have been changed or lost meanwhile, and picking
+    /// the zone again is how the user puts the box right (a few bytes written, the tool
+    /// run once).
     pub(crate) fn request_with(
         &mut self,
         request: &SettingsRequest,
@@ -96,18 +99,11 @@ impl Keeper {
                     }
                     _ => trial.reset(key.as_str()),
                 };
-                let zone = trial.time_zone();
-                match done {
-                    Ok(stored) if zone != self.prefs.time_zone() => apply_zone(&zone).map(|()| {
-                        self.prefs = trial;
-                        stored
-                    }),
-                    Ok(stored) => {
-                        self.prefs = trial;
-                        Ok(stored)
-                    }
-                    Err(refusal) => Err(refusal),
-                }
+                done.and_then(|stored| {
+                    apply_zone(&trial.time_zone())?;
+                    self.prefs = trial;
+                    Ok(stored)
+                })
             }
             SettingsRequest::Set { key, value, .. } => {
                 self.prefs.set(key.as_str(), &api::core_value(value))

@@ -10,7 +10,10 @@
 //!
 //! What the core does here:
 //! - lists the system's zones once at start ([`zones`]), which the setting offers;
-//! - at a change, checks the system has the zone ([`has_zone`]: a TZif file under the zoneinfo
+//! - at start, makes the setting show the choice the box has ([`TimeZone::follow_choice`]):
+//!   the file is what the service goes by, so the setting follows it, not the other way
+//!   round (a file written by hand, or a settings store restored without it);
+//! - at every set or reset of the setting (the zone shown picked again included), checks the system has the zone ([`has_zone`]: a TZif file under the zoneinfo
 //!   folder, as the service checks it), writes the choice atomically (`tern_core::store::save`:
 //!   a temporary file beside it, flushed, renamed over it; refused under the shares) and asks
 //!   the service's tool to apply it at once (`tern-timezone once`) on a thread of its own, so
@@ -18,8 +21,8 @@
 //!   it is stopped after [`RUN_WITHIN`]. Its output is not read; how it ended is logged.
 //!
 //! A zone the system lacks, or a choice that can't be written, is refused (`Invalid`, or
-//! `Failed` for a write, the reason in the journal) before the setting changes. Paths and the tool are the config's, so
-//! tests use a folder of their own and a harmless stand-in.
+//! `Failed` for a write, the reason in the journal) before the setting changes. Paths and
+//! the tool are the config's, so tests use a folder of their own and a harmless stand-in.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -30,7 +33,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use tern_core::prefs::{Refusal, valid_time_zone};
+use tern_core::prefs::{INTERFACE_TIME_ZONE, Prefs, Refusal, Value, valid_time_zone};
 use tern_core::store;
 
 use crate::threads;
@@ -57,6 +60,8 @@ const MAX_DEPTH: usize = 3;
 /// What isn't offered at the top of the folder: other copies of the zones, and files that are
 /// no zone of a place.
 const SKIPPED: [&str; 5] = ["posix", "right", "posixrules", "localtime", "Factory"];
+/// The most of the choice file read (as `tern-timezone` reads it).
+const CHOICE_MAX: u64 = 4096;
 /// How often the run looks at the tool.
 const POLL: Duration = Duration::from_millis(50);
 
@@ -179,6 +184,55 @@ impl TimeZone {
     /// The zones to offer (read now: once, at start).
     pub(crate) fn zones(&self) -> Vec<String> {
         zones(&self.cfg.zoneinfo)
+    }
+
+    /// The zone the box has by the user's choice, read as `tern-timezone` reads it (its
+    /// `manual`): the choice file's first line with something on it (a `#` and what follows
+    /// it dropped, spaces trimmed), when it names a zone the system has ([`has_zone`]); else
+    /// empty, automatic: no file, nothing in it, or a name the service would pass over too
+    /// (it looks the zone up then).
+    pub(crate) fn chosen(&self) -> String {
+        let Ok(file) = std::fs::File::open(&self.cfg.choice) else {
+            return String::new();
+        };
+        let mut bytes = Vec::new();
+        if file.take(CHOICE_MAX).read_to_end(&mut bytes).is_err() {
+            return String::new();
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        let first = text
+            .lines()
+            .map(|l| l.split('#').next().unwrap_or_default().trim())
+            .find(|l| !l.is_empty());
+        match first {
+            Some(z) if has_zone(&self.cfg.zoneinfo, z) => z.to_string(),
+            _ => String::new(),
+        }
+    }
+
+    /// Makes the setting show the choice the box has ([`TimeZone::chosen`]), when it shows
+    /// another: the file wins, since it is what the service sets the zone by. Changes the
+    /// settings in memory only; the store keeps it from the next change saved. True when it
+    /// changed the setting.
+    pub(crate) fn follow_choice(&self, prefs: &mut Prefs) -> bool {
+        let zone = self.chosen();
+        if prefs.time_zone() == zone {
+            return false;
+        }
+        match prefs.set(INTERFACE_TIME_ZONE, &Value::Text(zone.clone())) {
+            Ok(_) => {
+                let shown = if zone.is_empty() { "automatic" } else { &zone };
+                log!(
+                    "time zone: the setting follows {}: {shown}",
+                    self.cfg.choice.display()
+                );
+                true
+            }
+            Err(r) => {
+                log!("time zone: the setting can't follow the choice ({r:?})");
+                false
+            }
+        }
     }
 
     /// Makes `zone` the user's choice (empty: automatic) and asks the tool to apply it.

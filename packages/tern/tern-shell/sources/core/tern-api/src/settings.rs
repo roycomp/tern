@@ -68,9 +68,12 @@
 //!   for automatic (looked up from where the box is), else a zone's name (`Europe/Paris`).
 //!   Its suggestions are the empty name first, then the system's zones, sorted. Applies at
 //!   once ([`Applies::Now`]): the core checks the system has the zone, keeps it where the
-//!   box's time-zone service reads it and asks that service to set it; a name its rule
-//!   doesn't take, a zone the system lacks, or a choice the core can't keep is refused
-//!   [`Refusal::Invalid`]. Clocks follow within about 20 s.
+//!   box's time-zone service reads it and asks that service to set it, at every set or
+//!   reset (the zone shown, picked again, is applied again); a name its rule doesn't take
+//!   or a zone the system lacks is refused [`Refusal::Invalid`], a choice the core can't
+//!   keep (its file can't be written) [`Refusal::Failed`]. Clocks follow within about
+//!   20 s. At start the setting shows the choice the box has (the service's file): a zone
+//!   named there that the system has, else automatic.
 //!
 //! # A UI's memory
 //!
