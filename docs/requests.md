@@ -538,3 +538,12 @@ After trying image `bac9910-home`:
   which are local should play from local. Clicking a result shows the info screen not plays it"
 - Search was built as asked (live, local plus TMDB, local plays from the library, OK opens the
   info screen); see the journal.
+
+## 2026-12-17 — Slower hero transitions, no affiliation notices in the UI, backdrops with logos
+
+- "All the hero views should transition 1.5x slower but keep the sample rate. Remove all
+  disclaimers in the ui about tmdb and mdblist not being affiliated with this product. that
+  sort of thing only needs to be in the source code. I also notice that all the background
+  images contain the logo of the movie. When I look on tmdb the first n number of backdrops
+  don't have any logos they're just the images. Where are the background images being pulled
+  from that they don't seem to exist on tmdb webpage anywhere?"

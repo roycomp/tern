@@ -2614,3 +2614,19 @@ for a new session now says `CLAUDE.md` is already loaded.
   about 8.4 ms a frame (p99 12 ms), CPU 2 to 3 ms, textures 30 to 127 MB with none let go yet.
   The shares were not mounted yet, so the library, ratings, schema steps and the MDBList
   checks are still unseen. Next: read the journal again once the shares mount.
+
+## 2026-12-17 — Slower hero, no notices on screen, backdrops without text first
+
+- UI `f5767dc`: the hero's springs 1.5x slower through one factor (`HERO_SLOWER`; the rows
+  rise and fall with the hero, so they follow); the rotation interval, frame loop and
+  `HERO_FOLLOWS_AFTER` unchanged. The TMDB and MDBList notices are off the screen (Settings,
+  Explore's foot, "Not in your library"); the wording is a `//! Data credits:` comment in
+  `ui/home/src/library.rs`.
+- Core `dc56514`: why every backdrop showed the title's logo: `ranked()` put the
+  language-tagged backdrops first, and on TMDB those are the ones with text drawn on them;
+  the plain ones have no language. Now untagged first, then the language, then English.
+  Schema step 11 re-chooses each title's backdrop (not the ones the user picked,
+  `titles.backdrop_picked`), one details request a title at the fetcher's pace, the old
+  file kept until the new arrives. Explore's lists keep TMDB's default `backdrop_path`
+  (may carry text; a textless one would cost a request a title). 1433 tests, 0 failures.
+  Not on the Pi yet.

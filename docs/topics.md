@@ -110,3 +110,4 @@ Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only,
 | Top of the last 12 months, Rating sort, Search (local + TMDB, live) | `journal.md:2579` 2026-12-17 — Top of the last 12 months; Search | [design](ui/design.md) | |
 | Review fixes for Top of the year and Search (429 retries, stale ids, abandoned queries) | `journal.md:2597` 2026-12-17 — Review of Top of the year and Search; fixes | [log](logs/2026-12-17-review-top-year-search.md) | |
 | Image 6c42117-home installed on the Tern box; first look | `journal.md:2607` 2026-12-17 — Image 6c42117-home installed | [log](logs/2026-12-17-pi-after-6c42117.md) | |
+| Hero 1.5x slower; notices off the screen; backdrops without text first (schema step 11) | `journal.md:2618` 2026-12-17 — Slower hero, no notices on screen, backdrops without text first | [log](logs/2026-12-17-core-textless-backdrops.md) | |
