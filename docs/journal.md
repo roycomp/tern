@@ -2603,3 +2603,14 @@ for a new session now says `CLAUDE.md` is already loaded.
   or leaving the Search tab sends an empty search under a new id, so an abandoned query isn't
   sent to TMDB). 1429 tests, 0 failures. Not fixed: `afb611f` edits core and `ui/home`
   together (ADR-0011): split before a push, or record the exception; the nits are in the log.
+
+## 2026-12-17 — Image 6c42117-home installed; first look at the Pi
+
+- Built `TERN_UI=home make image` (a first build without it was the text UI: no suffix in
+  the name) and installed it with `tools/tern/pi.sh update`. The box came back on it. Read-only
+  look 2.5 minutes after boot (`logs/2026-12-17-pi-after-6c42117.md`): one start, no restart,
+  panic or FAILED; the GPU UI is up (EGL on V3D, 1080p60 SDR); no key names in the journal; the
+  zone is set (the lookup failed at boot for want of network; the stored zone held); GPU
+  about 8.4 ms a frame (p99 12 ms), CPU 2 to 3 ms, textures 30 to 127 MB with none let go yet.
+  The shares were not mounted yet, so the library, ratings, schema steps and the MDBList
+  checks are still unseen. Next: read the journal again once the shares mount.
