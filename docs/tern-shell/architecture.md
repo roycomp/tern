@@ -1599,7 +1599,7 @@ marks, artwork, subtitles) is kept on the box, never next to the media.
   the media.
 - Network shares: `/storage/network` is a local folder holding one automount point per share
   (`/storage/network/<name>`, also with one share), each mounted read-only by itself on
-  first access (os-dev's units). Its listing (the "Network share" place) reads only the
+  first access (the units `tern-sources` writes from the media sources list, ADR-0014). Its listing (the "Network share" place) reads only the
   names (`getdents`) and lists every visible entry as a share without asking its kind (not
   even `file_type`, see above), so on any file system it mounts nothing and can't wait on a
   dead server; a stray file there would show as a share ("Not a directory" when entered);

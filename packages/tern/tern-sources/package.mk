@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+PKG_NAME="tern-sources"
+PKG_VERSION="1.0"
+PKG_LICENSE="MIT"
+PKG_SITE="https://github.com/roycomp/tern"
+PKG_URL=""
+PKG_DEPENDS_TARGET="Python3 systemd"
+PKG_LONGDESC="Turns the list of media sources into read-only network mounts (mounted on first access)."
+PKG_TOOLCHAIN="manual"
+
+# tern-sources reads /storage/.config/tern-sources.conf (else the image's seed,
+# /usr/share/tern-shell/sources.conf, which tern-shell's recipe writes from
+# TERN_MEDIA_MOUNT) and /storage/.config/tern-sources.secrets, and writes the read-only
+# storage-network-<name>.mount and .automount units into /run/systemd/system, at boot and
+# whenever either file changes (docs/decisions/0014-media-sources-in-settings.md). The
+# tool's docstring has the file formats and the rules.
+
+makeinstall_target() {
+  mkdir -p ${INSTALL}/usr/bin
+    cp ${PKG_DIR}/scripts/tern-sources ${INSTALL}/usr/bin/tern-sources
+    chmod 0755 ${INSTALL}/usr/bin/tern-sources
+}
+
+post_install() {
+  # the service runs once at boot, wanted by tern.target (which tern-shell installs, as
+  # the automounts it replaces were); the path unit starts it again at each change
+  enable_service tern-sources.service
+  enable_service tern-sources.path
+}

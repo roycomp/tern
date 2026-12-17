@@ -42,7 +42,8 @@ defaults there, and Tern's generated options refuse it.
   reads it in place (see [Options](#options)). An image built with one contains it, so it is
   for its owner only. A change takes effect at the next `make image`.
   - `TERN_MEDIA_MOUNT="nfs://host/path smb://host/share/path …"`: the test media
-    shares, one or more, separated by spaces (see [Test media](#test-media-milestone-0)).
+    shares, one or more, separated by spaces: the image's seed of media sources (see
+    [Test media](#test-media-milestone-0)).
   - `TERN_AUDIO_LANG="ger,eng"`: the audio languages wanted, earliest first, as the
     program reads them ([settings](../tern-shell/architecture.md#settings-for-the-pi-tests)):
     codes of 2 or 3 letters (or `any`) separated by commas, at most 64 characters; anything
@@ -166,8 +167,10 @@ fetch); to read what LibreELEC changed between two pins, use a full clone of Lib
 
 - `distributions/Tern/options` sets `MEDIACENTER="no"`: no Kodi, no skin, no settings add-on
   (`DISTRO_PKG_SETTINGS=""`). LibreELEC's Kodi recipes stay in its checkout, unbuilt.
-- Tern's packages: `tern-shell` (the program, its boot target, SSH on by default, the test
-  media mount), `tern-sleep` (the bootloader's CEC wake), `tern-timezone` (the time zone
+- Tern's packages: `tern-shell` (the program, its boot target, SSH on by default, the media
+  sources seed), `tern-sleep` (the bootloader's CEC wake), `tern-sources` (the media sources
+  as read-only network mounts, see [Test media](#test-media-milestone-0); its checks,
+  `python3 -I -B packages/tern/tern-sources/tests/test_tern_sources.py`), `tern-timezone` (the time zone
   set by itself from where the box's public address is: what it sends and how to stop it
   in [the considerations](../considerations.md#time-zone-lookups-2026-12-16); its checks,
   `python3 -I -B packages/tern/tern-timezone/tests/test_tern_timezone.py`) and
@@ -361,7 +364,7 @@ none of LibreELEC's scripts.
   needs `multi-user.target` and `graphical.target` and wants `tern-shell.service`.
 - `tern-shell.service` runs `/usr/bin/tern-shell` as root after udev has settled (the DRM
   card, the HDMI sound cards, the CEC adapters, the HEVC decoder module) and `sound.target`.
-  It doesn't wait for the network, Samba, the test media share or `graphical.target`. It logs
+  It doesn't wait for the network, Samba, a media source or `graphical.target`. It logs
   to the journal and restarts on a failure after 2 s.
 - **Test settings on the box:** the program reads its settings (`TERN_*`, listed in
   [the architecture](../tern-shell/architecture.md#settings-for-the-pi-tests)) from the
@@ -427,19 +430,61 @@ Nothing is set up on the Pi by hand. `tern-shell` looks in three places:
 |---|---|---|
 | `/storage/videos` | files on the SD card | `scp`, or the Samba share `Videos` |
 | `/var/media/<label>` (also `/media`) | USB drives | udevil mounts each one as it is plugged in |
-| `/storage/network/<name>` | network shares, one folder each | `TERN_MEDIA_MOUNT` at build time |
+| `/storage/network/<name>` | network shares, one folder each | the media sources: `/storage/.config/tern-sources.conf`, else the image's seed (`TERN_MEDIA_MOUNT` at build time) |
 
-- `TERN_MEDIA_MOUNT` in `.libreelec/options`: one or more URLs separated by spaces, each
+- **The media sources** are data on the box (ADR-0014): `tern-sources` (package
+  `packages/tern/tern-sources`) reads the list, checks every entry strictly and writes one
+  read-only automount and mount unit per source into `/run/systemd/system` (gone at each
+  boot, rewritten at the next), at boot and whenever the list or the passwords change
+  (`tern-sources.service`, started again by `tern-sources.path`); no reboot is needed. The
+  list is `/storage/.config/tern-sources.conf` when that file exists (even empty), else
+  the image's seed `/usr/share/tern-shell/sources.conf`; the passwords are in
+  `/storage/.config/tern-sources.secrets` (mode 600). Both are INI, one `[name]` section
+  per source (the tool's docstring has the whole format):
+
+  ```ini
+  [films]
+  type=nfs
+  host=nas.example
+  path=/srv/films
+
+  [box-sets]
+  type=smb
+  host=files.example
+  path=media/box-sets
+  user=me
+  ```
+
+  ```ini
+  [box-sets]
+  password=...
+  ```
+
+  `name` is the folder under `/storage/network/` (1 to 48 letters, digits, `_`, `.`, `-`,
+  not starting with `.` or `-`); `type` is `nfs` or `smb`; `host` a DNS name or an IPv4
+  address (an IPv6 address too, for `nfs`); `path` the export (`nfs`) or the share and the
+  path in it (`smb`), letters, digits and `. _ - / + @ = ~`, no empty, `.` or `..`
+  component; `user` (`smb` only) leaves guest access; nothing holds a space, a comma or a
+  control character. An invalid entry is skipped and why is in `/run/tern-sources/errors`
+  (`name<TAB>reason`, replaced at each run, mode 644; never a password); the rest is
+  unaffected. An SMB source with a `user` reads its credentials from
+  `/run/tern-sources/<name>.cred` (mode 600, written from the two files, removed with the
+  source). To edit them by hand: change `/storage/.config/tern-sources.conf` (copy the seed
+  to start from it) and `systemctl status tern-sources.service` shows the run (a run that
+  changes nothing prints nothing); `tern-shell`'s Settings does the same.
+- **`TERN_MEDIA_MOUNT`** in `.libreelec/options`: one or more URLs separated by spaces, each
   `nfs://host/path` or `smb://host/share/path`, letters, digits and `. _ - /` only
-  (no commas, ports or credentials; the host starts with a letter or digit). Each share is
-  mounted at `/storage/network/<name>`, `<name>` being the URL's last path component; one
-  share works the same way as several. A name must not start with `.` or `-` (so no `.` or
-  `..`, and no trailing `/`), two URLs must not end in the same name, and the unit name must
-  fit systemd's 255 characters. Anything else, in any URL, stops the build and no share is
-  generated. The build never prints the value.
+  (no commas, ports or credentials; the host starts with a letter or digit). It writes the
+  seed, one source per URL: `<name>` being the URL's last path component, `type`, `host`
+  and `path` (`/path` for `nfs`, `share/path` for `smb`; an SMB share has no user, so a
+  guest). One share works the same way as several. A name must not start with `.` or `-`
+  (so no `.` or `..`, and no trailing `/`), is 48 characters at most, two URLs must not end
+  in the same name, and no path has an empty, `.` or `..` component. Anything else, in any
+  URL, stops the build and no seed is written. The build never prints the value. Unset, the
+  image has no seed (and no source until the user adds one).
 - **The layout:** `/storage/network` is always a local directory on the data partition
-  (`tmpfiles.d/tern-shell.conf`; empty with no share), holding one automount point per share.
-  The program shows it as "Network share", one folder per share. For example
+  (`tmpfiles.d/tern-shell.conf`; empty with no source), holding one automount point per
+  source. The program shows it as "Network share", one folder per source. For example
   `TERN_MEDIA_MOUNT="nfs://nas.example/srv/films smb://files.example/media/box-sets"`:
 
   | Folder | Units (`systemd-escape --path` of the folder) | `What=` |
@@ -447,9 +492,12 @@ Nothing is set up on the Pi by hand. `tern-shell` looks in three places:
   | `/storage/network/films` | `storage-network-films.automount`, `.mount` | `nas.example:/srv/films` |
   | `/storage/network/box-sets` | `storage-network-box\x2dsets.automount`, `.mount` | `//files.example/media/box-sets` |
 
-  Each `.automount` is wanted by `tern.target`; each `.mount` is started only by its
-  automount. A `-` in a name is `\x2d` in the unit's file name, as systemd requires (quote it
-  in a shell: `systemctl status 'storage-network-box\x2dsets.mount'`).
+  Each `.automount` is started by `tern-sources` (it is not enabled: the units are in
+  `/run`); each `.mount` is started only by its automount. A `-` in a name is `\x2d` in
+  the unit's file name, as systemd requires (quote it in a shell:
+  `systemctl status 'storage-network-box\x2dsets.mount'`). A source whose entry changes
+  (other host, path, type or credentials) or goes is stopped (the mount, then the
+  automount) and its units are removed; a changed one is written and started again.
 - **An NFS server's sub-exports:** an NFSv3 client doesn't cross from one export into
   another below it: those folders show empty. Name each export as its own URL. `mount.nfs`
   tries NFSv4 first and falls back to v3 when the server has no such v4 path ("No such file
@@ -463,14 +511,17 @@ Nothing is set up on the Pi by hand. `tern-shell` looks in three places:
   (`patches/libreelec/0003-linux-no-nfsv2-client.patch`), so no
   option, `/etc/nfsmount.conf` or NFS boot can mount v2 either: a v2-only server fails to
   mount. The kernel build stops if `CONFIG_NFS_V2` is ever set;
-  `packages/tern/tern-shell/tests/test-media-mount.sh` checks that the NFS units have no
-  version option and that the linux recipe carries the patch. On the Pi: `nfsstat -m` or
+  `packages/tern/tern-shell/tests/test-media-mount.sh` checks that the NFS units
+  have no version option and that the linux recipe carries the patch. On the Pi: `nfsstat -m` or
   `grep nfs /proc/mounts` shows `vers=4.x` or `vers=3`.
-- A share taken out of the list leaves its empty folder in `/storage/network` (a local
-  directory, no longer a mount point) until it is removed by hand (`rmdir`).
+- A source taken out of the list leaves its empty folder in `/storage/network` (a local
+  directory, no longer a mount point) until it is removed by hand (`rmdir`); a mount still
+  in use is not forced off (the stop is logged and `tern-sources.service` fails).
 - **Tern never writes to a network share** (`CLAUDE.md`). The options are fixed in
-  `package.mk`, with no build option, variable or setting that changes them, and the recipe
-  stops the build if they ever lack `ro` or hold `rw`:
+  one place, `base_options()` and `options_for()` in `tern-sources`, with no build option,
+  variable or setting that changes them; the tool refuses to write a unit if they ever
+  lack `ro` first or hold `rw` (`tests/test_tern_sources.py` proves it, and
+  `test-media-mount.sh` that every unit built from a seed is read-only):
 
   | Option | Why |
   |---|---|
@@ -481,7 +532,7 @@ Nothing is set up on the Pi by hand. `tern-shell` looks in three places:
   | NFS `timeo=50,retrans=1` | sent at 0 and 5 s, `EIO` at 10 s; the TCP connection is also dropped after 10 s unanswered |
   | NFS `nolock` | locks stay on the box: no lockd or statd, nothing talks to the server's lock manager (the image has no `rpc.statd`; an NFSv3 mount without `nolock` fails) |
   | NFS `retry=0` | `mount.nfs` tries once per access, not for 2 minutes |
-  | CIFS `guest,nobrl,echo_interval=2` | no credentials; no byte-range locks sent; a silent server is dropped after about 7 s |
+  | CIFS `guest` or `credentials=/run/tern-sources/<name>.cred`, `nobrl,echo_interval=2` | no credentials (guest) unless the source has a user; no byte-range locks sent; a silent server is dropped after about 7 s |
 
   What a client mounted so still sends: NFS lookups, getattr, access, readdir(plus), read,
   readlink and, for NFSv4, OPEN without create, CLOSE and lease renewals (client state, not
@@ -511,10 +562,12 @@ Nothing is set up on the Pi by hand. `tern-shell` looks in three places:
   guarantee.
 - USB drives (`/var/media`) stay as udevil mounts them: writable, `nosuid,noexec,nodev,
   noatime`. They are not network shares.
-- Test the generator with made-up hosts: `packages/tern/tern-shell/tests/test-media-mount.sh`
-  (needs `libreelec/`; checks the unit names against `systemd-escape` and runs
-  `systemd-analyze verify` on the units, when the host has them).
-- On the Pi: `systemctl list-units 'storage-network*'`, `grep /storage/network /proc/mounts`
+- Test with made-up hosts: `python3 -I -B packages/tern/tern-sources/tests/test_tern_sources.py`
+  (the tool, in a temporary tree with a fake `systemctl`) and
+  `packages/tern/tern-shell/tests/test-media-mount.sh` (the seed `TERN_MEDIA_MOUNT` writes,
+  then `tern-sources` run on it; needs `libreelec/`; checks the unit names against
+  `systemd-escape` and runs `systemd-analyze verify` on the units, when the host has them).
+- On the Pi: `systemctl list-units 'storage-network*'`, `cat /run/tern-sources/errors`, `grep /storage/network /proc/mounts`
   (shows the options and the NFS version in effect).
 - The kernel has the NFS (v3, v4.x) and CIFS clients built in; `mount.nfs` (nfs-utils) and
   `mount.cifs` are in the image (`NFS_SUPPORT`, `SAMBA_SUPPORT`); systemd calls util-linux's

@@ -2,22 +2,26 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-# Tests the storage-network-<name> units that package.mk's post_install generates from
-# TERN_MEDIA_MOUNT, with made-up hosts, outside LibreELEC's build: post_install runs
-# against a scratch INSTALL with LibreELEC's own enable_service. Also checks the image
-# defaults file post_install writes from TERN_AUDIO_LANG, and that the patched linux
-# recipe builds the kernel without NFSv2. Not installed into the image.
+# Tests the media sources seed (/usr/share/tern-shell/sources.conf) that package.mk's
+# post_install writes from TERN_MEDIA_MOUNT, with made-up hosts, outside LibreELEC's
+# build: post_install runs against a scratch INSTALL with LibreELEC's own enable_service.
+# Then runs tern-sources (packages/tern/tern-sources) on each seed, in a scratch tree with
+# a fake systemctl, and checks the storage-network-<name> units it writes: read-only in
+# every one, the names, the options. Also checks the image defaults file post_install
+# writes from TERN_AUDIO_LANG, and that the patched linux recipe builds the kernel
+# without NFSv2. Not installed into the image.
 #
 #   packages/tern/tern-shell/tests/test-media-mount.sh
 #
-# Needs libreelec/ (make prepare). Checks the unit names against systemd-escape and runs
-# systemd-analyze verify on the units when the host has them. Prints "all N checks
+# Needs libreelec/ (make prepare) and python3. Checks the unit names against
+# systemd-escape and runs systemd-analyze verify on the units when the host has them. Prints "all N checks
 # passed".
 
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pkg="$(dirname "${here}")"
+sources_tool="$(dirname "${pkg}")/tern-sources/scripts/tern-sources"
 functions="$(cd "${pkg}/../../.." && pwd)/libreelec/config/functions"
 [ -f "${functions}" ] || { echo "no ${functions}: run make prepare" >&2; exit 1; }
 
@@ -52,18 +56,43 @@ generate() {
     TERN_MEDIA_MOUNT="$2"
     TERN_AUDIO_LANG="${3:-}"
     post_install
-  )
+  ) && run "$1"
 }
 
-units() { echo "${scratch}/$1/usr/lib/systemd/system"; }
+# the image's media sources seed of a case (written by post_install)
+seed() { echo "${scratch}/$1/usr/share/tern-shell/sources.conf"; }
+# run <case>: tern-sources applies the case's seed in ${scratch}/<case>.run, with a
+# fake systemctl; its units are in units <case>
+run() {
+  local base="${scratch}/$1.run"
+  mkdir -p "${base}"
+  python3 -I -B - "${sources_tool}" "$(seed "$1")" "${base}" <<'PY'
+import importlib.machinery, importlib.util, sys
+tool, seed, base = sys.argv[1:]
+loader = importlib.machinery.SourceFileLoader("tsrc", tool)
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("tsrc", loader))
+loader.exec_module(m)
+m.CONF = base + "/no-user-list"
+m.SECRETS = base + "/no-secrets"
+m.SEED = seed
+m.UNITDIR = base + "/units"
+m.RUNDIR = base + "/run"
+m.log = lambda text: None
+m.SYSTEMCTL = ["true"]
+sys.exit(m.apply())
+PY
+}
+units() { echo "${scratch}/$1.run/units"; }
 # unit <case> <unit name>: the generated file
 unit() { echo "$(units "$1")/$2"; }
 has_line() { grep -qxF -- "$2" "$1"; }
 # the generated units of a case, by name, sorted
 generated() {
-  find "$(units "$1")" -maxdepth 1 -name 'storage-network*' -printf '%f\n' | sort
+  find "$(units "$1")" -maxdepth 1 -name 'storage-network*' -printf '%f\n' 2>/dev/null | sort
 }
 no_unit() { [ -z "$(generated "$1")" ]; }
+# the image itself carries no mount unit, wants nothing of them
+no_image_unit() { [ -z "$(find "${scratch}/$1" -name 'storage-network*')" ]; }
 # exactly these units: generated <case> = the rest, sorted
 only_units() {
   local case="$1"
@@ -121,20 +150,23 @@ lang() {
     [ "$(grep -v '^#' "${f}")" = "player.audio_language=$2" ] &&
     no_dropin "$1"
 }
-# nothing at all: no defaults file (nor its folder), no drop-in
-no_lang() { [ ! -e "${scratch}/$1/usr/share/tern-shell" ] && no_dropin "$1"; }
-
-# the automount is wanted by tern.target, a link to the unit next to it
-enabled() {
-  local link
-  link="$(units "$1")/tern.target.wants/$2"
-  [ -L "${link}" ] && [ "$(readlink "${link}")" = "../$2" ] && [ -f "${link}" ]
+# nothing at all: no defaults file, no drop-in
+no_lang() { [ ! -e "$(defaults_file "$1")" ] && no_dropin "$1"; }
+# the seed's exact text after its two comment lines: the sections given, one blank line
+# before each
+seed_is() {
+  local case="$1" want="" f
+  shift
+  f="$(seed "${case}")"
+  for section in "$@"; do
+    want+=$'\n\n'"${section}"
+  done
+  [ -f "${f}" ] && [ ! -L "${f}" ] && [ "$(stat -c %a "${f}")" = "644" ] &&
+    [ "$(grep -c '^#' "${f}")" = "2" ] &&
+    [ "$(grep -v '^#' "${f}")" = "${want:1}" ]
 }
-
-# started by the automounts only: no .mount is wanted by anything
-mounts_not_enabled() {
-  [ -z "$(find "${scratch}/$1" -name 'storage-network*.mount' -type l)" ]
-}
+# no seed at all (nor a unit anywhere in the image)
+no_seed() { [ ! -e "$(seed "$1")" ] && no_image_unit "$1"; }
 
 # the name matches systemd's own escaping of the path, when the host has systemd-escape
 escaped() {
@@ -165,7 +197,6 @@ share() {
   check "${case} ${name}: automount Where" has_line "${a}" \
     "Where=/storage/network/${name}"
   check "${case} ${name}: automount idle" has_line "${a}" "TimeoutIdleSec=600"
-  check "${case} ${name}: automount enabled" enabled "${case}" "${base}.automount"
 }
 
 nfs_options="ro,nosuid,nodev,noexec,noatime,soft,timeo=50,retrans=1,nolock,retry=0"
@@ -176,10 +207,11 @@ check "kernel: no NFSv2 client" no_nfsv2_kernel
 
 # unset or blank: nothing
 check "unset: post_install succeeds" generate none ""
-check "unset: no units" no_unit none
+check "unset: no seed, no units" no_seed none
+check "unset: tern-sources writes no units" no_unit none
 check "unset: no defaults file, no drop-in" no_lang none
 check "blank: post_install succeeds" generate blank "   "
-check "blank: no units" no_unit blank
+check "blank: no seed, no units" no_seed blank
 check "blank: no defaults file, no drop-in" no_lang blank
 
 # one share: at /storage/network/<name>, as in the list form, never at /storage/network
@@ -187,7 +219,8 @@ check "nfs: generated" generate nfs "nfs://nas.example/srv"
 share nfs storage-network-srv srv "nas.example:/srv" nfs "${nfs_options}"
 check "nfs: only its units" only_units nfs \
   storage-network-srv.mount storage-network-srv.automount
-check "nfs: mount not enabled" mounts_not_enabled nfs
+check "nfs: seed" seed_is nfs $'[srv]\ntype=nfs\nhost=nas.example\npath=/srv'
+check "nfs: the image has no unit of its own" no_image_unit nfs
 check "nfs: no defaults file, no drop-in" no_lang nfs
 
 check "nfs-deep: generated" generate nfs-deep "nfs://nas.example/srv/media/films"
@@ -196,6 +229,8 @@ share nfs-deep storage-network-films films "nas.example:/srv/media/films" nfs \
 
 check "smb: generated" generate smb "smb://nas.example/media"
 share smb storage-network-media media "//nas.example/media" cifs "${smb_options}"
+check "smb: seed (a guest: no user)" seed_is smb \
+  $'[media]\ntype=smb\nhost=nas.example\npath=media'
 check "smb: only its units" only_units smb \
   storage-network-media.mount storage-network-media.automount
 
@@ -208,7 +243,9 @@ share two 'storage-network-box\x2dsets' box-sets "//files.example/media/box-sets
 check "two: only their units" only_units two \
   storage-network-films.mount storage-network-films.automount \
   'storage-network-box\x2dsets.mount' 'storage-network-box\x2dsets.automount'
-check "two: mounts not enabled" mounts_not_enabled two
+check "two: seed" seed_is two \
+  $'[films]\ntype=nfs\nhost=nas.example\npath=/srv/films' \
+  $'[box-sets]\ntype=smb\nhost=files.example\npath=media/box-sets'
 
 # extra spaces between and around; . and _ need no escaping
 check "spaces: generated" generate spaces \
@@ -218,8 +255,8 @@ share spaces storage-network-films_4k.v2 films_4k.v2 "nas.example:/srv/films_4k.
 share spaces 'storage-network-b\x2d2\x2dc' b-2-c "nas.example:/srv/b-2-c" nfs \
   "${nfs_options}"
 
-# the longest name systemd takes: 255 characters with .automount
-long="$(printf 'a%.0s' {1..229})"
+# the longest name tern-sources takes: 48 characters
+long="$(printf 'a%.0s' {1..48})"
 check "long: generated" generate long "nfs://nas.example/srv/${long}"
 share long "storage-network-${long}" "${long}" "nas.example:/srv/${long}" nfs \
   "${nfs_options}"
@@ -243,12 +280,12 @@ for bad in english ger,english e "ger;eng" "ger, eng" "ger," ",eng" "ger,,eng" "
     "! generate langbad${n} nfs://nas.example/srv \"\${bad}\""
   check "lang refused: case ${n} died" test -s "${scratch}/langbad${n}.died"
   check "lang refused: case ${n} no defaults file, no drop-in" no_lang "langbad${n}"
-  check "lang refused: case ${n} no units" no_unit "langbad${n}"
+  check "lang refused: case ${n} no seed, no units" no_seed "langbad${n}"
 done
 check "lang refused: no value in the message" eval \
   "! grep -q -e english -e ExecStart -e 'ger;' '${scratch}'/langbad*.died"
 
-# refused: the build stops, and no unit at all is written
+# refused: the build stops, and no seed or unit at all is written
 n=0
 for bad in "nfs://nas.example/srv,rw" "nfs://nas.example/srv rw" \
   "nfs://nas.example/srv"$'\n'"Options=rw" "smb://user:secret@nas.example/media" \
@@ -259,6 +296,8 @@ for bad in "nfs://nas.example/srv,rw" "nfs://nas.example/srv rw" \
   "nfs://nas.example/srv/" "nfs://nas.example/srv//" "nfs://nas.example/srv/." \
   "nfs://nas.example/srv/.." "nfs://nas.example/srv/.hidden" \
   "nfs://nas.example/srv/-o" "nfs://nas.example/srv/${long}a" \
+  "nfs://nas.example/srv/../films" "nfs://nas.example/srv/./films" \
+  "nfs://nas.example/srv//films" \
   "nfs://nas.example/a/films smb://files.example/films" \
   "nfs://nas.example/films nfs://nas.example/films" \
   "nfs://nas.example/a/x nfs://nas.example/b/y smb://files.example/c/x" \
@@ -268,23 +307,28 @@ for bad in "nfs://nas.example/srv,rw" "nfs://nas.example/srv rw" \
   n=$((n + 1))
   check "refused: case ${n}" eval "! generate bad${n} \"\${bad}\""
   check "refused: case ${n} died" test -s "${scratch}/bad${n}.died"
-  check "refused: case ${n} no units" no_unit "bad${n}"
+  check "refused: case ${n} no seed, no units" no_seed "bad${n}"
 done
 # the value is never printed: not in the messages of the duplicate and bad-second cases
 check "refused: no value in the message" eval \
   "! grep -q -e films -e nas.example -e files.example '${scratch}'/bad2[1-6].died"
 
-# systemd's own check of the generated units
+# systemd's own check of the generated units (with tern.target, which the automounts
+# are wanted by, beside them)
 if command -v systemd-analyze >/dev/null; then
   for case in nfs smb two spaces long lang-nfs; do
     mapfile -t files < <(generated "${case}")
+    check_dir="${scratch}/${case}.verify"
+    mkdir -p "${check_dir}"
+    cp "$(units "${case}")"/* "${pkg}/system.d/tern.target" "${check_dir}/"
     check "${case}: systemd-analyze verify" \
-      eval '(cd "$(units "${case}")" && systemd-analyze verify "${files[@]/#/./}")'
+      eval '(cd "${check_dir}" && systemd-analyze verify "${files[@]/#/./}")'
   done
   # tern-shell.service as installed with TERN_AUDIO_LANG set: nothing to say but that
   # the program isn't on this machine
   check "lang-nfs: systemd-analyze verify tern-shell.service" eval \
-    '(cd "$(units lang-nfs)" && ! systemd-analyze verify ./tern-shell.service 2>&1 |
+    '(cd "${scratch}/lang-nfs/usr/lib/systemd/system" &&
+      ! systemd-analyze verify ./tern-shell.service 2>&1 |
       grep -v "Command /usr/bin/tern-shell is not executable")'
 fi
 

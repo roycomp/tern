@@ -1,0 +1,11 @@
+[Unit]
+Description=Watch the media sources' list and passwords
+
+[Path]
+# PathExists= would start the service again as soon as it ends, for as long as the file
+# exists; the boot run is the service's own (WantedBy=tern.target)
+PathChanged=/storage/.config/tern-sources.conf
+PathChanged=/storage/.config/tern-sources.secrets
+
+[Install]
+WantedBy=tern.target

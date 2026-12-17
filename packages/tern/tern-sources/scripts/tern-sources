@@ -1,0 +1,550 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+"""Turns the list of media sources into read-only network mounts.
+
+    tern-sources apply    make the mounts match the list (the only command)
+
+Run by tern-sources.service at boot and, through tern-sources.path, whenever the list or
+the passwords change (docs/decisions/0014-media-sources-in-settings.md). Nothing is mounted
+here: each source gets an automount at /storage/network/<name>, and the share is mounted
+by the first access, read-only, and unmounted after 10 minutes unused.
+
+The list: /storage/.config/tern-sources.conf when that file exists (even empty), else the
+image's seed, /usr/share/tern-shell/sources.conf. INI, one section per source:
+
+    [films]            the name: the folder under /storage/network/
+    type=nfs           nfs or smb
+    host=nas.example   a DNS name, an IPv4 address or (nfs only) an IPv6 address
+    path=/srv/films    nfs: the export; smb: the share and the path in it (media/films)
+    user=me            smb only, optional; none means guest
+
+Blank lines and lines starting with # or ; are comments. Keys are lower case, one value
+each; a value is the rest of the line, without the whitespace around it. The passwords:
+/storage/.config/tern-sources.secrets (mode 600), the same INI, one `password=` per
+source with a user, the value being the rest of the line exactly as it is (spaces count).
+Nothing prints or logs a password.
+
+Each entry is checked before anything is written; an invalid one is skipped, and why is
+written to /run/tern-sources/errors (replaced whole each run, mode 644), one
+`name<TAB>reason` line per entry (`-` as the name for a fault outside any entry). The name
+is 1 to 48 characters, letters, digits, `_`, `.` and `-`, not starting with `.` or `-`;
+two entries of one name are both refused. No value holds a space, a comma or a control
+character, nor does a path hold an empty, `.` or `..` component, so nothing can add an
+option or another line to a unit. A name that is wrong in itself is shown without its
+control characters.
+
+The units, in /run/systemd/system (gone at each boot, rewritten by the boot run), are the
+ones tern-shell's recipe used to write: storage-network-<name>.mount and .automount, the
+name escaped as systemd-escape --path /storage/network/<name> does. SMB with a user reads
+its credentials from /run/tern-sources/<name>.cred (mode 600, root's, replaced whole, gone
+with the source), else it is mounted as guest. A unit this tool wrote is told by its
+description ending in "(tern-sources)". When the list changes: new sources are started
+(their automounts), sources no longer listed and changed ones (other unit text or other
+credentials) are stopped (the mount, then the automount) and their files removed, changed
+ones then written again. A run that changes nothing prints nothing.
+
+Tern never writes to a network share: the mount options are in one place, base_options()
+and options_for(), which refuse to return anything but a read-only list.
+"""
+import ipaddress
+import os
+import re
+import subprocess
+import sys
+
+CONF = "/storage/.config/tern-sources.conf"
+SECRETS = "/storage/.config/tern-sources.secrets"
+SEED = "/usr/share/tern-shell/sources.conf"
+UNITDIR = "/run/systemd/system"
+RUNDIR = "/run/tern-sources"
+# where the shares appear; the text of a unit, so not meant to change (tests keep it)
+MOUNTROOT = "/storage/network"
+SYSTEMCTL = ["systemctl"]
+TIMEOUT = 60
+
+MAX_FILE = 1 << 20
+NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,47}$")
+DNS_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
+# what a path may hold: nothing a unit file, a mount option or mount.nfs would read
+# differently (no space, comma, %, \, quote or non-ASCII)
+PATH_RE = re.compile(r"^[A-Za-z0-9._/+@=~-]+$")
+KEYS = ("type", "host", "path", "user")
+TYPES = ("nfs", "smb")
+MARK = "(tern-sources)"
+MAX_USER = 64
+MAX_PASSWORD = 256
+
+
+def log(text):
+    print("tern-sources: " + text, flush=True)
+
+
+def base_options():
+    """The options every source is mounted with: read-only, fixed here and nowhere else.
+    ro first; nosuid,nodev,noexec: nothing on a share is set-uid, a device or executable;
+    noatime; soft: a server that stops answering returns an error (EIO) after
+    timeo x (retrans + 1) = 10 s, not blocking for ever."""
+    return "ro,nosuid,nodev,noexec,noatime,soft"
+
+
+def options_for(kind, cred):
+    """The Options= of a source of this type, cred being its credentials file's path or
+    None (guest). NFS: nolock keeps locks local (the image has no rpc.statd, which an
+    NFSv3 mount without it would need); retry=0, one attempt per access. The version is
+    left to mount.nfs: v4 first, v3 if the server has no such v4 path, never v2, which the
+    kernel lacks (patches/libreelec/0003-linux-no-nfsv2-client.patch); no vers= here, v4
+    must stay possible. CIFS: no byte-range locks sent; a silent server is dropped after 3
+    echo intervals."""
+    options = base_options()
+    if kind == "nfs":
+        options += ",timeo=50,retrans=1,nolock,retry=0"
+    elif kind == "smb":
+        options += ",guest" if cred is None else ",credentials=" + cred
+        options += ",nobrl,echo_interval=2"
+    else:
+        raise ValueError("unknown type")
+    parts = options.split(",")
+    if parts[0] != "ro" or "rw" in parts or any(p.startswith("rw=") for p in parts):
+        raise RuntimeError("the options must be read-only")
+    return options
+
+
+def escape_path(path):
+    """systemd-escape --path: / to -, and every other character that is not a letter, a
+    digit, : _ or . (a leading . too) as \\xHH."""
+    path = "/".join(p for p in path.split("/") if p)
+    out = []
+    for i, ch in enumerate(path):
+        if ch == "/":
+            out.append("-")
+        elif ch.isascii() and (ch.isalnum() or ch in ":_") or (ch == "." and i > 0):
+            out.append(ch)
+        else:
+            out.extend("\\x%02x" % b for b in ch.encode())
+    return "".join(out)
+
+
+def unit_base(name):
+    return escape_path(MOUNTROOT + "/" + name)
+
+
+def cred_path(name):
+    return os.path.join(RUNDIR, name + ".cred")
+
+
+def visible(text):
+    """A name or a line fit for a report: no control characters, cut short."""
+    text = "".join(c if c.isprintable() else "?" for c in text)
+    return text if len(text) <= 64 else text[:61] + "..."
+
+
+# ----- reading -----
+
+
+def read_text(path):
+    """The file's text, None when it does not exist; OSError, ValueError otherwise."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(MAX_FILE + 1)
+    except FileNotFoundError:
+        return None
+    if len(data) > MAX_FILE:
+        raise ValueError("too large")
+    if b"\0" in data:
+        raise ValueError("not text")
+    return data.decode("utf-8")
+
+
+def parse(text, strip):
+    """INI text to ([(name, {key: value}, problem or None)], [problem outside entries]).
+    The values are stripped when strip is set (the list), exact otherwise (passwords)."""
+    entries = []
+    loose = []
+    for number, line in enumerate(text.split("\n"), 1):
+        line = line.rstrip("\r")
+        bare = line.strip()
+        if not bare or bare[0] in "#;":
+            continue
+        if bare[0] == "[":
+            if bare[-1] != "]":
+                loose.append("line %d: a section header without ]" % number)
+                entries.append((None, {}, None))
+                continue
+            entries.append([bare[1:-1], {}, None])
+            continue
+        if not entries or entries[-1][0] is None:
+            loose.append("line %d: outside a section" % number)
+            continue
+        key, eq, value = line.partition("=")
+        key = key.strip()
+        entry = entries[-1]
+        if not eq or not re.fullmatch(r"[a-z_]+", key):
+            problem = "line %d: not key=value" % number
+        elif key in entry[1]:
+            problem = "%s is set twice" % key
+        else:
+            entry[1][key] = value.strip() if strip else value
+            continue
+        if entry[2] is None:
+            entry[2] = problem
+    return [tuple(e) for e in entries if e[0] is not None], loose
+
+
+# ----- checking -----
+
+
+def check_host(host, kind):
+    if not host:
+        return "no host"
+    if len(host) > 253:
+        return "the host is too long"
+    if re.fullmatch(r"[0-9.]+", host):
+        try:
+            ipaddress.IPv4Address(host)
+        except ValueError:
+            return "the host is not a valid IPv4 address"
+        return None
+    if ":" in host:
+        if kind != "nfs":
+            return "an IPv6 address is only taken for nfs; use the host's name"
+        try:
+            addr = ipaddress.IPv6Address(host)
+        except ValueError:
+            return "the host is not a valid IPv6 address"
+        return None if addr.scope_id is None else "the host has a zone"
+    if not DNS_RE.match(host):
+        return "the host is not a DNS name or an address"
+    return None
+
+
+def check_path(path):
+    if not path:
+        return "no path"
+    if len(path) > 1024:
+        return "the path is too long"
+    if not PATH_RE.match(path):
+        return "the path has a character not taken (letters, digits and . _ - / + @ = ~)"
+    if any(part in ("", ".", "..") for part in path.strip("/").split("/")):
+        return "the path has an empty, . or .. component"
+    return None
+
+
+def check_text(value, what, limit):
+    if not value or len(value) > limit:
+        return "%s: 1 to %d characters" % (what, limit)
+    if any(not c.isprintable() for c in value):
+        return "%s has a control character" % what
+    return None
+
+
+def make_source(name, kv, secret):
+    """(source, None) or (None, reason). source: dict with name, type, what, cred_text,
+    where cred_text is None for guest and nfs."""
+    for key in kv:
+        if key not in KEYS:
+            return None, "unknown key " + visible(key)
+    kind = kv.get("type")
+    if kind not in TYPES:
+        return None, "type: nfs or smb"
+    reason = check_host(kv.get("host", ""), kind)
+    if reason:
+        return None, reason
+    host = kv["host"]
+    path = kv.get("path", "")
+    reason = check_path(path)
+    if reason:
+        return None, reason
+    path = path.strip("/")
+    user = kv.get("user", "")
+    cred_text = None
+    if kind == "nfs":
+        if "user" in kv:
+            return None, "user: only smb has one"
+        what = "%s:/%s" % (("[%s]" % host) if ":" in host else host, path)
+    else:
+        what = "//%s/%s" % (host, path)
+        if "user" in kv:
+            if not user:
+                return None, "user is empty (leave the line out for guest)"
+            reason = check_text(user, "user", MAX_USER)
+            if reason:
+                return None, reason
+            if isinstance(secret, str):
+                password = secret
+            elif secret is None:
+                password = ""
+            else:
+                return None, secret.reason
+            reason = check_text(password, "password", MAX_PASSWORD) if password else None
+            if reason:
+                return None, reason
+            cred_text = "username=%s\npassword=%s\n" % (user, password)
+    return {"name": name, "type": kind, "what": what, "cred_text": cred_text}, None
+
+
+class BadSecret:
+    def __init__(self, reason):
+        self.reason = reason
+
+
+def load_secrets():
+    """{name: password or BadSecret}, [problems outside entries]; OSError if unreadable."""
+    text = read_text(SECRETS)
+    if text is None:
+        return {}, []
+    entries, loose = parse(text, False)
+    out = {}
+    for name, kv, problem in entries:
+        if name in out:
+            out[name] = BadSecret("the password is set in two sections")
+        elif problem:
+            out[name] = BadSecret("secrets: " + problem)
+        elif set(kv) - {"password"}:
+            out[name] = BadSecret("secrets: only password= is taken")
+        else:
+            out[name] = kv.get("password", "")
+    return out, loose
+
+
+def load_sources():
+    """([sources], [(name, reason)]); OSError, ValueError if the list can't be read."""
+    text = read_text(CONF)
+    if text is None:
+        text = read_text(SEED) or ""
+    secrets, secret_loose = load_secrets()
+    entries, loose = parse(text, True)
+    errors = [("-", visible(p)) for p in loose]
+    errors += [("-", "secrets: " + visible(p)) for p in secret_loose]
+    count = {}
+    for name, _, _ in entries:
+        count[name] = count.get(name, 0) + 1
+    sources = []
+    reported = set()
+    for name, kv, problem in entries:
+        if not NAME_RE.match(name):
+            errors.append((visible(name), "the name is not valid (letters, digits, _ . -; "
+                           "not starting with . or -; 48 at most)"))
+        elif count[name] > 1:
+            if name not in reported:
+                reported.add(name)
+                errors.append((name, "the name is used more than once"))
+        elif problem:
+            errors.append((name, visible(problem)))
+        else:
+            source, reason = make_source(name, kv, secrets.get(name))
+            if reason:
+                errors.append((name, visible(reason)))
+            else:
+                sources.append(source)
+    return sources, errors
+
+
+# ----- the units -----
+
+
+def unit_texts(source):
+    """(.mount text, .automount text, credentials text or None) of a source."""
+    name = source["name"]
+    cred = cred_path(name) if source["cred_text"] is not None else None
+    kind = "nfs" if source["type"] == "nfs" else "cifs"
+    # Mounted on first access, not at boot: a server that is down never holds up the boot
+    # or tern-shell, and each access tries again. No wait for the network (connman's
+    # network-online.service can take 30 s): without it the mount fails at once and the
+    # next access retries. TimeoutSec bounds an access that triggers the mount; never
+    # refused for too many starts, so the automount doesn't give up. Unmounted after
+    # 10 minutes unused.
+    mount = """[Unit]
+Description=Network media share %(name)s, read-only %(mark)s
+DefaultDependencies=no
+After=network.target
+Conflicts=umount.target
+Before=umount.target
+StartLimitIntervalSec=0
+
+[Mount]
+What=%(what)s
+Where=%(root)s/%(name)s
+Type=%(kind)s
+Options=%(options)s
+TimeoutSec=10
+""" % {"name": name, "mark": MARK, "what": source["what"], "root": MOUNTROOT,
+       "kind": kind, "options": options_for(source["type"], cred)}
+    automount = """[Unit]
+Description=Network media share %(name)s, mounted on first access %(mark)s
+
+[Automount]
+Where=%(root)s/%(name)s
+TimeoutIdleSec=600
+
+[Install]
+WantedBy=tern.target
+""" % {"name": name, "mark": MARK, "root": MOUNTROOT}
+    return mount, automount, source["cred_text"]
+
+
+def read_small(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read()
+    except (OSError, ValueError):
+        return None
+
+
+def write_atomic(path, text, mode):
+    """A new file beside the old, made with its final mode, then renamed over it."""
+    tmp = "%s.tmp%d" % (path, os.getpid())
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_EXCL, mode)
+        try:
+            os.fchmod(fd, mode)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+        except BaseException:
+            os.unlink(tmp)
+            raise
+        os.rename(tmp, path)
+    except FileExistsError:
+        os.unlink(tmp)
+        write_atomic(path, text, mode)
+
+
+def existing_units():
+    """{base: (mount text, automount text)} of the units this tool wrote."""
+    found = {}
+    try:
+        names = os.listdir(UNITDIR)
+    except FileNotFoundError:
+        return found
+    for fname in names:
+        if not fname.startswith("storage-network-") or not fname.endswith((".mount", ".automount")):
+            continue
+        text = read_small(os.path.join(UNITDIR, fname))
+        if text is None or MARK not in text:
+            continue
+        base, _, suffix = fname.rpartition(".")
+        found.setdefault(base, {})[suffix] = text
+    return found
+
+
+def existing_creds():
+    try:
+        return {f[:-5] for f in os.listdir(RUNDIR) if f.endswith(".cred")}
+    except FileNotFoundError:
+        return set()
+
+
+def systemctl(*args):
+    try:
+        run = subprocess.run(SYSTEMCTL + list(args), timeout=TIMEOUT, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        log("systemctl %s failed: %s" % (args[0], type(e).__name__))
+        return False
+    if run.returncode != 0:
+        log("systemctl %s: exit %d" % (args[0], run.returncode))
+        return False
+    return True
+
+
+def write_errors(errors):
+    os.makedirs(RUNDIR, mode=0o755, exist_ok=True)
+    path = os.path.join(RUNDIR, "errors")
+    text = "".join("%s\t%s\n" % e for e in errors)
+    before = read_small(path)
+    write_atomic(path, text, 0o644)
+    return before != text
+
+
+def apply():
+    try:
+        sources, errors = load_sources()
+    except (OSError, ValueError) as e:
+        # the list can't be read: nothing is changed, so mounts stay as they were
+        os.makedirs(RUNDIR, mode=0o755, exist_ok=True)
+        write_errors([("-", "the list can't be read (%s)" % type(e).__name__)])
+        log("the list or the passwords can't be read; nothing changed")
+        return 1
+    os.makedirs(RUNDIR, mode=0o755, exist_ok=True)
+    os.makedirs(UNITDIR, mode=0o755, exist_ok=True)
+
+    wanted = {}
+    for source in sources:
+        wanted[unit_base(source["name"])] = (source["name"], unit_texts(source))
+
+    have = existing_units()
+    have_creds = existing_creds()
+    ok = True
+
+    # sources no longer listed, and changed ones: stopped while their old units are
+    # still loaded, the mount before its automount (which would remount it), then
+    # their files removed or, when changed, written again below
+    stale = []
+    for base, texts in have.items():
+        if base not in wanted:
+            stale.append(base)
+            continue
+        mount, automount, _ = wanted[base][1]
+        if texts.get("mount") != mount or texts.get("automount") != automount:
+            stale.append(base)
+    for base, (name, (_, _, cred_text)) in wanted.items():
+        if base in have and base not in stale:
+            if cred_text is not None and read_small(cred_path(name)) != cred_text:
+                stale.append(base)
+            elif cred_text is None and name in have_creds:
+                stale.append(base)
+    changed = False
+    for base in stale:
+        for suffix in ("mount", "automount"):
+            ok &= systemctl("stop", "%s.%s" % (base, suffix))
+        for suffix in ("mount", "automount"):
+            try:
+                os.unlink(os.path.join(UNITDIR, "%s.%s" % (base, suffix)))
+            except FileNotFoundError:
+                pass
+        changed = True
+        log("stopped " + base)
+
+    # credentials of sources that are gone (or no longer have a user)
+    keep = {name for name, texts in wanted.values() if texts[2] is not None}
+    for name in have_creds - keep:
+        try:
+            os.unlink(cred_path(name))
+        except FileNotFoundError:
+            pass
+        changed = True
+
+    start = []
+    for base, (name, (mount, automount, cred_text)) in wanted.items():
+        new = False
+        if cred_text is not None:
+            if read_small(cred_path(name)) != cred_text:
+                write_atomic(cred_path(name), cred_text, 0o600)
+                new = True
+        for suffix, text in (("mount", mount), ("automount", automount)):
+            path = os.path.join(UNITDIR, "%s.%s" % (base, suffix))
+            if read_small(path) != text:
+                write_atomic(path, text, 0o644)
+                new = True
+        if new:
+            start.append(base + ".automount")
+            log("wrote " + base)
+
+    if start or stale:
+        ok &= systemctl("daemon-reload")
+    if start:
+        ok &= systemctl("start", *start)
+    if write_errors(errors) or changed or start:
+        for name, reason in errors:
+            log("skipped %s: %s" % (name, reason))
+    return 0 if ok else 1
+
+
+def main(argv):
+    if argv[1:] == ["apply"]:
+        return apply()
+    print(__doc__.split("\n\n")[0], file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

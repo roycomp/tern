@@ -62,12 +62,16 @@
 
 ### TERN PACKAGES ###
 
-# The program, its boot target, SSH on by default and the test media mount
+# The program, its boot target, SSH on by default and the media sources seed
 # (packages/tern/tern-shell)
   ADDITIONAL_PACKAGES+=" tern-shell"
 
 # Sleep with the TV: the bootloader's HDMI wake sources (packages/tern/tern-sleep)
   ADDITIONAL_PACKAGES+=" tern-sleep"
+
+# The media sources as read-only network mounts, mounted on first access
+# (packages/tern/tern-sources)
+  ADDITIONAL_PACKAGES+=" tern-sources"
 
 # The time zone set by itself, from where the box is (packages/tern/tern-timezone)
   ADDITIONAL_PACKAGES+=" tern-timezone"

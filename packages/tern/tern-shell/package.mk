@@ -153,10 +153,9 @@ makeinstall_target() {
 }
 
 post_install() {
-  local dir="${INSTALL}/usr/lib/systemd/system"
   local list="${TERN_MEDIA_MOUNT}"
-  local -a urls names units
-  local url name unit what type options i j
+  local -a urls names
+  local url name type path i j
   local trace="" keys="${INSTALL}/usr/share/tern-shell/keys.conf"
 
   enable_service tern.target
@@ -227,11 +226,17 @@ EOF
 
   # The test media shares (milestone 0): TERN_MEDIA_MOUNT in the gitignored
   # .libreelec/options, a space-separated list of nfs://host/path or
-  # smb://host/share/path, without credentials. Each is mounted at
-  # /storage/network/<name>, <name> being its URL's last path component; /storage/network
-  # itself is a local directory (tmpfiles.d/tern-shell.conf). Unset, nothing is generated.
-  # The value is private: it is never printed, and an image built with it is for its owner
-  # only. Install steps rerun on every image build, so a change takes effect at the next.
+  # smb://host/share/path, without credentials. Each becomes a source in the image's seed,
+  # /usr/share/tern-shell/sources.conf (INI, one [<name>] section each, <name> being its
+  # URL's last path component, with type, host and path; an SMB share has no user, so it
+  # is a guest). The box's tern-sources tool turns the effective list (the user's
+  # /storage/.config/tern-sources.conf when there is one, else this seed) into read-only
+  # mounts at /storage/network/<name>, and checks the list again, strictly, at every
+  # boot (packages/tern/tern-sources, docs/decisions/0014-media-sources-in-settings.md);
+  # /storage/network itself is a local directory (tmpfiles.d/tern-shell.conf). Unset, no
+  # file is written. The value is private: it is never printed, and an image built with it
+  # is for its owner only. Install steps rerun on every image build, so a change takes
+  # effect at the next.
 
   # letters, digits, . _ - / : and the spaces between the URLs only, checked before the
   # list is split: no tab or newline, nothing systemd or mount would read differently, and
@@ -241,12 +246,16 @@ EOF
   fi
   read -r -a urls <<<"${list}"
 
-  # Every URL is checked before any unit is written: one bad URL stops the build.
+  # Every URL is checked before the seed is written: one bad URL stops the build.
   for i in "${!urls[@]}"; do
     url="${urls[i]}"
     # the host starts with a letter or digit, so mount can't take it for an option
     if [[ ! "${url}" =~ ^(nfs|smb)://[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._/-]+$ ]]; then
       die "TERN_MEDIA_MOUNT, share $((i + 1)): nfs://host/path or smb://host/share/path"
+    fi
+    # no empty, . or .. component in the path (tern-sources refuses such a path)
+    if [[ "/${url#*://*/}/" = *//* || "/${url#*://*/}/" = */./* || "/${url#*://*/}/" = */../* ]]; then
+      die "TERN_MEDIA_MOUNT, share $((i + 1)): no empty, . or .. component in the path"
     fi
     name="${url##*/}"
     case "${name}" in
@@ -259,84 +268,30 @@ EOF
         die "TERN_MEDIA_MOUNT: shares $((j + 1)) and $((i + 1)) end in the same path component, so both would be the same folder in /storage/network"
       fi
     done
-    # The unit name, as systemd-escape --path /storage/network/<name> writes it: each /
-    # is a -, and of the characters allowed here only - is escaped, as \x2d (a leading .
-    # would be too, but is refused above). systemd takes names of up to 255 characters.
-    unit="storage-network-${name//-/\\x2d}"
-    if [ $((${#unit} + 10)) -gt 255 ]; then
-      die "TERN_MEDIA_MOUNT, share $((i + 1)): the last path component is too long"
+    # the name tern-sources takes: 48 characters at most
+    if [ ${#name} -gt 48 ]; then
+      die "TERN_MEDIA_MOUNT, share $((i + 1)): the last path component is too long (48 characters at most)"
     fi
     names+=("${name}")
-    units+=("${unit}")
   done
 
-  for i in "${!urls[@]}"; do
-    url="${urls[i]}"
-    name="${names[i]}"
-    unit="${units[i]}"
-
-    # Tern never writes to a network share (CLAUDE.md; docs/workflows/build.md, "Test
-    # media"): read-only, fixed here, with no option or setting that changes it; nothing
-    # on the share is executable, a device or set-uid. soft: a server that stops answering
-    # returns an error (EIO) after timeo x (retrans + 1) = 10 s, not blocking for ever.
-    # NFS: nolock keeps locks local (no statd or lockd; the image has no rpc.statd, which
-    # an NFSv3 mount without it would need); retry=0, one attempt per access. CIFS: no
-    # byte-range locks sent; a silent server is dropped after 3 echo intervals. The NFS
-    # version is left to mount.nfs: v4 first, v3 if the server has no such v4 path; never
-    # v2, which the kernel lacks (patches/libreelec/0003-linux-no-nfsv2-client.patch). No
-    # vers= here: v4 must stay possible.
-    options="ro,nosuid,nodev,noexec,noatime,soft"
-    case "${url}" in
-      nfs://*)
-        url="${url#nfs://}"
-        what="${url%%/*}:/${url#*/}"
-        type="nfs"
-        options+=",timeo=50,retrans=1,nolock,retry=0"
-        ;;
-      smb://*)
-        what="//${url#smb://}"
-        type="cifs"
-        options+=",guest,nobrl,echo_interval=2"
-        ;;
-    esac
-    if [[ ",${options}," != ,ro,* || ",${options}," = *,rw,* ]]; then
-      die "${unit}.mount: the options must be read-only"
-    fi
-
-    # Mounted on first access, not at boot: a server that is down never holds up the boot
-    # or tern-shell, and each access tries again. No wait for the network (connman's
-    # network-online.service can take 30 s): without it the mount fails at once and the
-    # next access retries. TimeoutSec bounds an access that triggers the mount; never
-    # refused for too many starts, so the automount doesn't give up. Unmounted after
-    # 10 minutes unused.
-    cat >"${dir}/${unit}.mount" <<EOF
-[Unit]
-Description=Network media share ${name}, read-only (TERN_MEDIA_MOUNT)
-DefaultDependencies=no
-After=network.target
-Conflicts=umount.target
-Before=umount.target
-StartLimitIntervalSec=0
-
-[Mount]
-What=${what}
-Where=/storage/network/${name}
-Type=${type}
-Options=${options}
-TimeoutSec=10
-EOF
-
-    cat >"${dir}/${unit}.automount" <<EOF
-[Unit]
-Description=Network media share ${name}, mounted on first access (TERN_MEDIA_MOUNT)
-
-[Automount]
-Where=/storage/network/${name}
-TimeoutIdleSec=600
-
-[Install]
-WantedBy=tern.target
-EOF
-    enable_service "${unit}.automount"
-  done
+  if [ ${#urls[@]} -gt 0 ]; then
+    mkdir -p ${INSTALL}/usr/share/tern-shell
+      {
+        printf '%s\n' "# The image's media sources, from TERN_MEDIA_MOUNT (tern-shell's package.mk)." \
+          "# /storage/.config/tern-sources.conf, when there is one, is the list in use instead."
+        for i in "${!urls[@]}"; do
+          url="${urls[i]}"
+          type="${url%%://*}"
+          url="${url#*://}"
+          # nfs: the export, with its leading /; smb: the share and the path in it
+          path="${url#*/}"
+          if [ "${type}" = "nfs" ]; then
+            path="/${path}"
+          fi
+          printf '\n[%s]\ntype=%s\nhost=%s\npath=%s\n' "${names[i]}" "${type}" "${url%%/*}" "${path}"
+        done
+      } >${INSTALL}/usr/share/tern-shell/sources.conf
+      chmod 0644 ${INSTALL}/usr/share/tern-shell/sources.conf
+  fi
 }
