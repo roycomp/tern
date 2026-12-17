@@ -4,20 +4,22 @@
 """Sets the box's time zone by itself.
 
     tern-timezone watch    look the zone up now, again once a day, and keep it set
-    tern-timezone once     look it up once; exit 0 when a zone is set, 1 when none was found
+    tern-timezone once     look it up once; exit 0 when a zone is set, 1 when none was
+                           found
     tern-timezone show     print the zone in use
 
 Where the zone comes from, in this order:
 
 1. /storage/.config/tern-timezone, when it names a zone (one line, like "Europe/Paris"):
    the user's own choice. Nothing is asked of anyone.
-2. A lookup service, asked over HTTPS (certificates verified) which zone the address the
-   request comes from is in. The request carries nothing but a generic User-Agent; the
-   service sees the box's public address, as any site it visits does. The services, tried
-   in order until one names a zone the system knows: SERVICES below.
+2. A lookup service, asked over HTTPS (certificates verified, no redirect followed, the
+   answer cut at 4 KB and read within about 15 s) which zone the address the request comes
+   from is in. The request carries nothing but a generic User-Agent; the service sees the
+   box's public address, as any site it visits does. The services, tried in order until
+   one names a zone the system knows: SERVICES below.
 
-A name counts only when /usr/share/zoneinfo holds a file of that name, so an answer can pick
-among the system's zones and do nothing else.
+A name counts only when /usr/share/zoneinfo holds a file of that name, so an answer can
+pick among the system's zones and do nothing else.
 
 What is written, both on the box's own storage and both replaced whole (a new file or link
 renamed over the old):
@@ -27,14 +29,16 @@ renamed over the old):
 - /var/run/localtime: the link /etc/localtime points to, to the zone's file, so the change
   shows at once.
 
-The zone's file holds its rules (summer time and the like), so nothing more is needed when
-the clocks change. A box that has moved is found at the next daily lookup, or at a restart.
+The zone's file holds its rules (summer time and the like), so nothing more is needed
+when the clocks change. A box that has moved is found at the next daily lookup, or at a
+restart.
 """
-import json
 import os
 import re
+import ssl
 import sys
 import time
+import urllib.error
 import urllib.request
 
 ZONEINFO = "/usr/share/zoneinfo"
@@ -64,7 +68,8 @@ def log(text):
 
 
 def is_zone(name, zoneinfo=ZONEINFO):
-    """Whether `name` is one of the system's zones: a plain relative name of a TZif file."""
+    """Whether `name` is one of the system's zones: the plain relative name of a TZif
+    file."""
     if not name or len(name) > 64 or not re.fullmatch(r"[A-Za-z0-9_+/-]+", name):
         return False
     if name.startswith("/") or name.endswith("/") or "//" in name:
@@ -103,10 +108,39 @@ def manual(path=MANUAL, zoneinfo=ZONEINFO):
     return None
 
 
-def fetch(url):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuses every redirect: the services answer in place, and a redirect could lead to
+    plain HTTP, which would break the promise of verified HTTPS."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
+OPENER = urllib.request.build_opener(
+    NoRedirect, urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+
+
+def read_capped(r, deadline, limit=MAX_BODY):
+    """At most `limit` bytes of an answer, all read before `deadline` (time.monotonic()):
+    the timeout alone bounds each read, not the whole answer."""
+    body = b""
+    while len(body) < limit:
+        if time.monotonic() > deadline:
+            raise TimeoutError("answer too slow")
+        chunk = r.read1(limit - len(body))
+        if not chunk:
+            break
+        body += chunk
+    return body
+
+
+def fetch(url, opener=OPENER):
+    if not url.startswith("https://"):
+        raise ValueError("not https")
+    deadline = time.monotonic() + TIMEOUT
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "*/*"})
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-        return r.read(MAX_BODY)
+    with opener.open(req, timeout=TIMEOUT) as r:
+        return read_capped(r, deadline)
 
 
 def lookup(services=SERVICES, get=fetch, zoneinfo=ZONEINFO):
