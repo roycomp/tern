@@ -18,8 +18,8 @@
 //!
 //! The menus are [`crate::options`]'s: the series' (mark every episode watched or not, its
 //! artwork, remove every episode from the library), a season's (the same for its episodes,
-//! one request each, in order: [`SEASON_AT_ONCE`] at most), an episode's (mark it, start it
-//! from the beginning, remove it).
+//! one request for the season, all of them or none), an episode's (mark it, start it from the
+//! beginning, remove it).
 
 use tern_api::input::Key;
 use tern_api::library::{Item, ItemId, LibraryError, MatchState, PictureId, Season, ShowId};
@@ -32,13 +32,6 @@ use crate::options::{Choice, Options, Picked, Scope};
 /// The page keys move by this many episodes.
 const PAGE: usize = 3;
 
-/// A season's marks and removal are sent one request per episode (the core has none for a
-/// season): at most this many, in order.
-pub const SEASON_AT_ONCE: usize = 30;
-
-const SEASON_TOO_LONG: &str =
-    "This season has too many episodes to change at once: mark or remove them one by one";
-
 /// What a key asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -46,9 +39,22 @@ pub enum Step {
     /// Ask the show's seasons (again).
     Ask(ShowId),
     Play(Item),
-    /// Mark these watched or not, in order: the show's item (every episode of it), a
-    /// season's episodes, an episode.
+    /// Mark these watched or not, in order: the show's item (every episode of it), an
+    /// episode.
     SetWatched(Vec<ItemId>, bool),
+    /// Mark every episode of a season watched or not, in one request (`season` as the core
+    /// numbers it: 0 the specials, none the episodes known by their date).
+    SetSeasonWatched {
+        show: ShowId,
+        season: Option<u16>,
+        watched: bool,
+    },
+    /// Take a season out of the library, in one request; `what` names it for the message.
+    RemoveSeason {
+        show: ShowId,
+        season: Option<u16>,
+        what: String,
+    },
     /// The episode starts from the beginning next time.
     ClearResume(ItemId),
     /// Take these out of the library, in order (the show's item: every episode of it); `what`
@@ -261,7 +267,7 @@ impl ShowView {
     /// The menu of `scope` opened (none for an episode when there is none).
     fn open_menu(&mut self, scope: Scope) {
         let watched = self.watched(scope);
-        let mut m = match scope {
+        let m = match scope {
             Scope::Episode => {
                 let Some(e) = self.episodes().get(self.focus) else {
                     return;
@@ -283,11 +289,6 @@ impl ShowView {
                 Options::new(scope, watched, false)
             }
         };
-        if scope == Scope::Season && self.episodes().len() > SEASON_AT_ONCE {
-            m = m
-                .off(Choice::Watched, SEASON_TOO_LONG)
-                .off(Choice::Remove, SEASON_TOO_LONG);
-        }
         self.menu = Some(m);
     }
 
@@ -360,7 +361,7 @@ impl ShowView {
         let watched = self.menu.as_ref().is_some_and(|m| m.watched);
         self.menu = None;
         let show = words::full_title(&self.item);
-        let season_items = || -> Vec<ItemId> { self.episodes().iter().map(|i| i.id).collect() };
+        let season = self.seasons.get(self.season).map(|s| s.number);
         match (scope, c) {
             (Scope::Series | Scope::Film, Choice::Watched) => {
                 Step::SetWatched(vec![self.item.id], !watched)
@@ -374,17 +375,22 @@ impl ShowView {
                 what: show,
                 whole: true,
             },
-            (Scope::Season, Choice::Watched) => Step::SetWatched(season_items(), !watched),
+            (Scope::Season, Choice::Watched) => match season {
+                Some(season) => Step::SetSeasonWatched {
+                    show: self.show,
+                    season,
+                    watched: !watched,
+                },
+                None => Step::Nothing,
+            },
             (Scope::Season, Choice::Remove) => {
-                let name = self
-                    .seasons
-                    .get(self.season)
-                    .map(words::season_name)
-                    .unwrap_or_default();
-                Step::Remove {
-                    items: season_items(),
-                    what: format!("{name} of {show}"),
-                    whole: false,
+                let Some(s) = self.seasons.get(self.season) else {
+                    return Step::Nothing;
+                };
+                Step::RemoveSeason {
+                    show: self.show,
+                    season: s.number,
+                    what: format!("{} of {show}", words::season_name(s)),
                 }
             }
             (Scope::Episode, c) => {
@@ -737,11 +743,15 @@ mod tests {
         let m = v.menu.as_ref().expect("the season's options");
         assert_eq!(m.scope, Scope::Season);
         assert_eq!(m.word(Choice::Watched), "Mark season as watched");
-        let ids: Vec<ItemId> = v.episodes().iter().map(|i| i.id).collect();
-        assert_eq!(ids.len(), 3);
+        let (show, season) = (v.show, v.seasons[1].number);
+        assert_eq!(v.episodes().len(), 3);
         assert_eq!(
             v.key(Key::Select, false),
-            Step::SetWatched(ids.clone(), true)
+            Step::SetSeasonWatched {
+                show,
+                season,
+                watched: true
+            }
         );
         assert!(v.chooser, "the focus stays on the bar");
         v.key(Key::Up, false);
@@ -749,10 +759,10 @@ mod tests {
         v.key(Key::Select, false);
         assert_eq!(
             v.key(Key::Select, false),
-            Step::Remove {
-                items: ids,
+            Step::RemoveSeason {
+                show,
+                season,
                 what: "Season 2 of Harbour Lights (2015)".into(),
-                whole: false,
             }
         );
         // Back closes the menu, then the view
@@ -836,24 +846,40 @@ mod tests {
     }
 
     #[test]
-    fn a_long_season_is_not_changed_at_once_and_a_watched_one_says_unwatched() {
+    fn a_long_season_is_changed_in_one_request_and_a_watched_one_says_unwatched() {
         let mut v = opened();
         let one = v.seasons[0].episodes[0].clone();
-        v.seasons[1].episodes = (0..=SEASON_AT_ONCE as u64)
+        v.seasons[1].episodes = (0..200u64)
             .map(|n| {
                 let mut i = one.clone();
                 i.id = ItemId(900 + n);
+                i.state.watched = false;
                 i
             })
             .collect();
+        let (show, season) = (v.show, v.seasons[1].number);
         v.key(Key::Up, false);
         v.key(Key::Up, false);
         v.key(Key::Right, false);
         v.key(Key::Up, false);
-        assert_eq!(v.key(Key::Select, false), Step::Say(SEASON_TOO_LONG));
+        let m = v.menu.as_ref().expect("the season's options");
+        assert!(m.offered(Choice::Watched) && m.offered(Choice::Remove));
+        assert_eq!(
+            v.key(Key::Select, false),
+            Step::SetSeasonWatched {
+                show,
+                season,
+                watched: true
+            }
+        );
+        v.key(Key::Up, false);
         v.key(Key::Down, false);
         v.key(Key::Select, false);
-        assert_eq!(v.key(Key::Select, false), Step::Say(SEASON_TOO_LONG));
+        assert!(matches!(
+            v.key(Key::Select, false),
+            Step::RemoveSeason { season: s, .. } if s == season
+        ));
+        v.key(Key::Up, false);
         v.key(Key::Back, false);
         // the first season, every episode marked: its row says unwatched, and follows
         v.key(Key::Left, false);

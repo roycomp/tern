@@ -498,10 +498,10 @@ impl Pictures {
             | LibraryEvent::Explore { .. }
             | LibraryEvent::ExploreChanged { .. }
             | LibraryEvent::ExploreDetails { .. }
+            // the episodes are asked again, their pictures with them
+            | LibraryEvent::EpisodesChanged { .. }
             // a result's pictures are asked as any other's, once drawn
             | LibraryEvent::Search { .. } => false,
-            // placeholder for the season requests
-            LibraryEvent::EpisodesChanged { .. } => false,
         }
     }
 

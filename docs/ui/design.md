@@ -209,9 +209,10 @@ and two lines of its overview; the focused one on a capsule of brighter glass.
     the show), remove the series from Tern's library (every episode; OK, then OK again;
     the view closes);
   - a season's (under the chooser's lens): mark the season watched or unwatched, remove
-    the season from Tern's library: one request per episode, sent in order (the core has
-    no season request), for a season of at most 30 episodes; a longer season's rows are
-    dimmed and say to change its episodes one by one;
+    the season from Tern's library (OK, then OK again): one request for the season, the
+    core changing all of its episodes or none (Specials and the episodes known only by
+    date are seasons too); the view asks the episodes again when the core says they
+    changed;
   - an episode's (beside its row): mark it watched or unwatched, start from the beginning
     (an episode with a resume point, not watched), remove the episode from Tern's library.
   Removing is Tern-side only, as a film's: the files stay, and the next library update

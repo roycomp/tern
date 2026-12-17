@@ -111,9 +111,9 @@ impl Asked {
             | LibraryRequest::Places { .. }
             | LibraryRequest::SetPlace { .. }
             | LibraryRequest::Picture { .. }
+            | LibraryRequest::SetSeasonWatched { .. }
+            | LibraryRequest::RemoveSeason { .. }
             | LibraryRequest::Search { .. } => None,
-            // placeholder for the season requests
-            LibraryRequest::SetSeasonWatched { .. } | LibraryRequest::RemoveSeason { .. } => None,
         }
     }
 }
@@ -172,6 +172,8 @@ pub enum Update {
     },
     /// A kind's full list changed: the full list, if open, is asked again.
     ListChanged(Kind),
+    /// A show's seasons or episodes changed: its view, if open, asks them again.
+    EpisodesChanged(ShowId),
     Scanning(ScanCounts),
     Scanned(ScanCounts),
     /// Where matching with TMDB stands (the debug overlay's).
@@ -471,10 +473,9 @@ impl Library {
                         | LibraryRequest::Places { .. }
                         | LibraryRequest::SetPlace { .. }
                         | LibraryRequest::Picture { .. }
+                        | LibraryRequest::SetSeasonWatched { .. }
+                        | LibraryRequest::RemoveSeason { .. }
                         | LibraryRequest::Search { .. } => return Vec::new(),
-                        // placeholder for the season requests
-                        LibraryRequest::SetSeasonWatched { .. }
-                        | LibraryRequest::RemoveSeason { .. } => return Vec::new(),
                     };
                     if self.answered(id).is_some() {
                         self.later(what, refusal, now);
@@ -540,8 +541,8 @@ impl Library {
             | LibraryEvent::Place { .. }
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. } => Vec::new(),
-            // placeholder for the season requests
-            LibraryEvent::EpisodesChanged { .. } => Vec::new(),
+            // a season marked or removed: the show's view, if open, asks again
+            LibraryEvent::EpisodesChanged { show } => vec![Update::EpisodesChanged(show)],
             // only the last search's answers: an older one's (late, or still asking TMDB) dropped
             LibraryEvent::Search { id, results } => {
                 if self.is_search(id) {

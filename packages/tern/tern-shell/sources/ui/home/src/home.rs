@@ -469,6 +469,17 @@ pub enum Action {
     Browse(PathBuf),
 }
 
+/// What was asked removed from the library: items (a film, a show's item, an episode), or a
+/// show's season.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Removal {
+    Items(Vec<ItemId>),
+    Season {
+        show: lib::ShowId,
+        season: Option<u16>,
+    },
+}
+
 /// How long a message shows.
 pub const TOAST_FOR: Duration = Duration::from_millis(3500);
 
@@ -511,9 +522,9 @@ pub struct Home {
     pub scan: Option<ScanCounts>,
     /// Update library was chosen: its end is said.
     scan_asked: bool,
-    /// The last items asked removed from the library (a film, a show, a season's episodes,
-    /// an episode), and what they are (a refusal names it).
-    removing: Option<(Vec<lib::ItemId>, String)>,
+    /// The last thing asked removed from the library (a film, a show, a season, an
+    /// episode), and what it is (a refusal names it).
+    removing: Option<(Removal, String)>,
     /// Picks the hero among the recently added (`Home::seed`).
     seed: u64,
 
@@ -958,10 +969,34 @@ impl Home {
                 let title = self
                     .removing
                     .take()
-                    .filter(|(ids, _)| ids.contains(item))
+                    .filter(|(r, _)| matches!(r, Removal::Items(ids) if ids.contains(item)))
                     .map_or_else(|| "it".to_string(), |(_, title)| title);
                 let text = format!(
                     "Couldn't remove {title} from the library: {}",
+                    words::refusal(refusal)
+                );
+                self.toast(&text, now);
+            }
+            LibraryRequest::RemoveSeason { show, season } => {
+                let asked = Removal::Season {
+                    show: *show,
+                    season: *season,
+                };
+                let title = self
+                    .removing
+                    .take()
+                    .filter(|(r, _)| *r == asked)
+                    .map_or_else(|| "the season".to_string(), |(_, title)| title);
+                let text = format!(
+                    "Couldn't remove {title} from the library: {}",
+                    words::refusal(refusal)
+                );
+                self.toast(&text, now);
+            }
+            LibraryRequest::SetSeasonWatched { watched, .. } => {
+                let how = if *watched { "watched" } else { "unwatched" };
+                let text = format!(
+                    "The season couldn't be marked {how}: {}",
                     words::refusal(refusal)
                 );
                 self.toast(&text, now);
@@ -990,8 +1025,6 @@ impl Home {
             | LibraryRequest::SetPlace { .. }
             // a search refused is answered as a failed search (`crate::library`)
             | LibraryRequest::Search { .. } => {}
-            // placeholder for the season requests
-            LibraryRequest::SetSeasonWatched { .. } | LibraryRequest::RemoveSeason { .. } => {}
         }
     }
 
@@ -1749,6 +1782,26 @@ impl Home {
                 .into_iter()
                 .map(|item| Action::Library(LibraryRequest::SetWatched { item, watched }))
                 .collect(),
+            S::SetSeasonWatched {
+                show,
+                season,
+                watched,
+            } => vec![Action::Library(LibraryRequest::SetSeasonWatched {
+                show,
+                season,
+                watched,
+            })],
+            S::RemoveSeason { show, season, what } => {
+                // asked, not done: a refusal is said when the core answers one
+                let text =
+                    format!("Removing {what} from the library; the next update finds it again");
+                self.toast(&text, now);
+                self.removing = Some((Removal::Season { show, season }, what));
+                vec![Action::Library(LibraryRequest::RemoveSeason {
+                    show,
+                    season,
+                })]
+            }
             S::ClearResume(item) => vec![Action::Library(LibraryRequest::ClearResume { item })],
             S::Remove { items, what, whole } => {
                 // asked, not done: a refusal is said when the core answers one; the core
@@ -1760,7 +1813,7 @@ impl Home {
                     .iter()
                     .map(|&item| Action::Library(LibraryRequest::Remove { item }))
                     .collect();
-                self.removing = Some((items, what));
+                self.removing = Some((Removal::Items(items), what));
                 if whole {
                     self.show = None;
                     out.push(Action::CloseEpisodes);
@@ -2511,7 +2564,7 @@ impl Home {
                 let text =
                     format!("Removing {title} from the library; the next update finds it again");
                 self.toast(&text, now);
-                self.removing = Some((vec![item.id], title));
+                self.removing = Some((Removal::Items(vec![item.id]), title));
                 vec![Action::Library(LibraryRequest::Remove { item: item.id })]
             }
             S::AskArtwork(item) => vec![Action::Library(LibraryRequest::Artwork { item })],

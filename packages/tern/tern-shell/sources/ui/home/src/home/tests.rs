@@ -1282,18 +1282,22 @@ fn a_shows_options_send_the_core_its_requests() {
             .is_some_and(|v| v.episodes().iter().any(|i| i.id == id && i.state.watched))
     };
     assert!(watched(&h, focused), "the core's answer shows");
-    // Up to the bar, Up: the season's options; every episode marked, in order
+    // Up to the bar, Up: the season's options; the season marked in one request
     press(&mut h, &[Key::Up, Key::Up, Key::Up]);
     assert!(h.show.as_ref().is_some_and(|v| v.chooser));
+    let season = h
+        .show
+        .as_ref()
+        .and_then(|v| v.seasons.get(v.season))
+        .map(|s| s.number);
     let a = press(&mut h, &[Key::Up, Key::Select]);
     assert_eq!(
         sent(&mut h, a),
-        eps.iter()
-            .map(|&item| LibraryRequest::SetWatched {
-                item,
-                watched: true
-            })
-            .collect::<Vec<_>>()
+        [LibraryRequest::SetSeasonWatched {
+            show: SHOW,
+            season: season.flatten(),
+            watched: true
+        }]
     );
     assert!(eps.iter().all(|&id| watched(&h, id)));
     // Left off the first season: the bubble; the series unmarked through the show's item

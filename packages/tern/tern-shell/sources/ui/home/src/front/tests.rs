@@ -611,6 +611,25 @@ fn explore_s_tv_half_asks_the_show_lists_and_its_shows_open_as_the_tv_tab_s() {
             .is_some_and(|v| !v.seasons.is_empty()),
         "its seasons answered"
     );
+    // a season marked or removed: the open show's episodes asked again, another's not
+    use tern_api::library::{LibraryEvent, ShowId, fake::SHOW};
+    let episodes = |r: &mut Rig| {
+        r.turn();
+        r.core
+            .take_requests()
+            .into_iter()
+            .filter(|q| matches!(q, Request::Library(LibraryRequest::Episodes { .. })))
+            .count()
+    };
+    episodes(&mut r);
+    r.events(vec![CoreEvent::Library(LibraryEvent::EpisodesChanged {
+        show: ShowId(SHOW.0 + 7),
+    })]);
+    assert_eq!(episodes(&mut r), 0);
+    r.events(vec![CoreEvent::Library(LibraryEvent::EpisodesChanged {
+        show: SHOW,
+    })]);
+    assert_eq!(episodes(&mut r), 1);
     r.key(Key::Back);
     r.turn();
     assert!(r.front.home.show.is_none());

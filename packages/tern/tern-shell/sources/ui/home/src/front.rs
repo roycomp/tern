@@ -477,6 +477,12 @@ impl Front {
                 }
                 return;
             }
+            Update::EpisodesChanged(show) => {
+                if self.home.show_open() == Some(show) {
+                    self.library.ask_episodes(show);
+                }
+                return;
+            }
             Update::Scanning(counts) => {
                 if !self.home.scanning(counts) {
                     return;
