@@ -15,14 +15,10 @@ new session is at the end.
    step, the SD card, a changed address, or the Pi being off). The user is to say whether
    it is powered and what the TV shows; then power-cycle, or reflash from `target/`.
    **Nothing built since `b0894d5` has run on the Pi.**
-2. **Do not push yet.** The unpushed history (GitHub is at `3225172`; over 100 local
-   commits on `main`) still holds private details that are gone from the files: the
-   user's time zone in `c8e89ca` (removed in `e343c37`), library counts in `86bc752`'s
-   journal text, and a private film count in fixtures from `bac9910` on (removed in
-   `e343c37`, `1920089`, `d2183ae`). The user was asked whether to rewrite the unpushed
-   commits and has not answered. A rewrite is done as before the repository's move
-   (journal, 2026-12-14): backup ref first, rewrite, compare trees commit by commit,
-   reviewer, never push.
+2. **History rewritten (2026-12-17); not pushed.** The user chose a rewrite and it is done and reviewed
+   (journal: "The unpushed history rewritten"). Pre-rewrite hashes cited in the docs exist only on the
+   local `backup/*` branches: delete those before any `git push --all`. Open: the user may want the
+   "weekly limit" remarks and a quote naming two library-manager programs gone as well.
 
 ## Tern today
 

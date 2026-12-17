@@ -104,3 +104,4 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | The 2026-12-17 late-evening handoff | `journal.md:2533` 2026-12-17 — A second handoff | [handoff.md](handoff.md) | |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.
+| The unpushed history rewritten (private details out of all 54 commits) | `journal.md:2539` 2026-12-17 — The unpushed history rewritten | [review log](logs/2026-12-17-history-rewrite-review.md) | |

@@ -2535,3 +2535,18 @@ Docs) from this project's sessions; `/mcp` turns one back on. Left to the user: 
 The handoff brought up to date: HEAD, the token-economy rules and the smaller start (what is
 done, what is not tried yet), and that both "Needs the user" items are still open. The prompt
 for a new session now says `CLAUDE.md` is already loaded.
+
+## 2026-12-17 — The unpushed history rewritten
+
+- The user chose to rewrite. Backup branches first (`backup/pre-rewrite-2026-12-17`, and
+  `backup/rewrite1-2026-12-17` after the first pass), then `git filter-branch --tree-filter`
+  over `origin/main..main` applying, to every commit, the literal replacements the fixing
+  commits (`e343c37`, `1920089`, `d2183ae`) had made later; the two fix-ups that became empty
+  were dropped (54 commits left). A reviewer found one more library count in `requests.md`
+  and a local clock time in the handoff; both taken out in a second pass. Final tree equals
+  the pre-rewrite tree except that one `requests.md` line. Review log:
+  `docs/logs/2026-12-17-history-rewrite-review.md`.
+- Left as they are, for the user: the "weekly limit" remarks (account history, no zone), a
+  quote naming two library-manager programs, and 17 pre-rewrite hashes cited in the docs
+  (they exist only in the backup branches). Delete both backup branches before any
+  `git push --all`. Nothing was pushed.
