@@ -636,6 +636,24 @@ impl Library {
             .query(&[Value::Int(group.0)], |r| r.int(0).map(FileId))?)
     }
 
+    /// The episodes of the show `group` in season `season` there now (none: those known by
+    /// their date only), as [`Library::episodes_of`] has them.
+    pub fn files_of_season(&mut self, group: GroupId, season: Option<u16>) -> Result<Vec<FileId>> {
+        Ok(self
+            .stmt(
+                "SELECT f.id FROM recognised r JOIN files f ON f.id = r.file \
+                 WHERE r.grp = ?1 AND r.kind = 2 AND f.missing_since IS NULL \
+                 AND r.season IS ?2 ORDER BY f.id",
+            )?
+            .query(
+                &[
+                    Value::Int(group.0),
+                    season.map_or(Value::Null, |s| Value::Int(i64::from(s))),
+                ],
+                |r| r.int(0).map(FileId),
+            )?)
+    }
+
     /// The title `group` is matched to: its id here, its kind and its TMDB id.
     pub fn title_ref_of_group(&mut self, group: GroupId) -> Result<Option<(i64, TitleKind, i64)>> {
         Ok(self

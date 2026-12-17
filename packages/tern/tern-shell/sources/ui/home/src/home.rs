@@ -990,6 +990,8 @@ impl Home {
             | LibraryRequest::SetPlace { .. }
             // a search refused is answered as a failed search (`crate::library`)
             | LibraryRequest::Search { .. } => {}
+            // placeholder for the season requests
+            LibraryRequest::SetSeasonWatched { .. } | LibraryRequest::RemoveSeason { .. } => {}
         }
     }
 

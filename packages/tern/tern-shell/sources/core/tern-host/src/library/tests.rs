@@ -13,8 +13,8 @@ use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
 use tern_api::library::{
-    Kind, LibraryEvent, List, NotYet, PlaceSetting, QueryId, Recording, Row, ScanCounts, Sort,
-    Title,
+    Kind, LibraryEvent, List, NotYet, PlaceSetting, QueryId, Recording, Row, ScanCounts, ShowId,
+    Sort, Title,
 };
 use tern_core::browse::{self, Entry, ListError, ListErrorKind, Listed, Listing, Place, RootKind};
 use tern_library::scan::Stat;
@@ -1029,6 +1029,307 @@ fn an_item_removed_leaves_the_library_not_the_disk() {
     assert_eq!(r.scanned().new, 3);
     let films = r.all(Kind::Films, Sort::Title).expect("films").items;
     assert_eq!(titles(&films), ["Paper Boat", "Ten Lanterns"]);
+}
+
+/// A show with specials (season 0) and two seasons, for the season requests.
+fn seasons() -> Fs {
+    let ep = |s: u32, e: u32| {
+        format!(
+            "/media/network/tv/Harbour Lights/Season {s:02}/Harbour Lights - S{s:02}E{e:02}.mkv"
+        )
+    };
+    let fs = Fs::default();
+    for (s, e) in [(0, 1), (1, 1), (1, 2), (2, 1)] {
+        fs.add(&ep(s, e), 900_000_000);
+    }
+    fs
+}
+
+/// A season's number, and whether each of its episodes is watched.
+type Watched = (Option<u16>, Vec<bool>);
+
+impl Rig {
+    /// The show's seasons, by number, with whether each episode is watched.
+    fn seasons_of(&mut self, show: ShowId) -> Result<Vec<Watched>, LibraryError> {
+        let id = self.id();
+        self.host
+            .ask(LibraryRequest::Episodes { id, show })
+            .expect("asked");
+        let seasons = self.wait("the show's episodes", |n| match n {
+            LibraryNote::Event(LibraryEvent::Episodes { id: i, seasons, .. }, _) if *i == id => {
+                Some(seasons.clone())
+            }
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        })?;
+        Ok(seasons
+            .into_iter()
+            .map(|s| {
+                let watched = s.episodes.iter().map(|e| e.state.watched).collect();
+                (s.number, watched)
+            })
+            .collect())
+    }
+}
+
+/// A season marked watched, or not, and taken out of the library, each in one go: every
+/// episode of it and no other (specials, season 0, as any), the events of a show's marks and
+/// removal with the show's episodes said changed; a season with no episode, or of no show,
+/// refused; the files never touched, found again by the next scan.
+#[test]
+fn a_season_is_marked_and_removed_in_one_go() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = seasons();
+    let mut r = Rig::start(config(&scratch, &fs));
+    r.scanned();
+    let show = r.all(Kind::Shows, Sort::Title).expect("shows").items[0].clone();
+    let sid = show.show.expect("a show");
+    assert_eq!(
+        r.seasons_of(sid),
+        Ok(vec![
+            (Some(0), vec![false]),
+            (Some(1), vec![false, false]),
+            (Some(2), vec![false])
+        ])
+    );
+    // a resume point in season 1 goes with the mark
+    let id = r.id();
+    r.host
+        .ask(LibraryRequest::Episodes { id, show: sid })
+        .expect("asked");
+    let files = r.wait("the show's files", |n| match n {
+        LibraryNote::Event(LibraryEvent::Episodes { id: i, .. }, files) if *i == id => {
+            Some(files.clone())
+        }
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    let (first, path) = files
+        .into_iter()
+        .find(|(_, p)| p.to_string_lossy().ends_with("S01E01.mkv"))
+        .expect("an episode of season 1");
+    r.host.save(Save {
+        path,
+        item: None,
+        recording: Recording::Resume(Duration::from_secs(600)),
+        duration: None,
+        first: false,
+    });
+    assert!(r.item_told(first).state.resume.is_some());
+
+    r.heard.clear();
+    r.host
+        .ask(LibraryRequest::SetSeasonWatched {
+            show: sid,
+            season: Some(1),
+            watched: true,
+        })
+        .expect("asked");
+    assert!(r.told(&LibraryEvent::EpisodesChanged { show: sid }));
+    let marked: Vec<_> = r
+        .heard
+        .iter()
+        .filter_map(|n| match n {
+            LibraryNote::Event(LibraryEvent::Item { item }, _) => Some(item.clone()),
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        })
+        .collect();
+    assert_eq!(marked.len(), 2);
+    assert!(
+        marked
+            .iter()
+            .all(|i| i.state.watched && i.state.resume.is_none())
+    );
+    assert!(r.told(&LibraryEvent::RowChanged {
+        row: Row::Resume,
+        kind: Kind::Shows
+    }));
+    assert!(r.heard.iter().any(|n| matches!(
+        n,
+        LibraryNote::Event(LibraryEvent::ItemChanged { item }, _) if item.id == show.id
+    )));
+    // the specials, as a season of their own
+    r.host
+        .ask(LibraryRequest::SetSeasonWatched {
+            show: sid,
+            season: Some(0),
+            watched: true,
+        })
+        .expect("asked");
+    r.wait("the specials marked", |n| match n {
+        LibraryNote::Event(LibraryEvent::EpisodesChanged { .. }, _) => Some(()),
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    assert_eq!(
+        r.seasons_of(sid),
+        Ok(vec![
+            (Some(0), vec![true]),
+            (Some(1), vec![true, true]),
+            (Some(2), vec![false])
+        ])
+    );
+    r.host
+        .ask(LibraryRequest::SetSeasonWatched {
+            show: sid,
+            season: Some(1),
+            watched: false,
+        })
+        .expect("asked");
+    r.wait("season 1 unmarked", |n| match n {
+        LibraryNote::Event(LibraryEvent::EpisodesChanged { .. }, _) => Some(()),
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    assert_eq!(
+        r.seasons_of(sid),
+        Ok(vec![
+            (Some(0), vec![true]),
+            (Some(1), vec![false, false]),
+            (Some(2), vec![false])
+        ])
+    );
+
+    // no such season, nor show; no episodes known by date only
+    for (show, season) in [(sid, Some(7)), (sid, None), (ShowId(9999), Some(1))] {
+        assert_eq!(
+            r.refused(LibraryRequest::SetSeasonWatched {
+                show,
+                season,
+                watched: true
+            }),
+            LibraryError::NoSuchItem
+        );
+        assert_eq!(
+            r.refused(LibraryRequest::RemoveSeason { show, season }),
+            LibraryError::NoSuchItem
+        );
+    }
+
+    // the specials taken out: the rows and the list of shows, and the show's episodes
+    r.heard.clear();
+    r.host
+        .ask(LibraryRequest::RemoveSeason {
+            show: sid,
+            season: Some(0),
+        })
+        .expect("asked");
+    assert!(r.told(&LibraryEvent::EpisodesChanged { show: sid }));
+    for row in [
+        Row::Resume,
+        Row::Continue,
+        Row::RecentlyAdded,
+        Row::TopOfYear,
+    ] {
+        let e = LibraryEvent::RowChanged {
+            row,
+            kind: Kind::Shows,
+        };
+        assert!(r.told(&e), "{row:?}");
+    }
+    assert!(r.told(&LibraryEvent::ListChanged { kind: Kind::Shows }));
+    assert_eq!(
+        r.seasons_of(sid),
+        Ok(vec![(Some(1), vec![false, false]), (Some(2), vec![false])])
+    );
+    assert_eq!(
+        r.refused(LibraryRequest::RemoveSeason {
+            show: sid,
+            season: Some(0)
+        }),
+        LibraryError::NoSuchItem
+    );
+    // season 1 too: the show keeps season 2
+    r.host
+        .ask(LibraryRequest::RemoveSeason {
+            show: sid,
+            season: Some(1),
+        })
+        .expect("asked");
+    r.wait("season 1 removed", |n| match n {
+        LibraryNote::Event(LibraryEvent::EpisodesChanged { .. }, _) => Some(()),
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    assert_eq!(r.seasons_of(sid), Ok(vec![(Some(2), vec![false])]));
+    let shows = r.all(Kind::Shows, Sort::Title).expect("shows").items;
+    assert!(matches!(&shows[0].title, Title::Show { episodes: 1, .. }));
+
+    // the files are where they were: the next scan adds them again, as new
+    assert_eq!(fs.lock().files.len(), 4);
+    r.heard.clear();
+    r.host.scan();
+    assert_eq!(r.scanned().new, 3);
+    assert_eq!(
+        r.seasons_of(sid),
+        Ok(vec![
+            (Some(0), vec![false]),
+            (Some(1), vec![false, false]),
+            (Some(2), vec![false])
+        ])
+    );
+}
+
+/// A season's request is one transaction: a step failing midway leaves every episode as it
+/// was (none marked, none removed).
+#[test]
+fn a_season_is_all_or_nothing() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = seasons();
+    let sid = {
+        let mut r = Rig::start(config(&scratch, &fs));
+        r.scanned();
+        r.all(Kind::Shows, Sort::Title).expect("shows").items[0]
+            .show
+            .expect("a show")
+    };
+    let mut lib = open(&scratch.db()).expect("the store");
+    let group = crate::api::library::group_of(sid).expect("a group");
+    let files = lib.files_of_season(group, Some(1)).expect("season 1");
+    assert_eq!(files.len(), 2);
+    let fail = || {
+        tern_library::store::Error::Sqlite(tern_library::sqlite::Error {
+            code: 1,
+            message: "a step that fails".to_string(),
+        })
+    };
+    // the first episode marked, the second fails: the first isn't marked either
+    let done = worker::all_or_none(&mut lib, &files, |lib, f| {
+        if f == files[1] {
+            return Err(fail());
+        }
+        lib.set_watched(f, true, 1_800_000_000)
+    });
+    assert!(done.is_err());
+    for f in &files {
+        assert!(!lib.state(*f).expect("its state").watched);
+    }
+    // the first forgotten, the second fails: both still there
+    let done = worker::all_or_none(&mut lib, &files, |lib, f| {
+        if f == files[1] {
+            return Err(fail());
+        }
+        lib.forget_file(f)
+    });
+    assert!(done.is_err());
+    assert_eq!(
+        lib.files_of_season(group, Some(1)).expect("season 1"),
+        files
+    );
+    // and without a failure, all of them
+    worker::all_or_none(&mut lib, &files, |lib, f| {
+        lib.set_watched(f, true, 1_800_000_000)
+    })
+    .expect("marked");
+    for f in &files {
+        assert!(lib.state(*f).expect("its state").watched);
+    }
+    assert_eq!(
+        lib.files_of_season(group, Some(0)).expect("specials").len(),
+        1
+    );
+    assert_eq!(lib.files_of_season(group, None).expect("by date"), []);
 }
 
 mod search;

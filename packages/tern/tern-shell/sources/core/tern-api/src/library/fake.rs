@@ -15,7 +15,9 @@
 //! generated pictures (each a gradient in a colour of its own; a logo with alpha), one film
 //! unmatched, the file not recognised not asked; the show grouped in `All` of shows
 //! ([`SHOW`], its item [`show_item`]); `Episodes`, `Details` and `Picture` answered at once
-//! (a picture decoded to fit the size asked, as the core does). [`FakeLibrary::hold_picture`]
+//! (a picture decoded to fit the size asked, as the core does); the show's item's marks,
+//! artwork and removal and a season's marks and removal (`SetSeasonWatched`, `RemoveSeason`)
+//! answered as the core answers them. [`FakeLibrary::hold_picture`]
 //! makes a picture "being fetched" until [`FakeLibrary::release_picture`].
 //!
 //! Step 3's (ratings, Explore: `explore`): the matched films and the show carry made-up
@@ -76,6 +78,24 @@ struct Playing {
     /// Recorded once already in this session.
     saved: bool,
     watched: bool,
+}
+
+/// An episode's season, as [`Season::number`] has it.
+fn season_of(e: &Entry) -> Option<u16> {
+    match &e.item.title {
+        Title::Episode { season, .. } => *season,
+        Title::Film { .. } | Title::Show { .. } | Title::Unknown { .. } => None,
+    }
+}
+
+/// Items of `kind` taken out: its rows and its full list said changed.
+fn removed(kind: Kind) -> Vec<CoreEvent> {
+    let mut out: Vec<CoreEvent> = [Row::Resume, Row::Continue, Row::RecentlyAdded]
+        .into_iter()
+        .map(|row| LibraryEvent::RowChanged { row, kind }.into())
+        .collect();
+    out.push(LibraryEvent::ListChanged { kind }.into());
+    out
 }
 
 /// A generated picture as one to choose: its own preview.
@@ -540,16 +560,28 @@ impl FakeLibrary {
     /// The show as one item (`All` of shows).
     pub fn show(&self) -> Item {
         let episodes = self.of_kind(Kind::Shows).count();
+        let mut seasons: Vec<Option<u16>> = self.of_kind(Kind::Shows).map(season_of).collect();
+        seasons.dedup();
+        // the show's poster and backdrop are its episodes' (a choice is made for them all)
+        let mut artwork = art(51, 52, Some(53), None);
+        if let (Some(a), Some(e)) = (
+            artwork.as_mut(),
+            self.of_kind(Kind::Shows)
+                .find_map(|e| e.item.artwork.as_ref()),
+        ) {
+            a.poster = e.poster;
+            a.backdrop = e.backdrop;
+        }
         Item {
             id: show_item(),
             title: Title::Show {
                 name: "Harbour Lights".into(),
                 episodes: u32::try_from(episodes).unwrap_or(0),
-                seasons: 1,
+                seasons: u16::try_from(seasons.len()).unwrap_or(0),
             },
             year: Some(2015),
             state: UserState::default(),
-            artwork: art(51, 52, Some(53), None),
+            artwork,
             show: Some(SHOW),
             matched: MatchState::Matched,
             details: Some(Box::new(show_details())),
@@ -638,7 +670,7 @@ impl FakeLibrary {
     /// The item `id`, as the library has it now (the show's too).
     pub fn item(&self, id: ItemId) -> Option<Item> {
         if id == show_item() {
-            return Some(self.show());
+            return self.has_show().then(|| self.show());
         }
         self.entry(id).map(|e| e.item.clone())
     }
@@ -663,6 +695,22 @@ impl FakeLibrary {
 
     fn of_kind(&self, kind: Kind) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(move |e| e.kind == kind)
+    }
+
+    /// The show has an episode left (else it is gone, as the core's is).
+    fn has_show(&self) -> bool {
+        self.of_kind(Kind::Shows).next().is_some()
+    }
+
+    /// The show's episodes of `season` (as [`Season::number`] has it), if `show` is the show.
+    fn season_ids(&self, show: ShowId, season: Option<u16>) -> Vec<ItemId> {
+        if show != SHOW {
+            return Vec::new();
+        }
+        self.of_kind(Kind::Shows)
+            .filter(|e| season_of(e) == season)
+            .map(|e| e.item.id)
+            .collect()
     }
 
     fn row(&self, row: Row, kind: Kind, limit: u16) -> Result<Vec<Item>, LibraryError> {
@@ -784,7 +832,7 @@ impl FakeLibrary {
             return match sort {
                 Sort::Title | Sort::Year | Sort::DateAdded | Sort::Rating | Sort::Runtime => {
                     Ok(List {
-                        items: vec![self.show()],
+                        items: self.item(show_item()).into_iter().collect(),
                         truncated: false,
                     })
                 }
@@ -961,6 +1009,23 @@ impl FakeLibrary {
                     .into(),
                 ]
             }
+            LibraryRequest::Artwork { item } if *item == show_item() => {
+                let choices = if self.has_show() {
+                    Ok(ArtworkChoices {
+                        posters: [11, 21, 31].map(choice).to_vec(),
+                        backdrops: [12, 22, 32].map(choice).to_vec(),
+                    })
+                } else {
+                    Err(LibraryError::NoSuchItem)
+                };
+                vec![
+                    LibraryEvent::Artwork {
+                        item: *item,
+                        choices,
+                    }
+                    .into(),
+                ]
+            }
             LibraryRequest::Artwork { item } => {
                 let choices = match self.entry_mut(*item) {
                     None => Err(LibraryError::NoSuchItem),
@@ -989,6 +1054,27 @@ impl FakeLibrary {
                 if !known(poster, &[11, 21, 31]) || !known(backdrop, &[12, 22, 32]) {
                     return refused(LibraryError::NoPicture);
                 }
+                // the show's: every episode of it, then the show's item (as the core says it)
+                if *item == show_item() {
+                    if !self.has_show() {
+                        return refused(LibraryError::NoSuchItem);
+                    }
+                    let mut out: Vec<CoreEvent> = Vec::new();
+                    for e in self.entries.iter_mut().filter(|e| e.kind == Kind::Shows) {
+                        let mut art = e.item.artwork.take().unwrap_or_default();
+                        art.poster = poster.or(art.poster);
+                        art.backdrop = backdrop.or(art.backdrop);
+                        e.item.artwork = Some(art);
+                        out.push(
+                            LibraryEvent::ItemChanged {
+                                item: e.item.clone(),
+                            }
+                            .into(),
+                        );
+                    }
+                    out.push(LibraryEvent::ItemChanged { item: self.show() }.into());
+                    return out;
+                }
                 let Some(e) = self.entry_mut(*item) else {
                     return refused(LibraryError::NoSuchItem);
                 };
@@ -1003,16 +1089,61 @@ impl FakeLibrary {
                     .into(),
                 ]
             }
+            LibraryRequest::Remove { item } if *item == show_item() => {
+                if !self.has_show() {
+                    return refused(LibraryError::NoSuchItem);
+                }
+                self.entries.retain(|e| e.kind != Kind::Shows);
+                removed(Kind::Shows)
+            }
             LibraryRequest::Remove { item } => {
                 let Some(kind) = self.entry_mut(*item).map(|e| e.kind) else {
                     return refused(LibraryError::NoSuchItem);
                 };
                 self.entries.retain(|e| e.item.id != *item);
-                let mut out: Vec<_> = [Row::Resume, Row::Continue, Row::RecentlyAdded]
-                    .into_iter()
-                    .map(|row| LibraryEvent::RowChanged { row, kind }.into())
-                    .collect();
-                out.push(LibraryEvent::ListChanged { kind }.into());
+                removed(kind)
+            }
+            LibraryRequest::SetSeasonWatched {
+                show,
+                season,
+                watched,
+            } => {
+                let ids = self.season_ids(*show, *season);
+                if ids.is_empty() {
+                    return refused(LibraryError::NoSuchItem);
+                }
+                let mut out: Vec<CoreEvent> = Vec::new();
+                for e in self.entries.iter_mut().filter(|e| ids.contains(&e.item.id)) {
+                    e.item.state.watched = *watched;
+                    if *watched {
+                        e.item.state.resume = None;
+                    }
+                    out.push(
+                        LibraryEvent::Item {
+                            item: e.item.clone(),
+                        }
+                        .into(),
+                    );
+                }
+                out.push(LibraryEvent::ItemChanged { item: self.show() }.into());
+                out.push(
+                    LibraryEvent::RowChanged {
+                        row: Row::Resume,
+                        kind: Kind::Shows,
+                    }
+                    .into(),
+                );
+                out.push(LibraryEvent::EpisodesChanged { show: *show }.into());
+                out
+            }
+            LibraryRequest::RemoveSeason { show, season } => {
+                let ids = self.season_ids(*show, *season);
+                if ids.is_empty() {
+                    return refused(LibraryError::NoSuchItem);
+                }
+                self.entries.retain(|e| !ids.contains(&e.item.id));
+                let mut out = removed(Kind::Shows);
+                out.push(LibraryEvent::EpisodesChanged { show: *show }.into());
                 out
             }
             LibraryRequest::ClearResume { item } => {
@@ -1081,13 +1212,24 @@ impl FakeLibrary {
                 .into(),
             ],
             LibraryRequest::Episodes { id, show } => {
-                let seasons = if *show == SHOW {
-                    Ok(vec![Season {
-                        number: Some(1),
-                        name: Some("Season 1".into()),
-                        poster: Some(PictureId(51)),
-                        episodes: self.of_kind(Kind::Shows).map(|e| e.item.clone()).collect(),
-                    }])
+                let seasons = if *show == SHOW && self.has_show() {
+                    let mut seasons: Vec<Season> = Vec::new();
+                    for e in self.of_kind(Kind::Shows) {
+                        let number = season_of(e);
+                        if seasons.last().is_none_or(|s| s.number != number) {
+                            let first = number == Some(1);
+                            seasons.push(Season {
+                                number,
+                                name: first.then(|| "Season 1".into()),
+                                poster: first.then_some(PictureId(51)),
+                                episodes: Vec::new(),
+                            });
+                        }
+                        if let Some(s) = seasons.last_mut() {
+                            s.episodes.push(e.item.clone());
+                        }
+                    }
+                    Ok(seasons)
                 } else {
                     Err(LibraryError::NoSuchItem)
                 };
@@ -1557,6 +1699,176 @@ mod tests {
             }
             .into()]
         );
+    }
+
+    /// The library's events among `events`.
+    fn library(events: Vec<CoreEvent>) -> Vec<LibraryEvent> {
+        events
+            .into_iter()
+            .filter_map(|e| match e {
+                CoreEvent::Library(e) => Some(e),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A season's number and its episodes' ids.
+    type Numbered = (Option<u16>, Vec<ItemId>);
+
+    /// The show's seasons by number, each with its episodes' ids.
+    fn seasons(lib: &mut FakeLibrary) -> Result<Vec<Numbered>, LibraryError> {
+        let e = one(
+            lib,
+            LibraryRequest::Episodes {
+                id: QueryId(9),
+                show: SHOW,
+            },
+        );
+        let LibraryEvent::Episodes { seasons, .. } = e else {
+            panic!("not the episodes: {e:?}");
+        };
+        seasons.map(|s| {
+            s.into_iter()
+                .map(|s| (s.number, s.episodes.iter().map(|e| e.id).collect()))
+                .collect()
+        })
+    }
+
+    /// A season marked and removed in one go, with the events the core sends; a season with
+    /// no episode or another show's refused; the show's item's artwork listed, chosen for
+    /// every episode, and the show removed whole.
+    #[test]
+    fn the_show_s_seasons_and_its_item() {
+        let mut lib = FakeLibrary::new();
+        let mut s = FakeSessions::new();
+        let eps = vec![ItemId(5), ItemId(6), ItemId(7)];
+        assert_eq!(seasons(&mut lib), Ok(vec![(Some(1), eps.clone())]));
+        // season 1 watched: each episode (the one in progress without its resume point), the
+        // show's item, its resume row and its episodes
+        let out = library(lib.request(
+            &LibraryRequest::SetSeasonWatched {
+                show: SHOW,
+                season: Some(1),
+                watched: true,
+            },
+            &mut s,
+        ));
+        let marked: Vec<&Item> = out
+            .iter()
+            .filter_map(|e| match e {
+                LibraryEvent::Item { item } => Some(item),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(marked.iter().map(|i| i.id).collect::<Vec<_>>(), eps);
+        assert!(
+            marked
+                .iter()
+                .all(|i| i.state.watched && i.state.resume.is_none())
+        );
+        assert_eq!(
+            out[3..],
+            [
+                LibraryEvent::ItemChanged { item: lib.show() },
+                LibraryEvent::RowChanged {
+                    row: Row::Resume,
+                    kind: Kind::Shows
+                },
+                LibraryEvent::EpisodesChanged { show: SHOW },
+            ]
+        );
+        let out = library(lib.request(
+            &LibraryRequest::SetSeasonWatched {
+                show: SHOW,
+                season: Some(1),
+                watched: false,
+            },
+            &mut s,
+        ));
+        assert!(out.iter().all(|e| match e {
+            LibraryEvent::Item { item } => !item.state.watched,
+            _ => true,
+        }));
+        // specials (season 0) the fake has none; nor another show
+        for (show, season) in [(SHOW, Some(0)), (SHOW, None), (ShowId(2), Some(1))] {
+            for r in [
+                LibraryRequest::SetSeasonWatched {
+                    show,
+                    season,
+                    watched: true,
+                },
+                LibraryRequest::RemoveSeason { show, season },
+            ] {
+                assert_eq!(
+                    one(&mut lib, r.clone()),
+                    LibraryEvent::Refused {
+                        request: r,
+                        refusal: LibraryError::NoSuchItem
+                    }
+                );
+            }
+        }
+
+        // the show's item: its artwork listed and chosen for every episode
+        let a = one(&mut lib, LibraryRequest::Artwork { item: show_item() });
+        assert!(matches!(a, LibraryEvent::Artwork { choices: Ok(_), .. }));
+        let out = library(lib.request(
+            &LibraryRequest::SetArtwork {
+                item: show_item(),
+                poster: Some(PictureId(21)),
+                backdrop: None,
+            },
+            &mut s,
+        ));
+        assert_eq!(out.len(), 4);
+        for e in &out {
+            let LibraryEvent::ItemChanged { item } = e else {
+                panic!("not an item changed: {e:?}");
+            };
+            let art = item.artwork.as_deref().expect("artwork");
+            assert_eq!(
+                (art.poster, art.backdrop),
+                (Some(PictureId(21)), Some(PictureId(52)))
+            );
+        }
+
+        // season 1 removed: the rows and list of shows, the show's episodes; the show gone
+        let out = library(lib.request(
+            &LibraryRequest::RemoveSeason {
+                show: SHOW,
+                season: Some(1),
+            },
+            &mut s,
+        ));
+        assert_eq!(
+            out.last(),
+            Some(&LibraryEvent::EpisodesChanged { show: SHOW })
+        );
+        assert!(out.contains(&LibraryEvent::ListChanged { kind: Kind::Shows }));
+        assert_eq!(seasons(&mut lib), Err(LibraryError::NoSuchItem));
+        assert_eq!(
+            lib.list(Kind::Shows, Sort::Title).map(|l| l.items),
+            Ok(vec![])
+        );
+        let r = LibraryRequest::Remove { item: show_item() };
+        assert_eq!(
+            one(&mut lib, r.clone()),
+            LibraryEvent::Refused {
+                request: r,
+                refusal: LibraryError::NoSuchItem
+            }
+        );
+
+        // the show's item removed whole
+        let mut lib = FakeLibrary::new();
+        let out = library(lib.request(&LibraryRequest::Remove { item: show_item() }, &mut s));
+        assert_eq!(
+            out.last(),
+            Some(&LibraryEvent::ListChanged { kind: Kind::Shows })
+        );
+        assert_eq!(lib.of_kind(Kind::Shows).count(), 0);
+        assert_eq!(lib.item(show_item()), None);
+        assert_eq!(lib.of_kind(Kind::Films).count(), 5);
     }
 
     fn items(events: &[CoreEvent]) -> Vec<Item> {

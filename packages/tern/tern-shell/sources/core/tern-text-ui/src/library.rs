@@ -510,6 +510,11 @@ impl Shelves {
                 );
                 Vec::new()
             }
+            // a season marked or removed: the show's episodes asked again
+            LibraryEvent::EpisodesChanged { show } => match &self.open {
+                Some(open) if open.page == Page::Episodes(show) => self.ask(),
+                Some(_) | None => Vec::new(),
+            },
             LibraryEvent::Scanning { counts } => {
                 self.scan = Some((counts, false));
                 Vec::new()
@@ -1313,6 +1318,19 @@ mod tests {
             s.key(Key::Select, true),
             Outcome::Play(ItemId(7), "Harbour Lights S01E01 · Fog".into())
         );
+        // a season of it marked or removed: its episodes asked again; another show's: not
+        assert!(
+            s.event(LibraryEvent::EpisodesChanged { show: ShowId(5) })
+                .is_empty()
+        );
+        assert!(matches!(
+            s.event(LibraryEvent::EpisodesChanged { show: ShowId(4) })
+                .as_slice(),
+            [Request::Library(LibraryRequest::Episodes {
+                show: ShowId(4),
+                ..
+            })]
+        ));
         // Back: the shows again, the focus where it was
         s.key(Key::Back, true);
         let open = s.open.as_ref().expect("the shows");

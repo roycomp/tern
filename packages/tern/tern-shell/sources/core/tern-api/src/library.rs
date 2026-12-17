@@ -35,6 +35,15 @@
 //! - [`LibraryRequest::Remove`] is answered with the rows and the full list of the item's
 //!   kind said to have changed ([`LibraryEvent::RowChanged`], [`LibraryEvent::ListChanged`]);
 //!   or refused.
+//! - A season's marks and removal, [`LibraryRequest::SetSeasonWatched`] and
+//!   [`LibraryRequest::RemoveSeason`], are each one transaction over the season's episodes on
+//!   the box (all of them or none: a refusal leaves the season as it was). They are answered
+//!   as their item requests are for a show's item ([`LibraryRequest::SetWatched`]: each
+//!   episode as it is then, the show's item changed and its resume row;
+//!   [`LibraryRequest::Remove`]: the rows and the full list of shows), then
+//!   [`LibraryEvent::EpisodesChanged`] for the show (a view that asked its
+//!   [`LibraryRequest::Episodes`] asks again); or refused, [`LibraryError::NoSuchItem`] for a
+//!   show the core doesn't know or a season with no episode on the box.
 //! - [`LibraryRequest::Scan`] scans every place now (the Power menu's "Update library"): the
 //!   scan's counts come as [`LibraryEvent::Scanning`] while it runs (merged while they wait:
 //!   only the latest matters) and [`LibraryEvent::Scanned`] once it has been through every
@@ -565,7 +574,8 @@ pub enum LibraryError {
     Store { code: i32 },
     /// Too many library requests wait for the store; ask again.
     Busy,
-    /// No item has this id (nor show, for [`LibraryRequest::Episodes`]).
+    /// No item has this id (nor show, for [`LibraryRequest::Episodes`]; nor season with an
+    /// episode on the box, for a season's request).
     NoSuchItem,
     /// No picture to be had: an id the core doesn't know, a fetch that failed for good, or a
     /// file that isn't a picture it decodes.
@@ -913,6 +923,20 @@ pub enum LibraryRequest {
     /// knows of its files goes (their marks and resume points too); the files themselves are
     /// never touched. A later scan that finds them adds them again, as new.
     Remove { item: ItemId },
+    /// Mark every episode of a show's season on the box watched (their resume points go) or
+    /// not, as [`LibraryRequest::SetWatched`] marks one: all of them or none. `season` is
+    /// the season's [`Season::number`] as [`LibraryEvent::Episodes`] gave it (0: specials;
+    /// none: the episodes known by their date only).
+    SetSeasonWatched {
+        show: ShowId,
+        season: Option<u16>,
+        watched: bool,
+    },
+    /// Take a show's season out of the library, as [`LibraryRequest::Remove`] takes an item:
+    /// what the box knows of the season's files goes, all of them or none; the files
+    /// themselves are never touched, and a later scan that finds them adds them again, as
+    /// new. `season` as for [`LibraryRequest::SetSeasonWatched`].
+    RemoveSeason { show: ShowId, season: Option<u16> },
     /// Every poster and backdrop TMDB has for the item's title (a film's; an episode's or
     /// a show's item: the show's), to choose from: asked of TMDB now, and only for this.
     /// Answered once by [`LibraryEvent::Artwork`]. The pictures are fetched as each is asked
@@ -1015,6 +1039,10 @@ pub enum LibraryEvent {
         show: ShowId,
         seasons: Result<Vec<Season>, LibraryError>,
     },
+    /// A show's seasons or episodes changed by a season's request
+    /// ([`LibraryRequest::SetSeasonWatched`], [`LibraryRequest::RemoveSeason`]): a view
+    /// showing its [`LibraryRequest::Episodes`] asks again.
+    EpisodesChanged { show: ShowId },
     /// The answer to [`LibraryRequest::Details`].
     Details {
         id: QueryId,

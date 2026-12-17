@@ -268,6 +268,7 @@ impl ExplorePage {
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. }
             | LibraryEvent::Episodes { .. }
+            | LibraryEvent::EpisodesChanged { .. }
             | LibraryEvent::Artwork { .. }
             | LibraryEvent::ItemChanged { .. }
             | LibraryEvent::Matching { .. }

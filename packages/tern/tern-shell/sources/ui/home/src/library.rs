@@ -112,6 +112,8 @@ impl Asked {
             | LibraryRequest::SetPlace { .. }
             | LibraryRequest::Picture { .. }
             | LibraryRequest::Search { .. } => None,
+            // placeholder for the season requests
+            LibraryRequest::SetSeasonWatched { .. } | LibraryRequest::RemoveSeason { .. } => None,
         }
     }
 }
@@ -470,6 +472,9 @@ impl Library {
                         | LibraryRequest::SetPlace { .. }
                         | LibraryRequest::Picture { .. }
                         | LibraryRequest::Search { .. } => return Vec::new(),
+                        // placeholder for the season requests
+                        LibraryRequest::SetSeasonWatched { .. }
+                        | LibraryRequest::RemoveSeason { .. } => return Vec::new(),
                     };
                     if self.answered(id).is_some() {
                         self.later(what, refusal, now);
@@ -535,6 +540,8 @@ impl Library {
             | LibraryEvent::Place { .. }
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. } => Vec::new(),
+            // placeholder for the season requests
+            LibraryEvent::EpisodesChanged { .. } => Vec::new(),
             // only the last search's answers: an older one's (late, or still asking TMDB) dropped
             LibraryEvent::Search { id, results } => {
                 if self.is_search(id) {

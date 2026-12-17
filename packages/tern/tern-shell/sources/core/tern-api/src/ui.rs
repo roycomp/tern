@@ -194,6 +194,7 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
         }
         (LibraryEvent::PictureReady { .. }, LibraryEvent::PictureReady { .. })
         | (LibraryEvent::RatingsChanged { .. }, LibraryEvent::RatingsChanged { .. })
+        | (LibraryEvent::EpisodesChanged { .. }, LibraryEvent::EpisodesChanged { .. })
         | (LibraryEvent::ExploreChanged { .. }, LibraryEvent::ExploreChanged { .. }) => old == new,
         // only the latest search is answered further, and its last answer is the whole list;
         // an answer to an older search never stands for a newer one's (a UI's ids rise)
@@ -212,6 +213,7 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. }
             | LibraryEvent::Episodes { .. }
+            | LibraryEvent::EpisodesChanged { .. }
             | LibraryEvent::Details { .. }
             | LibraryEvent::Artwork { .. }
             | LibraryEvent::ItemChanged { .. }
@@ -248,7 +250,8 @@ impl State {
     ///   slow UI doesn't run on after the key is let go);
     /// - the library's scan progress, its progress waiting; a row or a list said changed, the
     ///   same news waiting; an item's state, the same item's waiting; an item's details, the
-    ///   same item's waiting; a picture there, the same picture's waiting; a search's answer,
+    ///   same item's waiting; a picture there, the same picture's waiting; a show's episodes
+    ///   said changed, the same show's waiting; a search's answer,
     ///   the answer waiting to the same search or an older one (only the latest search
     ///   counts, its last answer whole).
     ///
@@ -393,6 +396,8 @@ fn library_backlog(request: LibraryRequest) -> CoreEvent {
         | LibraryRequest::SetWatched { .. }
         | LibraryRequest::ClearResume { .. }
         | LibraryRequest::Remove { .. }
+        | LibraryRequest::SetSeasonWatched { .. }
+        | LibraryRequest::RemoveSeason { .. }
         | LibraryRequest::SetArtwork { .. }
         | LibraryRequest::Scan
         | LibraryRequest::SetPlace { .. } => LibraryEvent::Refused { request, refusal },

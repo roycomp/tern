@@ -395,6 +395,8 @@ impl App {
                 | LibraryRequest::SetWatched { .. }
                 | LibraryRequest::ClearResume { .. }
                 | LibraryRequest::Remove { .. }
+                | LibraryRequest::SetSeasonWatched { .. }
+                | LibraryRequest::RemoveSeason { .. }
                 | LibraryRequest::Artwork { .. }
                 | LibraryRequest::SetArtwork { .. }
                 | LibraryRequest::Scan

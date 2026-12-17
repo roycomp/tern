@@ -169,6 +169,12 @@ impl Worker {
                 });
             }
             LibraryRequest::Remove { item } => self.remove(lib, item),
+            LibraryRequest::SetSeasonWatched {
+                show,
+                season,
+                watched,
+            } => self.season_watched(lib, show, season, watched),
+            LibraryRequest::RemoveSeason { show, season } => self.remove_season(lib, show, season),
             LibraryRequest::Artwork { item } => match self.title_of(lib, item) {
                 // the TMDB thread asks and answers (or says it can't)
                 Ok((_, _, kind, tmdb)) => {
@@ -589,6 +595,8 @@ impl Worker {
             LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
             | LibraryRequest::Remove { .. }
+            | LibraryRequest::SetSeasonWatched { .. }
+            | LibraryRequest::RemoveSeason { .. }
             | LibraryRequest::SetArtwork { .. }
             | LibraryRequest::Scan
             | LibraryRequest::SetPlace { .. } => {
@@ -664,16 +672,15 @@ impl Worker {
             return self.refuse(r, LibraryError::NoSuchItem);
         }
         // a show's files all at once, or none (never half removed)
-        let forgotten = lib.transaction(|lib| {
-            for file in &files {
-                lib.forget_file(*file)?;
-            }
-            Ok(())
-        });
-        if let Err(e) = forgotten {
+        if let Err(e) = all_or_none(lib, &files, Library::forget_file) {
             return self.refuse(r, conv::error(&e));
         }
         log!("library: an item removed by the user (its files stay where they are)");
+        self.removed(kind);
+    }
+
+    /// Items of `kind` gone: its rows and its full list said to have changed.
+    fn removed(&self, kind: Kind) {
         for row in [
             Row::Resume,
             Row::Continue,
@@ -683,6 +690,69 @@ impl Worker {
             self.tell(LibraryEvent::RowChanged { row, kind });
         }
         self.tell(LibraryEvent::ListChanged { kind });
+    }
+
+    /// The episodes of a show's season on the box, or why there are none to act on.
+    fn season_files(
+        &self,
+        lib: &mut Library,
+        show: ShowId,
+        season: Option<u16>,
+    ) -> Result<(tern_library::store::meta::GroupId, Vec<FileId>), LibraryError> {
+        let group = conv::group_of(show).ok_or(LibraryError::NoSuchItem)?;
+        match lib.files_of_season(group, season) {
+            Ok(f) if !f.is_empty() => Ok((group, f)),
+            Ok(_) => Err(LibraryError::NoSuchItem),
+            Err(e) => Err(conv::error(&e)),
+        }
+    }
+
+    /// A season's episodes marked watched or not, in one transaction; then each as it is,
+    /// the show's item, its resume row and its episodes said to have changed.
+    fn season_watched(&self, lib: &mut Library, show: ShowId, season: Option<u16>, watched: bool) {
+        let r = LibraryRequest::SetSeasonWatched {
+            show,
+            season,
+            watched,
+        };
+        let (group, files) = match self.season_files(lib, show, season) {
+            Ok(f) => f,
+            Err(e) => return self.refuse(r, e),
+        };
+        let now = (self.wall)();
+        if let Err(e) = all_or_none(lib, &files, |lib, f| lib.set_watched(f, watched, now)) {
+            return self.refuse(r, conv::error(&e));
+        }
+        for file in files {
+            self.changed(lib, file, false);
+        }
+        if let Ok(Some(s)) = lib.show(group) {
+            self.tell(LibraryEvent::ItemChanged {
+                item: conv::show_item(&s),
+            });
+        }
+        self.tell(LibraryEvent::RowChanged {
+            row: Row::Resume,
+            kind: Kind::Shows,
+        });
+        self.tell(LibraryEvent::EpisodesChanged { show });
+    }
+
+    /// A season taken out of the library, in one transaction (the files are never touched;
+    /// a later scan adds them again); then the rows and list of shows and the show's
+    /// episodes said to have changed.
+    fn remove_season(&self, lib: &mut Library, show: ShowId, season: Option<u16>) {
+        let r = LibraryRequest::RemoveSeason { show, season };
+        let files = match self.season_files(lib, show, season) {
+            Ok((_, f)) => f,
+            Err(e) => return self.refuse(r, e),
+        };
+        if let Err(e) = all_or_none(lib, &files, Library::forget_file) {
+            return self.refuse(r, conv::error(&e));
+        }
+        log!("library: a season removed by the user (its files stay where they are)");
+        self.removed(Kind::Shows);
+        self.tell(LibraryEvent::EpisodesChanged { show });
     }
 
     /// A user's mark on an item: done, then the item as it is and its resume row changed.
@@ -695,6 +765,8 @@ impl Worker {
         let item = match &r {
             LibraryRequest::SetWatched { item, .. } | LibraryRequest::ClearResume { item } => *item,
             LibraryRequest::Remove { .. }
+            | LibraryRequest::SetSeasonWatched { .. }
+            | LibraryRequest::RemoveSeason { .. }
             | LibraryRequest::Artwork { .. }
             | LibraryRequest::SetArtwork { .. }
             | LibraryRequest::Row { .. }
@@ -858,6 +930,21 @@ fn order(
         return Err(LibraryError::NotYet(NotYet::Ratings));
     }
     Ok(conv::order(sort))
+}
+
+/// `step` on each of `files` in one transaction: all of them done, or none (the first
+/// failure rolls back what was done before it).
+pub(super) fn all_or_none(
+    lib: &mut Library,
+    files: &[FileId],
+    mut step: impl FnMut(&mut Library, FileId) -> tern_library::store::Result<()>,
+) -> tern_library::store::Result<()> {
+    lib.transaction(|lib| {
+        for file in files {
+            step(lib, *file)?;
+        }
+        Ok(())
+    })
 }
 
 fn ms(d: Duration) -> i64 {
