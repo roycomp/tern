@@ -35,3 +35,11 @@ first and follow it.
 
 The most concise answer you can: what changed by file, the checks run with their counts,
 and anything not done with the reason. Stop everything you started.
+
+## Reading the knowledge base (the user, 2026-12-17)
+
+Do not read `docs/journal.md`, `docs/requests.md`, `docs/topics.md`, `docs/considerations.md` or
+other agents' logs in `docs/logs/` whole: they are large and cost tokens. Read only what the
+brief names; if you must look something up, `grep -n` for it and read that range with `sed -n
+'A,Bp'`. Write your own log with a single shell write (`cat > file <<'EOF'`), not by reading
+then editing.

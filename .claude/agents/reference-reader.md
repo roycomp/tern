@@ -97,3 +97,11 @@ or list what passed beyond a one-line count.
 
 Scratch files go under the caller's job tmp folder (or the system temp dir) and are deleted
 when done. Start no long-running process and leave none behind.
+
+## Reading the knowledge base (the user, 2026-12-17)
+
+Do not read `docs/journal.md`, `docs/requests.md`, `docs/topics.md`, `docs/considerations.md` or
+other agents' logs in `docs/logs/` whole: they are large and cost tokens. Read only what the
+brief names; if you must look something up, `grep -n` for it and read that range with `sed -n
+'A,Bp'`. Write your own log with a single shell write (`cat > file <<'EOF'`), not by reading
+then editing.

@@ -2503,3 +2503,14 @@ Log: `docs/logs/2026-12-17-home-explore-split.md` (ui-dev).
   the unpushed history's private details), what Tern does, what has not run on the Pi,
   what is next, and a prompt for a new session. `docs/topics.md` has a row for every
   journal entry again (coder). README's status points at the handoff.
+
+## 2026-12-17 — Cheaper knowledge-base writes
+
+The user asked what costs tokens besides the task. Findings: the per-round logging is small; the
+risks are reading the big files (the journal is about 180 KB) and Edit's read-first rule, and
+each cold agent start. Rule added to `CLAUDE.md` ("Spending tokens on the knowledge base"),
+`docs/README.md` ("Writing the knowledge base cheaply", with append and topics-row recipes), the
+handoff's "How the work is done", the end of every agent's definition, and a memory note: write
+with shell appends batched into one or two calls, never read a file to append to it, read the
+journal, topics, requests, considerations and logs only when asked or to refer back (then
+`grep -n` and `sed -n`), quiet builds and tests, `SendMessage` over cold spawns, tight briefs.

@@ -39,6 +39,23 @@ Keep the main session's context small:
   return paths or `file:line` refs; open them here only to settle a specific question.
 - Stop everything you start (containers, background shells, test binaries) once done.
 
+## Spending tokens on the knowledge base (the user, 2026-12-17)
+
+`docs/journal.md` is about 180 KB; `topics.md`, `requests.md` and `considerations.md` are each
+20 to 30 KB, and `docs/logs/` is hundreds of MB. They are written to, not read.
+- **Write with a shell append**, never with Edit or Write on these files, and never read a
+  file first in order to append to it. Do all of a round's writes (request, journal entry,
+  topics row, `agent-usage.tsv` line) in one or two Bash calls. Recipes:
+  [docs/README.md](docs/README.md#writing-the-knowledge-base-cheaply).
+- **Do not read** `journal.md`, `requests.md`, `topics.md`, `considerations.md`, `handoff.md`'s
+  older material or anything in `docs/logs/` unless the user asks about them or earlier work
+  has to be referred back to. Then find it first (`grep -n` in `topics.md`, then `sed -n
+  'A,Bp'` on the journal entry) and read only that range; never the whole file. Agents are
+  told the same.
+- Builds and test runs are quiet (`-q`, `| tail`) or go to `package-builder`; look at a UI
+  render only when the UI changed; continue an agent with `SendMessage` for a follow-up rather
+  than spawning a cold one; brief agents with exact files and a pass/fail check.
+
 ## Working rules
 
 - The user's live Pi (how to reach it: `docs/private.md`) is **read-only**: inspection only.

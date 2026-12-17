@@ -499,3 +499,12 @@ After trying image `bac9910-home`:
   with the two items under "Needs the user" (what is needed about the Pi; whether to rewrite
   the unpushed commits before the user pushes), then summarise what is next and ask which to
   do.
+
+## 2026-12-17 — Cut the tokens spent on logging
+
+- "yes do points 1 to 4 and add them so theyre used in future sessions. all the logging and
+  journaling should be done with a shell append command, dont reread every file before
+  appending to it. only ever read those logs and journals if i ask you about them or if you
+  specifically need to reference back to something weve already done. avoid reading those
+  large files as much as possible." (Points: batch the writes, quiet builds, continue agents,
+  tight briefs, never read the big files whole.)

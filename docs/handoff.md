@@ -124,6 +124,9 @@ no reviewer pass.
   (`tools/tern/cargo.sh run -q -p tern-home-ui --example shot -- <scene>`); journal;
   privacy grep on the staged diff; commit; build; before installing, save the Pi's
   journal and check it is idle. The reviewer for risky changes only.
+- Writing the knowledge base: shell appends only, no read first, and the journal, topics,
+  requests and logs are not read unless asked or needed to refer back
+  ([CLAUDE.md](../CLAUDE.md), [README.md](README.md#writing-the-knowledge-base-cheaply)).
 - How to reach the Pi: `docs/private.md`.
 
 ## A prompt for a new session

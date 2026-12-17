@@ -99,5 +99,6 @@ numbers. Full logs and agents' detailed findings go in `docs/logs/` (local only)
 | Explore for shows in the core: popular and top-rated shows, films and TV halves | `journal.md:2461` 2026-12-17 — Explore for shows, in the core | `docs/logs/2026-12-17-core-explore-tv.md` |
 | Home: Explore in two halves, a Movies/TV switch working as Movies and TV do | `journal.md:2475` 2026-12-17 — Home: Explore in two halves, working as Movies and TV do | `docs/logs/2026-12-17-home-explore-split.md` |
 | The Explore switch under the quad-bar; the quad-bar and clock bar named | `journal.md:2491` 2026-12-17 — The Explore switch under the quad-bar | [ui/design.md](ui/design.md) |
+| Cheaper knowledge-base writes: shell appends, no reading the big files | `journal.md:2507` 2026-12-17 — Cheaper knowledge-base writes | [README: writing the KB cheaply](README.md#writing-the-knowledge-base-cheaply) | |
 
 Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only, never secrets.

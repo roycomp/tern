@@ -155,3 +155,40 @@ The user, 2026-12-14: a round should take 10 to 15 minutes, with only the necess
 - **After an update on the Pi:** one command (build id, `tern-shell` active, restarts).
 - **Docs:** one short journal entry per round, in the round's own commit.
 
+## Writing the knowledge base cheaply
+
+The user, 2026-12-17: logging and journaling are shell appends, never a read first, and the big
+files are read only when the user asks or earlier work must be referred back to (then `grep -n`
+for the heading and `sed -n 'A,Bp'` for that range). One or two Bash calls per round do all of
+it. Agents get the same rule in their briefs.
+
+```sh
+cd docs
+# request (before the work starts) and journal entry: plain appends
+cat >> requests.md <<'EOF'
+
+## YYYY-MM-DD — Title
+
+- "the user's words"
+EOF
+cat >> journal.md <<'EOF'
+
+## YYYY-MM-DD — Title
+
+What was done, with commits.
+EOF
+# topics row: goes above the footer sentence, so insert it with sed, not append
+L=$(grep -n '^## YYYY-MM-DD — Title' journal.md | tail -1 | cut -d: -f1)
+printf '%s\n' "| Topic | \`journal.md:$L\` YYYY-MM-DD — Title | [ADR or doc](x.md) | \`docs/logs/x.md\` |" \
+  > "$CLAUDE_JOB_DIR/tmp/row"
+n=$(grep -n '^Logs are named' topics.md | cut -d: -f1)
+sed -i "$((n-2))r $CLAUDE_JOB_DIR/tmp/row" topics.md
+# agent usage: tab-separated, one line per run
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' DATE AGENT MODEL EFFORT TOKENS TOOLS MIN TASK \
+  >> logs/agent-usage.tsv
+```
+
+Also: run tests and builds quietly (`-q`, `| tail`) or through `package-builder`; look at a UI
+render only when the UI changed; continue an agent with `SendMessage` for a follow-up instead of
+spawning a cold one; give a brief exact files and a pass/fail check.
+
