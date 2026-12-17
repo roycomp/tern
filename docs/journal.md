@@ -2564,3 +2564,14 @@ for a new session now says `CLAUDE.md` is already loaded.
   to remove a key from Home (user's call); a hand-edited zone file isn't shown at start;
   frame time with the keyboard and zone list untried on the Pi. Logs:
   `logs/2026-12-17-core-settings-tz-hero.md`, `logs/2026-12-17-ui-settings-keyboard.md`.
+
+## 2026-12-17 — Review of the Settings additions; key events no longer logged by name
+
+- Reviewer (log `logs/2026-12-17-review-settings-additions.md`): one blocking finding, a typed
+  secret could be replayed from the journal (key events and the CEC lines were logged with
+  their keys). Fixed in `e63d2cf`: key events log by kind only; `TERN_TRACE_KEYS` (off by
+  default) names them again; CEC key operands show as `xx`. `8c58e2f`: the zone is applied on
+  every Set/Reset, the setting follows `/storage/.config/tern-timezone` at start, a comment
+  fixed. 1381 tests, 0 failures. Not fixed, local commits only: `ce9438d` spans core and UI,
+  `ac2cc96` bundles three changes without a body. On the Pi, check the journal shows no key
+  names or digits while typing a key.

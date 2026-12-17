@@ -91,6 +91,16 @@ When the Pi is back, install the newest image and read its journal for:
 Checklists: `logs/2026-12-17-core-ratings-explore.md`, `-core-ratings-explore-fixes.md`,
 `-core-explore-tv.md`, `-home-ratings-explore.md`, `-home-explore-split.md`.
 
+## Added 2026-12-17 (after the late-evening handoff)
+
+Settings: hero rotation, time zone (follows `/storage/.config/tern-timezone`, empty =
+automatic) and an on-screen keyboard for the TMDB/MDBList keys are built and reviewed
+(`journal.md`, "Settings: hero rotation..."). Key events are no longer logged by name
+(`TERN_TRACE_KEYS`). Pushed to GitHub once by the user's leave: `7db0fab`; later commits are
+local. Open: real-keyboard letters need character events in `tern-api`; no "Remove key" item
+(user's call); frame time of the keyboard and zone list untried on the Pi; delete the
+`backup/*` branches before any `git push --all`.
+
 ## Next, in order
 
 1. The two items under "Needs the user" (both still open: the user has not answered either).
