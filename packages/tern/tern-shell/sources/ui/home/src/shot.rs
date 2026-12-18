@@ -164,6 +164,8 @@ pub enum Shot {
     SettingsRequests,
     /// The same, Radarr's entry: its dialog, the entry on, or a failure.
     SettingsHook(HookShot),
+    /// The same, Radarr's quality profile's pick list: loaded, or Radarr not answering.
+    SettingsPick(bool),
     /// Settings on Media sources: made-up sources in each state, the focus on the invalid
     /// one (the line under the rows says why).
     Sources,
@@ -207,6 +209,8 @@ pub enum Shot {
     ExploreDetail,
     /// The same film requested: Radarr added it (the button says so, inactive).
     ExploreRequested,
+    /// A title's state on its instance: the film downloading, or the show downloaded.
+    ExploreState(StateShot),
     /// The Explore tab's TV half, the focus on its switch; the hero a show the library
     /// hasn't (its Play dimmed).
     ExploreTv,
@@ -293,6 +297,10 @@ impl Shot {
             "explore-nokey" => Some(Shot::ExploreNoKey),
             "explore-detail" => Some(Shot::ExploreDetail),
             "explore-requested" => Some(Shot::ExploreRequested),
+            "explore-downloading" => Some(Shot::ExploreState(StateShot::FilmDownloading)),
+            "explore-downloaded-show" => Some(Shot::ExploreState(StateShot::ShowDownloaded)),
+            "settings-pick" => Some(Shot::SettingsPick(true)),
+            "settings-pick-failed" => Some(Shot::SettingsPick(false)),
             "explore-tv" => Some(Shot::ExploreTv),
             "explore-detail-show" => Some(Shot::ExploreDetailShow),
             "search" => Some(Shot::Search),
@@ -309,6 +317,40 @@ impl Shot {
             _ => None,
         }
     }
+}
+
+/// The title on screen's state, as its instance would answer it (made-up progress).
+fn title_state(home: &mut Home, which: StateShot, now: Duration) {
+    let state = match which {
+        StateShot::FilmDownloading => lib::TitleState::Downloading {
+            percent: 45,
+            eta: Some(Duration::from_secs(12 * 60)),
+            episodes: None,
+        },
+        StateShot::ShowDownloaded => lib::TitleState::Downloaded {
+            episodes: Some(lib::EpisodeCount {
+                files: 8,
+                episodes: 10,
+            }),
+        },
+    };
+    // asked afresh (an earlier tick of the scene may have asked already)
+    home.requests.close();
+    let (_, asked) = home.tick(now);
+    for a in asked {
+        if let Action::ArrTitleState(kind, tmdb) = a {
+            home.arr_title_state(kind, tmdb, Ok(state.clone()), now);
+        }
+    }
+}
+
+/// What `Shot::ExploreState` shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StateShot {
+    /// The film on its screen, Radarr downloading it (made-up progress and time left).
+    FilmDownloading,
+    /// The show on its screen, Sonarr having some of its episodes.
+    ShowDownloaded,
 }
 
 /// What of Radarr's entry `Shot::SettingsHook` shows.
@@ -1018,6 +1060,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::SettingsLibrary
         | Shot::SettingsRequests
         | Shot::SettingsHook(_)
+        | Shot::SettingsPick(_)
         | Shot::Sources
         | Shot::SourcesEditor
         | Shot::GlassRef
@@ -1028,6 +1071,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::ExploreNoKey
         | Shot::ExploreDetail
         | Shot::ExploreRequested
+        | Shot::ExploreState(_)
         | Shot::ExploreTv
         | Shot::ExploreDetailShow
         | Shot::Search
@@ -1268,6 +1312,7 @@ pub fn png(
         | Shot::SettingsLibrary
         | Shot::SettingsRequests
         | Shot::SettingsHook(_)
+        | Shot::SettingsPick(_)
         | Shot::Sources
         | Shot::SourcesEditor
         | Shot::ArtRow
@@ -1285,6 +1330,7 @@ pub fn png(
         | Shot::ExploreNoKey
         | Shot::ExploreDetail
         | Shot::ExploreRequested
+        | Shot::ExploreState(_)
         | Shot::ExploreTv
         | Shot::ExploreDetailShow
         | Shot::Search
@@ -1344,6 +1390,7 @@ pub fn png(
             | Shot::ExploreNoKey
             | Shot::ExploreDetail
             | Shot::ExploreRequested
+            | Shot::ExploreState(_)
             | Shot::ExploreTv
             | Shot::ExploreDetailShow
             | Shot::Search
@@ -1375,6 +1422,7 @@ pub fn png(
         | Shot::ExploreNoKey
         | Shot::ExploreDetail
         | Shot::ExploreRequested
+        | Shot::ExploreState(_)
         | Shot::ExploreTv
         | Shot::ExploreDetailShow
         | Shot::Search
@@ -1451,7 +1499,8 @@ pub fn png(
         | Shot::SettingsZones
         | Shot::SettingsLibrary
         | Shot::SettingsRequests
-        | Shot::SettingsHook(_) => &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Select],
+        | Shot::SettingsHook(_)
+        | Shot::SettingsPick(_) => &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Select],
         Shot::SettingsSystem => &[
             Key::Up,
             Key::Right,
@@ -1592,7 +1641,7 @@ pub fn png(
         Shot::ExploreTv => explore_tv(&mut home, &[], now),
         Shot::Search => search(&mut home, false, now),
         Shot::SearchNoKey => search(&mut home, true, now),
-        Shot::ExploreDetailShow => {
+        Shot::ExploreDetailShow | Shot::ExploreState(StateShot::ShowDownloaded) => {
             explore_tv(&mut home, &[Key::Down, Key::Down, Key::Select], now);
             if let Some(tmdb) = home.explore_detail.as_ref().map(|d| d.item.tmdb_id) {
                 let details = Details {
@@ -1620,6 +1669,9 @@ pub fn png(
                     ..Details::default()
                 };
                 home.explore_details_answered(lib::Kind::Shows, tmdb, Ok(Box::new(details)));
+                if let Shot::ExploreState(which) = shot {
+                    title_state(&mut home, which, now);
+                }
             }
         }
         Shot::ExploreNoKey => {
@@ -1635,7 +1687,9 @@ pub fn png(
             home.key(Key::Down, false, now);
             home.key(Key::Down, false, now);
         }
-        Shot::ExploreDetail | Shot::ExploreRequested => {
+        Shot::ExploreDetail
+        | Shot::ExploreRequested
+        | Shot::ExploreState(StateShot::FilmDownloading) => {
             explore(
                 &mut home,
                 &art_films(),
@@ -1666,6 +1720,9 @@ pub fn png(
                     ..Details::default()
                 };
                 home.explore_details_answered(lib::Kind::Films, tmdb, Ok(Box::new(details)));
+                if let Shot::ExploreState(which) = shot {
+                    title_state(&mut home, which, now);
+                }
                 if shot == Shot::ExploreRequested {
                     // OK on Request, Radarr's answer
                     for a in home.key(Key::Select, false, now) {
@@ -1735,6 +1792,37 @@ pub fn png(
         Shot::SettingsRequests => {
             arr_connected(&mut home, now, lib::HookState::NotInstalled);
             settings_row(&mut home, "radarr.url");
+        }
+        Shot::SettingsPick(loaded) => {
+            arr_connected(&mut home, now, lib::HookState::Installed);
+            settings_row(&mut home, "radarr.quality_profile");
+            home.key(Key::Select, false, now);
+            let (_, asked) = home.tick(now);
+            if asked.contains(&Action::ArrChoices(crate::requests::Arr::Radarr)) {
+                // made-up profiles and folders
+                let profile = |id, name: &str| lib::QualityProfile {
+                    id,
+                    name: name.to_string(),
+                };
+                let choices = if loaded {
+                    Ok(lib::InstanceChoices {
+                        profiles: vec![
+                            profile(1, "Any"),
+                            profile(4, "HD-1080p"),
+                            profile(5, "Ultra-HD"),
+                            profile(7, "HD - 720p/1080p"),
+                        ],
+                        folders: Vec::new(),
+                    })
+                } else {
+                    Err(lib::RequestError::Unreachable)
+                };
+                home.arr_choices(lib::ArrApp::Radarr, choices, now);
+            }
+            if loaded {
+                home.key(Key::Down, false, now);
+                home.key(Key::Down, false, now);
+            }
         }
         Shot::SettingsHook(which) => {
             let state = match which {

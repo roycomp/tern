@@ -1330,6 +1330,8 @@ fn a_shows_options_send_the_core_its_requests() {
                 | Action::Sources(_)
                 | Action::RequestTitle(..)
                 | Action::ArrStatus
+                | Action::ArrTitleState(..)
+                | Action::ArrChoices(_)
                 | Action::Hook(..)
                 | Action::Setup(_) => panic!("not asked here: {a:?}"),
             };

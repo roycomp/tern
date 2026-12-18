@@ -324,6 +324,8 @@ impl Front {
                     self.library.ask_request(kind, tmdb);
                 }
                 Action::ArrStatus => self.library.ask_arr_status(),
+                Action::ArrTitleState(kind, tmdb) => self.library.ask_arr_state(kind, tmdb),
+                Action::ArrChoices(arr) => self.library.ask_choices(arr.app()),
                 Action::Hook(arr, ask) => {
                     self.say(&format!("arr: {} entry, {ask:?} asked", arr.name()));
                     self.library.ask_hook(arr.app(), ask);
@@ -562,6 +564,38 @@ impl Front {
                     kind_word(kind)
                 ));
                 if !self.home.title_requested(kind, tmdb_id, result) {
+                    return;
+                }
+            }
+            // never the title: its kind and the state's shape only
+            Update::ArrTitleState {
+                kind,
+                tmdb_id,
+                state,
+            } => {
+                if let Err(e) = &state {
+                    self.say(&format!(
+                        "requests: a {}'s state not had: {e:?}",
+                        kind_word(kind)
+                    ));
+                }
+                if !self.home.arr_title_state(kind, tmdb_id, state, now) {
+                    return;
+                }
+            }
+            Update::ArrNews { kind, tmdb_id } => {
+                self.home.arr_news(kind, tmdb_id);
+                return;
+            }
+            // the instance's names and paths never logged: their counts only
+            Update::ArrChoices { app, choices } => {
+                self.say(&format!(
+                    "arr: {app:?} choices: {:?}",
+                    choices
+                        .as_ref()
+                        .map(|c| (c.profiles.len(), c.folders.len()))
+                ));
+                if !self.home.arr_choices(app, choices, now) {
                     return;
                 }
             }

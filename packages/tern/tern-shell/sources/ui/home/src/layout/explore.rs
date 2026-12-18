@@ -635,7 +635,7 @@ pub fn detail_layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer>
     let y = (base + 30.0).max(HERO_BUTTONS + DETAIL_DOWN);
     // where Play would be: Request, the screen's one button (focused), what it is beside it,
     // the request's state on the line under them
-    let b = crate::requests::button(v.item.kind, home.requests.get(v.item.kind, v.item.tmdb_id));
+    let b = home.requests.button(v.item.kind, v.item.tmdb_id);
     let ink = if b.active { 1.0 } else { DIMMED };
     let bw = button_ink(&mut l, fonts, None, &b.label, MARGIN, y, 1.0, ink);
     let word = "Not in your library";

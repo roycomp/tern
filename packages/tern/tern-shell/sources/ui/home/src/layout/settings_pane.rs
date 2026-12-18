@@ -26,7 +26,7 @@ use crate::home::Home;
 use crate::keyboard::Cap;
 use crate::requests::{HookDialog, LineKind};
 use crate::scene::{Kind, Layer, Shape, VIEW_W};
-use crate::settings::{Control, Pane, Row, RowKind};
+use crate::settings::{Control, ItemKind, Pane, Row, RowKind};
 use crate::sources::{self as media, Dot, Field};
 use crate::text::{Face, Fonts};
 use crate::view::View;
@@ -1265,16 +1265,23 @@ fn popup(fonts: &Fonts, home: &Home, view: &View, rows: &[Row], dy: f32, a: f32)
     let first = springs.pop_scroll.value;
     let item_y = |i: f32| y + POP_HEAD + POP_PAD + (i - first) * POP_ITEM;
     let ink_a = if list.dim { 0.5 } else { 1.0 };
+    // the lens on what OK acts on only (a pick list's "Loading…" has none)
     let ly = item_y(springs.pop_lens.value);
-    l.shapes.push(glass(
-        x + POP_PAD,
-        ly,
-        POP_W - 2.0 * POP_PAD,
-        POP_ITEM,
-        POP_ITEM * 0.5,
-        1.0,
-        LENS,
-    ));
+    if list
+        .items
+        .get(list.focus)
+        .is_some_and(|i| i.kind == ItemKind::Choice)
+    {
+        l.shapes.push(glass(
+            x + POP_PAD,
+            ly,
+            POP_W - 2.0 * POP_PAD,
+            POP_ITEM,
+            POP_ITEM * 0.5,
+            1.0,
+            LENS,
+        ));
+    }
     let mut controls = Vec::new();
     for (i, item) in list.items.iter().enumerate() {
         let iy = item_y(i as f32);
@@ -1297,6 +1304,11 @@ fn popup(fonts: &Fonts, home: &Home, view: &View, rows: &[Row], dy: f32, a: f32)
                 Shape::new(Kind::Fill, x + 30.0, cy - 6.0, 12.0, 12.0, 6.0).color(grey(1.0, ink_a)),
             );
         }
+        let ink = match item.kind {
+            ItemKind::Choice => grey(1.0, ink_a),
+            ItemKind::Note => grey(1.0, 0.62 * ink_a),
+            ItemKind::Warn => WARN,
+        };
         fitted(
             &mut l,
             fonts,
@@ -1305,7 +1317,7 @@ fn popup(fonts: &Fonts, home: &Home, view: &View, rows: &[Row], dy: f32, a: f32)
             x + 58.0,
             cy + 9.0,
             POP_W - 58.0 - 30.0 - if list.switches { SWITCH_W + 20.0 } else { 0.0 },
-            grey(1.0, ink_a),
+            ink,
         );
     }
     l.shapes.extend(controls);

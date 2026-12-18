@@ -1484,15 +1484,22 @@ fn titles_asked(r: &Rig) -> Vec<(Kind, u64)> {
 /// The Request button of the title on screen.
 fn request_button(r: &Rig) -> crate::requests::Button {
     let d = r.front.home.explore_detail.as_ref().expect("its screen");
-    crate::requests::button(
-        d.item.kind,
-        r.front.home.requests.get(d.item.kind, d.item.tmdb_id),
-    )
+    r.front.home.requests.button(d.item.kind, d.item.tmdb_id)
+}
+
+/// How often titles' states were asked of their instance.
+fn states_asked(r: &Rig) -> usize {
+    r.core
+        .requests()
+        .iter()
+        .filter(|q| matches!(q, Request::Library(LibraryRequest::ArrTitleState { .. })))
+        .count()
 }
 
 #[test]
-fn request_asks_once_while_pending_and_each_answer_stays_on_its_title() {
-    use crate::requests::{REQUEST, REQUESTED, REQUESTING};
+fn the_request_button_shows_the_instances_state_and_follows_it() {
+    use crate::requests::{DOWNLOAD_EVERY, REQUEST, REQUESTED, REQUESTING};
+    use tern_api::library::TitleState;
     use tern_api::library::fake::REQUEST_THERE;
     let mut r = Rig::new();
     r.stock();
@@ -1500,36 +1507,76 @@ fn request_asks_once_while_pending_and_each_answer_stays_on_its_title() {
         r.front.home.explore_detail =
             Some(crate::explore::ExploreDetail::open(not_ours(kind, tmdb)));
     };
-    // a film: OK twice before the core answers asks once, the button inactive meanwhile
+    // a film Radarr hasn't: asked as the screen shows, Request
     open(&mut r, Kind::Films, 910_001);
+    r.turn();
+    assert_eq!(states_asked(&r), 1);
     assert_eq!(request_button(&r).label, REQUEST);
+    assert!(request_button(&r).active);
     assert!(request_button(&r).hint.contains("Radarr"));
+    r.turn();
+    assert_eq!(states_asked(&r), 1, "once, nothing downloading");
+    // OK twice before the core answers asks once, the button inactive meanwhile
     r.key(Key::Select);
     assert_eq!(request_button(&r).label, REQUESTING);
     assert!(!request_button(&r).active);
     r.key(Key::Select);
     r.turn();
     assert_eq!(titles_asked(&r), vec![(Kind::Films, 910_001)]);
-    // the fake's Radarr added it: Requested, inactive for the session
+    // added: its state asked again, and the instance's answer shows
     let b = request_button(&r);
     assert_eq!((b.label.as_str(), b.active), (REQUESTED, false));
+    r.turn();
+    assert_eq!(states_asked(&r), 2, "again after the request");
+    let b = request_button(&r);
+    assert_eq!(
+        (b.label.as_str(), b.active, b.hint.as_str()),
+        (REQUESTED, false, "Radarr is looking for it")
+    );
     r.key(Key::Select);
     r.turn();
     assert_eq!(titles_asked(&r).len(), 1, "never asked again");
-    // Back and in again: still requested
+    // Back and in again: asked again, the instance's word
     r.key(Key::Back);
     assert!(r.front.home.explore_detail.is_none());
+    r.turn();
     open(&mut r, Kind::Films, 910_001);
+    r.turn();
+    assert_eq!(states_asked(&r), 3);
     assert_eq!(request_button(&r).label, REQUESTED);
-    // one Radarr has already
+    // one Radarr downloads: its progress, asked again every 5 seconds while it shows
     open(&mut r, Kind::Films, REQUEST_THERE);
-    r.key(Key::Select);
     r.turn();
     let b = request_button(&r);
-    assert_eq!((b.label.as_str(), b.active), ("Already in Radarr", false));
+    assert_eq!(
+        (b.label.as_str(), b.active, b.hint.as_str()),
+        ("Downloading 42%", false, "About 25 min left")
+    );
+    assert_eq!(states_asked(&r), 4);
+    assert!(r.front.wait(r.now()) <= DOWNLOAD_EVERY);
+    r.display.advance(DOWNLOAD_EVERY);
+    r.turn();
+    assert_eq!(states_asked(&r), 5, "followed while downloading");
+    // taken out of Radarr while downloading: the core's news, asked again, Request
+    let news = r
+        .core
+        .library_mut()
+        .arr_news(Kind::Films, REQUEST_THERE, TitleState::NotThere);
+    r.events(news);
+    r.turn();
+    assert_eq!(states_asked(&r), 6, "asked again on the news");
+    let b = request_button(&r);
+    assert_eq!((b.label.as_str(), b.active), (REQUEST, true));
+    // news of another title asks nothing
+    let news = r
+        .core
+        .library_mut()
+        .arr_news(Kind::Films, 910_009, TitleState::Wanted);
+    r.events(news);
+    r.turn();
+    assert_eq!(states_asked(&r), 6);
     // a show, no Sonarr set up: how to, and OK asks again (once set up, it may answer)
     open(&mut r, Kind::Shows, 920_001);
-    r.key(Key::Select);
     r.turn();
     let b = request_button(&r);
     assert_eq!(
@@ -1542,14 +1589,10 @@ fn request_asks_once_while_pending_and_each_answer_stays_on_its_title() {
     );
     r.key(Key::Select);
     r.turn();
+    assert_eq!(request_button(&r).label, REQUEST);
     assert_eq!(
         titles_asked(&r),
-        vec![
-            (Kind::Films, 910_001),
-            (Kind::Films, REQUEST_THERE),
-            (Kind::Shows, 920_001),
-            (Kind::Shows, 920_001),
-        ]
+        vec![(Kind::Films, 910_001), (Kind::Shows, 920_001)]
     );
     // an answer for a title not waited for changes nothing
     assert!(!r.front.home.title_requested(
@@ -1557,7 +1600,65 @@ fn request_asks_once_while_pending_and_each_answer_stays_on_its_title() {
         1,
         Ok(tern_api::library::RequestOutcome::Added)
     ));
-    assert!(r.front.home.requests.get(Kind::Films, 1).is_none());
+}
+
+#[test]
+fn a_titles_state_is_asked_only_while_its_screen_shows() {
+    use crate::requests::DOWNLOAD_EVERY;
+    use tern_api::library::fake::REQUEST_THERE;
+    let mut r = Rig::new();
+    r.stock();
+    r.front.home.explore_detail = Some(crate::explore::ExploreDetail::open(not_ours(
+        Kind::Films,
+        REQUEST_THERE,
+    )));
+    r.front.home.overlay = Some(crate::home::Overlay::Settings);
+    r.turn();
+    assert_eq!(states_asked(&r), 0, "covered by Settings");
+    r.front.home.overlay = None;
+    r.turn();
+    assert_eq!(states_asked(&r), 1);
+    // downloading, then Back: nothing more, however long
+    r.key(Key::Back);
+    for _ in 0..3 {
+        r.display.advance(DOWNLOAD_EVERY);
+        r.turn();
+    }
+    assert_eq!(states_asked(&r), 1);
+}
+
+#[test]
+fn a_busy_core_asks_a_titles_state_again_shortly() {
+    use crate::requests::BUSY_AGAIN;
+    let mut r = Rig::new();
+    r.stock();
+    r.front.home.explore_detail = Some(crate::explore::ExploreDetail::open(not_ours(
+        Kind::Films,
+        910_013,
+    )));
+    r.front.tick(r.now(), &mut *r.plane);
+    let asked = r.front.take_requests();
+    let Some(Request::Library(q @ LibraryRequest::ArrTitleState { .. })) = asked
+        .iter()
+        .find(|q| matches!(q, Request::Library(LibraryRequest::ArrTitleState { .. })))
+        .cloned()
+    else {
+        panic!("asked: {asked:?}");
+    };
+    r.events(vec![CoreEvent::Library(
+        tern_api::library::LibraryEvent::Refused {
+            request: q,
+            refusal: tern_api::library::LibraryError::Busy,
+        },
+    )]);
+    // not known yet: Request, as before any answer
+    assert!(request_button(&r).active);
+    r.turn();
+    assert_eq!(states_asked(&r), 0, "not at once");
+    r.display.advance(BUSY_AGAIN);
+    r.turn();
+    assert_eq!(states_asked(&r), 1);
+    assert!(request_button(&r).active);
 }
 
 #[test]
@@ -1588,6 +1689,113 @@ fn a_request_the_core_refused_says_try_again_and_can_be_asked_again() {
         (b.label.as_str(), b.active, b.hint.as_str()),
         ("Request", true, "Try again in a moment")
     );
+}
+
+/// How often an instance's choices were asked.
+fn choices_asked(r: &Rig) -> usize {
+    r.core
+        .requests()
+        .iter()
+        .filter(|q| matches!(q, Request::Library(LibraryRequest::ArrChoices { .. })))
+        .count()
+}
+
+/// Settings open on Radarr and Sonarr's rows, the focus on `key`'s.
+fn on_arr_row(r: &mut Rig, key: &str) {
+    for k in [Key::Up, Key::Right, Key::Right, Key::Right, Key::Select] {
+        r.key(k);
+    }
+    r.key(Key::Down);
+    r.key(Key::Down);
+    assert!(r.front.home.settings.on_requests());
+    r.key(Key::Right);
+    let live = r.front.home.frost_now();
+    let row = crate::settings::RowId::Setting(key.to_string());
+    let rows = r.front.home.settings.rows(live);
+    r.front.home.settings.row = rows.iter().position(|x| x.id == row).expect("its row");
+    r.turn();
+}
+
+#[test]
+fn a_profile_is_picked_from_the_instances_list_fetched_when_it_opens() {
+    use crate::settings::ItemKind;
+    use tern_api::settings::{SettingsRequest, Value};
+    let mut r = Rig::new();
+    r.stock();
+    on_arr_row(&mut r, "radarr.quality_profile");
+    r.rest();
+    assert_eq!(choices_asked(&r), 0, "nothing before the row opens");
+    r.key(Key::Select);
+    let list = r.front.home.settings.popup_list().expect("the list");
+    assert_eq!(list.title, "Radarr quality profile");
+    assert_eq!(list.items.len(), 1);
+    assert_eq!(
+        (list.items[0].label.as_str(), list.items[0].kind),
+        ("Loading\u{2026}", ItemKind::Note)
+    );
+    r.turn();
+    assert_eq!(choices_asked(&r), 1);
+    let list = r.front.home.settings.popup_list().expect("the list");
+    let labels: Vec<&str> = list.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec!["The instance's default", "Any", "HD-1080p", "Ultra-HD"]
+    );
+    assert_eq!(list.focus, 0, "on the value set: empty, the default");
+    assert!(list.items[0].on);
+    r.key(Key::Down);
+    r.key(Key::Down);
+    r.key(Key::Select);
+    assert!(r.front.home.settings.popup_list().is_none());
+    r.turn();
+    assert!(r.core.requests().iter().any(|q| matches!(
+        q,
+        Request::Settings(SettingsRequest::Set { key, value, .. })
+            if key.as_str() == "radarr.quality_profile"
+                && *value == Value::Text("HD-1080p".into())
+    )));
+    // opened again: fetched again, the focus on the profile set
+    r.key(Key::Select);
+    r.turn();
+    assert_eq!(choices_asked(&r), 2);
+    let list = r.front.home.settings.popup_list().expect("the list");
+    assert_eq!(list.focus, 2);
+    // closed: nothing more asked, a late answer dropped
+    r.key(Key::Back);
+    r.rest();
+    assert_eq!(choices_asked(&r), 2);
+    assert!(r.front.home.settings.pick.is_none());
+}
+
+#[test]
+fn an_instance_that_cant_answer_says_why_and_offers_typing() {
+    use crate::settings::ItemKind;
+    let mut r = Rig::new();
+    r.stock();
+    on_arr_row(&mut r, "sonarr.root_folder");
+    r.key(Key::Select);
+    r.turn();
+    let list = r.front.home.settings.popup_list().expect("the list");
+    assert_eq!(
+        list.items
+            .iter()
+            .map(|i| (i.label.as_str(), i.kind))
+            .collect::<Vec<_>>(),
+        vec![
+            ("Set Sonarr's URL and API key first", ItemKind::Warn),
+            ("Type it instead", ItemKind::Choice),
+        ]
+    );
+    assert_eq!(list.focus, 1);
+    r.key(Key::Up);
+    assert_eq!(
+        r.front.home.settings.popup_list().map(|l| l.focus),
+        Some(1),
+        "the reason takes no focus"
+    );
+    r.key(Key::Select);
+    assert!(r.front.home.settings.popup_list().is_none());
+    assert!(r.front.home.settings.typing().is_some(), "the keyboard");
 }
 
 /// How often the instances' states were asked.

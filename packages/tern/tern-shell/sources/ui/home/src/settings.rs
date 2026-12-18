@@ -47,7 +47,10 @@
 //! instances asked while the section shows); an address is typed on its own layout, `http://`
 //! to start. While an instance is connected its group ends with Tern's entry's row
 //! ("Tell Tern about new and deleted files"); OK on it opens its dialog over the rows
-//! ([`requests::HookDialog`]), which takes the keys until it closes.
+//! ([`requests::HookDialog`]), which takes the keys until it closes. OK on an instance's
+//! quality profile or root folder opens a pick list of the instance's own ([`requests::Pick`]),
+//! fetched as it opens: Up and Down move over what can be picked, OK picks (its default empties
+//! the setting; "Type it instead", offered when the instance can't answer, opens the keyboard).
 
 pub mod catalogue;
 pub mod words;
@@ -62,7 +65,7 @@ use tern_api::sources::{SourceName, SourcesEvent, SourcesRequest};
 
 use crate::frost::{self, Frost};
 use crate::keyboard::{self, Keyboard, Press, Step};
-use crate::requests::{self, Arr, ArrPoll, HookAsk, HookDialog};
+use crate::requests::{self, Arr, ArrPoll, HookAsk, HookDialog, Pick, PickItem, PickOf};
 use crate::sources::{self as media, Dot, SourcesView};
 use crate::ssh::{self, Change, PasswordEntry, SshAsk, SshView, Typed};
 use crate::wizard::TvPart;
@@ -227,6 +230,19 @@ pub struct PopupItem {
     pub label: String,
     /// The choice held, or a mode switched on.
     pub on: bool,
+    pub kind: ItemKind,
+}
+
+/// What a list's item is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ItemKind {
+    /// Picked by OK.
+    #[default]
+    Choice,
+    /// A line of words in the list, not picked ("Loading…"): dimmed.
+    Note,
+    /// Why the list has nothing to pick: the warm red.
+    Warn,
 }
 
 /// The keys Settings uses.
@@ -326,6 +342,9 @@ pub struct SettingsView {
     pub arr: ArrPoll,
     /// Tern's entry's dialog, open over the rows.
     pub hook: Option<HookDialog>,
+    /// The pick list of an instance's profile or folder, while it is open (its choices as
+    /// fetched).
+    pub pick: Option<requests::Pick>,
     /// SSH as the core last said it, a change on its way (LibreELEC: Services › SSH).
     pub ssh: SshView,
     /// A new SSH password typed twice, over the rows.
@@ -414,6 +433,43 @@ fn options(s: &Setting) -> Option<(Vec<String>, Option<usize>)> {
     };
     let at = options.iter().position(|o| o == value);
     Some((options.clone(), at))
+}
+
+/// A text setting's value (empty for any other).
+fn text_of(s: &Setting) -> String {
+    match &s.value {
+        Value::Text(t) => t.clone(),
+        Value::Switch(_)
+        | Value::Choice(_)
+        | Value::Number(_)
+        | Value::List(_)
+        | Value::Info(_)
+        | Value::Secret { .. } => String::new(),
+    }
+}
+
+/// A pick list's item as the list shows it (the value set held).
+fn pick_item(i: &PickItem, value: &str) -> PopupItem {
+    let choice = |label: String, on: bool| PopupItem {
+        label,
+        on,
+        kind: ItemKind::Choice,
+    };
+    match i {
+        PickItem::Note(t) => PopupItem {
+            label: t.clone(),
+            on: false,
+            kind: ItemKind::Note,
+        },
+        PickItem::Warn(t) => PopupItem {
+            label: t.clone(),
+            on: false,
+            kind: ItemKind::Warn,
+        },
+        PickItem::Default => choice(requests::PICK_DEFAULT.to_string(), value.is_empty()),
+        PickItem::Value { value: v, label } => choice(label.clone(), v == value),
+        PickItem::Type => choice(requests::PICK_TYPE.to_string(), false),
+    }
 }
 
 /// A choice's or a text's value of `option`.
@@ -519,6 +575,7 @@ impl SettingsView {
             reset: Reset::Idle,
             arr: ArrPoll::default(),
             hook: None,
+            pick: None,
             ssh: SshView::default(),
             ssh_entry: None,
             scope: None,
@@ -534,6 +591,7 @@ impl SettingsView {
         self.keyboard = None;
         self.sources.close();
         self.hook = None;
+        self.pick = None;
         self.ssh_entry = None;
         if self.reset == Reset::Sure {
             self.reset = Reset::Idle;
@@ -1127,6 +1185,16 @@ impl SettingsView {
     pub fn popup_list(&self) -> Option<PopupList> {
         let p = self.popup.as_ref()?;
         let s = self.shown(&p.key)?;
+        if let Some(pick) = self.pick_open() {
+            let items = pick.items(&text_of(&s));
+            return Some(PopupList {
+                title: pick.title(),
+                items: items.iter().map(|i| pick_item(i, &text_of(&s))).collect(),
+                focus: p.focus,
+                switches: false,
+                dim: s.lock != Lock::Open,
+            });
+        }
         let title = words::label(&p.key);
         let dim = s.lock != Lock::Open;
         match (&s.kind, &s.value) {
@@ -1137,6 +1205,7 @@ impl SettingsView {
                     .map(|i| PopupItem {
                         label: words::mode_item(&i.item),
                         on: i.on,
+                        kind: ItemKind::Choice,
                     })
                     .collect(),
                 focus: p.focus,
@@ -1158,7 +1227,11 @@ impl SettingsView {
                     },
                     items: items
                         .into_iter()
-                        .map(|(label, _, on)| PopupItem { label, on })
+                        .map(|(label, _, on)| PopupItem {
+                            label,
+                            on,
+                            kind: ItemKind::Choice,
+                        })
                         .collect(),
                     focus: p.focus,
                     switches: false,
@@ -1171,6 +1244,7 @@ impl SettingsView {
                 let another = is_region(&s).then(|| PopupItem {
                     label: words::ANOTHER_COUNTRY.to_string(),
                     on: false,
+                    kind: ItemKind::Choice,
                 });
                 Some(PopupList {
                     title,
@@ -1180,6 +1254,7 @@ impl SettingsView {
                         .map(|(i, o)| PopupItem {
                             label: words::option(&p.key, o),
                             on: at == Some(i),
+                            kind: ItemKind::Choice,
                         })
                         .chain(another)
                         .collect(),
@@ -1577,6 +1652,19 @@ impl SettingsView {
                             region: None,
                         });
                     }
+                    // an instance's profile or folder: its choices, fetched now
+                    (Kind::Text { .. }, Value::Text(v)) if PickOf::of_key(key).is_some() => {
+                        if let Some((arr, of)) = PickOf::of_key(key) {
+                            let pick = Pick::open(arr, of);
+                            let focus = Pick::start(&pick.items(v), v);
+                            self.pick = Some(pick);
+                            self.popup = Some(Popup {
+                                key: key.clone(),
+                                focus,
+                                region: None,
+                            });
+                        }
+                    }
                     (Kind::Choice { .. } | Kind::Text { .. }, _) => match options(&s) {
                         Some((options, at)) if !options.is_empty() => {
                             self.popup = Some(Popup {
@@ -1639,6 +1727,9 @@ impl SettingsView {
         if self.shown_zone() {
             return self.key_zone(nav, list.items.len());
         }
+        if self.pick_open().is_some() {
+            return self.key_pick(nav);
+        }
         let Some(p) = self.popup.as_mut() else {
             return out;
         };
@@ -1690,6 +1781,120 @@ impl SettingsView {
             }
         }
         out
+    }
+
+    /// The pick list open (an instance's profile or folder), if it is.
+    fn pick_open(&self) -> Option<&Pick> {
+        let p = self.popup.as_ref()?;
+        let pick = self.pick.as_ref()?;
+        (PickOf::of_key(&p.key) == Some((pick.arr, pick.of))).then_some(pick)
+    }
+
+    /// A key in a pick list: Up and Down move over what OK acts on, OK picks (the default
+    /// empties the setting; Type opens the keyboard), Back or Left close it.
+    fn key_pick(&mut self, nav: Nav) -> Outcome {
+        let mut out = Outcome::default();
+        let (Some(p), Some(pick)) = (self.popup.as_ref(), self.pick.as_ref()) else {
+            return out;
+        };
+        let key = p.key.clone();
+        let Some(s) = self.shown(&key) else {
+            self.close_popup();
+            return out;
+        };
+        let value = text_of(&s);
+        let items = pick.items(&value);
+        let focus = p.focus.min(items.len().saturating_sub(1));
+        let pickable: Vec<usize> = (0..items.len()).filter(|&i| items[i].pickable()).collect();
+        match nav {
+            Nav::Up | Nav::Down => {
+                let to = if nav == Nav::Up {
+                    pickable.iter().rev().find(|&&i| i < focus)
+                } else {
+                    pickable.iter().find(|&&i| i > focus)
+                };
+                if let (Some(&to), Some(p)) = (to, self.popup.as_mut()) {
+                    p.focus = to;
+                }
+            }
+            Nav::Back | Nav::Left => self.close_popup(),
+            Nav::Right | Nav::Char(_) => {}
+            Nav::Ok => {
+                if let Some(why) = words::locked(&s, &self.snap) {
+                    out.toast = Some(why);
+                    self.close_popup();
+                    return out;
+                }
+                match items.get(focus) {
+                    Some(PickItem::Default) => {
+                        out.ask = set(&s, Value::Text(String::new()));
+                        self.close_popup();
+                    }
+                    Some(PickItem::Value { value: v, .. }) => {
+                        out.ask = set(&s, Value::Text(v.clone()));
+                        self.close_popup();
+                    }
+                    // typed instead, as before the lists
+                    Some(PickItem::Type) => {
+                        self.close_popup();
+                        if let Kind::Text { rule, .. } = &s.kind {
+                            self.keyboard = Some(Entry {
+                                key,
+                                kb: text_keyboard(*rule, &value),
+                            });
+                        }
+                    }
+                    Some(PickItem::Note(_) | PickItem::Warn(_)) | None => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// The time moved on: the instance to ask a pick list's choices of now (none once the
+    /// list closed: its fetch is forgotten).
+    pub fn pick_poll(&mut self, now: Duration) -> Option<Arr> {
+        if self.pick_open().is_none() {
+            self.pick = None;
+            return None;
+        }
+        let pick = self.pick.as_mut()?;
+        pick.poll(now).then_some(pick.arr)
+    }
+
+    /// When a pick list's choices are asked (again), while it is open.
+    pub fn pick_deadline(&self) -> Option<Duration> {
+        self.pick_open().and_then(Pick::deadline)
+    }
+
+    /// A list closes (a pick list's fetch forgotten: a late answer is dropped).
+    fn close_popup(&mut self) {
+        self.popup = None;
+        self.pick = None;
+    }
+
+    /// An instance's profiles and folders (a busy core: asked again shortly): whether the
+    /// pick list open shows them, its focus then on the value set.
+    pub fn choices_answered(
+        &mut self,
+        app: tern_api::library::ArrApp,
+        choices: Result<tern_api::library::InstanceChoices, tern_api::library::RequestError>,
+        now: Duration,
+    ) -> bool {
+        let Some(pick) = self.pick.as_mut() else {
+            return false;
+        };
+        if !pick.answered(app, choices, now) {
+            return false;
+        }
+        let Some(key) = self.popup.as_ref().map(|p| p.key.clone()) else {
+            return false;
+        };
+        let value = self.shown(&key).map(|s| text_of(&s)).unwrap_or_default();
+        if let (Some(pick), Some(p)) = (self.pick.as_ref(), self.popup.as_mut()) {
+            p.focus = Pick::start(&pick.items(&value), &value);
+        }
+        true
     }
 
     /// Whether the list open is the time zone's.

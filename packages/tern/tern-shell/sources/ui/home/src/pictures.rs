@@ -519,7 +519,11 @@ impl Pictures {
             LibraryEvent::TitleRequested { .. }
             | LibraryEvent::ArrStatus { .. }
             | LibraryEvent::ArrHookPreview { .. }
-            | LibraryEvent::ArrHookDone { .. } => false,
+            | LibraryEvent::ArrHookDone { .. }
+            | LibraryEvent::ArrTitleState { .. }
+            | LibraryEvent::ArrChoices { .. }
+            | LibraryEvent::ArrTitleGone { .. }
+            | LibraryEvent::ArrTitleChanged { .. } => false,
             // every picture known is gone: all let go (the textures freed at the next
             // eviction), what shows asked again by its new ids as it is drawn
             LibraryEvent::ArtworkReset { .. } => {

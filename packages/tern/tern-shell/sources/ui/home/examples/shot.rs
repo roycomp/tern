@@ -222,6 +222,7 @@ fn main() -> ExitCode {
              library-row|library-all|library-scanning|settings|settings-choice|settings-system|\
              settings-adjust|settings-library|settings-requests|glass-ref|glass-ref2|art-row|art-hero|art-tv|art-show|art-show-bubble|art-show-episode|art-all|\
              explore|explore-mono|explore-window|explore-nokey|explore-detail|explore-requested|explore-tv|\
+             explore-downloading|explore-downloaded-show|settings-pick|settings-pick-failed|\
              explore-detail-show|wizard-welcome|wizard-choice|wizard-phone|wizard-tv|wizard-ssh|\
              wizard-change|wizard-password|wizard-summary|settings-ssh] \
              [out.png] [frost percent]"

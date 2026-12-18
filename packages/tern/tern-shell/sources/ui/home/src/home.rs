@@ -469,6 +469,11 @@ pub enum Action {
     RequestTitle(Kind, u64),
     /// Ask whether Radarr and Sonarr answer (Settings › Radarr and Sonarr).
     ArrStatus,
+    /// Ask a title's state on Radarr (a film) or Sonarr (a show), by its kind and TMDB id
+    /// (its "Not in your library" screen showing).
+    ArrTitleState(Kind, u64),
+    /// Ask an instance's quality profiles and root folders (a pick list open in Settings).
+    ArrChoices(crate::requests::Arr),
     /// Tern's entry on an instance: what an install would add, or the user's Add, Update or
     /// Remove (`crate::requests::HookDialog`).
     Hook(crate::requests::Arr, crate::requests::HookAsk),
@@ -1080,6 +1085,13 @@ impl Home {
             LibraryRequest::ArrStatus { .. } => {
                 self.settings.arr.answered(None);
             }
+            // answered as a busy instance (`crate::library`); here should one come anyway
+            LibraryRequest::ArrTitleState { kind, tmdb_id, .. } => {
+                self.arr_title_state(*kind, *tmdb_id, Err(lib::RequestError::Backlog), now);
+            }
+            LibraryRequest::ArrChoices { app, .. } => {
+                self.arr_choices(*app, Err(lib::RequestError::Backlog), now);
+            }
             // answered as a failure (`crate::library`); here should one come anyway
             LibraryRequest::ArrHookPreview { app, .. } => {
                 self.hook_preview(*app, Err(lib::HookFailure::Backlog));
@@ -1459,6 +1471,21 @@ impl Home {
         if self.settings.arr.poll(open, setup, now) {
             out.push(Action::ArrStatus);
         }
+        // a pick list's choices, fetched once it opens (and again after a busy core)
+        if self.overlay == Some(Overlay::Settings)
+            && let Some(arr) = self.settings.pick_poll(now)
+        {
+            out.push(Action::ArrChoices(arr));
+        }
+        // the title of the "Not in your library" screen: its state on its instance
+        let shown = self
+            .explore_detail
+            .as_ref()
+            .map(|d| (d.item.kind, d.item.tmdb_id));
+        self.requests.follow(shown);
+        if let Some(t) = self.requests.poll(self.request_showing(), now) {
+            out.push(Action::ArrTitleState(t.0, t.1));
+        }
         if let Some(p) = self.playing.as_mut() {
             let (moved, asks) = p.tick(now);
             changed |= moved;
@@ -1527,6 +1554,11 @@ impl Home {
         };
         let sources = self.settings.sources.deadline();
         let arr = self.settings.arr.deadline();
+        let pick = self
+            .settings
+            .pick_deadline()
+            .filter(|_| self.overlay == Some(Overlay::Settings));
+        let title = self.requests.deadline().filter(|_| self.request_showing());
         let wizard = self.wizard.as_ref().and_then(|w| w.deadline(now));
         [
             toast,
@@ -1536,6 +1568,8 @@ impl Home {
             typed,
             sources,
             arr,
+            pick,
+            title,
             wizard,
         ]
         .into_iter()
@@ -1690,7 +1724,11 @@ impl Home {
             }
             if matches!(Cmd::of(key), Cmd::Back) {
                 self.explore_detail = None;
-            } else if matches!(Cmd::of(key), Cmd::Ok) && self.requests.ask(kind, tmdb) {
+                self.requests.close();
+            } else if matches!(Cmd::of(key), Cmd::Ok) && {
+                self.requests.follow(Some((kind, tmdb)));
+                self.requests.ask(kind, tmdb)
+            } {
                 return vec![Action::RequestTitle(kind, tmdb)];
             }
             return Vec::new();
@@ -1822,6 +1860,7 @@ impl Home {
             SearchEntry::Remote(t) => {
                 let (kind, tmdb) = (t.kind, t.tmdb_id);
                 self.explore_detail = Some(ExploreDetail::open(crate::search::as_explore(&t)));
+                self.requests.open(kind, tmdb);
                 vec![Action::AskExploreDetails(kind, tmdb)]
             }
         }
@@ -2515,6 +2554,7 @@ impl Home {
             None => {
                 let (kind, tmdb) = (e.kind, e.tmdb_id);
                 self.explore_detail = Some(ExploreDetail::open(e));
+                self.requests.open(kind, tmdb);
                 vec![Action::AskExploreDetails(kind, tmdb)]
             }
         }
@@ -2611,6 +2651,43 @@ impl Home {
                 .explore_detail
                 .as_ref()
                 .is_some_and(|d| (d.item.kind, d.item.tmdb_id) == (kind, tmdb))
+    }
+
+    /// Whether the "Not in your library" screen shows (nothing over it): its title's state
+    /// is asked only then.
+    fn request_showing(&self) -> bool {
+        self.explore_detail.is_some()
+            && self.playing.is_none()
+            && self.overlay.is_none()
+            && self.going_down.is_none()
+            && self.wizard.is_none()
+    }
+
+    /// A title's state on its instance: whether its screen shows a change.
+    pub fn arr_title_state(
+        &mut self,
+        kind: Kind,
+        tmdb: u64,
+        state: Result<lib::TitleState, lib::RequestError>,
+        now: Duration,
+    ) -> bool {
+        self.requests.state(kind, tmdb, state, now) && self.request_showing()
+    }
+
+    /// The core says a title's state changed on its instance: asked again if its screen is
+    /// open (nothing to draw until the answer).
+    pub fn arr_news(&mut self, kind: Kind, tmdb: u64) {
+        self.requests.news(kind, tmdb);
+    }
+
+    /// An instance's profiles and folders: whether Settings' pick list shows them.
+    pub fn arr_choices(
+        &mut self,
+        app: lib::ArrApp,
+        choices: Result<lib::InstanceChoices, lib::RequestError>,
+        now: Duration,
+    ) -> bool {
+        self.settings.choices_answered(app, choices, now) && self.overlay == Some(Overlay::Settings)
     }
 
     /// Radarr's and Sonarr's states (none: not asked now): whether Settings shows a change.

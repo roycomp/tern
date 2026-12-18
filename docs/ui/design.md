@@ -373,21 +373,34 @@ seasons, its years ("2019–2023", or "2019–" while it runs), certification an
 by" its creators. Back returns to where it was opened from. The Play key on such a poster
 says it isn't in the library. A TMDB search result opens the same screen.
 
-**Request (ADR-0015, 2026-12-18).** Where Play would be, the screen's one button, a glass
-**Request**, always focused, the capsule beside it; a line under them names the target
-("Asks Radarr to add this film", "Asks Sonarr to add this show"). OK asks the core
-(`RequestTitle`, by kind and TMDB id: Radarr for a film, Sonarr for a show). While the answer
-comes the button reads **"Requesting…"**, its word dimmed, and takes no OK (a second press
-asks nothing). Then, kept for the title until Tern restarts (`ui/home/src/requests.rs`):
-- Added: **"Requested"**, dimmed and inactive; the line "Added to Radarr: it shows in your
-  library once its files are found".
-- Already there: **"Already in Radarr"** (or Sonarr), inactive; the line says so.
-- Otherwise the button is Request again (OK asks again) and the line says why: "Set up
-  Radarr in Settings › Requests", "Radarr isn't answering", "Radarr refused the API key",
-  "Radarr couldn't match this title", "Radarr said: <its words, cleaned by the core>", "Try
-  again in a moment" (busy, or the core never saw it). Sonarr for a show.
-The button shows whether or not an instance is set up: without one, OK explains how. It is
-on this screen only, not on a poster or a search result.
+**Request (ADR-0015, 2026-12-18; the instance's state, 2026-12-18).** Where Play would be, the
+screen's one button, a glass button, always focused, the capsule beside it; a line under them.
+The button shows the title's state **as its instance says it**, not as Home remembers it
+(`ArrTitleState`, by kind and TMDB id: Radarr for a film, Sonarr for a show;
+`ui/home/src/requests.rs`):
+- Not there (and before the first answer): **Request**, active; the line "Asks Radarr to add
+  this film" ("Asks Sonarr to add this show"). OK asks the core (`RequestTitle`); while its
+  answer comes the button reads **"Requesting…"**, dimmed, and takes no OK. Its answer shows
+  ("Requested" / "Already in Radarr", inactive) until the instance's state, asked again at
+  once, replaces it.
+- Wanted: **"Requested"**, inactive; the line "Radarr is looking for it".
+- Downloading: **"Downloading 45%"**, inactive; the line the time left when given ("About
+  12 min left", "About 1 h 30 min left", "Less than a minute left") and for a show its
+  episodes first ("3 of 10 episodes, about 12 min left"); neither: "Radarr is downloading it".
+- Downloaded: **"Downloaded"**, inactive; the line "It shows in your library after the next
+  scan" (a show: "8 of 10 episodes; it shows in your library after the next scan").
+- Not monitored: **"In Radarr, not monitored"**, inactive; the line "Radarr has it but won't
+  fetch it: monitor it in Radarr".
+- The instance can't answer (not set up, not answering, key refused), or a request failed:
+  **Request**, active (OK asks again), and the line says why: "Set up Radarr in Settings ›
+  Radarr and Sonarr", "Radarr isn't answering", "Radarr refused the API key", "Radarr
+  couldn't match this title", "Radarr said: <its words, cleaned by the core>", "Try again in
+  a moment". Sonarr for a show.
+Asked when the screen shows; every 5 s while a download shows; at once after a request's
+answer and on the core's news of that title (`ArrTitleGone`, `ArrTitleChanged`); 2 s after
+a busy core. Never while the screen doesn't show (closed, or covered by Settings, the player,
+the wizard). Nothing is kept of a title once its screen closes but a request still under
+way. The button is on this screen only, not on a poster or a search result.
 
 ## Ratings (2026-12-17)
 
@@ -592,6 +605,18 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   section shows, every 10 s while it shows, 1 s after an address or a key changed (a few
   changes in a row: once), and at once after Tern's entry was added, updated or removed;
   never once Settings closes or another section shows.
+  - **Quality profile** and **Root folder** (2026-12-18): OK opens a pick list of the
+    instance's own beside the row (the settings' list, titled "Radarr quality profile",
+    "Radarr root folder"), its choices asked only then (`ArrChoices`) and forgotten when it
+    closes: **"Loading…"** (dimmed, no lens) until the instance answers, then **The
+    instance's default** (the setting emptied) first, the profiles by name or the folders by
+    path with their free space ("/movies (2,000 GB free)"), in the instance's order; the
+    dot on the value set, the focus on it. A value set that the instance no longer has stays
+    as an item, "<name> (not in Radarr now)". OK picks and closes; Back or Left close. An
+    instance that can't answer: the reason in the editor's warm red as the list's first line
+    ("Set Radarr's URL and API key first", "Radarr isn't answering", "Radarr refused the API
+    key"), not focusable, then **Type it instead**, focused, which opens the keyboard as
+    before. A busy core is asked again 2 s later, "Loading…" meanwhile.
   - **Tell Tern about new and deleted files** ends an instance's group while it is
     connected: Tern's notification entry on it (ADR-0016), its value **Not set up**, **On**,
     **Needs updating: address changed / changed in Radarr / new sender**, **Removed in

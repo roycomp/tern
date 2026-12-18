@@ -5,12 +5,22 @@
 //! (docs/decisions/0015-requests-to-radarr-and-sonarr.md; docs/ui/design.md, "Radarr and Sonarr").
 //!
 //! A title not in the library (an Explore title's screen, a TMDB search result's: the "Not in
-//! your library" screen) has a Request button where Play would be. OK asks the core
-//! (`LibraryRequest::RequestTitle`, by the title's kind and TMDB id); while the answer is on its
-//! way the button says "Requesting…" and takes no OK. Added or already there: the button says
-//! so and stays inactive for that title until Tern starts again. Any other answer: the button
-//! is Request again and the line under it says why, in plain words ([`button`]). The core
-//! cleans an instance's own message before Home shows it; a key is never shown.
+//! your library" screen) has a Request button where Play would be, showing the title's state on
+//! its instance as the instance says it (`LibraryRequest::ArrTitleState`, [`Requests`]): asked
+//! when the screen shows, again every [`DOWNLOAD_EVERY`] while a download shows, after a
+//! request's answer, on the core's news of the title (taken out, a file imported) and
+//! [`BUSY_AGAIN`] after a busy core; never while the screen doesn't show. Not there: Request
+//! (OK asks the core, `LibraryRequest::RequestTitle`; "Requesting…" while its answer is on its
+//! way, taking no OK). Wanted, downloading, downloaded, not monitored: said, inactive
+//! ([`state_button`]). An instance that can't answer, or a request that failed: Request, the
+//! line under it saying why, in plain words ([`error`]). Nothing is kept of a title once its
+//! screen closes but a request still under way. The core cleans an instance's own message
+//! before Home shows it; a key is never shown.
+//!
+//! The quality profile and the root folder of each instance open a pick list ([`Pick`]): its
+//! choices fetched when it opens (`LibraryRequest::ArrChoices`), "Loading…" meanwhile, then the
+//! instance's default first and its profiles by name (its folders by path, with their free
+//! space); an instance that can't answer says why and offers typing instead.
 //!
 //! Settings' section Radarr and Sonarr holds the core's settings for both instances (placed by
 //! `crate::settings::words`) and a status row under each address ([`ArrPoll`]): the instances
@@ -24,12 +34,12 @@
 //! add is asked first (`ArrHookPreview`, read-only), shown, and only the user's Add, Update or
 //! Remove asks the core to write anything to the instance.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::time::Duration;
 
 use tern_api::library::{
-    ArrApp, ArrState, HookAction, HookChange, HookEvent, HookFailure, HookPreview, HookState, Kind,
-    RequestError, RequestOutcome,
+    ArrApp, ArrState, EpisodeCount, HookAction, HookChange, HookEvent, HookFailure, HookPreview,
+    HookState, InstanceChoices, Kind, RequestError, RequestOutcome, RootFolder, TitleState,
 };
 use tern_api::settings::{Snapshot, Value};
 
@@ -129,13 +139,11 @@ impl Arr {
     }
 }
 
-/// A title's request, once asked.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Asking {
-    /// Asked; the answer is on its way.
-    Waiting,
-    Answered(Result<RequestOutcome, RequestError>),
-}
+/// How often a title's state is asked again while its download shows.
+pub const DOWNLOAD_EVERY: Duration = Duration::from_secs(5);
+/// How long after a busy core (another request under way) a title's state, or an instance's
+/// choices, are asked again.
+pub const BUSY_AGAIN: Duration = Duration::from_secs(2);
 
 /// The Request button as it shows: its word, whether OK acts on it, the line under it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,34 +156,88 @@ pub struct Button {
 pub const REQUEST: &str = "Request";
 pub const REQUESTING: &str = "Requesting\u{2026}";
 pub const REQUESTED: &str = "Requested";
+pub const DOWNLOADED: &str = "Downloaded";
 
-/// The button of a title of `kind`, as `asking` stands (none: never asked).
-pub fn button(kind: Kind, asking: Option<&Asking>) -> Button {
+/// A show's episodes, in words ("3 of 10 episodes").
+fn episodes(e: EpisodeCount) -> String {
+    let word = if e.episodes == 1 {
+        "episode"
+    } else {
+        "episodes"
+    };
+    format!("{} of {} {word}", e.files, e.episodes)
+}
+
+/// How long a download has still, in words ("about 12 min left").
+pub fn eta(left: Duration) -> String {
+    let min = left.as_secs().div_ceil(60);
+    match min {
+        0 | 1 => "less than a minute left".to_string(),
+        2..=59 => format!("about {min} min left"),
+        60..=1439 => {
+            let (h, m) = (min / 60, min % 60);
+            if m == 0 {
+                format!("about {h} h left")
+            } else {
+                format!("about {h} h {m} min left")
+            }
+        }
+        _ => {
+            let d = min.div_ceil(1440);
+            format!("about {d} days left")
+        }
+    }
+}
+
+/// The button of a title of `kind` its instance has (`NotThere` is the active Request).
+pub fn state_button(kind: Kind, state: &TitleState) -> Button {
     let arr = Arr::of(kind);
     let n = arr.name();
-    let again = |hint: String| Button {
-        label: REQUEST.to_string(),
-        active: true,
+    let shown = |label: String, hint: String| Button {
+        label,
+        active: false,
         hint,
     };
-    match asking {
-        None => again(format!("Asks {n} to add this {}", arr.what())),
-        Some(Asking::Waiting) => Button {
-            label: REQUESTING.to_string(),
-            active: false,
-            hint: format!("Asking {n}\u{2026}"),
+    match state {
+        TitleState::NotThere => Button {
+            label: REQUEST.to_string(),
+            active: true,
+            hint: format!("Asks {n} to add this {}", arr.what()),
         },
-        Some(Asking::Answered(Ok(RequestOutcome::Added))) => Button {
-            label: REQUESTED.to_string(),
-            active: false,
-            hint: format!("Added to {n}: it shows in your library once its files are found"),
-        },
-        Some(Asking::Answered(Ok(RequestOutcome::AlreadyThere))) => Button {
-            label: format!("Already in {n}"),
-            active: false,
-            hint: format!("{n} has it already: it shows in your library once its files are found"),
-        },
-        Some(Asking::Answered(Err(e))) => again(error(arr, e)),
+        TitleState::Unmonitored => shown(
+            format!("In {n}, not monitored"),
+            format!("{n} has it but won't fetch it: monitor it in {n}"),
+        ),
+        TitleState::Wanted => shown(REQUESTED.to_string(), format!("{n} is looking for it")),
+        TitleState::Downloading {
+            percent,
+            eta: left,
+            episodes: count,
+        } => {
+            let parts: Vec<String> = count
+                .map(episodes)
+                .into_iter()
+                .chain(left.map(eta))
+                .collect();
+            let hint = if parts.is_empty() {
+                format!("{n} is downloading it")
+            } else {
+                // a sentence's start: "About 12 min left"
+                let line = parts.join(", ");
+                let mut c = line.chars();
+                c.next()
+                    .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+            };
+            shown(format!("Downloading {}%", (*percent).min(100)), hint)
+        }
+        TitleState::Downloaded { episodes: count } => {
+            let after = "It shows in your library after the next scan";
+            let hint = match count {
+                Some(c) => format!("{}; {}", episodes(*c), after.to_lowercase()),
+                None => after.to_string(),
+            };
+            shown(DOWNLOADED.to_string(), hint)
+        }
     }
 }
 
@@ -194,41 +256,448 @@ pub fn error(arr: Arr, e: &RequestError) -> String {
     }
 }
 
-/// Every title asked this session, by its kind and TMDB id.
+/// Whether an answer that failed so is asked again by itself, shortly.
+fn busy(e: &RequestError) -> bool {
+    matches!(e, RequestError::Busy | RequestError::Backlog)
+}
+
+/// The title whose "Not in your library" screen is open: its state on its instance, as last
+/// answered, and when it is asked next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Watch {
+    kind: Kind,
+    tmdb: u64,
+    /// The instance's last answer (none: not answered yet, or asked again after a request).
+    state: Option<Result<TitleState, RequestError>>,
+    /// A request's answer, shown until the instance's state comes.
+    outcome: Option<RequestOutcome>,
+    /// A request that failed, shown until another is made (or the state says it's there).
+    failed: Option<RequestError>,
+    /// Asked, not answered yet.
+    asking: bool,
+    /// Asked to be asked again while an answer was on its way: once it comes.
+    again: bool,
+    /// When it is asked next; none: only on news.
+    next: Option<Duration>,
+}
+
+/// Requests under way, and the state of the title whose screen is open
+/// (docs/ui/design.md, "Radarr and Sonarr"). Nothing is remembered of a title once its
+/// screen closes but a request still under way: the instance says the rest.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Requests {
-    titles: HashMap<(Kind, u64), Asking>,
+    /// Titles asked of their instance (`RequestTitle`), not answered yet.
+    pending: HashSet<(Kind, u64)>,
+    watch: Option<Watch>,
 }
 
 impl Requests {
-    pub fn get(&self, kind: Kind, tmdb: u64) -> Option<&Asking> {
-        self.titles.get(&(kind, tmdb))
+    /// A title's screen opened: its state asked at once (once showing, [`Requests::poll`]).
+    pub fn open(&mut self, kind: Kind, tmdb: u64) {
+        self.watch = Some(Watch {
+            kind,
+            tmdb,
+            state: None,
+            outcome: None,
+            failed: None,
+            asking: false,
+            again: false,
+            next: Some(Duration::ZERO),
+        });
+    }
+
+    /// The title whose screen is open now, if any: followed from its opening (a title
+    /// already followed keeps its state), forgotten once none is.
+    pub fn follow(&mut self, shown: Option<(Kind, u64)>) {
+        match shown {
+            None => self.watch = None,
+            Some((k, t))
+                if self
+                    .watch
+                    .as_ref()
+                    .is_some_and(|w| (w.kind, w.tmdb) == (k, t)) => {}
+            Some((k, t)) => self.open(k, t),
+        }
+    }
+
+    /// Its screen closed: nothing more is asked, a late answer is dropped.
+    pub fn close(&mut self) {
+        self.watch = None;
+    }
+
+    fn watched(&mut self, kind: Kind, tmdb: u64) -> Option<&mut Watch> {
+        self.watch
+            .as_mut()
+            .filter(|w| (w.kind, w.tmdb) == (kind, tmdb))
+    }
+
+    /// The button of a title, as it stands.
+    pub fn button(&self, kind: Kind, tmdb: u64) -> Button {
+        let arr = Arr::of(kind);
+        let n = arr.name();
+        if self.pending.contains(&(kind, tmdb)) {
+            return Button {
+                label: REQUESTING.to_string(),
+                active: false,
+                hint: format!("Asking {n}\u{2026}"),
+            };
+        }
+        let again = |hint: String| Button {
+            label: REQUEST.to_string(),
+            active: true,
+            hint,
+        };
+        let Some(w) = self
+            .watch
+            .as_ref()
+            .filter(|w| (w.kind, w.tmdb) == (kind, tmdb))
+        else {
+            return state_button(kind, &TitleState::NotThere);
+        };
+        match (&w.state, &w.outcome, &w.failed) {
+            (Some(Ok(s)), _, _) if *s != TitleState::NotThere => state_button(kind, s),
+            (_, Some(RequestOutcome::Added), _) => Button {
+                label: REQUESTED.to_string(),
+                active: false,
+                hint: format!("Added to {n}: it shows in your library once its files are found"),
+            },
+            (_, Some(RequestOutcome::AlreadyThere), _) => Button {
+                label: format!("Already in {n}"),
+                active: false,
+                hint: format!(
+                    "{n} has it already: it shows in your library once its files are found"
+                ),
+            },
+            (_, None, Some(e)) => again(error(arr, e)),
+            (Some(Err(e)), None, None) => again(error(arr, e)),
+            (Some(Ok(s)), None, None) => state_button(kind, s),
+            // not answered yet: Request all the same (an instance that has it says so)
+            (None, None, None) => state_button(kind, &TitleState::NotThere),
+        }
     }
 
     /// OK on a title's button: whether to ask the core (not while an answer is on its way,
-    /// nor once the instance has it).
+    /// nor while the instance has it).
     pub fn ask(&mut self, kind: Kind, tmdb: u64) -> bool {
-        if !button(kind, self.get(kind, tmdb)).active {
+        if !self.button(kind, tmdb).active {
             return false;
         }
-        self.titles.insert((kind, tmdb), Asking::Waiting);
+        self.pending.insert((kind, tmdb));
+        if let Some(w) = self.watched(kind, tmdb) {
+            w.failed = None;
+        }
         true
     }
 
-    /// The core's answer for a title: whether it was waited for.
+    /// The core's answer to a request: whether it was waited for. Carried out, the title's
+    /// state is asked again (its screen open).
     pub fn answered(
         &mut self,
         kind: Kind,
         tmdb: u64,
         result: Result<RequestOutcome, RequestError>,
     ) -> bool {
-        match self.titles.get_mut(&(kind, tmdb)) {
-            Some(a) if *a == Asking::Waiting => {
-                *a = Asking::Answered(result);
+        if !self.pending.remove(&(kind, tmdb)) {
+            return false;
+        }
+        if let Some(w) = self.watched(kind, tmdb) {
+            match result {
+                Ok(o) => {
+                    w.outcome = Some(o);
+                    w.state = None;
+                    w.failed = None;
+                    w.refresh();
+                }
+                Err(e) => w.failed = Some(e),
+            }
+        }
+        true
+    }
+
+    /// The time moved on, the screen showing or not: the title to ask its state of now.
+    pub fn poll(&mut self, showing: bool, now: Duration) -> Option<(Kind, u64)> {
+        let w = self.watch.as_mut()?;
+        if !showing || w.asking || w.next.is_none_or(|at| now < at) {
+            return None;
+        }
+        w.asking = true;
+        w.next = None;
+        Some((w.kind, w.tmdb))
+    }
+
+    /// When a title's state is asked next (its screen showing).
+    pub fn deadline(&self) -> Option<Duration> {
+        self.watch
+            .as_ref()
+            .filter(|w| !w.asking)
+            .and_then(|w| w.next)
+    }
+
+    /// A title's state, as its instance answered (a busy core: asked again shortly): whether
+    /// its screen's button changed.
+    pub fn state(
+        &mut self,
+        kind: Kind,
+        tmdb: u64,
+        result: Result<TitleState, RequestError>,
+        now: Duration,
+    ) -> bool {
+        let Some(w) = self.watched(kind, tmdb) else {
+            return false;
+        };
+        if !w.asking {
+            return false;
+        }
+        w.asking = false;
+        if let Err(e) = &result
+            && busy(e)
+        {
+            w.next = Some(now + BUSY_AGAIN);
+        } else {
+            let downloading = matches!(result, Ok(TitleState::Downloading { .. }));
+            w.next = downloading.then_some(now + DOWNLOAD_EVERY);
+            w.state = Some(result);
+            w.outcome = None;
+        }
+        if std::mem::take(&mut w.again) {
+            w.next = Some(now);
+        }
+        true
+    }
+
+    /// The core says a title's state changed on its instance (taken out, a file imported):
+    /// asked again if its screen is open.
+    pub fn news(&mut self, kind: Kind, tmdb: u64) -> bool {
+        match self.watched(kind, tmdb) {
+            Some(w) => {
+                w.refresh();
                 true
             }
-            Some(_) | None => false,
+            None => false,
         }
+    }
+}
+
+impl Watch {
+    /// Ask again at once (after the answer on its way, if any).
+    fn refresh(&mut self) {
+        if self.asking {
+            self.again = true;
+        } else {
+            self.next = Some(Duration::ZERO);
+        }
+    }
+}
+
+/// Which of an instance's settings a pick list is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickOf {
+    /// `radarr.quality_profile`, `sonarr.quality_profile`: a profile's name.
+    Profile,
+    /// `radarr.root_folder`, `sonarr.root_folder`: a folder's path.
+    Folder,
+}
+
+impl PickOf {
+    /// The instance and the list a setting opens, if it opens one.
+    pub fn of_key(key: &str) -> Option<(Arr, PickOf)> {
+        let arr = Arr::of_key(key)?;
+        match key.strip_prefix(arr.prefix())? {
+            "quality_profile" => Some((arr, PickOf::Profile)),
+            "root_folder" => Some((arr, PickOf::Folder)),
+            _ => None,
+        }
+    }
+}
+
+/// What an instance answered for a pick list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fetch {
+    /// Asked (or to be asked again: the core was busy).
+    Loading,
+    Got(InstanceChoices),
+    Failed(RequestError),
+}
+
+/// A pick list's item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PickItem {
+    /// A line of words, not picked ("Loading…").
+    Note(String),
+    /// Why the instance couldn't answer, in the warm red.
+    Warn(String),
+    /// The instance's default: the setting emptied.
+    Default,
+    /// A profile's name or a folder's path (`value`), as it shows (`label`).
+    Value { value: String, label: String },
+    /// The keyboard instead (the setting's editor before the lists).
+    Type,
+}
+
+impl PickItem {
+    /// Whether OK acts on it.
+    pub fn pickable(&self) -> bool {
+        !matches!(self, PickItem::Note(_) | PickItem::Warn(_))
+    }
+}
+
+pub const LOADING: &str = "Loading\u{2026}";
+pub const PICK_DEFAULT: &str = "The instance's default";
+pub const PICK_TYPE: &str = "Type it instead";
+
+/// The pick list open for an instance's profile or folder: fetched when it opens
+/// (`LibraryRequest::ArrChoices`), never before; forgotten when it closes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pick {
+    pub arr: Arr,
+    pub of: PickOf,
+    pub fetch: Fetch,
+    /// Asked, not answered yet.
+    asking: bool,
+    /// When it is asked (again: a busy core); none once answered.
+    next: Option<Duration>,
+}
+
+/// Bytes in whole gigabytes, grouped by thousands ("2,000").
+fn gigabytes(bytes: u64) -> String {
+    let gb = bytes.saturating_add(500_000_000) / 1_000_000_000;
+    let digits = gb.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A folder as its item shows it: its path, its free space when the instance says.
+pub fn folder_label(f: &RootFolder) -> String {
+    match f.free_bytes {
+        Some(b) => format!("{} ({} GB free)", f.path, gigabytes(b)),
+        None => f.path.clone(),
+    }
+}
+
+impl Pick {
+    /// OK on the row: the list opens loading, its choices asked at once.
+    pub fn open(arr: Arr, of: PickOf) -> Pick {
+        Pick {
+            arr,
+            of,
+            fetch: Fetch::Loading,
+            asking: false,
+            next: Some(Duration::ZERO),
+        }
+    }
+
+    /// The time moved on: whether to ask the instance's choices now.
+    pub fn poll(&mut self, now: Duration) -> bool {
+        if self.asking || self.next.is_none_or(|at| now < at) {
+            return false;
+        }
+        self.asking = true;
+        self.next = None;
+        true
+    }
+
+    /// When they are asked (again).
+    pub fn deadline(&self) -> Option<Duration> {
+        self.next.filter(|_| !self.asking)
+    }
+
+    /// The instance's answer (a busy core: asked again shortly): whether it was waited for.
+    pub fn answered(
+        &mut self,
+        app: ArrApp,
+        choices: Result<InstanceChoices, RequestError>,
+        now: Duration,
+    ) -> bool {
+        if app != self.arr.app() || !self.asking {
+            return false;
+        }
+        self.asking = false;
+        match choices {
+            Err(e) if busy(&e) => self.next = Some(now + BUSY_AGAIN),
+            Ok(c) => self.fetch = Fetch::Got(c),
+            Err(e) => self.fetch = Fetch::Failed(e),
+        }
+        true
+    }
+
+    /// The list's title: which instance's, which setting.
+    pub fn title(&self) -> String {
+        let what = match self.of {
+            PickOf::Profile => "quality profile",
+            PickOf::Folder => "root folder",
+        };
+        format!("{} {what}", self.arr.name())
+    }
+
+    /// Its items, the setting's value now `value`: loading, the instance's choices after its
+    /// default (the value set kept as an item when the instance no longer has it), or why it
+    /// couldn't answer with typing offered.
+    pub fn items(&self, value: &str) -> Vec<PickItem> {
+        let n = self.arr.name();
+        match &self.fetch {
+            Fetch::Loading => vec![PickItem::Note(LOADING.to_string())],
+            Fetch::Failed(e) => {
+                let why = match e {
+                    RequestError::NotConfigured => format!("Set {n}'s URL and API key first"),
+                    RequestError::Unreachable
+                    | RequestError::KeyRefused
+                    | RequestError::NoMatch
+                    | RequestError::Refused(_)
+                    | RequestError::Busy
+                    | RequestError::Backlog => error(self.arr, e),
+                };
+                vec![PickItem::Warn(why), PickItem::Type]
+            }
+            Fetch::Got(c) => {
+                let found: Vec<(String, String)> = match self.of {
+                    PickOf::Profile => c
+                        .profiles
+                        .iter()
+                        .map(|p| (p.name.clone(), p.name.clone()))
+                        .collect(),
+                    PickOf::Folder => c
+                        .folders
+                        .iter()
+                        .map(|f| (f.path.clone(), folder_label(f)))
+                        .collect(),
+                };
+                let gone =
+                    (!value.is_empty() && !found.iter().any(|(v, _)| v == value)).then(|| {
+                        PickItem::Value {
+                            value: value.to_string(),
+                            label: format!("{value} (not in {n} now)"),
+                        }
+                    });
+                std::iter::once(PickItem::Default)
+                    .chain(gone)
+                    .chain(
+                        found
+                            .into_iter()
+                            .map(|(value, label)| PickItem::Value { value, label }),
+                    )
+                    .collect()
+            }
+        }
+    }
+
+    /// Where the focus starts among `items`: on the value set, else on the first item OK acts
+    /// on.
+    pub fn start(items: &[PickItem], value: &str) -> usize {
+        items
+            .iter()
+            .position(|i| match i {
+                PickItem::Default => value.is_empty(),
+                PickItem::Value { value: v, .. } => v == value,
+                PickItem::Note(_) | PickItem::Warn(_) | PickItem::Type => false,
+            })
+            .or_else(|| items.iter().position(PickItem::pickable))
+            .unwrap_or(0)
     }
 }
 
@@ -845,11 +1314,19 @@ mod tests {
 
     const S: Duration = Duration::from_secs(1);
 
+    /// The button of a title answered so.
+    fn shown(kind: Kind, r: Result<RequestOutcome, RequestError>) -> Button {
+        let mut q = Requests::default();
+        q.open(kind, 1);
+        q.poll(true, Duration::ZERO);
+        q.state(kind, 1, Ok(TitleState::NotThere), Duration::ZERO);
+        assert!(q.ask(kind, 1));
+        assert!(q.answered(kind, 1, r));
+        q.button(kind, 1)
+    }
+
     #[test]
     fn each_answer_reads_in_plain_words_and_names_the_instance() {
-        let shown = |kind, r: Result<RequestOutcome, RequestError>| {
-            button(kind, Some(&Asking::Answered(r)))
-        };
         let b = shown(Kind::Films, Ok(RequestOutcome::Added));
         assert_eq!((b.label.as_str(), b.active), ("Requested", false));
         let b = shown(Kind::Shows, Ok(RequestOutcome::AlreadyThere));
@@ -896,18 +1373,116 @@ mod tests {
             assert_eq!(b.hint, film);
             assert_eq!(shown(Kind::Shows, Err(e)).hint, show);
         }
-        let b = button(Kind::Films, None);
+        let b = Requests::default().button(Kind::Films, 1);
         assert_eq!(
             (b.label.as_str(), b.active, b.hint.as_str()),
             (REQUEST, true, "Asks Radarr to add this film")
         );
-        let b = button(Kind::Shows, Some(&Asking::Waiting));
-        assert_eq!((b.label.as_str(), b.active), (REQUESTING, false));
     }
 
     #[test]
-    fn a_title_is_asked_once_at_a_time_and_never_again_once_there() {
+    fn each_state_reads_in_plain_words() {
+        let b = |kind, s: TitleState| {
+            let b = state_button(kind, &s);
+            (b.label, b.active, b.hint)
+        };
+        let t = |l: &str, a, h: &str| (l.to_string(), a, h.to_string());
+        assert_eq!(
+            b(Kind::Films, TitleState::NotThere),
+            t("Request", true, "Asks Radarr to add this film")
+        );
+        assert_eq!(
+            b(Kind::Films, TitleState::Wanted),
+            t("Requested", false, "Radarr is looking for it")
+        );
+        assert_eq!(
+            b(Kind::Shows, TitleState::Wanted),
+            t("Requested", false, "Sonarr is looking for it")
+        );
+        assert_eq!(
+            b(Kind::Films, TitleState::Unmonitored),
+            t(
+                "In Radarr, not monitored",
+                false,
+                "Radarr has it but won't fetch it: monitor it in Radarr"
+            )
+        );
+        assert_eq!(
+            b(
+                Kind::Films,
+                TitleState::Downloading {
+                    percent: 45,
+                    eta: Some(Duration::from_secs(12 * 60)),
+                    episodes: None
+                }
+            ),
+            t("Downloading 45%", false, "About 12 min left")
+        );
+        assert_eq!(
+            b(
+                Kind::Shows,
+                TitleState::Downloading {
+                    percent: 7,
+                    eta: None,
+                    episodes: Some(EpisodeCount {
+                        files: 3,
+                        episodes: 10
+                    })
+                }
+            ),
+            t("Downloading 7%", false, "3 of 10 episodes")
+        );
+        assert_eq!(
+            b(
+                Kind::Films,
+                TitleState::Downloading {
+                    percent: 0,
+                    eta: None,
+                    episodes: None
+                }
+            ),
+            t("Downloading 0%", false, "Radarr is downloading it")
+        );
+        assert_eq!(
+            b(Kind::Films, TitleState::Downloaded { episodes: None }),
+            t(
+                "Downloaded",
+                false,
+                "It shows in your library after the next scan"
+            )
+        );
+        assert_eq!(
+            b(
+                Kind::Shows,
+                TitleState::Downloaded {
+                    episodes: Some(EpisodeCount {
+                        files: 8,
+                        episodes: 10
+                    })
+                }
+            ),
+            t(
+                "Downloaded",
+                false,
+                "8 of 10 episodes; it shows in your library after the next scan"
+            )
+        );
+        assert_eq!(eta(Duration::from_secs(20)), "less than a minute left");
+        assert_eq!(eta(Duration::from_secs(90 * 60)), "about 1 h 30 min left");
+        assert_eq!(eta(Duration::from_secs(2 * 3600)), "about 2 h left");
+        assert_eq!(eta(Duration::from_secs(50 * 3600)), "about 3 days left");
+    }
+
+    #[test]
+    fn a_title_is_asked_once_at_a_time_and_not_while_its_instance_has_it() {
         let mut r = Requests::default();
+        r.open(Kind::Films, 1);
+        assert!(
+            r.button(Kind::Films, 1).active,
+            "before the instance answers too"
+        );
+        assert_eq!(r.poll(true, S), Some((Kind::Films, 1)));
+        assert!(r.state(Kind::Films, 1, Ok(TitleState::NotThere), S));
         assert!(r.ask(Kind::Films, 1));
         assert!(!r.ask(Kind::Films, 1), "blocked while pending");
         // another title, or the same id as a show, is its own
@@ -919,13 +1494,146 @@ mod tests {
         );
         assert!(r.ask(Kind::Films, 1), "again after an error");
         assert!(r.answered(Kind::Films, 1, Ok(RequestOutcome::Added)));
-        assert!(!r.ask(Kind::Films, 1), "added: inactive");
-        assert!(r.answered(Kind::Shows, 1, Ok(RequestOutcome::AlreadyThere)));
-        assert!(!r.ask(Kind::Shows, 1));
+        assert!(
+            !r.ask(Kind::Films, 1),
+            "added: inactive until the state says"
+        );
+        // the state asked again at once after the request
+        assert_eq!(r.deadline(), Some(Duration::ZERO));
+        assert_eq!(r.poll(true, 2 * S), Some((Kind::Films, 1)));
+        assert!(r.state(Kind::Films, 1, Ok(TitleState::Wanted), 2 * S));
+        assert_eq!(r.button(Kind::Films, 1).label, REQUESTED);
+        assert_eq!(r.deadline(), None, "nothing downloading: not again");
+        assert!(!r.ask(Kind::Films, 1));
+        // taken out of Radarr: Request again
+        assert!(r.news(Kind::Films, 1));
+        assert!(!r.news(Kind::Films, 2), "not this screen's");
+        assert_eq!(r.poll(true, 3 * S), Some((Kind::Films, 1)));
+        assert!(r.state(Kind::Films, 1, Ok(TitleState::NotThere), 3 * S));
+        assert!(r.ask(Kind::Films, 1));
         assert!(
             !r.answered(Kind::Films, 2, Ok(RequestOutcome::Added)),
             "never asked"
         );
+    }
+
+    #[test]
+    fn a_download_is_followed_every_five_seconds_and_a_busy_core_shortly() {
+        let mut r = Requests::default();
+        let t = Duration::from_secs(100);
+        r.follow(Some((Kind::Shows, 7)));
+        assert_eq!(r.poll(false, t), None, "not showing");
+        assert_eq!(r.poll(true, t), Some((Kind::Shows, 7)));
+        assert_eq!(r.poll(true, t), None, "its answer on its way");
+        assert_eq!(r.deadline(), None);
+        // news while asked: again once it comes
+        r.news(Kind::Shows, 7);
+        assert!(r.state(Kind::Shows, 7, Err(RequestError::Busy), t));
+        assert_eq!(r.deadline(), Some(t));
+        assert_eq!(r.poll(true, t), Some((Kind::Shows, 7)));
+        assert!(r.state(Kind::Shows, 7, Err(RequestError::Busy), t));
+        assert_eq!(r.deadline(), Some(t + BUSY_AGAIN));
+        assert_eq!(r.poll(true, t + BUSY_AGAIN), Some((Kind::Shows, 7)));
+        let down = TitleState::Downloading {
+            percent: 10,
+            eta: None,
+            episodes: None,
+        };
+        assert!(r.state(Kind::Shows, 7, Ok(down), t + BUSY_AGAIN));
+        assert_eq!(r.deadline(), Some(t + BUSY_AGAIN + DOWNLOAD_EVERY));
+        // an answer not asked for, or for another title, is dropped
+        assert!(!r.state(Kind::Shows, 7, Ok(TitleState::Wanted), t));
+        assert!(!r.state(Kind::Films, 7, Ok(TitleState::Wanted), t));
+        // the same title followed keeps its state; another, or none, starts over
+        r.follow(Some((Kind::Shows, 7)));
+        assert_eq!(r.button(Kind::Shows, 7).label, "Downloading 10%");
+        r.follow(None);
+        assert_eq!(r.deadline(), None);
+        assert_eq!(r.poll(true, t + 60 * S), None);
+    }
+
+    #[test]
+    fn a_pick_list_shows_the_instances_choices_after_its_default() {
+        use tern_api::library::QualityProfile;
+        let mut p = Pick::open(Arr::Radarr, PickOf::Profile);
+        assert_eq!(p.items(""), vec![PickItem::Note(LOADING.into())]);
+        let t = Duration::from_secs(5);
+        assert!(p.poll(t));
+        assert!(!p.poll(t), "once");
+        assert!(!p.answered(ArrApp::Sonarr, Err(RequestError::Unreachable), t));
+        assert!(p.answered(ArrApp::Radarr, Err(RequestError::Busy), t));
+        assert_eq!(p.fetch, Fetch::Loading);
+        assert_eq!(p.deadline(), Some(t + BUSY_AGAIN));
+        assert!(p.poll(t + BUSY_AGAIN));
+        let choices = InstanceChoices {
+            profiles: vec![
+                QualityProfile {
+                    id: 1,
+                    name: "Any".into(),
+                },
+                QualityProfile {
+                    id: 4,
+                    name: "HD-1080p".into(),
+                },
+            ],
+            folders: vec![
+                RootFolder {
+                    path: "/films".into(),
+                    free_bytes: Some(1_234_600_000_000),
+                },
+                RootFolder {
+                    path: "/films-uhd".into(),
+                    free_bytes: None,
+                },
+            ],
+        };
+        assert!(p.answered(ArrApp::Radarr, Ok(choices.clone()), t));
+        assert_eq!(p.deadline(), None);
+        let items = p.items("HD-1080p");
+        assert_eq!(items[0], PickItem::Default);
+        assert_eq!(Pick::start(&items, "HD-1080p"), 2);
+        assert_eq!(Pick::start(&items, ""), 0);
+        // a profile set that Radarr no longer has stays, said so
+        let items = p.items("Gone");
+        assert_eq!(
+            items[1],
+            PickItem::Value {
+                value: "Gone".into(),
+                label: "Gone (not in Radarr now)".into()
+            }
+        );
+        assert_eq!(items.len(), 4);
+        let mut f = Pick::open(Arr::Radarr, PickOf::Folder);
+        f.poll(t);
+        f.answered(ArrApp::Radarr, Ok(choices), t);
+        let labels: Vec<String> = f
+            .items("")
+            .into_iter()
+            .filter_map(|i| match i {
+                PickItem::Value { label, .. } => Some(label),
+                PickItem::Note(_) | PickItem::Warn(_) | PickItem::Default | PickItem::Type => None,
+            })
+            .collect();
+        assert_eq!(labels, vec!["/films (1,235 GB free)", "/films-uhd"]);
+        assert_eq!(f.title(), "Radarr root folder");
+        // an instance that can't answer: why, and typing
+        let mut e = Pick::open(Arr::Sonarr, PickOf::Profile);
+        e.poll(t);
+        e.answered(ArrApp::Sonarr, Err(RequestError::NotConfigured), t);
+        let items = e.items("");
+        assert_eq!(
+            items,
+            vec![
+                PickItem::Warn("Set Sonarr's URL and API key first".into()),
+                PickItem::Type
+            ]
+        );
+        assert_eq!(Pick::start(&items, ""), 1, "on Type");
+        assert_eq!(
+            PickOf::of_key("sonarr.root_folder"),
+            Some((Arr::Sonarr, PickOf::Folder))
+        );
+        assert_eq!(PickOf::of_key("sonarr.url"), None);
     }
 
     #[test]

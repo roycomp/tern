@@ -22,9 +22,9 @@ use std::time::Duration;
 use tern_api::Request;
 use tern_api::library::{
     ArrApp, Details, Explore, ExploreError, ExploreList, HookAction, HookFailure, HookPreview,
-    Item, ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MatchProgress, QueryId,
-    RequestError, RequestOutcome, Row, ScanCounts, SearchQuery, SearchResults, Season, ShowId,
-    Sort,
+    InstanceChoices, Item, ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, List,
+    MatchProgress, QueryId, RequestError, RequestOutcome, Row, ScanCounts, SearchQuery,
+    SearchResults, Season, ShowId, Sort, TitleState,
 };
 
 use crate::requests::{HookAsk, Statuses};
@@ -119,12 +119,14 @@ impl Asked {
             | LibraryRequest::ResetArtwork
             | LibraryRequest::Search { .. } => None,
             // kept apart, each answered once: `Library::ask_request`, `Library::ask_arr_status`,
-            // `Library::ask_hook`
+            // `Library::ask_hook`, `Library::ask_arr_state`, `Library::ask_choices`
             LibraryRequest::RequestTitle { .. }
             | LibraryRequest::ArrStatus { .. }
             | LibraryRequest::ArrHookPreview { .. }
             | LibraryRequest::ArrHookInstall { .. }
-            | LibraryRequest::ArrHookRemove { .. } => None,
+            | LibraryRequest::ArrHookRemove { .. }
+            | LibraryRequest::ArrTitleState { .. }
+            | LibraryRequest::ArrChoices { .. } => None,
         }
     }
 }
@@ -219,6 +221,24 @@ pub enum Update {
         action: HookAction,
         result: Result<(), HookFailure>,
     },
+    /// A title's state on its instance (a refused ask as `Busy` or `Backlog`).
+    ArrTitleState {
+        kind: Kind,
+        tmdb_id: u64,
+        state: Result<TitleState, RequestError>,
+    },
+    /// An instance's profiles and folders for a pick list (the last asked; a refused ask as
+    /// `Busy` or `Backlog`).
+    ArrChoices {
+        app: ArrApp,
+        choices: Result<InstanceChoices, RequestError>,
+    },
+    /// A title's state on its instance changed (taken out, a file imported): asked again
+    /// where it shows.
+    ArrNews {
+        kind: Kind,
+        tmdb_id: u64,
+    },
     /// A request of Home's own the core didn't carry out (a play, a scan).
     Refused {
         request: LibraryRequest,
@@ -232,6 +252,15 @@ fn hook_refusal(refusal: LibraryError) -> HookFailure {
         HookFailure::Busy
     } else {
         HookFailure::Backlog
+    }
+}
+
+/// A request to an instance the core refused, as the API's error.
+fn arr_refusal(refusal: LibraryError) -> RequestError {
+    if refusal == LibraryError::Busy {
+        RequestError::Busy
+    } else {
+        RequestError::Backlog
     }
 }
 
@@ -272,6 +301,10 @@ pub struct Library {
     arr_status: Option<QueryId>,
     /// The last hook request asked (a preview, an install, a removal), not answered yet.
     hook: Option<QueryId>,
+    /// Titles' states asked of their instance, not answered yet.
+    arr_titles: HashMap<QueryId, (Kind, u64)>,
+    /// The last instance's choices asked, not answered yet.
+    choices: Option<QueryId>,
 }
 
 impl Library {
@@ -376,6 +409,26 @@ impl Library {
             HookAsk::Remove => LibraryRequest::ArrHookRemove { id, app },
         };
         self.requests.push(Request::Library(r));
+    }
+
+    /// A title's state on Radarr (a film) or Sonarr (a show), by its TMDB id.
+    pub fn ask_arr_state(&mut self, kind: Kind, tmdb_id: u64) {
+        let id = self.id();
+        self.arr_titles.insert(id, (kind, tmdb_id));
+        self.requests
+            .push(Request::Library(LibraryRequest::ArrTitleState {
+                id,
+                kind,
+                tmdb_id,
+            }));
+    }
+
+    /// An instance's quality profiles and root folders (only the last asked is kept).
+    pub fn ask_choices(&mut self, app: ArrApp) {
+        let id = self.id();
+        self.choices = Some(id);
+        self.requests
+            .push(Request::Library(LibraryRequest::ArrChoices { id, app }));
     }
 
     fn id(&mut self) -> QueryId {
@@ -610,6 +663,31 @@ impl Library {
                     result: Err(hook_refusal(refusal)),
                 }]
             }
+            LibraryEvent::Refused {
+                request: LibraryRequest::ArrTitleState { id, .. },
+                refusal,
+            } => match self.arr_titles.remove(&id) {
+                Some((kind, tmdb_id)) => vec![Update::ArrTitleState {
+                    kind,
+                    tmdb_id,
+                    state: Err(arr_refusal(refusal)),
+                }],
+                None => Vec::new(),
+            },
+            LibraryEvent::Refused {
+                request: LibraryRequest::ArrChoices { id, app },
+                refusal,
+            } => {
+                if self.choices == Some(id) {
+                    self.choices = None;
+                    vec![Update::ArrChoices {
+                        app,
+                        choices: Err(arr_refusal(refusal)),
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
             LibraryEvent::Refused { request, refusal } => match Asked::of(&request) {
                 Some(what) => {
                     // a row or a list the core never saw: asked again, if still wanted
@@ -639,7 +717,9 @@ impl Library {
                         | LibraryRequest::ArrStatus { .. }
                         | LibraryRequest::ArrHookPreview { .. }
                         | LibraryRequest::ArrHookInstall { .. }
-                        | LibraryRequest::ArrHookRemove { .. } => {
+                        | LibraryRequest::ArrHookRemove { .. }
+                        | LibraryRequest::ArrTitleState { .. }
+                        | LibraryRequest::ArrChoices { .. } => {
                             return Vec::new();
                         }
                     };
@@ -781,6 +861,33 @@ impl Library {
                 } else {
                     Vec::new()
                 }
+            }
+            // a title's state: answered once, each asked
+            LibraryEvent::ArrTitleState {
+                id,
+                kind,
+                tmdb_id,
+                state,
+            } => match self.arr_titles.remove(&id) {
+                Some(_) => vec![Update::ArrTitleState {
+                    kind,
+                    tmdb_id,
+                    state,
+                }],
+                None => Vec::new(),
+            },
+            // an instance's choices: the last asked only
+            LibraryEvent::ArrChoices { id, app, choices } => {
+                if self.choices == Some(id) {
+                    self.choices = None;
+                    vec![Update::ArrChoices { app, choices }]
+                } else {
+                    Vec::new()
+                }
+            }
+            LibraryEvent::ArrTitleGone { kind, tmdb_id }
+            | LibraryEvent::ArrTitleChanged { kind, tmdb_id } => {
+                vec![Update::ArrNews { kind, tmdb_id }]
             }
         }
     }
