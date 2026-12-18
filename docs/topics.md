@@ -121,3 +121,4 @@ Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only,
 | The box's power plug through Home Assistant (state readable; switching needs a token) | `journal.md:2749` 2026-12-18 — The box's power plug seen through Home Assistant | [private](private.md) | |
 | Power-cycling the box; the update hang is before the install; shares offline 60 s after boot | `journal.md:2757` 2026-12-18 — The hung box power-cycled | [private](private.md) | |
 | Wait for the network at boot (unit, setting, shares no longer offline after boot) | `journal.md:2771` 2026-12-18 — Wait for the network at boot | [log](logs/2026-12-18-os-network-wait.md) | |
+| Radarr/Sonarr tell Tern about imports and deletions (catch-up, listener, confirmed entry, Settings page); build-options | `journal.md:2782` 2026-12-18 — Radarr and Sonarr tell Tern about imports and deletions | [ADR-0016](decisions/0016-radarr-and-sonarr-tell-tern.md) | `docs/logs/2026-12-18-arr-events-core-b.md` |

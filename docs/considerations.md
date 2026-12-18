@@ -271,3 +271,18 @@ the box is. No ADR records that this is on by default.
   retry sooner just after boot, or wait for an address before the first scan.
 - The update reboot hangs in the old system's shutdown or the warm restart. To learn more:
   a small persistent journal; research Pi 5 warm-reboot hangs.
+
+## 2026-12-18 — Radarr/Sonarr telling Tern about imports and deletions (planned, not built)
+
+Plan put to the user: a webhook listener on the box (Radarr/Sonarr Connect → Webhook, basic
+auth with a secret Tern makes; Tern registers the connection itself through their API),
+events only ever trigger a look at the share (files on the share stay the truth; nothing is
+written there); a catch-up from their history API at boot and every so often for events
+missed while the box was off. Upgrades and renames carry `user_state` (keyed by file id) over
+to the new file. Open: a title removed in Radarr with its files kept (keep or hide); automatic
+registration vs typed by the user; a listening port on the box.
+- 2026-12-18, the listener's port (ADR-0016) and LibreELEC's firewall: off by default (the
+  iptables service runs only once a mode is chosen); "Home" accepts new connections from the
+  private subnets on eth/en/wl, so the LAN reaches the port; "Public" would refuse them and an
+  install would stop at the test call (TestFailed / TestNotReceived). Open: should the failure
+  words mention the firewall when its mode is Public?

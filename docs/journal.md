@@ -2769,12 +2769,42 @@ for a new session now says `CLAUDE.md` is already loaded.
 
 ## 2026-12-18 — Wait for the network at boot
 
-- `tern-network-wait.service` (`aaf7138`): `connmand-wait-online --timeout=10` (an address is
+- `tern-network-wait.service` (`b0df99d`): `connmand-wait-online --timeout=10` (an address is
   enough); the generated share mounts want and follow it, tern-shell does not, so the screen
   is not delayed. Being before `network-online.target`, it also holds Samba and the LED fix (and
   `multi-user.target`) for up to 10 s when there is no network.
-- Setting `network.wait_at_boot`, default on (`32cd0ed`; UI row `5c1ad22`, under LibreELEC:
+- Setting `network.wait_at_boot`, default on (`d6ba106`; UI row `1bbfebc`, under LibreELEC:
   Network): off is the marker `/storage/.config/tern-no-network-wait`; from the next boot.
 - Not in an image yet. To see on the Pi: shares mount at first access after boot; with no
   cable the unit ends after 10 s; a reboot unmounts the shares before the network stops.
   Next batched review is due at the next commit or two.
+
+## 2026-12-18 — Radarr and Sonarr tell Tern about imports and deletions (ADR-0016)
+
+- Asked: Radarr/Sonarr should tell Tern when a title is imported or deleted; the least manual
+  setup; Tern's entry on them added only after the user confirms, with as many checks as
+  possible. Kodi's old connections only notify Kodi; nothing to reuse (No Kodi).
+- ADR-0016 (671e9ca, updated 49bf213). Core, part A (1f932bc, fbe816a, 512fe4d): event
+  parsers for webhooks and history; catch-up from `/history/since` every 5 min, at start
+  and at wake; hourly title-list comparison; mapping instance paths to places; one-folder
+  scans with the instance's ids; upgrades and renames carry `user_state`; a row goes at once
+  only when its place is reachable and the file is gone. Part B (403ee16, 91bc55d, 31cd3cb,
+  e7ecfea): per-root-folder mappings, sooner retries, kept id hints (schema 14), TVDB to TMDB
+  via `/3/find`, bounded DNS lookup; the listener (port 8376, only while an entry exists or
+  an install runs; Basic auth with a per-instance secret, the confirmed sender only, 1 MiB,
+  5 s); preview/install/remove through the API only, with the checks of ADR-0016 point 4;
+  tests against a fake Radarr/Sonarr, including that nothing but those requests writes.
+- GPU UI (b5d9936): Settings › Radarr and Sonarr (Address, API key, status, profile, root
+  folder, search when added) and "Tell Tern about new and deleted files" with confirmation
+  dialogs; "›" isn't in the baked font, drawn as ">".
+- Build (253fc26): the developer's options moved to `build-options` at the root (pruned of the
+  Kodi-era lines; a file left at the old place stops the build); Radarr/Sonarr URLs and keys
+  seed the image's settings when set, empty ones stay blank. Package test 299 → 416 checks.
+- Batched review of 9106e15..671e9ca (log 2026-12-18-review-batch-9106e15-671e9ca.md):
+  fixed plug.py (dde9f5f), README counts (2ddc908), example country/language fixtures now
+  JP/ja-JP (4611b31), two private details in requests/journal reworded and the unpushed
+  history rewritten. The Home Assistant token file is now `~/.config/home-assistant.env`
+  (c84ff0d). LibreELEC's firewall: off by default, "Home" lets the LAN reach the port.
+- Tests: core 1309 + UI 310 pass (one known-flaky tern-host test passed on rerun); fmt and
+  clippy clean. Not tried on the Pi; no image built. Logs: 2026-12-18-arr-events-core-a.md,
+  -core-b.md, 2026-12-18-arr-hook-ui.md, 2026-12-18-arr-webhooks-reference.md.

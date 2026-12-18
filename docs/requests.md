@@ -627,3 +627,48 @@ After trying image `bac9910-home`:
 
 - "lets institute a wait-for-network-on-boot feature and setting, default on, with a sensible
   but short timeout"
+
+## 2026-12-18 — Check the Home Assistant automations
+
+- "check the homeassistant automations i disabled the ones affected. check i didnt miss
+  anything"
+
+## 2026-12-18 — Outstanding work; Radarr/Sonarr wrap-up
+
+- "ok give me a list of outstanding work"
+- "lets get radarr/sonarr integration wrapped up. whats left on that specifically?"
+- "are there any connection addons already available for both radarr and sonarr that we could
+  reuse for tern? i have the kodi connections set up from my old libreelec box. do these
+  support our req of tern being able to request movies for download?"
+
+## 2026-12-18 — Radarr/Sonarr tell Tern about imports and deletions (plan)
+
+- "i want radarr and sonarr to get requests from tern to add new titles to their library and
+  auto-search for a download, but also for them to still be able to tell tern when a movie has
+  been downloaded and imported to their libraries so tern can automatically add the title to
+  its library too. same goes for if i delete a title in sonarr/radarr, i want them to be able
+  to tell tern to remove that title from its library. plan what the best way to implement this
+  would be"
+- "i want the simplest config requiring the least manual configuration."
+- "so tern would edit my sonarr/radarr installs itself?"
+- "ok this sounds good, but in tern this should require confirmation from the user to allow
+  tern to install the connection helpers on sonarr and radarr. it should not happen
+  automatically when radarr/sonarr addresses and apis are entered into tern. of course there
+  needs to be a radarr/sonarr connection settings page, with entries for the user to type in
+  their radarr/sonarr ip addresses and api keys. tern should also add as many checks to make
+  sure its adding the connection addons as safely as possible."
+- "as before, i can put the addresses and api keys into a secure private file that stays local
+  and does not get pushed to the remote. lemme know where i should put this stuff"
+
+## 2026-12-18 — build-options at the root; Radarr/Sonarr keys there; HA token file renamed
+
+- "i think the rr addresses and api keys should live in the repo, and gitignored. they arent
+  relevant to my [workstation] like the tern-ha.env file was, which shouldnt be called that
+  since its not related to tern. it was used by claude to connect to ha. also the existing
+  .libreelec/options file should be somewhere else really as its more related to tern than
+  libreelec no? perhaps it can just live in the repo root and be called build-options. i also
+  see some things in there which we no longer have a need for. prune it, keeping only what we
+  need, and including the new lines for the arr connections."
+- "all these keys should pre-populate the settings in tern during a build if their value are
+  populated in the build-options file. if they are empty then those fields in the settings
+  should be left blank and for the user to fill in on-device."
