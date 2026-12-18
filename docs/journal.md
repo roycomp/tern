@@ -2855,3 +2855,16 @@ for a new session now says `CLAUDE.md` is already loaded.
 - Tests: workspace 1689 pass; fmt and clippy clean. The reviewer tried to read the Home
   Assistant token file outside the repo while checking for keys; the permission system
   refused it and it reported so.
+
+## 2026-12-18 — e3c8ce5-home built and installed
+
+- Built in 2 min (cached); image-inspector PASS (tern-ssh in, no default password stored,
+  keys.conf 0600 with the four keys by name, defaults.conf with the Radarr/Sonarr URLs, no
+  unit on 8376/8377; personal image: carries the keys). Installed with `pi.sh update` at
+  18:45 UTC; back on e3c8ce5 at 18:46 (no hang this time).
+- pi-inspector, read-only: tern-shell up, 0 restarts, no panics; network wait done before
+  the shares mounted (no "unreachable"); setup.done=on from the first-start migration, no
+  wizard; only 22/111/139/445/3702 listening (8376/8377 closed); SSH on with a changed
+  password; Radarr and Sonarr answered at the second try (the first call came 3 s before
+  the network was online) with their title lists; no key value in the journal; library
+  schema 14; no kernel errors. Log: 2026-12-18-pi-inspect-e3c8ce5.md (local).
