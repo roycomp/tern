@@ -90,6 +90,12 @@ with the key it already has. Facts of their APIs (Radarr v5+, Sonarr v4.0.5+):
    `ArrTitleChanged` (a file imported or deleted), and each hourly reading of the titles
    sends them for the titles missing, new or whose file came or went since the last reading
    of the run (at most 50 a time), so a UI showing a title's state (ADR-0015, 6) asks again.
+9. **Arrivals** (2026-12-18): a row an import (not an upgrade) adds to its folder's scan is
+   said once, `LibraryEvent::Arrived { arrival }`, when its title is matched (else after
+   10 min by its file's name and the instance's TMDB id); a title's rows that came within
+   8 s of each other are one arrival with a count and the first episode; `requested` when
+   the title was asked for through Tern in the last 30 days (`RequestTitle`, kept in
+   `arr-requested.conf` beside the entries' state, mode 0600). Ordinary scans say nothing.
 
 ## Consequences
 

@@ -109,6 +109,13 @@ file and its resume point. Pictures are handed over decoded, at the size asked f
 uploads them and never opens a file. Events say when a row or a title changed. The fake
 core carries a small library for a UI's tests.
 
+Added 2026-12-18: a title's page has its credits (20 of the cast, each with a portrait
+fetched at `w185` only when a UI asks; a film's directors and writers, the jobs Screenplay
+and Writer; a show's creators), and `FileInfo` answers what FFmpeg reads of an item's file
+(container, size, duration, video with Dolby Vision, HDR10, HDR10+, HLG or SDR, audio with
+Atmos and DTS:X, subtitles), probed read-only on a thread of its own at nice 19, one at a
+time, `TimedOut` past 20 s, kept per file, size and time.
+
 ### 8. When it works
 
 - A scan at start, on "Update library", and on a timer (a setting; daily by default). It
