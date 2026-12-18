@@ -227,7 +227,9 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
             | LibraryEvent::ExploreDetails { .. }
             | LibraryEvent::Search { .. }
             | LibraryEvent::TitleRequested { .. }
-            | LibraryEvent::ArrStatus { .. },
+            | LibraryEvent::ArrStatus { .. }
+            | LibraryEvent::ArrHookPreview { .. }
+            | LibraryEvent::ArrHookDone { .. },
             _,
         ) => false,
     }
@@ -413,6 +415,23 @@ fn library_backlog(request: LibraryRequest) -> CoreEvent {
             kind,
             tmdb_id,
             result: Err(crate::library::RequestError::Backlog),
+        },
+        LibraryRequest::ArrHookPreview { id, app } => LibraryEvent::ArrHookPreview {
+            id,
+            app,
+            result: Err(crate::library::HookFailure::Backlog),
+        },
+        LibraryRequest::ArrHookInstall { id, app } => LibraryEvent::ArrHookDone {
+            id,
+            app,
+            action: crate::library::HookAction::Install,
+            result: Err(crate::library::HookFailure::Backlog),
+        },
+        LibraryRequest::ArrHookRemove { id, app } => LibraryEvent::ArrHookDone {
+            id,
+            app,
+            action: crate::library::HookAction::Remove,
+            result: Err(crate::library::HookFailure::Backlog),
         },
         LibraryRequest::Play { .. }
         | LibraryRequest::SetWatched { .. }

@@ -450,7 +450,11 @@ impl LibraryHost {
     pub(crate) fn ask(&self, r: LibraryRequest) -> Result<(), LibraryError> {
         if matches!(
             r,
-            LibraryRequest::RequestTitle { .. } | LibraryRequest::ArrStatus { .. }
+            LibraryRequest::RequestTitle { .. }
+                | LibraryRequest::ArrStatus { .. }
+                | LibraryRequest::ArrHookPreview { .. }
+                | LibraryRequest::ArrHookInstall { .. }
+                | LibraryRequest::ArrHookRemove { .. }
         ) {
             return self.arr.ask(&r);
         }

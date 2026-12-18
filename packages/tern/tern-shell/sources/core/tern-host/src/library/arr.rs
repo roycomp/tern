@@ -37,8 +37,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use tern_api::library::{
-    ArrState, Kind, LibraryError, LibraryEvent, LibraryRequest, QueryId, RequestError,
-    RequestOutcome,
+    ArrApp, ArrState, HookAction, HookFailure, Kind, LibraryError, LibraryEvent, LibraryRequest,
+    QueryId, RequestError, RequestOutcome,
 };
 use tern_core::prefs::{ArrInstance, ArrPrefs, ArrUrl};
 use tern_library::arr::events::{ArrEvent, Cursor};
@@ -107,6 +107,20 @@ enum Job {
     Status {
         id: QueryId,
     },
+    /// A notification entry's preview, install or removal (ADR-0016).
+    Hook {
+        id: QueryId,
+        app: ArrApp,
+        action: HookJob,
+    },
+}
+
+/// What a hook job does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HookJob {
+    Preview,
+    Install,
+    Remove,
 }
 
 #[derive(Debug, Default)]
@@ -115,6 +129,8 @@ struct Wish {
     jobs: VecDeque<Job>,
     /// A `RequestTitle` waits or runs.
     requesting: bool,
+    /// A hook request waits or runs.
+    hooking: bool,
     stop: bool,
 }
 
@@ -145,6 +161,21 @@ impl ArrShared {
                 Job::Request { id, kind, tmdb_id }
             }
             LibraryRequest::ArrStatus { id } => Job::Status { id },
+            LibraryRequest::ArrHookPreview { id, app } => Job::Hook {
+                id,
+                app,
+                action: HookJob::Preview,
+            },
+            LibraryRequest::ArrHookInstall { id, app } => Job::Hook {
+                id,
+                app,
+                action: HookJob::Install,
+            },
+            LibraryRequest::ArrHookRemove { id, app } => Job::Hook {
+                id,
+                app,
+                action: HookJob::Remove,
+            },
             _ => return Err(LibraryError::NoLibrary),
         };
         let mut w = self.lock();
@@ -152,10 +183,12 @@ impl ArrShared {
             return Err(LibraryError::NoLibrary);
         }
         let request = matches!(job, Job::Request { .. });
-        if (request && w.requesting) || w.jobs.len() >= ARR_JOBS {
+        let hook = matches!(job, Job::Hook { .. });
+        if (request && w.requesting) || (hook && w.hooking) || w.jobs.len() >= ARR_JOBS {
             return Err(LibraryError::Busy);
         }
         w.requesting |= request;
+        w.hooking |= hook;
         w.jobs.push_back(job);
         drop(w);
         self.changed.notify_all();
@@ -205,6 +238,11 @@ impl ArrShared {
     /// A `RequestTitle` answered: another may come.
     fn requested(&self) {
         self.lock().requesting = false;
+    }
+
+    /// A hook request answered: another may come.
+    fn hooked(&self) {
+        self.lock().hooking = false;
     }
 }
 
@@ -307,7 +345,14 @@ impl ArrThread {
                     id,
                     radarr: self.status(&prefs.radarr, Service::Radarr),
                     sonarr: self.status(&prefs.sonarr, Service::Sonarr),
+                    radarr_hook: None,
+                    sonarr_hook: None,
                 },
+                Job::Hook { id, app, action } => {
+                    let event = hook_answer(id, app, action, Err(HookFailure::NotConfigured));
+                    self.shared.hooked();
+                    event
+                }
             };
             (self.notify)(LibraryNote::Event(event, Vec::new()));
         }
@@ -656,6 +701,56 @@ fn fail(f: Fail) -> RequestError {
         Fail::NoMatch => RequestError::NoMatch,
         Fail::Refused(m) => RequestError::Refused(m),
     }
+}
+
+/// A hook job's answer.
+fn hook_answer(
+    id: QueryId,
+    app: ArrApp,
+    action: HookJob,
+    result: Result<Option<tern_api::library::HookPreview>, HookFailure>,
+) -> LibraryEvent {
+    match action {
+        HookJob::Preview => LibraryEvent::ArrHookPreview {
+            id,
+            app,
+            result: result.and_then(|p| p.ok_or(HookFailure::Unreachable)),
+        },
+        HookJob::Install | HookJob::Remove => LibraryEvent::ArrHookDone {
+            id,
+            app,
+            action: if action == HookJob::Install {
+                HookAction::Install
+            } else {
+                HookAction::Remove
+            },
+            result: result.map(|_| ()),
+        },
+    }
+}
+
+/// A hook request answered at once with a library's refusal (`Busy`, no library): its
+/// answer; none for another request.
+pub(crate) fn hook_refused(r: &LibraryRequest, e: LibraryError) -> Option<LibraryEvent> {
+    let failure = match e {
+        LibraryError::Busy => HookFailure::Busy,
+        LibraryError::Backlog => HookFailure::Backlog,
+        LibraryError::NotYet(_)
+        | LibraryError::NoLibrary
+        | LibraryError::Store { .. }
+        | LibraryError::NoSuchItem
+        | LibraryError::NoPicture
+        | LibraryError::Missing
+        | LibraryError::Unreachable
+        | LibraryError::Playback(_) => HookFailure::Unreachable,
+    };
+    let (id, app, action) = match *r {
+        LibraryRequest::ArrHookPreview { id, app } => (id, app, HookJob::Preview),
+        LibraryRequest::ArrHookInstall { id, app } => (id, app, HookJob::Install),
+        LibraryRequest::ArrHookRemove { id, app } => (id, app, HookJob::Remove),
+        _ => return None,
+    };
+    Some(hook_answer(id, app, action, Err(failure)))
 }
 
 /// A `RequestTitle` answered at once with a library's refusal (`Busy`, no library): its

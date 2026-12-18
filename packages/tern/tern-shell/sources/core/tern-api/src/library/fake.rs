@@ -34,7 +34,10 @@
 //! Requests to Radarr and Sonarr, answered at once: a film's [`REQUEST_THERE`] (an Explore
 //! film's) and a library film's are [`RequestOutcome::AlreadyThere`], any other film is
 //! [`RequestOutcome::Added`], a show is [`RequestError::NotConfigured`] (no Sonarr set up);
-//! `ArrStatus` says Radarr is connected ([`RADARR_VERSION`]) and Sonarr off.
+//! `ArrStatus` says Radarr is connected ([`RADARR_VERSION`]) and Sonarr off. Radarr's
+//! notification entry: not installed until an `ArrHookInstall` of it (then installed until
+//! an `ArrHookRemove`); its preview is [`hook_preview`]; Sonarr's hook requests are
+//! [`HookFailure::NotConfigured`].
 //!
 //! Search (`search`): the library's films and show by their titles, TMDB's half from the
 //! Explore catalogues, one of them a title of the library's (given as the library's entry).
@@ -48,11 +51,12 @@ use std::time::Duration;
 use std::sync::Arc;
 
 use super::{
-    ArrState, Artwork, ArtworkChoice, ArtworkChoices, CastMember, Date, Details, ExploreList,
-    Image, Item, ItemId, ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest, List,
-    MAX_ITEMS, MAX_ROW, MAX_TOP_OF_YEAR, MatchState, NotYet, PictureId, PlaceId, PlaceInfo,
-    PlaceSetting, RatingSource, Ratings, Recording, RequestError, RequestOutcome, Row, SAVE_EVERY,
-    ScanCounts, Score, Season, ShowId, Sort, Title, UserState, start_at,
+    ArrApp, ArrState, Artwork, ArtworkChoice, ArtworkChoices, CastMember, Date, Details,
+    ExploreList, HookAction, HookEvent, HookFailure, HookPreview, HookState, Image, Item, ItemId,
+    ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW,
+    MAX_TOP_OF_YEAR, MatchState, NotYet, PictureId, PlaceId, PlaceInfo, PlaceSetting, RatingSource,
+    Ratings, Recording, RequestError, RequestOutcome, Row, SAVE_EVERY, ScanCounts, Score, Season,
+    ShowId, Sort, Title, UserState, start_at,
 };
 use crate::CoreEvent;
 use crate::playback::fake::FakeSessions;
@@ -135,6 +139,28 @@ pub struct FakeLibrary {
     searching: Option<(super::QueryId, super::SearchQuery)>,
     /// TMDB unavailable to searches, and why.
     search_tmdb: Option<super::TmdbUnavailable>,
+    /// Radarr's notification entry is installed.
+    radarr_hook: bool,
+}
+
+/// What the fake's preview of Radarr's notification entry says (a made-up box, the box's
+/// address `.invalid`).
+pub fn hook_preview(update: bool) -> HookPreview {
+    HookPreview {
+        app: ArrApp::Radarr,
+        instance_name: "Radarr".into(),
+        version: RADARR_VERSION.into(),
+        name: "Tern (tern-box)".into(),
+        url: "http://tern-box.invalid:8376/tern/0123456789abcdef0123456789abcdef/radarr".into(),
+        events: vec![
+            HookEvent::Import,
+            HookEvent::Upgrade,
+            HookEvent::Rename,
+            HookEvent::FileDeleted,
+            HookEvent::TitleDeleted,
+        ],
+        update,
+    }
 }
 
 /// The fake's "today" unless set ([`FakeLibrary::set_today`]): none of its titles came out in
@@ -485,6 +511,7 @@ impl FakeLibrary {
             search_held: false,
             searching: None,
             search_tmdb: None,
+            radarr_hook: false,
             places: vec![
                 place(1, FILMS_PLACE, Kind::Films, 5),
                 place(2, SHOWS_PLACE, Kind::Shows, 3),
@@ -1364,9 +1391,63 @@ impl FakeLibrary {
                         version: RADARR_VERSION.into(),
                     },
                     sonarr: ArrState::Off,
+                    radarr_hook: Some(if self.radarr_hook {
+                        HookState::Installed
+                    } else {
+                        HookState::NotInstalled
+                    }),
+                    sonarr_hook: None,
                 }
                 .into(),
             ],
+            LibraryRequest::ArrHookPreview { id, app } => vec![
+                LibraryEvent::ArrHookPreview {
+                    id: *id,
+                    app: *app,
+                    result: match app {
+                        ArrApp::Radarr => Ok(hook_preview(self.radarr_hook)),
+                        ArrApp::Sonarr => Err(HookFailure::NotConfigured),
+                    },
+                }
+                .into(),
+            ],
+            LibraryRequest::ArrHookInstall { id, app } => {
+                let result = match app {
+                    ArrApp::Radarr => {
+                        self.radarr_hook = true;
+                        Ok(())
+                    }
+                    ArrApp::Sonarr => Err(HookFailure::NotConfigured),
+                };
+                vec![
+                    LibraryEvent::ArrHookDone {
+                        id: *id,
+                        app: *app,
+                        action: HookAction::Install,
+                        result,
+                    }
+                    .into(),
+                ]
+            }
+            LibraryRequest::ArrHookRemove { id, app } => {
+                let result = match app {
+                    ArrApp::Radarr if self.radarr_hook => {
+                        self.radarr_hook = false;
+                        Ok(())
+                    }
+                    ArrApp::Radarr => Err(HookFailure::NotInstalled),
+                    ArrApp::Sonarr => Err(HookFailure::NotConfigured),
+                };
+                vec![
+                    LibraryEvent::ArrHookDone {
+                        id: *id,
+                        app: *app,
+                        action: HookAction::Remove,
+                        result,
+                    }
+                    .into(),
+                ]
+            }
         }
     }
 
@@ -2275,7 +2356,84 @@ mod tests {
                     version: RADARR_VERSION.into()
                 },
                 sonarr: ArrState::Off,
+                radarr_hook: Some(HookState::NotInstalled),
+                sonarr_hook: None,
             })]
+        );
+        // Radarr's entry previewed, installed, said installed, removed
+        let hook =
+            |lib: &mut FakeLibrary, s: &mut FakeSessions, r: LibraryRequest| lib.request(&r, s);
+        let out = hook(
+            &mut lib,
+            &mut s,
+            LibraryRequest::ArrHookPreview {
+                id: QueryId(7),
+                app: ArrApp::Radarr,
+            },
+        );
+        assert_eq!(
+            out,
+            vec![CoreEvent::Library(LibraryEvent::ArrHookPreview {
+                id: QueryId(7),
+                app: ArrApp::Radarr,
+                result: Ok(hook_preview(false)),
+            })]
+        );
+        let done = |out: Vec<CoreEvent>| match out.as_slice() {
+            [CoreEvent::Library(LibraryEvent::ArrHookDone { result, .. })] => result.clone(),
+            other => panic!("not the answer: {other:?}"),
+        };
+        assert_eq!(
+            done(hook(
+                &mut lib,
+                &mut s,
+                LibraryRequest::ArrHookRemove {
+                    id: QueryId(8),
+                    app: ArrApp::Radarr
+                }
+            )),
+            Err(HookFailure::NotInstalled)
+        );
+        assert_eq!(
+            done(hook(
+                &mut lib,
+                &mut s,
+                LibraryRequest::ArrHookInstall {
+                    id: QueryId(9),
+                    app: ArrApp::Radarr
+                }
+            )),
+            Ok(())
+        );
+        let out = lib.request(&LibraryRequest::ArrStatus { id: QueryId(10) }, &mut s);
+        assert!(matches!(
+            out.as_slice(),
+            [CoreEvent::Library(LibraryEvent::ArrStatus {
+                radarr_hook: Some(HookState::Installed),
+                ..
+            })]
+        ));
+        assert_eq!(
+            done(hook(
+                &mut lib,
+                &mut s,
+                LibraryRequest::ArrHookRemove {
+                    id: QueryId(11),
+                    app: ArrApp::Radarr
+                }
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            done(hook(
+                &mut lib,
+                &mut s,
+                LibraryRequest::ArrHookInstall {
+                    id: QueryId(12),
+                    app: ArrApp::Sonarr
+                }
+            )),
+            Err(HookFailure::NotConfigured)
         );
     }
 }

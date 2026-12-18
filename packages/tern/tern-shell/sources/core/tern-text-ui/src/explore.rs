@@ -278,7 +278,9 @@ impl ExplorePage {
             // the text UI has no search (the GPU UI's), nor asks Radarr or Sonarr
             | LibraryEvent::Search { .. }
             | LibraryEvent::TitleRequested { .. }
-            | LibraryEvent::ArrStatus { .. } => Step::Nothing,
+            | LibraryEvent::ArrStatus { .. }
+            | LibraryEvent::ArrHookPreview { .. }
+            | LibraryEvent::ArrHookDone { .. } => Step::Nothing,
         }
     }
 }

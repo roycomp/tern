@@ -2145,7 +2145,10 @@ impl<S: EventSource> Shell<S> {
             | LibraryRequest::ExploreDetails { .. }
             | LibraryRequest::Search { .. }
             | LibraryRequest::RequestTitle { .. }
-            | LibraryRequest::ArrStatus { .. } => {
+            | LibraryRequest::ArrStatus { .. }
+            | LibraryRequest::ArrHookPreview { .. }
+            | LibraryRequest::ArrHookInstall { .. }
+            | LibraryRequest::ArrHookRemove { .. } => {
                 if let Err(e) = lib.ask(r.clone()) {
                     self.library_refused(r, e);
                 }
@@ -2208,6 +2211,14 @@ impl<S: EventSource> Shell<S> {
             },
             LibraryRequest::RequestTitle { id, kind, tmdb_id } => {
                 crate::library::arr::refused(id, kind, tmdb_id, refusal)
+            }
+            LibraryRequest::ArrHookPreview { .. }
+            | LibraryRequest::ArrHookInstall { .. }
+            | LibraryRequest::ArrHookRemove { .. } => {
+                match crate::library::arr::hook_refused(&r, refusal) {
+                    Some(e) => e,
+                    None => return,
+                }
             }
             LibraryRequest::Play { .. }
             | LibraryRequest::SetWatched { .. }
@@ -2411,7 +2422,9 @@ impl<S: EventSource> Shell<S> {
             | LibraryEvent::Playing { .. }
             | LibraryEvent::Refused { .. }
             | LibraryEvent::TitleRequested { .. }
-            | LibraryEvent::ArrStatus { .. } => {}
+            | LibraryEvent::ArrStatus { .. }
+            | LibraryEvent::ArrHookPreview { .. }
+            | LibraryEvent::ArrHookDone { .. } => {}
         }
     }
 

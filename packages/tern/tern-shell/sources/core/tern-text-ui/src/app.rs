@@ -413,7 +413,10 @@ impl App {
                 | LibraryRequest::ExploreDetails { .. }
                 | LibraryRequest::Search { .. }
                 | LibraryRequest::RequestTitle { .. }
-                | LibraryRequest::ArrStatus { .. } => {
+                | LibraryRequest::ArrStatus { .. }
+                | LibraryRequest::ArrHookPreview { .. }
+                | LibraryRequest::ArrHookInstall { .. }
+                | LibraryRequest::ArrHookRemove { .. } => {
                     self.message = Some((why, now + MESSAGE_TIMEOUT));
                 }
             }

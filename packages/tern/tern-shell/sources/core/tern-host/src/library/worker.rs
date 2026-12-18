@@ -304,7 +304,10 @@ impl Worker {
             | LibraryRequest::Picture { .. }
             | LibraryRequest::Search { .. }
             | LibraryRequest::RequestTitle { .. }
-            | LibraryRequest::ArrStatus { .. } => {}
+            | LibraryRequest::ArrStatus { .. }
+            | LibraryRequest::ArrHookPreview { .. }
+            | LibraryRequest::ArrHookInstall { .. }
+            | LibraryRequest::ArrHookRemove { .. } => {}
         }
     }
 
@@ -604,6 +607,13 @@ impl Worker {
             LibraryRequest::RequestTitle { id, kind, tmdb_id } => {
                 self.tell(super::arr::refused(id, kind, tmdb_id, refusal))
             }
+            LibraryRequest::ArrHookPreview { .. }
+            | LibraryRequest::ArrHookInstall { .. }
+            | LibraryRequest::ArrHookRemove { .. } => {
+                if let Some(e) = super::arr::hook_refused(&request, refusal) {
+                    self.tell(e);
+                }
+            }
             LibraryRequest::Play { session, item } => (self.notify)(LibraryNote::Resolved {
                 session,
                 item,
@@ -822,7 +832,10 @@ impl Worker {
             | LibraryRequest::Explore { .. }
             | LibraryRequest::ExploreDetails { .. }
             | LibraryRequest::RequestTitle { .. }
-            | LibraryRequest::ArrStatus { .. } => return,
+            | LibraryRequest::ArrStatus { .. }
+            | LibraryRequest::ArrHookPreview { .. }
+            | LibraryRequest::ArrHookInstall { .. }
+            | LibraryRequest::ArrHookRemove { .. } => return,
         };
         // a show's: every episode of it on the box
         if let Some(group) = conv::show_of_item(item) {

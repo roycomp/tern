@@ -218,7 +218,21 @@
 //!
 //! [`LibraryRequest::ArrStatus`] asks each instance whether it answers with its URL and key
 //! (a cheap call), for a settings page to show beside them: [`LibraryEvent::ArrStatus`], an
-//! [`ArrState`] for each. It waits behind a `RequestTitle` under way.
+//! [`ArrState`] for each, and the state of Tern's notification entry there ([`HookState`]).
+//! It waits behind a `RequestTitle` under way.
+//!
+//! # Radarr and Sonarr telling Tern
+//!
+//! (docs/decisions/0016-radarr-and-sonarr-tell-tern.md) The core reads each instance's
+//! history and titles on its own (read-only) and changes the library as they say. An
+//! instance can also tell the box at once, through a "Webhook" connection Tern adds to it,
+//! **only when the user confirms**: a UI shows [`LibraryRequest::ArrHookPreview`]'s answer
+//! ([`HookPreview`]: the entry's name, the URL, the events, the instance and its version)
+//! and asks [`LibraryRequest::ArrHookInstall`] on the user's "Add" (it updates Tern's entry
+//! when there is one); [`LibraryRequest::ArrHookRemove`] removes Tern's own entry. Each is
+//! answered once ([`LibraryEvent::ArrHookPreview`], [`LibraryEvent::ArrHookDone`]): done, or
+//! the check that stopped it ([`HookFailure`]); nothing is written to the instance unless
+//! every check passed. No other request writes anything to an instance.
 //!
 //! # What the core records
 //!
@@ -1032,6 +1046,155 @@ pub enum ArrState {
     Invalid,
 }
 
+/// One of the user's instances.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ArrApp {
+    Radarr,
+    Sonarr,
+}
+
+/// Tern's notification entry on an instance (the module's comment, "Radarr and Sonarr
+/// telling Tern").
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum HookState {
+    /// None there: the instance doesn't tell the box (the catch-up still reads it).
+    NotInstalled,
+    /// There, as Tern made it.
+    Installed,
+    /// There, but to be updated (asked as an install, with the user's confirmation).
+    NeedsUpdate(HookChange),
+    /// Tern made it, and it is gone from the instance (removed there).
+    Missing,
+    /// The instance's version is older than Tern needs: its version.
+    Unsupported { version: String },
+}
+
+/// Why Tern's entry needs updating.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HookChange {
+    /// The box's address changed: the entry calls the old one.
+    BoxAddress,
+    /// The entry was changed in the instance.
+    EntryAltered,
+    /// The instance's calls come from another address than the confirmed test's (its
+    /// container's network changed): refused until updated.
+    Sender,
+}
+
+/// An event an entry tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HookEvent {
+    /// A file imported.
+    Import,
+    /// A file replaced by a better one.
+    Upgrade,
+    /// Files renamed.
+    Rename,
+    /// A file deleted.
+    FileDeleted,
+    /// A film or a show deleted.
+    TitleDeleted,
+}
+
+/// What an install would add (or update), for the user to confirm.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct HookPreview {
+    pub app: ArrApp,
+    /// The instance's own name (its `instanceName`, at most 64 characters).
+    pub instance_name: String,
+    /// Its version (at most 32 characters).
+    pub version: String,
+    /// The entry's name (`Tern (<the box's name>)`).
+    pub name: String,
+    /// The URL the instance will call (the box's address and port; no password in it).
+    pub url: String,
+    pub events: Vec<HookEvent>,
+    /// Tern's entry is there already: it is updated.
+    pub update: bool,
+}
+
+/// What a [`LibraryEvent::ArrHookDone`] answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HookAction {
+    Install,
+    Remove,
+}
+
+/// Which check stopped a preview, an install or a removal; nothing was written to the
+/// instance (an install whose entry didn't read back as made removed it again:
+/// [`HookFailure::ReadBackDiffers`]).
+///
+/// Its `Debug` gives [`HookFailure::Refused`]'s text by its length only.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum HookFailure {
+    /// The instance's URL or key isn't set.
+    NotConfigured,
+    /// No answer, none in time, or not the API's.
+    Unreachable,
+    /// `401` or `403`.
+    KeyRefused,
+    /// Another program answers there (a Sonarr where the Radarr is set, say).
+    WrongApp,
+    /// Older than Tern needs (Radarr 5.0, Sonarr 4.0.5): its version.
+    TooOld { version: String },
+    /// The instance offers no Webhook connection.
+    NoWebhook,
+    /// The box's address toward the instance can't be told.
+    NoBoxAddress,
+    /// The box reaches the instance from an address that isn't a private one (IPv4 RFC 1918,
+    /// IPv6 ULA): no entry calls it.
+    NotPrivate,
+    /// An entry of someone else's has Tern's name.
+    NameTaken,
+    /// The entry to remove isn't Tern's.
+    NotOurs,
+    /// No entry of Tern's to remove.
+    NotInstalled,
+    /// The instance's test of the URL failed.
+    TestFailed,
+    /// The instance said its test worked but the box never received it.
+    TestNotReceived,
+    /// The entry read back isn't the one sent (it was removed again).
+    ReadBackDiffers,
+    /// The instance refused, with its first message (at most 120 characters).
+    Refused(String),
+    /// Another hook request is waiting or under way.
+    Busy,
+    /// The box can't listen on its port for the instance's calls (another program has it).
+    PortInUse,
+    /// The box couldn't make or keep its own part (its id, the instance's secret, the file
+    /// they are kept in).
+    BoxState,
+    /// The core never saw the request (as [`LibraryError::Backlog`]).
+    Backlog,
+}
+
+impl std::fmt::Debug for HookFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HookFailure::Refused(m) => write!(f, "Refused(<{} characters>)", m.chars().count()),
+            HookFailure::TooOld { version } => write!(f, "TooOld({version})"),
+            HookFailure::NotConfigured => f.write_str("NotConfigured"),
+            HookFailure::Unreachable => f.write_str("Unreachable"),
+            HookFailure::KeyRefused => f.write_str("KeyRefused"),
+            HookFailure::WrongApp => f.write_str("WrongApp"),
+            HookFailure::NoWebhook => f.write_str("NoWebhook"),
+            HookFailure::NoBoxAddress => f.write_str("NoBoxAddress"),
+            HookFailure::NotPrivate => f.write_str("NotPrivate"),
+            HookFailure::NameTaken => f.write_str("NameTaken"),
+            HookFailure::NotOurs => f.write_str("NotOurs"),
+            HookFailure::NotInstalled => f.write_str("NotInstalled"),
+            HookFailure::TestFailed => f.write_str("TestFailed"),
+            HookFailure::TestNotReceived => f.write_str("TestNotReceived"),
+            HookFailure::ReadBackDiffers => f.write_str("ReadBackDiffers"),
+            HookFailure::Busy => f.write_str("Busy"),
+            HookFailure::PortInUse => f.write_str("PortInUse"),
+            HookFailure::BoxState => f.write_str("BoxState"),
+            HookFailure::Backlog => f.write_str("Backlog"),
+        }
+    }
+}
+
 /// What a UI asks of the library.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LibraryRequest {
@@ -1131,6 +1294,15 @@ pub enum LibraryRequest {
     /// [`LibraryEvent::ArrStatus`] (refused [`LibraryError::Backlog`] or
     /// [`LibraryError::Busy`] when it can't be asked).
     ArrStatus { id: QueryId },
+    /// What adding (or updating) Tern's notification entry on `app` would do, for the user
+    /// to confirm; read-only. Answered once by [`LibraryEvent::ArrHookPreview`].
+    ArrHookPreview { id: QueryId, app: ArrApp },
+    /// Add Tern's notification entry to `app`, or update Tern's own: only at the user's
+    /// confirmation of a preview. Answered once by [`LibraryEvent::ArrHookDone`].
+    ArrHookInstall { id: QueryId, app: ArrApp },
+    /// Remove Tern's own notification entry from `app`. Answered once by
+    /// [`LibraryEvent::ArrHookDone`].
+    ArrHookRemove { id: QueryId, app: ArrApp },
 }
 
 /// What the library tells a UI.
@@ -1253,11 +1425,27 @@ pub enum LibraryEvent {
         tmdb_id: u64,
         result: Result<RequestOutcome, RequestError>,
     },
-    /// The answer to [`LibraryRequest::ArrStatus`]: each instance's state.
+    /// The answer to [`LibraryRequest::ArrStatus`]: each instance's state, and its
+    /// notification entry's when it answered.
     ArrStatus {
         id: QueryId,
         radarr: ArrState,
         sonarr: ArrState,
+        radarr_hook: Option<HookState>,
+        sonarr_hook: Option<HookState>,
+    },
+    /// The answer to [`LibraryRequest::ArrHookPreview`].
+    ArrHookPreview {
+        id: QueryId,
+        app: ArrApp,
+        result: Result<HookPreview, HookFailure>,
+    },
+    /// The answer to [`LibraryRequest::ArrHookInstall`] or [`LibraryRequest::ArrHookRemove`].
+    ArrHookDone {
+        id: QueryId,
+        app: ArrApp,
+        action: HookAction,
+        result: Result<(), HookFailure>,
     },
 }
 

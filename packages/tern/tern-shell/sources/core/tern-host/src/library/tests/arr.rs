@@ -301,6 +301,7 @@ fn the_states_say_connected_off_and_a_wrong_instance() {
                     id: i,
                     radarr,
                     sonarr,
+                    ..
                 },
                 _,
             ) if *i == id => Some((radarr.clone(), sonarr.clone())),
