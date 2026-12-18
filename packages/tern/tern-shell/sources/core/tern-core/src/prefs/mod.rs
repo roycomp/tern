@@ -1385,6 +1385,24 @@ impl Prefs {
         self.live.take().is_some()
     }
 
+    /// This version's first start, if the store has no [`SETUP_DONE`] yet (ADR-0017, point
+    /// 3): the box is set up when it had settings of its own (anything in the store) or
+    /// media sources of its own (`had_sources`: the box's list exists), else not. Kept either
+    /// way, so a later start doesn't take what is set during the wizard for an older box's
+    /// settings. Whether the store changed (then it is saved).
+    pub fn first_start(&mut self, had_sources: bool) -> bool {
+        if self.store.get(SETUP_DONE).is_some() {
+            return false;
+        }
+        let had = had_sources || self.store.entries().next().is_some();
+        self.store.set(SETUP_DONE, on_off(had))
+    }
+
+    /// Whether the box is set up ([`SETUP_DONE`]).
+    pub fn setup_done(&self) -> bool {
+        self.bool_value(SETUP_DONE)
+    }
+
     /// The store's text, to save.
     pub fn store_text(&self) -> String {
         self.store.to_text()

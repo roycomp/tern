@@ -2278,3 +2278,34 @@ fn waiting_for_the_network_is_a_switch_on_by_default() {
     assert_eq!(p.reset(NETWORK_WAIT_AT_BOOT), Ok(true));
     assert!(p.network_wait_at_boot());
 }
+
+/// ADR-0017, point 3: a store without `setup.done` is this version's first start; a box with
+/// settings or media sources of its own is set up, a new one isn't, and the answer is kept.
+#[test]
+fn the_first_start_of_this_version_says_whether_the_box_is_set_up() {
+    let (mut new, _) = prefs_with(&[], "", "");
+    assert!(!new.setup_done());
+    assert!(new.first_start(false));
+    assert!(!new.setup_done());
+    assert!(new.store_text().lines().any(|l| l == "setup.done=off"));
+    // kept: settings made during the wizard don't make it an older box's at the next start
+    assert!(new.set(LIBRARY_LANGUAGE, &Value::Text("fr".into())).is_ok());
+    assert!(!new.first_start(true));
+    assert!(!new.setup_done());
+
+    let (mut old, _) = prefs_with(&[], "", "interface.hero_seconds=12\n");
+    assert!(old.first_start(false));
+    assert!(old.setup_done());
+    let (mut sources, _) = prefs_with(&[], "", "");
+    assert!(sources.first_start(true));
+    assert!(sources.setup_done());
+    // the image's defaults are no settings of the box's
+    let (mut image, _) = prefs_with(&[], "library.language=de\n", "");
+    assert!(image.first_start(false));
+    assert!(!image.setup_done());
+    // the wizard's end, and running it again
+    assert_eq!(image.set(SETUP_DONE, &Value::Switch(true)), Ok(true));
+    assert!(image.setup_done());
+    assert!(!image.first_start(false));
+    assert!(image.describe().find("setup.done").is_none());
+}

@@ -106,6 +106,25 @@ fn load_settings(
     time_zone.follow_choice(&mut prefs);
     // the network wait shown is the one the box's unit goes by (its marker)
     network_wait.follow_marker(&mut prefs);
+    // this version's first start: set up already if the box had settings or sources of its
+    // own (docs/decisions/0017-phone-setup-first-boot-and-ssh.md, point 3)
+    if prefs.first_start(std::path::Path::new(sources::CONF).exists()) {
+        let path = std::path::Path::new(store::STORE_PATH);
+        match store::save(path, &prefs.store_text()) {
+            Ok(()) => eprintln!(
+                "tern-shell: first start of setup.done: the box is {}",
+                if prefs.setup_done() {
+                    "set up already"
+                } else {
+                    "new: setup to do"
+                }
+            ),
+            Err(e) => eprintln!(
+                "tern-shell: can't keep setup.done in {}: {e}",
+                path.display()
+            ),
+        }
+    }
     for w in warnings {
         eprintln!("tern-shell: {w}");
     }
