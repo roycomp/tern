@@ -540,3 +540,20 @@ fn top_rated_is_asked_in_the_window_chosen_the_other_s_answer_dropped() {
     );
     assert!(got.is_empty());
 }
+
+#[test]
+fn an_arrival_is_passed_on_once() {
+    let mut l = Library::new();
+    let a = tern_api::library::Arrival {
+        kind: Kind::Shows,
+        tmdb_id: 5,
+        title: "A Show".into(),
+        year: None,
+        episode: Some((1, 2)),
+        count: 3,
+        item: ItemId(9),
+        requested: false,
+    };
+    let got = l.on_event(LibraryEvent::Arrived { arrival: a.clone() }, Duration::ZERO);
+    assert_eq!(got, vec![Update::Arrived(a)]);
+}

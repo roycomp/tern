@@ -577,6 +577,8 @@ pub struct Home {
 
     pub playing: Option<Player>,
     pub toast: Option<Toast>,
+    /// The arrival notices: the one showing, those waiting (`crate::arrivals`).
+    pub notices: crate::arrivals::Notices,
     /// The glass's frost, percent (0 nearly clear, 100 the full look): `crate::frost`.
     pub frost_percent: u8,
     /// The frost is fixed by the box's configuration: the control shows it, unchangeable.
@@ -760,6 +762,7 @@ impl Home {
             going_down: None,
             last_content: [None; 2],
             top: [crate::library::DEFAULT_TOP; 2],
+            notices: crate::arrivals::Notices::default(),
             next_session: 1,
             wizard: None,
             setup_ids: crate::ssh::SetupIds::default(),
@@ -1542,6 +1545,19 @@ impl Home {
         self.playing.as_ref().is_some_and(|p| p.shows(now))
     }
 
+    /// Whether the arrival notices wait: none shows over the wizard, nor while the box goes
+    /// down.
+    fn notices_held(&self) -> bool {
+        self.wizard.is_some() || self.going_down.is_some()
+    }
+
+    /// Something Radarr or Sonarr fetched is in the library now: its notice, queued (shown
+    /// at once when none shows); whether what shows changed. It takes no focus and no key.
+    pub fn arrived(&mut self, a: &lib::Arrival, now: Duration) -> bool {
+        let held = self.notices_held();
+        self.notices.arrived(a, now, held)
+    }
+
     fn toast(&mut self, text: &str, now: Duration) {
         self.toast = Some(Toast {
             text: text.to_string(),
@@ -1553,6 +1569,8 @@ impl Home {
     /// anything did), and the player's progress is asked for when due.
     pub fn tick(&mut self, now: Duration) -> (bool, Vec<Action>) {
         let mut changed = self.settings.tick(now);
+        let held = self.notices_held();
+        changed |= self.notices.tick(now, held);
         if self.toast.as_ref().is_some_and(|t| now >= t.until) {
             self.toast = None;
             changed = true;
@@ -1641,6 +1659,7 @@ impl Home {
     /// progress), for the loop's wait.
     pub fn next_deadline(&self, now: Duration) -> Option<Duration> {
         let toast = self.toast.as_ref().map(|t| t.until);
+        let notice = self.notices.deadline(self.notices_held());
         let player = self.playing.as_ref().and_then(|p| p.next_deadline(now));
         let shelf = self
             .focused_tile()
@@ -1666,6 +1685,7 @@ impl Home {
         let wizard = self.wizard.as_ref().and_then(|w| w.deadline(now));
         [
             toast,
+            notice,
             player,
             self.hero_deadline(),
             follow,

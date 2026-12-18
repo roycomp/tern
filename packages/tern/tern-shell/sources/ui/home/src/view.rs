@@ -512,6 +512,9 @@ pub struct View {
     pub menu: Spring,
     pub settings: Spring,
     pub toast: Spring,
+    /// The arrival notice shown (1) or not (0), and its words, kept while it fades out.
+    pub notice: Spring,
+    pub notice_text: crate::arrivals::Notice,
     /// The last message, kept while it fades out.
     pub toast_text: String,
     /// The player's motion.
@@ -607,6 +610,11 @@ impl View {
             menu: Spring::new(0.0, speed::FADE),
             settings: Spring::new(0.0, speed::FADE),
             toast: Spring::new(0.0, speed::FADE),
+            notice: Spring::new(0.0, speed::FADE),
+            notice_text: crate::arrivals::Notice {
+                lead: "",
+                text: String::new(),
+            },
             toast_text: String::new(),
             play: PlaySprings::new(),
             grid: Spring::new(0.0, speed::MOVE),
@@ -677,6 +685,7 @@ impl View {
                 &mut self.menu,
                 &mut self.settings,
                 &mut self.toast,
+                &mut self.notice,
                 &mut self.grid,
                 &mut self.full_grid,
                 &mut self.sort_lens,
@@ -979,6 +988,13 @@ impl View {
                 }
             }
         }
+        match home.notices.shown() {
+            Some(n) => {
+                self.notice_text.clone_from(n);
+                self.notice.to(1.0);
+            }
+            None => self.notice.to(0.0),
+        }
         match &home.toast {
             Some(t) => {
                 self.toast_text.clone_from(&t.text);
@@ -1064,6 +1080,7 @@ impl View {
                 &mut self.menu,
                 &mut self.settings,
                 &mut self.toast,
+                &mut self.notice,
                 &mut self.grid,
                 &mut self.full_grid,
                 &mut self.sort_lens,
@@ -1112,6 +1129,7 @@ impl View {
                 &self.menu,
                 &self.settings,
                 &self.toast,
+                &self.notice,
                 &self.grid,
                 &self.full_grid,
                 &self.sort_lens,

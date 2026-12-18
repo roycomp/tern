@@ -2208,6 +2208,97 @@ fn toast(fonts: &Fonts, view: &View, over_video: bool, lift: f32) -> Option<Laye
     Some(l)
 }
 
+/// The arrival notice's capsule: its height, the room round its words, its words' widest.
+const NOTICE_H: f32 = 52.0;
+const NOTICE_PAD: f32 = 28.0;
+const NOTICE_WORDS: f32 = 620.0;
+/// Over the video its top, under the player's messages' line, its right end at the margin.
+const NOTICE_TOP_OVER_VIDEO: f32 = 134.0;
+/// The gap between the notice and the bars' glass (`crate::explore`'s switch's: wider than
+/// the reach at which two glasses bend each other).
+const NOTICE_GAP: f32 = 26.0;
+
+/// Where the arrival notice is (`[x, y, w, h]`) for words `w` wide: in the bars' band, its
+/// right end [`NOTICE_GAP`] left of the clock bar at its widest (Settings' or Power's word
+/// open, any time of day), centred on the bars' line, so it never moves as the bars open
+/// and close; over the video (no bars there) at the top right, under the line the player's
+/// messages take. It never moves while it shows: it only fades.
+pub fn notice_rect(fonts: &Fonts, words_w: f32, over_video: bool) -> [f32; 4] {
+    let w = words_w + 2.0 * NOTICE_PAD;
+    if over_video {
+        return [VIEW_W - MARGIN - w, NOTICE_TOP_OVER_VIDEO, w, NOTICE_H];
+    }
+    let widest = [Item::Settings, Item::Power]
+        .iter()
+        .map(|open| {
+            Item::ALL
+                .iter()
+                .filter(|i| i.right())
+                .map(|i| item_width(fonts, *i, if i == open { 1.0 } else { 0.0 }))
+                .sum::<f32>()
+        })
+        .fold(0.0, f32::max)
+        + ITEM_GAP;
+    // the clock's at its widest time of day
+    let clock = ["00:00", "18:48", "23:59"]
+        .map(|t| fonts.measure(Face::Label, t))
+        .into_iter()
+        .fold(0.0, f32::max)
+        + 30.0;
+    let left = VIEW_W - MARGIN - 2.0 * BAR_PAD - widest - clock;
+    let h = ITEM + 2.0 * BAR_PAD;
+    [
+        left - NOTICE_GAP - w,
+        BAR_TOP + (h - NOTICE_H) * 0.5,
+        w,
+        NOTICE_H,
+    ]
+}
+
+/// The arrival notice (`crate::arrivals`): a small glass capsule, its lead dimmer than what
+/// came; it only fades, in its place, everywhere (the player's rule over video, kept on Home
+/// too so it reads as one thing). Never over the wizard (`hidden`, 0 to 1).
+fn notice(fonts: &Fonts, view: &View, over_video: bool, hidden: f32) -> Option<Layer> {
+    let t = view.notice.value * (1.0 - hidden);
+    let n = &view.notice_text;
+    if t <= 0.01 || n.text.is_empty() {
+        return None;
+    }
+    let lead = if n.lead.is_empty() {
+        String::new()
+    } else {
+        format!("{} ", n.lead)
+    };
+    let lead_w = fonts.measure(Face::Label, &lead);
+    let text = fonts.fit(Face::Label, &n.text, NOTICE_WORDS - lead_w);
+    let words_w = lead_w + fonts.measure(Face::Label, &text);
+    let [x, y, w, h] = notice_rect(fonts, words_w, over_video);
+    let mut l = Layer {
+        alpha: t,
+        ..Layer::new()
+    };
+    l.shapes
+        .push(shadow([x, y, w, h], h * 0.5, 18.0, 6.0, grey(0.0, 0.30)));
+    let g = if over_video {
+        Shape::new(Kind::Glass, x, y, w, h, h * 0.5)
+            .params(0.0, 1.0)
+            .color([0.06, 0.07, 0.09, 0.62])
+    } else {
+        glass(x, y, w, h, h * 0.5, 0.0, TINT)
+    };
+    l.shapes.push(g);
+    let base = y + h * 0.5 + 9.0;
+    if !lead.is_empty() {
+        text_at(&mut l, fonts, &lead, x + NOTICE_PAD, base, grey(1.0, 0.72));
+    }
+    text_at(&mut l, fonts, &text, x + NOTICE_PAD + lead_w, base, WHITE);
+    Some(l)
+}
+
+fn text_at(l: &mut Layer, fonts: &Fonts, s: &str, x: f32, y: f32, c: [f32; 4]) {
+    text(l, fonts, Face::Label, s, x.round(), y, c);
+}
+
 /// The frame for Home and its view at `now`, on an output of `transfer`, with no library
 /// picture on the GPU (the tests' frame).
 #[cfg(test)]
@@ -2245,6 +2336,7 @@ pub fn scene_with(
     if home.playing.is_some() {
         let mut layers = player::layers(fonts, home, view, art, now);
         layers.extend(toast(fonts, view, true, player::TOAST_LIFT));
+        layers.extend(notice(fonts, view, true, 0.0));
         let mut scene = Scene::new(Backdrop::Clear, layers, transfer, home.frost());
         scene.blur = home.blur;
         return scene;
@@ -2398,6 +2490,8 @@ pub fn scene_with(
     }
     layers.extend(power_menu(fonts, home, view));
     layers.extend(toast(fonts, view, false, 0.0));
+    let hidden = if home.wizard.is_some() { 1.0 } else { wz };
+    layers.extend(notice(fonts, view, false, hidden));
     Scene {
         backdrop: Backdrop::Background,
         background,

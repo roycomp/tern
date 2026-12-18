@@ -192,6 +192,9 @@ pub enum Shot {
     ArtShowEpisode,
     /// A film's own screen, its Options menu open.
     ArtDetail,
+    /// The arrival notice: on Home's hero, or over a file playing (its overlay up when the
+    /// title wasn't asked for); a title asked for through Tern ("Downloaded: …") or not.
+    Notice { player: bool, requested: bool },
     /// The hero's card with Details focused (0), the film's screen it opens (100), or the
     /// change between them that far (percent of the morph: its Details becoming Options).
     HeroMorph(u8),
@@ -310,6 +313,22 @@ impl Shot {
             "art-show-bubble" => Some(Shot::ArtShowBubble),
             "art-show-episode" => Some(Shot::ArtShowEpisode),
             "art-detail" => Some(Shot::ArtDetail),
+            "notice-home" => Some(Shot::Notice {
+                player: false,
+                requested: false,
+            }),
+            "notice-home-requested" => Some(Shot::Notice {
+                player: false,
+                requested: true,
+            }),
+            "notice-player" => Some(Shot::Notice {
+                player: true,
+                requested: false,
+            }),
+            "notice-player-requested" => Some(Shot::Notice {
+                player: true,
+                requested: true,
+            }),
             "hero-card" => Some(Shot::HeroMorph(0)),
             "hero-details" => Some(Shot::HeroMorph(100)),
             "hero-morph-25" => Some(Shot::HeroMorph(25)),
@@ -1080,6 +1099,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::ArtShowBubble
         | Shot::ArtShowEpisode
         | Shot::ArtDetail
+        | Shot::Notice { .. }
         | Shot::HeroMorph(_)
         | Shot::ArtChoose
         | Shot::ArtAll
@@ -1362,6 +1382,7 @@ pub fn png(
         | Shot::ArtShowBubble
         | Shot::ArtShowEpisode
         | Shot::ArtDetail
+        | Shot::Notice { .. }
         | Shot::HeroMorph(_)
         | Shot::ArtChoose
         | Shot::ArtAll
@@ -1423,6 +1444,7 @@ pub fn png(
             | Shot::ArtShowBubble
             | Shot::ArtShowEpisode
             | Shot::ArtDetail
+            | Shot::Notice { .. }
             | Shot::HeroMorph(_)
             | Shot::ArtChoose
             | Shot::ArtAll
@@ -1478,6 +1500,7 @@ pub fn png(
             &[Key::Up, Key::Right, Key::Select]
         }
         Shot::ArtDetail => &[Key::Right, Key::Select, Key::Right, Key::Select],
+        Shot::Notice { .. } => &[],
         Shot::HeroMorph(_) => &[Key::Right],
         Shot::ArtChoose => &[
             Key::Right,
@@ -1652,6 +1675,49 @@ pub fn png(
             }
         }
         Shot::ArtRow(_) | Shot::ArtHero | Shot::ArtTv | Shot::ArtDetail | Shot::HeroMorph(_) => {}
+        Shot::Notice { player, requested } => {
+            if player {
+                now = play(&mut home, Shot::Playing, playback, now);
+                if !requested {
+                    // paused: the overlay up under it
+                    home.key(Key::Select, false, now);
+                }
+            }
+            // made-up titles
+            let arrival = match (player, requested) {
+                (false, false) => lib::Arrival {
+                    kind: lib::Kind::Films,
+                    tmdb_id: 9001,
+                    title: "The Glass Harbour".to_string(),
+                    year: Some(2024),
+                    episode: None,
+                    count: 1,
+                    item: ItemId(1),
+                    requested: false,
+                },
+                (true, false) => lib::Arrival {
+                    kind: lib::Kind::Shows,
+                    tmdb_id: 9002,
+                    title: "Tidewater Station".to_string(),
+                    year: Some(2019),
+                    episode: Some((2, 5)),
+                    count: 1,
+                    item: ItemId(2),
+                    requested: false,
+                },
+                (_, true) => lib::Arrival {
+                    kind: lib::Kind::Films,
+                    tmdb_id: 9003,
+                    title: "Harbour of Small Lights".to_string(),
+                    year: Some(2026),
+                    episode: None,
+                    count: 1,
+                    item: ItemId(3),
+                    requested: true,
+                },
+            };
+            home.arrived(&arrival, now);
+        }
         Shot::Explore => {
             explore(
                 &mut home,

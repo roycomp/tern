@@ -848,6 +848,34 @@ pictures come premultiplied and are drawn so.
   opens that season's options. Up from the first episode still reaches the bar, Left past
   its first season reaches the bubble, Down or OK return to the list.
 
+## The arrival notice (the user, 2026-12-18)
+
+"An on screen notification when a file is imported ... both when other content is playing
+and when on the home screen ... something fairly discreet." Built from the core's
+`LibraryEvent::Arrived` (`ui/home/src/arrivals.rs`):
+
+- **Words:** a title asked for through Tern (`Arrival::requested`) says **"Downloaded:
+  Title"**, without the year; an episode "Downloaded: Show S02E05". Anything else says
+  **"Added: Title (2024)"**, "Added: Show S02E05", "Added: Show, 4 episodes" (episodes
+  imported together). The lead ("Downloaded:", "Added:") is a little dimmer than the title.
+- **Where:** a small glass capsule (52 px high at 1080p, its words at most 620 px, longer
+  titles ellipsised). On Home, Settings, Explore, Search and a title's screen it sits in the
+  bars' band, centred on their line, its right end 26 px left of the clock bar at its
+  widest (Settings' or Power's word open, the widest time of day), so it never touches the
+  bars and never moves as they open and close. Over a file playing (no bars there) it sits
+  at the top right, its right end at the margin, its top at 134 px: under the line the
+  player's messages take, clear of the logo at the top left and the bottom panel; over the
+  video it is the player's still smoked glass. The bottom-centre message (a toast) keeps
+  its place.
+- **Motion:** it fades in, stays 5 s, and fades out, at the design's fade pace; nothing of
+  it moves or grows, anywhere (the player's rule over video, kept on Home too, so it reads
+  as one thing). A change of screen while it shows cross-fades it with the rest.
+- **Several:** one at a time, 0.6 s apart. When one goes and three or more wait, one notice
+  says them all ("3 titles added"); at most 20 are kept waiting, the rest counted in it.
+- **Focus and keys:** it takes neither; every key means what it meant.
+- **Never over the setup wizard:** while the wizard shows (or the box goes down) the
+  notices wait and show once it closes.
+
 ## The corner's carets, and rows waiting below (the user, 2026-12-18)
 
 - **Nothing of a row waiting below shows.** A row below the focused one (below the first

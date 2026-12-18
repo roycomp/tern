@@ -1785,3 +1785,34 @@ fn top_rated_is_left_out_while_the_core_can_t_rank_or_the_shelf_is_empty() {
     assert!(h.content[0].rows.is_empty());
     assert_eq!(h.content[0].state(None), ShelfState::Empty);
 }
+
+#[test]
+fn an_arrival_s_notice_shows_its_time_and_goes_and_takes_no_key() {
+    let mut h = home_with(5, 5);
+    let a = lib::Arrival {
+        kind: Kind::Films,
+        tmdb_id: 3,
+        title: "Low Tide".into(),
+        year: Some(2021),
+        episode: None,
+        count: 1,
+        item: ItemId(3),
+        requested: true,
+    };
+    let focus = h.focus;
+    assert!(h.arrived(&a, NOW));
+    assert_eq!(h.focus, focus);
+    assert_eq!(
+        h.notices.shown().map(|n| (n.lead, n.text.as_str())),
+        Some(("Downloaded:", "Low Tide"))
+    );
+    // the loop wakes when it is to go
+    let until = NOW + crate::arrivals::SHOWN_FOR;
+    assert!(h.next_deadline(NOW).is_some_and(|d| d <= until));
+    // keys act as ever under it
+    press(&mut h, &[Key::Right]);
+    assert_eq!(h.focus, Focus::Hero(HeroButton::Details));
+    let (changed, _) = h.tick(until);
+    assert!(changed);
+    assert!(h.notices.shown().is_none());
+}

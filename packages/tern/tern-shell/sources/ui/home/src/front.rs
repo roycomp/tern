@@ -625,8 +625,20 @@ impl Front {
                     return;
                 }
             }
-            // shown in the next rounds
-            Update::FileInfo { .. } | Update::Arrived(_) => return,
+            // shown in the next round
+            Update::FileInfo { .. } => return,
+            // its kind and count only, never the title
+            Update::Arrived(a) => {
+                self.say(&format!(
+                    "library: arrived, a {} ({} files, requested {})",
+                    kind_word(a.kind),
+                    a.count,
+                    a.requested
+                ));
+                if !self.home.arrived(&a, now) {
+                    return;
+                }
+            }
             Update::Refused { request, refusal } => {
                 self.say(&format!("library: refused ({refusal:?})"));
                 self.home.library_refused(&request, refusal, now);

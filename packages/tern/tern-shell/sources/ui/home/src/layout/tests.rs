@@ -2540,3 +2540,99 @@ fn to_first_row(h: &mut Home) {
     }
     panic!("no first row: {:?}", h.focus);
 }
+
+fn arrival(requested: bool) -> tern_api::library::Arrival {
+    tern_api::library::Arrival {
+        kind: Shelf::Films,
+        tmdb_id: 7,
+        title: "A Rather Long Stand-in Title for the Notice".to_string(),
+        year: Some(2024),
+        episode: None,
+        count: 1,
+        item: tern_api::library::ItemId(1),
+        requested,
+    }
+}
+
+/// The glass capsules of a layer drawn with the notice's words, and where.
+fn notice_glass(s: &Scene, words: &str, f: &Fonts) -> Option<[f32; 4]> {
+    let w = f.measure(Face::Label, words);
+    s.layers.iter().rev().find_map(|l| {
+        l.shapes
+            .iter()
+            .find(|g| g.kind == Kind::Glass && g.h == NOTICE_H && g.w >= w)
+            .map(|g| [g.x, g.y, g.w, g.h])
+    })
+}
+
+#[test]
+fn the_arrival_notice_sits_clear_of_the_bars_and_only_fades_never_over_the_wizard() {
+    let f = fonts();
+    let mut h = home(8);
+    assert!(h.arrived(&arrival(true), NOW));
+    // its words, as the design says them
+    let words = said(&h, &f);
+    assert!(words.iter().any(|t| t == "Downloaded: "), "{words:?}");
+    assert!(words.iter().any(|t| t.starts_with("A Rather Long")));
+    // the bars at their widest (Settings' word open, Power's): the notice left of them, a
+    // glass's reach apart, in the same place whatever opens
+    let mut places = Vec::new();
+    for at in [Item::Movies, Item::Settings, Item::Power] {
+        h.focus = Focus::Bar(at);
+        let v = settled(&h);
+        let s = scene(&h, &v, &f, NOW, Transfer::Sdr);
+        let r = notice_glass(&s, "Downloaded:", &f).expect("the notice");
+        let items = bar_items(&f, &v);
+        // the clock's glass at the widest time of day
+        let clock = ["00:00", "18:48", "23:59", "11:11"]
+            .map(|t| f.measure(Face::Label, t))
+            .into_iter()
+            .fold(0.0, f32::max);
+        let clock_left = items[Item::Settings.index()].0 - BAR_PAD - clock - 30.0;
+        assert!(r[0] + r[2] + NOTICE_GAP <= clock_left, "{r:?} {clock_left}");
+        let quad_right = items[Item::Explore.index()].0 + items[Item::Explore.index()].1 + BAR_PAD;
+        assert!(r[0] > quad_right + NOTICE_GAP, "{r:?}");
+        assert!(r[1] >= BAR_TOP && r[1] + r[3] <= BAR_TOP + ITEM + 2.0 * BAR_PAD);
+        places.push(r);
+    }
+    places.dedup();
+    assert_eq!(places.len(), 1, "{places:?}");
+    // part way in, it is where it ends: only its opacity changes
+    let mut v = settled(&h);
+    v.notice.snap(0.0);
+    v.notice.to(1.0);
+    v.step(NOW);
+    v.step(NOW + Duration::from_millis(60));
+    let s = scene(&h, &v, &f, NOW, Transfer::Sdr);
+    let l = s
+        .layers
+        .iter()
+        .find(|l| {
+            l.shapes
+                .iter()
+                .any(|g| g.kind == Kind::Glass && g.h == NOTICE_H)
+        })
+        .expect("fading in");
+    assert!(l.alpha > 0.0 && l.alpha < 1.0, "{}", l.alpha);
+    assert_eq!(notice_glass(&s, "Downloaded:", &f), Some(places[0]));
+    // it takes no key: Down from the bar goes on as ever
+    h.focus = Focus::Bar(Item::Movies);
+    h.key(Key::Down, false, NOW);
+    assert!(matches!(h.focus, Focus::Hero(_)));
+    // over the video: at the top right inside the margin, clear of the logo and the panel
+    let mut h = home(8);
+    playing(&mut h);
+    h.arrived(&arrival(false), NOW);
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    let r = notice_glass(&s, "Added:", &f).expect("over the video");
+    assert!((r[0] + r[2] - (VIEW_W - MARGIN)).abs() < 0.5, "{r:?}");
+    let [lx, ly, lw, lh] = player::LOGO_BOX;
+    assert!(r[0] > lx + lw || r[1] > ly + lh, "{r:?}");
+    assert!(r[1] + r[3] < VIEW_H * 0.5);
+    // never over the wizard: it waits
+    let mut h = wizard_on_phone();
+    assert!(!h.arrived(&arrival(false), NOW));
+    assert!(h.notices.shown().is_none());
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert_eq!(notice_glass(&s, "Added:", &f), None);
+}

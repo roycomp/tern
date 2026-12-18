@@ -38,6 +38,7 @@
 #![deny(unsafe_code)]
 
 mod all;
+mod arrivals;
 mod browser;
 mod clock;
 mod detail;
