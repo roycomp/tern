@@ -77,12 +77,13 @@ use crate::front::{Ended, Front, FrontConfig, Health, Stopped, UI_ENDED, UI_HUNG
 use crate::library::recorder::{Recorder, Save};
 use crate::library::{LibraryConfig, LibraryHost, LibraryNote};
 use crate::lister::{ListFn, Lister, Notify};
+use crate::netwait::NetworkWait;
 use crate::persist::{SaveFn, Saver};
 use crate::plane::{HostPlane, PlaneSlot};
 use crate::power::PowerFn;
 use crate::screen::{MakePlayer, OnDisplay, OpenDisplay, Screen, ScreenConfig};
 use crate::session::{OnTv, Sessions, TvPolicy};
-use crate::settings::{Keeper, Outcome};
+use crate::settings::{Keeper, OnTheBox, Outcome};
 use crate::signals::SignalFd;
 use crate::sources::SourcesKeeper;
 use crate::threads;
@@ -219,6 +220,9 @@ pub(crate) struct ShellConfig {
     /// How a change of the time zone is carried out (`timezone::TimeZone` on the box's
     /// paths); none: it changes the store only.
     pub(crate) time_zone: Option<TimeZone>,
+    /// How a change of the network wait at start is kept (`netwait::NetworkWait` on the
+    /// box's marker); none: it changes the store only.
+    pub(crate) network_wait: Option<NetworkWait>,
     /// The media sources' keeper (`sources::SourcesKeeper` on the box's paths); none: every
     /// sources request is refused `Failed`.
     pub(crate) sources: Option<SourcesKeeper>,
@@ -575,6 +579,8 @@ pub(crate) struct Shell<S: EventSource> {
     library: Option<LibraryHost>,
     /// How a change of the time zone is carried out, if it is.
     time_zone: Option<TimeZone>,
+    /// How a change of the network wait at start is kept, if it is.
+    network_wait: Option<NetworkWait>,
     /// The media sources' keeper, if there is one.
     sources: Option<SourcesKeeper>,
     /// When the library scans after a source added or changed (`SCAN_AFTER` after the
@@ -800,6 +806,7 @@ impl<S: EventSource> Shell<S> {
             powering: None,
             library,
             time_zone: cfg.time_zone,
+            network_wait: cfg.network_wait,
             sources: cfg.sources,
             sources_scan: None,
             items: HashMap::new(),
@@ -1877,10 +1884,11 @@ impl<S: EventSource> Shell<S> {
 
     /// A settings request: the keeper's answer carried out, then given to the front end.
     fn settings_request(&mut self, r: &SettingsRequest) {
-        let out = match &mut self.time_zone {
-            Some(tz) => self.settings.request_with(r, &mut |zone| tz.apply(zone)),
-            None => self.settings.request(r),
-        };
+        let (time_zone, network_wait) = (&mut self.time_zone, &self.network_wait);
+        let out = self.settings.request_with(r, &mut |change| match change {
+            OnTheBox::TimeZone(zone) => time_zone.as_mut().map_or(Ok(()), |tz| tz.apply(zone)),
+            OnTheBox::NetworkWait(on) => network_wait.as_ref().map_or(Ok(()), |nw| nw.apply(on)),
+        });
         if let Some(SettingsEvent::Refused { refusal, .. }) = &out.event {
             log!("{}", settings_refused_text(r, refusal));
         }

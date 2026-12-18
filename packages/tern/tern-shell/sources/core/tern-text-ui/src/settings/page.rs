@@ -54,7 +54,7 @@ const fn entry(
 }
 
 /// The core's settings by key, in its order.
-pub const PAGE: [Entry; 48] = [
+pub const PAGE: [Entry; 49] = [
     entry("video.resolution", "System", "Display", "Resolution"),
     entry("video.refresh_rate", "System", "Display", "Refresh rate"),
     entry("video.modes", "System", "Display", "Allowed modes"),
@@ -139,6 +139,13 @@ pub const PAGE: [Entry; 48] = [
         )
     },
     entry(TIME_ZONE, "Interface", "Regional", "Time zone"),
+    // where LibreELEC's settings had it
+    entry(
+        "network.wait_at_boot",
+        "LibreELEC: Network",
+        "Advanced Network Settings",
+        "Wait for the network at start",
+    ),
     // the library's (TMDB), under Kodi's Media › Library
     entry("library.tmdb_key", "Media", "Library", "TMDB key"),
     entry("library.mdblist_key", "Media", "Library", "MDBList key"),

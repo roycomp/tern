@@ -1060,7 +1060,10 @@ fn the_time_zone_is_applied_before_it_changes_and_a_refusal_keeps_it() {
     let mut asked: Vec<String> = Vec::new();
     let mut refuse = false;
     let request = |k: &mut Keeper, r: &SettingsRequest, refuse: bool, asked: &mut Vec<String>| {
-        k.request_with(r, &mut |zone| {
+        k.request_with(r, &mut |change| {
+            let OnTheBox::TimeZone(zone) = change else {
+                panic!("{change:?}")
+            };
             asked.push(zone.to_string());
             if refuse {
                 Err(tern_core::prefs::Refusal::Invalid)
@@ -1188,4 +1191,93 @@ fn the_time_zone_is_applied_before_it_changes_and_a_refusal_keeps_it() {
         out.save
             .is_some_and(|t| t.contains("interface.time_zone=UTC"))
     );
+}
+
+/// The network wait is kept on the box before it changes, as the time zone is: the applier is
+/// given what the request leaves (on after a reset) at every set or reset, the same value
+/// again included; its refusal is the request's and the setting stays as it was.
+#[test]
+fn the_network_wait_is_applied_before_it_changes_and_a_refusal_keeps_it() {
+    let mut k = Keeper::new(Prefs::defaults());
+    let mut asked: Vec<OnTheBox<'static>> = Vec::new();
+    let request = |k: &mut Keeper, r: &SettingsRequest, refuse: bool, asked: &mut Vec<_>| {
+        k.request_with(r, &mut |change| {
+            let OnTheBox::NetworkWait(on) = change else {
+                panic!("{change:?}")
+            };
+            asked.push(OnTheBox::NetworkWait(on));
+            if refuse {
+                Err(tern_core::prefs::Refusal::Failed)
+            } else {
+                Ok(())
+            }
+        })
+    };
+    let wait = |k: &Keeper| {
+        k.snapshot()
+            .get("network.wait_at_boot")
+            .map(|s| s.value.clone())
+    };
+    assert_eq!(wait(&k), Some(Value::Switch(true)));
+    // off: applied, then changed and saved
+    let out = request(
+        &mut k,
+        &set(1, "network.wait_at_boot", Value::Switch(false)),
+        false,
+        &mut asked,
+    );
+    assert_eq!(asked, [OnTheBox::NetworkWait(false)]);
+    assert!(
+        out.save
+            .is_some_and(|t| t.contains("network.wait_at_boot=off"))
+    );
+    assert!(matches!(
+        out.event,
+        Some(SettingsEvent::Changed { by: Some(SettingsId(1)), ref changes, .. })
+            if changes == &[Change::Value("network.wait_at_boot".into())]
+    ));
+    // off again: applied again, the setting unchanged
+    let out = request(
+        &mut k,
+        &set(2, "network.wait_at_boot", Value::Switch(false)),
+        false,
+        &mut asked,
+    );
+    assert_eq!(asked.len(), 2);
+    assert_eq!(
+        out.event,
+        Some(SettingsEvent::Unchanged { id: SettingsId(2) })
+    );
+    // the applier refuses (a marker that can't be removed): refused, kept, nothing saved
+    let out = request(&mut k, &reset(3, "network.wait_at_boot"), true, &mut asked);
+    assert_eq!(asked.last(), Some(&OnTheBox::NetworkWait(true)));
+    assert_eq!(
+        out,
+        Outcome {
+            event: Some(SettingsEvent::Refused {
+                id: SettingsId(3),
+                refusal: Refusal::Failed
+            }),
+            ..Outcome::default()
+        }
+    );
+    assert_eq!(wait(&k), Some(Value::Switch(false)));
+    // reset, applied: on, the store's line gone
+    let out = request(&mut k, &reset(4, "network.wait_at_boot"), false, &mut asked);
+    assert_eq!(asked.last(), Some(&OnTheBox::NetworkWait(true)));
+    assert!(
+        out.save
+            .is_some_and(|t| !t.contains("network.wait_at_boot"))
+    );
+    assert_eq!(wait(&k), Some(Value::Switch(true)));
+    // a wrong kind: refused by the settings, never applied
+    let n = asked.len();
+    let out = request(
+        &mut k,
+        &set(5, "network.wait_at_boot", Value::Number(1)),
+        false,
+        &mut asked,
+    );
+    assert_eq!(asked.len(), n);
+    assert!(matches!(out.event, Some(SettingsEvent::Refused { .. })));
 }

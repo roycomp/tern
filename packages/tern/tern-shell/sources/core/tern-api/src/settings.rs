@@ -74,6 +74,12 @@
 //!   keep (its file can't be written) [`Refusal::Failed`]. Clocks follow within about
 //!   20 s. At start the setting shows the choice the box has (the service's file): a zone
 //!   named there that the system has, else automatic.
+//! - `network.wait_at_boot`: whether the box waits for the network at start (up to 10 s)
+//!   before the network shares are mounted, a [`Kind::Switch`], on by default. Applies at the
+//!   box's next start ([`Applies::NextStart`]): the core keeps it in a marker file the box's
+//!   own unit reads at boot, at every set or reset (the value shown, picked again, is written
+//!   again); a marker the core can't write or remove is refused [`Refusal::Failed`] and the
+//!   setting stays as it was. At start the setting shows what the marker says.
 //!
 //! # A UI's memory
 //!
@@ -325,7 +331,7 @@ pub enum Applies {
     Now,
     /// From the next file played.
     NextFile,
-    /// When the program starts again.
+    /// When the program starts again (`network.wait_at_boot`: when the box does).
     NextStart,
 }
 

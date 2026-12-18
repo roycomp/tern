@@ -104,6 +104,11 @@ pub const DEFAULT_HERO_SECONDS: i64 = 8;
 pub const INTERFACE_TIME_ZONE: &str = "interface.time_zone";
 /// A time zone's name is at most this long (as `tern-timezone` takes it).
 pub const MAX_TIME_ZONE: usize = 64;
+/// Whether the box waits for the network at start (up to 10 s) before the shares are
+/// mounted: on by default. The box's own unit goes by a marker file, not by the store:
+/// `tern-host` writes it (absent: wait; present: don't) and the setting follows it at start.
+/// It takes effect at the box's next start.
+pub const NETWORK_WAIT_AT_BOOT: &str = "network.wait_at_boot";
 /// The library's TMDB key (docs/decisions/0013-the-library.md, section 3): an API key (v3,
 /// 32 hexadecimal digits) or a read access token (v4, a JWT); a secret.
 pub const LIBRARY_TMDB_KEY: &str = "library.tmdb_key";
@@ -674,7 +679,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 52] = [
+const DEFS: [Def; 53] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -859,6 +864,14 @@ const DEFS: [Def; 52] = [
         Shape::Text(TextRule::TimeZone),
         None,
         Some(Applies::Now),
+    ),
+    // kept by tern-host in the marker the box's unit reads at its next start
+    def(
+        NETWORK_WAIT_AT_BOOT,
+        None,
+        Shape::Switch,
+        None,
+        Some(Applies::NextStart),
     ),
     // the library's (docs/decisions/0013-the-library.md): taken at once by its threads; no
     // variable fixes a key (a fixed setting shows its value)
@@ -1215,6 +1228,11 @@ impl Prefs {
     pub fn time_zone(&self) -> String {
         self.layered(INTERFACE_TIME_ZONE)
             .map_or(String::new(), |v| v.trim().to_string())
+    }
+
+    /// Whether the box waits for the network at start ([`NETWORK_WAIT_AT_BOOT`]).
+    pub fn network_wait_at_boot(&self) -> bool {
+        self.bool_value(NETWORK_WAIT_AT_BOOT)
     }
 
     /// The country Explore's lists are of as set: the files', else empty (automatic).

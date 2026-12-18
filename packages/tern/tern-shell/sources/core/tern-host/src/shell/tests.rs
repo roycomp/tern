@@ -561,6 +561,7 @@ impl Rig {
             power: o.power,
             library: o.library,
             time_zone: None,
+            network_wait: None,
             sources: o.sources,
         };
         let ui = TestUi::default();

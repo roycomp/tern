@@ -241,14 +241,14 @@ mod tests {
         );
         // the rows Tern's settings stand for
         let covered: Vec<&str> = c.rows.iter().filter_map(|r| r.tern.as_deref()).collect();
-        assert_eq!(covered.len(), 17);
+        assert_eq!(covered.len(), 18);
         let inactive: usize = c
             .sections()
             .iter()
             .flat_map(|s| c.categories(s).into_iter().map(move |cat| (*s, cat)))
             .map(|(s, cat)| c.inactive(s, cat).count())
             .sum();
-        assert_eq!(inactive, 430 - 17);
+        assert_eq!(inactive, 430 - 18);
         assert_eq!(Catalogue::builtin().rows.len(), 430);
     }
 

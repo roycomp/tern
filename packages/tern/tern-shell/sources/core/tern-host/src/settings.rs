@@ -11,13 +11,14 @@
 //! only when they changed ([`Keeper::for_open`]).
 //!
 //! No thread, no device, no file: the loop (shell.rs) carries out what it says, the saver
-//! writes, the screen thread gives the display its mode. The one change carried out before
-//! it is made is the time zone's ([`Keeper::request_with`]): the loop's applier (timezone.rs)
-//! may refuse it, and the setting then stays as it was.
+//! writes, the screen thread gives the display its mode. The changes carried out on the box
+//! before they are made are the time zone's and the network wait's ([`Keeper::request_with`]):
+//! the loop's appliers (timezone.rs, netwait.rs) may refuse them, and the setting then stays
+//! as it was.
 
 use tern_api::settings::{SettingsEvent, SettingsId, SettingsRequest, Snapshot, changes};
 use tern_core::mode::{ModeKey, UiModeOutcome};
-use tern_core::prefs::{Detected, INTERFACE_TIME_ZONE, Prefs, Refusal};
+use tern_core::prefs::{Detected, INTERFACE_TIME_ZONE, NETWORK_WAIT_AT_BOOT, Prefs, Refusal};
 use tern_core::settings::Settings;
 
 use crate::api;
@@ -31,6 +32,15 @@ pub(crate) struct Outcome {
     pub(crate) ui_mode: Option<Option<ModeKey>>,
     /// What a UI is told.
     pub(crate) event: Option<SettingsEvent>,
+}
+
+/// A change carried out on the box before the setting changes ([`Keeper::request_with`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OnTheBox<'a> {
+    /// `interface.time_zone`: the zone it leaves (empty: automatic).
+    TimeZone(&'a str),
+    /// `network.wait_at_boot`: whether the box waits for the network at its next start.
+    NetworkWait(bool),
 }
 
 pub(crate) struct Keeper {
@@ -70,27 +80,29 @@ impl Keeper {
 
     /// A UI's request: refused with its reason, or carried out (a save if the store changed,
     /// the UI mode if it changed) and answered once, under its id. A change of the time zone
-    /// is the store's only ([`Keeper::request_with`] applies it).
+    /// or of the network wait is the store's only ([`Keeper::request_with`] applies it). The
+    /// loop always gives appliers (each a no-op when it has none); the tests use this.
+    #[cfg(test)]
     pub(crate) fn request(&mut self, request: &SettingsRequest) -> Outcome {
         self.request_with(request, &mut |_| Ok(()))
     }
 
-    /// [`Keeper::request`], with the time zone applied: a request for it
-    /// (`interface.time_zone`, set or reset) is tried on a copy of the settings first, and
-    /// `apply_zone` given the zone it leaves (empty: automatic); its refusal is the
-    /// request's, and nothing changes. Asked at every such request, the zone shown picked
-    /// again included: the choice file may have been changed or lost meanwhile, and picking
-    /// the zone again is how the user puts the box right (a few bytes written, the tool
-    /// run once).
+    /// A UI's request, refused or carried out and answered once under its id, with what is
+    /// kept on the box applied: a request for the time zone (`interface.time_zone`) or the network wait (`network.wait_at_boot`), set or
+    /// reset, is tried on a copy of the settings first, and `apply` given what it leaves
+    /// ([`OnTheBox`]); its refusal is the request's, and nothing changes. Asked at every such
+    /// request, the value shown picked again included: the box's file may have been changed
+    /// or lost meanwhile, and picking the value again is how the user puts the box right (a
+    /// few bytes written, the time zone's tool run once).
     pub(crate) fn request_with(
         &mut self,
         request: &SettingsRequest,
-        apply_zone: &mut dyn FnMut(&str) -> Result<(), Refusal>,
+        apply: &mut dyn FnMut(OnTheBox<'_>) -> Result<(), Refusal>,
     ) -> Outcome {
         let id = request.id();
         let done = match request {
             SettingsRequest::Set { key, .. } | SettingsRequest::Reset { key, .. }
-                if key.as_str() == INTERFACE_TIME_ZONE =>
+                if key.as_str() == INTERFACE_TIME_ZONE || key.as_str() == NETWORK_WAIT_AT_BOOT =>
             {
                 let mut trial = self.prefs.clone();
                 let done = match request {
@@ -100,7 +112,12 @@ impl Keeper {
                     _ => trial.reset(key.as_str()),
                 };
                 done.and_then(|stored| {
-                    apply_zone(&trial.time_zone())?;
+                    let zone = trial.time_zone();
+                    apply(if key.as_str() == INTERFACE_TIME_ZONE {
+                        OnTheBox::TimeZone(&zone)
+                    } else {
+                        OnTheBox::NetworkWait(trial.network_wait_at_boot())
+                    })?;
                     self.prefs = trial;
                     Ok(stored)
                 })

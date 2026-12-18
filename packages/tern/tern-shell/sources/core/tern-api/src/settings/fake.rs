@@ -90,7 +90,7 @@ type Row = (&'static str, Option<AutoGroup>, Shape, Option<Applies>);
 
 /// The core's settings in its order: key, Auto group, shape (a number's range, step, default
 /// and unit; a choice's options and default), when a change applies.
-const BOX: [Row; 50] = {
+const BOX: [Row; 51] = {
     use AutoGroup::{Audio, Video};
     const NEXT: Option<Applies> = Some(Applies::NextFile);
     [
@@ -192,6 +192,12 @@ const BOX: [Row; 50] = {
             None,
             Shape::TimeZone,
             Some(Applies::Now),
+        ),
+        (
+            "network.wait_at_boot",
+            None,
+            Shape::Switch,
+            Some(Applies::NextStart),
         ),
         ("library.tmdb_key", None, Shape::Secret, Some(Applies::Now)),
         (
@@ -1108,7 +1114,7 @@ mod tests {
     #[test]
     fn with_nothing_detected_the_core_s_defaults() {
         let s = FakeSettings::new().snapshot();
-        assert_eq!(s.settings.len(), 50);
+        assert_eq!(s.settings.len(), 51);
         assert_eq!(s.detection, Detection::Nothing);
         assert!(s.groups.iter().all(|g| g.auto));
         assert_eq!(

@@ -27,6 +27,7 @@ mod api;
 mod front;
 mod library;
 mod lister;
+mod netwait;
 mod panic_guard;
 mod persist;
 mod plane;
@@ -73,7 +74,10 @@ const DISPLAY_RETRY: [Duration; 6] = [
 /// the user's store laid over them (`tern_core::prefs`), the image's keys file under the
 /// library's keys, and the system's time zones offered (`timezone`). Every warning and the
 /// result are logged. Returns the settings and the player's settings from them.
-fn load_settings(time_zone: &timezone::TimeZone) -> (Prefs, Settings) {
+fn load_settings(
+    time_zone: &timezone::TimeZone,
+    network_wait: &netwait::NetworkWait,
+) -> (Prefs, Settings) {
     let (base, warnings) = Settings::from_env();
     for w in warnings {
         eprintln!("tern-shell: {w}");
@@ -100,6 +104,8 @@ fn load_settings(time_zone: &timezone::TimeZone) -> (Prefs, Settings) {
     let mut prefs = prefs.with_keys(keys).with_time_zones(zones);
     // the time zone shown is the one the box goes by (its service's choice file)
     time_zone.follow_choice(&mut prefs);
+    // the network wait shown is the one the box's unit goes by (its marker)
+    network_wait.follow_marker(&mut prefs);
     for w in warnings {
         eprintln!("tern-shell: {w}");
     }
@@ -125,7 +131,8 @@ pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
     };
     panic_guard::install();
     let time_zone = timezone::TimeZone::new(timezone::TimeZoneConfig::on_the_box());
-    let (prefs, settings) = load_settings(&time_zone);
+    let network_wait = netwait::NetworkWait::on_the_box();
+    let (prefs, settings) = load_settings(&time_zone, &network_wait);
     let (mut cec, warnings) = CecConfig::from_env();
     for w in warnings {
         eprintln!("tern-shell: {w}");
@@ -201,6 +208,7 @@ pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
         front: front::FrontConfig::default(),
         power: Some(power::systemctl()),
         time_zone: Some(time_zone),
+        network_wait: Some(network_wait),
         sources: Some(sources::SourcesKeeper::new(sources_cfg)),
     };
     match shell::Shell::start(input, open, make, ui, cfg) {
