@@ -400,3 +400,42 @@ fn an_artwork_reset_drops_every_texture_and_every_ask_and_asks_again_what_is_dra
     p.pump(NOW);
     assert_eq!(asked(&mut p).len(), 2);
 }
+
+#[test]
+fn a_logo_s_shadow_is_the_logo_s_place_with_a_margin_round_it_from_the_same_texture() {
+    let lib = FakeLibrary::new();
+    let mut p = Pictures::new();
+    let rect = (520.0, 150.0);
+    let shape = |fit| Shape::picture(PictureId(53), rect, fit, 96.0, 56.0, rect.0, rect.1, 0.0);
+    let mut l = Layer::new();
+    l.shapes.push(shape(Fit::Shadow { x: 0.0, y: 0.0 }));
+    l.shapes.push(shape(Fit::Contain { x: 0.0, y: 0.0 }));
+    let scene = Scene::new(
+        Backdrop::Background,
+        vec![l],
+        tern_api::plane::Transfer::Sdr,
+        0.3,
+    );
+    let mut s = scene.clone();
+    p.resolve(&mut s);
+    p.pump(NOW);
+    assert_eq!(answer(&mut p, &lib, NOW), 1, "one picture asked for both");
+    assert_eq!(
+        upload(&mut p, NOW).len(),
+        1,
+        "one texture: the shadow is made with it"
+    );
+    let mut s = scene.clone();
+    p.resolve(&mut s);
+    let shapes = &s.layers[0].shapes;
+    assert_eq!(shapes.len(), 2);
+    let (under, logo) = (shapes[0], shapes[1]);
+    assert_eq!(under.pic.map(|q| q.tex), logo.pic.map(|q| q.tex));
+    // the margin: the shadow's share of the logo's height, on each side
+    let m = under.x - logo.x;
+    assert!(m < 0.0);
+    assert!((under.y - (logo.y + m)).abs() < 1e-3);
+    assert!((under.w - (logo.w - 2.0 * m)).abs() < 1e-3);
+    assert!((under.h - (logo.h - 2.0 * m)).abs() < 1e-3);
+    assert!((-m / logo.h - crate::silhouette::PAD).abs() < 0.02);
+}

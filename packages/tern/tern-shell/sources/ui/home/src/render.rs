@@ -207,6 +207,9 @@ struct Picture {
     tex: Texture,
     /// Opaque all over (no pixel's alpha under 255).
     opaque: bool,
+    /// A picture with clear parts (a logo): its shadow ([`crate::silhouette`]), made once
+    /// as it is uploaded, for a shape of [`Fit::Shadow`].
+    shadow: Option<Texture>,
 }
 
 /// A frame's timer queries: the whole frame, or each pass.
@@ -822,7 +825,19 @@ impl Renderer {
                 let Some(p) = self.pictures.get(&draw.tex) else {
                     return;
                 };
-                p.tex.bind();
+                // a picture's shadow reads its own texture, made with the picture
+                let shadow = layer.shapes[start..end].iter().any(|s| {
+                    s.pic
+                        .is_some_and(|q| matches!(q.fit, crate::scene::Fit::Shadow { .. }))
+                });
+                if shadow {
+                    let Some(t) = &p.shadow else {
+                        return;
+                    };
+                    t.bind();
+                } else {
+                    p.tex.bind();
+                }
                 let square = layer.shapes[start..end].iter().all(|s| s.radius <= 0.0);
                 if square {
                     self.plain_uniforms(transfer, layer.alpha, fade);
@@ -1324,7 +1339,26 @@ impl Painter for Renderer {
             .iter()
             .fold(255u8, |m, p| m & p[3])
             == 255;
-        self.pictures.insert(tex, Picture { tex: t, opaque });
+        let shadow = if opaque {
+            None
+        } else {
+            match crate::silhouette::shadow(image.width, image.height, &image.rgba) {
+                Some(sh) => Some(Texture::with_pixels(
+                    &self.gl,
+                    (sh.width, sh.height),
+                    &sh.rgba,
+                )?),
+                None => None,
+            }
+        };
+        self.pictures.insert(
+            tex,
+            Picture {
+                tex: t,
+                opaque,
+                shadow,
+            },
+        );
         Ok(())
     }
 

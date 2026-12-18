@@ -311,6 +311,20 @@ impl Pictures {
                 out.h = nh;
                 p.uv = [0.0, 0.0, 1.0, 1.0];
             }
+            Fit::Shadow { x, y } => {
+                // the picture's place, and its shadow's margin round it
+                let [nx, ny, nw, nh] = contain(*width, *height, [s.x, s.y, s.w, s.h], x, y);
+                let m = if *height > 0 {
+                    crate::silhouette::pad(*height) as f32 / *height as f32 * nh
+                } else {
+                    0.0
+                };
+                out.x = nx - m;
+                out.y = ny - m;
+                out.w = nw + 2.0 * m;
+                out.h = nh + 2.0 * m;
+                p.uv = [0.0, 0.0, 1.0, 1.0];
+            }
         }
         out.pic = Some(p);
         Some(out)

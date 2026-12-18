@@ -74,6 +74,7 @@ mod shaders;
 #[doc(hidden)]
 pub mod shot;
 mod show;
+mod silhouette;
 mod sources;
 mod ssh;
 mod stats;

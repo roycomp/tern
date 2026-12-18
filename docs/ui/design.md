@@ -449,8 +449,13 @@ arranged them (2026-12-13):
   chapter step) for 3 s, never the overlay, so presses keep skipping; the bar shows where the
   skips go at once.
 - **The overlay** (the user, 2026-12-17: less going on): at the top left the title's
-  clearlogo over a soft shade (a film's own, an episode's show's; fitted in a 520 by 150
-  box, from its top left), else its name in large type. At the bottom one glass panel: for
+  clearlogo (a film's own, an episode's show's; fitted in a 520 by 150 box, from its top
+  left) with a shadow of its own shape: its alpha blurred, black at 55 %, 3 px below it,
+  reaching 12 % of its height round it, made once per logo as it is uploaded
+  (`silhouette.rs`, `Fit::Shadow`; the user, 2026-12-18); else its name in large type over a
+  soft shade. At the bottom one glass panel, 174 px high (224 with an episode's line; was 210
+  and 260 until 2026-12-18, the user: "a lot of dead space"), 22 px above its first row and
+  20 below the controls, 16 from the times to the bar and 20 from the bar to the controls: for
   an episode only, a first line with its number and TMDB's name ("S01E02 · The Long Pier",
   the show's name not repeated); a film has nothing of its title there. A show's item
   played (its next episode) shows the show's logo until the core says which episode plays

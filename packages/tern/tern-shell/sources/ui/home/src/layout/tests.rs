@@ -459,12 +459,29 @@ fn an_episode_says_its_name_in_the_panel_and_shows_its_shows_logo_at_the_top_lef
     assert!(at.y < Panel::of(false).y, "the panel grows up for it");
     // the show's logo asked for at the top left, in its box
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
-    let logo = s
-        .shapes()
-        .find(|s| s.pic.is_some_and(|p| p.key.picture == PictureId(53)))
-        .expect("the logo");
+    let of = |shadow: bool| {
+        *s.shapes()
+            .find(|s| {
+                s.pic.is_some_and(|p| {
+                    p.key.picture == PictureId(53)
+                        && matches!(p.fit, crate::scene::Fit::Shadow { .. }) == shadow
+                })
+            })
+            .expect("the logo and its shadow")
+    };
+    let (logo, under) = (of(false), of(true));
     assert_eq!((logo.x, logo.y), (LOGO_BOX[0], LOGO_BOX[1]));
     assert!(logo.w <= LOGO_BOX[2] && logo.h <= LOGO_BOX[3]);
+    // its shadow: the same picture, the same key (one texture asked), black, a little below
+    assert_eq!(logo.pic.map(|p| p.key), under.pic.map(|p| p.key));
+    assert_eq!((under.x, under.w, under.h), (logo.x, logo.w, logo.h));
+    assert!(under.y > logo.y && under.color[..3] == [0.0, 0.0, 0.0]);
+    // no band of shade behind it once the logo shows: that is for the name only
+    assert!(
+        s.shapes()
+            .filter(|x| x.kind == Kind::Shadow && x.y < LOGO_BOX[1] + LOGO_BOX[3])
+            .all(|x| x.color[3] <= 0.34 + 1e-4)
+    );
     // not there yet: the show's name in its place; the series' name isn't in the panel
     let said_now = said(&h, &f);
     assert!(said_now.iter().any(|s| s == "Harbour Lights"));
@@ -2252,4 +2269,21 @@ fn kept_letters_pair_the_shared_letters_in_order() {
         vec![(2, 2), (4, 3), (6, 6)]
     );
     assert!(kept_letters(&c("abc"), &c("xyz")).is_empty());
+}
+
+#[test]
+fn the_player_s_panel_holds_its_rows_with_no_empty_band() {
+    use super::player::Panel;
+    for line in [false, true] {
+        let at = Panel::of(line);
+        // the controls end the panel's padding above its foot, as the times start below its
+        // top; nothing else in it
+        let foot = at.y + at.h;
+        let controls_end = at.controls_y + 64.0;
+        assert!((foot - controls_end - 20.0).abs() < 0.01, "{line}");
+        assert!(at.bar_y - at.times_at <= 16.0 && at.controls_y - (at.bar_y + 10.0) <= 20.0);
+        // 174 high (224 with an episode's line), down from 210 (260)
+        let want = if line { 224.0 } else { 174.0 };
+        assert!((at.h - want).abs() < 0.01, "{line}: {}", at.h);
+    }
 }

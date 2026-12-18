@@ -31,16 +31,16 @@ const PANEL_X: f32 = MARGIN;
 const PANEL_W: f32 = VIEW_W - 2.0 * MARGIN;
 const PANEL_BOTTOM: f32 = VIEW_H - 56.0;
 const PAD: f32 = 40.0;
-const PAD_TOP: f32 = 34.0;
-const PAD_BOTTOM: f32 = 30.0;
+const PAD_TOP: f32 = 22.0;
+const PAD_BOTTOM: f32 = 20.0;
 const R_PANEL: f32 = 44.0;
 /// An episode's line's row, above the times.
 const LINE_ROW: f32 = 50.0;
 /// From the times' baseline down: the bar, the controls.
 const TIMES_ASCENT: f32 = 22.0;
-const BAR_UNDER_TIMES: f32 = 20.0;
+const BAR_UNDER_TIMES: f32 = 16.0;
 const BAR_H: f32 = 10.0;
-const CONTROLS_UNDER_BAR: f32 = 30.0;
+const CONTROLS_UNDER_BAR: f32 = 20.0;
 const CONTROL_H: f32 = 64.0;
 const CONTROL_GAP: f32 = 22.0;
 /// The facts' panel, above the bottom one: its gap, the rows' pitch, a label's width.
@@ -50,6 +50,9 @@ const FACT_LABEL: f32 = 116.0;
 const CHAPTER_ROW: f32 = 42.0;
 /// The title's logo at the top left: the box it is fitted in (at its top left).
 pub const LOGO_BOX: [f32; 4] = [MARGIN, 56.0, 520.0, 150.0];
+/// The logo's shadow: how dark at its darkest, and how far it lies right and down.
+const LOGO_SHADOW: f32 = 0.55;
+const LOGO_SHADOW_DROP: [f32; 2] = [0.0, 3.0];
 /// A list over the panel.
 const POP_W: f32 = 660.0;
 const POP_ITEM: f32 = 74.0;
@@ -523,14 +526,25 @@ fn top_left(fonts: &Fonts, art: Art, p: &Player, t: f32) -> Layer {
         ..Layer::new()
     };
     let [x, y, w, h] = LOGO_BOX;
-    // a soft shade, so a light logo or name reads over a bright picture
-    l.shapes.push(shadow(
-        [x - 30.0, y - 20.0, w + 60.0, h + 30.0],
-        90.0,
-        80.0,
-        0.0,
-        grey(0.0, 0.34),
-    ));
+    // the logo's own shadow, following its letters (its alpha blurred, made once with the
+    // picture), a little below it, so a light logo reads over a bright picture
+    let shadow_at = l.shapes.len();
+    if let Some(id) = p.heading.logo {
+        let s = Shape::picture(
+            id,
+            (w, h),
+            Fit::Shadow { x: 0.0, y: 0.0 },
+            x + LOGO_SHADOW_DROP[0],
+            y + LOGO_SHADOW_DROP[1],
+            w,
+            h,
+            0.0,
+        )
+        .color(grey(0.0, LOGO_SHADOW));
+        if let Some(key) = s.pic.map(|q| q.key) {
+            l.shapes.push(s.opacity(art.fade(key)));
+        }
+    }
     let shown = match p.heading.logo {
         Some(id) => picture(
             &mut l,
@@ -545,6 +559,17 @@ fn top_left(fonts: &Fonts, art: Art, p: &Player, t: f32) -> Layer {
         None => 0.0,
     };
     if shown < 0.99 {
+        // the name's shade: a soft band under its words, going as the logo comes
+        l.shapes.insert(
+            shadow_at,
+            shadow(
+                [x - 30.0, y - 20.0, w + 60.0, h + 30.0],
+                90.0,
+                80.0,
+                0.0,
+                grey(0.0, 0.34 * (1.0 - shown)),
+            ),
+        );
         let name = word_at(
             fonts,
             Part::Name,

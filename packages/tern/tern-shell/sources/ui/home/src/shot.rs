@@ -1273,9 +1273,14 @@ fn picture() -> Layer {
             .params(0.12, 0.4)
             .color([0.10, 0.12, 0.20, 1.0]),
     );
-    l.shapes.push(
-        Shape::new(Kind::Fill, 0.0, 0.0, VIEW_W * 0.5, VIEW_H, 0.0).color([0.92, 0.90, 0.84, 1.0]),
-    );
+    // its left half light, so the overlay is seen over a bright picture and a dark one;
+    // all dark when asked (`TERN_SHOT_VIDEO=dark`)
+    if std::env::var("TERN_SHOT_VIDEO").as_deref() != Ok("dark") {
+        l.shapes.push(
+            Shape::new(Kind::Fill, 0.0, 0.0, VIEW_W * 0.5, VIEW_H, 0.0)
+                .color([0.92, 0.90, 0.84, 1.0]),
+        );
+    }
     l
 }
 

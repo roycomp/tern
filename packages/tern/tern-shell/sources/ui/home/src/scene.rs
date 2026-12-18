@@ -68,6 +68,10 @@ pub enum Fit {
     /// shape's left (`x` 0), middle (0.5) or right (1), and top (`y` 0) to bottom (1). A
     /// logo.
     Contain { x: f32, y: f32 },
+    /// As [`Fit::Contain`], its shadow instead: the picture's own alpha blurred, black (the
+    /// shape's colour), reaching `crate::silhouette::PAD` of its height past it on each side
+    /// (made once as the picture is uploaded). A clear logo's over video.
+    Shadow { x: f32, y: f32 },
 }
 
 /// A library picture asked at a size (pixels of the 1080p frame; the store asks the core
