@@ -698,3 +698,8 @@ After trying image `bac9910-home`:
 - "keep the server as light as possible. ultrlightweight, bare minimum, and make sure it only
   ever runs when invoked from the frist boot wizard, or from a setup-wizard button in the
   settings"
+
+## 2026-12-18 — Build and install the image (Radarr/Sonarr events, phone setup, wizard)
+
+- "build and flash it" (taken as: build the home image and install it on the Tern box with
+  `tools/tern/pi.sh update`).
