@@ -59,6 +59,13 @@ const HERO_BUTTONS: f32 = 522.0;
 /// The hero's backdrop: darkened toward the bottom (the rows) and the left (the words).
 const BACKDROP_FOOT: f32 = 0.55;
 const BACKDROP_SIDE: f32 = 0.40;
+/// The haze behind a hero's words (its logo or title, facts and overview): black at this
+/// opacity at its middle, feathered to nothing [`HAZE_FEATHER`] beyond the words, so they
+/// stand out from a bright backdrop. One soft quad (`Kind::Shadow`), under the words.
+pub const HERO_HAZE: f32 = 0.20;
+/// How far the haze reaches past the words' block, fading out; its corners' size.
+const HAZE_FEATHER: f32 = 90.0;
+const HAZE_CORNER: f32 = 80.0;
 /// The library's rows: the first's top; a column (a poster and the gap after it), a
 /// poster, a wide tile (two columns, 16:9: the TV's Resume); a row's title band above its
 /// tiles, the room under a row of posters for the focused one's caption, and between rows.
@@ -463,6 +470,13 @@ pub fn episodes_scroll(focus: usize) -> f32 {
 fn item_width(fonts: &Fonts, item: Item, open: f32) -> f32 {
     let word = fonts.measure(Face::Label, item.word());
     ITEM + (WORD_AT + word + WORD_END - ITEM) * open.clamp(0.0, 1.0)
+}
+
+/// The quad-bar's glass at rest (each of its items an icon only: none focused, no word
+/// shown): its left and its width. Explore's switch is centred under it.
+pub fn quad_rest() -> (f32, f32) {
+    let n = Item::ALL.iter().filter(|i| !i.right()).count() as f32;
+    (MARGIN, n * ITEM + (n - 1.0) * ITEM_GAP + 2.0 * BAR_PAD)
 }
 
 /// Where each bar item is now: x, width.
@@ -1289,6 +1303,10 @@ pub(crate) fn hero_text(
     if a <= 0.01 {
         return;
     }
+    // the haze goes under everything of the words: its size is known once they are laid
+    // out, so its place in the layer is kept
+    let haze_at = layer.shapes.len();
+    let mut right = MARGIN;
     let logo = w.logo;
     let shown = match logo {
         Some(id) => picture(
@@ -1306,7 +1324,7 @@ pub(crate) fn hero_text(
     if shown < 0.99 {
         let title = fonts.fit(Face::Title, &w.title, 1300.0);
         let ink = scale(WHITE, a * (1.0 - shown));
-        text(
+        let tw = text(
             layer,
             fonts,
             Face::Title,
@@ -1315,6 +1333,10 @@ pub(crate) fn hero_text(
             HERO_TITLE + dy,
             ink,
         );
+        right = right.max(MARGIN + tw);
+    }
+    if logo.is_some() {
+        right = right.max(MARGIN + LOGO[2]);
     }
     // the facts, then the ratings on the same line
     let rated = w.ratings.filter(|r| !r.is_empty());
@@ -1330,6 +1352,7 @@ pub(crate) fn hero_text(
         HERO_FACTS + dy,
         grey(1.0, 0.80 * a),
     );
+    right = right.max(MARGIN + fw);
     if let Some(r) = rated {
         let x = if fw > 0.0 {
             MARGIN + fw + RATINGS_LEAD
@@ -1337,14 +1360,17 @@ pub(crate) fn hero_text(
             MARGIN
         };
         ratings(layer, fonts, r, mono, Face::Body, x, HERO_FACTS + dy, a);
+        right = right.max(x + rw);
     }
+    let mut foot = HERO_FACTS;
     if let Some(o) = w.overview {
         for (n, l) in fonts
             .wrap(Face::Body, o, OVERVIEW_W, lines)
             .iter()
             .enumerate()
         {
-            text(
+            foot = HERO_OVERVIEW + n as f32 * OVERVIEW_LINE;
+            let lw = text(
                 layer,
                 fonts,
                 Face::Body,
@@ -1353,8 +1379,30 @@ pub(crate) fn hero_text(
                 HERO_OVERVIEW + dy + n as f32 * OVERVIEW_LINE,
                 grey(1.0, 0.68 * a),
             );
+            right = right.max(MARGIN + lw);
         }
     }
+    // from the logo's place (the title's top, without one) to the last line's descenders
+    let top = if logo.is_some() {
+        LOGO[1]
+    } else {
+        HERO_TITLE - fonts.metrics(Face::Title).ascent
+    };
+    let foot = foot + fonts.metrics(Face::Body).descent;
+    let block = [MARGIN, top + dy, right - MARGIN, foot - top];
+    layer.shapes.insert(haze_at, haze(block, a));
+}
+
+/// The haze under a block of words at `rect` (x, y, w, h), at opacity `a`: [`HERO_HAZE`]
+/// black over the block, feathered to nothing [`HAZE_FEATHER`] beyond it.
+pub(crate) fn haze(rect: [f32; 4], a: f32) -> Shape {
+    shadow(
+        rect,
+        HAZE_CORNER,
+        HAZE_FEATHER,
+        0.0,
+        grey(0.0, HERO_HAZE * a),
+    )
 }
 
 /// The hero: its words (cross-fading from the hero before it as it changes, `mix` 0 to 1),

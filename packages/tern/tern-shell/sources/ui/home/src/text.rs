@@ -652,7 +652,7 @@ impl Fonts {
             .unwrap_or(0.0)
     }
 
-    #[cfg(test)]
+    /// A face's size, ascent and descent.
     pub fn metrics(&self, face: Face) -> Metrics {
         self.faces
             .get(face.index())

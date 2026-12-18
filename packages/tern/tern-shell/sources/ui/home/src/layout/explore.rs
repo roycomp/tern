@@ -231,12 +231,28 @@ pub fn switch(fonts: &Fonts, home: &Home, view: &View) -> Layer {
         home.explore.half,
         view.switch_lens.value,
         view.switch_focus.value,
-        MARGIN,
+        switch_left(fonts),
         SWITCH_TOP + CAP_H * 0.5,
     )
     .0;
     l.hold = SWITCH_HOLD;
     l
+}
+
+/// The switch's left: its middle under the quad-bar's resting glass's middle (the bar as it
+/// is with nothing in it focused), so it stays put as the bar's items open and close.
+pub fn switch_left(fonts: &Fonts) -> f32 {
+    let (x, w) = super::quad_rest();
+    x + w * 0.5 - capsule_width(fonts, &HALVES.map(half_word)) * 0.5
+}
+
+/// A capsule's width for its `words`.
+fn capsule_width(fonts: &Fonts, words: &[&str]) -> f32 {
+    let choices: f32 = words
+        .iter()
+        .map(|w| fonts.measure(Face::Label, w) + 2.0 * CHOICE_PAD)
+        .sum();
+    choices + (CAP_H - CHOICE_H)
 }
 
 /// The Explore tab drawn into `layer` (the content, which scrolls); the layers that scroll

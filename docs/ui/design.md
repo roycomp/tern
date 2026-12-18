@@ -158,7 +158,13 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   a 640 x 160 box at its bottom left) or, without one, the title in large type; then year ·
   runtime · certification · up to three genres (an episode's number and title first, the
   state last: "Resumes at 40:00 of 2:12:00", "Watched"), the rating's place left empty
-  until ratings come; then two lines of the overview. Its first button reads **Resume** for
+  until ratings come; then two lines of the overview. Under these words (logo or title,
+  facts, overview) lies a **haze**: black at 20 % at its middle (`HERO_HAZE = 0.20`),
+  feathered to nothing about 90 px beyond the words, so they stand out from a bright
+  backdrop (the user, 2026-12-18). It follows the cluster as it rises and lowers and fades
+  with the words in a change of hero; a film's screen and an Explore title's screen,
+  which share the cluster, have it too. One soft quad (the shadow kind) over about 1.3 x
+  0.5 kpx at 1080p, a third of the frame at most (x4 at 2160p). Its first button reads **Resume** for
   an item in progress, else **Play**; Details says it comes later. The hero's motion (its
   cross-fade, its cluster rising and lowering with the rows, its buttons lighting), on Home
   and Explore, takes 1.5 times as long as the rest's (`motion::speed::HERO_SLOWER`, the
@@ -301,7 +307,9 @@ like movies/tv does"):** each half is the page of the Movies tab, top to bottom:
 
 1. **The switch**, a small glass capsule, **Movies · TV** (the half shown on a faint fill,
    a lens of brighter glass gliding to it while it has the focus), just under the
-   **quad-bar**, left-aligned with it, a small gap below it (26 px at 1080p: wide enough
+   **quad-bar**, centred on the quad-bar's glass at rest (icons only: no item focused,
+   no word shown; `layout::quad_rest`, so the switch doesn't move as the bar's items open
+   and close; the user, 2026-12-18), a small gap below it (26 px at 1080p: wide enough
    that the two glasses don't bend each other). It stays there and stays visible whatever
    has the focus (the user, 2026-12-17); the page rising under it fades out before it
    reaches the switch's foot. Movies at start; the half chosen is kept for the session.

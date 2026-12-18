@@ -1568,3 +1568,111 @@ fn media_sources_show_their_states_and_a_password_is_never_drawn() {
     assert!(y >= settings_pane::PANE_Y && y + height <= settings_pane::PANE_Y + 880.0);
     assert!(x >= settings_pane::LIST_X - 1.0);
 }
+
+/// The glass shapes of the switch's layer (the one held through a change of half): its
+/// capsule, the widest.
+fn switch_glass(s: &Scene) -> Shape {
+    let l = s.layers.iter().find(|l| l.hold != 0).expect("the switch");
+    l.shapes
+        .iter()
+        .filter(|x| x.kind == Kind::Glass)
+        .max_by(|a, b| a.w.total_cmp(&b.w))
+        .cloned()
+        .expect("its capsule")
+}
+
+/// The quad-bar's glass in `s`: the bar's (steady) glass at the left margin.
+fn quad_glass(s: &Scene) -> Shape {
+    s.layers
+        .iter()
+        .filter(|l| l.steady)
+        .flat_map(|l| &l.shapes)
+        .find(|x| x.kind == Kind::Glass && x.x == MARGIN)
+        .cloned()
+        .expect("the quad-bar's glass")
+}
+
+#[test]
+fn explore_s_switch_is_centred_on_the_quad_bar_at_rest_and_stays_as_the_bar_opens() {
+    let f = fonts();
+    let mut h = home(10);
+    for k in [Key::Up, Key::Right, Key::Right] {
+        h.key(k, false, NOW);
+    }
+    // the bar focused on Explore: its item opened with its word, the glass wider
+    let open = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    // Down: the switch focused, the bar at rest (icons only)
+    h.key(Key::Down, false, NOW);
+    assert_eq!(h.focus, Focus::Explore(crate::home::ExploreAt::Switch));
+    let rest = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    let mid = |s: &Shape| s.x + s.w * 0.5;
+    let (qx, qw) = quad_rest();
+    let bar = quad_glass(&rest);
+    assert!((bar.w - qw).abs() < 0.01, "at rest: {} {}", bar.w, qw);
+    assert!(quad_glass(&open).w > qw + 20.0, "opened with a word");
+    let switch = switch_glass(&rest);
+    for scale in [1.0, 2.0] {
+        // at 1080p, and at 2160p (every 1080p pixel two)
+        assert!(
+            ((mid(&switch) - mid(&bar)) * scale).abs() < 0.01,
+            "{} {}",
+            mid(&switch),
+            mid(&bar)
+        );
+        assert!(((mid(&switch) - (qx + qw * 0.5)) * scale).abs() < 0.01);
+    }
+    // it doesn't move with the bar
+    let was = switch_glass(&open);
+    assert_eq!((was.x, was.w), (switch.x, switch.w));
+}
+
+#[test]
+fn the_hero_s_words_have_a_soft_haze_under_them_that_fades_with_them() {
+    let f = fonts();
+    let h = home(10);
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    let page = s.layers.first().expect("the page");
+    let hazes: Vec<(usize, &Shape)> = page
+        .shapes
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| x.kind == Kind::Shadow && (x.color[3] - HERO_HAZE).abs() < 1e-4)
+        .collect();
+    assert_eq!(hazes.len(), 1, "one quad");
+    let (at, haze) = hazes[0];
+    assert_eq!(&haze.color[..3], &[0.0, 0.0, 0.0], "black");
+    assert!(haze.a > 40.0, "feathered: {}", haze.a);
+    // under the words (glyphs go over a layer's shapes) and the hero's buttons, which come
+    // after it; it covers the words (its quad reaches past them by its feather)
+    assert!(
+        page.shapes[at + 1..]
+            .iter()
+            .any(|x| x.kind == Kind::Glass && x.y > HERO_BUTTONS - 1.0)
+    );
+    let words: Vec<&GlyphQuad> = page
+        .glyphs
+        .iter()
+        .filter(|g| g.y > haze.y && g.y < haze.y + haze.h)
+        .collect();
+    assert!(words.len() > 10, "the title and facts");
+    for g in words {
+        assert!(g.x >= haze.x + haze.a && g.x + g.w <= haze.x + haze.w - haze.a);
+        assert!(g.y >= haze.y + haze.a - 1.0 && g.y + g.h <= haze.y + haze.h - haze.a + 1.0);
+    }
+    // at the words' opacity (the hero's fade): half-way into a change, half as dark
+    let item = &long(1, 1)[0];
+    let pics = crate::pictures::Pictures::new();
+    let art = Art {
+        pics: &pics,
+        now: NOW,
+    };
+    let mut l = Layer::new();
+    hero_text(&mut l, &f, art, &Words::of(item), 0.5, 0.0, false, 2);
+    let half: Vec<&Shape> = l.shapes.iter().filter(|x| x.kind == Kind::Shadow).collect();
+    assert_eq!(half.len(), 1);
+    assert!((half[0].color[3] - HERO_HAZE * 0.5).abs() < 1e-4);
+    // and none at all once the words are gone
+    let mut l = Layer::new();
+    hero_text(&mut l, &f, art, &Words::of(item), 0.0, 0.0, false, 2);
+    assert!(l.shapes.is_empty());
+}
