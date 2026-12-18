@@ -552,6 +552,9 @@ pub struct View {
     pub season_focus: Spring,
     /// The series' Options bubble's focus (0 to 1).
     pub bubble_focus: Spring,
+    /// A show's Request more bubble: how far it shows, and its focus (0 to 1).
+    pub more_shown: Spring,
+    pub more_focus: Spring,
     /// Each shelf's hero: the one shown, the one before it, and how far the change from it
     /// has come (0 to 1: the backdrop and the words cross-fade).
     pub hero_now: [Option<ItemId>; 2],
@@ -649,6 +652,8 @@ impl View {
             season_lens: Spring::new(0.0, speed::MOVE),
             season_focus: Spring::new(0.0, speed::FADE),
             bubble_focus: Spring::new(0.0, speed::FADE),
+            more_shown: Spring::new(0.0, speed::FADE),
+            more_focus: Spring::new(0.0, speed::FADE),
             hero_now: [None; 2],
             hero_was: [None; 2],
             hero_mix: [Spring::new(1.0, speed::HERO_FADE); 2],
@@ -721,6 +726,8 @@ impl View {
                 &mut self.season_lens,
                 &mut self.season_focus,
                 &mut self.bubble_focus,
+                &mut self.more_shown,
+                &mut self.more_focus,
                 &mut self.turn,
                 &mut self.morph,
                 &mut self.window_focus,
@@ -919,7 +926,7 @@ impl View {
             (a.chooser.is_none() && !a.items.is_empty()).then_some((FULL, 0, a.focus))
         });
         let episodes = home.show.as_ref().and_then(|v| {
-            (!v.chooser && !v.bubble && !v.episodes().is_empty())
+            (!v.chooser && !v.bubble && !v.more && !v.episodes().is_empty())
                 .then_some((EPISODES, v.season, v.focus))
         });
         let focused = browsing
@@ -1083,11 +1090,16 @@ impl View {
                 self.season_lens.to(v.season as f32);
                 target(&mut self.season_focus, v.chooser);
                 target(&mut self.bubble_focus, v.bubble);
+                let more = home.show_more();
+                target(&mut self.more_shown, more);
+                target(&mut self.more_focus, more && v.more);
             }
             None => {
                 self.show_open = false;
                 self.season_focus.to(0.0);
                 self.bubble_focus.to(0.0);
+                self.more_shown.snap(0.0);
+                self.more_focus.snap(0.0);
             }
         }
     }
@@ -1129,6 +1141,8 @@ impl View {
                 &mut self.season_lens,
                 &mut self.season_focus,
                 &mut self.bubble_focus,
+                &mut self.more_shown,
+                &mut self.more_focus,
                 &mut self.turn,
                 &mut self.morph,
                 &mut self.window_focus,
@@ -1179,6 +1193,8 @@ impl View {
                 &self.season_lens,
                 &self.season_focus,
                 &self.bubble_focus,
+                &self.more_shown,
+                &self.more_focus,
                 &self.turn,
                 &self.morph,
                 &self.window_focus,

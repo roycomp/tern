@@ -36,6 +36,8 @@ const DARK: f32 = 0.34;
 /// The series' Options bubble's word, and the gap between it and the bar of seasons.
 const OPTIONS: &str = "Options";
 const BUBBLE_GAP: f32 = 18.0;
+/// The bubble at the bar's right, for a show with seasons not all there.
+const REQUEST_MORE: &str = super::explore::REQUEST_MORE;
 /// A menu's gap under the bar.
 const MENU_GAP: f32 = 16.0;
 /// The list: its first row's top, a row's pitch and height; it fades out above its top.
@@ -106,12 +108,18 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
     }
     // the series' Options bubble and the bar of seasons beside it, where Home's bars were
     let names: Vec<String> = v.seasons.iter().map(words::season_name).collect();
-    let bubble = bubble(fonts, view.bubble_focus.value, a);
-    let bar_x = MARGIN + bubble_w(fonts) + BUBBLE_GAP;
+    let options = bubble(fonts, OPTIONS, MARGIN, view.bubble_focus.value, a);
+    let bar_x = MARGIN + bubble_w(fonts, OPTIONS) + BUBBLE_GAP;
+    // Request more at the bar's right while Sonarr has seasons of the show not all there:
+    // the bar gives it room as it comes
+    let shown = view.more_shown.value.clamp(0.0, 1.0);
+    let more_w = bubble_w(fonts, REQUEST_MORE);
+    let bar_end = VIEW_W - MARGIN - (more_w + BUBBLE_GAP) * shown;
     let seasons = season_bar(
         fonts,
         &names,
         bar_x,
+        bar_end,
         (view.season_lens.value, view.season_focus.value),
         a,
     );
@@ -129,7 +137,7 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
             continue;
         }
         let f = view.tile((EPISODES, v.season, i));
-        if i == v.focus && !v.chooser && !v.bubble {
+        if i == v.focus && !v.chooser && !v.bubble && !v.more {
             focused = Some((i, y, f));
             continue;
         }
@@ -140,7 +148,28 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
     {
         episode(&mut list, fonts, art, item, y, f);
     }
-    let mut out = vec![head, list, bubble, seasons];
+    let mut out = vec![head, list, options, seasons];
+    if shown > 0.01 {
+        let more_x = VIEW_W - MARGIN - more_w;
+        out.push(bubble(
+            fonts,
+            REQUEST_MORE,
+            more_x,
+            view.more_focus.value,
+            a * shown,
+        ));
+        if let Some(p) = &home.requests.pick {
+            // under the bubble, its right edge on the bubble's
+            let (w, _) = super::detail::seasons_size(fonts, p);
+            out.push(super::detail::seasons_menu(
+                fonts,
+                p,
+                VIEW_W - MARGIN - w,
+                BAR_Y + CHOOSER_H * 0.5 + MENU_GAP,
+                a,
+            ));
+        }
+    }
     if let Some(m) = &v.menu {
         let (w, h) = options_size(fonts, m);
         let under = BAR_Y + CHOOSER_H * 0.5 + MENU_GAP;
@@ -160,19 +189,20 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, a: f32) -> Vec<
     out
 }
 
-/// The series' Options bubble's width.
-fn bubble_w(fonts: &Fonts) -> f32 {
-    fonts.measure(Face::Label, OPTIONS) + 2.0 * CHOICE_PAD + (CHOOSER_H - CHOICE_H)
+/// A bubble's width for its word.
+fn bubble_w(fonts: &Fonts, word: &str) -> f32 {
+    fonts.measure(Face::Label, word) + 2.0 * CHOICE_PAD + (CHOOSER_H - CHOICE_H)
 }
 
-/// The series' Options bubble at the bar's left: glass with the bar's dark tint, its word on
-/// a lens of brighter glass while it has the focus (`f`).
-fn bubble(fonts: &Fonts, f: f32, a: f32) -> Layer {
+/// A bubble beside the bar (the series' Options at its left, Request more at its right) at
+/// `x`: glass with the bar's dark tint, its word on a lens of brighter glass while it has the
+/// focus (`f`).
+fn bubble(fonts: &Fonts, word: &str, x: f32, f: f32, a: f32) -> Layer {
     let mut l = Layer {
         alpha: a,
         ..Layer::new()
     };
-    let (x, w, h) = (MARGIN, bubble_w(fonts), CHOOSER_H);
+    let (w, h) = (bubble_w(fonts, word), CHOOSER_H);
     let y = BAR_Y - h * 0.5;
     l.shapes
         .push(shadow([x, y, w, h], h * 0.5, 22.0, 8.0, grey(0.0, 0.30)));
@@ -196,7 +226,7 @@ fn bubble(fonts: &Fonts, f: f32, a: f32) -> Layer {
         &mut l,
         fonts,
         Face::Label,
-        OPTIONS,
+        word,
         (lx + CHOICE_PAD).round(),
         ly + CHOICE_H * 0.5 + 9.0,
         grey(1.0, 0.72 + 0.28 * f),
@@ -292,12 +322,19 @@ fn episode(
 /// stays at its middle (a faint fill, a lens of brighter glass while the bar has the focus, `lens.1`) and
 /// the names scroll under it (`lens.0`: the season's index, between two as it glides),
 /// fading out towards the bar's ends.
-fn season_bar(fonts: &Fonts, names: &[String], x0: f32, lens: (f32, f32), a: f32) -> Layer {
+fn season_bar(
+    fonts: &Fonts,
+    names: &[String],
+    x0: f32,
+    x1: f32,
+    lens: (f32, f32),
+    a: f32,
+) -> Layer {
     let mut l = Layer {
         alpha: a,
         ..Layer::new()
     };
-    let (w, h) = (VIEW_W - MARGIN - x0, CHOOSER_H);
+    let (w, h) = (x1 - x0, CHOOSER_H);
     let y = BAR_Y - h * 0.5;
     l.shapes
         .push(shadow([x0, y, w, h], h * 0.5, 22.0, 8.0, grey(0.0, 0.30)));

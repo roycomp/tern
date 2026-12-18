@@ -17,6 +17,11 @@
 //! screen closes but a request still under way. The core cleans an instance's own message
 //! before Home shows it; a key is never shown.
 //!
+//! A show is asked by its seasons ([`crate::seasons`]): its Request opens the list of them
+//! (Sonarr's, or TMDB's while Sonarr hasn't it; `RequestSeasons`), and a show Sonarr has with
+//! some season not complete offers Request more ([`Requests::more`]) on its Explore screen and
+//! on the show's own, listing those. The show's screen follows its state as Explore's does.
+//!
 //! The quality profile and the root folder of each instance open a pick list ([`Pick`]): its
 //! choices fetched when it opens (`LibraryRequest::ArrChoices`), "Loading…" meanwhile, then the
 //! instance's default first and its profiles by name (its folders by path, with their free
@@ -37,12 +42,15 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use tern_api::input::Key;
 use tern_api::library::{
-    ArrApp, ArrState, EpisodeCount, HookAction, HookChange, HookEvent, HookFailure, HookPreview,
-    HookState, InstanceChoices, Kind, RequestError, RequestOutcome, RootFolder, TitleState,
+    ArrApp, ArrSeason, ArrState, EpisodeCount, HookAction, HookChange, HookEvent, HookFailure,
+    HookPreview, HookState, InstanceChoices, Kind, RequestError, RequestOutcome, RootFolder,
+    SeasonPick, TitleState,
 };
 use tern_api::settings::{Snapshot, Value};
 
+use crate::seasons::{PickerOut, SeasonPicker};
 use crate::sources::Dot;
 
 /// The section in Settings' column (after Media sources).
@@ -291,6 +299,8 @@ struct Watch {
     again: bool,
     /// When it is asked next; none: only on news.
     next: Option<Duration>,
+    /// A show's seasons on Sonarr (TMDB's while Sonarr hasn't it), as last answered.
+    seasons: Vec<ArrSeason>,
 }
 
 /// Requests under way, and the state of the title whose screen is open
@@ -301,6 +311,8 @@ pub struct Requests {
     /// Titles asked of their instance (`RequestTitle`), not answered yet.
     pending: HashSet<(Kind, u64)>,
     watch: Option<Watch>,
+    /// The seasons to request, open over the watched show's screen.
+    pub pick: Option<SeasonPicker>,
 }
 
 impl Requests {
@@ -315,7 +327,9 @@ impl Requests {
             asking: false,
             again: false,
             next: Some(Duration::ZERO),
+            seasons: Vec::new(),
         });
+        self.pick = None;
     }
 
     /// The title whose screen is open now, if any: followed from its opening (a title
@@ -335,6 +349,61 @@ impl Requests {
     /// Its screen closed: nothing more is asked, a late answer is dropped.
     pub fn close(&mut self) {
         self.watch = None;
+        self.pick = None;
+    }
+
+    /// Whether a show's screen offers Request more: Sonarr has the show, some season of it
+    /// isn't all there, and no request of it is on its way.
+    pub fn more(&self, kind: Kind, tmdb: u64) -> bool {
+        kind == Kind::Shows
+            && !self.pending.contains(&(kind, tmdb))
+            && self
+                .watch
+                .as_ref()
+                .filter(|w| (w.kind, w.tmdb) == (kind, tmdb))
+                .is_some_and(|w| {
+                    matches!(&w.state, Some(Ok(s)) if *s != TitleState::NotThere)
+                        && w.seasons.iter().any(|s| !s.complete)
+                })
+    }
+
+    /// OK on a show's Request (`more`: on its Request more): its seasons to choose from open,
+    /// if they are known (whether they did; a show whose seasons aren't is asked whole).
+    pub fn open_pick(&mut self, kind: Kind, tmdb: u64, more: bool) -> bool {
+        if kind != Kind::Shows || self.pending.contains(&(kind, tmdb)) {
+            return false;
+        }
+        let Some(w) = self
+            .watch
+            .as_ref()
+            .filter(|w| (w.kind, w.tmdb) == (kind, tmdb))
+        else {
+            return false;
+        };
+        self.pick = SeasonPicker::new(&w.seasons, more);
+        self.pick.is_some()
+    }
+
+    /// A key on the seasons open: what to ask of the core, if a row was chosen (the list
+    /// closes; the show's button says "Requesting…" until the answer).
+    pub fn pick_key(&mut self, key: Key) -> Option<(u64, SeasonPick)> {
+        let p = self.pick.as_mut()?;
+        match p.key(key) {
+            PickerOut::Nothing => None,
+            PickerOut::Close => {
+                self.pick = None;
+                None
+            }
+            PickerOut::Chose(seasons) => {
+                self.pick = None;
+                let tmdb = self.watch.as_ref().map(|w| w.tmdb)?;
+                self.pending.insert((Kind::Shows, tmdb));
+                if let Some(w) = self.watched(Kind::Shows, tmdb) {
+                    w.failed = None;
+                }
+                Some((tmdb, seasons))
+            }
+        }
     }
 
     fn watched(&mut self, kind: Kind, tmdb: u64) -> Option<&mut Watch> {
@@ -452,12 +521,14 @@ impl Requests {
         kind: Kind,
         tmdb: u64,
         result: Result<TitleState, RequestError>,
+        seasons: Vec<ArrSeason>,
         now: Duration,
     ) -> bool {
         if !self.watched(kind, tmdb).is_some_and(|w| w.asking) {
             return false;
         }
-        let before = self.button(kind, tmdb);
+        let before = (self.button(kind, tmdb), self.more(kind, tmdb));
+        let seasons_before = self.watch.as_ref().map(|w| w.seasons.clone());
         let Some(w) = self.watched(kind, tmdb) else {
             return false;
         };
@@ -471,11 +542,13 @@ impl Requests {
             w.next = downloading.then_some(now + DOWNLOAD_EVERY);
             w.state = Some(result);
             w.outcome = None;
+            w.seasons = seasons;
         }
         if std::mem::take(&mut w.again) {
             w.next = Some(now);
         }
-        self.button(kind, tmdb) != before
+        (self.button(kind, tmdb), self.more(kind, tmdb)) != before
+            || self.watch.as_ref().map(|w| &w.seasons) != seasons_before.as_ref()
     }
 
     /// The core says a title's state changed on its instance (taken out, a file imported):
@@ -1332,7 +1405,13 @@ mod tests {
         let mut q = Requests::default();
         q.open(kind, 1);
         q.poll(true, Duration::ZERO);
-        q.state(kind, 1, Ok(TitleState::NotThere), Duration::ZERO);
+        q.state(
+            kind,
+            1,
+            Ok(TitleState::NotThere),
+            Vec::new(),
+            Duration::ZERO,
+        );
         assert!(q.ask(kind, 1));
         assert!(q.answered(kind, 1, r));
         q.button(kind, 1)
@@ -1495,7 +1574,7 @@ mod tests {
             "before the instance answers too"
         );
         assert_eq!(r.poll(true, S), Some((Kind::Films, 1)));
-        r.state(Kind::Films, 1, Ok(TitleState::NotThere), S);
+        r.state(Kind::Films, 1, Ok(TitleState::NotThere), Vec::new(), S);
         assert!(r.ask(Kind::Films, 1));
         assert!(!r.ask(Kind::Films, 1), "blocked while pending");
         // another title, or the same id as a show, is its own
@@ -1514,7 +1593,7 @@ mod tests {
         // the state asked again at once after the request
         assert_eq!(r.deadline(), Some(Duration::ZERO));
         assert_eq!(r.poll(true, 2 * S), Some((Kind::Films, 1)));
-        r.state(Kind::Films, 1, Ok(TitleState::Wanted), 2 * S);
+        r.state(Kind::Films, 1, Ok(TitleState::Wanted), Vec::new(), 2 * S);
         assert_eq!(r.button(Kind::Films, 1).label, REQUESTED);
         assert_eq!(r.deadline(), None, "nothing downloading: not again");
         assert!(!r.ask(Kind::Films, 1));
@@ -1522,7 +1601,7 @@ mod tests {
         assert!(r.news(Kind::Films, 1));
         assert!(!r.news(Kind::Films, 2), "not this screen's");
         assert_eq!(r.poll(true, 3 * S), Some((Kind::Films, 1)));
-        r.state(Kind::Films, 1, Ok(TitleState::NotThere), 3 * S);
+        r.state(Kind::Films, 1, Ok(TitleState::NotThere), Vec::new(), 3 * S);
         assert!(r.ask(Kind::Films, 1));
         assert!(
             !r.answered(Kind::Films, 2, Ok(RequestOutcome::Added)),
@@ -1541,10 +1620,10 @@ mod tests {
         assert_eq!(r.deadline(), None);
         // news while asked: again once it comes
         r.news(Kind::Shows, 7);
-        r.state(Kind::Shows, 7, Err(RequestError::Busy), t);
+        r.state(Kind::Shows, 7, Err(RequestError::Busy), Vec::new(), t);
         assert_eq!(r.deadline(), Some(t));
         assert_eq!(r.poll(true, t), Some((Kind::Shows, 7)));
-        r.state(Kind::Shows, 7, Err(RequestError::Busy), t);
+        r.state(Kind::Shows, 7, Err(RequestError::Busy), Vec::new(), t);
         assert_eq!(r.deadline(), Some(t + BUSY_AGAIN));
         assert_eq!(r.poll(true, t + BUSY_AGAIN), Some((Kind::Shows, 7)));
         let down = TitleState::Downloading {
@@ -1552,15 +1631,15 @@ mod tests {
             eta: None,
             episodes: None,
         };
-        r.state(Kind::Shows, 7, Ok(down.clone()), t + BUSY_AGAIN);
+        r.state(Kind::Shows, 7, Ok(down.clone()), Vec::new(), t + BUSY_AGAIN);
         assert_eq!(r.deadline(), Some(t + BUSY_AGAIN + DOWNLOAD_EVERY));
         // the same answer again: nothing to draw
         let again = t + BUSY_AGAIN + DOWNLOAD_EVERY;
         assert_eq!(r.poll(true, again), Some((Kind::Shows, 7)));
-        assert!(!r.state(Kind::Shows, 7, Ok(down), again));
+        assert!(!r.state(Kind::Shows, 7, Ok(down), Vec::new(), again));
         // an answer not asked for, or for another title, is dropped
-        assert!(!r.state(Kind::Shows, 7, Ok(TitleState::Wanted), t));
-        assert!(!r.state(Kind::Films, 7, Ok(TitleState::Wanted), t));
+        assert!(!r.state(Kind::Shows, 7, Ok(TitleState::Wanted), Vec::new(), t));
+        assert!(!r.state(Kind::Films, 7, Ok(TitleState::Wanted), Vec::new(), t));
         assert_eq!(r.button(Kind::Shows, 7).label, "Downloading 10%");
         // the same title followed keeps its state; another, or none, starts over
         r.follow(Some((Kind::Shows, 7)));

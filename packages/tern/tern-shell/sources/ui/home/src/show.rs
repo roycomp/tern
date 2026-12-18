@@ -13,6 +13,9 @@
 //! On the bar Left and Right show the season before or after at once, Left from the first
 //! reaches the Options bubble, Up opens the season's options, Down or OK return to its list.
 //! On the bubble OK opens the series' options, Right returns to the bar, Down to the list.
+//! Right off the last season reaches Request more (while Home says it shows: Sonarr has
+//! seasons of the show not all there), whose OK opens Home's list of them; Left returns to
+//! the bar, Down to the list.
 //! OK or Play on an episode plays it. Back closes an open menu, else returns to the full
 //! list, where the show is still focused.
 //!
@@ -74,6 +77,8 @@ pub enum Step {
     },
     /// Something to say (why a row can't be chosen).
     Say(&'static str),
+    /// OK on Request more: the seasons not all there open (Home's, with Sonarr's answer).
+    RequestMore,
     Close,
 }
 
@@ -92,6 +97,11 @@ pub struct ShowView {
     pub chooser: bool,
     /// The series' Options bubble has the focus.
     pub bubble: bool,
+    /// The Request more bubble (at the bar's right) has the focus.
+    pub more: bool,
+    /// Whether Request more shows (Sonarr has seasons of the show not all there): Home's to
+    /// say, before each key.
+    pub more_offered: bool,
     /// A menu open: the series' (from the bubble), the season's (from the bar), the focused
     /// episode's (from the list); [`Options::scope`] says which.
     pub menu: Option<Options>,
@@ -141,6 +151,8 @@ impl ShowView {
             focus: 0,
             chooser: false,
             bubble: false,
+            more: false,
+            more_offered: false,
             menu: None,
             art: None,
         };
@@ -199,6 +211,7 @@ impl ShowView {
             // nothing to choose from: the focus back on the list
             self.chooser = false;
             self.bubble = false;
+            self.more = false;
             if self.menu.as_ref().is_some_and(|m| m.scope != Scope::Series) {
                 self.menu = None;
             }
@@ -334,9 +347,17 @@ impl ShowView {
         if matches!(key, Key::Back | Key::Exit) {
             return Step::Close;
         }
+        if self.more && !self.more_offered {
+            // Request more went (asked, or all there now): the bar has the focus
+            self.more = false;
+            self.chooser = true;
+        }
         if self.bubble {
             self.key_bubble(key);
             return Step::Nothing;
+        }
+        if self.more {
+            return self.key_more(key);
         }
         if self.chooser {
             if !repeat || key != Key::Up {
@@ -449,6 +470,45 @@ impl ShowView {
         }
     }
 
+    fn key_more(&mut self, key: Key) -> Step {
+        match key {
+            Key::Select => return Step::RequestMore,
+            Key::Left => {
+                // back to the bar, on its season
+                self.more = false;
+                self.chooser = true;
+            }
+            Key::Down => self.more = false,
+            Key::Up
+            | Key::Right
+            | Key::Menu
+            | Key::Info
+            | Key::PageUp
+            | Key::PageDown
+            | Key::ChannelUp
+            | Key::ChannelDown
+            | Key::Back
+            | Key::Exit
+            | Key::Play
+            | Key::PlayPause
+            | Key::Pause
+            | Key::Stop
+            | Key::FastForward
+            | Key::Rewind
+            | Key::SkipForward
+            | Key::SkipBackward
+            | Key::Number(_)
+            | Key::Red
+            | Key::Green
+            | Key::Yellow
+            | Key::Blue
+            | Key::Subtitle
+            | Key::Audio
+            | Key::Power => {}
+        }
+        Step::Nothing
+    }
+
     fn key_chooser(&mut self, key: Key) {
         match key {
             Key::Left => {
@@ -464,6 +524,9 @@ impl ShowView {
                 if self.season + 1 < self.seasons.len() {
                     self.season += 1;
                     self.focus = 0;
+                } else if self.more_offered {
+                    self.chooser = false;
+                    self.more = true;
                 }
             }
             Key::Up | Key::Menu | Key::Info => self.open_menu(Scope::Season),

@@ -228,6 +228,9 @@ and two lines of its overview; the focused one on a capsule of brighter glass.
   season.
 - At the chooser's left, a lone **Options** bubble (glass, the bar's tint, a lens while it
   has the focus): the series' options, as a film's (below).
+- At the chooser's right, while Sonarr has seasons of the show not all there, a
+  **Request more** bubble (the same glass): the seasons to request ("A show's seasons",
+  under Explore).
 - **Keys:** Up and Down move through the episodes (the page keys by three); Up from the
   first reaches the chooser, where Left and Right change the season at once, Left from the
   first season reaches the Options bubble, Up opens the season's options, and Down or OK
@@ -426,6 +429,29 @@ answer and on the core's news of that title (`ArrTitleGone`, `ArrTitleChanged`);
 a busy core. Never while the screen doesn't show (closed, or covered by Settings, the player,
 the wizard). Nothing is kept of a title once its screen closes but a request still under
 way. The button is on this screen only, not on a poster or a search result.
+
+**A show's seasons (the user, 2026-12-18).** A show is asked of Sonarr by its seasons
+(`RequestSeasons`; `ui/home/src/seasons.rs`), from a short list in the Options menu's look
+(smoked glass, a lens on the focused row): **"All seasons"** first ("And those to come" at
+its right: every season but the specials, and the seasons to come), then each season in
+order, the specials last (only when the show has any), its state at the right, dimmer. Up
+and Down move, seven rows showing (a longer list scrolls, its edge rows dimmed); OK asks for
+the row; Back, Left, Right or Menu close it. It hangs over the words above the button it came
+from (Explore), or under the bubble (a show's screen).
+- **Request** on a show not on Sonarr opens it with every season TMDB counts ("Season 1"
+  · "8 episodes"), so one season can be tried first; a show whose seasons aren't known yet
+  (Sonarr's answer not there, or TMDB not asked) is asked whole (`RequestTitle`), as before.
+- **Request more**: a show Sonarr has with any season not complete (as Sonarr counts it:
+  `ArrSeason::complete`) has it beside its state, focused, on Explore's screen (the state
+  button stays, inactive; Play stays where the box has the show: the show's own screen), and
+  on the TV's **show screen** as a bubble at the bar of seasons' right (the bar gives it room
+  as it fades in; Right off the last season reaches it, Left returns, Down to the list). It
+  lists only the seasons not complete: "Downloading · 4 of 8", "3 of 10", "Not requested"
+  ("2 of 10, not requested" with some files).
+- After OK the button reads "Requesting…" and Request more goes until the answer; the
+  state is asked again then and the buttons and the list follow it (a season asked for
+  reads "0 of 10" until its files come). The show's screen asks its state as Explore's does,
+  only while it is on top.
 
 ## Ratings (2026-12-17)
 

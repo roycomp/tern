@@ -21,6 +21,7 @@ use crate::library::words;
 use crate::options::Options;
 use crate::scene::{Fit, VIEW_H, VIEW_W};
 use crate::scene::{Kind, Layer, Shape};
+use crate::seasons::SeasonPicker;
 use crate::text::{Face, Fonts};
 
 use crate::view::{Morph, View};
@@ -395,6 +396,82 @@ pub(super) fn options_menu(fonts: &Fonts, m: &Options, x: f32, y: f32, a: f32) -
             x + 34.0,
             iy + ROW_H * 0.5 + 9.0,
             grey(1.0, ink),
+        );
+    }
+    l
+}
+
+/// The gap between a season's name and its state, in the seasons' list.
+const STATE_GAP: f32 = 48.0;
+
+/// The seasons' list's width and height (its rows showing): as an Options menu, wider for
+/// its names and states.
+pub(super) fn seasons_size(fonts: &Fonts, p: &SeasonPicker) -> (f32, f32) {
+    let words = p
+        .rows
+        .iter()
+        .map(|r| {
+            fonts.measure(Face::Body, &r.label) + STATE_GAP + fonts.measure(Face::Body, &r.state)
+        })
+        .fold(0.0, f32::max);
+    let w = MENU_W.max(words + 2.0 * 34.0);
+    (w, ROW_H * p.showing().len() as f32 + 2.0 * BAR_PAD)
+}
+
+/// A show's seasons to request, its top left at `x`, `y`: an Options menu's smoked glass
+/// and lens, each season's name at the left and its state (dimmer) at the right; a list
+/// longer than it shows fades at the edge that has more.
+pub(super) fn seasons_menu(fonts: &Fonts, p: &SeasonPicker, x: f32, y: f32, a: f32) -> Layer {
+    let (w, h) = seasons_size(fonts, p);
+    let mut l = Layer {
+        alpha: a,
+        ..Layer::new()
+    };
+    l.shapes
+        .push(shadow([x, y, w, h], 40.0, 30.0, 14.0, grey(0.0, 0.40)));
+    l.shapes
+        .push(Shape::new(Kind::Fill, x, y, w, h, 40.0).color(grey(0.0, 0.72)));
+    l.shapes.push(glass(x, y, w, h, 40.0, 0.0, TINT));
+    let showing = p.showing();
+    let (first, end) = (showing.start, showing.end);
+    for (n, i) in showing.enumerate() {
+        let Some(r) = p.rows.get(i) else {
+            continue;
+        };
+        let iy = y + BAR_PAD + n as f32 * ROW_H;
+        if i == p.row {
+            l.shapes.push(glass(
+                x + BAR_PAD,
+                iy,
+                w - 2.0 * BAR_PAD,
+                ROW_H,
+                ROW_H * 0.5,
+                1.0,
+                LENS,
+            ));
+        }
+        // more above or below: the edge row dimmer
+        let edge = (n == 0 && first > 0) || (i + 1 == end && end < p.rows.len());
+        let ink = if edge { 0.45 } else { 1.0 };
+        let base = iy + ROW_H * 0.5 + 9.0;
+        text(
+            &mut l,
+            fonts,
+            Face::Body,
+            &r.label,
+            x + 34.0,
+            base,
+            grey(1.0, ink),
+        );
+        let sw = fonts.measure(Face::Body, &r.state);
+        text(
+            &mut l,
+            fonts,
+            Face::Body,
+            &r.state,
+            x + w - 34.0 - sw,
+            base,
+            grey(1.0, 0.66 * ink),
         );
     }
     l

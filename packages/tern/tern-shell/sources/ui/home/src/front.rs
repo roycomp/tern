@@ -325,6 +325,10 @@ impl Front {
                     self.say(&format!("requests: a {} asked", kind_word(kind)));
                     self.library.ask_request(kind, tmdb);
                 }
+                Action::RequestSeasons(tmdb, seasons) => {
+                    self.say("requests: a show's seasons asked");
+                    self.library.ask_seasons(tmdb, seasons);
+                }
                 Action::ArrStatus => self.library.ask_arr_status(),
                 Action::ArrTitleState(kind, tmdb) => self.library.ask_arr_state(kind, tmdb),
                 Action::ArrChoices(arr) => self.library.ask_choices(arr.app()),
@@ -574,6 +578,7 @@ impl Front {
                 kind,
                 tmdb_id,
                 state,
+                seasons,
             } => {
                 if let Err(e) = &state {
                     self.say(&format!(
@@ -581,7 +586,10 @@ impl Front {
                         kind_word(kind)
                     ));
                 }
-                if !self.home.arr_title_state(kind, tmdb_id, state, now) {
+                if !self
+                    .home
+                    .arr_title_state(kind, tmdb_id, state, seasons, now)
+                {
                     return;
                 }
             }

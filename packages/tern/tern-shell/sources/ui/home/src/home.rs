@@ -502,6 +502,8 @@ pub enum Action {
     /// Ask Radarr (a film) or Sonarr (a show) for a title, by its kind and TMDB id (its id is
     /// the front's to mint).
     RequestTitle(Kind, u64),
+    /// Ask Sonarr for some seasons of a show, by its TMDB id.
+    RequestSeasons(u64, lib::SeasonPick),
     /// Ask whether Radarr and Sonarr answer (Settings › Radarr and Sonarr).
     ArrStatus,
     /// Ask a title's state on Radarr (a film) or Sonarr (a show), by its kind and TMDB id
@@ -1179,7 +1181,13 @@ impl Home {
             }
             // answered as a busy instance (`crate::library`); here should one come anyway
             LibraryRequest::ArrTitleState { kind, tmdb_id, .. } => {
-                self.arr_title_state(*kind, *tmdb_id, Err(lib::RequestError::Backlog), now);
+                self.arr_title_state(
+                    *kind,
+                    *tmdb_id,
+                    Err(lib::RequestError::Backlog),
+                    Vec::new(),
+                    now,
+                );
             }
             LibraryRequest::ArrChoices { app, .. } => {
                 self.arr_choices(*app, Err(lib::RequestError::Backlog), now);
@@ -1605,11 +1613,9 @@ impl Home {
         {
             out.push(Action::ArrChoices(arr));
         }
-        // the title of the "Not in your library" screen: its state on its instance
-        let shown = self
-            .explore_detail
-            .as_ref()
-            .map(|d| (d.item.kind, d.item.tmdb_id));
+        // the title of the "Not in your library" screen, or the show whose screen is open:
+        // its state on its instance
+        let shown = self.arr_shown();
         self.requests.follow(shown);
         if let Some(t) = self.requests.poll(self.request_showing(), now) {
             out.push(Action::ArrTitleState(t.0, t.1));
@@ -1846,8 +1852,19 @@ impl Home {
             let step = v.key(key, repeat);
             return self.detail_step(step, now);
         }
+        if self.requests.pick.is_some() && self.arr_shown().is_some() {
+            // a show's seasons to request, over its screen
+            if repeat && !matches!(key, Key::Up | Key::Down) {
+                return Vec::new();
+            }
+            return match self.requests.pick_key(key) {
+                Some((tmdb, seasons)) => vec![Action::RequestSeasons(tmdb, seasons)],
+                None => Vec::new(),
+            };
+        }
         if let Some(d) = &self.explore_detail {
-            // Back, and OK on Request: the title isn't the library's, nothing plays
+            // Back, and OK on Request (or Request more): the title isn't the library's,
+            // nothing plays
             let (kind, tmdb) = (d.item.kind, d.item.tmdb_id);
             if repeat {
                 return Vec::new();
@@ -1855,15 +1872,26 @@ impl Home {
             if matches!(Cmd::of(key), Cmd::Back) {
                 self.explore_detail = None;
                 self.requests.close();
-            } else if matches!(Cmd::of(key), Cmd::Ok) && {
-                self.requests.follow(Some((kind, tmdb)));
-                self.requests.ask(kind, tmdb)
-            } {
+                return Vec::new();
+            }
+            if !matches!(Cmd::of(key), Cmd::Ok) {
+                return Vec::new();
+            }
+            self.requests.follow(Some((kind, tmdb)));
+            if self.requests.more(kind, tmdb) {
+                self.requests.open_pick(kind, tmdb, true);
+            } else if self.requests.button(kind, tmdb).active
+                && self.requests.open_pick(kind, tmdb, false)
+            {
+                // a show's seasons to choose from
+            } else if self.requests.ask(kind, tmdb) {
                 return vec![Action::RequestTitle(kind, tmdb)];
             }
             return Vec::new();
         }
         if let Some(v) = self.show.as_mut() {
+            let offered = show_tmdb(v).is_some_and(|t| self.requests.more(Kind::Shows, t));
+            v.more_offered = offered;
             let step = v.key(key, repeat);
             return self.show_step(step, now);
         }
@@ -2163,8 +2191,15 @@ impl Home {
                 self.toast(text, now);
                 Vec::new()
             }
+            S::RequestMore => {
+                if let Some(t) = self.show.as_ref().and_then(show_tmdb) {
+                    self.requests.open_pick(Kind::Shows, t, true);
+                }
+                Vec::new()
+            }
             S::Close => {
                 self.show = None;
+                self.requests.close();
                 vec![Action::CloseEpisodes]
             }
         }
@@ -2852,17 +2887,35 @@ impl Home {
         result: Result<lib::RequestOutcome, lib::RequestError>,
     ) -> bool {
         let waited = self.requests.answered(kind, tmdb, result);
-        waited
-            && self
-                .explore_detail
-                .as_ref()
-                .is_some_and(|d| (d.item.kind, d.item.tmdb_id) == (kind, tmdb))
+        waited && self.arr_shown() == Some((kind, tmdb))
     }
 
-    /// Whether the "Not in your library" screen shows (nothing over it): its title's state
-    /// is asked only then.
+    /// Whether the show whose screen is on top offers Request more.
+    pub fn show_more(&self) -> bool {
+        self.show.as_ref().and_then(show_tmdb).is_some_and(|t| {
+            self.arr_shown() == Some((Kind::Shows, t)) && self.requests.more(Kind::Shows, t)
+        })
+    }
+
+    /// The title whose state on its instance shows: the "Not in your library" screen's, else
+    /// the show whose screen is on top (its TMDB id known).
+    pub fn arr_shown(&self) -> Option<(Kind, u64)> {
+        if let Some(d) = &self.explore_detail {
+            return Some((d.item.kind, d.item.tmdb_id));
+        }
+        if self.detail.is_some() || self.browser.is_some() {
+            return None;
+        }
+        self.show
+            .as_ref()
+            .and_then(show_tmdb)
+            .map(|t| (Kind::Shows, t))
+    }
+
+    /// Whether the "Not in your library" screen, or a show's, shows (nothing over it): its
+    /// title's state is asked only then.
     fn request_showing(&self) -> bool {
-        self.explore_detail.is_some()
+        self.arr_shown().is_some()
             && self.playing.is_none()
             && self.overlay.is_none()
             && self.going_down.is_none()
@@ -2875,9 +2928,10 @@ impl Home {
         kind: Kind,
         tmdb: u64,
         state: Result<lib::TitleState, lib::RequestError>,
+        seasons: Vec<lib::ArrSeason>,
         now: Duration,
     ) -> bool {
-        self.requests.state(kind, tmdb, state, now) && self.request_showing()
+        self.requests.state(kind, tmdb, state, seasons, now) && self.request_showing()
     }
 
     /// The core says a title's state changed on its instance: asked again if its screen is
@@ -3126,6 +3180,11 @@ impl Home {
 mod setup;
 pub use setup::wants_wizard;
 
+/// A show's TMDB id, as its details carry it (asked of Sonarr by it).
+fn show_tmdb(v: &crate::show::ShowView) -> Option<u64> {
+    v.item.details.as_ref().and_then(|d| d.tmdb_id)
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -3134,3 +3193,6 @@ mod explore_tests;
 
 #[cfg(test)]
 mod search_tests;
+
+#[cfg(test)]
+mod seasons_tests;

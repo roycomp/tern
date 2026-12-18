@@ -2960,3 +2960,155 @@ fn a_backdrop_is_held_until_the_focused_title_s_comes_and_late_ones_are_ignored(
     );
     assert!(fr.last().is_some_and(|x| !seen(x, c)), "{:?}", fr.last());
 }
+
+/// A season as Sonarr counts it, for the seasons' tests.
+fn arr_season(
+    number: u16,
+    total: u32,
+    files: u32,
+    monitored: bool,
+    down: u32,
+) -> tern_api::library::ArrSeason {
+    tern_api::library::ArrSeason {
+        number,
+        special: number == 0,
+        episodes: if monitored { total } else { 0 },
+        total,
+        files,
+        monitored,
+        downloading: down,
+        complete: files >= total,
+    }
+}
+
+/// Every glyph's and shape's box inside the 1080p frame (so the 2160p one, scaled).
+fn inside_frame(s: &Scene) -> bool {
+    s.layers.iter().all(|l| {
+        l.glyphs
+            .iter()
+            .all(|g| g.x >= 0.0 && g.y >= 0.0 && g.x + g.w <= VIEW_W && g.y + g.h <= VIEW_H)
+    })
+}
+
+#[test]
+fn a_show_partly_there_draws_request_more_and_its_seasons_inside_the_frame() {
+    use tern_api::library::{ExploreItem, Ratings, TitleState};
+    let f = fonts();
+    let mut h = home(4);
+    let show = ExploreItem {
+        kind: Shelf::Shows,
+        tmdb_id: 930_001,
+        title: "Explored 930001".to_string(),
+        year: Some(2022),
+        overview: Some("A made-up show whose overview runs long enough to wrap. ".repeat(4)),
+        poster: None,
+        backdrop: None,
+        ratings: Ratings::default(),
+        rank: 1,
+        in_library: None,
+    };
+    h.explore_detail = Some(crate::explore::ExploreDetail::open(show));
+    let has = |h: &Home, want: &str| said(h, &f).iter().any(|w| w == want);
+    // before Sonarr answers: Request only
+    let _ = h.tick(NOW);
+    assert!(has(&h, "Request") && !has(&h, "Request more"));
+    let seasons: Vec<tern_api::library::ArrSeason> = vec![
+        arr_season(0, 3, 0, false, 0),
+        arr_season(1, 10, 10, true, 0),
+        arr_season(2, 8, 4, true, 2),
+    ]
+    .into_iter()
+    .chain((3..=12).map(|n| arr_season(n, 10, 0, false, 0)))
+    .collect();
+    let state = TitleState::Downloading {
+        percent: 30,
+        eta: None,
+        episodes: None,
+    };
+    assert!(h.arr_title_state(Shelf::Shows, 930_001, Ok(state), seasons, NOW));
+    assert!(has(&h, "Request more"), "{:?}", said(&h, &f));
+    assert!(has(&h, "Downloading 30%"), "the state stays beside it");
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert!(inside_frame(&s));
+    // OK: the seasons not there, a long list showing seven rows, inside the frame
+    assert!(h.key(Key::Select, false, NOW).is_empty());
+    let words = said(&h, &f);
+    for w in [
+        "All seasons",
+        "Season 2",
+        "Downloading \u{b7} 4 of 8",
+        "Not requested",
+    ] {
+        assert!(words.iter().any(|s| s == w), "{w}: {words:?}");
+    }
+    assert!(
+        !words.iter().any(|s| s == "Season 1"),
+        "all there: not offered"
+    );
+    assert!(
+        !words.iter().any(|s| s == "Specials"),
+        "below the seven showing"
+    );
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert!(inside_frame(&s));
+    for _ in 0..12 {
+        h.key(Key::Down, false, NOW);
+    }
+    assert!(has(&h, "Specials"), "scrolled to the last");
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert!(inside_frame(&s));
+}
+
+#[test]
+fn a_library_show_s_request_more_sits_at_its_bar_s_right_and_the_bar_makes_room() {
+    use tern_api::CoreEvent;
+    use tern_api::library::{LibraryEvent, LibraryRequest, TitleState};
+    let f = fonts();
+    let mut core = tern_api::fake::FakeCore::new();
+    let mut h = home(4);
+    let mut item = core.library().show();
+    if let Some(d) = item.details.as_mut() {
+        d.tmdb_id = Some(940_001);
+    }
+    let Some((v, _)) = crate::show::ShowView::open(item) else {
+        panic!("a show's item");
+    };
+    let show = v.show;
+    h.show = Some(v);
+    core.send(tern_api::Request::Library(LibraryRequest::Episodes {
+        id: tern_api::library::QueryId(1),
+        show,
+    }));
+    for e in core.take_ready() {
+        if let CoreEvent::Library(LibraryEvent::Episodes { show, seasons, .. }) = e {
+            h.episodes_answered(show, seasons);
+        }
+    }
+    let has = |h: &Home, want: &str| said(h, &f).iter().any(|w| w == want);
+    let (_, asked) = h.tick(NOW);
+    assert!(
+        asked.contains(&crate::home::Action::ArrTitleState(Shelf::Shows, 940_001)),
+        "{asked:?}"
+    );
+    assert!(!has(&h, "Request more"));
+    let seasons = vec![arr_season(1, 3, 3, true, 0), arr_season(2, 6, 0, false, 0)];
+    let state = TitleState::Downloaded { episodes: None };
+    assert!(h.arr_title_state(Shelf::Shows, 940_001, Ok(state), seasons, NOW));
+    assert!(has(&h, "Request more"));
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert!(inside_frame(&s));
+    // its glass right of the bar's, at the margin
+    let bars: Vec<&Shape> = s
+        .layers
+        .iter()
+        .flat_map(|l| l.shapes.iter())
+        .filter(|sh| sh.kind == Kind::Glass && (sh.y + sh.h * 0.5 - 80.0).abs() < 1.0)
+        .collect();
+    let right = |sh: &&Shape| sh.x + sh.w;
+    let last = bars.iter().map(right).fold(0.0, f32::max);
+    assert!((last - (VIEW_W - MARGIN)).abs() < 1.0, "{last}");
+    let mut ends: Vec<f32> = bars.iter().map(right).collect();
+    ends.sort_by(f32::total_cmp);
+    ends.dedup_by(|a, b| (*a - *b).abs() < 1.0);
+    assert!(ends.len() >= 3, "Options, the bar, Request more: {ends:?}");
+}

@@ -190,6 +190,9 @@ pub enum Shot {
     ArtShowBubble,
     /// The same, an episode's options open (Right on it).
     ArtShowEpisode,
+    /// The show's screen, Sonarr having seasons of it not all there: Request more at the
+    /// bar's right (`true`: OK on it, the seasons listed).
+    ArtShowMore(bool),
     /// A film's own screen, its Options menu open.
     ArtDetail,
     /// The arrival notice: on Home's hero, or over a file playing (its overlay up when the
@@ -324,6 +327,8 @@ impl Shot {
             "art-show" => Some(Shot::ArtShow),
             "art-show-bubble" => Some(Shot::ArtShowBubble),
             "art-show-episode" => Some(Shot::ArtShowEpisode),
+            "seasons-tv" => Some(Shot::ArtShowMore(false)),
+            "seasons-tv-open" => Some(Shot::ArtShowMore(true)),
             "art-detail" => Some(Shot::ArtDetail),
             "art-detail-info" => Some(Shot::DetailInfo(InfoShot::Rest)),
             "art-detail-info-short" => Some(Shot::DetailInfo(InfoShot::ShortPlot)),
@@ -360,6 +365,9 @@ impl Shot {
             "explore-requested" => Some(Shot::ExploreRequested),
             "explore-downloading" => Some(Shot::ExploreState(StateShot::FilmDownloading)),
             "explore-downloaded-show" => Some(Shot::ExploreState(StateShot::ShowDownloaded)),
+            "seasons-new" => Some(Shot::ExploreState(StateShot::ShowNew)),
+            "seasons-explore" => Some(Shot::ExploreState(StateShot::ShowPartly(false))),
+            "seasons-explore-open" => Some(Shot::ExploreState(StateShot::ShowPartly(true))),
             "settings-pick" => Some(Shot::SettingsPick(true)),
             "settings-pick-failed" => Some(Shot::SettingsPick(false)),
             "explore-tv" => Some(Shot::ExploreTv),
@@ -382,7 +390,29 @@ impl Shot {
 
 /// The title on screen's state, as its instance would answer it (made-up progress).
 fn title_state(home: &mut Home, which: StateShot, now: Duration) {
+    let (seasons, open) = match which {
+        StateShot::ShowNew => (
+            vec![
+                arr_season(0, 0, 2, 0, false, 0),
+                arr_season(1, 0, 8, 0, false, 0),
+                arr_season(2, 0, 10, 0, false, 0),
+                arr_season(3, 0, 10, 0, false, 0),
+            ],
+            true,
+        ),
+        StateShot::ShowPartly(open) => (partly_seasons(), open),
+        StateShot::FilmDownloading | StateShot::ShowDownloaded => (Vec::new(), false),
+    };
     let state = match which {
+        StateShot::ShowNew => lib::TitleState::NotThere,
+        StateShot::ShowPartly(_) => lib::TitleState::Downloading {
+            percent: 30,
+            eta: Some(Duration::from_secs(10 * 60)),
+            episodes: Some(lib::EpisodeCount {
+                files: 14,
+                episodes: 18,
+            }),
+        },
         StateShot::FilmDownloading => lib::TitleState::Downloading {
             percent: 45,
             eta: Some(Duration::from_secs(12 * 60)),
@@ -400,8 +430,83 @@ fn title_state(home: &mut Home, which: StateShot, now: Duration) {
     let (_, asked) = home.tick(now);
     for a in asked {
         if let Action::ArrTitleState(kind, tmdb) = a {
-            home.arr_title_state(kind, tmdb, Ok(state.clone()), now);
+            home.arr_title_state(kind, tmdb, Ok(state.clone()), seasons.clone(), now);
         }
+    }
+    if open {
+        home.key(Key::Select, false, now);
+    }
+}
+
+/// A season as Sonarr counts it (made up).
+fn arr_season(
+    number: u16,
+    episodes: u32,
+    total: u32,
+    files: u32,
+    monitored: bool,
+    downloading: u32,
+) -> lib::ArrSeason {
+    lib::ArrSeason {
+        number,
+        special: number == 0,
+        episodes,
+        total,
+        files,
+        monitored,
+        downloading,
+        complete: if monitored {
+            files >= episodes
+        } else {
+            files >= total
+        },
+    }
+}
+
+/// A show's seasons, some there, one downloading, some not asked for.
+fn partly_seasons() -> Vec<lib::ArrSeason> {
+    vec![
+        arr_season(0, 0, 3, 0, false, 0),
+        arr_season(1, 10, 10, 10, true, 0),
+        arr_season(2, 8, 8, 4, true, 2),
+        arr_season(3, 0, 10, 0, false, 0),
+        arr_season(4, 0, 10, 0, false, 0),
+    ]
+}
+
+/// The show's screen open: Sonarr's answer of it (made up), Request more focused from the
+/// bar, and opened (`open`).
+fn show_more(home: &mut Home, open: bool, now: Duration) {
+    if let Some(d) = home.show.as_mut().and_then(|v| v.item.details.as_mut()) {
+        d.tmdb_id = Some(950_001);
+    }
+    let (_, asked) = home.tick(now);
+    for a in asked {
+        if let Action::ArrTitleState(kind, tmdb) = a {
+            let state = lib::TitleState::Downloaded {
+                episodes: Some(lib::EpisodeCount {
+                    files: 10,
+                    episodes: 18,
+                }),
+            };
+            home.arr_title_state(kind, tmdb, Ok(state), partly_seasons(), now);
+        }
+    }
+    // up to the bar, Right past its seasons
+    for _ in 0..12 {
+        if home.show.as_ref().is_none_or(|v| v.chooser) {
+            break;
+        }
+        home.key(Key::Up, false, now);
+    }
+    for _ in 0..12 {
+        if home.show.as_ref().is_none_or(|v| v.more) {
+            break;
+        }
+        home.key(Key::Right, false, now);
+    }
+    if open {
+        home.key(Key::Select, false, now);
     }
 }
 
@@ -412,6 +517,11 @@ pub enum StateShot {
     FilmDownloading,
     /// The show on its screen, Sonarr having some of its episodes.
     ShowDownloaded,
+    /// The show, not on Sonarr: OK on Request, its seasons (TMDB's) listed.
+    ShowNew,
+    /// The show, Sonarr having some seasons of it: Request more (`true`: OK on it, the
+    /// seasons not all there listed).
+    ShowPartly(bool),
 }
 
 /// What of Radarr's entry `Shot::SettingsHook` shows.
@@ -1115,6 +1225,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::ArtShow
         | Shot::ArtShowBubble
         | Shot::ArtShowEpisode
+        | Shot::ArtShowMore(_)
         | Shot::ArtDetail
         | Shot::Notice { .. }
         | Shot::DetailInfo(_)
@@ -1400,6 +1511,7 @@ pub fn png(
         | Shot::ArtShow
         | Shot::ArtShowBubble
         | Shot::ArtShowEpisode
+        | Shot::ArtShowMore(_)
         | Shot::ArtDetail
         | Shot::Notice { .. }
         | Shot::DetailInfo(_)
@@ -1464,6 +1576,7 @@ pub fn png(
             | Shot::ArtShow
             | Shot::ArtShowBubble
             | Shot::ArtShowEpisode
+            | Shot::ArtShowMore(_)
             | Shot::ArtDetail
             | Shot::Notice { .. }
             | Shot::DetailInfo(_)
@@ -1519,7 +1632,7 @@ pub fn png(
         Shot::ArtRow(RowAt::First | RowAt::Both) => &[Key::Down, Key::Right, Key::Right],
         Shot::ArtRow(RowAt::TopWindow) => &[Key::Down, Key::Down, Key::Right, Key::Up],
         Shot::ArtTv => &[Key::Up, Key::Right, Key::Down, Key::Down, Key::Right],
-        Shot::ArtShow | Shot::ArtShowBubble | Shot::ArtShowEpisode => {
+        Shot::ArtShow | Shot::ArtShowBubble | Shot::ArtShowEpisode | Shot::ArtShowMore(_) => {
             &[Key::Up, Key::Right, Key::Select]
         }
         Shot::ArtDetail => &[Key::Right, Key::Select, Key::Right, Key::Select],
@@ -1670,7 +1783,7 @@ pub fn png(
                 home.key(k, false, now);
             }
         }
-        Shot::ArtShow | Shot::ArtShowBubble | Shot::ArtShowEpisode => {
+        Shot::ArtShow | Shot::ArtShowBubble | Shot::ArtShowEpisode | Shot::ArtShowMore(_) => {
             let mut items = vec![art_show()];
             items.extend(art_films().into_iter().take(4).map(|mut i| {
                 // others on the shelf: not matched as shows
@@ -1697,6 +1810,9 @@ pub fn png(
             };
             for k in keys {
                 home.key(*k, false, now);
+            }
+            if let Shot::ArtShowMore(open) = shot {
+                show_more(&mut home, open, now);
             }
         }
         Shot::ArtRow(_)
@@ -1793,7 +1909,10 @@ pub fn png(
         Shot::ExploreTv => explore_tv(&mut home, &[], now),
         Shot::Search => search(&mut home, false, now),
         Shot::SearchNoKey => search(&mut home, true, now),
-        Shot::ExploreDetailShow | Shot::ExploreState(StateShot::ShowDownloaded) => {
+        Shot::ExploreDetailShow
+        | Shot::ExploreState(
+            StateShot::ShowDownloaded | StateShot::ShowNew | StateShot::ShowPartly(_),
+        ) => {
             explore_tv(&mut home, &[Key::Down, Key::Down, Key::Select], now);
             if let Some(tmdb) = home.explore_detail.as_ref().map(|d| d.item.tmdb_id) {
                 let details = Details {

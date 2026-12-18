@@ -8,7 +8,7 @@
 //! tools/tern/cargo.sh run -p tern-home-ui --example shot -- \
 //!     [row|bar|power|player-overlay|player-audio|player-skip|browser|library-row|library-all|
 //!      library-scanning|settings|settings-choice|settings-system|settings-adjust|
-//!      settings-keyboard|settings-zones|sources|sources-editor|glass-ref|glass-ref2|art-row|art-row-first|art-carets-both|art-top|art-detail-info|art-detail-info-short|art-detail-info-plot|art-detail-info-scrolled|notice-home|notice-home-requested|notice-player|notice-player-requested|art-hero|backdrop-late-0|backdrop-late-1|backdrop-late-2|backdrop-late-3|backdrop-late-4|backdrop-late-5|art-tv|art-show|art-show-bubble|art-show-episode|art-all|explore|explore-mono|
+//!      settings-keyboard|settings-zones|sources|sources-editor|glass-ref|glass-ref2|art-row|art-row-first|art-carets-both|art-top|art-detail-info|art-detail-info-short|art-detail-info-plot|art-detail-info-scrolled|notice-home|notice-home-requested|notice-player|notice-player-requested|art-hero|backdrop-late-0|backdrop-late-1|backdrop-late-2|backdrop-late-3|backdrop-late-4|backdrop-late-5|art-tv|art-show|art-show-bubble|art-show-episode|seasons-tv|seasons-tv-open|art-all|explore|explore-mono|
 //!      explore-window|explore-nokey|explore-detail|explore-requested|explore-tv|explore-detail-show|search|
 //!      search-nokey|settings-requests|settings-hook|settings-hook-on|settings-hook-failed|
 //!      wizard-welcome|wizard-choice|wizard-phone|wizard-tv|wizard-ssh|wizard-change|
@@ -223,9 +223,9 @@ fn main() -> ExitCode {
         eprintln!(
             "usage: shot [row|bar|power|player-overlay|player-audio|player-skip|player-episode|player-info|browser|\
              library-row|library-all|library-scanning|settings|settings-choice|settings-system|\
-             settings-adjust|settings-library|settings-requests|glass-ref|glass-ref2|art-row|art-row-first|art-carets-both|art-top|art-detail-info|art-detail-info-short|art-detail-info-plot|art-detail-info-scrolled|notice-home|notice-home-requested|notice-player|notice-player-requested|art-hero|backdrop-late-0|backdrop-late-1|backdrop-late-2|backdrop-late-3|backdrop-late-4|backdrop-late-5|art-tv|art-show|art-show-bubble|art-show-episode|art-all|\
+             settings-adjust|settings-library|settings-requests|glass-ref|glass-ref2|art-row|art-row-first|art-carets-both|art-top|art-detail-info|art-detail-info-short|art-detail-info-plot|art-detail-info-scrolled|notice-home|notice-home-requested|notice-player|notice-player-requested|art-hero|backdrop-late-0|backdrop-late-1|backdrop-late-2|backdrop-late-3|backdrop-late-4|backdrop-late-5|art-tv|art-show|art-show-bubble|art-show-episode|seasons-tv|seasons-tv-open|art-all|\
              explore|explore-mono|explore-window|explore-nokey|explore-detail|explore-requested|explore-tv|\
-             explore-downloading|explore-downloaded-show|settings-pick|settings-pick-failed|\
+             explore-downloading|explore-downloaded-show|seasons-new|seasons-explore|seasons-explore-open|settings-pick|settings-pick-failed|\
              explore-detail-show|wizard-welcome|wizard-choice|wizard-phone|wizard-tv|wizard-ssh|\
              wizard-change|wizard-password|wizard-summary|settings-ssh] \
              [out.png] [frost percent]"

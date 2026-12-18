@@ -70,6 +70,7 @@ mod requests;
 mod rotation;
 mod scene;
 mod search;
+mod seasons;
 mod settings;
 mod shaders;
 #[doc(hidden)]

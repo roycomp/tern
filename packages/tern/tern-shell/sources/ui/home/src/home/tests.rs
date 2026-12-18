@@ -1313,7 +1313,8 @@ fn a_shows_options_send_the_core_its_requests() {
                     asked.push(r.clone());
                     r
                 }
-                Action::CloseEpisodes => continue,
+                // the show's state on Sonarr: not this test's
+                Action::CloseEpisodes | Action::ArrTitleState(..) => continue,
                 Action::Playback(_)
                 | Action::Power(_)
                 | Action::AskAll { .. }
@@ -1329,8 +1330,8 @@ fn a_shows_options_send_the_core_its_requests() {
                 | Action::Browse(_)
                 | Action::Sources(_)
                 | Action::RequestTitle(..)
+                | Action::RequestSeasons(..)
                 | Action::ArrStatus
-                | Action::ArrTitleState(..)
                 | Action::ArrChoices(_)
                 | Action::Hook(..)
                 | Action::Setup(_) => panic!("not asked here: {a:?}"),

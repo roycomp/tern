@@ -21,10 +21,10 @@ use std::time::Duration;
 
 use tern_api::Request;
 use tern_api::library::{
-    ArrApp, Arrival, Details, Explore, ExploreError, ExploreList, FileInfo, HookAction,
+    ArrApp, ArrSeason, Arrival, Details, Explore, ExploreError, ExploreList, FileInfo, HookAction,
     HookFailure, HookPreview, InstanceChoices, Item, ItemId, Kind, LibraryError, LibraryEvent,
     LibraryRequest, List, MatchProgress, QueryId, RequestError, RequestOutcome, Row, ScanCounts,
-    SearchQuery, SearchResults, Season, ShowId, Sort, TitleState, Window,
+    SearchQuery, SearchResults, Season, SeasonPick, ShowId, Sort, TitleState, Window,
 };
 
 use crate::requests::{HookAsk, Statuses};
@@ -233,6 +233,8 @@ pub enum Update {
         kind: Kind,
         tmdb_id: u64,
         state: Result<TitleState, RequestError>,
+        /// A show's seasons there (none for a film, or when they couldn't be told).
+        seasons: Vec<ArrSeason>,
     },
     /// An instance's profiles and folders for a pick list (the last asked; a refused ask as
     /// `Busy` or `Backlog`).
@@ -435,6 +437,18 @@ impl Library {
                 id,
                 kind,
                 tmdb_id,
+            }));
+    }
+
+    /// Ask Sonarr for some seasons of a show by its TMDB id (answered as a show's request).
+    pub fn ask_seasons(&mut self, tmdb_id: u64, seasons: SeasonPick) {
+        let id = self.id();
+        self.titles.insert(id, (Kind::Shows, tmdb_id));
+        self.requests
+            .push(Request::Library(LibraryRequest::RequestSeasons {
+                id,
+                tmdb_id,
+                seasons,
             }));
     }
 
@@ -720,6 +734,7 @@ impl Library {
                     kind,
                     tmdb_id,
                     state: Err(arr_refusal(refusal)),
+                    seasons: Vec::new(),
                 }],
                 None => Vec::new(),
             },
@@ -932,13 +947,13 @@ impl Library {
                 kind,
                 tmdb_id,
                 state,
-                // a show's seasons aren't shown yet
-                seasons: _,
+                seasons,
             } => match self.arr_titles.remove(&id) {
                 Some(_) => vec![Update::ArrTitleState {
                     kind,
                     tmdb_id,
                     state,
+                    seasons,
                 }],
                 None => Vec::new(),
             },

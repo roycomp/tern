@@ -655,11 +655,30 @@ pub fn detail_layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer>
     // the request's state on the line under them
     let b = home.requests.button(v.item.kind, v.item.tmdb_id);
     let ink = if b.active { 1.0 } else { DIMMED };
-    let bw = button_ink(&mut l, fonts, None, &b.label, MARGIN, y, 1.0, ink);
+    // a show Sonarr has, some seasons of it not all there: Request more beside its state,
+    // the focused one
+    let more = home.requests.more(v.item.kind, v.item.tmdb_id);
+    let bw = button_ink(
+        &mut l,
+        fonts,
+        None,
+        &b.label,
+        MARGIN,
+        y,
+        if more { 0.0 } else { 1.0 },
+        ink,
+    );
+    let mut chip_x = MARGIN + bw + 22.0;
+    let mut menu_x = MARGIN;
+    if more {
+        menu_x = chip_x;
+        let mw = button_ink(&mut l, fonts, None, REQUEST_MORE, chip_x, y, 1.0, 1.0);
+        chip_x += mw + 22.0;
+    }
     let word = "Not in your library";
     let ww = fonts.measure(Face::Label, word) + 48.0;
     let h = 52.0;
-    let (cx, cy) = (MARGIN + bw + 22.0, y + (BUTTON_H - h) * 0.5);
+    let (cx, cy) = (chip_x, y + (BUTTON_H - h) * 0.5);
     l.shapes
         .push(Shape::new(Kind::Fill, cx, cy, ww, h, h * 0.5).color(grey(0.0, 0.5)));
     text(
@@ -681,5 +700,20 @@ pub fn detail_layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer>
         y + BUTTON_H + 40.0,
         grey(1.0, 0.72),
     );
-    vec![l]
+    let mut out = vec![l];
+    // the seasons to request, over the words above the buttons
+    if let Some(p) = &home.requests.pick {
+        let (_, h) = super::detail::seasons_size(fonts, p);
+        out.push(super::detail::seasons_menu(
+            fonts,
+            p,
+            menu_x,
+            y - 16.0 - h,
+            a,
+        ));
+    }
+    out
 }
+
+/// The button of a show with seasons not all there.
+pub(super) const REQUEST_MORE: &str = "Request more";
