@@ -96,6 +96,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("tern-region-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("zoneinfo/Europe")).expect("dir");
+        std::fs::create_dir_all(d.join("zoneinfo/Asia")).expect("dir");
         std::fs::create_dir_all(d.join("run")).expect("dir");
         let f = ZoneFiles {
             link: d.join("run/localtime"),
