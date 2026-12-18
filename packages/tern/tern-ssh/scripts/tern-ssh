@@ -9,18 +9,23 @@
 #
 #   tern-ssh status        stdout, two lines, in this order, then exit 0:
 #                              ssh=on|off
-#                              password=default|changed
+#                              password=default|changed|unknown
 #                          ssh=on when /storage/.cache/services/sshd.conf exists (what
 #                          LibreELEC's sshd.service starts on), else off. password=default
-#                          when root's hash field in /storage/.cache/shadow is the same as
-#                          root's in the image's /usr/cache/shadow (the build's
-#                          ROOT_PASSWORD, hashed by LibreELEC; usercache-setup keeps a
-#                          changed root line of the box's across updates), so no password
-#                          is stored for the comparison; anything else, or an image hash
-#                          that is no hash (locked, empty), is changed. A password set
-#                          again to the default's text is a new hash, so it counts as
-#                          changed. When the shadow file has no readable root entry the
-#                          second line is password=unknown and the exit code is 1.
+#                          when root's hash in /storage/.cache/shadow is the hash of the
+#                          distribution's public default password (the image's
+#                          /usr/share/tern-ssh/default-password, mode 0600, installed by
+#                          package.mk only when the build's ROOT_PASSWORD is that public
+#                          default) made with the salt and method of root's own hash: the
+#                          image's hash cannot be compared, every build salts it anew and
+#                          the box keeps its root line across updates. The default goes
+#                          to busybox's cryptpw on standard input, never on a command
+#                          line, and is never printed. Another hash (a locked or empty
+#                          field, a method other than SHA-512, SHA-256 or MD5, a salt
+#                          with rounds) is changed.
+#                          password=unknown, and exit code 1, when the shadow file has no
+#                          readable root entry or the image has no default-password file
+#                          (a build with a private ROOT_PASSWORD).
 #   tern-ssh enable        copies the image's sshd.conf into /storage/.cache/services/
 #                          (the file LibreELEC's settings wrote), removes sshd.disabled
 #                          and starts sshd.service. Prints "ok". Exit 0; 1 when a step
@@ -63,7 +68,7 @@ fi
 SERVICES=$ROOT/storage/.cache/services
 SHADOW=$ROOT/storage/.cache/shadow
 DEFAULT_CONF=$ROOT/usr/share/services/sshd.conf
-IMAGE_SHADOW=$ROOT/usr/cache/shadow
+DEFAULT_PASSWORD=$ROOT/usr/share/tern-ssh/default-password
 
 MIN=8
 MAX=128
@@ -98,13 +103,43 @@ password_state() {
     echo unknown
     return
   }
-  image=$(root_hash "$IMAGE_SHADOW") || image=
-  case $image in
-  '$'*)
-    if [ "$hash" = "$image" ]; then echo default; else echo changed; fi
+  [ -r "$DEFAULT_PASSWORD" ] || {
+    echo unknown
+    return
+  }
+  case $hash in
+  '$6$'*) method=sha512 ;;
+  '$5$'*) method=sha256 ;;
+  '$1$'*) method=md5 ;;
+  *)
+    echo changed
+    return
     ;;
-  *) echo changed ;;
   esac
+  # $id$salt$digest: nothing else (no rounds=, no empty salt, no missing digest)
+  rest=${hash#\$*\$}
+  salt=${rest%%\$*}
+  digest=${rest#*\$}
+  case $salt in
+  '' | *[!A-Za-z0-9./]*)
+    echo changed
+    return
+    ;;
+  esac
+  case $digest in
+  '' | *[!A-Za-z0-9./]*)
+    echo changed
+    return
+    ;;
+  esac
+  default=
+  IFS= read -r default <"$DEFAULT_PASSWORD" || [ -n "$default" ] || {
+    echo unknown
+    return
+  }
+  again=$(printf '%s\n' "$default" | cryptpw -m "$method" -S "$salt" 2>/dev/null)
+  default=
+  if [ "$again" = "$hash" ]; then echo default; else echo changed; fi
 }
 
 cmd_status() {

@@ -432,10 +432,15 @@ With no settings screen yet, the image is for development:
   The interface is in the header of `/usr/bin/tern-ssh`:
   - `tern-ssh status`: prints `ssh=on|off` then `password=default|changed` (exit 0; the
     second line is `password=unknown` and the exit code 1 when the shadow file has no
-    root entry). `on` means `/storage/.cache/services/sshd.conf` exists. `default` means
-    root's SHA-512 hash is the one of the image's default password
-    (`/usr/share/tern-ssh/default-password`, `ROOT_PASSWORD` at build time) made with the
-    hash's own salt (busybox `cryptpw -m sha512 -S <salt>`); nothing is stored.
+    root entry, or the image has no default-password file). `on` means
+    `/storage/.cache/services/sshd.conf` exists. `default` means root's hash is the one of
+    Tern's public default password (`/usr/share/tern-ssh/default-password`, mode 0600) made
+    with the hash's own salt (busybox `cryptpw -m <method> -S <salt>`, the text on standard
+    input): the image's own hash cannot be compared, every build salts it anew and the box
+    keeps its root line across updates. `package.mk` installs that file (in `post_install`,
+    tracing off) only when the build's `ROOT_PASSWORD` is the public `tern` of
+    `distributions/Tern/options`; a private `ROOT_PASSWORD` installs nothing, so `status`
+    says `unknown`.
   - `tern-ssh enable` / `disable`: copy the image's `sshd.conf` in (remove `sshd.disabled`)
     and start `sshd.service`, or rename `sshd.conf` to `sshd.disabled` (which
     `tern-sshd-defaults.service` honours) and stop it. Print `ok`; exit 1 on failure.
