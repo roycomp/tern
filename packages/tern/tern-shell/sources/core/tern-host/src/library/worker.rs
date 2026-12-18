@@ -354,7 +354,7 @@ impl Worker {
         }
         let wish = conv::explore_list(list, st.by);
         let kept = match lib.explore_list(&wish.key()) {
-            Ok(k) => k.filter(|k| k.language == st.language),
+            Ok(k) => k.filter(|k| k.language == st.scope),
             Err(e) => return answer(Err(ExploreError::Library(conv::error(&e))), &[]),
         };
         let fetch = || {

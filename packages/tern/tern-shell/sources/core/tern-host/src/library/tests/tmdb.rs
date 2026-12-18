@@ -103,6 +103,8 @@ pub(super) fn prefs() -> LibraryPrefs {
         backdrop: tern_core::prefs::BackdropSize::default(),
         picture_cache_bytes: 1 << 30,
         top_rated_by: tern_core::prefs::RatingSource::default(),
+        explore_region: String::new(),
+        english_only: true,
     }
 }
 

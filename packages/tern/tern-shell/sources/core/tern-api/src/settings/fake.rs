@@ -66,6 +66,8 @@ enum Shape {
     Locale(&'static str),
     /// The time zone (`interface.time_zone`): empty by default (automatic).
     TimeZone,
+    /// Explore's country (`explore.region`): empty by default (automatic).
+    Region,
 }
 
 /// The library's languages offered, as the core offers them.
@@ -74,12 +76,17 @@ pub const LIBRARY_LANGUAGES: [&str; 16] = [
     "da-DK", "nb-NO", "fi-FI", "pl-PL", "ja-JP", "ko-KR",
 ];
 
+/// Explore's countries offered after the empty one, as the core offers them.
+pub const EXPLORE_REGIONS: [&str; 16] = [
+    "US", "GB", "DE", "FR", "ES", "IT", "NL", "PT", "BR", "SE", "DK", "NO", "FI", "PL", "JP", "KR",
+];
+
 /// A setting: its key, Auto group, shape, when a change applies.
 type Row = (&'static str, Option<AutoGroup>, Shape, Option<Applies>);
 
 /// The core's settings in its order: key, Auto group, shape (a number's range, step, default
 /// and unit; a choice's options and default), when a change applies.
-const BOX: [Row; 38] = {
+const BOX: [Row; 40] = {
     use AutoGroup::{Audio, Video};
     const NEXT: Option<Applies> = Some(Applies::NextFile);
     [
@@ -195,6 +202,13 @@ const BOX: [Row; 38] = {
             Shape::Choice(&["imdb", "rt_critics", "rt_audience"], "imdb"),
             Some(Applies::Now),
         ),
+        ("explore.region", None, Shape::Region, Some(Applies::Now)),
+        (
+            "explore.english_only",
+            None,
+            Shape::Switch,
+            Some(Applies::Now),
+        ),
         (
             "library.language",
             None,
@@ -262,6 +276,14 @@ fn locale(v: &str) -> Option<String> {
         Some(r) => format!("{}-{}", lang.to_ascii_lowercase(), r.to_ascii_uppercase()),
         None => lang.to_ascii_lowercase(),
     })
+}
+
+/// A country as the core keeps `explore.region` (`TextRule::Region`): empty, or two letters
+/// in upper case.
+fn region(v: &str) -> Option<String> {
+    let v = v.trim();
+    (v.is_empty() || (v.len() == 2 && v.bytes().all(|b| b.is_ascii_alphabetic())))
+        .then(|| v.to_ascii_uppercase())
 }
 
 /// Whether the core's rule takes `v` as a time zone's name (`TextRule::TimeZone`).
@@ -611,6 +633,20 @@ impl FakeSettings {
                 };
                 (kind, Value::Text(v.clone()), Value::Text(v))
             }
+            Shape::Region => {
+                let v = match user {
+                    Some(Value::Text(v)) => v,
+                    _ => String::new(),
+                };
+                let kind = Kind::Text {
+                    rule: TextRule::Region,
+                    suggestions: std::iter::once("")
+                        .chain(EXPLORE_REGIONS)
+                        .map(str::to_string)
+                        .collect(),
+                };
+                (kind, Value::Text(v.clone()), Value::Text(v))
+            }
         };
         let lock = match (shape, group) {
             (Shape::Channels, _) => Lock::ReadOnly,
@@ -702,6 +738,16 @@ impl FakeSettings {
                     return Err(Refusal::Invalid);
                 }
                 self.user.insert(key, Value::Text(t.to_string()));
+            }
+            (
+                Kind::Text {
+                    rule: TextRule::Region,
+                    ..
+                },
+                Value::Text(t),
+            ) => {
+                let r = region(t).ok_or(Refusal::Invalid)?;
+                self.user.insert(key, Value::Text(r));
             }
             (Kind::Text { .. }, Value::Text(t)) => {
                 let mut codes: Vec<String> = Vec::new();
@@ -828,7 +874,8 @@ impl FakeSettings {
                 | Shape::Languages
                 | Shape::Secret
                 | Shape::Locale(_)
-                | Shape::TimeZone => {}
+                | Shape::TimeZone
+                | Shape::Region => {}
             }
         }
         self.auto_off.insert(group);
@@ -894,7 +941,7 @@ mod tests {
     #[test]
     fn with_nothing_detected_the_core_s_defaults() {
         let s = FakeSettings::new().snapshot();
-        assert_eq!(s.settings.len(), 38);
+        assert_eq!(s.settings.len(), 40);
         assert_eq!(s.detection, Detection::Nothing);
         assert!(s.groups.iter().all(|g| g.auto));
         assert_eq!(
@@ -1231,6 +1278,41 @@ mod tests {
             s.request(&set(4, "interface.time_zone", Value::Text("../etc".into()))),
             SettingsEvent::Refused {
                 id: SettingsId(4),
+                refusal: Refusal::Invalid
+            }
+        );
+    }
+
+    /// Explore's country and English switch as the core has them: empty (automatic) and on
+    /// by default; a country kept in upper case, anything but two letters refused.
+    #[test]
+    fn explore_s_region_and_english_switch() {
+        let mut s = FakeSettings::new();
+        let snap = s.snapshot();
+        let region = snap.get("explore.region").expect("the region");
+        let Kind::Text { rule, suggestions } = &region.kind else {
+            panic!("a text")
+        };
+        assert_eq!(
+            (rule, &suggestions[..2]),
+            (&TextRule::Region, &["".to_string(), "US".into()][..])
+        );
+        assert_eq!(region.value, Value::Text(String::new()));
+        assert_eq!(value(&s, "explore.english_only"), Value::Switch(true));
+        let set = |id, value| SettingsRequest::Set {
+            id: SettingsId(id),
+            key: "explore.region".into(),
+            value,
+        };
+        assert!(matches!(
+            s.request(&set(1, Value::Text("gb".into()))),
+            SettingsEvent::Changed { .. }
+        ));
+        assert_eq!(value(&s, "explore.region"), Value::Text("GB".into()));
+        assert_eq!(
+            s.request(&set(2, Value::Text("GBR".into()))),
+            SettingsEvent::Refused {
+                id: SettingsId(2),
                 refusal: Refusal::Invalid
             }
         );

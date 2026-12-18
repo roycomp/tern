@@ -108,11 +108,20 @@
 //!
 //! Lists of films and of shows beyond the library, for a UI's Explore page ([`ExploreList`],
 //! its kind [`ExploreList::kind`]): for each kind, the popular ([`ExploreList::Popular`],
-//! [`ExploreList::PopularShows`]: TMDB's, the most popular first) and the top rated in a
-//! window ([`ExploreList::TopRated`], [`ExploreList::TopRatedShows`]: released, or for a show
-//! first aired, this week, month, year, or of all time), ordered by the score the setting
-//! `explore.top_rated_by` names (IMDb's by default; [`Explore::by`]). The two kinds behave the
-//! same. Each [`ExploreItem`] carries its kind, TMDB id, title, year, overview, poster and
+//! [`ExploreList::PopularShows`]: by TMDB's popularity, the most popular first) and the top
+//! rated in a window ([`ExploreList::TopRated`], [`ExploreList::TopRatedShows`]: released, or
+//! for a show first aired, this week, month, year, or of all time), ordered by the score the
+//! setting `explore.top_rated_by` names (IMDb's by default; [`Explore::by`]). The two kinds
+//! behave the same.
+//!
+//! **Only what can be had now** in a country: every list holds only titles TMDB knows to be
+//! on a streaming service there (with a subscription, free, or with ads) or to rent or buy as
+//! a download, or, for films, released there on disc or as a download in the last 18 months
+//! (TMDB's data; its streaming and rental offers come from JustWatch). The country is the
+//! setting `explore.region`, or, automatic, the country of `library.language` (`en-GB`: GB),
+//! else the country of the box's time zone, else the US. With `explore.english_only` (on by
+//! default) the lists hold only titles first made in English. A change of either says every
+//! list changed ([`LibraryEvent::ExploreChanged`] for each of [`ExploreList::ALL`]). Each [`ExploreItem`] carries its kind, TMDB id, title, year, overview, poster and
 //! backdrop (pictures asked for as any other, [`LibraryRequest::Picture`]; kept in the box's
 //! picture cache as any picture, never as a library title), its ratings, its place in the
 //! list, and [`ExploreItem::in_library`]: the library's title with the same TMDB id, when
@@ -134,8 +143,8 @@
 //! - A change of `explore.top_rated_by` is said by [`LibraryEvent::ExploreChanged`] for each
 //!   window of [`ExploreList::TopRated`] and of [`ExploreList::TopRatedShows`].
 //!
-//! Only TMDB ids, a date window and a sort's name leave the box for MDBList; for TMDB, the
-//! list asked, a date window, the language and the adult switch.
+//! Only TMDB ids leave the box for MDBList; for TMDB, the list asked, a date window, the
+//! language, the country, the English switch and the adult switch.
 //!
 //! # Search
 //!
@@ -143,8 +152,9 @@
 //! ([`SearchQuery`]), in the library and on TMDB (no people, no episodes). Each answer,
 //! [`LibraryEvent::Search`] with the request's id, is the whole list to show
 //! ([`SearchResults`]): the library's titles first ([`SearchEntry::Local`], the item as `All`
-//! gives it: a film's first file, a show's item), then TMDB's ([`SearchEntry::Remote`], in
-//! TMDB's order), and where TMDB's half stands ([`TmdbSearch`]).
+//! gives it: a film's first file, a show's item), then TMDB's ([`SearchEntry::Remote`]: those
+//! first made in English first, each part in TMDB's order; none left out), and where TMDB's
+//! half stands ([`TmdbSearch`]).
 //!
 //! - **The library's half** is answered at once: titles whose every word the query's words
 //!   begin (a word of the title for each word typed, without regard to case or accents), a
@@ -693,12 +703,12 @@ impl Window {
 /// An Explore list: films' or shows' ([`ExploreList::kind`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExploreList {
-    /// TMDB's popular films, the most popular first.
+    /// The popular films available, the most popular first.
     Popular,
     /// The best rated films released in the window, by the score `explore.top_rated_by`
     /// names.
     TopRated(Window),
-    /// TMDB's popular shows, the most popular first.
+    /// The popular shows available, the most popular first.
     PopularShows,
     /// The best rated shows first aired in the window, by the score `explore.top_rated_by`
     /// names.
@@ -706,6 +716,21 @@ pub enum ExploreList {
 }
 
 impl ExploreList {
+    /// Every list: the films', then the shows'; in each the popular, then the top rated by
+    /// window.
+    pub const ALL: [ExploreList; 10] = [
+        ExploreList::Popular,
+        ExploreList::TopRated(Window::Week),
+        ExploreList::TopRated(Window::Month),
+        ExploreList::TopRated(Window::Year),
+        ExploreList::TopRated(Window::AllTime),
+        ExploreList::PopularShows,
+        ExploreList::TopRatedShows(Window::Week),
+        ExploreList::TopRatedShows(Window::Month),
+        ExploreList::TopRatedShows(Window::Year),
+        ExploreList::TopRatedShows(Window::AllTime),
+    ];
+
     /// The popular list of a kind.
     pub const fn popular(kind: Kind) -> ExploreList {
         match kind {

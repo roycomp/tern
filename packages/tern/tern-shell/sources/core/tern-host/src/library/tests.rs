@@ -188,6 +188,12 @@ pub(crate) fn config(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
         decoder: Arc::new(|| Box::new(tern_library::pictures::NoDecoder)),
         search_wait: Duration::from_millis(30),
         search_retry: Duration::from_millis(200),
+        // none there: Explore's country is the language's, else the US
+        zone: region::ZoneFiles {
+            link: scratch.0.join("no-localtime"),
+            zoneinfo: scratch.0.join("no-zoneinfo"),
+            table: scratch.0.join("no-zoneinfo/zone1970.tab"),
+        },
     }
 }
 

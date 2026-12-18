@@ -120,6 +120,14 @@ pub const DEFAULT_PICTURE_CACHE_MB: u64 = 2048;
 /// The score Explore's "Top rated" lists are ordered by: one of [`RATING_SOURCES`]
 /// ([`RatingSource`]).
 pub const EXPLORE_TOP_RATED_BY: &str = "explore.top_rated_by";
+/// The country Explore's lists are what is available in ([`TextRule::Region`]): two letters
+/// (ISO 3166-1, `GB`), or empty for automatic (the library's language's country, else the
+/// time zone's, else [`DEFAULT_EXPLORE_REGION`]; `tern-host` works it out).
+pub const EXPLORE_REGION: &str = "explore.region";
+/// The country Explore falls back to when nothing names one.
+pub const DEFAULT_EXPLORE_REGION: &str = "US";
+/// Whether Explore's lists hold only titles first made in English: on by default.
+pub const EXPLORE_ENGLISH_ONLY: &str = "explore.english_only";
 /// The order a UI's full list of films was last shown in, as the UI packs it (0 at first:
 /// tern-api's `settings` says how): kept for the UI, read by nothing in the core.
 pub const UI_SORT_FILMS: &str = "ui.sort.films";
@@ -132,6 +140,11 @@ pub const DEFAULT_LIBRARY_LANGUAGE: &str = "en-US";
 pub const LIBRARY_LANGUAGES: [&str; 16] = [
     "en-US", "en-GB", "de-DE", "fr-FR", "es-ES", "it-IT", "nl-NL", "pt-PT", "pt-BR", "sv-SE",
     "da-DK", "nb-NO", "fi-FI", "pl-PL", "ja-JP", "ko-KR",
+];
+/// The countries offered for `explore.region` after the empty one (automatic): those of
+/// [`LIBRARY_LANGUAGES`].
+pub const EXPLORE_REGIONS: [&str; 16] = [
+    "US", "GB", "DE", "FR", "ES", "IT", "NL", "PT", "BR", "SE", "DK", "NO", "FI", "PL", "JP", "KR",
 ];
 /// A key's text: printable ASCII without spaces, at most this long.
 pub const MAX_SECRET: usize = 1024;
@@ -169,6 +182,17 @@ pub fn parse_locale(v: &str) -> Option<String> {
         Some(r) => format!("{}-{}", lang.to_ascii_lowercase(), r.to_ascii_uppercase()),
         None => lang.to_ascii_lowercase(),
     })
+}
+
+/// A country as `explore.region` keeps it: empty (automatic), or two ASCII letters (ISO
+/// 3166-1 alpha-2) in upper case, from any case and with spaces around trimmed; none for
+/// anything else.
+pub fn parse_region(v: &str) -> Option<String> {
+    let v = v.trim();
+    if v.is_empty() {
+        return Some(String::new());
+    }
+    (v.len() == 2 && v.bytes().all(|b| b.is_ascii_alphabetic())).then(|| v.to_ascii_uppercase())
 }
 
 /// Whether `v` can be a key: printable ASCII, no spaces, at most [`MAX_SECRET`]; empty is
@@ -285,6 +309,11 @@ pub struct LibraryPrefs {
     pub picture_cache_bytes: u64,
     /// The score Explore's "Top rated" lists are ordered by.
     pub top_rated_by: RatingSource,
+    /// The country Explore's lists are what is available in, as set: two upper-case letters,
+    /// or empty for automatic (`tern-host` works it out).
+    pub explore_region: String,
+    /// Explore's lists hold only titles first made in English.
+    pub english_only: bool,
 }
 
 impl std::fmt::Debug for LibraryPrefs {
@@ -298,6 +327,8 @@ impl std::fmt::Debug for LibraryPrefs {
             .field("backdrop", &self.backdrop)
             .field("picture_cache_bytes", &self.picture_cache_bytes)
             .field("top_rated_by", &self.top_rated_by)
+            .field("explore_region", &self.explore_region)
+            .field("english_only", &self.english_only)
             .finish()
     }
 }
@@ -312,6 +343,8 @@ impl Default for LibraryPrefs {
             backdrop: BackdropSize::default(),
             picture_cache_bytes: DEFAULT_PICTURE_CACHE_MB << 20,
             top_rated_by: RatingSource::default(),
+            explore_region: String::new(),
+            english_only: true,
         }
     }
 }
@@ -434,6 +467,8 @@ pub enum TextRule {
     Locale,
     /// A time zone's name ([`valid_time_zone`]); empty for automatic.
     TimeZone,
+    /// A country ([`parse_region`]): two letters, kept in upper case; empty for automatic.
+    Region,
 }
 
 /// What a setting is and what it can take now (stored values).
@@ -613,7 +648,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 40] = [
+const DEFS: [Def; 42] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -821,6 +856,22 @@ const DEFS: [Def; 40] = [
         EXPLORE_TOP_RATED_BY,
         None,
         Shape::Choice,
+        None,
+        Some(Applies::Now),
+    ),
+    // what Explore's lists hold: what is available in a country, English titles only;
+    // every list asked again
+    def(
+        EXPLORE_REGION,
+        None,
+        Shape::Text(TextRule::Region),
+        None,
+        Some(Applies::Now),
+    ),
+    def(
+        EXPLORE_ENGLISH_ONLY,
+        None,
+        Shape::Switch,
         None,
         Some(Applies::Now),
     ),
@@ -1034,6 +1085,7 @@ impl Prefs {
             (Shape::Secret, _) => valid_secret(value),
             (Shape::Text(TextRule::Locale), _) => parse_locale(value).is_some(),
             (Shape::Text(TextRule::TimeZone), _) => valid_time_zone(value.trim()),
+            (Shape::Text(TextRule::Region), _) => parse_region(value).is_some(),
             _ => false,
         }
     }
@@ -1061,6 +1113,13 @@ impl Prefs {
     pub fn time_zone(&self) -> String {
         self.layered(INTERFACE_TIME_ZONE)
             .map_or(String::new(), |v| v.trim().to_string())
+    }
+
+    /// The country Explore's lists are of as set: the files', else empty (automatic).
+    pub fn explore_region(&self) -> String {
+        self.layered(EXPLORE_REGION)
+            .and_then(parse_region)
+            .unwrap_or_default()
     }
 
     /// The library's language: the files', else [`DEFAULT_LIBRARY_LANGUAGE`].
@@ -1105,6 +1164,8 @@ impl Prefs {
             backdrop: self.backdrop_size(),
             picture_cache_bytes: mb << 20,
             top_rated_by: self.top_rated_by(),
+            explore_region: self.explore_region(),
+            english_only: self.bool_value(EXPLORE_ENGLISH_ONLY),
         }
     }
 
@@ -1583,6 +1644,17 @@ impl Prefs {
                 },
                 Value::Text(self.time_zone()),
             ),
+            // the empty one first: automatic
+            Shape::Text(TextRule::Region) => (
+                Kind::Text {
+                    rule: TextRule::Region,
+                    suggestions: std::iter::once("")
+                        .chain(EXPLORE_REGIONS)
+                        .map(str::to_string)
+                        .collect(),
+                },
+                Value::Text(self.explore_region()),
+            ),
             Shape::Text(rule) => {
                 let value = match d.key {
                     PLAYER_SUBTITLE_LANGUAGE => self.subtitle_language_value(),
@@ -1762,6 +1834,16 @@ impl Prefs {
                     Err(Refusal::Invalid)
                 }
             }
+            (
+                Kind::Text {
+                    rule: TextRule::Region,
+                    ..
+                },
+                Value::Text(t),
+            ) => match parse_region(t) {
+                Some(r) => Ok(self.store.set(d.key, &r)),
+                None => Err(Refusal::Invalid),
+            },
             (Kind::Text { .. }, Value::Text(t)) => {
                 let text = canonical_languages(t);
                 if self.value_ok(d.key, &text) && crate::store::valid_value(&text) {

@@ -54,7 +54,7 @@ const fn entry(
 }
 
 /// The core's settings by key, in its order.
-pub const PAGE: [Entry; 36] = [
+pub const PAGE: [Entry; 38] = [
     entry("video.resolution", "System", "Display", "Resolution"),
     entry("video.refresh_rate", "System", "Display", "Refresh rate"),
     entry("video.modes", "System", "Display", "Allowed modes"),
@@ -160,6 +160,13 @@ pub const PAGE: [Entry; 36] = [
         )
     },
     entry("explore.top_rated_by", "Media", "Library", "Top rated by"),
+    entry("explore.region", "Media", "Library", "Explore's country"),
+    entry(
+        "explore.english_only",
+        "Media",
+        "Library",
+        "Explore English titles only",
+    ),
 ];
 
 /// Where a setting the table doesn't name shows.
@@ -338,6 +345,7 @@ pub fn option_label(key: &str, option: &str) -> String {
         ("explore.top_rated_by", "rt_critics") => "Rotten Tomatoes critics".into(),
         ("explore.top_rated_by", "rt_audience") => "Rotten Tomatoes audience".into(),
         (TIME_ZONE, "") => "Automatic (from where the box is)".into(),
+        ("explore.region", "") => "Automatic (the language's, else the time zone's)".into(),
         (TIME_ZONE, o) => o.replace('_', " "),
         (_, o) => o.to_string(),
     }

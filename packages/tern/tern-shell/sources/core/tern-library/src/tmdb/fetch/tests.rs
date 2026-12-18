@@ -219,6 +219,9 @@ struct World {
     mdb: Mdb,
     /// The size backdrops are fetched at (TMDB's own file unless a test says otherwise).
     backdrop: BackdropSize,
+    /// Explore's country and English switch (`US` and on unless a test says otherwise).
+    region: String,
+    english_only: bool,
 }
 
 impl Drop for World {
@@ -270,6 +273,8 @@ fn world(tag: &str, names: &[&str]) -> World {
         pace: Pace::default(),
         mdb: Mdb::default(),
         backdrop: BackdropSize::Original,
+        region: "US".into(),
+        english_only: true,
     }
 }
 
@@ -281,6 +286,8 @@ impl World {
             cache: &self.cache,
             ctx: key.then(|| Context {
                 backdrop: self.backdrop,
+                region: self.region.clone(),
+                english_only: self.english_only,
                 ..ctx("en-US")
             }),
             cache_bytes,

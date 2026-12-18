@@ -596,10 +596,11 @@ fn schema_3_keeps_every_file_and_never_reuses_an_id() {
     assert!(lib.add_file(p, b"b.mkv", 1, 1, 1).expect("add") > a);
 }
 
-/// A library of schema 9 brought to 10: the Explore lists kept before are films' lists, read
-/// as before.
+/// A library of schema 9 brought to the last: steps 10 and 11 run over its Explore list,
+/// and step 12 drops it (it held everything, not what is available: fetched again when
+/// asked); the ratings stay.
 #[test]
-fn schema_10_keeps_the_explore_lists_as_films() {
+fn schema_12_drops_the_explore_lists_kept_before() {
     if no_sqlite() {
         return;
     }
@@ -621,13 +622,16 @@ fn schema_10_keeps_the_explore_lists_as_films() {
         .expect("a schema 9 library");
     }
     let mut lib = open(&s);
-    assert_eq!(lib.schema_version(), Ok(MIGRATIONS.len() as i64));
-    let kept = lib
-        .explore_list("top/week/imdb")
-        .expect("read")
-        .expect("kept");
-    assert_eq!(kept.kind, meta::TitleKind::Film);
-    assert_eq!(kept.items[0].ratings.imdb.map(|s| s.value), Some(81));
+    assert_eq!(MIGRATIONS.len(), 12);
+    assert_eq!(lib.schema_version(), Ok(12));
+    assert_eq!(lib.explore_list("top/week/imdb"), Ok(None));
+    assert_eq!(
+        lib.ratings_of(meta::TitleKind::Film, 910_001)
+            .expect("read")
+            .and_then(|r| r.imdb)
+            .map(|s| s.value),
+        Some(81)
+    );
 }
 
 #[test]

@@ -47,6 +47,7 @@ macro_rules! log {
 mod fetcher;
 mod pictures;
 pub(crate) mod recorder;
+pub(crate) mod region;
 mod scanner;
 mod search;
 mod worker;
@@ -155,6 +156,9 @@ pub(crate) struct LibraryConfig {
     pub(crate) search_wait: Duration,
     /// TMDB unreachable to a search: not asked again for this long ([`search::SEARCH_RETRY`]).
     pub(crate) search_retry: Duration,
+    /// Where the box's time zone and the zones' countries are read, for Explore's country
+    /// when it is automatic ([`region`]).
+    pub(crate) zone: region::ZoneFiles,
 }
 
 impl LibraryConfig {
@@ -178,6 +182,7 @@ impl LibraryConfig {
             decoder: Arc::new(tern_library::pictures::box_decoder),
             search_wait: tern_api::library::SEARCH_WAIT,
             search_retry: search::SEARCH_RETRY,
+            zone: region::ZoneFiles::on_the_box(),
         }
     }
 }
@@ -259,6 +264,8 @@ pub(crate) struct LibraryHost {
     shared: Arc<Shared>,
     fetch: Arc<fetcher::FetchShared>,
     search: Arc<search::SearchShared>,
+    /// Explore's country worked out from these when it is automatic.
+    zone: region::ZoneFiles,
 }
 
 impl LibraryHost {
@@ -297,6 +304,7 @@ impl LibraryHost {
             shared: shared.clone(),
             fetch: fetch.clone(),
             search: Arc::new(search::SearchShared::default()),
+            zone: cfg.zone.clone(),
         };
         let cache = Cache::new(cfg.pictures.clone());
         let f = fetcher::FetchThread {
@@ -389,10 +397,13 @@ impl LibraryHost {
     }
 
     /// The library's settings (the TMDB and MDBList keys, the language, the adult switch,
-    /// the picture cache's size, the score "Top rated" is by): a change starts a round of
-    /// matching with them. The events for the UI it makes (Explore's lists changed).
+    /// the picture cache's size, the score "Top rated" is by, Explore's country and English
+    /// switch): a change starts a round of matching with them. Explore's country is worked
+    /// out here when it is automatic ([`region::ZoneFiles::region`]). The events for the UI
+    /// it makes (Explore's lists changed).
     pub(crate) fn set_prefs(&self, prefs: LibraryPrefs) -> Vec<LibraryEvent> {
-        self.fetch.set_prefs(prefs)
+        let region = self.zone.region(&prefs);
+        self.fetch.set_prefs(prefs, region)
     }
 
     /// A record for the worker. One the queue has no room for is lost (logged): the next

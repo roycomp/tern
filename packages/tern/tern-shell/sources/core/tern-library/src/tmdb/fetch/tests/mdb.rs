@@ -3,8 +3,8 @@
 
 //! A round's MDBList and Explore parts against a fake MDBList and TMDB (hand-written answers,
 //! made-up titles, an invented key): the ratings after TMDB's work, refusals, limits and the
-//! budget, batches refused, Explore's lists (the catalogue, `202`, `403` and TMDB instead) and
-//! a film's details.
+//! budget, batches refused, Explore's lists (TMDB's `discover` of what is available, merged,
+//! rated and ordered) and a film's details.
 
 use super::*;
 use crate::explore::{List, Window};
@@ -50,37 +50,9 @@ fn json(body: String) -> Response {
     ok(body.as_bytes())
 }
 
-/// MDBList's answer by default: the ratings asked for, the catalogue.
+/// MDBList's answer by default: the ratings asked for.
 pub(super) fn answer(req: &Request) -> Response {
     let t = req.target.as_str();
-    if t.starts_with("/catalog/movie?") {
-        return json(
-            r#"{"movies":[
-              {"title":"Low Vote Wonder","year":2030,"ids":{"tmdbid":910007},
-               "ratings":[{"source":"imdb","value":9.6,"votes":12}]},
-              {"title":"Glass Harbour","year":2030,"ids":{"tmdbid":910001},
-               "ratings":[{"source":"imdb","value":8.1,"votes":900}]},
-              {"title":"North of Nowhere","year":2030,"ids":{"tmdbid":"910005"}},
-              {"title":"The Salt Road","year":2030,"ids":{"tmdbid":910003},
-               "ratings":[{"source":"imdb","value":6.2,"votes":700}]}],
-             "pagination":{"has_more":false}}"#
-                .to_string(),
-        );
-    }
-    if t.starts_with("/catalog/show?") {
-        return json(
-            r#"{"shows":[
-              {"title":"Few Votes Show","year":2030,"ids":{"tmdbid":920007},
-               "ratings":[{"source":"imdb","value":9.8,"votes":15}]},
-              {"title":"Tidewater Station","year":2030,"ids":{"tmdbid":920001},
-               "ratings":[{"source":"imdb","value":8.6,"votes":1200}]},
-              {"title":"Harbour Lights","year":2019,"ids":{"tmdbid":701},
-               "ratings":[{"source":"imdb","value":8.2,"votes":5000}]},
-              {"title":"The Long Ledger","year":2030,"ids":{"tmdbid":920003}}],
-             "pagination":{"has_more":false}}"#
-                .to_string(),
-        );
-    }
     for kind in ["movie", "show"] {
         let batch = format!("/tmdb/{kind}?");
         let one = format!("/tmdb/{kind}/");
@@ -117,15 +89,16 @@ pub(super) fn answer(req: &Request) -> Response {
 }
 
 fn film(id: i64) -> String {
-    let title = match id {
-        910_001 => "Glass Harbour",
-        910_003 => "The Salt Road",
-        910_005 => "North of Nowhere",
-        910_007 => "Low Vote Wonder",
-        _ => "The Paper Boat",
+    let (title, popularity, vote) = match id {
+        910_001 => ("Glass Harbour", 80, 7.9),
+        910_003 => ("The Salt Road", 40, 6.5),
+        910_005 => ("North of Nowhere", 70, 8.0),
+        910_007 => ("Low Vote Wonder", 10, 9.5),
+        _ => ("The Paper Boat", 60, 7.0),
     };
     format!(
         r#"{{"id":{id},"title":"{title}","overview":"Made up.","release_date":"2030-03-01",
+            "popularity":{popularity},"vote_average":{vote},
             "poster_path":"/p{id}.jpg","backdrop_path":"/b{id}.jpg","runtime":99,
             "genres":[{{"id":18,"name":"Drama"}}],
             "credits":{{"cast":[{{"id":1,"name":"Ada Vale","character":"Keeper","order":0}}],
@@ -141,14 +114,21 @@ fn results(ids: &[i64]) -> String {
 /// A made-up show as TMDB has it (a list's entry, or its details with what is appended):
 /// one has ended.
 fn show(id: i64) -> String {
-    let (name, status, last) = match id {
-        920_001 => ("Tidewater Station", "Returning Series", "2030-03-15"),
-        920_003 => ("The Long Ledger", "Ended", "2029-11-02"),
-        701 => ("Harbour Lights", "Returning Series", "2030-03-01"),
-        _ => ("Copper Valley", "In Production", "2030-02-01"),
+    let (name, status, last, popularity, vote) = match id {
+        920_001 => (
+            "Tidewater Station",
+            "Returning Series",
+            "2030-03-15",
+            90,
+            8.4,
+        ),
+        920_003 => ("The Long Ledger", "Ended", "2029-11-02", 30, 7.2),
+        701 => ("Harbour Lights", "Returning Series", "2030-03-01", 50, 8.0),
+        _ => ("Copper Valley", "In Production", "2030-02-01", 20, 8.8),
     };
     format!(
         r#"{{"id":{id},"name":"{name}","overview":"Made up.","first_air_date":"2026-03-12",
+            "popularity":{popularity},"vote_average":{vote},
             "last_air_date":"{last}","status":"{status}","number_of_seasons":3,
             "poster_path":"/s{id}.jpg","backdrop_path":"/sb{id}.jpg","episode_run_time":[50],
             "genres":[{{"id":18,"name":"Drama"}}],"created_by":[{{"id":3,"name":"Ola Brin"}}],
@@ -161,35 +141,26 @@ fn shows(ids: &[i64]) -> String {
     format!(r#"{{"page":1,"results":[{}]}}"#, list.join(","))
 }
 
-/// TMDB's answers for Explore: its popular films, its films of a window, a film.
+/// TMDB's answers for Explore: what each `discover` call finds (films on a service or to
+/// rent or buy, `watch_region`; films released on disc or as a download, `region`; shows on
+/// a service), popular or best voted (each in TMDB's order), and a film's or a show's
+/// details.
 pub(super) fn tmdb_answer(t: &str) -> Option<String> {
-    let page2 = t.contains("page=2");
-    if t.starts_with("/3/movie/popular?") {
-        return Some(if page2 {
-            results(&[910_005])
-        } else {
-            results(&[910_001, 501, 910_003])
-        });
-    }
+    let watch = t.contains("watch_region=");
+    let top = t.contains("sort_by=vote_average.desc");
     if t.starts_with("/3/discover/movie?") {
-        return Some(if page2 {
-            results(&[])
-        } else {
-            results(&[910_005, 910_001, 910_003])
-        });
-    }
-    if t.starts_with("/3/tv/popular?") {
-        return Some(if page2 {
-            shows(&[920_005])
-        } else {
-            shows(&[920_001, 701, 920_003])
+        return Some(match (watch, top) {
+            (true, false) => results(&[910_001, 501, 910_003]),
+            (false, false) => results(&[910_001, 910_005]),
+            (true, true) => results(&[910_005, 910_001, 910_003]),
+            (false, true) => results(&[910_007, 910_005]),
         });
     }
     if t.starts_with("/3/discover/tv?") {
-        return Some(if page2 {
-            shows(&[])
-        } else {
+        return Some(if top {
             shows(&[920_005, 920_001, 920_003])
+        } else {
+            shows(&[920_001, 701, 920_003, 920_005])
         });
     }
     if let Some(rest) = t.strip_prefix("/3/tv/920") {
@@ -439,8 +410,20 @@ fn tmdb_ids(w: &mut World, key: &str) -> Vec<i64> {
         .collect()
 }
 
+/// The TMDB requests of a round, without the key.
+fn tmdb_asked(w: &World) -> Vec<String> {
+    w.asked()
+        .into_iter()
+        .filter(|(h, _, _)| h != "api.mdblist.com")
+        .map(|(_, t, _)| t.replace(&format!("&api_key={}", crate::tmdb::api::tests::V3_KEY), ""))
+        .collect()
+}
+
+/// Popular films: both sources (one page each: not full), what is available in the
+/// country, English only; merged by popularity, each film once; MDBList's ratings in one
+/// batch (the library's film's reused); kept with its scope.
 #[test]
-fn popular_is_tmdb_s_with_mdblist_s_ratings_and_the_library_s_film() {
+fn popular_is_the_union_of_what_is_available_with_mdblist_s_ratings() {
     if no_sqlite() {
         return;
     }
@@ -457,15 +440,31 @@ fn popular_is_tmdb_s_with_mdblist_s_ratings_and_the_library_s_film() {
             result: Ok(())
         }]
     );
-    let tmdb: Vec<String> = w.asked().into_iter().map(|(_, t, _)| t).collect();
-    assert!(tmdb[0].starts_with("/3/movie/popular?language=en-US&page=1"));
-    assert!(tmdb[1].starts_with("/3/movie/popular?language=en-US&page=2"));
+    let tmdb = tmdb_asked(&w);
+    assert_eq!(tmdb.len(), 2, "{tmdb:?}");
+    assert_eq!(
+        tmdb[0],
+        "/3/discover/movie?language=en-US&sort_by=popularity.desc&include_adult=false\
+         &include_video=false&watch_region=US\
+         &with_watch_monetization_types=flatrate%7Cfree%7Cads%7Crent%7Cbuy\
+         &with_original_language=en&page=1"
+    );
+    assert!(
+        tmdb[1].starts_with(
+            "/3/discover/movie?language=en-US&sort_by=popularity.desc&include_adult=false\
+             &include_video=false&region=US&with_release_type=5%7C4&release_date.gte="
+        ),
+        "{}",
+        tmdb[1]
+    );
+    assert!(tmdb[1].ends_with("&with_original_language=en&page=1"));
     // the library's film was rated in the round before: reused, not asked again (48 h)
     assert_eq!(
         w.net.bodies,
-        [Some(r#"{"ids":[910001,910003,910005]}"#.into())]
+        [Some(r#"{"ids":[910001,910005,910003]}"#.into())]
     );
     let kept = w.lib.explore_list("popular").expect("read").expect("kept");
+    assert_eq!(kept.language, "en-US/US/en", "its scope");
     let paper = w.lib.film_of_tmdb(501).expect("read");
     assert!(paper.is_some());
     let got: Vec<_> = kept
@@ -477,15 +476,15 @@ fn popular_is_tmdb_s_with_mdblist_s_ratings_and_the_library_s_film() {
         got,
         [
             (910_001, None, Some(81)),
+            (910_005, None, None),
             (501, paper.map(InLibrary::Film), Some(74)),
             (910_003, None, Some(62)),
-            (910_005, None, None)
         ]
     );
     assert!(kept.items[0].poster.is_some() && kept.by.is_none());
     // their pictures aren't fetched until a UI asks
     assert!(!w.asked().iter().any(|(h, _, _)| h == IMAGE_HOST));
-    // fetched again a few hours on: TMDB's list again, the ratings as kept
+    // fetched again a few hours on: TMDB's lists again, the ratings as kept
     w.clock.0.fetch_add(5 * 3600 * 1000, Ordering::SeqCst);
     wish(
         &mut w,
@@ -496,149 +495,103 @@ fn popular_is_tmdb_s_with_mdblist_s_ratings_and_the_library_s_film() {
     assert_eq!(kept.items[0].ratings.imdb.map(|s| s.value), Some(81));
 }
 
+/// Another country and every language: the calls say so, and the list is kept under that
+/// scope; a full page asks the next, at most two a source.
 #[test]
-fn top_rated_comes_from_the_catalogue_with_its_vote_floor() {
+fn the_country_and_the_english_switch_go_into_every_call() {
     if no_sqlite() {
         return;
     }
-    let mut w = matched("mdb-catalog", true);
-    let list = List::TopRated {
-        kind: TitleKind::Film,
-        window: Window::Week,
-        by: RatingSource::Imdb,
-    };
-    let (_, ctl) = wish(&mut w, vec![ExploreWish::List(list)]);
-    assert_eq!(
-        ctl.explored,
-        [ExploreDone::List {
-            list,
-            result: Ok(())
-        }]
-    );
-    let mdb = mdb_asked(&w);
-    assert_eq!(
-        mdb[0],
-        "/catalog/movie?released_from=2030-03-10&released_to=2030-03-17&sort=imdbrating\
-         &sort_order=desc&append_to_response=ratings_all&limit=100&apikey=KEY"
-    );
-    // the one without IMDb's score asked in a batch
-    assert_eq!(w.net.bodies[1].as_deref(), Some(r#"{"ids":[910005]}"#));
-    // too few votes: left out; then by the score, none last
-    assert_eq!(tmdb_ids(&mut w, &list.key()), [910_001, 910_003, 910_005]);
-    let kept = w
-        .lib
-        .explore_list(&list.key())
-        .expect("read")
-        .expect("kept");
-    assert_eq!(kept.by.as_deref(), Some("imdb"));
-    assert_eq!(kept.items[0].title, "Glass Harbour");
-    // each film's text from TMDB, once: another list reuses it
-    let briefs = |w: &World| {
-        w.asked()
-            .iter()
-            .filter(|(_, t, _)| t.starts_with("/3/movie/910"))
-            .count()
-    };
-    assert_eq!(briefs(&w), 3);
-    let month = List::TopRated {
-        kind: TitleKind::Film,
-        window: Window::Month,
-        by: RatingSource::Imdb,
-    };
-    wish(&mut w, vec![ExploreWish::List(month)]);
-    assert_eq!(briefs(&w), 3);
-}
-
-#[test]
-fn a_catalogue_being_built_is_asked_again_and_refused_falls_back_to_tmdb() {
-    if no_sqlite() {
-        return;
-    }
-    let list = List::TopRated {
-        kind: TitleKind::Film,
-        window: Window::Week,
-        by: RatingSource::RtAudience,
-    };
-    // 202 once: waited for, asked again
-    let mut w = matched("mdb-202", true);
-    w.net.mdb_queue.push(Ok(Response {
-        retry_after: Some(Duration::from_secs(4)),
-        ..status(202)
-    }));
-    let (_, ctl) = wish(&mut w, vec![ExploreWish::List(list)]);
-    assert!(ctl.sleeps.contains(&Duration::from_secs(4)));
-    assert_eq!(
-        mdb_asked(&w)
-            .iter()
-            .filter(|t| t.starts_with("/catalog/"))
-            .count(),
-        2
-    );
-    assert_eq!(ctl.explored.len(), 1);
-    // 202 every time: TMDB's films of the window instead
-    let mut w = matched("mdb-202s", true);
-    for _ in 0..3 {
-        w.net.mdb_queue.push(Ok(status(202)));
-    }
-    let (_, ctl) = wish(&mut w, vec![ExploreWish::List(list)]);
-    assert!(
-        w.asked()
-            .iter()
-            .any(|(_, t, _)| t.starts_with("/3/discover/movie?"))
-    );
-    assert_eq!(
-        ctl.explored,
-        [ExploreDone::List {
-            list,
-            result: Ok(())
-        }]
-    );
-    // 403 (its query limit): TMDB's, with the window's vote floor, sorted on the box by the
-    // audience's score (none last); the catalogue not asked again that day
-    let mut w = matched("mdb-403", true);
-    w.net.mdb_queue.push(Ok(Response {
-        body: br#"{"error":"query limit"}"#.to_vec(),
-        ..status(403)
-    }));
-    let month = List::TopRated {
-        kind: TitleKind::Film,
-        window: Window::Month,
-        by: RatingSource::RtAudience,
-    };
+    let mut w = matched("mdb-region", false);
+    w.region = "GB".into();
+    w.english_only = false;
+    let full: Vec<i64> = (1..=20).map(|i| 930_000 + i).collect();
+    w.net.queued.push(Ok(ok(results(&full).as_bytes())));
     let (_, ctl) = wish(
         &mut w,
-        vec![ExploreWish::List(month), ExploreWish::List(list)],
+        vec![ExploreWish::List(List::Popular(TitleKind::Film))],
     );
-    assert_eq!(ctl.explored.len(), 2);
-    let discover: Vec<String> = w
-        .asked()
-        .into_iter()
-        .map(|(_, t, _)| t)
-        .filter(|t| t.starts_with("/3/discover/movie?"))
-        .collect();
-    assert!(discover[0].contains("vote_count.gte=20"), "{}", discover[0]);
-    assert!(
-        discover[0].contains("without_genres=99%2C10755"),
-        "{}",
-        discover[0]
-    );
-    assert!(discover[0].contains("primary_release_date.gte=2030-03-10"));
-    assert!(discover.iter().any(|t| t.contains("vote_count.gte=50")));
+    assert_eq!(ctl.explored.len(), 1);
+    let tmdb = tmdb_asked(&w);
     assert_eq!(
-        mdb_asked(&w)
-            .iter()
-            .filter(|t| t.starts_with("/catalog/"))
-            .count(),
-        1
+        tmdb.len(),
+        3,
+        "a full page, then its next; then the other source"
     );
-    assert_eq!(tmdb_ids(&mut w, &list.key()), [910_003, 910_005, 910_001]);
+    assert!(tmdb[0].contains("&watch_region=GB&") && tmdb[0].ends_with("&page=1"));
+    assert!(tmdb[1].contains("&watch_region=GB&") && tmdb[1].ends_with("&page=2"));
+    assert!(tmdb[2].contains("&region=GB&with_release_type=5%7C4&"));
+    assert!(tmdb.iter().all(|t| !t.contains("with_original_language")));
+    let kept = w.lib.explore_list("popular").expect("read").expect("kept");
+    assert_eq!(kept.language, "en-US/GB/any");
+    assert_eq!(kept.items.len(), 24, "20 + 3 + 1 new, each once");
+}
+
+/// Top rated films: both sources with the window's vote floor and dates, merged by TMDB's
+/// vote, then sorted by the score chosen (MDBList's batch; none last). MDBList's
+/// catalogue is never asked.
+#[test]
+fn top_rated_is_the_union_with_its_vote_floor_sorted_by_the_score() {
+    if no_sqlite() {
+        return;
+    }
+    let mut w = matched("mdb-top", true);
+    let list = List::TopRated {
+        kind: TitleKind::Film,
+        window: Window::Week,
+        by: RatingSource::RtAudience,
+    };
+    let (_, ctl) = wish(&mut w, vec![ExploreWish::List(list)]);
+    assert_eq!(
+        ctl.explored,
+        [ExploreDone::List {
+            list,
+            result: Ok(())
+        }]
+    );
+    let tmdb = tmdb_asked(&w);
+    assert_eq!(tmdb.len(), 2, "{tmdb:?}");
+    for t in &tmdb {
+        assert!(
+            t.contains("sort_by=vote_average.desc&vote_count.gte=20"),
+            "{t}"
+        );
+        assert!(t.contains("without_genres=99%2C10755"), "{t}");
+        assert!(t.contains("primary_release_date.lte=2030-03-17"), "{t}");
+        assert!(t.contains("primary_release_date.gte=2030-03-10"), "{t}");
+    }
+    assert!(tmdb[0].contains("&watch_region=US&"));
+    assert!(tmdb[1].contains("&region=US&with_release_type=5%7C4&"));
+    assert!(mdb_asked(&w).iter().all(|t| !t.starts_with("/catalog/")));
+    assert_eq!(mdb_asked(&w), ["/tmdb/movie?apikey=KEY"]);
+    // TMDB's vote: 910007, 910005, 910001, 910003; by the audience's score: 910003 (97),
+    // then those without it in that order
+    assert_eq!(
+        tmdb_ids(&mut w, &list.key()),
+        [910_003, 910_007, 910_005, 910_001]
+    );
     let kept = w
         .lib
         .explore_list(&list.key())
         .expect("read")
         .expect("kept");
     assert_eq!(kept.by.as_deref(), Some("rt_audience"));
-    assert_eq!(w.mdb.take_round().catalog_refused, Some(403));
+    // the month's floor
+    let month = List::TopRated {
+        kind: TitleKind::Film,
+        window: Window::Month,
+        by: RatingSource::Imdb,
+    };
+    wish(&mut w, vec![ExploreWish::List(month)]);
+    assert!(
+        tmdb_asked(&w)
+            .iter()
+            .any(|t| t.contains("vote_count.gte=50"))
+    );
+    assert_eq!(
+        tmdb_ids(&mut w, &month.key()),
+        [910_001, 910_003, 910_007, 910_005]
+    );
 }
 
 #[test]
@@ -660,9 +613,12 @@ fn without_mdblist_top_rated_is_tmdb_s_order() {
             result: Ok(())
         }]
     );
-    let d: Vec<String> = w.asked().into_iter().map(|(_, t, _)| t).collect();
+    let d = tmdb_asked(&w);
     assert!(d[0].contains("vote_count.gte=200") && !d[0].contains("primary_release_date.gte"));
-    assert_eq!(tmdb_ids(&mut w, &list.key()), [910_005, 910_001, 910_003]);
+    assert_eq!(
+        tmdb_ids(&mut w, &list.key()),
+        [910_007, 910_005, 910_001, 910_003]
+    );
     let kept = w
         .lib
         .explore_list(&list.key())
@@ -739,10 +695,11 @@ fn harbour(w: &mut World) -> Option<store::meta::GroupId> {
     w.lib.show_of_tmdb(701).expect("read")
 }
 
-/// Popular shows as the films: TMDB's, MDBList's ratings of shows in one batch (the library's
-/// show's reused), the library's show linked by its group.
+/// Popular shows as the films, from their one source (on a service: TMDB has no release
+/// dates of shows): MDBList's ratings of shows in one batch (the library's show's reused),
+/// the library's show linked by its group.
 #[test]
-fn popular_shows_are_tmdb_s_with_their_ratings_and_the_library_s_show() {
+fn popular_shows_are_what_is_available_with_their_ratings_and_the_library_s_show() {
     if no_sqlite() {
         return;
     }
@@ -757,9 +714,16 @@ fn popular_shows_are_tmdb_s_with_their_ratings_and_the_library_s_show() {
             result: Ok(())
         }]
     );
-    let tmdb: Vec<String> = w.asked().into_iter().map(|(_, t, _)| t).collect();
-    assert!(tmdb[0].starts_with("/3/tv/popular?language=en-US&page=1"));
-    assert!(tmdb[1].starts_with("/3/tv/popular?language=en-US&page=2"));
+    let tmdb = tmdb_asked(&w);
+    assert_eq!(
+        tmdb,
+        [
+            "/3/discover/tv?language=en-US&sort_by=popularity.desc&include_adult=false\
+          &include_null_first_air_dates=false&watch_region=US\
+          &with_watch_monetization_types=flatrate%7Cfree%7Cads%7Crent%7Cbuy\
+          &with_original_language=en&page=1"
+        ]
+    );
     assert_eq!(mdb_asked(&w), ["/tmdb/show?apikey=KEY"]);
     assert_eq!(
         w.net.bodies,
@@ -805,52 +769,36 @@ fn popular_shows_are_tmdb_s_with_their_ratings_and_the_library_s_show() {
     assert_eq!(w.lib.ratings_of(TitleKind::Film, 920_001), Ok(None));
 }
 
-/// Top rated shows from the shows' catalogue as the films' from theirs: its vote floor, the
-/// missing score asked in a batch of shows, each show's text from TMDB's `/tv/`, sorted.
+/// Top rated shows: their offers first aired in the window with its vote floor (no genre
+/// left out), sorted on the box by the score; without an MDBList key, TMDB's order.
 #[test]
-fn top_rated_shows_come_from_their_catalogue() {
+fn top_rated_shows_are_their_offers_of_the_window() {
     if no_sqlite() {
         return;
     }
-    let mut w = matched("mdb-catalog-shows", true);
+    let mut w = matched("mdb-top-shows", true);
     let list = List::TopRated {
         kind: TitleKind::Show,
-        window: Window::Week,
+        window: Window::Month,
         by: RatingSource::Imdb,
     };
     let (_, ctl) = wish(&mut w, vec![ExploreWish::List(list)]);
-    assert_eq!(
-        ctl.explored,
-        [ExploreDone::List {
-            list,
-            result: Ok(())
-        }]
+    assert_eq!(ctl.explored.len(), 1);
+    let d = tmdb_asked(&w);
+    assert_eq!(d.len(), 1, "{d:?}");
+    let d = &d[0];
+    assert!(d.starts_with("/3/discover/tv?"), "{d}");
+    assert!(d.contains("vote_count.gte=50"), "{d}");
+    assert!(d.contains("first_air_date.gte=2030-02-15"), "{d}");
+    assert!(d.contains("first_air_date.lte=2030-03-17"), "{d}");
+    assert!(d.contains("include_null_first_air_dates=false"), "{d}");
+    assert!(d.contains("&watch_region=US&"), "{d}");
+    assert!(
+        !d.contains("without_genres") && !d.contains("primary_release") && !d.contains("&region="),
+        "{d}"
     );
-    let mdb = mdb_asked(&w);
-    assert_eq!(
-        mdb[0],
-        "/catalog/show?released_from=2030-03-10&released_to=2030-03-17&sort=imdbrating\
-         &sort_order=desc&append_to_response=ratings_all&limit=100&apikey=KEY"
-    );
-    assert_eq!(mdb[1], "/tmdb/show?apikey=KEY");
-    assert_eq!(w.net.bodies[1].as_deref(), Some(r#"{"ids":[920003]}"#));
-    assert_eq!(list.key(), "shows/top/week/imdb");
-    assert_eq!(tmdb_ids(&mut w, &list.key()), [920_001, 701, 920_003]);
-    let briefs: Vec<String> = w
-        .asked()
-        .into_iter()
-        .map(|(_, t, _)| t)
-        .filter(|t| t.starts_with("/3/tv/"))
-        .collect();
-    assert_eq!(briefs.len(), 3, "{briefs:?}");
-    let kept = w
-        .lib
-        .explore_list(&list.key())
-        .expect("read")
-        .expect("kept");
-    let group = harbour(&mut w);
-    assert_eq!(kept.items[1].in_library, group.map(InLibrary::Show));
-    assert_eq!(kept.items[2].ratings.imdb.map(|s| s.value), Some(70));
+    assert_eq!(list.key(), "shows/top/month/imdb");
+    assert_eq!(tmdb_ids(&mut w, &list.key()), [920_001, 920_003, 920_005]);
     assert_eq!(
         w.lib.ratings_of(TitleKind::Show, 920_003).expect("read"),
         Some(RatingsRecord {
@@ -859,43 +807,6 @@ fn top_rated_shows_come_from_their_catalogue() {
             rt_audience: None
         })
     );
-}
-
-/// The shows' catalogue refused: TMDB's shows first aired in the window with its vote floor
-/// (no genre left out), sorted on the box; without an MDBList key, TMDB's order.
-#[test]
-fn top_rated_shows_fall_back_to_tmdb_s_discover() {
-    if no_sqlite() {
-        return;
-    }
-    let mut w = matched("mdb-403-shows", true);
-    w.net.mdb_queue.push(Ok(Response {
-        body: br#"{"error":"query limit"}"#.to_vec(),
-        ..status(403)
-    }));
-    let list = List::TopRated {
-        kind: TitleKind::Show,
-        window: Window::Month,
-        by: RatingSource::Imdb,
-    };
-    let (_, ctl) = wish(&mut w, vec![ExploreWish::List(list)]);
-    assert_eq!(ctl.explored.len(), 1);
-    let discover: Vec<String> = w
-        .asked()
-        .into_iter()
-        .map(|(_, t, _)| t)
-        .filter(|t| t.starts_with("/3/discover/tv?"))
-        .collect();
-    let d = &discover[0];
-    assert!(d.contains("vote_count.gte=50"), "{d}");
-    assert!(d.contains("first_air_date.gte=2030-02-15"), "{d}");
-    assert!(d.contains("first_air_date.lte=2030-03-17"), "{d}");
-    assert!(d.contains("include_null_first_air_dates=false"), "{d}");
-    assert!(
-        !d.contains("without_genres") && !d.contains("primary_release"),
-        "{d}"
-    );
-    assert_eq!(tmdb_ids(&mut w, &list.key()), [920_001, 920_003, 920_005]);
     // without MDBList: TMDB's order, no score
     let mut w = matched("mdb-none-shows", false);
     let all = List::TopRated {
@@ -904,7 +815,7 @@ fn top_rated_shows_fall_back_to_tmdb_s_discover() {
         by: RatingSource::Imdb,
     };
     wish(&mut w, vec![ExploreWish::List(all)]);
-    let d: Vec<String> = w.asked().into_iter().map(|(_, t, _)| t).collect();
+    let d = tmdb_asked(&w);
     assert!(d[0].starts_with("/3/discover/tv?") && d[0].contains("vote_count.gte=200"));
     assert!(!d[0].contains("first_air_date.gte"));
     assert_eq!(tmdb_ids(&mut w, &all.key()), [920_005, 920_001, 920_003]);
@@ -1093,64 +1004,17 @@ fn the_sources_named_are_capped() {
     );
 }
 
-/// The catalogue's answer with none of its films over the vote floor (its best by IMDb's
-/// score are those few rated): "Top rated" comes from TMDB's films of the window, never
-/// kept empty; a list TMDB gives no film for is the wish's failure, not kept.
+/// A list TMDB gives no title for is the wish's failure, never kept empty; a source that
+/// fails fails the list, and what was kept stays.
 #[test]
-fn a_catalogue_under_the_vote_floor_falls_back_and_no_list_is_kept_empty() {
+fn an_empty_or_failed_list_is_not_kept() {
     if no_sqlite() {
         return;
     }
-    let low: Vec<String> = (0..60)
-        .map(|i| {
-            format!(
-                r#"{{"title":"Few Rated {i}","ids":{{"tmdbid":{}}},
-                   "ratings":[{{"source":"imdb","value":9.9,"votes":{}}}]}}"#,
-                920_000 + i,
-                i % 7
-            )
-        })
-        .collect();
-    let body = format!(r#"{{"movies":[{}]}}"#, low.join(","));
-    let mut w = matched("mdb-low-votes", true);
-    w.net.mdb_queue.push(Ok(ok(body.as_bytes())));
-    let list = List::TopRated {
-        kind: TitleKind::Film,
-        window: Window::Year,
-        by: RatingSource::Imdb,
-    };
-    let (_, ctl) = wish(&mut w, vec![ExploreWish::List(list)]);
-    assert_eq!(
-        ctl.explored,
-        [ExploreDone::List {
-            list,
-            result: Ok(())
-        }]
-    );
-    assert!(
-        w.asked()
-            .iter()
-            .any(|(_, t, _)| t.starts_with("/3/discover/movie?"))
-    );
-    assert_eq!(tmdb_ids(&mut w, &list.key()), [910_001, 910_003, 910_005]);
-    // a few over the floor of many: the same
-    let mut some = low.clone();
-    some[0] = r#"{"title":"Glass Harbour","ids":{"tmdbid":910001},
-                 "ratings":[{"source":"imdb","value":8.1,"votes":900}]}"#
-        .to_string();
-    let body = format!(r#"{{"movies":[{}]}}"#, some.join(","));
-    let mut w = matched("mdb-few-votes", true);
-    w.net.mdb_queue.push(Ok(ok(body.as_bytes())));
-    wish(&mut w, vec![ExploreWish::List(list)]);
-    assert_eq!(tmdb_ids(&mut w, &list.key()), [910_001, 910_003, 910_005]);
-    assert!(
-        w.asked()
-            .iter()
-            .any(|(_, t, _)| t.starts_with("/3/discover/movie?"))
-    );
-    // TMDB's list empty: failed, nothing kept
+    let empty = br#"{"page":1,"results":[]}"#;
     let mut w = matched("mdb-empty", true);
-    w.net.queued.push(Ok(ok(br#"{"page":1,"results":[]}"#)));
+    w.net.queued.push(Ok(ok(empty)));
+    w.net.queued.push(Ok(ok(empty)));
     let (o, ctl) = wish(
         &mut w,
         vec![ExploreWish::List(List::Popular(TitleKind::Film))],
@@ -1164,53 +1028,34 @@ fn a_catalogue_under_the_vote_floor_falls_back_and_no_list_is_kept_empty() {
         }]
     ));
     assert_eq!(w.lib.explore_list("popular"), Ok(None));
+    // kept, then the second source fails: the list as it was
+    wish(
+        &mut w,
+        vec![ExploreWish::List(List::Popular(TitleKind::Film))],
+    );
+    assert!(w.lib.explore_list("popular").expect("read").is_some());
+    w.net.queued.push(Ok(ok(results(&[910_003]).as_bytes())));
+    w.net.queued.push(Ok(status(500)));
+    let (_, ctl) = wish(
+        &mut w,
+        vec![ExploreWish::List(List::Popular(TitleKind::Film))],
+    );
+    assert!(matches!(
+        ctl.explored.as_slice(),
+        [ExploreDone::List {
+            result: Err(ExploreFail::Unreachable(_)),
+            ..
+        }]
+    ));
+    assert_eq!(
+        tmdb_ids(&mut w, "popular"),
+        [910_001, 910_005, 501, 910_003]
+    );
 }
 
-/// When too few of the catalogue's films are left to make a list of.
-#[test]
-fn too_few_of_the_catalogue() {
-    use super::super::explore::{CATALOG_FEWEST, too_few};
-    assert!(too_few(0, 0) && too_few(0, 4));
-    assert!(!too_few(3, 4), "a quiet week: most of it left");
-    assert!(too_few(1, 4));
-    assert!(too_few(CATALOG_FEWEST - 1, 40));
-    assert!(!too_few(CATALOG_FEWEST, 40));
-}
-
-/// A `202`'s wait is read from its body (`retry_after`) before its header, at most
-/// `BUILD_WAIT`.
+/// A `202`'s wait as MDBList's body says it.
 #[test]
 fn a_202_s_wait_is_read_from_its_body() {
-    if no_sqlite() {
-        return;
-    }
-    let list = List::TopRated {
-        kind: TitleKind::Film,
-        window: Window::Week,
-        by: RatingSource::Imdb,
-    };
-    let building = |body: &str, header: Option<u64>| Response {
-        body: body.as_bytes().to_vec(),
-        retry_after: header.map(Duration::from_secs),
-        ..status(202)
-    };
-    let mut w = matched("mdb-202-body", true);
-    w.net.mdb_queue.push(Ok(building(
-        r#"{"error":"Catalog is being built. Please retry shortly.","retry_after":5}"#,
-        Some(12),
-    )));
-    w.net
-        .mdb_queue
-        .push(Ok(building(r#"{"retry_after":3600}"#, None)));
-    let (_, ctl) = wish(&mut w, vec![ExploreWish::List(list)]);
-    assert_eq!(
-        ctl.sleeps
-            .iter()
-            .filter(|d| **d >= Duration::from_secs(1))
-            .copied()
-            .collect::<Vec<_>>(),
-        [Duration::from_secs(5), super::super::explore::BUILD_WAIT]
-    );
     assert_eq!(
         mdblist::read_retry_after(br#"{"retry_after":"7"}"#),
         Some(Duration::from_secs(7))

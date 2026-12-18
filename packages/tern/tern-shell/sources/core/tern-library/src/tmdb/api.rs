@@ -120,9 +120,36 @@ pub struct Context {
     pub adult: bool,
     /// The size backdrops are fetched at.
     pub backdrop: BackdropSize,
+    /// The country Explore's lists are of (two upper-case letters: `explore.region`, or the
+    /// one `tern-host` worked out: `crate::explore::auto_region`).
+    pub region: String,
+    /// Explore's lists hold only titles first made in English (`explore.english_only`).
+    pub english_only: bool,
+}
+
+/// What a `discover` call asks besides where the titles are available
+/// ([`Context::discover`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Discover<'a> {
+    /// The most popular first.
+    Popular,
+    /// Those released (a show: first aired) from `from` (none: ever) to `to` (`YYYY-MM-DD`)
+    /// with at least `votes` votes, the best voted first. Of films, the genres TMDB's own
+    /// "top rated" leaves out are left out too (99, documentaries; 10755); of shows, none
+    /// (as TMDB's own "top rated" shows), nor shows with no first air date.
+    Top {
+        from: Option<&'a str>,
+        to: &'a str,
+        votes: u32,
+    },
 }
 
 impl Context {
+    /// What Explore's lists fetched now are kept for ([`crate::explore::scope`]).
+    pub fn explore_scope(&self) -> String {
+        crate::explore::scope(&self.language, &self.region, self.english_only)
+    }
+
     /// The image server's size for backdrops ([`backdrop`]).
     pub fn backdrop_size(&self) -> &'static str {
         backdrop(self.backdrop)
@@ -278,45 +305,45 @@ impl Context {
         )
     }
 
-    /// A page (from 1) of TMDB's popular films or shows (Explore).
-    pub fn popular(&self, kind: TitleKind, page: u8) -> Request {
-        let page = page.to_string();
-        self.api(
-            &format!("/3/{}/popular", tmdb_path(kind)),
-            &[
-                ("language", self.language.as_str()),
-                ("page", page.as_str()),
-            ],
-        )
-    }
-
-    /// A page of the titles of `kind` released (a show: first aired) from `from` (none:
-    /// ever) to `to` (`YYYY-MM-DD`) with at least `votes` votes, the best voted first
-    /// (Explore, when MDBList's catalogue can't be had). Of films, the genres TMDB's own "top
-    /// rated" leaves out are left out too (99, documentaries; 10755); of shows, none (as
-    /// TMDB's own "top rated" shows), nor shows with no first air date.
-    pub fn discover_top(
+    /// A page (from 1) of TMDB's films or shows of `kind` available in the context's country
+    /// by `source` ([`crate::explore::Source`]: on a service or to rent or buy as a
+    /// download; or, films only, released there on disc or as a download from
+    /// [`crate::explore::RELEASED_DAYS`] before `now`'s day to that day), as `what` asks
+    /// (Explore). With `english_only`, only titles first made in English. The parameters
+    /// in a fixed order: the language, the order, the list's own, the source's, the
+    /// language's filter, the page.
+    pub fn discover(
         &self,
         kind: TitleKind,
-        from: Option<&str>,
-        to: &str,
-        votes: u32,
+        source: crate::explore::Source,
+        what: Discover<'_>,
+        now: i64,
         page: u8,
     ) -> Request {
-        let votes = votes.to_string();
+        use crate::explore::{
+            ENGLISH, MONETIZATION, RELEASE_TYPES, RELEASED_DAYS, Source, iso_day,
+        };
         let page = page.to_string();
-        let mut p = vec![
-            ("language", self.language.as_str()),
-            ("sort_by", "vote_average.desc"),
-            ("vote_count.gte", votes.as_str()),
-        ];
+        let today = iso_day(now);
+        let since = iso_day(now - RELEASED_DAYS * 86_400);
+        let votes = match what {
+            Discover::Top { votes, .. } => votes.to_string(),
+            Discover::Popular => String::new(),
+        };
+        let mut p = vec![("language", self.language.as_str())];
+        match what {
+            Discover::Popular => p.push(("sort_by", "popularity.desc")),
+            Discover::Top { .. } => {
+                p.push(("sort_by", "vote_average.desc"));
+                p.push(("vote_count.gte", votes.as_str()));
+            }
+        }
         let (gte, lte) = match kind {
             TitleKind::Film => {
-                p.extend([
-                    ("without_genres", "99,10755"),
-                    ("include_adult", self.adult()),
-                    ("include_video", "false"),
-                ]);
+                if matches!(what, Discover::Top { .. }) {
+                    p.push(("without_genres", "99,10755"));
+                }
+                p.extend([("include_adult", self.adult()), ("include_video", "false")]);
                 ("primary_release_date.gte", "primary_release_date.lte")
             }
             TitleKind::Show => {
@@ -327,11 +354,28 @@ impl Context {
                 ("first_air_date.gte", "first_air_date.lte")
             }
         };
-        p.push((lte, to));
-        p.push(("page", page.as_str()));
-        if let Some(f) = from {
-            p.push((gte, f));
+        if let Discover::Top { from, to, .. } = what {
+            p.push((lte, to));
+            if let Some(f) = from {
+                p.push((gte, f));
+            }
         }
+        match source {
+            Source::Watch => p.extend([
+                ("watch_region", self.region.as_str()),
+                ("with_watch_monetization_types", MONETIZATION),
+            ]),
+            Source::Release => p.extend([
+                ("region", self.region.as_str()),
+                ("with_release_type", RELEASE_TYPES),
+                ("release_date.gte", since.as_str()),
+                ("release_date.lte", today.as_str()),
+            ]),
+        }
+        if self.english_only {
+            p.push(("with_original_language", ENGLISH));
+        }
+        p.push(("page", page.as_str()));
         self.api(&format!("/3/discover/{}", tmdb_path(kind)), &p)
     }
 
@@ -545,6 +589,36 @@ pub fn read_list(
         .collect())
 }
 
+/// A `discover` page's films or shows ([`read_list`]) with their popularity and TMDB's
+/// vote, for merging the sources of a list (`crate::explore::merge`).
+pub fn read_discover(
+    kind: TitleKind,
+    body: &[u8],
+    ctx: &Context,
+) -> Result<Vec<crate::explore::Found>, ReadError> {
+    let v = parse(body)?;
+    let results = v
+        .get("results")
+        .ok_or(ReadError::Shape("no results"))?
+        .items();
+    let number = |r: &Value, key: &str| {
+        r.get(key)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
+            .unwrap_or(0.0)
+    };
+    Ok(results
+        .iter()
+        .filter_map(|r| {
+            Some(crate::explore::Found {
+                title: list_title(kind, r, ctx)?,
+                popularity: number(r, "popularity"),
+                vote: number(r, "vote_average"),
+            })
+        })
+        .collect())
+}
+
 /// A film or a show of a list, or one's details alone (`/3/movie/{id}`, `/3/tv/{id}`): a
 /// film's title and release date, a show's name and first air date.
 fn list_title(
@@ -584,16 +658,21 @@ pub struct SearchRecord {
     /// TMDB's users' mean vote on a scale of 100 (7.4 is 74) and how many voted; none when
     /// nobody has.
     pub vote: Option<(u8, u32)>,
+    /// The language it was first made in (ISO 639-1, `en`), as TMDB says; none when it
+    /// doesn't. For the order only ([`read_search_multi`]).
+    pub original_language: Option<String>,
 }
 
-/// `/3/search/multi`'s films and shows in its order, the people and anything else left out.
+/// `/3/search/multi`'s films and shows, the people and anything else left out: every one,
+/// those first made in English first (the user asked so: search ranks English titles
+/// higher, and filters nothing), each part in TMDB's order ([`english_first`]).
 pub fn read_search_multi(body: &[u8], ctx: &Context) -> Result<Vec<SearchRecord>, ReadError> {
     let v = parse(body)?;
     let results = v
         .get("results")
         .ok_or(ReadError::Shape("no results"))?
         .items();
-    Ok(results
+    let mut found: Vec<SearchRecord> = results
         .iter()
         .filter_map(|r| {
             let (kind, original) = match r.get("media_type")?.as_text()? {
@@ -615,9 +694,18 @@ pub fn read_search_multi(body: &[u8], ctx: &Context) -> Result<Vec<SearchRecord>
                 title,
                 original_title,
                 vote,
+                original_language: text(r, "original_language").map(|l| l.to_ascii_lowercase()),
             })
         })
-        .collect())
+        .collect();
+    english_first(&mut found);
+    Ok(found)
+}
+
+/// Search's titles first made in English before the others, each part in the order it had
+/// (TMDB's, by its relevance and popularity).
+pub fn english_first(found: &mut [SearchRecord]) {
+    found.sort_by_key(|r| r.original_language.as_deref() != Some(crate::explore::ENGLISH));
 }
 
 /// One film's or show's details alone ([`Context::brief`]) as an Explore list's title.

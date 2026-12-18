@@ -14,6 +14,8 @@ pub(crate) fn ctx(language: &str) -> Context {
         language: language.into(),
         adult: false,
         backdrop: BackdropSize::Original,
+        region: "US".into(),
+        english_only: true,
     }
 }
 
@@ -377,18 +379,133 @@ fn explore_s_shows_are_read_as_its_films() {
     assert!(read_tv_span(b"<html>").is_err());
     // the requests: TMDB's `tv` paths
     assert!(
-        c.popular(TitleKind::Show, 2)
-            .target
-            .starts_with("/3/tv/popular?")
-    );
-    assert!(
         c.brief(TitleKind::Show, 5)
             .target
             .starts_with("/3/tv/5?language=en-US")
     );
-    let d = c.discover_top(TitleKind::Show, Some("2026-01-01"), "2026-02-01", 50, 1);
-    assert!(d.target.starts_with("/3/discover/tv?"));
-    assert!(d.target.contains("first_air_date.gte=2026-01-01"));
+}
+
+/// 2026-12-17 at noon, UTC.
+const DAY: i64 = 1_797_465_600 + 12 * 3600;
+
+/// A request's target without the key.
+fn target(r: &Request) -> String {
+    r.target.replace(&format!("&api_key={V3_KEY}"), "")
+}
+
+/// Explore's `discover` calls, parameter for parameter: films on a service or to rent or
+/// buy, films released on disc or as a download in the last 548 days, shows on a service;
+/// popular or the best voted of a window; English only or not; the country asked.
+#[test]
+fn explore_s_discover_calls_ask_what_is_available_in_the_country() {
+    use crate::explore::Source;
+    let gb = Context {
+        region: "GB".into(),
+        ..ctx("en-GB")
+    };
+    assert_eq!(
+        target(&gb.discover(TitleKind::Film, Source::Watch, Discover::Popular, DAY, 1)),
+        "/3/discover/movie?language=en-GB&sort_by=popularity.desc&include_adult=false\
+         &include_video=false&watch_region=GB\
+         &with_watch_monetization_types=flatrate%7Cfree%7Cads%7Crent%7Cbuy\
+         &with_original_language=en&page=1"
+    );
+    assert_eq!(
+        target(&gb.discover(TitleKind::Film, Source::Release, Discover::Popular, DAY, 2)),
+        "/3/discover/movie?language=en-GB&sort_by=popularity.desc&include_adult=false\
+         &include_video=false&region=GB&with_release_type=5%7C4\
+         &release_date.gte=2025-06-17&release_date.lte=2026-12-17\
+         &with_original_language=en&page=2"
+    );
+    assert_eq!(
+        target(&gb.discover(TitleKind::Show, Source::Watch, Discover::Popular, DAY, 1)),
+        "/3/discover/tv?language=en-GB&sort_by=popularity.desc&include_adult=false\
+         &include_null_first_air_dates=false&watch_region=GB\
+         &with_watch_monetization_types=flatrate%7Cfree%7Cads%7Crent%7Cbuy\
+         &with_original_language=en&page=1"
+    );
+    let week = Discover::Top {
+        from: Some("2026-12-10"),
+        to: "2026-12-17",
+        votes: 20,
+    };
+    assert_eq!(
+        target(&gb.discover(TitleKind::Film, Source::Watch, week, DAY, 1)),
+        "/3/discover/movie?language=en-GB&sort_by=vote_average.desc&vote_count.gte=20\
+         &without_genres=99%2C10755&include_adult=false&include_video=false\
+         &primary_release_date.lte=2026-12-17&primary_release_date.gte=2026-12-10\
+         &watch_region=GB&with_watch_monetization_types=flatrate%7Cfree%7Cads%7Crent%7Cbuy\
+         &with_original_language=en&page=1"
+    );
+    assert_eq!(
+        target(&gb.discover(TitleKind::Film, Source::Release, week, DAY, 1)),
+        "/3/discover/movie?language=en-GB&sort_by=vote_average.desc&vote_count.gte=20\
+         &without_genres=99%2C10755&include_adult=false&include_video=false\
+         &primary_release_date.lte=2026-12-17&primary_release_date.gte=2026-12-10\
+         &region=GB&with_release_type=5%7C4&release_date.gte=2025-06-17\
+         &release_date.lte=2026-12-17&with_original_language=en&page=1"
+    );
+    // all time, shows, every language, another country, adult titles
+    let any = Context {
+        region: "DE".into(),
+        english_only: false,
+        adult: true,
+        ..ctx("de-DE")
+    };
+    let all = Discover::Top {
+        from: None,
+        to: "2026-12-17",
+        votes: 200,
+    };
+    assert_eq!(
+        target(&any.discover(TitleKind::Show, Source::Watch, all, DAY, 2)),
+        "/3/discover/tv?language=de-DE&sort_by=vote_average.desc&vote_count.gte=200\
+         &include_adult=true&include_null_first_air_dates=false\
+         &first_air_date.lte=2026-12-17&watch_region=DE\
+         &with_watch_monetization_types=flatrate%7Cfree%7Cads%7Crent%7Cbuy&page=2"
+    );
+    assert!(
+        !any.discover(TitleKind::Film, Source::Release, Discover::Popular, DAY, 1)
+            .target
+            .contains("with_original_language")
+    );
+    assert_eq!(gb.explore_scope(), "en-GB/GB/en");
+    assert_eq!(any.explore_scope(), "de-DE/DE/any");
+}
+
+/// A `discover` page read with each title's popularity and vote (none: 0).
+#[test]
+fn a_discover_page_carries_popularity_and_vote() {
+    let c = ctx("en-US");
+    let body = br#"{"page":1,"results":[
+        {"id":910001,"title":"Glass Harbour","release_date":"2026-03-01","popularity":81.5,"vote_average":7.9},
+        {"id":910002,"title":"Odd Numbers","popularity":"lots","vote_average":null},
+        {"id":0,"title":"No Id","popularity":5}]}"#;
+    let got = read_discover(TitleKind::Film, body, &c).expect("read");
+    let seen: Vec<(i64, f64, f64)> = got
+        .iter()
+        .map(|f| (f.title.tmdb, f.popularity, f.vote))
+        .collect();
+    assert_eq!(seen, [(910_001, 81.5, 7.9), (910_002, 0.0, 0.0)]);
+    assert!(read_discover(TitleKind::Film, b"{}", &c).is_err());
+}
+
+/// Search keeps every title, those first made in English first, each part in TMDB's order.
+#[test]
+fn search_ranks_english_titles_first_and_keeps_the_rest() {
+    let c = ctx("en-US");
+    let body = r#"{"page":1,"results":[
+     {"media_type":"movie","id":81,"title":"Lantern Night","original_language":"ko","popularity":90},
+     {"media_type":"tv","id":82,"name":"Lantern Row","original_language":"en","popularity":40},
+     {"media_type":"movie","id":83,"title":"Lanterns","original_language":"fr","popularity":30},
+     {"media_type":"movie","id":84,"title":"The Lantern","original_language":"EN","popularity":20},
+     {"media_type":"movie","id":85,"title":"Lantern Lake","popularity":10}
+    ]}"#;
+    let found = read_search_multi(body.as_bytes(), &c).expect("read");
+    let ids: Vec<i64> = found.iter().map(|f| f.title.tmdb).collect();
+    assert_eq!(ids, [82, 84, 81, 83, 85]);
+    assert_eq!(found[1].original_language.as_deref(), Some("en"));
+    assert_eq!(found[4].original_language, None);
 }
 
 #[test]

@@ -4,7 +4,7 @@
 //! The library's store: one SQLite database on the box's own storage ([`DEFAULT_PATH`], beside
 //! the settings store), never on a share.
 //!
-//! Tables (schema version 11, [`MIGRATIONS`]: one step per version):
+//! Tables (schema version 12, [`MIGRATIONS`]: one step per version):
 //! - `places`: a place's root folder on the box (bytes, as the file system has it, its
 //!   components normalised: no trailing or doubled `/`), what it holds as the user said
 //!   ([`PlaceKind`], `kind`), what its files mostly are (`detected`, counted after each whole
@@ -43,6 +43,10 @@
 //!   backdrop the user didn't pick (`backdrop_picked`) is due to be fetched again at once
 //!   (its `fetched` 0, its groups' `tried` cleared), at the fetcher's pace; its old backdrop
 //!   stays shown until the new one comes ([`Library::put_title`]).
+//! - Step 12: Explore's lists hold only what is available in a country now (`crate::explore`),
+//!   kept with their scope in `explore_lists.language` (the language, the country, the
+//!   English switch: `crate::explore::scope`): the lists kept before, of everything, go
+//!   (fetched again when a UI asks).
 //!
 //! **The user's state survives** because it hangs on the file's row (`files.id`), and the
 //! scanner keeps that row: a rescan finds the same place and path (a changed size or time
@@ -333,6 +337,10 @@ pub const MIGRATIONS: &[&str] = &[
     "UPDATE groups SET tried = NULL WHERE state = 1 AND title IN \
      (SELECT id FROM titles WHERE backdrop_picked = 0);
     UPDATE titles SET fetched = 0 WHERE backdrop_picked = 0;",
+    // 12: Explore's lists of what is available only, each kept with its scope (the
+    // language, the country, the English switch): those kept before go
+    "DELETE FROM explore_items;
+    DELETE FROM explore_lists;",
 ];
 
 /// The connection's settings, at every open.

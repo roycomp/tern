@@ -4,8 +4,9 @@
 //! The library's step 3 on its threads, against a fake TMDB and MDBList (hand-written
 //! answers, made-up titles, an invented key): the matched titles' ratings after a round's
 //! TMDB work and told as a notice, a key MDBList refuses, Explore's lists always answered
-//! (no key, loading, then the list with the library's film linked), "Top rated" from TMDB
-//! when MDBList's catalogue refuses, a film's details, and the setting `explore.top_rated_by`.
+//! (no key, loading, then the list with the library's film linked), "Top rated" from TMDB's
+//! `discover` of what is available, sorted by MDBList's scores, a film's details, and the
+//! settings `explore.top_rated_by`, `explore.region` and `explore.english_only`.
 
 use super::*;
 use tern_api::library::{Explore, ExploreError, ExploreList, RatingSource as By, Window};
@@ -29,7 +30,7 @@ use tern_core::prefs::RatingSource;
 
 const MDB_KEY: &str = "invented-mdblist-key";
 
-/// TMDB as `FakeTmdb` has it, its lists and one more film; MDBList's ratings and catalogue.
+/// TMDB as `FakeTmdb` has it, its `discover` answers and one more film; MDBList's ratings.
 struct Services {
     tmdb: FakeTmdb,
     /// MDBList's requests (target and body), the key left out.
@@ -82,12 +83,6 @@ impl Transport for Services {
             if self.refuse {
                 return Ok(status(401));
             }
-            if t.starts_with("/catalog/movie?") || t.starts_with("/catalog/show?") {
-                return Ok(Response {
-                    body: br#"{"error":"query limit"}"#.to_vec(),
-                    ..status(403)
-                });
-            }
             for kind in ["movie", "show"] {
                 if t.starts_with(&format!("/tmdb/{kind}?")) {
                     let ids = body
@@ -105,23 +100,16 @@ impl Transport for Services {
             let r: Vec<String> = films.iter().map(|(id, t)| film(*id, t)).collect();
             ok(&format!(r#"{{"page":1,"results":[{}]}}"#, r.join(",")))
         };
-        let page2 = t.contains("page=2");
-        if t.starts_with("/3/movie/popular?") {
-            if let Ok(mut a) = self.tmdb.0.lock() {
-                a.push(format!("{}{t}", req.host));
-            }
-            return Ok(if page2 {
-                list(&[])
-            } else {
-                list(&[(910_001, "Glass Harbour"), (11, "Ten Lanterns")])
-            });
-        }
+        // what is available: the films on a service (`watch_region`) and those released on
+        // disc (`region`) alike; none has a popularity or a vote, so each list keeps the
+        // first source's order
+        let popular = t.contains("sort_by=popularity.desc");
         if t.starts_with("/3/discover/movie?") {
             if let Ok(mut a) = self.tmdb.0.lock() {
                 a.push(format!("{}{t}", req.host));
             }
-            return Ok(if page2 {
-                list(&[])
+            return Ok(if popular {
+                list(&[(910_001, "Glass Harbour"), (11, "Ten Lanterns")])
             } else {
                 list(&[(11, "Ten Lanterns"), (910_001, "Glass Harbour")])
             });
@@ -130,13 +118,11 @@ impl Transport for Services {
             let r: Vec<String> = list.iter().map(|(id, n)| show(*id, n)).collect();
             ok(&format!(r#"{{"page":1,"results":[{}]}}"#, r.join(",")))
         };
-        if t.starts_with("/3/tv/popular?") || t.starts_with("/3/discover/tv?") {
+        if t.starts_with("/3/discover/tv?") {
             if let Ok(mut a) = self.tmdb.0.lock() {
                 a.push(format!("{}{t}", req.host));
             }
-            return Ok(if page2 {
-                shows(&[])
-            } else if t.starts_with("/3/tv/popular?") {
+            return Ok(if popular {
                 shows(&[
                     (920_001, "Tidewater Station"),
                     (21, "Harbour Lights"),
@@ -169,13 +155,22 @@ fn keyed() -> LibraryPrefs {
     }
 }
 
-/// A rig whose TMDB thread talks to `Services`, its settings `p`.
+/// A rig whose TMDB thread talks to `Services`, its settings `p`; MDBList's requests.
 fn rig(
     scratch: &Scratch,
     fs: &Fs,
     refuse: bool,
     p: LibraryPrefs,
 ) -> (Rig, Arc<Mutex<Vec<String>>>) {
+    let (r, mdb, _) = rig_asked(scratch, fs, refuse, p);
+    (r, mdb)
+}
+
+/// TMDB's and MDBList's requests (host and target; target and body).
+type Asked = Arc<Mutex<Vec<String>>>;
+
+/// As [`rig`], TMDB's requests too.
+fn rig_asked(scratch: &Scratch, fs: &Fs, refuse: bool, p: LibraryPrefs) -> (Rig, Asked, Asked) {
     let mut cfg = config(scratch, fs);
     let asked = Arc::new(Mutex::new(Vec::new()));
     let mdb = Arc::new(Mutex::new(Vec::new()));
@@ -191,7 +186,7 @@ fn rig(
     let mut r = Rig::start(cfg);
     let _ = r.host.set_prefs(p);
     r.scanned();
-    (r, mdb)
+    (r, mdb, asked)
 }
 
 impl Rig {
@@ -343,16 +338,17 @@ fn explore_without_a_key_is_answered_no_key() {
 }
 
 /// Popular: loading, then the list, its film in the library linked (its file with it for a
-/// `Play`); "Top rated" from TMDB's films of the window when the catalogue refuses, by IMDb;
-/// a film's details asked once, then from memory; the setting's change said for each window.
+/// `Play`); "Top rated" from TMDB's films of the window available, by IMDb; a film's details
+/// asked once, then from memory; the score's change said for each window; Explore's
+/// country's and English switch's for every list, each fetched again for them.
 #[test]
-fn explore_lists_come_with_the_library_s_film_and_fall_back_to_tmdb() {
+fn explore_lists_come_with_the_library_s_film() {
     if no_sqlite() {
         return;
     }
     let scratch = Scratch::new(line!());
     let fs = library();
-    let (mut r, mdb) = rig(&scratch, &fs, false, keyed());
+    let (mut r, mdb, tmdb) = rig_asked(&scratch, &fs, false, keyed());
     // the library's film matched (the link is made when the list is read)
     r.seen("Ten Lanterns matched", |n| match n {
         LibraryNote::Event(LibraryEvent::ItemChanged { item }, _)
@@ -390,8 +386,21 @@ fn explore_lists_come_with_the_library_s_film_and_fall_back_to_tmdb() {
     );
     // the library item it links to is the library's
     assert!(r.details(lanterns).is_ok());
-    // Top rated this week: the catalogue refused (403), TMDB's films of the week instead,
-    // sorted on the box by IMDb's score
+    // what is available in the language's country, English only, on a service or on disc
+    let discover: Vec<String> = asked_tmdb(&tmdb)
+        .into_iter()
+        .filter(|t| t.starts_with("/3/discover/movie?"))
+        .collect();
+    assert_eq!(discover.len(), 2, "{discover:?}");
+    assert!(discover[0].contains("&watch_region=US&"), "{}", discover[0]);
+    assert!(discover[1].contains("&region=US&with_release_type=5%7C4&"));
+    assert!(
+        discover
+            .iter()
+            .all(|t| t.contains("&with_original_language=en&"))
+    );
+    // Top rated this week: TMDB's films of the week available, sorted on the box by IMDb's
+    // score
     let week = ExploreList::TopRated(Window::Week);
     let (first, _) = r.explore(week);
     if first.is_err() {
@@ -404,9 +413,8 @@ fn explore_lists_come_with_the_library_s_film_and_fall_back_to_tmdb() {
     assert_eq!(order, [910_001, 11]);
     let asked = mdb.lock().expect("asked").clone();
     assert!(
-        asked
-            .iter()
-            .any(|a| a.starts_with("/catalog/movie?released_from="))
+        asked.iter().all(|a| !a.starts_with("/catalog/")),
+        "{asked:?}"
     );
     // a film not in the library: its details once from TMDB, then from memory
     let d = r.film_details(910_001).expect("details");
@@ -446,11 +454,54 @@ fn explore_lists_come_with_the_library_s_film_and_fall_back_to_tmdb() {
         matches!(by_critics, Err(ExploreError::Loading)),
         "{by_critics:?}"
     );
+    assert_eq!(r.explore_changed(week), None);
+    // another country: every list said changed; the one kept is of the old country, so
+    // it is fetched again, in the new one
+    let gb = LibraryPrefs {
+        top_rated_by: RatingSource::RtCritics,
+        explore_region: "GB".into(),
+        ..keyed()
+    };
+    let changed = r.host.set_prefs(gb.clone());
+    assert_eq!(changed.len(), ExploreList::ALL.len());
+    let (again, _) = r.explore(ExploreList::Popular);
+    assert!(matches!(again, Err(ExploreError::Loading)), "{again:?}");
+    assert_eq!(r.explore_changed(ExploreList::Popular), None);
+    assert!(r.explore(ExploreList::Popular).0.is_ok());
+    let last = asked_tmdb(&tmdb)
+        .into_iter()
+        .rfind(|t| t.starts_with("/3/discover/movie?"))
+        .expect("asked");
+    assert!(last.contains("&region=GB&"), "{last}");
+    // every language
+    let every = LibraryPrefs {
+        english_only: false,
+        ..gb
+    };
+    assert_eq!(r.host.set_prefs(every).len(), ExploreList::ALL.len());
+    let (again, _) = r.explore(ExploreList::Popular);
+    assert!(matches!(again, Err(ExploreError::Loading)), "{again:?}");
+    assert_eq!(r.explore_changed(ExploreList::Popular), None);
+    let last = asked_tmdb(&tmdb)
+        .into_iter()
+        .rfind(|t| t.starts_with("/3/discover/movie?"))
+        .expect("asked");
+    assert!(!last.contains("with_original_language"), "{last}");
+}
+
+/// TMDB's targets asked so far.
+fn asked_tmdb(tmdb: &Asked) -> Vec<String> {
+    tmdb.lock()
+        .expect("asked")
+        .iter()
+        .filter_map(|a| a.strip_prefix(tern_library::tmdb::http::API_HOST))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Shows as films: Popular shows with the library's show linked to its show's item (the
 /// one `All` of shows gives, which opens its episodes) and no file for the loop; "Top rated"
-/// shows from TMDB's `discover/tv` when the catalogue refuses, by IMDb; a show's details with
+/// shows from TMDB's `discover/tv` of what is available, by IMDb; a show's details with
 /// its seasons and years, once then from memory, a film's of the same id apart.
 #[test]
 fn explore_s_shows_come_with_the_library_s_show() {
@@ -497,7 +548,7 @@ fn explore_s_shows_come_with_the_library_s_show() {
     assert_eq!(d.kind(), ItemKind::Show);
     assert_eq!(popular.items[0].ratings.imdb.map(|s| s.value), Some(86));
     assert_eq!(popular.items[1].ratings.imdb.map(|s| s.value), Some(82));
-    // Top rated this month: the shows' catalogue refused, TMDB's shows of the month
+    // Top rated this month: TMDB's shows of the month available
     let month = ExploreList::TopRatedShows(Window::Month);
     let (top, _) = r.explore_loaded(month);
     assert_eq!(top.by, Some(By::Imdb));
@@ -505,9 +556,7 @@ fn explore_s_shows_come_with_the_library_s_show() {
     assert_eq!(order, [920_001, 920_003]);
     let asked = mdb.lock().expect("asked").clone();
     assert!(
-        asked
-            .iter()
-            .any(|a| a.starts_with("/catalog/show?released_from=")),
+        asked.iter().all(|a| !a.starts_with("/catalog/")),
         "{asked:?}"
     );
     assert!(asked.iter().any(|a| a.starts_with("/tmdb/show?")));

@@ -105,6 +105,15 @@
 //!   [`Kind::Choice`] of `imdb` (the default), `rt_critics` and `rt_audience`
 //!   ([`crate::library::RatingSource`]). A change says every "Top rated" list changed
 //!   (`LibraryEvent::ExploreChanged`), each fetched again in the new order when asked.
+//! - `explore.region`: the country whose streaming services, rentals and shops Explore's
+//!   lists are what is available in, [`TextRule::Region`]: empty (the default) for
+//!   automatic: the country of `library.language` (`en-GB`: GB), else the country of the
+//!   box's time zone, else `US`. Its suggestions are the empty one first, then the countries
+//!   of the library's languages.
+//! - `explore.english_only`: Explore's lists hold only titles first made in English, a
+//!   [`Kind::Switch`], on by default (films and shows alike; search is not filtered).
+//!   A change of either says every Explore list changed (`LibraryEvent::ExploreChanged`),
+//!   each fetched again when asked.
 
 use crate::display::{Mode, UiModeOutcome};
 
@@ -174,6 +183,9 @@ pub enum TextRule {
     /// `A-Z a-z 0-9 _ + - /`, no leading or trailing `/`, no empty part; empty for automatic.
     /// Kept trimmed.
     TimeZone,
+    /// A country as ISO 3166-1 has it, two letters (`GB`), any case; kept and shown in upper
+    /// case. Empty for automatic.
+    Region,
 }
 
 /// What a setting is, and what it can take now (the options of a mode choice come from the

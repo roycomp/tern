@@ -37,8 +37,10 @@
 //! [`FILMS_KEPT`], for [`FILM_KEPT_FOR`]). Films' lists and shows' alike. A round that ended on an Explore wish (TMDB unreachable) doesn't
 //! move the library's retry further out. The pictures of a film kept and of the last
 //! artwork listed are kept in the store while nothing else names them. A change of
-//! `explore.top_rated_by` is said as `ExploreChanged` for every window
-//! ([`FetchShared::set_prefs`]).
+//! `explore.top_rated_by` is said as `ExploreChanged` for every window, one of Explore's
+//! country or English switch as `ExploreChanged` for every list, fetched again when asked
+//! (a list kept is shown only for the scope it was fetched for: the language, the country,
+//! the switch) ([`FetchShared::set_prefs`]).
 //!
 //! **Progress:** counts only, never a title: a journal line at most every
 //! [`super::MATCH_LOG_EVERY`] while a round runs and at the end of a round that matched or
@@ -80,6 +82,8 @@ pub(super) struct FetchShared {
 #[derive(Default)]
 struct FetchWish {
     prefs: Option<LibraryPrefs>,
+    /// Explore's country, as the settings say or worked out (`super::region`).
+    region: String,
     /// Counts the settings' changes: a round under older ones ends.
     generation: u64,
     kick: bool,
@@ -167,8 +171,10 @@ const LISTED_KEPT: usize = 512;
 pub(super) struct ExploreState {
     /// Why nothing can be asked now (no key, the key refused, no HTTPS or no store).
     pub(super) refusal: Option<ExploreError>,
-    pub(super) language: String,
     pub(super) by: tern_core::prefs::RatingSource,
+    /// What a list kept must have been fetched for to be shown
+    /// (`tern_library::explore::scope`).
+    pub(super) scope: String,
 }
 
 impl FetchShared {
@@ -240,10 +246,11 @@ impl FetchShared {
         } else {
             None
         };
+        let scope = tern_library::explore::scope(&prefs.language, &w.region, prefs.english_only);
         ExploreState {
             refusal,
-            language: prefs.language,
             by: prefs.top_rated_by,
+            scope,
         }
     }
 
@@ -324,7 +331,7 @@ impl FetchShared {
         if w.refused {
             return Err(TmdbUnavailable::KeyRefused);
         }
-        let ctx = w.prefs.as_ref().and_then(context);
+        let ctx = w.prefs.as_ref().and_then(|p| context(p, &w.region));
         ctx.map(|c| (c, w.generation)).ok_or(TmdbUnavailable::NoKey)
     }
 
@@ -362,24 +369,36 @@ impl FetchShared {
         }
     }
 
-    /// The library's settings: a change of what TMDB or MDBList is asked with ends the
-    /// round under way and starts another. A change of the score "Top rated" is ordered by
-    /// alone is no new round: its lists are said changed (the events returned, for the UI).
-    pub(super) fn set_prefs(&self, prefs: LibraryPrefs) -> Vec<LibraryEvent> {
+    /// The library's settings, with Explore's country (`region`, worked out by the caller
+    /// when automatic): a change of what TMDB or MDBList is asked with ends the round under
+    /// way and starts another. A change of the score "Top rated" is ordered by alone is no new
+    /// round: its lists are said changed; a change of Explore's country or English switch
+    /// says every list changed (the events returned, for the UI).
+    pub(super) fn set_prefs(&self, prefs: LibraryPrefs, region: String) -> Vec<LibraryEvent> {
         let mut w = self.lock();
         let by_changed = w
             .prefs
             .as_ref()
             .is_some_and(|p| p.top_rated_by != prefs.top_rated_by);
-        let same = w.prefs.as_ref().is_some_and(|p| {
-            p.tmdb_key == prefs.tmdb_key
-                && p.mdblist_key == prefs.mdblist_key
-                && p.language == prefs.language
-                && p.adult == prefs.adult
-                && p.backdrop == prefs.backdrop
-                && p.picture_cache_bytes == prefs.picture_cache_bytes
-        });
-        let changed: Vec<LibraryEvent> = if by_changed {
+        let scope_changed = w
+            .prefs
+            .as_ref()
+            .is_some_and(|p| p.english_only != prefs.english_only || w.region != region);
+        let same = !scope_changed
+            && w.prefs.as_ref().is_some_and(|p| {
+                p.tmdb_key == prefs.tmdb_key
+                    && p.mdblist_key == prefs.mdblist_key
+                    && p.language == prefs.language
+                    && p.adult == prefs.adult
+                    && p.backdrop == prefs.backdrop
+                    && p.picture_cache_bytes == prefs.picture_cache_bytes
+            });
+        let changed: Vec<LibraryEvent> = if scope_changed {
+            ExploreList::ALL
+                .into_iter()
+                .map(|list| LibraryEvent::ExploreChanged { list, error: None })
+                .collect()
+        } else if by_changed {
             [Kind::Films, Kind::Shows]
                 .into_iter()
                 .flat_map(|k| Window::ALL.map(|w| ExploreList::top_rated(k, w)))
@@ -388,6 +407,7 @@ impl FetchShared {
         } else {
             Vec::new()
         };
+        w.region = region;
         if same {
             w.prefs = Some(prefs);
             return changed;
@@ -712,13 +732,15 @@ impl Control for Ctl<'_> {
     }
 }
 
-/// The context TMDB is asked in; none without a key.
-fn context(p: &LibraryPrefs) -> Option<Context> {
+/// The context TMDB is asked in, Explore's lists of `region`; none without a key.
+fn context(p: &LibraryPrefs, region: &str) -> Option<Context> {
     Some(Context {
         key: Key::parse(p.tmdb_key.as_deref()?)?,
         language: p.language.clone(),
         adult: p.adult,
         backdrop: p.backdrop,
+        region: region.to_string(),
+        english_only: p.english_only,
     })
 }
 
@@ -797,11 +819,6 @@ fn mdb_line(r: &MdbRound) -> Option<String> {
             sources.join(", ")
         }
     );
-    if let Some(status) = r.catalog_refused {
-        line.push_str(&format!(
-            "; its catalogue answered {status}: Top rated from TMDB until tomorrow"
-        ));
-    }
     if let Some(why) = &r.stopped {
         line.push_str(&format!("; stopped: {why}"));
     }
@@ -839,7 +856,7 @@ impl FetchThread {
         loop {
             // until kicked, the next round due, or the end; after a failure, only new
             // settings end the wait early (a kick waits for the round due)
-            let (prefs, generation) = {
+            let (prefs, region, generation) = {
                 let mut w = self.shared.lock();
                 let due = Instant::now() + self.wait(offline);
                 while !wakes(&w, offline, last) {
@@ -861,13 +878,13 @@ impl FetchThread {
                     offline = 0;
                 }
                 w.kick = false;
-                (w.prefs.clone(), w.generation)
+                (w.prefs.clone(), w.region.clone(), w.generation)
             };
             last = Some(generation);
             let Some(prefs) = prefs else {
                 continue;
             };
-            let ctx = context(&prefs);
+            let ctx = context(&prefs, &region);
             if told_key != Some(ctx.is_some()) {
                 told_key = Some(ctx.is_some());
                 if ctx.is_none() {
@@ -1255,7 +1272,7 @@ mod tests {
             !shared.want_artwork(ItemId(1), TitleKind::Film, 1),
             "no settings yet"
         );
-        shared.set_prefs(prefs("k"));
+        shared.set_prefs(prefs("k"), "US".into());
         for i in 0..ARTWORK_WAITING as u64 {
             assert!(shared.want_artwork(ItemId(i), TitleKind::Film, 1));
         }
@@ -1273,7 +1290,7 @@ mod tests {
         assert!(!shared.want_artwork(ItemId(50), TitleKind::Show, 2), "idle");
         // the store never opened: the same
         let shared = Arc::new(FetchShared::default());
-        shared.set_prefs(prefs("k"));
+        shared.set_prefs(prefs("k"), "US".into());
         assert!(shared.want_artwork(ItemId(7), TitleKind::Film, 1));
         let (t, heard) = thread(&shared);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1288,7 +1305,7 @@ mod tests {
     #[test]
     fn a_refused_key_answers_every_wish() {
         let shared = Arc::new(FetchShared::default());
-        shared.set_prefs(prefs("refused"));
+        shared.set_prefs(prefs("refused"), "US".into());
         assert!(shared.want_artwork(ItemId(3), TitleKind::Film, 1));
         let generation = shared.lock().generation;
         let (t, heard) = thread(&shared);
@@ -1305,7 +1322,7 @@ mod tests {
             );
             assert!(shared.lock().artwork.is_empty());
             assert!(!waiting.is_finished(), "waits for another key");
-            shared.set_prefs(prefs("another"));
+            shared.set_prefs(prefs("another"), "US".into());
             waiting.join().expect("the wait ends");
         });
         assert!(
@@ -1321,19 +1338,78 @@ mod tests {
     fn the_backdrop_size_in_use_is_the_settings() {
         let shared = FetchShared::default();
         assert_eq!(shared.backdrop_size(), "w1920");
-        shared.set_prefs(LibraryPrefs {
-            backdrop: BackdropSize::Uhd,
-            ..prefs("k")
-        });
+        shared.set_prefs(
+            LibraryPrefs {
+                backdrop: BackdropSize::Uhd,
+                ..prefs("k")
+            },
+            "US".into(),
+        );
         assert_eq!(shared.backdrop_size(), "w3840_and_h2160_bestv2");
         // a new size is new settings: the round under way ends, another starts
         let generation = shared.lock().generation;
-        shared.set_prefs(LibraryPrefs {
-            backdrop: BackdropSize::Original,
-            ..prefs("k")
-        });
+        shared.set_prefs(
+            LibraryPrefs {
+                backdrop: BackdropSize::Original,
+                ..prefs("k")
+            },
+            "US".into(),
+        );
         assert_eq!(shared.lock().generation, generation + 1);
         assert_eq!(shared.backdrop_size(), "original");
+    }
+
+    /// Explore's country or English switch changed: every list said changed, a new round
+    /// (its context's country is the new one); the score alone: the top rated lists only, no
+    /// new round.
+    #[test]
+    fn explore_s_scope_changed_says_every_list_changed() {
+        let shared = FetchShared::default();
+        assert!(
+            shared.set_prefs(prefs("k"), "US".into()).is_empty(),
+            "the first"
+        );
+        assert_eq!(shared.explore_state().scope, "en-US/US/en");
+        let generation = shared.lock().generation;
+        let lists = |events: Vec<LibraryEvent>| -> Vec<ExploreList> {
+            events
+                .into_iter()
+                .map(|e| match e {
+                    LibraryEvent::ExploreChanged { list, error: None } => list,
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(
+            lists(shared.set_prefs(prefs("k"), "GB".into())),
+            ExploreList::ALL
+        );
+        assert_eq!(shared.lock().generation, generation + 1);
+        assert_eq!(shared.explore_state().scope, "en-US/GB/en");
+        let (ctx, _) = shared.search_context().expect("a context");
+        assert_eq!((ctx.region.as_str(), ctx.english_only), ("GB", true));
+        let every = LibraryPrefs {
+            english_only: false,
+            ..prefs("k")
+        };
+        assert_eq!(
+            lists(shared.set_prefs(every.clone(), "GB".into())).len(),
+            10
+        );
+        assert_eq!(shared.explore_state().scope, "en-US/GB/any");
+        assert!(
+            shared.set_prefs(every.clone(), "GB".into()).is_empty(),
+            "the same"
+        );
+        let generation = shared.lock().generation;
+        let by = LibraryPrefs {
+            top_rated_by: tern_core::prefs::RatingSource::RtCritics,
+            ..every
+        };
+        let top = lists(shared.set_prefs(by, "GB".into()));
+        assert_eq!(top.len(), 8);
+        assert!(top.iter().all(|l| l.window().is_some()));
+        assert_eq!(shared.lock().generation, generation, "no new round");
     }
 
     /// The waits after TMDB was unreachable: short while the network comes up, then longer.
@@ -1393,7 +1469,7 @@ mod tests {
     fn lists_a_failed_round_left_are_failed_with_it() {
         use tern_library::explore::{List, Window as LibWindow};
         let shared = Arc::new(FetchShared::default());
-        shared.set_prefs(prefs("0123456789abcdef0123456789abcdef"));
+        shared.set_prefs(prefs("0123456789abcdef0123456789abcdef"), "US".into());
         let popular = ExploreWish::List(List::Popular(TitleKind::Film));
         let shows = ExploreWish::List(List::Popular(TitleKind::Show));
         let top = ExploreWish::List(List::TopRated {
@@ -1452,7 +1528,7 @@ mod tests {
     #[test]
     fn films_kept_a_day_and_the_pictures_in_use() {
         let shared = Arc::new(FetchShared::default());
-        shared.set_prefs(prefs("k"));
+        shared.set_prefs(prefs("k"), "US".into());
         let (t, _heard) = thread(&shared);
         let mut r = report();
         let mut c = ctl(&t, &mut r);

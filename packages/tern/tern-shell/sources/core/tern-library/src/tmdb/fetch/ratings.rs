@@ -62,8 +62,6 @@ pub struct MdbRound {
     pub sources: BTreeSet<String>,
     /// Why MDBList stopped being asked, if it did (its URLs redacted).
     pub stopped: Option<String>,
-    /// The catalogue's refusal (its status), if it refused.
-    pub catalog_refused: Option<u16>,
 }
 
 /// MDBList's key and where it stands, kept across rounds by the fetching thread.
@@ -76,8 +74,6 @@ pub struct Mdb {
     batch_refused: bool,
     /// Nothing asked before this (seconds since the epoch): a limit reached.
     resume_at: i64,
-    /// The catalogue not asked before this: refused (its query limit) until the next day.
-    pub(super) catalog_resume_at: i64,
     /// Requests sent since the thread began.
     pub requests: u64,
     round: MdbRound,
@@ -128,10 +124,6 @@ impl Mdb {
             self.resume_at = self.resume_at.max(t);
         }
         self.round.stopped = Some(why);
-    }
-
-    pub(super) fn note_catalog(&mut self, status: u16) {
-        self.round.catalog_refused = Some(status);
     }
 
     /// The sources' names an answer carried, at most [`SOURCES_KEPT`] in the round's account.

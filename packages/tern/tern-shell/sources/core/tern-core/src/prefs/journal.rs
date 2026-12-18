@@ -172,6 +172,14 @@ fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
             }
         }
         (Shape::Text(super::TextRule::Locale), _) => p.library_language(),
+        (Shape::Text(super::TextRule::Region), _) => {
+            let region = p.explore_region();
+            if region.is_empty() {
+                "Automatic".into()
+            } else {
+                region
+            }
+        }
         (Shape::Text(super::TextRule::TimeZone), _) => {
             let zone = p.time_zone();
             if zone.is_empty() {
