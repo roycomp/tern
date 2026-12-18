@@ -28,15 +28,33 @@
 //!
 //! Only ids leave the box (TMDB's, TVDB's) with the settings' profile and folder; never a
 //! title, a path of the box or a file's name. Nothing is written anywhere on the box.
+//!
+//! **What they tell** (docs/decisions/0016-radarr-and-sonarr-tell-tern.md, read-only): the
+//! history since the last row handled ([`history`]: `GET /api/v3/history/since?date=<time>`
+//! with the title of each row, read into [`events::ArrEvent`]s), and the instance's titles
+//! with its root folders ([`title_list`]: `GET /api/v3/rootfolder`, then `GET /api/v3/movie`
+//! or `GET /api/v3/series`), for the titles taken out whole, which leave no history. Both
+//! lists may be large: they alone are read up to [`http::LARGE_BODY`] ([`LARGE_JSON`]).
 
+pub mod events;
 pub mod http;
+pub mod paths;
 
 use tern_core::json::{self, Value};
 use tern_core::prefs::ArrInstance;
 
 use crate::tmdb::api::{Context, read_tvdb_id};
 use crate::tmdb::http::{Response, Transport};
+use events::{ArrEvent, ArrTitle, Cursor};
 use http::{ArrRequest, ArrTransport};
+
+/// How much of a large list's JSON is read at most: its whole body, and values enough for
+/// thousands of titles.
+pub const LARGE_JSON: json::Limits = json::Limits {
+    max_bytes: http::LARGE_BODY,
+    max_depth: 64,
+    max_values: 4_000_000,
+};
 
 /// A refusal's message is at most this many characters.
 pub const MAX_MESSAGE: usize = 120;
@@ -205,6 +223,79 @@ pub fn status(t: &mut dyn ArrTransport, service: Service) -> Status {
         Some(version) => Status::Connected(clean(version, MAX_VERSION)),
         None => Status::Invalid,
     }
+}
+
+/// The history's events after `since` (the module's comment), and where it is read to now
+/// (none: nothing newer).
+pub fn history(
+    t: &mut dyn ArrTransport,
+    service: Service,
+    since: &Cursor,
+) -> Result<(Vec<ArrEvent>, Option<Cursor>), Fail> {
+    if !events::valid_date(&since.date) {
+        return Err(Fail::NotConfigured);
+    }
+    let with = match service {
+        Service::Radarr => "includeMovie=true",
+        Service::Sonarr => "includeSeries=true&includeEpisode=false",
+    };
+    let target = format!(
+        "/api/v3/history/since?date={}&{with}",
+        query_value(&since.date)
+    );
+    let rows = large_json_of(&call(t, &ArrRequest::large(target))?)?;
+    if !matches!(rows, Value::Array(_)) {
+        return Err(Fail::Unreachable);
+    }
+    Ok(events::from_history(service, &rows, since.id))
+}
+
+/// An instance's titles and root folders.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TitleList {
+    pub roots: Vec<String>,
+    pub titles: Vec<ArrTitle>,
+}
+
+/// The instance's titles and its root folders (the module's comment).
+pub fn title_list(t: &mut dyn ArrTransport, service: Service) -> Result<TitleList, Fail> {
+    let roots = json_of(&call(t, &ArrRequest::get("/api/v3/rootfolder"))?)?;
+    if !matches!(roots, Value::Array(_)) {
+        return Err(Fail::Unreachable);
+    }
+    let target = match service {
+        Service::Radarr => "/api/v3/movie",
+        Service::Sonarr => "/api/v3/series",
+    };
+    let list = large_json_of(&call(t, &ArrRequest::large(target))?)?;
+    if !matches!(list, Value::Array(_)) {
+        return Err(Fail::Unreachable);
+    }
+    Ok(TitleList {
+        roots: events::root_folders(&roots),
+        titles: events::titles_of(service, &list),
+    })
+}
+
+/// `v` for a query: every byte but letters, digits, `-`, `.`, `_` and `~` percent-encoded.
+fn query_value(v: &str) -> String {
+    let mut out = String::new();
+    for b in v.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// A `2xx` answer's JSON within [`LARGE_JSON`].
+fn large_json_of(resp: &Response) -> Result<Value, Fail> {
+    if !(200..300).contains(&resp.status) {
+        return Err(Fail::Unreachable);
+    }
+    json::parse_with(&resp.body, LARGE_JSON).map_err(|_| Fail::Unreachable)
 }
 
 /// The film from Radarr's lookups: by its TMDB id, else by the search term `tmdb:<id>`.

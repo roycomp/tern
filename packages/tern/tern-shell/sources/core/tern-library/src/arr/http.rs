@@ -8,7 +8,9 @@
 //! its name against the host; none in a build without FFmpeg, where such a URL is
 //! unreachable). The HTTP/1.1 is TMDB's client's (`crate::tmdb::http`: its answer reader,
 //! [`read_response`]): one request per connection, no compression, the body at most
-//! [`MAX_BODY`], the whole exchange within [`TIMEOUT`]. A redirect is never followed: a
+//! [`MAX_BODY`], the whole exchange within [`TIMEOUT`]; the catch-up's lists (an instance's
+//! whole history since a time, all its titles: ADR-0016) at most [`LARGE_BODY`] within
+//! [`LARGE_TIMEOUT`], asked so by the request alone ([`ArrRequest::large`]). A redirect is never followed: a
 //! `3xx` is an answer like any other (which no Radarr gives its API's callers).
 //!
 //! The key goes in the `X-Api-Key` header only, never in a URL. A request's `Debug` is its
@@ -27,6 +29,10 @@ use crate::tmdb::http::{NetError, Response, Stream, read_response};
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// An answer's body is at most this long.
 pub const MAX_BODY: usize = 1 << 20;
+/// A large list's body ([`ArrRequest::large`]) is at most this long.
+pub const LARGE_BODY: usize = 32 << 20;
+/// The longest one exchange for a large list takes.
+pub const LARGE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A request's method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,12 +42,14 @@ pub enum Method {
 }
 
 /// A request to an instance: its path from `/api/` with its query (the URL's base path is
-/// put before it), and a POST's JSON body.
+/// put before it), a POST's JSON body, and whether its answer may be a large list.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ArrRequest {
     pub method: Method,
     pub target: String,
     pub body: Option<Vec<u8>>,
+    /// The answer may be [`LARGE_BODY`] long and take [`LARGE_TIMEOUT`].
+    pub large: bool,
 }
 
 impl ArrRequest {
@@ -50,6 +58,15 @@ impl ArrRequest {
             method: Method::Get,
             target: target.into(),
             body: None,
+            large: false,
+        }
+    }
+
+    /// A GET whose answer is a large list (the module's comment).
+    pub fn large(target: impl Into<String>) -> ArrRequest {
+        ArrRequest {
+            large: true,
+            ..ArrRequest::get(target)
         }
     }
 
@@ -58,6 +75,7 @@ impl ArrRequest {
             method: Method::Post,
             target: target.into(),
             body: Some(body),
+            large: false,
         }
     }
 
@@ -190,6 +208,8 @@ pub struct Lan<C: LanConnector> {
     key: String,
     connector: C,
     timeout: Duration,
+    /// A large list's ([`ArrRequest::large`]).
+    large_timeout: Duration,
     max_body: usize,
 }
 
@@ -201,13 +221,15 @@ impl<C: LanConnector> Lan<C> {
             key: key.trim().to_string(),
             connector,
             timeout: TIMEOUT,
+            large_timeout: LARGE_TIMEOUT,
             max_body: MAX_BODY,
         }
     }
 
-    /// With another timeout for each exchange (a test's).
+    /// With another timeout for each exchange, a large list's too (a test's).
     pub fn with_timeout(mut self, timeout: Duration) -> Lan<C> {
         self.timeout = timeout;
+        self.large_timeout = timeout;
         self
     }
 
@@ -260,7 +282,12 @@ impl<C: LanConnector> ArrTransport for Lan<C> {
         if !sendable(&req.target, &self.key) {
             return Err(NetError::Refused);
         }
-        let deadline = Instant::now() + self.timeout;
+        let (timeout, cap) = if req.large {
+            (self.large_timeout, LARGE_BODY)
+        } else {
+            (self.timeout, self.max_body)
+        };
+        let deadline = Instant::now() + timeout;
         let mut stream = self.connector.connect(&self.url, deadline)?;
         let write = |s: &mut Box<dyn Stream>| -> io::Result<()> {
             s.write_all(&self.bytes(req))?;
@@ -271,7 +298,7 @@ impl<C: LanConnector> ArrTransport for Lan<C> {
             k => NetError::Io(k.to_string()),
         })?;
         // a redirect's `Location` isn't followed
-        read_response(&mut stream, self.max_body).map(|(resp, _)| resp)
+        read_response(&mut stream, cap).map(|(resp, _)| resp)
     }
 
     fn authority(&self) -> String {

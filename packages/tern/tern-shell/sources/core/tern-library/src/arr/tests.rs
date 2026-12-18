@@ -740,3 +740,114 @@ fn only_the_configured_host_is_ever_contacted() {
     );
     assert_eq!(server.connections.load(Ordering::SeqCst), before);
 }
+
+#[test]
+fn the_history_since_the_cursor_is_read_into_events() {
+    let rows = r#"[
+        {"id":5,"movieId":7,"sourceTitle":"x","date":"2026-12-01T10:00:00Z","eventType":"grabbed","data":{}},
+        {"id":6,"movieId":7,"sourceTitle":"x","date":"2026-12-01T10:00:01Z","eventType":"downloadFolderImported","data":{"importedPath":"/data/films/F (2020)/f.mkv"},"movie":{"path":"/data/films/F (2020)","tmdbId":603}}
+    ]"#;
+    let mut t = Scripted::new(vec![(Method::Get, "/api/v3/history/since", ok(200, rows))]);
+    let since = Cursor {
+        date: "2026-12-01T09:59:00.5+00:00".into(),
+        id: 4,
+    };
+    let (events, cursor) = history(&mut t, Service::Radarr, &since).expect("read");
+    assert_eq!(
+        t.paths(),
+        ["/api/v3/history/since?date=2026-12-01T09%3A59%3A00.5%2B00%3A00&includeMovie=true"]
+    );
+    assert!(t.seen[0].large, "a large list");
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        &events[0],
+        events::ArrEvent::Imported { title, upgrade: false, .. } if title.tmdb == Some(603)
+    ));
+    assert_eq!(cursor.map(|c| c.id), Some(6));
+    // Sonarr's asks for the series, not the episodes
+    let mut t = Scripted::new(vec![(Method::Get, "/api/v3/history/since", ok(200, "[]"))]);
+    assert_eq!(history(&mut t, Service::Sonarr, &since), Ok((vec![], None)));
+    assert!(t.paths()[0].ends_with("&includeSeries=true&includeEpisode=false"));
+    // not a list, the key refused, a strange cursor
+    let mut t = Scripted::new(vec![(Method::Get, "/api/v3/history/since", ok(200, "{}"))]);
+    assert_eq!(
+        history(&mut t, Service::Radarr, &since),
+        Err(Fail::Unreachable)
+    );
+    let mut t = Scripted::new(vec![(Method::Get, "/api/v3/history/since", ok(401, ""))]);
+    assert_eq!(
+        history(&mut t, Service::Radarr, &since),
+        Err(Fail::KeyRefused)
+    );
+    let mut t = Scripted::new(vec![]);
+    let odd = Cursor {
+        date: "now&x=1".into(),
+        id: 0,
+    };
+    assert_eq!(
+        history(&mut t, Service::Radarr, &odd),
+        Err(Fail::NotConfigured)
+    );
+    assert!(t.seen.is_empty(), "never sent");
+}
+
+#[test]
+fn the_title_list_with_its_root_folders() {
+    let mut t = Scripted::new(vec![
+        (
+            Method::Get,
+            "/api/v3/rootfolder",
+            ok(200, r#"[{"path":"/data/tv"}]"#),
+        ),
+        (
+            Method::Get,
+            "/api/v3/series",
+            ok(
+                200,
+                r#"[{"path":"/data/tv/S","tvdbId":5,"statistics":{"episodeFileCount":2}}]"#,
+            ),
+        ),
+    ]);
+    let list = title_list(&mut t, Service::Sonarr).expect("read");
+    assert_eq!(t.paths(), ["/api/v3/rootfolder", "/api/v3/series"]);
+    assert_eq!((t.seen[0].large, t.seen[1].large), (false, true));
+    assert_eq!(list.roots, vec!["/data/tv".to_string()]);
+    assert_eq!(list.titles.len(), 1);
+    assert_eq!(list.titles[0].tvdb, Some(5));
+    let mut t = Scripted::new(vec![(Method::Get, "/api/v3/rootfolder", ok(500, ""))]);
+    assert_eq!(title_list(&mut t, Service::Radarr), Err(Fail::Unreachable));
+}
+
+#[test]
+fn only_a_large_list_may_be_larger_than_the_cap() {
+    // a list of 2 MiB: above the cap of every other answer
+    let big = format!(
+        "[{}]",
+        (0..20_000)
+            .map(|i| format!(r#"{{"id":{i},"path":"/data/films/{i:0>80}","hasFile":true}}"#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    assert!(big.len() > http::MAX_BODY);
+    let server = StandIn::start(Box::new(move |_, path| {
+        let body = if path.ends_with("/rootfolder") {
+            "[]".to_string()
+        } else {
+            big.clone()
+        };
+        Some((200, String::new(), body))
+    }));
+    let mut lan = Lan::new(server.url(""), KEY, Tcp::new(std::path::Path::new("/none")));
+    assert_eq!(
+        lan.send(&ArrRequest::get("/api/v3/movie"))
+            .map(|r| r.status),
+        Err(NetError::TooLarge)
+    );
+    let list = lan
+        .send(&ArrRequest::large("/api/v3/movie"))
+        .expect("a large list");
+    assert!(list.body.len() > http::MAX_BODY);
+    let mut lan = Lan::new(server.url(""), KEY, Tcp::new(std::path::Path::new("/none")));
+    let titles = title_list(&mut lan, Service::Radarr).expect("read whole");
+    assert_eq!(titles.titles.len(), 20_000);
+}
