@@ -2208,6 +2208,11 @@ fn toast(fonts: &Fonts, view: &View, over_video: bool, lift: f32) -> Option<Laye
     Some(l)
 }
 
+/// A film screen's scroll down to its information and its cast row's along, for the view.
+pub fn detail_scrolls(d: &crate::detail::DetailView) -> (f32, f32) {
+    detail::scrolls(d)
+}
+
 /// The arrival notice's capsule: its height, the room round its words, its words' widest.
 const NOTICE_H: f32 = 52.0;
 const NOTICE_PAD: f32 = 28.0;

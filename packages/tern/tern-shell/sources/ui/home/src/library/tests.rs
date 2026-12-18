@@ -557,3 +557,50 @@ fn an_arrival_is_passed_on_once() {
     let got = l.on_event(LibraryEvent::Arrived { arrival: a.clone() }, Duration::ZERO);
     assert_eq!(got, vec![Update::Arrived(a)]);
 }
+
+#[test]
+fn a_file_s_information_is_asked_answered_and_asked_again_when_the_core_was_busy() {
+    let mut l = Library::new();
+    l.take_requests();
+    l.ask_file_info(ItemId(4));
+    let asked = l.take_requests();
+    let [Request::Library(LibraryRequest::FileInfo { id, item })] = asked.as_slice() else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(*item, ItemId(4));
+    // busy: asked again a moment later, nothing passed on
+    let got = l.on_event(
+        LibraryEvent::FileInfo {
+            id: *id,
+            item: ItemId(4),
+            info: Err(LibraryError::Busy),
+        },
+        Duration::ZERO,
+    );
+    assert!(got.is_empty());
+    l.tick(RETRY_AFTER);
+    let asked = l.take_requests();
+    let [Request::Library(LibraryRequest::FileInfo { id, .. })] = asked.as_slice() else {
+        panic!("{asked:?}");
+    };
+    // a probe's failure is passed on
+    let got = l.on_event(
+        LibraryEvent::FileInfo {
+            id: *id,
+            item: ItemId(4),
+            info: Err(LibraryError::Probe(
+                tern_api::library::ProbeError::Unreadable,
+            )),
+        },
+        Duration::ZERO,
+    );
+    assert_eq!(
+        got,
+        vec![Update::FileInfo {
+            item: ItemId(4),
+            info: Err(LibraryError::Probe(
+                tern_api::library::ProbeError::Unreadable
+            )),
+        }]
+    );
+}

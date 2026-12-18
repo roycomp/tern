@@ -484,6 +484,8 @@ pub enum Action {
     AskExploreDetails(Kind, u64),
     /// Ask a library item as it is now (an Explore title's in the library).
     AskItem(ItemId),
+    /// Ask what a library item's file is (a film's screen's information).
+    AskFileInfo(ItemId),
     /// Search this (a new search, the earlier ones' answers dropped); none: nothing typed,
     /// nothing searched.
     Search(Option<SearchQuery>),
@@ -3031,6 +3033,18 @@ impl Home {
             .is_some_and(|v| v.artwork_answered(item, choices))
     }
 
+    /// The core's answer to the file a film's screen asked for; whether it changed what
+    /// shows.
+    pub fn file_answered(
+        &mut self,
+        item: ItemId,
+        info: Result<Box<lib::FileInfo>, LibraryError>,
+    ) -> bool {
+        self.detail
+            .as_mut()
+            .is_some_and(|d| d.file_answered(item, info))
+    }
+
     /// What a key on a film's screen asked, carried out.
     fn detail_step(&mut self, step: crate::detail::Step, now: Duration) -> Vec<Action> {
         use crate::detail::Step as S;
@@ -3054,6 +3068,7 @@ impl Home {
                 vec![Action::Library(LibraryRequest::Remove { item: item.id })]
             }
             S::AskArtwork(item) => vec![Action::Library(LibraryRequest::Artwork { item })],
+            S::AskFileInfo(item) => vec![Action::AskFileInfo(item)],
             S::SetArtwork {
                 item,
                 poster,

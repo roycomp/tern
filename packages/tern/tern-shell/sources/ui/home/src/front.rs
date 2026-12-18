@@ -289,6 +289,7 @@ impl Front {
                 }
                 Action::AskItem(item) => self.library.ask_item(item),
                 Action::AskTop(kind, w) => self.library.set_top(kind, w),
+                Action::AskFileInfo(item) => self.library.ask_file_info(item),
                 Action::Search(query) => self.library.ask_search(query),
                 Action::Power(r) => {
                     self.say(&format!("power: {r:?} asked"));
@@ -625,8 +626,15 @@ impl Front {
                     return;
                 }
             }
-            // shown in the next round
-            Update::FileInfo { .. } => return,
+            // whether it was read, never its name
+            Update::FileInfo { item, info } => {
+                if let Err(e) = &info {
+                    self.say(&format!("library: a file's information not had: {e:?}"));
+                }
+                if !self.home.file_answered(item, info) {
+                    return;
+                }
+            }
             // its kind and count only, never the title
             Update::Arrived(a) => {
                 self.say(&format!(

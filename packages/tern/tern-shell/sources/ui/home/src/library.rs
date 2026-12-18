@@ -380,6 +380,12 @@ impl Library {
         self.ask(Asked::Details(item));
     }
 
+    /// What a library item's file is, read from it (the core answers at once what it read
+    /// before).
+    pub fn ask_file_info(&mut self, item: ItemId) {
+        self.ask(Asked::FileInfo(item));
+    }
+
     /// The window `kind`'s "Top rated" row shows.
     pub fn top(&self, kind: Kind) -> Window {
         self.top[shelf_of(kind)].unwrap_or(DEFAULT_TOP)

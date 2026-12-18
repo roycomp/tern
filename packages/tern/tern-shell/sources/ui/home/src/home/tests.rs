@@ -1320,6 +1320,7 @@ fn a_shows_options_send_the_core_its_requests() {
                 | Action::CloseAll
                 | Action::AskExplore(_)
                 | Action::AskTop(..)
+                | Action::AskFileInfo(_)
                 | Action::AskExploreDetails(..)
                 | Action::AskItem(_)
                 | Action::Search(_)

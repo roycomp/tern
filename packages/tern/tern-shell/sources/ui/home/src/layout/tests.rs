@@ -2636,3 +2636,72 @@ fn the_arrival_notice_sits_clear_of_the_bars_and_only_fades_never_over_the_wizar
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
     assert_eq!(notice_glass(&s, "Added:", &f), None);
 }
+
+#[test]
+fn a_film_s_information_reads_its_file_and_its_cast_s_pictures_wait_until_near() {
+    use crate::detail::{FileState, Part};
+    let f = fonts();
+    let mut h = home(8);
+    // a film's screen, from its tile
+    h.focus = Focus::Row { row: 1, col: 0 };
+    h.key(Key::Select, false, NOW);
+    let d = h.detail.as_mut().expect("its screen");
+    d.item.details = Some(Box::new(tern_api::library::Details {
+        directors: vec!["Petra Vale".into()],
+        cast: (0..20)
+            .map(|i| tern_api::library::CastMember {
+                name: format!("Person {i}"),
+                character: Some("A part".into()),
+                profile: Some(PictureId(500 + i)),
+            })
+            .collect(),
+        ..tern_api::library::Details::default()
+    }));
+    let id = d.item.id;
+    let portraits = |s: &Scene| {
+        s.layers
+            .iter()
+            .flat_map(|l| &l.shapes)
+            .filter_map(|s| s.pic.map(|p| p.key.picture))
+            .filter(|p| p.0 >= 500)
+            .count()
+    };
+    // on the buttons: nothing of the information, no portrait asked
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert_eq!(portraits(&s), 0);
+    assert_eq!(
+        h.key(Key::Down, false, NOW),
+        vec![crate::home::Action::AskFileInfo(id)]
+    );
+    assert_eq!(h.detail.as_ref().map(|d| d.part), Some(Part::Info));
+    let words = said(&h, &f);
+    for w in [
+        "The film",
+        "The file",
+        "Reading the file\u{2026}",
+        "Cast",
+        "Petra Vale",
+    ] {
+        assert!(words.iter().any(|t| t == w), "{w}: {words:?}");
+    }
+    // in view: the portraits on screen asked, not the rest of the row
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    let n = portraits(&s);
+    assert!(n > 0 && n < 20, "{n}");
+    // every word and portrait inside the frame's foot, whatever the row's scroll
+    for l in &s.layers {
+        for g in &l.glyphs {
+            assert!(g.y + g.h <= VIEW_H - 24.0, "{}", g.y);
+        }
+    }
+    // a file that can't be read says why in plain words
+    assert!(h.file_answered(id, Err(tern_api::library::LibraryError::Missing)));
+    assert!(said(&h, &f).iter().any(|t| t.starts_with("The file isn")));
+    assert!(matches!(
+        h.detail.as_ref().and_then(|d| d.file.clone()),
+        Some(FileState::Failed(_))
+    ));
+    // Up: the buttons again
+    h.key(Key::Up, false, NOW);
+    assert_eq!(h.detail.as_ref().map(|d| d.part), Some(Part::Buttons));
+}

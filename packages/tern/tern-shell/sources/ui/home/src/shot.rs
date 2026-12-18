@@ -195,6 +195,9 @@ pub enum Shot {
     /// The arrival notice: on Home's hero, or over a file playing (its overlay up when the
     /// title wasn't asked for); a title asked for through Tern ("Downloaded: …") or not.
     Notice { player: bool, requested: bool },
+    /// A film's screen scrolled down to its information, its file read (Dolby Vision over
+    /// HDR10 with HDR10+, TrueHD Atmos and more); `along`: the focus moved along its cast.
+    DetailInfo { along: bool },
     /// The hero's card with Details focused (0), the film's screen it opens (100), or the
     /// change between them that far (percent of the morph: its Details becoming Options).
     HeroMorph(u8),
@@ -313,6 +316,8 @@ impl Shot {
             "art-show-bubble" => Some(Shot::ArtShowBubble),
             "art-show-episode" => Some(Shot::ArtShowEpisode),
             "art-detail" => Some(Shot::ArtDetail),
+            "art-detail-info" => Some(Shot::DetailInfo { along: false }),
+            "art-detail-cast" => Some(Shot::DetailInfo { along: true }),
             "notice-home" => Some(Shot::Notice {
                 player: false,
                 requested: false,
@@ -1100,6 +1105,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::ArtShowEpisode
         | Shot::ArtDetail
         | Shot::Notice { .. }
+        | Shot::DetailInfo { .. }
         | Shot::HeroMorph(_)
         | Shot::ArtChoose
         | Shot::ArtAll
@@ -1383,6 +1389,7 @@ pub fn png(
         | Shot::ArtShowEpisode
         | Shot::ArtDetail
         | Shot::Notice { .. }
+        | Shot::DetailInfo { .. }
         | Shot::HeroMorph(_)
         | Shot::ArtChoose
         | Shot::ArtAll
@@ -1445,6 +1452,7 @@ pub fn png(
             | Shot::ArtShowEpisode
             | Shot::ArtDetail
             | Shot::Notice { .. }
+            | Shot::DetailInfo { .. }
             | Shot::HeroMorph(_)
             | Shot::ArtChoose
             | Shot::ArtAll
@@ -1501,6 +1509,7 @@ pub fn png(
         }
         Shot::ArtDetail => &[Key::Right, Key::Select, Key::Right, Key::Select],
         Shot::Notice { .. } => &[],
+        Shot::DetailInfo { .. } => &[Key::Right, Key::Select, Key::Down],
         Shot::HeroMorph(_) => &[Key::Right],
         Shot::ArtChoose => &[
             Key::Right,
@@ -1675,6 +1684,22 @@ pub fn png(
             }
         }
         Shot::ArtRow(_) | Shot::ArtHero | Shot::ArtTv | Shot::ArtDetail | Shot::HeroMorph(_) => {}
+        Shot::DetailInfo { along } => {
+            if let Some(d) = home.detail.as_mut()
+                && let Some(details) = d.item.details.as_mut()
+            {
+                people(details);
+                let id = d.item.id;
+                let name = crate::library::words::hero_title(&d.item);
+                home.file_answered(id, Ok(Box::new(dolby_vision_file(&name))));
+            }
+            if along {
+                // along the cast, past the first screenful
+                for _ in 0..13 {
+                    home.key(Key::Right, false, now);
+                }
+            }
+        }
         Shot::Notice { player, requested } => {
             if player {
                 now = play(&mut home, Shot::Playing, playback, now);
@@ -2332,3 +2357,120 @@ pub fn glass_reference_2(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene
 
 #[cfg(test)]
 mod tests;
+
+/// A film's made-up people: two directors, writers, a release date and twenty of a cast,
+/// most with a portrait (the API's fake's pictures 71 to 87).
+fn people(d: &mut Details) {
+    const CAST: [(&str, &str); 20] = [
+        ("Ada Brightwater", "Iris"),
+        ("Tom Fenwick", "The Lamplighter"),
+        ("Mira Solberg", "Agnes"),
+        ("Jonah Peel", "The Mayor"),
+        ("Rosa Kettering", "Widow Hale"),
+        ("Ilan Moor", "Young Tom"),
+        ("Bea Arkwright", "The Schoolteacher"),
+        ("Cass Ondine", "Ferry Captain"),
+        ("Pell Hart", "Constable Rook"),
+        ("Wen Ashby", "The Glassblower"),
+        ("Noa Fitch", "Innkeeper"),
+        ("Dov Larkin", "The Stranger"),
+        ("Esme Quill", "Choir Girl"),
+        ("Hal Brandt", "Night Watchman"),
+        ("Lio Marsh", "Coal Merchant"),
+        ("Tova Wren", "The Doctor"),
+        ("Gus Penhale", "Ticket Seller"),
+        ("Rhea Coyle", "Lantern Maker's Wife"),
+        ("Saul Dennet", "Old Fisherman"),
+        ("Ivy Prentice", "The Girl at the Window"),
+    ];
+    let mut portraits = 71..=87u64;
+    d.cast = CAST
+        .iter()
+        .enumerate()
+        .map(|(i, (name, part))| lib::CastMember {
+            name: (*name).to_string(),
+            character: Some((*part).to_string()),
+            profile: if matches!(i, 5 | 11 | 17) {
+                None
+            } else {
+                portraits.next().map(PictureId)
+            },
+        })
+        .collect();
+    d.directors = vec!["Petra Vale".into(), "Anselm Rook".into()];
+    d.writers = vec!["Petra Vale".into(), "Marguerite Okonkwo-Hale".into()];
+    d.date = Some(Date {
+        year: 2016,
+        month: 3,
+        day: 11,
+    });
+}
+
+/// A made-up 4K file: Dolby Vision 8.1 over HDR10 with HDR10+, TrueHD Atmos 7.1, E-AC-3
+/// Atmos, AC-3 and DTS:X tracks, three subtitles.
+fn dolby_vision_file(title: &str) -> lib::FileInfo {
+    use tern_api::playback::status::{Dynamic, Rational};
+    use tern_api::playback::tracks::{Bitstream, Layout, TrackFlags, TrackId};
+    let track = |id, codec: &str, b, atmos, dts_x, (main, lfe), lang: &str| lib::AudioInfo {
+        id: TrackId(id),
+        codec: codec.into(),
+        format: Some(b),
+        atmos,
+        dts_x,
+        channels: main + lfe,
+        layout: Some(Layout { main, lfe }),
+        rate: Some(48_000),
+        language: lang.into(),
+        language_code: Some(lang.into()),
+        title: String::new(),
+        flags: TrackFlags::default(),
+    };
+    let sub = |id, lang: &str, forced| lib::SubtitleInfo {
+        id: TrackId(id),
+        codec: "hdmv_pgs_subtitle".into(),
+        pictures: true,
+        language: lang.into(),
+        language_code: Some(lang.into()),
+        title: String::new(),
+        flags: TrackFlags {
+            forced,
+            ..TrackFlags::default()
+        },
+    };
+    lib::FileInfo {
+        name: format!("{title} (2016) [2160p UHD BluRay REMUX DV HDR10+ TrueHD Atmos 7.1].mkv"),
+        container: "matroska,webm".into(),
+        size: 58_412_903_118,
+        duration: Some(Duration::from_secs(112 * 60)),
+        video: Some(lib::VideoInfo {
+            codec: "hevc".into(),
+            profile: Some("Main 10".into()),
+            width: 3840,
+            height: 2160,
+            frame_rate: Rational::new(24_000, 1001),
+            bit_depth: 10,
+            dynamic: Dynamic::Hdr10,
+            dolby_vision: Some(lib::DolbyVisionInfo {
+                profile: 8,
+                level: Some(6),
+                compatibility: 1,
+                base: lib::DolbyVisionInfo::base_of(1),
+            }),
+            hdr10_plus: true,
+            max_luminance: Some(1000),
+            max_cll: Some(1100),
+            max_fall: Some(380),
+        }),
+        audio: vec![
+            track(1, "truehd", Bitstream::TrueHd, true, false, (7, 1), "eng"),
+            track(2, "dts", Bitstream::DtsHdMa, false, true, (7, 1), "eng"),
+            track(3, "eac3", Bitstream::Eac3, true, false, (5, 1), "eng"),
+            track(4, "ac3", Bitstream::Ac3, false, false, (5, 1), "fra"),
+        ],
+        subtitles: vec![
+            sub(5, "eng", false),
+            sub(6, "eng", true),
+            sub(7, "fra", false),
+        ],
+    }
+}

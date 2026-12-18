@@ -43,7 +43,7 @@ fn film_name(title: &str, edition: Option<&str>, part: Option<u8>) -> String {
 }
 
 /// A date as people write it in most places: `5 March 2024`.
-fn date(d: tern_api::library::Date) -> String {
+pub fn date(d: tern_api::library::Date) -> String {
     const MONTHS: [&str; 12] = [
         "January",
         "February",
