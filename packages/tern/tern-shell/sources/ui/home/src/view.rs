@@ -98,8 +98,13 @@ pub struct PlaySprings {
     pub controls: [Spring; 4],
     pub info: Spring,
     pub popup: Spring,
+    /// The focused item and the list's first item shown: over video they jump, never
+    /// glide (fades only, at 24 Hz): springs at rest on their target.
     pub pop_lens: Spring,
     pub pop_scroll: Spring,
+    /// The item the focus left, and the fade from its lens to the new one's (0 to 1).
+    pub pop_was: f32,
+    pub pop_fade: Spring,
     /// The list the springs last followed (a new one snaps them).
     popup_kind: Option<ListKind>,
 }
@@ -114,6 +119,8 @@ impl PlaySprings {
             popup: Spring::new(0.0, speed::FADE),
             pop_lens: Spring::new(0.0, speed::MOVE),
             pop_scroll: Spring::new(0.0, speed::MOVE),
+            pop_was: 0.0,
+            pop_fade: Spring::new(1.0, speed::FADE),
             popup_kind: None,
         }
     }
@@ -126,6 +133,7 @@ impl PlaySprings {
             &mut self.popup,
             &mut self.pop_lens,
             &mut self.pop_scroll,
+            &mut self.pop_fade,
         ])
     }
 
@@ -137,6 +145,7 @@ impl PlaySprings {
             &self.popup,
             &self.pop_lens,
             &self.pop_scroll,
+            &self.pop_fade,
         ])
     }
 
@@ -161,12 +170,18 @@ impl PlaySprings {
         if let Some(q) = p.popup {
             let n = p.items(q.kind).len();
             let scroll = layout::popup_scroll(n, q.focus, self.pop_scroll.target);
+            let focus = q.focus as f32;
             if kind != self.popup_kind {
-                self.pop_lens.snap(q.focus as f32);
-                self.pop_scroll.snap(scroll);
+                self.pop_was = focus;
+                self.pop_fade.snap(1.0);
+            } else if focus != self.pop_lens.target {
+                // the lens fades over to the new item
+                self.pop_was = self.pop_lens.target;
+                self.pop_fade.snap(0.0);
+                self.pop_fade.to(1.0);
             }
-            self.pop_lens.to(q.focus as f32);
-            self.pop_scroll.to(scroll);
+            self.pop_lens.snap(focus);
+            self.pop_scroll.snap(scroll);
         }
         self.popup_kind = kind;
     }

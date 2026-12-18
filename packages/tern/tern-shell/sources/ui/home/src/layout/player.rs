@@ -491,7 +491,8 @@ fn info_panel(fonts: &Fonts, p: &Player, now: Duration, t: f32) -> Layer {
     let chapter = words::chapter_label(media, p.chapter(now)).is_some();
     let h = info_height(chapter);
     let y = Panel::of(p.heading.line.is_some()).y - INFO_GAP - h;
-    let dy = 10.0 * (1.0 - t);
+    // over video only fades: it comes in its place (no slide at 24 Hz)
+    let dy = 0.0;
     let mut l = Layer {
         alpha: t,
         ..Layer::new()
@@ -593,7 +594,8 @@ fn panel(
     wall: Option<u32>,
 ) -> Layer {
     let at = Panel::of(p.heading.line.is_some());
-    let dy = 18.0 * (1.0 - t);
+    // over video only fades: it comes in its place (no slide at 24 Hz)
+    let dy = 0.0;
     let y = at.y + dy;
     let mut l = Layer {
         alpha: t,
@@ -628,8 +630,8 @@ fn panel(
     // the controls
     for (c, x, w) in control_places(fonts, p) {
         let f = view.play.controls[c.index()].value.clamp(0.0, 1.0);
-        let grow = 1.0 + 0.05 * f;
-        let (gw, gh) = (w * grow, CONTROL_H * grow);
+        // the focus fades in on the control, which keeps its size (no growing over video)
+        let (gw, gh) = (w, CONTROL_H);
         let cy = at.controls_y + dy;
         let (gx, gy) = (x - (gw - w) * 0.5, cy - (gh - CONTROL_H) * 0.5);
         // the Info control is lit a little more while the facts show
@@ -727,7 +729,7 @@ fn popup(fonts: &Fonts, p: &Player, view: &View, a: f32) -> Option<Layer> {
         .map_or((VIEW_W * 0.5, 0.0), |(_, x, w)| (x + w * 0.5, w));
     let x = (cx - POP_W * 0.5).clamp(MARGIN, VIEW_W - MARGIN - POP_W);
     let bottom = Panel::of(p.heading.line.is_some()).controls_y - 16.0;
-    let y = bottom - h + 10.0 * (1.0 - t);
+    let y = bottom - h;
     let mut l = Layer {
         alpha: a * t,
         ..Layer::new()
@@ -752,16 +754,30 @@ fn popup(fonts: &Fonts, p: &Player, view: &View, a: f32) -> Option<Layer> {
     let first = view.play.pop_scroll.value;
     let top = y + POP_HEAD + POP_PAD;
     let item_y = |i: f32| top + (i - first) * POP_ITEM;
-    let ly = item_y(view.play.pop_lens.value);
-    l.shapes.push(video_glass(
-        x + POP_PAD,
-        ly,
-        POP_W - 2.0 * POP_PAD,
-        POP_ITEM,
-        POP_ITEM * 0.5,
-        1.0,
-        LENS,
-    ));
+    // the focus's lens fades from the item it left to the one it is on (it doesn't glide)
+    let fade = view.play.pop_fade.value.clamp(0.0, 1.0);
+    let lenses = [
+        (view.play.pop_was, 1.0 - fade),
+        (view.play.pop_lens.value, fade),
+    ];
+    for (at, o) in lenses {
+        let ly = item_y(at);
+        let inside = ly >= top - 0.5 && ly + POP_ITEM <= top + shown as f32 * POP_ITEM + 0.5;
+        if o > 0.01 && inside {
+            l.shapes.push(
+                video_glass(
+                    x + POP_PAD,
+                    ly,
+                    POP_W - 2.0 * POP_PAD,
+                    POP_ITEM,
+                    POP_ITEM * 0.5,
+                    1.0,
+                    LENS,
+                )
+                .opacity(o),
+            );
+        }
+    }
     let mut dots = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let iy = item_y(i as f32);
@@ -818,7 +834,7 @@ fn popup(fonts: &Fonts, p: &Player, view: &View, a: f32) -> Option<Layer> {
 /// step.
 fn thin_bar(fonts: &Fonts, p: &Player, now: Duration, t: f32) -> Layer {
     let x = ((VIEW_W - THIN_W) * 0.5).round();
-    let y = THIN_Y + 10.0 * (1.0 - t);
+    let y = THIN_Y;
     let mut l = Layer {
         alpha: t,
         ..Layer::new()

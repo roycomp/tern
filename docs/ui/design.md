@@ -448,6 +448,16 @@ arranged them (2026-12-13):
   the thin bar (a glass capsule with a white fill, the times over it, the chapter after a
   chapter step) for 3 s, never the overlay, so presses keep skipping; the bar shows where the
   skips go at once.
+- **Fades only over video** (the user, 2026-12-18: "motion looks bad at 24hz, fading is
+  better"): during playback the display often runs at 23.976 or 24 Hz, where anything that
+  slides judders. So everything drawn over the video (the title and its logo, the bottom
+  panel, the facts' panel, the lists, the thin bar a skip brings up, a message) comes,
+  goes and changes by its opacity alone, with the same fades as before: no slide, no
+  growing, no glide. A control's focus fades in on it at its own size; a list's focus
+  fades from the item it left to the one it is on, and the list's window jumps to keep
+  it. Home and Settings, with no video behind, keep their motion. A test asserts that no
+  frame part way through a change puts anything anywhere but where it was or where it goes
+  (`over_video_everything_only_fades_nothing_moves_or_grows`).
 - **The overlay** (the user, 2026-12-17: less going on): at the top left the title's
   clearlogo (a film's own, an episode's show's; fitted in a 520 by 150 box, from its top
   left) with a shadow of its own shape: its alpha blurred, black at 55 %, 3 px below it,

@@ -2287,3 +2287,84 @@ fn the_player_s_panel_holds_its_rows_with_no_empty_band() {
         assert!((at.h - want).abs() < 0.01, "{line}: {}", at.h);
     }
 }
+
+/// A glyph's place: x and y in hundredths of a pixel, and which glyph.
+type GlyphAt = (i64, i64, [u32; 4]);
+
+/// Where everything of a scene is: each shape's kind and rectangle, each glyph's place.
+fn places(s: &Scene) -> (Vec<String>, Vec<GlyphAt>) {
+    let r = |v: f32| (v * 100.0).round() as i64;
+    let shapes = s
+        .layers
+        .iter()
+        .flat_map(|l| &l.shapes)
+        .map(|x| format!("{:?} {} {} {} {}", x.kind, r(x.x), r(x.y), r(x.w), r(x.h)))
+        .collect();
+    let glyphs = s
+        .layers
+        .iter()
+        .flat_map(|l| &l.glyphs)
+        .map(|g| (r(g.x), r(g.y), g.atlas))
+        .collect();
+    (shapes, glyphs)
+}
+
+#[test]
+fn over_video_everything_only_fades_nothing_moves_or_grows() {
+    let f = fonts();
+    let mut h = home(10);
+    playing(&mut h);
+    // past the opening's overlay: nothing over the video
+    let at = NOW + Duration::from_secs(60);
+    let mut v = View::new(&h);
+    v.sync(&h, at);
+    v.settle();
+    let mut t = at;
+    v.step(t);
+    assert!(h.playing.as_ref().is_some_and(|p| !p.overlay_visible(at)));
+    // the overlay up, the focus along the controls, the facts on, the audio list open and
+    // its focus moved: each change caught part way
+    let keys = [
+        Key::Select,
+        Key::Right,
+        Key::Right,
+        Key::Select,
+        Key::Left,
+        Key::Left,
+        Key::Left,
+        Key::Select,
+        Key::Down,
+    ];
+    let mut checked = 0;
+    for k in keys {
+        let before = places(&scene(&h, &v, &f, at, Transfer::Sdr));
+        h.key(k, false, at);
+        v.sync(&h, at);
+        let mut mids = Vec::new();
+        for ms in [16u64, 33, 66, 120] {
+            t += Duration::from_millis(ms);
+            v.step(t);
+            mids.push(places(&scene(&h, &v, &f, at, Transfer::Sdr)));
+        }
+        t += Duration::from_secs(3);
+        v.step(t);
+        let after = places(&scene(&h, &v, &f, at, Transfer::Sdr));
+        for (shapes, glyphs) in mids {
+            for s in &shapes {
+                assert!(
+                    before.0.contains(s) || after.0.contains(s),
+                    "{k:?}: {s} is neither where it was nor where it goes"
+                );
+                checked += 1;
+            }
+            for g in &glyphs {
+                assert!(
+                    before.1.contains(g) || after.1.contains(g),
+                    "{k:?}: a glyph part way at {g:?}"
+                );
+            }
+        }
+    }
+    assert!(checked > 100, "{checked}");
+    assert!(h.playing.as_ref().is_some_and(|p| p.popup.is_some()));
+}

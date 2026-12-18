@@ -2041,7 +2041,9 @@ fn toast(fonts: &Fonts, view: &View, over_video: bool, lift: f32) -> Option<Laye
     let w = fonts.measure(Face::Body, &s) + 72.0;
     let h = 64.0;
     let x = ((VIEW_W - w) * 0.5).round();
-    let y = VIEW_H - 72.0 - h - lift + 12.0 * (1.0 - t);
+    // over video it only fades, in its place (no slide at 24 Hz)
+    let rise = if over_video { 0.0 } else { 12.0 * (1.0 - t) };
+    let y = VIEW_H - 72.0 - h - lift + rise;
     let mut l = Layer {
         alpha: t,
         ..Layer::new()
