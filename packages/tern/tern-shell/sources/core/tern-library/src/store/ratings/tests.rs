@@ -124,6 +124,85 @@ fn ratings_are_due_kept_read_with_items_and_dropped() {
     assert!(item.title.expect("title").ratings.is_empty());
 }
 
+/// An answer that leaves a source out (or gives it null) keeps the score had; one that gives
+/// it replaces it; a score no answer carried for 90 days goes.
+#[test]
+fn an_answer_without_a_source_keeps_its_score() {
+    if no_sqlite() {
+        return;
+    }
+    let (_s, mut lib, _, _) = library("ratings-keep");
+    let first = RatingsRecord {
+        imdb: s(72, Some(600_000)),
+        rt_critics: s(74, Some(250)),
+        rt_audience: s(72, Some(25_000)),
+    };
+    lib.put_ratings(TitleKind::Film, 501, &first, NOW)
+        .expect("first");
+    // the second answer: IMDb only (Rotten Tomatoes' left out, or null)
+    let imdb_only = RatingsRecord {
+        imdb: s(73, Some(601_000)),
+        ..RatingsRecord::default()
+    };
+    lib.put_ratings(TitleKind::Film, 501, &imdb_only, NOW + 6 * DAY)
+        .expect("second");
+    assert_eq!(
+        lib.ratings_of(TitleKind::Film, 501),
+        Ok(Some(RatingsRecord {
+            imdb: s(73, Some(601_000)),
+            ..first
+        }))
+    );
+    // kept with the row's new time: not due, not dropped
+    assert_eq!(
+        lib.ratings_due(TitleKind::Film, NOW + 7 * DAY, 10),
+        Ok(vec![])
+    );
+    assert_eq!(lib.drop_old_ratings(NOW + 8 * DAY), Ok(0));
+    // a new critics' score replaces the one kept; the audience's still kept
+    let new_rt = RatingsRecord {
+        imdb: s(73, Some(602_000)),
+        rt_critics: s(73, Some(260)),
+        rt_audience: None,
+    };
+    lib.put_ratings(TitleKind::Film, 501, &new_rt, NOW + 12 * DAY)
+        .expect("third");
+    assert_eq!(
+        lib.ratings_of(TitleKind::Film, 501),
+        Ok(Some(RatingsRecord {
+            rt_audience: first.rt_audience,
+            ..new_rt
+        }))
+    );
+    // the audience's last came at NOW: kept up to 90 days on, gone after
+    lib.put_ratings(TitleKind::Film, 501, &imdb_only, NOW + 90 * DAY)
+        .expect("at 90 days");
+    let got = lib.ratings_of(TitleKind::Film, 501).expect("read");
+    assert_eq!(got.and_then(|r| r.rt_audience), first.rt_audience);
+    assert_eq!(got.and_then(|r| r.rt_critics), new_rt.rt_critics);
+    lib.put_ratings(TitleKind::Film, 501, &imdb_only, NOW + 90 * DAY + 1)
+        .expect("past 90 days");
+    let got = lib.ratings_of(TitleKind::Film, 501).expect("read");
+    assert_eq!(got.and_then(|r| r.rt_audience), None);
+    assert_eq!(got.and_then(|r| r.rt_critics), new_rt.rt_critics);
+    // an answer with nothing for the title keeps all it had
+    lib.put_ratings(
+        TitleKind::Film,
+        501,
+        &RatingsRecord::default(),
+        NOW + 91 * DAY,
+    )
+    .expect("nothing");
+    assert_eq!(
+        lib.ratings_of(TitleKind::Film, 501),
+        Ok(Some(RatingsRecord {
+            imdb: imdb_only.imdb,
+            rt_critics: new_rt.rt_critics,
+            rt_audience: None,
+        }))
+    );
+}
+
 #[test]
 fn explore_lists_are_kept_with_their_library_film_and_pictures_apart() {
     if no_sqlite() {

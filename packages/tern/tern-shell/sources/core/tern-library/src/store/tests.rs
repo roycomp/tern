@@ -622,8 +622,7 @@ fn schema_12_drops_the_explore_lists_kept_before() {
         .expect("a schema 9 library");
     }
     let mut lib = open(&s);
-    assert_eq!(MIGRATIONS.len(), 12);
-    assert_eq!(lib.schema_version(), Ok(12));
+    assert_eq!(lib.schema_version(), Ok(MIGRATIONS.len() as i64));
     assert_eq!(lib.explore_list("top/week/imdb"), Ok(None));
     assert_eq!(
         lib.ratings_of(meta::TitleKind::Film, 910_001)
@@ -632,6 +631,53 @@ fn schema_12_drops_the_explore_lists_kept_before() {
             .map(|s| s.value),
         Some(81)
     );
+}
+
+/// Step 13: the scores kept before are taken as given at their row's `fetched`, so an
+/// answer without one of them keeps it.
+#[test]
+fn schema_13_dates_the_scores_kept_by_their_fetch() {
+    if no_sqlite() {
+        return;
+    }
+    const AT: i64 = 1_900_000_000;
+    let s = Scratch::new("store-v12");
+    {
+        let conn = Connection::open_writable(&s.0).expect("open");
+        for step in &MIGRATIONS[..12] {
+            conn.execute_batch(step).expect("a step");
+        }
+        conn.execute_batch(&format!(
+            "PRAGMA user_version = 12; PRAGMA application_id = {APPLICATION_ID};
+             INSERT INTO ratings (kind, tmdb, imdb, rt_critics, rt_critics_votes, fetched)
+                 VALUES (1, 910001, 72, 74, 250, {AT});"
+        ))
+        .expect("a schema 12 library");
+    }
+    let mut lib = open(&s);
+    assert_eq!(lib.schema_version(), Ok(MIGRATIONS.len() as i64));
+    let imdb_only = ratings::RatingsRecord {
+        imdb: Some(ratings::ScoreRecord {
+            value: 73,
+            votes: None,
+        }),
+        ..ratings::RatingsRecord::default()
+    };
+    lib.put_ratings(meta::TitleKind::Film, 910_001, &imdb_only, AT + 3600)
+        .expect("put");
+    let got = lib
+        .ratings_of(meta::TitleKind::Film, 910_001)
+        .expect("read")
+        .expect("kept");
+    assert_eq!(got.imdb.map(|s| s.value), Some(73));
+    assert_eq!(
+        got.rt_critics,
+        Some(ratings::ScoreRecord {
+            value: 74,
+            votes: Some(250)
+        })
+    );
+    assert_eq!(got.rt_audience, None);
 }
 
 #[test]

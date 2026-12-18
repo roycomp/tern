@@ -8,7 +8,9 @@
 //! Explore list alike), with when they were fetched: a library title's are due again after
 //! [`RATINGS_REFRESH`], and any are dropped after [`RATINGS_KEPT_AT_MOST`] (MDBList's terms:
 //! cached 7 days at most). A title MDBList had nothing for is kept too (every score none),
-//! so it isn't asked again before it is due.
+//! so it isn't asked again before it is due. An answer without one source's score keeps
+//! the score had (schema step 13: each score's own time) for [`SCORE_KEPT_UNANSWERED`] since
+//! an answer last carried it.
 //!
 //! **Explore's lists** are kept by a key (`popular`, `top/week/imdb`, `shows/popular` …: the
 //! list and, for "Top rated", the score it is ordered by), with their kind (films or shows),
@@ -31,6 +33,11 @@ pub const RATINGS_KEPT_AT_MOST: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Ratings fetched this recently aren't asked again (ADR-0013: no sooner than 48 hours):
 /// an Explore list fetched again reuses them.
 pub const RATINGS_REUSED_FOR: Duration = Duration::from_secs(48 * 3600);
+/// A source's score an answer leaves out (or gives as null) is kept from the answer before
+/// for at most this long since an answer last carried it: MDBList's sources come and go
+/// (a title matched to its Rotten Tomatoes page late, or lost for a while), and a score is
+/// not cleared by one answer without it.
+pub const SCORE_KEPT_UNANSWERED: Duration = Duration::from_secs(90 * 24 * 3600);
 /// An Explore list is dropped this long after it was fetched (it holds ratings too).
 pub const EXPLORE_KEPT_AT_MOST: Duration = RATINGS_KEPT_AT_MOST;
 
@@ -100,6 +107,25 @@ impl PastYear {
             None => t.year.is_some_and(|y| i64::from(y) == self.year),
         }
     }
+}
+
+/// One source's columns in `put_ratings`' update: the new score with its votes and time when
+/// the answer gave it, else the one kept while its time is at or after `?13`, else none.
+macro_rules! keep_or_take {
+    ($v:ident, $votes:ident, $at:ident) => {
+        concat!(
+            keep_or_take!(@col $v, $v, $at), ", ",
+            keep_or_take!(@col $votes, $v, $at), ", ",
+            keep_or_take!(@col $at, $v, $at)
+        )
+    };
+    (@col $c:ident, $v:ident, $at:ident) => {
+        concat!(
+            stringify!($c), " = CASE WHEN excluded.", stringify!($v), " IS NOT NULL THEN excluded.",
+            stringify!($c), " WHEN ratings.", stringify!($at), " >= ?13 THEN ratings.",
+            stringify!($c), " END"
+        )
+    };
 }
 
 fn score(value: Option<i64>, votes: Option<i64>) -> Option<ScoreRecord> {
@@ -292,7 +318,9 @@ impl Library {
             .collect())
     }
 
-    /// A title's ratings as fetched at `now` (all none: MDBList has none).
+    /// A title's ratings as fetched at `now` (all none: MDBList has none). A source the
+    /// answer gave no score for (left out, or null) keeps the score had, when that last came
+    /// within [`SCORE_KEPT_UNANSWERED`]; one it gave replaces it.
     pub fn put_ratings(
         &mut self,
         kind: TitleKind,
@@ -300,24 +328,33 @@ impl Library {
         r: &RatingsRecord,
         now: i64,
     ) -> Result<()> {
-        self.stmt(
-            "INSERT INTO ratings (kind, tmdb, imdb, imdb_votes, rt_critics, rt_critics_votes, \
-             rt_audience, rt_audience_votes, fetched) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
-             ON CONFLICT (kind, tmdb) DO UPDATE SET imdb = excluded.imdb, \
-             imdb_votes = excluded.imdb_votes, rt_critics = excluded.rt_critics, \
-             rt_critics_votes = excluded.rt_critics_votes, rt_audience = excluded.rt_audience, \
-             rt_audience_votes = excluded.rt_audience_votes, fetched = excluded.fetched",
-        )?
+        let at = |s: Option<ScoreRecord>| opt(s.map(|_| now));
+        self.stmt(concat!(
+            "INSERT INTO ratings (kind, tmdb, imdb, imdb_votes, imdb_at, rt_critics, \
+             rt_critics_votes, rt_critics_at, rt_audience, rt_audience_votes, rt_audience_at, \
+             fetched) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+             ON CONFLICT (kind, tmdb) DO UPDATE SET ",
+            keep_or_take!(imdb, imdb_votes, imdb_at),
+            ", ",
+            keep_or_take!(rt_critics, rt_critics_votes, rt_critics_at),
+            ", ",
+            keep_or_take!(rt_audience, rt_audience_votes, rt_audience_at),
+            ", fetched = excluded.fetched"
+        ))?
         .execute(&[
             Value::Int(kind.code()),
             Value::Int(tmdb),
             value(r.imdb),
             votes(r.imdb),
+            at(r.imdb),
             value(r.rt_critics),
             votes(r.rt_critics),
+            at(r.rt_critics),
             value(r.rt_audience),
             votes(r.rt_audience),
+            at(r.rt_audience),
             Value::Int(now),
+            Value::Int(now - to_i64(SCORE_KEPT_UNANSWERED.as_secs())),
         ])?;
         Ok(())
     }

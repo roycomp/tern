@@ -4,7 +4,7 @@
 //! The library's store: one SQLite database on the box's own storage ([`DEFAULT_PATH`], beside
 //! the settings store), never on a share.
 //!
-//! Tables (schema version 12, [`MIGRATIONS`]: one step per version):
+//! Tables (schema version 13, [`MIGRATIONS`]: one step per version):
 //! - `places`: a place's root folder on the box (bytes, as the file system has it, its
 //!   components normalised: no trailing or doubled `/`), what it holds as the user said
 //!   ([`PlaceKind`], `kind`), what its files mostly are (`detected`, counted after each whole
@@ -47,6 +47,9 @@
 //!   kept with their scope in `explore_lists.language` (the language, the country, the
 //!   English switch: `crate::explore::scope`): the lists kept before, of everything, go
 //!   (fetched again when a UI asks).
+//! - Step 13: each score's own time (`imdb_at`, `rt_critics_at`, `rt_audience_at`: when an
+//!   answer last carried it), so that an answer without a source keeps the score had
+//!   ([`Library::put_ratings`]); the scores kept are taken as given at their row's `fetched`.
 //!
 //! **The user's state survives** because it hangs on the file's row (`files.id`), and the
 //! scanner keeps that row: a rescan finds the same place and path (a changed size or time
@@ -341,6 +344,14 @@ pub const MIGRATIONS: &[&str] = &[
     // language, the country, the English switch): those kept before go
     "DELETE FROM explore_items;
     DELETE FROM explore_lists;",
+    // 13: each score's own time, when an answer last carried it: an answer without a source
+    // keeps the score had (`Library::put_ratings`); those kept taken as given at `fetched`
+    "ALTER TABLE ratings ADD COLUMN imdb_at INTEGER;
+    ALTER TABLE ratings ADD COLUMN rt_critics_at INTEGER;
+    ALTER TABLE ratings ADD COLUMN rt_audience_at INTEGER;
+    UPDATE ratings SET imdb_at = CASE WHEN imdb IS NULL THEN NULL ELSE fetched END,
+        rt_critics_at = CASE WHEN rt_critics IS NULL THEN NULL ELSE fetched END,
+        rt_audience_at = CASE WHEN rt_audience IS NULL THEN NULL ELSE fetched END;",
 ];
 
 /// The connection's settings, at every open.
