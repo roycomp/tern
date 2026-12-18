@@ -55,6 +55,7 @@ use tern_api::playback::{
 };
 use tern_api::power::{PowerEvent, PowerRefusal, PowerRequest};
 use tern_api::settings::{Refusal as SettingsRefusal, SettingsEvent, SettingsRequest};
+use tern_api::setup::{SetupError, SetupEvent, SetupRequest, SshError};
 use tern_api::sources::{SCAN_AFTER, SourcesError, SourcesEvent, SourcesRequest};
 use tern_api::ui::{self, Start, Ui};
 use tern_api::{CoreEvent, Request};
@@ -2012,6 +2013,25 @@ impl<S: EventSource> Shell<S> {
             Request::Power(r) => self.power_request(r, now),
             Request::Library(r) => self.library_request(r, now),
             Request::Sources(r) => self.sources_request(&r, now),
+            Request::Setup(r) => {
+                let id = r.id();
+                let event = match r {
+                    SetupRequest::SshStatus { .. }
+                    | SetupRequest::SshSwitch { .. }
+                    | SetupRequest::SshPassword { .. } => SetupEvent::Ssh {
+                        id,
+                        status: Err(SshError::Unavailable),
+                    },
+                    SetupRequest::Start { .. }
+                    | SetupRequest::End { .. }
+                    | SetupRequest::Finish { .. }
+                    | SetupRequest::Again { .. } => SetupEvent::Refused {
+                        id,
+                        error: SetupError::Unavailable,
+                    },
+                };
+                self.send(event.into());
+            }
         }
     }
 

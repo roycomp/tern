@@ -51,6 +51,7 @@ use crate::plane::{Plane, PlaneEvent};
 use crate::playback::{PlaybackEvent, PlaybackRequest, Refusal};
 use crate::power::{PowerEvent, PowerRefusal};
 use crate::settings::{self, SettingsEvent, Snapshot};
+use crate::setup::{SetupError, SetupEvent, SetupRequest, SshError};
 use crate::sources::{SourcesError, SourcesEvent};
 use crate::{CoreEvent, Request};
 
@@ -335,6 +336,22 @@ fn refused(request: Request, shares: Option<&Path>) -> CoreEvent {
         Request::Sources(r) => SourcesEvent::Sources {
             id: r.id(),
             sources: Err(SourcesError::Backlog),
+        }
+        .into(),
+        Request::Setup(r) => match r {
+            SetupRequest::SshStatus { id }
+            | SetupRequest::SshSwitch { id, .. }
+            | SetupRequest::SshPassword { id, .. } => SetupEvent::Ssh {
+                id,
+                status: Err(SshError::Backlog),
+            },
+            SetupRequest::Start { id }
+            | SetupRequest::End { id }
+            | SetupRequest::Finish { id }
+            | SetupRequest::Again { id } => SetupEvent::Refused {
+                id,
+                error: SetupError::Backlog,
+            },
         }
         .into(),
         Request::Browse(BrowseRequest::List { id, dir }) => {

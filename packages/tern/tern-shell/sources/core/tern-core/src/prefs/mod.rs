@@ -140,6 +140,11 @@ pub const EXPLORE_ENGLISH_ONLY: &str = "explore.english_only";
 pub const UI_SORT_FILMS: &str = "ui.sort.films";
 /// The same for the shows' list.
 pub const UI_SORT_SHOWS: &str = "ui.sort.shows";
+/// Whether the box is set up (docs/decisions/0017-phone-setup-first-boot-and-ssh.md, point
+/// 3): off on a new box, where a UI shows its first-boot wizard; on a box that had settings or
+/// media sources before this version first started ([`Prefs::first_start`]). On no settings
+/// page.
+pub const SETUP_DONE: &str = "setup.done";
 
 /// Where the user's Radarr answers ([`TextRule::ArrUrl`]): empty, off
 /// (docs/decisions/0015-requests-to-radarr-and-sonarr.md).
@@ -679,7 +684,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 53] = [
+const DEFS: [Def; 54] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -1024,6 +1029,8 @@ const DEFS: [Def; 53] = [
         None,
         Some(Applies::Now),
     ),
+    // whether the box is set up: switched by the setup's requests, on no settings page
+    def(SETUP_DONE, None, Shape::Switch, None, Some(Applies::Now)),
 ];
 
 fn def_of(key: &str) -> Option<&'static Def> {
@@ -1399,7 +1406,7 @@ impl Prefs {
             (k, None) if k.starts_with("audio.") => {
                 Settings::default().passes(&k["audio.".len()..]) || k == AUDIO_PASSTHROUGH
             }
-            (LIBRARY_ADULT | UI_DEBUG_OVERLAY, _) => false,
+            (LIBRARY_ADULT | UI_DEBUG_OVERLAY | SETUP_DONE, _) => false,
             _ => true,
         }
     }

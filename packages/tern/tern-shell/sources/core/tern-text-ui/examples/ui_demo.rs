@@ -324,7 +324,8 @@ impl Demo {
                 | Request::Settings(_)
                 | Request::Power(_)
                 | Request::Library(_)
-                | Request::Sources(_) => None,
+                | Request::Sources(_)
+                | Request::Setup(_) => None,
             };
             self.fake.send(r);
             let mut answers = self.fake.take_ready();

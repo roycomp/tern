@@ -90,6 +90,12 @@
 //!   bit 3 up one bit an order (in the same places), set when that order is shown reversed
 //!   from the core's own direction.
 //!
+//! # Set up
+//!
+//! - `setup.done`: whether the box is set up, a [`Kind::Switch`], off on a new box; on no
+//!   settings page ([`is_memory`]). A UI shows its first-boot wizard while it is off; the
+//!   setup's requests (`crate::setup`) switch it.
+//!
 //! # The library's
 //!
 //! (docs/decisions/0013-the-library.md) All apply at once:
@@ -387,10 +393,10 @@ pub struct Snapshot {
     pub ui_mode_outcome: Option<UiModeOutcome>,
 }
 
-/// Whether `key` is a UI's own memory ("A UI's memory", above): kept by the core, on no
-/// settings page.
+/// Whether `key` is a UI's own memory ("A UI's memory", above) or `setup.done` (whether the
+/// box is set up: `crate::setup`): kept by the core, on no settings page.
 pub fn is_memory(key: &str) -> bool {
-    key.starts_with("ui.sort.")
+    key.starts_with("ui.sort.") || key == crate::setup::SETUP_DONE
 }
 
 impl Snapshot {

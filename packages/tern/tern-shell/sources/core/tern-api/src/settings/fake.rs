@@ -90,7 +90,7 @@ type Row = (&'static str, Option<AutoGroup>, Shape, Option<Applies>);
 
 /// The core's settings in its order: key, Auto group, shape (a number's range, step, default
 /// and unit; a choice's options and default), when a change applies.
-const BOX: [Row; 51] = {
+const BOX: [Row; 52] = {
     use AutoGroup::{Audio, Video};
     const NEXT: Option<Applies> = Some(Applies::NextFile);
     [
@@ -280,6 +280,7 @@ const BOX: [Row; 51] = {
             Shape::Number(0, 255, 1, 0, Unit::Percent),
             Some(Applies::Now),
         ),
+        ("setup.done", None, Shape::Switch, Some(Applies::Now)),
     ]
 };
 
@@ -530,6 +531,15 @@ impl FakeSettings {
         }
     }
 
+    /// A switch set by the core itself (`setup.done`, by the setup's requests): the event the
+    /// core sends, if anything changed.
+    pub(crate) fn set_by_the_core(&mut self, key: &str, value: Value) -> Option<SettingsEvent> {
+        let row = FakeSettings::row(key)?;
+        self.by_the_core(|s| {
+            s.user.insert(row.0, value);
+        })
+    }
+
     fn by_the_core(&mut self, change: impl FnOnce(&mut FakeSettings)) -> Option<SettingsEvent> {
         let before = self.snapshot();
         change(self);
@@ -561,7 +571,7 @@ impl FakeSettings {
             (Some(tv), _, Some(name)) => tv.formats.iter().any(|f| f == name),
             (None, "audio.passthrough", _) => true,
             (None, _, Some(name)) => DEFAULT_FORMATS.contains(&name),
-            (_, "library.adult" | "ui.debug_overlay", _) => false,
+            (_, "library.adult" | "ui.debug_overlay" | "setup.done", _) => false,
             _ => true,
         }
     }
@@ -1114,7 +1124,7 @@ mod tests {
     #[test]
     fn with_nothing_detected_the_core_s_defaults() {
         let s = FakeSettings::new().snapshot();
-        assert_eq!(s.settings.len(), 51);
+        assert_eq!(s.settings.len(), 52);
         assert_eq!(s.detection, Detection::Nothing);
         assert!(s.groups.iter().all(|g| g.auto));
         assert_eq!(

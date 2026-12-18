@@ -32,7 +32,7 @@
 //! pass between the UI and its plane, never through the link.
 //!
 //! The fakes (`fake::FakeCore`, which stands in for the core in a UI's tests, and its parts,
-//! `FakeSessions`, `FakeSettings`, `FakeTv`, `FakeSources`) are behind the feature `fake`, which a crate
+//! `FakeSessions`, `FakeSettings`, `FakeTv`, `FakeSources`, `FakeSetup`) are behind the feature `fake`, which a crate
 //! enables only for its tests and examples, as a dev-dependency (`tern-api = { path = …,
 //! features = ["fake"] }` under `[dev-dependencies]`): no fake is compiled into the program,
 //! and the layering test (core/tern-core/tests/layering.rs) fails a normal dependency, or a
@@ -48,6 +48,7 @@ pub mod plane;
 pub mod playback;
 pub mod power;
 pub mod settings;
+pub mod setup;
 pub mod sources;
 pub mod tv;
 pub mod ui;
@@ -58,6 +59,7 @@ pub use library::{LibraryEvent, LibraryRequest};
 pub use playback::{PlaybackEvent, PlaybackRequest};
 pub use power::{PowerEvent, PowerRequest};
 pub use settings::{SettingsEvent, SettingsRequest};
+pub use setup::{SetupEvent, SetupRequest};
 pub use sources::{SourcesEvent, SourcesRequest};
 pub use tv::TvEvent;
 
@@ -78,6 +80,8 @@ pub enum Request {
     Library(LibraryRequest),
     /// The media sources: the list, a source added, changed or removed.
     Sources(SourcesRequest),
+    /// Setting the box up: the phone's setup session, whether the box is set up, SSH.
+    Setup(SetupRequest),
 }
 
 impl From<BrowseRequest> for Request {
@@ -110,6 +114,18 @@ impl From<LibraryRequest> for Request {
     }
 }
 
+impl From<SetupRequest> for Request {
+    fn from(r: SetupRequest) -> Request {
+        Request::Setup(r)
+    }
+}
+
+impl From<SetupEvent> for CoreEvent {
+    fn from(e: SetupEvent) -> CoreEvent {
+        CoreEvent::Setup(e)
+    }
+}
+
 impl From<SourcesRequest> for Request {
     fn from(r: SourcesRequest) -> Request {
         Request::Sources(r)
@@ -135,6 +151,8 @@ pub enum CoreEvent {
     Library(LibraryEvent),
     /// The media sources' answers, and that the list changed.
     Sources(SourcesEvent),
+    /// The setup's answers, the phone's sections saved, the session's end.
+    Setup(SetupEvent),
 }
 
 impl From<InputEvent> for CoreEvent {
@@ -257,6 +275,16 @@ mod tests {
         plain::<sources::SourceDraft>();
         plain::<sources::SecretText>();
         plain::<sources::SourcesError>();
+        plain::<setup::SetupRequest>();
+        plain::<setup::SetupEvent>();
+        plain::<setup::SetupSession>();
+        plain::<setup::QrMatrix>();
+        plain::<setup::SshStatus>();
+        let r: Request = SetupRequest::Start {
+            id: setup::SetupId(1),
+        }
+        .into();
+        assert!(matches!(r, Request::Setup(_)));
         let r: Request = SourcesRequest::List {
             id: sources::SourcesId(1),
         }

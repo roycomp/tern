@@ -26,6 +26,12 @@
 //! A sources request is answered at once too ([`FakeCore::take_ready`]), by the core's rules
 //! ([`FakeSources`]: four invented sources from the image, one in each state).
 //!
+//! A setup request is answered at once too ([`FakeCore::take_ready`]), by the core's rules
+//! ([`FakeSetup`]: a session with an invented address and its QR code, SSH on with the image's
+//! password at first); `setup.done` is one of the settings. The phone's saves, the
+//! session's time and wrong codes come as a test says ([`FakeCore::phone_saved`],
+//! [`FakeCore::setup_advance`], [`FakeCore::setup_wrong_codes`]).
+//!
 //! A power request is answered at once too ([`FakeCore::take_ready`]), as the core answers
 //! it: the current file stopped first, then `Accepted`, or the refusal a test chose
 //! ([`FakeCore::refuse_power`]); once one is accepted, every later one is refused `Busy`. The
@@ -57,6 +63,8 @@ use crate::playback::{Failure, Fallback, PlaybackEvent, PlaybackRequest, Session
 use crate::power::{PowerEvent, PowerRefusal, PowerRequest};
 use crate::settings::Snapshot;
 pub use crate::settings::fake::{FakeSettings, FakeTv};
+pub use crate::setup::fake::{FAKE_CODE, FAKE_URL, FakeSetup, fake_qr};
+use crate::setup::{SETUP_DONE, SetupEvent, SetupRequest};
 pub use crate::sources::fake::FakeSources;
 use crate::tv::TvEvent;
 use crate::{CoreEvent, Request};
@@ -88,6 +96,7 @@ pub struct FakeCore {
     power_refusal: Option<PowerRefusal>,
     library: FakeLibrary,
     sources: FakeSources,
+    setup: FakeSetup,
 }
 
 impl FakeCore {
@@ -179,6 +188,7 @@ impl FakeCore {
                 let answers = self.sources.request(r);
                 self.ready.extend(answers.into_iter().map(CoreEvent::from));
             }
+            Request::Setup(r) => self.setup_request(r),
         }
         self.requests.push(request);
     }
@@ -206,6 +216,59 @@ impl FakeCore {
             }
         };
         self.ready.push(answer.into());
+    }
+
+    /// A setup request, as the core answers it: `Finish` and `Again` switch `setup.done` (the
+    /// settings' change first, then the answer); the rest are the setup's ([`FakeSetup`]).
+    fn setup_request(&mut self, r: &SetupRequest) {
+        let done = match r {
+            SetupRequest::Finish { .. } => true,
+            SetupRequest::Again { .. } => false,
+            _ => {
+                let answers = self.setup.request(r);
+                self.ready.extend(answers.into_iter().map(CoreEvent::from));
+                return;
+            }
+        };
+        let changed = self
+            .settings
+            .set_by_the_core(SETUP_DONE, crate::settings::Value::Switch(done));
+        self.ready.extend(changed.map(CoreEvent::from));
+        self.ready
+            .push(SetupEvent::Done { id: r.id(), done }.into());
+    }
+
+    /// The setup, as the core has it now.
+    pub fn setup(&self) -> &FakeSetup {
+        &self.setup
+    }
+
+    /// The setup, for a test to move SSH's state ([`FakeSetup::set_ssh`]) or make its
+    /// requests fail ([`FakeSetup::fail_ssh`]).
+    pub fn setup_mut(&mut self) -> &mut FakeSetup {
+        &mut self.setup
+    }
+
+    /// The phone saved a section of the open session: the event the core sends.
+    pub fn phone_saved(
+        &mut self,
+        section: crate::setup::Section,
+        result: crate::setup::SectionResult,
+    ) -> Vec<CoreEvent> {
+        let events = self.setup.phone_saved(section, result);
+        events.into_iter().map(CoreEvent::from).collect()
+    }
+
+    /// The setup session's clock moves on: it ends once its time is up.
+    pub fn setup_advance(&mut self, dt: Duration) -> Vec<CoreEvent> {
+        let events = self.setup.advance(dt);
+        events.into_iter().map(CoreEvent::from).collect()
+    }
+
+    /// Wrong codes end the open session.
+    pub fn setup_wrong_codes(&mut self) -> Vec<CoreEvent> {
+        let events = self.setup.wrong_codes();
+        events.into_iter().map(CoreEvent::from).collect()
     }
 
     /// What the next power requests are refused with (none: they are accepted, the default).
@@ -440,7 +503,8 @@ pub fn listed_dir(event: &CoreEvent) -> Option<&Path> {
         | CoreEvent::Playback(_)
         | CoreEvent::Power(_)
         | CoreEvent::Library(_)
-        | CoreEvent::Sources(_) => None,
+        | CoreEvent::Sources(_)
+        | CoreEvent::Setup(_) => None,
     }
 }
 
@@ -454,7 +518,8 @@ pub fn listed_id(event: &CoreEvent) -> Option<ListId> {
         | CoreEvent::Playback(_)
         | CoreEvent::Power(_)
         | CoreEvent::Library(_)
-        | CoreEvent::Sources(_) => None,
+        | CoreEvent::Sources(_)
+        | CoreEvent::Setup(_) => None,
     }
 }
 
@@ -490,7 +555,8 @@ mod tests {
                 | CoreEvent::Playback(_)
                 | CoreEvent::Power(_)
                 | CoreEvent::Library(_)
-                | CoreEvent::Sources(_) => panic!("not a listing: {e:?}"),
+                | CoreEvent::Sources(_)
+                | CoreEvent::Setup(_) => panic!("not a listing: {e:?}"),
             })
             .collect()
     }
@@ -875,5 +941,62 @@ mod tests {
                 .count(),
             3
         );
+    }
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+    use crate::settings::{SettingsEvent, Value};
+    use crate::setup::{Section, SectionResult, SetupId};
+
+    fn done(core: &FakeCore) -> Option<Value> {
+        core.settings().get(SETUP_DONE).map(|s| s.value.clone())
+    }
+
+    #[test]
+    fn setup_done_is_a_setting_finish_and_again_switch() {
+        let mut core = FakeCore::new();
+        assert_eq!(done(&core), Some(Value::Switch(false)));
+        assert!(
+            !core
+                .settings()
+                .pages()
+                .settings
+                .iter()
+                .any(|s| s.key.as_str() == SETUP_DONE)
+        );
+        core.send(SetupRequest::Finish { id: SetupId(1) }.into());
+        let ready = core.take_ready();
+        assert!(matches!(
+            ready.as_slice(),
+            [
+                CoreEvent::Settings(SettingsEvent::Changed { by: None, .. }),
+                CoreEvent::Setup(SetupEvent::Done {
+                    id: SetupId(1),
+                    done: true
+                })
+            ]
+        ));
+        assert_eq!(done(&core), Some(Value::Switch(true)));
+        core.send(SetupRequest::Again { id: SetupId(2) }.into());
+        assert_eq!(done(&core), Some(Value::Switch(false)));
+    }
+
+    #[test]
+    fn a_session_s_sections_come_as_a_test_says() {
+        let mut core = FakeCore::new();
+        core.send(SetupRequest::Start { id: SetupId(1) }.into());
+        assert!(matches!(
+            core.take_ready().as_slice(),
+            [CoreEvent::Setup(SetupEvent::Started { .. })]
+        ));
+        assert_eq!(
+            core.phone_saved(Section::Radarr, SectionResult::SavedUnchecked)
+                .len(),
+            1
+        );
+        assert_eq!(core.setup_wrong_codes().len(), 1);
+        assert!(!core.setup().open());
     }
 }

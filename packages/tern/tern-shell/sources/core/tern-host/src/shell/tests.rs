@@ -3452,6 +3452,7 @@ fn the_ui_starts_with_the_places_and_the_settings_and_hears_each_kind_in_order()
         Next::Event(CoreEvent::Power(_)) => "power",
         Next::Event(CoreEvent::Library(_)) => "library",
         Next::Event(CoreEvent::Sources(_)) => "sources",
+        Next::Event(CoreEvent::Setup(_)) => "setup",
         Next::Plane(PlaneEvent::Ready) => "ready",
         Next::Plane(PlaneEvent::Redraw) => "redraw",
         Next::Stop => "stop",

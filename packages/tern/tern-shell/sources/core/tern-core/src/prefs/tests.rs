@@ -724,6 +724,7 @@ fn the_schema_names_every_setting_with_its_kind_and_group() {
             SONARR_SEARCH_ON_ADD,
             UI_SORT_FILMS,
             UI_SORT_SHOWS,
+            SETUP_DONE,
         ]
     );
     assert!(p.setting(VIDEO_AUTO).is_none() && p.setting(AUDIO_AUTO).is_none());

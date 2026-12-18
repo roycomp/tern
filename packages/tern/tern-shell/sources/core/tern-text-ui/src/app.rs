@@ -64,6 +64,7 @@ use tern_api::playback::{
 };
 use tern_api::power::{PowerEvent, PowerRequest};
 use tern_api::settings::{SettingsEvent, SettingsId, Snapshot};
+use tern_api::setup::SetupEvent;
 use tern_api::sources::SourcesEvent;
 use tern_api::tv::TvEvent;
 use tern_api::{CoreEvent, Request};
@@ -377,6 +378,15 @@ impl App {
             CoreEvent::Library(e) => self.library_event(e, now),
             // the text UI has no media sources' page: it asks for none, so none is answered
             CoreEvent::Sources(SourcesEvent::Sources { .. } | SourcesEvent::Changed) => Vec::new(),
+            // nor a setup screen (the GPU UI's first-boot wizard): it asks for none either
+            CoreEvent::Setup(
+                SetupEvent::Started { .. }
+                | SetupEvent::Ended { .. }
+                | SetupEvent::Section { .. }
+                | SetupEvent::Done { .. }
+                | SetupEvent::Ssh { .. }
+                | SetupEvent::Refused { .. },
+            ) => Vec::new(),
         }
     }
 
@@ -1335,7 +1345,8 @@ mod tests {
                 | Request::Settings(_)
                 | Request::Power(_)
                 | Request::Library(_)
-                | Request::Sources(_) => None,
+                | Request::Sources(_)
+                | Request::Setup(_) => None,
             })
             .collect()
     }
@@ -2399,7 +2410,8 @@ mod tests {
             | Request::Settings(_)
             | Request::Power(_)
             | Request::Library(_)
-            | Request::Sources(_) => {
+            | Request::Sources(_)
+            | Request::Setup(_) => {
                 panic!("not a playback request")
             }
         };
