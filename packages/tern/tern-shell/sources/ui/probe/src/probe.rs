@@ -464,8 +464,9 @@ impl Probe {
             | CoreEvent::Settings(_)
             | CoreEvent::Power(_)
             | CoreEvent::Library(_)
-            // the probe asks nothing of the media sources
-            | CoreEvent::Sources(_) => {}
+            // the probe asks nothing of the media sources nor of the setup
+            | CoreEvent::Sources(_)
+            | CoreEvent::Setup(_) => {}
             CoreEvent::Tv(tv) => self.say(&format!("tv: {tv:?}")),
             CoreEvent::Browse(BrowseEvent::Listed { id, listing, .. }) => {
                 self.walk.on_listed(id, &listing);

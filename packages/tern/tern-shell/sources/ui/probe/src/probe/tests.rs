@@ -270,8 +270,9 @@ impl Harness {
             | Request::Settings(_)
             | Request::Power(_)
             | Request::Library(_)
-            // the probe asks nothing of the media sources
-            | Request::Sources(_) => {}
+            // the probe asks nothing of the media sources nor of the setup
+            | Request::Sources(_)
+            | Request::Setup(_) => {}
         }
     }
 
