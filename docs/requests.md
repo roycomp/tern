@@ -609,3 +609,10 @@ After trying image `bac9910-home`:
 
 - "Build and flash it" (taken as: build the home image and install it on the Tern box with
   `tools/tern/pi.sh update`).
+
+## 2026-12-18 — Power-cycling the box through Home Assistant
+
+- The user has Home Assistant on the LAN and a smart switch on the Tern box's power (its name
+  and entity id are in the private notes). "check if you are able to see its
+  state, and if you can see a way to toggle its state. this would let you power cycle tern if
+  and when it gets stuck again". Checking only; nothing switched yet.

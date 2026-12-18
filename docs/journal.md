@@ -2745,3 +2745,10 @@ for a new session now says `CLAUDE.md` is already loaded.
   (`logs/2026-12-18-pi-after-8ad9ccb.md`). The third update reboot that hung (`3c651df`,
   `4c5aea3`, `8ad9ccb`); the two `6c42117` updates came back by themselves. Cause unknown;
   the journal isn't persistent, so the hung boot leaves nothing to read.
+
+## 2026-12-18 — The box's power plug seen through Home Assistant
+
+- Read only (details in `private.md`): the plug's state can be read; switching it needs a
+  Home Assistant token or a webhook, not set up yet. Its readings say the box is hung, not
+  off. Something else in the user's setup also switches that plug (`private.md`); the user
+  is told.

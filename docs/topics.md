@@ -118,3 +118,4 @@ Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only,
 | The first batched review (24 commits) and its fixes; the history scrubbed again | `journal.md:2702` 2026-12-18 — The first batched review; the history scrubbed again | [log](logs/2026-12-18-review-batch-1.md) | |
 | Requests to Radarr and Sonarr (ADR-0015); switch alignment; hero haze; kept ratings | `journal.md:2723` 2026-12-18 — Requests to Radarr and Sonarr | [ADR](decisions/0015-requests-to-radarr-and-sonarr.md) | |
 | Image 8ad9ccb-home installed; the update reboot hung again | `journal.md:2741` 2026-12-18 — Image 8ad9ccb-home built and installed | [log](logs/2026-12-18-pi-after-8ad9ccb.md) | |
+| The box's power plug through Home Assistant (state readable; switching needs a token) | `journal.md:2749` 2026-12-18 — The box's power plug seen through Home Assistant | [private](private.md) | |
