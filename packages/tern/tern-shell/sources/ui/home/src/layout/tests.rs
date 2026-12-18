@@ -1763,7 +1763,7 @@ fn settings_requests_shows_both_instances_and_a_key_is_never_drawn() {
         "Not set",
         "Quality profile",
         "Root folder",
-        "The instance's first",
+        "The instance's default",
         "Search when added",
         "Off",
         "Where Radarr runs on your network: http://address:port (7878 unless changed); empty: off",

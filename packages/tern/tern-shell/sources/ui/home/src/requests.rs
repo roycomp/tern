@@ -157,6 +157,7 @@ pub const REQUEST: &str = "Request";
 pub const REQUESTING: &str = "Requesting\u{2026}";
 pub const REQUESTED: &str = "Requested";
 pub const DOWNLOADED: &str = "Downloaded";
+pub const QUEUED: &str = "Queued";
 
 /// A show's episodes, in words ("3 of 10 episodes").
 fn episodes(e: EpisodeCount) -> String {
@@ -219,8 +220,14 @@ pub fn state_button(kind: Kind, state: &TitleState) -> Button {
                 .into_iter()
                 .chain(left.map(eta))
                 .collect();
+            // 0%: in the download queue, nothing fetched yet
+            let queued = *percent == 0;
             let hint = if parts.is_empty() {
-                format!("{n} is downloading it")
+                if queued {
+                    format!("Waiting in {n}'s download queue")
+                } else {
+                    format!("{n} is downloading it")
+                }
             } else {
                 // a sentence's start: "About 12 min left"
                 let line = parts.join(", ");
@@ -228,7 +235,12 @@ pub fn state_button(kind: Kind, state: &TitleState) -> Button {
                 c.next()
                     .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
             };
-            shown(format!("Downloading {}%", (*percent).min(100)), hint)
+            let label = if queued {
+                QUEUED.to_string()
+            } else {
+                format!("Downloading {}%", (*percent).min(100))
+            };
+            shown(label, hint)
         }
         TitleState::Downloaded { episodes: count } => {
             let after = "It shows in your library after the next scan";
@@ -1442,7 +1454,7 @@ mod tests {
                     episodes: None
                 }
             ),
-            t("Downloading 0%", false, "Radarr is downloading it")
+            t("Queued", false, "Waiting in Radarr's download queue")
         );
         assert_eq!(
             b(Kind::Films, TitleState::Downloaded { episodes: None }),

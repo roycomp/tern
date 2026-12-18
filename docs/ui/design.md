@@ -387,6 +387,8 @@ The button shows the title's state **as its instance says it**, not as Home reme
 - Downloading: **"Downloading 45%"**, inactive; the line the time left when given ("About
   12 min left", "About 1 h 30 min left", "Less than a minute left") and for a show its
   episodes first ("3 of 10 episodes, about 12 min left"); neither: "Radarr is downloading it".
+  At 0 % (in the download queue, nothing fetched yet): **"Queued"**, the line "Waiting in
+  Radarr's download queue" (the user, 2026-12-18).
 - Downloaded: **"Downloaded"**, inactive; the line "It shows in your library after the next
   scan" (a show: "8 of 10 episodes; it shows in your library after the next scan").
 - Not monitored: **"In Radarr, not monitored"**, inactive; the line "Radarr has it but won't
@@ -593,8 +595,9 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   (shows)**, each **Address** (Off when empty; the line under the rows: "Where Radarr runs on
   your network: http://address:port (7878 unless changed); empty: off"), a **Status** row
   under it, **API key** (typed afresh, masked, "Set (…last 4)" or "Not set", never the key),
-  **Quality profile** and **Root folder** ("The instance's first" when empty; the line says
-  to leave it empty for that), **Search when added** (a switch). What the build pre-filled
+  **Quality profile** and **Root folder** ("The instance's default" when empty, the pick
+  list's first item's words too; the line says to leave it empty for the instance's default
+  profile or folder), **Search when added** (a switch). What the build pre-filled
   shows and stays editable; what it left empty shows empty for the user to fill. The address
   opens the keyboard with `http://` typed and a URL's layout: the key's letters, digits, `-`
   `_` `.` `:`, a row of `/ ? = & % ~ @ [ ] +`, no Space; a profile or a folder the source

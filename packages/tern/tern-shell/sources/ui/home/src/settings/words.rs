@@ -523,7 +523,7 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
             } else if key.ends_with(".url") {
                 "Off".to_string()
             } else {
-                "The instance's first".to_string()
+                crate::requests::PICK_DEFAULT.to_string()
             }
         }
         Value::Text(t) => languages(t),
@@ -657,8 +657,8 @@ fn arr_note(key: &str) -> String {
     let n = arr.name();
     match key.split_once('.').map_or("", |(_, k)| k) {
         "api_key" => format!("{n}'s Settings > General > API Key; never shown here"),
-        "quality_profile" => "Leave empty to use the instance's first profile".to_string(),
-        "root_folder" => "Leave empty to use the instance's first folder".to_string(),
+        "quality_profile" => "Leave empty to use the instance's default profile".to_string(),
+        "root_folder" => "Leave empty to use the instance's default folder".to_string(),
         "search_on_add" => {
             format!("{n} starts searching as soon as a title is added; Off: only added")
         }
