@@ -57,10 +57,14 @@ pub(crate) struct ArrTiming {
     pub(crate) debounce: Duration,
     /// The waits before a file the share doesn't show yet is looked for again.
     pub(crate) retry: Vec<Duration>,
+    /// The waits before a history or a title list that couldn't be read is asked again, in
+    /// turn (at start and wake the network may come late); past them, the usual rhythm.
+    pub(crate) failed: Vec<Duration>,
 }
 
 impl ArrTiming {
-    /// The box's: every 5 min, the lists hourly, 5 s, then 10 s, 30 s and 2 min.
+    /// The box's: every 5 min, the lists hourly, 5 s, then 10 s, 30 s and 2 min; a failed
+    /// read again after 30 s, 1 min, 2 min.
     pub(crate) fn on_the_box() -> ArrTiming {
         ArrTiming {
             catch_up: Some(Duration::from_secs(5 * 60)),
@@ -69,6 +73,11 @@ impl ArrTiming {
             retry: vec![
                 Duration::from_secs(10),
                 Duration::from_secs(30),
+                Duration::from_secs(120),
+            ],
+            failed: vec![
+                Duration::from_secs(30),
+                Duration::from_secs(60),
                 Duration::from_secs(120),
             ],
         }
@@ -158,7 +167,9 @@ fn hint(service: Service, title: &TitleRef) -> Option<Hint> {
 /// The scanner's side of what is told: each instance's mapping, learnt as events come.
 #[derive(Default)]
 pub(crate) struct Teller {
-    mappings: HashMap<Service, Mapping>,
+    /// Each instance's mappings: one for each prefix learnt (an instance whose root folders
+    /// are on several shares has several).
+    mappings: HashMap<Service, Vec<Mapping>>,
 }
 
 /// Where a file of an instance is on the box.
@@ -168,6 +179,31 @@ struct Located {
 }
 
 impl Teller {
+    /// The box's path of the instance's `path` by the first mapping that has it.
+    fn to_box(&self, service: Service, path: &str) -> Option<PathBuf> {
+        self.mappings
+            .get(&service)?
+            .iter()
+            .find_map(|m| m.to_box(path))
+    }
+
+    /// The candidates of the instance's `path` on the box, by each mapping that has it.
+    fn all_to_box(&self, service: Service, path: &str) -> Vec<PathBuf> {
+        self.mappings
+            .get(&service)
+            .map(|ms| ms.iter().filter_map(|m| m.to_box(path)).collect())
+            .unwrap_or_default()
+    }
+
+    /// `m` kept for `service`, in the place of one with the same prefix (the longest
+    /// prefixes first).
+    fn remember(&mut self, service: Service, m: Mapping) {
+        let ms = self.mappings.entry(service).or_default();
+        ms.retain(|k| k.from != m.from);
+        ms.push(m);
+        ms.sort_by_key(|k| std::cmp::Reverse(k.from.len()));
+    }
+
     /// The place among `places` holding the instance's file `file`, which is there
     /// (`stat`): by the instance's mapping if it still finds it, else by one learnt anew.
     fn locate(
@@ -185,16 +221,17 @@ impl Teller {
                 rel: std::os::unix::ffi::OsStrExt::as_bytes(rel.as_os_str()).to_vec(),
             })
         };
-        if let Some(b) = self.mappings.get(&service).and_then(|m| m.to_box(file))
-            && src.stat(&b).is_ok()
-            && let Some(l) = split(&b)
-        {
-            return Some(l);
+        for b in self.all_to_box(service, file) {
+            if src.stat(&b).is_ok()
+                && let Some(l) = split(&b)
+            {
+                return Some(l);
+            }
         }
         let m = paths::learn(file, places, 2, &mut |p: &Path| src.stat(p).is_ok())?;
         let b = m.to_box(file)?;
         let l = split(&b)?;
-        self.mappings.insert(service, m);
+        self.remember(service, m);
         Some(l)
     }
 
@@ -202,10 +239,10 @@ impl Teller {
     /// mapping puts it if a row is there, else the one row whose last components are the
     /// path's (from the folder and the file up, until one is left).
     fn row_of(&self, service: Service, file: &str, lib: &mut Library) -> Option<FileAt> {
-        if let Some(b) = self.mappings.get(&service).and_then(|m| m.to_box(file))
-            && let Ok(Some(row)) = lib.file_at_path(&b)
-        {
-            return Some(row);
+        for b in self.all_to_box(service, file) {
+            if let Ok(Some(row)) = lib.file_at_path(&b) {
+                return Some(row);
+            }
         }
         for k in 2..=paths::depth(file) {
             let tail = paths::tail(file, k)?;
@@ -222,7 +259,7 @@ impl Teller {
     /// The library's rows in the instance's folder `folder`: below where the mapping puts
     /// it, else in the one place and folder whose last components are the folder's.
     fn rows_in(&self, service: Service, folder: &str, lib: &mut Library) -> Vec<FileAt> {
-        if let Some(b) = self.mappings.get(&service).and_then(|m| m.to_box(folder))
+        if let Some(b) = self.to_box(service, folder)
             && let Ok(places) = lib.places()
             && let Some(place) = places.iter().find(|p| b.starts_with(&p.root))
             && let Ok(rel) = b.strip_prefix(&place.root)
@@ -424,10 +461,10 @@ impl Teller {
         }
     }
 
-    /// The instance's titles against the library's rows in its root folders: the rows of a
-    /// title it no longer has, or has without a file, dropped where known gone (at most
-    /// [`MAX_CHECKS`] looked at). Needs the instance's mapping: learnt from its titles'
-    /// files (Radarr's) or folders (Sonarr's) when none is.
+    /// The instance's titles against the library's rows, root folder by root folder: the
+    /// rows of a title it no longer has, or has without a file, dropped where known gone (at
+    /// most [`MAX_CHECKS`] looked at in all). Each root folder needs a mapping: learnt from
+    /// its titles' files (Radarr's) or folders (Sonarr's) when none has it.
     fn compare(
         &mut self,
         service: Service,
@@ -438,40 +475,72 @@ impl Teller {
         reachable: &mut HashMap<PathBuf, bool>,
     ) -> Done {
         let name = service.name();
-        if !self.mappings.contains_key(&service)
-            && let Some(m) = learn_from_titles(list, places, src)
-        {
-            self.mappings.insert(service, m);
-        }
-        let Some(m) = self.mappings.get(&service).cloned() else {
-            log!("library: {name}'s titles not compared: its folders aren't found on the box");
-            return Done::default();
-        };
-        let Some(place) = lib
-            .places()
-            .ok()
-            .and_then(|ps| ps.into_iter().find(|p| p.root == m.to))
-        else {
-            return Done::default();
-        };
-        let Ok(rows) = lib.files_below(place.id, &[]) else {
-            return Done::default();
-        };
         let mut checks: Vec<FileAt> = Vec::new();
-        for row in rows {
-            let Some(inst) = m.to_instance(&row.path()) else {
+        let mut unmapped = 0;
+        let mut seen: HashSet<tern_library::store::FileId> = HashSet::new();
+        for root in &list.roots {
+            if self.to_box(service, root).is_none() {
+                let under = TitleList {
+                    roots: vec![root.clone()],
+                    titles: list
+                        .titles
+                        .iter()
+                        .filter(|t| {
+                            paths::parts(&t.folder).is_some_and(|p| {
+                                let p: Vec<String> = p.iter().map(|c| c.to_string()).collect();
+                                paths::below(&p, root)
+                            })
+                        })
+                        .cloned()
+                        .collect(),
+                };
+                if let Some(m) = learn_from_titles(&under, places, src) {
+                    self.remember(service, m);
+                }
+            }
+            let Some(dir) = self.to_box(service, root) else {
+                unmapped += 1;
                 continue;
             };
-            if !list.roots.iter().any(|r| paths::below(&inst, r)) {
+            let Some(m) = self
+                .mappings
+                .get(&service)
+                .and_then(|ms| ms.iter().find(|m| m.to_box(root).is_some()).cloned())
+            else {
                 continue;
+            };
+            let Ok(all) = lib.places() else {
+                continue;
+            };
+            let Some(place) = all.into_iter().find(|p| dir.starts_with(&p.root)) else {
+                continue;
+            };
+            let rel = dir
+                .strip_prefix(&place.root)
+                .map(|r| std::os::unix::ffi::OsStrExt::as_bytes(r.as_os_str()).to_vec())
+                .unwrap_or_default();
+            let Ok(rows) = lib.files_below(place.id, &rel) else {
+                continue;
+            };
+            for row in rows {
+                if seen.contains(&row.id) {
+                    continue;
+                }
+                let Some(inst) = m.to_instance(&row.path()) else {
+                    continue;
+                };
+                let has = list
+                    .titles
+                    .iter()
+                    .any(|t| t.has_file && paths::below(&inst, &t.folder));
+                if !has {
+                    seen.insert(row.id);
+                    checks.push(row);
+                }
             }
-            let has = list
-                .titles
-                .iter()
-                .any(|t| t.has_file && paths::below(&inst, &t.folder));
-            if !has {
-                checks.push(row);
-            }
+        }
+        if unmapped > 0 {
+            log!("library: {name}: {unmapped} root folder(s) not compared: not found on the box");
         }
         let more = checks.len().saturating_sub(MAX_CHECKS);
         checks.truncate(MAX_CHECKS);

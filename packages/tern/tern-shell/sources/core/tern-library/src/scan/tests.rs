@@ -1110,6 +1110,31 @@ fn a_folder_alone_is_scanned_with_the_instance_s_ids() {
         film.first_seen, 20_000,
         "dated by the scan, the place scanned whole before"
     );
+    // re-encoded in place: recognised again, the instance's id kept
+    if let Some(st) = fake
+        .files
+        .get_mut(&format!("{folder}/Ten Lanterns (1999) 2160p.mkv"))
+    {
+        st.size += 1;
+    }
+    fake.files.insert(
+        "Films/Quiet Meadow (2004).mkv".into(),
+        Stat {
+            size: 5000,
+            mtime_ns: 500_000_000_000,
+        },
+    );
+    fake.files.remove("Films/Other (2010)/Other (2010).mkv");
+    let r = run(&mut lib, &mut fake, 25_000);
+    assert_eq!(r.changed, 1, "{r:?}");
+    let again = lib
+        .films()
+        .expect("films")
+        .into_iter()
+        .flat_map(|t| t.files)
+        .find(|i| i.file == new)
+        .expect("a film");
+    assert!(matches!(&again.what, Recognised::Film(f) if f.ids.tmdb == Some(77)));
     assert!(
         lib.recently_added(10)
             .expect("rows")

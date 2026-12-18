@@ -40,6 +40,9 @@ impl std::fmt::Debug for FileAt {
     }
 }
 
+/// The ids an instance gave for a file: whether a film's, TMDB's, TVDB's.
+pub type KeptHint = (bool, Option<u32>, Option<u32>);
+
 /// The keys of `state` an instance's catch-up keeps its place in.
 pub const TOLD_KEYS: [&str; 2] = ["arr_history_radarr", "arr_history_sonarr"];
 
@@ -230,6 +233,39 @@ impl Library {
             Value::Int(merged.play_count.max(0)),
         ])?;
         Ok(true)
+    }
+
+    /// Keeps the ids an instance gave for `file` (whether a film's, TMDB's, TVDB's).
+    pub fn put_hint(
+        &mut self,
+        file: FileId,
+        film: bool,
+        tmdb: Option<u32>,
+        tvdb: Option<u32>,
+    ) -> Result<()> {
+        let int = |v: Option<u32>| v.map_or(Value::Null, |n| Value::Int(i64::from(n)));
+        self.stmt(
+            "INSERT INTO arr_hints (file, film, tmdb, tvdb) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT (file) DO UPDATE SET film = excluded.film, tmdb = excluded.tmdb, \
+             tvdb = excluded.tvdb",
+        )?
+        .execute(&[
+            Value::Int(file.0),
+            Value::Int(i64::from(film)),
+            int(tmdb),
+            int(tvdb),
+        ])?;
+        Ok(())
+    }
+
+    /// The ids an instance gave for `file`, if any: (a film's, TMDB's, TVDB's).
+    pub fn hint_of(&mut self, file: FileId) -> Result<Option<KeptHint>> {
+        let small = |v: Option<i64>| v.and_then(|n| u32::try_from(n).ok());
+        Ok(self
+            .stmt("SELECT film, tmdb, tvdb FROM arr_hints WHERE file = ?1")?
+            .query_one(&[Value::Int(file.0)], |r| {
+                Ok((r.int(0)? != 0, small(r.opt_int(1)?), small(r.opt_int(2)?)))
+            })?)
     }
 
     /// Deletes the row of `file` (its file known gone), with its recognition and the user's

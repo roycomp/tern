@@ -23,6 +23,7 @@ const KEY: &str = "00112233445566778899aabbccddeeff";
 struct Stand {
     history: Arc<Mutex<String>>,
     movies: Arc<Mutex<String>>,
+    roots: Arc<Mutex<String>>,
     seen: Arc<Mutex<Vec<String>>>,
 }
 
@@ -32,7 +33,7 @@ impl ArrTransport for Stand {
         let body = match req.path() {
             "/api/v3/history/since" => self.history.lock().expect("history").clone(),
             "/api/v3/movie" => self.movies.lock().expect("movies").clone(),
-            "/api/v3/rootfolder" => r#"[{"id":1,"path":"/data/movies"}]"#.into(),
+            "/api/v3/rootfolder" => self.roots.lock().expect("roots").clone(),
             _ => {
                 return Ok(Response {
                     status: 404,
@@ -57,6 +58,7 @@ impl Stand {
         let s = Stand::default();
         *s.history.lock().expect("history") = "[]".into();
         *s.movies.lock().expect("movies") = "[]".into();
+        *s.roots.lock().expect("roots") = r#"[{"id":1,"path":"/data/movies"}]"#.into();
         s
     }
 
@@ -386,4 +388,62 @@ fn the_history_is_read_again_once_the_box_woke() {
     until(&scratch, "the history read at wake", |_| {
         stand.seen().iter().any(|t| t.contains("history"))
     });
+}
+
+#[test]
+fn a_list_that_failed_is_asked_again_soon_not_an_hour_later() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[("/media/network/films/A (2001)/a.mkv", 1)]);
+    let stand = Stand::new();
+    // not the API's answer: the list fails
+    *stand.movies.lock().expect("movies") = "{".into();
+    let mut cfg = told_config(&scratch, &fs, &stand);
+    cfg.arr_timing.catch_up = Some(Duration::from_secs(3600));
+    let mut r = Rig::start(cfg);
+    r.scanned();
+    r.host.set_arr(radarr());
+    until(&scratch, "the list asked again", |_| {
+        stand
+            .seen()
+            .iter()
+            .filter(|t| *t == "/api/v3/movie")
+            .count()
+            >= 2
+    });
+}
+
+#[test]
+fn each_root_folder_is_compared_on_its_own_share() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let a = "/media/network/films/A (2001)/a.mkv";
+    let b = "/media/network/films/B (2002)/b.mkv";
+    let k = "/media/network/tv2/kids/K (2011)/k.mkv";
+    let l = "/media/network/tv2/kids/L (2012)/l.mkv";
+    let fs = Fs::with(&[(a, 1), (b, 2), (k, 3), (l, 4)]);
+    let stand = Stand::new();
+    *stand.roots.lock().expect("roots") =
+        r#"[{"id":1,"path":"/data/movies"},{"id":2,"path":"/srv/kids/"}]"#.into();
+    *stand.movies.lock().expect("movies") = r#"[
+        {"id":1,"path":"/data/movies/A (2001)","tmdbId":11,"hasFile":true,
+         "movieFile":{"path":"/data/movies/A (2001)/a.mkv"}},
+        {"id":3,"path":"/srv/kids/K (2011)","tmdbId":21,"hasFile":true,
+         "movieFile":{"path":"/srv/kids/K (2011)/k.mkv"}}
+    ]"#
+    .into();
+    let mut r = Rig::start(told_config(&scratch, &fs, &stand));
+    r.scanned();
+    fs.lock().files.remove(Path::new(b));
+    fs.lock().files.remove(Path::new(l));
+    r.host.set_arr(radarr());
+    until(&scratch, "b's and l's rows dropped", |lib| {
+        row_id(lib, b).is_none() && row_id(lib, l).is_none()
+    });
+    let mut lib = Library::open(&scratch.db()).expect("the store");
+    assert!(row_id(&mut lib, a).is_some() && row_id(&mut lib, k).is_some());
 }

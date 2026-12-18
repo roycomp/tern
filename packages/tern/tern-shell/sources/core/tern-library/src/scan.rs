@@ -484,6 +484,26 @@ fn recognised(rel: &[u8], kind: PlaceKind, hint: Option<&Hint>) -> recognise::Re
     }
 }
 
+/// `id` recognised from `rel` with `hint`'s ids (kept for it), else those kept for it.
+fn put_hinted(
+    lib: &mut Library,
+    id: FileId,
+    rel: &[u8],
+    kind: PlaceKind,
+    hint: Option<&Hint>,
+) -> Result<(), store::Error> {
+    let kept = match hint {
+        Some(h) => {
+            lib.put_hint(id, h.film, h.tmdb, h.tvdb)?;
+            Some(h.clone())
+        }
+        None => lib
+            .hint_of(id)?
+            .map(|(film, tmdb, tvdb)| Hint { film, tmdb, tvdb }),
+    };
+    lib.put_recognised(id, &recognised(rel, kind, kept.as_ref()))
+}
+
 /// The ids a Radarr or Sonarr gave for the files of a folder it named (ADR-0016): its film's
 /// TMDB id, or its show's TMDB and TVDB ids.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -547,7 +567,6 @@ fn apply_hinted(
     ctl: &dyn Control,
     hint: Option<&Hint>,
 ) -> Result<Report, store::Error> {
-    let recognised = |rel: &[u8], kind| recognised(rel, kind, hint);
     let kind = lib.place_kind(place)?;
     let mut ops: Vec<Op<'_>> = Vec::new();
     ops.extend(
@@ -593,7 +612,7 @@ fn apply_hinted(
                 match *op {
                     Op::Changed(id, rel, st) => {
                         lib.update_file(id, st.size, st.mtime_ns)?;
-                        lib.put_recognised(id, &recognised(rel, kind))?;
+                        put_hinted(lib, id, rel, kind, hint)?;
                         counts.changed += 1;
                     }
                     Op::Back(id) => {
@@ -605,25 +624,25 @@ fn apply_hinted(
                         // the old one's file is gone
                         Some(there) if there != id => {
                             lib.update_file(there, st.size, st.mtime_ns)?;
-                            lib.put_recognised(there, &recognised(rel, kind))?;
+                            put_hinted(lib, there, rel, kind, hint)?;
                             lib.set_missing(id, now)?;
                             counts.changed += 1;
                         }
                         Some(_) | None => {
                             lib.move_file(id, rel, st.size, st.mtime_ns)?;
-                            lib.put_recognised(id, &recognised(rel, kind))?;
+                            put_hinted(lib, id, rel, kind, hint)?;
                             counts.moved += 1;
                         }
                     },
                     Op::Rerecognise(id, rel) => {
-                        lib.put_recognised(id, &recognised(rel, kind))?;
+                        put_hinted(lib, id, rel, kind, hint)?;
                         counts.rerecognised += 1;
                     }
                     Op::New(rel, st) => {
                         // adopted meanwhile: that row is the file
                         if let Some(there) = lib.file_in(place, rel)? {
                             lib.update_file(there, st.size, st.mtime_ns)?;
-                            lib.put_recognised(there, &recognised(rel, kind))?;
+                            put_hinted(lib, there, rel, kind, hint)?;
                             counts.changed += 1;
                             continue;
                         }
@@ -633,7 +652,7 @@ fn apply_hinted(
                             now
                         };
                         let id = lib.add_file(place, rel, st.size, st.mtime_ns, dated)?;
-                        lib.put_recognised(id, &recognised(rel, kind))?;
+                        put_hinted(lib, id, rel, kind, hint)?;
                         counts.new += 1;
                     }
                     Op::Missing(id) => {

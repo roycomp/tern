@@ -70,10 +70,10 @@ impl std::fmt::Debug for Mapping {
 }
 
 impl Mapping {
-    /// The box's path of the instance's `path`, if it is below the prefix.
+    /// The box's path of the instance's `path`, if it is the prefix or below it.
     pub fn to_box(&self, path: &str) -> Option<PathBuf> {
         let p = parts(path)?;
-        if p.len() <= self.from.len() || p.iter().zip(&self.from).any(|(a, b)| a != b) {
+        if p.len() < self.from.len() || p.iter().zip(&self.from).any(|(a, b)| a != b) {
             return None;
         }
         let mut out = self.to.clone();
@@ -187,7 +187,12 @@ mod tests {
             Some(PathBuf::from("/media/network/nas/films/B/b.mkv"))
         );
         assert_eq!(m.to_box("/elsewhere/films/B/b.mkv"), None);
-        assert_eq!(m.to_box("/data"), None);
+        assert_eq!(
+            m.to_box("/data"),
+            Some(places[0].clone()),
+            "the prefix itself"
+        );
+        assert_eq!(m.to_box("/"), None);
         assert_eq!(
             m.to_instance(Path::new("/media/network/nas/films/B/b.mkv")),
             Some(vec![

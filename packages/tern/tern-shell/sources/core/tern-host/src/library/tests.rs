@@ -269,6 +269,7 @@ pub(crate) fn config(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
             titles: Duration::from_secs(3600),
             debounce: Duration::from_millis(20),
             retry: vec![Duration::from_millis(40), Duration::from_millis(80)],
+            failed: vec![Duration::from_millis(60)],
         },
     }
 }

@@ -18,7 +18,7 @@
 //! the key, the base path or the query.
 
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use tern_core::prefs::ArrUrl;
@@ -39,6 +39,10 @@ pub const LARGE_TIMEOUT: Duration = Duration::from_secs(30);
 pub enum Method {
     Get,
     Post,
+    /// Only Tern's own notification entry, at the user's word (ADR-0016).
+    Put,
+    /// Only Tern's own notification entry, at the user's word (ADR-0016).
+    Delete,
 }
 
 /// A request to an instance: its path from `/api/` with its query (the URL's base path is
@@ -59,6 +63,20 @@ impl ArrRequest {
             target: target.into(),
             body: None,
             large: false,
+        }
+    }
+
+    pub fn put(target: impl Into<String>, body: Vec<u8>) -> ArrRequest {
+        ArrRequest {
+            method: Method::Put,
+            ..ArrRequest::post(target, body)
+        }
+    }
+
+    pub fn delete(target: impl Into<String>) -> ArrRequest {
+        ArrRequest {
+            method: Method::Delete,
+            ..ArrRequest::get(target)
         }
     }
 
@@ -148,9 +166,7 @@ impl LanConnector for Tcp {
 /// A TCP connection to the URL's host and port, each address tried in turn until
 /// `deadline`.
 fn tcp(url: &ArrUrl, deadline: Instant) -> Result<TcpStream, NetError> {
-    let addrs = (url.host.as_str(), url.port)
-        .to_socket_addrs()
-        .map_err(|e| NetError::Connect(e.kind().to_string()))?;
+    let addrs = resolve(&url.host, url.port, deadline)?;
     let mut last = NetError::Connect("no address".into());
     for addr in addrs {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -164,6 +180,33 @@ fn tcp(url: &ArrUrl, deadline: Instant) -> Result<TcpStream, NetError> {
         }
     }
     Err(last)
+}
+
+/// The addresses of `host`: an address as it is, a name asked of the resolver on a thread of
+/// its own, given up at `deadline` (the resolver can't be stopped: a lookup that outlives it
+/// ends on its own, holding nothing but its answer's channel).
+pub fn resolve(host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketAddr>, NetError> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let name = host.to_string();
+    std::thread::Builder::new()
+        .name("arr-resolve".into())
+        .spawn(move || {
+            let found = (name.as_str(), port)
+                .to_socket_addrs()
+                .map(|a| a.collect::<Vec<_>>())
+                .map_err(|e| e.kind());
+            let _ = tx.send(found);
+        })
+        .map_err(|e| NetError::Connect(e.kind().to_string()))?;
+    let left = deadline.saturating_duration_since(Instant::now());
+    match rx.recv_timeout(left) {
+        Ok(Ok(addrs)) => Ok(addrs),
+        Ok(Err(kind)) => Err(NetError::Connect(kind.to_string())),
+        Err(_) => Err(NetError::Timeout),
+    }
 }
 
 /// A TCP stream whose every read and write ends by the exchange's deadline.
@@ -238,6 +281,8 @@ impl<C: LanConnector> Lan<C> {
         let method = match req.method {
             Method::Get => "GET",
             Method::Post => "POST",
+            Method::Put => "PUT",
+            Method::Delete => "DELETE",
         };
         let mut out = format!(
             "{method} {}{} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Tern\r\n\

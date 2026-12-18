@@ -263,6 +263,17 @@ impl Context {
         )
     }
 
+    /// What TMDB has under a TVDB id (a show Sonarr names by it alone).
+    pub fn find_tvdb(&self, tvdb: u32) -> Request {
+        self.api(
+            &format!("/3/find/{tvdb}"),
+            &[
+                ("external_source", "tvdb_id"),
+                ("language", self.language.as_str()),
+            ],
+        )
+    }
+
     /// A film's details, with its certifications, credits, pictures and ids.
     pub fn movie(&self, id: i64) -> Request {
         let images = self.image_languages();

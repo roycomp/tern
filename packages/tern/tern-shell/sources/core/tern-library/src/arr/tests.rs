@@ -851,3 +851,36 @@ fn only_a_large_list_may_be_larger_than_the_cap() {
     let titles = title_list(&mut lan, Service::Radarr).expect("read whole");
     assert_eq!(titles.titles.len(), 20_000);
 }
+
+#[test]
+fn a_show_s_tmdb_id_is_found_by_its_tvdb_id() {
+    use crate::tmdb::api::tests::ctx;
+    struct Tmdb(Vec<String>, u16, &'static str);
+    impl crate::tmdb::http::Transport for Tmdb {
+        fn get(&mut self, req: &Request) -> Result<Response, NetError> {
+            self.0.push(req.target.clone());
+            ok(self.1, self.2)
+        }
+    }
+    let mut t = Tmdb(
+        Vec::new(),
+        200,
+        r#"{"movie_results":[],"tv_results":[{"id":1399,"name":"An Invented Show","popularity":1.0}]}"#,
+    );
+    assert_eq!(tmdb_of_tvdb(&mut t, &ctx("en-US"), 81189), Ok(1399));
+    assert!(
+        t.0[0].starts_with("/3/find/81189?") && t.0[0].contains("external_source=tvdb_id"),
+        "{:?}",
+        t.0
+    );
+    let mut none = Tmdb(Vec::new(), 200, r#"{"tv_results":[]}"#);
+    assert_eq!(
+        tmdb_of_tvdb(&mut none, &ctx("en-US"), 5),
+        Err(Fail::NoMatch)
+    );
+    let mut down = Tmdb(Vec::new(), 503, "");
+    assert_eq!(
+        tmdb_of_tvdb(&mut down, &ctx("en-US"), 5),
+        Err(Fail::Unreachable)
+    );
+}

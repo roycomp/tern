@@ -849,14 +849,15 @@ fn schema_11_chooses_backdrops_again_keeping_the_old_until_the_new_comes() {
         );
         (boat, meadow, old, picked)
     };
-    // a library of schema 10 (the steps before are the same; step 13's columns undone, as
-    // it can't run twice)
+    // a library of schema 10 (the steps before are the same; step 13's columns and step
+    // 14's table undone, as they can't run twice)
     Connection::open_writable(&s.0)
         .expect("open")
         .execute_batch(
             "ALTER TABLE ratings DROP COLUMN imdb_at;
              ALTER TABLE ratings DROP COLUMN rt_critics_at;
              ALTER TABLE ratings DROP COLUMN rt_audience_at;
+             DROP TABLE arr_hints;
              PRAGMA user_version = 10;",
         )
         .expect("schema 10");

@@ -198,6 +198,21 @@ pub fn tvdb_id(t: &mut dyn Transport, ctx: &Context, tmdb: u64) -> Result<u32, F
     }
 }
 
+/// A show's TMDB id, asked of TMDB by its TVDB id (`/3/find/<id>?external_source=tvdb_id`):
+/// [`Fail::NoMatch`] when TMDB has none, [`Fail::Unreachable`] when TMDB can't be asked.
+pub fn tmdb_of_tvdb(t: &mut dyn Transport, ctx: &Context, tvdb: u32) -> Result<u32, Fail> {
+    use crate::store::meta::TitleKind;
+    let resp = t.get(&ctx.find_tvdb(tvdb)).map_err(|_| Fail::Unreachable)?;
+    if resp.status != 200 {
+        return Err(Fail::Unreachable);
+    }
+    match crate::tmdb::api::read_find(TitleKind::Show, &resp.body) {
+        Ok(Some(f)) => u32::try_from(f.id).map_err(|_| Fail::NoMatch),
+        Ok(None) => Err(Fail::NoMatch),
+        Err(_) => Err(Fail::Unreachable),
+    }
+}
+
 /// Whether `service` answers there with its key: its version.
 pub fn status(t: &mut dyn ArrTransport, service: Service) -> Status {
     use crate::tmdb::http::NetError;

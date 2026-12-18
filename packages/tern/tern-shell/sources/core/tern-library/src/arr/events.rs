@@ -108,6 +108,15 @@ impl ArrEvent {
             | ArrEvent::TitleDeleted { title, .. } => title,
         }
     }
+
+    pub fn title_mut(&mut self) -> &mut TitleRef {
+        match self {
+            ArrEvent::Imported { title, .. }
+            | ArrEvent::Renamed { title, .. }
+            | ArrEvent::FileDeleted { title, .. }
+            | ArrEvent::TitleDeleted { title, .. } => title,
+        }
+    }
 }
 
 impl std::fmt::Debug for ArrEvent {

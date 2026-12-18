@@ -41,7 +41,7 @@ use tern_api::library::{
     RequestOutcome,
 };
 use tern_core::prefs::{ArrInstance, ArrPrefs, ArrUrl};
-use tern_library::arr::events::Cursor;
+use tern_library::arr::events::{ArrEvent, Cursor};
 use tern_library::arr::http::ArrTransport;
 use tern_library::arr::{self, Fail, Outcome, Service, Status};
 use tern_library::store::{Library, TOLD_KEYS};
@@ -227,6 +227,9 @@ struct Catching {
     cursor: Option<Cursor>,
     /// Its last call failed (said once until it answers again).
     failing: bool,
+    /// The history's and the titles' reads failed in a row.
+    history_fails: usize,
+    titles_fails: usize,
 }
 
 /// The requests' thread.
@@ -253,7 +256,12 @@ struct CatchUp {
     ready: Option<bool>,
     /// The clocks when last looked at.
     clocks: (Instant, i64),
+    /// Shows' TMDB ids found by their TVDB ids ([`TMDB_OF_TVDB`] at most).
+    tmdb_of: HashMap<u32, u32>,
 }
+
+/// The TVDB ids whose TMDB ids are kept at most.
+const TMDB_OF_TVDB: usize = 1000;
 
 impl ArrThread {
     pub(super) fn run(mut self, ready: Receiver<bool>) {
@@ -262,6 +270,7 @@ impl ArrThread {
             store: None,
             ready: None,
             clocks: (Instant::now(), (self.wall)()),
+            tmdb_of: HashMap::new(),
         };
         let mut prefs = self.shared.lock().prefs.clone();
         loop {
@@ -327,6 +336,8 @@ impl ArrThread {
                     titles_at: now,
                     cursor: None,
                     failing: false,
+                    history_fails: 0,
+                    titles_fails: 0,
                 },
             );
         }
@@ -403,6 +414,9 @@ impl ArrThread {
             match arr::title_list(&mut *t, service) {
                 Ok(list) => {
                     answered(c, service);
+                    if let Some(i) = c.instances.get_mut(&service) {
+                        i.titles_fails = 0;
+                    }
                     let n = list.titles.len();
                     if self
                         .library
@@ -411,9 +425,48 @@ impl ArrThread {
                         say!("told: {}'s titles read: {n}", service.name());
                     }
                 }
-                Err(f) => failed(c, service, &*t, &f),
+                Err(f) => {
+                    failed(c, service, &*t, &f);
+                    if let Some(i) = c.instances.get_mut(&service) {
+                        if let Some(wait) = self.timing.failed.get(i.titles_fails) {
+                            i.titles_at = now + *wait;
+                        }
+                        i.titles_fails += 1;
+                    }
+                }
             }
         }
+    }
+
+    /// A Sonarr's event whose show has a TVDB id and no TMDB id given TMDB's, asked of TMDB
+    /// (`/3/find`) with the library's key and kept: the file is then matched by it, not by
+    /// its name. As it was when TMDB can't be asked or knows none.
+    fn with_tmdb(&mut self, c: &mut CatchUp, service: Service, mut e: ArrEvent) -> ArrEvent {
+        let title = e.title_mut();
+        if service != Service::Sonarr || title.tmdb.is_some() {
+            return e;
+        }
+        let Some(tvdb) = title.tvdb else {
+            return e;
+        };
+        if let Some(id) = c.tmdb_of.get(&tvdb) {
+            title.tmdb = Some(*id);
+            return e;
+        }
+        let Some(t) = self.tmdb.as_mut() else {
+            return e;
+        };
+        let Ok((ctx, _)) = self.fetch.search_context() else {
+            return e;
+        };
+        if let Ok(id) = arr::tmdb_of_tvdb(&mut **t, &ctx, tvdb) {
+            if c.tmdb_of.len() >= TMDB_OF_TVDB {
+                c.tmdb_of.clear();
+            }
+            c.tmdb_of.insert(tvdb, id);
+            title.tmdb = Some(id);
+        }
+        e
     }
 
     /// The store opened once the worker has it ready; whether it is.
@@ -436,7 +489,7 @@ impl ArrThread {
 
     /// An instance's history since its place in it: its events for the scanner, then its
     /// new place kept (not if the scanner's queue was full: read again next time).
-    fn history(&self, c: &mut CatchUp, service: Service, url: &ArrUrl, key: &str) {
+    fn history(&mut self, c: &mut CatchUp, service: Service, url: &ArrUrl, key: &str) {
         let key_name = STATE_KEYS
             .iter()
             .find(|(s, _)| *s == service)
@@ -475,9 +528,13 @@ impl ArrThread {
         match arr::history(&mut *t, service, &cursor) {
             Ok((events, next)) => {
                 answered(c, service);
+                if let Some(i) = c.instances.get_mut(&service) {
+                    i.history_fails = 0;
+                }
                 let n = events.len();
                 let mut all = true;
                 for e in events {
+                    let e = self.with_tmdb(c, service, e);
                     if !self
                         .library
                         .tell(service, Tell::Event(e), self.timing.debounce)
@@ -500,7 +557,15 @@ impl ArrThread {
                     keep(c, service, key_name, &d, &next);
                 }
             }
-            Err(f) => failed(c, service, &*t, &f),
+            Err(f) => {
+                failed(c, service, &*t, &f);
+                if let Some(i) = c.instances.get_mut(&service) {
+                    if let Some(wait) = self.timing.failed.get(i.history_fails) {
+                        i.history_at = Instant::now() + *wait;
+                    }
+                    i.history_fails += 1;
+                }
+            }
         }
     }
 
