@@ -2737,3 +2737,11 @@ for a new session now says `CLAUDE.md` is already loaded.
   schema step 13). Why a film like The Matrix Reloaded shows no Rotten Tomatoes score is
   unconfirmed: the code drops nothing but null/N/A; the user may check MDBList's answer for
   TMDB 604 (`logs/2026-12-18-core-missing-rt.md`).
+
+## 2026-12-18 — Image 8ad9ccb-home built and installed; the reboot hung again
+
+- Built `TERN_UI=home make image` at `8ad9ccb` (checksums and contents checked) and installed
+  it with `tools/tern/pi.sh update`. The box did not answer within 10 minutes
+  (`logs/2026-12-18-pi-after-8ad9ccb.md`). The third update reboot that hung (`3c651df`,
+  `4c5aea3`, `8ad9ccb`); the two `6c42117` updates came back by themselves. Cause unknown;
+  the journal isn't persistent, so the hung boot leaves nothing to read.

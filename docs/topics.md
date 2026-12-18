@@ -117,3 +117,4 @@ Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only,
 | Settings at 60 fps; Explore of what is available (TMDB discover); player overlay; artwork reset | `journal.md:2682` 2026-12-18 — Settings at 60 fps; Explore ...; the player's overlay; artwork reset | [research](logs/2026-12-17-tmdb-availability-research.md) | |
 | The first batched review (24 commits) and its fixes; the history scrubbed again | `journal.md:2702` 2026-12-18 — The first batched review; the history scrubbed again | [log](logs/2026-12-18-review-batch-1.md) | |
 | Requests to Radarr and Sonarr (ADR-0015); switch alignment; hero haze; kept ratings | `journal.md:2723` 2026-12-18 — Requests to Radarr and Sonarr | [ADR](decisions/0015-requests-to-radarr-and-sonarr.md) | |
+| Image 8ad9ccb-home installed; the update reboot hung again | `journal.md:2741` 2026-12-18 — Image 8ad9ccb-home built and installed | [log](logs/2026-12-18-pi-after-8ad9ccb.md) | |

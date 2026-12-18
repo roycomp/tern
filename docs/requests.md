@@ -604,3 +604,8 @@ After trying image `bac9910-home`:
   stands out from the backdrop image. It should be like a 20% shadow/haze. * some movies dont
   seem to have a rotten tomatoes rating for some reason. they only have imdb. check why this is
   the case. one example i saw was matrix reloaded."
+
+## 2026-12-18 — Build and install the newest image
+
+- "Build and flash it" (taken as: build the home image and install it on the Tern box with
+  `tools/tern/pi.sh update`).
