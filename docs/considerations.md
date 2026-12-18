@@ -302,3 +302,7 @@ registration vs typed by the user; a listening port on the box.
   point 4). Still open: `explore_lists_come_with_the_library_s_film` is flaky under load
   (failed 1 of 2 full runs during an image build; passes alone): wait for the list before
   its last assert.
+- 2026-12-18, review of f3b9076..3c38393: commit 3a88ddf put no-op `Row::TopRated` arms in
+  `ui/home/src/home.rs` together with the core change (a new variant left ui/home no way to
+  compile), against ADR-0011's one-side-per-commit rule. Recorded as an exception rather
+  than rewriting history; ui-dev replaced the arms in 3b22f4d.
