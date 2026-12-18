@@ -667,3 +667,177 @@ fn the_choices_are_the_instance_s_profiles_and_folders() {
     only_gets(&server);
     nothing_private_said();
 }
+
+/// TMDB for a show's ids and its seasons: 1396 is Sonarr's (TVDB 81189), 1398 isn't
+/// (TVDB 81190), with specials and two seasons.
+struct WithSeasons;
+
+impl Transport for WithSeasons {
+    fn get(&mut self, req: &Request) -> Result<Response, NetError> {
+        let body = if req.target.starts_with("/3/tv/1396/external_ids") {
+            r#"{"id":1396,"tvdb_id":81189}"#
+        } else if req.target.starts_with("/3/tv/1398/external_ids") {
+            r#"{"id":1398,"tvdb_id":81190}"#
+        } else if req.target.starts_with("/3/tv/1398?") {
+            r#"{"id":1398,"name":"Invented Too","seasons":[
+                {"season_number":0,"episode_count":2},{"season_number":1,"episode_count":8},
+                {"season_number":2,"episode_count":6}]}"#
+        } else {
+            return Ok(Response {
+                status: 404,
+                ..Response::default()
+            });
+        };
+        Ok(Response {
+            status: 200,
+            body: body.as_bytes().to_vec(),
+            ..Response::default()
+        })
+    }
+}
+
+/// Sonarr's series 12 (season 1 monitored and there, season 2 not); once a PUT came, as the
+/// PUT made it (season 2 monitored).
+fn seasons_answers() -> Answer {
+    let put = Arc::new(AtomicBool::new(false));
+    Arc::new(move |method, path| {
+        let Some(api) = path.strip_prefix(BASE) else {
+            return Some((404, String::new()));
+        };
+        let second = if put.load(Ordering::SeqCst) {
+            "true"
+        } else {
+            "false"
+        };
+        let series = format!(
+            r#"{{"id":12,"tvdbId":81189,"title":"Invented","monitored":true,"seasons":[
+            {{"seasonNumber":0,"monitored":false,"statistics":{{"episodeFileCount":0,"episodeCount":0,"totalEpisodeCount":2}}}},
+            {{"seasonNumber":1,"monitored":true,"statistics":{{"episodeFileCount":6,"episodeCount":6,"totalEpisodeCount":6}}}},
+            {{"seasonNumber":2,"monitored":{second},"statistics":{{"episodeFileCount":0,"episodeCount":0,"totalEpisodeCount":9}}}}],
+            "statistics":{{"episodeFileCount":6,"episodeCount":6,"totalEpisodeCount":17}}}}"#
+        );
+        let body = match (method, api) {
+            ("GET", "/api/v3/series/lookup?term=tvdb%3A81189") => {
+                r#"[{"title":"Invented","tvdbId":81189,"id":12,"seasons":[]}]"#.into()
+            }
+            ("GET", "/api/v3/series/lookup?term=tvdb%3A81190") => {
+                r#"[{"title":"Invented Too","tvdbId":81190,"seasons":[
+                    {"seasonNumber":0,"monitored":false},{"seasonNumber":1,"monitored":true},
+                    {"seasonNumber":2,"monitored":true}]}]"#
+                    .into()
+            }
+            ("GET", "/api/v3/series?tvdbId=81189") => format!("[{series}]"),
+            ("GET", "/api/v3/series?tvdbId=81190") => "[]".into(),
+            ("GET", "/api/v3/series/12") => series,
+            ("PUT", "/api/v3/series/12") => {
+                put.store(true, Ordering::SeqCst);
+                return Some((202, r#"{"id":12}"#.into()));
+            }
+            ("POST", "/api/v3/command") => return Some((201, r#"{"id":5}"#.into())),
+            ("GET", "/api/v3/qualityprofile") => PROFILES.into(),
+            ("GET", "/api/v3/rootfolder") => FOLDERS.into(),
+            ("GET", p) if p.starts_with("/api/v3/queue/details?") => "[]".into(),
+            ("POST", "/api/v3/series") => return Some((201, "{}".into())),
+            _ => return Some((404, String::new())),
+        };
+        Some((200, body))
+    })
+}
+
+impl Rig {
+    fn ask_seasons(&mut self, tmdb_id: u64, seasons: tern_api::library::SeasonPick) -> QueryId {
+        let id = self.id();
+        self.host
+            .ask(LibraryRequest::RequestSeasons {
+                id,
+                tmdb_id,
+                seasons,
+            })
+            .expect("taken");
+        id
+    }
+
+    /// A show's state and its seasons by number: (monitored, complete).
+    #[allow(clippy::type_complexity)]
+    fn seasons_stated(
+        &mut self,
+        id: QueryId,
+    ) -> (Result<TitleState, RequestError>, Vec<(u16, bool, bool)>) {
+        self.wait("the state", |n| match n {
+            LibraryNote::Event(
+                LibraryEvent::ArrTitleState {
+                    id: i,
+                    state,
+                    seasons,
+                    ..
+                },
+                _,
+            ) if *i == id => Some((
+                state.clone(),
+                seasons
+                    .iter()
+                    .map(|s| (s.number, s.monitored, s.complete))
+                    .collect(),
+            )),
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        })
+    }
+}
+
+#[test]
+fn a_show_s_seasons_are_told_with_its_state_and_asked_for_one_by_one() {
+    use tern_api::library::SeasonPick;
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let sonarr = StandIn::start(seasons_answers());
+    let mut cfg = config(&scratch, &fs);
+    cfg.transport = Arc::new(|| Some(Box::new(WithSeasons) as Box<dyn Transport>));
+    let mut r = Rig::start(cfg);
+    r.host.set_prefs(super::tmdb::prefs());
+    r.host.set_arr(ArrPrefs {
+        sonarr: sonarr.instance(),
+        ..ArrPrefs::default()
+    });
+    // Sonarr's show: its seasons, season 2 to request
+    let id = r.state(Kind::Shows, 1396);
+    let (state, seasons) = r.seasons_stated(id);
+    assert!(
+        matches!(state, Ok(TitleState::Downloaded { .. })),
+        "{state:?}"
+    );
+    assert_eq!(
+        seasons,
+        vec![(0, false, false), (1, true, true), (2, false, false)]
+    );
+    only_gets(&sonarr);
+    // season 2 asked for: monitored (the PUT), read back, searched for
+    let id = r.ask_seasons(1396, SeasonPick::Only(vec![2]));
+    assert_eq!(r.requested(id), Ok(RequestOutcome::Added));
+    let seen = sonarr.seen.lock().expect("seen").clone();
+    let n = seen.len();
+    assert!(seen[n - 3].starts_with(&format!("PUT {BASE}/api/v3/series/12 HTTP/1.1")));
+    assert!(seen[n - 2].starts_with(&format!("GET {BASE}/api/v3/series/12 HTTP/1.1")));
+    assert!(seen[n - 1].starts_with(&format!("POST {BASE}/api/v3/command HTTP/1.1")));
+    assert!(seen[n - 1].ends_with(r#"{"name":"SeasonSearch","seriesId":12,"seasonNumber":2}"#));
+    assert!(seen.iter().all(|s| !s.starts_with("DELETE")));
+    // a show Sonarr hasn't: TMDB's seasons, none complete; added with season 1 only
+    let id = r.state(Kind::Shows, 1398);
+    let (state, seasons) = r.seasons_stated(id);
+    assert_eq!(state, Ok(TitleState::NotThere));
+    assert_eq!(
+        seasons,
+        vec![(0, false, false), (1, false, false), (2, false, false)]
+    );
+    let id = r.ask_seasons(1398, SeasonPick::Only(vec![1]));
+    assert_eq!(r.requested(id), Ok(RequestOutcome::Added));
+    let seen = sonarr.seen.lock().expect("seen").clone();
+    let post = seen.last().expect("the add");
+    assert!(post.starts_with(&format!("POST {BASE}/api/v3/series HTTP/1.1")));
+    assert!(post.contains(r#""monitorNewItems":"none""#));
+    assert!(post.contains(r#"{"seasonNumber":1,"monitored":true}"#));
+    assert!(post.contains(r#"{"seasonNumber":2,"monitored":false}"#));
+    nothing_private_said();
+}

@@ -1073,6 +1073,31 @@ pub fn read_tv_span(body: &[u8]) -> Result<(Option<u16>, Option<u16>), ReadError
     Ok((seasons, last))
 }
 
+/// A show's seasons as its details (`/3/tv/{id}`, [`Context::brief`] alike) list them:
+/// each `season_number` with its `episode_count` (0 when not given), in their order, each
+/// once, at most `max`.
+pub fn read_tv_seasons(body: &[u8], max: usize) -> Result<Vec<(u16, u32)>, ReadError> {
+    let v = parse(body)?;
+    let mut out: Vec<(u16, u32)> = v
+        .get("seasons")
+        .map(Value::items)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|s| {
+            let n = u16::try_from(s.get("season_number")?.as_u32()?).ok()?;
+            Some((
+                n,
+                s.get("episode_count").and_then(Value::as_u32).unwrap_or(0),
+            ))
+        })
+        .collect();
+    // stable: the first of a number listed twice kept
+    out.sort_by_key(|(n, _)| *n);
+    out.dedup_by_key(|(n, _)| *n);
+    out.truncate(max);
+    Ok(out)
+}
+
 /// A season with its episodes (`/3/tv/{id}/season/{n}`).
 pub fn read_season(body: &[u8], ctx: &Context) -> Result<SeasonRecord, ReadError> {
     let v = parse(body)?;

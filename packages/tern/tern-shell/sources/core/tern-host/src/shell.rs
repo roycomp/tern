@@ -2428,6 +2428,7 @@ impl<S: EventSource> Shell<S> {
             | LibraryRequest::ExploreDetails { .. }
             | LibraryRequest::Search { .. }
             | LibraryRequest::RequestTitle { .. }
+            | LibraryRequest::RequestSeasons { .. }
             | LibraryRequest::ArrStatus { .. }
             | LibraryRequest::ArrHookPreview { .. }
             | LibraryRequest::ArrHookInstall { .. }
@@ -2502,6 +2503,9 @@ impl<S: EventSource> Shell<S> {
             },
             LibraryRequest::RequestTitle { id, kind, tmdb_id } => {
                 crate::library::arr::refused(id, kind, tmdb_id, refusal)
+            }
+            LibraryRequest::RequestSeasons { id, tmdb_id, .. } => {
+                crate::library::arr::refused(id, tern_api::library::Kind::Shows, tmdb_id, refusal)
             }
             LibraryRequest::ArrHookPreview { .. }
             | LibraryRequest::ArrHookInstall { .. }

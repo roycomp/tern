@@ -461,6 +461,7 @@ impl LibraryHost {
             hook: cfg.hook.clone(),
             hooks: Arc::new(hook::Hooks::default()),
             tvdb_of: std::collections::HashMap::new(),
+            seasons_of: std::collections::HashMap::new(),
             asked,
         };
         host.arrer = Some(threads::spawn("library-arr", move || a.run(arr_ready_rx))?);
@@ -500,12 +501,14 @@ impl LibraryHost {
 
     /// A UI's library request for the worker (not `Scan`, which is the scanner's:
     /// [`LibraryHost::scan`]; nor `Picture`, `Search` and the requests to Radarr and Sonarr
-    /// (`RequestTitle`, `ArrStatus`, `ArrHook…`, `ArrTitleState`, `ArrChoices`), which have
+    /// (`RequestTitle`, `RequestSeasons`, `ArrStatus`, `ArrHook…`, `ArrTitleState`,
+    /// `ArrChoices`), which have
     /// threads of their own); `Busy` when [`JOBS`] wait already.
     pub(crate) fn ask(&self, r: LibraryRequest) -> Result<(), LibraryError> {
         if matches!(
             r,
             LibraryRequest::RequestTitle { .. }
+                | LibraryRequest::RequestSeasons { .. }
                 | LibraryRequest::ArrStatus { .. }
                 | LibraryRequest::ArrHookPreview { .. }
                 | LibraryRequest::ArrHookInstall { .. }

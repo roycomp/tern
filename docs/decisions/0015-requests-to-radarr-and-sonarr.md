@@ -50,6 +50,23 @@ shares Tern reads; they take a title by its id over an HTTP API (v3) with an API
    (`GET /qualityprofile`, `GET /rootfolder`) and shows them as a list; the setting still
    keeps the name or path chosen, empty for the instance's first.
 
+8. **A show's seasons** (the user, 2026-12-18: "only request a specific season if i just
+   want to try it out first ... a 'request more' button ... options of any seasons which
+   are not fully downloaded ... an 'all' option"): `LibraryRequest::RequestSeasons { id,
+   tmdb_id, seasons: SeasonPick::{All, Only(numbers)} }`, answered by `TitleRequested` as
+   a `RequestTitle`. Sonarr not having the show: added with only those seasons monitored
+   (the specials only if picked, `monitorNewItems: none`, each episode following its
+   season's flag), searched when `sonarr.search_on_add` is on; `All` is the whole show's
+   request. Sonarr having it: `GET /series/<id>`, those seasons (and the show) set
+   monitored, nothing else of the object changed, `PUT` only when a flag changed, read
+   back, then `SeasonSearch` per season (at most 5; more, or `All`: `SeriesSearch`) when
+   the setting is on. Nothing is ever unmonitored or deleted. `ArrTitleState`'s answer
+   carries a show's seasons (`ArrSeason`: number, specials, episodes Sonarr counts, all it
+   lists, files, monitored, downloading, `complete`), Sonarr's, else TMDB's (one more GET
+   of TMDB, kept an hour) while Sonarr hasn't the show; a season not `complete` is one to
+   offer under "Request more". Seasons go by Sonarr's (TVDB's) numbers, which TMDB's match
+   for most shows.
+
 ## Consequences
 
 - An instance served over `https://` with a self-signed certificate, or by IP address, is
@@ -58,4 +75,7 @@ shares Tern reads; they take a title by its id over an HTTP API (v3) with an API
 - A title Radarr or Sonarr already has is `AlreadyThere`, not an error, so a UI can mark it.
 - A title removed in the instance (while downloading or after) shows as not there the next
   time a UI asks, and at once when the instance told the box (ADR-0016).
+- A show whose TMDB and TVDB season numbers differ (some anime, some long-running shows)
+  may offer a season Sonarr numbers otherwise: the request answers `NoMatch` when Sonarr
+  has none of the numbers picked.
 - The UIs place the settings and the request action; the GPU UI follows the API.

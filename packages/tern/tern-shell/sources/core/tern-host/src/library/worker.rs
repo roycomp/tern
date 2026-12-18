@@ -308,6 +308,7 @@ impl Worker {
             | LibraryRequest::Picture { .. }
             | LibraryRequest::Search { .. }
             | LibraryRequest::RequestTitle { .. }
+            | LibraryRequest::RequestSeasons { .. }
             | LibraryRequest::ArrStatus { .. }
             | LibraryRequest::ArrHookPreview { .. }
             | LibraryRequest::ArrHookInstall { .. }
@@ -672,6 +673,9 @@ impl Worker {
             LibraryRequest::RequestTitle { id, kind, tmdb_id } => {
                 self.tell(super::arr::refused(id, kind, tmdb_id, refusal))
             }
+            LibraryRequest::RequestSeasons { id, tmdb_id, .. } => {
+                self.tell(super::arr::refused(id, Kind::Shows, tmdb_id, refusal))
+            }
             LibraryRequest::ArrHookPreview { .. }
             | LibraryRequest::ArrHookInstall { .. }
             | LibraryRequest::ArrHookRemove { .. } => {
@@ -897,6 +901,7 @@ impl Worker {
             | LibraryRequest::Explore { .. }
             | LibraryRequest::ExploreDetails { .. }
             | LibraryRequest::RequestTitle { .. }
+            | LibraryRequest::RequestSeasons { .. }
             | LibraryRequest::ArrStatus { .. }
             | LibraryRequest::ArrHookPreview { .. }
             | LibraryRequest::ArrHookInstall { .. }

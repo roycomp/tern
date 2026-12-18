@@ -36,12 +36,16 @@
 //! or `GET /api/v3/series`), for the titles taken out whole, which leave no history. Both
 //! lists may be large: they alone are read up to [`http::LARGE_BODY`] ([`LARGE_JSON`]).
 //!
+//! **A show's seasons** ([`seasons`]): a show added with some seasons only, or seasons of a
+//! show Sonarr has monitored and searched for; never one unmonitored, nothing deleted.
+//!
 //! **A title's state there** and **the settings' choices** ([`state`]): GETs only.
 
 pub mod events;
 pub mod hook;
 pub mod http;
 pub mod paths;
+pub mod seasons;
 pub mod state;
 
 use tern_core::json::{self, Value};
@@ -156,18 +160,40 @@ pub fn add_film(t: &mut dyn ArrTransport, inst: &ArrInstance, tmdb: u64) -> Resu
 
 /// The show `tvdb` asked of Sonarr (the module's comment).
 pub fn add_show(t: &mut dyn ArrTransport, inst: &ArrInstance, tvdb: u32) -> Result<Outcome, Fail> {
+    let show = show_lookup(t, tvdb)?;
+    if existing(&show) {
+        return Ok(Outcome::AlreadyThere);
+    }
+    add_series(t, inst, show, &seasons::Pick::All)
+}
+
+/// The show `tvdb` as Sonarr's lookup gives it (with an `id` above 0 when Sonarr has it).
+fn show_lookup(t: &mut dyn ArrTransport, tvdb: u32) -> Result<Value, Fail> {
     let found = json_of(&call(
         t,
         &ArrRequest::get(format!("/api/v3/series/lookup?term=tvdb%3A{tvdb}")),
     )?)?;
-    let show = pick(found, "tvdbId", u64::from(tvdb)).ok_or(Fail::NoMatch)?;
-    if existing(&show) {
-        return Ok(Outcome::AlreadyThere);
+    pick(found, "tvdbId", u64::from(tvdb)).ok_or(Fail::NoMatch)
+}
+
+/// `show` (a lookup's, Sonarr not having it) added with the seasons `which` names
+/// monitored ([`seasons`]' comment); [`Fail::NoMatch`] before anything is sent when it has
+/// none of them.
+fn add_series(
+    t: &mut dyn ArrTransport,
+    inst: &ArrInstance,
+    show: Value,
+    which: &seasons::Pick,
+) -> Result<Outcome, Fail> {
+    let mut body = show;
+    if let seasons::Pick::Only(list) = which
+        && !seasons::monitor_only(&mut body, list)
+    {
+        return Err(Fail::NoMatch);
     }
     let profile = quality_profile(t, &inst.quality_profile)?;
     let folder = root_folder(t, &inst.root_folder)?;
     let language = language_profile(t)?;
-    let mut body = show;
     body.remove("id");
     body.set("qualityProfileId", number(profile));
     if let Some(l) = language {
@@ -176,16 +202,24 @@ pub fn add_show(t: &mut dyn ArrTransport, inst: &ArrInstance, tvdb: u32) -> Resu
     body.set("rootFolderPath", Value::String(folder));
     body.set("monitored", Value::Bool(true));
     body.set("seasonFolder", Value::Bool(true));
-    body.set(
-        "addOptions",
-        Value::Object(vec![
-            ("monitor".into(), Value::String("all".into())),
-            (
-                "searchForMissingEpisodes".into(),
-                Value::Bool(inst.search_on_add),
-            ),
-        ]),
+    let search = (
+        "searchForMissingEpisodes".to_string(),
+        Value::Bool(inst.search_on_add),
     );
+    let options = match which {
+        seasons::Pick::All => vec![("monitor".into(), Value::String("all".into())), search],
+        // the seasons' own flags: episodes follow them (Sonarr's options of old, which v3
+        // and v4 both take), seasons to come not monitored
+        seasons::Pick::Only(_) => {
+            body.set("monitorNewItems", Value::String("none".into()));
+            vec![
+                ("ignoreEpisodesWithFiles".into(), Value::Bool(false)),
+                ("ignoreEpisodesWithoutFiles".into(), Value::Bool(false)),
+                search,
+            ]
+        }
+    };
+    body.set("addOptions", Value::Object(options));
     add(t, "/api/v3/series", &body)
 }
 

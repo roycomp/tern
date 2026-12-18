@@ -40,7 +40,8 @@ pub const LARGE_TIMEOUT: Duration = Duration::from_secs(30);
 pub enum Method {
     Get,
     Post,
-    /// Only Tern's own notification entry, at the user's word (ADR-0016).
+    /// Only Tern's own notification entry, at the user's word (ADR-0016), and a show's
+    /// seasons set monitored at the user's request (ADR-0015; `super::seasons`).
     Put,
     /// Only Tern's own notification entry, at the user's word (ADR-0016).
     Delete,

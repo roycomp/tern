@@ -62,15 +62,16 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use tern_api::library::{
-    ArrApp, ArrState, EpisodeCount, HookAction, HookChange, HookEvent, HookFailure, HookPreview,
-    HookState, InstanceChoices, Kind, LibraryError, LibraryEvent, LibraryRequest, QualityProfile,
-    QueryId, RequestError, RequestOutcome, RootFolder, TitleState,
+    ArrApp, ArrSeason, ArrState, EpisodeCount, HookAction, HookChange, HookEvent, HookFailure,
+    HookPreview, HookState, InstanceChoices, Kind, LibraryError, LibraryEvent, LibraryRequest,
+    MAX_SEASONS, QualityProfile, QueryId, RequestError, RequestOutcome, RootFolder, TitleState,
 };
 use tern_core::prefs::{ArrInstance, ArrPrefs, ArrUrl};
 use tern_library::arr::events::{ArrEvent, Cursor};
 use tern_library::arr::hook::{self, HookFail, HookKind, HookSetup, Standing};
 use tern_library::arr::http::ArrTransport;
-use tern_library::arr::state::{self as arr_state, Episodes, State};
+use tern_library::arr::seasons::Pick;
+use tern_library::arr::state::{self as arr_state, Episodes, Season, State};
 use tern_library::arr::{self, Fail, Outcome, Service, Status, TitleList};
 use tern_library::store::{Library, TOLD_KEYS};
 use tern_library::tmdb::http::Transport;
@@ -131,12 +132,18 @@ pub(crate) fn box_arr() -> MakeArr {
 }
 
 /// A job for the thread.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Job {
     Request {
         id: QueryId,
         kind: Kind,
         tmdb_id: u64,
+    },
+    /// Some seasons of a show.
+    Seasons {
+        id: QueryId,
+        tmdb_id: u64,
+        pick: Pick,
     },
     Status {
         id: QueryId,
@@ -172,7 +179,7 @@ enum HookJob {
 struct Wish {
     prefs: ArrPrefs,
     jobs: VecDeque<Job>,
-    /// A `RequestTitle` waits or runs.
+    /// A `RequestTitle` or `RequestSeasons` waits or runs.
     requesting: bool,
     /// A hook request waits or runs.
     hooking: bool,
@@ -205,15 +212,28 @@ impl ArrShared {
         self.changed.notify_all();
     }
 
-    /// A UI's `RequestTitle`, `ArrStatus`, `ArrHook…`, `ArrTitleState` or `ArrChoices` for
-    /// the thread: `Busy` while another of the same (but `ArrStatus`) waits or runs, or when
-    /// [`ARR_JOBS`] wait. A `RequestTitle` goes before the states and choices waiting.
-    /// Anything else isn't the thread's: refused `NoLibrary` (never asked so).
+    /// A UI's `RequestTitle`, `RequestSeasons`, `ArrStatus`, `ArrHook…`, `ArrTitleState` or
+    /// `ArrChoices` for the thread: `Busy` while another of the same (but `ArrStatus`; a
+    /// `RequestTitle` and a `RequestSeasons` are the same) waits or runs, or when
+    /// [`ARR_JOBS`] wait. A request goes before the states and choices waiting. Anything
+    /// else isn't the thread's: refused `NoLibrary` (never asked so).
     pub(super) fn ask(&self, r: &LibraryRequest) -> Result<(), LibraryError> {
         let job = match *r {
             LibraryRequest::RequestTitle { id, kind, tmdb_id } => {
                 Job::Request { id, kind, tmdb_id }
             }
+            LibraryRequest::RequestSeasons {
+                id,
+                tmdb_id,
+                ref seasons,
+            } => Job::Seasons {
+                id,
+                tmdb_id,
+                pick: match seasons.named() {
+                    None => Pick::All,
+                    Some(list) => Pick::Only(list),
+                },
+            },
             LibraryRequest::ArrStatus { id } => Job::Status { id },
             LibraryRequest::ArrHookPreview { id, app } => Job::Hook {
                 id,
@@ -238,7 +258,7 @@ impl ArrShared {
         if w.stop {
             return Err(LibraryError::NoLibrary);
         }
-        let request = matches!(job, Job::Request { .. });
+        let request = matches!(job, Job::Request { .. } | Job::Seasons { .. });
         let hook = matches!(job, Job::Hook { .. });
         let state = matches!(job, Job::State { .. });
         let choice = matches!(job, Job::Choices { .. });
@@ -324,7 +344,7 @@ impl ArrShared {
         }
     }
 
-    /// A `RequestTitle` answered: another may come.
+    /// A `RequestTitle` or `RequestSeasons` answered: another may come.
     fn requested(&self) {
         self.lock().requesting = false;
     }
@@ -406,6 +426,9 @@ pub(super) struct ArrThread {
     pub(super) hooks: Arc<Hooks>,
     /// Shows' TVDB ids found by their TMDB ids ([`TVDB_OF_TMDB`] at most).
     pub(super) tvdb_of: HashMap<u64, u32>,
+    /// Shows' seasons as TMDB lists them, and when they were asked ([`SEASONS_OF_TMDB`] at
+    /// most), for a show Sonarr hasn't.
+    pub(super) seasons_of: HashMap<u64, (Instant, Vec<Season>)>,
     /// The titles asked for through Tern ([`super::requested`]).
     pub(super) asked: Arc<super::requested::Requested>,
 }
@@ -433,6 +456,10 @@ struct CatchUp {
 const TMDB_OF_TVDB: usize = 1000;
 /// The TMDB ids whose TVDB ids are kept at most.
 const TVDB_OF_TMDB: usize = 1000;
+/// The shows whose TMDB seasons are kept at most.
+const SEASONS_OF_TMDB: usize = 200;
+/// A show's TMDB seasons are asked again after this.
+const SEASONS_KEPT_FOR: Duration = Duration::from_secs(3600);
 /// The news one reading of an instance's titles sends at most (a UI showing another title
 /// asks it again when it shows it anyway).
 pub(crate) const MAX_NEWS: usize = 50;
@@ -488,6 +515,19 @@ impl ArrThread {
                 continue;
             };
             let event = match job {
+                Job::Seasons { id, tmdb_id, pick } => {
+                    let result = self.request_seasons(&prefs, tmdb_id, &pick);
+                    if result.is_ok() {
+                        self.asked.add(Kind::Shows, tmdb_id, (self.wall)());
+                    }
+                    self.shared.requested();
+                    LibraryEvent::TitleRequested {
+                        id,
+                        kind: Kind::Shows,
+                        tmdb_id,
+                        result,
+                    }
+                }
                 Job::Request { id, kind, tmdb_id } => {
                     let result = self.request(&prefs, kind, tmdb_id);
                     // asked for through Tern: an arrival of it says so
@@ -520,13 +560,14 @@ impl ArrThread {
                     hook_answer(id, app, action, result)
                 }
                 Job::State { id, kind, tmdb_id } => {
-                    let state = self.title_state(&prefs, kind, tmdb_id);
+                    let (state, seasons) = self.title_state(&prefs, kind, tmdb_id);
                     self.shared.stated();
                     LibraryEvent::ArrTitleState {
                         id,
                         kind,
                         tmdb_id,
                         state,
+                        seasons,
                     }
                 }
                 Job::Choices { id, app } => {
@@ -869,38 +910,121 @@ impl ArrThread {
         }
     }
 
-    /// A title's state on its instance (GETs only).
+    /// A title's state on its instance (GETs only), and a show's seasons: Sonarr's, else
+    /// TMDB's ([`Self::tmdb_seasons`]); none for a film or a failure.
     fn title_state(
         &mut self,
         prefs: &ArrPrefs,
         kind: Kind,
         tmdb: u64,
-    ) -> Result<TitleState, RequestError> {
+    ) -> (Result<TitleState, RequestError>, Vec<ArrSeason>) {
         let (inst, service, what) = match kind {
             Kind::Films => (&prefs.radarr, Service::Radarr, "a film's"),
             Kind::Shows => (&prefs.sonarr, Service::Sonarr, "a show's"),
         };
         let Some((url, key)) = inst.endpoint() else {
-            return Err(RequestError::NotConfigured);
+            return (Err(RequestError::NotConfigured), Vec::new());
         };
         let mut t = (self.make)(service, url.clone(), key);
         let result = match kind {
-            Kind::Films => arr_state::film_state(&mut *t, tmdb),
+            Kind::Films => arr_state::film_state(&mut *t, tmdb).map(|s| (s, Vec::new())),
             Kind::Shows => match self.tvdb(tmdb) {
-                Ok(tvdb) => arr_state::show_state(&mut *t, tvdb),
+                Ok(tvdb) => arr_state::show(&mut *t, tvdb),
                 // TMDB knows no TVDB id of it: no Sonarr has it
-                Err(Fail::NoMatch) => Ok(State::NotThere),
+                Err(Fail::NoMatch) => Ok((State::NotThere, Vec::new())),
                 Err(f) => Err(f),
             },
         };
-        if let Err(f) = &result {
-            say!(
-                "requests: {what} state on {} at {}: {f:?}",
-                service.name(),
-                t.authority()
-            );
+        let (state, seasons) = match result {
+            Ok(r) => r,
+            Err(f) => {
+                say!(
+                    "requests: {what} state on {} at {}: {f:?}",
+                    service.name(),
+                    t.authority()
+                );
+                return (Err(fail(f)), Vec::new());
+            }
+        };
+        let seasons = match (kind, &state) {
+            (Kind::Shows, State::NotThere) => self
+                .tmdb_seasons(tmdb)
+                .iter()
+                .map(|s| arr_season(s, false))
+                .collect(),
+            _ => seasons.iter().map(|s| arr_season(s, true)).collect(),
+        };
+        (Ok(title_state(state)), seasons)
+    }
+
+    /// A show's seasons as TMDB lists them (its details), kept for [`SEASONS_KEPT_FOR`]
+    /// ([`SEASONS_OF_TMDB`] shows at most); none when TMDB can't be asked.
+    fn tmdb_seasons(&mut self, tmdb: u64) -> Vec<Season> {
+        if let Some((at, kept)) = self.seasons_of.get(&tmdb)
+            && at.elapsed() < SEASONS_KEPT_FOR
+        {
+            return kept.clone();
         }
-        result.map(title_state).map_err(fail)
+        let Some(t) = self.tmdb.as_mut() else {
+            return Vec::new();
+        };
+        let Ok((ctx, _)) = self.fetch.search_context() else {
+            return Vec::new();
+        };
+        let Ok(id) = i64::try_from(tmdb) else {
+            return Vec::new();
+        };
+        let req = ctx.brief(tern_library::store::meta::TitleKind::Show, id);
+        let read = match t.get(&req) {
+            Ok(resp) if resp.status == 200 => {
+                tern_library::tmdb::api::read_tv_seasons(&resp.body, MAX_SEASONS).ok()
+            }
+            Ok(_) | Err(_) => None,
+        };
+        let Some(read) = read else {
+            say!("requests: a show's seasons not had from TMDB");
+            return Vec::new();
+        };
+        let seasons: Vec<Season> = read
+            .into_iter()
+            .map(|(n, episodes)| Season::of_tmdb(n, episodes))
+            .collect();
+        if self.seasons_of.len() >= SEASONS_OF_TMDB {
+            self.seasons_of.clear();
+        }
+        self.seasons_of
+            .insert(tmdb, (Instant::now(), seasons.clone()));
+        seasons
+    }
+
+    /// Some seasons of a show asked of Sonarr.
+    fn request_seasons(
+        &mut self,
+        prefs: &ArrPrefs,
+        tmdb: u64,
+        pick: &Pick,
+    ) -> Result<RequestOutcome, RequestError> {
+        let inst = &prefs.sonarr;
+        let Some((url, key)) = inst.endpoint() else {
+            say!("requests: a show's seasons not asked: Sonarr isn't set up");
+            return Err(RequestError::NotConfigured);
+        };
+        let mut t = (self.make)(Service::Sonarr, url.clone(), key);
+        let result = self
+            .tvdb(tmdb)
+            .and_then(|tvdb| arr::seasons::request_seasons(&mut *t, inst, tvdb, pick));
+        let how = match pick {
+            Pick::All => "all".to_string(),
+            Pick::Only(list) => format!("{} season(s)", list.len()),
+        };
+        match &result {
+            Ok(o) => say!("requests: a show's seasons ({how}) asked of Sonarr: {o:?}"),
+            Err(f) => say!(
+                "requests: a show's seasons ({how}) asked of Sonarr at {}: {f:?}",
+                t.authority()
+            ),
+        }
+        result.map(outcome).map_err(fail)
     }
 
     /// An instance's quality profiles and root folders (GETs only).
@@ -1261,6 +1385,20 @@ fn title_news(before: &HashMap<TitleKey, bool>, now: &HashMap<TitleKey, bool>) -
     gone
 }
 
+/// A season for the API: `sonarr`'s (else TMDB's: nothing there, never complete).
+fn arr_season(s: &Season, sonarr: bool) -> ArrSeason {
+    ArrSeason {
+        number: s.number,
+        special: s.number == 0,
+        episodes: s.episodes,
+        total: s.total,
+        files: s.files,
+        monitored: s.monitored,
+        downloading: s.downloading,
+        complete: sonarr && s.complete(),
+    }
+}
+
 fn title_state(s: State) -> TitleState {
     let count = |e: Option<Episodes>| {
         e.map(|e| EpisodeCount {
@@ -1431,6 +1569,7 @@ pub(crate) fn state_refused(r: &LibraryRequest, e: LibraryError) -> Option<Libra
             kind,
             tmdb_id,
             state: Err(error),
+            seasons: Vec::new(),
         }),
         LibraryRequest::ArrChoices { id, app } => Some(LibraryEvent::ArrChoices {
             id,

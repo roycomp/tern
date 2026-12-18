@@ -197,6 +197,97 @@ fn a_show_s_states_on_sonarr_say_how_many_episodes() {
     assert_eq!(s, Ok(State::Unmonitored));
 }
 
+/// A series of Sonarr's (v4's shape, invented): specials not monitored, season 1 there,
+/// season 2 monitored and partly there, season 3 not monitored and not there.
+const SEASONS: &str = r#"[{"id":12,"tvdbId":81189,"tmdbId":1396,"monitored":true,
+    "seasons":[
+      {"seasonNumber":2,"monitored":true,"statistics":{"previousAiring":"2026-11-01T02:00:00Z","episodeFileCount":4,"episodeCount":8,"totalEpisodeCount":10,"sizeOnDisk":4000000000,"releaseGroups":["GRP"],"percentOfEpisodes":50.0}},
+      {"seasonNumber":0,"monitored":false,"statistics":{"episodeFileCount":0,"episodeCount":0,"totalEpisodeCount":3,"sizeOnDisk":0,"percentOfEpisodes":0.0}},
+      {"seasonNumber":1,"monitored":true,"statistics":{"episodeFileCount":10,"episodeCount":10,"totalEpisodeCount":10,"sizeOnDisk":9000000000,"percentOfEpisodes":100.0}},
+      {"seasonNumber":3,"monitored":false,"statistics":{"episodeFileCount":0,"episodeCount":0,"totalEpisodeCount":12,"sizeOnDisk":0,"percentOfEpisodes":0.0}}],
+    "statistics":{"seasonCount":3,"episodeFileCount":14,"episodeCount":18,"totalEpisodeCount":35}}]"#;
+
+#[test]
+fn a_show_s_seasons_with_what_each_has_and_downloads() {
+    let mut t = Scripted::new(vec![
+        ("/api/v3/series?tvdbId=81189", ok(200, SEASONS)),
+        (
+            "/api/v3/queue/details?seriesId=12",
+            ok(
+                200,
+                r#"[{"seriesId":12,"episodeId":51,"seasonNumber":2,"size":10,"sizeleft":5},
+                    {"seriesId":12,"episodeId":51,"seasonNumber":2,"size":10,"sizeleft":5},
+                    {"seriesId":12,"episodeId":52,"episode":{"seasonNumber":2},"size":10},
+                    {"seriesId":12,"episodeId":53,"seasonNumber":2,"status":"failed"},
+                    {"seriesId":12,"episodeId":61,"seasonNumber":3,"trackedDownloadState":"importPending"},
+                    {"seriesId":13,"episodeId":71,"seasonNumber":1}]"#,
+            ),
+        ),
+    ]);
+    let (state, seasons) = show(&mut t, TVDB).expect("an answer");
+    assert!(t.only_gets());
+    assert!(matches!(state, State::Downloading { .. }), "{state:?}");
+    let season = |number, episodes, total, files, monitored, downloading| Season {
+        number,
+        episodes,
+        total,
+        files,
+        monitored,
+        downloading,
+    };
+    assert_eq!(
+        seasons,
+        vec![
+            season(0, 0, 3, 0, false, 0),
+            season(1, 10, 10, 10, true, 0),
+            season(2, 8, 10, 4, true, 2),
+            season(3, 0, 12, 0, false, 1),
+        ]
+    );
+    let open: Vec<u16> = seasons
+        .iter()
+        .filter(|s| !s.complete())
+        .map(|s| s.number)
+        .collect();
+    assert_eq!(open, vec![0, 2, 3]);
+}
+
+#[test]
+fn a_show_s_seasons_when_all_is_there_or_sonarr_hasn_t_it() {
+    // all there: the queue not read, none downloading
+    let there = SEASONS.replace(
+        r#""episodeFileCount":14,"episodeCount":18"#,
+        r#""episodeFileCount":18,"episodeCount":18"#,
+    );
+    let mut t = Scripted::new(vec![("/api/v3/series?tvdbId=81189", ok(200, &there))]);
+    let (state, seasons) = show(&mut t, TVDB).expect("an answer");
+    assert!(matches!(state, State::Downloaded { .. }));
+    assert_eq!(t.targets().len(), 1);
+    assert!(seasons.iter().all(|s| s.downloading == 0));
+    assert_eq!(seasons.len(), 4);
+    // not Sonarr's: no seasons (TMDB's are the core's to ask)
+    let mut t = Scripted::new(vec![("/api/v3/series?tvdbId=81189", ok(200, "[]"))]);
+    assert_eq!(show(&mut t, TVDB), Ok((State::NotThere, Vec::new())));
+    // a season without statistics or a number it can't be
+    let odd = r#"[{"id":12,"tvdbId":81189,"seasons":[{"seasonNumber":1},{"seasonNumber":70000,"monitored":true},{"monitored":true}],
+        "statistics":{"episodeFileCount":0,"episodeCount":0}}]"#;
+    let mut t = Scripted::new(vec![
+        ("/api/v3/series?tvdbId=81189", ok(200, odd)),
+        ("/api/v3/queue/details", ok(200, "[]")),
+    ]);
+    let (_, seasons) = show(&mut t, TVDB).expect("an answer");
+    assert_eq!(
+        seasons,
+        vec![Season {
+            number: 1,
+            ..Season::default()
+        }]
+    );
+    assert!(seasons[0].complete(), "nothing listed: nothing missing");
+    // TMDB's season of a show Sonarr hasn't: nothing there, never complete with episodes
+    assert!(!Season::of_tmdb(1, 8).complete());
+}
+
 #[test]
 fn the_key_refused_and_an_instance_that_doesn_t_answer() {
     for (answer, fail) in [

@@ -733,3 +733,21 @@ fn a_key_check_asks_the_configuration_with_the_key_as_its_form_says() {
     assert_eq!(v4.target, "/3/configuration");
     assert_eq!(v4.bearer.as_deref(), Some("eyJhbGciOi.token"));
 }
+
+#[test]
+fn a_show_s_seasons_from_its_details() {
+    let body = br#"{"id":1396,"number_of_seasons":2,"seasons":[
+        {"air_date":"2009-01-20","episode_count":13,"id":3577,"name":"Season 2","season_number":2},
+        {"air_date":"2008-01-20","episode_count":7,"id":3572,"name":"Season 1","season_number":1},
+        {"air_date":null,"episode_count":4,"id":3578,"name":"Specials","season_number":0},
+        {"name":"Season 2 again","season_number":2,"episode_count":1},
+        {"name":"Announced","season_number":3},
+        {"name":"Odd","season_number":-1,"episode_count":2}]}"#;
+    assert_eq!(
+        read_tv_seasons(body, 10),
+        Ok(vec![(0, 4), (1, 7), (2, 13), (3, 0)])
+    );
+    assert_eq!(read_tv_seasons(body, 2), Ok(vec![(0, 4), (1, 7)]));
+    assert_eq!(read_tv_seasons(br#"{"id":1}"#, 10), Ok(vec![]));
+    assert!(read_tv_seasons(b"<html>", 10).is_err());
+}

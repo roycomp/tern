@@ -423,6 +423,7 @@ impl App {
                 | LibraryRequest::ExploreDetails { .. }
                 | LibraryRequest::Search { .. }
                 | LibraryRequest::RequestTitle { .. }
+                | LibraryRequest::RequestSeasons { .. }
                 | LibraryRequest::ArrStatus { .. }
                 | LibraryRequest::ArrHookPreview { .. }
                 | LibraryRequest::ArrHookInstall { .. }

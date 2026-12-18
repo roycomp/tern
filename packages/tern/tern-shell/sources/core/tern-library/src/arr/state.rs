@@ -14,6 +14,12 @@
 //!   Every episode there: [`State::Downloaded`] at once; else `GET /api/v3/queue/details?
 //!   seriesId=<its id>`: downloading, else downloaded (some files), else wanted or
 //!   unmonitored as a film.
+//! - **A show's seasons** ([`show`], [`seasons_of`]): the series' `seasons` (`seasonNumber`,
+//!   `monitored`, `statistics`: `episodeFileCount`, `episodeCount` (aired and monitored, or
+//!   with a file), `totalEpisodeCount`), and the episodes of each in the queue read for the
+//!   state (each `episodeId` once, by its `seasonNumber`; none read when every episode is
+//!   there). A season is [`Season::complete`] when monitored with a file of each episode
+//!   Sonarr counts, or unmonitored with a file of each it lists.
 //! - **The queue's progress:** the downloads' bytes done over their size (`size`,
 //!   `sizeleft`, or `sizeLeft` as later versions name it), 0 while none has a size; the time
 //!   left the longest `timeleft` (`timeLeft`) given, a .NET time span (`[d.]hh:mm:ss[.f]`).
@@ -95,7 +101,7 @@ pub fn film_state(t: &mut dyn ArrTransport, tmdb: u64) -> Result<State, Fail> {
         return Ok(State::Downloaded { episodes: None });
     }
     let queue = queue(t, "movieId", id)?;
-    Ok(match queue {
+    Ok(match progress(&queue, "movieId", id) {
         Some((percent, eta)) => State::Downloading {
             percent,
             eta,
@@ -107,6 +113,12 @@ pub fn film_state(t: &mut dyn ArrTransport, tmdb: u64) -> Result<State, Fail> {
 
 /// The show `tvdb`'s state on Sonarr (the module's comment).
 pub fn show_state(t: &mut dyn ArrTransport, tvdb: u32) -> Result<State, Fail> {
+    show(t, tvdb).map(|(state, _)| state)
+}
+
+/// The show `tvdb`'s state on Sonarr and its seasons (none when Sonarr hasn't it) (the
+/// module's comment).
+pub fn show(t: &mut dyn ArrTransport, tvdb: u32) -> Result<(State, Vec<Season>), Fail> {
     let list = json_of(&call(
         t,
         &ArrRequest::get(format!("/api/v3/series?tvdbId={tvdb}")),
@@ -115,7 +127,7 @@ pub fn show_state(t: &mut dyn ArrTransport, tvdb: u32) -> Result<State, Fail> {
         return Err(Fail::Unreachable);
     }
     let Some((show, id)) = find(&list, "tvdbId", u64::from(tvdb)) else {
-        return Ok(State::NotThere);
+        return Ok((State::NotThere, Vec::new()));
     };
     let count = |name| {
         show.get("statistics")
@@ -130,9 +142,13 @@ pub fn show_state(t: &mut dyn ArrTransport, tvdb: u32) -> Result<State, Fail> {
         .max(files);
     let n = Some(Episodes { files, episodes });
     if files > 0 && files >= episodes {
-        return Ok(State::Downloaded { episodes: n });
+        return Ok((
+            State::Downloaded { episodes: n },
+            seasons_of(show, None, id),
+        ));
     }
-    Ok(match queue(t, "seriesId", id)? {
+    let list = queue(t, "seriesId", id)?;
+    let state = match progress(&list, "seriesId", id) {
         Some((percent, eta)) => State::Downloading {
             percent,
             eta,
@@ -140,7 +156,105 @@ pub fn show_state(t: &mut dyn ArrTransport, tvdb: u32) -> Result<State, Fail> {
         },
         None if files > 0 => State::Downloaded { episodes: n },
         None => waiting(show),
-    })
+    };
+    Ok((state, seasons_of(show, Some(&list), id)))
+}
+
+/// A show's season on Sonarr, or TMDB's ([`Season::of_tmdb`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Season {
+    /// 0: the specials.
+    pub number: u16,
+    /// Sonarr's `episodeCount`: aired and monitored, or with a file.
+    pub episodes: u32,
+    /// Its `totalEpisodeCount`: every episode, aired or not.
+    pub total: u32,
+    pub files: u32,
+    pub monitored: bool,
+    /// Episodes in the queue (failed ones left out).
+    pub downloading: u32,
+}
+
+impl Season {
+    /// TMDB's season of a show Sonarr hasn't: `episodes` of it, none there.
+    pub fn of_tmdb(number: u16, episodes: u32) -> Season {
+        Season {
+            number,
+            episodes,
+            total: episodes,
+            ..Season::default()
+        }
+    }
+
+    /// Every episode of it there: monitored, a file of each aired one; not, of each listed.
+    pub fn complete(&self) -> bool {
+        if self.monitored {
+            self.files >= self.episodes
+        } else {
+            self.files >= self.total
+        }
+    }
+}
+
+/// The most seasons read of a show.
+pub const MAX_SEASONS: usize = 200;
+
+/// `show`'s seasons in their order with their statistics, and how many episodes of each
+/// `queue` (the show's, Sonarr's id `id`) holds: each episode once (by its `episodeId`),
+/// failed downloads left out.
+pub fn seasons_of(show: &Value, queue: Option<&Value>, id: u32) -> Vec<Season> {
+    let mut queued: Vec<(u16, Option<i64>)> = Vec::new();
+    for d in queue.map(Value::items).unwrap_or_default() {
+        let ours = d
+            .get("seriesId")
+            .and_then(Value::as_i64)
+            .is_none_or(|n| n == i64::from(id));
+        if !ours || failed(d) {
+            continue;
+        }
+        let season = d
+            .get("seasonNumber")
+            .or_else(|| d.get("episode").and_then(|e| e.get("seasonNumber")))
+            .and_then(Value::as_u32)
+            .and_then(|n| u16::try_from(n).ok());
+        let Some(season) = season else {
+            continue;
+        };
+        let episode = d.get("episodeId").and_then(Value::as_i64);
+        if episode.is_none() || !queued.contains(&(season, episode)) {
+            queued.push((season, episode));
+        }
+    }
+    let mut out: Vec<Season> = show
+        .get("seasons")
+        .map(Value::items)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|s| {
+            let number = u16::try_from(s.get("seasonNumber")?.as_u32()?).ok()?;
+            let count = |name| {
+                s.get("statistics")
+                    .and_then(|st| st.get(name))
+                    .and_then(Value::as_u32)
+                    .unwrap_or(0)
+            };
+            let files = count("episodeFileCount");
+            let episodes = count("episodeCount").max(files);
+            Some(Season {
+                number,
+                episodes,
+                total: count("totalEpisodeCount").max(episodes),
+                files,
+                monitored: s.get("monitored").and_then(Value::as_bool) == Some(true),
+                downloading: u32::try_from(queued.iter().filter(|(n, _)| *n == number).count())
+                    .unwrap_or(u32::MAX),
+            })
+        })
+        .collect();
+    out.sort_by_key(|s| s.number);
+    out.dedup_by_key(|s| s.number);
+    out.truncate(MAX_SEASONS);
+    out
 }
 
 /// The instance's quality profiles and root folders (the module's comment).
@@ -201,14 +315,8 @@ fn waiting(title: &Value) -> State {
     }
 }
 
-/// The title's downloads in the queue (`field` its id there): their progress and time
-/// left; none when nothing (but failed downloads) is there.
-#[allow(clippy::type_complexity)]
-fn queue(
-    t: &mut dyn ArrTransport,
-    field: &str,
-    id: u32,
-) -> Result<Option<(u8, Option<Duration>)>, Fail> {
+/// The title's downloads in the queue (`field` its id there), as the instance lists them.
+fn queue(t: &mut dyn ArrTransport, field: &str, id: u32) -> Result<Value, Fail> {
     let list = json_of(&call(
         t,
         &ArrRequest::get(format!("/api/v3/queue/details?{field}={id}")),
@@ -216,20 +324,24 @@ fn queue(
     if !matches!(list, Value::Array(_)) {
         return Err(Fail::Unreachable);
     }
-    Ok(progress(&list, field, id))
+    Ok(list)
 }
 
-/// The progress of the downloads of `list` that are the title's (`field` is `id`, or not
-/// given) and haven't failed (the module's comment).
-pub fn progress(list: &Value, field: &str, id: u32) -> Option<(u8, Option<Duration>)> {
-    let failed = |d: &Value, key: &str| {
+/// Whether a download failed or was ignored (by its `status` or `trackedDownloadState`).
+fn failed(d: &Value) -> bool {
+    ["status", "trackedDownloadState"].iter().any(|key| {
         d.get(key).and_then(Value::as_str).is_some_and(|s| {
             matches!(
                 s.to_ascii_lowercase().as_str(),
                 "failed" | "failedpending" | "ignored"
             )
         })
-    };
+    })
+}
+
+/// The progress of the downloads of `list` that are the title's (`field` is `id`, or not
+/// given) and haven't failed (the module's comment).
+pub fn progress(list: &Value, field: &str, id: u32) -> Option<(u8, Option<Duration>)> {
     let mut any = false;
     let (mut size, mut left) = (0.0_f64, 0.0_f64);
     let mut eta: Option<Duration> = None;
@@ -237,8 +349,7 @@ pub fn progress(list: &Value, field: &str, id: u32) -> Option<(u8, Option<Durati
         if d.get(field)
             .and_then(Value::as_i64)
             .is_some_and(|n| n != i64::from(id))
-            || failed(d, "status")
-            || failed(d, "trackedDownloadState")
+            || failed(d)
         {
             continue;
         }
