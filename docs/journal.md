@@ -2719,3 +2719,21 @@ for a new session now says `CLAUDE.md` is already loaded.
 - Hash corrections: the helper's commit is `4733348` (the 2026-12-17 entry says `dcc011e`),
   and the commits after the history rewrites have new hashes; a hash in an older entry names
   the commit as it was before the rewrite.
+
+## 2026-12-18 — Requests to Radarr and Sonarr; the switch; the haze; kept scores
+
+- Requests ([ADR-0015](decisions/0015-requests-to-radarr-and-sonarr.md)): core `RequestTitle`
+  and `ArrStatus` (`radarr.*`/`sonarr.*` settings: url, API key, quality profile, root folder,
+  search on add; plain http or https to the configured host only; the key is never logged);
+  the UI: a Request button on every "Not in your library" screen (from Explore or Search) and
+  Settings › Requests with a status line under each URL. Open: an https instance by IP or with
+  a self-signed certificate shows as Unreachable (a "trust this certificate" option?); after
+  "Set up Radarr in Settings" OK asks again rather than opening Settings; a requested title is
+  marked only on its own screen. Not tried against a real Radarr/Sonarr.
+- Explore's switch is centred on the quad-bar's resting bubble; a feathered 20% haze sits
+  behind the hero's text (`HERO_HAZE`); cost to measure on the Pi (about 30% of the frame's
+  pixels at 1080p, one cheap quad).
+- Ratings: a refetch keeps a score its answer leaves out for up to 7 days (MDBList's limit;
+  schema step 13). Why a film like The Matrix Reloaded shows no Rotten Tomatoes score is
+  unconfirmed: the code drops nothing but null/N/A; the user may check MDBList's answer for
+  TMDB 604 (`logs/2026-12-18-core-missing-rt.md`).
