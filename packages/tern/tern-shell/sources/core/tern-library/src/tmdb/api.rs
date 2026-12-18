@@ -111,6 +111,23 @@ impl Key {
     }
 }
 
+/// A request that only checks a key: TMDB's configuration (`/3/configuration`), answered
+/// 200 for a key it takes and 401 for one it doesn't (the setup page's check,
+/// docs/decisions/0017-phone-setup-first-boot-and-ssh.md).
+pub fn key_check(key: &Key) -> Request {
+    let (target, bearer) = match key {
+        Key::ApiKey(k) => (query("/3/configuration", &[("api_key", k)]), None),
+        Key::Bearer(t) => ("/3/configuration".to_string(), Some(t.clone())),
+    };
+    Request {
+        host: API_HOST,
+        target,
+        bearer,
+        accept: "application/json",
+        body: None,
+    }
+}
+
 /// What every request of the library carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Context {

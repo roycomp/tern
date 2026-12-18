@@ -684,3 +684,18 @@ fn without_a_textless_backdrop_the_language_then_english_then_the_default() {
         Some("/defaultbackdrop.jpg".into())
     );
 }
+
+#[test]
+fn a_key_check_asks_the_configuration_with_the_key_as_its_form_says() {
+    let v3 = key_check(&Key::ApiKey("0123456789abcdef0123456789abcdef".into()));
+    assert_eq!(v3.host, API_HOST);
+    assert_eq!(
+        v3.target,
+        "/3/configuration?api_key=0123456789abcdef0123456789abcdef"
+    );
+    assert_eq!(v3.bearer, None);
+    assert!(!v3.redacted().contains("0123456789abcdef"));
+    let v4 = key_check(&Key::Bearer("eyJhbGciOi.token".into()));
+    assert_eq!(v4.target, "/3/configuration");
+    assert_eq!(v4.bearer.as_deref(), Some("eyJhbGciOi.token"));
+}
