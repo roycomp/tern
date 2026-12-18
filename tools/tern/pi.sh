@@ -13,7 +13,9 @@
 #   TERN_HOST=<address> tools/tern/pi.sh forget            forget the Pi's host key (after
 #                                                          a fresh flash changed it)
 #
-# A password set on the Pi other than Tern's default goes in TERN_PASSWORD. Host keys are
+# A key of this machine's (~/.ssh, the agent) is tried first, for a Pi with it in root's
+# authorized_keys; then the password. A password set on the Pi other than Tern's default goes
+# in TERN_PASSWORD. Host keys are
 # kept in their own file, apart from ~/.ssh/known_hosts: a fresh flash changes them.
 
 set -e
@@ -44,8 +46,7 @@ opts=(
   -o "UserKnownHostsFile=${hosts}"
   -o StrictHostKeyChecking=accept-new
   -o ConnectTimeout=10
-  -o PubkeyAuthentication=no
-  -o PreferredAuthentications=password,keyboard-interactive
+  -o PreferredAuthentications=publickey,password,keyboard-interactive
 )
 
 case "$1" in
