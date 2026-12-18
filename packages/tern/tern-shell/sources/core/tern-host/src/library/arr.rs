@@ -13,25 +13,55 @@
 //! needs its TVDB id, asked of TMDB with the library's key and transport (the store keeps
 //! none for a title not in the library).
 //!
+//! **What they tell** (docs/decisions/0016-radarr-and-sonarr-tell-tern.md, the catch-up,
+//! read-only): while an instance is set up, its history since the last row handled at start,
+//! at wake (the wall clock gone ahead of the monotonic one: the box slept) and every
+//! [`ArrTiming::catch_up`]; its titles at start and every [`ArrTiming::titles`]. Each a step
+//! of its own between the jobs, which go first: a `RequestTitle` waits one call at most.
+//! What they told goes to the scanner's queue (`super::Shared::tell`), which carries it out
+//! ([`super::told`]). The place in each history (the last row's time and id, and which
+//! instance: a digest of its URL) is kept in the store's `state` ([`STATE_KEYS`]); the first
+//! time it is now: nothing of the history before it is replayed. The store is opened once
+//! the worker has it ready.
+//!
 //! The journal gets a line for each request: what kind and how it ended, and for a failure
-//! the instance's host and port. Never the key, the URL's base path, a title, an id or an
+//! the instance's host and port; for the catch-up, how many events, and a failure once until
+//! it answers again. Never the key, the URL's base path, a title, an id, a path or an
 //! instance's message (the tests read every line said: [`SAID`]). Nothing is written to the
-//! store, the box's files or a share.
+//! box's files (but the store's `state`) or a share.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use tern_api::library::{
     ArrState, Kind, LibraryError, LibraryEvent, LibraryRequest, QueryId, RequestError,
     RequestOutcome,
 };
 use tern_core::prefs::{ArrInstance, ArrPrefs, ArrUrl};
+use tern_library::arr::events::Cursor;
 use tern_library::arr::http::ArrTransport;
 use tern_library::arr::{self, Fail, Outcome, Service, Status};
+use tern_library::store::{Library, TOLD_KEYS};
 use tern_library::tmdb::http::Transport;
 
 use super::fetcher::FetchShared;
-use super::{LibraryNote, Notify};
+use super::told::{ArrTiming, Tell};
+use super::{LibraryNote, Notify, WallClock};
+
+/// The store's `state` keys of the instances' places in their histories.
+const STATE_KEYS: [(Service, &str); 2] = [
+    (Service::Radarr, TOLD_KEYS[0]),
+    (Service::Sonarr, TOLD_KEYS[1]),
+];
+/// The wall clock gone ahead of the monotonic one by more than this: the box slept.
+const SLEPT: i64 = 90;
+/// The longest the thread waits without looking at the clocks (while an instance is set up).
+const TICK: Duration = Duration::from_secs(60);
+/// The store not ready yet: the catch-up tried again after this.
+const NOT_READY: Duration = Duration::from_secs(2);
 
 /// A journal line of the requests' (the tests read every line said: [`SAID`]).
 macro_rules! say {
@@ -103,6 +133,7 @@ impl ArrShared {
     /// The settings from now on.
     pub(super) fn set_prefs(&self, prefs: ArrPrefs) {
         self.lock().prefs = prefs;
+        self.changed.notify_all();
     }
 
     /// A UI's `RequestTitle` or `ArrStatus` for the thread: `Busy` while a `RequestTitle`
@@ -136,17 +167,38 @@ impl ArrShared {
         self.changed.notify_all();
     }
 
-    /// The next job and the settings to do it with, waiting for one; none once stopped.
-    fn next(&self) -> Option<(Job, ArrPrefs)> {
+    /// The next job and the settings to do it with, waiting for one until `until` (none:
+    /// for ever); the settings alone at `until` or when they change; none once stopped.
+    fn next(&self, until: Option<Instant>) -> Next {
         let mut w = self.lock();
+        let mut woken = false;
         loop {
             if w.stop {
-                return None;
+                return Next::Stop;
             }
             if let Some(job) = w.jobs.pop_front() {
-                return Some((job, w.prefs.clone()));
+                return Next::Job(job, w.prefs.clone());
             }
-            w = self.changed.wait(w).unwrap_or_else(|p| p.into_inner());
+            if woken {
+                return Next::Idle(w.prefs.clone());
+            }
+            match until {
+                None => {
+                    w = self.changed.wait(w).unwrap_or_else(|p| p.into_inner());
+                }
+                Some(t) => {
+                    let left = t.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Next::Idle(w.prefs.clone());
+                    }
+                    w = self
+                        .changed
+                        .wait_timeout(w, left)
+                        .map(|(g, _)| g)
+                        .unwrap_or_else(|p| p.into_inner().0);
+                }
+            }
+            woken = true;
         }
     }
 
@@ -154,6 +206,27 @@ impl ArrShared {
     fn requested(&self) {
         self.lock().requesting = false;
     }
+}
+
+/// What the thread is to do next.
+enum Next {
+    Job(Job, ArrPrefs),
+    /// No job: the catch-up's turn, with the settings as they are.
+    Idle(ArrPrefs),
+    Stop,
+}
+
+/// An instance's catch-up.
+#[derive(Debug)]
+struct Catching {
+    /// A digest of its URL: another instance starts afresh.
+    digest: String,
+    history_at: Instant,
+    titles_at: Instant,
+    /// Where its history is read to (read from the store the first time).
+    cursor: Option<Cursor>,
+    /// Its last call failed (said once until it answers again).
+    failing: bool,
 }
 
 /// The requests' thread.
@@ -164,11 +237,52 @@ pub(super) struct ArrThread {
     pub(super) tmdb: Option<Box<dyn Transport>>,
     pub(super) fetch: Arc<FetchShared>,
     pub(super) notify: Notify,
+    /// The store, for the places in the histories.
+    pub(super) path: PathBuf,
+    pub(super) wall: WallClock,
+    pub(super) timing: ArrTiming,
+    /// The scanner's queue, for what the instances told.
+    pub(super) library: Arc<super::Shared>,
+}
+
+/// The catch-up's own state, beside the thread's parts.
+struct CatchUp {
+    instances: HashMap<Service, Catching>,
+    store: Option<Library>,
+    /// Whether the worker has the store ready (none: not said yet).
+    ready: Option<bool>,
+    /// The clocks when last looked at.
+    clocks: (Instant, i64),
 }
 
 impl ArrThread {
-    pub(super) fn run(mut self) {
-        while let Some((job, prefs)) = self.shared.next() {
+    pub(super) fn run(mut self, ready: Receiver<bool>) {
+        let mut c = CatchUp {
+            instances: HashMap::new(),
+            store: None,
+            ready: None,
+            clocks: (Instant::now(), (self.wall)()),
+        };
+        let mut prefs = self.shared.lock().prefs.clone();
+        loop {
+            if self.timing.catch_up.is_some() {
+                self.sync(&mut c, &prefs);
+                self.woke(&mut c);
+            }
+            let until = self.until(&c);
+            let (job, now_prefs) = match self.shared.next(until) {
+                Next::Stop => return,
+                Next::Job(job, p) => (Some(job), p),
+                Next::Idle(p) => (None, p),
+            };
+            prefs = now_prefs;
+            let Some(job) = job else {
+                if self.timing.catch_up.is_some() {
+                    self.sync(&mut c, &prefs);
+                    self.catch_up(&mut c, &prefs, &ready);
+                }
+                continue;
+            };
             let event = match job {
                 Job::Request { id, kind, tmdb_id } => {
                     let result = self.request(&prefs, kind, tmdb_id);
@@ -187,6 +301,206 @@ impl ArrThread {
                 },
             };
             (self.notify)(LibraryNote::Event(event, Vec::new()));
+        }
+    }
+
+    /// The instances set up now: one new (or at another URL) starts its catch-up at once.
+    fn sync(&self, c: &mut CatchUp, prefs: &ArrPrefs) {
+        for (service, inst) in [
+            (Service::Radarr, &prefs.radarr),
+            (Service::Sonarr, &prefs.sonarr),
+        ] {
+            let Some((url, _)) = inst.endpoint() else {
+                c.instances.remove(&service);
+                continue;
+            };
+            let d = digest(url);
+            if c.instances.get(&service).is_some_and(|i| i.digest == d) {
+                continue;
+            }
+            let now = Instant::now();
+            c.instances.insert(
+                service,
+                Catching {
+                    digest: d,
+                    history_at: now,
+                    titles_at: now,
+                    cursor: None,
+                    failing: false,
+                },
+            );
+        }
+    }
+
+    /// The box slept since the clocks were last looked at: each history read at once.
+    fn woke(&self, c: &mut CatchUp) {
+        let (then, wall_then) = c.clocks;
+        let now = Instant::now();
+        let wall = (self.wall)();
+        let mono = i64::try_from(now.duration_since(then).as_secs()).unwrap_or(i64::MAX);
+        if wall.saturating_sub(wall_then).saturating_sub(mono) > SLEPT {
+            say!("told: the box woke: the histories are read again");
+            for i in c.instances.values_mut() {
+                i.history_at = now;
+            }
+        }
+        c.clocks = (now, wall);
+    }
+
+    /// When the catch-up has something due next (at most [`TICK`] away, for the clocks);
+    /// none without an instance.
+    fn until(&self, c: &CatchUp) -> Option<Instant> {
+        self.timing.catch_up?;
+        let next = c
+            .instances
+            .values()
+            .map(|i| i.history_at.min(i.titles_at))
+            .min()?;
+        Some(next.min(Instant::now() + TICK))
+    }
+
+    /// One step of the catch-up that is due: an instance's history, else its titles.
+    fn catch_up(&mut self, c: &mut CatchUp, prefs: &ArrPrefs, ready: &Receiver<bool>) {
+        let Some(every) = self.timing.catch_up else {
+            return;
+        };
+        let now = Instant::now();
+        let due = c.instances.iter().find_map(|(s, i)| {
+            if i.history_at <= now {
+                Some((*s, true))
+            } else if i.titles_at <= now {
+                Some((*s, false))
+            } else {
+                None
+            }
+        });
+        let Some((service, history)) = due else {
+            return;
+        };
+        let inst = match service {
+            Service::Radarr => &prefs.radarr,
+            Service::Sonarr => &prefs.sonarr,
+        };
+        let Some((url, key)) = inst.endpoint() else {
+            return;
+        };
+        if history {
+            if !self.store_ready(c, ready) {
+                if let Some(i) = c.instances.get_mut(&service) {
+                    i.history_at = now + NOT_READY;
+                }
+                return;
+            }
+            if let Some(i) = c.instances.get_mut(&service) {
+                i.history_at = now + every;
+            }
+            self.history(c, service, url, key);
+        } else {
+            if let Some(i) = c.instances.get_mut(&service) {
+                i.titles_at = now + self.timing.titles;
+            }
+            let mut t = (self.make)(service, url.clone(), key);
+            match arr::title_list(&mut *t, service) {
+                Ok(list) => {
+                    answered(c, service);
+                    let n = list.titles.len();
+                    if self
+                        .library
+                        .tell(service, Tell::Titles(list), self.timing.debounce)
+                    {
+                        say!("told: {}'s titles read: {n}", service.name());
+                    }
+                }
+                Err(f) => failed(c, service, &*t, &f),
+            }
+        }
+    }
+
+    /// The store opened once the worker has it ready; whether it is.
+    fn store_ready(&self, c: &mut CatchUp, ready: &Receiver<bool>) -> bool {
+        if c.ready.is_none() {
+            match ready.try_recv() {
+                Ok(r) => c.ready = Some(r),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => c.ready = Some(false),
+            }
+        }
+        if c.ready != Some(true) {
+            return false;
+        }
+        if c.store.is_none() {
+            c.store = super::open(&self.path);
+        }
+        c.store.is_some()
+    }
+
+    /// An instance's history since its place in it: its events for the scanner, then its
+    /// new place kept (not if the scanner's queue was full: read again next time).
+    fn history(&self, c: &mut CatchUp, service: Service, url: &ArrUrl, key: &str) {
+        let key_name = STATE_KEYS
+            .iter()
+            .find(|(s, _)| *s == service)
+            .map(|(_, k)| *k)
+            .unwrap_or(TOLD_KEYS[0]);
+        let Some(inst) = c.instances.get(&service) else {
+            return;
+        };
+        let d = inst.digest.clone();
+        let cursor = match inst.cursor.clone() {
+            Some(cur) => cur,
+            None => {
+                let kept = c
+                    .store
+                    .as_mut()
+                    .and_then(|lib| lib.told_state(key_name).ok().flatten())
+                    .and_then(|v| {
+                        let (dg, rest) = v.split_once(' ')?;
+                        (dg == d).then(|| Cursor::from_text(rest)).flatten()
+                    });
+                match kept {
+                    Some(cur) => cur,
+                    None => {
+                        // the first time: from now, nothing before replayed
+                        let cur = Cursor {
+                            date: iso((self.wall)()),
+                            id: 0,
+                        };
+                        keep(c, service, key_name, &d, &cur);
+                        return;
+                    }
+                }
+            }
+        };
+        let mut t = (self.make)(service, url.clone(), key);
+        match arr::history(&mut *t, service, &cursor) {
+            Ok((events, next)) => {
+                answered(c, service);
+                let n = events.len();
+                let mut all = true;
+                for e in events {
+                    if !self
+                        .library
+                        .tell(service, Tell::Event(e), self.timing.debounce)
+                    {
+                        all = false;
+                        break;
+                    }
+                }
+                if n > 0 {
+                    say!("told: {}'s history: {n} event(s)", service.name());
+                }
+                if !all {
+                    say!(
+                        "told: {}'s events wait: the library's queue is full",
+                        service.name()
+                    );
+                    return;
+                }
+                if let Some(next) = next {
+                    keep(c, service, key_name, &d, &next);
+                }
+            }
+            Err(f) => failed(c, service, &*t, &f),
         }
     }
 
@@ -300,4 +614,65 @@ pub(crate) fn refused(id: QueryId, kind: Kind, tmdb_id: u64, e: LibraryError) ->
         tmdb_id,
         result,
     }
+}
+
+/// `cursor` kept for `service` in memory and in the store.
+fn keep(c: &mut CatchUp, service: Service, key: &str, digest: &str, cursor: &Cursor) {
+    if let Some(i) = c.instances.get_mut(&service) {
+        i.cursor = Some(cursor.clone());
+    }
+    if let Some(lib) = c.store.as_mut()
+        && let Err(e) = lib.set_told_state(key, &format!("{digest} {}", cursor.to_text()))
+    {
+        say!(
+            "told: {}'s place in its history not kept: {e}",
+            service.name()
+        );
+    }
+}
+
+fn answered(c: &mut CatchUp, service: Service) {
+    if let Some(i) = c.instances.get_mut(&service)
+        && i.failing
+    {
+        i.failing = false;
+        say!("told: {} answers again", service.name());
+    }
+}
+
+fn failed(c: &mut CatchUp, service: Service, t: &dyn ArrTransport, f: &Fail) {
+    if let Some(i) = c.instances.get_mut(&service)
+        && !i.failing
+    {
+        i.failing = true;
+        say!(
+            "told: {} at {}: {f:?}: tried again later",
+            service.name(),
+            t.authority()
+        );
+    }
+}
+
+/// A digest of the instance's URL (FNV-1a, 64 bits, in hex): which instance a kept place
+/// belongs to, without keeping its address.
+fn digest(url: &ArrUrl) -> String {
+    let text = format!("{}|{}|{}", url.tls, url.authority(), url.base);
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// `secs` since the epoch as ISO 8601 in UTC (`2026-12-18T09:30:00Z`).
+fn iso(secs: i64) -> String {
+    let (y, m, d) = tern_library::explore::civil(secs.div_euclid(86_400));
+    let t = secs.rem_euclid(86_400);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        t / 3600,
+        t % 3600 / 60,
+        t % 60
+    )
 }

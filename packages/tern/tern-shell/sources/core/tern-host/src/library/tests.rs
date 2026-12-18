@@ -263,6 +263,13 @@ pub(crate) fn config(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
         },
         // the box's: an instance only a test sets up, on 127.0.0.1
         arr: crate::library::arr::box_arr(),
+        // no catch-up unless a test asks for it; the rest short
+        arr_timing: crate::library::told::ArrTiming {
+            catch_up: None,
+            titles: Duration::from_secs(3600),
+            debounce: Duration::from_millis(20),
+            retry: vec![Duration::from_millis(40), Duration::from_millis(80)],
+        },
     }
 }
 
@@ -1522,3 +1529,4 @@ fn a_season_is_all_or_nothing() {
 mod arr;
 mod search;
 mod tmdb;
+mod told;

@@ -10,9 +10,13 @@
 //! lingers (busy, or not yet stopped by the helper) is not scanned back in. A source removed
 //! while its place is scanned stops that scan at its next folder or batch
 //! (`LibraryHost::forget_place`), and nothing of it is written after.
+//!
+//! Between rounds it carries out what Radarr and Sonarr told, once due ([`super::told`]):
+//! a folder scanned alone, a state carried, a row dropped; the rows changed told the same
+//! way as a round's, and the TMDB thread woken for what is new.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -41,6 +45,10 @@ pub(super) struct Scanner {
     /// Woken after each round: what it found is matched.
     pub(super) fetch: Arc<super::fetcher::FetchShared>,
     pub(super) notify: Notify,
+    /// What the instances told, and their mappings.
+    pub(super) teller: super::told::Teller,
+    /// The waits before a file an instance named is looked for again.
+    pub(super) told_retry: Vec<Duration>,
 }
 
 /// When a place is scanned next, and how often in a row it was offline.
@@ -94,23 +102,7 @@ impl Control for Pace<'_> {
     }
 
     fn step(&self) {
-        let mut wish = self.shared.lock();
-        let mut said = false;
-        while wish.playing && !wish.stop {
-            if !said {
-                log!("library: a file plays: the scan waits");
-                said = true;
-            }
-            wish = self
-                .shared
-                .changed
-                .wait_timeout(wish, Duration::from_secs(1))
-                .map(|(g, _)| g)
-                .unwrap_or_else(|p| p.into_inner().0);
-        }
-        if said && !wish.stop {
-            log!("library: the scan goes on");
-        }
+        wait_while_playing(self.shared);
     }
 
     fn walked(&self, folders: usize, files: usize) {
@@ -124,6 +116,44 @@ impl Control for Pace<'_> {
                 Vec::new(),
             ));
         }
+    }
+}
+
+/// Waits while a file plays (until the program's end).
+fn wait_while_playing(shared: &Shared) {
+    let mut wish = shared.lock();
+    let mut said = false;
+    while wish.playing && !wish.stop {
+        if !said {
+            log!("library: a file plays: the scan waits");
+            said = true;
+        }
+        wish = shared
+            .changed
+            .wait_timeout(wish, Duration::from_secs(1))
+            .map(|(g, _)| g)
+            .unwrap_or_else(|p| p.into_inner().0);
+    }
+    if said && !wish.stop {
+        log!("library: the scan goes on");
+    }
+}
+
+/// A scan for what an instance told: stops at the program's end, or when a media source is
+/// removed meanwhile (its place may be the one scanned: tried again later, among the
+/// places then); waits while a file plays.
+struct ToldPace<'a> {
+    shared: &'a Shared,
+}
+
+impl Control for ToldPace<'_> {
+    fn cancelled(&self) -> bool {
+        let wish = self.shared.lock();
+        wish.stop || !wish.forgotten.is_empty()
+    }
+
+    fn step(&self) {
+        wait_while_playing(self.shared);
     }
 }
 
@@ -207,7 +237,9 @@ impl Scanner {
                 }
             }
             self.shared.set(|w| w.full_round = false);
-            // until the next place is due, a scan is asked, or the end
+            self.told(&mut lib, &found);
+            // until the next place is due, a scan is asked, what an instance told is due, or
+            // the end
             let next = found
                 .iter()
                 .filter_map(|p| due.get(p).map(|d| d.at))
@@ -215,6 +247,8 @@ impl Scanner {
                 .unwrap_or(now + self.daily);
             let mut wish = self.shared.lock();
             while !wish.stop && !wish.requested {
+                let told = wish.told.iter().map(|t| t.due).min();
+                let next = told.map_or(next, |t| t.min(next));
                 let left = next.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     break;
@@ -228,6 +262,83 @@ impl Scanner {
             }
             if wish.stop {
                 return;
+            }
+        }
+    }
+
+    /// What the instances told, due now, carried out among the places `found` (each once;
+    /// a file not there yet looked for again later); the rows changed told.
+    fn told(&mut self, lib: &mut Library, found: &[PathBuf]) {
+        let now = Instant::now();
+        let due: Vec<super::told::Told> = {
+            let mut wish = self.shared.lock();
+            let (ready, later): (Vec<_>, Vec<_>) = wish.told.drain(..).partition(|t| t.due <= now);
+            wish.told.extend(later);
+            ready
+        };
+        if due.is_empty() {
+            return;
+        }
+        let pace = ToldPace {
+            shared: &self.shared,
+        };
+        let mut scanned = HashSet::new();
+        let mut changed = false;
+        for t in due {
+            if self.shared.lock().stop {
+                return;
+            }
+            let places: Vec<PathBuf> = {
+                let wish = self.shared.lock();
+                found
+                    .iter()
+                    .filter(|p| !forgotten(&wish, p))
+                    .cloned()
+                    .collect()
+            };
+            let done = self.teller.carry_out(
+                &t,
+                lib,
+                self.source.as_mut(),
+                &places,
+                (self.wall)(),
+                &pace,
+                &mut scanned,
+            );
+            match done {
+                Ok(d) => changed |= d.changed(),
+                Err(()) => match self.told_retry.get(t.tries) {
+                    Some(wait) => {
+                        let again = super::told::Told {
+                            due: Instant::now() + *wait,
+                            tries: t.tries + 1,
+                            ..t
+                        };
+                        let mut wish = self.shared.lock();
+                        if !super::told::push(&mut wish.told, again) {
+                            log!("library: an instance's event is lost: too many wait");
+                        }
+                    }
+                    None => log!(
+                        "library: a file {} named isn't found on the box: left to the scans",
+                        t.service.name()
+                    ),
+                },
+            }
+        }
+        if changed {
+            self.fetch.kick();
+            for kind in KINDS {
+                for row in [Row::RecentlyAdded, Row::Resume] {
+                    (self.notify)(LibraryNote::Event(
+                        LibraryEvent::RowChanged { row, kind },
+                        Vec::new(),
+                    ));
+                }
+                (self.notify)(LibraryNote::Event(
+                    LibraryEvent::ListChanged { kind },
+                    Vec::new(),
+                ));
             }
         }
     }

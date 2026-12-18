@@ -37,7 +37,10 @@
 //! and `library-search-tmdb` (TMDB's search, one request at a time).
 //!
 //! Requests to the user's Radarr and Sonarr add one more ([`arr`]): `library-arr`, one
-//! request at a time over the LAN, never touching the store.
+//! request at a time over the LAN. It also reads what they tell (ADR-0016: their history
+//! every [`told::ArrTiming::catch_up`], their titles hourly), keeping only its place in
+//! each history in the store; what they told is carried out by the scanner ([`told`]),
+//! which alone writes the files' rows.
 //!
 //! The loop keeps the items it has passed to the UI (their files and resume points), so a
 //! `Play` of one opens at once, in order with the requests after it; only an item it hasn't
@@ -54,6 +57,7 @@ pub(crate) mod recorder;
 pub(crate) mod region;
 mod scanner;
 mod search;
+pub(crate) mod told;
 mod worker;
 
 use std::io;
@@ -170,6 +174,8 @@ pub(crate) struct LibraryConfig {
     pub(crate) zone: region::ZoneFiles,
     /// Makes the HTTP to the user's Radarr or Sonarr ([`arr`]).
     pub(crate) arr: arr::MakeArr,
+    /// When what Radarr and Sonarr tell is read and carried out ([`told`]).
+    pub(crate) arr_timing: told::ArrTiming,
 }
 
 impl LibraryConfig {
@@ -197,6 +203,7 @@ impl LibraryConfig {
             search_retry: search::SEARCH_RETRY,
             zone: region::ZoneFiles::on_the_box(),
             arr: arr::box_arr(),
+            arr_timing: told::ArrTiming::on_the_box(),
         }
     }
 }
@@ -250,6 +257,9 @@ struct Wish {
     /// folder or batch and writes nothing more. Emptied as the next round begins, before it
     /// reads the sources' list (which no longer names them).
     forgotten: std::collections::BTreeSet<PathBuf>,
+    /// What Radarr and Sonarr told, for the scanner ([`told`]; at most
+    /// [`told::TOLD_QUEUE`]).
+    told: std::collections::VecDeque<told::Told>,
 }
 
 #[derive(Debug, Default)]
@@ -266,6 +276,32 @@ impl Shared {
     fn set(&self, f: impl FnOnce(&mut Wish)) {
         f(&mut self.lock());
         self.changed.notify_all();
+    }
+
+    /// What `service` told, for the scanner in `wait` (`false`: the queue is full, or the
+    /// library ends).
+    pub(crate) fn tell(
+        &self,
+        service: tern_library::arr::Service,
+        tell: told::Tell,
+        wait: Duration,
+    ) -> bool {
+        let mut w = self.lock();
+        if w.stop {
+            return false;
+        }
+        let pushed = told::push(
+            &mut w.told,
+            told::Told {
+                service,
+                tell,
+                due: std::time::Instant::now() + wait,
+                tries: 0,
+            },
+        );
+        drop(w);
+        self.changed.notify_all();
+        pushed
     }
 }
 
@@ -299,6 +335,7 @@ impl LibraryHost {
         let (fetch_ready_tx, fetch_ready_rx) = mpsc::channel::<bool>();
         let (pictures_ready_tx, pictures_ready_rx) = mpsc::channel::<bool>();
         let (search_ready_tx, search_ready_rx) = mpsc::channel::<bool>();
+        let (arr_ready_tx, arr_ready_rx) = mpsc::channel::<bool>();
         let shared = Arc::new(Shared::default());
         let fetch = Arc::new(fetcher::FetchShared::default());
         let w = worker::Worker {
@@ -311,7 +348,13 @@ impl LibraryHost {
         let worker = threads::spawn("library", move || {
             w.run(
                 jobs_rx,
-                vec![ready_tx, fetch_ready_tx, pictures_ready_tx, search_ready_tx],
+                vec![
+                    ready_tx,
+                    fetch_ready_tx,
+                    pictures_ready_tx,
+                    search_ready_tx,
+                    arr_ready_tx,
+                ],
             )
         })?;
         let mut host = LibraryHost {
@@ -375,8 +418,12 @@ impl LibraryHost {
             tmdb: (cfg.transport)(),
             fetch: fetch.clone(),
             notify: notify.clone(),
+            path: cfg.path.clone(),
+            wall: cfg.wall.clone(),
+            timing: cfg.arr_timing.clone(),
+            library: shared.clone(),
         };
-        host.arrer = Some(threads::spawn("library-arr", move || a.run())?);
+        host.arrer = Some(threads::spawn("library-arr", move || a.run(arr_ready_rx))?);
         let s = scanner::Scanner {
             path: cfg.path,
             roots: cfg.roots,
@@ -390,6 +437,8 @@ impl LibraryHost {
             shared,
             fetch,
             notify,
+            teller: told::Teller::default(),
+            told_retry: cfg.arr_timing.retry,
         };
         host.scanner = Some(threads::spawn("library-scan", move || s.run(ready_rx))?);
         Ok(host)
