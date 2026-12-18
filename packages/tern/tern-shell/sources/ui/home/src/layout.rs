@@ -432,15 +432,94 @@ fn arrow_left(layer: &mut Layer, x: f32, cy: f32, alpha: f32) {
     }
 }
 
-/// A small arrow of bars, pointing up or down, its tip at (`cx`, `y`).
-fn arrow(layer: &mut Layer, cx: f32, y: f32, up: bool, alpha: f32) {
-    for n in 0..6 {
-        let w = 2.0 + 3.0 * n as f32;
-        let dy = 2.0 * n as f32;
-        let by = if up { y + dy } else { y - dy - 2.0 };
-        layer.shapes.push(
-            Shape::new(Kind::Fill, cx - w * 0.5, by, w, 2.0, 0.0).color(grey(1.0, 0.8 * alpha)),
+/// The corner's carets (`more`): their middle's x, the lower one's middle's y (inside the
+/// frame's safe area at the bottom left, in the gutter left of the rows' margin, where the
+/// rows' arrows were), the room between the two.
+const MORE_X: f32 = 52.0;
+const MORE_Y: f32 = VIEW_H - 74.0;
+const MORE_STEP: f32 = 30.0;
+
+/// Whether there is more of the page above and below the focus, for the corner's carets: on
+/// a row of Movies, TV or Explore (Top rated's window chooser is its row's), the rows above
+/// it and below it; nothing elsewhere, nor under a menu.
+pub fn more(home: &Home) -> (bool, bool) {
+    if home.overlay.is_some() {
+        return (false, false);
+    }
+    match home.focus {
+        Focus::Row { row, .. } => match home.tab.shelf().and_then(|_| home.shown()) {
+            Some(c) => (row > 0, row + 1 < c.rows.len().min(ROWS)),
+            None => (false, false),
+        },
+        Focus::Explore(ExploreAt::Tile { row, .. }) => (row > 0, row + 1 < crate::explore::ROWS),
+        Focus::Explore(ExploreAt::Window) => (
+            crate::explore::TOP > 0,
+            crate::explore::TOP + 1 < crate::explore::ROWS,
+        ),
+        Focus::Explore(ExploreAt::Switch) | Focus::Bar(_) | Focus::Hero(_) | Focus::Search => {
+            (false, false)
+        }
+    }
+}
+
+/// The corner's carets: Phosphor's caret-up over caret-down (the quad-bar's icons' set and
+/// weight, at the playback pill's size), fixed at the bottom left whatever scrolls, each fading in and out on its own
+/// (`View::more`) as there is more above or below; none when neither shows.
+fn more_carets(fonts: &Fonts, view: &View) -> Option<Layer> {
+    let [up, down] = view.more.map(|s| s.value.clamp(0.0, 1.0));
+    if up <= 0.01 && down <= 0.01 {
+        return None;
+    }
+    let mut l = Layer::new();
+    for (shown, glyph, cy) in [
+        (up, Icon::CaretUp, MORE_Y - MORE_STEP),
+        (down, Icon::CaretDown, MORE_Y),
+    ] {
+        if shown <= 0.01 {
+            continue;
+        }
+        // a soft dark haze under it, for it to read over a bright backdrop
+        l.shapes.push(shadow(
+            [MORE_X - 14.0, cy - 10.0, 28.0, 20.0],
+            10.0,
+            12.0,
+            0.0,
+            grey(0.0, 0.45 * shown),
+        ));
+        icon(
+            &mut l,
+            fonts,
+            glyph,
+            false,
+            IconSize::Pill,
+            MORE_X,
+            cy,
+            grey(1.0, 0.85 * shown),
         );
+    }
+    Some(l)
+}
+
+/// How much of a row waiting below the focused one shows, by where its tiles end on the
+/// screen (`bottom`, the page's scroll and the peek taken in): nothing while more than
+/// [`RISE_FADE`] of them is below the frame's foot (not a sliver of its title or tiles at
+/// the bottom edge: the corner's caret says it is there), all once they end above it,
+/// fading between as the row comes up.
+pub(crate) fn below_alpha(bottom: f32) -> f32 {
+    ((VIEW_H + RISE_FADE - bottom) / RISE_FADE).clamp(0.0, 1.0)
+}
+
+/// How far below the frame's foot a rising row's tiles end when it starts to show.
+const RISE_FADE: f32 = 90.0;
+
+/// Every shape and glyph of `layer` from `shapes` and `glyphs` on (a row's, just drawn) at
+/// `a` of their opacity.
+pub(crate) fn dim_since(layer: &mut Layer, shapes: usize, glyphs: usize, a: f32) {
+    for s in layer.shapes.iter_mut().skip(shapes) {
+        s.opacity *= a;
+    }
+    for g in layer.glyphs.iter_mut().skip(glyphs) {
+        g.color = scale(g.color, a);
     }
 }
 
@@ -1670,26 +1749,6 @@ pub(crate) const OPTIONS: &str = "Options";
 /// the screen coming in draws it, the one going out doesn't.
 pub(crate) const HERO_HOLD: u8 = 2;
 
-/// The arrows at the left of the focused row whose top is `ry`: up while there is a row
-/// above, down while there is one below; at `lit` (they fade as the rows drop to peek).
-pub(crate) fn row_arrows(
-    layer: &mut Layer,
-    ry: f32,
-    tile_top: f32,
-    up: bool,
-    down: bool,
-    lit: f32,
-) {
-    let cx = MARGIN - 44.0;
-    let mid = ry + tile_top + POSTER_H * 0.5;
-    if up {
-        arrow(layer, cx, mid - 26.0, true, lit);
-    }
-    if down {
-        arrow(layer, cx, mid + 26.0, false, lit);
-    }
-}
-
 /// An item of shelf `k`'s rows by its id.
 fn row_item(c: &Content, id: Option<lib::ItemId>) -> Option<&lib::Item> {
     let id = id?;
@@ -1819,15 +1878,24 @@ fn shelf(
     };
     let tops = row_tops(&c.rows);
     let peek = view.peek.value;
+    // the row the page is at: the focused one, else the first (peeking, or the focus above)
+    let anchor = match home.focus {
+        Focus::Row { row, .. } => row,
+        Focus::Bar(_) | Focus::Hero(_) | Focus::Explore(_) | Focus::Search => 0,
+    };
     for (r, (row, ry)) in c.rows.iter().zip(tops).enumerate().take(ROWS) {
         let ry = ry + peek;
-        // the focused row: arrows at its left while there are rows above or below
-        if let Some((fr, _)) = focused
-            && fr == r
-        {
-            let lit = 1.0 - (peek / ROWS_PEEK).clamp(0.0, 1.0);
-            row_arrows(layer, ry, TILE_TOP, r > 0, r + 1 < c.rows.len(), lit);
+        // a row below the focused one (below the first while the rows peek) shows only as it
+        // comes up whole: nothing of it at the frame's foot before
+        let a = if r > anchor {
+            below_alpha(ry - view.page.value + TILE_TOP + tile_size(row.span).1)
+        } else {
+            1.0
+        };
+        if a <= 0.0 {
+            continue;
         }
+        let (shapes0, glyphs0) = (layer.shapes.len(), layer.glyphs.len());
         let scroll = view.rows[k][r].value;
         let pitch = COL * row.span as f32;
         let (tw, _) = tile_size(row.span);
@@ -1926,6 +1994,9 @@ fn shelf(
         }
         if let Some((lc, lx, lf)) = last {
             draw(layer, lc, lx, lf);
+        }
+        if a < 1.0 {
+            dim_since(layer, shapes0, glyphs0, a);
         }
     }
     held
@@ -2164,6 +2235,8 @@ pub fn scene_with(
         }
         None => riders = search::content(&mut content, fonts, home, view, art),
     }
+    // more above or below the focused row: the carets at the bottom left, fixed
+    fixed.extend(more_carets(fonts, view));
     let content_alpha = content.alpha;
     let shift = shift + half_shift;
     for l in std::iter::once(&mut content).chain(riders.iter_mut()) {

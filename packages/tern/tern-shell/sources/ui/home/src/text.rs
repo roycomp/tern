@@ -103,11 +103,15 @@ pub enum Icon {
     Play,
     /// pause
     Pause,
+    /// caret-up: more above (the corner's mark, `layout::more`)
+    CaretUp,
+    /// caret-down: more below
+    CaretDown,
 }
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 8] = [
+    pub const ALL: [Icon; 10] = [
         Icon::Search,
         Icon::Movies,
         Icon::Tv,
@@ -116,6 +120,8 @@ impl Icon {
         Icon::Power,
         Icon::Play,
         Icon::Pause,
+        Icon::CaretUp,
+        Icon::CaretDown,
     ];
 
     /// Its place in the baked file: the regular weight from U+E000, the fill from U+E100.
@@ -129,6 +135,8 @@ impl Icon {
             Icon::Power => 5,
             Icon::Play => 6,
             Icon::Pause => 7,
+            Icon::CaretUp => 8,
+            Icon::CaretDown => 9,
         };
         char::from_u32(if fill { 0xe100 } else { 0xe000 } + n).unwrap_or(REPLACEMENT)
     }

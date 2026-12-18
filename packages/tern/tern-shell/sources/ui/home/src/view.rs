@@ -500,6 +500,9 @@ pub struct View {
     /// How far the rows sit below their place: [`layout::ROWS_PEEK`] while the focus is
     /// on the bar or the hero, none once it is on a row.
     pub peek: Spring,
+    /// The corner's carets, more above and more below (`layout::more`): each shown (1) or
+    /// not (0), fading on its own.
+    pub more: [Spring; 2],
     /// Each row's scroll, right, by shelf.
     pub rows: [[Spring; ROWS]; 2],
     /// The tiles' focus, kept while one glows or fades.
@@ -594,6 +597,7 @@ impl View {
             hero: springs(speed::HERO_MOVE),
             page: Spring::new(0.0, speed::MOVE),
             peek: Spring::new(layout::ROWS_PEEK, speed::HERO_MOVE),
+            more: springs(speed::FADE),
             rows: [springs(speed::MOVE), springs(speed::MOVE)],
             tiles: HashMap::new(),
             content: Spring::new(1.0, speed::FADE),
@@ -656,6 +660,7 @@ impl View {
             .chain(&mut self.bar_lit)
             .chain(&mut self.bar_active)
             .chain(&mut self.hero)
+            .chain(&mut self.more)
             .chain(self.rows.iter_mut().flatten())
             .chain(self.tiles.values_mut())
             .chain([
@@ -842,6 +847,9 @@ impl View {
         );
         self.page.to(layout::page_scroll(home));
         self.peek.to(layout::rows_peek(home));
+        let (above, below) = layout::more(home);
+        target(&mut self.more[0], above);
+        target(&mut self.more[1], below);
         for (k, c) in home.content.iter().enumerate() {
             for (r, row) in c.rows.iter().enumerate().take(ROWS) {
                 self.rows[k][r].to(layout::row_scroll(row));
@@ -1025,6 +1033,7 @@ impl View {
             .chain(&mut self.bar_lit)
             .chain(&mut self.bar_active)
             .chain(&mut self.hero)
+            .chain(&mut self.more)
             .chain(self.rows.iter_mut().flatten())
             .chain(self.tiles.values_mut())
             .chain([
@@ -1070,6 +1079,7 @@ impl View {
             .chain(&self.bar_lit)
             .chain(&self.bar_active)
             .chain(&self.hero)
+            .chain(&self.more)
             .chain(self.rows.iter().flatten())
             .chain(self.tiles.values())
             .chain([

@@ -97,10 +97,10 @@ fn tiles_are_drawn_only_near_the_screen() {
     let f = fonts();
     let h = home(ROW_TILES * 3);
     let scene = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
-    // two rows (what is in progress leads the first), the visible and a neighbour or two
-    // each, never fifty
+    // the first row alone (the second waits below the screen, not drawn), the visible and
+    // a neighbour or two, never fifty
     let n = arts(&scene).len();
-    assert!((2 * VISIBLE..=2 * (VISIBLE + 3)).contains(&n), "{n}");
+    assert!((VISIBLE..=VISIBLE + 3).contains(&n), "{n}");
 }
 
 #[test]
@@ -2367,4 +2367,173 @@ fn over_video_everything_only_fades_nothing_moves_or_grows() {
     }
     assert!(checked > 100, "{checked}");
     assert!(h.playing.as_ref().is_some_and(|p| p.popup.is_some()));
+}
+
+/// Whether anything of the page (a glyph, a tile's picture or pattern) is cut by the frame's
+/// foot: a sliver of a row waiting below.
+fn cut_at_the_foot(scene: &Scene) -> Option<String> {
+    for l in &scene.layers {
+        if let Some(g) = l
+            .glyphs
+            .iter()
+            .find(|g| g.y < VIEW_H && g.y + g.h > VIEW_H + 0.5 && g.color[3] > 0.0)
+        {
+            return Some(format!("a glyph at y {}", g.y));
+        }
+    }
+    scene
+        .shapes()
+        .find(|s| s.kind == Kind::Art && s.opacity > 0.0 && s.y < VIEW_H && s.y + s.h > VIEW_H)
+        .map(|s| format!("a tile at y {}", s.y))
+}
+
+/// The corner's carets drawn: (x, y) of each glyph left of the rows' margin, near the foot.
+fn carets(scene: &Scene) -> Vec<(f32, f32, f32)> {
+    scene
+        .layers
+        .iter()
+        .flat_map(|l| l.glyphs.iter().map(move |g| (g, l.alpha)))
+        .filter(|(g, _)| g.x + g.w < MARGIN - 20.0 && g.y > VIEW_H - 160.0)
+        .map(|(g, a)| (g.x, g.y, g.color[3] * a))
+        .collect()
+}
+
+#[test]
+fn nothing_of_a_row_waiting_below_shows_at_the_frame_s_foot() {
+    use tern_api::library::{Explore, ExploreList};
+    let f = fonts();
+    // Movies, then TV (its Resume wide tiles): each row in turn, nothing cut at the foot
+    for tab_keys in [&[][..], &[Key::Up, Key::Right][..]] {
+        let mut h = home(ROW_TILES);
+        for k in tab_keys {
+            h.key(*k, false, NOW);
+        }
+        to_first_row(&mut h);
+        let rows = h.shown().map_or(0, |c| c.rows.len());
+        assert!(rows >= 2, "{rows}");
+        for row in 0..rows {
+            assert!(
+                matches!(h.focus, Focus::Row { row: r, .. } if r == row),
+                "{:?}",
+                h.focus
+            );
+            let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+            assert_eq!(cut_at_the_foot(&s), None, "{:?} on {:?}", h.focus, h.tab);
+            h.key(Key::Down, false, NOW);
+        }
+    }
+    // Explore: Popular focused, Top rated waits below whole
+    let mut h = home(10);
+    for k in [Key::Up, Key::Right, Key::Right] {
+        h.key(k, false, NOW);
+    }
+    let list = |from: u64| {
+        Ok(Explore {
+            items: (from..from + 12)
+                .map(|t| tern_api::library::ExploreItem {
+                    kind: Shelf::Films,
+                    tmdb_id: t,
+                    title: format!("Explored {t}"),
+                    year: Some(2026),
+                    overview: None,
+                    poster: None,
+                    backdrop: None,
+                    ratings: tern_api::library::Ratings::default(),
+                    rank: 1,
+                    in_library: None,
+                })
+                .collect(),
+            by: None,
+            refreshing: false,
+        })
+    };
+    h.explore_answered(ExploreList::Popular, list(1));
+    h.explore_answered(
+        ExploreList::TopRated(crate::explore::DEFAULT_WINDOW),
+        list(100),
+    );
+    for _ in 0..3 {
+        h.key(Key::Down, false, NOW);
+    }
+    assert!(matches!(
+        h.focus,
+        Focus::Explore(ExploreAt::Tile { row: 0, .. })
+    ));
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert_eq!(cut_at_the_foot(&s), None);
+    assert!(
+        !said(&h, &f)
+            .iter()
+            .any(|t| t == crate::explore::row_title(1)),
+        "Top rated's title waits unseen"
+    );
+    // brought up, it shows whole
+    h.key(Key::Down, false, NOW);
+    assert!(
+        said(&h, &f)
+            .iter()
+            .any(|t| t == crate::explore::row_title(1))
+    );
+}
+
+#[test]
+fn the_corner_s_carets_say_more_above_and_below_and_stay_put_as_the_page_scrolls() {
+    let f = fonts();
+    let mut h = home(ROW_TILES);
+    // on the bar: none
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    assert!(carets(&s).is_empty());
+    to_first_row(&mut h);
+    let rows = h.shown().map_or(0, |c| c.rows.len());
+    let mut places = Vec::new();
+    for row in 0..rows {
+        assert!(matches!(h.focus, Focus::Row { row: r, .. } if r == row));
+        let v = settled(&h);
+        let (up, down) = more(&h);
+        assert_eq!((up, down), (row > 0, row + 1 < rows), "row {row}");
+        let s = scene(&h, &v, &f, NOW, Transfer::Sdr);
+        let c = carets(&s);
+        assert_eq!(c.len(), usize::from(up) + usize::from(down), "row {row}");
+        // inside the safe area at the bottom left
+        for (x, y, _) in &c {
+            assert!(*x >= VIEW_W * 0.015 && *y <= VIEW_H * 0.95, "{x} {y}");
+        }
+        places.extend(c.iter().map(|(x, y, _)| (*x, *y)));
+        h.key(Key::Down, false, NOW);
+    }
+    // each caret at one place whatever the page's scroll: two places in all
+    places.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    places.dedup();
+    assert_eq!(places.len(), 2, "{places:?}");
+    // they fade at the design's fade pace: Up from the second row hides "more above"
+    let mut h = home(ROW_TILES);
+    to_first_row(&mut h);
+    h.key(Key::Down, false, NOW);
+    let mut v = settled(&h);
+    v.step(NOW);
+    assert!(v.more[0].value > 0.99);
+    h.key(Key::Up, false, NOW);
+    v.sync(&h, NOW);
+    v.step(NOW + Duration::from_millis(50));
+    let mid = v.more[0].value;
+    assert!(mid > 0.05 && mid < 0.95, "fading: {mid}");
+    // more below comes as more above goes, each on its own
+    assert!(
+        (v.more[1].value - (1.0 - mid)).abs() < 0.05,
+        "{}",
+        v.more[1].value
+    );
+    v.step(NOW + Duration::from_secs(1));
+    assert!(v.more[0].value < 0.01 && v.more[1].value > 0.99);
+}
+
+/// Down until the focus is on the first row.
+fn to_first_row(h: &mut Home) {
+    for _ in 0..4 {
+        if matches!(h.focus, Focus::Row { row: 0, .. }) {
+            return;
+        }
+        h.key(Key::Down, false, NOW);
+    }
+    panic!("no first row: {:?}", h.focus);
 }

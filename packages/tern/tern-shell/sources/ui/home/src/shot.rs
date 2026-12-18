@@ -177,8 +177,9 @@ pub enum Shot {
     GlassRef,
     /// Not Home: the second set-up (`glass_reference_2`).
     GlassRef2,
-    /// The library with its artwork: the Movies tab's rows of posters, the focus on one.
-    ArtRow,
+    /// The library with its artwork: the Movies tab's rows of posters, the focus on one
+    /// (`RowAt` says which).
+    ArtRow(RowAt),
     /// The hero: its backdrop behind Home, its logo, facts and overview, Play focused.
     ArtHero,
     /// The TV tab's Resume as wide stills, the focus on one.
@@ -228,6 +229,18 @@ pub enum Shot {
     SearchNoKey,
     /// The first-start wizard, or Settings' SSH rows (`SetupShot`).
     Setup(SetupShot),
+}
+
+/// Where `Shot::ArtRow` has the focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowAt {
+    /// The last row (Top of the last 12 months), a few posters in: more above.
+    Last,
+    /// The first row, its third tile: Top waits below unseen, more below.
+    First,
+    /// As `First` with both of the corner's carets shown (no shelf has three rows now: the
+    /// view is set so, to show the two together).
+    Both,
 }
 
 /// What of the setup `Shot::Setup` shows.
@@ -285,7 +298,9 @@ impl Shot {
             "sources-editor" => Some(Shot::SourcesEditor),
             "glass-ref" => Some(Shot::GlassRef),
             "glass-ref2" => Some(Shot::GlassRef2),
-            "art-row" => Some(Shot::ArtRow),
+            "art-row" => Some(Shot::ArtRow(RowAt::Last)),
+            "art-row-first" => Some(Shot::ArtRow(RowAt::First)),
+            "art-carets-both" => Some(Shot::ArtRow(RowAt::Both)),
             "art-hero" => Some(Shot::ArtHero),
             "art-tv" => Some(Shot::ArtTv),
             "art-show" => Some(Shot::ArtShow),
@@ -1047,7 +1062,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::LibraryRow
         | Shot::LibraryAll
         | Shot::LibraryScanning
-        | Shot::ArtRow
+        | Shot::ArtRow(_)
         | Shot::ArtHero
         | Shot::ArtTv
         | Shot::ArtShow
@@ -1329,7 +1344,7 @@ pub fn png(
         | Shot::SettingsPick(_)
         | Shot::Sources
         | Shot::SourcesEditor
-        | Shot::ArtRow
+        | Shot::ArtRow(_)
         | Shot::ArtHero
         | Shot::ArtTv
         | Shot::ArtShow
@@ -1390,7 +1405,7 @@ pub fn png(
         shot,
         Shot::PlayerEpisode
             | Shot::PlayerInfo
-            | Shot::ArtRow
+            | Shot::ArtRow(_)
             | Shot::ArtHero
             | Shot::ArtTv
             | Shot::ArtShow
@@ -1444,7 +1459,8 @@ pub fn png(
         | Shot::Search
         | Shot::SearchNoKey
         | Shot::Setup(_) => &[],
-        Shot::ArtRow => &[Key::Down, Key::Down, Key::Right, Key::Right],
+        Shot::ArtRow(RowAt::Last) => &[Key::Down, Key::Down, Key::Right, Key::Right],
+        Shot::ArtRow(RowAt::First | RowAt::Both) => &[Key::Down, Key::Right, Key::Right],
         Shot::ArtTv => &[Key::Up, Key::Right, Key::Down, Key::Down, Key::Right],
         Shot::ArtShow | Shot::ArtShowBubble | Shot::ArtShowEpisode => {
             &[Key::Up, Key::Right, Key::Select]
@@ -1623,7 +1639,7 @@ pub fn png(
                 home.key(*k, false, now);
             }
         }
-        Shot::ArtRow | Shot::ArtHero | Shot::ArtTv | Shot::ArtDetail | Shot::HeroMorph(_) => {}
+        Shot::ArtRow(_) | Shot::ArtHero | Shot::ArtTv | Shot::ArtDetail | Shot::HeroMorph(_) => {}
         Shot::Explore => {
             explore(
                 &mut home,
@@ -1915,6 +1931,9 @@ pub fn png(
     let mut view = View::new(&home);
     view.sync(&home, now);
     view.settle();
+    if shot == Shot::ArtRow(RowAt::Both) {
+        view.more = [crate::motion::Spring::new(1.0, 1.0); 2];
+    }
     let (mut r, _) = Renderer::new(&fonts)?;
     let mut pics = Pictures::new();
     fetch(&mut pics, &home, &view, &fonts, now, pictures, &mut r)?;

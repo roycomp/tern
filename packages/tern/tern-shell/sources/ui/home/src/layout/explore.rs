@@ -24,9 +24,9 @@ use crate::view::{EXPLORE, View};
 
 use super::{
     Art, BOTTOM_ROOM, BUTTON_H, CAPTION, COL, DIMMED, HERO_BUTTONS, LENS, MARGIN, POSTER_ASK,
-    POSTER_H, POSTER_W, ROW_GAP, ROWS_PEEK, TILE_GROW, TINT, WHITE, Words, backdrop_fade,
-    button_ink, glass, grey, hero_buttons, hero_text, plain_ground_seeded, plain_picture,
-    play_word, row_arrows, shadow, text, tile_state,
+    POSTER_H, POSTER_W, ROW_GAP, TILE_GROW, TINT, WHITE, Words, backdrop_fade, below_alpha,
+    button_ink, dim_since, glass, grey, hero_buttons, hero_text, plain_ground_seeded,
+    plain_picture, play_word, shadow, text, tile_state,
 };
 
 /// The switch's top: a small gap under the quad-bar (whose glass ends at 120), just wider
@@ -270,13 +270,33 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
             None
         }
     };
-    let lit = 1.0 - (peek / ROWS_PEEK).clamp(0.0, 1.0);
+    // the row the page is at: the focused one (Top rated's with its chooser), else the first
+    let anchor = match home.focus {
+        Focus::Explore(ExploreAt::Tile { row, .. }) => row,
+        Focus::Explore(ExploreAt::Window) => explore::TOP,
+        Focus::Explore(ExploreAt::Switch)
+        | Focus::Bar(_)
+        | Focus::Hero(_)
+        | Focus::Row { .. }
+        | Focus::Search => 0,
+    };
     for row in 0..explore::ROWS {
         let ry = row_top(home, row) + peek;
-        if focused.is_some_and(|(r, _)| r == row) {
-            let below = row + 1 < explore::ROWS;
-            row_arrows(layer, ry, TILE_TOP, row > 0, below, lit);
+        // a row below it shows only as it comes up whole, as on Movies
+        let a = if row > anchor {
+            let h = if tall(home, row) {
+                TILE_TOP + POSTER_H
+            } else {
+                SHORT
+            };
+            below_alpha(ry - view.page.value + h)
+        } else {
+            1.0
+        };
+        if a <= 0.0 {
+            continue;
         }
+        let (shapes0, glyphs0) = (layer.shapes.len(), layer.glyphs.len());
         let tw = text(
             layer,
             fonts,
@@ -290,6 +310,7 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
         if row == explore::TOP {
             let (mut l, end) = chooser(fonts, home, view, MARGIN + tw + CAP_GAP, ry + 22.0);
             l.fade = Some(PAGE_FADE);
+            l.alpha *= a;
             riders.push(l);
             note_x = end + 20.0;
             let by = match home.explore.by() {
@@ -395,6 +416,9 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
                     );
                 }
             }
+        }
+        if a < 1.0 {
+            dim_since(layer, shapes0, glyphs0, a);
         }
     }
     riders

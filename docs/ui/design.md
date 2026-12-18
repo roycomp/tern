@@ -99,7 +99,8 @@ This replaces what the two sections below say where they differ; it is not built
   foot of the poster. OK plays that episode.
 - **Rows peek:** while the focus is on the bar or the hero, the rows sit low with only
   their top fifth showing. Moving down to a row brings it up to where it sits today.
-  Small up and down arrows at the row's left show when there are rows above or below.
+  Whether there are rows above or below shows in the screen's corner (below, "The
+  corner's carets").
 - Posters are plain square images, no glass (the user, 2026-12-15).
 
 - The hero's cluster (logo, details, buttons) sits just above the rows while they peek at
@@ -335,7 +336,7 @@ like movies/tv does"):** each half is the page of the Movies tab, top to bottom:
    and word at 45 %, as a player list's item that can't be chosen) for a title the library
    hasn't: it still takes the focus, and OK on it says "<title> isn't in your library".
 3. **Popular** and **Top rated** of the half's kind, up to 40 plain posters each, scrolling
-   like Movies' rows, the arrows at the focused row's left as Movies'; a library title
+   like Movies' rows, the corner's carets as Movies'; a library title
    carries its watched tick and progress bar and the caption "year · In your library". Top
    rated's title carries a **window chooser**, a capsule as the switch (This week, This
    month, This year, All time; This year at start, each half its own, kept for the session),
@@ -836,6 +837,28 @@ pictures come premultiplied and are drawn so.
   Left or Right on an episode open that episode's options; Up on a season (on the bar)
   opens that season's options. Up from the first episode still reaches the bar, Left past
   its first season reaches the bubble, Down or OK return to the list.
+
+## The corner's carets, and rows waiting below (the user, 2026-12-18)
+
+- **Nothing of a row waiting below shows.** A row below the focused one (below the first
+  while the rows peek under the hero) is not drawn while its tiles would be cut by the
+  frame's foot: no sliver of its title or posters at the bottom edge. It fades in as it
+  comes up, over the last 90 px before its tiles end on screen (`layout::below_alpha`), so
+  it is whole by the time it rests. Movies, TV and Explore alike. The deliberate peek of the
+  first row under the hero (its top fifth, "Rows peek" above) stays as it is.
+- **The corner's carets** replace the small arrows that sat at the focused row's left:
+  Phosphor's `caret-up` and `caret-down` in the regular weight (the quad-bar's set and
+  weight, baked into `data/icons.glyphs` with the others), white at 85 % on a soft dark
+  haze, at the playback pill's icon size (34). They sit fixed in the bottom-left corner, in
+  the gutter left of the rows' margin and inside the safe area (centred 52 px from the left;
+  the down caret's middle 74 px above the foot, the up caret 30 px above it), and never move
+  with the page. Each fades in and out on its own at the design's fade pace
+  (`speed::FADE`): up while there is a row above the focused one, down while there is one
+  below; both stacked when both apply. They show only with the focus on a row (Explore's Top
+  rated chooser counts as its row's), never on the bars, the hero, the switch or under a menu,
+  and fade with the page when another screen comes over it.
+- The small left arrow by Recently added's title (more to the left, past Continue) stays
+  where it is: it belongs to its row.
 
 ## Clock, "Ends at" and where the focus starts (the user, 2026-12-16)
 
