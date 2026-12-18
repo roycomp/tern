@@ -2951,3 +2951,12 @@ for a new session now says `CLAUDE.md` is already loaded.
   capped with a fade; the buttons fade out (Play and Menu still work, Up or Back return);
   wrapped items move down then left. The screen at rest is unchanged (the hero morph holds).
   Portraits are no longer asked for. Log: 2026-12-18-details-rework.md.
+
+## 2026-12-18 — 276f96a-home built and installed
+
+- Asked: "when everything is done build and flash". Built (exit 0, checksum OK), installed
+  with `pi.sh update` at 22:53 UTC, back at 22:53 on 276f96a: the details rework and the
+  review's fixes (no spin while an arrival waits; told imports during playback).
+- Read-only checks: tern-shell active, 0 restarts, 0 panics; ssh=on, password=changed; the
+  hooks' listener open, the setup page closed; the start scan clean, no TMDB failures this
+  start; the box idle; no kernel errors.
