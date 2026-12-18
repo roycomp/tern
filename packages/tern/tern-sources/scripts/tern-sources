@@ -44,9 +44,20 @@ description ending in "(tern-sources)". When the list changes: new sources are s
 credentials) are stopped (the mount, then the automount) and their files removed, changed
 ones then written again. A run that changes nothing prints nothing.
 
+A source that is no longer listed (or changed) but whose mount can't be stopped because it
+is busy (a scan or playback is reading it) keeps its unit files and credentials, is
+reported as `name<TAB>still mounted: busy` and is tried again at the next run; nothing is
+ever detached lazily. The mount is told by /proc/self/mountinfo, not by systemctl's exit
+code alone.
+
+A change of the list or the passwords made while a run is under way is not lost: at its
+end the run reads both files again and, if they differ from what it started with, runs
+again (at most 3 further times).
+
 Tern never writes to a network share: the mount options are in one place, base_options()
 and options_for(), which refuse to return anything but a read-only list.
 """
+import hashlib
 import ipaddress
 import os
 import re
@@ -61,14 +72,19 @@ RUNDIR = "/run/tern-sources"
 # where the shares appear; the text of a unit, so not meant to change (tests keep it)
 MOUNTROOT = "/storage/network"
 SYSTEMCTL = ["systemctl"]
+# where the kernel lists the mounts (a variable so the tests can point it elsewhere)
+MOUNTINFO = "/proc/self/mountinfo"
+# a list change made during a run is picked up by up to this many further passes
+EXTRA_PASSES = 3
 TIMEOUT = 60
 
 MAX_FILE = 1 << 20
-NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,47}$")
-DNS_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
+# all three are used with fullmatch: `$` would also accept a value ending in a line break
+NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,47}")
+DNS_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
 # what a path may hold: nothing a unit file, a mount option or mount.nfs would read
 # differently (no space, comma, %, \, quote or non-ASCII)
-PATH_RE = re.compile(r"^[A-Za-z0-9._/+@=~-]+$")
+PATH_RE = re.compile(r"[A-Za-z0-9._/+@=~-]+")
 KEYS = ("type", "host", "path", "user")
 TYPES = ("nfs", "smb")
 MARK = "(tern-sources)"
@@ -213,7 +229,7 @@ def check_host(host, kind):
         except ValueError:
             return "the host is not a valid IPv6 address"
         return None if addr.scope_id is None else "the host has a zone"
-    if not DNS_RE.match(host):
+    if not DNS_RE.fullmatch(host):
         return "the host is not a DNS name or an address"
     return None
 
@@ -223,7 +239,7 @@ def check_path(path):
         return "no path"
     if len(path) > 1024:
         return "the path is too long"
-    if not PATH_RE.match(path):
+    if not PATH_RE.fullmatch(path):
         return "the path has a character not taken (letters, digits and . _ - / + @ = ~)"
     if any(part in ("", ".", "..") for part in path.strip("/").split("/")):
         return "the path has an empty, . or .. component"
@@ -322,7 +338,7 @@ def load_sources():
     sources = []
     reported = set()
     for name, kv, problem in entries:
-        if not NAME_RE.match(name):
+        if not NAME_RE.fullmatch(name):
             errors.append((visible(name), "the name is not valid (letters, digits, _ . -; "
                            "not starting with . or -; 48 at most)"))
         elif count[name] > 1:
@@ -455,7 +471,60 @@ def write_errors(errors):
     return before != text
 
 
+def mounted(where):
+    """Whether a filesystem other than the automount's own autofs is mounted at where.
+    Unreadable mountinfo counts as mounted: the safe answer is to keep the files."""
+    try:
+        with open(MOUNTINFO, encoding="utf-8", errors="replace") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        return True
+    for line in lines:
+        fields = line.split(" ")
+        if len(fields) > 6 and "-" in fields[6:] and fields[4] == where:
+            if fields[fields.index("-", 6) + 1] != "autofs":
+                return True
+    return False
+
+
+def where_of(texts):
+    """The Where= of a source's installed units, None if they say none."""
+    for suffix in ("mount", "automount"):
+        for line in texts.get(suffix, "").split("\n"):
+            if line.startswith("Where="):
+                return line[6:]
+    return None
+
+
+def fingerprint():
+    """What the list and the passwords are now: a hash of both files' bytes."""
+    digest = hashlib.sha256()
+    for path in (CONF, SECRETS):
+        try:
+            with open(path, "rb") as f:
+                digest.update(b"\1" + f.read(MAX_FILE + 1))
+        except FileNotFoundError:
+            digest.update(b"\0")
+        except OSError:
+            digest.update(b"\2")
+    return digest.digest()
+
+
 def apply():
+    """One pass, then another (3 at most) for as long as the list or the passwords
+    changed while it ran: the path unit's PathChanged= is not looked at again when the
+    oneshot ends, so a change made meanwhile would otherwise wait for the next one."""
+    rc = 0
+    for _ in range(1 + EXTRA_PASSES):
+        before = fingerprint()
+        rc = apply_once()
+        if fingerprint() == before:
+            break
+        log("the list or the passwords changed during the run; again")
+    return rc
+
+
+def apply_once():
     try:
         sources, errors = load_sources()
     except (OSError, ValueError) as e:
@@ -493,9 +562,20 @@ def apply():
             elif cred_text is None and name in have_creds:
                 stale.append(base)
     changed = False
+    busy = {}
     for base in stale:
-        for suffix in ("mount", "automount"):
-            ok &= systemctl("stop", "%s.%s" % (base, suffix))
+        stopped = systemctl("stop", base + ".mount")
+        where = where_of(have[base])
+        if where is not None and mounted(where):
+            # still in use (a scan, playback): the automount keeps running, the units
+            # and credentials stay, the next run tries again; never a lazy detach
+            name = wanted[base][0] if base in wanted else where.rpartition("/")[2]
+            busy[base] = name
+            errors.append((visible(name), "still mounted: busy"))
+            log("%s: still mounted: busy" % base)
+            continue
+        ok &= stopped
+        ok &= systemctl("stop", base + ".automount")
         for suffix in ("mount", "automount"):
             try:
                 os.unlink(os.path.join(UNITDIR, "%s.%s" % (base, suffix)))
@@ -506,6 +586,7 @@ def apply():
 
     # credentials of sources that are gone (or no longer have a user)
     keep = {name for name, texts in wanted.values() if texts[2] is not None}
+    keep |= set(busy.values())
     for name in have_creds - keep:
         try:
             os.unlink(cred_path(name))
@@ -515,6 +596,8 @@ def apply():
 
     start = []
     for base, (name, (mount, automount, cred_text)) in wanted.items():
+        if base in busy:
+            continue
         new = False
         if cred_text is not None:
             if read_small(cred_path(name)) != cred_text:
@@ -529,7 +612,7 @@ def apply():
             start.append(base + ".automount")
             log("wrote " + base)
 
-    if start or stale:
+    if start or len(busy) < len(stale):
         ok &= systemctl("daemon-reload")
     if start:
         ok &= systemctl("start", *start)

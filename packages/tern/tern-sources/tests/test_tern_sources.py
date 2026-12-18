@@ -41,8 +41,10 @@ m.SECRETS = root + "/secrets"
 m.SEED = root + "/seed"
 m.UNITDIR = root + "/units"
 m.RUNDIR = root + "/run"
+m.MOUNTINFO = root + "/mountinfo"
 calls = []
 fail_on = []
+hook = []
 out_lines = []
 
 
@@ -54,6 +56,8 @@ class Run:
 def fake_run(cmd, timeout=None, check=False):
     assert cmd[0] == "fake-systemctl", cmd
     calls.append(cmd[1:])
+    if hook and hook[0][0] == cmd[1]:
+        hook.pop(0)[1](cmd[1:])
     return Run(1 if cmd[1] in fail_on else 0)
 
 
@@ -92,6 +96,8 @@ def text(p):
     with open(p) as f:
         return f.read()
 
+
+write(m.MOUNTINFO, "", 0o644)  # nothing is mounted unless a test says so
 
 NFS = "ro,nosuid,nodev,noexec,noatime,soft,timeo=50,retrans=1,nolock,retry=0"
 SMB = "ro,nosuid,nodev,noexec,noatime,soft,%s,nobrl,echo_interval=2"
@@ -342,6 +348,102 @@ fail_on.append("start")
 check(apply() == 1, "start fails: exit 1")
 check(os.path.exists(m.UNITDIR + "/storage-network-late.automount"), "files still written")
 fail_on.remove("start")
+
+# --- a value ending in a line break is not valid (fullmatch, not `$`)
+check(m.check_host("nas.example\n", "nfs") is not None, "host with a trailing newline")
+check(m.check_host("nas.example", "nfs") is None, "host without one")
+check(m.check_path("/srv/x\n") is not None, "path with a trailing newline")
+check(m.check_path("/srv/x") is None, "path without one")
+check(m.NAME_RE.fullmatch("films\n") is None and m.NAME_RE.fullmatch("films"),
+      "name with a trailing newline")
+check(m.DNS_RE.fullmatch("h\n") is None and m.PATH_RE.fullmatch("/a\n") is None,
+      "DNS_RE and PATH_RE")
+check(m.NAME_RE.fullmatch("") is None and m.PATH_RE.fullmatch("") is None, "empty")
+
+# --- a change made during a run is picked up by another pass
+write(m.CONF, "[first]\n" + good)
+second = "[first]\n" + good + "[second]\n" + good
+hook.append(("start", lambda c: write(m.CONF, second)))
+check(apply() == 0, "change during the run: ok")
+check("storage-network-second.automount" in units(), "change during the run: second pass")
+check(["start", "storage-network-second.automount"] in calls, "second pass starts it")
+check(any("changed during the run" in l for l in out_lines), "second pass logged")
+check(apply() == 0 and calls == [], "then stable")
+# a file that keeps changing is read at most 1 + 3 times
+real_once = m.apply_once
+n = []
+
+
+def churn():
+    n.append(1)
+    write(m.CONF, "# %d\n" % len(n))
+    return real_once()
+
+
+m.apply_once = churn
+apply()
+m.apply_once = real_once
+check(len(n) == 1 + m.EXTRA_PASSES, "a file that keeps changing: bounded passes")
+write(m.CONF, "")
+apply()
+check(units() == [], "cleaned up")
+
+# --- a busy mount is kept, reported, and retried
+def mountinfo(*mounts):
+    lines = []
+    for where, fstype in mounts:
+        lines.append("36 25 0:31 / %s rw - %s src rw" % (where, fstype))
+    write(m.MOUNTINFO, "\n".join(lines) + "\n", 0o644)
+write(m.CONF, "[busy]\n" + good + "[plain]\n" + good)
+apply()
+write(m.SECRETS, "")
+mountinfo(("/storage/network/busy", "autofs"), ("/storage/network/busy", "nfs4"),
+          ("/storage/network/plain", "autofs"))
+write(m.CONF, "")
+fail_on.append("stop")
+check(apply() == 1, "busy source and a stop failing: exit 1")
+fail_on.remove("stop")
+check(units() == ["storage-network-busy.automount", "storage-network-busy.mount"],
+      "busy source: units kept, the idle one removed")
+check(errors() == [["busy", "still mounted: busy"]], "busy source reported")
+check(["stop", "storage-network-busy.automount"] not in calls, "busy: automount not stopped")
+check(["stop", "storage-network-plain.automount"] in calls, "idle: stopped")
+# retry: still busy
+check(apply() == 0 and errors() == [["busy", "still mounted: busy"]]
+      and len(units()) == 2, "retried, still busy")
+# a busy credentials file is kept too
+write(m.CONF, "[busy]\ntype=smb\nhost=h\npath=s\nuser=me\n")
+os.unlink(m.UNITDIR + "/storage-network-busy.mount")
+os.unlink(m.UNITDIR + "/storage-network-busy.automount")
+mountinfo()
+check(apply() == 0, "smb source with a user")
+write(m.CONF, "")
+mountinfo(("/storage/network/busy", "cifs"))
+check(apply() == 0 and os.path.exists(m.RUNDIR + "/busy.cred"), "busy: credentials kept")
+check(len(units()) == 2, "busy smb: units kept")
+# a changed busy source is not rewritten
+write(m.CONF, "[busy]\ntype=smb\nhost=h2\npath=s\nuser=me\n")
+apply()
+check("What=//h/s\n" in text(m.UNITDIR + "/storage-network-busy.mount"),
+      "changed and busy: old units kept")
+check(errors() == [["busy", "still mounted: busy"]], "changed and busy: reported")
+# idle again: the removal goes through
+mountinfo(("/storage/network/busy", "autofs"))
+write(m.CONF, "")
+check(apply() == 0 and units() == [] and not os.path.exists(m.RUNDIR + "/busy.cred")
+      and errors() == [], "no longer busy: removed")
+# unreadable mountinfo counts as mounted
+write(m.CONF, "[x]\n" + good)
+apply()
+os.unlink(m.MOUNTINFO)
+write(m.CONF, "")
+apply()
+check(len(units()) == 2 and errors() == [["x", "still mounted: busy"]],
+      "no mountinfo: kept")
+m.MOUNTINFO = root + "/mountinfo"
+mountinfo()
+apply()
+check(units() == [], "mountinfo back: removed")
 
 # --- the script is a script
 check(m.main(["tern-sources", "apply"]) in (0, 1), "main apply")
