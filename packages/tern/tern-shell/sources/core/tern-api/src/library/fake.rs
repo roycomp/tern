@@ -41,7 +41,10 @@
 //! library film's [`TitleState::Downloaded`], [`REQUEST_THERE`]'s
 //! [`TitleState::Downloading`] ([`DOWNLOADING`]), a film requested `Added` this run
 //! [`TitleState::Wanted`], any other film [`TitleState::NotThere`], a show
-//! [`RequestError::NotConfigured`]; a test sets another ([`FakeLibrary::set_arr_state`]) or
+//! [`RequestError::NotConfigured`] until the fake Sonarr is set up
+//! ([`FakeLibrary::set_sonarr`]: two shows with invented seasons, [`SEASONS_PARTLY`] one,
+//! `RequestSeasons` and a show's seasons with its state; `sonarr`'s comment); a test sets
+//! another ([`FakeLibrary::set_arr_state`]) or
 //! makes one change as the instance would, with the news the core sends
 //! ([`FakeLibrary::arr_news`]). `ArrChoices`: Radarr's [`radarr_choices`]; Sonarr's
 //! [`RequestError::NotConfigured`].
@@ -63,6 +66,9 @@
 mod explore;
 mod news;
 mod search;
+mod sonarr;
+
+pub use sonarr::{SEASONS_PARTLY, SONARR_VERSION};
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -165,6 +171,8 @@ pub struct FakeLibrary {
     arr_states: Vec<((Kind, u64), Result<TitleState, RequestError>)>,
     /// Titles asked for through `RequestTitle` and answered `Added` or `AlreadyThere`.
     requested: Vec<(Kind, u64)>,
+    /// The fake Sonarr's shows and their seasons; none while it isn't set up (`sonarr`).
+    sonarr: Option<Vec<(u64, Vec<super::ArrSeason>)>>,
     /// `FileInfo` answers set apart from the made-up ones.
     file_infos: Vec<(ItemId, Result<Box<super::FileInfo>, LibraryError>)>,
 }
@@ -628,6 +636,7 @@ impl FakeLibrary {
             radarr_hook: false,
             arr_states: Vec::new(),
             requested: Vec::new(),
+            sonarr: None,
             file_infos: Vec::new(),
             places: vec![
                 place(1, FILMS_PLACE, Kind::Films, 5),
@@ -1527,13 +1536,13 @@ impl FakeLibrary {
                             .is_some_and(|d| d.tmdb_id == Some(*tmdb_id))
                 });
                 let result = match kind {
-                    Kind::Shows => Err(RequestError::NotConfigured),
+                    Kind::Shows => self.request_show(*tmdb_id, None),
                     Kind::Films if in_library || *tmdb_id == REQUEST_THERE => {
                         Ok(RequestOutcome::AlreadyThere)
                     }
                     Kind::Films => Ok(RequestOutcome::Added),
                 };
-                if result == Ok(RequestOutcome::Added) {
+                if result == Ok(RequestOutcome::Added) && *kind == Kind::Films {
                     self.set_arr_state(*kind, *tmdb_id, Ok(TitleState::Wanted));
                 }
                 if result.is_ok() && !self.requested.contains(&(*kind, *tmdb_id)) {
@@ -1549,19 +1558,38 @@ impl FakeLibrary {
                     .into(),
                 ]
             }
+            LibraryRequest::RequestSeasons {
+                id,
+                tmdb_id,
+                seasons,
+            } => vec![
+                LibraryEvent::TitleRequested {
+                    id: *id,
+                    kind: Kind::Shows,
+                    tmdb_id: *tmdb_id,
+                    result: self.request_show(*tmdb_id, Some(seasons)),
+                }
+                .into(),
+            ],
             LibraryRequest::ArrStatus { id } => vec![
                 LibraryEvent::ArrStatus {
                     id: *id,
                     radarr: ArrState::Connected {
                         version: RADARR_VERSION.into(),
                     },
-                    sonarr: ArrState::Off,
+                    sonarr: if self.sonarr_on() {
+                        ArrState::Connected {
+                            version: SONARR_VERSION.into(),
+                        }
+                    } else {
+                        ArrState::Off
+                    },
                     radarr_hook: Some(if self.radarr_hook {
                         HookState::Installed
                     } else {
                         HookState::NotInstalled
                     }),
-                    sonarr_hook: None,
+                    sonarr_hook: self.sonarr_on().then_some(HookState::NotInstalled),
                 }
                 .into(),
             ],
@@ -1594,15 +1622,24 @@ impl FakeLibrary {
                     .into(),
                 ]
             }
-            LibraryRequest::ArrTitleState { id, kind, tmdb_id } => vec![
-                LibraryEvent::ArrTitleState {
-                    id: *id,
-                    kind: *kind,
-                    tmdb_id: *tmdb_id,
-                    state: self.arr_state(*kind, *tmdb_id),
-                }
-                .into(),
-            ],
+            LibraryRequest::ArrTitleState { id, kind, tmdb_id } => {
+                let state = self.arr_state(*kind, *tmdb_id);
+                let seasons = if state.is_ok() {
+                    self.arr_seasons(*kind, *tmdb_id)
+                } else {
+                    Vec::new()
+                };
+                vec![
+                    LibraryEvent::ArrTitleState {
+                        id: *id,
+                        kind: *kind,
+                        tmdb_id: *tmdb_id,
+                        state,
+                        seasons,
+                    }
+                    .into(),
+                ]
+            }
             LibraryRequest::ArrChoices { id, app } => vec![
                 LibraryEvent::ArrChoices {
                     id: *id,
@@ -1650,7 +1687,7 @@ impl FakeLibrary {
                     .is_some_and(|d| d.tmdb_id == Some(tmdb_id))
         });
         match kind {
-            Kind::Shows => Err(RequestError::NotConfigured),
+            Kind::Shows => self.show_state(tmdb_id),
             Kind::Films if in_library => Ok(TitleState::Downloaded { episodes: None }),
             Kind::Films if tmdb_id == REQUEST_THERE => Ok(DOWNLOADING),
             Kind::Films => Ok(TitleState::NotThere),
@@ -2771,6 +2808,7 @@ mod tests {
                     kind: k,
                     tmdb_id: t,
                     state,
+                    ..
                 }),
             ] if *k == kind && *t == tmdb_id => state.clone(),
             other => panic!("not the answer: {other:?}"),

@@ -443,6 +443,12 @@ fn library_backlog(request: LibraryRequest) -> CoreEvent {
             tmdb_id,
             result: Err(crate::library::RequestError::Backlog),
         },
+        LibraryRequest::RequestSeasons { id, tmdb_id, .. } => LibraryEvent::TitleRequested {
+            id,
+            kind: crate::library::Kind::Shows,
+            tmdb_id,
+            result: Err(crate::library::RequestError::Backlog),
+        },
         LibraryRequest::ArrHookPreview { id, app } => LibraryEvent::ArrHookPreview {
             id,
             app,
@@ -465,6 +471,7 @@ fn library_backlog(request: LibraryRequest) -> CoreEvent {
             kind,
             tmdb_id,
             state: Err(crate::library::RequestError::Backlog),
+            seasons: Vec::new(),
         },
         LibraryRequest::ArrChoices { id, app } => LibraryEvent::ArrChoices {
             id,

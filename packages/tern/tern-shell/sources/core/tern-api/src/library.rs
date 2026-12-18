@@ -215,9 +215,22 @@
 //! path. The library doesn't change: a title asked for shows up in it once the instance has
 //! fetched it and a scan finds its files.
 //!
+//! **A show's seasons:** [`LibraryRequest::RequestSeasons`] asks Sonarr for some seasons of a
+//! show ([`SeasonPick`]), answered by [`LibraryEvent::TitleRequested`] as a `RequestTitle` is.
+//! A show Sonarr doesn't have is added with only those seasons monitored (specials only when
+//! picked; [`SeasonPick::All`] as a `RequestTitle`: every season but the specials, and the
+//! seasons to come) and searched for when `sonarr.search_on_add` says so. A show it has gets
+//! those seasons monitored (the show too, if it wasn't), nothing else changed, and a search
+//! for each (one for the whole show for `All`), when the setting says so:
+//! [`RequestOutcome::Added`] when anything was changed or searched for,
+//! [`RequestOutcome::AlreadyThere`] when every season was monitored already and no search
+//! was asked. Nothing is ever unmonitored or deleted. Seasons are numbered as Sonarr numbers
+//! them (TVDB's; TMDB's are the same for most shows); [`RequestError::NoMatch`] when Sonarr
+//! has none of those picked.
+//!
 //! The requests run on a thread of their own, one at a time (each a few calls to the
-//! instance, each within 10 s): a `RequestTitle` while another waits or runs is answered
-//! [`RequestError::Busy`].
+//! instance, each within 10 s): a `RequestTitle` or `RequestSeasons` while another waits or
+//! runs is answered [`RequestError::Busy`].
 //!
 //! [`LibraryRequest::ArrStatus`] asks each instance whether it answers with its URL and key
 //! (a cheap call), for a settings page to show beside them: [`LibraryEvent::ArrStatus`], an
@@ -227,10 +240,13 @@
 //! **A title's state there** is the instance's own, asked each time, never Tern's memory:
 //! [`LibraryRequest::ArrTitleState`] by its kind and TMDB id, answered once by
 //! [`LibraryEvent::ArrTitleState`] with a [`TitleState`] (not there, unmonitored, wanted,
-//! downloading with its progress, downloaded) or why it can't be told ([`RequestError`]:
+//! downloading with its progress, downloaded) and, for a show, its seasons ([`ArrSeason`]:
+//! Sonarr's, else TMDB's while Sonarr hasn't the show; a season not [`ArrSeason::complete`]
+//! is one a UI offers to request), or why it can't be told ([`RequestError`]:
 //! `NotConfigured`, `Unreachable`, `KeyRefused`; `Busy` while another state is asked or
 //! answered: ask again once that one is answered). One or two GETs (a show's TVDB id asked of
-//! TMDB first), each within 10 s; a `RequestTitle` goes before a state that waits.
+//! TMDB first, and its seasons when Sonarr hasn't it), each within 10 s; a `RequestTitle`
+//! goes before a state that waits.
 //! [`LibraryEvent::ArrTitleGone`] and [`LibraryEvent::ArrTitleChanged`] say a title's state
 //! there has changed (taken out of the instance; a file imported or deleted, or the title
 //! added), from what the instance told or the core's hourly look at its titles: a UI showing
@@ -242,7 +258,7 @@
 //! `radarr.root_folder` and Sonarr's alike: asked when the user opens one. The settings keep
 //! a name or a path (`crate::settings`' comment, "Requests"), which a UI sets from the choice.
 //!
-//! Nothing but GETs goes to an instance for these.
+//! Nothing but GETs goes to an instance for these (the states and the choices).
 //!
 //! # Radarr and Sonarr telling Tern
 //!
@@ -1098,9 +1114,12 @@ pub struct SearchResults {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RequestOutcome {
     /// Added, monitored, and searched for if `radarr.search_on_add` (`sonarr.search_on_add`)
-    /// is on.
+    /// is on. For [`LibraryRequest::RequestSeasons`]: the show added, or its seasons
+    /// monitored or searched for.
     Added,
-    /// The instance has the title already (added before, by Tern or otherwise).
+    /// The instance has the title already (added before, by Tern or otherwise). For
+    /// [`LibraryRequest::RequestSeasons`]: every season picked monitored already, nothing
+    /// searched for.
     AlreadyThere,
 }
 
@@ -1119,7 +1138,8 @@ pub enum RequestError {
     Unreachable,
     /// The instance refused the key (`401`, `403`).
     KeyRefused,
-    /// The instance knows no title by that id (for a show: TMDB knows no TVDB id of it).
+    /// The instance knows no title by that id (for a show: TMDB knows no TVDB id of it; for
+    /// [`LibraryRequest::RequestSeasons`]: Sonarr has none of the seasons picked).
     NoMatch,
     /// The instance refused to add it, with its own message (its first, at most 120
     /// characters, control characters taken out; the status code's digits when it gave
@@ -1189,6 +1209,62 @@ pub enum TitleState {
         /// A show's episodes; none for a film.
         episodes: Option<EpisodeCount>,
     },
+}
+
+/// A season of a show ([`LibraryEvent::ArrTitleState`]'s `seasons`): Sonarr's, or TMDB's
+/// while Sonarr hasn't the show (then none monitored, no files, `complete` false).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ArrSeason {
+    /// Its number as Sonarr has it (TMDB's while Sonarr hasn't the show); 0 is the specials.
+    pub number: u16,
+    /// The specials (season 0): never monitored unless picked.
+    pub special: bool,
+    /// The episodes Sonarr counts as wanted or had (aired and monitored, or with a file: its
+    /// own "5/10"); TMDB's episodes while Sonarr hasn't the show.
+    pub episodes: u32,
+    /// Every episode Sonarr lists, aired or not (TMDB's episodes while it hasn't the show).
+    pub total: u32,
+    /// Episodes with a file on the instance.
+    pub files: u32,
+    /// Sonarr monitors the season.
+    pub monitored: bool,
+    /// Episodes of it in Sonarr's download queue (those failed left out).
+    pub downloading: u32,
+    /// Every episode of it is there: monitored, a file of each aired one (`files` ≥
+    /// `episodes`); unmonitored, a file of each one listed (`files` ≥ `total`). A season not
+    /// complete is one a UI offers to request ([`LibraryRequest::RequestSeasons`]).
+    pub complete: bool,
+}
+
+/// The most seasons an [`LibraryEvent::ArrTitleState`] carries, and a [`SeasonPick::Only`]
+/// names (more are left out).
+pub const MAX_SEASONS: usize = 200;
+
+/// Which seasons of a show [`LibraryRequest::RequestSeasons`] asks for.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SeasonPick {
+    /// Every season but the specials, and those to come (as a `RequestTitle`).
+    All,
+    /// These seasons only, by their numbers ([`ArrSeason::number`]; 0 the specials); at
+    /// most [`MAX_SEASONS`], the same one twice counted once.
+    Only(Vec<u16>),
+}
+
+impl SeasonPick {
+    /// The seasons named in their order, each once, at most [`MAX_SEASONS`] (the lowest
+    /// kept); none for [`SeasonPick::All`].
+    pub fn named(&self) -> Option<Vec<u16>> {
+        match self {
+            SeasonPick::All => None,
+            SeasonPick::Only(list) => {
+                let mut list = list.clone();
+                list.sort_unstable();
+                list.dedup();
+                list.truncate(MAX_SEASONS);
+                Some(list)
+            }
+        }
+    }
 }
 
 /// A show's episodes on its instance: `files` of `episodes` (the episodes it counts as
@@ -1472,6 +1548,14 @@ pub enum LibraryRequest {
         kind: Kind,
         tmdb_id: u64,
     },
+    /// Ask the user's Sonarr for some seasons of a show by its TMDB id (the module's
+    /// comment, "Requests to Radarr and Sonarr"). Answered once by
+    /// [`LibraryEvent::TitleRequested`] (`kind` [`Kind::Shows`]).
+    RequestSeasons {
+        id: QueryId,
+        tmdb_id: u64,
+        seasons: SeasonPick,
+    },
     /// Whether Radarr and Sonarr answer with the settings' URLs and keys. Answered once by
     /// [`LibraryEvent::ArrStatus`] (refused [`LibraryError::Backlog`] or
     /// [`LibraryError::Busy`] when it can't be asked).
@@ -1615,7 +1699,8 @@ pub enum LibraryEvent {
         id: QueryId,
         results: Result<SearchResults, LibraryError>,
     },
-    /// The answer to [`LibraryRequest::RequestTitle`], with what it asked.
+    /// The answer to [`LibraryRequest::RequestTitle`] or [`LibraryRequest::RequestSeasons`],
+    /// with what it asked.
     TitleRequested {
         id: QueryId,
         kind: Kind,
@@ -1650,6 +1735,9 @@ pub enum LibraryEvent {
         kind: Kind,
         tmdb_id: u64,
         state: Result<TitleState, RequestError>,
+        /// A show's seasons in their order (at most [`MAX_SEASONS`]); none for a film, when
+        /// the state couldn't be told, or (Sonarr not having the show) TMDB couldn't be asked.
+        seasons: Vec<ArrSeason>,
     },
     /// The answer to [`LibraryRequest::ArrChoices`].
     ArrChoices {
