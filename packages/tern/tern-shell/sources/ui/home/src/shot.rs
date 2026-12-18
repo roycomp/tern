@@ -122,6 +122,9 @@ pub enum Shot {
     SettingsKeyboard,
     /// Settings on the time zone, its list open on Europe's zones.
     SettingsZones,
+    /// Settings on Media, Library: Explore's switch and country, the focus on Reset artwork
+    /// (its line under the rows).
+    SettingsLibrary,
     /// Settings on Media sources: made-up sources in each state, the focus on the invalid
     /// one (the line under the rows says why).
     Sources,
@@ -198,6 +201,7 @@ impl Shot {
             "settings-adjust" => Some(Shot::SettingsAdjust),
             "settings-keyboard" => Some(Shot::SettingsKeyboard),
             "settings-zones" => Some(Shot::SettingsZones),
+            "settings-library" => Some(Shot::SettingsLibrary),
             "sources" => Some(Shot::Sources),
             "sources-editor" => Some(Shot::SourcesEditor),
             "glass-ref" => Some(Shot::GlassRef),
@@ -918,6 +922,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::SettingsAdjust
         | Shot::SettingsKeyboard
         | Shot::SettingsZones
+        | Shot::SettingsLibrary
         | Shot::Sources
         | Shot::SourcesEditor
         | Shot::GlassRef
@@ -1048,6 +1053,7 @@ pub fn png(
         | Shot::SettingsAdjust
         | Shot::SettingsKeyboard
         | Shot::SettingsZones
+        | Shot::SettingsLibrary
         | Shot::Sources
         | Shot::SourcesEditor
         | Shot::ArtRow
@@ -1221,7 +1227,7 @@ pub fn png(
             Key::Right,
         ],
         Shot::Sources | Shot::SourcesEditor => &[],
-        Shot::SettingsKeyboard | Shot::SettingsZones => {
+        Shot::SettingsKeyboard | Shot::SettingsZones | Shot::SettingsLibrary => {
             &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Select]
         }
         Shot::SettingsSystem => &[
@@ -1492,6 +1498,18 @@ pub fn png(
                 Key::Select,
             ] {
                 home.key(k, false, now);
+            }
+        }
+        Shot::SettingsLibrary => {
+            settings_row(&mut home, "explore.region");
+            let live = home.frost_now();
+            if let Some(i) = home
+                .settings
+                .rows(live)
+                .iter()
+                .position(|r| r.id == crate::settings::RowId::ResetArtwork)
+            {
+                home.settings.row = i;
             }
         }
         Shot::SettingsZones => {

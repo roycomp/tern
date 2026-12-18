@@ -22,7 +22,7 @@ fn feed(l: &mut Library, events: Vec<CoreEvent>) -> Vec<Update> {
             | CoreEvent::Settings(_)
             | CoreEvent::Power(_)
             | CoreEvent::Playback(_)
-            // placeholder for the media sources
+            // the media sources are Settings' (`crate::sources`)
             | CoreEvent::Sources(_) => Vec::new(),
         })
         .collect()
@@ -61,6 +61,8 @@ fn ids(u: &Update) -> Option<(Kind, Row, Result<Vec<ItemId>, LibraryError>)> {
         | Update::ExploreDetails { .. }
         | Update::RatingsChanged(_)
         | Update::Search(_)
+        | Update::ArtworkReset { .. }
+        | Update::Playing { .. }
         | Update::Refused { .. } => None,
     }
 }

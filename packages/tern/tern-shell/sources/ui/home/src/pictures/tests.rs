@@ -351,3 +351,52 @@ fn a_cover_cuts_the_middle_and_a_logo_takes_its_own_shape() {
     assert_eq!(faded(NOW, NOW, Duration::ZERO), 1.0);
     let _ = ItemId(1);
 }
+
+#[test]
+fn an_artwork_reset_drops_every_texture_and_every_ask_and_asks_again_what_is_drawn() {
+    let lib = FakeLibrary::new();
+    let mut p = Pictures::new();
+    let size = (242.0, 363.0);
+    // two on the GPU
+    let mut s = scene_of(&[11, 21], size);
+    p.resolve(&mut s);
+    p.pump(NOW);
+    answer(&mut p, &lib, NOW);
+    let up = upload(&mut p, NOW);
+    assert_eq!(up.len(), 2);
+    // a third asked, not answered yet
+    let mut s = scene_of(&[11, 21, 31], size);
+    p.resolve(&mut s);
+    p.pump(NOW);
+    let late = asked(&mut p);
+    assert_eq!(late.len(), 1);
+    // and one wanted whose ask isn't sent yet
+    let mut s = scene_of(&[11, 21, 31, 12], size);
+    p.resolve(&mut s);
+    p.pump(NOW);
+    let reset = LibraryEvent::ArtworkReset {
+        titles: 2,
+        pictures: 4,
+    };
+    assert!(!p.on_event(&reset, NOW));
+    assert_eq!((p.textures(), p.bytes()), (0, 0));
+    assert!(p.take_requests().is_empty(), "the ask not sent dropped");
+    // the textures freed at the next eviction, once
+    let mut freed = p.evict();
+    freed.sort_unstable();
+    let mut want = up.clone();
+    want.sort_unstable();
+    assert_eq!(freed, want);
+    assert!(p.evict().is_empty());
+    // the late answer is not drawn
+    let (id, picture, w, h) = late[0];
+    let image = lib.picture(picture, w, h);
+    assert!(!p.on_event(&LibraryEvent::Picture { id, picture, image }, NOW));
+    assert!(!p.has_uploads());
+    // what the next frame draws is asked afresh
+    let mut s = scene_of(&[11, 21], size);
+    p.resolve(&mut s);
+    assert!(pics_of(&s).is_empty(), "the pattern until they come");
+    p.pump(NOW);
+    assert_eq!(asked(&mut p).len(), 2);
+}

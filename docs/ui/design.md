@@ -147,7 +147,8 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   (one wide tile is two columns of the row below).
 - **The hero** shows one of the recently added, picked at random, and a new one every
   *Hero rotation* seconds (Settings, Interface: the core's `interface.hero_seconds`, 4 to
-  30 s, 8 by default, followed at once) while the focus is elsewhere; while Play or Details has the focus it
+  30 s, 8 by default, followed at once) while the focus is elsewhere (the interval starting
+  again when the tab comes into view); while Play or Details has the focus it
   holds. Left on Play steps back through the last ten shown, Right on Details forward again
   (past the last: a new pick, remembered). Its **backdrop fills the screen behind Home**
   (the generated background only where there is none), slightly dimmed at the foot for the
@@ -306,8 +307,15 @@ like movies/tv does"):** each half is the page of the Movies tab, top to bottom:
    reaches the switch's foot. Movies at start; the half chosen is kept for the session.
    Changing it cross-fades the page as a change of tab does (its content slides in a
    little), the switch itself staying as it is.
-2. **The hero cluster** of the title the focus rests on (the first Popular title until
-   then; it follows the focus after the Movies tab's delay, 250 ms), its text (logo or
+2. **The hero cluster**: the first Popular title at first, then, as on Movies, a new one
+   of the half's **Popular** picked at random every *Hero rotation* seconds (each of them
+   before any again; never one of Top rated) while the focus is on the quad-bar, the switch
+   or a window chooser; it holds while Play or Details has the focus, where Left on Play
+   steps back through the last ten shown and Right on Details forward again (past the last:
+   a new pick). On a poster it follows the title the focus rests on, after the Movies tab's
+   delay (250 ms), and holds there; once the focus leaves the rows it rotates again from
+   Popular an interval on. The half not shown waits (its interval starts when it shows).
+   The next hero's backdrop is fetched ahead. Its text (logo or
    title, facts with ratings, overview) over its backdrop, which cross-fades from title to
    title, and the Movies hero's **Play** and **Details** buttons. The cluster sits low while
    the rows peek (the focus on the bar, the switch or the hero) and goes up with them, as on
@@ -401,7 +409,10 @@ arranged them (2026-12-13):
   clearlogo over a soft shade (a film's own, an episode's show's; fitted in a 520 by 150
   box, from its top left), else its name in large type. At the bottom one glass panel: for
   an episode only, a first line with its number and TMDB's name ("S01E02 · The Long Pier",
-  the show's name not repeated); a film has nothing of its title there. Then one row over
+  the show's name not repeated); a film has nothing of its title there. A show's item
+  played (its next episode) shows the show's logo until the core says which episode plays
+  (`LibraryEvent::Playing`, before the file opens), then that episode's line and its
+  show's logo. Then one row over
   the progress bar: the position and the length after it ("41:12 / 2:11:07", the length
   dimmer) centred on the bar's middle, and "Ends at 22:34" ending at the bar's right end;
   then the bar; then the controls: Play/Pause in the frame's middle (icon and word), Audio
@@ -481,6 +492,24 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   below). The keyboard is Home's own component, given a layout and a mask: Search uses it
   with its own layout (above, "Search"). A keyboard's letters can't be typed on it yet: the core's input
   carries keys by meaning, digits among them, but no characters (open, below).
+- **Explore's settings** (Media, Library, after Top rated by): **English-language titles
+  only** (a switch, the core's `explore.english_only`: "Explore shows only titles whose
+  original language is English") and **Explore's country** (`explore.region`: "Automatic"
+  for the core's empty value, else the country's name and code, "Japan (JP)", or the code
+  alone for one Home has no name for). OK opens the core's suggestions (Automatic first)
+  with **Another country…** last, which opens the keyboard on the value: two letters, any
+  case (the core keeps them in upper case and refuses anything else, said as any refusal).
+- **Reset artwork** (Media, Library, its last row, an action rather than a setting):
+  "Reset artwork and download it again", the line under the rows "Forgets the artwork you
+  chose, empties the picture cache and fetches every picture again; this takes a while".
+  OK asks for OK again ("Press OK again to reset the artwork", as a source's Remove; any
+  other key lets it be), the second asks the core (`LibraryRequest::ResetArtwork`); the row
+  reads "Resetting…", dimmed, until the core answers, then "Artwork reset: N titles" for a
+  moment. Home lets go of every picture it holds (textures and asks on their way) and draws
+  the generated pattern until the new ones come; the rows and lists come again as the core
+  says they changed, and an open film's, series', Explore title's or the playing item's
+  details are asked again. A refusal ("Tern is busy...", "TMDB can't be reached just now")
+  is said in the line under the rows.
 - **Media sources** (ADR-0014; the section second in the column, before Media, its count
   the number of sources): the network shares the box mounts read-only, as the core lists
   them, a capsule each, `name · type host path`, ending with the source's state, a word
@@ -573,8 +602,7 @@ pictures come premultiplied and are drawn so.
   user's (2026-12-17). The controls are words and the Info button an "i" (Phosphor's icons
   for audio, subtitles and info aren't baked yet). "Current time in the middle of the bar"
   is read as the position (not the time of day, which the clock bar has): to confirm. A
-  show's item played (its next episode) shows the show's logo and no episode line: the core
-  doesn't say which episode a library session plays. The chapter list is gone with its
+  The chapter list is gone with its
   button (Up/Down step chapters).
 - **Settings:** whether the old settings should stay listed under Inactive. Removing a
   service's key from Home (the core takes an empty text for none; Done with nothing typed

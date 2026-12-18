@@ -103,6 +103,8 @@ pub struct Pictures {
     requests: Vec<Request>,
     lines: Vec<String>,
     said: Vec<&'static str>,
+    /// Textures let go outside a frame (a reset), freed at the next eviction.
+    freed: Vec<u32>,
     pub stats: Stats,
 }
 
@@ -180,6 +182,7 @@ impl Pictures {
             requests: Vec::new(),
             lines: Vec::new(),
             said: Vec::new(),
+            freed: Vec::new(),
             stats: Stats::default(),
         }
     }
@@ -225,6 +228,16 @@ impl Pictures {
         self.queries.clear();
         self.bytes = 0;
         out
+    }
+
+    /// The core emptied its picture cache (`LibraryEvent::ArtworkReset`): every picture let
+    /// go, the answers on their way dropped and the requests not sent yet with them; the
+    /// textures are freed by the next [`Pictures::evict`].
+    pub fn reset(&mut self) {
+        let freed = self.clear();
+        self.freed.extend(freed);
+        self.requests
+            .retain(|r| !matches!(r, Request::Library(LibraryRequest::Picture { .. })));
     }
 
     /// The GPU memory the textures take now, bytes.
@@ -502,9 +515,13 @@ impl Pictures {
             | LibraryEvent::EpisodesChanged { .. }
             // a result's pictures are asked as any other's, once drawn
             | LibraryEvent::Search { .. } => false,
-            // placeholder for the availability work
-            LibraryEvent::ArtworkReset { .. } => false,
-            // placeholder for the playing episode
+            // every picture known is gone: all let go (the textures freed at the next
+            // eviction), what shows asked again by its new ids as it is drawn
+            LibraryEvent::ArtworkReset { .. } => {
+                self.reset();
+                false
+            }
+            // the player's heading is Home's; its logo is asked as any picture, once drawn
             LibraryEvent::Playing { .. } => false,
         }
     }
@@ -578,7 +595,9 @@ impl Pictures {
     /// The least recently drawn let go while the textures take more than [`BUDGET_BYTES`],
     /// never one the last frame drew: the textures to free.
     pub fn evict(&mut self) -> Vec<u32> {
-        self.evict_to(BUDGET_BYTES)
+        let mut out = std::mem::take(&mut self.freed);
+        out.extend(self.evict_to(BUDGET_BYTES));
+        out
     }
 
     fn evict_to(&mut self, budget: u64) -> Vec<u32> {

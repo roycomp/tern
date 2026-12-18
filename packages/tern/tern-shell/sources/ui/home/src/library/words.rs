@@ -467,6 +467,14 @@ pub fn scanning(c: &ScanCounts) -> String {
     s
 }
 
+/// The reset of the artwork done: `Artwork reset: 412 titles`.
+pub fn artwork_reset(titles: u32) -> String {
+    format!(
+        "Artwork reset: {}",
+        plural(u64::from(titles), "title", "titles")
+    )
+}
+
 /// A scan's end, for the message after Update library: `Library updated: 8 videos, 2 new`.
 pub fn scanned(c: &ScanCounts) -> String {
     let mut parts = vec![plural(c.files, "video", "videos")];

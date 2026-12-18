@@ -25,7 +25,15 @@
 //! first; OK (or Right) on a region lists its zones, Back or Left return to the regions. A
 //! service's key (a secret) and a text with nothing to suggest open the on-screen keyboard
 //! ([`crate::keyboard`]): Back or its Cancel leave it without a change, its Done asks for the
-//! text; a key is typed masked, and Done with nothing typed keeps the key set.
+//! text; a key is typed masked, and Done with nothing typed keeps the key set. Explore's
+//! country opens its suggestions with "Another country…" last, which opens the keyboard (the
+//! core keeps the two letters in upper case).
+//!
+//! Media, Library ends with "Reset artwork and download it again", an action, not a
+//! setting: OK asks for OK again (any other key lets it be), the second OK asks the core
+//! (`Outcome::reset_artwork`); the row says "Resetting…" and is inactive until the core
+//! answers ([`SettingsView::reset_done`]) or refuses ([`SettingsView::reset_refused`]: why,
+//! in the line under the rows).
 //!
 //! A change asked shows at once while its answer is on its way (so a held key steps on), and
 //! the snapshot governs again once the core has answered; a refusal goes back and says why.
@@ -95,6 +103,8 @@ pub enum RowId {
     Source(String),
     /// Media sources' "Add a source".
     AddSource,
+    /// Settings › Library's "Reset artwork and download it again".
+    ResetArtwork,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -228,6 +238,8 @@ pub struct Outcome {
     pub sources: Option<SourcesRequest>,
     /// Open the folder browser on this media source.
     pub browse: Option<SourceName>,
+    /// Reset the artwork (`LibraryRequest::ResetArtwork`): OK twice on its row.
+    pub reset_artwork: bool,
 }
 
 /// A change asked and not answered yet.
@@ -267,6 +279,8 @@ pub struct SettingsView {
     pub keyboard: Option<Entry>,
     /// The section Media sources: the list, its editor (`crate::sources`).
     pub sources: SourcesView,
+    /// The reset of the artwork, as its row shows it.
+    pub reset: Reset,
     pending: Vec<Pending>,
 }
 
@@ -277,6 +291,29 @@ pub struct Typing<'a> {
     pub title: String,
     pub empty: &'static str,
 }
+
+/// Where the reset of the artwork stands (its row in Media, Library).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Reset {
+    #[default]
+    Idle,
+    /// OK once: OK again resets (any other key, and it is Idle again).
+    Sure,
+    /// Asked of the core, not answered yet: the row is inactive.
+    Running,
+    /// The core refused it: why, in words, for the line under the rows.
+    Refused(String),
+}
+
+/// The reset's row, its place: after the core's settings of Media, Library.
+pub const RESET_PLACE: (&str, &str) = ("Media", "Library");
+pub const RESET_LABEL: &str = "Reset artwork and download it again";
+pub const RESET_SURE: &str = "Press OK again to reset the artwork";
+pub const RESETTING: &str = "Resetting\u{2026}";
+pub const RESET_NOTE: &str = "Forgets the artwork you chose, empties the picture cache and \
+                              fetches every picture again; this takes a while";
+pub const RESETTING_NOTE: &str = "The artwork is being reset: the pictures come again as they \
+                                  are fetched";
 
 /// The line under the rows while a source's editor is open.
 pub const EDITOR_NOTE: &str = "Back closes the source without saving";
@@ -332,6 +369,17 @@ fn is_zone(s: &Setting) -> bool {
         s.kind,
         Kind::Text {
             rule: TextRule::TimeZone,
+            ..
+        }
+    )
+}
+
+/// Whether `s` is Explore's country (its list ends with the keyboard).
+fn is_region(s: &Setting) -> bool {
+    matches!(
+        s.kind,
+        Kind::Text {
+            rule: TextRule::Region,
             ..
         }
     )
@@ -402,6 +450,7 @@ impl SettingsView {
             adjust: false,
             keyboard: None,
             sources: SourcesView::new(),
+            reset: Reset::Idle,
             pending: Vec::new(),
         }
     }
@@ -413,6 +462,9 @@ impl SettingsView {
         self.adjust = false;
         self.keyboard = None;
         self.sources.close();
+        if self.reset == Reset::Sure {
+            self.reset = Reset::Idle;
+        }
     }
 
     /// Whether the section shown is Media sources.
@@ -561,7 +613,41 @@ impl SettingsView {
             let shown = self.shown(s.key.as_str()).unwrap_or_else(|| s.clone());
             out.push(self.setting_row(&shown, live));
         }
+        if (section, category) == RESET_PLACE && !out.is_empty() {
+            out.push(self.reset_row());
+        }
         out
+    }
+
+    /// "Reset artwork and download it again": OK twice resets; inactive while it runs.
+    fn reset_row(&self) -> Row {
+        let (label, note) = match &self.reset {
+            Reset::Idle => (RESET_LABEL, RESET_NOTE.to_string()),
+            Reset::Sure => (RESET_SURE, RESET_NOTE.to_string()),
+            Reset::Running => (RESETTING, RESETTING_NOTE.to_string()),
+            Reset::Refused(why) => (RESET_LABEL, format!("The artwork couldn't be reset: {why}")),
+        };
+        Row {
+            id: RowId::ResetArtwork,
+            kind: RowKind::Setting,
+            label: label.to_string(),
+            value: String::new(),
+            detail: String::new(),
+            control: Control::None,
+            dim: self.reset == Reset::Running,
+            indent: false,
+            note,
+        }
+    }
+
+    /// The core answered the reset (`LibraryEvent::ArtworkReset`): the row is as before.
+    pub fn reset_done(&mut self) {
+        self.reset = Reset::Idle;
+    }
+
+    /// The core refused the reset: why, under the rows.
+    pub fn reset_refused(&mut self, why: &str) {
+        self.reset = Reset::Refused(why.to_string());
     }
 
     /// The rows of the section shown.
@@ -717,6 +803,11 @@ impl SettingsView {
             }
             _ => {
                 let (options, at) = options(&s)?;
+                // a country not suggested is typed: the list's last item opens the keyboard
+                let another = is_region(&s).then(|| PopupItem {
+                    label: words::ANOTHER_COUNTRY.to_string(),
+                    on: false,
+                });
                 Some(PopupList {
                     title,
                     items: options
@@ -726,6 +817,7 @@ impl SettingsView {
                             label: words::option(&p.key, o),
                             on: at == Some(i),
                         })
+                        .chain(another)
                         .collect(),
                     focus: p.focus,
                     switches: false,
@@ -898,6 +990,11 @@ impl SettingsView {
                 let Some(row) = rows.get(self.row) else {
                     return out;
                 };
+                // the reset asked once: any key but OK on it again lets it be
+                let sure = self.reset == Reset::Sure;
+                if sure {
+                    self.reset = Reset::Idle;
+                }
                 match nav {
                     Nav::Up => {
                         self.adjust = false;
@@ -919,9 +1016,25 @@ impl SettingsView {
                         Some(why) => out.toast = Some(why),
                         None => self.adjust = true,
                     },
+                    Nav::Ok if row.id == RowId::ResetArtwork => out = self.act_reset(sure),
                     Nav::Ok => out = self.act(row),
                 }
             }
+        }
+        out
+    }
+
+    /// OK on the reset's row: the first asks for OK again, the second resets; nothing while
+    /// one runs.
+    fn act_reset(&mut self, sure: bool) -> Outcome {
+        let mut out = Outcome::default();
+        match (&self.reset, sure) {
+            (Reset::Running, _) => {}
+            (_, true) => {
+                self.reset = Reset::Running;
+                out.reset_artwork = true;
+            }
+            (_, false) => self.reset = Reset::Sure,
         }
         out
     }
@@ -939,7 +1052,8 @@ impl SettingsView {
             | RowId::Old(_)
             | RowId::Heading(_)
             | RowId::Source(_)
-            | RowId::AddSource => false,
+            | RowId::AddSource
+            | RowId::ResetArtwork => false,
         }
     }
 
@@ -1088,8 +1202,8 @@ impl SettingsView {
             }
             RowId::Source(name) => self.sources.edit(Some(name.as_str())),
             RowId::AddSource => self.sources.edit(None),
-            // the old settings and the headings: nothing to change
-            RowId::Old(_) | RowId::Heading(_) => {}
+            // the old settings and the headings: nothing to change; the reset is `act_reset`'s
+            RowId::Old(_) | RowId::Heading(_) | RowId::ResetArtwork => {}
         }
         out
     }
@@ -1132,6 +1246,16 @@ impl SettingsView {
                                 x.on = !i.on;
                             }
                             set(&s, Value::List(all))
+                        });
+                    }
+                    (Value::Text(v), false)
+                        if is_region(&s) && options(&s).is_some_and(|(o, _)| focus >= o.len()) =>
+                    {
+                        // another country: typed (the core keeps it in upper case)
+                        self.popup = None;
+                        self.keyboard = Some(Entry {
+                            key,
+                            kb: Keyboard::new(keyboard::TEXT, false, v),
                         });
                     }
                     _ => {

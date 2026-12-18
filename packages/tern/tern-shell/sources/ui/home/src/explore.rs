@@ -22,6 +22,7 @@ use tern_api::library::{
 };
 
 use crate::home::{Focus, VISIBLE};
+use crate::rotation::Rotation;
 
 /// The rows, top to bottom.
 pub const POPULAR: usize = 0;
@@ -122,6 +123,9 @@ pub struct Half {
     pub rows: [RowAt; ROWS],
     /// The title the hero shows (its TMDB id).
     pub hero: Option<u64>,
+    /// The heroes shown last and when it last changed: it rotates through Popular
+    /// (`crate::rotation`).
+    pub rot: Rotation<u64>,
     /// Where the focus was last in it (Down from the bar returns there).
     pub last: Option<Focus>,
 }
@@ -133,6 +137,7 @@ impl Half {
             window: DEFAULT_WINDOW,
             rows: [RowAt::default(); ROWS],
             hero: None,
+            rot: Rotation::default(),
             last: None,
         }
     }
@@ -287,6 +292,14 @@ impl ExploreView {
         self.find_in(self.half, tmdb)
     }
 
+    /// The TMDB ids of half `h`'s Popular, which its hero rotates through.
+    pub fn popular(&self, h: usize) -> Vec<u64> {
+        self.items_of(h, POPULAR)
+            .iter()
+            .map(|i| i.tmdb_id)
+            .collect()
+    }
+
     /// The title the hero of the half shown shows.
     pub fn hero_item(&self) -> Option<&ExploreItem> {
         self.find(self.shown_half().hero?)
@@ -332,14 +345,20 @@ impl ExploreView {
         self.asking.extend(wanted.iter().copied());
         self.lists.insert(list, shelf);
         let h = half_of(list.kind());
-        let hero = self.halves[h].hero;
+        let was = self.halves[h].hero;
+        let mut hero = was;
         if hero.is_none_or(|t| self.find_in(h, t).is_none()) {
-            self.halves[h].hero = self
+            hero = self
                 .items_of(h, POPULAR)
                 .first()
                 .or_else(|| self.items_of(h, TOP).first())
                 .map(|i| i.tmdb_id);
         }
+        // the heroes shown that are still in Popular, the one showing last among them
+        let pool = self.popular(h);
+        let half = &mut self.halves[h];
+        half.rot.follow(&pool, was, hero);
+        half.hero = hero;
         for r in 0..ROWS {
             let n = self.items_of(h, r).len();
             let at = &mut self.halves[h].rows[r];

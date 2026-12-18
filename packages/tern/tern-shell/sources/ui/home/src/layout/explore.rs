@@ -153,7 +153,8 @@ fn title_backdrop(home: &Home, hero: Option<(usize, u64)>) -> Option<PictureId> 
 }
 
 /// The hero's backdrop over Home's background, cross-fading from the title before it
-/// (`view.explore_mix`) as the Movies tab's does; all at opacity `a`.
+/// (`view.explore_mix`) as the Movies tab's does; all at opacity `a`; the next hero's asked
+/// ahead, unseen.
 pub fn backdrop(home: &Home, view: &View, art: Art, a: f32) -> Vec<Shape> {
     let mix = view.explore_mix.value.clamp(0.0, 1.0);
     let hero = home
@@ -174,6 +175,11 @@ pub fn backdrop(home: &Home, view: &View, art: Art, a: f32) -> Vec<Shape> {
     if let Some(n) = now {
         let change = if was.is_some() { mix } else { 1.0 };
         out.push(super::backdrop(n, a * f * change));
+    }
+    // the next hero's asked ahead, unseen
+    let h = home.explore.half;
+    if let Some(id) = title_backdrop(home, home.upcoming_explore_hero(h).map(|t| (h, t))) {
+        out.push(super::backdrop(id, 0.0));
     }
     out
 }

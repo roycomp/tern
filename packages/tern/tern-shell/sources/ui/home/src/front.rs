@@ -510,6 +510,23 @@ impl Front {
                     self.library.ask_episodes(show);
                 }
             }
+            Update::ArtworkReset { titles, pictures } => {
+                self.say(&format!(
+                    "library: artwork reset, {titles} titles to fetch again, {pictures} pictures \
+                     removed"
+                ));
+                let actions = self.home.artwork_reset(titles, now);
+                self.act(actions);
+            }
+            Update::Playing { session, item } => {
+                let (changed, actions) = self.home.library_playing(session, &item);
+                if !actions.is_empty() {
+                    self.act(actions);
+                }
+                if !changed {
+                    return;
+                }
+            }
             Update::Refused { request, refusal } => {
                 self.say(&format!("library: refused ({refusal:?})"));
                 self.home.library_refused(&request, refusal, now);

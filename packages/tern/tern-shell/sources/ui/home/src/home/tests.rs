@@ -1020,7 +1020,7 @@ fn the_hero_changes_every_eight_seconds_unless_it_has_the_focus() {
     assert!(changed);
     let second = h.hero().map(|i| i.id);
     assert!(second.is_some() && second != first);
-    assert_eq!(h.content[0].history.len(), 2);
+    assert_eq!(h.content[0].rot.history.len(), 2);
     // never more than ten remembered; each one of Recently added
     let mut t = at;
     for _ in 0..20 {
@@ -1028,10 +1028,10 @@ fn the_hero_changes_every_eight_seconds_unless_it_has_the_focus() {
         h.tick(t);
     }
     let c = &h.content[0];
-    assert_eq!(c.history.len(), HERO_HISTORY);
-    assert_eq!(c.at, HERO_HISTORY - 1);
-    assert!(c.history.windows(2).all(|w| w[0] != w[1]));
-    assert!(c.history.iter().all(|id| (1..=12).contains(&id.0)));
+    assert_eq!(c.rot.history.len(), crate::rotation::HISTORY);
+    assert_eq!(c.rot.at, crate::rotation::HISTORY - 1);
+    assert!(c.rot.history.windows(2).all(|w| w[0] != w[1]));
+    assert!(c.rot.history.iter().all(|id| (1..=12).contains(&id.0)));
 }
 
 #[test]
@@ -1043,7 +1043,7 @@ fn left_on_play_and_right_on_details_step_through_the_heroes_shown() {
         t += HERO_DEFAULT;
         h.tick(t);
     }
-    let shown = h.content[0].history.clone();
+    let shown = h.content[0].rot.history.clone();
     assert_eq!(shown.len(), 5);
     press(&mut h, &[Key::Down]);
     assert_eq!(h.focus, Focus::Hero(HeroButton::Play));
@@ -1057,11 +1057,11 @@ fn left_on_play_and_right_on_details_step_through_the_heroes_shown() {
     assert_eq!(h.hero().map(|i| i.id), Some(shown[2]));
     press(&mut h, &[Key::Right, Key::Right]);
     assert_eq!(h.hero().map(|i| i.id), Some(shown[4]));
-    assert_eq!(h.content[0].history, shown, "nothing new picked yet");
+    assert_eq!(h.content[0].rot.history, shown, "nothing new picked yet");
     // past the last: a new pick, remembered
     press(&mut h, &[Key::Right]);
-    assert_eq!(h.content[0].history.len(), 6);
-    assert!(!shown.contains(&h.content[0].history[5]));
+    assert_eq!(h.content[0].rot.history.len(), 6);
+    assert!(!shown.contains(&h.content[0].rot.history[5]));
     // to the first and no further
     press(&mut h, &[Key::Left]);
     press(&mut h, &[Key::Left; 8]);
@@ -1183,7 +1183,7 @@ fn what_is_in_progress_leads_the_recently_added_in_a_window_of_three() {
     press(&mut h, &[Key::Back]);
     assert_eq!(h.focus, Focus::Bar(Item::Movies));
     // the hero's picks are of the recently added alone
-    assert!(h.content[0].history.iter().all(|id| id.0 >= 100));
+    assert!(h.content[0].rot.history.iter().all(|id| id.0 >= 100));
 }
 
 #[test]
@@ -1440,4 +1440,129 @@ fn a_shows_options_send_the_core_its_requests() {
     );
     assert_eq!(h.show_open(), None);
     assert_eq!(h.all_open(), Some((Kind::Shows, Sort::Title)));
+}
+
+#[test]
+fn reset_artwork_is_asked_by_ok_twice_and_its_answer_or_refusal_is_said() {
+    use crate::settings::{RESET_LABEL, RowId};
+    let mut h = home_with(4, 0);
+    press(&mut h, &[Key::Up]);
+    while h.focus != Focus::Bar(Item::Settings) {
+        press(&mut h, &[Key::Right]);
+    }
+    press(&mut h, &[Key::Select]);
+    assert_eq!(h.overlay, Some(Overlay::Settings));
+    let media = h
+        .settings
+        .sections()
+        .iter()
+        .position(|s| s.name == "Media")
+        .expect("Media");
+    while h.settings.section < media {
+        press(&mut h, &[Key::Down]);
+    }
+    press(&mut h, &[Key::Right]);
+    let live = h.frost_now();
+    for _ in 0..100 {
+        let rows = h.settings.rows(live);
+        if rows.get(h.settings.row).map(|r| &r.id) == Some(&RowId::ResetArtwork) {
+            break;
+        }
+        press(&mut h, &[Key::Down]);
+    }
+    assert!(
+        press(&mut h, &[Key::Select]).is_empty(),
+        "OK once asks nothing"
+    );
+    assert_eq!(
+        press(&mut h, &[Key::Select]),
+        vec![Action::Library(LibraryRequest::ResetArtwork)]
+    );
+    assert!(
+        press(&mut h, &[Key::Select]).is_empty(),
+        "once, while it runs"
+    );
+    // refused: said under the rows
+    h.library_refused(&LibraryRequest::ResetArtwork, LibraryError::Busy, NOW);
+    let rows = h.settings.rows(live);
+    assert_eq!(
+        h.settings.note(&rows),
+        "The artwork couldn't be reset: Tern is busy, try again in a moment"
+    );
+    // answered: said for a moment, the row as before; what a screen shows asked again
+    press(&mut h, &[Key::Select, Key::Select]);
+    let a = h.artwork_reset(3, NOW);
+    assert!(
+        a.is_empty(),
+        "no screen open: the rows come with RowChanged"
+    );
+    assert_eq!(
+        h.toast.as_ref().map(|t| t.text.as_str()),
+        Some("Artwork reset: 3 titles")
+    );
+    let rows = h.settings.rows(live);
+    assert_eq!(
+        rows.get(h.settings.row).map(|r| r.label.as_str()),
+        Some(RESET_LABEL)
+    );
+    let film = h.content[0].rows[0].items[0].clone();
+    h.detail = Some(crate::detail::DetailView::open(film.clone()));
+    assert_eq!(h.artwork_reset(1, NOW), vec![Action::AskItem(film.id)]);
+}
+
+#[test]
+fn a_shows_item_played_names_the_episode_the_core_chose() {
+    use tern_api::fake::FakeCore;
+    use tern_api::library::Title;
+    use tern_api::{CoreEvent, Request};
+    let mut h = home_with(4, 0);
+    // the show's item, as the lists give it: its logo, no episode line
+    let mut show = films(1, 1).remove(0);
+    show.id = tern_api::library::fake::show_item();
+    show.title = Title::Show {
+        name: "A made-up show".to_string(),
+        episodes: 3,
+        seasons: 1,
+    };
+    let asked = h.play_item(&show, NOW);
+    let session = h.playing.as_ref().map(|p| p.session).expect("a session");
+    assert_eq!(
+        h.playing.as_ref().and_then(|p| p.heading.line.clone()),
+        None
+    );
+    // the fake core plays its next episode and says which
+    let mut core = FakeCore::new();
+    for a in asked {
+        if let Action::Library(r) = a {
+            core.send(Request::Library(r));
+        }
+    }
+    let mut library = crate::library::Library::default();
+    let mut said = None;
+    for e in core.take_ready() {
+        if let CoreEvent::Library(e) = e {
+            for u in library.on_event(e, NOW) {
+                if let crate::library::Update::Playing { session: s, item } = u {
+                    said = Some(h.library_playing(s, &item));
+                    // another session's: nothing
+                    let other = SessionId(session.0 + 1);
+                    assert_eq!(h.library_playing(other, &item), (false, Vec::new()));
+                    // the item known already keeps its heading
+                    assert_eq!(h.library_playing(s, &item), (false, Vec::new()));
+                }
+            }
+        }
+    }
+    let (changed, _) = said.expect("the episode said");
+    assert!(changed);
+    let heading = &h.playing.as_ref().expect("playing").heading;
+    assert_ne!(heading.item, Some(show.id));
+    assert!(
+        heading
+            .line
+            .as_deref()
+            .is_some_and(|l| l.starts_with("S01E02")),
+        "{heading:?}"
+    );
+    assert_eq!(heading.name, "Harbour Lights", "the series' name");
 }

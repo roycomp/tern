@@ -804,16 +804,33 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
                 .to_string()
         }
     };
-    fitted(
-        &mut pane,
-        fonts,
-        Face::Body,
-        &note,
-        LIST_X + 20.0,
-        y + PANE_H - 34.0,
-        LIST_W - 40.0,
-        grey(1.0, 0.72),
-    );
+    // one line; a longer one in smaller type on two
+    let room = LIST_W - 40.0;
+    if fonts.measure(Face::Body, &note) <= room {
+        text(
+            &mut pane,
+            fonts,
+            Face::Body,
+            &note,
+            LIST_X + 20.0,
+            y + PANE_H - 34.0,
+            grey(1.0, 0.72),
+        );
+    } else {
+        let lines = fonts.wrap(Face::Small, &note, room, 2);
+        let first = if lines.len() > 1 { 48.0 } else { 34.0 };
+        for (i, l) in lines.iter().enumerate() {
+            text(
+                &mut pane,
+                fonts,
+                Face::Small,
+                l,
+                LIST_X + 20.0,
+                y + PANE_H - first + i as f32 * 28.0,
+                grey(1.0, 0.72),
+            );
+        }
+    }
 
     // the rows, scrolling: faded out under the titles' band and above the line; nearly gone
     // under a source's editor, so nothing of them reads through its glass

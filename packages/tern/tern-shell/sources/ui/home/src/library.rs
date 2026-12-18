@@ -113,9 +113,8 @@ impl Asked {
             | LibraryRequest::Picture { .. }
             | LibraryRequest::SetSeasonWatched { .. }
             | LibraryRequest::RemoveSeason { .. }
+            | LibraryRequest::ResetArtwork
             | LibraryRequest::Search { .. } => None,
-            // placeholder for the availability work
-            LibraryRequest::ResetArtwork => None,
         }
     }
 }
@@ -180,6 +179,16 @@ pub enum Update {
     Scanned(ScanCounts),
     /// Where matching with TMDB stands (the debug overlay's).
     Matching(MatchProgress),
+    /// The artwork was reset (Settings' Reset artwork): `titles` are fetched again.
+    ArtworkReset {
+        titles: u32,
+        pictures: u32,
+    },
+    /// The item a library Play plays (a show's: the episode the core chose).
+    Playing {
+        session: tern_api::playback::SessionId,
+        item: Item,
+    },
     /// A request of Home's own the core didn't carry out (a play, a scan).
     Refused {
         request: LibraryRequest,
@@ -477,9 +486,8 @@ impl Library {
                         | LibraryRequest::Picture { .. }
                         | LibraryRequest::SetSeasonWatched { .. }
                         | LibraryRequest::RemoveSeason { .. }
+                        | LibraryRequest::ResetArtwork
                         | LibraryRequest::Search { .. } => return Vec::new(),
-                        // placeholder for the availability work
-                        LibraryRequest::ResetArtwork => return Vec::new(),
                     };
                     if self.answered(id).is_some() {
                         self.later(what, refusal, now);
@@ -545,10 +553,11 @@ impl Library {
             | LibraryEvent::Place { .. }
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. } => Vec::new(),
-            // placeholder for the availability work
-            LibraryEvent::ArtworkReset { .. } => Vec::new(),
-            // placeholder for the playing episode
-            LibraryEvent::Playing { .. } => Vec::new(),
+            // the rows and lists come again with `RowChanged`, `ListChanged`, `ExploreChanged`
+            LibraryEvent::ArtworkReset { titles, pictures } => {
+                vec![Update::ArtworkReset { titles, pictures }]
+            }
+            LibraryEvent::Playing { session, item } => vec![Update::Playing { session, item }],
             // a season marked or removed: the show's view, if open, asks again
             LibraryEvent::EpisodesChanged { show } => vec![Update::EpisodesChanged(show)],
             // only the last search's answers: an older one's (late, or still asking TMDB) dropped

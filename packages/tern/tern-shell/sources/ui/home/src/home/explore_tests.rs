@@ -323,12 +323,101 @@ fn the_hero_s_buttons_play_and_open_what_the_library_has_and_say_what_it_hasn_t(
     press(&mut h, &[Key::Back]);
     assert!(h.explore_detail.is_none());
     assert_eq!(h.focus, DETAILS);
-    // Left on Play and Right on Details stay (Explore's hero follows the focus, it keeps
-    // no history)
+    // Left on Play and Right on Details step through the heroes shown, as on Movies
     press(&mut h, &[Key::Right]);
     assert_eq!(h.focus, DETAILS);
     press(&mut h, &[Key::Left, Key::Left]);
     assert_eq!(h.focus, PLAY);
+}
+
+/// The ids of the Explore half `half`'s heroes shown, as remembered.
+fn shown(h: &Home, half: usize) -> Vec<u64> {
+    h.explore.halves[half].rot.history.clone()
+}
+
+#[test]
+fn explore_s_hero_rotates_through_popular_at_the_hero_interval_and_follows_the_focus() {
+    let mut h = on_explore(6);
+    let every = h.hero_every();
+    // the first Popular title first; the focus on the bar: it rotates
+    assert_eq!(h.explore.hero_item().map(|e| e.tmdb_id), Some(100));
+    h.tick(NOW);
+    let at = NOW + every;
+    assert!(h.next_deadline(NOW).is_some_and(|d| d <= at));
+    let (changed, _) = h.tick(at - Duration::from_millis(1));
+    assert!(!changed);
+    let (changed, _) = h.tick(at);
+    assert!(changed);
+    let second = h.explore.hero_item().map(|e| e.tmdb_id);
+    assert!(second.is_some_and(|t| t != 100 && (100..106).contains(&t)));
+    assert_eq!(shown(&h, 0).len(), 2);
+    // each of Popular before any again, never one of Top rated
+    let mut t = at;
+    for _ in 0..4 {
+        t += every;
+        h.tick(t);
+    }
+    let mut seen = shown(&h, 0);
+    seen.sort_unstable();
+    assert_eq!(seen, (100..106).collect::<Vec<u64>>());
+    // the TV half, not shown, held all along
+    assert!(shown(&h, 1).is_empty());
+    assert_eq!(h.explore.halves[1].rot.since, t);
+    // to a title of Top rated: the hero follows it once the focus rests there, and holds
+    for k in [Key::Down, Key::Down, Key::Down, Key::Down] {
+        h.key(k, false, t);
+    }
+    assert_eq!(h.focus, tile(explore::TOP, 0));
+    h.tick(t);
+    h.tick(t + HERO_FOLLOWS_AFTER);
+    assert_eq!(h.explore.hero_item().map(|e| e.tmdb_id), Some(200));
+    let held = t + Duration::from_secs(60);
+    let (changed, _) = h.tick(held);
+    assert!(!changed);
+    assert_eq!(h.explore.hero_item().map(|e| e.tmdb_id), Some(200));
+    // off the rows (Top rated's window chooser): rotating again from Popular, an interval on
+    h.key(Key::Up, false, held);
+    assert_eq!(h.focus, Focus::Explore(ExploreAt::Window));
+    h.tick(held + every - Duration::from_millis(1));
+    assert_eq!(h.explore.hero_item().map(|e| e.tmdb_id), Some(200));
+    h.tick(held + every);
+    let next = h.explore.hero_item().map(|e| e.tmdb_id);
+    assert!(next.is_some_and(|t| (100..106).contains(&t)), "{next:?}");
+    // on the hero's buttons it holds
+    h.key(Key::Up, false, held + every);
+    h.key(Key::Up, false, held + every);
+    assert_eq!(h.focus, PLAY);
+    h.tick(held + every * 10);
+    assert_eq!(h.explore.hero_item().map(|e| e.tmdb_id), next);
+}
+
+#[test]
+fn left_on_explore_s_play_steps_back_through_the_heroes_shown() {
+    let mut h = on_explore(8);
+    let every = h.hero_every();
+    let mut t = NOW;
+    h.tick(t);
+    for _ in 0..3 {
+        t += every;
+        h.tick(t);
+    }
+    let was = shown(&h, 0);
+    assert_eq!(was.len(), 4);
+    // Down from the bar: the switch, then the hero's Play
+    press(&mut h, &[Key::Down, Key::Down]);
+    assert_eq!(h.focus, PLAY);
+    press(&mut h, &[Key::Left, Key::Left]);
+    assert_eq!(h.explore.hero_item().map(|e| e.tmdb_id), Some(was[1]));
+    assert_eq!(h.focus, PLAY);
+    // Right to Details, then on through the same ones; past the last a new pick
+    press(&mut h, &[Key::Right, Key::Right, Key::Right]);
+    assert_eq!(h.explore.hero_item().map(|e| e.tmdb_id), Some(was[3]));
+    assert_eq!(shown(&h, 0), was, "nothing new picked yet");
+    press(&mut h, &[Key::Right]);
+    assert_eq!(shown(&h, 0).len(), 5);
+    // to the first and no further
+    press(&mut h, &[Key::Left; 9]);
+    assert_eq!(h.explore.hero_item().map(|e| e.tmdb_id), Some(was[0]));
 }
 
 #[test]

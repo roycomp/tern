@@ -26,7 +26,7 @@
 //! The hero shows one of the recently added, a new one picked at random every [`Home::hero_every`]
 //! while the focus isn't on it (and Home shows the tab, nothing over it); while Play or
 //! Details has the focus it holds, and Left on Play and Right on Details step back and on
-//! through the last [`HERO_HISTORY`] shown (on from the last: a new one).
+//! through the last [`crate::rotation::HISTORY`] shown (on from the last: a new one).
 //!
 //! OK on the Movies or TV icon opens
 //! the shelf's full list; on TV, OK on a show there opens its seasons and episodes
@@ -74,6 +74,7 @@ use crate::explore::{self, ExploreDetail, ExploreView, Open, Pending};
 use crate::keyboard::Press;
 use crate::library::{ROW_ORDER, row_order, shelf_of, words};
 use crate::player::Player;
+use crate::rotation::{Rotation, mix};
 use crate::search::SearchView;
 use crate::settings::{Ask, Nav, SettingsView};
 use crate::show::ShowView;
@@ -275,8 +276,6 @@ pub const VISIBLE: usize = 7;
 /// The hero shows the tile under the focus once the focus has rested on it this long
 /// (moving along a row doesn't fetch and fade a backdrop per tile passed).
 pub const HERO_FOLLOWS_AFTER: Duration = Duration::from_millis(250);
-/// The titles the hero's Left steps back through.
-pub const HERO_HISTORY: usize = 10;
 
 /// How many columns a tile of a shelf's row takes: the TV's Resume shows its episodes wide
 /// (16:9, two columns), every other row posters (one).
@@ -383,15 +382,8 @@ pub struct Content {
     pub answers: [Answer; ROWS],
     pub rows: Vec<Row>,
     pub hero: Option<ItemId>,
-    /// The heroes shown last, the oldest first (at most [`HERO_HISTORY`]), and which of them
-    /// shows.
-    pub history: Vec<ItemId>,
-    pub at: usize,
-    /// When the hero last changed, or last held the focus: it changes [`Home::hero_every`]
-    /// later.
-    pub since: Duration,
-    /// Heroes picked so far (each pick's number mixes into the next).
-    picks: u64,
+    /// The heroes shown last and when it last changed (`crate::rotation`).
+    pub rot: Rotation<ItemId>,
 }
 
 impl Content {
@@ -401,10 +393,7 @@ impl Content {
             answers: [Answer::Waiting, Answer::Waiting, Answer::Waiting],
             rows: Vec::new(),
             hero: None,
-            history: Vec::new(),
-            at: 0,
-            since: Duration::ZERO,
-            picks: 0,
+            rot: Rotation::default(),
         }
     }
 
@@ -567,13 +556,6 @@ pub fn title_of(e: &Entry) -> String {
             Some(_) | None => e.name.clone(),
         },
     }
-}
-
-/// A number mixed well (splitmix64's finish): the hero's pick from a seed and a count.
-fn mix(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
 }
 
 /// Why a folder can't be shown, in words.
@@ -859,16 +841,7 @@ impl Home {
         let c = &mut self.content[k];
         c.rows = rows;
         // the heroes shown that are still there; the one shown last among them
-        c.history.retain(|id| recent.contains(id));
-        if let Some(h) = hero
-            && c.hero != Some(h)
-        {
-            c.history.retain(|id| *id != h);
-            c.history.push(h);
-        }
-        c.at = hero
-            .and_then(|h| c.history.iter().position(|id| *id == h))
-            .unwrap_or(c.history.len().saturating_sub(1));
+        c.rot.follow(&recent, c.hero, hero);
         c.hero = hero;
         // the focus where it was, as far as it still is
         if self.tab.shelf() == Some(k) {
@@ -944,6 +917,48 @@ impl Home {
         if std::mem::take(&mut self.scan_asked) {
             self.toast(&words::scanned(&counts), now);
         }
+    }
+
+    /// The artwork was reset (Settings' Reset artwork): said for a moment, the row as before.
+    /// The rows and lists come again as the core says they changed; the items open on a
+    /// screen (a film's, a series', an Explore title's, the one playing) are asked again, for
+    /// their new pictures.
+    pub fn artwork_reset(&mut self, titles: u32, now: Duration) -> Vec<Action> {
+        self.settings.reset_done();
+        self.toast(&words::artwork_reset(titles), now);
+        let mut out = Vec::new();
+        let items = [
+            self.detail.as_ref().map(|d| d.item.id),
+            self.show.as_ref().map(|v| v.item.id),
+            self.playing.as_ref().and_then(|p| p.heading.item),
+        ];
+        for id in items.into_iter().flatten() {
+            if !out.contains(&Action::AskItem(id)) {
+                out.push(Action::AskItem(id));
+            }
+        }
+        if let Some(d) = &self.explore_detail {
+            out.push(Action::AskExploreDetails(d.item.kind, d.item.tmdb_id));
+        }
+        out
+    }
+
+    /// The core says which item a library Play plays: for a show's item, the episode it
+    /// chose, whose number, name and show's logo the overlay then says (asked again when the
+    /// library may know more of it). An item the overlay knows already keeps its heading.
+    /// Whether what shows changed, and what to ask.
+    pub fn library_playing(&mut self, session: SessionId, item: &lib::Item) -> (bool, Vec<Action>) {
+        let Some(p) = self.playing.as_mut().filter(|p| p.session == session) else {
+            return (false, Vec::new());
+        };
+        if p.heading.item == Some(item.id) {
+            return (false, Vec::new());
+        }
+        let h = crate::player::Heading::of(item);
+        let changed = h != p.heading;
+        p.heading = h;
+        let ask = crate::player::Heading::wants_more(item).then_some(Action::AskItem(item.id));
+        (changed, ask.into_iter().collect())
     }
 
     /// A library request of Home's the core didn't carry out: a play ends with why; a scan,
@@ -1031,8 +1046,8 @@ impl Home {
             | LibraryRequest::SetPlace { .. }
             // a search refused is answered as a failed search (`crate::library`)
             | LibraryRequest::Search { .. } => {}
-            // placeholder for the availability work
-            LibraryRequest::ResetArtwork => {}
+            // said under Settings' rows, on the reset's row
+            LibraryRequest::ResetArtwork => self.settings.reset_refused(words::refusal(refusal)),
         }
     }
 
@@ -1175,95 +1190,99 @@ impl Home {
             .unwrap_or_default()
     }
 
-    /// The hero shelf `k` picks next: one of its recently added at random, neither the one
-    /// shown nor (while there are others) one shown lately.
-    pub fn next_hero(&self, k: usize) -> Option<ItemId> {
-        let c = self.content.get(k)?;
-        let recent = self.recent(k);
-        let fresh: Vec<ItemId> = recent
-            .iter()
-            .copied()
-            .filter(|id| !c.history.contains(id))
-            .collect();
-        let pool: Vec<ItemId> = if fresh.is_empty() {
-            recent
-                .into_iter()
-                .filter(|id| Some(*id) != c.hero)
-                .collect()
-        } else {
-            fresh
-        };
-        if pool.is_empty() {
-            return None;
-        }
-        let pick = mix(self.seed ^ ((k as u64 + 1) << 32) ^ (c.picks + 1)) % pool.len() as u64;
-        pool.get(pick as usize).copied()
+    /// What tells shelf `k`'s picks from another's.
+    fn salt(&self, k: usize) -> u64 {
+        self.seed ^ ((k as u64 + 1) << 32)
+    }
+
+    /// What tells Explore half `h`'s picks from the shelves'.
+    fn explore_salt(&self, h: usize) -> u64 {
+        self.seed ^ ((h as u64 + 3) << 32)
     }
 
     /// The hero shelf `k` shows after Right on Details or the next change: the one after it
-    /// in what was shown, else the next pick (for the backdrop to be fetched ahead).
+    /// in what was shown, else the next pick, one of its recently added at random, neither
+    /// the one shown nor (while there are others) one shown lately (for the backdrop to be
+    /// fetched ahead).
     pub fn upcoming_hero(&self, k: usize) -> Option<ItemId> {
         let c = self.content.get(k)?;
-        c.history
-            .get(c.at + 1)
-            .copied()
-            .or_else(|| self.next_hero(k))
+        c.rot.upcoming(&self.recent(k), c.hero, self.salt(k))
     }
 
     /// Shelf `k`'s hero moved on at `now`: the next in what was shown, else a new pick.
     fn hero_on(&mut self, k: usize, now: Duration) -> bool {
-        let next = self.content[k].history.get(self.content[k].at + 1).copied();
-        let (id, new) = match next {
-            Some(id) => (id, false),
-            None => match self.next_hero(k) {
-                Some(id) => (id, true),
-                None => return false,
-            },
-        };
+        let (recent, salt) = (self.recent(k), self.salt(k));
         let c = &mut self.content[k];
-        if new {
-            c.picks += 1;
-            c.history.push(id);
-            while c.history.len() > HERO_HISTORY {
-                c.history.remove(0);
+        match c.rot.on(&recent, c.hero, salt, now) {
+            Some(id) => {
+                c.hero = Some(id);
+                true
             }
-            c.at = c.history.len() - 1;
-        } else {
-            c.at += 1;
+            None => false,
         }
-        c.hero = Some(id);
-        c.since = now;
-        true
     }
 
     /// Shelf `k`'s hero back to the one shown before it, at `now`.
     fn hero_back(&mut self, k: usize, now: Duration) -> bool {
         let c = &mut self.content[k];
-        if c.at == 0 || c.history.is_empty() {
-            return false;
+        match c.rot.back(now) {
+            Some(id) => {
+                c.hero = Some(id);
+                true
+            }
+            None => false,
         }
-        c.at = (c.at - 1).min(c.history.len() - 1);
-        c.hero = c.history.get(c.at).copied();
-        c.since = now;
-        true
+    }
+
+    /// The Explore title half `h`'s hero shows after Right on Details or the next change
+    /// (its backdrop fetched ahead).
+    pub fn upcoming_explore_hero(&self, h: usize) -> Option<u64> {
+        let half = self.explore.halves.get(h)?;
+        half.rot
+            .upcoming(&self.explore.popular(h), half.hero, self.explore_salt(h))
+    }
+
+    /// Explore half `h`'s hero moved on at `now`: the next in what was shown, else a new pick
+    /// from its Popular.
+    fn explore_hero_on(&mut self, h: usize, now: Duration) -> bool {
+        let (pool, salt) = (self.explore.popular(h), self.explore_salt(h));
+        let half = &mut self.explore.halves[h];
+        match half.rot.on(&pool, half.hero, salt, now) {
+            Some(t) => {
+                half.hero = Some(t);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Explore half `h`'s hero back to the one shown before it, at `now`.
+    fn explore_hero_back(&mut self, h: usize, now: Duration) -> bool {
+        let half = &mut self.explore.halves[h];
+        match half.rot.back(now) {
+            Some(t) => {
+                half.hero = Some(t);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Whether the hero of the tab shown changes by itself now: Home shows the tab with
-    /// nothing over it, the focus isn't on the hero, and there is another to show.
+    /// nothing over it, the focus isn't on the hero (nor on a tile, which it follows), and
+    /// there is another to show.
     fn hero_rotates(&self) -> bool {
-        self.playing.is_none()
-            && self.going_down.is_none()
-            && self.overlay.is_none()
-            && self.all.is_none()
-            && self.show.is_none()
-            && self.detail.is_none()
-            && self.explore_detail.is_none()
-            && self.browser.is_none()
-            && !matches!(self.focus, Focus::Hero(_) | Focus::Row { .. })
-            && self
-                .tab
-                .shelf()
-                .is_some_and(|k| self.has_hero() && self.recent(k).len() > 1)
+        !self.covered()
+            && !matches!(
+                self.focus,
+                Focus::Hero(_) | Focus::Row { .. } | Focus::Explore(ExploreAt::Tile { .. })
+            )
+            && self.has_hero()
+            && if self.tab == Tab::Explore {
+                self.explore.popular(self.explore.half).len() > 1
+            } else {
+                self.tab.shelf().is_some_and(|k| self.recent(k).len() > 1)
+            }
     }
 
     /// The tile the focus is on, with Home's shelf showing and nothing over it: its shelf
@@ -1326,9 +1345,12 @@ impl Home {
 
     /// When the hero of the tab shown next changes by itself.
     fn hero_deadline(&self) -> Option<Duration> {
-        let k = self.tab.shelf()?;
-        self.hero_rotates()
-            .then(|| self.content[k].since + self.hero_every)
+        let since = if self.tab == Tab::Explore {
+            self.explore.shown_half().rot.since
+        } else {
+            self.content[self.tab.shelf()?].rot.since
+        };
+        self.hero_rotates().then(|| since + self.hero_every)
     }
 
     fn focus_valid(&self, f: Focus) -> bool {
@@ -1397,12 +1419,24 @@ impl Home {
             }
             (None, None) => self.follow = None,
         }
+        let rotates = self.hero_rotates();
         if let Some(k) = self.tab.shelf() {
-            if !self.hero_rotates() {
+            if !rotates {
                 // held (focused, or nothing of the tab shows): the time counts from now on
-                self.content[k].since = now;
-            } else if now >= self.content[k].since + self.hero_every {
+                self.content[k].rot.since = now;
+            } else if now >= self.content[k].rot.since + self.hero_every {
                 changed |= self.hero_on(k, now);
+            }
+        }
+        // Explore's halves the same, through their Popular; the half not shown (or both,
+        // off the tab) held
+        let shown = (self.tab == Tab::Explore).then_some(self.explore.half);
+        for h in 0..self.explore.halves.len() {
+            let since = self.explore.halves[h].rot.since;
+            if Some(h) != shown || !rotates {
+                self.explore.halves[h].rot.since = now;
+            } else if now >= since + self.hero_every {
+                changed |= self.explore_hero_on(h, now);
             }
         }
         (changed, out)
@@ -1537,8 +1571,23 @@ impl Home {
         }
     }
 
-    /// A key pressed (or repeated: `repeat`); what to ask of the front.
+    /// A key pressed (or repeated: `repeat`); what to ask of the front. A hero that comes
+    /// into view (another tab, Explore's other half) stays its interval from now.
     pub fn key(&mut self, key: Key, repeat: bool, now: Duration) -> Vec<Action> {
+        let was = (self.tab, self.explore.half);
+        let out = self.key_on(key, repeat, now);
+        if (self.tab, self.explore.half) != was {
+            if let Some(k) = self.tab.shelf() {
+                self.content[k].rot.since = now;
+            }
+            if self.tab == Tab::Explore {
+                self.explore.shown_half_mut().rot.since = now;
+            }
+        }
+        out
+    }
+
+    fn key_on(&mut self, key: Key, repeat: bool, now: Duration) -> Vec<Action> {
         if self.going_down.is_some() {
             return Vec::new();
         }
@@ -1732,6 +1781,9 @@ impl Home {
         }
         if let Some(r) = out.sources {
             return vec![Action::Sources(r)];
+        }
+        if out.reset_artwork {
+            return vec![Action::Library(LibraryRequest::ResetArtwork)];
         }
         match out.ask {
             Some(Ask::Frost(p)) => {
@@ -2072,12 +2124,16 @@ impl Home {
         match cmd {
             // Left from Play steps back through the heroes shown, Right from Details on
             Cmd::Left if b == HeroButton::Play => {
-                if let Some(k) = self.tab.shelf() {
+                if self.tab == Tab::Explore {
+                    self.explore_hero_back(self.explore.half, now);
+                } else if let Some(k) = self.tab.shelf() {
                     self.hero_back(k, now);
                 }
             }
             Cmd::Right if b == HeroButton::Details => {
-                if let Some(k) = self.tab.shelf() {
+                if self.tab == Tab::Explore {
+                    self.explore_hero_on(self.explore.half, now);
+                } else if let Some(k) = self.tab.shelf() {
                     self.hero_on(k, now);
                 }
             }

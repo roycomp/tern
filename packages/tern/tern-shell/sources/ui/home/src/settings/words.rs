@@ -48,7 +48,7 @@ const fn at(
     }
 }
 
-const PLACES: [Place; 36] = [
+const PLACES: [Place; 38] = [
     at("video.resolution", "System", "Display", "Resolution"),
     at("video.refresh_rate", "System", "Display", "Refresh rate"),
     at("video.modes", "System", "Display", "Allowed modes"),
@@ -138,6 +138,13 @@ const PLACES: [Place; 36] = [
         "Picture cache size",
     ),
     at("explore.top_rated_by", "Media", "Library", "Top rated by"),
+    at(
+        "explore.english_only",
+        "Media",
+        "Library",
+        "English-language titles only",
+    ),
+    at("explore.region", "Media", "Library", "Explore's country"),
 ];
 
 /// Where a setting the table doesn't name shows.
@@ -183,6 +190,59 @@ const LANGUAGES: [(&str, &str); 37] = [
     ("ukr", "Ukrainian"),
     ("vie", "Vietnamese"),
 ];
+
+/// Countries by their ISO 3166-1 codes, for Explore's country: those the core is likely to
+/// suggest; any other shows as its code.
+const COUNTRIES: [(&str, &str); 30] = [
+    ("AR", "Argentina"),
+    ("AT", "Austria"),
+    ("AU", "Australia"),
+    ("BE", "Belgium"),
+    ("BR", "Brazil"),
+    ("CA", "Canada"),
+    ("CH", "Switzerland"),
+    ("DE", "Germany"),
+    ("DK", "Denmark"),
+    ("ES", "Spain"),
+    ("FI", "Finland"),
+    ("FR", "France"),
+    ("GB", "United Kingdom"),
+    ("IE", "Ireland"),
+    ("IN", "India"),
+    ("IT", "Italy"),
+    ("JP", "Japan"),
+    ("KR", "South Korea"),
+    ("MX", "Mexico"),
+    ("NL", "Netherlands"),
+    ("NO", "Norway"),
+    ("NZ", "New Zealand"),
+    ("PL", "Poland"),
+    ("PT", "Portugal"),
+    ("SE", "Sweden"),
+    ("TR", "Turkey"),
+    ("US", "United States"),
+    ("ZA", "South Africa"),
+    ("CZ", "Czechia"),
+    ("GR", "Greece"),
+];
+
+/// Explore's country (`explore.region`).
+pub const REGION: &str = "explore.region";
+/// The last item of Explore's country's list: the keyboard, for a country not suggested.
+pub const ANOTHER_COUNTRY: &str = "Another country\u{2026}";
+
+/// A country as its row and list read: empty is Automatic, a known code its name and code
+/// (`United Kingdom (GB)`), any other its code.
+pub fn country(code: &str) -> String {
+    if code.is_empty() {
+        return "Automatic".to_string();
+    }
+    let upper = code.to_ascii_uppercase();
+    COUNTRIES
+        .iter()
+        .find(|(c, _)| *c == upper)
+        .map_or(upper.clone(), |(_, n)| format!("{n} ({upper})"))
+}
 
 const RESOLUTION: &str = "video.resolution";
 const REFRESH: &str = "video.refresh_rate";
@@ -288,6 +348,7 @@ pub fn option(key: &str, option: &str) -> String {
     let named = match (key, option) {
         (RESOLUTION, o) => return o.replace('x', "\u{d7}"),
         (REFRESH, o) => return Mode::parse_rate(o).map_or_else(|| o.to_string(), rate),
+        (REGION, o) => return country(o),
         (SUBTITLE_LANGUAGE, "any") => "None (the audio's)",
         ("player.audio_language" | SUBTITLE_LANGUAGE, o) => return languages(o),
         ("player.subtitles", "off") => "Off",
@@ -394,6 +455,7 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
         }
         Value::Text(t) if key == SUBTITLE_LANGUAGE && t == "any" => option(key, t),
         Value::Text(t) if key == "interface.time_zone" => zone(t),
+        Value::Text(t) if key == REGION => country(t),
         Value::Text(t) => languages(t),
         Value::Choice(_)
             if (key == RESOLUTION || key == REFRESH) && snap.detection == Detection::Nothing =>
@@ -491,6 +553,12 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         "explore.top_rated_by" => {
             format!("{when}; the score Explore's Top rated row is ordered by")
         }
+        "explore.english_only" => {
+            "Explore shows only titles whose original language is English".to_string()
+        }
+        REGION => "The country whose streaming, rental and purchase listings Explore uses; \
+                   Automatic follows the language, then the time zone"
+            .to_string(),
         "video.match_resolution"
             if snap
                 .get("video.adjust_refresh_rate")

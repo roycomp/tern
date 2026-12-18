@@ -211,7 +211,11 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
                     assert!(x.dim, "an old row is dimmed");
                     assert!(x.note.starts_with("Not in Tern yet"));
                 }
-                RowId::Auto(_) | RowId::Heading(_) | RowId::Source(_) | RowId::AddSource => {}
+                RowId::Auto(_)
+                | RowId::Heading(_)
+                | RowId::Source(_)
+                | RowId::AddSource
+                | RowId::ResetArtwork => {}
             }
         }
     }
@@ -1081,4 +1085,127 @@ fn the_time_zone_is_picked_in_two_steps_regions_then_zones() {
             value: Value::Text(String::new())
         })
     );
+}
+
+#[test]
+fn explore_s_switch_and_country_are_in_media_library_with_their_words() {
+    let mut r = Rig::new();
+    for key in ["explore.english_only", "explore.region"] {
+        assert_eq!(words::place(key), ("Media", "Library"), "{key}");
+    }
+    r.go("Media", &setting("explore.english_only"));
+    let row = r.focused().expect("the switch");
+    assert_eq!(row.label, "English-language titles only");
+    assert_eq!(row.control, Control::Switch(true));
+    assert_eq!(
+        row.note,
+        "Explore shows only titles whose original language is English"
+    );
+    let Some(SettingsRequest::Set { value, .. }) = r.key(Nav::Ok) else {
+        panic!("the switch not asked");
+    };
+    assert_eq!(value, Value::Switch(false));
+    // the country: empty is Automatic; its list ends with the keyboard's item
+    r.go("Media", &setting("explore.region"));
+    let row = r.focused().expect("the country");
+    assert_eq!(
+        (row.value.as_str(), row.control),
+        ("Automatic", Control::Opens)
+    );
+    assert!(
+        row.note
+            .starts_with("The country whose streaming, rental and purchase")
+    );
+    r.key(Nav::Ok);
+    let list = r.view.popup_list().expect("the suggestions");
+    assert_eq!(
+        list.items.first().map(|i| i.label.as_str()),
+        Some("Automatic")
+    );
+    assert!(list.items[0].on);
+    assert!(list.items.iter().any(|i| i.label == "Japan (JP)"));
+    assert_eq!(
+        list.items.last().map(|i| i.label.as_str()),
+        Some(words::ANOTHER_COUNTRY)
+    );
+    // a suggestion picked
+    let at = list
+        .items
+        .iter()
+        .position(|i| i.label == "Japan (JP)")
+        .expect("a suggestion");
+    for _ in 0..at {
+        r.key(Nav::Down);
+    }
+    let Some(SettingsRequest::Set { value, .. }) = r.key(Nav::Ok) else {
+        panic!("the country not asked");
+    };
+    assert_eq!(value, Value::Text("JP".into()));
+    assert_eq!(r.focused().map(|x| x.value), Some("Japan (JP)".to_string()));
+    // another, typed: two letters, kept by the core in upper case
+    r.key(Nav::Ok);
+    let n = r.view.popup_list().expect("the suggestions").items.len();
+    for _ in 0..n {
+        r.key(Nav::Down);
+    }
+    assert!(r.key(Nav::Ok).is_none());
+    assert!(r.view.popup.is_none());
+    let kb = &r.view.keyboard.as_ref().expect("the keyboard").kb;
+    assert_eq!(kb.text(), "JP", "typed from its value");
+    tap(&mut r, "Delete");
+    tap(&mut r, "Delete");
+    type_in(&mut r, "zz");
+    let Some(SettingsRequest::Set { value, .. }) = tap(&mut r, "Done") else {
+        panic!("the text not sent");
+    };
+    assert_eq!(value, Value::Text("zz".into()));
+    assert_eq!(r.value("explore.region"), Some(Value::Text("ZZ".into())));
+    assert_eq!(r.focused().map(|x| x.value), Some("ZZ".to_string()));
+}
+
+#[test]
+fn reset_artwork_needs_ok_twice_sends_once_and_says_a_refusal_under_the_rows() {
+    let mut r = Rig::new();
+    r.go("Media", &RowId::ResetArtwork);
+    let row = r.focused().expect("the reset's row");
+    assert_eq!(row.label, RESET_LABEL);
+    assert_eq!(row.note, RESET_NOTE);
+    assert!(!row.dim);
+    // the last of Media, Library
+    let rows = r.rows();
+    let at = rows
+        .iter()
+        .position(|x| x.id == RowId::ResetArtwork)
+        .expect("the row");
+    assert!(
+        rows[at + 1..].iter().all(
+            |x| !matches!(&x.id, RowId::Setting(k) if words::place(k) == ("Media", "Library"))
+        )
+    );
+    assert_eq!(rows[at - 1].kind, RowKind::Setting);
+    // OK once: asks for OK again; any other key lets it be
+    assert!(!r.view.key(Nav::Ok, LIVE).reset_artwork);
+    assert_eq!(r.focused().map(|x| x.label), Some(RESET_SURE.to_string()));
+    r.view.key(Nav::Up, LIVE);
+    r.view.key(Nav::Down, LIVE);
+    assert_eq!(r.view.reset, Reset::Idle);
+    assert!(!r.view.key(Nav::Ok, LIVE).reset_artwork);
+    assert!(r.view.key(Nav::Ok, LIVE).reset_artwork, "OK twice resets");
+    let row = r.focused().expect("the reset's row");
+    assert_eq!((row.label.as_str(), row.dim), (RESETTING, true));
+    // while it runs: nothing more is asked
+    for _ in 0..3 {
+        assert!(!r.view.key(Nav::Ok, LIVE).reset_artwork);
+    }
+    // refused: said under the rows, and it can be asked again
+    r.view.reset_refused("Tern is busy, try again in a moment");
+    assert_eq!(
+        r.view.note(&r.rows()),
+        "The artwork couldn't be reset: Tern is busy, try again in a moment"
+    );
+    assert_eq!(r.focused().map(|x| x.label), Some(RESET_LABEL.to_string()));
+    r.view.key(Nav::Ok, LIVE);
+    assert!(r.view.key(Nav::Ok, LIVE).reset_artwork);
+    r.view.reset_done();
+    assert_eq!(r.focused().map(|x| x.label), Some(RESET_LABEL.to_string()));
 }
