@@ -30,18 +30,20 @@ with the key it already has. Facts of their APIs (Radarr v5+, Sonarr v4.0.5+):
 3. **The notification ("Tern" connection), only after the user confirms.** Entering an
    address and key changes nothing on the instance. Settings offers "Let Radarr tell Tern
    about new and deleted files"; picking it shows exactly what will be added (an entry named
-   for the box, a Webhook to the box's address, the events) and adds it only on "Add".
+   for the box, `Tern (<the box's name>)`, a Webhook to the box's address, the events) and
+   adds it only on "Add".
    Updating it (the box's address changed, the entry was altered) and removing it are asked
    the same way. No code path in the core installs, updates or removes an entry except an
    explicit request from a UI.
 4. **Checks before anything is written to an instance** (each must pass, else nothing is
    written and the reason is shown):
    1. `GET /system/status`: the key is accepted and `appName` is the app the setting is for
-      (Radarr for `radarr.url`), at least the minimum version.
+      (Radarr for `radarr.url`), at least the minimum version (Radarr 5.0, Sonarr 4.0.5).
    2. The box's address for the URL is the local address of Tern's own connection to the
       instance, and must be a private one (IPv4 RFC 1918 or IPv6 ULA).
-   3. `GET /notification`: Tern's own entry is found by the marker in its URL (the box's id,
-      random, kept on the box), never by name alone. An entry that isn't Tern's is never
+   3. `GET /notification`: Tern's own entry is found by the marker in its URL (its path,
+      `/tern/<the box's id>/radarr` or `/sonarr`; the id random, kept on the box), never by
+      name alone. An entry that isn't Tern's is never
       changed or removed; a name clash with one stops the install.
    4. The entry is built from the instance's own `GET /notification/schema` Webhook template:
       only the name, URL, method (POST), username and password, and the event switches are
@@ -49,13 +51,16 @@ with the key it already has. Facts of their APIs (Radarr v5+, Sonarr v4.0.5+):
       series deleted; everything else off, `onImportComplete` included); other fields keep
       the template's values; `tags: []`.
    5. `POST /notification/test` first: the instance must answer success **and** Tern must
-      have received that authenticated Test event.
+      have received that authenticated Test event. The instance tests the URL again when it
+      creates or updates the entry (`forceSave` doesn't skip that), so the listener runs
+      from before the test until the install ends.
    6. Create (or update Tern's own entry by its id), then read it back and compare; if it
       differs, Tern removes the entry it has just made and reports it.
    7. Removal reads the entry by id first and deletes it only if the marker is Tern's.
 5. **The listener on the box** runs only while an entry is installed or an install is under
-   way: HTTP on one fixed port, `POST` to the path of its marker only; HTTP Basic with a
-   random password per instance (a secret on the box, never shown or logged); the sender's
+   way: HTTP on one fixed port, **8376** ("TERN" on a phone keypad), `POST` to the path of
+   its marker only; HTTP Basic (user `tern`) with a random password per instance (32 random
+   bytes, a secret on the box, never shown or logged); the sender's
    address must be the one the confirmed Test came from; body at most 1 MiB, 5 s per
    request, one at a time; anything else is refused without detail. Only the events above
    are read; others (and `Test` outside an install) are ignored.
@@ -68,6 +73,18 @@ with the key it already has. Facts of their APIs (Radarr v5+, Sonarr v4.0.5+):
    deleted: a row goes at once (not after the 30 days kept for offline places) only if its
    place is reachable and the file is really gone. A title removed with its files kept stays
    in Tern.
+
+7. **What the box keeps and shows.** The box's id and, per instance, the secret, the entry's
+   id, the address the confirmed Test came from and the URL installed are the core's state
+   (a file of its own on the box, mode 0600), not settings. A UI asks `ArrHookPreview`
+   (what would be added: name, URL without the password, events, the instance's name and
+   version), then `ArrHookInstall` or `ArrHookRemove`, each answered once with done or the
+   check that stopped it. `ArrStatus` gives each entry's state: not installed, installed,
+   needs updating (the box's address changed, the entry altered in the instance, or calls
+   from another sender), missing (removed in the instance), or unsupported (too old).
+   Events a Sonarr names by a TVDB id alone get their TMDB id from TMDB's
+   `/3/find/<id>?external_source=tvdb_id`; the ids an instance gave are kept with each file
+   so a later recognition keeps them.
 
 ## Consequences
 
