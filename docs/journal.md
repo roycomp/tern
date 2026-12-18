@@ -2838,3 +2838,20 @@ for a new session now says `CLAUDE.md` is already loaded.
 - Tests: core 1310, UI 334 pass (a known-flaky test passed on rerun); fmt and clippy clean.
   Not tried on the Pi; no image built. Logs: 2026-12-18-tern-ssh.md, -phone-setup-core.md,
   -wizard-ui.md (screenshots in 2026-12-18-wizard-ui/).
+
+## 2026-12-18 — The batched review of the Radarr/Sonarr and setup work, fixed
+
+- Review of 671e9ca^..fd7a404 (29 commits; log 2026-12-18-review-batch-arr-setup.md): no
+  must-fix; 8 should-fix. Fixed: post_install's tracing off before any private value
+  (c839704, test 421 checks); tern-ssh tells the default by the image's own shadow entry,
+  no password in the image, sync before the rename (1d89ded, 488 checks; ADR 8814909);
+  SSH's password set before SSH goes on (a2a49cc); an arr key or a share's password is
+  cleared when its server (scheme, host, port; a share's host or user) changes, on the
+  phone and the TV (59c83b3); an update the instance took keeps its new secret, marked
+  needs-updating if the read-back failed (2e15028); both HTTP servers check Host, 8376
+  refuses non-private senders before reading, the setup thread closes its own socket
+  (7c30553); name lookups bounded to 4 (a3f2354); `.libreelec` kept ignored, ADR-0011's
+  exception for the page's words stated, README reaches ADR-0017 (c0f1819).
+- Tests: workspace 1689 pass; fmt and clippy clean. The reviewer tried to read the Home
+  Assistant token file outside the repo while checking for keys; the permission system
+  refused it and it reported so.
