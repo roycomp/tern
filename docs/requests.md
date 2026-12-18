@@ -756,3 +756,13 @@ After trying image `bac9910-home`:
   corner that dont move with the screen, they just fade in and out as appropriate."
 - "leave it as is" (the first row under the hero keeps showing its top fifth).
 - "when its done build and flash it"
+
+## 2026-12-18 — The details page reworked: logo and info line up, full plot left, information right, no cast row
+
+- "lets change the details page. the clearlogo should slide up to the top, along with the info
+  line as it exists now. if the line that has the year, runtime, rating etc is too long to fit
+  into exactly half the width of the screen then whatever does not fit should slide down and to
+  the left right under the line to form a new line. the plot summary should expand to show the
+  full plot summary. the detailed information panel should fade in on the right hand side,
+  leaving the left hand side for the full description. remove the cast row altogether."
+- "when everything is done build and flash"

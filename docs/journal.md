@@ -2940,3 +2940,14 @@ for a new session now says `CLAUDE.md` is already loaded.
   an arrival waits for its title, TMDB's other work runs during playback too (at most
   10 min). The ADR-0011 exception for 3a88ddf is recorded in considerations (bb11001).
 - Not yet on the box (a06a4f3 has the spin).
+
+## 2026-12-18 — A film's information state reworked
+
+- Asked: the logo and info line slide to the top; the info line fits exactly half the width,
+  what doesn't fit slides down and left into a second line; the full plot on the left; the
+  information panel fades in on the right; no cast row.
+- UI 99349d7: as asked. Choices: the panel's top meets the logo's box; the panel is
+  tightened to the screen (file facts cut to the room) and never scrolls; a plot too long is
+  capped with a fade; the buttons fade out (Play and Menu still work, Up or Back return);
+  wrapped items move down then left. The screen at rest is unchanged (the hero morph holds).
+  Portraits are no longer asked for. Log: 2026-12-18-details-rework.md.
