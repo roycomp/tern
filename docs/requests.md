@@ -703,3 +703,18 @@ After trying image `bac9910-home`:
 
 - "build and flash it" (taken as: build the home image and install it on the Tern box with
   `tools/tern/pi.sh update`).
+
+## 2026-12-18 — A film removed in Radarr while downloading still shows "Requested"
+
+- "radarr connection is very nice, and works very quickly but i just tried to delete something
+  from radarr and its downloader while it was downloading, hoping that tern would get the
+  message that the movie got removed, but it still says requested on the discover page. can
+  you check why tern did not see that the movie got removed from the radarr library? was it
+  because it was in progress of downloading?"
+- "yes, show radarr's real state and fix the password check. also, for the quality profile
+  setting, is it possible for tern to pull the available profiles from radarr/sonarr and show
+  them as a drop down list? this list should be fetched when the setting is selected for
+  editing (if its possible to do this)"
+- "i added mu public keys from this machine to tern so you should be able to connect to it
+  again. when its done build and flash it."
+- (build and install once that is done, as asked above)

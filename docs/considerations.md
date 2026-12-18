@@ -286,3 +286,14 @@ registration vs typed by the user; a listening port on the box.
   private subnets on eth/en/wl, so the LAN reaches the port; "Public" would refuse them and an
   install would stop at the test call (TestFailed / TestNotReceived). Open: should the failure
   words mention the firewall when its mode is Public?
+- 2026-12-18, "Requested" on Explore is only Home's memory of this run's requests (ADR-0015:
+  "stays inactive for that title until Tern starts again"); it never asks Radarr/Sonarr and
+  no event clears it, so a film removed in Radarr (downloading or not) still shows it. A
+  MovieDelete with no file changes nothing in the library either. Proposed: ask the instance
+  per title (`/movie?tmdbId=`, `/series?tvdbId=`) when its screen shows, show its state
+  (requested / downloading n% from `/queue` / not there), and clear on a delete event.
+- 2026-12-18, tern-ssh's default-password check compares root's hash with the image's
+  `/usr/cache/shadow`, but each build hashes ROOT_PASSWORD with a new salt, so after any
+  update a box still on root / tern reads "changed" (seen on e3c8ce5: "changed" while the
+  default still logged in). Needs another way (the public default kept 0600 only when it is
+  the distribution's; else "unknown").

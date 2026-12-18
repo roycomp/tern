@@ -2868,3 +2868,21 @@ for a new session now says `CLAUDE.md` is already loaded.
   password; Radarr and Sonarr answered at the second try (the first call came 3 s before
   the network was online) with their title lists; no key value in the journal; library
   schema 14; no kernel errors. Log: 2026-12-18-pi-inspect-e3c8ce5.md (local).
+
+## 2026-12-18 — Radarr's real state on the Request button; profile and folder pick lists
+
+- Asked: a film removed in Radarr while downloading still showed "Requested". The box's
+  journal shows Radarr's delete message arrived 36 s after the request; it dropped no row (no
+  file) and "Requested" was only Home's memory of the run (ADR-0015), so nothing cleared it.
+- Core (e85ff8a, f4b890e, 8fe87b0): `ArrTitleState` (not there / wanted / downloading n%
+  with eta and episode counts / downloaded / not monitored; GETs only), news
+  `ArrTitleGone`/`ArrTitleChanged` from webhooks, history and the hourly comparison;
+  `ArrChoices` (quality profiles, root folders); ADR-0015 items 6-7, ADR-0016 item 8. UI
+  (586f970, b97573c): the button shows the instance's answer, asked when the screen opens,
+  every 5 s while downloading, after a request and on news; Settings' profile and folder rows
+  open a pick list fetched on opening (typing as the fallback).
+- tern-ssh (d925560; ADR 32b15a8): the default judged by its text with root's own salt (the
+  image-hash comparison read "changed" after every update). pi.sh tries this machine's SSH
+  key first (0fb75cd): the user changed root's password and added the key.
+- Tests: workspace pass; tern-home-ui 341; fmt, clippy clean. Open wording: "The instance's
+  first" vs "The instance's default"; "Downloading 0%" vs "Queued".
