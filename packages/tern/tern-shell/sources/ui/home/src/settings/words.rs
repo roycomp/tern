@@ -50,7 +50,7 @@ const fn at(
     }
 }
 
-const PLACES: [Place; 48] = [
+const PLACES: [Place; 49] = [
     at("video.resolution", "System", "Display", "Resolution"),
     at("video.refresh_rate", "System", "Display", "Refresh rate"),
     at("video.modes", "System", "Display", "Allowed modes"),
@@ -127,6 +127,13 @@ const PLACES: [Place; 48] = [
         "Hero rotation",
     ),
     at("interface.time_zone", "Interface", "Regional", "Time zone"),
+    // where LibreELEC had its wait for the network
+    at(
+        "network.wait_at_boot",
+        "LibreELEC: Network",
+        "Advanced Network Settings",
+        "Wait for the network at start",
+    ),
     // the library's (TMDB), where the old library settings were
     at("library.tmdb_key", "Media", "Library", "TMDB key"),
     at("library.mdblist_key", "Media", "Library", "MDBList key"),
@@ -606,6 +613,11 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         "explore.top_rated_by" => {
             format!("{when}; the score Explore's Top rated row is ordered by")
         }
+        // Applies::NextStart reads "when Tern starts again"; this one waits for the box's boot
+        "network.wait_at_boot" => "Applies when the box next boots (restarting Tern isn't \
+                                   enough); On: waits up to 10 s for the network before the \
+                                   shares are mounted"
+            .to_string(),
         "explore.english_only" => {
             "Explore shows only titles whose original language is English".to_string()
         }

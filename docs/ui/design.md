@@ -500,6 +500,11 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   return to the regions on the one left, and Back there closes the list. Both steps scroll
   (eight items show); the zone held and its region carry the dot, and the list opens on
   them. OK on a zone or on Automatic sets it; a refusal goes back and says why.
+- **Wait for the network at start** (LibreELEC: Network, Advanced Network Settings; it
+  stands for LibreELEC's old "Wait for network before starting Kodi" row, so that one isn't
+  listed under Inactive): a switch, on by default. Its line says it applies when the box
+  next boots, not when Tern restarts, and that On waits up to 10 s for the network before
+  the shares are mounted.
 - **The keyboard:** OK on a key's row (TMDB, MDBList) or on a text the core suggests
   nothing for opens a glass keyboard over the rows, in the style of the small lists: the
   setting's name, a field with the text and a caret, and a grid of rounded keys under it,

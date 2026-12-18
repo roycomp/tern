@@ -247,9 +247,9 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
     let mut want = keys.clone();
     want.sort();
     assert_eq!(sorted, want, "each of the core's settings exactly once");
-    // the catalogue's rows the core's settings don't stand for (the text UI's 17, and
+    // the catalogue's rows the core's settings don't stand for (the text UI's 18, and
     // LibreELEC's old Timezone, which Home's time zone stands for)
-    assert_eq!(old, 430 - 18);
+    assert_eq!(old, 430 - 19);
     // the frost in its place: Interface, under Skin
     assert_eq!(words::place(frost::KEY), ("Interface", "Skin"));
     // a key Home doesn't know still shows, in a section of its own
@@ -1100,6 +1100,38 @@ fn the_time_zone_is_picked_in_two_steps_regions_then_zones() {
             value: Value::Text(String::new())
         })
     );
+}
+
+#[test]
+fn the_wait_for_the_network_is_where_libreelec_had_it_and_says_it_means_the_next_boot() {
+    let mut r = Rig::new();
+    let key = "network.wait_at_boot";
+    assert_eq!(
+        words::place(key),
+        ("LibreELEC: Network", "Advanced Network Settings")
+    );
+    r.go("LibreELEC: Network", &setting(key));
+    let row = r.focused().expect("the switch");
+    assert_eq!(row.label, "Wait for the network at start");
+    assert_eq!(row.control, Control::Switch(true), "on by default");
+    assert!(row.note.contains("the box next boots"), "{}", row.note);
+    assert!(row.note.contains("restarting Tern isn't enough"));
+    // LibreELEC's old row stands for it, so it isn't also among the inactive ones
+    r.view.section = r
+        .view
+        .sections()
+        .iter()
+        .position(|s| s.name == "LibreELEC: Network")
+        .expect("the section");
+    assert!(
+        !r.rows()
+            .iter()
+            .any(|x| x.label == "Wait for network before starting Kodi")
+    );
+    let Some(SettingsRequest::Set { value, .. }) = r.key(Nav::Ok) else {
+        panic!("the switch not asked");
+    };
+    assert_eq!(value, Value::Switch(false));
 }
 
 #[test]
