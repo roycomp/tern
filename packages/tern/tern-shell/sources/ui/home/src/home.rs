@@ -1086,7 +1086,9 @@ impl Home {
             | LibraryRequest::ExploreDetails { .. }
             | LibraryRequest::SetPlace { .. }
             // a search refused is answered as a failed search (`crate::library`)
-            | LibraryRequest::Search { .. } => {}
+            | LibraryRequest::Search { .. }
+            // not asked yet (ui-dev's next round)
+            | LibraryRequest::FileInfo { .. } => {}
             // answered as a failed request (`crate::library`); here should one come anyway
             LibraryRequest::RequestTitle { kind, tmdb_id, .. } => {
                 self.requests

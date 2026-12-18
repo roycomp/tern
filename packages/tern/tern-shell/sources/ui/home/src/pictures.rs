@@ -459,6 +459,7 @@ impl Pictures {
                 | LibraryError::Store { .. }
                 | LibraryError::NoSuchItem
                 | LibraryError::Missing
+                | LibraryError::Probe(_)
                 | LibraryError::Playback(_),
             ) => State::Missing,
         };
@@ -537,7 +538,10 @@ impl Pictures {
             | LibraryEvent::ArrTitleState { .. }
             | LibraryEvent::ArrChoices { .. }
             | LibraryEvent::ArrTitleGone { .. }
-            | LibraryEvent::ArrTitleChanged { .. } => false,
+            | LibraryEvent::ArrTitleChanged { .. }
+            // not shown yet (ui-dev's next round)
+            | LibraryEvent::FileInfo { .. }
+            | LibraryEvent::Arrived { .. } => false,
             // every picture known is gone: all let go (the textures freed at the next
             // eviction), what shows asked again by its new ids as it is drawn
             LibraryEvent::ArtworkReset { .. } => {

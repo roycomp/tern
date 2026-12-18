@@ -117,7 +117,9 @@ impl Asked {
             | LibraryRequest::SetSeasonWatched { .. }
             | LibraryRequest::RemoveSeason { .. }
             | LibraryRequest::ResetArtwork
-            | LibraryRequest::Search { .. } => None,
+            | LibraryRequest::Search { .. }
+            // not asked yet (ui-dev's next round)
+            | LibraryRequest::FileInfo { .. } => None,
             // kept apart, each answered once: `Library::ask_request`, `Library::ask_arr_status`,
             // `Library::ask_hook`, `Library::ask_arr_state`, `Library::ask_choices`
             LibraryRequest::RequestTitle { .. }
@@ -275,6 +277,7 @@ fn passes(e: LibraryError) -> bool {
         | LibraryError::Missing
         | LibraryError::Playback(_)
         | LibraryError::Unreachable
+        | LibraryError::Probe(_)
         | LibraryError::NoPicture => false,
     }
 }
@@ -711,7 +714,8 @@ impl Library {
                         | LibraryRequest::SetSeasonWatched { .. }
                         | LibraryRequest::RemoveSeason { .. }
                         | LibraryRequest::ResetArtwork
-                        | LibraryRequest::Search { .. } => return Vec::new(),
+                        | LibraryRequest::Search { .. }
+                        | LibraryRequest::FileInfo { .. } => return Vec::new(),
                         // answered above
                         LibraryRequest::RequestTitle { .. }
                         | LibraryRequest::ArrStatus { .. }
@@ -786,7 +790,10 @@ impl Library {
             LibraryEvent::Places { .. }
             | LibraryEvent::Place { .. }
             | LibraryEvent::Picture { .. }
-            | LibraryEvent::PictureReady { .. } => Vec::new(),
+            | LibraryEvent::PictureReady { .. }
+            // not shown yet (ui-dev's next round)
+            | LibraryEvent::FileInfo { .. }
+            | LibraryEvent::Arrived { .. } => Vec::new(),
             // the rows and lists come again with `RowChanged`, `ListChanged`, `ExploreChanged`
             LibraryEvent::ArtworkReset { titles, pictures } => {
                 vec![Update::ArtworkReset { titles, pictures }]

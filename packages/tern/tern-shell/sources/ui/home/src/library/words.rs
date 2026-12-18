@@ -425,6 +425,7 @@ pub fn refusal(e: LibraryError) -> &'static str {
         LibraryError::NoSuchItem => "it is no longer in the library",
         LibraryError::Missing => "its file isn't there (is its share or drive offline?)",
         LibraryError::Playback(r) => playback_refusal(r),
+        LibraryError::Probe(_) => "its file couldn't be read",
     }
 }
 

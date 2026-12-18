@@ -1677,6 +1677,7 @@ pub fn png(
                         .map(|n| lib::CastMember {
                             name: (*n).to_string(),
                             character: None,
+                            profile: None,
                         })
                         .collect(),
                     directors: vec!["Hanne Sorensen".into()],
@@ -1730,6 +1731,7 @@ pub fn png(
                         .map(|n| lib::CastMember {
                             name: (*n).to_string(),
                             character: None,
+                            profile: None,
                         })
                         .collect(),
                     directors: vec!["Petra Vale".into()],
