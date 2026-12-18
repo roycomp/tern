@@ -2917,3 +2917,14 @@ for a new session now says `CLAUDE.md` is already loaded.
   yet (open: where its creators and cast go).
 - Tests: workspace pass (core 1749, UI 370); fmt and clippy clean. Logs:
   2026-12-18-hero-details.md, -rows-arrows.md, -arrived-info-core.md, -arrived-info-ui.md.
+
+## 2026-12-18 — a06a4f3-home built and installed
+
+- Asked: "when its done build and flash it". Built `TERN_UI=home make image` (exit 0,
+  checksum OK) and installed with `pi.sh update` at 22:15 UTC; back at 22:16 on a06a4f3.
+- Read-only checks: tern-shell active, 0 restarts, 0 panics; tern-ssh ssh=on,
+  password=changed; the hooks' listener open (entries installed), the setup page closed;
+  the library's start scan clean on every place. Two TMDB calls failed in the first 2 s
+  after start (the network not yet answering); the fetcher retries. Schema step 15
+  refetches matched titles' credits at the fetcher's pace, so writers and portraits fill
+  in over time.

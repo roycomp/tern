@@ -129,3 +129,4 @@ Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only,
 | Request button shows Radarr/Sonarr's real state (downloading %, deleted); profile/folder pick lists; SSH default check fixed | `journal.md:2872` 2026-12-18 — Radarr's real state on the Request button | [ADR-0015](decisions/0015-requests-to-radarr-and-sonarr.md) | `docs/logs/2026-12-18-arr-state-core.md` |
 | 5add860-home installed (Radarr state, pick lists, SSH check) | `journal.md:2890` 2026-12-18 — 5add860-home built and installed | | |
 | Hero/details aligned + morph; Resume/Continue; OSD fades only; arrival notices; film info + cast; Top rated by window; carets | `journal.md:2897` 2026-12-18 — Hero and details aligned; … | [design](ui/design.md) | `docs/logs/2026-12-18-arrived-info-ui.md` |
+| a06a4f3-home built and installed | `journal.md:2921` 2026-12-18 — a06a4f3-home built and installed | — | `docs/logs/2026-12-18-pi-update-a06a4f3.log` |
