@@ -575,21 +575,50 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
     folder browser on the source's folder; Back from its first folder returns here.
   - **Back** closes the panel without saving and asks nothing (the keyboard or the type's
     list first, when open).
-- **Requests** (ADR-0015; third in the column, after Media sources, before Media; only when
-  the core has its settings): **Radarr (films)** then **Sonarr (shows)**, each **URL** (Off
-  when empty; the line under the rows: "Where Radarr runs on your network, e.g.
-  http://192.0.2.10:7878; empty: off", a documentation address), a **Status** row under it,
-  **API key** (typed afresh, masked, "Set (…last 4)" or "Not set", never the key), **Quality
-  profile** and **Root folder** ("The instance's first" when empty; the line says to leave it
-  empty for that), **Search when added** (a switch). The URL opens the keyboard with
-  `http://` typed and a URL's layout: the key's letters, digits, `-` `_` `.` `:`, a row of
-  `/ ? = & % ~ @ [ ] +`, no Space; a profile or a folder the source layout (with Space and
-  `/`). The Status row says what the core's `ArrStatus` answered: **Connected (Radarr
-  5.x)** after a green dot, **Not answering** (amber), **API key refused** and **Not
-  Radarr** (red: something else answers there), **Off** (no dot), "Checking…" before the
-  first answer; its line says what to do. Both are asked when the section shows, every 10 s
-  while it shows, and 1 s after a URL or a key changed (a few changes in a row: once);
+- **Radarr and Sonarr** (ADR-0015, ADR-0016; third in the column, after Media sources,
+  before Media; only when the core has its settings): **Radarr (films)** then **Sonarr
+  (shows)**, each **Address** (Off when empty; the line under the rows: "Where Radarr runs on
+  your network: http://address:port (7878 unless changed); empty: off"), a **Status** row
+  under it, **API key** (typed afresh, masked, "Set (…last 4)" or "Not set", never the key),
+  **Quality profile** and **Root folder** ("The instance's first" when empty; the line says
+  to leave it empty for that), **Search when added** (a switch). What the build pre-filled
+  shows and stays editable; what it left empty shows empty for the user to fill. The address
+  opens the keyboard with `http://` typed and a URL's layout: the key's letters, digits, `-`
+  `_` `.` `:`, a row of `/ ? = & % ~ @ [ ] +`, no Space; a profile or a folder the source
+  layout (with Space and `/`). The Status row says what the core's `ArrStatus` answered:
+  **Connected (Radarr 5.x)** after a green dot, **Not answering** (amber), **API key
+  refused** and **Not Radarr** (red: something else answers there), **Off** (no dot),
+  "Checking…" before the first answer; its line says what to do. Both are asked when the
+  section shows, every 10 s while it shows, 1 s after an address or a key changed (a few
+  changes in a row: once), and at once after Tern's entry was added, updated or removed;
   never once Settings closes or another section shows.
+  - **Tell Tern about new and deleted files** ends an instance's group while it is
+    connected: Tern's notification entry on it (ADR-0016), its value **Not set up**, **On**,
+    **Needs updating: address changed / changed in Radarr / new sender**, **Removed in
+    Radarr** or **Radarr too old** (dimmed; OK says which version Tern needs). Nothing is
+    ever sent to the instance by entering an address or a key, nor by opening the section:
+    only OK on this row opens a dialog, and only its Add, Update or Remove writes.
+  - **The dialog** is the source editor's glass panel, wider (1000 px), over the rows (which
+    fade nearly out): the question as its title ("Add Tern's entry to Radarr?", "Update
+    Tern's entry in Radarr?", "Remove Tern's entry from Radarr?"), the instance under it
+    ("Radarr 5.14 at 192.0.2.10:7878", its own name too when it isn't "Radarr"), then what
+    would be added, from the core's `ArrHookPreview`: the entry under Settings > Connect and
+    its name, "A Webhook calling this box, at:" and the address in smaller type (no
+    password in it), the events in a sentence ("It tells Tern when a film is imported, …"),
+    and "Tern changes nothing else in Radarr." Its buttons are the editor's capsules, the
+    lens gliding over them: **Cancel** first and focused, then **Add** (**Update**,
+    **Remove**) a little brighter. Up/Left and Down/Right move, OK presses, Back closes at
+    any stage (an answer still on its way updates the row when it comes). While the preview
+    loads: "Asking Radarr what would change…" and Cancel; while an install runs: "Radarr
+    tests the call to the box first…" and no buttons; then **Done** with a line, or the
+    failure as one sentence in the editor's warm red ("Radarr didn't pass Tern's test call:
+    check the box is reachable from Radarr", "The port Tern listens on is in use: …", "An
+    entry not made by Tern already has that name in Radarr: …") and "Nothing was changed
+    in Radarr.", with **Close** only. A preview that fails says why with Close only. The
+    line under the rows says "Nothing is sent to the instance unless you choose Add, Update
+    or Remove; Back closes".
+  - The `›` of "Settings › General" isn't among the baked glyphs: these lines say
+    "Settings > General" (2026-12-18).
 - **The library's keys** (TMDB, MDBList) show as "Set (…last 4)" or "Not set", as the core
   gives them, never the key. No notice or credit of TMDB's or MDBList's is shown anywhere
   in the UI (the user, 2026-12-17): the credit is kept in the source, at the top of

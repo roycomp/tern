@@ -15,9 +15,16 @@
 //! glass panel over the rows (as the keyboard is): its name and state at the top, its rows as
 //! capsules under them with the lens gliding over them, the type's list beside its row, and
 //! under the rows a line for a refusal and one for what the focused row is for.
+//!
+//! Tern's entry's dialog on a Radarr or a Sonarr (`crate::requests::HookDialog`) is the same
+//! glass panel, wider: its question as the title, the instance under it, what would be added
+//! line by line (the address it calls smaller), a failure in the editor's warm red, and its
+//! buttons as the editor's capsules with the lens gliding over them (the one that writes to
+//! the instance a little brighter, as Save).
 
 use crate::home::Home;
 use crate::keyboard::Cap;
+use crate::requests::{HookDialog, LineKind};
 use crate::scene::{Kind, Layer, Shape, VIEW_W};
 use crate::settings::{Control, Pane, Row, RowKind};
 use crate::sources::{self as media, Dot, Field};
@@ -185,7 +192,12 @@ pub fn targets(home: &Home, scroll: f32, col_scroll: f32, pop_scroll: f32) -> Ta
         let (col, w) = typing.kb.focus_span();
         t.kb_lens = Some((f32::from(col), typing.kb.row as f32, f32::from(w)));
     }
-    t.ed_lens = s.sources.editor.as_ref().map(|e| e.focus as f32);
+    t.ed_lens = s
+        .sources
+        .editor
+        .as_ref()
+        .map(|e| e.focus as f32)
+        .or_else(|| s.hook.as_ref().map(|d| d.focus as f32));
     t
 }
 
@@ -427,6 +439,129 @@ fn editor(fonts: &Fonts, home: &Home, view: &View, dy: f32, a: f32) -> Option<La
                 WHITE,
             );
         }
+    }
+    Some(l)
+}
+
+/// Tern's entry's dialog: its width, a body line's pitch (a wrapped one's), the gap between
+/// the body's lines and before the buttons.
+const HOOK_W: f32 = 1000.0;
+const HOOK_LINE: f32 = 36.0;
+const HOOK_GAP: f32 = 12.0;
+/// A body line wraps to at most this many.
+const HOOK_WRAP: usize = 3;
+
+/// A line of a dialog's body as drawn: its text, face, ink and baseline below the body's top.
+pub type BodyLine = (String, Face, [f32; 4], f32);
+
+/// A dialog's body as drawn, and its height.
+pub fn hook_body(fonts: &Fonts, d: &HookDialog, width: f32) -> (Vec<BodyLine>, f32) {
+    let mut out = Vec::new();
+    let mut y = 0.0;
+    for line in d.lines() {
+        let (face, ink) = match line.kind {
+            LineKind::Plain => (Face::Body, grey(1.0, 0.86)),
+            LineKind::Url => (Face::Small, grey(1.0, 0.66)),
+            LineKind::Warn => (Face::Body, WARN),
+        };
+        let parts = match line.kind {
+            // an address is one line: its end cut when it can't fit
+            LineKind::Url => vec![fonts.fit(face, &line.text, width)],
+            LineKind::Plain | LineKind::Warn => fonts.wrap(face, &line.text, width, HOOK_WRAP),
+        };
+        for part in parts {
+            y += if face == Face::Small { 30.0 } else { HOOK_LINE };
+            out.push((part, face, ink, y));
+        }
+        y += HOOK_GAP;
+    }
+    (out, y)
+}
+
+/// The dialog's panel for its body's height `body` and `buttons` buttons, `dy` the pane's
+/// slide: its x, y, height.
+pub fn hook_at(body: f32, buttons: usize, dy: f32) -> (f32, f32, f32) {
+    let h = ED_HEAD + body + HOOK_GAP + buttons as f32 * ED_PITCH + ED_PAD;
+    let x = (LIST_X + (LIST_W - HOOK_W) * 0.5).round();
+    let y = (PANE_Y + dy + (PANE_H - 60.0 - h) * 0.5)
+        .max(PANE_Y + dy + 16.0)
+        .round();
+    (x, y, h)
+}
+
+/// Tern's entry's dialog, open over the rows.
+fn hook_dialog(fonts: &Fonts, home: &Home, view: &View, dy: f32, a: f32) -> Option<Layer> {
+    let t = view.set.ed.value;
+    let d = home.settings.hook.as_ref()?;
+    if t <= 0.01 {
+        return None;
+    }
+    let w = HOOK_W;
+    let rw = w - 2.0 * ED_PAD;
+    let (body, body_h) = hook_body(fonts, d, rw - 16.0);
+    let buttons = d.buttons();
+    let (x, y0, h) = hook_at(body_h, buttons.len(), dy);
+    let y = y0 + 8.0 * (1.0 - t);
+    let mut l = Layer {
+        alpha: a * t,
+        ..Layer::new()
+    };
+    l.shapes
+        .push(shadow([x, y, w, h], 36.0, 34.0, 16.0, grey(0.0, 0.45)));
+    l.shapes
+        .push(glass(x, y, w, h, 36.0, 0.0, [0.10, 0.11, 0.14, 0.62]));
+    fitted(
+        &mut l,
+        fonts,
+        Face::Heading,
+        &d.title(),
+        x + ED_PAD + 8.0,
+        y + 50.0,
+        w - 2.0 * ED_PAD,
+        WHITE,
+    );
+    fitted(
+        &mut l,
+        fonts,
+        Face::Small,
+        &d.subtitle(),
+        x + ED_PAD + 8.0,
+        y + 86.0,
+        w - 2.0 * ED_PAD,
+        grey(1.0, 0.70),
+    );
+    let rx = x + ED_PAD;
+    let top = y + ED_HEAD - 12.0;
+    for (s, face, ink, by) in &body {
+        text(&mut l, fonts, *face, s, rx + 8.0, top + by, *ink);
+    }
+    let row_y = |i: f32| top + 12.0 + body_h + HOOK_GAP + i * ED_PITCH;
+    for (i, b) in buttons.iter().enumerate() {
+        let ry = row_y(i as f32);
+        let fill = if b.acts() { 0.16 } else { 0.07 };
+        l.shapes
+            .push(Shape::new(Kind::Fill, rx, ry, rw, ED_ROW, ED_ROW * 0.5).color(grey(1.0, fill)));
+        text(
+            &mut l,
+            fonts,
+            Face::Label,
+            b.word(),
+            rx + 28.0,
+            ry + ED_ROW * 0.5 + 9.0,
+            WHITE,
+        );
+    }
+    if !buttons.is_empty() {
+        let ly = row_y(view.set.ed_lens.value);
+        l.shapes.push(shadow(
+            [rx, ly, rw, ED_ROW],
+            ED_ROW * 0.5,
+            14.0,
+            4.0,
+            grey(0.0, 0.25),
+        ));
+        l.shapes
+            .push(glass(rx, ly, rw, ED_ROW, ED_ROW * 0.5, 1.0, LENS));
     }
     Some(l)
 }
@@ -1027,6 +1162,7 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
     let mut out = vec![pane, list];
     out.extend(popup(fonts, home, view, &rows, dy, a));
     out.extend(editor(fonts, home, view, dy, a));
+    out.extend(hook_dialog(fonts, home, view, dy, a));
     out.extend(keyboard(fonts, home, view, dy, a));
     out
 }

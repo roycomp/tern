@@ -1519,7 +1519,11 @@ fn request_asks_once_while_pending_and_each_answer_stays_on_its_title() {
     let b = request_button(&r);
     assert_eq!(
         (b.label.as_str(), b.active, b.hint.as_str()),
-        (REQUEST, true, "Set up Sonarr in Settings \u{203a} Requests")
+        (
+            REQUEST,
+            true,
+            "Set up Sonarr in Settings > Radarr and Sonarr"
+        )
     );
     r.key(Key::Select);
     r.turn();
@@ -1647,4 +1651,144 @@ fn requests_status_is_asked_on_open_every_ten_seconds_after_a_change_and_stops_o
     }
     assert_eq!(statuses_asked(&r), 3);
     assert!(!r.front.home.settings.arr.polling());
+}
+
+/// The hook requests carried to the fake core: previews, installs, removals.
+fn hooks_asked(r: &Rig) -> (usize, usize, usize) {
+    let n = |f: fn(&LibraryRequest) -> bool| {
+        r.core
+            .requests()
+            .iter()
+            .filter(|q| matches!(q, Request::Library(l) if f(l)))
+            .count()
+    };
+    (
+        n(|l| matches!(l, LibraryRequest::ArrHookPreview { .. })),
+        n(|l| matches!(l, LibraryRequest::ArrHookInstall { .. })),
+        n(|l| matches!(l, LibraryRequest::ArrHookRemove { .. })),
+    )
+}
+
+#[test]
+fn terns_entry_is_added_and_removed_only_at_the_users_word() {
+    use crate::requests::{Arr, HookButton, Stage};
+    use crate::settings::RowId;
+    let mut r = Rig::new();
+    r.stock();
+    for k in [Key::Up, Key::Right, Key::Right, Key::Right, Key::Select] {
+        r.key(k);
+    }
+    r.key(Key::Down);
+    r.key(Key::Down);
+    assert!(r.front.home.settings.on_requests());
+    r.turn();
+    r.turn();
+    let row = |r: &Rig| {
+        let live = r.front.home.frost_now();
+        r.front
+            .home
+            .settings
+            .rows(live)
+            .into_iter()
+            .find(|x| x.id == RowId::Hook(Arr::Radarr))
+    };
+    // connected, not set up: the row shows, Sonarr's (off) doesn't; nothing asked of it
+    assert_eq!(
+        row(&r).map(|x| x.value).as_deref(),
+        Some("Not set up"),
+        "Radarr's entry's row"
+    );
+    let live = r.front.home.frost_now();
+    assert!(
+        !r.front
+            .home
+            .settings
+            .rows(live)
+            .iter()
+            .any(|x| x.id == RowId::Hook(Arr::Sonarr))
+    );
+    assert_eq!(
+        hooks_asked(&r),
+        (0, 0, 0),
+        "no dialog, nothing asked by itself"
+    );
+    // into the rows, down to the entry's row
+    r.key(Key::Right);
+    while r
+        .front
+        .home
+        .settings
+        .rows(live)
+        .get(r.front.home.settings.row)
+        .map(|x| &x.id)
+        != Some(&RowId::Hook(Arr::Radarr))
+    {
+        r.key(Key::Down);
+    }
+    // OK: the preview only, then the confirmation, Cancel focused
+    r.key(Key::Select);
+    r.turn();
+    assert_eq!(hooks_asked(&r), (1, 0, 0));
+    let d = r.front.home.settings.hook.clone().expect("the dialog");
+    assert!(matches!(d.stage, Stage::Confirm(_)), "{:?}", d.stage);
+    assert_eq!(d.buttons(), vec![HookButton::Cancel, HookButton::Add]);
+    assert_eq!(d.focus, 0);
+    assert_eq!(d.title(), "Add Tern's entry to Radarr?");
+    let lines: Vec<String> = d.lines().into_iter().map(|l| l.text).collect();
+    assert!(lines.contains(&"Tern changes nothing else in Radarr.".to_string()));
+    assert!(lines.contains(&tern_api::library::fake::hook_preview(false).url));
+    // OK on Cancel: closed, nothing written
+    r.key(Key::Select);
+    r.turn();
+    assert!(r.front.home.settings.hook.is_none());
+    assert_eq!(hooks_asked(&r), (1, 0, 0));
+    // again, Back: closed, nothing written
+    r.key(Key::Select);
+    r.turn();
+    r.key(Key::Back);
+    r.turn();
+    assert!(r.front.home.settings.hook.is_none());
+    assert_eq!(hooks_asked(&r), (2, 0, 0));
+    assert!(
+        r.front.home.settings.on_requests(),
+        "Back closed the dialog only"
+    );
+    // again, Add: installed, Done, and the row follows
+    r.key(Key::Select);
+    r.turn();
+    r.key(Key::Down);
+    r.key(Key::Select);
+    r.turn();
+    assert_eq!(hooks_asked(&r), (3, 1, 0));
+    let d = r.front.home.settings.hook.clone().expect("the dialog");
+    assert_eq!(
+        d.stage,
+        Stage::Done(tern_api::library::HookAction::Install, false)
+    );
+    r.turn();
+    r.turn();
+    assert_eq!(row(&r).map(|x| x.value).as_deref(), Some("On"));
+    r.key(Key::Select);
+    assert!(r.front.home.settings.hook.is_none(), "Close");
+    // On: OK asks to remove, Cancel focused, nothing asked before Remove
+    r.key(Key::Select);
+    r.turn();
+    let d = r.front.home.settings.hook.clone().expect("the dialog");
+    assert_eq!(d.title(), "Remove Tern's entry from Radarr?");
+    assert_eq!(d.buttons(), vec![HookButton::Cancel, HookButton::Remove]);
+    assert_eq!(hooks_asked(&r), (3, 1, 0));
+    r.key(Key::Right);
+    r.key(Key::Select);
+    r.turn();
+    r.turn();
+    r.turn();
+    assert_eq!(hooks_asked(&r), (3, 1, 1));
+    assert_eq!(
+        r.front.home.settings.hook.as_ref().map(|d| d.stage.clone()),
+        Some(Stage::Done(tern_api::library::HookAction::Remove, false))
+    );
+    assert_eq!(row(&r).map(|x| x.value).as_deref(), Some("Not set up"));
+    // the section left: the dialog with it
+    r.key(Key::Back);
+    assert!(r.front.home.settings.hook.is_none());
 }

@@ -42,9 +42,12 @@
 //! with its state, then "Add a source"; OK on either opens the source's editor over the
 //! rows, which takes the keys until Back closes it.
 //!
-//! The section Requests (after Media sources) holds the core's settings for the user's
-//! Radarr and Sonarr, a status row under each URL ([`crate::requests`]: the instances asked
-//! while the section shows); a URL is typed on its own layout, `http://` to start.
+//! The section Radarr and Sonarr (after Media sources) holds the core's settings for the
+//! user's Radarr and Sonarr, a status row under each address ([`crate::requests`]: the
+//! instances asked while the section shows); an address is typed on its own layout, `http://`
+//! to start. While an instance is connected its group ends with Tern's entry's row
+//! ("Tell Tern about new and deleted files"); OK on it opens its dialog over the rows
+//! ([`requests::HookDialog`]), which takes the keys until it closes.
 
 pub mod catalogue;
 pub mod words;
@@ -59,7 +62,7 @@ use tern_api::sources::{SourceName, SourcesEvent, SourcesRequest};
 
 use crate::frost::{self, Frost};
 use crate::keyboard::{self, Keyboard, Press, Step};
-use crate::requests::{self, Arr, ArrPoll};
+use crate::requests::{self, Arr, ArrPoll, HookAsk, HookDialog};
 use crate::sources::{self as media, Dot, SourcesView};
 pub use catalogue::Catalogue;
 
@@ -110,8 +113,10 @@ pub enum RowId {
     AddSource,
     /// Settings › Library's "Reset artwork and download it again".
     ResetArtwork,
-    /// Requests' status of an instance, under its URL.
+    /// An instance's status, under its address.
     ArrState(Arr),
+    /// Tern's entry on an instance, ending its group while it is connected.
+    Hook(Arr),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -247,6 +252,8 @@ pub struct Outcome {
     pub browse: Option<SourceName>,
     /// Reset the artwork (`LibraryRequest::ResetArtwork`): OK twice on its row.
     pub reset_artwork: bool,
+    /// Tern's entry on an instance: its preview, or the user's Add, Update or Remove.
+    pub hook: Option<(Arr, HookAsk)>,
 }
 
 /// A change asked and not answered yet.
@@ -288,8 +295,11 @@ pub struct SettingsView {
     pub sources: SourcesView,
     /// The reset of the artwork, as its row shows it.
     pub reset: Reset,
-    /// Requests' instances, as their status rows show them, asked while the section shows.
+    /// Radarr's and Sonarr's states, as their status rows show them, asked while the section
+    /// shows.
     pub arr: ArrPoll,
+    /// Tern's entry's dialog, open over the rows.
+    pub hook: Option<HookDialog>,
     pending: Vec<Pending>,
 }
 
@@ -323,6 +333,10 @@ pub const RESET_NOTE: &str = "Forgets the artwork you chose, empties the picture
                               fetches every picture again; this takes a while";
 pub const RESETTING_NOTE: &str = "The artwork is being reset: the pictures come again as they \
                                   are fetched";
+
+/// The line under the rows while Tern's entry's dialog is open.
+pub const HOOK_NOTE: &str = "Nothing is sent to the instance unless you choose Add, Update or \
+                             Remove; Back closes";
 
 /// The line under the rows while a source's editor is open.
 pub const EDITOR_NOTE: &str = "Back closes the source without saving";
@@ -461,6 +475,7 @@ impl SettingsView {
             sources: SourcesView::new(),
             reset: Reset::Idle,
             arr: ArrPoll::default(),
+            hook: None,
             pending: Vec::new(),
         }
     }
@@ -472,6 +487,7 @@ impl SettingsView {
         self.adjust = false;
         self.keyboard = None;
         self.sources.close();
+        self.hook = None;
         if self.reset == Reset::Sure {
             self.reset = Reset::Idle;
         }
@@ -484,14 +500,14 @@ impl SettingsView {
             .is_some_and(|s| s.name == media::SECTION)
     }
 
-    /// Whether the section shown is Requests.
+    /// Whether the section shown is Radarr and Sonarr's.
     pub fn on_requests(&self) -> bool {
         self.sections()
             .get(self.section)
             .is_some_and(|s| s.name == requests::SECTION)
     }
 
-    /// The sections: the catalogue's, in its order (Media sources, then Requests when the
+    /// The sections: the catalogue's, in its order (Media sources, then Radarr and Sonarr when the
     /// core has its settings, before Media), then any of the core's it lacks.
     pub fn sections(&self) -> Vec<Section> {
         let c = Catalogue::builtin();
@@ -605,12 +621,13 @@ impl SettingsView {
     fn core_rows(&self, section: &str, category: &str, live: Option<Frost>) -> Vec<Row> {
         let mut out = Vec::new();
         let mut group = None;
-        for s in self
+        let here: Vec<&Setting> = self
             .snap
             .settings
             .iter()
             .filter(|s| words::place(s.key.as_str()) == (section, category))
-        {
+            .collect();
+        for (i, s) in here.iter().copied().enumerate() {
             if s.group != group {
                 if let Some(g) = s.group {
                     out.push(Row::heading(
@@ -635,9 +652,18 @@ impl SettingsView {
             }
             let shown = self.shown(s.key.as_str()).unwrap_or_else(|| s.clone());
             out.push(self.setting_row(&shown, live));
-            // an instance's status under its URL
+            // an instance's status under its address
             if let Some(arr) = Arr::ALL.into_iter().find(|a| a.url_key() == s.key.as_str()) {
                 out.push(self.arr_row(arr));
+            }
+            // Tern's entry after an instance's last setting, while it is connected
+            if let Some(arr) = Arr::of_key(s.key.as_str())
+                && here
+                    .get(i + 1)
+                    .is_none_or(|n| Arr::of_key(n.key.as_str()) != Some(arr))
+                && let Some(row) = self.hook_row(arr)
+            {
+                out.push(row);
             }
         }
         if (section, category) == RESET_PLACE && !out.is_empty() {
@@ -681,6 +707,50 @@ impl SettingsView {
             indent: false,
             note,
         }
+    }
+
+    /// Tern's entry on `arr`: shown while the instance is connected and says how its entry
+    /// stands.
+    fn hook_row(&self, arr: Arr) -> Option<Row> {
+        if !matches!(
+            self.arr.state(arr),
+            Some(tern_api::library::ArrState::Connected { .. })
+        ) {
+            return None;
+        }
+        let state = self.arr.hook(arr)?;
+        let (value, note, opens) = requests::hook_row(arr, state);
+        Some(Row {
+            id: RowId::Hook(arr),
+            kind: RowKind::Setting,
+            label: requests::HOOK_LABEL.to_string(),
+            value,
+            detail: String::new(),
+            control: if opens { Control::Opens } else { Control::Text },
+            dim: !opens,
+            indent: false,
+            note,
+        })
+    }
+
+    /// OK on Tern's entry's row: its dialog (none for an instance too old: why, for a moment).
+    fn open_hook(&mut self, arr: Arr, row: &Row) -> Outcome {
+        let mut out = Outcome::default();
+        let Some(state) = self.arr.hook(arr) else {
+            return out;
+        };
+        let url = match self.snap.get(arr.url_key()).map(|s| &s.value) {
+            Some(Value::Text(t)) => t.clone(),
+            _ => String::new(),
+        };
+        match HookDialog::open(arr, state, &url) {
+            Some((d, ask)) => {
+                self.hook = Some(d);
+                out.hook = ask.map(|a| (arr, a));
+            }
+            None => out.toast = Some(row.note.clone()),
+        }
+        out
     }
 
     /// The core answered the reset (`LibraryEvent::ArtworkReset`): the row is as before.
@@ -937,6 +1007,9 @@ impl SettingsView {
         if self.sources.editor.is_some() && (self.pane != Pane::Rows || !self.on_sources()) {
             self.sources.close();
         }
+        if self.hook.is_some() && (self.pane != Pane::Rows || !self.on_requests()) {
+            self.hook = None;
+        }
         if self.pane != Pane::Rows
             || self
                 .keyboard
@@ -994,6 +1067,17 @@ impl SettingsView {
         self.fit(&rows);
         if self.keyboard.is_some() {
             return self.key_keyboard(nav, now);
+        }
+        if let Some(d) = self.hook.as_mut() {
+            let o = d.key(nav);
+            let arr = d.arr;
+            if o.close {
+                self.hook = None;
+            }
+            return Outcome {
+                hook: o.ask.map(|a| (arr, a)),
+                ..Outcome::default()
+            };
         }
         if self.sources.editor.is_some() {
             let o = self.sources.key(nav, now);
@@ -1100,7 +1184,8 @@ impl SettingsView {
             | RowId::Source(_)
             | RowId::AddSource
             | RowId::ResetArtwork
-            | RowId::ArrState(_) => false,
+            | RowId::ArrState(_)
+            | RowId::Hook(_) => false,
         }
     }
 
@@ -1249,6 +1334,7 @@ impl SettingsView {
             }
             RowId::Source(name) => self.sources.edit(Some(name.as_str())),
             RowId::AddSource => self.sources.edit(None),
+            RowId::Hook(arr) => return self.open_hook(*arr, row),
             // the old settings, the headings and a status: nothing to change; the reset is
             // `act_reset`'s
             RowId::Old(_) | RowId::Heading(_) | RowId::ResetArtwork | RowId::ArrState(_) => {}
@@ -1473,6 +1559,23 @@ impl SettingsView {
         self.pending.len() != before
     }
 
+    /// Radarr's and Sonarr's states (none: not asked now): whether they changed; a row that
+    /// came or went (Tern's entry's) leaves the focus on its row.
+    pub fn arr_answered(&mut self, states: Option<requests::Statuses>, live: Frost) -> bool {
+        let focused = self.rows(live).get(self.row).map(|r| r.id.clone());
+        if !self.arr.answered(states) {
+            return false;
+        }
+        let rows = self.rows(live);
+        if let Some(id) = focused
+            && let Some(i) = rows.iter().position(|r| r.id == id)
+        {
+            self.row = i;
+        }
+        self.fit(&rows);
+        true
+    }
+
     /// The core's settings now (at the start, after a change of anyone's): the focus kept on
     /// its row where it still is; the answer to `by`, if it was Settings', taken.
     pub fn follow(&mut self, snap: Snapshot, by: Option<SettingsId>, live: Frost) {
@@ -1500,6 +1603,9 @@ impl SettingsView {
     pub fn note(&self, rows: &[Row]) -> String {
         if self.sources.editor.is_some() {
             return EDITOR_NOTE.to_string();
+        }
+        if self.hook.is_some() {
+            return HOOK_NOTE.to_string();
         }
         match self.pane {
             Pane::Rows if self.keyboard.as_ref().is_some_and(|e| e.kb.mask) => KEY_NOTE.to_string(),

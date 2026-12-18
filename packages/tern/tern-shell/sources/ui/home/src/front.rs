@@ -320,6 +320,10 @@ impl Front {
                     self.library.ask_request(kind, tmdb);
                 }
                 Action::ArrStatus => self.library.ask_arr_status(),
+                Action::Hook(arr, ask) => {
+                    self.say(&format!("arr: {} entry, {ask:?} asked", arr.name()));
+                    self.library.ask_hook(arr.app(), ask);
+                }
                 Action::Frost(p) => {
                     // a core without the setting: kept in memory only
                     if self.core_frost.is_some() {
@@ -549,6 +553,26 @@ impl Front {
             }
             Update::ArrStatus(states) => {
                 if !self.home.arr_status(states) {
+                    return;
+                }
+            }
+            // a failure's own text by its length only (`HookFailure`'s Debug)
+            Update::HookPreview { app, result } => {
+                self.say(&format!(
+                    "arr: {app:?} entry previewed: {:?}",
+                    result.as_ref().map(|_| ())
+                ));
+                if !self.home.hook_preview(app, result) {
+                    return;
+                }
+            }
+            Update::HookDone {
+                app,
+                action,
+                result,
+            } => {
+                self.say(&format!("arr: {app:?} entry {action:?}: {result:?}"));
+                if !self.home.hook_done(app, action, result) {
                     return;
                 }
             }

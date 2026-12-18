@@ -194,7 +194,7 @@ pub struct SetSprings {
     pub kb_col: Spring,
     pub kb_row: Spring,
     pub kb_w: Spring,
-    /// A media source's editor: shown (0 to 1), its lens's row.
+    /// A media source's editor or Tern's entry's dialog: shown (0 to 1), its lens's row.
     pub ed: Spring,
     pub ed_lens: Spring,
     /// The section and the list the springs last followed (a new one snaps them).
@@ -309,7 +309,8 @@ impl SetSprings {
             self.kb_w.to(w);
         }
         self.kb_open = open;
-        let editing = s.sources.editor.is_some();
+        // a source's editor, or Tern's entry's dialog: the same panel's springs
+        let editing = s.sources.editor.is_some() || s.hook.is_some();
         target(&mut self.ed, editing);
         if let Some(row) = t.ed_lens {
             if !self.ed_open {

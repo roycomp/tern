@@ -21,10 +21,13 @@ use std::time::Duration;
 
 use tern_api::Request;
 use tern_api::library::{
-    ArrState, Details, Explore, ExploreError, ExploreList, Item, ItemId, Kind, LibraryError,
-    LibraryEvent, LibraryRequest, List, MatchProgress, QueryId, RequestError, RequestOutcome, Row,
-    ScanCounts, SearchQuery, SearchResults, Season, ShowId, Sort,
+    ArrApp, Details, Explore, ExploreError, ExploreList, HookAction, HookFailure, HookPreview,
+    Item, ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MatchProgress, QueryId,
+    RequestError, RequestOutcome, Row, ScanCounts, SearchQuery, SearchResults, Season, ShowId,
+    Sort,
 };
+
+use crate::requests::{HookAsk, Statuses};
 
 pub mod words;
 
@@ -115,8 +118,13 @@ impl Asked {
             | LibraryRequest::RemoveSeason { .. }
             | LibraryRequest::ResetArtwork
             | LibraryRequest::Search { .. } => None,
-            // kept apart, each answered once: `Library::ask_request`, `Library::ask_arr_status`
-            LibraryRequest::RequestTitle { .. } | LibraryRequest::ArrStatus { .. } => None,
+            // kept apart, each answered once: `Library::ask_request`, `Library::ask_arr_status`,
+            // `Library::ask_hook`
+            LibraryRequest::RequestTitle { .. }
+            | LibraryRequest::ArrStatus { .. }
+            | LibraryRequest::ArrHookPreview { .. }
+            | LibraryRequest::ArrHookInstall { .. }
+            | LibraryRequest::ArrHookRemove { .. } => None,
         }
     }
 }
@@ -199,12 +207,32 @@ pub enum Update {
         result: Result<RequestOutcome, RequestError>,
     },
     /// Radarr's and Sonarr's states; none: the core couldn't ask them now.
-    ArrStatus(Option<(ArrState, ArrState)>),
+    ArrStatus(Option<Statuses>),
+    /// What adding Tern's entry to an instance would do (the one hook request asked last).
+    HookPreview {
+        app: ArrApp,
+        result: Result<HookPreview, HookFailure>,
+    },
+    /// An install's or a removal's answer (the one asked last).
+    HookDone {
+        app: ArrApp,
+        action: HookAction,
+        result: Result<(), HookFailure>,
+    },
     /// A request of Home's own the core didn't carry out (a play, a scan).
     Refused {
         request: LibraryRequest,
         refusal: LibraryError,
     },
+}
+
+/// A hook request the core refused, as the API's failure.
+fn hook_refusal(refusal: LibraryError) -> HookFailure {
+    if refusal == LibraryError::Busy {
+        HookFailure::Busy
+    } else {
+        HookFailure::Backlog
+    }
 }
 
 /// Whether an answer that failed so is worth asking again by itself, soon.
@@ -242,6 +270,8 @@ pub struct Library {
     titles: HashMap<QueryId, (Kind, u64)>,
     /// The instances' states asked, not answered yet.
     arr_status: Option<QueryId>,
+    /// The last hook request asked (a preview, an install, a removal), not answered yet.
+    hook: Option<QueryId>,
 }
 
 impl Library {
@@ -333,6 +363,19 @@ impl Library {
         self.arr_status = Some(id);
         self.requests
             .push(Request::Library(LibraryRequest::ArrStatus { id }));
+    }
+
+    /// Tern's entry on `app`: what an install would add, the install, the removal (only the
+    /// last asked is kept).
+    pub fn ask_hook(&mut self, app: ArrApp, ask: HookAsk) {
+        let id = self.id();
+        self.hook = Some(id);
+        let r = match ask {
+            HookAsk::Preview => LibraryRequest::ArrHookPreview { id, app },
+            HookAsk::Install => LibraryRequest::ArrHookInstall { id, app },
+            HookAsk::Remove => LibraryRequest::ArrHookRemove { id, app },
+        };
+        self.requests.push(Request::Library(r));
     }
 
     fn id(&mut self) -> QueryId {
@@ -534,6 +577,39 @@ impl Library {
                     Vec::new()
                 }
             }
+            // Tern's entry: refused as a failure of the last asked
+            LibraryEvent::Refused {
+                request: LibraryRequest::ArrHookPreview { id, app },
+                refusal,
+            } if self.hook == Some(id) => {
+                self.hook = None;
+                vec![Update::HookPreview {
+                    app,
+                    result: Err(hook_refusal(refusal)),
+                }]
+            }
+            LibraryEvent::Refused {
+                request: LibraryRequest::ArrHookInstall { id, app },
+                refusal,
+            } if self.hook == Some(id) => {
+                self.hook = None;
+                vec![Update::HookDone {
+                    app,
+                    action: HookAction::Install,
+                    result: Err(hook_refusal(refusal)),
+                }]
+            }
+            LibraryEvent::Refused {
+                request: LibraryRequest::ArrHookRemove { id, app },
+                refusal,
+            } if self.hook == Some(id) => {
+                self.hook = None;
+                vec![Update::HookDone {
+                    app,
+                    action: HookAction::Remove,
+                    result: Err(hook_refusal(refusal)),
+                }]
+            }
             LibraryEvent::Refused { request, refusal } => match Asked::of(&request) {
                 Some(what) => {
                     // a row or a list the core never saw: asked again, if still wanted
@@ -559,7 +635,11 @@ impl Library {
                         | LibraryRequest::ResetArtwork
                         | LibraryRequest::Search { .. } => return Vec::new(),
                         // answered above
-                        LibraryRequest::RequestTitle { .. } | LibraryRequest::ArrStatus { .. } => {
+                        LibraryRequest::RequestTitle { .. }
+                        | LibraryRequest::ArrStatus { .. }
+                        | LibraryRequest::ArrHookPreview { .. }
+                        | LibraryRequest::ArrHookInstall { .. }
+                        | LibraryRequest::ArrHookRemove { .. } => {
                             return Vec::new();
                         }
                     };
@@ -657,10 +737,47 @@ impl Library {
                 None => Vec::new(),
             },
             // only the last asked: an older one's dropped
-            LibraryEvent::ArrStatus { id, radarr, sonarr } => {
+            LibraryEvent::ArrStatus {
+                id,
+                radarr,
+                sonarr,
+                radarr_hook,
+                sonarr_hook,
+            } => {
                 if self.arr_status == Some(id) {
                     self.arr_status = None;
-                    vec![Update::ArrStatus(Some((radarr, sonarr)))]
+                    vec![Update::ArrStatus(Some(Statuses {
+                        radarr,
+                        sonarr,
+                        radarr_hook,
+                        sonarr_hook,
+                    }))]
+                } else {
+                    Vec::new()
+                }
+            }
+            // Tern's entry: the last asked only
+            LibraryEvent::ArrHookPreview { id, app, result } => {
+                if self.hook == Some(id) {
+                    self.hook = None;
+                    vec![Update::HookPreview { app, result }]
+                } else {
+                    Vec::new()
+                }
+            }
+            LibraryEvent::ArrHookDone {
+                id,
+                app,
+                action,
+                result,
+            } => {
+                if self.hook == Some(id) {
+                    self.hook = None;
+                    vec![Update::HookDone {
+                        app,
+                        action,
+                        result,
+                    }]
                 } else {
                     Vec::new()
                 }

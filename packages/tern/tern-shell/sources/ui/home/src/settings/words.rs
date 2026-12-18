@@ -155,43 +155,53 @@ const PLACES: [Place; 49] = [
     ),
     at("explore.region", "Media", "Library", "Explore's country"),
     // the user's Radarr and Sonarr (ADR-0015): a section of their own, after Media sources
-    at("radarr.url", "Requests", "Radarr (films)", "URL"),
-    at("radarr.api_key", "Requests", "Radarr (films)", "API key"),
+    at("radarr.url", requests::SECTION, "Radarr (films)", "Address"),
+    at(
+        "radarr.api_key",
+        requests::SECTION,
+        "Radarr (films)",
+        "API key",
+    ),
     at(
         "radarr.quality_profile",
-        "Requests",
+        requests::SECTION,
         "Radarr (films)",
         "Quality profile",
     ),
     at(
         "radarr.root_folder",
-        "Requests",
+        requests::SECTION,
         "Radarr (films)",
         "Root folder",
     ),
     at(
         "radarr.search_on_add",
-        "Requests",
+        requests::SECTION,
         "Radarr (films)",
         "Search when added",
     ),
-    at("sonarr.url", "Requests", "Sonarr (shows)", "URL"),
-    at("sonarr.api_key", "Requests", "Sonarr (shows)", "API key"),
+    at("sonarr.url", requests::SECTION, "Sonarr (shows)", "Address"),
+    at(
+        "sonarr.api_key",
+        requests::SECTION,
+        "Sonarr (shows)",
+        "API key",
+    ),
     at(
         "sonarr.quality_profile",
-        "Requests",
+        requests::SECTION,
         "Sonarr (shows)",
         "Quality profile",
     ),
     at(
         "sonarr.root_folder",
-        "Requests",
+        requests::SECTION,
         "Sonarr (shows)",
         "Root folder",
     ),
     at(
         "sonarr.search_on_add",
-        "Requests",
+        requests::SECTION,
         "Sonarr (shows)",
         "Search when added",
     ),
@@ -282,7 +292,7 @@ pub const REGION: &str = "explore.region";
 pub const ANOTHER_COUNTRY: &str = "Another country\u{2026}";
 
 /// A country as its row and list read: empty is Automatic, a known code its name and code
-/// (`United Kingdom (GB)`), any other its code.
+/// (`Japan (JP)`), any other its code.
 pub fn country(code: &str) -> String {
     if code.is_empty() {
         return "Automatic".to_string();
@@ -646,7 +656,7 @@ fn arr_note(key: &str) -> String {
     };
     let n = arr.name();
     match key.split_once('.').map_or("", |(_, k)| k) {
-        "api_key" => format!("{n}'s Settings \u{203a} General \u{203a} API Key; never shown here"),
+        "api_key" => format!("{n}'s Settings > General > API Key; never shown here"),
         "quality_profile" => "Leave empty to use the instance's first profile".to_string(),
         "root_folder" => "Leave empty to use the instance's first folder".to_string(),
         "search_on_add" => {

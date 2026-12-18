@@ -230,7 +230,8 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
                 | RowId::Source(_)
                 | RowId::AddSource
                 | RowId::ResetArtwork
-                | RowId::ArrState(_) => {}
+                | RowId::ArrState(_)
+                | RowId::Hook(_) => {}
             }
         }
     }
@@ -944,8 +945,8 @@ fn a_text_with_nothing_to_suggest_is_typed_from_its_value() {
     // Delete twice, two letters, Done: asked as text
     tap(&mut r, "Delete");
     tap(&mut r, "Delete");
-    assert!(type_in(&mut r, "GB").is_empty(), "typing asks nothing");
-    let want = format!("{}GB", &was[..was.len() - 2]);
+    assert!(type_in(&mut r, "JP").is_empty(), "typing asks nothing");
+    let want = format!("{}JP", &was[..was.len() - 2]);
     let Some(SettingsRequest::Set { key: k, value, .. }) = tap(&mut r, "Done") else {
         panic!("the text not sent");
     };

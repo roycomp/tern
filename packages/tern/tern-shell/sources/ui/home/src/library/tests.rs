@@ -65,6 +65,8 @@ fn ids(u: &Update) -> Option<(Kind, Row, Result<Vec<ItemId>, LibraryError>)> {
         | Update::Playing { .. }
         | Update::TitleRequested { .. }
         | Update::ArrStatus(_)
+        | Update::HookPreview { .. }
+        | Update::HookDone { .. }
         | Update::Refused { .. } => None,
     }
 }

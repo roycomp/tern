@@ -1753,10 +1753,10 @@ fn settings_requests_shows_both_instances_and_a_key_is_never_drawn() {
     key(&mut h, Nav::Right);
     let words = said(&h, &f);
     for want in [
-        "Requests",
+        "Radarr and Sonarr",
         "Radarr (films)",
         "Sonarr (shows)",
-        "URL",
+        "Address",
         "Status",
         "Checking\u{2026}",
         "API key",
@@ -1766,7 +1766,7 @@ fn settings_requests_shows_both_instances_and_a_key_is_never_drawn() {
         "The instance's first",
         "Search when added",
         "Off",
-        "Where Radarr runs on your network, e.g. http://192.0.2.10:7878; empty: off",
+        "Where Radarr runs on your network: http://address:port (7878 unless changed); empty: off",
     ] {
         assert!(words.iter().any(|w| w == want), "{want} drawn: {words:?}");
     }
@@ -1799,7 +1799,7 @@ fn settings_requests_shows_both_instances_and_a_key_is_never_drawn() {
     // the URL opens the URL keyboard with http:// typed
     key(&mut h, Nav::Ok);
     let kb = h.settings.typing().expect("the keyboard");
-    assert_eq!(kb.title, "Radarr URL");
+    assert_eq!(kb.title, "Radarr Address");
     assert_eq!(kb.kb.text(), "http://");
     assert_eq!(kb.kb.layout, crate::keyboard::URL);
     key(&mut h, Nav::Back);
@@ -1819,4 +1819,100 @@ fn settings_requests_shows_both_instances_and_a_key_is_never_drawn() {
             .all(|w| !w.contains("abc123") && !w.contains("def456"))
     );
     assert!(h.settings.typing().is_some_and(|t| t.kb.mask));
+}
+
+#[test]
+fn terns_entrys_dialog_says_what_it_adds_and_fits_its_panel() {
+    use crate::requests::{Arr, Statuses};
+    use crate::settings::{Nav, RowId};
+    use tern_api::library::{ArrApp, ArrState, HookFailure, HookState};
+    let f = fonts();
+    let mut h = home(4);
+    h.overlay = Some(crate::home::Overlay::Settings);
+    h.settings.open();
+    h.settings.section = h
+        .settings
+        .sections()
+        .iter()
+        .position(|s| s.name == crate::requests::SECTION)
+        .expect("the section");
+    h.arr_status(Some(Statuses {
+        radarr: ArrState::Connected {
+            version: "5.14.0.1".into(),
+        },
+        sonarr: ArrState::Unreachable,
+        radarr_hook: Some(HookState::NotInstalled),
+        sonarr_hook: None,
+    }));
+    let live = h.frost_now();
+    let key = |h: &mut Home, n: Nav| h.settings.key_at(n, live, NOW);
+    key(&mut h, Nav::Right);
+    let at = h
+        .settings
+        .rows(live)
+        .iter()
+        .position(|r| r.id == RowId::Hook(Arr::Radarr))
+        .expect("the entry's row");
+    h.settings.row = at;
+    let words = said(&h, &f);
+    assert!(
+        words
+            .iter()
+            .any(|w| w == "Tell Tern about new and deleted files")
+    );
+    assert!(words.iter().any(|w| w == "Not set up"));
+    let out = key(&mut h, Nav::Ok);
+    assert_eq!(
+        out.hook,
+        Some((Arr::Radarr, crate::requests::HookAsk::Preview))
+    );
+    assert!(h.hook_preview(
+        ArrApp::Radarr,
+        Ok(tern_api::library::fake::hook_preview(false))
+    ));
+    let words = said(&h, &f);
+    for want in [
+        "Add Tern's entry to Radarr?",
+        "Tern changes nothing else in Radarr.",
+        "Cancel",
+        "Add",
+        crate::settings::HOOK_NOTE,
+    ] {
+        assert!(words.iter().any(|w| w == want), "{want} drawn: {words:?}");
+    }
+    // every glyph of the dialog inside its panel, the panel inside the pane
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    let d = h.settings.hook.as_ref().expect("the dialog");
+    let (body, body_h) = super::settings_pane::hook_body(&f, d, 1000.0 - 2.0 * 30.0 - 16.0);
+    assert!(body.len() >= 5);
+    let (x, y, ph) = super::settings_pane::hook_at(body_h, d.buttons().len(), 0.0);
+    assert!(y >= super::settings_pane::PANE_Y && y + ph <= super::settings_pane::PANE_Y + 880.0);
+    let layer = s.layers.last().expect("the dialog's layer");
+    for g in &layer.glyphs {
+        assert!(g.x >= x && g.x + g.w <= x + 1000.0, "{g:?}");
+        assert!(g.y >= y && g.y + g.h <= y + ph, "{g:?}");
+    }
+    // Add, then a failure said in plain words
+    key(&mut h, Nav::Down);
+    let out = key(&mut h, Nav::Ok);
+    assert_eq!(
+        out.hook,
+        Some((Arr::Radarr, crate::requests::HookAsk::Install))
+    );
+    assert!(h.hook_done(
+        ArrApp::Radarr,
+        tern_api::library::HookAction::Install,
+        Err(HookFailure::NameTaken)
+    ));
+    let words = said(&h, &f);
+    assert!(
+        words
+            .iter()
+            .any(|w| w.starts_with("An entry not made by Tern")),
+        "{words:?}"
+    );
+    assert!(words.iter().any(|w| w == "Close"));
+    key(&mut h, Nav::Ok);
+    assert!(h.settings.hook.is_none());
+    assert_eq!(h.settings.row, at, "back on the entry's row");
 }

@@ -80,6 +80,39 @@ fn settings_row(home: &mut Home, key: &str) {
     }
 }
 
+/// Settings on Radarr and Sonarr: a made-up Radarr set up (a documentation address, a
+/// made-up key's end) and connected, its entry as `hook` says; Sonarr off.
+fn arr_connected(home: &mut Home, now: Duration, hook: lib::HookState) {
+    use tern_api::settings::Value;
+    let mut snap = home.settings.snap.clone();
+    for s in &mut snap.settings {
+        match s.key.as_str() {
+            "radarr.url" => s.value = Value::Text("http://192.0.2.10:7878".to_string()),
+            "radarr.api_key" => {
+                s.value = Value::Secret {
+                    set: true,
+                    last4: "c0de".to_string(),
+                }
+            }
+            _ => {}
+        }
+    }
+    home.follow_settings(snap, None);
+    settings_row(home, "radarr.url");
+    home.overlay = Some(crate::home::Overlay::Settings);
+    let (_, asked) = home.tick(now);
+    if asked.contains(&Action::ArrStatus) {
+        home.arr_status(Some(crate::requests::Statuses {
+            radarr: lib::ArrState::Connected {
+                version: "5.14.0.9383".to_string(),
+            },
+            sonarr: lib::ArrState::Off,
+            radarr_hook: Some(hook),
+            sonarr_hook: None,
+        }));
+    }
+}
+
 /// What the picture shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shot {
@@ -128,6 +161,8 @@ pub enum Shot {
     /// Settings on Requests: a made-up Radarr set up and connected, Sonarr off, the focus on
     /// Radarr's URL (its line under the rows).
     SettingsRequests,
+    /// The same, Radarr's entry: its dialog, the entry on, or a failure.
+    SettingsHook(HookShot),
     /// Settings on Media sources: made-up sources in each state, the focus on the invalid
     /// one (the line under the rows says why).
     Sources,
@@ -208,6 +243,9 @@ impl Shot {
             "settings-zones" => Some(Shot::SettingsZones),
             "settings-library" => Some(Shot::SettingsLibrary),
             "settings-requests" => Some(Shot::SettingsRequests),
+            "settings-hook" => Some(Shot::SettingsHook(HookShot::Confirm)),
+            "settings-hook-on" => Some(Shot::SettingsHook(HookShot::On)),
+            "settings-hook-failed" => Some(Shot::SettingsHook(HookShot::Failed)),
             "sources" => Some(Shot::Sources),
             "sources-editor" => Some(Shot::SourcesEditor),
             "glass-ref" => Some(Shot::GlassRef),
@@ -234,6 +272,17 @@ impl Shot {
             _ => None,
         }
     }
+}
+
+/// What of Radarr's entry `Shot::SettingsHook` shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookShot {
+    /// OK on the row: the confirmation, filled from a made-up preview.
+    Confirm,
+    /// The entry on (the row's value), the focus on it.
+    On,
+    /// Add pressed, and Radarr's test call failed.
+    Failed,
 }
 
 /// The made-up library's films: each title with a year; some in progress, some watched.
@@ -931,6 +980,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::SettingsZones
         | Shot::SettingsLibrary
         | Shot::SettingsRequests
+        | Shot::SettingsHook(_)
         | Shot::Sources
         | Shot::SourcesEditor
         | Shot::GlassRef
@@ -1064,6 +1114,7 @@ pub fn png(
         | Shot::SettingsZones
         | Shot::SettingsLibrary
         | Shot::SettingsRequests
+        | Shot::SettingsHook(_)
         | Shot::Sources
         | Shot::SourcesEditor
         | Shot::ArtRow
@@ -1244,7 +1295,8 @@ pub fn png(
         Shot::SettingsKeyboard
         | Shot::SettingsZones
         | Shot::SettingsLibrary
-        | Shot::SettingsRequests => &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Select],
+        | Shot::SettingsRequests
+        | Shot::SettingsHook(_) => &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Select],
         Shot::SettingsSystem => &[
             Key::Up,
             Key::Right,
@@ -1525,32 +1577,51 @@ pub fn png(
             }
         }
         Shot::SettingsRequests => {
-            use tern_api::settings::Value;
-            // a made-up Radarr set up (a documentation address, a made-up key's end)
-            let mut snap = home.settings.snap.clone();
-            for s in &mut snap.settings {
-                match s.key.as_str() {
-                    "radarr.url" => s.value = Value::Text("http://192.0.2.10:7878".to_string()),
-                    "radarr.api_key" => {
-                        s.value = Value::Secret {
-                            set: true,
-                            last4: "c0de".to_string(),
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            home.follow_settings(snap, None);
+            arr_connected(&mut home, now, lib::HookState::NotInstalled);
             settings_row(&mut home, "radarr.url");
-            home.overlay = Some(crate::home::Overlay::Settings);
-            let (_, asked) = home.tick(now);
-            if asked.contains(&Action::ArrStatus) {
-                home.arr_status(Some((
-                    lib::ArrState::Connected {
+        }
+        Shot::SettingsHook(which) => {
+            let state = match which {
+                HookShot::On => lib::HookState::Installed,
+                HookShot::Confirm | HookShot::Failed => lib::HookState::NotInstalled,
+            };
+            arr_connected(&mut home, now, state);
+            let live = home.frost_now();
+            let hook = crate::settings::RowId::Hook(crate::requests::Arr::Radarr);
+            if let Some(i) = home.settings.rows(live).iter().position(|r| r.id == hook) {
+                home.settings.row = i;
+            }
+            if which != HookShot::On {
+                home.key(Key::Select, false, now);
+                // a made-up box (a documentation address, a made-up id)
+                home.hook_preview(
+                    lib::ArrApp::Radarr,
+                    Ok(lib::HookPreview {
+                        app: lib::ArrApp::Radarr,
+                        instance_name: "Radarr".to_string(),
                         version: "5.14.0.9383".to_string(),
-                    },
-                    lib::ArrState::Off,
-                )));
+                        name: "Tern (tern-box)".to_string(),
+                        url: "http://192.0.2.20:8376/tern/0123456789abcdef0123456789abcdef/radarr"
+                            .to_string(),
+                        events: vec![
+                            lib::HookEvent::Import,
+                            lib::HookEvent::Upgrade,
+                            lib::HookEvent::Rename,
+                            lib::HookEvent::FileDeleted,
+                            lib::HookEvent::TitleDeleted,
+                        ],
+                        update: false,
+                    }),
+                );
+            }
+            if which == HookShot::Failed {
+                home.key(Key::Right, false, now);
+                home.key(Key::Select, false, now);
+                home.hook_done(
+                    lib::ArrApp::Radarr,
+                    lib::HookAction::Install,
+                    Err(lib::HookFailure::TestFailed),
+                );
             }
         }
         Shot::SettingsLibrary => {

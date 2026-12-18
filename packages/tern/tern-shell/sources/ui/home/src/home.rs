@@ -463,8 +463,11 @@ pub enum Action {
     /// Ask Radarr (a film) or Sonarr (a show) for a title, by its kind and TMDB id (its id is
     /// the front's to mint).
     RequestTitle(Kind, u64),
-    /// Ask whether Radarr and Sonarr answer (Settings › Requests).
+    /// Ask whether Radarr and Sonarr answer (Settings › Radarr and Sonarr).
     ArrStatus,
+    /// Tern's entry on an instance: what an install would add, or the user's Add, Update or
+    /// Remove (`crate::requests::HookDialog`).
+    Hook(crate::requests::Arr, crate::requests::HookAsk),
 }
 
 /// What was asked removed from the library: items (a film, a show's item, an episode), or a
@@ -1063,6 +1066,24 @@ impl Home {
             }
             LibraryRequest::ArrStatus { .. } => {
                 self.settings.arr.answered(None);
+            }
+            // answered as a failure (`crate::library`); here should one come anyway
+            LibraryRequest::ArrHookPreview { app, .. } => {
+                self.hook_preview(*app, Err(lib::HookFailure::Backlog));
+            }
+            LibraryRequest::ArrHookInstall { app, .. } => {
+                self.hook_done(
+                    *app,
+                    lib::HookAction::Install,
+                    Err(lib::HookFailure::Backlog),
+                );
+            }
+            LibraryRequest::ArrHookRemove { app, .. } => {
+                self.hook_done(
+                    *app,
+                    lib::HookAction::Remove,
+                    Err(lib::HookFailure::Backlog),
+                );
             }
             // said under Settings' rows, on the reset's row
             LibraryRequest::ResetArtwork => self.settings.reset_refused(words::refusal(refusal)),
@@ -1824,6 +1845,9 @@ impl Home {
         if out.reset_artwork {
             return vec![Action::Library(LibraryRequest::ResetArtwork)];
         }
+        if let Some((arr, ask)) = out.hook {
+            return vec![Action::Hook(arr, ask)];
+        }
         match out.ask {
             Some(Ask::Frost(p)) => {
                 // drawn at once; the core keeps it (`crate::front`)
@@ -2555,10 +2579,40 @@ impl Home {
     }
 
     /// Radarr's and Sonarr's states (none: not asked now): whether Settings shows a change.
-    pub fn arr_status(&mut self, states: Option<(lib::ArrState, lib::ArrState)>) -> bool {
-        self.settings.arr.answered(states)
+    pub fn arr_status(&mut self, states: Option<crate::requests::Statuses>) -> bool {
+        let live = self.frost_now();
+        self.settings.arr_answered(states, live)
             && self.overlay == Some(Overlay::Settings)
             && self.settings.on_requests()
+    }
+
+    /// What adding Tern's entry would do: whether the dialog shows it.
+    pub fn hook_preview(
+        &mut self,
+        app: lib::ArrApp,
+        result: Result<lib::HookPreview, lib::HookFailure>,
+    ) -> bool {
+        self.settings
+            .hook
+            .as_mut()
+            .filter(|d| d.arr.app() == app)
+            .is_some_and(|d| d.preview(result))
+    }
+
+    /// An install's or a removal's answer: the dialog says it, and the instances are asked
+    /// again for the row; whether the dialog shows it.
+    pub fn hook_done(
+        &mut self,
+        app: lib::ArrApp,
+        action: lib::HookAction,
+        result: Result<(), lib::HookFailure>,
+    ) -> bool {
+        self.settings.arr.refresh();
+        self.settings
+            .hook
+            .as_mut()
+            .filter(|d| d.arr.app() == app)
+            .is_some_and(|d| d.done(action, result))
     }
 
     /// An Explore title's fuller details; whether its screen shows them.
