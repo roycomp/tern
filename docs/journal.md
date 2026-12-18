@@ -2698,3 +2698,24 @@ for a new session now says `CLAUDE.md` is already loaded.
   at above its right end, the clearlogo top left, the episode's TMDB name for episodes; the
   Info button shows the old lines. Open: Stop's button gone, "S01E02" style kept.
 - 35+ commits since the last review (`f4f6a1c`): a batched review is due.
+
+## 2026-12-18 — The first batched review; the history scrubbed again
+
+- Review of 24 commits (`f4f6a1c..c740192`, log `logs/2026-12-18-review-batch-1.md`): 2 blocking
+  (the user's zone and country as an example in docs and tests; the first component of an NFS
+  export root in three fixtures), 8 to fix. Fixed: the fixtures (invented zone, country and
+  paths), the helper (a list change during a run is re-read and run again; `fullmatch`; a
+  removed source with a busy mount keeps its units and is reported `still mounted: busy`), the
+  core (the scanner takes its network places from the sources list, a forgotten place is
+  skipped by a running scan, the passwords file's Debug shows no values). The unpushed history
+  was scrubbed of those values again the way it was on 2026-12-17 (backup branches
+  `backup/pre-scrub2-2026-12-18` and the older ones: delete them before any `git push --all`).
+  Last reviewed commit: the tip of that range; the next review is due after 20 more commits.
+- Decisions recorded: `explore.english_only` on by default and English-first search are the
+  user's own asks (2026-12-17), not a generic default. Commits that edit core and ui together
+  for a new API event (`c03c015`, `c1dd827`, `fba110b`, `2c71369`, and earlier `afb611f`) are
+  an accepted exception to ADR-0011 for the placeholder arms. Open: a Credits section in the
+  README for TMDB's and JustWatch's terms (the user hasn't answered).
+- Hash corrections: the helper's commit is `4733348` (the 2026-12-17 entry says `dcc011e`),
+  and the commits after the history rewrites have new hashes; a hash in an older entry names
+  the commit as it was before the rewrite.
