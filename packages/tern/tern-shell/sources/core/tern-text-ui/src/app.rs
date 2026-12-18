@@ -428,10 +428,18 @@ impl App {
                 | LibraryRequest::ArrHookInstall { .. }
                 | LibraryRequest::ArrHookRemove { .. }
                 | LibraryRequest::ArrTitleState { .. }
-                | LibraryRequest::ArrChoices { .. } => {
+                | LibraryRequest::ArrChoices { .. }
+                | LibraryRequest::FileInfo { .. } => {
                     self.message = Some((why, now + MESSAGE_TIMEOUT));
                 }
             }
+        }
+        // said over the list, as a refusal is
+        if let LibraryEvent::Arrived { arrival } = &e {
+            self.message = Some((
+                crate::library::arrival_words(arrival),
+                now + MESSAGE_TIMEOUT,
+            ));
         }
         self.shelves.event(e)
     }

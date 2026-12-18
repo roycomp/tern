@@ -2433,7 +2433,8 @@ impl<S: EventSource> Shell<S> {
             | LibraryRequest::ArrHookInstall { .. }
             | LibraryRequest::ArrHookRemove { .. }
             | LibraryRequest::ArrTitleState { .. }
-            | LibraryRequest::ArrChoices { .. } => {
+            | LibraryRequest::ArrChoices { .. }
+            | LibraryRequest::FileInfo { .. } => {
                 if let Err(e) = lib.ask(r.clone()) {
                     self.library_refused(r, e);
                 }
@@ -2489,6 +2490,11 @@ impl<S: EventSource> Shell<S> {
                 kind,
                 tmdb_id,
                 details: Err(tern_api::library::ExploreError::Library(refusal)),
+            },
+            LibraryRequest::FileInfo { id, item } => LibraryEvent::FileInfo {
+                id,
+                item,
+                info: Err(refusal),
             },
             LibraryRequest::Search { id, .. } => LibraryEvent::Search {
                 id,
@@ -2719,7 +2725,10 @@ impl<S: EventSource> Shell<S> {
             | LibraryEvent::ArrTitleState { .. }
             | LibraryEvent::ArrChoices { .. }
             | LibraryEvent::ArrTitleGone { .. }
-            | LibraryEvent::ArrTitleChanged { .. } => {}
+            | LibraryEvent::ArrTitleChanged { .. }
+            | LibraryEvent::FileInfo { .. }
+            // its item is played by its id (looked up by the worker if not kept)
+            | LibraryEvent::Arrived { .. } => {}
         }
     }
 

@@ -284,7 +284,9 @@ impl ExplorePage {
             | LibraryEvent::ArrTitleState { .. }
             | LibraryEvent::ArrChoices { .. }
             | LibraryEvent::ArrTitleGone { .. }
-            | LibraryEvent::ArrTitleChanged { .. } => Step::Nothing,
+            | LibraryEvent::ArrTitleChanged { .. }
+            | LibraryEvent::FileInfo { .. }
+            | LibraryEvent::Arrived { .. } => Step::Nothing,
         }
     }
 }

@@ -238,7 +238,9 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
             | LibraryEvent::ArrTitleState { .. }
             | LibraryEvent::ArrChoices { .. }
             | LibraryEvent::ArrTitleGone { .. }
-            | LibraryEvent::ArrTitleChanged { .. },
+            | LibraryEvent::ArrTitleChanged { .. }
+            | LibraryEvent::FileInfo { .. }
+            | LibraryEvent::Arrived { .. },
             _,
         ) => false,
     }
@@ -468,6 +470,11 @@ fn library_backlog(request: LibraryRequest) -> CoreEvent {
             id,
             app,
             choices: Err(crate::library::RequestError::Backlog),
+        },
+        LibraryRequest::FileInfo { id, item } => LibraryEvent::FileInfo {
+            id,
+            item,
+            info: Err(refusal),
         },
         LibraryRequest::Play { .. }
         | LibraryRequest::SetWatched { .. }

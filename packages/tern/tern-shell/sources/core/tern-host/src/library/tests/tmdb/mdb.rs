@@ -568,7 +568,7 @@ fn explore_s_shows_come_with_the_library_s_show() {
         (d.year, d.last_year, d.seasons),
         (Some(2026), Some(2023), Some(2))
     );
-    assert_eq!(d.directors, ["Ola Brin"]);
+    assert_eq!(d.creators, ["Ola Brin"]);
     assert_eq!(d.cast.first().map(|c| c.name.as_str()), Some("Ena Moss"));
     assert_eq!(d.runtime, Some(Duration::from_secs(48 * 60)));
     assert_eq!(d.ratings.imdb.map(|s| s.value), Some(71));

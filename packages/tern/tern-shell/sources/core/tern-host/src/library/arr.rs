@@ -1390,6 +1390,7 @@ pub(crate) fn hook_refused(r: &LibraryRequest, e: LibraryError) -> Option<Librar
         | LibraryError::NoPicture
         | LibraryError::Missing
         | LibraryError::Unreachable
+        | LibraryError::Probe(_)
         | LibraryError::Playback(_) => HookFailure::Unreachable,
     };
     let (id, app, action) = match *r {
@@ -1414,6 +1415,7 @@ pub(crate) fn state_refused(r: &LibraryRequest, e: LibraryError) -> Option<Libra
         | LibraryError::NoPicture
         | LibraryError::Missing
         | LibraryError::Unreachable
+        | LibraryError::Probe(_)
         | LibraryError::Playback(_) => RequestError::Unreachable,
     };
     match *r {
@@ -1445,6 +1447,7 @@ pub(crate) fn refused(id: QueryId, kind: Kind, tmdb_id: u64, e: LibraryError) ->
         | LibraryError::NoPicture
         | LibraryError::Missing
         | LibraryError::Unreachable
+        | LibraryError::Probe(_)
         | LibraryError::Playback(_) => RequestError::Unreachable,
     });
     LibraryEvent::TitleRequested {

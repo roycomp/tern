@@ -144,6 +144,14 @@ fn catalogue(kind: Kind) -> &'static [Entry] {
     }
 }
 
+/// A catalogue title's title and year, by its kind and TMDB id.
+pub(super) fn catalogue_title(kind: Kind, tmdb: u64) -> Option<(&'static str, u16)> {
+    catalogue(kind)
+        .iter()
+        .find(|e| e.tmdb == tmdb)
+        .map(|e| (e.title, e.year))
+}
+
 fn noun(kind: Kind) -> &'static str {
     match kind {
         Kind::Films => "film",
@@ -366,8 +374,10 @@ fn made_up(kind: Kind, f: &Entry) -> Details {
             cast: vec![CastMember {
                 name: "Ida Vell".into(),
                 character: Some("The Cartographer".into()),
+                profile: None,
             }],
             directors: vec!["Oren Pask".into()],
+            writers: vec!["Oren Pask".into()],
             ..base
         },
         Kind::Shows => {
@@ -379,13 +389,15 @@ fn made_up(kind: Kind, f: &Entry) -> Details {
                     CastMember {
                         name: "Noor Halden".into(),
                         character: Some("The Stationmaster".into()),
+                        profile: None,
                     },
                     CastMember {
                         name: "Bram Ostrow".into(),
                         character: Some("Ferryman".into()),
+                        profile: None,
                     },
                 ],
-                directors: vec!["Sela March".into()],
+                creators: vec!["Sela March".into()],
                 seasons: Some(if ended { 4 } else { 1 }),
                 last_year: ended.then_some(2023),
                 ..base
@@ -657,7 +669,7 @@ mod tests {
             (ended.year, ended.last_year, ended.seasons),
             (Some(2019), Some(2023), Some(4))
         );
-        assert!(!ended.cast.is_empty() && !ended.directors.is_empty());
+        assert!(!ended.cast.is_empty() && !ended.creators.is_empty());
         let runs = details(&mut lib, &mut s, Kind::Shows, 920_001).expect("details");
         assert_eq!((runs.last_year, runs.seasons), (None, Some(1)));
         let own = details(&mut lib, &mut s, Kind::Shows, 900_001).expect("the library's");

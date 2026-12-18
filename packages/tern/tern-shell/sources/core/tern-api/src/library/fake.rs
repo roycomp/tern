@@ -48,8 +48,20 @@
 //!
 //! Search (`search`): the library's films and show by their titles, TMDB's half from the
 //! Explore catalogues, one of them a title of the library's (given as the library's entry).
+//!
+//! Credits, file information and arrivals (`news`): "Ten Lanterns" has a long cast
+//! ([`MAX_CAST`](super::MAX_CAST)) with pictures for most ([`CastMember::profile`], small
+//! generated portraits), directors and writers; the show has creators. `FileInfo` answers
+//! made-up files at once: a Dolby Vision 8.1 film with HDR10+ and TrueHD Atmos, an SDR one
+//! with DTS-HD MA, an HDR10 one with DTS:X, an HLG one; the episodes in SDR with E-AC-3 Atmos;
+//! the file not recognised as plain H.264 ([`FakeLibrary::set_file_info`] sets another
+//! answer). Arrivals as an instance's import would make them: [`FakeLibrary::arrive_film`]
+//! adds an Explore film to the library and says [`LibraryEvent::Arrived`] (requested when a
+//! `RequestTitle` of it was answered `Added` or `AlreadyThere` this run);
+//! [`FakeLibrary::arrive_episodes`] adds the show's next episodes as one arrival.
 
 mod explore;
+mod news;
 mod search;
 
 use std::path::{Path, PathBuf};
@@ -151,6 +163,10 @@ pub struct FakeLibrary {
     radarr_hook: bool,
     /// Titles' states on their instances set apart from the defaults (the module's comment).
     arr_states: Vec<((Kind, u64), Result<TitleState, RequestError>)>,
+    /// Titles asked for through `RequestTitle` and answered `Added` or `AlreadyThere`.
+    requested: Vec<(Kind, u64)>,
+    /// `FileInfo` answers set apart from the made-up ones.
+    file_infos: Vec<(ItemId, Result<Box<super::FileInfo>, LibraryError>)>,
 }
 
 /// What the fake Radarr says of [`REQUEST_THERE`]: downloading.
@@ -254,7 +270,7 @@ pub fn show_item() -> ItemId {
 
 /// A generated picture: its id, its full size as "fetched", its colour, whether it is a
 /// logo (alpha).
-const PICTURES: [(u64, u32, u32, [u8; 3], bool); 17] = [
+const PICTURES: &[(u64, u32, u32, [u8; 3], bool)] = &[
     (11, 342, 513, [180, 90, 40], false),
     (12, 1280, 720, [140, 70, 30], false),
     (13, 500, 150, [250, 230, 200], true),
@@ -274,6 +290,24 @@ const PICTURES: [(u64, u32, u32, [u8; 3], bool); 17] = [
     // Explore's shows not in the library
     (63, 342, 513, [40, 120, 150], false),
     (64, 1280, 720, [30, 90, 110], false),
+    // the cast's portraits (`news::PROFILES`)
+    (71, 185, 278, [170, 120, 100], false),
+    (72, 185, 278, [120, 100, 90], false),
+    (73, 185, 278, [150, 130, 110], false),
+    (74, 185, 278, [100, 80, 70], false),
+    (75, 185, 278, [160, 110, 120], false),
+    (76, 185, 278, [90, 110, 130], false),
+    (77, 185, 278, [130, 140, 100], false),
+    (78, 185, 278, [110, 90, 120], false),
+    (79, 185, 278, [140, 100, 80], false),
+    (80, 185, 278, [100, 120, 110], false),
+    (81, 185, 278, [150, 140, 130], false),
+    (82, 185, 278, [120, 110, 140], false),
+    (83, 185, 278, [160, 150, 120], false),
+    (84, 185, 278, [90, 100, 80], false),
+    (85, 185, 278, [140, 120, 140], false),
+    (86, 185, 278, [110, 130, 120], false),
+    (87, 185, 278, [130, 100, 100], false),
 ];
 
 fn art(poster: u64, backdrop: u64, logo: Option<u64>, still: Option<u64>) -> Option<Box<Artwork>> {
@@ -291,6 +325,7 @@ fn cast(names: &[(&str, &str)]) -> Vec<CastMember> {
         .map(|(n, c)| CastMember {
             name: n.to_string(),
             character: Some(c.to_string()),
+            profile: None,
         })
         .collect()
 }
@@ -352,7 +387,7 @@ fn show_details() -> Details {
             ("Ada Brightwater", "Mara Quay"),
             ("Tom Fenwick", "Harbourmaster"),
         ]),
-        directors: vec!["Lena Osk".into()],
+        creators: vec!["Lena Osk".into()],
         tmdb_id: Some(900_001),
         ratings: ratings_of(900_001),
         date: Some(Date {
@@ -555,6 +590,8 @@ impl FakeLibrary {
             search_tmdb: None,
             radarr_hook: false,
             arr_states: Vec::new(),
+            requested: Vec::new(),
+            file_infos: Vec::new(),
             places: vec![
                 place(1, FILMS_PLACE, Kind::Films, 5),
                 place(2, SHOWS_PLACE, Kind::Shows, 3),
@@ -580,11 +617,9 @@ impl FakeLibrary {
             0 => {
                 item.artwork = art(11, 12, Some(13), None);
                 item.details = film(Details {
-                    cast: cast(&[
-                        ("Ada Brightwater", "Iris"),
-                        ("Tom Fenwick", "The Lamplighter"),
-                    ]),
+                    cast: news::long_cast(),
                     directors: vec!["Lena Osk".into()],
+                    writers: vec!["Lena Osk".into(), "Pim Arlow".into()],
                     tmdb_id: Some(900_101),
                     imdb_id: Some("tt9900101".into()),
                     ratings: ratings_of(900_101),
@@ -1397,6 +1432,14 @@ impl FakeLibrary {
                 }
                 .into(),
             ],
+            LibraryRequest::FileInfo { id, item } => vec![
+                LibraryEvent::FileInfo {
+                    id: *id,
+                    item: *item,
+                    info: self.file_info(*item),
+                }
+                .into(),
+            ],
             LibraryRequest::Explore { id, list } => vec![self.explore(*id, *list).into()],
             LibraryRequest::Search { id, query } => self.search(*id, query),
             LibraryRequest::ExploreDetails { id, kind, tmdb_id } => {
@@ -1419,6 +1462,9 @@ impl FakeLibrary {
                 };
                 if result == Ok(RequestOutcome::Added) {
                     self.set_arr_state(*kind, *tmdb_id, Ok(TitleState::Wanted));
+                }
+                if result.is_ok() && !self.requested.contains(&(*kind, *tmdb_id)) {
+                    self.requested.push((*kind, *tmdb_id));
                 }
                 vec![
                     LibraryEvent::TitleRequested {

@@ -298,6 +298,11 @@ impl Worker {
             LibraryRequest::ExploreDetails { id, kind, tmdb_id } => {
                 self.explore_details(id, kind, tmdb_id);
             }
+            LibraryRequest::FileInfo { id, item } => self.tell(LibraryEvent::FileInfo {
+                id,
+                item,
+                info: Err(LibraryError::Probe(tern_api::library::ProbeError::NoProbe)),
+            }),
             // the scanner's, the pictures' thread's, the search's and the requests' thread's,
             // never sent here
             LibraryRequest::Scan
@@ -585,6 +590,11 @@ impl Worker {
                 item,
                 details: Err(refusal),
             }),
+            LibraryRequest::FileInfo { id, item } => self.tell(LibraryEvent::FileInfo {
+                id,
+                item,
+                info: Err(refusal),
+            }),
             LibraryRequest::Artwork { item } => self.tell(LibraryEvent::Artwork {
                 item,
                 choices: Err(refusal),
@@ -844,7 +854,8 @@ impl Worker {
             | LibraryRequest::ArrHookInstall { .. }
             | LibraryRequest::ArrHookRemove { .. }
             | LibraryRequest::ArrTitleState { .. }
-            | LibraryRequest::ArrChoices { .. } => return,
+            | LibraryRequest::ArrChoices { .. }
+            | LibraryRequest::FileInfo { .. } => return,
         };
         // a show's: every episode of it on the box
         if let Some(group) = conv::show_of_item(item) {

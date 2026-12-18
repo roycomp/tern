@@ -33,9 +33,9 @@ use std::time::Duration;
 use tern_api::Request;
 use tern_api::input::Key;
 use tern_api::library::{
-    ExploreList, Item, ItemId, ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest,
-    MatchActivity, MatchProgress, MatchState, NotYet, QueryId, Ratings, Row, ScanCounts, ShowId,
-    Sort, Title,
+    Arrival, ExploreList, Item, ItemId, ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest,
+    MatchActivity, MatchProgress, MatchState, NotYet, ProbeError, QueryId, Ratings, Row,
+    ScanCounts, ShowId, Sort, Title,
 };
 
 use crate::app::{ROWS_VISIBLE, scroll_top};
@@ -561,6 +561,9 @@ impl Shelves {
             | LibraryEvent::ArrChoices { .. }
             | LibraryEvent::ArrTitleGone { .. }
             | LibraryEvent::ArrTitleChanged { .. }
+            // the text UI asks no file's information; an arrival is said by the app
+            | LibraryEvent::FileInfo { .. }
+            | LibraryEvent::Arrived { .. }
             // its player shows the name of the item it asked to play (a show's own, for a
             // show's item)
             | LibraryEvent::Playing { .. } => Vec::new(),
@@ -853,6 +856,24 @@ pub fn library_failure(e: &LibraryError) -> String {
         LibraryError::Missing => "Its file is missing (its place offline?)".to_string(),
         LibraryError::Playback(r) => media::playback_refusal(*r).to_string(),
         LibraryError::Backlog => "Too much asked at once: try again".to_string(),
+        LibraryError::Probe(p) => match p {
+            ProbeError::NotFound => "The file isn't there".to_string(),
+            ProbeError::Unreadable => "The file can't be read".to_string(),
+            ProbeError::NotMedia => "The file isn't media FFmpeg reads".to_string(),
+            ProbeError::TimedOut => "Reading the file took too long".to_string(),
+            ProbeError::NoProbe => "This build can't read files".to_string(),
+        },
+    }
+}
+
+/// An arrival, in words: "Downloaded: <title>" for a title asked for through Tern, else
+/// "New: <title>"; a show's episode by its number, several by their count.
+pub fn arrival_words(a: &Arrival) -> String {
+    let lead = if a.requested { "Downloaded" } else { "New" };
+    match (a.kind, a.episode, a.count) {
+        (Kind::Shows, _, n) if n > 1 => format!("{lead}: {} ({n} episodes)", a.title),
+        (Kind::Shows, Some((s, e)), _) => format!("{lead}: {} S{s:02}E{e:02}", a.title),
+        (Kind::Films | Kind::Shows, _, _) => format!("{lead}: {}", a.title),
     }
 }
 
@@ -1254,6 +1275,7 @@ mod tests {
                 cast: vec![CastMember {
                     name: "Gil Park".into(),
                     character: None,
+                    profile: None,
                 }],
                 directors: vec!["Fen Hale".into()],
                 ..Details::default()

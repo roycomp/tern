@@ -13,7 +13,7 @@ use tern_api::library::{
 use tern_core::prefs::RatingSource;
 use tern_library::explore;
 use tern_library::recognise::{self, PlaceKind, Recognised};
-use tern_library::store::meta::{self, GroupId, MatchCode, ShowEntry, TitleMeta};
+use tern_library::store::meta::{self, GroupId, MatchCode, ShowEntry, TitleKind, TitleMeta};
 use tern_library::store::ratings::{ExploreRow, InLibrary, RatingsRecord, ScoreRecord};
 use tern_library::store::{self, FileId, Order, PlaceId, PlaceSummary};
 
@@ -217,9 +217,19 @@ pub(crate) fn details(t: &TitleMeta) -> Details {
             .map(|c| CastMember {
                 name: c.name.clone(),
                 character: c.character.clone(),
+                profile: None,
             })
             .collect(),
-        directors: t.directors.clone(),
+        // a show's people of role 1 are its creators
+        directors: match t.kind {
+            TitleKind::Film => t.directors.clone(),
+            TitleKind::Show => Vec::new(),
+        },
+        writers: Vec::new(),
+        creators: match t.kind {
+            TitleKind::Film => Vec::new(),
+            TitleKind::Show => t.directors.clone(),
+        },
         date: iso_date(t.date.as_deref()),
         tmdb_id: u64::try_from(t.tmdb).ok(),
         imdb_id: t.imdb.clone(),
@@ -544,7 +554,7 @@ mod tests {
             poster: Some(meta::PictureId(3)),
             backdrop: None,
             logo: Some(meta::PictureId(4)),
-            cast: (0..12)
+            cast: (0..25)
                 .map(|i| meta::Credit {
                     name: format!("Actor {i}"),
                     character: None,
@@ -622,7 +632,8 @@ mod tests {
             (s.title.as_str(), s.tmdb_id, s.cast.len()),
             ("Harbour Lights", Some(701), api::MAX_CAST)
         );
-        assert_eq!(s.directors, ["Fen Hale"]);
+        assert_eq!(s.creators, ["Fen Hale"]);
+        assert!(s.directors.is_empty());
         // an episode's ratings are its show's
         let r = i_ratings(&item(&ep));
         assert_eq!(

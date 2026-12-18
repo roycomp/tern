@@ -87,7 +87,9 @@
 //!   next episode (the one in progress, else the first not watched, else the first); marks on
 //!   it apply to every episode of it on the box.
 //! - **A title's page:** [`LibraryRequest::Details`] answers one item as it is now, with all
-//!   its details ([`LibraryEvent::Details`]).
+//!   its details ([`LibraryEvent::Details`]): for a film its directors and writers, for a
+//!   show its creators, and the top-billed cast (at most [`MAX_CAST`]) with each one's part
+//!   and picture ([`CastMember::profile`], fetched only when a UI asks for it).
 //! - **The notice** TMDB's terms require, for a UI's About: [`TMDB_NOTICE`] (with TMDB's logo,
 //!   less prominent than the UI's own marks).
 //! - **Resetting the artwork:** [`LibraryRequest::ResetArtwork`] undoes every choice of a
@@ -254,6 +256,34 @@
 //! the check that stopped it ([`HookFailure`]); nothing is written to the instance unless
 //! every check passed. No other request writes anything to an instance.
 //!
+//! # Arrivals
+//!
+//! The core keeps on the box the titles asked for through Tern ([`LibraryRequest::RequestTitle`]
+//! answered `Added` or `AlreadyThere`: kind, TMDB id, when), each for [`REQUESTED_FOR`]. When
+//! an instance's import (told by its notification entry or read from its history; not an
+//! upgrade of a file the library had) makes the library add a file's row, and the file's
+//! title is matched (at once for a title the library has, else once TMDB answers; past a few
+//! minutes without a match, under the name its file gives), the core says so once:
+//! [`LibraryEvent::Arrived`] with the title's kind, TMDB id, title and year, the first
+//! episode, how many files came together (a season's episodes imported in one burst are one
+//! arrival) and whether the title was asked for through Tern. Rows and lists are said changed
+//! as for any change. Nothing an ordinary scan finds is an arrival.
+//!
+//! # A file's information
+//!
+//! [`LibraryRequest::FileInfo`] reads what a film's or an episode's file is ([`FileInfo`]):
+//! its name, container, size and length; the video's codec, profile, size, frame rate, bit
+//! depth and dynamic range (SDR, HDR10, HLG; Dolby Vision with its profile, level and base
+//! layer; HDR10+ when the first frames carry its metadata); each audio track's codec (TrueHD
+//! and E-AC-3 with Atmos, DTS-HD MA, DTS:X), channels, language, title and flags; each
+//! subtitle track's format, language and flags. The file is opened read-only through FFmpeg
+//! on a thread of its own at the lowest priority, one file at a time, so a file playing is
+//! never disturbed; answered once by [`LibraryEvent::FileInfo`]: within [`PROBE_WITHIN`], or
+//! [`ProbeError::TimedOut`]. The answer is kept for the run per file while its size and time
+//! stay as the library has them, so asking again is answered at once. Refused
+//! [`LibraryError::NoSuchItem`] for an item that isn't one file (a show's), [`LibraryError::Missing`]
+//! for a file missing, [`LibraryError::Busy`] while too many wait.
+//!
 //! # What the core records
 //!
 //! For every file played (through the library or the browser), the core keeps where it
@@ -277,6 +307,9 @@ use crate::playback::{End, Refusal, SessionId};
 /// The fake library, for a UI's tests: behind the `fake` feature (`crate::fake`).
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
+mod info;
+
+pub use info::{AudioInfo, DolbyVisionInfo, FileInfo, SubtitleInfo, VideoInfo};
 
 /// A row's or a list's request id, minted by the UI; the answer carries it back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -459,6 +492,9 @@ pub struct CastMember {
     pub name: String,
     /// The part played, as TMDB words it; none when it doesn't say.
     pub character: Option<String>,
+    /// Their picture (a portrait, 2:3, about 185 wide as fetched), when TMDB has one: asked
+    /// for as any other ([`LibraryRequest::Picture`]), fetched only once a UI asks for it.
+    pub profile: Option<PictureId>,
 }
 
 /// A score, on a scale of 100: IMDb's 0.0 to 10.0 as 0 to 100 (7.4 is 74: tenths, exact),
@@ -541,8 +577,13 @@ pub struct Details {
     pub certification: Option<String>,
     /// The top-billed cast, in billing order (at most [`MAX_CAST`]).
     pub cast: Vec<CastMember>,
-    /// A film's directors; a show's creators.
+    /// A film's directors (none for a show or an episode).
     pub directors: Vec<String>,
+    /// A film's writers: TMDB's crew of the jobs "Screenplay" and "Writer", in its order,
+    /// each once (none for a show or an episode).
+    pub writers: Vec<String>,
+    /// A show's creators, "Created by" (none for a film or an episode).
+    pub creators: Vec<String>,
     /// An episode's first air date, a film's release date, a show's first air date.
     pub date: Option<Date>,
     pub tmdb_id: Option<u64>,
@@ -672,6 +713,24 @@ pub enum LibraryError {
     /// The core never saw the request: [`crate::ui::REQUESTS`] waited already. Ask again
     /// (the same in every area: [`crate::playback::Refusal::Backlog`]).
     Backlog,
+    /// The item's file couldn't be read for [`LibraryRequest::FileInfo`], and why.
+    Probe(ProbeError),
+}
+
+/// Why a file's information ([`LibraryRequest::FileInfo`]) can't be had.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProbeError {
+    /// The file isn't there (gone since the last scan).
+    NotFound,
+    /// It can't be read (its place offline, no permission, a read failing).
+    Unreadable,
+    /// FFmpeg doesn't read it as media.
+    NotMedia,
+    /// No answer within [`PROBE_WITHIN`] (a share slow or stuck): the core keeps reading and
+    /// keeps the answer, so a later ask may be answered at once.
+    TimedOut,
+    /// This build has no FFmpeg (it is not a build for the Pi).
+    NoProbe,
 }
 
 /// What a place holds, as the user says.
@@ -1401,6 +1460,10 @@ pub enum LibraryRequest {
     /// `app`'s quality profiles and root folders, for the settings' editors; read-only.
     /// Answered once by [`LibraryEvent::ArrChoices`].
     ArrChoices { id: QueryId, app: ArrApp },
+    /// What a film's or an episode's file is (the module's comment, "A file's
+    /// information"): its container, streams and tracks, read from the file. Answered once by
+    /// [`LibraryEvent::FileInfo`].
+    FileInfo { id: QueryId, item: ItemId },
 }
 
 /// What the library tells a UI.
@@ -1565,7 +1628,46 @@ pub enum LibraryEvent {
     /// A title's state on its instance changed (a file imported or deleted there, the title
     /// added): a UI showing it asks again. Merged while they wait.
     ArrTitleChanged { kind: Kind, tmdb_id: u64 },
+    /// The answer to [`LibraryRequest::FileInfo`] (boxed: an event stays small to move).
+    FileInfo {
+        id: QueryId,
+        item: ItemId,
+        info: Result<Box<FileInfo>, LibraryError>,
+    },
+    /// Something Radarr or Sonarr fetched is in the library now (the module's comment,
+    /// "Arrivals"): for a UI's discreet notice, on Home and over a file playing. Never
+    /// merged; never for what an ordinary scan finds.
+    Arrived { arrival: Arrival },
 }
+
+/// A film, or episodes of a show, that Radarr or Sonarr imported and the library now has
+/// ([`LibraryEvent::Arrived`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Arrival {
+    pub kind: Kind,
+    pub tmdb_id: u64,
+    /// The film's or the show's title as the library has it (TMDB's, in the library's
+    /// language), without its year.
+    pub title: String,
+    /// The film's year, the show's first.
+    pub year: Option<u16>,
+    /// The first episode that came, by season and number (none for a film, or an episode
+    /// known by its date only).
+    pub episode: Option<(u16, u16)>,
+    /// How many files of the title came together (1 for a film; a season's episodes
+    /// imported within a few seconds are one arrival).
+    pub count: u32,
+    /// The library's item of the first file that came: opens or plays it as any item.
+    pub item: ItemId,
+    /// The title was asked for through Tern ([`LibraryRequest::RequestTitle`]) in the last
+    /// [`REQUESTED_FOR`]: a UI says "Downloaded: <title>".
+    pub requested: bool,
+}
+
+/// A title asked for through Tern counts as [`Arrival::requested`] this long.
+pub const REQUESTED_FOR: Duration = Duration::from_secs(30 * 24 * 3600);
+/// A file's information not read within this is answered [`ProbeError::TimedOut`].
+pub const PROBE_WITHIN: Duration = Duration::from_secs(20);
 
 /// The most library titles a search answers.
 pub const SEARCH_LOCAL: usize = 30;
@@ -1591,7 +1693,9 @@ pub const EXPLORE_TOP_FOR: Duration = Duration::from_secs(24 * 3600);
 pub const TMDB_NOTICE: &str =
     "This product uses the TMDB API but is not endorsed or certified by TMDB.";
 /// The most cast members an item's [`Details`] carries.
-pub const MAX_CAST: usize = 10;
+pub const MAX_CAST: usize = 20;
+/// The most writers or directors a [`Details`] carries.
+pub const MAX_CREW: usize = 10;
 
 /// The most items a row carries, whatever its `limit`.
 pub const MAX_ROW: u16 = 200;
