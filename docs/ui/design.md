@@ -164,7 +164,15 @@ Up from the first row goes to the hero's buttons, and from there to the top bar.
   (past the last: a new pick, remembered). Its **backdrop fills the screen behind Home**
   (the generated background only where there is none), slightly dimmed at the foot for the
   rows and at the left for the words, cross-fading over about 0.7 s when the hero
-  changes; the glass refracts it (it is drawn into the background the glass blurs). The
+  changes. **The backdrop on screen is held whole until the new one is there** (the user,
+  2026-12-18: "just hold the old background till the new one is ready and then fade to
+  it"): the new one fades in over it as it arrives (or over the change, if it was there
+  already), never through black; moving on quickly, only the focused title's is faded to,
+  one that comes after its title was left is never drawn (and one more than half in when
+  the focus moved stays as the held one); a title with no backdrop at all (none, or none
+  to be had) has the held one fade to the generated background. Two backdrops are drawn at
+  most (the held and the coming; the next hero's is still fetched ahead, unseen). Explore's
+  hero does the same (`layout::follow_backdrop`); the glass refracts it (it is drawn into the background the glass blurs). The
   next hero's backdrop and logo are fetched ahead. On it: the title's **logo** (TMDB's, in
   a 640 x 160 box at its bottom left) or, without one, the title in large type; then year ·
   runtime · certification · up to three genres (an episode's number and title first, the

@@ -13,7 +13,9 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use tern_api::library::ItemId;
+use std::cell::Cell;
+
+use tern_api::library::{ItemId, PictureId};
 
 use crate::home::{ExploreAt, Focus, HeroButton, Home, Item, Overlay, ROWS, Tab};
 use crate::layout;
@@ -486,6 +488,20 @@ struct Kept {
     background: Vec<Shape>,
 }
 
+/// What a backdrop that follows the focus (a shelf's hero's, Explore's) last showed,
+/// written as each frame is laid out (`crate::layout::follow_backdrop`): the backdrop held
+/// whole on screen while the focused title's comes; the focused title's at the last frame
+/// and how far it was in then.
+#[derive(Default)]
+pub struct BackdropMemory {
+    pub held: Cell<Option<PictureId>>,
+    pub now: Cell<Option<PictureId>>,
+    pub shown: Cell<f32>,
+}
+
+/// [`View::backdrops`]' slot of Explore's hero (the shelves' are 0 and 1).
+pub const EXPLORE_BACKDROP: usize = 2;
+
 pub struct View {
     /// Each bar item's word, shown (1) or not (0).
     pub bar_open: [Spring; 6],
@@ -558,6 +574,8 @@ pub struct View {
     pub explore_now: Option<(usize, u64)>,
     pub explore_was: Option<(usize, u64)>,
     pub explore_mix: Spring,
+    /// The backdrops that follow the focus: each shelf's hero's, Explore's.
+    pub backdrops: [BackdropMemory; 3],
     /// Settings' motion.
     pub set: SetSprings,
     /// The Search tab's motion.
@@ -650,6 +668,7 @@ impl View {
             explore_now: None,
             explore_was: None,
             explore_mix: Spring::new(1.0, speed::HERO_FADE),
+            backdrops: Default::default(),
             set: SetSprings::new(),
             search: SearchSprings::new(),
             wiz: WizSprings::new(),

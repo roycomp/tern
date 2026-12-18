@@ -1874,32 +1874,68 @@ fn backdrop_of(item: Option<&lib::Item>) -> Option<PictureId> {
     item?.artwork.as_deref()?.backdrop
 }
 
-/// What lies over Home's background for shelf `k`: its hero's backdrop, cross-fading from
-/// the one before it (`view.hero_mix`); while the new one isn't there yet the old fades to
-/// the background, and the new fades in when it comes. All at opacity `a`; the next hero's
-/// asked ahead, unseen.
+/// A backdrop that follows the focus, at opacity `a`: `now` (the focused title's; none
+/// when it has none) over the one held on screen (`mem`), which stays whole until `now` is
+/// there and has come in over it: its own fade-in as it arrives, or `mix` (the change's
+/// spring) when it was there already. Nothing in between shows: a title focused and left
+/// before its backdrop came is never drawn, a late one ignored. A title with no backdrop
+/// (none at all, or none to be had) has the held one fade to the background over `mix`.
+/// What is drawn is remembered for the next frame: `mem` is written.
+pub(crate) fn follow_backdrop(
+    mem: &crate::view::BackdropMemory,
+    art: Art,
+    now: Option<PictureId>,
+    mix: f32,
+    a: f32,
+) -> Vec<Shape> {
+    let key = |id: PictureId| backdrop(id, 1.0).pic.map(|p| p.key);
+    // a backdrop that will never come is as none
+    let now = now.filter(|id| !key(*id).is_some_and(|k| art.pics.missing(k)));
+    if mem.now.get() != now {
+        // the focus moved on: the one coming stays if it was mostly in already
+        if mem.now.get().is_some() && mem.shown.get() >= 0.5 {
+            mem.held.set(mem.now.get());
+        }
+        mem.now.set(now);
+    }
+    let held = mem.held.get().filter(|h| Some(*h) != now);
+    let mut out = Vec::new();
+    let shown = match now {
+        Some(n) => {
+            let change = if held.is_some() { mix } else { 1.0 };
+            backdrop_fade(art, n) * change
+        }
+        None => 0.0,
+    };
+    if let Some(h) = held {
+        let stays = if now.is_some() { 1.0 } else { 1.0 - mix };
+        if stays > 0.0 {
+            out.push(backdrop(h, a * stays * backdrop_fade(art, h)));
+        }
+    }
+    if let Some(n) = now {
+        out.push(backdrop(n, a * shown));
+    }
+    mem.shown.set(shown);
+    if now.is_some() && shown >= 0.999 || now.is_none() && mix >= 0.999 {
+        mem.held.set(now);
+    }
+    out
+}
+
+/// What lies over Home's background for shelf `k`: its hero's backdrop
+/// ([`follow_backdrop`]: the one shown held until the new one has come over it), all at
+/// opacity `a`; the next hero's asked ahead, unseen.
 fn hero_backdrop(home: &Home, view: &View, art: Art, k: usize, a: f32) -> Vec<Shape> {
     let Some(c) = home.content.get(k) else {
         return Vec::new();
     };
     let mix = view.hero_mix[k].value.clamp(0.0, 1.0);
     let now = backdrop_of(row_item(c, c.hero));
-    let was = backdrop_of(row_item(c, view.hero_was[k])).filter(|w| Some(*w) != now);
-    let mut out = Vec::new();
-    // how far each has faded in (the store's)
-    let fade = |id: PictureId| backdrop_fade(art, id);
-    let f = now.map_or(0.0, fade);
-    // the old under the new at full strength while the new comes, so nothing between them
-    // shows; with no new one yet, the old fades out to the background
-    if let Some(w) = was
-        && mix < 0.999
-    {
-        out.push(backdrop(w, a * fade(w) * (1.0 - mix * (1.0 - f))));
-    }
-    if let Some(n) = now {
-        let change = if was.is_some() { mix } else { 1.0 };
-        out.push(backdrop(n, a * f * change));
-    }
+    let mut out = match view.backdrops.get(k) {
+        Some(mem) => follow_backdrop(mem, art, now, mix, a),
+        None => Vec::new(),
+    };
     if let Some(id) = backdrop_of(home.upcoming_hero(k).and_then(|u| row_item(c, Some(u)))) {
         out.push(backdrop(id, 0.0));
     }

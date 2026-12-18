@@ -24,9 +24,9 @@ use crate::view::{EXPLORE, View};
 
 use super::{
     Art, BOTTOM_ROOM, BUTTON_H, CAPTION, COL, DIMMED, HERO_BUTTONS, LENS, MARGIN, POSTER_ASK,
-    POSTER_H, POSTER_W, ROW_GAP, TILE_GROW, TINT, WHITE, Words, backdrop_fade, below_alpha,
-    button_ink, dim_since, glass, grey, hero_buttons, hero_text, plain_ground_seeded,
-    plain_picture, play_word, shadow, text, tile_state,
+    POSTER_H, POSTER_W, ROW_GAP, TILE_GROW, TINT, WHITE, Words, below_alpha, button_ink, dim_since,
+    glass, grey, hero_buttons, hero_text, plain_ground_seeded, plain_picture, play_word, shadow,
+    text, tile_state,
 };
 
 /// The switch's top: a small gap under the quad-bar (whose glass ends at 120), just wider
@@ -165,19 +165,8 @@ pub fn backdrop(home: &Home, view: &View, art: Art, a: f32) -> Vec<Shape> {
         .hero
         .map(|t| (home.explore.half, t));
     let now = title_backdrop(home, hero);
-    let was = title_backdrop(home, view.explore_was).filter(|w| Some(*w) != now);
-    let fade = |id: PictureId| backdrop_fade(art, id);
-    let f = now.map_or(0.0, fade);
-    let mut out = Vec::new();
-    if let Some(w) = was
-        && mix < 0.999
-    {
-        out.push(super::backdrop(w, a * fade(w) * (1.0 - mix * (1.0 - f))));
-    }
-    if let Some(n) = now {
-        let change = if was.is_some() { mix } else { 1.0 };
-        out.push(super::backdrop(n, a * f * change));
-    }
+    let mem = &view.backdrops[crate::view::EXPLORE_BACKDROP];
+    let mut out = super::follow_backdrop(mem, art, now, mix, a);
     // the next hero's asked ahead, unseen
     let h = home.explore.half;
     if let Some(id) = title_backdrop(home, home.upcoming_explore_hero(h).map(|t| (h, t))) {

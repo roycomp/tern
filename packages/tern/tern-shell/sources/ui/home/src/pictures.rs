@@ -270,7 +270,6 @@ impl Pictures {
     }
 
     /// Whether `key` is known to have no picture.
-    #[cfg(test)]
     pub fn missing(&self, key: PicKey) -> bool {
         self.entries
             .get(&key)

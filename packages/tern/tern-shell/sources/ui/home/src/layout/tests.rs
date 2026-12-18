@@ -2833,3 +2833,130 @@ fn the_overview_opens_and_the_pane_fades_in_as_details_becomes_options() {
     }
     assert_eq!(was_a, 1.0);
 }
+
+/// A frame of `h` at `t` with the pictures as the front has them, the store's asks answered
+/// only for the pictures in `allow` (the others kept in `pending` until they are); the
+/// backdrops drawn, each with its opacity.
+fn backdrop_frame(
+    h: &Home,
+    v: &mut View,
+    f: &Fonts,
+    p: &mut crate::pictures::Pictures,
+    pending: &mut Vec<tern_api::Request>,
+    allow: &[PictureId],
+    t: Duration,
+) -> Vec<(PictureId, f32)> {
+    use tern_api::library::{LibraryEvent, LibraryRequest};
+    let lib = tern_api::library::fake::FakeLibrary::new();
+    v.sync(h, t);
+    v.step(t);
+    let mut s = scene_with(h, v, f, p, t, Transfer::Sdr);
+    p.resolve(&mut s);
+    p.pump(t);
+    pending.extend(p.take_requests());
+    let mut keep = Vec::new();
+    for q in pending.drain(..) {
+        if let tern_api::Request::Library(LibraryRequest::Picture {
+            id,
+            picture,
+            max_width,
+            max_height,
+        }) = q
+            && allow.contains(&picture)
+        {
+            let image = lib.picture(picture, max_width, max_height);
+            p.on_event(&LibraryEvent::Picture { id, picture, image }, t);
+        } else {
+            keep.push(q);
+        }
+    }
+    *pending = keep;
+    while p.has_uploads() {
+        p.upload(t, |_, _| Ok(0.0));
+    }
+    s.background
+        .iter()
+        .filter(|x| x.w >= VIEW_W)
+        .filter_map(|x| x.pic.map(|q| (q.key.picture, x.opacity)))
+        .collect()
+}
+
+#[test]
+fn a_backdrop_is_held_until_the_focused_title_s_comes_and_late_ones_are_ignored() {
+    let f = fonts();
+    let (a, b, c) = (PictureId(12), PictureId(22), PictureId(32));
+    let mut items = films(1, 4);
+    for (i, id) in items.iter_mut().zip([Some(a), Some(b), Some(c), None]) {
+        i.artwork = Some(Box::new(tern_api::library::Artwork {
+            poster: None,
+            backdrop: id,
+            logo: None,
+            still: None,
+        }));
+    }
+    let ids: Vec<tern_api::library::ItemId> = items.iter().map(|i| i.id).collect();
+    let mut h = Home::with_settings(tern_api::fake::FakeCore::new().settings());
+    stock(&mut h, Shelf::Films, Vec::new(), items, None);
+    let k = h.tab.shelf().expect("a shelf");
+    let mut v = View::new(&h);
+    let mut p = crate::pictures::Pictures::new();
+    let mut pending = Vec::new();
+    let mut t = NOW;
+    let frames = |h: &Home,
+                  v: &mut View,
+                  p: &mut crate::pictures::Pictures,
+                  pending: &mut Vec<tern_api::Request>,
+                  allow: &[PictureId],
+                  t: &mut Duration,
+                  ms: u64| {
+        let mut out = Vec::new();
+        for _ in 0..ms / 16 {
+            *t += Duration::from_millis(16);
+            out.push(backdrop_frame(h, v, &f, p, pending, allow, *t));
+        }
+        out
+    };
+    let full =
+        |fr: &[(PictureId, f32)], id: PictureId| fr.iter().any(|(x, o)| *x == id && *o >= 0.999);
+    let seen =
+        |fr: &[(PictureId, f32)], id: PictureId| fr.iter().any(|(x, o)| *x == id && *o > 0.0);
+    // the first title's backdrop, there and whole
+    h.content[k].hero = Some(ids[0]);
+    let fr = frames(&h, &mut v, &mut p, &mut pending, &[a], &mut t, 1500);
+    assert!(fr.last().is_some_and(|x| full(x, a)), "{:?}", fr.last());
+    // on to the second and at once the third, neither's backdrop there yet: the first held
+    // whole all the while
+    h.content[k].hero = Some(ids[1]);
+    for x in frames(&h, &mut v, &mut p, &mut pending, &[a], &mut t, 300) {
+        assert!(full(&x, a), "{x:?}");
+    }
+    h.content[k].hero = Some(ids[2]);
+    for x in frames(&h, &mut v, &mut p, &mut pending, &[a], &mut t, 600) {
+        assert!(full(&x, a), "{x:?}");
+    }
+    // the second's comes late: never shown
+    for x in frames(&h, &mut v, &mut p, &mut pending, &[a, b], &mut t, 600) {
+        assert!(full(&x, a) && !seen(&x, b), "{x:?}");
+    }
+    // the third's comes: straight from the first to it, the first whole under it until it
+    // is whole, never anything dark between
+    let fr = frames(&h, &mut v, &mut p, &mut pending, &[a, b, c], &mut t, 1500);
+    let mut was = 0.0;
+    for x in &fr {
+        assert!(full(x, a) || full(x, c), "{x:?}");
+        assert!(!seen(x, b), "{x:?}");
+        let o = x.iter().find(|(id, _)| *id == c).map_or(0.0, |(_, o)| *o);
+        assert!(o >= was - 0.001, "{x:?}");
+        was = o;
+    }
+    assert!(fr.iter().any(|x| seen(x, c) && !full(x, c)), "a cross-fade");
+    assert!(fr.last().is_some_and(|x| full(x, c) && !seen(x, a)));
+    // a title with no backdrop at all: the third's fades to the background
+    h.content[k].hero = Some(ids[3]);
+    let fr = frames(&h, &mut v, &mut p, &mut pending, &[a, b, c], &mut t, 1500);
+    assert!(
+        fr.iter()
+            .any(|x| x.iter().any(|(id, o)| *id == c && *o > 0.01 && *o < 0.99))
+    );
+    assert!(fr.last().is_some_and(|x| !seen(x, c)), "{:?}", fr.last());
+}

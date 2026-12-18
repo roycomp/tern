@@ -205,6 +205,9 @@ pub enum Shot {
     ArtChoose,
     /// The full list of films as posters.
     ArtAll,
+    /// The Movies tab's hero moved quickly over titles whose backdrops come late: the frame
+    /// at that step of [`late_backdrops`] (0 to 5).
+    LateBackdrop(u8),
     /// The Explore tab's Movies half: its switch, the hero's buttons, Popular and Top rated,
     /// the focus on a film the library has.
     Explore,
@@ -311,6 +314,12 @@ impl Shot {
             "art-carets-both" => Some(Shot::ArtRow(RowAt::Both)),
             "art-top" => Some(Shot::ArtRow(RowAt::TopWindow)),
             "art-hero" => Some(Shot::ArtHero),
+            "backdrop-late-0" => Some(Shot::LateBackdrop(0)),
+            "backdrop-late-1" => Some(Shot::LateBackdrop(1)),
+            "backdrop-late-2" => Some(Shot::LateBackdrop(2)),
+            "backdrop-late-3" => Some(Shot::LateBackdrop(3)),
+            "backdrop-late-4" => Some(Shot::LateBackdrop(4)),
+            "backdrop-late-5" => Some(Shot::LateBackdrop(5)),
             "art-tv" => Some(Shot::ArtTv),
             "art-show" => Some(Shot::ArtShow),
             "art-show-bubble" => Some(Shot::ArtShowBubble),
@@ -1101,6 +1110,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::LibraryScanning
         | Shot::ArtRow(_)
         | Shot::ArtHero
+        | Shot::LateBackdrop(_)
         | Shot::ArtTv
         | Shot::ArtShow
         | Shot::ArtShowBubble
@@ -1385,6 +1395,7 @@ pub fn png(
         | Shot::SourcesEditor
         | Shot::ArtRow(_)
         | Shot::ArtHero
+        | Shot::LateBackdrop(_)
         | Shot::ArtTv
         | Shot::ArtShow
         | Shot::ArtShowBubble
@@ -1448,6 +1459,7 @@ pub fn png(
             | Shot::PlayerInfo
             | Shot::ArtRow(_)
             | Shot::ArtHero
+            | Shot::LateBackdrop(_)
             | Shot::ArtTv
             | Shot::ArtShow
             | Shot::ArtShowBubble
@@ -1490,6 +1502,7 @@ pub fn png(
         Shot::LibraryAll | Shot::ArtAll => &[Key::Up, Key::Select],
         Shot::LibraryScanning
         | Shot::ArtHero
+        | Shot::LateBackdrop(_)
         | Shot::Explore
         | Shot::ExploreMono
         | Shot::ExploreWindow
@@ -1686,7 +1699,12 @@ pub fn png(
                 home.key(*k, false, now);
             }
         }
-        Shot::ArtRow(_) | Shot::ArtHero | Shot::ArtTv | Shot::ArtDetail | Shot::HeroMorph(_) => {}
+        Shot::ArtRow(_)
+        | Shot::ArtHero
+        | Shot::LateBackdrop(_)
+        | Shot::ArtTv
+        | Shot::ArtDetail
+        | Shot::HeroMorph(_) => {}
         Shot::DetailInfo(which) => {
             if let Some(details) = home.detail.as_mut().and_then(|d| d.item.details.as_mut()) {
                 people(details);
@@ -2081,6 +2099,11 @@ pub fn png(
         ));
         pics.resolve(&mut scene);
     }
+    if let Shot::LateBackdrop(n) = shot {
+        let (late, s) = late_backdrops(&mut home, &fonts, pictures, &mut r, n, at)?;
+        pics = late;
+        scene = s;
+    }
     if home.playing.is_some() {
         scene.layers.insert(0, picture());
     }
@@ -2107,6 +2130,69 @@ pub fn png(
     Ok((crate::png::encode(size.0, size.1, &px)?, line))
 }
 
+/// The Movies tab's hero moved on quickly over three titles whose backdrops come late, as
+/// the front would draw it a frame at a time (`step`, 0 to 5): the first title's backdrop
+/// whole; the second focused, its backdrop not come; the third focused at once, neither
+/// come; the second's come late (not shown); the third's come, part way in over the first;
+/// the third's whole. Its own store of pictures, so none is there ahead.
+fn late_backdrops(
+    home: &mut Home,
+    fonts: &Fonts,
+    source: PictureSource,
+    r: &mut Renderer,
+    step: u8,
+    from: Duration,
+) -> Result<(Pictures, Scene), String> {
+    let k = home.tab.shelf().unwrap_or(0);
+    // three titles with three backdrops
+    let mut titles: Vec<(ItemId, PictureId)> = Vec::new();
+    for i in home.content[k].rows.iter().flat_map(|r| &r.items) {
+        if let Some(b) = i.artwork.as_deref().and_then(|a| a.backdrop)
+            && !titles.iter().any(|(_, x)| *x == b)
+        {
+            titles.push((i.id, b));
+        }
+    }
+    let [(a, pa), (b, pb), (c, pc)] = titles[..] else {
+        return Err("three titles with backdrops".to_string());
+    };
+    let mut pics = Pictures::new();
+    let mut pending = Vec::new();
+    let mut view = View::new(home);
+    let mut t = from;
+    let plan: [(ItemId, &[PictureId], u64); 6] = [
+        (a, &[pa], 1500),
+        (b, &[pa], 250),
+        (c, &[pa], 250),
+        (c, &[pa, pb], 300),
+        (c, &[pa, pb, pc], 70),
+        (c, &[pa, pb, pc], 1000),
+    ];
+    for (hero, allow, ms) in plan.iter().take(usize::from(step.min(5)) + 1) {
+        home.content[k].hero = Some(*hero);
+        for _ in 0..ms / 16 {
+            t += Duration::from_millis(16);
+            view.sync(home, t);
+            view.step(t);
+            let only = |p: PictureId| allow.contains(&p);
+            fetch_only(
+                &mut pics,
+                home,
+                &view,
+                fonts,
+                t,
+                source,
+                r,
+                &only,
+                &mut pending,
+            )?;
+        }
+    }
+    let mut scene = layout::scene_with(home, &view, fonts, &pics, t, Transfer::Sdr);
+    pics.resolve(&mut scene);
+    Ok((pics, scene))
+}
+
 /// The pictures the frame shows asked as the front asks them, answered from `source` and
 /// uploaded into `r`, until every one is there (or has none).
 fn fetch(
@@ -2118,14 +2204,40 @@ fn fetch(
     source: PictureSource,
     r: &mut Renderer,
 ) -> Result<(), String> {
+    fetch_only(
+        pics,
+        home,
+        view,
+        fonts,
+        now,
+        source,
+        r,
+        &|_| true,
+        &mut Vec::new(),
+    )
+}
+
+/// As [`fetch`], answering only the pictures `only` lets through (the others kept in
+/// `pending`, answered once it does).
+#[allow(clippy::too_many_arguments)]
+fn fetch_only(
+    pics: &mut Pictures,
+    home: &Home,
+    view: &View,
+    fonts: &Fonts,
+    now: Duration,
+    source: PictureSource,
+    r: &mut Renderer,
+    only: &dyn Fn(PictureId) -> bool,
+    pending: &mut Vec<Request>,
+) -> Result<(), String> {
     for _ in 0..16 {
         let mut scene = layout::scene_with(home, view, fonts, pics, now, Transfer::Sdr);
         pics.resolve(&mut scene);
         pics.pump(now);
-        let asked = pics.take_requests();
-        if asked.is_empty() && !pics.has_uploads() {
-            break;
-        }
+        pending.extend(pics.take_requests());
+        let asked: Vec<Request> = std::mem::take(pending);
+        let mut answered = false;
         for q in asked {
             if let Request::Library(LibraryRequest::Picture {
                 id,
@@ -2134,9 +2246,18 @@ fn fetch(
                 max_height,
             }) = q
             {
-                let image = source(picture, max_width, max_height).ok_or(LibraryError::NoPicture);
-                pics.on_event(&LibraryEvent::Picture { id, picture, image }, now);
+                if only(picture) {
+                    let image =
+                        source(picture, max_width, max_height).ok_or(LibraryError::NoPicture);
+                    pics.on_event(&LibraryEvent::Picture { id, picture, image }, now);
+                    answered = true;
+                } else {
+                    pending.push(q);
+                }
             }
+        }
+        if !answered && !pics.has_uploads() {
+            break;
         }
         let mut failed = None;
         while pics.has_uploads() {
