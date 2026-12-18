@@ -2113,6 +2113,7 @@ impl<S: EventSource> Shell<S> {
             | LibraryRequest::RemoveSeason { .. }
             | LibraryRequest::Artwork { .. }
             | LibraryRequest::SetArtwork { .. }
+            | LibraryRequest::ResetArtwork
             | LibraryRequest::Places { .. }
             | LibraryRequest::Picture { .. }
             | LibraryRequest::Episodes { .. }
@@ -2187,6 +2188,7 @@ impl<S: EventSource> Shell<S> {
             | LibraryRequest::SetSeasonWatched { .. }
             | LibraryRequest::RemoveSeason { .. }
             | LibraryRequest::SetArtwork { .. }
+            | LibraryRequest::ResetArtwork
             | LibraryRequest::Scan
             | LibraryRequest::SetPlace { .. } => LibraryEvent::Refused {
                 request: r,
@@ -2352,6 +2354,7 @@ impl<S: EventSource> Shell<S> {
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. }
             | LibraryEvent::Artwork { .. }
+            | LibraryEvent::ArtworkReset { .. }
             | LibraryEvent::Places { .. }
             | LibraryEvent::Place { .. }
             | LibraryEvent::RowChanged { .. }

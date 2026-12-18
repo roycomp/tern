@@ -218,6 +218,7 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
             | LibraryEvent::Details { .. }
             | LibraryEvent::Artwork { .. }
             | LibraryEvent::ItemChanged { .. }
+            | LibraryEvent::ArtworkReset { .. }
             | LibraryEvent::Matching { .. }
             | LibraryEvent::RatingsChanged { .. }
             | LibraryEvent::Explore { .. }
@@ -411,6 +412,7 @@ fn library_backlog(request: LibraryRequest) -> CoreEvent {
         | LibraryRequest::SetSeasonWatched { .. }
         | LibraryRequest::RemoveSeason { .. }
         | LibraryRequest::SetArtwork { .. }
+        | LibraryRequest::ResetArtwork
         | LibraryRequest::Scan
         | LibraryRequest::SetPlace { .. } => LibraryEvent::Refused { request, refusal },
     }

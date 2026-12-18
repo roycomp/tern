@@ -160,6 +160,11 @@ fn roots() -> Vec<Root> {
 }
 
 /// The program's library over `fs`, the store in `scratch`, with the shell's rig's roots.
+/// A scratch file written (a test's own, beside what the code under test writes).
+pub(crate) fn put(path: &Path, bytes: &[u8]) {
+    std::fs::write(path, bytes).expect("a scratch file");
+}
+
 pub(crate) fn config_for_shell(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
     let mut cfg = config(scratch, fs);
     cfg.roots = vec![Root {

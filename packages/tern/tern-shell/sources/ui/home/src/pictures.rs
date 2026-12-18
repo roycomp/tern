@@ -502,6 +502,8 @@ impl Pictures {
             | LibraryEvent::EpisodesChanged { .. }
             // a result's pictures are asked as any other's, once drawn
             | LibraryEvent::Search { .. } => false,
+            // placeholder for the availability work
+            LibraryEvent::ArtworkReset { .. } => false,
         }
     }
 

@@ -114,6 +114,8 @@ impl Asked {
             | LibraryRequest::SetSeasonWatched { .. }
             | LibraryRequest::RemoveSeason { .. }
             | LibraryRequest::Search { .. } => None,
+            // placeholder for the availability work
+            LibraryRequest::ResetArtwork => None,
         }
     }
 }
@@ -476,6 +478,8 @@ impl Library {
                         | LibraryRequest::SetSeasonWatched { .. }
                         | LibraryRequest::RemoveSeason { .. }
                         | LibraryRequest::Search { .. } => return Vec::new(),
+                        // placeholder for the availability work
+                        LibraryRequest::ResetArtwork => return Vec::new(),
                     };
                     if self.answered(id).is_some() {
                         self.later(what, refusal, now);
@@ -541,6 +545,8 @@ impl Library {
             | LibraryEvent::Place { .. }
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. } => Vec::new(),
+            // placeholder for the availability work
+            LibraryEvent::ArtworkReset { .. } => Vec::new(),
             // a season marked or removed: the show's view, if open, asks again
             LibraryEvent::EpisodesChanged { show } => vec![Update::EpisodesChanged(show)],
             // only the last search's answers: an older one's (late, or still asking TMDB) dropped

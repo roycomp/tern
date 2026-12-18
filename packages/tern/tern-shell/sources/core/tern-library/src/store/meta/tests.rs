@@ -916,3 +916,118 @@ fn schema_11_chooses_backdrops_again_keeping_the_old_until_the_new_comes() {
         Some("/plain501.jpg".into())
     );
 }
+
+/// Resetting the artwork: the user's choices undone, every picture's row gone with the files
+/// they named (returned for the caller), Explore's lists gone, every matched title due again
+/// at once; files left to remove until the caller says so. Fetched again, a title takes its
+/// default artwork, not the one chosen before. Again: the same, with nothing left.
+#[test]
+fn resetting_the_artwork_undoes_the_choices_and_empties_the_cache() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("meta-reset");
+    let mut lib = Library::open(&s.0).expect("open");
+    let place = lib.place(Path::new("/m")).expect("place");
+    add(&mut lib, place, "The Paper Boat (2011).mkv", 1);
+    add(&mut lib, place, "Quiet Meadow (2004).mkv", 2);
+    let mut titles = Vec::new();
+    for (task, tmdb) in lib
+        .groups_to_match(NOW, "en-US", 10)
+        .expect("tasks")
+        .into_iter()
+        .zip([501, 502])
+    {
+        let mut record = film_record(tmdb);
+        record.poster = pic(&format!("/p{tmdb}.jpg"), "w342");
+        record.backdrop = pic(&format!("/b{tmdb}.jpg"), "original");
+        let t = lib
+            .put_title(TitleKind::Film, &record, "en-US", NOW)
+            .expect("title");
+        lib.set_matched(task.id, t, NOW).expect("matched");
+        titles.push(t);
+    }
+    let (boat, meadow) = (titles[0], titles[1]);
+    let default = backdrop_of(&mut lib, boat).expect("a backdrop");
+    lib.picture_fetched(default, "aa/aa00000000000001", 700, NOW)
+        .expect("fetched");
+    let chosen = lib
+        .picture_rows(&[
+            PictureRef {
+                path: "/mine.jpg".into(),
+                size: "original",
+            },
+            PictureRef {
+                path: "/myposter.jpg".into(),
+                size: "w342",
+            },
+        ])
+        .expect("rows");
+    lib.picture_fetched(chosen[0], "bb/bb00000000000001", 700, NOW)
+        .expect("fetched");
+    assert_eq!(
+        lib.set_artwork(
+            meadow,
+            Some(chosen[1]),
+            Some(chosen[0]),
+            ("w342", "original")
+        ),
+        Ok(true)
+    );
+    lib.put_explore(
+        TitleKind::Film,
+        "popular",
+        "en-US/US/en",
+        None,
+        NOW,
+        &[crate::store::ratings::ExploreRecord {
+            tmdb: 910_001,
+            title: "Glass Harbour".into(),
+            poster: pic("/gh.jpg", "w342"),
+            ..Default::default()
+        }],
+    )
+    .expect("a list");
+    assert_eq!(lib.groups_to_match(NOW + 1, "en-US", 10), Ok(vec![]));
+    assert_eq!(lib.artwork_reset_pending(), Ok(false));
+
+    let done = lib.reset_artwork().expect("reset");
+    assert_eq!((done.titles, done.picked), (2, 1));
+    assert!(done.pictures >= 6, "{}", done.pictures);
+    assert_eq!(done.files, ["aa/aa00000000000001", "bb/bb00000000000001"]);
+    assert_eq!(done.groups.len(), 2);
+    assert!(done.groups.iter().all(|(_, k)| *k == TitleKind::Film));
+    assert_eq!(lib.artwork_reset_pending(), Ok(true));
+    // no picture, no choice, no Explore list; both due at once, by their ids
+    assert_eq!(lib.picture(default), Ok(None));
+    assert_eq!(lib.picture(chosen[0]), Ok(None));
+    assert_eq!(backdrop_of(&mut lib, meadow), None);
+    assert!(!lib.file_named("aa/aa00000000000001").expect("read"));
+    assert_eq!(lib.explore_list("popular"), Ok(None));
+    let picked: i64 = lib
+        .stmt("SELECT count(*) FROM titles WHERE poster_picked + backdrop_picked > 0")
+        .expect("statement")
+        .query_one(&[], |r| r.int(0))
+        .expect("read")
+        .unwrap_or(-1);
+    assert_eq!(picked, 0);
+    let due = lib.groups_to_match(NOW + 1, "en-US", 10).expect("tasks");
+    let mut needs: Vec<Need> = due.iter().map(|t| t.need).collect();
+    needs.sort_by_key(|n| format!("{n:?}"));
+    assert_eq!(
+        needs,
+        [Need::Refresh { tmdb: 501 }, Need::Refresh { tmdb: 502 }]
+    );
+    // fetched again: the default, not the one chosen before
+    let mut record = film_record(502);
+    record.backdrop = pic("/b502.jpg", "original");
+    lib.put_title(TitleKind::Film, &record, "en-US", NOW + 2)
+        .expect("again");
+    let row = backdrop_of(&mut lib, meadow).and_then(|p| lib.picture(p).expect("read"));
+    assert_eq!(row.map(|r| r.path), Some("/b502.jpg".to_string()));
+    // the files removed: said so; again, nothing more to remove
+    lib.artwork_reset_swept().expect("swept");
+    assert_eq!(lib.artwork_reset_pending(), Ok(false));
+    let again = lib.reset_artwork().expect("again");
+    assert_eq!((again.picked, again.files.len()), (0, 0));
+}

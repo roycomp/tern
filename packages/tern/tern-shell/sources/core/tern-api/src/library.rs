@@ -87,6 +87,21 @@
 //!   its details ([`LibraryEvent::Details`]).
 //! - **The notice** TMDB's terms require, for a UI's About: [`TMDB_NOTICE`] (with TMDB's logo,
 //!   less prominent than the UI's own marks).
+//! - **Resetting the artwork:** [`LibraryRequest::ResetArtwork`] undoes every choice of a
+//!   poster or a backdrop the user made ([`LibraryRequest::SetArtwork`]), empties the box's
+//!   picture cache (its files and what it knew of them; nothing outside the cache is
+//!   touched, never a file on a share) and fetches every matched title's details again at
+//!   the library's usual pace, which chooses its artwork as for a title matched anew. It is
+//!   answered [`LibraryEvent::ArtworkReset`] once done, then every row and full list of each
+//!   kind is said changed ([`LibraryEvent::RowChanged`], [`LibraryEvent::ListChanged`]) and
+//!   every Explore list ([`LibraryEvent::ExploreChanged`] for each of
+//!   [`ExploreList::ALL`]): until a title is fetched again its items have no artwork, then
+//!   [`LibraryEvent::ItemChanged`] brings it, and each picture is fetched again as it is
+//!   asked for. Every [`PictureId`] known before is gone ([`LibraryError::NoPicture`]).
+//!   Refused [`LibraryError::Busy`] while one is under way, [`LibraryError::Unreachable`]
+//!   when TMDB can't be asked at all (a build without HTTPS, or no store). A reset cut short
+//!   (the box going off) leaves a working library: what it did is whole or not done, and the
+//!   cache's files left are removed at the next start.
 //!
 //! # Ratings (step 3: MDBList)
 //!
@@ -976,6 +991,10 @@ pub enum LibraryRequest {
         poster: Option<PictureId>,
         backdrop: Option<PictureId>,
     },
+    /// Every title's artwork back to TMDB's default, the picture cache emptied and filled
+    /// again (the module's comment, "Resetting the artwork"). Answered by
+    /// [`LibraryEvent::ArtworkReset`], or refused.
+    ResetArtwork,
     /// Scan every place now.
     Scan,
     /// The places, with what each holds.
@@ -1083,6 +1102,10 @@ pub enum LibraryEvent {
     /// An item's details or artwork came (it was matched, matched again, or its artwork
     /// chosen): the item as it is now.
     ItemChanged { item: Item },
+    /// The answer to [`LibraryRequest::ResetArtwork`]: the choices undone and the cache
+    /// emptied; `titles` matched titles are being fetched again (their artwork comes with
+    /// [`LibraryEvent::ItemChanged`]), `pictures` of the cache's files were removed.
+    ArtworkReset { titles: u32, pictures: u32 },
     /// Where matching with TMDB stands: at most once a second while a round runs, and at
     /// each round's end (merged while they wait: only the latest matters).
     Matching { progress: MatchProgress },

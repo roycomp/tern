@@ -727,3 +727,131 @@ fn a_new_backdrop_size_fetches_the_backdrops_again() {
 }
 
 mod mdb;
+
+/// The cache's files under `dir`, by their names (`ab/ab…`).
+fn cached(dir: &std::path::Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for sub in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        for f in std::fs::read_dir(sub.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            names.push(format!(
+                "{}/{}",
+                sub.file_name().to_string_lossy(),
+                f.file_name().to_string_lossy()
+            ));
+        }
+    }
+    names.sort();
+    names
+}
+
+/// Resetting the artwork through the host: the user's poster forgotten and its file
+/// removed, nothing outside the cache's own files touched, the answer and every row, list
+/// and Explore list said changed; the film fetched again with TMDB's default poster, a new
+/// picture's id, the old ids gone.
+#[test]
+fn resetting_the_artwork_empties_the_cache_and_fetches_the_defaults_again() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (mut r, film) = matched_rig(&scratch, &fs, &asked);
+    let choices = r.artwork(film).expect("listed");
+    let chosen = choices.posters[1].picture;
+    r.host
+        .ask(LibraryRequest::SetArtwork {
+            item: film,
+            poster: Some(chosen),
+            backdrop: None,
+        })
+        .expect("asked");
+    r.seen("the choice", |n| match n {
+        LibraryNote::Event(LibraryEvent::ItemChanged { item }, _) if item.id == film => item
+            .artwork
+            .as_ref()
+            .and_then(|a| (a.poster == Some(chosen)).then_some(())),
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    // the chosen poster fetched into the cache
+    let _ = r.picture(chosen);
+    let ready = |n: &LibraryNote| matches!(n, LibraryNote::Event(LibraryEvent::PictureReady { picture }, _) if *picture == chosen);
+    let came = r.heard.iter().any(ready) || r.comes(Duration::from_secs(10), ready);
+    assert!(
+        came || r.picture(chosen).is_ok(),
+        "the chosen poster cached"
+    );
+    let dir = scratch.0.join("pictures");
+    let chosen_file = tern_library::pictures::file_name("w342", "/tl2.jpg");
+    assert!(cached(&dir).contains(&chosen_file), "{:?}", cached(&dir));
+    // what isn't the cache's own: beside it, and in it under another name
+    let beside = scratch.0.join("beside.jpg");
+    put(&beside, JPEG);
+    let other = dir.join("notes.txt");
+    put(&other, b"x");
+    let details_before = asked
+        .lock()
+        .expect("asked")
+        .iter()
+        .filter(|a| a.contains("/3/movie/11?"))
+        .count();
+
+    r.heard.clear();
+    r.host.ask(LibraryRequest::ResetArtwork).expect("asked");
+    let (titles, pictures) = r.seen("the reset", |n| match n {
+        LibraryNote::Event(LibraryEvent::ArtworkReset { titles, pictures }, _) => {
+            Some((*titles, *pictures))
+        }
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    assert!(titles >= 1 && pictures >= 1, "{titles} {pictures}");
+    for list in tern_api::library::ExploreList::ALL {
+        r.seen("Explore changed", |n| match n {
+            LibraryNote::Event(LibraryEvent::ExploreChanged { list: l, .. }, _) if *l == list => {
+                Some(())
+            }
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        });
+    }
+    r.seen("films changed", |n| match n {
+        LibraryNote::Event(LibraryEvent::ListChanged { kind: Kind::Films }, _) => Some(()),
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    assert!(
+        !cached(&dir).contains(&chosen_file),
+        "the choice's file gone"
+    );
+    assert!(beside.exists() && other.exists(), "nothing else touched");
+    assert_eq!(r.picture(chosen), Err(LibraryError::NoPicture));
+    // fetched again: TMDB's default poster, under a new id
+    let art = r.seen("the film again", |n| match n {
+        LibraryNote::Event(LibraryEvent::ItemChanged { item }, _) if item.id == film => {
+            item.artwork.clone().filter(|a| a.poster.is_some())
+        }
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    let poster = art.poster.expect("a poster");
+    assert!(poster.0 > chosen.0, "ids never used again");
+    let details_after = asked
+        .lock()
+        .expect("asked")
+        .iter()
+        .filter(|a| a.contains("/3/movie/11?"))
+        .count();
+    assert!(details_after > details_before, "the details fetched again");
+    let ready = |n: &LibraryNote| matches!(n, LibraryNote::Event(LibraryEvent::PictureReady { picture }, _) if *picture == poster);
+    let came = r.heard.iter().any(ready) || r.comes(Duration::from_secs(10), ready);
+    assert!(
+        came || r.picture(poster).is_ok(),
+        "the default poster fetched"
+    );
+    assert!(
+        cached(&dir).contains(&tern_library::pictures::file_name("w342", "/tl.jpg")),
+        "{:?}",
+        cached(&dir)
+    );
+}

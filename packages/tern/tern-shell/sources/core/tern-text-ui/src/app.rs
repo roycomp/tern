@@ -402,6 +402,7 @@ impl App {
                 | LibraryRequest::RemoveSeason { .. }
                 | LibraryRequest::Artwork { .. }
                 | LibraryRequest::SetArtwork { .. }
+                | LibraryRequest::ResetArtwork
                 | LibraryRequest::Scan
                 | LibraryRequest::Places { .. }
                 | LibraryRequest::SetPlace { .. }

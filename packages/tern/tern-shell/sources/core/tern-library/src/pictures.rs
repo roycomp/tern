@@ -116,6 +116,44 @@ impl Cache {
         tern_core::store::remove(&self.path(name)?)
     }
 
+    /// Removes every file of the cache's folder [`file_name`] makes (`ab/ab…`) that `keep`
+    /// doesn't keep, listed through the core's read-only lister; nothing else is touched
+    /// (another name, a link, a folder). Returns how many went; a folder that can't be listed
+    /// is an error (none yet: nothing to remove).
+    pub fn sweep(&self, mut keep: impl FnMut(&str) -> bool) -> io::Result<usize> {
+        let top = match tern_core::readonly::read_dir(&self.dir) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        let mut gone = 0;
+        for sub in top.flatten() {
+            let Some(sub_name) = sub.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if sub_name.len() != 2
+                || !sub_name.bytes().all(|b| b.is_ascii_hexdigit())
+                || !sub.file_type().is_ok_and(|t| t.is_dir())
+            {
+                continue;
+            }
+            let Ok(files) = tern_core::readonly::read_dir(&sub.path()) else {
+                continue;
+            };
+            for f in files.flatten() {
+                let Some(name) = f.file_name().to_str().map(|n| format!("{sub_name}/{n}")) else {
+                    continue;
+                };
+                if !valid_name(&name) || !f.file_type().is_ok_and(|t| t.is_file()) || keep(&name) {
+                    continue;
+                }
+                self.remove(&name)?;
+                gone += 1;
+            }
+        }
+        Ok(gone)
+    }
+
     /// Whether the cache's folder may be written: not under the shares.
     pub fn writable(&self) -> bool {
         tern_core::store::writable_path(&self.dir)
@@ -243,6 +281,31 @@ mod tests {
         assert!(c.read(&n).is_err());
         c.remove(&n).expect("gone: no error");
         let _ = std::fs::remove_dir_all(&c.dir);
+    }
+
+    /// A sweep removes the cache's own files only (by their names' shape), those `keep`
+    /// keeps stay, and nothing beside the folder or of another shape is touched.
+    #[test]
+    fn a_sweep_removes_the_cache_s_files_only() {
+        let real = std::fs::canonicalize(std::env::temp_dir()).expect("temp");
+        let root = real.join(format!("tern-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let c = Cache::new(root.join("pictures"));
+        assert_eq!(c.sweep(|_| false).ok(), Some(0), "no folder yet");
+        let (a, b) = (file_name("w342", "/a.jpg"), file_name("w342", "/b.jpg"));
+        c.save(&a, b"\xFF\xD8\xFF").expect("saved");
+        c.save(&b, b"\xFF\xD8\xFF").expect("saved");
+        let beside = root.join("beside.jpg");
+        std::fs::write(&beside, b"x").expect("beside");
+        std::fs::write(c.dir.join("notes.txt"), b"x").expect("other");
+        let odd = c.dir.join(&a[..2]).join("not-a-hash");
+        std::fs::write(&odd, b"x").expect("odd");
+        assert_eq!(c.sweep(|n| n == b).ok(), Some(1));
+        assert!(c.read(&a).is_err() && c.read(&b).is_ok());
+        assert!(beside.exists() && odd.exists() && c.dir.join("notes.txt").exists());
+        assert_eq!(c.sweep(|_| false).ok(), Some(1));
+        assert_eq!(c.sweep(|_| false).ok(), Some(0), "again: nothing left");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

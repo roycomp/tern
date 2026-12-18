@@ -542,6 +542,7 @@ impl Shelves {
             LibraryEvent::Places { .. }
             | LibraryEvent::Place { .. }
             | LibraryEvent::Refused { .. }
+            | LibraryEvent::ArtworkReset { .. }
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. }
             | LibraryEvent::Artwork { .. }

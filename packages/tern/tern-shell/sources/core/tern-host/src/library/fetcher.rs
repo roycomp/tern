@@ -42,6 +42,16 @@
 //! (a list kept is shown only for the scope it was fetched for: the language, the country,
 //! the switch) ([`FetchShared::set_prefs`]).
 //!
+//! **Resetting the artwork** (`LibraryRequest::ResetArtwork`, [`FetchShared::want_reset`]):
+//! done on this thread, the one that writes the picture cache, between two steps (a round
+//! under way ends at the next, and the next starts after): the store's part in one
+//! transaction (`Library::reset_artwork`: the choices undone, the pictures' rows and
+//! Explore's lists gone, every matched title due again), then every file of the cache's
+//! folder nothing names removed (`Cache::sweep`); a stop in between is finished at the next
+//! start. Answered `ArtworkReset`, then every row, list and Explore list said changed; the
+//! titles come again at the round's pace. One at a time: another asked meanwhile is refused
+//! `Busy`.
+//!
 //! **Progress:** counts only, never a title: a journal line at most every
 //! [`super::MATCH_LOG_EVERY`] while a round runs and at the end of a round that matched or
 //! failed (films and shows matched, unmatched and to do; pictures cached and to fetch;
@@ -79,8 +89,21 @@ pub(super) struct FetchShared {
     changed: Condvar,
 }
 
+/// Where a reset of the artwork stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Reset {
+    #[default]
+    None,
+    /// Asked: done before the next step.
+    Asked,
+    /// Under way.
+    Running,
+}
+
 #[derive(Default)]
 struct FetchWish {
+    /// A reset of the artwork asked or under way.
+    reset: Reset,
     prefs: Option<LibraryPrefs>,
     /// Explore's country, as the settings say or worked out (`super::region`).
     region: String,
@@ -222,6 +245,7 @@ impl FetchShared {
         Waiting {
             artwork: w.artwork.drain(..).map(|(item, ..)| item).collect(),
             explore: w.explore.drain(..).collect(),
+            reset: false,
         }
     }
 
@@ -230,7 +254,29 @@ impl FetchShared {
     fn go_idle(&self) -> Waiting {
         let mut w = self.lock();
         w.idle = true;
-        Self::drain(&mut w)
+        let reset = std::mem::take(&mut w.reset) == Reset::Asked;
+        Waiting {
+            reset,
+            ..Self::drain(&mut w)
+        }
+    }
+
+    /// A reset of the artwork (`LibraryRequest::ResetArtwork`), done by the thread between
+    /// two steps. Err: `Busy` while one is asked or under way; `Unreachable` when the thread
+    /// asks nothing (no HTTPS, no store: nothing could be fetched again).
+    pub(super) fn want_reset(&self) -> Result<(), LibraryError> {
+        let mut w = self.lock();
+        if w.idle {
+            return Err(LibraryError::Unreachable);
+        }
+        if w.reset != Reset::None {
+            return Err(LibraryError::Busy);
+        }
+        w.reset = Reset::Asked;
+        w.kick = true;
+        drop(w);
+        self.changed.notify_all();
+        Ok(())
     }
 
     /// Where Explore stands, for the worker.
@@ -570,7 +616,7 @@ impl Control for Ctl<'_> {
 
     fn interrupted(&self) -> bool {
         let w = self.shared.lock();
-        w.stop || w.generation != self.generation
+        w.stop || w.generation != self.generation || w.reset == Reset::Asked
     }
 
     fn tell(&mut self, lib: &mut Library, news: News) {
@@ -749,6 +795,9 @@ fn context(p: &LibraryPrefs, region: &str) -> Option<Context> {
 struct Waiting {
     artwork: Vec<ItemId>,
     explore: Vec<(ExploreWish, Vec<QueryId>)>,
+    /// A reset of the artwork asked (only as the thread goes idle: without a key, it is
+    /// done all the same).
+    reset: bool,
 }
 
 /// An Explore wish's failure as a UI's.
@@ -766,6 +815,15 @@ fn explore_error(f: &ExploreFail) -> ExploreError {
 /// What waited and can't be had now: answered so (artwork `Unreachable`, Explore's wishes
 /// `explore`).
 fn unreachable(notify: &Notify, waiting: Waiting, explore: ExploreError) {
+    if waiting.reset {
+        notify(LibraryNote::Event(
+            LibraryEvent::Refused {
+                request: tern_api::library::LibraryRequest::ResetArtwork,
+                refusal: LibraryError::Unreachable,
+            },
+            Vec::new(),
+        ));
+    }
     for item in waiting.artwork {
         notify(LibraryNote::Event(
             LibraryEvent::Artwork {
@@ -838,6 +896,11 @@ impl FetchThread {
         let Some(mut lib) = super::open(&self.path) else {
             return unreachable(&self.notify, self.shared.go_idle(), idle);
         };
+        // a reset of the artwork the last run didn't finish: its files removed now
+        if lib.artwork_reset_pending().unwrap_or(false) {
+            let gone = self.sweep(&mut lib);
+            log!("library: the artwork reset cut short: {gone} picture file(s) removed now");
+        }
         let mut pace = Pace::default();
         let mut mdb = Mdb::default();
         let mut report = Report {
@@ -881,6 +944,10 @@ impl FetchThread {
                 (w.prefs.clone(), w.region.clone(), w.generation)
             };
             last = Some(generation);
+            if self.reset_artwork(&mut lib) {
+                // the next round with the settings' new generation
+                continue;
+            }
             let Some(prefs) = prefs else {
                 continue;
             };
@@ -924,6 +991,7 @@ impl FetchThread {
             let mut unanswered = Waiting {
                 artwork: ctl.asked.take().into_iter().collect(),
                 explore: ctl.exploring.take().into_iter().collect(),
+                reset: false,
             };
             let why = match outcome {
                 Outcome::BadKey => ExploreError::KeyRefused,
@@ -1042,6 +1110,108 @@ impl FetchThread {
         }
     }
 
+    /// A reset of the artwork, when one is asked (the module's comment): the store's part,
+    /// the cache's files removed, the answer and the changes told. True when one was done
+    /// (or failed): the settings' generation moved on, the next round starts at once.
+    fn reset_artwork(&self, lib: &mut Library) -> bool {
+        {
+            let mut w = self.shared.lock();
+            if w.reset != Reset::Asked {
+                return false;
+            }
+            w.reset = Reset::Running;
+        }
+        let answer = match lib.reset_artwork() {
+            Ok(done) => {
+                let gone = self.sweep(lib);
+                log!(
+                    "library: artwork reset by the user: {} choice(s) undone, {} picture(s) \
+                     forgotten, {gone} file(s) removed; {} title(s) fetched again",
+                    done.picked,
+                    done.pictures,
+                    done.titles
+                );
+                LibraryEvent::ArtworkReset {
+                    titles: done.titles,
+                    pictures: gone,
+                }
+            }
+            Err(e) => {
+                log!("library: the artwork reset failed: {e}; nothing changed");
+                LibraryEvent::Refused {
+                    request: tern_api::library::LibraryRequest::ResetArtwork,
+                    refusal: conv::error(&e),
+                }
+            }
+        };
+        let done = matches!(answer, LibraryEvent::ArtworkReset { .. });
+        {
+            // what was kept in memory names pictures gone: dropped (the searches kept with
+            // the settings' generation, which moves on)
+            let mut w = self.shared.lock();
+            w.reset = Reset::None;
+            if done {
+                w.films.clear();
+                w.listed.clear();
+                w.searched.clear();
+                w.explore_failed.clear();
+                w.generation += 1;
+            }
+            w.kick = true;
+        }
+        (self.notify)(LibraryNote::Event(answer, Vec::new()));
+        if done {
+            for kind in [Kind::Films, Kind::Shows] {
+                for row in [
+                    Row::Resume,
+                    Row::Continue,
+                    Row::RecentlyAdded,
+                    Row::TopOfYear,
+                ] {
+                    (self.notify)(LibraryNote::Event(
+                        LibraryEvent::RowChanged { row, kind },
+                        Vec::new(),
+                    ));
+                }
+                (self.notify)(LibraryNote::Event(
+                    LibraryEvent::ListChanged { kind },
+                    Vec::new(),
+                ));
+            }
+            for list in ExploreList::ALL {
+                (self.notify)(LibraryNote::Event(
+                    LibraryEvent::ExploreChanged { list, error: None },
+                    Vec::new(),
+                ));
+            }
+        }
+        true
+    }
+
+    /// Every file of the picture cache's folder no picture's row names removed (after a
+    /// reset of the artwork, when none does), then the reset said finished; how many went.
+    /// A folder that can't be listed leaves the reset unfinished (tried again at the next
+    /// start).
+    fn sweep(&self, lib: &mut Library) -> u32 {
+        match self
+            .cache
+            .sweep(|name| lib.file_named(name).unwrap_or(true))
+        {
+            Ok(gone) => {
+                if let Err(e) = lib.artwork_reset_swept() {
+                    log!("library: the artwork reset's end not kept: {e}");
+                }
+                u32::try_from(gone).unwrap_or(u32::MAX)
+            }
+            Err(e) => {
+                log!(
+                    "library: the picture cache can't be listed ({e}): its files are removed at the next start"
+                );
+                0
+            }
+        }
+    }
+
     /// How long until the next round with nothing asked: the scanner's waits after
     /// failures, else the daily recheck.
     fn wait(&self, failures: usize) -> Duration {
@@ -1071,7 +1241,7 @@ impl FetchThread {
         };
         unreachable(&self.notify, waiting, ExploreError::KeyRefused);
         let mut w = self.shared.lock();
-        while !w.stop && w.generation == generation {
+        while !w.stop && w.generation == generation && w.reset != Reset::Asked {
             w = self
                 .shared
                 .changed
@@ -1106,6 +1276,7 @@ fn offline_after(offline: usize, answered: bool, ended_on_explore: bool) -> usiz
 fn wakes(w: &FetchWish, offline: usize, last: Option<u64>) -> bool {
     w.stop
         || w.network_up
+        || w.reset == Reset::Asked
         || !w.artwork.is_empty()
         || !w.explore.is_empty()
         || (w.kick && (offline == 0 || last != Some(w.generation)))
@@ -1265,6 +1436,41 @@ mod tests {
     /// A wish is taken only while something will answer it: not before the settings come,
     /// nor past the queue's room; one queued while the thread finds it can ask nothing (no
     /// HTTPS here) is answered as it stops taking them, and none is taken after.
+    /// A reset of the artwork is taken once at a time (`Busy` while one waits) and wakes
+    /// the thread; one asked as the thread goes idle is refused
+    /// `Unreachable`, and none is taken after.
+    #[test]
+    fn a_reset_of_the_artwork_is_one_at_a_time() {
+        let shared = Arc::new(FetchShared::default());
+        assert_eq!(shared.want_reset(), Ok(()), "even before the settings");
+        assert_eq!(shared.want_reset(), Err(LibraryError::Busy));
+        {
+            let w = shared.lock();
+            assert!(wakes(&w, 3, Some(w.generation)), "wakes the thread");
+        }
+        let (t, heard) = thread(&shared);
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(true).expect("ready");
+        t.run(rx);
+        let refused: Vec<LibraryEvent> = heard
+            .lock()
+            .expect("heard")
+            .iter()
+            .filter_map(|n| match n {
+                LibraryNote::Event(e @ LibraryEvent::Refused { .. }, _) => Some(e.clone()),
+                LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            refused,
+            [LibraryEvent::Refused {
+                request: tern_api::library::LibraryRequest::ResetArtwork,
+                refusal: LibraryError::Unreachable
+            }]
+        );
+        assert_eq!(shared.want_reset(), Err(LibraryError::Unreachable));
+    }
+
     #[test]
     fn a_wish_queued_as_the_thread_goes_idle_is_answered() {
         let shared = Arc::new(FetchShared::default());

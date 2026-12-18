@@ -49,6 +49,21 @@ pub const CAST_KEPT: usize = 10;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct GroupId(pub i64);
 
+/// What [`Library::reset_artwork`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ArtworkReset {
+    /// Matched titles whose artwork is fetched again.
+    pub titles: u32,
+    /// Titles whose poster or backdrop the user had chosen.
+    pub picked: u32,
+    /// Pictures' rows dropped.
+    pub pictures: u32,
+    /// The cache's files those rows named (for the caller to remove).
+    pub files: Vec<String>,
+    /// The matched groups and their kinds (their items changed: no artwork until fetched).
+    pub groups: Vec<(GroupId, TitleKind)>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PictureId(pub i64);
 
@@ -1404,6 +1419,85 @@ impl Library {
             }
             Ok(gone)
         })
+    }
+
+    /// Every title's artwork back to TMDB's default, the picture cache emptied
+    /// (`LibraryRequest::ResetArtwork`), in one transaction: the user's choices of a poster
+    /// and a backdrop undone (`poster_picked`, `backdrop_picked`), every picture's row gone
+    /// (the titles', seasons' and episodes' references to them with them: none until fetched
+    /// again), Explore's lists gone (fetched again when asked), and every matched title and
+    /// its seasons due to be fetched again at once, at the fetcher's pace, which chooses
+    /// their artwork anew and makes rows for it (each fetched as before). The files the rows
+    /// named are returned for the caller to remove, and `state` says files are left to
+    /// remove ([`Library::artwork_reset_pending`]) until the caller says it has
+    /// ([`Library::artwork_reset_swept`]): a stop in between leaves a working library whose
+    /// files are removed at the next start. Running it again does the same again.
+    pub fn reset_artwork(&mut self) -> Result<ArtworkReset> {
+        self.transaction(|lib| {
+            let files = lib
+                .stmt("SELECT DISTINCT file FROM pictures WHERE file IS NOT NULL ORDER BY file")?
+                .query(&[], |r| r.text(0))?;
+            let picked = lib
+                .stmt(
+                    "UPDATE titles SET poster_picked = 0, backdrop_picked = 0 \
+                       WHERE poster_picked != 0 OR backdrop_picked != 0",
+                )?
+                .execute(&[])?;
+            lib.stmt("UPDATE titles SET fetched = 0")?.execute(&[])?;
+            lib.stmt("UPDATE seasons SET fetched = 0")?.execute(&[])?;
+            let pictures = lib.stmt("DELETE FROM pictures")?.execute(&[])?;
+            lib.stmt("DELETE FROM explore_lists")?.execute(&[])?;
+            lib.stmt("UPDATE groups SET tried = NULL WHERE state = 1")?
+                .execute(&[])?;
+            lib.stmt(
+                "INSERT INTO state (key, value) VALUES ('artwork_reset', 'files') \
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            )?
+            .execute(&[])?;
+            let titles = lib
+                .stmt(
+                    "SELECT count(DISTINCT t.id) FROM titles t JOIN groups g ON g.title = t.id \
+                     WHERE g.state = 1",
+                )?
+                .query_one(&[], |r| r.int(0))?
+                .unwrap_or(0);
+            let groups = lib
+                .stmt("SELECT id, kind FROM groups WHERE state = 1 ORDER BY id")?
+                .query(&[], |r| {
+                    Ok((GroupId(r.int(0)?), TitleKind::from_code(r.int(1)?)))
+                })?;
+            Ok(ArtworkReset {
+                titles: u32::try_from(titles).unwrap_or(u32::MAX),
+                picked: u32::try_from(picked).unwrap_or(u32::MAX),
+                pictures: u32::try_from(pictures).unwrap_or(u32::MAX),
+                files,
+                groups,
+            })
+        })
+    }
+
+    /// Whether a reset of the artwork left the cache's files to remove
+    /// ([`Library::reset_artwork`]).
+    pub fn artwork_reset_pending(&mut self) -> Result<bool> {
+        Ok(self
+            .stmt("SELECT 1 FROM state WHERE key = 'artwork_reset'")?
+            .query_one(&[], |r| r.int(0))?
+            .is_some())
+    }
+
+    /// The cache's files a reset of the artwork left are removed.
+    pub fn artwork_reset_swept(&mut self) -> Result<()> {
+        self.stmt("DELETE FROM state WHERE key = 'artwork_reset'")?
+            .execute(&[])?;
+        Ok(())
+    }
+
+    /// Whether a picture's row names the cache's `file`.
+    pub fn file_named(&mut self, file: &str) -> Result<bool> {
+        Ok(self
+            .stmt("SELECT 1 FROM pictures WHERE file = ?1 LIMIT 1")?
+            .query_one(&[Value::Text(file)], |r| r.int(0))?
+            .is_some())
     }
 
     /// Whether a row other than `id` names the cache's `file` (a file is removed only when

@@ -557,6 +557,60 @@ impl FakeLibrary {
         item
     }
 
+    /// `ResetArtwork` answered: [`LibraryEvent::ArtworkReset`], each item whose artwork was
+    /// chosen as it is again (the show's item too), every row and full list of each kind and
+    /// every Explore list changed.
+    fn reset_artwork(&mut self) -> Vec<CoreEvent> {
+        let mut items: Vec<CoreEvent> = Vec::new();
+        let mut show = false;
+        for e in &mut self.entries {
+            let i = usize::try_from(e.item.id.0.saturating_sub(1)).unwrap_or(0);
+            let default = Self::matched(i, e.item.title.clone()).artwork;
+            if e.item.artwork != default {
+                e.item.artwork = default;
+                show |= e.kind == Kind::Shows;
+                items.push(
+                    LibraryEvent::ItemChanged {
+                        item: e.item.clone(),
+                    }
+                    .into(),
+                );
+            }
+        }
+        if show && self.has_show() {
+            items.push(LibraryEvent::ItemChanged { item: self.show() }.into());
+        }
+        let films = self
+            .of_kind(Kind::Films)
+            .filter(|e| e.item.matched == MatchState::Matched)
+            .count();
+        let titles = films + usize::from(self.has_show());
+        let mut out: Vec<CoreEvent> = vec![
+            LibraryEvent::ArtworkReset {
+                titles: u32::try_from(titles).unwrap_or(u32::MAX),
+                pictures: 0,
+            }
+            .into(),
+        ];
+        out.append(&mut items);
+        for kind in [Kind::Films, Kind::Shows] {
+            out.extend(removed(kind));
+            out.push(
+                LibraryEvent::RowChanged {
+                    row: Row::TopOfYear,
+                    kind,
+                }
+                .into(),
+            );
+        }
+        out.extend(
+            ExploreList::ALL
+                .into_iter()
+                .map(|list| LibraryEvent::ExploreChanged { list, error: None }.into()),
+        );
+        out
+    }
+
     /// The show as one item (`All` of shows).
     pub fn show(&self) -> Item {
         let episodes = self.of_kind(Kind::Shows).count();
@@ -1089,6 +1143,9 @@ impl FakeLibrary {
                     .into(),
                 ]
             }
+            // every item's artwork back to its default at once (the core fetches it again,
+            // its items changed as each title comes), then every row and list changed
+            LibraryRequest::ResetArtwork => self.reset_artwork(),
             LibraryRequest::Remove { item } if *item == show_item() => {
                 if !self.has_show() {
                     return refused(LibraryError::NoSuchItem);
@@ -1831,6 +1888,47 @@ mod tests {
                 (Some(PictureId(21)), Some(PictureId(52)))
             );
         }
+
+        // the artwork reset: the choice undone for every episode and the show's item,
+        // every row, list and Explore list changed
+        let out = library(lib.request(&LibraryRequest::ResetArtwork, &mut s));
+        assert_eq!(
+            out[0],
+            LibraryEvent::ArtworkReset {
+                titles: 4,
+                pictures: 0
+            }
+        );
+        let changed: Vec<&Item> = out
+            .iter()
+            .filter_map(|e| match e {
+                LibraryEvent::ItemChanged { item } => Some(item),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(changed.len(), 4, "three episodes and the show's item");
+        for item in changed {
+            let art = item.artwork.as_deref().expect("artwork");
+            assert_eq!(
+                (art.poster, art.backdrop),
+                (Some(PictureId(51)), Some(PictureId(52)))
+            );
+        }
+        assert!(out.contains(&LibraryEvent::ListChanged { kind: Kind::Films }));
+        assert!(out.contains(&LibraryEvent::RowChanged {
+            row: Row::TopOfYear,
+            kind: Kind::Shows
+        }));
+        assert!(out.contains(&LibraryEvent::ExploreChanged {
+            list: ExploreList::PopularShows,
+            error: None
+        }));
+        // again: nothing chosen, only the answer and the changes
+        let out = library(lib.request(&LibraryRequest::ResetArtwork, &mut s));
+        assert!(
+            !out.iter()
+                .any(|e| matches!(e, LibraryEvent::ItemChanged { .. }))
+        );
 
         // season 1 removed: the rows and list of shows, the show's episodes; the show gone
         let out = library(lib.request(

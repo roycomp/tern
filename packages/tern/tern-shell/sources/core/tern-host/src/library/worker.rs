@@ -228,6 +228,12 @@ impl Worker {
                     Err(e) => self.refuse(r, conv::error(&e)),
                 }
             }
+            // the TMDB thread does it between two steps, and answers (or says it can't)
+            LibraryRequest::ResetArtwork => {
+                if let Err(e) = self.fetch.want_reset() {
+                    self.refuse(LibraryRequest::ResetArtwork, e);
+                }
+            }
             LibraryRequest::Places { id } => {
                 let places = lib
                     .place_summaries()
@@ -603,6 +609,7 @@ impl Worker {
             | LibraryRequest::SetSeasonWatched { .. }
             | LibraryRequest::RemoveSeason { .. }
             | LibraryRequest::SetArtwork { .. }
+            | LibraryRequest::ResetArtwork
             | LibraryRequest::Scan
             | LibraryRequest::SetPlace { .. } => {
                 self.tell(LibraryEvent::Refused { request, refusal })
@@ -794,6 +801,7 @@ impl Worker {
             | LibraryRequest::RemoveSeason { .. }
             | LibraryRequest::Artwork { .. }
             | LibraryRequest::SetArtwork { .. }
+            | LibraryRequest::ResetArtwork
             | LibraryRequest::Row { .. }
             | LibraryRequest::All { .. }
             | LibraryRequest::Play { .. }
