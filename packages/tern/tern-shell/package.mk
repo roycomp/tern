@@ -153,10 +153,21 @@ makeinstall_target() {
 }
 
 post_install() {
-  local list="${TERN_MEDIA_MOUNT}"
+  local trace="" list keys
   local -a urls names
   local url name type path i j
-  local trace="" keys="${INSTALL}/usr/share/tern-shell/keys.conf"
+
+  # Tracing (set -x) is off from here to the end of post_install, first of all, before any
+  # private value (the media addresses, the service addresses and keys) is read: they are
+  # never printed. It is back on at the very end.
+  case "$-" in
+    *x*)
+      trace="yes"
+      set +x
+      ;;
+  esac
+  list="${TERN_MEDIA_MOUNT}"
+  keys="${INSTALL}/usr/share/tern-shell/keys.conf"
 
   enable_service tern.target
   enable_service tern-shell.service
@@ -167,15 +178,6 @@ post_install() {
   if [ "${PKG_TERN_UI}" = "probe" ]; then
     enable_service tern-gpu-probe.service
   fi
-
-  # Tracing (set -x) is off from here to the keys' end: the addresses and keys below are
-  # private and never printed.
-  case "$-" in
-    *x*)
-      trace="yes"
-      set +x
-      ;;
-  esac
 
   # The image's defaults file (tern_core::store::IMAGE_DEFAULTS_PATH; docs/tern-shell/
   # architecture.md, "Settings"), from the gitignored build-options; the box's own settings
@@ -202,7 +204,7 @@ post_install() {
   rm -f ${INSTALL}/usr/share/tern-shell/defaults.conf
   if [ -n "${TERN_AUDIO_LANG}${TERN_RADARR_URL}${TERN_SONARR_URL}" ]; then
     mkdir -p ${INSTALL}/usr/share/tern-shell
-    {
+    (
       echo "# The image's defaults for tern-shell's settings, from the build's options"
       echo "# (tern-shell's package.mk); the box's own settings override them."
       if [ -n "${TERN_AUDIO_LANG}" ]; then
@@ -214,7 +216,7 @@ post_install() {
       if [ -n "${TERN_SONARR_URL}" ]; then
         printf 'sonarr.url=%s\n' "${TERN_SONARR_URL}"
       fi
-    } >${INSTALL}/usr/share/tern-shell/defaults.conf
+    ) >${INSTALL}/usr/share/tern-shell/defaults.conf
     chmod 0644 ${INSTALL}/usr/share/tern-shell/defaults.conf
   fi
 
@@ -225,7 +227,7 @@ post_install() {
   # the starting values of those secret settings (docs/decisions/0013-the-library.md,
   # 0015-requests-to-radarr-and-sonarr.md). An image built with a key is personal,
   # for its owner only (docs/workflows/build.md, "Options"). A value is never printed:
-  # tracing (set -x) is off (above) before any is read and back on after, a refused value
+  # tracing (set -x) is off (above) before any is read and back on at the end, a refused value
   # is not named, and it is written by the printf builtin, quoted, so no character
   # in it is special.
   # a control character (a newline) would start another line, another setting
@@ -250,10 +252,6 @@ post_install() {
         printf 'sonarr.api_key=%s\n' "${TERN_SONARR_KEY}" >>"${keys}"
       fi
   fi
-  if [ -n "${trace}" ]; then
-    set -x
-  fi
-
   # The test media shares (milestone 0): TERN_MEDIA_MOUNT in the gitignored
   # build-options, a space-separated list of nfs://host/path or
   # smb://host/share/path, without credentials. Each becomes a source in the image's seed,
@@ -307,7 +305,7 @@ post_install() {
 
   if [ ${#urls[@]} -gt 0 ]; then
     mkdir -p ${INSTALL}/usr/share/tern-shell
-      {
+      (
         printf '%s\n' "# The image's media sources, from TERN_MEDIA_MOUNT (tern-shell's package.mk)." \
           "# /storage/.config/tern-sources.conf, when there is one, is the list in use instead."
         for i in "${!urls[@]}"; do
@@ -321,7 +319,11 @@ post_install() {
           fi
           printf '\n[%s]\ntype=%s\nhost=%s\npath=%s\n' "${names[i]}" "${type}" "${url%%/*}" "${path}"
         done
-      } >${INSTALL}/usr/share/tern-shell/sources.conf
+      ) >${INSTALL}/usr/share/tern-shell/sources.conf
       chmod 0644 ${INSTALL}/usr/share/tern-shell/sources.conf
+  fi
+
+  if [ -n "${trace}" ]; then
+    set -x
   fi
 }

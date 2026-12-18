@@ -411,6 +411,20 @@ for t in "" 1; do
 done
 unset TRACE
 
+# TERN_MEDIA_MOUNT is private too: under set -x it is in no output (the trace is off
+# before it is read)
+mm="nfs://nas-private.example/srv/secret-media"
+export TRACE=1
+check "media traced: generated" generate mmtrace "${mm}"
+check "media traced: seed" seed_is mmtrace $'[secret-media]\ntype=nfs\nhost=nas-private.example\npath=/srv/secret-media'
+check "media traced: no value in the output" eval \
+  "! grep -qF -e nas-private -e secret-media '${scratch}/mmtrace.out'"
+check "media traced: refused, no value in the output" eval \
+  "! generate mmtracebad 'nfs://nas-private.example/srv/secret media'"
+check "media traced: refused, none in the output" eval \
+  "! grep -qF -e nas-private -e 'secret media' '${scratch}/mmtracebad.died' '${scratch}/mmtracebad.out'"
+unset TRACE
+
 # nothing set: neither file
 check "nothing: no keys file" test ! -e "$(keys_file none)"
 
