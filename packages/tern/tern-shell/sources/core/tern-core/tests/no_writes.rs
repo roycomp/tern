@@ -206,6 +206,16 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         1,
         "/usr/bin/tern-timezone once, at a change of interface.time_zone only",
     ),
+    // SSH's choice (ADR-0017, point 4): its helper by its absolute path, its verb fixed, no
+    // shell, the new password on its standard input; it writes LibreELEC's sshd.conf or
+    // sshd.disabled and its shadow file on the box's own storage, never a share
+    // (packages/tern/tern-ssh)
+    (
+        "core/tern-host/src/ssh.rs",
+        "process::Command",
+        1,
+        "/usr/bin/tern-ssh status|enable|disable|set-password, at a UI's or the setup page's request only",
+    ),
     (
         "core/tern-text-ui/src/snapshot.rs",
         "create_dir_all",

@@ -55,7 +55,8 @@ use tern_api::playback::{
 };
 use tern_api::power::{PowerEvent, PowerRefusal, PowerRequest};
 use tern_api::settings::{Refusal as SettingsRefusal, SettingsEvent, SettingsRequest};
-use tern_api::setup::{SetupError, SetupEvent, SetupRequest, SshError};
+use tern_api::settings::{SettingsId, Value};
+use tern_api::setup::{EndReason, SetupError, SetupEvent, SetupId, SetupRequest, SshError};
 use tern_api::sources::{SCAN_AFTER, SourcesError, SourcesEvent, SourcesRequest};
 use tern_api::ui::{self, Start, Ui};
 use tern_api::{CoreEvent, Request};
@@ -85,8 +86,10 @@ use crate::power::PowerFn;
 use crate::screen::{MakePlayer, OnDisplay, OpenDisplay, Screen, ScreenConfig};
 use crate::session::{OnTv, Sessions, TvPolicy};
 use crate::settings::{Keeper, OnTheBox, Outcome};
+use crate::setup::{Call, Reply, Session, SetupConfig, SetupNote};
 use crate::signals::SignalFd;
 use crate::sources::SourcesKeeper;
+use crate::ssh::{SshGate, SshJob, SshWorker, Wiped};
 use crate::threads;
 use crate::timezone::TimeZone;
 use crate::wake::{self, WakeReader, Waker};
@@ -175,6 +178,8 @@ pub(crate) enum Note {
     UiMode(UiModeOutcome),
     /// The library's threads: an answer, a change, a scan's counts, an item looked up.
     Library(LibraryNote),
+    /// The setup page's server, and SSH's answers (`setup`, `ssh`).
+    Setup(SetupNote),
 }
 
 /// What other threads use to give the loop news: the channel, then a wake-up.
@@ -189,6 +194,15 @@ impl Notifier {
         if self.tx.send(note).is_ok() {
             self.waker.wake();
         }
+    }
+
+    /// The same, never waiting: false when the queue had no room (or the loop is gone).
+    pub(crate) fn try_send(&self, note: Note) -> bool {
+        let sent = self.tx.try_send(note).is_ok();
+        if sent {
+            self.waker.wake();
+        }
+        sent
     }
 }
 
@@ -227,6 +241,12 @@ pub(crate) struct ShellConfig {
     /// The media sources' keeper (`sources::SourcesKeeper` on the box's paths); none: every
     /// sources request is refused `Failed`.
     pub(crate) sources: Option<SourcesKeeper>,
+    /// How setup sessions are made (`setup::SetupConfig::on_the_box`); none: a `Start` is
+    /// refused `Unavailable`.
+    pub(crate) setup: Option<SetupConfig>,
+    /// SSH's helper (`ssh::BoxHelper` on the box); none: SSH's requests are answered
+    /// `Unavailable`.
+    pub(crate) ssh: Option<Arc<SshGate>>,
 }
 
 /// How often the loop tries again what the core does on the user's or the TV's behalf and
@@ -587,6 +607,20 @@ pub(crate) struct Shell<S: EventSource> {
     /// When the library scans after a source added or changed (`SCAN_AFTER` after the
     /// latest: close changes give one scan).
     sources_scan: Option<Duration>,
+    /// How setup sessions are made, if they can be.
+    setup_cfg: Option<SetupConfig>,
+    /// The setup session open, if one is (`setup`).
+    setup: Option<Session>,
+    /// Sessions ended whose thread hasn't yet: joined once it has.
+    setup_ending: Vec<Session>,
+    /// The last session's serial, and the last id the page's requests were made under.
+    setup_serial: u64,
+    setup_ids: u64,
+    /// SSH's helper, and the thread a UI's SSH requests run on.
+    ssh_gate: Option<Arc<SshGate>>,
+    ssh: Option<SshWorker>,
+    /// For the setup page's server: the loop's news.
+    notifier: Notifier,
     /// The library's items the UI was told of, with their files, so a `Play` opens at once
     /// (from the item's resume point) and says what plays.
     items: HashMap<ItemId, (PathBuf, tern_api::library::Item)>,
@@ -697,6 +731,7 @@ impl<S: EventSource> Shell<S> {
             waker: waker.clone(),
         };
         let library_notifier = notifier.clone();
+        let setup_notifier = notifier.clone();
         // the player reports on an mpsc channel; this thread turns each report into news
         // and a wake-up. It ends when the player (the channel's only sender) is gone.
         let (events_tx, events_rx) = mpsc::channel::<PlayerEvent>();
@@ -791,6 +826,22 @@ impl<S: EventSource> Shell<S> {
                 None
             }
         };
+        let ssh = match &cfg.ssh {
+            Some(gate) => {
+                let tell = setup_notifier.clone();
+                match SshWorker::start(
+                    gate.clone(),
+                    Arc::new(move |e| tell.send(Note::Setup(SetupNote::Ssh(e)))),
+                ) {
+                    Ok(w) => Some(w),
+                    Err(e) => {
+                        log!("ssh: no thread for its helper ({e}): its requests are refused");
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
         let front = Front::start(ui, start, link, Box::new(plane), waker, cfg.front)
             .map_err(failed("the ui thread"))?;
         log!("front end: {}", front.name());
@@ -810,6 +861,14 @@ impl<S: EventSource> Shell<S> {
             network_wait: cfg.network_wait,
             sources: cfg.sources,
             sources_scan: None,
+            setup_cfg: cfg.setup,
+            setup: None,
+            setup_ending: Vec::new(),
+            setup_serial: 0,
+            setup_ids: 0,
+            ssh_gate: cfg.ssh,
+            ssh,
+            notifier: setup_notifier,
             items: HashMap::new(),
             library_open: None,
             library_playing: None,
@@ -981,6 +1040,7 @@ impl<S: EventSource> Shell<S> {
         self.power_due(now);
         self.restart(now);
         self.sources_scan_due(now);
+        self.setup_due(now);
         let status = self.player.as_ref().map(|p| p.status()).unwrap_or_default();
         if status.state != self.seen_state {
             log!(
@@ -1037,6 +1097,13 @@ impl<S: EventSource> Shell<S> {
         }
         if let Some(at) = self.sources_scan {
             consider(at);
+        }
+        if let Some(s) = &self.setup {
+            consider(s.ends_at);
+        }
+        if !self.setup_ending.is_empty() {
+            // a thread ended: joined at a later pass
+            consider(now + Duration::from_millis(250));
         }
         if let Some(r) = self.restart.filter(|_| self.ending.is_none()) {
             // the end's time, or while a session is current, when the core stops it or gives
@@ -1161,6 +1228,7 @@ impl<S: EventSource> Shell<S> {
                 self.settings_outcome(out);
             }
             Note::Library(n) => self.library_note(n),
+            Note::Setup(n) => self.setup_note(n),
             Note::UiMode(outcome) => {
                 log!("UI mode: {outcome}");
                 let out = self.settings.ui_mode_applied(outcome);
@@ -1885,6 +1953,12 @@ impl<S: EventSource> Shell<S> {
 
     /// A settings request: the keeper's answer carried out, then given to the front end.
     fn settings_request(&mut self, r: &SettingsRequest) {
+        let out = self.settings_apply(r);
+        self.settings_outcome(out);
+    }
+
+    /// A settings request to the keeper, with what is kept on the box applied: what follows.
+    fn settings_apply(&mut self, r: &SettingsRequest) -> Outcome {
         let (time_zone, network_wait) = (&mut self.time_zone, &self.network_wait);
         let out = self.settings.request_with(r, &mut |change| match change {
             OnTheBox::TimeZone(zone) => time_zone.as_mut().map_or(Ok(()), |tz| tz.apply(zone)),
@@ -1893,7 +1967,36 @@ impl<S: EventSource> Shell<S> {
         if let Some(SettingsEvent::Refused { refusal, .. }) = &out.event {
             log!("{}", settings_refused_text(r, refusal));
         }
+        out
+    }
+
+    /// A setting changed for the core's own reasons (the setup's), as a UI's change is
+    /// carried out; a UI is told of a change made (`by: None`, as for the core's changes),
+    /// not of the answer. The refusal, if refused.
+    fn settings_by_the_core(&mut self, key: &str, value: Value) -> Result<(), SettingsRefusal> {
+        self.setup_ids += 1;
+        let r = SettingsRequest::Set {
+            id: SettingsId(crate::setup::IDS_FROM - self.setup_ids),
+            key: key.into(),
+            value,
+        };
+        let mut out = self.settings_apply(&r);
+        let answer = match out.event.take() {
+            Some(SettingsEvent::Refused { refusal, .. }) => Err(refusal),
+            Some(SettingsEvent::Changed {
+                changes, settings, ..
+            }) => {
+                out.event = Some(SettingsEvent::Changed {
+                    by: None,
+                    changes,
+                    settings,
+                });
+                Ok(())
+            }
+            Some(SettingsEvent::Unchanged { .. }) | None => Ok(()),
+        };
         self.settings_outcome(out);
+        answer
     }
 
     /// What follows from a change of the settings: the store's text to the saver, the UI
@@ -2013,26 +2116,180 @@ impl<S: EventSource> Shell<S> {
             Request::Power(r) => self.power_request(r, now),
             Request::Library(r) => self.library_request(r, now),
             Request::Sources(r) => self.sources_request(&r, now),
-            Request::Setup(r) => {
-                let id = r.id();
-                let event = match r {
-                    SetupRequest::SshStatus { .. }
-                    | SetupRequest::SshSwitch { .. }
-                    | SetupRequest::SshPassword { .. } => SetupEvent::Ssh {
-                        id,
-                        status: Err(SshError::Unavailable),
-                    },
-                    SetupRequest::Start { .. }
-                    | SetupRequest::End { .. }
-                    | SetupRequest::Finish { .. }
-                    | SetupRequest::Again { .. } => SetupEvent::Refused {
-                        id,
-                        error: SetupError::Unavailable,
-                    },
+            Request::Setup(r) => self.setup_request(r, now),
+        }
+    }
+
+    /// A UI's setup request (`tern_api::setup`): a session started (the only way one is) or
+    /// ended, `setup.done` switched, SSH's to its thread.
+    fn setup_request(&mut self, r: SetupRequest, now: Duration) {
+        let id = r.id();
+        let refuse = |shell: &mut Self, error| {
+            log!("setup: {r:?} refused: {error:?}");
+            shell.send(SetupEvent::Refused { id, error }.into());
+        };
+        let ssh = |shell: &mut Self, job| {
+            let asked = match &shell.ssh {
+                Some(w) => w.ask(id, job),
+                None => Err(SshError::Unavailable),
+            };
+            if let Err(e) = asked {
+                shell.send(SetupEvent::Ssh { id, status: Err(e) }.into());
+            }
+        };
+        match r {
+            SetupRequest::Start { .. } => {
+                if self.setup.is_some() {
+                    return refuse(self, SetupError::Busy);
+                }
+                let Some(cfg) = self.setup_cfg.clone() else {
+                    return refuse(self, SetupError::Unavailable);
                 };
-                self.send(event.into());
+                self.setup_serial += 1;
+                let notifier = self.notifier.clone();
+                let post: crate::setup::Post = Arc::new(move |n| notifier.try_send(Note::Setup(n)));
+                match Session::start(&cfg, self.setup_serial, now, post, self.ssh_gate.clone()) {
+                    Ok((session, told)) => {
+                        self.setup = Some(session);
+                        self.send(SetupEvent::Started { id, session: told }.into());
+                    }
+                    Err(e) => refuse(self, e),
+                }
+            }
+            SetupRequest::End { .. } => {
+                if self.setup.is_none() {
+                    return refuse(self, SetupError::NoSession);
+                }
+                self.end_setup(Some(id), EndReason::Asked);
+            }
+            SetupRequest::Finish { .. } | SetupRequest::Again { .. } => {
+                let done = matches!(r, SetupRequest::Finish { .. });
+                match self.settings_by_the_core(tern_api::setup::SETUP_DONE, Value::Switch(done)) {
+                    Ok(()) => {
+                        log!("setup: setup.done {}", if done { "on" } else { "off" });
+                        self.send(SetupEvent::Done { id, done }.into());
+                    }
+                    Err(_) => refuse(self, SetupError::Failed),
+                }
+            }
+            SetupRequest::SshStatus { .. } => ssh(self, SshJob::Status),
+            SetupRequest::SshSwitch { on, .. } => ssh(self, SshJob::Switch(on)),
+            SetupRequest::SshPassword { password, .. } => {
+                let job = SshJob::Password(Wiped::from_str(password.expose()));
+                drop(password);
+                ssh(self, job);
             }
         }
+    }
+
+    /// The session open ends (its socket closed at once, its thread joined once it has
+    /// ended), and the UI is told.
+    fn end_setup(&mut self, by: Option<SetupId>, reason: EndReason) {
+        if let Some(s) = self.setup.take() {
+            log!("setup: the page on port {} closes ({reason:?})", s.port);
+            s.stop();
+            self.setup_ending.push(s);
+            self.send(SetupEvent::Ended { by, reason }.into());
+        }
+    }
+
+    /// The session's time, and the ended sessions' threads joined once they have ended.
+    fn setup_due(&mut self, now: Duration) {
+        if self.setup.as_ref().is_some_and(|s| now >= s.ends_at) {
+            self.end_setup(None, EndReason::Expired);
+        }
+        self.setup_ending.retain(|s| !s.finished());
+    }
+
+    /// News of the setup page's server, or SSH's answer.
+    fn setup_note(&mut self, n: SetupNote) {
+        let current =
+            |shell: &Self, serial| shell.setup.as_ref().is_some_and(|s| s.serial == serial);
+        match n {
+            SetupNote::Ssh(e) => self.send(e.into()),
+            SetupNote::Tell { serial, event } => {
+                if current(self, serial) {
+                    self.send(event.into());
+                }
+            }
+            SetupNote::End { serial, reason } => {
+                if current(self, serial) {
+                    self.end_setup(None, reason);
+                }
+            }
+            SetupNote::Call {
+                serial,
+                call,
+                reply,
+            } => {
+                let answer = if current(self, serial) {
+                    match call {
+                        Call::View => Reply::View(self.setup_view()),
+                        Call::Settings(sets) => {
+                            let mut done = Ok(());
+                            for (key, value) in sets {
+                                if let Err(e) = self.settings_by_the_core(key, value) {
+                                    done = Err(e);
+                                    break;
+                                }
+                            }
+                            Reply::Settings {
+                                done,
+                                arr: Box::new(self.settings.prefs().arr()),
+                            }
+                        }
+                        Call::Sources(r) => Reply::Sources(self.setup_sources(&r)),
+                    }
+                } else {
+                    Reply::Stale
+                };
+                // room for one: never waits
+                let _ = reply.try_send(answer);
+            }
+        }
+    }
+
+    /// What the setup page shows: the services' settings as a UI sees them (keys only as
+    /// set or not), and the sources.
+    fn setup_view(&mut self) -> crate::setup::page::PageData {
+        const KEYS: [&str; 6] = [
+            tern_core::prefs::LIBRARY_TMDB_KEY,
+            tern_core::prefs::LIBRARY_MDBLIST_KEY,
+            tern_core::prefs::RADARR_URL,
+            tern_core::prefs::RADARR_API_KEY,
+            tern_core::prefs::SONARR_URL,
+            tern_core::prefs::SONARR_API_KEY,
+        ];
+        let snapshot = self.settings.snapshot();
+        let values = KEYS
+            .iter()
+            .filter_map(|k| snapshot.get(k).map(|s| (k.to_string(), s.value.clone())))
+            .collect();
+        self.setup_ids += 1;
+        let list = SourcesRequest::List {
+            id: tern_api::sources::SourcesId(crate::setup::IDS_FROM - self.setup_ids),
+        };
+        crate::setup::page::PageData {
+            values,
+            sources: self.setup_sources(&list).ok(),
+            ssh: None,
+        }
+    }
+
+    /// A sources request of the setup page's: carried out as a UI's, the list's change told
+    /// to the UI, the answer to the page.
+    fn setup_sources(
+        &mut self,
+        r: &SourcesRequest,
+    ) -> Result<Vec<tern_api::sources::SourceInfo>, SourcesError> {
+        let mut answer = Err(SourcesError::Failed("no answer".into()));
+        for e in self.sources_apply(r, self.clock) {
+            match e {
+                SourcesEvent::Sources { sources, .. } => answer = sources,
+                SourcesEvent::Changed => self.send(e.into()),
+            }
+        }
+        answer
     }
 
     /// The scan asked by a source added or changed, once due.
@@ -2051,20 +2308,24 @@ impl<S: EventSource> Shell<S> {
     /// its titles dropped from the library at once (Tern-side only: its files are never
     /// touched).
     fn sources_request(&mut self, r: &SourcesRequest, now: Duration) {
+        for e in self.sources_apply(r, now) {
+            self.send(e.into());
+        }
+    }
+
+    /// A sources request carried out (the scan asked, a source's titles dropped): the events
+    /// a UI would be told.
+    fn sources_apply(&mut self, r: &SourcesRequest, now: Duration) -> Vec<SourcesEvent> {
         let offline = self
             .library
             .as_ref()
             .map(LibraryHost::offline_places)
             .unwrap_or_default();
         let Some(keeper) = self.sources.as_mut() else {
-            self.send(
-                SourcesEvent::Sources {
-                    id: r.id(),
-                    sources: Err(SourcesError::Failed("no sources keeper in this run".into())),
-                }
-                .into(),
-            );
-            return;
+            return vec![SourcesEvent::Sources {
+                id: r.id(),
+                sources: Err(SourcesError::Failed("no sources keeper in this run".into())),
+            }];
         };
         let answer = keeper.request(r, &offline);
         // a source added or changed: a scan finds it (its first access mounts it) once the
@@ -2086,9 +2347,7 @@ impl<S: EventSource> Shell<S> {
                 folder.display()
             );
         }
-        for e in answer.events {
-            self.send(e.into());
-        }
+        answer.events
     }
 
     /// The player's position and the file's length, read now for the library's records,
@@ -2566,6 +2825,14 @@ impl<S: EventSource> Shell<S> {
                 }
             }
         }
+        // the setup page closed, its threads joined (they never wait on the loop now), and
+        // SSH's helper thread
+        if let Some(s) = self.setup.take() {
+            log!("setup: the page closes with the program");
+            drop(s);
+        }
+        self.setup_ending.clear();
+        drop(self.ssh.take());
         if let Some(t) = self.forwarder.take() {
             // it ends once every player is gone, unless a thread a player left behind still
             // holds the events' channel: then it is left to end with the process

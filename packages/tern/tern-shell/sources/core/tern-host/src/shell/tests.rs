@@ -373,6 +373,10 @@ struct Options {
     library: Option<crate::library::LibraryConfig>,
     /// The media sources' keeper (scratch files); none by default.
     sources: Option<crate::sources::SourcesKeeper>,
+    /// How setup sessions are made; none by default.
+    setup: Option<crate::setup::SetupConfig>,
+    /// SSH's helper (a fake); none by default.
+    ssh: Option<Arc<crate::ssh::SshGate>>,
 }
 
 impl Default for Options {
@@ -399,6 +403,8 @@ impl Default for Options {
             power: None,
             library: None,
             sources: None,
+            setup: None,
+            ssh: None,
         }
     }
 }
@@ -563,6 +569,8 @@ impl Rig {
             time_zone: None,
             network_wait: None,
             sources: o.sources,
+            setup: o.setup,
+            ssh: o.ssh,
         };
         let ui = TestUi::default();
         let shell = match Shell::start(input, open, make, Box::new(ui.clone()), cfg) {
@@ -4301,6 +4309,7 @@ fn a_power_request_refused_is_told_and_nothing_else_asks() {
 }
 
 mod library;
+mod setup;
 
 /// A refused setting reaches the journal by its name and the refusal, never by the value
 /// asked for: a key's text refused (TMDB's header form pasted whole) is not in the line.

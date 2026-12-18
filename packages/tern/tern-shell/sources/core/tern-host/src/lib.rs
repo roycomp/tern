@@ -36,9 +36,11 @@ mod power;
 mod screen;
 mod session;
 mod settings;
+mod setup;
 mod shell;
 mod signals;
 mod sources;
+mod ssh;
 mod threads;
 mod timezone;
 mod wake;
@@ -229,6 +231,8 @@ pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
         time_zone: Some(time_zone),
         network_wait: Some(network_wait),
         sources: Some(sources::SourcesKeeper::new(sources_cfg)),
+        setup: Some(setup::SetupConfig::on_the_box()),
+        ssh: Some(ssh::SshGate::new(Box::new(ssh::BoxHelper::on_the_box()))),
     };
     match shell::Shell::start(input, open, make, ui, cfg) {
         Ok(shell) => shell.run(&signals),
