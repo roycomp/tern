@@ -149,7 +149,7 @@ pub const SETUP_DONE: &str = "setup.done";
 /// Where the user's Radarr answers ([`TextRule::ArrUrl`]): empty, off
 /// (docs/decisions/0015-requests-to-radarr-and-sonarr.md).
 pub const RADARR_URL: &str = "radarr.url";
-/// Radarr's API key; a secret.
+/// Radarr's API key; a secret, cleared when [`RADARR_URL`] moves to another server.
 pub const RADARR_API_KEY: &str = "radarr.api_key";
 /// The quality profile a film is added with, by its name ([`TextRule::Plain`]); empty: the
 /// instance's first.
@@ -225,6 +225,15 @@ pub fn parse_region(v: &str) -> Option<String> {
         return Some(String::new());
     }
     (v.len() == 2 && v.bytes().all(|b| b.is_ascii_alphabetic())).then(|| v.to_ascii_uppercase())
+}
+
+/// The API key's setting that goes with Radarr's or Sonarr's URL setting `key`.
+fn arr_key_of(key: &str) -> Option<&'static str> {
+    match key {
+        RADARR_URL => Some(RADARR_API_KEY),
+        SONARR_URL => Some(SONARR_API_KEY),
+        _ => None,
+    }
 }
 
 /// Whether `v` can be a key: printable ASCII, no spaces, at most [`MAX_SECRET`]; empty is
@@ -2043,7 +2052,11 @@ impl Prefs {
                 },
                 Value::Text(t),
             ) => match arr_url_text(t) {
-                Some(u) => Ok(self.store.set(d.key, &u)),
+                Some(u) => {
+                    let before = self.arr_url(d.key);
+                    let changed = self.store.set(d.key, &u);
+                    Ok(self.arr_key_follows(d.key, before.as_ref()) || changed)
+                }
                 None => Err(Refusal::Invalid),
             },
             (
@@ -2100,7 +2113,30 @@ impl Prefs {
         } else {
             d.key
         };
-        Ok(self.store.remove(stored))
+        let before = self.arr_url(d.key);
+        let changed = self.store.remove(stored);
+        Ok(self.arr_key_follows(d.key, before.as_ref()) || changed)
+    }
+
+    /// Radarr's or Sonarr's URL setting under `key` as it stands (none: off, or not one).
+    fn arr_url(&self, key: &str) -> Option<ArrUrl> {
+        arr_key_of(key)?;
+        ArrUrl::parse(&self.plain_text(key))
+    }
+
+    /// After a change of the URL setting `key`: its instance's API key cleared (an empty
+    /// value in the store, over the keys file's) when the URL was `before` and now names
+    /// another server or none ([`ArrUrl::same_server`]), so a kept key is never sent to a
+    /// new host; the user gives it again. A key given with no URL is kept for the one set
+    /// next. Whether the store changed.
+    fn arr_key_follows(&mut self, key: &str, before: Option<&ArrUrl>) -> bool {
+        let (Some(api), Some(before)) = (arr_key_of(key), before) else {
+            return false;
+        };
+        let moved = !self
+            .arr_url(key)
+            .is_some_and(|after| after.same_server(before));
+        moved && self.secret(api).is_some() && self.store.set(api, "")
     }
 
     fn pick(&mut self, key: &str, value: &str) -> bool {

@@ -915,7 +915,8 @@ impl FakeSettings {
                 Value::Text(t),
             ) => {
                 let u = arr_url(t).ok_or(Refusal::Invalid)?;
-                self.user.insert(key, Value::Text(u));
+                let before = self.user.insert(key, Value::Text(u));
+                self.arr_key_follows(key, before);
             }
             (
                 Kind::Text {
@@ -1071,10 +1072,57 @@ impl FakeSettings {
         } else if row.2 == Shape::Secret {
             self.secrets.remove(row.0);
         } else {
-            self.user.remove(row.0);
+            let before = self.user.remove(row.0);
+            self.arr_key_follows(row.0, before);
         }
         Ok(())
     }
+
+    /// The core's rule: Radarr's or Sonarr's key cleared when its URL (`key`) was `before`
+    /// and now names another server (scheme, host, port) or none.
+    fn arr_key_follows(&mut self, key: &'static str, before: Option<Value>) {
+        let api = match key {
+            "radarr.url" => "radarr.api_key",
+            "sonarr.url" => "sonarr.api_key",
+            _ => return,
+        };
+        let server = |v: Option<&Value>| match v {
+            Some(Value::Text(u)) => arr_server(u),
+            _ => None,
+        };
+        let Some(was) = server(before.as_ref()) else {
+            return;
+        };
+        if server(self.user.get(key)) != Some(was) {
+            self.secrets.remove(api);
+        }
+    }
+}
+
+/// A kept URL's server: whether it is HTTPS, its host in lower case, its port (the
+/// scheme's when none is given).
+fn arr_server(u: &str) -> Option<(bool, String, u16)> {
+    let (tls, rest) = match u.strip_prefix("https://") {
+        Some(r) => (true, r),
+        None => (false, u.strip_prefix("http://")?),
+    };
+    let authority = rest.split('/').next()?;
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(inner) => {
+            let (addr, after) = inner.split_once(']')?;
+            (addr, after.strip_prefix(':'))
+        }
+        None => match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        },
+    };
+    let port = match port {
+        Some(p) => p.parse().ok()?,
+        None if tls => 443,
+        None => 80,
+    };
+    Some((tls, host.to_ascii_lowercase(), port))
 }
 
 #[cfg(test)]

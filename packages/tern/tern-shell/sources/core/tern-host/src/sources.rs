@@ -624,10 +624,18 @@ impl SourcesKeeper {
         if !list.has(name) {
             return Err(SourcesError::NoSuchSource);
         }
+        // a password kept stays with its server and user: a draft that moves either (and
+        // gives none) clears it, so it is never sent to another host
+        let same_login = list.first(name).is_some_and(|b| {
+            b.get("host")
+                .is_some_and(|h| h.eq_ignore_ascii_case(draft.host.trim()))
+                && b.get("user") == draft.user.as_deref()
+        });
         let mut secrets = self.secrets()?;
         let mut password = match draft.password.as_ref() {
             _ if !takes_password(draft) => None,
-            None => secrets.password(name).map(String::from),
+            None if same_login => secrets.password(name).map(String::from),
+            None => None,
             Some(p) => Some(p.expose().to_string()),
         };
         let secrets_changed = set_password(&mut secrets.0, name, password.as_deref());

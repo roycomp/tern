@@ -114,6 +114,15 @@ impl ArrUrl {
         }
     }
 
+    /// Whether `other` is the same server: the same scheme, host (case aside) and port. A
+    /// kept API key belongs to its server: one whose address leaves it is cleared
+    /// ([`super::Prefs::set`]), never sent to the new one.
+    pub fn same_server(&self, other: &ArrUrl) -> bool {
+        self.tls == other.tls
+            && self.port == other.port
+            && self.host.eq_ignore_ascii_case(&other.host)
+    }
+
     /// The URL as the setting keeps it: as typed less a trailing `/` (the scheme in lower
     /// case).
     pub fn text(&self) -> String {

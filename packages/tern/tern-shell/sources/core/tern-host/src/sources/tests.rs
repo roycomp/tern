@@ -491,6 +491,57 @@ fn a_password_is_written_and_never_given_back() {
     }
 }
 
+/// A kept password stays with its server and user: an update that moves the host (or the
+/// user) and gives no password clears it; one in another case, or with a new path, keeps it;
+/// one that gives a password sets it on the new host.
+#[test]
+fn a_kept_password_is_cleared_when_the_host_or_the_user_changes() {
+    let mut s = Scratch::new(line!());
+    s.put("config/tern-sources.conf", "");
+    let update = |s: &mut Scratch, d: SourceDraft| {
+        let a = s.ask(|id| SourcesRequest::Update {
+            id,
+            name: name("tv"),
+            draft: d,
+        });
+        sources(&a).expect("changed")[0].password_set
+    };
+    let drafted = |host: &str, user: &str, password: Option<&str>| {
+        let mut d = smb("tv", Some(user), password);
+        d.host = host.into();
+        d
+    };
+    let a = s.ask(|id| SourcesRequest::Add {
+        id,
+        draft: drafted("nas.example.test", "viewer", Some(PASSWORD)),
+    });
+    assert!(sources(&a).expect("added")[0].password_set);
+    let mut d = drafted("NAS.example.test", "viewer", None);
+    d.path = "media/tv".into();
+    assert!(update(&mut s, d), "the same host in another case: kept");
+    assert!(
+        !update(&mut s, drafted("other.example.test", "viewer", None)),
+        "another host: cleared"
+    );
+    assert_eq!(s.read("config/tern-sources.secrets").as_deref(), Some(""));
+    assert!(update(
+        &mut s,
+        drafted("other.example.test", "viewer", Some(PASSWORD))
+    ));
+    assert!(
+        !update(&mut s, drafted("other.example.test", "someone", None)),
+        "another user: cleared"
+    );
+    assert!(update(
+        &mut s,
+        drafted("192.0.2.40", "someone", Some(PASSWORD))
+    ));
+    assert_eq!(
+        s.read("config/tern-sources.secrets").as_deref(),
+        Some(format!("[tv]\npassword={PASSWORD}\n\n").as_str())
+    );
+}
+
 /// Other sources' passwords and the list's own lines survive a change of another.
 #[test]
 fn other_passwords_and_lines_are_kept() {

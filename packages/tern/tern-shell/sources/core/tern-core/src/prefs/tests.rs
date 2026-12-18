@@ -2250,6 +2250,90 @@ fn the_requests_settings_and_what_the_requests_take() {
     assert_eq!(p.arr().radarr.endpoint(), None);
 }
 
+/// An instance's key stays with its server: a URL moved to another scheme, host or port (or
+/// cleared, or reset) clears the key, the store's and the keys file's alike; a new base path,
+/// a host in another case or a key given with no URL keeps it.
+#[test]
+fn an_arr_key_is_cleared_when_its_address_moves_to_another_server() {
+    const KEY: &str = "0123456789abcdef0123456789abcdef";
+    const OTHER: &str = "fedcba9876543210fedcba9876543210";
+    let url = |p: &mut Prefs, key: &str, u: &str| p.set(key, &Value::Text(u.into()));
+    let key_of = |p: &Prefs| p.arr().radarr.api_key;
+    let mut p = prefs();
+    // a key given first, then the URL: kept
+    assert_eq!(p.set(RADARR_API_KEY, &Value::Text(KEY.into())), Ok(true));
+    assert_eq!(url(&mut p, RADARR_URL, "http://192.0.2.10:7878"), Ok(true));
+    assert_eq!(key_of(&p).as_deref(), Some(KEY));
+    // the same server: another base path, the host in capitals, the port typed or not
+    assert_eq!(
+        url(&mut p, RADARR_URL, "http://192.0.2.10:7878/radarr"),
+        Ok(true)
+    );
+    assert_eq!(key_of(&p).as_deref(), Some(KEY));
+    let mut q = prefs();
+    q.set(RADARR_API_KEY, &Value::Text(KEY.into()))
+        .expect("key");
+    url(&mut q, RADARR_URL, "http://Radarr.Example.test").expect("url");
+    url(&mut q, RADARR_URL, "http://radarr.example.test:80/").expect("url");
+    assert_eq!(key_of(&q).as_deref(), Some(KEY));
+    // another host, port or scheme: cleared, and shown as not set
+    for moved in [
+        "http://192.0.2.11:7878",
+        "http://192.0.2.10:7879",
+        "https://192.0.2.10:7878",
+    ] {
+        url(&mut p, RADARR_URL, "http://192.0.2.10:7878").expect("back");
+        p.set(RADARR_API_KEY, &Value::Text(KEY.into()))
+            .expect("key");
+        assert_eq!(url(&mut p, RADARR_URL, moved), Ok(true), "{moved}");
+        assert_eq!(key_of(&p), None, "{moved}");
+        assert_eq!(
+            value(&p, RADARR_API_KEY),
+            Value::Secret {
+                set: false,
+                last4: String::new()
+            }
+        );
+        assert_eq!(p.arr().radarr.endpoint(), None);
+    }
+    // a key given with the new URL (the setup page's order: the URL, then the key): kept
+    url(&mut p, RADARR_URL, "http://192.0.2.10:7878").expect("url");
+    url(&mut p, RADARR_URL, "http://192.0.2.12:7878").expect("url");
+    p.set(RADARR_API_KEY, &Value::Text(OTHER.into()))
+        .expect("key");
+    assert_eq!(key_of(&p).as_deref(), Some(OTHER));
+    // cleared, or reset to the default (off): the key goes too
+    assert_eq!(url(&mut p, RADARR_URL, ""), Ok(true));
+    assert_eq!(key_of(&p), None);
+    url(&mut p, RADARR_URL, "http://192.0.2.10:7878").expect("url");
+    p.set(RADARR_API_KEY, &Value::Text(KEY.into()))
+        .expect("key");
+    assert_eq!(p.reset(RADARR_URL), Ok(true));
+    assert_eq!(key_of(&p), None);
+    // Sonarr's the same, and Radarr's untouched by it
+    url(&mut p, RADARR_URL, "http://192.0.2.10:7878").expect("url");
+    p.set(RADARR_API_KEY, &Value::Text(KEY.into()))
+        .expect("key");
+    url(&mut p, SONARR_URL, "http://192.0.2.10:8989").expect("url");
+    p.set(SONARR_API_KEY, &Value::Text(OTHER.into()))
+        .expect("key");
+    url(&mut p, SONARR_URL, "http://192.0.2.20:8989").expect("url");
+    assert_eq!(p.arr().sonarr.api_key, None);
+    assert_eq!(key_of(&p).as_deref(), Some(KEY));
+    // a key from the image's keys file is cleared the same way (over it, in the store)
+    let keys = Store::parse(format!("radarr.api_key={KEY}\n").as_bytes()).0;
+    let mut k = prefs().with_keys(keys);
+    url(&mut k, RADARR_URL, "http://192.0.2.10:7878").expect("url");
+    assert_eq!(key_of(&k).as_deref(), Some(KEY));
+    url(&mut k, RADARR_URL, "http://192.0.2.30:7878").expect("url");
+    assert_eq!(key_of(&k), None);
+    assert!(k.store_text().contains("radarr.api_key="));
+    // a URL refused changes nothing
+    url(&mut p, RADARR_URL, "http://192.0.2.10:7878").expect("url");
+    assert_eq!(url(&mut p, RADARR_URL, "ftp://x"), Err(Refusal::Invalid));
+    assert_eq!(key_of(&p).as_deref(), Some(KEY));
+}
+
 /// Waiting for the network at start: a switch, on by default, kept in the store like any
 /// (tern-host keeps the box's marker and makes the setting follow it), applied at the next
 /// start.

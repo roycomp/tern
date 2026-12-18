@@ -34,8 +34,9 @@
 //! - [`SourcesRequest::Update`]: the source `name` becomes the draft. A source's name is
 //!   fixed once it is made (its folder, and the library's place there): a draft with another
 //!   name is refused [`SourcesError::BadName`]; to rename, remove and add. The draft's
-//!   password: none keeps the one set, an empty one clears it, any other sets it. A source
-//!   that has no user, or is NFS, keeps no password.
+//!   password: none keeps the one set (unless the draft changes the host or the user: then
+//!   it is cleared, so a password is never sent to another server), an empty one clears it,
+//!   any other sets it. A source that has no user, or is NFS, keeps no password.
 //! - After an `Add` or an `Update` made, the core scans the library about
 //!   [`SCAN_AFTER`] later (once for changes that come close together), so a new or changed
 //!   share is found without a UI asking; that scan's first access mounts it.
@@ -231,8 +232,8 @@ pub struct SourceDraft {
     pub path: String,
     /// SMB's user; none: guest. NFS takes none.
     pub user: Option<String>,
-    /// Add: the password, none or empty for none. Update: none keeps the one set, empty
-    /// clears it, any other sets it.
+    /// Add: the password, none or empty for none. Update: none keeps the one set (cleared
+    /// when the host or the user changes), empty clears it, any other sets it.
     pub password: Option<SecretText>,
 }
 

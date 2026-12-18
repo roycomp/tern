@@ -304,6 +304,77 @@ fn the_phone_s_saves_reach_the_settings_store_and_the_sources_list_as_settings_d
     assert!(!format!("{told:?}").contains(TMDB));
 }
 
+/// A Radarr key stays with its server on both paths, the phone's and Settings': an address
+/// moved to another host, port or scheme with no key clears the kept one (the page and the
+/// UI then show it not set), so it is never sent to the new host.
+#[test]
+fn a_kept_arr_key_is_cleared_when_the_phone_or_settings_moves_the_address() {
+    const KEY: &str = "0123456789abcdef0123456789abcdef";
+    let key_set = |r: &Rig| match r
+        .ui_settings()
+        .get("radarr.api_key")
+        .map(|s| s.value.clone())
+    {
+        Some(Value::Secret { set, .. }) => set,
+        other => panic!("{other:?}"),
+    };
+    let mut r = Rig::new(Options {
+        setup: Some(config()),
+        ..Options::default()
+    });
+    r.ask(SetupRequest::Start { id: SetupId(1) });
+    let p = port(&r);
+    post(
+        &mut r,
+        p,
+        &format!("code=482916&section=radarr&url=http%3A%2F%2F10.77.0.9%3A7878&key={KEY}"),
+    );
+    r.until("the key kept", key_set);
+    // the same server, another base path, the key field empty: kept
+    post(
+        &mut r,
+        p,
+        "code=482916&section=radarr&url=http%3A%2F%2F10.77.0.9%3A7878%2Fradarr&key=",
+    );
+    assert!(key_set(&r));
+    // the phone: another host, no key
+    let (_, body) = post(
+        &mut r,
+        p,
+        "code=482916&section=radarr&url=http%3A%2F%2F10.77.0.10%3A7878&key=",
+    );
+    assert!(!body.contains(KEY));
+    r.until("the key cleared", |r| !key_set(r));
+    r.until("the store saved", |r| {
+        r.saved
+            .lock()
+            .expect("saved")
+            .last()
+            .is_some_and(|t| t.lines().any(|l| l == "radarr.api_key="))
+    });
+    assert_eq!(r.shell.settings.prefs().arr().radarr.endpoint(), None);
+    // Settings on the TV: the key again, then another port
+    r.ask(SettingsRequest::Set {
+        id: SettingsId(1),
+        key: "radarr.api_key".into(),
+        value: Value::Text(KEY.into()),
+    });
+    assert!(key_set(&r));
+    r.ask(SettingsRequest::Set {
+        id: SettingsId(2),
+        key: "radarr.url".into(),
+        value: Value::Text("http://10.77.0.10:7879".into()),
+    });
+    assert!(!key_set(&r));
+    assert!(r.core_events().iter().any(|e| matches!(
+        e,
+        CoreEvent::Settings(SettingsEvent::Changed { by: Some(SettingsId(2)), changes, .. })
+            if changes.iter().any(|c| matches!(c,
+                tern_api::settings::Change::Value(k) if k.as_str() == "radarr.api_key"))
+    )));
+    assert_eq!(r.shell.settings.prefs().arr().radarr.api_key, None);
+}
+
 #[test]
 fn finish_and_again_switch_setup_done_in_the_store() {
     let mut r = Rig::new(Options::default());

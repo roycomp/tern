@@ -136,7 +136,10 @@
 //!   (`http://192.0.2.10:7878`, `https://media.example.test/sonarr`); empty (the default):
 //!   off. A UI shows it to the user as kept, and never logs it.
 //! - `radarr.api_key`, `sonarr.api_key`: each one's API key (its Settings, General), a
-//!   [`Kind::Secret`] as the library's keys are.
+//!   [`Kind::Secret`] as the library's keys are. A key belongs to its server: when the URL
+//!   moves to another scheme, host or port, or is cleared, the core clears the key (a
+//!   [`SettingsEvent::Changed`] says so), and the user gives it again; a kept key is never
+//!   sent to a new host. A key given while no URL is set waits for the next one.
 //! - `radarr.quality_profile`, `sonarr.quality_profile`: the quality profile a title is added
 //!   with, by its name as the instance shows it ([`TextRule::Plain`], any case); empty (the
 //!   default): the instance's first.

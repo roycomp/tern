@@ -1017,6 +1017,34 @@ fn the_fake_core_s_settings_are_the_core_s() {
         set(88, "radarr.url", Value::Choice("x".into())),
         reset(89, "radarr.url"),
         reset(90, "radarr.api_key"),
+        // a key stays with its server: kept for a new base path, cleared for a new port
+        set(
+            91,
+            "radarr.url",
+            Value::Text("http://192.0.2.10:7878".into()),
+        ),
+        set(92, "radarr.api_key", Value::Text("0123456789abcdef".into())),
+        set(
+            93,
+            "radarr.url",
+            Value::Text("http://192.0.2.10:7878/r/".into()),
+        ),
+        set(
+            94,
+            "radarr.url",
+            Value::Text("HTTP://192.0.2.10:7879".into()),
+        ),
+        set(95, "sonarr.api_key", Value::Text("0123456789abcdef".into())),
+        set(
+            96,
+            "sonarr.url",
+            Value::Text("https://SONARR.example.test:443".into()),
+        ),
+        set(
+            97,
+            "sonarr.url",
+            Value::Text("http://sonarr.example.test".into()),
+        ),
     ];
     for r in &requests {
         assert_eq!(k.request(r).event, Some(fake.request(r)), "{r:?}");
