@@ -75,9 +75,11 @@ which anyone can look up; nothing in Tern turns it off or changes the password.
      password hashed with busybox's `cryptpw -m sha512` (this build has no `chpasswd`)
      into root's line of LibreELEC's `/storage/.cache/shadow`, which survives updates; the password reaches the helper on its standard input or a
      0600 file in `/run` deleted at once, never on a command line or in a log. The helper
-     reports whether SSH is on and whether the password is still the default: root's hash
-     in `/storage/.cache/shadow` equal to the image's own in `/usr/cache/shadow`; no
-     password is stored anywhere (setting the default's text again counts as changed).
+     reports whether SSH is on and whether the password is still the default: the public
+     default (installed 0600 only when `ROOT_PASSWORD` is Tern's public "tern"; a private
+     value installs nothing and the answer is "unknown") hashed with root's own salt from
+     `/storage/.cache/shadow` and compared. (Comparing with the image's `/usr/cache/shadow`
+     failed: each build salts the default anew, so an updated box read "changed".)
 
 ## Consequences
 
