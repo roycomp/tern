@@ -127,6 +127,7 @@ impl Asked {
             // kept apart, each answered once: `Library::ask_request`, `Library::ask_arr_status`,
             // `Library::ask_hook`, `Library::ask_arr_state`, `Library::ask_choices`
             LibraryRequest::RequestTitle { .. }
+            | LibraryRequest::RequestSeasons { .. }
             | LibraryRequest::ArrStatus { .. }
             | LibraryRequest::ArrHookPreview { .. }
             | LibraryRequest::ArrHookInstall { .. }
@@ -649,7 +650,8 @@ impl Library {
                 }
             }
             LibraryEvent::Refused {
-                request: LibraryRequest::RequestTitle { id, .. },
+                request:
+                    LibraryRequest::RequestTitle { id, .. } | LibraryRequest::RequestSeasons { id, .. },
                 refusal,
             } => match self.titles.remove(&id) {
                 Some((kind, tmdb_id)) => {
@@ -762,6 +764,7 @@ impl Library {
                         | LibraryRequest::Search { .. } => return Vec::new(),
                         // answered above
                         LibraryRequest::RequestTitle { .. }
+                        | LibraryRequest::RequestSeasons { .. }
                         | LibraryRequest::ArrStatus { .. }
                         | LibraryRequest::ArrHookPreview { .. }
                         | LibraryRequest::ArrHookInstall { .. }
@@ -929,6 +932,8 @@ impl Library {
                 kind,
                 tmdb_id,
                 state,
+                // a show's seasons aren't shown yet
+                seasons: _,
             } => match self.arr_titles.remove(&id) {
                 Some(_) => vec![Update::ArrTitleState {
                     kind,

@@ -261,7 +261,31 @@ impl DetailView {
                 Step::Nothing
             }
             Key::Down => Step::Nothing,
-            _ => {
+            Key::Left
+            | Key::Right
+            | Key::Select
+            | Key::Play
+            | Key::Pause
+            | Key::PlayPause
+            | Key::Stop
+            | Key::FastForward
+            | Key::Rewind
+            | Key::SkipForward
+            | Key::SkipBackward
+            | Key::Number(_)
+            | Key::Red
+            | Key::Green
+            | Key::Yellow
+            | Key::Blue
+            | Key::ChannelUp
+            | Key::ChannelDown
+            | Key::PageUp
+            | Key::PageDown
+            | Key::Menu
+            | Key::Info
+            | Key::Subtitle
+            | Key::Audio
+            | Key::Power => {
                 let step = self.key_buttons(key);
                 if self.menu.is_some() {
                     self.part = Part::Buttons;

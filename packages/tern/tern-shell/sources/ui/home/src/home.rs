@@ -1170,6 +1170,10 @@ impl Home {
                 self.requests
                     .answered(*kind, *tmdb_id, Err(lib::RequestError::Backlog));
             }
+            LibraryRequest::RequestSeasons { tmdb_id, .. } => {
+                self.requests
+                    .answered(Kind::Shows, *tmdb_id, Err(lib::RequestError::Backlog));
+            }
             LibraryRequest::ArrStatus { .. } => {
                 self.settings.arr.answered(None);
             }
