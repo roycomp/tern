@@ -1262,9 +1262,11 @@ pub mod meta;
 pub mod ratings;
 mod rows;
 mod search;
+pub mod told;
 
 pub use rows::{Kind, MAX_ITEMS, Order, PlaceSummary, year_of};
 pub use search::{SearchKey, SearchTarget};
+pub use told::{FileAt, TOLD_KEYS};
 
 #[cfg(test)]
 mod tests;

@@ -28,6 +28,11 @@
 //! starts in the order the files came to the place; later scans date new files by the scan's
 //! time.
 //!
+//! A folder alone ([`scan_folder`]: one a Radarr or Sonarr says it changed, ADR-0016) is
+//! walked, planned against the store's files below it only, and written the same way, with
+//! the ids the instance gave ([`Hint`]) put on the recognition of a file whose name gave
+//! none; the place's `scanned` mark and kind are left as they are.
+//!
 //! A folder reached twice (a link back up the tree) is listed once, by its identity
 //! ([`Source::identity`]); one listed only in part (`Listed::partial`: a read error part of
 //! the way) counts as incomplete. A video with `sample` as a word in its name is a sample, and
@@ -189,14 +194,30 @@ fn full_path(root: &Path, rel: &[u8]) -> PathBuf {
 
 /// Walks the place at `root` (see the module's top comment).
 pub fn walk(src: &mut dyn Source, root: &Path, ctl: &dyn Control) -> Result<Walk, ListError> {
+    walk_below(src, root, &[], ctl)
+}
+
+/// Walks the place at `root` from its folder `start` down (empty: the whole place); the
+/// paths found are the place's. `start` failing to list is the error.
+pub fn walk_below(
+    src: &mut dyn Source,
+    root: &Path,
+    start: &[u8],
+    ctl: &dyn Control,
+) -> Result<Walk, ListError> {
     let mut walk = Walk {
         complete: true,
         ..Walk::default()
     };
+    let start_depth = if start.is_empty() {
+        0
+    } else {
+        start.iter().filter(|&&b| b == b'/').count() + 1
+    };
     // the folders listed, by identity: one reached again through a link is not listed twice
     let mut listed_ids: HashSet<(u64, u64)> = HashSet::new();
     // (folder below the place, the depth of the folders in it)
-    let mut todo: Vec<(Vec<u8>, usize)> = vec![(Vec::new(), 0)];
+    let mut todo: Vec<(Vec<u8>, usize)> = vec![(start.to_vec(), start_depth)];
     while let Some((rel, depth)) = todo.pop() {
         ctl.step();
         if ctl.cancelled() {
@@ -206,7 +227,7 @@ pub fn walk(src: &mut dyn Source, root: &Path, ctl: &dyn Control) -> Result<Walk
         let dir = full_path(root, &rel);
         let listed = match src.list(&dir) {
             Ok(l) => l,
-            Err(e) if rel.is_empty() => return Err(e),
+            Err(e) if rel == start => return Err(e),
             Err(_) => {
                 walk.incomplete.push(rel);
                 continue;
@@ -455,8 +476,52 @@ enum Op<'p> {
     Missing(FileId),
 }
 
-fn recognised(rel: &[u8], kind: PlaceKind) -> recognise::Recognised {
-    recognise::recognise(&String::from_utf8_lossy(rel), kind)
+fn recognised(rel: &[u8], kind: PlaceKind, hint: Option<&Hint>) -> recognise::Recognised {
+    let what = recognise::recognise(&String::from_utf8_lossy(rel), kind);
+    match hint {
+        Some(h) => h.on(what),
+        None => what,
+    }
+}
+
+/// The ids a Radarr or Sonarr gave for the files of a folder it named (ADR-0016): its film's
+/// TMDB id, or its show's TMDB and TVDB ids.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Hint {
+    /// A film's (Radarr's), else a show's (Sonarr's).
+    pub film: bool,
+    pub tmdb: Option<u32>,
+    pub tvdb: Option<u32>,
+}
+
+impl std::fmt::Debug for Hint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Hint {{ film: {} }}", self.film)
+    }
+}
+
+impl Hint {
+    /// `what` with the hint's ids, when it is of the hint's kind and its name gave no id
+    /// that names its title (a film's TMDB or IMDb id; a show's TMDB id or IMDb id).
+    pub fn on(&self, what: recognise::Recognised) -> recognise::Recognised {
+        use recognise::Recognised;
+        match what {
+            Recognised::Film(mut f)
+                if self.film && f.ids.tmdb.is_none() && f.ids.imdb.is_none() =>
+            {
+                f.ids.tmdb = self.tmdb;
+                Recognised::Film(f)
+            }
+            Recognised::Episode(mut e)
+                if !self.film && e.ids.tmdb.is_none() && e.ids.imdb.is_none() =>
+            {
+                e.ids.tmdb = self.tmdb;
+                e.ids.tvdb = e.ids.tvdb.or(self.tvdb);
+                Recognised::Episode(e)
+            }
+            other => other,
+        }
+    }
 }
 
 /// Writes `plan` for `place` at `now` (s), in batches (the module's top comment).
@@ -469,6 +534,20 @@ pub fn apply(
     first_scan: bool,
     ctl: &dyn Control,
 ) -> Result<Report, store::Error> {
+    apply_hinted(lib, place, plan, now, first_scan, ctl, None)
+}
+
+/// [`apply`], the files recognised with `hint`'s ids.
+fn apply_hinted(
+    lib: &mut Library,
+    place: PlaceId,
+    plan: &Plan,
+    now: i64,
+    first_scan: bool,
+    ctl: &dyn Control,
+    hint: Option<&Hint>,
+) -> Result<Report, store::Error> {
+    let recognised = |rel: &[u8], kind| recognised(rel, kind, hint);
     let kind = lib.place_kind(place)?;
     let mut ops: Vec<Op<'_>> = Vec::new();
     ops.extend(
@@ -629,6 +708,60 @@ pub fn scan(
         lib.mark_scanned(place)?;
         lib.detect_kind(place)?;
     }
+    head.new = done.new;
+    head.changed = done.changed;
+    head.moved = done.moved;
+    head.back = done.back;
+    head.missing = done.missing;
+    head.rerecognised = done.rerecognised;
+    head.unchanged = done.unchanged;
+    head.cancelled = done.cancelled;
+    Ok(head)
+}
+
+/// Scans the folder `folder` of the place at `root` alone (the module's top comment): its
+/// files planned against the store's below it, written with `hint`'s ids. The place is
+/// added to the store if new (its first whole scan still to come). The folder failing to
+/// list is [`ScanError::Offline`], and nothing changes.
+pub fn scan_folder(
+    lib: &mut Library,
+    src: &mut dyn Source,
+    root: &Path,
+    folder: &[u8],
+    now: i64,
+    ctl: &dyn Control,
+    hint: Option<&Hint>,
+) -> Result<Report, ScanError> {
+    let walked = walk_below(src, root, folder, ctl).map_err(ScanError::Offline)?;
+    let mut head = Report {
+        folders: walked.folders,
+        files: walked.files.len(),
+        incomplete: walked.incomplete.len(),
+        complete: walked.complete,
+        cancelled: walked.cancelled,
+        ..Report::default()
+    };
+    if walked.cancelled {
+        return Ok(head);
+    }
+    let Some(place) = lib.transaction(|lib| {
+        if ctl.cancelled() {
+            return Ok(None);
+        }
+        lib.place(root).map(Some)
+    })?
+    else {
+        head.cancelled = true;
+        return Ok(head);
+    };
+    let known: Vec<KnownFile> = lib
+        .known_files(place)?
+        .into_iter()
+        .filter(|k| below(&k.rel, folder))
+        .collect();
+    let planned = plan(&known, &walked);
+    let first_scan = !lib.place_scanned(place)?;
+    let done = apply_hinted(lib, place, &planned, now, first_scan, ctl, hint)?;
     head.new = done.new;
     head.changed = done.changed;
     head.moved = done.moved;

@@ -1041,3 +1041,125 @@ fn a_forgotten_file_is_gone_until_the_next_scan_finds_it_as_new() {
     assert_ne!(back, id);
     assert_eq!(lib.state(back), Ok(State::default()));
 }
+
+#[test]
+fn a_folder_alone_is_scanned_with_the_instance_s_ids() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("scan-folder");
+    let mut lib = Library::open(&s.0).expect("open");
+    let mut fake = media();
+    run(&mut lib, &mut fake, 10_000);
+    let folder = "Films/Ten Lanterns (1999)";
+    fake.files.insert(
+        format!("{folder}/Ten Lanterns (1999) 2160p.mkv"),
+        Stat {
+            size: 9000,
+            mtime_ns: 900_000_000_000,
+        },
+    );
+    // elsewhere in the place: neither found nor marked missing by the folder's scan
+    fake.files.insert(
+        "Films/Other (2010)/Other (2010).mkv".into(),
+        Stat {
+            size: 1,
+            mtime_ns: 1,
+        },
+    );
+    fake.files.remove("Films/Quiet Meadow (2004).mkv");
+    let lists = fake.lists;
+    let hint = Hint {
+        film: true,
+        tmdb: Some(77),
+        tvdb: Some(5),
+    };
+    let r = scan_folder(
+        &mut lib,
+        &mut fake,
+        Path::new(ROOT),
+        folder.as_bytes(),
+        20_000,
+        &STILL,
+        Some(&hint),
+    )
+    .expect("scanned");
+    assert_eq!((r.new, r.missing, r.unchanged), (1, 0, 1), "{r:?}");
+    assert_eq!(
+        fake.lists - lists,
+        1,
+        "the folder alone listed (its Extras left out)"
+    );
+    assert!(id_of(&mut lib, "Films/Other (2010)/Other (2010).mkv").is_none());
+    let new = id_of(&mut lib, &format!("{folder}/Ten Lanterns (1999) 2160p.mkv")).expect("added");
+    let film = lib
+        .films()
+        .expect("films")
+        .into_iter()
+        .flat_map(|t| t.files)
+        .find(|i| i.file == new)
+        .expect("a film");
+    match &film.what {
+        Recognised::Film(f) => {
+            assert_eq!(f.ids.tmdb, Some(77));
+            assert_eq!(f.ids.tvdb, None, "a film has none");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        film.first_seen, 20_000,
+        "dated by the scan, the place scanned whole before"
+    );
+    assert!(
+        lib.recently_added(10)
+            .expect("rows")
+            .iter()
+            .any(|i| i.file == new)
+    );
+    // the folder failing to list changes nothing
+    fake.failing.insert(folder.to_string());
+    let before = lib.total_changes();
+    assert!(matches!(
+        scan_folder(
+            &mut lib,
+            &mut fake,
+            Path::new(ROOT),
+            folder.as_bytes(),
+            30_000,
+            &STILL,
+            None
+        ),
+        Err(ScanError::Offline(_))
+    ));
+    assert_eq!(lib.total_changes(), before);
+}
+
+#[test]
+fn a_hint_fills_only_what_the_name_left_open() {
+    let film = Hint {
+        film: true,
+        tmdb: Some(77),
+        tvdb: None,
+    };
+    let show = Hint {
+        film: false,
+        tmdb: Some(1399),
+        tvdb: Some(81189),
+    };
+    let named = recognise::recognise("Films/A Film (2020) {tmdb-12}/a.mkv", PlaceKind::Auto);
+    assert_eq!(film.on(named.clone()), named, "the name's id kept");
+    let plain = recognise::recognise("Films/A Film (2020)/a.mkv", PlaceKind::Auto);
+    assert!(matches!(film.on(plain.clone()), Recognised::Film(f) if f.ids.tmdb == Some(77)));
+    assert_eq!(
+        show.on(plain.clone()),
+        plain,
+        "a film isn't given a show's ids"
+    );
+    let ep = recognise::recognise("Shows/A Show/Season 1/A Show S01E02.mkv", PlaceKind::Auto);
+    assert!(matches!(
+        show.on(ep.clone()),
+        Recognised::Episode(e) if e.ids.tmdb == Some(1399) && e.ids.tvdb == Some(81189)
+    ));
+    assert_eq!(film.on(ep.clone()), ep);
+    assert_eq!(format!("{show:?}"), "Hint { film: false }");
+}
