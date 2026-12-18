@@ -125,7 +125,7 @@ fn ratings_are_due_kept_read_with_items_and_dropped() {
 }
 
 /// An answer that leaves a source out (or gives it null) keeps the score had; one that gives
-/// it replaces it; a score no answer carried for 90 days goes.
+/// it replaces it; a score no answer carried for 7 days goes (MDBList's terms).
 #[test]
 fn an_answer_without_a_source_keeps_its_score() {
     if no_sqlite() {
@@ -159,13 +159,14 @@ fn an_answer_without_a_source_keeps_its_score() {
         Ok(vec![])
     );
     assert_eq!(lib.drop_old_ratings(NOW + 8 * DAY), Ok(0));
-    // a new critics' score replaces the one kept; the audience's still kept
+    // a new critics' score replaces the one kept; the audience's, last given at NOW, still
+    // kept 7 days on
     let new_rt = RatingsRecord {
         imdb: s(73, Some(602_000)),
         rt_critics: s(73, Some(260)),
         rt_audience: None,
     };
-    lib.put_ratings(TitleKind::Film, 501, &new_rt, NOW + 12 * DAY)
+    lib.put_ratings(TitleKind::Film, 501, &new_rt, NOW + 7 * DAY)
         .expect("third");
     assert_eq!(
         lib.ratings_of(TitleKind::Film, 501),
@@ -174,25 +175,16 @@ fn an_answer_without_a_source_keeps_its_score() {
             ..new_rt
         }))
     );
-    // the audience's last came at NOW: kept up to 90 days on, gone after
-    lib.put_ratings(TitleKind::Film, 501, &imdb_only, NOW + 90 * DAY)
-        .expect("at 90 days");
-    let got = lib.ratings_of(TitleKind::Film, 501).expect("read");
-    assert_eq!(got.and_then(|r| r.rt_audience), first.rt_audience);
-    assert_eq!(got.and_then(|r| r.rt_critics), new_rt.rt_critics);
-    lib.put_ratings(TitleKind::Film, 501, &imdb_only, NOW + 90 * DAY + 1)
-        .expect("past 90 days");
+    // past 7 days since it came, the audience's goes; the critics' (given at 7 days) stays
+    lib.put_ratings(TitleKind::Film, 501, &imdb_only, NOW + 7 * DAY + 1)
+        .expect("past 7 days");
     let got = lib.ratings_of(TitleKind::Film, 501).expect("read");
     assert_eq!(got.and_then(|r| r.rt_audience), None);
     assert_eq!(got.and_then(|r| r.rt_critics), new_rt.rt_critics);
-    // an answer with nothing for the title keeps all it had
-    lib.put_ratings(
-        TitleKind::Film,
-        501,
-        &RatingsRecord::default(),
-        NOW + 91 * DAY,
-    )
-    .expect("nothing");
+    // an answer with nothing for the title keeps all it had within 7 days
+    let nothing = RatingsRecord::default();
+    lib.put_ratings(TitleKind::Film, 501, &nothing, NOW + 8 * DAY)
+        .expect("nothing");
     assert_eq!(
         lib.ratings_of(TitleKind::Film, 501),
         Ok(Some(RatingsRecord {
@@ -201,6 +193,10 @@ fn an_answer_without_a_source_keeps_its_score() {
             rt_audience: None,
         }))
     );
+    // and none past them
+    lib.put_ratings(TitleKind::Film, 501, &nothing, NOW + 15 * DAY)
+        .expect("nothing again");
+    assert_eq!(lib.ratings_of(TitleKind::Film, 501), Ok(Some(nothing)));
 }
 
 #[test]

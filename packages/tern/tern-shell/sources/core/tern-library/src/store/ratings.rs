@@ -36,8 +36,9 @@ pub const RATINGS_REUSED_FOR: Duration = Duration::from_secs(48 * 3600);
 /// A source's score an answer leaves out (or gives as null) is kept from the answer before
 /// for at most this long since an answer last carried it: MDBList's sources come and go
 /// (a title matched to its Rotten Tomatoes page late, or lost for a while), and a score is
-/// not cleared by one answer without it.
-pub const SCORE_KEPT_UNANSWERED: Duration = Duration::from_secs(90 * 24 * 3600);
+/// not cleared by one answer without it; but none is kept past MDBList's terms (cached 7
+/// days at most), as [`RATINGS_KEPT_AT_MOST`].
+pub const SCORE_KEPT_UNANSWERED: Duration = RATINGS_KEPT_AT_MOST;
 /// An Explore list is dropped this long after it was fetched (it holds ratings too).
 pub const EXPLORE_KEPT_AT_MOST: Duration = RATINGS_KEPT_AT_MOST;
 
