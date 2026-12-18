@@ -480,7 +480,8 @@ impl Shelves {
                     Row::Resume => Some(Page::Resume),
                     Row::RecentlyAdded => Some(Page::Recent),
                     Row::TopOfYear => Some(Page::Top),
-                    Row::Continue => None,
+                    // not shown here
+                    Row::Continue | Row::TopRated(_) => None,
                 };
                 if let Some(open) = self.open.as_mut()
                     && let Some(parent) = open.parent.as_mut()

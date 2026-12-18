@@ -76,7 +76,7 @@ use super::{
     List, MAX_ITEMS, MAX_ROW, MAX_TOP_OF_YEAR, MatchState, NotYet, PictureId, PlaceId, PlaceInfo,
     PlaceSetting, QualityProfile, RatingSource, Ratings, Recording, RequestError, RequestOutcome,
     RootFolder, Row, SAVE_EVERY, ScanCounts, Score, Season, ShowId, Sort, Title, TitleState,
-    UserState, start_at,
+    UserState, Window, start_at,
 };
 use crate::CoreEvent;
 use crate::playback::fake::FakeSessions;
@@ -251,6 +251,43 @@ fn of_the_year(d: &Details, today: Date) -> bool {
         Some(date) => date >= since && date <= today,
         None => d.year == Some(today.year),
     }
+}
+
+/// The days since 1970-01-01 of a date (the proleptic Gregorian calendar).
+fn day_number(d: Date) -> i64 {
+    let (m, day) = (i64::from(d.month), i64::from(d.day));
+    let y = i64::from(d.year) - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Whether a title came out (a show first aired) in `w` up to `today`, as
+/// [`Row::TopRated`] has it: by its date; one with a year only in a year's window when that
+/// is `today`'s, in no shorter one; any in all time.
+fn in_window(d: &Details, w: Window, today: Date) -> bool {
+    let Some(days) = w.days() else {
+        return true;
+    };
+    match d.date {
+        Some(date) => {
+            let (n, t) = (day_number(date), day_number(today));
+            n <= t && n >= t - i64::from(days)
+        }
+        None => w == Window::Year && d.year == Some(today.year),
+    }
+}
+
+/// A title's rank by `by`'s score: those with one first, the best, then more votes.
+fn rank_by(item: &Item, by: RatingSource) -> (bool, std::cmp::Reverse<u8>, std::cmp::Reverse<u32>) {
+    let s = item.ratings().and_then(|r| r.get(by));
+    (
+        s.is_none(),
+        std::cmp::Reverse(s.map_or(0, |s| s.value)),
+        std::cmp::Reverse(s.and_then(|s| s.votes).unwrap_or(0)),
+    )
 }
 
 /// The fake's one show.
@@ -711,12 +748,11 @@ impl FakeLibrary {
         out.append(&mut items);
         for kind in [Kind::Films, Kind::Shows] {
             out.extend(removed(kind));
-            out.push(
-                LibraryEvent::RowChanged {
-                    row: Row::TopOfYear,
-                    kind,
-                }
-                .into(),
+            out.extend(
+                Row::ALL
+                    .into_iter()
+                    .filter(|r| matches!(r, Row::TopOfYear | Row::TopRated(_)))
+                    .map(|row| LibraryEvent::RowChanged { row, kind }.into()),
             );
         }
         out.extend(
@@ -913,8 +949,45 @@ impl FakeLibrary {
                 v.sort_by_key(|a| std::cmp::Reverse(a.added));
                 v
             }
-            (Row::TopOfYear, _) if !self.rated => {
+            (Row::TopOfYear | Row::TopRated(_), _) if !self.rated => {
                 return Err(LibraryError::NotYet(NotYet::Ratings));
+            }
+            // as the year's best, in the window and by the setting's score
+            (Row::TopRated(w), Kind::Shows) => {
+                let show = self.show();
+                let top = !rank_by(&show, self.top_rated_by).0
+                    && show
+                        .details
+                        .as_deref()
+                        .is_some_and(|d| in_window(d, w, self.today));
+                return Ok(if top && limit > 0 {
+                    vec![show]
+                } else {
+                    Vec::new()
+                });
+            }
+            (Row::TopRated(w), Kind::Films) => {
+                let by = self.top_rated_by;
+                let mut v: Vec<&Entry> = self
+                    .of_kind(kind)
+                    .filter(|e| {
+                        e.item.kind() == ItemKind::Film
+                            && e.item.matched == MatchState::Matched
+                            && !rank_by(&e.item, by).0
+                            && e.item
+                                .details
+                                .as_deref()
+                                .is_some_and(|d| in_window(d, w, self.today))
+                    })
+                    .collect();
+                v.sort_by_key(|e| {
+                    (
+                        rank_by(&e.item, by),
+                        e.item.details.as_ref().map(|d| d.title.to_lowercase()),
+                    )
+                });
+                v.truncate(usize::from(MAX_TOP_OF_YEAR));
+                v
             }
             // the show as one item, when it is of the year and rated
             (Row::TopOfYear, Kind::Shows) => {
@@ -1818,6 +1891,87 @@ mod tests {
             row(&mut lib, Row::Continue, Kind::Films),
             Ok(vec![ItemId(4), ItemId(1)]),
             "films: those in progress"
+        );
+    }
+
+    /// "Top rated" of the library: by the setting's score, in the window; a change of the
+    /// setting says each window's row changed.
+    #[test]
+    fn top_rated_by_window_and_score() {
+        let mut lib = FakeLibrary::new();
+        let all = Row::TopRated(Window::AllTime);
+        lib.set_rated(false);
+        assert_eq!(
+            row(&mut lib, all, Kind::Films),
+            Err(LibraryError::NotYet(NotYet::Ratings))
+        );
+        lib.set_rated(true);
+        // IMDb's: Ten Lanterns 78, Paper Boat 71, Quiet Meadow 64
+        assert_eq!(
+            row(&mut lib, all, Kind::Films),
+            Ok(vec![ItemId(1), ItemId(3), ItemId(2)])
+        );
+        let out = lib.set_top_rated_by(RatingSource::RtCritics);
+        for kind in [Kind::Films, Kind::Shows] {
+            for w in Window::ALL {
+                assert!(out.contains(&CoreEvent::Library(LibraryEvent::RowChanged {
+                    row: Row::TopRated(w),
+                    kind
+                })));
+            }
+        }
+        // the critics': Paper Boat has no score, left out
+        assert_eq!(
+            row(&mut lib, all, Kind::Films),
+            Ok(vec![ItemId(1), ItemId(2)])
+        );
+        // Ten Lanterns has a year only (1999): in that year's window, in no shorter one
+        lib.set_today(Date {
+            year: 1999,
+            month: 12,
+            day: 31,
+        });
+        assert_eq!(
+            row(&mut lib, Row::TopRated(Window::Year), Kind::Films),
+            Ok(vec![ItemId(1)])
+        );
+        assert_eq!(
+            row(&mut lib, Row::TopRated(Window::Month), Kind::Films),
+            Ok(vec![])
+        );
+        // the show first aired on 2015-03-02: 7 days on in the week's, 8 days on not
+        lib.set_today(Date {
+            year: 2015,
+            month: 3,
+            day: 9,
+        });
+        let week = Row::TopRated(Window::Week);
+        assert_eq!(row(&mut lib, week, Kind::Shows), Ok(vec![show_item()]));
+        lib.set_today(Date {
+            year: 2015,
+            month: 3,
+            day: 10,
+        });
+        assert_eq!(row(&mut lib, week, Kind::Shows), Ok(vec![]));
+        assert_eq!(
+            row(&mut lib, Row::TopRated(Window::Month), Kind::Shows),
+            Ok(vec![show_item()])
+        );
+        assert_eq!(
+            day_number(Date {
+                year: 1970,
+                month: 1,
+                day: 1
+            }),
+            0
+        );
+        assert_eq!(
+            day_number(Date {
+                year: 2000,
+                month: 3,
+                day: 1
+            }),
+            11_017
         );
     }
 

@@ -191,6 +191,8 @@ pub fn row_title(row: lib::Row) -> &'static str {
         lib::Row::RecentlyAdded => "Recently added",
         lib::Row::TopOfYear => "Top of the last 12 months",
         lib::Row::Continue => "Continue",
+        // not asked yet (the core's new row; its words are ui-dev's)
+        lib::Row::TopRated(_) => "Top rated",
     }
 }
 
@@ -299,7 +301,13 @@ pub fn span(kind: Kind, which: lib::Row) -> usize {
     match (kind, which) {
         (Kind::Shows, lib::Row::Resume) => 2,
         (Kind::Films, _)
-        | (Kind::Shows, lib::Row::RecentlyAdded | lib::Row::TopOfYear | lib::Row::Continue) => 1,
+        | (
+            Kind::Shows,
+            lib::Row::RecentlyAdded
+            | lib::Row::TopOfYear
+            | lib::Row::Continue
+            | lib::Row::TopRated(_),
+        ) => 1,
     }
 }
 

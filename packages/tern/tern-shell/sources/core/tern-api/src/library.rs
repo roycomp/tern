@@ -122,7 +122,8 @@
 //! asks again what it shows of the kind (its rows, a full list, a title's details). The
 //! notice MDBList asks for: [`MDBLIST_NOTICE`]. The library's titles are ranked by one score,
 //! [`Ratings::audience`] (IMDb's users'): [`Row::TopOfYear`] and [`Sort::Rating`], which
-//! answer [`NotYet::Ratings`] only while no ratings of the kind have been fetched.
+//! answer [`NotYet::Ratings`] only while no ratings of the kind have been fetched;
+//! [`Row::TopRated`] by the score `explore.top_rated_by` names, as Explore's "Top rated".
 //!
 //! # Explore (films and shows)
 //!
@@ -352,6 +353,31 @@ pub enum Row {
     /// or the next not yet watched after the one watched last. Films: those in progress
     /// (as [`Row::Resume`]).
     Continue,
+    /// The library's best rated released (a show first aired) in the window, as Explore's
+    /// "Top rated" ([`ExploreList::TopRated`]) but of the library: [`Row::TopOfYear`]'s
+    /// rules (its matched films, one item each; for TV its shows; [`MAX_TOP_OF_YEAR`] at
+    /// most; [`NotYet::Ratings`] while no ratings of the kind have been fetched), its span
+    /// the window's ([`Window::days`] up to today, UTC, by [`Details::date`]; a title with a
+    /// year only: in [`Window::Year`] when it is this year's, in no shorter window; no
+    /// limit for [`Window::AllTime`]), ranked by the score `explore.top_rated_by` names
+    /// ([`Ratings::get`]), the best first, more votes first among equals, then by title;
+    /// those without that score left out. A change of the setting says these rows changed
+    /// ([`LibraryEvent::RowChanged`] naming each window).
+    TopRated(Window),
+}
+
+impl Row {
+    /// Every row, each "Top rated" window once.
+    pub const ALL: [Row; 8] = [
+        Row::Resume,
+        Row::RecentlyAdded,
+        Row::TopOfYear,
+        Row::Continue,
+        Row::TopRated(Window::Week),
+        Row::TopRated(Window::Month),
+        Row::TopRated(Window::Year),
+        Row::TopRated(Window::AllTime),
+    ];
 }
 
 /// The full list's order.
@@ -830,6 +856,16 @@ pub enum Window {
 
 impl Window {
     pub const ALL: [Window; 4] = [Window::Week, Window::Month, Window::Year, Window::AllTime];
+
+    /// Its days back from today (7, 30, 365); none: all time.
+    pub const fn days(self) -> Option<u16> {
+        match self {
+            Window::Week => Some(7),
+            Window::Month => Some(30),
+            Window::Year => Some(365),
+            Window::AllTime => None,
+        }
+    }
 }
 
 /// An Explore list: films' or shows' ([`ExploreList::kind`]).
@@ -1699,7 +1735,7 @@ pub const MAX_CREW: usize = 10;
 
 /// The most items a row carries, whatever its `limit`.
 pub const MAX_ROW: u16 = 200;
-/// The most items [`Row::TopOfYear`] carries, whatever its `limit`.
+/// The most items [`Row::TopOfYear`] (and [`Row::TopRated`]) carries, whatever its `limit`.
 pub const MAX_TOP_OF_YEAR: u16 = 20;
 /// The most items the full list carries ([`List::truncated`] beyond).
 pub const MAX_ITEMS: usize = 10_000;

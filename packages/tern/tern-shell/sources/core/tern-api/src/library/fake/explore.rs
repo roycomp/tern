@@ -11,7 +11,8 @@ use super::{FakeLibrary, score};
 use crate::CoreEvent;
 use crate::library::{
     CastMember, Date, Details, EXPLORE_ITEMS, Explore, ExploreError, ExploreItem, ExploreList,
-    ItemId, Kind, LibraryError, LibraryEvent, PictureId, QueryId, RatingSource, Ratings, Window,
+    ItemId, Kind, LibraryError, LibraryEvent, PictureId, QueryId, RatingSource, Ratings, Row,
+    Window,
 };
 
 /// A made-up title of a catalogue: its TMDB id, title, year, popularity rank (none: not
@@ -230,11 +231,21 @@ impl FakeLibrary {
             return Vec::new();
         }
         self.top_rated_by = by;
-        [Kind::Films, Kind::Shows]
+        let lists = [Kind::Films, Kind::Shows]
             .into_iter()
             .flat_map(|k| Window::ALL.map(|w| ExploreList::top_rated(k, w)))
-            .map(|list| LibraryEvent::ExploreChanged { list, error: None }.into())
-            .collect()
+            .map(|list| LibraryEvent::ExploreChanged { list, error: None }.into());
+        // the library's "Top rated" rows too
+        let rows = [Kind::Films, Kind::Shows].into_iter().flat_map(|kind| {
+            Window::ALL.map(|w| {
+                LibraryEvent::RowChanged {
+                    row: Row::TopRated(w),
+                    kind,
+                }
+                .into()
+            })
+        });
+        lists.chain(rows).collect()
     }
 
     /// The list answers "loading" until [`FakeLibrary::release_explore`].
@@ -549,7 +560,11 @@ mod tests {
         let titles: Vec<&str> = week.items.iter().map(|i| i.title.as_str()).collect();
         assert_eq!(titles, ["Lantern Moth", "Glass Harbour"]);
         let changed = lib.set_top_rated_by(RatingSource::RtCritics);
-        assert_eq!(changed.len(), 8, "each window of each kind said changed");
+        assert_eq!(
+            changed.len(),
+            16,
+            "each window of each kind said changed, the lists and the rows"
+        );
         assert!(lib.set_top_rated_by(RatingSource::RtCritics).is_empty());
         let year = explore(&mut lib, ExploreList::TopRated(Window::Year)).expect("year");
         let titles: Vec<&str> = year.items.iter().map(|i| i.title.as_str()).collect();

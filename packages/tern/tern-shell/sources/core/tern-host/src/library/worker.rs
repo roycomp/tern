@@ -99,6 +99,15 @@ impl Worker {
                     Row::Continue if kind == Kind::Films => lib.resume_row(k, limit),
                     Row::Continue => lib.continue_row(limit),
                     Row::TopOfYear => return self.top_of_year(lib, id, kind, limit),
+                    // the next commit's
+                    Row::TopRated(_) => {
+                        return self.tell(LibraryEvent::Row {
+                            id,
+                            row,
+                            kind,
+                            items: Err(LibraryError::NotYet(NotYet::Ratings)),
+                        });
+                    }
                 };
                 match found {
                     Ok(stored) => self.tell_with(
