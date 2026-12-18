@@ -271,6 +271,14 @@ pub(crate) fn config(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
             retry: vec![Duration::from_millis(40), Duration::from_millis(80)],
             failed: vec![Duration::from_millis(60)],
         },
+        // on 127.0.0.1, a port of the system's; loopback taken as private
+        hook: crate::library::hook::HookConfig {
+            listen: vec![std::net::SocketAddr::from(([127, 0, 0, 1], 0))],
+            state: scratch.0.join("arr-hooks.conf"),
+            hostname: Arc::new(|| "tern-box".into()),
+            private: |ip| ip.is_loopback() || tern_library::arr::hook::private(ip),
+            per_request: Duration::from_millis(400),
+        },
     }
 }
 
@@ -1528,6 +1536,7 @@ fn a_season_is_all_or_nothing() {
 }
 
 mod arr;
+mod hook;
 mod search;
 mod tmdb;
 mod told;

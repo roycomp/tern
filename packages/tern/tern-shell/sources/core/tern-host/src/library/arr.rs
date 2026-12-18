@@ -24,6 +24,16 @@
 //! time it is now: nothing of the history before it is replayed. The store is opened once
 //! the worker has it ready.
 //!
+//! **Their notification entries** (ADR-0016, 3 to 5; [`super::hook`]): previewed,
+//! installed, updated and removed by the UI's `ArrHook…` requests only, one at a time
+//! (another while one waits or runs: `HookFailure::Busy`), as jobs of this thread
+//! (`tern_library::arr::hook`); `ArrStatus` reads each entry's state too (GETs only). The
+//! thread owns the listener ([`super::hook::Listener`]): started at the thread's start when
+//! an entry is kept, for an install, and stopped once none is kept; a port that can't be had
+//! is tried again at most once a minute. What the listener heard comes here
+//! ([`ArrShared::heard`], at most [`HEARD`]) and goes to the scanner as the catch-up's
+//! events (a show's TMDB id found first when only its TVDB id came).
+//!
 //! The journal gets a line for each request: what kind and how it ended, and for a failure
 //! the instance's host and port; for the catch-up, how many events, and a failure once until
 //! it answers again. Never the key, the URL's base path, a title, an id, a path or an
@@ -37,17 +47,19 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use tern_api::library::{
-    ArrApp, ArrState, HookAction, HookFailure, Kind, LibraryError, LibraryEvent, LibraryRequest,
-    QueryId, RequestError, RequestOutcome,
+    ArrApp, ArrState, HookAction, HookChange, HookEvent, HookFailure, HookPreview, HookState, Kind,
+    LibraryError, LibraryEvent, LibraryRequest, QueryId, RequestError, RequestOutcome,
 };
 use tern_core::prefs::{ArrInstance, ArrPrefs, ArrUrl};
 use tern_library::arr::events::{ArrEvent, Cursor};
+use tern_library::arr::hook::{self, HookFail, HookKind, HookSetup, Standing};
 use tern_library::arr::http::ArrTransport;
 use tern_library::arr::{self, Fail, Outcome, Service, Status};
 use tern_library::store::{Library, TOLD_KEYS};
 use tern_library::tmdb::http::Transport;
 
 use super::fetcher::FetchShared;
+use super::hook::{AppHook, BoxSide, Hooks, Listener};
 use super::told::{ArrTiming, Tell};
 use super::{LibraryNote, Notify, WallClock};
 
@@ -81,6 +93,11 @@ pub(super) static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Jobs waiting for the thread at most (past it: `Busy`).
 pub(crate) const ARR_JOBS: usize = 4;
+/// Events the listener heard waiting for the thread at most (past it: dropped, the
+/// catch-up reads them later).
+pub(crate) const HEARD: usize = 64;
+/// A listener's port not had: tried again after this.
+const LISTEN_RETRY: Duration = Duration::from_secs(60);
 
 /// Makes the HTTP to one instance (the LAN's on the box; a test's stand-in).
 pub(crate) type MakeArr = Arc<dyn Fn(Service, ArrUrl, &str) -> Box<dyn ArrTransport> + Send + Sync>;
@@ -131,6 +148,10 @@ struct Wish {
     requesting: bool,
     /// A hook request waits or runs.
     hooking: bool,
+    /// What the listener heard ([`HEARD`] at most).
+    heard: VecDeque<(Service, ArrEvent)>,
+    /// Heard and dropped (the queue full) since last said.
+    dropped: usize,
     stop: bool,
 }
 
@@ -200,6 +221,18 @@ impl ArrShared {
         self.changed.notify_all();
     }
 
+    /// What the listener heard from `service`, for the thread (dropped past [`HEARD`]).
+    pub(super) fn heard(&self, service: Service, e: ArrEvent) {
+        let mut w = self.lock();
+        if w.heard.len() >= HEARD {
+            w.dropped += 1;
+            return;
+        }
+        w.heard.push_back((service, e));
+        drop(w);
+        self.changed.notify_all();
+    }
+
     /// The next job and the settings to do it with, waiting for one until `until` (none:
     /// for ever); the settings alone at `until` or when they change; none once stopped.
     fn next(&self, until: Option<Instant>) -> Next {
@@ -211,6 +244,10 @@ impl ArrShared {
             }
             if let Some(job) = w.jobs.pop_front() {
                 return Next::Job(job, w.prefs.clone());
+            }
+            if let Some((service, e)) = w.heard.pop_front() {
+                let dropped = std::mem::take(&mut w.dropped);
+                return Next::Heard(service, e, dropped);
             }
             if woken {
                 return Next::Idle(w.prefs.clone());
@@ -249,6 +286,8 @@ impl ArrShared {
 /// What the thread is to do next.
 enum Next {
     Job(Job, ArrPrefs),
+    /// An event the listener heard, and how many were dropped before it.
+    Heard(Service, ArrEvent, usize),
     /// No job: the catch-up's turn, with the settings as they are.
     Idle(ArrPrefs),
     Stop,
@@ -284,6 +323,16 @@ pub(super) struct ArrThread {
     pub(super) timing: ArrTiming,
     /// The scanner's queue, for what the instances told.
     pub(super) library: Arc<super::Shared>,
+    /// The box's side of the notification entries.
+    pub(super) hook: super::hook::HookConfig,
+    pub(super) hooks: Arc<Hooks>,
+}
+
+/// The listener, and when it was last tried.
+#[derive(Default)]
+struct Listening {
+    listener: Option<Listener>,
+    tried: Option<Instant>,
 }
 
 /// The catch-up's own state, beside the thread's parts.
@@ -311,16 +360,36 @@ impl ArrThread {
             tmdb_of: HashMap::new(),
         };
         let mut prefs = self.shared.lock().prefs.clone();
+        *self.hooks.lock() = super::hook::load(&self.hook.state);
+        let mut l = Listening::default();
         loop {
+            self.listen(&mut l);
             if self.timing.catch_up.is_some() {
                 self.sync(&mut c, &prefs);
                 self.woke(&mut c);
             }
-            let until = self.until(&c);
+            let mut until = self.until(&c);
+            if l.listener.is_none() && self.hooks.wanted() {
+                let again = Instant::now() + LISTEN_RETRY;
+                until = Some(until.map_or(again, |u| u.min(again)));
+            }
             let (job, now_prefs) = match self.shared.next(until) {
                 Next::Stop => return,
                 Next::Job(job, p) => (Some(job), p),
                 Next::Idle(p) => (None, p),
+                Next::Heard(service, e, dropped) => {
+                    if dropped > 0 {
+                        say!("hooks: {dropped} event(s) dropped: too many at once");
+                    }
+                    let e = self.with_tmdb(&mut c, service, e);
+                    if !self
+                        .library
+                        .tell(service, Tell::Event(e), self.timing.debounce)
+                    {
+                        say!("hooks: an event dropped: the library's queue is full");
+                    }
+                    continue;
+                }
             };
             prefs = now_prefs;
             let Some(job) = job else {
@@ -341,17 +410,22 @@ impl ArrThread {
                         result,
                     }
                 }
-                Job::Status { id } => LibraryEvent::ArrStatus {
-                    id,
-                    radarr: self.status(&prefs.radarr, Service::Radarr),
-                    sonarr: self.status(&prefs.sonarr, Service::Sonarr),
-                    radarr_hook: None,
-                    sonarr_hook: None,
-                },
+                Job::Status { id } => {
+                    let (radarr, radarr_hook) = self.status(&prefs.radarr, Service::Radarr, &l);
+                    let (sonarr, sonarr_hook) = self.status(&prefs.sonarr, Service::Sonarr, &l);
+                    LibraryEvent::ArrStatus {
+                        id,
+                        radarr,
+                        sonarr,
+                        radarr_hook,
+                        sonarr_hook,
+                    }
+                }
                 Job::Hook { id, app, action } => {
-                    let event = hook_answer(id, app, action, Err(HookFailure::NotConfigured));
+                    let result = self.hook_job(&prefs, app, action, &mut l);
+                    self.listen(&mut l);
                     self.shared.hooked();
-                    event
+                    hook_answer(id, app, action, result)
                 }
             };
             (self.notify)(LibraryNote::Event(event, Vec::new()));
@@ -661,13 +735,213 @@ impl ArrThread {
         arr::tvdb_id(&mut **t, &ctx, tmdb)
     }
 
-    /// Whether one instance answers.
-    fn status(&self, inst: &ArrInstance, service: Service) -> ArrState {
+    /// Whether one instance answers, and how Tern's entry there stands (read-only).
+    fn status(
+        &self,
+        inst: &ArrInstance,
+        service: Service,
+        l: &Listening,
+    ) -> (ArrState, Option<HookState>) {
         let Some((url, key)) = inst.endpoint() else {
-            return ArrState::Off;
+            return (ArrState::Off, None);
         };
         let mut t = (self.make)(service, url.clone(), key);
-        let status = arr::status(&mut *t, service);
+        let state = self.answers(&mut *t, service);
+        let hook = match &state {
+            ArrState::Connected { .. } => self.hook_state(&mut *t, service, l),
+            _ => None,
+        };
+        (state, hook)
+    }
+
+    /// How Tern's entry on `service` stands (none when it can't be told).
+    fn hook_state(
+        &self,
+        t: &mut dyn ArrTransport,
+        service: Service,
+        l: &Listening,
+    ) -> Option<HookState> {
+        let (setup, wrong_sender) = {
+            let d = self.hooks.lock();
+            let Some(box_id) = d.box_id.clone() else {
+                // no id yet: no entry of the box's anywhere
+                return Some(HookState::NotInstalled);
+            };
+            let app = d.apps.get(&service).cloned().unwrap_or_default();
+            (
+                self.setup(box_id, &app, l),
+                d.wrong_sender.contains(&service),
+            )
+        };
+        let standing = hook::state(t, service, &setup)?;
+        Some(match standing {
+            Standing::NotInstalled => HookState::NotInstalled,
+            Standing::Installed if wrong_sender => HookState::NeedsUpdate(HookChange::Sender),
+            Standing::Installed => HookState::Installed,
+            Standing::BoxAddressChanged => HookState::NeedsUpdate(HookChange::BoxAddress),
+            Standing::Altered => HookState::NeedsUpdate(HookChange::EntryAltered),
+            Standing::Missing => HookState::Missing,
+            Standing::Unsupported(version) => HookState::Unsupported { version },
+        })
+    }
+
+    /// The entry's setup for an instance, as the box keeps it.
+    fn setup(&self, box_id: String, app: &AppHook, l: &Listening) -> HookSetup {
+        HookSetup {
+            box_id,
+            hostname: (self.hook.hostname)(),
+            port: l
+                .listener
+                .as_ref()
+                .map_or_else(|| self.hook.port(), Listener::port),
+            secret: app.secret.clone(),
+            entry: app.entry,
+            private: self.hook.private,
+        }
+    }
+
+    /// The listener running while it is wanted, and stopped once it isn't.
+    fn listen(&self, l: &mut Listening) {
+        let wanted = self.hooks.wanted();
+        if !wanted {
+            l.listener = None;
+            l.tried = None;
+            return;
+        }
+        if l.listener.is_some() || l.tried.is_some_and(|t| t.elapsed() < LISTEN_RETRY) {
+            return;
+        }
+        l.tried = Some(Instant::now());
+        match Listener::start(&self.hook, self.hooks.clone(), self.shared.clone()) {
+            Ok(listener) => {
+                say!("hooks: listening");
+                l.listener = Some(listener);
+            }
+            Err(e) => say!("hooks: can't listen: {}", e.kind()),
+        }
+    }
+
+    /// Tern's entry added to `service`, or its own updated: a new secret for it, the
+    /// listener up and awaiting the instance's `Test`, and what was made kept.
+    fn install(
+        &self,
+        t: &mut dyn ArrTransport,
+        service: Service,
+        box_id: String,
+        kept: &AppHook,
+        l: &mut Listening,
+    ) -> Result<(), HookFailure> {
+        let secret = super::hook::random_hex(32).map_err(|_| HookFailure::BoxState)?;
+        self.hooks.await_test(service, &secret);
+        // the listener for the instance's test (tried now, whenever it was last tried)
+        l.tried = None;
+        self.listen(l);
+        if l.listener.is_none() {
+            self.hooks.end_test();
+            return Err(HookFailure::PortInUse);
+        }
+        let mut setup = self.setup(box_id, kept, l);
+        setup.secret = secret.clone();
+        let done = hook::install(t, service, &setup, &mut BoxSide(&self.hooks));
+        let mut d = self.hooks.lock();
+        d.pending_end();
+        let made = done.map_err(failure)?;
+        d.apps.insert(
+            service,
+            AppHook {
+                secret,
+                entry: Some(made.entry),
+                sender: Some(made.sender),
+                url: made.url,
+            },
+        );
+        d.wrong_sender.remove(&service);
+        if let Err(e) = super::hook::save(&self.hook.state, &d) {
+            // the entry works until the box restarts; asked again then, it is updated
+            say!("hooks: the entries can't be kept: {}", e.kind());
+        }
+        Ok(())
+    }
+
+    /// The box's id, made and kept the first time.
+    fn box_id(&self) -> Result<String, HookFailure> {
+        let mut d = self.hooks.lock();
+        if let Some(id) = &d.box_id {
+            return Ok(id.clone());
+        }
+        let id = super::hook::random_hex(16).map_err(|_| HookFailure::BoxState)?;
+        d.box_id = Some(id.clone());
+        if let Err(e) = super::hook::save(&self.hook.state, &d) {
+            say!("hooks: the box's id can't be kept: {}", e.kind());
+            d.box_id = None;
+            return Err(HookFailure::BoxState);
+        }
+        Ok(id)
+    }
+
+    /// A hook request carried out (the module's comment).
+    fn hook_job(
+        &self,
+        prefs: &ArrPrefs,
+        app: ArrApp,
+        action: HookJob,
+        l: &mut Listening,
+    ) -> Result<Option<HookPreview>, HookFailure> {
+        let (inst, service) = match app {
+            ArrApp::Radarr => (&prefs.radarr, Service::Radarr),
+            ArrApp::Sonarr => (&prefs.sonarr, Service::Sonarr),
+        };
+        let Some((url, key)) = inst.endpoint() else {
+            return Err(HookFailure::NotConfigured);
+        };
+        let mut t = (self.make)(service, url.clone(), key);
+        let box_id = self.box_id()?;
+        let kept = self
+            .hooks
+            .lock()
+            .apps
+            .get(&service)
+            .cloned()
+            .unwrap_or_default();
+        let result = match action {
+            HookJob::Preview => {
+                let setup = self.setup(box_id, &kept, l);
+                hook::preview(&mut *t, service, &setup)
+                    .map(|p| Some(preview(app, p)))
+                    .map_err(failure)
+            }
+            HookJob::Install => self
+                .install(&mut *t, service, box_id, &kept, l)
+                .map(|()| None),
+            HookJob::Remove => {
+                let setup = self.setup(box_id, &kept, l);
+                let done = hook::remove(&mut *t, service, &setup).map_err(failure);
+                if done.is_ok() || (done == Err(HookFailure::NotInstalled) && kept.entry.is_some())
+                {
+                    let mut d = self.hooks.lock();
+                    d.apps.remove(&service);
+                    d.wrong_sender.remove(&service);
+                    if let Err(e) = super::hook::save(&self.hook.state, &d) {
+                        say!("hooks: the entries can't be kept: {}", e.kind());
+                    }
+                }
+                done.map(|()| None)
+            }
+        };
+        match &result {
+            Ok(_) => say!("hooks: {} {action:?}: done", service.name()),
+            Err(f) => say!(
+                "hooks: {} at {} {action:?}: {f:?}",
+                service.name(),
+                t.authority()
+            ),
+        }
+        result
+    }
+
+    /// Whether the instance answers as itself.
+    fn answers(&self, t: &mut dyn ArrTransport, service: Service) -> ArrState {
+        let status = arr::status(t, service);
         match &status {
             Status::Connected(_) | Status::Off => {}
             other => say!(
@@ -700,6 +974,49 @@ fn fail(f: Fail) -> RequestError {
         Fail::KeyRefused => RequestError::KeyRefused,
         Fail::NoMatch => RequestError::NoMatch,
         Fail::Refused(m) => RequestError::Refused(m),
+    }
+}
+
+/// The library's word on a hook request, for the UI.
+fn failure(f: HookFail) -> HookFailure {
+    match f {
+        HookFail::Unreachable => HookFailure::Unreachable,
+        HookFail::KeyRefused => HookFailure::KeyRefused,
+        HookFail::WrongApp => HookFailure::WrongApp,
+        HookFail::TooOld(version) => HookFailure::TooOld { version },
+        HookFail::NoWebhook => HookFailure::NoWebhook,
+        HookFail::NoBoxAddress => HookFailure::NoBoxAddress,
+        HookFail::NotPrivate => HookFailure::NotPrivate,
+        HookFail::NameTaken => HookFailure::NameTaken,
+        HookFail::NotOurs => HookFailure::NotOurs,
+        HookFail::NotInstalled => HookFailure::NotInstalled,
+        HookFail::TestFailed => HookFailure::TestFailed,
+        HookFail::TestNotReceived => HookFailure::TestNotReceived,
+        HookFail::ReadBackDiffers => HookFailure::ReadBackDiffers,
+        HookFail::Refused(m) => HookFailure::Refused(m),
+    }
+}
+
+/// A preview for the UI.
+fn preview(app: ArrApp, p: hook::Preview) -> HookPreview {
+    HookPreview {
+        app,
+        instance_name: p.instance_name,
+        version: p.version,
+        name: p.name,
+        url: p.url,
+        events: p
+            .events
+            .into_iter()
+            .map(|k| match k {
+                HookKind::Import => HookEvent::Import,
+                HookKind::Upgrade => HookEvent::Upgrade,
+                HookKind::Rename => HookEvent::Rename,
+                HookKind::FileDeleted => HookEvent::FileDeleted,
+                HookKind::TitleDeleted => HookEvent::TitleDeleted,
+            })
+            .collect(),
+        update: p.update,
     }
 }
 

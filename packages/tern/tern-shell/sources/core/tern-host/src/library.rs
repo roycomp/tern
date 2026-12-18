@@ -52,6 +52,7 @@ macro_rules! log {
 
 pub(crate) mod arr;
 mod fetcher;
+pub(crate) mod hook;
 mod pictures;
 pub(crate) mod recorder;
 pub(crate) mod region;
@@ -176,6 +177,8 @@ pub(crate) struct LibraryConfig {
     pub(crate) arr: arr::MakeArr,
     /// When what Radarr and Sonarr tell is read and carried out ([`told`]).
     pub(crate) arr_timing: told::ArrTiming,
+    /// The box's side of their notification entries ([`hook`]).
+    pub(crate) hook: hook::HookConfig,
 }
 
 impl LibraryConfig {
@@ -204,6 +207,7 @@ impl LibraryConfig {
             zone: region::ZoneFiles::on_the_box(),
             arr: arr::box_arr(),
             arr_timing: told::ArrTiming::on_the_box(),
+            hook: hook::HookConfig::on_the_box(),
         }
     }
 }
@@ -422,6 +426,8 @@ impl LibraryHost {
             wall: cfg.wall.clone(),
             timing: cfg.arr_timing.clone(),
             library: shared.clone(),
+            hook: cfg.hook.clone(),
+            hooks: Arc::new(hook::Hooks::default()),
         };
         host.arrer = Some(threads::spawn("library-arr", move || a.run(arr_ready_rx))?);
         let s = scanner::Scanner {
