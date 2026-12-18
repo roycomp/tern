@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 """Read, or power-cycle, the smart plug that powers the Tern box, through Home Assistant.
 
     TERN_PLUG=switch.<id> tools/tern/plug.py state
@@ -9,8 +11,11 @@ line. The only writes it can make are switch.turn_off and switch.turn_on of TERN
 """
 import json
 import os
+import re
+import signal
 import sys
 import time
+import urllib.error
 import urllib.request
 
 OFF_SECONDS = 10
@@ -25,12 +30,26 @@ def config():
                 values[key] = value.strip().strip("'\"")
     url = os.environ.get("HA_URL") or values.get("HA_URL")
     plug = os.environ.get("TERN_PLUG", "")
-    if not url or not values.get("HA_TOKEN") or not plug.startswith("switch."):
+    if not url or not values.get("HA_TOKEN") or not re.fullmatch(r"switch\.[a-z0-9_]+", plug):
         sys.exit("need HA_URL, HA_TOKEN (~/.config/home-assistant.env) and TERN_PLUG=switch.<id>")
     return url.rstrip("/"), values["HA_TOKEN"], plug
 
 
 URL, TOKEN, PLUG = config()
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuses every redirect, so the token is never sent anywhere else."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+def interrupted(signum, frame):
+    raise KeyboardInterrupt
 
 
 def call(path, body=None):
@@ -39,7 +58,7 @@ def call(path, body=None):
         data=None if body is None else json.dumps(body).encode(),
         headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(request, timeout=10) as response:
+    with OPENER.open(request, timeout=10) as response:
         return json.load(response)
 
 
@@ -80,8 +99,13 @@ def main():
     if command == "state":
         show()
     elif command == "cycle":
-        if state()["state"] not in ("on", "off"):
+        current = state()["state"]
+        if current == "off":
+            sys.exit("the plug is already off; not switching anything")
+        if current != "on":
             sys.exit("the plug is unavailable; not switching")
+        signal.signal(signal.SIGTERM, interrupted)
+        signal.signal(signal.SIGINT, interrupted)
         try:
             switch(False)
             print("off")
