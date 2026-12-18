@@ -63,6 +63,23 @@ fn cat(a: &[u8], b: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A file's row as an arrival needs it ([`Library::arrival`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArrivalRow {
+    /// A film's, or an episode's (its show's).
+    pub kind: super::meta::TitleKind,
+    /// The title (a show's name) its file's name gave, and the year.
+    pub name: String,
+    pub year: Option<u16>,
+    pub season: Option<u16>,
+    pub episode: Option<u16>,
+    pub missing: bool,
+    /// The title it is matched to: TMDB's id, title and year.
+    pub matched: Option<(i64, String, Option<u16>)>,
+    /// The TMDB id the instance (or the file's name) gave.
+    pub hinted: Option<i64>,
+}
+
 impl Library {
     /// The value kept under `key` (one of [`TOLD_KEYS`]).
     pub fn told_state(&mut self, key: &str) -> Result<Option<String>> {
@@ -265,6 +282,43 @@ impl Library {
             .stmt("SELECT film, tmdb, tvdb FROM arr_hints WHERE file = ?1")?
             .query_one(&[Value::Int(file.0)], |r| {
                 Ok((r.int(0)? != 0, small(r.opt_int(1)?), small(r.opt_int(2)?)))
+            })?)
+    }
+
+    /// What an arrival needs of `file` (its row a Radarr's or Sonarr's import added): what
+    /// it was recognised as and the title it is matched to; none when the row is gone or
+    /// isn't a film or an episode.
+    pub fn arrival(&mut self, file: FileId) -> Result<Option<ArrivalRow>> {
+        let small = |v: Option<i64>| v.and_then(|n| u16::try_from(n).ok());
+        Ok(self
+            .stmt(
+                "SELECT r.kind, r.title, r.year, r.season, r.episode, \
+                 f.missing_since IS NOT NULL, coalesce(g.state, 0), t.tmdb, t.title, t.year, \
+                 coalesce(h.tmdb, r.tmdb) \
+                 FROM files f JOIN recognised r ON r.file = f.id \
+                 LEFT JOIN groups g ON g.id = r.grp LEFT JOIN titles t ON t.id = g.title \
+                 LEFT JOIN arr_hints h ON h.file = f.id \
+                 WHERE f.id = ?1 AND r.kind IN (1, 2)",
+            )?
+            .query_one(&[Value::Int(file.0)], |r| {
+                let matched = match (r.int(6)?, r.opt_int(7)?) {
+                    (1, Some(tmdb)) => Some((tmdb, r.text(8)?, small(r.opt_int(9)?))),
+                    _ => None,
+                };
+                Ok(ArrivalRow {
+                    kind: if r.int(0)? == 1 {
+                        super::meta::TitleKind::Film
+                    } else {
+                        super::meta::TitleKind::Show
+                    },
+                    name: r.text(1)?,
+                    year: small(r.opt_int(2)?),
+                    season: small(r.opt_int(3)?),
+                    episode: small(r.opt_int(4)?),
+                    missing: r.int(5)? != 0,
+                    matched,
+                    hinted: r.opt_int(10)?.filter(|n| *n > 0),
+                })
             })?)
     }
 

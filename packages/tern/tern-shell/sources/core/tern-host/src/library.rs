@@ -51,11 +51,13 @@ macro_rules! log {
 }
 
 pub(crate) mod arr;
+mod arrivals;
 mod fetcher;
 pub(crate) mod hook;
 mod pictures;
 pub(crate) mod recorder;
 pub(crate) mod region;
+mod requested;
 mod scanner;
 mod search;
 pub(crate) mod told;
@@ -377,6 +379,15 @@ impl LibraryHost {
             zone: cfg.zone.clone(),
         };
         let cache = Cache::new(cfg.pictures.clone());
+        let asked = Arc::new(requested::Requested::new(
+            cfg.hook.state.with_file_name(requested::REQUESTED_NAME),
+        ));
+        let arrivals = Arc::new(arrivals::Arrivals::new(
+            asked.clone(),
+            cfg.wall.clone(),
+            notify.clone(),
+            &cfg.arr_timing,
+        ));
         let f = fetcher::FetchThread {
             path: cfg.path.clone(),
             transport: (cfg.transport)(),
@@ -388,6 +399,7 @@ impl LibraryHost {
             retry: cfg.fetch_retry.clone(),
             progress_every: cfg.progress_every,
             log_every: cfg.match_log_every,
+            arrivals: arrivals.clone(),
         };
         // a failed start of a thread stops those started (the host's drop)
         host.fetcher = Some(threads::spawn("library-tmdb", move || {
@@ -429,6 +441,7 @@ impl LibraryHost {
             hook: cfg.hook.clone(),
             hooks: Arc::new(hook::Hooks::default()),
             tvdb_of: std::collections::HashMap::new(),
+            asked,
         };
         host.arrer = Some(threads::spawn("library-arr", move || a.run(arr_ready_rx))?);
         let s = scanner::Scanner {
@@ -446,6 +459,7 @@ impl LibraryHost {
             notify,
             teller: told::Teller::default(),
             told_retry: cfg.arr_timing.retry,
+            arrivals,
         };
         host.scanner = Some(threads::spawn("library-scan", move || s.run(ready_rx))?);
         Ok(host)

@@ -52,7 +52,8 @@
 //! the instance's host and port; for the catch-up, how many events, and a failure once until
 //! it answers again. Never the key, the URL's base path, a title, an id, a path or an
 //! instance's message (the tests read every line said: [`SAID`]). Nothing is written to the
-//! box's files (but the store's `state`) or a share.
+//! box's files (but the store's `state`, the hooks' state and the titles asked for:
+//! [`super::requested`]) or a share.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -405,6 +406,8 @@ pub(super) struct ArrThread {
     pub(super) hooks: Arc<Hooks>,
     /// Shows' TVDB ids found by their TMDB ids ([`TVDB_OF_TMDB`] at most).
     pub(super) tvdb_of: HashMap<u64, u32>,
+    /// The titles asked for through Tern ([`super::requested`]).
+    pub(super) asked: Arc<super::requested::Requested>,
 }
 
 /// The listener, and when it was last tried.
@@ -487,6 +490,10 @@ impl ArrThread {
             let event = match job {
                 Job::Request { id, kind, tmdb_id } => {
                     let result = self.request(&prefs, kind, tmdb_id);
+                    // asked for through Tern: an arrival of it says so
+                    if result.is_ok() {
+                        self.asked.add(kind, tmdb_id, (self.wall)());
+                    }
                     self.shared.requested();
                     LibraryEvent::TitleRequested {
                         id,

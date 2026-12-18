@@ -483,11 +483,14 @@ pub(super) struct FetchThread {
     pub(super) progress_every: Duration,
     /// The journal's line at most this often while a round runs.
     pub(super) log_every: Duration,
+    /// The rows imports added: looked at after each match (`super::arrivals`).
+    pub(super) arrivals: super::arrivals::SharedArrivals,
 }
 
 /// The round's world, on the thread.
 struct Ctl<'a> {
     shared: &'a FetchShared,
+    arrivals: &'a super::arrivals::Arrivals,
     generation: u64,
     wall: &'a WallClock,
     notify: &'a Notify,
@@ -623,7 +626,12 @@ impl Control for Ctl<'_> {
         if matches!(news, News::Matched { .. } | News::Unmatched { .. }) {
             self.report.tried += 1;
         }
+        let matched = matches!(news, News::Matched { .. });
         tell(self.notify, lib, news);
+        // an import's row of the group may be said now
+        if matched {
+            self.arrivals.check(lib, Instant::now());
+        }
     }
 
     fn artwork_wanted(&mut self) -> Option<(TitleKind, i64)> {
@@ -965,6 +973,7 @@ impl FetchThread {
             report.told = None;
             let mut ctl = Ctl {
                 shared: &self.shared,
+                arrivals: &self.arrivals,
                 generation,
                 wall: &self.wall,
                 notify: &self.notify,
@@ -1409,6 +1418,14 @@ mod tests {
             retry: Vec::new(),
             progress_every: Duration::ZERO,
             log_every: Duration::ZERO,
+            arrivals: Arc::new(super::super::arrivals::Arrivals::new(
+                Arc::new(super::super::requested::Requested::new(PathBuf::from(
+                    "/nonexistent/arr-requested.conf",
+                ))),
+                Arc::new(|| 1_800_000_000),
+                Arc::new(|_| {}),
+                &super::super::told::ArrTiming::on_the_box(),
+            )),
         };
         (t, heard)
     }
@@ -1646,6 +1663,7 @@ mod tests {
     fn ctl<'a>(t: &'a FetchThread, report: &'a mut Report) -> Ctl<'a> {
         Ctl {
             shared: &t.shared,
+            arrivals: &t.arrivals,
             generation: t.shared.lock().generation,
             wall: &t.wall,
             notify: &t.notify,

@@ -568,3 +568,124 @@ fn the_ui_hears_of_titles_gone_from_the_instance_and_changed_there() {
     assert!(stand.methods().iter().all(|m| *m == Method::Get));
     nothing_private_said();
 }
+
+/// The arrivals `heard` so far.
+fn arrivals(heard: &[LibraryNote]) -> Vec<tern_api::library::Arrival> {
+    heard
+        .iter()
+        .filter_map(|n| match n {
+            LibraryNote::Event(LibraryEvent::Arrived { arrival }, _) => Some(arrival.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A film Radarr imported is said arrived (once, not matched here: by its file's name and
+/// Radarr's id, after the wait), asked for through Tern; a file an ordinary scan finds,
+/// and those of the first scan, never are.
+#[test]
+fn an_import_is_said_arrived_and_an_ordinary_scan_s_file_is_not() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[(
+        "/media/network/films/Old Film (2019)/Old Film (2019).mkv",
+        5,
+    )]);
+    let stand = Stand::new();
+    let mut cfg = told_config(&scratch, &fs, &stand);
+    cfg.arr_timing.arrival_wait = Duration::from_millis(100);
+    // asked for through Tern an hour before (the rig's wall clock)
+    crate::library::requested::Requested::new(scratch.0.join("arr-requested.conf")).add(
+        Kind::Films,
+        603,
+        1_799_996_400,
+    );
+    let mut r = Rig::start(cfg);
+    r.scanned();
+    // an ordinary scan's new file: never an arrival
+    fs.add("/media/network/films/Other (2020)/Other (2020).mkv", 6);
+    r.host.scan();
+    r.scanned();
+    let new = "/media/network/films/New Film (2021)/New Film (2021).mkv";
+    fs.add(new, 7);
+    stand.history(&[row(
+        3,
+        "downloadFolderImported",
+        r#""importedPath":"/data/movies/New Film (2021)/New Film (2021).mkv""#,
+        "x",
+        "New Film (2021)",
+    )]);
+    r.comes(Duration::from_millis(300), |_| false);
+    r.host.set_arr(radarr());
+    assert!(
+        r.comes(Duration::from_secs(5), |n| matches!(
+            n,
+            LibraryNote::Event(LibraryEvent::Arrived { .. }, _)
+        )),
+        "{:?}",
+        r.heard
+    );
+    r.comes(Duration::from_millis(400), |_| false);
+    let said = arrivals(&r.heard);
+    assert_eq!(said.len(), 1, "{said:?}");
+    let a = &said[0];
+    assert_eq!(
+        (
+            a.kind,
+            a.tmdb_id,
+            a.title.as_str(),
+            a.year,
+            a.episode,
+            a.count
+        ),
+        (Kind::Films, 603, "New Film", Some(2021), None, 1)
+    );
+    assert!(a.requested);
+    let mut lib = Library::open(&scratch.db()).expect("the store");
+    let id = row_id(&mut lib, new).expect("its row");
+    assert_eq!(a.item, crate::api::library::item_id(id));
+    nothing_private_said();
+}
+
+/// An upgrade (a file replaced) is no arrival.
+#[test]
+fn an_upgrade_is_not_said_arrived() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let old = "/media/network/films/F (2020)/F (2020) 720p.mkv";
+    let new = "/media/network/films/F (2020)/F (2020) 2160p.mkv";
+    let fs = Fs::with(&[(old, 5)]);
+    let stand = Stand::new();
+    let mut cfg = told_config(&scratch, &fs, &stand);
+    cfg.arr_timing.arrival_wait = Duration::from_millis(50);
+    let mut r = Rig::start(cfg);
+    r.scanned();
+    fs.lock().files.remove(Path::new(old));
+    fs.add(new, 9);
+    stand.history(&[
+        row(
+            4,
+            "movieFileDeleted",
+            r#""reason":"Upgrade""#,
+            "/data/movies/F (2020)/F (2020) 720p.mkv",
+            "F (2020)",
+        ),
+        row(
+            5,
+            "downloadFolderImported",
+            r#""importedPath":"/data/movies/F (2020)/F (2020) 2160p.mkv""#,
+            "x",
+            "F (2020)",
+        ),
+    ]);
+    r.host.set_arr(radarr());
+    until(&scratch, "the old row dropped", |lib| {
+        row_id(lib, old).is_none() && row_id(lib, new).is_some()
+    });
+    r.comes(Duration::from_millis(500), |_| false);
+    assert!(arrivals(&r.heard).is_empty(), "{:?}", arrivals(&r.heard));
+}

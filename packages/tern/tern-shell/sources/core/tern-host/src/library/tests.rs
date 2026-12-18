@@ -176,7 +176,7 @@ impl Scratch {
         Scratch(dir)
     }
 
-    fn db(&self) -> PathBuf {
+    pub(crate) fn db(&self) -> PathBuf {
         self.0.join("deep").join("library.sqlite")
     }
 }
@@ -270,6 +270,8 @@ pub(crate) fn config(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
             debounce: Duration::from_millis(20),
             retry: vec![Duration::from_millis(40), Duration::from_millis(80)],
             failed: vec![Duration::from_millis(60)],
+            arrival_wait: Duration::from_secs(3600),
+            settle: crate::library::arrivals::TEST_SETTLE,
         },
         // on 127.0.0.1, a port of the system's; loopback taken as private
         hook: crate::library::hook::HookConfig {

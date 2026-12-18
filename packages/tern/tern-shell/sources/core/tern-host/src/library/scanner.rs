@@ -16,7 +16,7 @@
 //! way as a round's, and the TMDB thread woken for what is new.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -49,6 +49,8 @@ pub(super) struct Scanner {
     pub(super) teller: super::told::Teller,
     /// The waits before a file an instance named is looked for again.
     pub(super) told_retry: Vec<Duration>,
+    /// The rows imports added, said once their titles are known.
+    pub(super) arrivals: super::arrivals::SharedArrivals,
 }
 
 /// When a place is scanned next, and how often in a row it was offline.
@@ -238,6 +240,7 @@ impl Scanner {
             }
             self.shared.set(|w| w.full_round = false);
             self.told(&mut lib, &found);
+            self.arrivals.check(&mut lib, Instant::now());
             // until the next place is due, a scan is asked, what an instance told is due, or
             // the end
             let next = found
@@ -245,6 +248,8 @@ impl Scanner {
                 .filter_map(|p| due.get(p).map(|d| d.at))
                 .min()
                 .unwrap_or(now + self.daily);
+            let arriving = self.arrivals.next_due();
+            let next = arriving.map_or(next, |a| a.min(next));
             let mut wish = self.shared.lock();
             while !wish.stop && !wish.requested {
                 let told = wish.told.iter().map(|t| t.due).min();
@@ -282,7 +287,7 @@ impl Scanner {
         let pace = ToldPace {
             shared: &self.shared,
         };
-        let mut scanned = HashSet::new();
+        let mut batch = super::told::Batch::default();
         let mut changed = false;
         for t in due {
             if self.shared.lock().stop {
@@ -303,7 +308,7 @@ impl Scanner {
                 &places,
                 (self.wall)(),
                 &pace,
-                &mut scanned,
+                &mut batch,
             );
             match done {
                 Ok(d) => changed |= d.changed(),
@@ -326,6 +331,7 @@ impl Scanner {
                 },
             }
         }
+        self.arrivals.came(&batch.arrived, Instant::now());
         if changed {
             self.fetch.kick();
             for kind in KINDS {

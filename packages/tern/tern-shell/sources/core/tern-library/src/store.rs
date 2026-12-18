@@ -1298,7 +1298,7 @@ pub mod told;
 
 pub use rows::{Kind, MAX_ITEMS, Order, PlaceSummary, year_of};
 pub use search::{SearchKey, SearchTarget};
-pub use told::{FileAt, TOLD_KEYS};
+pub use told::{ArrivalRow, FileAt, TOLD_KEYS};
 
 #[cfg(test)]
 mod tests;

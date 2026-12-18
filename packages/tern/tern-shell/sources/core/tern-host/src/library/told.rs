@@ -38,7 +38,7 @@ use tern_library::arr::TitleList;
 use tern_library::arr::events::{ArrEvent, TitleRef};
 use tern_library::arr::paths::{self, Mapping};
 use tern_library::scan::{self, Control, Hint, Source};
-use tern_library::store::{FileAt, Library, PlaceId};
+use tern_library::store::{FileAt, FileId, Library, PlaceId};
 
 /// Events waiting for the scanner at most (past it, one is lost: the scans cover it).
 pub(crate) const TOLD_QUEUE: usize = 256;
@@ -60,11 +60,17 @@ pub(crate) struct ArrTiming {
     /// The waits before a history or a title list that couldn't be read is asked again, in
     /// turn (at start and wake the network may come late); past them, the usual rhythm.
     pub(crate) failed: Vec<Duration>,
+    /// An import's row not matched within this is said under its file's name
+    /// ([`super::arrivals`]).
+    pub(crate) arrival_wait: Duration,
+    /// A title's imported rows are said together once none came in this long.
+    pub(crate) settle: Duration,
 }
 
 impl ArrTiming {
     /// The box's: every 5 min, the lists hourly, 5 s, then 10 s, 30 s and 2 min; a failed
-    /// read again after 30 s, 1 min, 2 min.
+    /// read again after 30 s, 1 min, 2 min; an arrival said unmatched after 10 min, a
+    /// title's rows settled 8 s.
     pub(crate) fn on_the_box() -> ArrTiming {
         ArrTiming {
             catch_up: Some(Duration::from_secs(5 * 60)),
@@ -80,6 +86,8 @@ impl ArrTiming {
                 Duration::from_secs(60),
                 Duration::from_secs(120),
             ],
+            arrival_wait: Duration::from_secs(10 * 60),
+            settle: Duration::from_secs(8),
         }
     }
 }
@@ -162,6 +170,33 @@ fn hint(service: Service, title: &TitleRef) -> Option<Hint> {
         tvdb: title.tvdb,
     };
     (h.tmdb.is_some() || h.tvdb.is_some()).then_some(h)
+}
+
+/// What the events carried out together share: the folders scanned (each once), the rows
+/// each had before its scan, and the rows imports added (for [`super::arrivals`]).
+#[derive(Default)]
+pub(crate) struct Batch {
+    scanned: HashMap<(PathBuf, Vec<u8>), HashSet<FileId>>,
+    /// The rows an import (not an upgrade) added: new to their folder's scan.
+    pub(crate) arrived: Vec<FileId>,
+}
+
+/// The rows of `folder` in the place at `root`, there (not missing).
+fn rows_there(lib: &mut Library, root: &Path, folder: &[u8]) -> HashSet<FileId> {
+    let Ok(places) = lib.places() else {
+        return HashSet::new();
+    };
+    let Some(place) = places.into_iter().find(|p| p.root == root) else {
+        return HashSet::new();
+    };
+    lib.files_below(place.id, folder)
+        .map(|rows| {
+            rows.into_iter()
+                .filter(|r| !r.missing)
+                .map(|r| r.id)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The scanner's side of what is told: each instance's mapping, learnt as events come.
@@ -303,7 +338,7 @@ impl Teller {
         places: &[PathBuf],
         now: i64,
         ctl: &dyn Control,
-        scanned: &mut HashSet<(PathBuf, Vec<u8>)>,
+        batch: &mut Batch,
     ) -> Result<Done, ()> {
         let service = told.service;
         let name = service.name();
@@ -313,16 +348,29 @@ impl Teller {
                 title,
                 file,
                 replaced,
-                ..
+                upgrade,
             }) => {
                 let hint = hint(service, title);
                 let Some(new) = self.locate(service, file, places, src) else {
                     return Err(());
                 };
-                let mut done = self.scan(lib, src, &new, now, ctl, hint.as_ref(), scanned)?;
+                let mut done = self.scan(lib, src, &new, now, ctl, hint.as_ref(), batch)?;
                 let Ok(Some(row)) = lib.file_at_path(&new.root.join(rel_path(&new.rel))) else {
                     return Err(());
                 };
+                // a row new to its folder's scan, not an upgrade's: an arrival
+                let folder = (new.root.clone(), parent(&new.rel).to_vec());
+                if !*upgrade
+                    && replaced.is_empty()
+                    && !row.missing
+                    && batch
+                        .scanned
+                        .get(&folder)
+                        .is_some_and(|before| !before.contains(&row.id))
+                    && !batch.arrived.contains(&row.id)
+                {
+                    batch.arrived.push(row.id);
+                }
                 for old in replaced {
                     done.add(self.succeed(service, old, &row, lib, src, &mut reachable));
                 }
@@ -343,7 +391,7 @@ impl Teller {
                         missing = true;
                         continue;
                     };
-                    done.add(self.scan(lib, src, &new, now, ctl, hint.as_ref(), scanned)?);
+                    done.add(self.scan(lib, src, &new, now, ctl, hint.as_ref(), batch)?);
                     let Ok(Some(row)) = lib.file_at_path(&new.root.join(rel_path(&new.rel))) else {
                         missing = true;
                         continue;
@@ -406,12 +454,15 @@ impl Teller {
         now: i64,
         ctl: &dyn Control,
         hint: Option<&Hint>,
-        scanned: &mut HashSet<(PathBuf, Vec<u8>)>,
+        batch: &mut Batch,
     ) -> Result<Done, ()> {
         let folder = parent(&at.rel).to_vec();
-        if !scanned.insert((at.root.clone(), folder.clone())) {
+        let key = (at.root.clone(), folder.clone());
+        if batch.scanned.contains_key(&key) {
             return Ok(Done::default());
         }
+        let before = rows_there(lib, &at.root, &folder);
+        batch.scanned.insert(key, before);
         match scan::scan_folder(lib, src, &at.root, &folder, now, ctl, hint) {
             Ok(r) => Ok(Done {
                 scanned: r.new + r.changed + r.moved + r.back + r.missing + r.rerecognised,
@@ -419,7 +470,7 @@ impl Teller {
             }),
             Err(e) => {
                 log!("library: a folder an instance named can't be scanned: {e:?}");
-                scanned.remove(&(at.root.clone(), folder));
+                batch.scanned.remove(&(at.root.clone(), folder));
                 Err(())
             }
         }
