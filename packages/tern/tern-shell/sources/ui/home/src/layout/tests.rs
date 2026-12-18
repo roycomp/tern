@@ -2148,19 +2148,38 @@ fn the_hero_s_card_and_its_film_s_screen_put_what_they_share_in_the_same_place()
     let f = fonts();
     let (card, screen) = hero_and_screen();
     let a = held(&scene(&card, &settled(&card), &f, NOW, Transfer::Sdr));
-    let b = held(&scene(&screen, &settled(&screen), &f, NOW, Transfer::Sdr));
+    // the screen as it comes (its morph at its start), and settled
+    let mut v = settled(&card);
+    v.step(NOW);
+    v.sync(&screen, NOW);
+    assert_eq!(v.morphing(Morph::ToDetail), 0.0);
+    let b = held(&scene(&screen, &v, &f, NOW, Transfer::Sdr));
+    let rest = held(&scene(&screen, &settled(&screen), &f, NOW, Transfer::Sdr));
     let row = HERO_BUTTONS + ROWS_PEEK;
-    let (sa, sb) = (second_button(&a), second_button(&b));
+    let (sa, sb) = (second_button(&a), second_button(&rest));
     // the second button starts where it did, the same height; only its width is its word's
+    // and, with the overview whole, how far down it is
     let grow = 1.05;
     // its left edge before the focus grows it about its middle
     let left = |x: &Shape| x.x + x.w * (1.0 - 1.0 / grow) * 0.5;
     assert!((left(&sa) - left(&sb)).abs() < 0.01);
-    assert_eq!((sa.y, sa.h), (sb.y, sb.h));
+    let o = screen
+        .detail
+        .as_ref()
+        .and_then(|d| crate::library::words::overview(&d.item))
+        .expect("an overview");
+    let n = super::detail::plot_lines(&f, o).0.len();
+    assert!(n > 2, "{n}");
+    // lower by the lines it gained, less what the page went up to keep the buttons in view
+    let lower = (n - 2) as f32 * OVERVIEW_LINE;
+    let foot = sa.y + (sa.h + sa.h / grow) * 0.5;
+    let up = (foot + lower - super::detail::PAGE_FOOT).max(0.0);
+    assert!((sa.y + lower - up - sb.y).abs() < 0.01, "{} {}", sa.y, sb.y);
+    assert_eq!(sa.h, sb.h);
     let wide = |w: &str| (30.0 + f.measure(Face::Label, w) + 30.0) * grow;
     assert!((sa.w - wide(DETAILS)).abs() < 0.01 && (sb.w - wide(OPTIONS)).abs() < 0.01);
-    // everything else alike, to the pixel: the logo or title, the facts and ratings, the
-    // overview's lines and breaks, the haze, Play's capsule and word
+    // as it comes, everything else alike, to the pixel: the logo or title, the facts and
+    // ratings, the overview's lines and breaks, the haze, Play's capsule and word
     let ours = |l: &Layer| -> (Vec<Shape>, Vec<GlyphQuad>) {
         let shapes = l
             .shapes
@@ -2184,6 +2203,21 @@ fn the_hero_s_card_and_its_film_s_screen_put_what_they_share_in_the_same_place()
     // at 2160p each place is twice its 1080p one: alike there as well
     for (x, y) in ga.iter().zip(&gb) {
         assert_eq!((x.x * 2.0, x.y * 2.0), (y.x * 2.0, y.y * 2.0));
+    }
+    // settled: the logo or title, the facts and the overview's first line where they were
+    let above = |l: &Layer| -> Vec<GlyphQuad> {
+        l.glyphs
+            .iter()
+            .filter(|g| g.y < HERO_OVERVIEW + ROWS_PEEK && g.color[3] > 0.0)
+            .copied()
+            .collect()
+    };
+    let (ta, tr) = (above(&a), above(&rest));
+    assert!(ta.len() > 100, "{}", ta.len());
+    // (up as far as the page went, to the pixel)
+    for (x, y) in ta.iter().zip(&tr) {
+        assert_eq!((x.x, x.w, x.h), (y.x, y.w, y.h));
+        assert!((x.y - up.round() - y.y).abs() <= 1.0, "{} {}", x.y, y.y);
     }
 }
 
@@ -2637,246 +2671,165 @@ fn the_arrival_notice_sits_clear_of_the_bars_and_only_fades_never_over_the_wizar
     assert_eq!(notice_glass(&s, "Added:", &f), None);
 }
 
-/// A film with details: three genres, every score, a resume point (`long`: its facts line
-/// too long for the half) or not started with one genre.
-fn film_with_line(long: bool) -> tern_api::library::Item {
-    use std::time::Duration;
-    let mut item = films(1, 1).remove(0);
-    let s = |value: u8| Some(tern_api::library::Score { value, votes: None });
-    item.details = Some(Box::new(tern_api::library::Details {
-        year: Some(2016),
-        runtime: Some(Duration::from_secs(2 * 3600)),
-        certification: Some("PG-13".into()),
-        genres: if long {
-            vec!["Mystery".into(), "Drama".into(), "Thriller".into()]
-        } else {
-            vec!["Drama".into()]
-        },
-        ratings: tern_api::library::Ratings {
-            imdb: s(78),
-            rt_critics: s(92),
-            rt_audience: s(86),
-        },
-        ..tern_api::library::Details::default()
-    }));
-    if long {
-        item.state.resume = Some(Duration::from_secs(5520));
-        item.state.duration = Some(Duration::from_secs(8400));
-    }
-    item
-}
-
-#[test]
-fn the_facts_line_wraps_whole_parts_in_order_to_exactly_half_the_frame() {
-    use super::detail::{GUTTER, HALF_END, HALF_W, info_line, wrap_line};
-    // exactly half the frame, less half the gutter between the halves: at 1080p, and at
-    // 2160p every 1080p pixel two
-    assert_eq!(HALF_END, VIEW_W * 0.5 - GUTTER * 0.5);
-    assert_eq!(HALF_W, HALF_END - MARGIN);
-    assert_eq!(2.0 * HALF_END, 2.0 * VIEW_W * 0.5 - GUTTER);
-    // the wrap alone: what fits stays one line; what doesn't goes whole, in order
-    assert_eq!(
-        wrap_line(&[100.0, 100.0, 100.0], &[0.0, 10.0, 10.0], 320.0),
-        vec![(0, 0.0), (0, 110.0), (0, 220.0)]
-    );
-    assert_eq!(
-        wrap_line(
-            &[100.0, 100.0, 100.0, 50.0],
-            &[0.0, 10.0, 10.0, 10.0],
-            250.0
-        ),
-        vec![(0, 0.0), (0, 110.0), (1, 0.0), (1, 110.0)]
-    );
-    // one wider than the room is alone on its line, never split
-    assert_eq!(
-        wrap_line(&[50.0, 400.0, 50.0], &[0.0, 10.0, 10.0], 300.0),
-        vec![(0, 0.0), (1, 0.0), (2, 0.0)]
-    );
-    let f = fonts();
-    // a line that fits the half stays one line, where the hero has it
-    let short = info_line(&f, &film_with_line(false));
-    assert!(short.len() >= 6, "{short:?}");
-    for k in &short {
-        assert_eq!(k.line, 0);
-        assert!((k.x - k.rest).abs() < 0.01, "{k:?}");
-        assert!(k.x + k.w <= HALF_END + 0.01);
-    }
-    // a long one: on the buttons one line past the half; with the information, its parts
-    // whole on lines inside the half, in order, a part only on the next line when it
-    // wouldn't fit the one before
-    let long = info_line(&f, &film_with_line(true));
-    assert!(long.iter().any(|k| k.rest + k.w > HALF_END));
-    assert!(
-        long.iter().all(|k| k.x + k.w <= HALF_END + 0.01),
-        "{long:?}"
-    );
-    assert!(long.last().is_some_and(|k| k.line >= 1));
-    for (a, b) in long.iter().zip(long.iter().skip(1)) {
-        assert!(b.line == a.line || b.line == a.line + 1, "{a:?} {b:?}");
-        if b.line == a.line {
-            assert!(b.x >= a.x + a.w, "{a:?} {b:?}");
-        } else {
-            assert_eq!(b.x, MARGIN);
-            // it would have gone past the half on the line before
-            assert!(a.x + a.w + 1.0 + b.w > HALF_END, "{a:?} {b:?}");
+/// A film from the hero's Details (its overview `plot`), its file read.
+fn film_screen(plot: &str) -> Home {
+    let (_, mut h) = hero_and_screen();
+    if let Some(d) = h.detail.as_mut() {
+        if let Some(details) = d.item.details.as_mut() {
+            details.overview = Some(plot.to_string());
+            details.directors = vec!["Petra Vale".into()];
+            // a cast the core has: none of it shown, no portrait asked
+            details.cast = (0..20)
+                .map(|i| tern_api::library::CastMember {
+                    name: format!("Person {i}"),
+                    character: Some("A part".into()),
+                    profile: Some(PictureId(500 + i)),
+                })
+                .collect();
         }
-        assert!(b.rest > a.rest);
+        let id = d.item.id;
+        let file = tern_api::library::FileInfo {
+            name: "A film.mkv".into(),
+            container: "matroska,webm".into(),
+            size: 4_000_000_000,
+            duration: None,
+            video: None,
+            audio: Vec::new(),
+            subtitles: Vec::new(),
+        };
+        assert!(h.file_answered(id, Ok(Box::new(file))));
     }
-    // the parts as the hero writes them, the scores after
-    let facts: Vec<&str> = long
-        .iter()
-        .filter_map(|k| match &k.piece {
-            super::detail::Piece::Fact(s) => Some(s.as_str()),
-            super::detail::Piece::Score(_) => None,
-        })
-        .collect();
-    assert_eq!(
-        facts.join("  \u{b7}  "),
-        crate::library::words::hero_facts(&film_with_line(true))
-    );
-    assert_eq!(long.len() - facts.len(), 3);
+    h
 }
 
-#[test]
-fn a_film_s_information_rises_into_two_halves_reads_its_file_and_has_no_cast() {
-    use super::detail::{HALF_END, INFO_FOOT, PANEL_X};
-    use crate::detail::{FileState, Part};
-    let f = fonts();
-    let mut h = home(8);
-    // a film's screen, from its tile
-    h.focus = Focus::Row { row: 1, col: 0 };
-    h.key(Key::Select, false, NOW);
-    let d = h.detail.as_mut().expect("its screen");
-    let mut item = film_with_line(true);
-    item.id = d.item.id;
-    if let Some(details) = item.details.as_mut() {
-        details.directors = vec!["Petra Vale".into()];
-        details.overview =
-            Some("Two keepers signal across the water for thirty years. ".repeat(40));
-        // a cast the core has: none of it shown, no portrait asked
-        details.cast = (0..20)
-            .map(|i| tern_api::library::CastMember {
-                name: format!("Person {i}"),
-                character: Some("A part".into()),
-                profile: Some(PictureId(500 + i)),
-            })
-            .collect();
-    }
-    d.item = item;
-    let id = d.item.id;
-    let portraits = |s: &Scene| {
-        s.layers
-            .iter()
-            .flat_map(|l| &l.shapes)
-            .filter_map(|s| s.pic.map(|p| p.key.picture))
-            .filter(|p| p.0 >= 500)
-            .count()
-    };
-    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
-    assert_eq!(portraits(&s), 0);
-    assert!(!s.layers.iter().any(|l| {
+/// The pane's glass (`[x, y, w, h]`) and its layer's opacity.
+fn pane(s: &Scene) -> Option<([f32; 4], f32)> {
+    s.layers.iter().find_map(|l| {
         l.shapes
             .iter()
-            .any(|s| s.kind == Kind::Glass && s.x >= PANEL_X)
-    }));
-    assert_eq!(
-        h.key(Key::Down, false, NOW),
-        vec![crate::home::Action::AskFileInfo(id)]
-    );
-    assert_eq!(h.detail.as_ref().map(|d| d.part), Some(Part::Info));
-    let words = said(&h, &f);
-    for w in [
-        "The film",
-        "The file",
-        "Reading the file\u{2026}",
-        "Petra Vale",
-    ] {
-        assert!(words.iter().any(|t| t == w), "{w}: {words:?}");
-    }
-    for w in ["Cast", "Person 0", "Resume", "Options"] {
-        assert!(!words.iter().any(|t| t == w), "{w}: {words:?}");
-    }
-    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
-    assert_eq!(portraits(&s), 0);
-    // the pane on the right half; everything else on the left, never past its middle;
-    // nothing below the foot
-    let pane = |l: &Layer| l.shapes.iter().any(|s| s.kind == Kind::Glass);
-    let panes: Vec<&Layer> = s.layers.iter().filter(|l| pane(l)).collect();
-    assert_eq!(panes.len(), 1);
-    let mut left = 0;
-    for l in &s.layers {
-        for g in &l.glyphs {
-            assert!(g.y + g.h <= INFO_FOOT, "{}", g.y);
-            if pane(l) {
-                assert!(g.x >= PANEL_X, "{}", g.x);
-            } else {
-                assert!(g.x + g.w <= HALF_END + 1.0, "{} {}", g.x, g.w);
-                left += 1;
-            }
-        }
-        for s in l.shapes.iter().filter(|s| s.kind == Kind::Rating) {
-            if !pane(l) {
-                assert!(s.x + s.w <= HALF_END + 1.0, "{}", s.x);
-            }
-        }
-        if pane(l) {
-            for s in l.shapes.iter().filter(|s| s.kind == Kind::Glass) {
-                assert!(s.x >= PANEL_X && s.x + s.w <= VIEW_W - MARGIN + 0.01);
-                assert!(s.y + s.h <= INFO_FOOT + 0.01);
-            }
-        }
-    }
-    // the long overview opened (far more than the hero's two lines), cut at the foot
-    assert!(left > 600, "{left}");
-    // a file that can't be read says why in plain words
-    assert!(h.file_answered(id, Err(tern_api::library::LibraryError::Missing)));
-    assert!(said(&h, &f).iter().any(|t| t.starts_with("The file isn")));
-    assert!(matches!(
-        h.detail.as_ref().and_then(|d| d.file.clone()),
-        Some(FileState::Failed(_))
-    ));
-    // Up: the buttons again
-    h.key(Key::Up, false, NOW);
-    assert_eq!(h.detail.as_ref().map(|d| d.part), Some(Part::Buttons));
-    assert!(said(&h, &f).iter().any(|t| t == "Options"));
+            .find(|x| x.kind == Kind::Glass && x.w > 1000.0)
+            .map(|x| ([x.x, x.y, x.w, x.h], l.alpha))
+    })
 }
 
 #[test]
-fn the_rise_moves_wrapping_parts_down_before_left_and_fades_the_pane_in_place() {
-    use super::detail::{RISE, slide};
-    // down leads along until along is done; both at their ends at the ends
-    assert_eq!(slide(0.0), (0.0, 0.0));
-    assert_eq!(slide(1.0), (1.0, 1.0));
-    for i in 1..16 {
-        let (along, down) = slide(i as f32 / 20.0);
-        assert!(down > along, "{i}: {along} {down}");
-    }
-    // mid-way: the pane where it ends up, fainter; the words between their two places
-    let f = fonts();
+fn a_film_s_screen_asks_its_file_at_once() {
     let mut h = home(8);
     h.focus = Focus::Row { row: 1, col: 0 };
-    h.key(Key::Select, false, NOW);
-    let mut v = settled(&h);
-    h.key(Key::Down, false, NOW);
-    let end = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
-    v.sync(&h, NOW);
-    v.detail_rise.snap(RISE * 0.6);
-    let mid = scene(&h, &v, &f, NOW, Transfer::Sdr);
-    let pane = |s: &Scene| {
-        s.layers
-            .iter()
-            .find(|l| l.shapes.iter().any(|s| s.kind == Kind::Glass))
-            .map(|l| {
-                let g = l
-                    .shapes
+    let asked = h.key(Key::Select, false, NOW);
+    let id = h.detail.as_ref().map(|d| d.item.id).expect("its screen");
+    assert_eq!(asked, vec![crate::home::Action::AskFileInfo(id)]);
+    // from the hero's Details too, the file kept as the button becomes Options
+    let (_, h) = hero_and_screen();
+    let d = h.detail.as_ref().expect("its screen");
+    assert_eq!(d.file, Some(crate::detail::FileState::Reading));
+    assert!(d.from_hero);
+}
+
+#[test]
+fn a_film_s_page_is_words_then_buttons_then_its_information_with_no_cast() {
+    use super::detail::{PAGE_FOOT, PLOT_LINES};
+    let f = fonts();
+    for plot in [
+        "One line of a plot.".to_string(),
+        "A plot that runs on for a good many lines. ".repeat(12),
+        "A plot far too long to show whole on the page. ".repeat(60),
+    ] {
+        let mut h = film_screen(&plot);
+        for scrolled in [false, true] {
+            if scrolled {
+                h.key(Key::Down, false, NOW);
+            }
+            let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+            let words = said(&h, &f);
+            for w in [
+                "Options",
+                "The film",
+                "The file",
+                "Petra Vale",
+                "A film.mkv",
+            ] {
+                assert!(words.iter().any(|t| t == w), "{w}: {words:?}");
+            }
+            for w in ["Cast", "Person 0"] {
+                assert!(!words.iter().any(|t| t == w), "{w}");
+            }
+            // no portrait asked
+            assert!(
+                !s.layers
                     .iter()
-                    .find(|s| s.kind == Kind::Glass)
-                    .map(|s| (s.x, s.y, s.w, s.h));
-                (l.alpha, g)
-            })
-    };
-    let (a_mid, g_mid) = pane(&mid).expect("the pane mid-way");
-    let (a_end, g_end) = pane(&end).expect("the pane");
-    assert!(a_mid > 0.0 && a_mid < a_end, "{a_mid} {a_end}");
-    assert_eq!(g_mid, g_end);
+                    .flat_map(|l| &l.shapes)
+                    .any(|x| x.pic.is_some_and(|p| p.key.picture.0 >= 500))
+            );
+            let l = held(&s);
+            // Options' glass (the only glass in the cluster's layer are its buttons)
+            let b = *l
+                .shapes
+                .iter()
+                .filter(|x| x.kind == Kind::Glass)
+                .max_by(|a, b| a.x.total_cmp(&b.x))
+                .expect("two buttons");
+            let ([px, py, pw, ph], alpha) = pane(&s).expect("the pane");
+            assert_eq!(alpha, 1.0);
+            // the buttons under every word of the overview, the pane under the buttons,
+            // across the content's width
+            let words_foot = l
+                .glyphs
+                .iter()
+                .filter(|g| g.y < b.y && g.color[3] > 0.0)
+                .map(|g| g.y + g.h)
+                .fold(0.0, f32::max);
+            assert!(words_foot <= b.y, "{words_foot} {}", b.y);
+            assert!(py >= b.y + b.h, "{py}");
+            assert_eq!((px, pw), (MARGIN, VIEW_W - 2.0 * MARGIN));
+            // the buttons on screen, at the top and scrolled
+            assert!(b.y >= 0.0 && b.y + b.h <= VIEW_H, "{}", b.y);
+            if scrolled {
+                // the pane whole above the foot (the page scrolled no further)
+                assert!(py + ph <= PAGE_FOOT + 0.5, "{}", py + ph);
+            }
+            // every word on whole pixels, so at 2160p too, inside the frame's width
+            for g in s.layers.iter().flat_map(|l| &l.glyphs) {
+                assert_eq!(g.y, g.y.round());
+                assert!(g.x >= 0.0 && g.x + g.w <= VIEW_W);
+            }
+        }
+        // a plot too long is cut at its twelfth line
+        let o = h
+            .detail
+            .as_ref()
+            .and_then(|d| crate::library::words::overview(&d.item))
+            .unwrap_or_default();
+        let (lines, cut) = super::detail::plot_lines(&f, o);
+        assert!(lines.len() <= PLOT_LINES);
+        assert_eq!(cut, plot.len() > 2000);
+    }
+}
+
+#[test]
+fn the_overview_opens_and_the_pane_fades_in_as_details_becomes_options() {
+    let f = fonts();
+    let (card, _) = hero_and_screen();
+    let h = film_screen(&"A plot that runs on for a good many lines. ".repeat(12));
+    let mut v = settled(&card);
+    v.step(NOW);
+    v.sync(&h, NOW);
+    let mut was_y = 0.0;
+    let mut was_a = 0.0;
+    for ms in [0u64, 40, 80, 120, 200, 300, 3000] {
+        let t = NOW + Duration::from_millis(ms);
+        v.step(t);
+        let s = scene(&h, &v, &f, t, Transfer::Sdr);
+        let y = second_button(&held(&s)).y;
+        let a = pane(&s).map_or(0.0, |p| p.1);
+        // the buttons only go down, the pane only comes in, after they are mostly there
+        assert!(y >= was_y - 0.01, "{ms} ms");
+        assert!(a >= was_a - 0.001, "{ms} ms");
+        if v.morphing(Morph::ToDetail) < 0.6 {
+            assert_eq!(a, 0.0, "{ms} ms");
+        }
+        was_y = y;
+        was_a = a;
+    }
+    assert_eq!(was_a, 1.0);
 }

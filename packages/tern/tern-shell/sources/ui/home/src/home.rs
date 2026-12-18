@@ -2428,7 +2428,7 @@ impl Home {
                 } else if let Some(i) = self.hero().cloned() {
                     let out = self.open_details(&i, now);
                     if let Some(d) = self.detail.as_mut() {
-                        *d = crate::detail::DetailView::from_hero(d.item.clone());
+                        d.opened_from_hero();
                     }
                     return out;
                 }
@@ -2803,10 +2803,7 @@ impl Home {
     /// episodes; an episode's not yet.
     fn open_details(&mut self, item: &lib::Item, now: Duration) -> Vec<Action> {
         match item.kind() {
-            lib::ItemKind::Film => {
-                self.detail = Some(crate::detail::DetailView::open(item.clone()));
-                Vec::new()
-            }
+            lib::ItemKind::Film => self.open_film(item, now),
             lib::ItemKind::Show => match ShowView::open(item.clone()) {
                 Some((v, step)) => {
                     self.show = Some(v);
@@ -3014,8 +3011,15 @@ impl Home {
         if play || in_progress || item.kind() != lib::ItemKind::Film {
             return self.play_item(item, now);
         }
-        self.detail = Some(crate::detail::DetailView::open(item.clone()));
-        Vec::new()
+        self.open_film(item, now)
+    }
+
+    /// A film's own screen opened, its file asked of the core at once.
+    fn open_film(&mut self, item: &lib::Item, now: Duration) -> Vec<Action> {
+        let mut d = crate::detail::DetailView::open(item.clone());
+        let step = d.ask_file();
+        self.detail = Some(d);
+        self.detail_step(step, now)
     }
 
     /// The core's answer to the artwork a film's screen asked for; whether it changed what

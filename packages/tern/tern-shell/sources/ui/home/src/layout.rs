@@ -1467,46 +1467,32 @@ pub(crate) fn ratings(
         if n > 0 {
             pen += RATING_SPACE;
         }
-        pen += rating_mark(layer, fonts, &m, mono, face, pen, baseline, a);
-    }
-    pen - x
-}
-
-/// One score of [`ratings`] from `x`: its icon, its figures; its width.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn rating_mark(
-    layer: &mut Layer,
-    fonts: &Fonts,
-    m: &crate::ratings::Mark,
-    mono: bool,
-    face: Face,
-    x: f32,
-    baseline: f32,
-    a: f32,
-) -> f32 {
-    // the icon's middle on the figures' middle
-    let top = (baseline - 9.5 - RATING_ICON * 0.5).round();
-    layer.shapes.push(
-        Shape::new(Kind::Rating, x.round(), top, RATING_ICON, RATING_ICON, 0.0)
+        // the icon's middle on the figures' middle
+        let top = (baseline - 9.5 - RATING_ICON * 0.5).round();
+        layer.shapes.push(
+            Shape::new(
+                Kind::Rating,
+                pen.round(),
+                top,
+                RATING_ICON,
+                RATING_ICON,
+                0.0,
+            )
             .params(m.glyph.code(), if mono { 1.0 } else { 0.0 })
             .color(scale(WHITE, a)),
-    );
-    let pen = x + RATING_ICON + RATING_GAP;
-    let w = text(
-        layer,
-        fonts,
-        face,
-        m.text.as_str(),
-        pen,
-        baseline,
-        grey(1.0, 0.92 * a),
-    );
-    pen + w - x
-}
-
-/// The width [`rating_mark`] takes.
-pub(crate) fn rating_mark_width(fonts: &Fonts, m: &crate::ratings::Mark, face: Face) -> f32 {
-    RATING_ICON + RATING_GAP + fonts.measure(face, m.text.as_str())
+        );
+        pen += RATING_ICON + RATING_GAP;
+        pen += text(
+            layer,
+            fonts,
+            face,
+            m.text.as_str(),
+            pen,
+            baseline,
+            grey(1.0, 0.92 * a),
+        );
+    }
+    pen - x
 }
 
 /// The width [`ratings`] takes.
@@ -1572,9 +1558,28 @@ pub(crate) fn hero_text(
     mono: bool,
     lines: usize,
 ) {
+    grown_text(layer, fonts, art, w, a, dy, mono, lines, 0.0);
+}
+
+/// As [`hero_text`], its overview `grow` of the way (0 to 1) from its `lines` lines to its
+/// whole (a film's screen's, [`detail::plot_lines`]): the lines it hadn't come in one after
+/// another, a line it had cut cross-fading into the whole's. How much lower than the
+/// hero's its overview's foot (and so what is under it) now is.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn grown_text(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    art: Art,
+    w: &Words,
+    a: f32,
+    dy: f32,
+    mono: bool,
+    lines: usize,
+    grow: f32,
+) -> f32 {
     let logo_at = [LOGO[0], LOGO[1] + dy, LOGO[2], LOGO[3]];
     if a <= 0.01 {
-        return;
+        return 0.0;
     }
     // the haze goes under everything of the words: its size is known once they are laid
     // out, so its place in the layer is kept
@@ -1636,24 +1641,74 @@ pub(crate) fn hero_text(
         right = right.max(x + rw);
     }
     let mut foot = HERO_FACTS;
-    if let Some(o) = w.overview {
-        for (n, l) in fonts
-            .wrap(Face::Body, o, OVERVIEW_W, lines)
-            .iter()
-            .enumerate()
-        {
-            foot = HERO_OVERVIEW + n as f32 * OVERVIEW_LINE;
-            let lw = text(
-                layer,
-                fonts,
-                Face::Body,
-                l,
-                MARGIN,
-                HERO_OVERVIEW + dy + n as f32 * OVERVIEW_LINE,
-                grey(1.0, 0.68 * a),
-            );
-            right = right.max(MARGIN + lw);
+    let mut lower = 0.0;
+    match w.overview {
+        Some(o) if grow > 0.0 => {
+            let was = fonts.wrap(Face::Body, o, OVERVIEW_W, lines);
+            let (whole, cut) = detail::plot_lines(fonts, o);
+            let open = was.len() as f32 + (whole.len() as f32 - was.len() as f32) * grow;
+            let last = whole.len().saturating_sub(1);
+            for (n, l) in whole.iter().enumerate() {
+                let y = HERO_OVERVIEW + dy + n as f32 * OVERVIEW_LINE;
+                // cut: its last two lines fading, to say there is more
+                let fade = match (cut, last - n) {
+                    (true, 0) => 0.35,
+                    (true, 1) => 0.7,
+                    _ => 1.0,
+                };
+                let ink = match was.get(n) {
+                    Some(had) if had == l => 1.0,
+                    Some(had) => {
+                        // the hero's line, cut short, going as the whole one comes
+                        text(
+                            layer,
+                            fonts,
+                            Face::Body,
+                            had,
+                            MARGIN,
+                            y,
+                            grey(1.0, 0.68 * a * (1.0 - grow)),
+                        );
+                        grow
+                    }
+                    None => (open - n as f32).clamp(0.0, 1.0),
+                };
+                if ink * fade > 0.0 {
+                    let lw = text(
+                        layer,
+                        fonts,
+                        Face::Body,
+                        l,
+                        MARGIN,
+                        y,
+                        grey(1.0, 0.68 * a * ink * fade),
+                    );
+                    right = right.max(MARGIN + lw);
+                }
+            }
+            foot = HERO_OVERVIEW + (open.max(1.0) - 1.0) * OVERVIEW_LINE;
+            lower = (open - lines as f32).max(0.0) * OVERVIEW_LINE;
         }
+        Some(o) => {
+            for (n, l) in fonts
+                .wrap(Face::Body, o, OVERVIEW_W, lines)
+                .iter()
+                .enumerate()
+            {
+                foot = HERO_OVERVIEW + n as f32 * OVERVIEW_LINE;
+                let lw = text(
+                    layer,
+                    fonts,
+                    Face::Body,
+                    l,
+                    MARGIN,
+                    HERO_OVERVIEW + dy + n as f32 * OVERVIEW_LINE,
+                    grey(1.0, 0.68 * a),
+                );
+                right = right.max(MARGIN + lw);
+            }
+        }
+        None => {}
     }
     // from the logo's place (the title's top, without one) to the last line's descenders
     let top = if logo.is_some() {
@@ -1664,6 +1719,7 @@ pub(crate) fn hero_text(
     let foot = foot + fonts.metrics(Face::Body).descent;
     let block = [MARGIN, top + dy, right - MARGIN, foot - top];
     layer.shapes.insert(haze_at, haze(block, a));
+    lower
 }
 
 /// The haze under a block of words at `rect` (x, y, w, h), at opacity `a`: [`HERO_HAZE`]
@@ -1706,8 +1762,20 @@ fn hero(
             dy,
             mono,
         ),
-        None => hero_words(layer, fonts, art, item, 1.0, dy, mono),
+        None => {}
     }
+    // back from its film's screen: the overview closing to its two lines, the buttons
+    // rising with it
+    let grow = if was.is_none() {
+        1.0 - view.morphing(Morph::ToHero)
+    } else {
+        0.0
+    };
+    let lower = if was.is_none() {
+        grown_text(layer, fonts, art, &Words::of(item), 1.0, dy, mono, 2, grow)
+    } else {
+        0.0
+    };
     if let Some(id) = upcoming
         .and_then(|u| u.artwork.as_deref())
         .and_then(|w| w.logo)
@@ -1723,7 +1791,7 @@ fn hero(
             0.0,
         );
     }
-    hero_buttons(layer, fonts, view, play, true, dy);
+    hero_buttons(layer, fonts, view, play, true, dy + lower);
 }
 
 /// The hero's Play button's word: Resume for an item in progress.
@@ -2222,10 +2290,10 @@ fn toast(fonts: &Fonts, view: &View, over_video: bool, lift: f32) -> Option<Laye
     Some(l)
 }
 
-/// How far a film screen's words rise toward its information (none on its buttons), for
-/// the view.
-pub fn detail_rise(d: &crate::detail::DetailView) -> f32 {
-    detail::rise(d)
+/// How far a film's screen is scrolled down to its information (0 or
+/// [`detail::SCROLLED`]: the view's spring runs between them), for the view.
+pub fn detail_scroll(d: &crate::detail::DetailView) -> f32 {
+    detail::scroll(d)
 }
 
 /// The arrival notice's capsule: its height, the room round its words, its words' widest.

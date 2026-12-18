@@ -331,7 +331,7 @@ fn ok_on_a_tile_opens_its_screen_which_plays_it_and_back_stops_and_returns() {
     press(&mut h, &[Key::Down, Key::Right]);
     let focus = h.focus;
     // OK on a film: its own screen, nothing played; Back leaves it where it was
-    assert!(press(&mut h, &[Key::Select]).is_empty());
+    assert!(only_its_file(&press(&mut h, &[Key::Select])));
     assert_eq!(h.detail.as_ref().map(|d| d.item.id), Some(ItemId(2)));
     assert!(press(&mut h, &[Key::Back]).is_empty());
     assert!(h.detail.is_none());
@@ -444,7 +444,7 @@ fn the_hero_is_one_of_the_recently_added_kept_while_it_is_there() {
     let mut h = home_with(4, 0);
     let hero = h.hero().map(|i| i.id);
     let a = press(&mut h, &[Key::Right, Key::Select]);
-    assert!(a.is_empty());
+    assert!(only_its_file(&a));
     assert_eq!(h.detail.as_ref().map(|d| d.item.id), hero);
 }
 
@@ -594,7 +594,7 @@ fn ok_on_movies_or_tv_opens_the_full_list_and_back_returns() {
     // the keys are the list's: Down is its second row, OK opens the film's screen, which
     // plays
     press(&mut h, &[Key::Down]);
-    assert!(press(&mut h, &[Key::Select]).is_empty());
+    assert!(only_its_file(&press(&mut h, &[Key::Select])));
     let a = press(&mut h, &[Key::Select]);
     assert_eq!(played(&a).map(|p| p.1), Some(ItemId(8)));
     h.playing = None;
@@ -1816,4 +1816,9 @@ fn an_arrival_s_notice_shows_its_time_and_goes_and_takes_no_key() {
     let (changed, _) = h.tick(until);
     assert!(changed);
     assert!(h.notices.shown().is_none());
+}
+
+/// What opening a film's screen asks: its file only (or nothing).
+pub(crate) fn only_its_file(a: &[Action]) -> bool {
+    a.iter().all(|x| matches!(x, Action::AskFileInfo(_)))
 }

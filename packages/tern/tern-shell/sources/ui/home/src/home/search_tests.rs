@@ -126,7 +126,7 @@ fn ok_on_a_result_opens_its_screen_never_plays_and_back_keeps_the_tab() {
     let mut h = answered();
     // the film in progress: its own screen, not playing
     let a = press(&mut h, &[Key::Select]);
-    assert!(a.is_empty(), "{a:?}");
+    assert!(crate::home::tests::only_its_file(&a), "{a:?}");
     assert!(h.playing.is_none());
     assert_eq!(h.detail.as_ref().map(|d| d.item.id), Some(lib::ItemId(30)));
     // an info screen isn't leaving the tab: the query stays live, no search dropped

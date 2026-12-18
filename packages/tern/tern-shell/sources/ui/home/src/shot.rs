@@ -195,8 +195,8 @@ pub enum Shot {
     /// The arrival notice: on Home's hero, or over a file playing (its overlay up when the
     /// title wasn't asked for); a title asked for through Tern ("Downloaded: …") or not.
     Notice { player: bool, requested: bool },
-    /// A film's screen turned to its information, its file read (Dolby Vision over HDR10
-    /// with HDR10+, TrueHD Atmos and more): [`InfoShot`] says which film and how far.
+    /// A film's screen from the hero's Details, its file read (Dolby Vision over HDR10 with
+    /// HDR10+, TrueHD Atmos and more): [`InfoShot`] says which film and where.
     DetailInfo(InfoShot),
     /// The hero's card with Details focused (0), the film's screen it opens (100), or the
     /// change between them that far (percent of the morph: its Details becoming Options).
@@ -316,12 +316,10 @@ impl Shot {
             "art-show-bubble" => Some(Shot::ArtShowBubble),
             "art-show-episode" => Some(Shot::ArtShowEpisode),
             "art-detail" => Some(Shot::ArtDetail),
-            "art-detail-info" => Some(Shot::DetailInfo(InfoShot::Wraps)),
-            "art-detail-info-short" => Some(Shot::DetailInfo(InfoShot::Short)),
+            "art-detail-info" => Some(Shot::DetailInfo(InfoShot::Rest)),
+            "art-detail-info-short" => Some(Shot::DetailInfo(InfoShot::ShortPlot)),
             "art-detail-info-plot" => Some(Shot::DetailInfo(InfoShot::LongPlot)),
-            "art-detail-info-25" => Some(Shot::DetailInfo(InfoShot::Mid(25))),
-            "art-detail-info-50" => Some(Shot::DetailInfo(InfoShot::Mid(50))),
-            "art-detail-info-75" => Some(Shot::DetailInfo(InfoShot::Mid(75))),
+            "art-detail-info-scrolled" => Some(Shot::DetailInfo(InfoShot::Scrolled)),
             "notice-home" => Some(Shot::Notice {
                 player: false,
                 requested: false,
@@ -1513,8 +1511,8 @@ pub fn png(
         }
         Shot::ArtDetail => &[Key::Right, Key::Select, Key::Right, Key::Select],
         Shot::Notice { .. } => &[],
-        Shot::DetailInfo(InfoShot::Mid(_)) => &[Key::Right, Key::Select],
-        Shot::DetailInfo(_) => &[Key::Right, Key::Select, Key::Down],
+        Shot::DetailInfo(InfoShot::Scrolled) => &[Key::Right, Key::Select, Key::Down],
+        Shot::DetailInfo(_) => &[Key::Right, Key::Select],
         Shot::HeroMorph(_) => &[Key::Right],
         Shot::ArtChoose => &[
             Key::Right,
@@ -1690,18 +1688,12 @@ pub fn png(
         }
         Shot::ArtRow(_) | Shot::ArtHero | Shot::ArtTv | Shot::ArtDetail | Shot::HeroMorph(_) => {}
         Shot::DetailInfo(which) => {
-            if let Some(d) = home.detail.as_mut() {
-                if let Some(details) = d.item.details.as_mut() {
-                    people(details);
-                    match which {
-                        InfoShot::Short => details.genres.truncate(1),
-                        InfoShot::LongPlot => details.overview = Some(LONG_PLOT.to_string()),
-                        InfoShot::Wraps | InfoShot::Mid(_) => {}
-                    }
-                }
-                if which == InfoShot::Short {
-                    // not started: no resume point on its line
-                    d.item.state = lib::UserState::default();
+            if let Some(details) = home.detail.as_mut().and_then(|d| d.item.details.as_mut()) {
+                people(details);
+                match which {
+                    InfoShot::ShortPlot => details.overview = Some(SHORT_PLOT.to_string()),
+                    InfoShot::LongPlot => details.overview = Some(LONG_PLOT.to_string()),
+                    InfoShot::Rest | InfoShot::Scrolled => {}
                 }
             }
             read_file(&mut home);
@@ -2061,6 +2053,12 @@ pub fn png(
         // view's clock stepped a millisecond at a time to the morph's `p` percent
         view.step(at);
         home.key(Key::Select, false, at);
+        read_file(&mut home);
+        if let Some(details) = home.detail.as_mut().and_then(|d| d.item.details.as_mut()) {
+            people(details);
+            // an overview that opens over several lines (the card shows its first two)
+            details.overview = Some(MEDIUM_PLOT.to_string());
+        }
         view.sync(&home, at);
         fetch(&mut pics, &home, &view, &fonts, at, pictures, &mut r)?;
         view.leave(Some(scene));
@@ -2081,27 +2079,6 @@ pub fn png(
             at,
             Transfer::Sdr,
         ));
-        pics.resolve(&mut scene);
-    }
-    if let Shot::DetailInfo(InfoShot::Mid(p)) = shot {
-        // its buttons as shown, then Down: the view's clock stepped a millisecond at a time
-        // until the words have risen `p` percent of the way
-        view.step(at);
-        home.key(Key::Down, false, at);
-        read_file(&mut home);
-        view.sync(&home, at);
-        let want =
-            home.detail.as_ref().map_or(0.0, layout::detail_rise) * f32::from(p.min(100)) / 100.0;
-        let mut t = at;
-        for _ in 0..5000 {
-            if view.detail_rise.value >= want {
-                break;
-            }
-            t += Duration::from_millis(1);
-            view.step(t);
-        }
-        fetch(&mut pics, &home, &view, &fonts, at, pictures, &mut r)?;
-        scene = layout::scene_with(&home, &view, &fonts, &pics, at, Transfer::Sdr);
         pics.resolve(&mut scene);
     }
     if home.playing.is_some() {
@@ -2385,21 +2362,30 @@ pub fn glass_reference_2(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene
 #[cfg(test)]
 mod tests;
 
-/// Which film's information [`Shot::DetailInfo`] shows, and how far turned to it.
+/// Which film's screen [`Shot::DetailInfo`] shows, and where on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InfoShot {
-    /// The made-up film in progress: its facts line, resume point and scores, too long for
-    /// the half, wraps.
-    Wraps,
-    /// Not started, one genre: its facts line fits the half.
-    Short,
-    /// An overview longer than the half has room for.
+    /// The made-up film, at the page's top.
+    Rest,
+    /// An overview of one line.
+    ShortPlot,
+    /// An overview longer than the page shows whole (cut with a fade).
     LongPlot,
-    /// From its buttons, that percent of the way.
-    Mid(u8),
+    /// Down from the buttons: the page scrolled to its information.
+    Scrolled,
 }
 
-/// A made-up overview longer than a film's screen's left half holds.
+/// A made-up overview of six lines or so.
+const MEDIUM_PLOT: &str = "Two lighthouse keepers on opposite shores signal to each other for \
+    thirty years and never meet. Ellis keeps the northern light on a rock that the sea \
+    covers twice a day; Maren keeps the southern one above a town that has forgotten why \
+    it needs her. Their lamps were built to answer one another, and in the long winter \
+    nights they begin to.";
+
+/// A made-up overview of one line.
+const SHORT_PLOT: &str = "Two lighthouse keepers signal across the water for thirty years.";
+
+/// A made-up overview longer than a film's screen shows whole.
 const LONG_PLOT: &str = "Two lighthouse keepers on opposite shores signal to each other for \
     thirty years and never meet. Ellis keeps the northern light on a rock that the sea \
     covers twice a day; Maren keeps the southern one above a town that has forgotten \

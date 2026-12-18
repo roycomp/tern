@@ -529,9 +529,9 @@ pub struct View {
     /// A show's episodes: its list's scroll (pixels); the season chooser's lens (the
     /// season's index) and whether the chooser has the focus (0 to 1).
     pub show_list: Spring,
-    /// How far a film screen's words have risen toward its information (0: on its
-    /// buttons), in pixels.
-    pub detail_rise: Spring,
+    /// How far a film's screen is scrolled down to its information (0: at its top; the
+    /// layout's `SCROLLED` all the way, a share of the page's overflow).
+    pub detail_scroll: Spring,
     pub season_lens: Spring,
     pub season_focus: Spring,
     /// The series' Options bubble's focus (0 to 1).
@@ -627,7 +627,7 @@ impl View {
             sort_lens: Spring::new(0.0, speed::MOVE),
             sort_focus: Spring::new(0.0, speed::FADE),
             show_list: Spring::new(0.0, speed::MOVE),
-            detail_rise: Spring::new(0.0, speed::MOVE),
+            detail_scroll: Spring::new(0.0, speed::MOVE),
             season_lens: Spring::new(0.0, speed::MOVE),
             season_focus: Spring::new(0.0, speed::FADE),
             bubble_focus: Spring::new(0.0, speed::FADE),
@@ -698,7 +698,7 @@ impl View {
                 &mut self.sort_lens,
                 &mut self.sort_focus,
                 &mut self.show_list,
-                &mut self.detail_rise,
+                &mut self.detail_scroll,
                 &mut self.season_lens,
                 &mut self.season_focus,
                 &mut self.bubble_focus,
@@ -1041,13 +1041,13 @@ impl View {
         }
         match &home.detail {
             Some(d) => {
-                let rise = layout::detail_rise(d);
+                let down = layout::detail_scroll(d);
                 if !self.detail_open {
                     // opened: it comes in where it is
                     self.detail_open = true;
-                    self.detail_rise.snap(rise);
+                    self.detail_scroll.snap(down);
                 }
-                self.detail_rise.to(rise);
+                self.detail_scroll.to(down);
             }
             None => self.detail_open = false,
         }
@@ -1106,7 +1106,7 @@ impl View {
                 &mut self.sort_lens,
                 &mut self.sort_focus,
                 &mut self.show_list,
-                &mut self.detail_rise,
+                &mut self.detail_scroll,
                 &mut self.season_lens,
                 &mut self.season_focus,
                 &mut self.bubble_focus,
@@ -1156,7 +1156,7 @@ impl View {
                 &self.sort_lens,
                 &self.sort_focus,
                 &self.show_list,
-                &self.detail_rise,
+                &self.detail_scroll,
                 &self.season_lens,
                 &self.season_focus,
                 &self.bubble_focus,

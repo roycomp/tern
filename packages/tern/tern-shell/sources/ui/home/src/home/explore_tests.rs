@@ -298,7 +298,10 @@ fn the_hero_s_buttons_play_and_open_what_the_library_has_and_say_what_it_hasn_t(
     // Details: the film's own screen (in progress or not)
     press(&mut h, &[Key::Right]);
     assert_eq!(h.focus, DETAILS);
-    assert!(press(&mut h, &[Key::Select]).is_empty());
+    assert!(crate::home::tests::only_its_file(&press(
+        &mut h,
+        &[Key::Select]
+    )));
     assert_eq!(h.detail.as_ref().map(|d| d.item.id), Some(ItemId(2)));
     press(&mut h, &[Key::Back]);
     assert_eq!(h.focus, DETAILS);
@@ -480,7 +483,10 @@ fn ok_and_play_on_posters_open_and_play_as_on_movies() {
     assert_eq!(played(&press(&mut h, &[Key::Select])), Some(ItemId(2)));
     h.playing = None;
     press(&mut h, &[Key::Right]);
-    assert!(press(&mut h, &[Key::Select]).is_empty());
+    assert!(crate::home::tests::only_its_file(&press(
+        &mut h,
+        &[Key::Select]
+    )));
     assert_eq!(h.detail.as_ref().map(|d| d.item.id), Some(ItemId(3)));
     press(&mut h, &[Key::Back]);
     assert_eq!(h.focus, tile(0, 1));

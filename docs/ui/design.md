@@ -794,7 +794,7 @@ pictures come premultiplied and are drawn so.
 
 ## Open, for the user
 
-- **A show's information** (2026-12-18): a film's screen turns to its people and file; a show's screen is its seasons and episodes list and has no place for its
+- **A show's information** (2026-12-18): a film's screen shows its people and file under its buttons; a show's screen is its seasons and episodes list and has no place for its
   creators and cast yet. Where should they go (a part above the seasons, an Info key)?
 
 - **Hero:** ten titles back; its time is now a setting (8 s by default; the design said
@@ -951,55 +951,44 @@ cast, the source file name, the specs of the file like HDR formats, resolution, 
 formats, language, runtime. The cast can be a row at the bottom you can scroll through."
 As built (`ui/home/src/detail.rs`, `layout/detail.rs`, `detail/words.rs`):
 
-Reworked the same day (the user: "the clearlogo should slide up to the top, along with the
-info line as it exists now. if the line that has the year, runtime, rating etc is too long
-to fit into exactly half the width of the screen then whatever does not fit should slide
-down and to the left right under the line to form a new line. the plot summary should
-expand to show the full plot summary. the detailed information panel should fade in on the
-right hand side, leaving the left hand side for the full description. remove the cast row
-altogether."):
+Reworked the same day (the user: "i meant i want the details page to come up immediately
+when i press details instead of when i press down when already on the details page. also,
+forget the side to side split. do top and bottom instead. with the further details under
+the full description. you can also remove the functionality that wraps the info line under
+the clearlogo as it can use the full width of the movie. keep the play and options buttons
+visible on the details page though."; an earlier same-day version with a Down state of two
+halves was replaced). As built:
 
-- **Down** from the film screen's buttons turns the screen to its information in place, one
-  spring (Home's move spring, no video behind) driving everything; the screen's first state
-  (the hero's cluster, shared to the pixel with the hero's card) is untouched. **Up** (or
-  Back) runs it backwards to the buttons; Play plays from there; Menu opens Options over its
-  button. Nothing on the information takes the focus: Left, Right and Down do nothing.
-- **Two halves**, 64 px apart: the left from the margin (96) to the centre less 32 (928 at
-  1080p), the right from the centre plus 32 (992) to the margin (1824). The backdrop darkens
-  (black at 62 %) as the words rise; the hero's haze goes with it.
-- **The logo (or title) and the facts line rise together**, keeping their sizes, the logo's
-  box to the top bars' band's foot (104 px; 492.8 px of travel).
-- **The facts line fits the left half exactly** (832 px at 1080p, 1664 at 2160p). Its
-  parts (year, length, certification, genres, resume point or Watched, each score with its
-  icon) stay whole and in order: those that don't fit leave the line and slide down and
-  left into a second line under it (42 px down, the overview's pitch; a third if the second
-  is full too). A wrapping part drops first and goes left a little later (down on a quartic
-  ease-out, along on a smoothstep from 10 % to 80 % of the way, both on the one spring), so
-  it never passes through the words that stay and is off the right half before the pane
-  shows; the dot before a part that starts a line fades.
-- **The overview opens to its whole** under the line, wrapped to the left half: the hero's
-  two lines (wrapped wider) cross-fade into the half's within the first third of the way,
-  the rest coming line by line as its height grows. An overview too long for the half's
-  height (its last descenders at 1016 px) is **capped with a fade**: its last line cut with
-  an ellipsis at 35 % of its ink, the one before at 70 %. It doesn't scroll (nothing there
-  takes the focus).
-- **The buttons fade out** (gone half way), leaving the left half to the overview; Up
-  brings them back with the focus where it was.
-- **The pane fades in on the right half** (opacity only, in place, from 30 % of the way):
-  one glass pane, its top on the logo's box's (104), labels Semilight 22 at 60 %, values
-  Semilight 26, a fact a line 36 px apart; **the film** (Director(s), Writer(s), Runtime,
-  Released "11 March 2016", Rated, Ratings: TMDB's, those it hasn't left out; seven facts
-  at most) over **the file**, as the core reads it (`LibraryRequest::FileInfo`, asked the
-  first time the information shows, and again after a read that took too long): File (its
-  name, two lines at most), Container ("Matroska · 58.4 GB"), Video ("HEVC Main 10 ·
+- **One page**, reached at once by the hero's Details (or OK on a film's tile), on the
+  content's full width, top to bottom: the logo (or title) and the facts line where the
+  hero has them (one line, as the hero's), the **whole overview** (wrapped as the hero
+  wraps it, 1040 px; twelve lines at most, a longer one cut with an ellipsis, its last line
+  at 35 % of its ink and the one before at 70 %), **Play and Options** (always shown, the
+  focus on them as before), then **the information**.
+- **The information** is one glass pane across the content (96 to 1824), 48 px under the
+  buttons, two columns 60 px apart: **the film** (Director(s), Writer(s), Runtime,
+  Released "11 March 2016", Rated, Ratings; TMDB's, those it hasn't left out) and **the
+  file** as the core reads it (`LibraryRequest::FileInfo`, **asked as the screen opens**):
+  File (two lines at most), Container ("Matroska · 58.4 GB"), Video ("HEVC Main 10 ·
   10-bit"), Picture ("3840×2160 · 23.976 fps"), Range ("Dolby Vision 8.1 (HDR10 base) ·
   HDR10+", "HDR10", "HLG", "SDR"), Audio (a track a line; past three, "and 2 more"),
-  Subtitles ("English, English (forced), French"; "None in the file"). While it is read,
-  "Reading the file…"; a file that can't be read says why in plain words ("The file isn't
-  there any more.", …). The pane is as tall as its blocks and **tightened, never
-  scrolled**: it ends by 1016 px, the file's facts cut to the room left.
+  Subtitles; "Reading the file…" meanwhile; a file that can't be read says why in plain
+  words. Labels Semilight 22 at 60 %, values Semilight 26, 36 px apart; the pane as tall
+  as its longer column (four facts at least, so it doesn't jump as the file comes).
+- **From the hero's Details** nothing the two share jumps: the screen starts exactly as the
+  card (a layout test holds them alike to the pixel at 1080p and 2160p), then, on the
+  hero's morph spring while Details becomes Options, the overview opens from its two
+  lines (the second, cut, cross-fading into the whole's; the others coming in one after
+  another), the buttons going down with it; the pane fades in over the morph's last 40 %.
+  **Back** runs it backwards: the card's overview closes to its two lines and its buttons
+  rise as Options becomes Details again.
+- **The page stays in view**: at its top, a page whose buttons would run past 1016 px goes
+  up by as much as it grows (the logo with it), so Play and Options are always on screen.
+  The pane is under them, its top peeking at the frame's foot or below it: **Down** scrolls
+  the page (Home's move spring) until the pane's foot is at 1016 px; the buttons keep the
+  focus and their keys there; **Up** or Back scroll back (Back then leaves).
 - **No cast row**: the core's credits are left as they are (Explore's people line names the
-  cast), but the screen shows no portraits and asks for none.
+  cast); the screen shows no portraits and asks for none.
 - **A show's screen** has no information part yet: its screen is the seasons and episodes
   list, with no buttons to scroll down from; its creators and cast would need a place of
   their own there (open, below).
