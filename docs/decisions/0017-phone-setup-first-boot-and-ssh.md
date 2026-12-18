@@ -80,6 +80,10 @@ which anyone can look up; nothing in Tern turns it off or changes the password.
 
 ## Consequences
 
+- The page's words live in the core (`tern-host`'s setup page), an exception to ADR-0011's
+  rule that words belong to the UIs: the page is served by the core to a browser, with no
+  Tern UI in between.
+
 - No key, address or password needs the remote unless the user chooses the TV.
 - Anyone on the LAN who can see the TV during setup could use the page while it is open;
   that is the same trust as the remote.

@@ -11,6 +11,8 @@
 
 # the developer's own build options (private, never committed)
 /build-options
+# its old place (until 2026-12-18): a leftover file with keys stays out of git
+/.libreelec
 
 # private working directory: cargo output, rust tools, locks, reference sources
 /.work

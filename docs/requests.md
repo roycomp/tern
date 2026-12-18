@@ -674,3 +674,27 @@ After trying image `bac9910-home`:
   should be left blank and for the user to fill in on-device."
 - "keys are in" (the Radarr and Sonarr keys, in `build-options`): taken as the go for the
   read-only checks from this machine against their instances.
+
+## 2026-12-18 — Typing API keys with a remote
+
+- "are the api keys needed for normal usage/function? im thinking that it is very annoying to
+  type such long keys in with a tv remote, so would be better if the connections can be
+  installed by the users manually and only type in the arr addresses into tern. since people
+  wont be building their own images"
+- "is it safe and secure to ask the user to ssh into tern and paste their api keys in that
+  way? would a text file on tern be a safe way to do this? how are the api keys stored on
+  rudarr/sonarr? are they just normal files? would it be better to implement a command which
+  the user would run when ssh-ed into tern to paste their api keys in? specifically so that
+  you can not retrieve the api keys through ssh after they have been entered."
+- "how would a phone setup page work?"
+
+## 2026-12-18 — Phone setup, first-boot wizard, SSH choice
+
+- "yes lets do the phone setup. this should also be the default setup method in the first
+  boot wizard. with an option to continue on-tv. it should also include choosing if ssh is
+  turned on or off, and if on, ask if the default password should be changed. default ssh
+  user/pass should remain root/tern and should not be forced to be changed, but should be
+  highly encouraged."
+- "keep the server as light as possible. ultrlightweight, bare minimum, and make sure it only
+  ever runs when invoked from the frist boot wizard, or from a setup-wizard button in the
+  settings"

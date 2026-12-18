@@ -2816,3 +2816,25 @@ for a new session now says `CLAUDE.md` is already loaded.
   Radarr's title list (over 1 MiB) needs the raised 32 MiB cap, which it has. Tern's parsers,
   run over the real answers in a scratch test (not committed), read two upgrades correctly
   and every title's ids. Details: `docs/logs/2026-12-18-arr-real-check.md` (local).
+
+## 2026-12-18 — Setup from a phone, the first-boot wizard, SSH's choice (ADR-0017)
+
+- Asked: keys are too long for a remote and other people won't build their own images; SSH
+  pasting can't make a key unreadable on a root-only box (Tern must send it in clear to
+  Radarr; root reads whatever Tern reads); Radarr/Sonarr keep theirs in plain config.xml.
+  Chosen: a phone setup page, default in a first-boot wizard with "Continue on the TV", and
+  SSH on/off with a strongly encouraged (never forced) change of root / tern. The user: the
+  server "ultrlightweight, bare minimum", running only from the wizard or Settings' button.
+- ADR-0017 (ba2b3bf, amended d0520a3 and 0a55031). tern-ssh root helper (1c956c0):
+  status/enable/disable/set-password (stdin only, cryptpw SHA-512 into /storage/.cache/shadow; no chpasswd in this
+  busybox), 480 checks. Core (01671b6, 59f6964, c0aba0c, cc8dbf6, 59de8c2): own QR encoder checked
+  against segno fixtures; the setup page's own server on 8377 only during a session (one
+  code, 5 wrong ends it, private senders, 64 KiB, 10 min, secrets write-only); TMDB key and
+  Radarr/Sonarr checked on save; setup.done (boxes with settings or sources skip the
+  wizard); SSH through the helper. UI (757dd35, fd7a404): the wizard (phone path with the
+  QR as plain squares, TV path over Settings' rows, SSH step with Off first, summary with
+  the default-password warning), Settings › System "Setup wizard", SSH rows and warning in
+  LibreELEC: Services. architecture.md's API table (02b867e).
+- Tests: core 1310, UI 334 pass (a known-flaky test passed on rerun); fmt and clippy clean.
+  Not tried on the Pi; no image built. Logs: 2026-12-18-tern-ssh.md, -phone-setup-core.md,
+  -wizard-ui.md (screenshots in 2026-12-18-wizard-ui/).
