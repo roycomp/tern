@@ -34,6 +34,20 @@
 //! ([`ArrShared::heard`], at most [`HEARD`]) and goes to the scanner as the catch-up's
 //! events (a show's TMDB id found first when only its TVDB id came).
 //!
+//! **A title's state and an instance's choices** (`ArrTitleState`, `ArrChoices`): jobs of
+//! this thread too, GETs only (`tern_library::arr::state`); one of each waits or runs at a
+//! time (another meanwhile: `Busy`, the UI asks again), and a `RequestTitle` goes before
+//! them in the queue, so a UI asking states never starves a request. A show's TVDB id is
+//! asked of TMDB once per run ([`TVDB_OF_TMDB`] kept).
+//!
+//! **News of a title's state** for the UIs (`LibraryEvent::ArrTitleGone`,
+//! `ArrTitleChanged`, by kind and TMDB id): for each event heard or read from the history
+//! that names a title's TMDB id (a show's found by its TVDB id first, as for the scanner): a
+//! title deleted is gone, a file imported or deleted changes it; and from each reading of an
+//! instance's titles against the one before it in this run (none the first time): a title
+//! missing is gone, one new or whose file came or went changed ([`MAX_NEWS`] at most each
+//! time).
+//!
 //! The journal gets a line for each request: what kind and how it ended, and for a failure
 //! the instance's host and port; for the catch-up, how many events, and a failure once until
 //! it answers again. Never the key, the URL's base path, a title, an id, a path or an
@@ -47,14 +61,16 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use tern_api::library::{
-    ArrApp, ArrState, HookAction, HookChange, HookEvent, HookFailure, HookPreview, HookState, Kind,
-    LibraryError, LibraryEvent, LibraryRequest, QueryId, RequestError, RequestOutcome,
+    ArrApp, ArrState, EpisodeCount, HookAction, HookChange, HookEvent, HookFailure, HookPreview,
+    HookState, InstanceChoices, Kind, LibraryError, LibraryEvent, LibraryRequest, QualityProfile,
+    QueryId, RequestError, RequestOutcome, RootFolder, TitleState,
 };
 use tern_core::prefs::{ArrInstance, ArrPrefs, ArrUrl};
 use tern_library::arr::events::{ArrEvent, Cursor};
 use tern_library::arr::hook::{self, HookFail, HookKind, HookSetup, Standing};
 use tern_library::arr::http::ArrTransport;
-use tern_library::arr::{self, Fail, Outcome, Service, Status};
+use tern_library::arr::state::{self as arr_state, Episodes, State};
+use tern_library::arr::{self, Fail, Outcome, Service, Status, TitleList};
 use tern_library::store::{Library, TOLD_KEYS};
 use tern_library::tmdb::http::Transport;
 
@@ -130,6 +146,17 @@ enum Job {
         app: ArrApp,
         action: HookJob,
     },
+    /// A title's state on its instance.
+    State {
+        id: QueryId,
+        kind: Kind,
+        tmdb_id: u64,
+    },
+    /// An instance's profiles and folders.
+    Choices {
+        id: QueryId,
+        app: ArrApp,
+    },
 }
 
 /// What a hook job does.
@@ -148,6 +175,10 @@ struct Wish {
     requesting: bool,
     /// A hook request waits or runs.
     hooking: bool,
+    /// An `ArrTitleState` waits or runs.
+    stating: bool,
+    /// An `ArrChoices` waits or runs.
+    choosing: bool,
     /// What the listener heard ([`HEARD`] at most).
     heard: VecDeque<(Service, ArrEvent)>,
     /// Heard and dropped (the queue full) since last said.
@@ -173,9 +204,10 @@ impl ArrShared {
         self.changed.notify_all();
     }
 
-    /// A UI's `RequestTitle` or `ArrStatus` for the thread: `Busy` while a `RequestTitle`
-    /// waits or runs (for another one), or when [`ARR_JOBS`] wait. Anything else isn't the
-    /// thread's: refused `NoLibrary` (never asked so).
+    /// A UI's `RequestTitle`, `ArrStatus`, `ArrHook…`, `ArrTitleState` or `ArrChoices` for
+    /// the thread: `Busy` while another of the same (but `ArrStatus`) waits or runs, or when
+    /// [`ARR_JOBS`] wait. A `RequestTitle` goes before the states and choices waiting.
+    /// Anything else isn't the thread's: refused `NoLibrary` (never asked so).
     pub(super) fn ask(&self, r: &LibraryRequest) -> Result<(), LibraryError> {
         let job = match *r {
             LibraryRequest::RequestTitle { id, kind, tmdb_id } => {
@@ -197,6 +229,8 @@ impl ArrShared {
                 app,
                 action: HookJob::Remove,
             },
+            LibraryRequest::ArrTitleState { id, kind, tmdb_id } => Job::State { id, kind, tmdb_id },
+            LibraryRequest::ArrChoices { id, app } => Job::Choices { id, app },
             _ => return Err(LibraryError::NoLibrary),
         };
         let mut w = self.lock();
@@ -205,12 +239,29 @@ impl ArrShared {
         }
         let request = matches!(job, Job::Request { .. });
         let hook = matches!(job, Job::Hook { .. });
-        if (request && w.requesting) || (hook && w.hooking) || w.jobs.len() >= ARR_JOBS {
+        let state = matches!(job, Job::State { .. });
+        let choice = matches!(job, Job::Choices { .. });
+        if (request && w.requesting)
+            || (hook && w.hooking)
+            || (state && w.stating)
+            || (choice && w.choosing)
+            || w.jobs.len() >= ARR_JOBS
+        {
             return Err(LibraryError::Busy);
         }
         w.requesting |= request;
         w.hooking |= hook;
-        w.jobs.push_back(job);
+        w.stating |= state;
+        w.choosing |= choice;
+        let at = if request {
+            w.jobs
+                .iter()
+                .position(|j| matches!(j, Job::State { .. } | Job::Choices { .. }))
+                .unwrap_or(w.jobs.len())
+        } else {
+            w.jobs.len()
+        };
+        w.jobs.insert(at, job);
         drop(w);
         self.changed.notify_all();
         Ok(())
@@ -281,6 +332,16 @@ impl ArrShared {
     fn hooked(&self) {
         self.lock().hooking = false;
     }
+
+    /// A state answered: another may come.
+    fn stated(&self) {
+        self.lock().stating = false;
+    }
+
+    /// The choices answered: others may be asked.
+    fn chosen(&self) {
+        self.lock().choosing = false;
+    }
 }
 
 /// What the thread is to do next.
@@ -307,6 +368,22 @@ struct Catching {
     /// The history's and the titles' reads failed in a row.
     history_fails: usize,
     titles_fails: usize,
+    /// Its titles as last read in this run (for the news; none before the first reading).
+    titles: Option<HashMap<TitleKey, bool>>,
+}
+
+/// A title of an instance's list, by its TMDB id, else (a show's) its TVDB id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum TitleKey {
+    Tmdb(u32),
+    Tvdb(u32),
+}
+
+/// What a reading of an instance's titles changed against the one before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TitleNews {
+    Gone(TitleKey),
+    Changed(TitleKey),
 }
 
 /// The requests' thread.
@@ -326,6 +403,8 @@ pub(super) struct ArrThread {
     /// The box's side of the notification entries.
     pub(super) hook: super::hook::HookConfig,
     pub(super) hooks: Arc<Hooks>,
+    /// Shows' TVDB ids found by their TMDB ids ([`TVDB_OF_TMDB`] at most).
+    pub(super) tvdb_of: HashMap<u64, u32>,
 }
 
 /// The listener, and when it was last tried.
@@ -349,6 +428,11 @@ struct CatchUp {
 
 /// The TVDB ids whose TMDB ids are kept at most.
 const TMDB_OF_TVDB: usize = 1000;
+/// The TMDB ids whose TVDB ids are kept at most.
+const TVDB_OF_TMDB: usize = 1000;
+/// The news one reading of an instance's titles sends at most (a UI showing another title
+/// asks it again when it shows it anyway).
+pub(crate) const MAX_NEWS: usize = 50;
 
 impl ArrThread {
     pub(super) fn run(mut self, ready: Receiver<bool>) {
@@ -382,6 +466,7 @@ impl ArrThread {
                         say!("hooks: {dropped} event(s) dropped: too many at once");
                     }
                     let e = self.with_tmdb(&mut c, service, e);
+                    self.news_of(service, &e);
                     if !self
                         .library
                         .tell(service, Tell::Event(e), self.timing.debounce)
@@ -427,6 +512,21 @@ impl ArrThread {
                     self.shared.hooked();
                     hook_answer(id, app, action, result)
                 }
+                Job::State { id, kind, tmdb_id } => {
+                    let state = self.title_state(&prefs, kind, tmdb_id);
+                    self.shared.stated();
+                    LibraryEvent::ArrTitleState {
+                        id,
+                        kind,
+                        tmdb_id,
+                        state,
+                    }
+                }
+                Job::Choices { id, app } => {
+                    let choices = self.choices(&prefs, app);
+                    self.shared.chosen();
+                    LibraryEvent::ArrChoices { id, app, choices }
+                }
             };
             (self.notify)(LibraryNote::Event(event, Vec::new()));
         }
@@ -457,6 +557,7 @@ impl ArrThread {
                     failing: false,
                     history_fails: 0,
                     titles_fails: 0,
+                    titles: None,
                 },
             );
         }
@@ -536,6 +637,7 @@ impl ArrThread {
                     if let Some(i) = c.instances.get_mut(&service) {
                         i.titles_fails = 0;
                     }
+                    self.titles_news(c, service, &list);
                     let n = list.titles.len();
                     if self
                         .library
@@ -654,6 +756,7 @@ impl ArrThread {
                 let mut all = true;
                 for e in events {
                     let e = self.with_tmdb(c, service, e);
+                    self.news_of(service, &e);
                     if !self
                         .library
                         .tell(service, Tell::Event(e), self.timing.debounce)
@@ -686,6 +789,145 @@ impl ArrThread {
                 }
             }
         }
+    }
+
+    /// The news of an event for the UIs: its title's state changed or gone (the module's
+    /// comment); nothing for a rename or a title without a TMDB id.
+    fn news_of(&self, service: Service, e: &ArrEvent) {
+        let Some(tmdb) = e.title().tmdb else {
+            return;
+        };
+        let kind = kind_of(service);
+        let tmdb_id = u64::from(tmdb);
+        let event = match e {
+            ArrEvent::TitleDeleted { .. } => LibraryEvent::ArrTitleGone { kind, tmdb_id },
+            ArrEvent::Imported { .. } | ArrEvent::FileDeleted { .. } => {
+                LibraryEvent::ArrTitleChanged { kind, tmdb_id }
+            }
+            ArrEvent::Renamed { .. } => return,
+        };
+        (self.notify)(LibraryNote::Event(event, Vec::new()));
+    }
+
+    /// The news of an instance's titles read again (the module's comment): kept for the next
+    /// reading, its differences from the last told the UIs (a show known by its TVDB id alone
+    /// given its TMDB id first; one TMDB doesn't know is left out).
+    fn titles_news(&mut self, c: &mut CatchUp, service: Service, list: &TitleList) {
+        let now: HashMap<TitleKey, bool> = list
+            .titles
+            .iter()
+            .filter_map(|t| {
+                let key = match (t.tmdb, t.tvdb) {
+                    (Some(id), _) => TitleKey::Tmdb(id),
+                    (None, Some(id)) => TitleKey::Tvdb(id),
+                    (None, None) => return None,
+                };
+                Some((key, t.has_file))
+            })
+            .collect();
+        let Some(i) = c.instances.get_mut(&service) else {
+            return;
+        };
+        let before = i.titles.replace(now.clone());
+        let Some(before) = before else {
+            return;
+        };
+        let news = title_news(&before, &now);
+        let kind = kind_of(service);
+        for n in news {
+            let (TitleNews::Gone(key) | TitleNews::Changed(key)) = n;
+            let tmdb = match key {
+                TitleKey::Tmdb(id) => Some(id),
+                TitleKey::Tvdb(tvdb) => {
+                    let e = ArrEvent::TitleDeleted {
+                        title: tern_library::arr::events::TitleRef {
+                            folder: None,
+                            tmdb: None,
+                            tvdb: Some(tvdb),
+                        },
+                        files_deleted: false,
+                    };
+                    self.with_tmdb(c, service, e).title().tmdb
+                }
+            };
+            let Some(tmdb) = tmdb else {
+                continue;
+            };
+            let tmdb_id = u64::from(tmdb);
+            let event = match n {
+                TitleNews::Gone(_) => LibraryEvent::ArrTitleGone { kind, tmdb_id },
+                TitleNews::Changed(_) => LibraryEvent::ArrTitleChanged { kind, tmdb_id },
+            };
+            (self.notify)(LibraryNote::Event(event, Vec::new()));
+        }
+    }
+
+    /// A title's state on its instance (GETs only).
+    fn title_state(
+        &mut self,
+        prefs: &ArrPrefs,
+        kind: Kind,
+        tmdb: u64,
+    ) -> Result<TitleState, RequestError> {
+        let (inst, service, what) = match kind {
+            Kind::Films => (&prefs.radarr, Service::Radarr, "a film's"),
+            Kind::Shows => (&prefs.sonarr, Service::Sonarr, "a show's"),
+        };
+        let Some((url, key)) = inst.endpoint() else {
+            return Err(RequestError::NotConfigured);
+        };
+        let mut t = (self.make)(service, url.clone(), key);
+        let result = match kind {
+            Kind::Films => arr_state::film_state(&mut *t, tmdb),
+            Kind::Shows => match self.tvdb(tmdb) {
+                Ok(tvdb) => arr_state::show_state(&mut *t, tvdb),
+                // TMDB knows no TVDB id of it: no Sonarr has it
+                Err(Fail::NoMatch) => Ok(State::NotThere),
+                Err(f) => Err(f),
+            },
+        };
+        if let Err(f) = &result {
+            say!(
+                "requests: {what} state on {} at {}: {f:?}",
+                service.name(),
+                t.authority()
+            );
+        }
+        result.map(title_state).map_err(fail)
+    }
+
+    /// An instance's quality profiles and root folders (GETs only).
+    fn choices(&self, prefs: &ArrPrefs, app: ArrApp) -> Result<InstanceChoices, RequestError> {
+        let (inst, service) = match app {
+            ArrApp::Radarr => (&prefs.radarr, Service::Radarr),
+            ArrApp::Sonarr => (&prefs.sonarr, Service::Sonarr),
+        };
+        let Some((url, key)) = inst.endpoint() else {
+            return Err(RequestError::NotConfigured);
+        };
+        let mut t = (self.make)(service, url.clone(), key);
+        let result = arr_state::choices(&mut *t);
+        if let Err(f) = &result {
+            say!(
+                "requests: {}'s choices at {}: {f:?}",
+                service.name(),
+                t.authority()
+            );
+        }
+        result
+            .map(|c| InstanceChoices {
+                profiles: c
+                    .profiles
+                    .into_iter()
+                    .map(|(id, name)| QualityProfile { id, name })
+                    .collect(),
+                folders: c
+                    .folders
+                    .into_iter()
+                    .map(|(path, free_bytes)| RootFolder { path, free_bytes })
+                    .collect(),
+            })
+            .map_err(fail)
     }
 
     /// A title asked of its instance.
@@ -724,15 +966,23 @@ impl ArrThread {
         result.map(outcome).map_err(fail)
     }
 
-    /// A show's TVDB id, asked of TMDB with the library's key.
+    /// A show's TVDB id, asked of TMDB with the library's key (once per run: kept).
     fn tvdb(&mut self, tmdb: u64) -> Result<u32, Fail> {
+        if let Some(id) = self.tvdb_of.get(&tmdb) {
+            return Ok(*id);
+        }
         let Some(t) = self.tmdb.as_mut() else {
             return Err(Fail::Unreachable);
         };
         let Ok((ctx, _)) = self.fetch.search_context() else {
             return Err(Fail::Unreachable);
         };
-        arr::tvdb_id(&mut **t, &ctx, tmdb)
+        let id = arr::tvdb_id(&mut **t, &ctx, tmdb)?;
+        if self.tvdb_of.len() >= TVDB_OF_TMDB {
+            self.tvdb_of.clear();
+        }
+        self.tvdb_of.insert(tmdb, id);
+        Ok(id)
     }
 
     /// Whether one instance answers, and how Tern's entry there stands (read-only).
@@ -980,6 +1230,56 @@ impl ArrThread {
     }
 }
 
+fn kind_of(service: Service) -> Kind {
+    match service {
+        Service::Radarr => Kind::Films,
+        Service::Sonarr => Kind::Shows,
+    }
+}
+
+/// What a reading of the titles `now` changed against `before`: a title missing is gone; one
+/// new, or whose file came or went, changed ([`MAX_NEWS`] at most, the gone first).
+fn title_news(before: &HashMap<TitleKey, bool>, now: &HashMap<TitleKey, bool>) -> Vec<TitleNews> {
+    let mut gone: Vec<TitleNews> = before
+        .keys()
+        .filter(|k| !now.contains_key(k))
+        .map(|k| TitleNews::Gone(*k))
+        .collect();
+    let changed = now
+        .iter()
+        .filter(|(k, has)| before.get(k) != Some(has))
+        .map(|(k, _)| TitleNews::Changed(*k));
+    gone.extend(changed);
+    gone.truncate(MAX_NEWS);
+    gone
+}
+
+fn title_state(s: State) -> TitleState {
+    let count = |e: Option<Episodes>| {
+        e.map(|e| EpisodeCount {
+            files: e.files,
+            episodes: e.episodes,
+        })
+    };
+    match s {
+        State::NotThere => TitleState::NotThere,
+        State::Unmonitored => TitleState::Unmonitored,
+        State::Wanted => TitleState::Wanted,
+        State::Downloading {
+            percent,
+            eta,
+            episodes,
+        } => TitleState::Downloading {
+            percent,
+            eta,
+            episodes: count(episodes),
+        },
+        State::Downloaded { episodes } => TitleState::Downloaded {
+            episodes: count(episodes),
+        },
+    }
+}
+
 fn outcome(o: Outcome) -> RequestOutcome {
     match o {
         Outcome::Added => RequestOutcome::Added,
@@ -1099,6 +1399,37 @@ pub(crate) fn hook_refused(r: &LibraryRequest, e: LibraryError) -> Option<Librar
         _ => return None,
     };
     Some(hook_answer(id, app, action, Err(failure)))
+}
+
+/// An `ArrTitleState` or `ArrChoices` answered at once with a library's refusal (`Busy`,
+/// no library): its answer; none for another request.
+pub(crate) fn state_refused(r: &LibraryRequest, e: LibraryError) -> Option<LibraryEvent> {
+    let error = match e {
+        LibraryError::Busy => RequestError::Busy,
+        LibraryError::Backlog => RequestError::Backlog,
+        LibraryError::NotYet(_)
+        | LibraryError::NoLibrary
+        | LibraryError::Store { .. }
+        | LibraryError::NoSuchItem
+        | LibraryError::NoPicture
+        | LibraryError::Missing
+        | LibraryError::Unreachable
+        | LibraryError::Playback(_) => RequestError::Unreachable,
+    };
+    match *r {
+        LibraryRequest::ArrTitleState { id, kind, tmdb_id } => Some(LibraryEvent::ArrTitleState {
+            id,
+            kind,
+            tmdb_id,
+            state: Err(error),
+        }),
+        LibraryRequest::ArrChoices { id, app } => Some(LibraryEvent::ArrChoices {
+            id,
+            app,
+            choices: Err(error),
+        }),
+        _ => None,
+    }
 }
 
 /// A `RequestTitle` answered at once with a library's refusal (`Busy`, no library): its

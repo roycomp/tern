@@ -428,6 +428,7 @@ impl LibraryHost {
             library: shared.clone(),
             hook: cfg.hook.clone(),
             hooks: Arc::new(hook::Hooks::default()),
+            tvdb_of: std::collections::HashMap::new(),
         };
         host.arrer = Some(threads::spawn("library-arr", move || a.run(arr_ready_rx))?);
         let s = scanner::Scanner {
@@ -451,8 +452,9 @@ impl LibraryHost {
     }
 
     /// A UI's library request for the worker (not `Scan`, which is the scanner's:
-    /// [`LibraryHost::scan`]; nor `Picture`, `Search`, `RequestTitle` and `ArrStatus`, which
-    /// have threads of their own); `Busy` when [`JOBS`] wait already.
+    /// [`LibraryHost::scan`]; nor `Picture`, `Search` and the requests to Radarr and Sonarr
+    /// (`RequestTitle`, `ArrStatus`, `ArrHook…`, `ArrTitleState`, `ArrChoices`), which have
+    /// threads of their own); `Busy` when [`JOBS`] wait already.
     pub(crate) fn ask(&self, r: LibraryRequest) -> Result<(), LibraryError> {
         if matches!(
             r,
@@ -461,6 +463,8 @@ impl LibraryHost {
                 | LibraryRequest::ArrHookPreview { .. }
                 | LibraryRequest::ArrHookInstall { .. }
                 | LibraryRequest::ArrHookRemove { .. }
+                | LibraryRequest::ArrTitleState { .. }
+                | LibraryRequest::ArrChoices { .. }
         ) {
             return self.arr.ask(&r);
         }

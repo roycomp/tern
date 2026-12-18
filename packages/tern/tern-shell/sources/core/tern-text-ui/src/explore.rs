@@ -280,7 +280,11 @@ impl ExplorePage {
             | LibraryEvent::TitleRequested { .. }
             | LibraryEvent::ArrStatus { .. }
             | LibraryEvent::ArrHookPreview { .. }
-            | LibraryEvent::ArrHookDone { .. } => Step::Nothing,
+            | LibraryEvent::ArrHookDone { .. }
+            | LibraryEvent::ArrTitleState { .. }
+            | LibraryEvent::ArrChoices { .. }
+            | LibraryEvent::ArrTitleGone { .. }
+            | LibraryEvent::ArrTitleChanged { .. } => Step::Nothing,
         }
     }
 }

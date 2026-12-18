@@ -402,6 +402,12 @@ impl FakeCore {
         &self.library
     }
 
+    /// The fake library, for a test to set what it answers
+    /// ([`FakeLibrary::set_arr_state`], [`FakeLibrary::arr_news`]).
+    pub fn library_mut(&mut self) -> &mut FakeLibrary {
+        &mut self.library
+    }
+
     /// The media sources, as the core has them now.
     pub fn sources(&self) -> &FakeSources {
         &self.sources

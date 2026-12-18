@@ -426,7 +426,9 @@ impl App {
                 | LibraryRequest::ArrStatus { .. }
                 | LibraryRequest::ArrHookPreview { .. }
                 | LibraryRequest::ArrHookInstall { .. }
-                | LibraryRequest::ArrHookRemove { .. } => {
+                | LibraryRequest::ArrHookRemove { .. }
+                | LibraryRequest::ArrTitleState { .. }
+                | LibraryRequest::ArrChoices { .. } => {
                     self.message = Some((why, now + MESSAGE_TIMEOUT));
                 }
             }

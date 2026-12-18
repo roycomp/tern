@@ -6,11 +6,12 @@
 //! read by the catch-up, the share in memory, the store in a scratch folder. An import
 //! scanned with its id, an upgrade's state carried, a deletion only where the file is known
 //! gone, the titles gone from the instance compared away; the history's place kept, from now
-//! the first time; nothing private said.
+//! the first time; the UI told of titles gone from the instance or changed there; nothing
+//! private said.
 
 use super::*;
 use tern_core::prefs::{ArrInstance, ArrPrefs, ArrUrl};
-use tern_library::arr::http::{ArrRequest, ArrTransport};
+use tern_library::arr::http::{ArrRequest, ArrTransport, Method};
 use tern_library::recognise::Recognised;
 use tern_library::store::{Library, TOLD_KEYS};
 use tern_library::tmdb::http::{NetError, Response};
@@ -25,11 +26,13 @@ struct Stand {
     movies: Arc<Mutex<String>>,
     roots: Arc<Mutex<String>>,
     seen: Arc<Mutex<Vec<String>>>,
+    methods: Arc<Mutex<Vec<Method>>>,
 }
 
 impl ArrTransport for Stand {
     fn send(&mut self, req: &ArrRequest) -> Result<Response, NetError> {
         self.seen.lock().expect("seen").push(req.target.clone());
+        self.methods.lock().expect("methods").push(req.method);
         let body = match req.path() {
             "/api/v3/history/since" => self.history.lock().expect("history").clone(),
             "/api/v3/movie" => self.movies.lock().expect("movies").clone(),
@@ -68,6 +71,10 @@ impl Stand {
 
     fn seen(&self) -> Vec<String> {
         self.seen.lock().expect("seen").clone()
+    }
+
+    fn methods(&self) -> Vec<Method> {
+        self.methods.lock().expect("methods").clone()
     }
 }
 
@@ -446,4 +453,118 @@ fn each_root_folder_is_compared_on_its_own_share() {
     });
     let mut lib = Library::open(&scratch.db()).expect("the store");
     assert!(row_id(&mut lib, a).is_some() && row_id(&mut lib, k).is_some());
+}
+
+#[test]
+fn the_ui_hears_of_titles_gone_from_the_instance_and_changed_there() {
+    if no_sqlite() {
+        return;
+    }
+    use tern_api::library::Kind;
+    use tern_library::arr::Service;
+    use tern_library::arr::events::{ArrEvent, TitleRef};
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[("/media/network/films/A (2001)/a.mkv", 1)]);
+    let stand = Stand::new();
+    *stand.movies.lock().expect("movies") = r#"[
+        {"id":1,"path":"/data/movies/A (2001)","tmdbId":11,"hasFile":true},
+        {"id":2,"path":"/data/movies/B (2002)","tmdbId":12,"hasFile":false},
+        {"id":3,"path":"/data/movies/D (2004)","tmdbId":14,"hasFile":true}
+    ]"#
+    .into();
+    let mut cfg = told_config(&scratch, &fs, &stand);
+    cfg.arr_timing.titles = Duration::from_millis(150);
+    let mut r = Rig::start(cfg);
+    r.scanned();
+    r.host.set_arr(radarr());
+    // the list read twice as it was: no news of it
+    until(&scratch, "the list read twice", |_| {
+        stand
+            .seen()
+            .iter()
+            .filter(|t| *t == "/api/v3/movie")
+            .count()
+            >= 2
+    });
+    // A taken out, B's file came, C added, D as it was
+    *stand.movies.lock().expect("movies") = r#"[
+        {"id":2,"path":"/data/movies/B (2002)","tmdbId":12,"hasFile":true},
+        {"id":3,"path":"/data/movies/D (2004)","tmdbId":14,"hasFile":true},
+        {"id":4,"path":"/data/movies/C (2003)","tmdbId":13,"hasFile":false}
+    ]"#
+    .into();
+    let news = |r: &mut Rig| {
+        r.wait("news", |n| match n {
+            LibraryNote::Event(
+                e @ (LibraryEvent::ArrTitleGone { .. } | LibraryEvent::ArrTitleChanged { .. }),
+                _,
+            ) => Some(e.clone()),
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        })
+    };
+    let mut heard: Vec<LibraryEvent> = (0..3).map(|_| news(&mut r)).collect();
+    heard.sort_by_key(|e| format!("{e:?}"));
+    assert_eq!(
+        heard,
+        vec![
+            LibraryEvent::ArrTitleChanged {
+                kind: Kind::Films,
+                tmdb_id: 12
+            },
+            LibraryEvent::ArrTitleChanged {
+                kind: Kind::Films,
+                tmdb_id: 13
+            },
+            LibraryEvent::ArrTitleGone {
+                kind: Kind::Films,
+                tmdb_id: 11
+            },
+        ]
+    );
+    // the next readings, the same: nothing more of them
+    assert!(!r.comes(Duration::from_millis(400), |n| matches!(
+        n,
+        LibraryNote::Event(
+            LibraryEvent::ArrTitleGone { .. } | LibraryEvent::ArrTitleChanged { .. },
+            _
+        )
+    )));
+    // what the listener heard: a title deleted is gone, a file deleted changes it
+    let title = |tmdb| TitleRef {
+        folder: Some("/data/movies/E (2005)".into()),
+        tmdb: Some(tmdb),
+        tvdb: None,
+    };
+    r.host.arr.heard(
+        Service::Radarr,
+        ArrEvent::TitleDeleted {
+            title: title(15),
+            files_deleted: false,
+        },
+    );
+    assert_eq!(
+        news(&mut r),
+        LibraryEvent::ArrTitleGone {
+            kind: Kind::Films,
+            tmdb_id: 15
+        }
+    );
+    r.host.arr.heard(
+        Service::Radarr,
+        ArrEvent::FileDeleted {
+            title: title(16),
+            file: "/data/movies/E (2005)/e.mkv".into(),
+            reason: tern_library::arr::events::DeleteReason::Manual,
+        },
+    );
+    assert_eq!(
+        news(&mut r),
+        LibraryEvent::ArrTitleChanged {
+            kind: Kind::Films,
+            tmdb_id: 16
+        }
+    );
+    // nothing but GETs went to the instance
+    assert!(stand.methods().iter().all(|m| *m == Method::Get));
+    nothing_private_said();
 }

@@ -307,7 +307,9 @@ impl Worker {
             | LibraryRequest::ArrStatus { .. }
             | LibraryRequest::ArrHookPreview { .. }
             | LibraryRequest::ArrHookInstall { .. }
-            | LibraryRequest::ArrHookRemove { .. } => {}
+            | LibraryRequest::ArrHookRemove { .. }
+            | LibraryRequest::ArrTitleState { .. }
+            | LibraryRequest::ArrChoices { .. } => {}
         }
     }
 
@@ -614,6 +616,11 @@ impl Worker {
                     self.tell(e);
                 }
             }
+            LibraryRequest::ArrTitleState { .. } | LibraryRequest::ArrChoices { .. } => {
+                if let Some(e) = super::arr::state_refused(&request, refusal) {
+                    self.tell(e);
+                }
+            }
             LibraryRequest::Play { session, item } => (self.notify)(LibraryNote::Resolved {
                 session,
                 item,
@@ -835,7 +842,9 @@ impl Worker {
             | LibraryRequest::ArrStatus { .. }
             | LibraryRequest::ArrHookPreview { .. }
             | LibraryRequest::ArrHookInstall { .. }
-            | LibraryRequest::ArrHookRemove { .. } => return,
+            | LibraryRequest::ArrHookRemove { .. }
+            | LibraryRequest::ArrTitleState { .. }
+            | LibraryRequest::ArrChoices { .. } => return,
         };
         // a show's: every episode of it on the box
         if let Some(group) = conv::show_of_item(item) {

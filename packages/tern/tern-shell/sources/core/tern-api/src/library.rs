@@ -221,6 +221,26 @@
 //! [`ArrState`] for each, and the state of Tern's notification entry there ([`HookState`]).
 //! It waits behind a `RequestTitle` under way.
 //!
+//! **A title's state there** is the instance's own, asked each time, never Tern's memory:
+//! [`LibraryRequest::ArrTitleState`] by its kind and TMDB id, answered once by
+//! [`LibraryEvent::ArrTitleState`] with a [`TitleState`] (not there, unmonitored, wanted,
+//! downloading with its progress, downloaded) or why it can't be told ([`RequestError`]:
+//! `NotConfigured`, `Unreachable`, `KeyRefused`; `Busy` while another state is asked or
+//! answered: ask again once that one is answered). One or two GETs (a show's TVDB id asked of
+//! TMDB first), each within 10 s; a `RequestTitle` goes before a state that waits.
+//! [`LibraryEvent::ArrTitleGone`] and [`LibraryEvent::ArrTitleChanged`] say a title's state
+//! there has changed (taken out of the instance; a file imported or deleted, or the title
+//! added), from what the instance told or the core's hourly look at its titles: a UI showing
+//! it asks again.
+//!
+//! **The settings' choices:** [`LibraryRequest::ArrChoices`] asks an instance for its quality
+//! profiles and root folders ([`InstanceChoices`]), answered once by
+//! [`LibraryEvent::ArrChoices`], for the editors of `radarr.quality_profile`,
+//! `radarr.root_folder` and Sonarr's alike: asked when the user opens one. The settings keep
+//! a name or a path (`crate::settings`' comment, "Requests"), which a UI sets from the choice.
+//!
+//! Nothing but GETs goes to an instance for these.
+//!
 //! # Radarr and Sonarr telling Tern
 //!
 //! (docs/decisions/0016-radarr-and-sonarr-tell-tern.md) The core reads each instance's
@@ -1046,6 +1066,73 @@ pub enum ArrState {
     Invalid,
 }
 
+/// A title's state on its instance ([`LibraryEvent::ArrTitleState`]), as the instance has it
+/// now.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TitleState {
+    /// The instance doesn't have it (a [`LibraryRequest::RequestTitle`] would add it).
+    NotThere,
+    /// The instance has it, not monitored, with no file and nothing downloading: it won't
+    /// fetch it on its own.
+    Unmonitored,
+    /// Monitored, no file, nothing downloading: the instance waits for a release.
+    Wanted,
+    /// In the instance's download queue (one download or more, a show's episodes together;
+    /// those failed left out).
+    Downloading {
+        /// How much is downloaded, 0 to 100 (0 while queued).
+        percent: u8,
+        /// How long the download client thinks it takes still, when it says (the longest of
+        /// a show's downloads).
+        eta: Option<Duration>,
+        /// A show's episodes on the instance so far; none for a film.
+        episodes: Option<EpisodeCount>,
+    },
+    /// The instance has a file of it (a show: one or more episodes, nothing downloading).
+    /// Tern's library may not have it yet (until a scan or the instance's word).
+    Downloaded {
+        /// A show's episodes; none for a film.
+        episodes: Option<EpisodeCount>,
+    },
+}
+
+/// A show's episodes on its instance: `files` of `episodes` (the episodes it counts as
+/// wanted or had: aired and monitored, or with a file, as its own "5/10" shows).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct EpisodeCount {
+    pub files: u32,
+    pub episodes: u32,
+}
+
+/// What an instance offers the settings ([`LibraryEvent::ArrChoices`]), in its order: at
+/// most [`MAX_CHOICES`] of each; a name or a path a setting couldn't hold (over 200
+/// characters, a control character) is left out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct InstanceChoices {
+    pub profiles: Vec<QualityProfile>,
+    pub folders: Vec<RootFolder>,
+}
+
+/// A quality profile: `name` is what `radarr.quality_profile` (`sonarr.quality_profile`)
+/// takes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct QualityProfile {
+    pub id: u32,
+    pub name: String,
+}
+
+/// A root folder: `path` (the instance's, as it shows it) is what `radarr.root_folder`
+/// (`sonarr.root_folder`) takes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RootFolder {
+    pub path: String,
+    /// Its free space in bytes, when the instance says.
+    pub free_bytes: Option<u64>,
+}
+
+/// The most quality profiles, and root folders, an [`InstanceChoices`] carries.
+pub const MAX_CHOICES: usize = 100;
+
 /// One of the user's instances.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ArrApp {
@@ -1303,6 +1390,17 @@ pub enum LibraryRequest {
     /// Remove Tern's own notification entry from `app`. Answered once by
     /// [`LibraryEvent::ArrHookDone`].
     ArrHookRemove { id: QueryId, app: ArrApp },
+    /// A title's state on its instance (Radarr for a film, Sonarr for a show), read-only
+    /// (the module's comment, "Requests to Radarr and Sonarr"). Answered once by
+    /// [`LibraryEvent::ArrTitleState`].
+    ArrTitleState {
+        id: QueryId,
+        kind: Kind,
+        tmdb_id: u64,
+    },
+    /// `app`'s quality profiles and root folders, for the settings' editors; read-only.
+    /// Answered once by [`LibraryEvent::ArrChoices`].
+    ArrChoices { id: QueryId, app: ArrApp },
 }
 
 /// What the library tells a UI.
@@ -1447,6 +1545,26 @@ pub enum LibraryEvent {
         action: HookAction,
         result: Result<(), HookFailure>,
     },
+    /// The answer to [`LibraryRequest::ArrTitleState`], with what it asked.
+    ArrTitleState {
+        id: QueryId,
+        kind: Kind,
+        tmdb_id: u64,
+        state: Result<TitleState, RequestError>,
+    },
+    /// The answer to [`LibraryRequest::ArrChoices`].
+    ArrChoices {
+        id: QueryId,
+        app: ArrApp,
+        choices: Result<InstanceChoices, RequestError>,
+    },
+    /// A title was taken out of its instance (Radarr for a film, Sonarr for a show): a UI
+    /// showing its state asks again ([`LibraryRequest::ArrTitleState`]). Merged while they
+    /// wait.
+    ArrTitleGone { kind: Kind, tmdb_id: u64 },
+    /// A title's state on its instance changed (a file imported or deleted there, the title
+    /// added): a UI showing it asks again. Merged while they wait.
+    ArrTitleChanged { kind: Kind, tmdb_id: u64 },
 }
 
 /// The most library titles a search answers.

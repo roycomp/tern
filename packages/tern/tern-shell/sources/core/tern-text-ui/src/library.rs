@@ -557,6 +557,10 @@ impl Shelves {
             | LibraryEvent::ArrStatus { .. }
             | LibraryEvent::ArrHookPreview { .. }
             | LibraryEvent::ArrHookDone { .. }
+            | LibraryEvent::ArrTitleState { .. }
+            | LibraryEvent::ArrChoices { .. }
+            | LibraryEvent::ArrTitleGone { .. }
+            | LibraryEvent::ArrTitleChanged { .. }
             // its player shows the name of the item it asked to play (a show's own, for a
             // show's item)
             | LibraryEvent::Playing { .. } => Vec::new(),

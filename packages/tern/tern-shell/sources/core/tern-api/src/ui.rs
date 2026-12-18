@@ -197,7 +197,11 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
         (LibraryEvent::PictureReady { .. }, LibraryEvent::PictureReady { .. })
         | (LibraryEvent::RatingsChanged { .. }, LibraryEvent::RatingsChanged { .. })
         | (LibraryEvent::EpisodesChanged { .. }, LibraryEvent::EpisodesChanged { .. })
-        | (LibraryEvent::ExploreChanged { .. }, LibraryEvent::ExploreChanged { .. }) => old == new,
+        | (LibraryEvent::ExploreChanged { .. }, LibraryEvent::ExploreChanged { .. })
+        | (LibraryEvent::ArrTitleGone { .. }, LibraryEvent::ArrTitleGone { .. })
+        | (LibraryEvent::ArrTitleChanged { .. }, LibraryEvent::ArrTitleChanged { .. }) => {
+            old == new
+        }
         // only the latest search is answered further, and its last answer is the whole list;
         // an answer to an older search never stands for a newer one's (a UI's ids rise)
         (LibraryEvent::Search { id: a, .. }, LibraryEvent::Search { id: b, .. }) => b >= a,
@@ -230,7 +234,11 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
             | LibraryEvent::TitleRequested { .. }
             | LibraryEvent::ArrStatus { .. }
             | LibraryEvent::ArrHookPreview { .. }
-            | LibraryEvent::ArrHookDone { .. },
+            | LibraryEvent::ArrHookDone { .. }
+            | LibraryEvent::ArrTitleState { .. }
+            | LibraryEvent::ArrChoices { .. }
+            | LibraryEvent::ArrTitleGone { .. }
+            | LibraryEvent::ArrTitleChanged { .. },
             _,
         ) => false,
     }
@@ -449,6 +457,17 @@ fn library_backlog(request: LibraryRequest) -> CoreEvent {
             app,
             action: crate::library::HookAction::Remove,
             result: Err(crate::library::HookFailure::Backlog),
+        },
+        LibraryRequest::ArrTitleState { id, kind, tmdb_id } => LibraryEvent::ArrTitleState {
+            id,
+            kind,
+            tmdb_id,
+            state: Err(crate::library::RequestError::Backlog),
+        },
+        LibraryRequest::ArrChoices { id, app } => LibraryEvent::ArrChoices {
+            id,
+            app,
+            choices: Err(crate::library::RequestError::Backlog),
         },
         LibraryRequest::Play { .. }
         | LibraryRequest::SetWatched { .. }

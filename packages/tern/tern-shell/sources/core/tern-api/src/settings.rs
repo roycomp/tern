@@ -150,7 +150,9 @@
 //!   title as it is added, a [`Kind::Switch`], on by default; off, it is only added (and
 //!   monitored).
 //!
-//! Whether each answers with its URL and key: `LibraryRequest::ArrStatus`.
+//! Whether each answers with its URL and key: `LibraryRequest::ArrStatus`. The profiles and
+//! folders an instance offers, for a pick list when the user edits one of those two settings:
+//! `LibraryRequest::ArrChoices` (the setting still takes the name or path chosen).
 
 use crate::display::{Mode, UiModeOutcome};
 

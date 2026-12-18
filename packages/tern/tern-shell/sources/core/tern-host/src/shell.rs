@@ -2431,7 +2431,9 @@ impl<S: EventSource> Shell<S> {
             | LibraryRequest::ArrStatus { .. }
             | LibraryRequest::ArrHookPreview { .. }
             | LibraryRequest::ArrHookInstall { .. }
-            | LibraryRequest::ArrHookRemove { .. } => {
+            | LibraryRequest::ArrHookRemove { .. }
+            | LibraryRequest::ArrTitleState { .. }
+            | LibraryRequest::ArrChoices { .. } => {
                 if let Err(e) = lib.ask(r.clone()) {
                     self.library_refused(r, e);
                 }
@@ -2499,6 +2501,12 @@ impl<S: EventSource> Shell<S> {
             | LibraryRequest::ArrHookInstall { .. }
             | LibraryRequest::ArrHookRemove { .. } => {
                 match crate::library::arr::hook_refused(&r, refusal) {
+                    Some(e) => e,
+                    None => return,
+                }
+            }
+            LibraryRequest::ArrTitleState { .. } | LibraryRequest::ArrChoices { .. } => {
+                match crate::library::arr::state_refused(&r, refusal) {
                     Some(e) => e,
                     None => return,
                 }
@@ -2707,7 +2715,11 @@ impl<S: EventSource> Shell<S> {
             | LibraryEvent::TitleRequested { .. }
             | LibraryEvent::ArrStatus { .. }
             | LibraryEvent::ArrHookPreview { .. }
-            | LibraryEvent::ArrHookDone { .. } => {}
+            | LibraryEvent::ArrHookDone { .. }
+            | LibraryEvent::ArrTitleState { .. }
+            | LibraryEvent::ArrChoices { .. }
+            | LibraryEvent::ArrTitleGone { .. }
+            | LibraryEvent::ArrTitleChanged { .. } => {}
         }
     }
 

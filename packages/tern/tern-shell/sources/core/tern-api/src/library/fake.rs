@@ -37,7 +37,14 @@
 //! `ArrStatus` says Radarr is connected ([`RADARR_VERSION`]) and Sonarr off. Radarr's
 //! notification entry: not installed until an `ArrHookInstall` of it (then installed until
 //! an `ArrHookRemove`); its preview is [`hook_preview`]; Sonarr's hook requests are
-//! [`HookFailure::NotConfigured`].
+//! [`HookFailure::NotConfigured`]. A title's state there ([`FakeLibrary::arr_state`]): a
+//! library film's [`TitleState::Downloaded`], [`REQUEST_THERE`]'s
+//! [`TitleState::Downloading`] ([`DOWNLOADING`]), a film requested `Added` this run
+//! [`TitleState::Wanted`], any other film [`TitleState::NotThere`], a show
+//! [`RequestError::NotConfigured`]; a test sets another ([`FakeLibrary::set_arr_state`]) or
+//! makes one change as the instance would, with the news the core sends
+//! ([`FakeLibrary::arr_news`]). `ArrChoices`: Radarr's [`radarr_choices`]; Sonarr's
+//! [`RequestError::NotConfigured`].
 //!
 //! Search (`search`): the library's films and show by their titles, TMDB's half from the
 //! Explore catalogues, one of them a title of the library's (given as the library's entry).
@@ -52,11 +59,12 @@ use std::sync::Arc;
 
 use super::{
     ArrApp, ArrState, Artwork, ArtworkChoice, ArtworkChoices, CastMember, Date, Details,
-    ExploreList, HookAction, HookEvent, HookFailure, HookPreview, HookState, Image, Item, ItemId,
-    ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW,
-    MAX_TOP_OF_YEAR, MatchState, NotYet, PictureId, PlaceId, PlaceInfo, PlaceSetting, RatingSource,
-    Ratings, Recording, RequestError, RequestOutcome, Row, SAVE_EVERY, ScanCounts, Score, Season,
-    ShowId, Sort, Title, UserState, start_at,
+    ExploreList, HookAction, HookEvent, HookFailure, HookPreview, HookState, Image,
+    InstanceChoices, Item, ItemId, ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest,
+    List, MAX_ITEMS, MAX_ROW, MAX_TOP_OF_YEAR, MatchState, NotYet, PictureId, PlaceId, PlaceInfo,
+    PlaceSetting, QualityProfile, RatingSource, Ratings, Recording, RequestError, RequestOutcome,
+    RootFolder, Row, SAVE_EVERY, ScanCounts, Score, Season, ShowId, Sort, Title, TitleState,
+    UserState, start_at,
 };
 use crate::CoreEvent;
 use crate::playback::fake::FakeSessions;
@@ -141,6 +149,40 @@ pub struct FakeLibrary {
     search_tmdb: Option<super::TmdbUnavailable>,
     /// Radarr's notification entry is installed.
     radarr_hook: bool,
+    /// Titles' states on their instances set apart from the defaults (the module's comment).
+    arr_states: Vec<((Kind, u64), Result<TitleState, RequestError>)>,
+}
+
+/// What the fake Radarr says of [`REQUEST_THERE`]: downloading.
+pub const DOWNLOADING: TitleState = TitleState::Downloading {
+    percent: 42,
+    eta: Some(Duration::from_secs(25 * 60)),
+    episodes: None,
+};
+
+/// The fake Radarr's quality profiles and root folders (`ArrChoices`).
+pub fn radarr_choices() -> InstanceChoices {
+    let profile = |id, name: &str| QualityProfile {
+        id,
+        name: name.to_string(),
+    };
+    InstanceChoices {
+        profiles: vec![
+            profile(1, "Any"),
+            profile(4, "HD-1080p"),
+            profile(5, "Ultra-HD"),
+        ],
+        folders: vec![
+            RootFolder {
+                path: "/movies".into(),
+                free_bytes: Some(2_000_000_000_000),
+            },
+            RootFolder {
+                path: "/movies-uhd".into(),
+                free_bytes: None,
+            },
+        ],
+    }
 }
 
 /// What the fake's preview of Radarr's notification entry says (a made-up box, the box's
@@ -512,6 +554,7 @@ impl FakeLibrary {
             searching: None,
             search_tmdb: None,
             radarr_hook: false,
+            arr_states: Vec::new(),
             places: vec![
                 place(1, FILMS_PLACE, Kind::Films, 5),
                 place(2, SHOWS_PLACE, Kind::Shows, 3),
@@ -1374,6 +1417,9 @@ impl FakeLibrary {
                     }
                     Kind::Films => Ok(RequestOutcome::Added),
                 };
+                if result == Ok(RequestOutcome::Added) {
+                    self.set_arr_state(*kind, *tmdb_id, Ok(TitleState::Wanted));
+                }
                 vec![
                     LibraryEvent::TitleRequested {
                         id: *id,
@@ -1429,6 +1475,26 @@ impl FakeLibrary {
                     .into(),
                 ]
             }
+            LibraryRequest::ArrTitleState { id, kind, tmdb_id } => vec![
+                LibraryEvent::ArrTitleState {
+                    id: *id,
+                    kind: *kind,
+                    tmdb_id: *tmdb_id,
+                    state: self.arr_state(*kind, *tmdb_id),
+                }
+                .into(),
+            ],
+            LibraryRequest::ArrChoices { id, app } => vec![
+                LibraryEvent::ArrChoices {
+                    id: *id,
+                    app: *app,
+                    choices: match app {
+                        ArrApp::Radarr => Ok(radarr_choices()),
+                        ArrApp::Sonarr => Err(RequestError::NotConfigured),
+                    },
+                }
+                .into(),
+            ],
             LibraryRequest::ArrHookRemove { id, app } => {
                 let result = match app {
                     ArrApp::Radarr if self.radarr_hook => {
@@ -1449,6 +1515,53 @@ impl FakeLibrary {
                 ]
             }
         }
+    }
+
+    /// A title's state on its instance, as `ArrTitleState` answers it (the module's
+    /// comment).
+    pub fn arr_state(&self, kind: Kind, tmdb_id: u64) -> Result<TitleState, RequestError> {
+        if let Some((_, s)) = self.arr_states.iter().find(|(k, _)| *k == (kind, tmdb_id)) {
+            return s.clone();
+        }
+        let in_library = self.entries.iter().any(|e| {
+            e.kind == kind
+                && e.item
+                    .details
+                    .as_ref()
+                    .is_some_and(|d| d.tmdb_id == Some(tmdb_id))
+        });
+        match kind {
+            Kind::Shows => Err(RequestError::NotConfigured),
+            Kind::Films if in_library => Ok(TitleState::Downloaded { episodes: None }),
+            Kind::Films if tmdb_id == REQUEST_THERE => Ok(DOWNLOADING),
+            Kind::Films => Ok(TitleState::NotThere),
+        }
+    }
+
+    /// The state `ArrTitleState` answers for a title from now on, said by no news.
+    pub fn set_arr_state(
+        &mut self,
+        kind: Kind,
+        tmdb_id: u64,
+        state: Result<TitleState, RequestError>,
+    ) {
+        self.arr_states.retain(|(k, _)| *k != (kind, tmdb_id));
+        self.arr_states.push(((kind, tmdb_id), state));
+    }
+
+    /// A title's state changed on its instance, as the core tells it: `NotThere` (taken out)
+    /// is [`LibraryEvent::ArrTitleGone`], any other [`LibraryEvent::ArrTitleChanged`].
+    pub fn arr_news(&mut self, kind: Kind, tmdb_id: u64, state: TitleState) -> Vec<CoreEvent> {
+        let gone = state == TitleState::NotThere;
+        self.set_arr_state(kind, tmdb_id, Ok(state));
+        vec![
+            if gone {
+                LibraryEvent::ArrTitleGone { kind, tmdb_id }
+            } else {
+                LibraryEvent::ArrTitleChanged { kind, tmdb_id }
+            }
+            .into(),
+        ]
     }
 
     /// A file opened by its path (from the browser): recorded too if it is an item's.
@@ -2435,5 +2548,106 @@ mod tests {
             )),
             Err(HookFailure::NotConfigured)
         );
+    }
+
+    #[test]
+    fn a_title_s_state_on_its_instance_the_news_and_the_choices() {
+        let mut lib = FakeLibrary::new();
+        let mut s = FakeSessions::new();
+        let mut state = |lib: &mut FakeLibrary, kind, tmdb_id| match lib
+            .request(
+                &LibraryRequest::ArrTitleState {
+                    id: QueryId(7),
+                    kind,
+                    tmdb_id,
+                },
+                &mut s,
+            )
+            .as_slice()
+        {
+            [
+                CoreEvent::Library(LibraryEvent::ArrTitleState {
+                    id: QueryId(7),
+                    kind: k,
+                    tmdb_id: t,
+                    state,
+                }),
+            ] if *k == kind && *t == tmdb_id => state.clone(),
+            other => panic!("not the answer: {other:?}"),
+        };
+        assert_eq!(
+            state(&mut lib, Kind::Films, 900_101),
+            Ok(TitleState::Downloaded { episodes: None }),
+            "a library film"
+        );
+        assert_eq!(state(&mut lib, Kind::Films, REQUEST_THERE), Ok(DOWNLOADING));
+        assert_eq!(
+            state(&mut lib, Kind::Films, 910_001),
+            Ok(TitleState::NotThere)
+        );
+        assert_eq!(
+            state(&mut lib, Kind::Shows, 920_001),
+            Err(RequestError::NotConfigured)
+        );
+        // requested: wanted
+        lib.request(
+            &LibraryRequest::RequestTitle {
+                id: QueryId(8),
+                kind: Kind::Films,
+                tmdb_id: 910_001,
+            },
+            &mut FakeSessions::new(),
+        );
+        assert_eq!(
+            state(&mut lib, Kind::Films, 910_001),
+            Ok(TitleState::Wanted)
+        );
+        // taken out of Radarr: the news, then the state
+        assert_eq!(
+            lib.arr_news(Kind::Films, 910_001, TitleState::NotThere),
+            vec![CoreEvent::Library(LibraryEvent::ArrTitleGone {
+                kind: Kind::Films,
+                tmdb_id: 910_001
+            })]
+        );
+        assert_eq!(
+            state(&mut lib, Kind::Films, 910_001),
+            Ok(TitleState::NotThere)
+        );
+        let done = TitleState::Downloaded { episodes: None };
+        assert_eq!(
+            lib.arr_news(Kind::Films, REQUEST_THERE, done.clone()),
+            vec![CoreEvent::Library(LibraryEvent::ArrTitleChanged {
+                kind: Kind::Films,
+                tmdb_id: REQUEST_THERE
+            })]
+        );
+        assert_eq!(state(&mut lib, Kind::Films, REQUEST_THERE), Ok(done));
+        lib.set_arr_state(Kind::Shows, 920_001, Err(RequestError::Unreachable));
+        assert_eq!(
+            state(&mut lib, Kind::Shows, 920_001),
+            Err(RequestError::Unreachable)
+        );
+        let mut choices = |app| match lib
+            .request(
+                &LibraryRequest::ArrChoices {
+                    id: QueryId(9),
+                    app,
+                },
+                &mut s,
+            )
+            .as_slice()
+        {
+            [
+                CoreEvent::Library(LibraryEvent::ArrChoices {
+                    id: QueryId(9),
+                    app: a,
+                    choices,
+                }),
+            ] if *a == app => choices.clone(),
+            other => panic!("not the answer: {other:?}"),
+        };
+        assert_eq!(choices(ArrApp::Radarr), Ok(radarr_choices()));
+        assert_eq!(choices(ArrApp::Sonarr), Err(RequestError::NotConfigured));
     }
 }
