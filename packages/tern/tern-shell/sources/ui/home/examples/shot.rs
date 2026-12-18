@@ -204,7 +204,7 @@ fn main() -> ExitCode {
     let name = args.first().map_or("row", String::as_str);
     let Some(shot) = Shot::parse(name) else {
         eprintln!(
-            "usage: shot [row|bar|power|player-overlay|player-audio|player-skip|browser|\
+            "usage: shot [row|bar|power|player-overlay|player-audio|player-skip|player-episode|player-info|browser|\
              library-row|library-all|library-scanning|settings|settings-choice|settings-system|\
              settings-adjust|glass-ref|glass-ref2|art-row|art-hero|art-tv|art-show|art-show-bubble|art-show-episode|art-all|\
              explore|explore-mono|explore-window|explore-nokey|explore-detail|explore-tv|\

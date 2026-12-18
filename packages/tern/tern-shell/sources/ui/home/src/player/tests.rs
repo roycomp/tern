@@ -274,55 +274,161 @@ fn back_closes_a_list_then_the_overlay_then_stops() {
 }
 
 #[test]
-fn the_controls_are_the_files_and_left_and_right_move_along_them() {
+fn the_controls_are_audio_play_pause_subtitles_and_info_and_left_and_right_move_along_them() {
     let r = Rig::playing(TRACKS);
     assert_eq!(
         r.p.controls(),
         vec![
-            Control::PlayPause,
             Control::Audio,
+            Control::PlayPause,
             Control::Subtitles,
-            Control::Stop
+            Control::Info
         ]
     );
     let mut r = Rig::playing(FILM);
-    // one audio track and no subtitles: Audio shows what plays, Subtitles isn't there
+    // one audio track and no subtitles: Audio shows what plays, Subtitles isn't there; no
+    // chapters button and no stop button, though the file has chapters
     assert_eq!(
         r.p.controls(),
-        vec![
-            Control::PlayPause,
-            Control::Audio,
-            Control::Chapters,
-            Control::Stop
-        ]
+        vec![Control::Audio, Control::PlayPause, Control::Info]
     );
     r.key(Key::Select);
+    assert_eq!(
+        r.p.control,
+        Control::PlayPause,
+        "the focus starts in the middle"
+    );
     let seeks = r.seeks().len();
     r.key(Key::Right);
-    assert_eq!(r.p.control, Control::Audio);
+    assert_eq!(r.p.control, Control::Info);
     r.held(Key::Right);
-    assert_eq!(r.p.control, Control::Chapters);
-    r.key(Key::Right);
-    r.key(Key::Right);
-    assert_eq!(r.p.control, Control::Stop, "the row's end");
+    assert_eq!(r.p.control, Control::Info, "the row's end");
     for _ in 0..4 {
         r.key(Key::Left);
     }
-    assert_eq!(r.p.control, Control::PlayPause);
+    assert_eq!(r.p.control, Control::Audio, "the row's start");
     assert_eq!(r.seeks().len(), seeks, "no skip while the overlay shows");
-    // OK on Stop stops
-    for _ in 0..3 {
-        r.key(Key::Right);
-    }
+    // Up and Down still step chapters over the overlay, as without it
+    r.key(Key::Up);
+    assert!(matches!(r.last(), Some(PlaybackRequest::Chapter { .. })));
+    assert!(r.p.overlay_visible(r.now));
+}
+
+#[test]
+fn info_toggles_the_files_facts_and_back_closes_them_before_the_overlay() {
+    let mut r = Rig::playing(TRACKS);
+    r.key(Key::Info);
+    assert!(
+        r.p.overlay_visible(r.now) && !r.p.info_visible(r.now),
+        "none by default"
+    );
+    r.key(Key::Right);
+    r.key(Key::Right);
+    assert_eq!(r.p.control, Control::Info);
+    let asked = r.asked.len();
     r.key(Key::Select);
+    assert!(r.p.info_visible(r.now));
+    assert_eq!(r.asked.len(), asked, "nothing asked of the core");
+    // the facts keep the overlay up while playing, as a list does
+    r.wait(OVERLAY_FOR * 3);
+    assert!(r.p.info_visible(r.now));
+    // OK again hides them, and the overlay times out again
+    r.key(Key::Select);
+    assert!(!r.p.info_visible(r.now) && r.p.overlay_visible(r.now));
+    r.wait(OVERLAY_FOR + Duration::from_millis(1));
+    assert!(!r.p.shows(r.now));
+    // Back: the facts, then the overlay, then the file
+    r.key(Key::Info);
+    r.key(Key::Right);
+    r.key(Key::Right);
+    r.key(Key::Select);
+    assert!(r.p.info_visible(r.now));
+    r.key(Key::Back);
+    assert!(!r.p.info_visible(r.now) && r.p.overlay_visible(r.now));
+    r.key(Key::Back);
+    assert!(!r.p.shows(r.now) && !r.ended);
+    // brought up again: without the facts
+    r.key(Key::Info);
+    assert!(r.p.overlay_visible(r.now) && !r.p.info_visible(r.now));
+    r.key(Key::Back);
+    r.key(Key::Back);
     assert!(r.ended);
+}
+
+#[test]
+fn the_heading_is_the_titles_and_follows_the_library() {
+    use tern_api::library::{Artwork, Details, Item as LibItem, ItemId, MatchState, Title};
+    let episode = |details: bool| LibItem {
+        id: ItemId(7),
+        title: Title::Episode {
+            show: "Harbour Lights".into(),
+            season: Some(1),
+            episodes: vec![2],
+            hint: None,
+            aired: None,
+        },
+        year: None,
+        state: Default::default(),
+        artwork: Some(Box::new(Artwork {
+            logo: Some(tern_api::library::PictureId(33)),
+            ..Artwork::default()
+        })),
+        show: None,
+        matched: MatchState::Matched,
+        details: details.then(|| {
+            Box::new(Details {
+                title: "The Long Pier".into(),
+                ..Details::default()
+            })
+        }),
+        show_details: None,
+    };
+    let h = Heading::of(&episode(true));
+    assert_eq!(h.line.as_deref(), Some("S01E02 \u{b7} The Long Pier"));
+    assert_eq!(h.name, "Harbour Lights", "the show's name, for no logo");
+    assert_eq!(
+        h.logo,
+        Some(tern_api::library::PictureId(33)),
+        "the show's logo"
+    );
+    assert!(!Heading::wants_more(&episode(true)));
+    assert!(
+        Heading::wants_more(&episode(false)),
+        "an episode without its name"
+    );
+    let mut unmatched = episode(false);
+    unmatched.matched = MatchState::Unmatched;
+    assert!(!Heading::wants_more(&unmatched), "nothing more to know");
+    // a film: its logo and name, no line
+    let mut film = episode(true);
+    film.title = Title::Film {
+        title: "Ten Lanterns".into(),
+        edition: None,
+        part: None,
+    };
+    assert_eq!(Heading::of(&film).line, None);
+    // the player follows the library's answer for its item, and only for it
+    let mut p = Player::open(S1, "Harbour Lights S01E02".into(), START);
+    p.heading = Heading::of(&episode(false));
+    assert_eq!(p.heading.line.as_deref(), Some("S01E02"));
+    let mut other = episode(true);
+    other.id = ItemId(8);
+    assert!(!p.item_changed(&other));
+    assert!(p.item_changed(&episode(true)));
+    assert_eq!(
+        p.heading.line.as_deref(),
+        Some("S01E02 \u{b7} The Long Pier")
+    );
+    // a file from a folder: its name, nothing else
+    let p = Player::open(S1, "Clip".into(), START);
+    assert_eq!(p.heading, Heading::file("Clip"));
 }
 
 #[test]
 fn the_audio_list_opens_on_what_plays_and_a_choice_applies_through_the_core() {
     let mut r = Rig::playing(TRACKS);
     r.key(Key::Select);
-    r.key(Key::Right);
+    r.key(Key::Left);
     r.key(Key::Select);
     assert_eq!(
         r.p.popup,
@@ -331,7 +437,7 @@ fn the_audio_list_opens_on_what_plays_and_a_choice_applies_through_the_core() {
             focus: 0
         })
     );
-    let items = r.p.items(ListKind::Audio, r.now);
+    let items = r.p.items(ListKind::Audio);
     assert_eq!(items.len(), 3);
     assert!(items[0].current && items[0].enabled);
     assert!(!items[2].enabled, "a track that can't play here");
@@ -347,7 +453,7 @@ fn the_audio_list_opens_on_what_plays_and_a_choice_applies_through_the_core() {
     // the list closed, the overlay stays; it follows the core's answer
     assert!(r.p.popup.is_none() && r.p.overlay_visible(r.now));
     assert_eq!(r.p.facts.audio.and_then(|a| a.track), Some(TrackId(2)));
-    assert!(r.p.items(ListKind::Audio, r.now)[1].current);
+    assert!(r.p.items(ListKind::Audio)[1].current);
     // a track that can't play: why, and nothing asked
     r.key(Key::Select);
     assert_eq!(r.p.popup.map(|p| p.focus), Some(1), "on what plays");
@@ -374,10 +480,9 @@ fn the_subtitles_list_has_off_first_and_each_choice_asks_the_core() {
     let mut r = Rig::playing(TRACKS);
     r.key(Key::Select);
     r.key(Key::Right);
-    r.key(Key::Right);
     assert_eq!(r.p.control, Control::Subtitles);
     r.key(Key::Select);
-    let items = r.p.items(ListKind::Subtitles, r.now);
+    let items = r.p.items(ListKind::Subtitles);
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
     assert_eq!(labels[..2], ["Off", "Forced only"]);
     assert_eq!(items.len(), 5);
@@ -413,40 +518,6 @@ fn the_subtitles_list_has_off_first_and_each_choice_asks_the_core() {
     r.key(Key::Select);
     assert_eq!(r.asked.len(), asked);
     assert!(r.toasts.last().is_some_and(|t| t.contains("can't show")));
-}
-
-#[test]
-fn a_chapter_chosen_from_the_list_seeks_to_its_start() {
-    let mut r = Rig::playing(FILM);
-    r.wait(Duration::from_secs(125));
-    r.key(Key::Select);
-    r.key(Key::Right);
-    r.key(Key::Right);
-    r.key(Key::Select);
-    assert_eq!(
-        r.p.popup,
-        Some(Popup {
-            kind: ListKind::Chapters,
-            focus: 0
-        })
-    );
-    for _ in 0..6 {
-        r.key(Key::Down);
-    }
-    assert_eq!(
-        r.p.items(ListKind::Chapters, r.now)[6].label,
-        "7  The Long Night"
-    );
-    r.key(Key::Select);
-    assert_eq!(r.position(), Some(Duration::from_secs(3600)));
-    assert_eq!(r.seeks().len(), 1);
-    r.wait(SETTLE + Duration::from_millis(10));
-    let landed = r.core.progress().map_or(Duration::ZERO, |p| p.position);
-    assert!(
-        landed >= Duration::from_secs(3600) && landed < Duration::from_secs(3601),
-        "{landed:?}"
-    );
-    assert_eq!(r.p.chapter(r.now), Some(6));
 }
 
 #[test]
@@ -615,7 +686,7 @@ fn every_key_is_safe_in_every_state() {
             r.wait(Duration::from_millis(150));
             assert!(r.p.controls().contains(&r.p.control));
             if let Some(p) = r.p.popup {
-                assert!(p.focus < r.p.items(p.kind, r.now).len().max(1));
+                assert!(p.focus < r.p.items(p.kind).len().max(1));
             }
         }
     }

@@ -90,12 +90,13 @@ impl SearchSprings {
     }
 }
 
-/// The player's springs: the overlay, the thin bar, each control's focus, a list opening and
-/// its lens and scroll (in items).
+/// The player's springs: the overlay, the thin bar, each control's focus, the file's facts
+/// showing, a list opening and its lens and scroll (in items).
 pub struct PlaySprings {
     pub overlay: Spring,
     pub bar: Spring,
-    pub controls: [Spring; 5],
+    pub controls: [Spring; 4],
+    pub info: Spring,
     pub popup: Spring,
     pub pop_lens: Spring,
     pub pop_scroll: Spring,
@@ -109,6 +110,7 @@ impl PlaySprings {
             overlay: Spring::new(0.0, speed::FADE),
             bar: Spring::new(0.0, speed::FADE),
             controls: springs(speed::WIDEN),
+            info: Spring::new(0.0, speed::FADE),
             popup: Spring::new(0.0, speed::FADE),
             pop_lens: Spring::new(0.0, speed::MOVE),
             pop_scroll: Spring::new(0.0, speed::MOVE),
@@ -120,6 +122,7 @@ impl PlaySprings {
         self.controls.iter_mut().chain([
             &mut self.overlay,
             &mut self.bar,
+            &mut self.info,
             &mut self.popup,
             &mut self.pop_lens,
             &mut self.pop_scroll,
@@ -130,6 +133,7 @@ impl PlaySprings {
         self.controls.iter().chain([
             &self.overlay,
             &self.bar,
+            &self.info,
             &self.popup,
             &self.pop_lens,
             &self.pop_scroll,
@@ -151,10 +155,11 @@ impl PlaySprings {
         for c in Control::ALL {
             target(&mut self.controls[c.index()], overlay && p.control == c);
         }
+        target(&mut self.info, p.info_visible(now));
         let kind = p.popup.map(|q| q.kind);
         target(&mut self.popup, kind.is_some());
         if let Some(q) = p.popup {
-            let n = p.items(q.kind, now).len();
+            let n = p.items(q.kind).len();
             let scroll = layout::popup_scroll(n, q.focus, self.pop_scroll.target);
             if kind != self.popup_kind {
                 self.pop_lens.snap(q.focus as f32);

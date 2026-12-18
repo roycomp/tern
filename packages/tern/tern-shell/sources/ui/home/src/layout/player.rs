@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
 
-//! The player over the video, on the 1080p frame: the overlay (a glass panel at the bottom
-//! with the title and state, the chapter, the file's facts in two columns, the progress and
-//! the controls), a list above its focused control in a layer of its own, and the thin bar a
-//! skip brings up (a glass capsule with a white fill, the times over it). Glass over video is
-//! the still translucent fallback for now (no tap: `Kind::Glass` with nothing sampled), dark
-//! enough for white text over a bright picture, with a soft shadow under the bar's times.
+//! The player over the video, on the 1080p frame (the user, 2026-12-17): while the overlay
+//! is up, the title's logo at the top left (a film's, an episode's show's; else its name in
+//! large type), over a soft shade; at the bottom a glass panel with, for an episode only, its
+//! number and name, then "Ends at" over the progress's right end and the position and the
+//! length in its middle, the progress, and the controls (Audio, Play/Pause in the middle,
+//! Subtitles, and a small round Info at the row's right end); the file's facts in a glass
+//! panel of their own above it while Info is on; a list above its control in a layer of its
+//! own; and the thin bar a skip brings up (a glass capsule with a white fill, the times over
+//! it). Glass over video is the still translucent fallback for now (no tap: `Kind::Glass`
+//! with nothing sampled), dark enough for white text over a bright picture, with a soft
+//! shadow under the bar's times. What the panels say, and where, is data ([`Word`]) the
+//! tests read.
 
 use std::time::Duration;
 
@@ -14,32 +20,36 @@ use tern_api::playback::status::{PlayState, Progress};
 
 use crate::home::Home;
 use crate::player::{Control, Player, words};
-use crate::scene::{Kind, Layer, Shape, VIEW_H, VIEW_W};
+use crate::scene::{Fit, Kind, Layer, Shape, VIEW_H, VIEW_W};
 use crate::text::{Face, Fonts, Icon, IconSize};
 use crate::view::View;
 
-use super::{MARGIN, WHITE, clock, grey, icon, scale, shadow, text};
+use super::{Art, MARGIN, WHITE, clock, grey, icon, picture, scale, shadow, text};
 
-/// The panel.
+/// The bottom panel: its sides, its bottom, its padding, its corners.
 const PANEL_X: f32 = MARGIN;
 const PANEL_W: f32 = VIEW_W - 2.0 * MARGIN;
-const PANEL_H: f32 = 444.0;
-pub const PANEL_Y: f32 = VIEW_H - 56.0 - PANEL_H;
+const PANEL_BOTTOM: f32 = VIEW_H - 56.0;
 const PAD: f32 = 40.0;
-const R_PANEL: f32 = 52.0;
-/// From the panel's top: the title's baseline, the chapter's, the facts' rows, the bar, the
-/// times, the controls.
-const TITLE_AT: f32 = 86.0;
-const CHAPTER_AT: f32 = 128.0;
-const FACTS_AT: f32 = 178.0;
-const FACT_PITCH: f32 = 34.0;
-const FACT_LABEL: f32 = 116.0;
-const BAR_AT: f32 = 274.0;
+const PAD_TOP: f32 = 34.0;
+const PAD_BOTTOM: f32 = 30.0;
+const R_PANEL: f32 = 44.0;
+/// An episode's line's row, above the times.
+const LINE_ROW: f32 = 50.0;
+/// From the times' baseline down: the bar, the controls.
+const TIMES_ASCENT: f32 = 22.0;
+const BAR_UNDER_TIMES: f32 = 20.0;
 const BAR_H: f32 = 10.0;
-const TIMES_AT: f32 = 318.0;
-const CONTROLS_AT: f32 = 344.0;
+const CONTROLS_UNDER_BAR: f32 = 30.0;
 const CONTROL_H: f32 = 64.0;
 const CONTROL_GAP: f32 = 22.0;
+/// The facts' panel, above the bottom one: its gap, the rows' pitch, a label's width.
+const INFO_GAP: f32 = 16.0;
+const FACT_PITCH: f32 = 34.0;
+const FACT_LABEL: f32 = 116.0;
+const CHAPTER_ROW: f32 = 42.0;
+/// The title's logo at the top left: the box it is fitted in (at its top left).
+pub const LOGO_BOX: [f32; 4] = [MARGIN, 56.0, 520.0, 150.0];
 /// A list over the panel.
 const POP_W: f32 = 660.0;
 const POP_ITEM: f32 = 74.0;
@@ -82,16 +92,133 @@ pub fn popup_scroll(n: usize, focus: usize, current: f32) -> f32 {
 /// lists and the bar at the bottom (a toast is 64 high, 72 above the bottom unlifted).
 pub const TOAST_LIFT: f32 = VIEW_H - 72.0 - 64.0 - 56.0;
 
-/// The player's layers: the overlay and a list over it, or the thin bar.
-pub fn layers(fonts: &Fonts, home: &Home, view: &View, now: Duration) -> Vec<Layer> {
+/// The bottom panel's places, with an episode's line or without.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Panel {
+    pub y: f32,
+    pub h: f32,
+    /// The line's baseline (with one), the times', the bar's top, the controls' top.
+    pub line_at: f32,
+    pub times_at: f32,
+    pub bar_y: f32,
+    pub controls_y: f32,
+    /// The bar's ends.
+    pub left: f32,
+    pub right: f32,
+}
+
+impl Panel {
+    pub fn of(line: bool) -> Panel {
+        let row = if line { LINE_ROW } else { 0.0 };
+        let h = PAD_TOP
+            + row
+            + TIMES_ASCENT
+            + BAR_UNDER_TIMES
+            + BAR_H
+            + CONTROLS_UNDER_BAR
+            + CONTROL_H
+            + PAD_BOTTOM;
+        let y = PANEL_BOTTOM - h;
+        let times_at = y + PAD_TOP + row + TIMES_ASCENT;
+        let bar_y = times_at + BAR_UNDER_TIMES;
+        Panel {
+            y,
+            h,
+            line_at: y + PAD_TOP + 26.0,
+            times_at,
+            bar_y,
+            controls_y: bar_y + BAR_H + CONTROLS_UNDER_BAR,
+            left: PANEL_X + PAD,
+            right: PANEL_X + PANEL_W - PAD,
+        }
+    }
+}
+
+/// What a word on the overlay is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// The title's name at the top left (no logo).
+    Name,
+    /// An episode's number and name, in the bottom panel.
+    Line,
+    /// The position, and the length after it, over the bar's middle.
+    Position,
+    Length,
+    /// "Opening…", in the position's place.
+    Opening,
+    /// When the file ends, over the bar's right end.
+    EndsAt,
+    /// The chapter, atop the facts.
+    Chapter,
+    /// A fact's label ("Video") and what it says.
+    Label,
+    Fact,
+}
+
+/// A word on the overlay: what it is, its text, where (`x` its left, `y` its baseline, `w`
+/// its width), its face and ink.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Word {
+    pub part: Part,
+    pub text: String,
+    pub face: Face,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub color: [f32; 4],
+}
+
+impl Word {
+    fn draw(&self, layer: &mut Layer, fonts: &Fonts, dy: f32) {
+        text(
+            layer,
+            fonts,
+            self.face,
+            &self.text,
+            self.x,
+            self.y + dy,
+            self.color,
+        );
+    }
+}
+
+/// `s` in `face` fitted to `max`, at `x`.
+fn word_at(fonts: &Fonts, part: Part, face: Face, s: &str, x: f32, y: f32, max: f32) -> Word {
+    let text = fonts.fit(face, s, max);
+    let w = fonts.measure(face, &text);
+    Word {
+        part,
+        text,
+        face,
+        x: x.round(),
+        y,
+        w,
+        color: WHITE,
+    }
+}
+
+impl Word {
+    fn ink(self, color: [f32; 4]) -> Word {
+        Word { color, ..self }
+    }
+}
+
+/// The player's layers: the title's logo, the overlay, the facts and a list over it, or the
+/// thin bar.
+pub fn layers(fonts: &Fonts, home: &Home, view: &View, art: Art, now: Duration) -> Vec<Layer> {
     let Some(p) = &home.playing else {
         return Vec::new();
     };
     let mut out = Vec::new();
     let o = view.play.overlay.value;
     if o > 0.01 {
+        out.push(top_left(fonts, art, p, o));
+        let i = view.play.info.value;
+        if i > 0.01 {
+            out.push(info_panel(fonts, p, now, o * i));
+        }
         out.push(panel(fonts, p, view, now, o, home.wall));
-        out.extend(popup(fonts, p, view, now, o));
+        out.extend(popup(fonts, p, view, o));
     }
     let b = view.play.bar.value;
     if b > 0.01 {
@@ -165,97 +292,155 @@ fn control_word(c: Control, p: &Player) -> &'static str {
         Control::PlayPause => "Play",
         Control::Audio => "Audio",
         Control::Subtitles => "Subtitles",
-        Control::Chapters => "Chapters",
-        Control::Stop => "Stop",
+        Control::Info => "i",
     }
 }
 
-/// Each control's place on the row: its x and width, centred under the panel.
+/// Play/Pause's lead (its icon's room) and a word's padding in a control.
+const PLAY_LEAD: f32 = 64.0;
+const WORD_PAD: f32 = 34.0;
+
+/// Each control's place on the row, its x and width: Play/Pause in the frame's middle (as
+/// wide for Play as for Pause), Audio and Subtitles as wide as each other on either side, the
+/// round Info at the bar's right end. Those the file hasn't are left out; the others keep
+/// their places.
 pub fn control_places(fonts: &Fonts, p: &Player) -> Vec<(Control, f32, f32)> {
-    let widths: Vec<(Control, f32)> = p
-        .controls()
+    let m = |s: &str| fonts.measure(Face::Label, s);
+    let pp_w = (PLAY_LEAD + m("Pause").max(m("Play")) + WORD_PAD).round();
+    let side_w = (2.0 * WORD_PAD + m("Audio").max(m("Subtitles"))).round();
+    let pp_x = ((VIEW_W - pp_w) * 0.5).round();
+    let right = Panel::of(false).right;
+    p.controls()
         .into_iter()
-        .map(|c| {
-            let lead = if c == Control::PlayPause { 64.0 } else { 34.0 };
-            (
-                c,
-                lead + fonts.measure(Face::Label, control_word(c, p)) + 34.0,
-            )
-        })
-        .collect();
-    let total: f32 = widths.iter().map(|(_, w)| w).sum::<f32>()
-        + CONTROL_GAP * widths.len().saturating_sub(1) as f32;
-    let mut x = (VIEW_W - total) * 0.5;
-    widths
-        .into_iter()
-        .map(|(c, w)| {
-            let place = (c, x.round(), w);
-            x += w + CONTROL_GAP;
-            place
+        .map(|c| match c {
+            Control::Audio => (c, pp_x - CONTROL_GAP - side_w, side_w),
+            Control::PlayPause => (c, pp_x, pp_w),
+            Control::Subtitles => (c, pp_x + pp_w + CONTROL_GAP, side_w),
+            Control::Info => (c, right - CONTROL_H, CONTROL_H),
         })
         .collect()
 }
 
-fn panel(
-    fonts: &Fonts,
-    p: &Player,
-    view: &View,
-    now: Duration,
-    t: f32,
-    wall: Option<u32>,
-) -> Layer {
-    let y = PANEL_Y + 18.0 * (1.0 - t);
-    let mut l = Layer {
-        alpha: t,
-        ..Layer::new()
-    };
-    l.shapes.push(shadow(
-        [PANEL_X, y, PANEL_W, PANEL_H],
-        R_PANEL,
-        48.0,
-        16.0,
-        grey(0.0, 0.40),
-    ));
-    l.shapes.push(video_glass(
-        PANEL_X, y, PANEL_W, PANEL_H, R_PANEL, 0.0, OVER_VIDEO,
-    ));
-    let left = PANEL_X + PAD;
-    let right = PANEL_X + PANEL_W - PAD;
-    // the title and the state
-    let state = words::state(p.phase);
-    let state_w = right_aligned(
-        &mut l,
-        fonts,
-        Face::Body,
-        state,
-        right,
-        y + TITLE_AT,
-        grey(1.0, 0.8),
-    );
-    fitted(
-        &mut l,
-        fonts,
-        Face::Title,
-        &p.title,
-        left,
-        y + TITLE_AT,
-        right - left - state_w - 40.0,
-        WHITE,
-    );
-    let media = p.facts.media.as_deref();
-    if let Some(c) = words::chapter_label(media, p.chapter(now)) {
-        fitted(
-            &mut l,
+/// What the bottom panel says, and where: an episode's line, the position and length over
+/// the bar's middle (or "Opening…"), when it ends over the bar's right end.
+pub fn panel_words(fonts: &Fonts, p: &Player, now: Duration, wall: Option<u32>) -> Vec<Word> {
+    let at = Panel::of(p.heading.line.is_some());
+    let mut out = Vec::new();
+    if let Some(line) = &p.heading.line {
+        out.push(word_at(
             fonts,
+            Part::Line,
+            Face::Heading,
+            line,
+            at.left,
+            at.line_at,
+            at.right - at.left,
+        ));
+    }
+    let mid = (at.left + at.right) * 0.5;
+    if p.phase == PlayState::Opening {
+        let s = words::state(p.phase);
+        let w = fonts.measure(Face::Body, s);
+        out.push(
+            word_at(
+                fonts,
+                Part::Opening,
+                Face::Body,
+                s,
+                mid - w * 0.5,
+                at.times_at,
+                f32::MAX,
+            )
+            .ink(grey(1.0, 0.85)),
+        );
+        return out;
+    }
+    let (pos, d, _) = times(p, now);
+    // the position, and " / " the length after it, the two centred together
+    let a = pos.map(|a| clock(d.map_or(a, |d| a.min(d))));
+    let l = d.map(|d| format!(" / {}", clock(d)));
+    let aw = a.as_deref().map_or(0.0, |s| fonts.measure(Face::Body, s));
+    let lw = l.as_deref().map_or(0.0, |s| fonts.measure(Face::Body, s));
+    let x = (mid - (aw + lw) * 0.5).round();
+    if let Some(a) = a {
+        out.push(word_at(
+            fonts,
+            Part::Position,
             Face::Body,
-            &c,
-            left,
-            y + CHAPTER_AT,
-            right - left,
-            grey(1.0, 0.78),
+            &a,
+            x,
+            at.times_at,
+            f32::MAX,
+        ));
+    }
+    if let Some(l) = l {
+        out.push(
+            word_at(
+                fonts,
+                Part::Length,
+                Face::Body,
+                &l,
+                x + aw,
+                at.times_at,
+                f32::MAX,
+            )
+            .ink(grey(1.0, 0.7)),
         );
     }
-    // the facts: the file's on the left, the TV's and the player's on the right
+    // when it ends, by the box's clock, at the speed it plays
+    if let (Some(a), Some(d), Some(wall)) = (pos, d, wall) {
+        let left_secs = u32::try_from(d.saturating_sub(a).as_secs()).unwrap_or(0);
+        let s = format!("Ends at {}", crate::clock::hh_mm(wall + left_secs));
+        let w = fonts.measure(Face::Body, &s);
+        out.push(
+            word_at(
+                fonts,
+                Part::EndsAt,
+                Face::Body,
+                &s,
+                at.right - w,
+                at.times_at,
+                f32::MAX,
+            )
+            .ink(grey(1.0, 0.85)),
+        );
+    }
+    out
+}
+
+/// The facts' panel's height, with a chapter's row or without.
+fn info_height(chapter: bool) -> f32 {
+    let row = if chapter { CHAPTER_ROW } else { 0.0 };
+    PAD_TOP + row + 3.0 * FACT_PITCH + 6.0
+}
+
+/// What the facts' panel says, and where: the chapter, then the file's facts in two columns
+/// (the file's on the left, the TV's and the player's on the right), as the overlay said them
+/// before (the user, 2026-12-17: only while Info is on).
+pub fn info_words(fonts: &Fonts, p: &Player, now: Duration) -> Vec<Word> {
+    let media = p.facts.media.as_deref();
+    let chapter = words::chapter_label(media, p.chapter(now));
+    let bottom = Panel::of(p.heading.line.is_some()).y - INFO_GAP;
+    let top = bottom - info_height(chapter.is_some());
+    let left = PANEL_X + PAD;
+    let right = PANEL_X + PANEL_W - PAD;
+    let mut out = Vec::new();
+    let mut y = top + PAD_TOP + 14.0;
+    if let Some(c) = chapter {
+        out.push(
+            word_at(
+                fonts,
+                Part::Chapter,
+                Face::Body,
+                &c,
+                left,
+                y + 6.0,
+                right - left,
+            )
+            .ink(grey(1.0, 0.85)),
+        );
+        y += CHAPTER_ROW;
+    }
     let col_w = (right - left) * 0.5 - 20.0;
     let mut first = vec![
         ("Video", words::video(media)),
@@ -275,79 +460,162 @@ fn panel(
     ];
     for (column, x) in [(first, left), (second, left + col_w + 40.0)] {
         for (i, (label, value)) in column.iter().enumerate() {
-            let by = y + FACTS_AT + i as f32 * FACT_PITCH;
-            text(&mut l, fonts, Face::Small, label, x, by, grey(1.0, 0.55));
-            fitted(
-                &mut l,
-                fonts,
-                Face::Small,
-                value,
-                x + FACT_LABEL,
-                by,
-                col_w - FACT_LABEL,
-                grey(1.0, 0.92),
+            let by = y + i as f32 * FACT_PITCH;
+            out.push(
+                word_at(fonts, Part::Label, Face::Small, label, x, by, f32::MAX)
+                    .ink(grey(1.0, 0.55)),
+            );
+            out.push(
+                word_at(
+                    fonts,
+                    Part::Fact,
+                    Face::Small,
+                    value,
+                    x + FACT_LABEL,
+                    by,
+                    col_w - FACT_LABEL,
+                )
+                .ink(grey(1.0, 0.92)),
             );
         }
     }
+    out
+}
+
+/// The facts' panel, over the bottom one.
+fn info_panel(fonts: &Fonts, p: &Player, now: Duration, t: f32) -> Layer {
+    let media = p.facts.media.as_deref();
+    let chapter = words::chapter_label(media, p.chapter(now)).is_some();
+    let h = info_height(chapter);
+    let y = Panel::of(p.heading.line.is_some()).y - INFO_GAP - h;
+    let dy = 10.0 * (1.0 - t);
+    let mut l = Layer {
+        alpha: t,
+        ..Layer::new()
+    };
+    l.shapes.push(shadow(
+        [PANEL_X, y + dy, PANEL_W, h],
+        R_PANEL,
+        40.0,
+        14.0,
+        grey(0.0, 0.36),
+    ));
+    l.shapes.push(video_glass(
+        PANEL_X,
+        y + dy,
+        PANEL_W,
+        h,
+        R_PANEL,
+        0.0,
+        OVER_VIDEO,
+    ));
+    for w in info_words(fonts, p, now) {
+        w.draw(&mut l, fonts, dy);
+    }
+    l
+}
+
+/// The title at the top left while the overlay is up: its logo over a soft shade, else its
+/// name in large type (the two cross-fading as the logo comes).
+fn top_left(fonts: &Fonts, art: Art, p: &Player, t: f32) -> Layer {
+    let mut l = Layer {
+        alpha: t,
+        ..Layer::new()
+    };
+    let [x, y, w, h] = LOGO_BOX;
+    // a soft shade, so a light logo or name reads over a bright picture
+    l.shapes.push(shadow(
+        [x - 30.0, y - 20.0, w + 60.0, h + 30.0],
+        90.0,
+        80.0,
+        0.0,
+        grey(0.0, 0.34),
+    ));
+    let shown = match p.heading.logo {
+        Some(id) => picture(
+            &mut l,
+            art,
+            id,
+            (w, h),
+            Fit::Contain { x: 0.0, y: 0.0 },
+            LOGO_BOX,
+            0.0,
+            1.0,
+        ),
+        None => 0.0,
+    };
+    if shown < 0.99 {
+        let name = word_at(
+            fonts,
+            Part::Name,
+            Face::Title,
+            &p.heading.name,
+            x,
+            y + 56.0,
+            VIEW_W - 2.0 * MARGIN - 400.0,
+        );
+        name.ink(scale(WHITE, 1.0 - shown)).draw(&mut l, fonts, 0.0);
+    }
+    l
+}
+
+fn panel(
+    fonts: &Fonts,
+    p: &Player,
+    view: &View,
+    now: Duration,
+    t: f32,
+    wall: Option<u32>,
+) -> Layer {
+    let at = Panel::of(p.heading.line.is_some());
+    let dy = 18.0 * (1.0 - t);
+    let y = at.y + dy;
+    let mut l = Layer {
+        alpha: t,
+        ..Layer::new()
+    };
+    l.shapes.push(shadow(
+        [PANEL_X, y, PANEL_W, at.h],
+        R_PANEL,
+        48.0,
+        16.0,
+        grey(0.0, 0.40),
+    ));
+    l.shapes.push(video_glass(
+        PANEL_X, y, PANEL_W, at.h, R_PANEL, 0.0, OVER_VIDEO,
+    ));
+    for w in panel_words(fonts, p, now, wall) {
+        w.draw(&mut l, fonts, dy);
+    }
     // the progress
-    let (at, d, done) = times(p, now);
     if p.phase != PlayState::Opening {
+        let (_, _, done) = times(p, now);
         progress(
             &mut l,
-            left,
-            y + BAR_AT,
-            right - left,
+            at.left,
+            at.bar_y + dy,
+            at.right - at.left,
             BAR_H,
             done.unwrap_or(0.0),
             if done.is_some() { 1.0 } else { 0.0 },
         );
-        if let Some(a) = at {
-            text(
-                &mut l,
-                fonts,
-                Face::Body,
-                &clock(d.map_or(a, |d| a.min(d))),
-                left,
-                y + TIMES_AT,
-                WHITE,
-            );
-        }
-        if let Some(d) = d {
-            let w = right_aligned(
-                &mut l,
-                fonts,
-                Face::Body,
-                &clock(d),
-                right,
-                y + TIMES_AT,
-                grey(1.0, 0.8),
-            );
-            // when it ends, by the box's clock, at the speed it plays
-            if let (Some(a), Some(wall)) = (at, wall) {
-                let left_secs = u32::try_from(d.saturating_sub(a).as_secs()).unwrap_or(0);
-                let ends = format!("Ends at {}", crate::clock::hh_mm(wall + left_secs));
-                right_aligned(
-                    &mut l,
-                    fonts,
-                    Face::Body,
-                    &ends,
-                    right - w - 36.0,
-                    y + TIMES_AT,
-                    grey(1.0, 0.8),
-                );
-            }
-        }
     }
     // the controls
     for (c, x, w) in control_places(fonts, p) {
         let f = view.play.controls[c.index()].value.clamp(0.0, 1.0);
         let grow = 1.0 + 0.05 * f;
         let (gw, gh) = (w * grow, CONTROL_H * grow);
-        let cy = y + CONTROLS_AT;
+        let cy = at.controls_y + dy;
         let (gx, gy) = (x - (gw - w) * 0.5, cy - (gh - CONTROL_H) * 0.5);
+        // the Info control is lit a little more while the facts show
+        let on = if c == Control::Info {
+            view.play.info.value.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         l.shapes.push(
             Shape::new(Kind::Fill, x, cy, w, CONTROL_H, CONTROL_H * 0.5)
-                .color(grey(1.0, 0.07 * (1.0 - f))),
+                .color(grey(1.0, (0.07 + 0.08 * on) * (1.0 - f))),
         );
         if f > 0.01 {
             l.shapes.push(shadow(
@@ -360,47 +628,72 @@ fn panel(
             l.shapes
                 .push(video_glass(gx, gy, gw, gh, gh * 0.5, f, LENS).opacity(f));
         }
-        let lead = if c == Control::PlayPause {
-            let i = if p.phase == PlayState::Playing {
-                Icon::Pause
-            } else {
-                Icon::Play
-            };
-            icon(
-                &mut l,
-                fonts,
-                i,
-                true,
-                IconSize::Button,
-                x + 36.0,
-                cy + CONTROL_H * 0.5,
-                WHITE,
-            );
-            64.0
-        } else {
-            34.0
-        };
-        text(
-            &mut l,
-            fonts,
-            Face::Label,
-            control_word(c, p),
-            x + lead,
-            cy + CONTROL_H * 0.5 + 9.0,
-            grey(1.0, 0.82 + 0.18 * f),
-        );
+        let ink = grey(1.0, 0.82 + 0.18 * f);
+        let word = control_word(c, p);
+        match c {
+            Control::PlayPause => {
+                let i = if p.phase == PlayState::Playing {
+                    Icon::Pause
+                } else {
+                    Icon::Play
+                };
+                icon(
+                    &mut l,
+                    fonts,
+                    i,
+                    true,
+                    IconSize::Button,
+                    x + 36.0,
+                    cy + CONTROL_H * 0.5,
+                    WHITE,
+                );
+                text(
+                    &mut l,
+                    fonts,
+                    Face::Label,
+                    word,
+                    x + PLAY_LEAD,
+                    cy + CONTROL_H * 0.5 + 9.0,
+                    ink,
+                );
+            }
+            Control::Info => {
+                let ww = fonts.measure(Face::Heading, word);
+                text(
+                    &mut l,
+                    fonts,
+                    Face::Heading,
+                    word,
+                    (x + (w - ww) * 0.5).round(),
+                    cy + CONTROL_H * 0.5 + 11.0,
+                    ink,
+                );
+            }
+            Control::Audio | Control::Subtitles => {
+                let ww = fonts.measure(Face::Label, word);
+                text(
+                    &mut l,
+                    fonts,
+                    Face::Label,
+                    word,
+                    (x + (w - ww) * 0.5).round(),
+                    cy + CONTROL_H * 0.5 + 9.0,
+                    ink,
+                );
+            }
+        }
     }
     l
 }
 
 /// A list open above its control, in a layer of its own over the panel.
-fn popup(fonts: &Fonts, p: &Player, view: &View, now: Duration, a: f32) -> Option<Layer> {
+fn popup(fonts: &Fonts, p: &Player, view: &View, a: f32) -> Option<Layer> {
     let t = view.play.popup.value;
     let q = p.popup?;
     if t <= 0.01 {
         return None;
     }
-    let items = p.items(q.kind, now);
+    let items = p.items(q.kind);
     let shown = items.len().min(POP_MAX);
     let h = POP_HEAD + shown as f32 * POP_ITEM + 2.0 * POP_PAD;
     let (cx, _) = control_places(fonts, p)
@@ -408,7 +701,7 @@ fn popup(fonts: &Fonts, p: &Player, view: &View, now: Duration, a: f32) -> Optio
         .find(|(c, _, _)| *c == q.kind.control())
         .map_or((VIEW_W * 0.5, 0.0), |(_, x, w)| (x + w * 0.5, w));
     let x = (cx - POP_W * 0.5).clamp(MARGIN, VIEW_W - MARGIN - POP_W);
-    let bottom = PANEL_Y + CONTROLS_AT - 16.0;
+    let bottom = Panel::of(p.heading.line.is_some()).controls_y - 16.0;
     let y = bottom - h + 10.0 * (1.0 - t);
     let mut l = Layer {
         alpha: a * t,

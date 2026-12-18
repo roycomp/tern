@@ -1865,7 +1865,7 @@ pub fn scene_with(
         return scene;
     }
     if home.playing.is_some() {
-        let mut layers = player::layers(fonts, home, view, now);
+        let mut layers = player::layers(fonts, home, view, art, now);
         layers.extend(toast(fonts, view, true, player::TOAST_LIFT));
         let mut scene = Scene::new(Backdrop::Clear, layers, transfer, home.frost());
         scene.blur = home.blur;

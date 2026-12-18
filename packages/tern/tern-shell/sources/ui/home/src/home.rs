@@ -911,6 +911,9 @@ impl Home {
         if let Some(v) = self.detail.as_mut() {
             changed |= v.item_changed(item);
         }
+        if let Some(p) = self.playing.as_mut() {
+            changed |= p.item_changed(item);
+        }
         changed |= self.explore.item(item);
         changed |= self.search.item_changed(item);
         changed
@@ -1448,17 +1451,28 @@ impl Home {
     /// Plays a library item as a new session: the core opens its file from where it stopped
     /// (`LibraryRequest::Play`), and plays it.
     fn play_item(&mut self, item: &lib::Item, now: Duration) -> Vec<Action> {
-        self.play_id(item.id, words::full_title(item), now)
+        let mut out = self.play_id(item.id, words::full_title(item), now);
+        if let Some(p) = self.playing.as_mut() {
+            p.heading = crate::player::Heading::of(item);
+        }
+        if !crate::player::Heading::wants_more(item) {
+            out.retain(|a| !matches!(a, Action::AskItem(_)));
+        }
+        out
     }
 
-    /// Plays the library item `id`, called `title` while it opens.
+    /// Plays the library item `id`, called `title` while it opens; the item asked of the
+    /// library, for what the overlay says of it (its logo, an episode's name).
     fn play_id(&mut self, item: ItemId, title: String, now: Duration) -> Vec<Action> {
         let session = self.new_session();
         self.overlay = None;
-        self.playing = Some(Player::open(session, title, now));
+        let mut p = Player::open(session, title, now);
+        p.heading.item = Some(item);
+        self.playing = Some(p);
         vec![
             Action::Library(LibraryRequest::Play { session, item }),
             Action::Playback(PlaybackRequest::Play { session }),
+            Action::AskItem(item),
         ]
     }
 

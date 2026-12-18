@@ -225,7 +225,11 @@ fn while_playing_the_overlay_shows_then_nothing_and_a_skip_shows_only_the_bar() 
     let v = settled(&h);
     let s = scene(&h, &v, &f, NOW, Transfer::Pq);
     assert_eq!(s.backdrop, Backdrop::Clear);
-    assert_eq!(s.layers.len(), 1, "the overlay");
+    assert_eq!(
+        s.layers.len(),
+        2,
+        "the title at the top left, and the overlay"
+    );
     // 10 of 90 minutes done, on the panel's bar
     let w = VIEW_W - 2.0 * MARGIN - 80.0;
     assert!(
@@ -264,20 +268,21 @@ fn the_overlay_and_its_lists_fit_the_frame_at_1080p_and_scale_to_2160p() {
     let mut h = home(10);
     playing(&mut h);
     h.key(Key::Select, false, NOW);
-    for k in [Key::Right, Key::Right] {
+    // the facts on, then the audio list over them
+    for k in [Key::Right, Key::Select, Key::Left, Key::Left, Key::Left] {
         h.key(k, false, NOW);
     }
     assert_eq!(
         h.playing.as_ref().map(|p| p.control),
-        Some(crate::player::Control::Chapters)
+        Some(crate::player::Control::Audio)
     );
     h.key(Key::Select, false, NOW);
     let v = settled(&h);
     let s = scene(&h, &v, &f, NOW, Transfer::Sdr);
     assert_eq!(
         s.layers.len(),
-        2,
-        "the overlay and the list in its own layer"
+        4,
+        "the title, the facts, the overlay and the list in its own layer"
     );
     for l in &s.layers {
         for sh in l.shapes.iter().filter(|s| s.kind != Kind::Shadow) {
@@ -290,22 +295,179 @@ fn the_overlay_and_its_lists_fit_the_frame_at_1080p_and_scale_to_2160p() {
             assert_eq!(g.y, g.y.round());
         }
     }
-    // the list's glass above the panel's
-    let panel_top = s.layers[0]
-        .shapes
-        .iter()
-        .find(|s| s.kind == Kind::Glass)
-        .map(|s| s.y);
-    let list_bottom = s.layers[1]
+    // the list's glass above the controls
+    let controls_top = super::player::Panel::of(false).controls_y;
+    let list_bottom = s.layers[3]
         .shapes
         .iter()
         .find(|s| s.kind == Kind::Glass)
         .map(|s| s.y + s.h);
-    assert!(
-        list_bottom
-            .zip(panel_top)
-            .is_some_and(|(b, t)| b < t + 344.0)
+    assert!(list_bottom.is_some_and(|b| b < controls_top));
+    // the facts' panel above the bottom one
+    let glass_of = |l: &Layer| l.shapes.iter().find(|s| s.kind == Kind::Glass).copied();
+    let facts = glass_of(&s.layers[1]).expect("the facts' glass");
+    let panel = glass_of(&s.layers[2]).expect("the panel's glass");
+    assert!(facts.y + facts.h < panel.y);
+}
+
+/// Home playing with the overlay up (paused), its controls' focus on Play/Pause.
+fn paused(h: &mut Home) {
+    playing(h);
+    h.key(Key::Select, false, NOW);
+    h.on_playback(
+        PlaybackEvent::Paused {
+            session: SessionId(1),
+        },
+        NOW,
     );
+}
+
+#[test]
+fn the_overlay_has_only_its_controls_and_the_progress_until_info_shows_the_facts() {
+    let f = fonts();
+    let mut h = home(10);
+    paused(&mut h);
+    let said_now = said(&h, &f);
+    for gone in [
+        "Video", "TV", "Decoder", "Frames", "Chapters", "Stop", "Paused",
+    ] {
+        assert!(
+            !said_now.iter().any(|s| s == gone),
+            "{gone:?} in {said_now:?}"
+        );
+    }
+    assert!(said_now.iter().any(|s| s == "Play"), "{said_now:?}");
+    assert!(said_now.iter().any(|s| s == "Audio"), "{said_now:?}");
+    assert!(said_now.iter().any(|s| s == "i"), "the Info button");
+    // Info on: the facts, as the overlay said them before
+    let p = h.playing.as_ref().expect("playing");
+    assert!(super::player::info_words(&f, p, NOW).len() >= 10);
+    for k in [Key::Right, Key::Right, Key::Select] {
+        h.key(k, false, NOW);
+    }
+    assert!(h.playing.as_ref().is_some_and(|p| p.info));
+    let said_info = said(&h, &f);
+    for want in ["Video", "Audio", "TV", "Decoder", "Frames"] {
+        assert!(
+            said_info.iter().any(|s| s == want),
+            "{want:?} in {said_info:?}"
+        );
+    }
+}
+
+#[test]
+fn play_pause_is_in_the_middle_audio_left_subtitles_right_and_info_at_the_end() {
+    use crate::player::Control;
+    let f = fonts();
+    let mut h = home(10);
+    paused(&mut h);
+    let p = h.playing.as_mut().expect("playing");
+    // a file with audio and subtitles
+    if let Some(m) = p.facts.media.as_deref_mut() {
+        let other = tern_api::playback::fake::sample_media("Clip 1080p.mkv");
+        m.subtitles = other.subtitles;
+    }
+    let places = super::player::control_places(&f, p);
+    let order: Vec<Control> = places.iter().map(|(c, _, _)| *c).collect();
+    assert_eq!(
+        order,
+        [
+            Control::Audio,
+            Control::PlayPause,
+            Control::Subtitles,
+            Control::Info
+        ]
+    );
+    let at = |c: Control| {
+        places
+            .iter()
+            .find(|(x, _, _)| *x == c)
+            .map(|(_, x, w)| (*x, *w))
+            .expect("placed")
+    };
+    let (px, pw) = at(Control::PlayPause);
+    assert!((px + pw * 0.5 - VIEW_W * 0.5).abs() <= 1.0, "in the middle");
+    let (ax, aw) = at(Control::Audio);
+    let (sx, sw) = at(Control::Subtitles);
+    assert!(ax + aw < px && sx > px + pw);
+    assert_eq!(aw, sw, "as wide as each other");
+    assert!(
+        ((px - (ax + aw)) - (sx - (px + pw))).abs() < 0.01,
+        "evenly either side"
+    );
+    let (ix, iw) = at(Control::Info);
+    let panel = super::player::Panel::of(false);
+    assert_eq!(ix + iw, panel.right, "at the bar's right end");
+    assert_eq!(iw, 64.0, "small and round");
+    // a file without audio or subtitles keeps Play/Pause in the middle
+    p.facts.media = None;
+    let places = super::player::control_places(&f, p);
+    assert_eq!(places.len(), 2);
+    assert_eq!(places[0].1, px);
+}
+
+#[test]
+fn ends_at_is_over_the_bars_right_end_and_the_position_over_its_middle() {
+    use super::player::{Panel, Part, panel_words};
+    let f = fonts();
+    let mut h = home(10);
+    paused(&mut h);
+    let wall = Some(21 * 3600);
+    let p = h.playing.as_ref().expect("playing");
+    let w = panel_words(&f, p, NOW, wall);
+    let at = Panel::of(false);
+    let find = |part: Part| w.iter().find(|x| x.part == part).expect("said");
+    let ends = find(Part::EndsAt);
+    // 10 of 90 minutes done, 80 to go
+    assert_eq!(ends.text, "Ends at 22:20");
+    assert!((ends.x + ends.w - at.right).abs() <= 1.0);
+    assert!(ends.y < at.bar_y, "above the bar");
+    let pos = find(Part::Position);
+    let len = find(Part::Length);
+    assert_eq!(pos.text, "10:00");
+    assert_eq!(len.text, " / 1:30:00");
+    let mid = (pos.x + len.x + len.w) * 0.5;
+    assert!((mid - (at.left + at.right) * 0.5).abs() <= 1.0, "{mid}");
+    assert!(pos.y < at.bar_y && pos.y == ends.y);
+    // a film: nothing of its title in the panel
+    assert!(w.iter().all(|x| x.part != Part::Line));
+    assert_eq!(p.heading.line, None);
+}
+
+#[test]
+fn an_episode_says_its_name_in_the_panel_and_shows_its_shows_logo_at_the_top_left() {
+    use super::player::{LOGO_BOX, Panel, Part, panel_words};
+    use tern_api::library::PictureId;
+    let f = fonts();
+    let mut h = home(10);
+    paused(&mut h);
+    if let Some(p) = h.playing.as_mut() {
+        p.heading = crate::player::Heading {
+            item: None,
+            logo: Some(PictureId(53)),
+            name: "Harbour Lights".into(),
+            line: Some("S01E02 \u{b7} The Long Pier".into()),
+        };
+    }
+    let p = h.playing.as_ref().expect("playing");
+    let w = panel_words(&f, p, NOW, None);
+    let line = w.iter().find(|x| x.part == Part::Line).expect("the line");
+    assert_eq!(line.text, "S01E02 \u{b7} The Long Pier");
+    let at = Panel::of(true);
+    assert!(line.y < at.times_at && line.x == at.left);
+    assert!(at.y < Panel::of(false).y, "the panel grows up for it");
+    // the show's logo asked for at the top left, in its box
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    let logo = s
+        .shapes()
+        .find(|s| s.pic.is_some_and(|p| p.key.picture == PictureId(53)))
+        .expect("the logo");
+    assert_eq!((logo.x, logo.y), (LOGO_BOX[0], LOGO_BOX[1]));
+    assert!(logo.w <= LOGO_BOX[2] && logo.h <= LOGO_BOX[3]);
+    // not there yet: the show's name in its place; the series' name isn't in the panel
+    let said_now = said(&h, &f);
+    assert!(said_now.iter().any(|s| s == "Harbour Lights"));
+    assert_eq!(said_now.iter().filter(|s| s.contains("Harbour")).count(), 1);
 }
 
 #[test]

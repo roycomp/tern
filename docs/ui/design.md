@@ -391,24 +391,37 @@ arranged them (2026-12-13):
 
 - **OK** (or Play/Pause) while playing pauses at once and brings up the overlay; it stays
   while paused. Info shows or hides it without pausing; it goes 5 s after the last key while
-  playing (never while a list is open).
+  playing (never while a list or the Info panel is open).
 - **Left/Right** with nothing up skip 10 s back and on, **Up/Down** step chapters (or 60 s in
   a file without chapters), fast forward and rewind 10 s, skip keys 60 s: each brings up only
   the thin bar (a glass capsule with a white fill, the times over it, the chapter after a
   chapter step) for 3 s, never the overlay, so presses keep skipping; the bar shows where the
   skips go at once.
-- **The overlay:** a glass panel at the bottom: the title and the state, the chapter, the
-  file's facts in two columns (video: codec, size, rate, depth, HDR kind; audio: language,
-  format, channels, passed through or decoded and why; subtitles; the TV's mode; the
-  decoder; the frames shown, dropped and repeated, A/V), the progress with its times, and the
-  controls Play/Pause, Audio, Subtitles, Chapters, Stop (those the file has), moved along
-  with Left/Right. OK acts; Audio, Subtitles and Chapters open a list above the button (Up/Down
-  move, OK chooses, Back closes; what plays is marked with a dot, what can't play is dimmed
-  and says why). Subtitles' list starts with Off, then Forced only, then each track. Choosing
-  applies through the core and the overlay follows its answer. The remote's audio and
-  subtitle keys (green, yellow) step the tracks and show the overlay on that button.
-- **Back** closes a list, then the overlay; with nothing up it stops the file and Home is back
-  where it was. Stop stops at once.
+- **The overlay** (the user, 2026-12-17: less going on): at the top left the title's
+  clearlogo over a soft shade (a film's own, an episode's show's; fitted in a 520 by 150
+  box, from its top left), else its name in large type. At the bottom one glass panel: for
+  an episode only, a first line with its number and TMDB's name ("S01E02 · The Long Pier",
+  the show's name not repeated); a film has nothing of its title there. Then one row over
+  the progress bar: the position and the length after it ("41:12 / 2:11:07", the length
+  dimmer) centred on the bar's middle, and "Ends at 22:34" ending at the bar's right end;
+  then the bar; then the controls: Play/Pause in the frame's middle (icon and word), Audio
+  to its left and Subtitles to its right (as wide as each other, those the file has; the
+  others keep their places), and a small round Info (an "i") at the bar's right end. No
+  chapters button and no stop button: Up/Down still step chapters, Stop and Back still
+  stop. Left/Right move along the controls; OK acts; Audio and Subtitles open a list above
+  the button (Up/Down move, OK chooses, Back closes; what plays is marked with a dot, what
+  can't play is dimmed and says why). Subtitles' list starts with Off, then Forced only,
+  then each track. Choosing applies through the core and the overlay follows its answer.
+  The remote's audio and subtitle keys (green, yellow) step the tracks and show the overlay
+  on that button. While opening, "Opening…" stands where the position goes.
+- **The Info panel:** OK on Info shows (and again hides) a glass panel above the bottom one
+  with the file's facts: the chapter ("Chapter 5 of 13"), then two columns (video: codec,
+  size, rate, depth, HDR kind; audio: language, format, channels, passed through or decoded
+  and why; subtitles | the TV's mode; the decoder; the frames shown, dropped and repeated,
+  A/V). Info is lit a little while it shows. It keeps the overlay up while playing, as a
+  list does; it is off each time the overlay comes up again.
+- **Back** closes a list, then the Info panel, then the overlay; with nothing up it stops the
+  file and Home is back where it was. Stop stops at once.
 - **Messages** at the top of the frame: why a file stopped (the TV's standby, another input,
   a mode the TV no longer takes), why it couldn't play, a fallback (no sound, SDR, the TV's
   usual mode), a track the core refused.
@@ -556,9 +569,13 @@ pictures come premultiplied and are drawn so.
   returns to the tab shown before Search (moving along the quad-bar to Search passes Movies,
   so that is usually Movies). The Play key on a library result plays it (OK only opens): to
   confirm.
-- **Player:** the overlay's layout and the browser are Home's own (2026-12-15), to be
-  confirmed; the controls are words (Phosphor's icons for audio, subtitles, chapters and stop
-  aren't baked yet).
+- **Player:** the browser is Home's own (2026-12-15), to be confirmed; the overlay is the
+  user's (2026-12-17). The controls are words and the Info button an "i" (Phosphor's icons
+  for audio, subtitles and info aren't baked yet). "Current time in the middle of the bar"
+  is read as the position (not the time of day, which the clock bar has): to confirm. A
+  show's item played (its next episode) shows the show's logo and no episode line: the core
+  doesn't say which episode a library session plays. The chapter list is gone with its
+  button (Up/Down step chapters).
 - **Settings:** whether the old settings should stay listed under Inactive. Removing a
   service's key from Home (the core takes an empty text for none; Done with nothing typed
   doesn't send it): a "Remove key" item, or not at all? Typing letters from a USB keyboard
@@ -583,7 +600,8 @@ pictures come premultiplied and are drawn so.
 
 - The bar's right-hand group shows the time of day, 24-hour, before Settings and Power.
   It is not a place for the focus.
-- The player's overlay shows when the file ends ("Ends at 22:34") beside its duration.
+- The player's overlay shows when the file ends ("Ends at 22:34") over the progress bar's
+  right end (the user, 2026-12-17).
 - At start-up the focus stays on Movies in the bar, so the hero cycles freely; Down
   reaches the hero's buttons.
 - Home's background where no picture shows is plain black (the user, 2026-12-16).

@@ -96,6 +96,10 @@ pub enum Shot {
     PlayerAudio,
     /// A skip while playing: only the thin bar.
     PlayerSkip,
+    /// An episode paused: its show's logo at the top left, its name in the overlay.
+    PlayerEpisode,
+    /// A film paused, its facts shown (Info on): its logo at the top left.
+    PlayerInfo,
     /// The folder browser in a folder of a folder, opened from a media source's Browse.
     Browser,
     /// The Movies tab on the library's rows: Resume (with its progress bars), Recently added
@@ -182,6 +186,8 @@ impl Shot {
             "playing" | "player-overlay" => Some(Shot::Playing),
             "player-audio" => Some(Shot::PlayerAudio),
             "player-skip" => Some(Shot::PlayerSkip),
+            "player-episode" => Some(Shot::PlayerEpisode),
+            "player-info" => Some(Shot::PlayerInfo),
             "browser" => Some(Shot::Browser),
             "library-row" => Some(Shot::LibraryRow),
             "library-all" => Some(Shot::LibraryAll),
@@ -886,8 +892,11 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
     home.tick(later);
     let keys: &[Key] = match shot {
         Shot::PlayerSkip => &[Key::Right, Key::Right],
+        // Play/Pause pauses; then along to Info, which shows the facts
+        Shot::PlayerInfo => &[Key::Select, Key::Right, Key::Right, Key::Select],
         Shot::PlayerAudio => &[Key::Select, Key::Right, Key::Select],
         Shot::Playing
+        | Shot::PlayerEpisode
         | Shot::LibraryRow
         | Shot::LibraryAll
         | Shot::LibraryScanning
@@ -1030,6 +1039,8 @@ pub fn png(
         | Shot::Playing
         | Shot::PlayerAudio
         | Shot::PlayerSkip
+        | Shot::PlayerEpisode
+        | Shot::PlayerInfo
         | Shot::Browser
         | Shot::Settings
         | Shot::SettingsChoice
@@ -1094,7 +1105,9 @@ pub fn png(
         });
     } else if matches!(
         shot,
-        Shot::ArtRow
+        Shot::PlayerEpisode
+            | Shot::PlayerInfo
+            | Shot::ArtRow
             | Shot::ArtHero
             | Shot::ArtTv
             | Shot::ArtShow
@@ -1168,6 +1181,8 @@ pub fn png(
         Shot::Playing
         | Shot::PlayerAudio
         | Shot::PlayerSkip
+        | Shot::PlayerEpisode
+        | Shot::PlayerInfo
         | Shot::Browser
         | Shot::GlassRef
         | Shot::GlassRef2 => &[],
@@ -1234,8 +1249,15 @@ pub fn png(
         home.key(*k, false, now);
     }
     match shot {
-        Shot::Playing | Shot::PlayerAudio | Shot::PlayerSkip => {
+        Shot::Playing | Shot::PlayerAudio | Shot::PlayerSkip | Shot::PlayerInfo => {
             now = play(&mut home, shot, playback, now);
+        }
+        Shot::PlayerEpisode => {
+            now = play(&mut home, shot, playback, now);
+            // an episode playing (as the library hands it): its show's logo, its own name
+            if let (Some(p), Some(ep)) = (home.playing.as_mut(), art_episodes(100, 1).get(1)) {
+                p.heading = crate::player::Heading::of(ep);
+            }
         }
         Shot::Browser => browse(&mut home, now),
         Shot::Sources => {
