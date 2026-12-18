@@ -2928,3 +2928,15 @@ for a new session now says `CLAUDE.md` is already loaded.
   after start (the network not yet answering); the fetcher retries. Schema step 15
   refetches matched titles' credits at the fetcher's pace, so writers and portraits fill
   in over time.
+
+## 2026-12-18 — Review of f3b9076..3c38393 and its fixes
+
+- tern-reviewer: 0 must-fix, 3 should-fix, 8 nits; 1762 tests passed; no private details.
+  Log: 2026-12-18-review-batch-3c38393.md.
+- Fixed (c4fc231, 2ef4015, fb4dba7): the scanner's loop spun while an unmatched arrival
+  waited (`next_due(now)` now always ahead); Radarr/Sonarr-told imports run on their own
+  `library-told` thread at nice 19 during playback, so the notice can show over video (full
+  scans still pause; a full scan no longer marks missing a row added after it began). While
+  an arrival waits for its title, TMDB's other work runs during playback too (at most
+  10 min). The ADR-0011 exception for 3a88ddf is recorded in considerations (bb11001).
+- Not yet on the box (a06a4f3 has the spin).
