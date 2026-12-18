@@ -264,3 +264,10 @@ the box is. No ADR records that this is on by default.
   refusal falls back to the original, but a change in what it returns would not be seen.
 - **Open:** whether lookups stay on by default (an ADR either way), and the Settings
   switch.
+
+## 2026-12-18 — Boot and reboot, open
+
+- Shares are offline for about 60 s after boot: the first mount precedes the link. Options:
+  retry sooner just after boot, or wait for an address before the first scan.
+- The update reboot hangs in the old system's shutdown or the warm restart. To learn more:
+  a small persistent journal; research Pi 5 warm-reboot hangs.

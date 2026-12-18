@@ -616,3 +616,9 @@ After trying image `bac9910-home`:
   and entity id are in the private notes). "check if you are able to see its
   state, and if you can see a way to toggle its state. this would let you power cycle tern if
   and when it gets stuck again". Checking only; nothing switched yet.
+
+## 2026-12-18 — Power-cycle the hung box (token added)
+
+- "token added. try again. make sure you do this safely. only toggle the [plug]. you can do
+  other read-only activities, but the [plug's] toggle should be the only a control/write
+  action."

@@ -2752,3 +2752,17 @@ for a new session now says `CLAUDE.md` is already loaded.
   Home Assistant token or a webhook, not set up yet. Its readings say the box is hung, not
   off. Something else in the user's setup also switches that plug (`private.md`); the user
   is told.
+
+## 2026-12-18 — The hung box power-cycled; 8ad9ccb up; where the update hangs
+
+- `tools/tern/plug.py` reads or power-cycles the box's smart plug through Home Assistant (its
+  only writes: that plug off and on; plug and address in `private.md`). Used once, after the
+  box had not answered for 90 minutes; it came back on `8ad9ccb`, no panics, no SD errors,
+  GPU about 10 ms a frame just after boot.
+- The update was installed **after** the power cycle: `/storage/.update` was last changed 17 s
+  into a boot whose clock read 1970. So the hang is in the reboot out of the old system (or
+  before init reads the update), not in the new image. systemd's reboot watchdog (10 min, the
+  default) did not rescue it. Cause still unknown.
+- Found: after every boot the network shares are offline for about 60 s. The first mount runs
+  before the Ethernet link is up ("Network is unreachable": `network-online.target` is reached
+  first) and the library only retries 60 s later. Open.
