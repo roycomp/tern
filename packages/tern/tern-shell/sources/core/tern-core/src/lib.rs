@@ -21,6 +21,7 @@ pub mod mode;
 pub mod noise;
 pub mod pcm;
 pub mod prefs;
+pub mod qr;
 pub mod readonly;
 pub mod settings;
 pub mod status;
