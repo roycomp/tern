@@ -1,0 +1,45 @@
+# 0015: Titles not in the library are requested from the user's Radarr and Sonarr
+
+Status: accepted 2026-12-18 (the user: from Explore and from search results, a title not in
+the library can be requested from the user's own Radarr (films) or Sonarr (shows); "the
+path to the radarr/sonarr instances should be something the user sets in the settings ...
+the radarr/sonarr lan ip addresses as well as their api keys ... either the tmdb or imdb id
+would be used to tell sonarr/radarr which title to fetch").
+
+## Context
+
+Explore and search show TMDB's titles beside the library's. A title the library lacks could
+only be looked at. Many users run Radarr and Sonarr on their LAN to fetch titles onto the
+shares Tern reads; they take a title by its id over an HTTP API (v3) with an API key.
+
+## Decision
+
+1. **Settings, section "Requests"** (the core's, as the library's): `radarr.url` and
+   `sonarr.url` (`TextRule::ArrUrl`: empty is off; else `http://` or `https://`, a DNS name,
+   IPv4 or `[IPv6]` host, an optional port and base path of safe characters; no user info,
+   query, fragment, space or control character; at most 200; kept less a trailing `/`),
+   `radarr.api_key` and `sonarr.api_key` (secrets, shown "set (…last 4)"),
+   `*.quality_profile` and `*.root_folder` (`TextRule::Plain`, by name or path; empty: the
+   instance's first), `*.search_on_add` (on by default). Films are added with
+   `minimumAvailability: released`; shows with season folders, every season monitored.
+2. **The ids:** Radarr gets the film's TMDB id; Sonarr the show's TVDB id, asked of TMDB
+   (`/3/tv/<id>/external_ids`). Nothing else leaves the box: no title, no path.
+3. **The API** (`tern_api::library`): `LibraryRequest::RequestTitle { id, kind, tmdb_id }`
+   answered once by `LibraryEvent::TitleRequested` (`RequestOutcome::{Added, AlreadyThere}`
+   or a `RequestError`), and `LibraryRequest::ArrStatus { id }` answered by
+   `LibraryEvent::ArrStatus` (an `ArrState` per instance) for the settings page.
+4. **The HTTP** goes only to the configured host and port: plain TCP or TLS (FFmpeg's on the
+   Pi, checked against the image's CA bundle), the key in `X-Api-Key`, 10 s per call, no
+   redirect followed, answers at most 1 MiB, on a thread of its own (`library-arr`), one
+   request at a time (another meanwhile: `Busy`). Logs name the host and port of a failure
+   only; never the key, a URL's path, a title or an instance's message.
+5. **The library doesn't change** when a title is requested: it shows up once the instance
+   has fetched it and a scan finds its files. Tern still never writes to a share.
+
+## Consequences
+
+- An instance served over `https://` with a self-signed certificate, or by IP address, is
+  unreachable (the certificate is checked by name against the CA bundle): such a setup uses
+  `http://` on the LAN or a name with a valid certificate.
+- A title Radarr or Sonarr already has is `AlreadyThere`, not an error, so a UI can mark it.
+- The UIs place the settings and the request action; the GPU UI follows the API.
