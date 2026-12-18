@@ -120,3 +120,4 @@ Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only,
 | Image 8ad9ccb-home installed; the update reboot hung again | `journal.md:2741` 2026-12-18 — Image 8ad9ccb-home built and installed | [log](logs/2026-12-18-pi-after-8ad9ccb.md) | |
 | The box's power plug through Home Assistant (state readable; switching needs a token) | `journal.md:2749` 2026-12-18 — The box's power plug seen through Home Assistant | [private](private.md) | |
 | Power-cycling the box; the update hang is before the install; shares offline 60 s after boot | `journal.md:2757` 2026-12-18 — The hung box power-cycled | [private](private.md) | |
+| Wait for the network at boot (unit, setting, shares no longer offline after boot) | `journal.md:2771` 2026-12-18 — Wait for the network at boot | [log](logs/2026-12-18-os-network-wait.md) | |

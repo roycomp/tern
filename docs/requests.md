@@ -622,3 +622,8 @@ After trying image `bac9910-home`:
 - "token added. try again. make sure you do this safely. only toggle the [plug]. you can do
   other read-only activities, but the [plug's] toggle should be the only a control/write
   action."
+
+## 2026-12-18 — Wait for the network at boot
+
+- "lets institute a wait-for-network-on-boot feature and setting, default on, with a sensible
+  but short timeout"

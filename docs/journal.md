@@ -2766,3 +2766,15 @@ for a new session now says `CLAUDE.md` is already loaded.
 - Found: after every boot the network shares are offline for about 60 s. The first mount runs
   before the Ethernet link is up ("Network is unreachable": `network-online.target` is reached
   first) and the library only retries 60 s later. Open.
+
+## 2026-12-18 — Wait for the network at boot
+
+- `tern-network-wait.service` (`aaf7138`): `connmand-wait-online --timeout=10` (an address is
+  enough); the generated share mounts want and follow it, tern-shell does not, so the screen
+  is not delayed. Being before `network-online.target`, it also holds Samba and the LED fix (and
+  `multi-user.target`) for up to 10 s when there is no network.
+- Setting `network.wait_at_boot`, default on (`32cd0ed`; UI row `5c1ad22`, under LibreELEC:
+  Network): off is the marker `/storage/.config/tern-no-network-wait`; from the next boot.
+- Not in an image yet. To see on the Pi: shares mount at first access after boot; with no
+  cable the unit ends after 10 s; a reboot unmounts the shares before the network stops.
+  Next batched review is due at the next commit or two.
