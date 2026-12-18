@@ -37,6 +37,7 @@
 //! lists may be large: they alone are read up to [`http::LARGE_BODY`] ([`LARGE_JSON`]).
 
 pub mod events;
+pub mod hook;
 pub mod http;
 pub mod paths;
 

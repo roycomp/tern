@@ -115,6 +115,11 @@ pub trait ArrTransport: Send {
     fn send(&mut self, req: &ArrRequest) -> Result<Response, NetError>;
     /// `host:port`, for a log line.
     fn authority(&self) -> String;
+    /// The box's own address on a connection to the instance (a TCP connection opened and
+    /// closed for it, nothing sent); none when it can't be told.
+    fn local_ip(&mut self) -> Option<IpAddr> {
+        None
+    }
 }
 
 /// Opens a connection to an instance's host and port (TLS for `https://`); reads and writes
@@ -348,6 +353,11 @@ impl<C: LanConnector> ArrTransport for Lan<C> {
 
     fn authority(&self) -> String {
         self.url.authority()
+    }
+
+    fn local_ip(&mut self) -> Option<IpAddr> {
+        let s = tcp(&self.url, Instant::now() + self.timeout).ok()?;
+        s.local_addr().ok().map(|a| a.ip().to_canonical())
     }
 }
 
