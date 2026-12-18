@@ -625,6 +625,91 @@ fn the_year_s_best_are_the_matched_with_a_score_out_in_the_last_12_months() {
     );
 }
 
+/// "Top rated" by window and score: the year's as the 12 months' (365 days back here), all
+/// time with no date limit (a title not out yet too), a shorter window empty here, another
+/// score another order; a year only counts in the year's window alone.
+#[test]
+fn top_rated_is_by_the_window_and_the_setting_s_score() {
+    if no_sqlite() {
+        return;
+    }
+    let (_s, mut lib, files) = rated_library("top-rated");
+    let films =
+        |lib: &mut Library, w, by| names_of(&lib.top_rated_films(NOW, w, by, 20).expect("films"));
+    let shows = |lib: &mut Library, w, by| -> Vec<String> {
+        lib.top_rated_shows(NOW, w, by, 20)
+            .expect("shows")
+            .into_iter()
+            .map(|s| s.name)
+            .collect()
+    };
+    let year = films(&mut lib, Window::Year, RatingSource::Imdb);
+    assert_eq!(
+        year,
+        [
+            "Birch Hollow",
+            "Alder Run",
+            "Fir Gate",
+            "Elm Quay",
+            "Ivy Lane"
+        ]
+    );
+    assert_eq!(
+        year,
+        names_of(&lib.top_films(NOW, 20).expect("the 12 months'"))
+    );
+    assert_eq!(
+        films(&mut lib, Window::AllTime, RatingSource::Imdb),
+        [
+            "Gorse Bank",
+            "Birch Hollow",
+            "Alder Run",
+            "Fir Gate",
+            "Cedar Line",
+            "Elm Quay",
+            "Ivy Lane"
+        ]
+    );
+    let top = lib
+        .top_rated_films(NOW, Window::AllTime, RatingSource::Imdb, 3)
+        .expect("three");
+    assert_eq!(top.len(), 3);
+    assert_eq!(top[2].file, files[0], "one item a film: its first part");
+    assert!(films(&mut lib, Window::Month, RatingSource::Imdb).is_empty());
+    assert!(films(&mut lib, Window::Week, RatingSource::Imdb).is_empty());
+    assert_eq!(
+        films(&mut lib, Window::AllTime, RatingSource::RtCritics),
+        ["Dune Path"]
+    );
+    assert!(films(&mut lib, Window::AllTime, RatingSource::RtAudience).is_empty());
+    assert_eq!(
+        shows(&mut lib, Window::AllTime, RatingSource::Imdb),
+        ["Kestrel Point", "Juniper Sound"]
+    );
+    assert_eq!(
+        shows(&mut lib, Window::Year, RatingSource::Imdb),
+        ["Juniper Sound"]
+    );
+    assert_eq!(
+        shows(&mut lib, Window::AllTime, RatingSource::RtCritics),
+        ["Linden Wharf"]
+    );
+    // a week on from Gorse Bank's day: in the week's window, and the month's
+    let later = NOW + 20 * DAY;
+    let week = lib
+        .top_rated_films(later, Window::Week, RatingSource::Imdb, 20)
+        .expect("week");
+    assert_eq!(names_of(&week), ["Gorse Bank"]);
+    let month = lib
+        .top_rated_films(later, Window::Month, RatingSource::Imdb, 20)
+        .expect("month");
+    assert_eq!(
+        names_of(&month),
+        ["Gorse Bank"],
+        "Elm Quay's year only: not a month's"
+    );
+}
+
 #[test]
 fn the_list_by_rating_puts_those_without_a_score_last_by_title() {
     if no_sqlite() {

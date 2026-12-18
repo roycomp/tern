@@ -37,7 +37,8 @@
 //! [`FILMS_KEPT`], for [`FILM_KEPT_FOR`]). Films' lists and shows' alike. A round that ended on an Explore wish (TMDB unreachable) doesn't
 //! move the library's retry further out. The pictures of a film kept and of the last
 //! artwork listed are kept in the store while nothing else names them. A change of
-//! `explore.top_rated_by` is said as `ExploreChanged` for every window, one of Explore's
+//! `explore.top_rated_by` is said as `ExploreChanged` and `RowChanged` (`Row::TopRated`) for
+//! every window, one of Explore's
 //! country or English switch as `ExploreChanged` for every list, fetched again when asked
 //! (a list kept is shown only for the scope it was fetched for: the language, the country,
 //! the switch) ([`FetchShared::set_prefs`]).
@@ -445,10 +446,18 @@ impl FetchShared {
                 .map(|list| LibraryEvent::ExploreChanged { list, error: None })
                 .collect()
         } else if by_changed {
+            // Explore's "Top rated" lists, and the library's rows by window
+            let rows = [Kind::Films, Kind::Shows].into_iter().flat_map(|kind| {
+                Window::ALL.map(|w| LibraryEvent::RowChanged {
+                    row: Row::TopRated(w),
+                    kind,
+                })
+            });
             [Kind::Films, Kind::Shows]
                 .into_iter()
                 .flat_map(|k| Window::ALL.map(|w| ExploreList::top_rated(k, w)))
                 .map(|list| LibraryEvent::ExploreChanged { list, error: None })
+                .chain(rows)
                 .collect()
         } else {
             Vec::new()
@@ -1172,12 +1181,7 @@ impl FetchThread {
         (self.notify)(LibraryNote::Event(answer, Vec::new()));
         if done {
             for kind in [Kind::Films, Kind::Shows] {
-                for row in [
-                    Row::Resume,
-                    Row::Continue,
-                    Row::RecentlyAdded,
-                    Row::TopOfYear,
-                ] {
+                for row in Row::ALL {
                     (self.notify)(LibraryNote::Event(
                         LibraryEvent::RowChanged { row, kind },
                         Vec::new(),
@@ -1318,12 +1322,7 @@ fn tell(notify: &Notify, lib: &mut Library, news: News) {
                 LibraryEvent::RatingsChanged { kind },
                 Vec::new(),
             ));
-            for row in [
-                Row::Resume,
-                Row::Continue,
-                Row::RecentlyAdded,
-                Row::TopOfYear,
-            ] {
+            for row in Row::ALL {
                 notify(LibraryNote::Event(
                     LibraryEvent::RowChanged { row, kind },
                     Vec::new(),
@@ -1630,7 +1629,19 @@ mod tests {
             top_rated_by: tern_core::prefs::RatingSource::RtCritics,
             ..every
         };
-        let top = lists(shared.set_prefs(by, "JP".into()));
+        let changed = shared.set_prefs(by, "JP".into());
+        // the library's "Top rated" rows too, each window of each kind
+        let (rows, others): (Vec<_>, Vec<_>) = changed.into_iter().partition(|e| {
+            matches!(
+                e,
+                LibraryEvent::RowChanged {
+                    row: Row::TopRated(_),
+                    ..
+                }
+            )
+        });
+        assert_eq!(rows.len(), 8);
+        let top = lists(others);
         assert_eq!(top.len(), 8);
         assert!(top.iter().all(|l| l.window().is_some()));
         assert_eq!(shared.lock().generation, generation, "no new round");

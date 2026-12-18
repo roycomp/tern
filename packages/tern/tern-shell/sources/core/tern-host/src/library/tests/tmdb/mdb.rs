@@ -431,9 +431,13 @@ fn explore_lists_come_with_the_library_s_film() {
         top_rated_by: RatingSource::RtCritics,
         ..keyed()
     });
-    assert_eq!(changed.len(), 8);
+    assert_eq!(changed.len(), 16, "the lists and the library's rows");
     for kind in [Kind::Films, Kind::Shows] {
         for w in Window::ALL {
+            assert!(changed.contains(&LibraryEvent::RowChanged {
+                row: Row::TopRated(w),
+                kind
+            }));
             assert!(changed.contains(&LibraryEvent::ExploreChanged {
                 list: ExploreList::top_rated(kind, w),
                 error: None

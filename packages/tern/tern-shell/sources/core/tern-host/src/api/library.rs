@@ -266,7 +266,7 @@ pub(crate) fn rating_source(s: RatingSource) -> api::RatingSource {
     }
 }
 
-fn window(w: api::Window) -> explore::Window {
+pub(crate) fn window(w: api::Window) -> explore::Window {
     match w {
         api::Window::Week => explore::Window::Week,
         api::Window::Month => explore::Window::Month,

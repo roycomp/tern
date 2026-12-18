@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use tern_api::library::{
     Kind, LibraryEvent, List, NotYet, PlaceSetting, QueryId, Recording, Row, ScanCounts, ShowId,
-    Sort, Title,
+    Sort, Title, Window,
 };
 use tern_core::browse::{self, Entry, ListError, ListErrorKind, Listed, Listing, Place, RootKind};
 use tern_library::scan::Stat;
@@ -649,6 +649,12 @@ fn the_year_s_best_and_the_order_by_rating_once_ratings_came() {
     assert_eq!(files.len(), 1, "its file goes with it, for the loop");
     let (shows, _) = r.row(Row::TopOfYear, Kind::Shows);
     assert_eq!(titles(&shows.expect("a row")), ["Harbour Lights (2 in 1)"]);
+    // all time (by IMDb's, the setting's default): Ten Lanterns too, the better
+    let (all, files) = r.row(Row::TopRated(Window::AllTime), Kind::Films);
+    assert_eq!(titles(&all.expect("a row")), ["Ten Lanterns", "Paper Boat"]);
+    assert_eq!(files.len(), 2);
+    let (shows, _) = r.row(Row::TopRated(Window::Year), Kind::Shows);
+    assert_eq!(titles(&shows.expect("a row")), ["Harbour Lights (2 in 1)"]);
     let by_rating = r.all(Kind::Films, Sort::Rating).expect("a list");
     assert_eq!(titles(&by_rating.items), ["Ten Lanterns", "Paper Boat"]);
     let shows = r.all(Kind::Shows, Sort::Rating).expect("a list");
@@ -1090,12 +1096,7 @@ fn an_item_removed_leaves_the_library_not_the_disk() {
     r.host
         .ask(LibraryRequest::Remove { item: boat })
         .expect("asked");
-    for row in [
-        Row::Resume,
-        Row::Continue,
-        Row::RecentlyAdded,
-        Row::TopOfYear,
-    ] {
+    for row in Row::ALL {
         let e = LibraryEvent::RowChanged {
             row,
             kind: Kind::Films,
@@ -1423,12 +1424,7 @@ fn a_season_is_marked_and_removed_in_one_go() {
         })
         .expect("asked");
     assert!(r.told(&LibraryEvent::EpisodesChanged { show: sid }));
-    for row in [
-        Row::Resume,
-        Row::Continue,
-        Row::RecentlyAdded,
-        Row::TopOfYear,
-    ] {
+    for row in Row::ALL {
         let e = LibraryEvent::RowChanged {
             row,
             kind: Kind::Shows,

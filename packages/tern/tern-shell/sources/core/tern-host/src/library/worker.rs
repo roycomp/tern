@@ -98,16 +98,8 @@ impl Worker {
                     // films have no "next": theirs is the films in progress
                     Row::Continue if kind == Kind::Films => lib.resume_row(k, limit),
                     Row::Continue => lib.continue_row(limit),
-                    Row::TopOfYear => return self.top_of_year(lib, id, kind, limit),
-                    // the next commit's
-                    Row::TopRated(_) => {
-                        return self.tell(LibraryEvent::Row {
-                            id,
-                            row,
-                            kind,
-                            items: Err(LibraryError::NotYet(NotYet::Ratings)),
-                        });
-                    }
+                    Row::TopOfYear => return self.top_of_year(lib, id, kind, None, limit),
+                    Row::TopRated(w) => return self.top_of_year(lib, id, kind, Some(w), limit),
                 };
                 match found {
                     Ok(stored) => self.tell_with(
@@ -325,11 +317,20 @@ impl Worker {
         }
     }
 
-    /// "Top of the year" (`tern_api::library::Row::TopOfYear`) of `kind` at the wall clock's
+    /// "Top of the year" (`tern_api::library::Row::TopOfYear`), or "Top rated" in `window`
+    /// (`Row::TopRated`, by `explore.top_rated_by`'s score), of `kind` at the wall clock's
     /// now: not yet while no ratings of the kind were fetched; the films' files go with it,
     /// for the loop (a show's item is played by its own request).
-    fn top_of_year(&self, lib: &mut Library, id: QueryId, kind: Kind, limit: usize) {
-        let row = Row::TopOfYear;
+    fn top_of_year(
+        &self,
+        lib: &mut Library,
+        id: QueryId,
+        kind: Kind,
+        window: Option<tern_api::library::Window>,
+        limit: usize,
+    ) {
+        let row = window.map_or(Row::TopOfYear, Row::TopRated);
+        let by = self.fetch.explore_state().by;
         let answer = |items| {
             self.tell(LibraryEvent::Row {
                 id,
@@ -345,8 +346,16 @@ impl Worker {
         }
         let limit = limit.min(usize::from(MAX_TOP_OF_YEAR));
         let now = (self.wall)();
+        let films = |lib: &mut Library| match window {
+            None => lib.top_films(now, limit),
+            Some(w) => lib.top_rated_films(now, conv::window(w), by, limit),
+        };
+        let shows = |lib: &mut Library| match window {
+            None => lib.top_shows(now, limit),
+            Some(w) => lib.top_rated_shows(now, conv::window(w), by, limit),
+        };
         match kind {
-            Kind::Films => match lib.top_films(now, limit) {
+            Kind::Films => match films(lib) {
                 Ok(stored) => self.tell_with(
                     LibraryEvent::Row {
                         id,
@@ -359,7 +368,7 @@ impl Worker {
                 Err(e) => answer(Err(conv::error(&e))),
             },
             Kind::Shows => answer(
-                lib.top_shows(now, limit)
+                shows(lib)
                     .map(|shows| shows.iter().map(conv::show_item).collect())
                     .map_err(|e| conv::error(&e)),
             ),
@@ -791,12 +800,7 @@ impl Worker {
 
     /// Items of `kind` gone: its rows and its full list said to have changed.
     fn removed(&self, kind: Kind) {
-        for row in [
-            Row::Resume,
-            Row::Continue,
-            Row::RecentlyAdded,
-            Row::TopOfYear,
-        ] {
+        for row in Row::ALL {
             self.tell(LibraryEvent::RowChanged { row, kind });
         }
         self.tell(LibraryEvent::ListChanged { kind });

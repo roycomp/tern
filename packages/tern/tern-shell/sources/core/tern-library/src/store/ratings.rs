@@ -23,7 +23,9 @@ use std::time::Duration;
 
 use super::meta::{GroupId, MatchCode, PictureId, PictureRef, ShowEntry, TitleKind, TitleMeta};
 use super::{FileId, Item, Library, MAX_ITEMS, Order, Result, read_item, to_i64};
+use crate::explore::Window;
 use crate::sqlite::{Row, Value};
+use tern_core::prefs::RatingSource;
 
 /// A library title's ratings are asked again this long after they were fetched (so that
 /// with a round each day they are never older than [`RATINGS_KEPT_AT_MOST`]).
@@ -74,6 +76,66 @@ impl RatingsRecord {
 /// orders by it too (`by_audience!`).
 pub fn audience(r: &RatingsRecord) -> Option<ScoreRecord> {
     r.imdb
+}
+
+/// A title's score from `by` (`explore.top_rated_by`), the one "Top rated" ranks by.
+pub fn score_of(r: &RatingsRecord, by: RatingSource) -> Option<ScoreRecord> {
+    match by {
+        RatingSource::Imdb => r.imdb,
+        RatingSource::RtCritics => r.rt_critics,
+        RatingSource::RtAudience => r.rt_audience,
+    }
+}
+
+/// The days a "Top rated" row of the library (`tern_api::library::Row::TopRated`) takes
+/// titles from: its window's, as Explore's ([`crate::explore::dates`]: `days` back from
+/// today, UTC, both counted in; all time: no limit).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Span {
+    /// `YYYY-MM-DD`, the first day; none: all time.
+    pub since: Option<String>,
+    /// `YYYY-MM-DD`, today.
+    pub until: String,
+    /// Today's year, and whether a title with a year only counts when it is that year's
+    /// (the year's window; a shorter one can't tell).
+    pub year: i64,
+    pub year_only: bool,
+}
+
+impl Span {
+    pub fn at(window: Window, now: i64) -> Span {
+        let (since, until) = crate::explore::dates(window, now);
+        Span {
+            since,
+            until,
+            year: crate::explore::civil(now.div_euclid(86_400)).0,
+            year_only: window == Window::Year,
+        }
+    }
+
+    /// Whether a title came out within it: by its date; one with a year only as said.
+    pub fn holds(&self, t: &TitleMeta) -> bool {
+        let Some(since) = &self.since else {
+            return true;
+        };
+        match t.date.as_deref().filter(|d| !d.is_empty()) {
+            Some(d) => d >= since.as_str() && d <= self.until.as_str(),
+            None => self.year_only && t.year.is_some_and(|y| i64::from(y) == self.year),
+        }
+    }
+}
+
+/// Ranks `v` by `score` (of each one's title), the best first, more votes first among
+/// equals, the order before kept among the rest; those without a score dropped.
+fn by_score<T>(v: &mut Vec<T>, score: impl Fn(&T) -> Option<ScoreRecord>) {
+    v.retain(|x| score(x).is_some());
+    v.sort_by_key(|x| {
+        let s = score(x).unwrap_or_default();
+        (
+            std::cmp::Reverse(s.value),
+            std::cmp::Reverse(s.votes.unwrap_or(0)),
+        )
+    });
 }
 
 /// The days "Top of the year" takes titles from: the 12 months up to today (UTC), from the
@@ -317,6 +379,59 @@ impl Library {
             })
             .take(limit)
             .collect())
+    }
+
+    /// "Top rated" for films (`tern_api::library::Row::TopRated`): the matched films with a
+    /// file there that came out in `window` up to `now` ([`Span`]) and have `by`'s score,
+    /// the best first (more votes first among equals, then by title), one item each (its
+    /// file with no edition and its first part first), at most `limit`.
+    pub fn top_rated_films(
+        &mut self,
+        now: i64,
+        window: Window,
+        by: RatingSource,
+        limit: usize,
+    ) -> Result<Vec<Item>> {
+        let span = Span::at(window, now);
+        let mut films = self
+            .stmt(item_query!(
+                "WHERE f.missing_since IS NULL AND r.kind = 1 AND g.state = 1 AND t.kind = 1 \
+                 ORDER BY t.title COLLATE NOCASE, t.id, r.edition IS NOT NULL, \
+                 coalesce(r.part, 0), f.id"
+            ))?
+            .query(&[], read_item)?;
+        let mut seen = std::collections::HashSet::new();
+        films.retain(|i| {
+            i.title
+                .as_ref()
+                .is_some_and(|t| span.holds(t) && seen.insert(t.id))
+        });
+        by_score(&mut films, |i| {
+            i.title.as_ref().and_then(|t| score_of(&t.ratings, by))
+        });
+        films.truncate(limit);
+        self.with_credits(films)
+    }
+
+    /// "Top rated" for shows: the matched shows with an episode there first aired in
+    /// `window` up to `now` with `by`'s score, ranked as the films, at most `limit`.
+    pub fn top_rated_shows(
+        &mut self,
+        now: i64,
+        window: Window,
+        by: RatingSource,
+        limit: usize,
+    ) -> Result<Vec<ShowEntry>> {
+        let span = Span::at(window, now);
+        let mut shows = self.show_list(Order::Title, MAX_ITEMS)?;
+        shows.retain(|s| {
+            s.state == MatchCode::Matched && s.title.as_ref().is_some_and(|t| span.holds(t))
+        });
+        by_score(&mut shows, |s| {
+            s.title.as_ref().and_then(|t| score_of(&t.ratings, by))
+        });
+        shows.truncate(limit);
+        Ok(shows)
     }
 
     /// A title's ratings as fetched at `now` (all none: MDBList has none). A source the
