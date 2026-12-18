@@ -633,6 +633,95 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
   screen of fill, pixel for pixel the same frame. It costs one frame-sized texture (8 MB at
   1080p, 33 MB at 2160p); the overlay's "kept still" counts the draws laid from it.
 
+- **Setup wizard** (System, its own category Setup, first in the section; ADR-0017): a
+  button, "Runs the first-start setup again: from your phone or on the TV". OK asks the core
+  for `SetupRequest::Again` (`setup.done` off: the wizard shows again after a restart too,
+  until finished) and opens the wizard; Back from its Welcome returns to Settings.
+- **SSH** (LibreELEC: Services, category SSH, where LibreELEC's "Enable SSH" and "SSH
+  Password" rows were: those two left the catalogue, its "Disable SSH Password" stays among
+  the inactive rows): **SSH**, a switch (`SetupRequest::SshSwitch`; "Turning on…" while
+  asked, "Checking…" before the core's first answer), its line "SSH lets a computer on your
+  network control this box. Most people don't need it."; while it is on with the image's
+  password a warning line in the warm red, "Anyone on your network can log in with Tern's
+  default password. Change it."; then **Change SSH password** (its value "Tern's default",
+  "Changed" or "Unknown"): OK opens the keyboard (a source's layout, masked, no character
+  ever in the clear), the password typed twice, the first checked as the helper checks it
+  (`check_ssh_password`: "Too short: at least 8 characters" in the warm red as the
+  keyboard's title), a second that differs starts over. Done the second time asks the core
+  (`SshPassword`); its answer is said for a moment ("SSH's password is changed", or why
+  not). The status is asked each time the section comes into view; nothing else asks it.
+
+## The setup wizard (2026-12-18, ADR-0017)
+
+Shown over Home at the start while the core's `setup.done` is off (a core without the
+setting: never), and from Settings > System > Setup wizard. One large glass pane (the
+Settings pane's glass and corner, 80 px from the top, Home and its bars faded out under a
+scrim), the step's title at its top left in the title face, "Back goes a step back" small at
+its top right; the step's words under the title; its buttons as capsules in a column (a
+second line under the word where it says more), the lens gliding over them as in the
+source editor; the content of a new step comes in with a short fade. Remote first: Up/Down
+(and Left/Right) move, OK presses, Back goes one step back everywhere (at Welcome on the
+first start it does nothing; opened from Settings it returns there). The steps:
+
+1. **Welcome to Tern**: what is set and that every part can be skipped; **Begin**.
+2. **How would you like to set up Tern?** **Use your phone (recommended)** (focused; "Scan a
+   code; type the keys and addresses on your phone") or **Continue on the TV** ("Use the
+   remote and the on-screen keyboard").
+3. **Set up from your phone**: the QR code on the left (below), on the right "Scan the code
+   with your phone's camera", the address in full ("or open this address on a phone or
+   computer on the same network:"), "The page asks for this code:" and the code large in two
+   groups of three, the time left beside it ("9:41 left", a frame a second, nothing else
+   moving), then **From the phone**: each section of the page (Media sources, TMDB key,
+   MDBList key, Radarr, Sonarr, SSH) with a dot and its last result ("Not yet" grey; "Saved
+   and checked", "Saved" green; "Saved, but the key was refused", "…doesn't answer", "…that
+   isn't Radarr" amber dot, warm red words; "Not saved: …" red). Its buttons side by side
+   under them: **Done** (focused) and **Continue on the TV**. "Opening the setup page…"
+   stands where the code goes until the core answers; a page that closed by itself (10
+   minutes, 5 wrong codes, a failure) or couldn't open (no address on the network, another
+   page open) says why there, in the warm red, and the buttons become **Open the page
+   again**, **Continue on the TV**, **Done**. The session lives only while this screen
+   shows: leaving it by any way (Back, Done, Continue on the TV, the wizard closing) ends it
+   (`SetupRequest::End`), and a session the core opens after the screen was left is ended
+   at once. Done goes on to SSH, or to the summary when the phone saved SSH's section.
+4. **On the TV**: Settings' own pane with its rows, scoped to one part at a time: **Media
+   sources** (the list, its editor, Add a source, Browse), **TMDB and MDBList** (the two key
+   rows of Media > Library only), **Radarr and Sonarr** (the whole section, status rows and
+   Tern's entry included). The pane's title reads "Set up Tern"; its column lists the parts
+   and SSH, this one chosen (those before it in white, those after dimmed), the focus in the
+   rows; no Inactive rows. The last row is **Skip** ("Skips this part: it can be set later in
+   Settings") or, once something of the part is set, **Next**, its value naming the part
+   after it ("Then: Radarr and Sonarr"). Back (from the rows, not from a list, the keyboard
+   or an editor, which close first) goes a part back; Left does nothing.
+5. **SSH** (unless the phone saved it): "SSH lets a computer on your network control this
+   box. Most people don't need it." and "SSH is on now." (or off), **Off** (focused) or
+   **On**. While the core answers, "A moment…" and the buttons dimmed; a refusal is said in
+   the warm red at the pane's foot and the step stays.
+6. On, with the password not changed: **SSH's password**, "SSH's login is root / tern, which
+   anyone can look up. Change the password? (strongly recommended)", **Change password
+   (recommended)** (focused, "Typed twice on the on-screen keyboard") or **Keep the
+   default** ("root / tern: anyone on your network could log in"). Keeping it is allowed,
+   never refused; the summary warns.
+7. **A new SSH password**: the keyboard panel of Settings in the middle of the pane, as in
+   Settings > SSH (typed twice, checked, masked). A refusal of the helper's types it afresh
+   and says why.
+8. **Ready**: what is set and what was skipped, a line each (label grey, value white when set,
+   grey when skipped: "None yet: Settings > Media sources", "Not set: Explore and the pictures
+   need it", "Off (optional)", "On, with Tern's default password"); while SSH is on with the
+   default password the warning line in the warm red and where to change it; **Finish**
+   (`SetupRequest::Finish`): the wizard closes on the core's answer and "Tern is set up" shows
+   for a moment.
+
+### The QR code
+
+Dark on a white square whatever the theme (a reader needs the contrast), the quiet zone of
+the API's `QUIET_ZONE` modules inside the square on every side, the square's corners rounded
+only within the quiet zone. Each module is a whole number of pixels of the 1080p frame (so
+also of the 2160p one, at twice the size): the largest that fits 560 px (15 px for the 29
+modules of a version 3 code: a 555 px square), centred in its room. It is drawn as plain
+quads, one per run of dark modules in a row (about 250 for version 3, at most a few hundred
+for version 10), in a layer of its own with no glass: one draw, no texture, nothing that
+moves.
+
 ## Pictures
 
 Home asks the core for each picture at the size it draws it (the 1080p size times the

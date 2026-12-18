@@ -323,6 +323,81 @@ impl SetSprings {
     }
 }
 
+/// The wizard's springs: shown (0 to 1, its own steps; its parts on the TV are Settings'),
+/// the step coming in (0 to 1, at each change of step), the buttons' lens (the focused
+/// one's index), the password's keyboard's lens (its first column, row and width).
+pub struct WizSprings {
+    pub shown: Spring,
+    pub step_in: Spring,
+    pub lens: Spring,
+    pub kb_col: Spring,
+    pub kb_row: Spring,
+    pub kb_w: Spring,
+    /// The step the springs last followed (a new one snaps the lens, its content comes in).
+    step: Option<crate::wizard::Step>,
+}
+
+impl WizSprings {
+    fn new() -> WizSprings {
+        WizSprings {
+            shown: Spring::new(0.0, speed::FADE),
+            step_in: Spring::new(1.0, speed::FADE),
+            lens: Spring::new(0.0, speed::MOVE),
+            kb_col: Spring::new(0.0, speed::MOVE),
+            kb_row: Spring::new(0.0, speed::MOVE),
+            kb_w: Spring::new(1.0, speed::MOVE),
+            step: None,
+        }
+    }
+
+    fn all_mut(&mut self) -> [&mut Spring; 6] {
+        [
+            &mut self.shown,
+            &mut self.step_in,
+            &mut self.lens,
+            &mut self.kb_col,
+            &mut self.kb_row,
+            &mut self.kb_w,
+        ]
+    }
+
+    fn all(&self) -> [&Spring; 6] {
+        [
+            &self.shown,
+            &self.step_in,
+            &self.lens,
+            &self.kb_col,
+            &self.kb_row,
+            &self.kb_w,
+        ]
+    }
+
+    fn sync(&mut self, home: &Home) {
+        let w = home.wizard.as_ref().filter(|w| !w.on_tv());
+        target(&mut self.shown, w.is_some());
+        let Some(w) = w else {
+            self.step = None;
+            return;
+        };
+        let (col, kw) = w.entry.as_ref().map_or((0, 1), |e| e.kb.focus_span());
+        let row = w.entry.as_ref().map_or(0, |e| e.kb.row);
+        if self.step != Some(w.step) {
+            // a new step: its content comes in, the lenses on their places at once
+            self.step = Some(w.step);
+            self.step_in.snap(0.0);
+            self.step_in.to(1.0);
+            self.lens.snap(w.focus as f32);
+            self.kb_col.snap(f32::from(col));
+            self.kb_row.snap(row as f32);
+            self.kb_w.snap(f32::from(kw));
+        }
+        self.lens.to(w.focus as f32);
+        self.kb_col.to(f32::from(col));
+        self.kb_row.to(row as f32);
+        self.kb_w.to(f32::from(kw));
+    }
+}
+
 /// What is on screen, as far as a change of it is a change of screen (Settings and the
 /// power menu come over a screen with their own motion).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -450,6 +525,8 @@ pub struct View {
     pub set: SetSprings,
     /// The Search tab's motion.
     pub search: SearchSprings,
+    /// The wizard's motion.
+    pub wiz: WizSprings,
     /// The screen showing, and how far the change to it has come (0 to 1): what was on
     /// screen before it (`ghost`, the last frame drawn, given by [`View::leave`]) fades out
     /// as it fades in, the same wherever a screen changes.
@@ -519,6 +596,7 @@ impl View {
             explore_mix: Spring::new(1.0, speed::HERO_FADE),
             set: SetSprings::new(),
             search: SearchSprings::new(),
+            wiz: WizSprings::new(),
             screen: Screen::of(home),
             turn: Spring::new(1.0, speed::FADE),
             ghost: None,
@@ -573,7 +651,8 @@ impl View {
             .chain(&mut self.hero_mix)
             .chain(self.play.all_mut())
             .chain(self.set.all_mut())
-            .chain(self.search.all_mut());
+            .chain(self.search.all_mut())
+            .chain(self.wiz.all_mut());
         for s in all {
             s.snap(s.target);
         }
@@ -788,6 +867,7 @@ impl View {
             self.content.to(1.0);
         }
         self.search.sync(home);
+        self.wiz.sync(home);
         target(&mut self.menu, menu_open);
         let open = home.overlay == Some(Overlay::Settings);
         let was_closed = self.settings.target == 0.0 && self.settings.value <= 0.01;
@@ -905,7 +985,8 @@ impl View {
             .chain(&mut self.hero_mix)
             .chain(self.play.all_mut())
             .chain(self.set.all_mut())
-            .chain(self.search.all_mut());
+            .chain(self.search.all_mut())
+            .chain(self.wiz.all_mut());
         for s in all {
             s.step(dt);
         }
@@ -948,7 +1029,8 @@ impl View {
             .chain(&self.hero_mix)
             .chain(self.play.all())
             .chain(self.set.all())
-            .chain(self.search.all());
+            .chain(self.search.all())
+            .chain(self.wiz.all());
         all.into_iter().any(|s| !s.settled())
     }
 

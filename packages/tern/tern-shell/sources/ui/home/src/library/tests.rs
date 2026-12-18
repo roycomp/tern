@@ -23,7 +23,9 @@ fn feed(l: &mut Library, events: Vec<CoreEvent>) -> Vec<Update> {
             | CoreEvent::Power(_)
             | CoreEvent::Playback(_)
             // the media sources are Settings' (`crate::sources`)
-            | CoreEvent::Sources(_) => Vec::new(),
+            | CoreEvent::Sources(_)
+            // the setup is the wizard's (`crate::wizard`)
+            | CoreEvent::Setup(_) => Vec::new(),
         })
         .collect()
 }

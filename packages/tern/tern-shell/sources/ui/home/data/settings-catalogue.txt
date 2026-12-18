@@ -438,9 +438,7 @@ LibreELEC: Services | Samba | - | - Passphrase | text | libreelec |
 LibreELEC: Services | Samba | - | - Minimum supported protocol | choice | SMB2 | SMB1, SMB2, SMB3
 LibreELEC: Services | Samba | - | - Maximum supported protocol | choice | SMB3 | SMB1, SMB2, SMB3
 LibreELEC: Services | Samba | - | - Auto-Share External Drives | switch | on | 
-LibreELEC: Services | SSH | - | Enable SSH | switch | off (this branch: on) | 
-LibreELEC: Services | SSH | - | - Disable SSH Password | switch | off | 
-LibreELEC: Services | SSH | - | - SSH Password | action | - | set the root password
+LibreELEC: Services | SSH | - | Disable SSH Password | switch | off | 
 LibreELEC: Services | Avahi | - | Enable Avahi (Zeroconf) | switch | on | 
 LibreELEC: Services | Cron | - | Enable Cron | switch | on | 
 LibreELEC: Services | Bluetooth | - | Enable Bluetooth | switch | on | 

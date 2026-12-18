@@ -231,7 +231,11 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
                 | RowId::AddSource
                 | RowId::ResetArtwork
                 | RowId::ArrState(_)
-                | RowId::Hook(_) => {}
+                | RowId::Hook(_)
+                | RowId::SetupWizard
+                | RowId::Ssh
+                | RowId::SshPassword
+                | RowId::WizardNext => {}
             }
         }
     }
@@ -249,8 +253,9 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
     want.sort();
     assert_eq!(sorted, want, "each of the core's settings exactly once");
     // the catalogue's rows the core's settings don't stand for (the text UI's 18, and
-    // LibreELEC's old Timezone, which Home's time zone stands for)
-    assert_eq!(old, 430 - 19);
+    // LibreELEC's old Timezone, which Home's time zone stands for; SSH's two, which Home's
+    // own SSH rows replaced, are gone from the catalogue)
+    assert_eq!(old, 428 - 19);
     // the frost in its place: Interface, under Skin
     assert_eq!(words::place(frost::KEY), ("Interface", "Skin"));
     // a key Home doesn't know still shows, in a section of its own

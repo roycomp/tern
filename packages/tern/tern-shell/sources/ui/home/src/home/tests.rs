@@ -1330,7 +1330,8 @@ fn a_shows_options_send_the_core_its_requests() {
                 | Action::Sources(_)
                 | Action::RequestTitle(..)
                 | Action::ArrStatus
-                | Action::Hook(..) => panic!("not asked here: {a:?}"),
+                | Action::Hook(..)
+                | Action::Setup(_) => panic!("not asked here: {a:?}"),
             };
             core.send(tern_api::Request::Library(r));
             // the fake answers artwork for an episode's or a film's item only: the show's

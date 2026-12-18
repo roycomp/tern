@@ -64,7 +64,17 @@ use crate::frost::{self, Frost};
 use crate::keyboard::{self, Keyboard, Press, Step};
 use crate::requests::{self, Arr, ArrPoll, HookAsk, HookDialog};
 use crate::sources::{self as media, Dot, SourcesView};
+use crate::ssh::{self, Change, PasswordEntry, SshAsk, SshView, Typed};
+use crate::wizard::TvPart;
 pub use catalogue::Catalogue;
+
+/// Settings › System's own category: the wizard's button.
+pub const SETUP_PLACE: (&str, &str) = ("System", "Setup");
+pub const SETUP_LABEL: &str = "Setup wizard";
+pub const SETUP_NOTE: &str = "Runs the first-start setup again: from your phone or on the TV";
+/// The line under the rows while an SSH password is typed.
+pub const PASSWORD_NOTE: &str = "OK types the key focused, digits type themselves; Done takes \
+                                 the password, Back leaves it as it was";
 
 /// What a row is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +91,8 @@ pub enum RowKind {
     Auto,
     /// An old setting Tern has nothing for yet.
     Old,
+    /// A warning line, in the warm red (SSH on with the image's password).
+    Warn,
 }
 
 /// What a row shows at its right.
@@ -117,6 +129,14 @@ pub enum RowId {
     ArrState(Arr),
     /// Tern's entry on an instance, ending its group while it is connected.
     Hook(Arr),
+    /// Settings › System's "Setup wizard": the wizard again.
+    SetupWizard,
+    /// SSH on or off (LibreELEC: Services › SSH).
+    Ssh,
+    /// "Change SSH password".
+    SshPassword,
+    /// A wizard's part on the TV: its Skip or Next, last.
+    WizardNext,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -139,7 +159,7 @@ impl Row {
     pub fn focusable(&self) -> bool {
         match self.kind {
             RowKind::Setting | RowKind::Auto | RowKind::Old => true,
-            RowKind::Heading | RowKind::Category | RowKind::Group => false,
+            RowKind::Heading | RowKind::Category | RowKind::Group | RowKind::Warn => false,
         }
     }
 
@@ -254,6 +274,12 @@ pub struct Outcome {
     pub reset_artwork: bool,
     /// Tern's entry on an instance: its preview, or the user's Add, Update or Remove.
     pub hook: Option<(Arr, HookAsk)>,
+    /// An SSH request (`crate::ssh`): its id is Home's to mint.
+    pub setup: Option<SshAsk>,
+    /// "Setup wizard": the wizard again (`SetupRequest::Again`).
+    pub wizard: bool,
+    /// A wizard's part on the TV ended by its Skip or Next.
+    pub next: bool,
 }
 
 /// A change asked and not answered yet.
@@ -300,7 +326,22 @@ pub struct SettingsView {
     pub arr: ArrPoll,
     /// Tern's entry's dialog, open over the rows.
     pub hook: Option<HookDialog>,
+    /// SSH as the core last said it, a change on its way (LibreELEC: Services › SSH).
+    pub ssh: SshView,
+    /// A new SSH password typed twice, over the rows.
+    pub ssh_entry: Option<PasswordEntry>,
+    /// The wizard's part on the TV shown: only its rows, Skip or Next at their end.
+    pub scope: Option<Scope>,
     pending: Vec<Pending>,
+}
+
+/// Settings shown for a wizard's part on the TV (`crate::wizard`): that section's rows only
+/// (a few of its settings, for the keys), no Inactive, its Skip or Next last; Back goes back
+/// a step of the wizard. The section chosen before is chosen again after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scope {
+    pub part: TvPart,
+    was: usize,
 }
 
 /// The keyboard open, wherever (a setting's, a media source's editor's), as it shows: the
@@ -309,6 +350,8 @@ pub struct Typing<'a> {
     pub kb: &'a Keyboard,
     pub title: String,
     pub empty: &'static str,
+    /// The title says what was wrong (the warm red).
+    pub warn: bool,
 }
 
 /// Where the reset of the artwork stands (its row in Media, Library).
@@ -476,6 +519,9 @@ impl SettingsView {
             reset: Reset::Idle,
             arr: ArrPoll::default(),
             hook: None,
+            ssh: SshView::default(),
+            ssh_entry: None,
+            scope: None,
             pending: Vec::new(),
         }
     }
@@ -488,6 +534,7 @@ impl SettingsView {
         self.keyboard = None;
         self.sources.close();
         self.hook = None;
+        self.ssh_entry = None;
         if self.reset == Reset::Sure {
             self.reset = Reset::Idle;
         }
@@ -507,9 +554,52 @@ impl SettingsView {
             .is_some_and(|s| s.name == requests::SECTION)
     }
 
+    /// Whether the section shown is SSH's (LibreELEC: Services), not a wizard's part.
+    pub fn on_ssh(&self) -> bool {
+        self.scope.is_none()
+            && self
+                .sections()
+                .get(self.section)
+                .is_some_and(|s| s.name == ssh::SECTION)
+    }
+
+    /// Shows the wizard's `part`: its rows entered, on the first.
+    pub fn enter_scope(&mut self, part: TvPart, live: Frost) {
+        let was = self.scope.map_or(self.section, |s| s.was);
+        self.open();
+        self.scope = Some(Scope { part, was });
+        self.section = 0;
+        self.pane = Pane::Rows;
+        self.row = Self::first_row(&self.rows(live));
+    }
+
+    /// The wizard's parts done: Settings as it was, in its column.
+    pub fn leave_scope(&mut self) {
+        if let Some(s) = self.scope.take() {
+            self.open();
+            self.section = s.was;
+            self.row = 0;
+        }
+    }
+
     /// The sections: the catalogue's, in its order (Media sources, then Radarr and Sonarr when the
     /// core has its settings, before Media), then any of the core's it lacks.
     pub fn sections(&self) -> Vec<Section> {
+        if let Some(scope) = self.scope {
+            let live = Frost {
+                percent: 0,
+                fixed: false,
+            };
+            return vec![Section {
+                name: scope.part.section().to_string(),
+                active: self
+                    .scoped_rows(scope.part, live)
+                    .iter()
+                    .filter(|r| r.focusable())
+                    .count(),
+                inactive: 0,
+            }];
+        }
         let c = Catalogue::builtin();
         let mut names: Vec<String> = c.sections().iter().map(|s| s.to_string()).collect();
         let at = names.iter().position(|n| n == "Media").unwrap_or(0);
@@ -535,6 +625,11 @@ impl SettingsView {
                         name,
                     };
                 }
+                let own: usize = self
+                    .own_rows(&name)
+                    .iter()
+                    .map(|(_, rows)| rows.iter().filter(|r| r.focusable()).count())
+                    .sum();
                 let active = places(&self.snap)
                     .into_iter()
                     .filter(|(s, _)| *s == name)
@@ -544,7 +639,8 @@ impl SettingsView {
                             .filter(|r| r.focusable())
                             .count()
                     })
-                    .sum();
+                    .sum::<usize>()
+                    + own;
                 let inactive = c
                     .categories(&name)
                     .iter()
@@ -817,18 +913,173 @@ impl SettingsView {
         out
     }
 
+    /// Rows of Home's own in `section`, not the core's settings, by category: System's
+    /// "Setup wizard" (first), SSH's in LibreELEC: Services.
+    fn own_rows(&self, section: &str) -> Vec<(&'static str, Vec<Row>)> {
+        if section == SETUP_PLACE.0 {
+            return vec![(
+                SETUP_PLACE.1,
+                vec![Row {
+                    id: RowId::SetupWizard,
+                    kind: RowKind::Setting,
+                    label: SETUP_LABEL.to_string(),
+                    value: String::new(),
+                    detail: String::new(),
+                    control: Control::Opens,
+                    dim: false,
+                    indent: false,
+                    note: SETUP_NOTE.to_string(),
+                }],
+            )];
+        }
+        if section == ssh::SECTION {
+            return vec![(ssh::CATEGORY, self.ssh_rows())];
+        }
+        Vec::new()
+    }
+
+    /// SSH's rows: its switch, the warning while it is on with the image's password, the
+    /// password's change.
+    fn ssh_rows(&self) -> Vec<Row> {
+        let v = &self.ssh;
+        let pending = v.pending.map(|(_, c)| c);
+        let (value, control) = match (pending, v.status) {
+            (Some(Change::Switch(true)), _) => ("Turning on\u{2026}".to_string(), Control::Text),
+            (Some(Change::Switch(false)), _) => ("Turning off\u{2026}".to_string(), Control::Text),
+            (_, Some(s)) => (words::on_off(s.on).to_string(), Control::Switch(s.on)),
+            (_, None) => (ssh::state_word(None).to_string(), Control::Text),
+        };
+        let mut out = vec![Row {
+            id: RowId::Ssh,
+            kind: RowKind::Setting,
+            label: "SSH".to_string(),
+            value,
+            detail: String::new(),
+            control,
+            dim: pending.is_some(),
+            indent: false,
+            note: v.failed.clone().unwrap_or_else(|| ssh::ABOUT.to_string()),
+        }];
+        if v.warn() {
+            out.push(Row {
+                id: RowId::Heading("ssh-warn".to_string()),
+                kind: RowKind::Warn,
+                label: ssh::WARN.to_string(),
+                value: String::new(),
+                detail: String::new(),
+                control: Control::None,
+                dim: false,
+                indent: false,
+                note: String::new(),
+            });
+        }
+        out.push(Row {
+            id: RowId::SshPassword,
+            kind: RowKind::Setting,
+            label: "Change SSH password".to_string(),
+            value: match (pending, v.status) {
+                (Some(Change::Password), _) => "Changing\u{2026}".to_string(),
+                (_, Some(s)) => ssh::password_word(s.password).to_string(),
+                (_, None) => String::new(),
+            },
+            detail: String::new(),
+            control: Control::Opens,
+            dim: pending.is_some(),
+            indent: false,
+            note: v.failed.clone().unwrap_or_else(|| {
+                "The login is root; Tern's default password is tern, which anyone can look \
+                 up. OK types a new one, twice"
+                    .to_string()
+            }),
+        });
+        out
+    }
+
+    /// Whether the wizard's `part` has something set (its last row says Next, not Skip).
+    fn part_filled(&self, part: TvPart) -> bool {
+        let text = |key: &str| matches!(self.snap.get(key).map(|s| &s.value), Some(Value::Text(t)) if !t.is_empty());
+        match part {
+            TvPart::Sources => !self.sources.sources().is_empty(),
+            TvPart::Keys => matches!(
+                self.snap.get("library.tmdb_key").map(|s| &s.value),
+                Some(Value::Secret { set: true, .. })
+            ),
+            TvPart::Arr => text("radarr.url") || text("sonarr.url"),
+        }
+    }
+
+    /// A wizard's part's rows: its section's (the keys' alone for the keys), no Inactive,
+    /// then Skip or Next.
+    fn scoped_rows(&self, part: TvPart, live: Frost) -> Vec<Row> {
+        let mut out = Vec::new();
+        if part.section() == media::SECTION {
+            out = self.source_rows();
+        } else {
+            for (s, cat) in places(&self.snap)
+                .into_iter()
+                .filter(|(s, _)| *s == part.section())
+            {
+                let rows: Vec<Row> = self
+                    .core_rows(s, cat, Some(live))
+                    .into_iter()
+                    .filter(|r| match (&r.id, part.keys()) {
+                        (RowId::ResetArtwork, _) => false,
+                        (RowId::Setting(k), Some(keys)) => keys.contains(&k.as_str()),
+                        (_, Some(_)) => false,
+                        (_, None) => true,
+                    })
+                    .collect();
+                if !rows.is_empty() {
+                    out.push(Row::heading(RowKind::Category, cat, String::new()));
+                    out.extend(rows);
+                }
+            }
+        }
+        let filled = self.part_filled(part);
+        let then = TvPart::ALL
+            .get(part.index() + 1)
+            .map_or("SSH", |p| p.name());
+        out.push(Row {
+            id: RowId::WizardNext,
+            kind: RowKind::Setting,
+            label: if filled { "Next" } else { "Skip" }.to_string(),
+            value: format!("Then: {then}"),
+            detail: String::new(),
+            control: Control::Text,
+            dim: false,
+            indent: false,
+            note: if filled {
+                "On to the next part of the setup".to_string()
+            } else {
+                "Skips this part: it can be set later in Settings".to_string()
+            },
+        });
+        out
+    }
+
     fn rows_of(&self, section: &str, live: Frost) -> Vec<Row> {
+        if let Some(scope) = self.scope {
+            return self.scoped_rows(scope.part, live);
+        }
         if section == media::SECTION {
             return self.source_rows();
         }
         let c = Catalogue::builtin();
         let mut out = Vec::new();
-        let active: Vec<(&str, Vec<Row>)> = places(&self.snap)
+        let mut active: Vec<(&str, Vec<Row>)> = places(&self.snap)
             .into_iter()
             .filter(|(s, _)| *s == section)
             .map(|(s, cat)| (cat, self.core_rows(s, cat, Some(live))))
             .filter(|(_, rows)| !rows.is_empty())
             .collect();
+        for (i, own) in self.own_rows(section).into_iter().enumerate() {
+            // the wizard's button first in System; SSH's after the core's
+            if section == SETUP_PLACE.0 {
+                active.insert(i, own);
+            } else {
+                active.push(own);
+            }
+        }
         if !active.is_empty() {
             out.push(Row::heading(RowKind::Heading, "Active", String::new()));
             for (cat, rows) in active {
@@ -966,6 +1217,14 @@ impl SettingsView {
 
     /// The keyboard open, a setting's or a media source's.
     pub fn typing(&self) -> Option<Typing<'_>> {
+        if let Some(e) = &self.ssh_entry {
+            return Some(Typing {
+                kb: &e.kb,
+                title: e.title(),
+                empty: e.empty(),
+                warn: e.problem.is_some(),
+            });
+        }
         if let Some(e) = &self.keyboard {
             let label = words::label(&e.key);
             return Some(Typing {
@@ -974,6 +1233,7 @@ impl SettingsView {
                 title: Arr::of_key(&e.key)
                     .map_or_else(|| label.clone(), |a| format!("{} {label}", a.name())),
                 empty: if e.kb.mask { "Type the key" } else { "" },
+                warn: false,
             });
         }
         let ed = self.sources.editor.as_ref()?;
@@ -982,6 +1242,7 @@ impl SettingsView {
             kb,
             title: ed.entry_title().unwrap_or_default(),
             empty: if kb.mask { "Type the password" } else { "" },
+            warn: false,
         })
     }
 
@@ -1009,6 +1270,9 @@ impl SettingsView {
         }
         if self.hook.is_some() && (self.pane != Pane::Rows || !self.on_requests()) {
             self.hook = None;
+        }
+        if self.ssh_entry.is_some() && (self.pane != Pane::Rows || !self.on_ssh()) {
+            self.ssh_entry = None;
         }
         if self.pane != Pane::Rows
             || self
@@ -1065,6 +1329,9 @@ impl SettingsView {
     pub fn key_at(&mut self, nav: Nav, live: Frost, now: Duration) -> Outcome {
         let rows = self.rows(live);
         self.fit(&rows);
+        if self.ssh_entry.is_some() {
+            return self.key_password(nav, now);
+        }
         if self.keyboard.is_some() {
             return self.key_keyboard(nav, now);
         }
@@ -1140,6 +1407,9 @@ impl SettingsView {
                     }
                     Nav::Left | Nav::Right if self.adjust => out = self.step(row, nav, live),
                     Nav::Ok | Nav::Back if self.adjust => self.adjust = false,
+                    // a wizard's part: Back is the wizard's, Left goes nowhere
+                    Nav::Back if self.scope.is_some() => out.leave = true,
+                    Nav::Left if self.scope.is_some() => {}
                     Nav::Left | Nav::Back => self.pane = Pane::Sections,
                     Nav::Right | Nav::Char(_) => {}
                     Nav::Ok if self.is_number(row) => match self.number_locked(row, live) {
@@ -1185,7 +1455,11 @@ impl SettingsView {
             | RowId::AddSource
             | RowId::ResetArtwork
             | RowId::ArrState(_)
-            | RowId::Hook(_) => false,
+            | RowId::Hook(_)
+            | RowId::SetupWizard
+            | RowId::Ssh
+            | RowId::SshPassword
+            | RowId::WizardNext => false,
         }
     }
 
@@ -1335,6 +1609,20 @@ impl SettingsView {
             RowId::Source(name) => self.sources.edit(Some(name.as_str())),
             RowId::AddSource => self.sources.edit(None),
             RowId::Hook(arr) => return self.open_hook(*arr, row),
+            RowId::SetupWizard => out.wizard = true,
+            RowId::WizardNext => out.next = true,
+            RowId::Ssh => match (self.ssh.pending, self.ssh.status) {
+                (Some(_), _) => {}
+                (None, Some(s)) => out.setup = Some(SshAsk::Switch(!s.on)),
+                (None, None) => {
+                    out.toast = Some("SSH's state isn't known yet: a moment".to_string())
+                }
+            },
+            RowId::SshPassword => {
+                if self.ssh.pending.is_none() {
+                    self.ssh_entry = Some(PasswordEntry::new());
+                }
+            }
             // the old settings, the headings and a status: nothing to change; the reset is
             // `act_reset`'s
             RowId::Old(_) | RowId::Heading(_) | RowId::ResetArtwork | RowId::ArrState(_) => {}
@@ -1471,19 +1759,28 @@ impl SettingsView {
         out
     }
 
+    /// A key while a new SSH password is typed: Done the second time (the same) asks for it.
+    fn key_password(&mut self, nav: Nav, now: Duration) -> Outcome {
+        let mut out = Outcome::default();
+        let Some(e) = self.ssh_entry.as_mut() else {
+            return out;
+        };
+        match e.press(press_of(nav), now) {
+            Typed::Stay => {}
+            Typed::Cancel => self.ssh_entry = None,
+            Typed::Done(password) => {
+                self.ssh_entry = None;
+                out.setup = Some(SshAsk::Password(password));
+            }
+        }
+        out
+    }
+
     /// A key while the keyboard is open: typed, moved over, or the keyboard left; Done asks
     /// for the text.
     fn key_keyboard(&mut self, nav: Nav, now: Duration) -> Outcome {
         let mut out = Outcome::default();
-        let press = match nav {
-            Nav::Up => Press::Up,
-            Nav::Down => Press::Down,
-            Nav::Left => Press::Left,
-            Nav::Right => Press::Right,
-            Nav::Ok => Press::Ok,
-            Nav::Back => Press::Back,
-            Nav::Char(c) => Press::Char(c),
-        };
+        let press = press_of(nav);
         let Some(e) = self.keyboard.as_mut() else {
             return out;
         };
@@ -1608,6 +1905,7 @@ impl SettingsView {
             return HOOK_NOTE.to_string();
         }
         match self.pane {
+            Pane::Rows if self.ssh_entry.is_some() => PASSWORD_NOTE.to_string(),
             Pane::Rows if self.keyboard.as_ref().is_some_and(|e| e.kb.mask) => KEY_NOTE.to_string(),
             Pane::Rows if self.keyboard.is_some() => TEXT_NOTE.to_string(),
             Pane::Rows if self.adjust => ADJUSTING.to_string(),
@@ -1617,6 +1915,19 @@ impl SettingsView {
                 .unwrap_or_default(),
             Pane::Sections => String::new(),
         }
+    }
+}
+
+/// Settings' key as the keyboard's.
+pub fn press_of(nav: Nav) -> Press {
+    match nav {
+        Nav::Up => Press::Up,
+        Nav::Down => Press::Down,
+        Nav::Left => Press::Left,
+        Nav::Right => Press::Right,
+        Nav::Ok => Press::Ok,
+        Nav::Back => Press::Back,
+        Nav::Char(c) => Press::Char(c),
     }
 }
 

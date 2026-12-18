@@ -2031,10 +2031,19 @@ pub fn scene_with(
         layers.extend(detail::layers(fonts, home, art, d));
         layers.extend(explore::detail_layers(fonts, home, art, d));
     }
+    // the wizard over everything: Home fades out beneath it, its bar too (and under a
+    // wizard's part on the TV, Settings' pane, the bar)
+    let wz = view.wiz.shown.value.clamp(0.0, 1.0);
+    let scoped = if home.settings.scope.is_some() {
+        s
+    } else {
+        0.0
+    };
     for l in &mut layers {
-        l.alpha *= 1.0 - s;
+        l.alpha *= (1.0 - s) * (1.0 - wz);
     }
     layers.retain(|l| l.alpha > 0.01);
+    top.alpha *= 1.0 - wz.max(scoped);
     if top.alpha > 0.01 {
         layers.push(top);
     }
@@ -2051,6 +2060,9 @@ pub fn scene_with(
             settings_pane::PANE_Y + 20.0 * (1.0 - s),
             s,
         ));
+    }
+    if wz > 0.01 {
+        layers.extend(wizard::layers(fonts, home, view, now, wz));
     }
     layers.extend(power_menu(fonts, home, view));
     layers.extend(toast(fonts, view, false, 0.0));
@@ -2074,3 +2086,4 @@ mod settings_pane;
 mod show;
 #[cfg(test)]
 mod tests;
+mod wizard;

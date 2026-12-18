@@ -10,7 +10,9 @@
 //!      library-scanning|settings|settings-choice|settings-system|settings-adjust|
 //!      settings-keyboard|settings-zones|sources|sources-editor|glass-ref|glass-ref2|art-row|art-hero|art-tv|art-show|art-show-bubble|art-show-episode|art-all|explore|explore-mono|
 //!      explore-window|explore-nokey|explore-detail|explore-requested|explore-tv|explore-detail-show|search|
-//!      search-nokey|settings-requests|settings-hook|settings-hook-on|settings-hook-failed]
+//!      search-nokey|settings-requests|settings-hook|settings-hook-on|settings-hook-failed|
+//!      wizard-welcome|wizard-choice|wizard-phone|wizard-tv|wizard-ssh|wizard-change|
+//!      wizard-password|wizard-summary|settings-ssh]
 //!     [out.png] [frost percent]
 //! ```
 //!
@@ -96,6 +98,17 @@ const ZONES: [&str; 24] = [
     "Pacific/Auckland",
     "UTC",
 ];
+
+/// The setup page's session as the API's fake opens it (an invented address, its code, its
+/// QR code), for the wizard's phone screen.
+fn setup_session() -> tern_api::setup::SetupSession {
+    tern_api::setup::SetupSession {
+        url: tern_api::setup::fake::FAKE_URL.to_string(),
+        code: tern_api::setup::fake::FAKE_CODE.to_string(),
+        qr: tern_api::setup::fake::fake_qr(),
+        expires_in: tern_api::setup::SESSION_FOR,
+    }
+}
 
 /// What the core tells of the file Home opens first (session 1).
 fn playback() -> Vec<PlaybackEvent> {
@@ -209,7 +222,8 @@ fn main() -> ExitCode {
              library-row|library-all|library-scanning|settings|settings-choice|settings-system|\
              settings-adjust|settings-library|settings-requests|glass-ref|glass-ref2|art-row|art-hero|art-tv|art-show|art-show-bubble|art-show-episode|art-all|\
              explore|explore-mono|explore-window|explore-nokey|explore-detail|explore-requested|explore-tv|\
-             explore-detail-show] \
+             explore-detail-show|wizard-welcome|wizard-choice|wizard-phone|wizard-tv|wizard-ssh|\
+             wizard-change|wizard-password|wizard-summary|settings-ssh] \
              [out.png] [frost percent]"
         );
         return ExitCode::from(2);
@@ -226,11 +240,18 @@ fn main() -> ExitCode {
         .get(1)
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join(format!("tern-home-{name}.png")));
-    let written =
-        png(shot, frost, settings(), &playback(), &picture).and_then(|(bytes, uploads)| {
-            eprintln!("{uploads}");
-            std::fs::write(&out, bytes).map_err(|e| format!("writing the picture: {e}"))
-        });
+    let written = png(
+        shot,
+        frost,
+        settings(),
+        &playback(),
+        Some(&setup_session()),
+        &picture,
+    )
+    .and_then(|(bytes, uploads)| {
+        eprintln!("{uploads}");
+        std::fs::write(&out, bytes).map_err(|e| format!("writing the picture: {e}"))
+    });
     match written {
         Ok(()) => {
             println!("{}", out.display());

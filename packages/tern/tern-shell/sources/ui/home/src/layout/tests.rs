@@ -1916,3 +1916,157 @@ fn terns_entrys_dialog_says_what_it_adds_and_fits_its_panel() {
     assert!(h.settings.hook.is_none());
     assert_eq!(h.settings.row, at, "back on the entry's row");
 }
+
+/// Home with the wizard open on the phone's screen, its session open with the fake's code
+/// and two sections saved.
+fn wizard_on_phone() -> Home {
+    use tern_api::setup::{CheckFailure, Section, SectionResult, SetupEvent, SetupRequest};
+    let mut h = home(4);
+    h.open_wizard(false);
+    h.key(Key::Select, false, NOW);
+    let asked = h.key(Key::Select, false, NOW);
+    let Some(crate::home::Action::Setup(SetupRequest::Start { id })) = asked.first().cloned()
+    else {
+        panic!("a session asked: {asked:?}");
+    };
+    let session = tern_api::setup::SetupSession {
+        url: tern_api::setup::fake::FAKE_URL.to_string(),
+        code: tern_api::setup::fake::FAKE_CODE.to_string(),
+        qr: tern_api::setup::fake::fake_qr(),
+        expires_in: Duration::from_secs(600),
+    };
+    h.on_setup(&SetupEvent::Started { id, session }, NOW);
+    for (section, result) in [
+        (Section::Tmdb, SectionResult::Saved),
+        (
+            Section::Radarr,
+            SectionResult::CheckFailed(CheckFailure::Unreachable),
+        ),
+    ] {
+        h.on_setup(&SetupEvent::Section { section, result }, NOW);
+    }
+    h
+}
+
+#[test]
+fn the_qr_code_is_drawn_crisp_dark_on_white_with_its_quiet_zone_in_few_quads() {
+    use tern_api::setup::QUIET_ZONE;
+    let qr = tern_api::setup::fake::fake_qr();
+    let (shapes, side) = super::wizard::qr_shapes(&qr, 100.0, 200.0, super::wizard::QR_MAX);
+    let m = super::wizard::module_px(qr.size, super::wizard::QR_MAX);
+    assert_eq!(m, m.round(), "whole pixels a module");
+    assert!(m >= 10.0, "large enough to scan from a sofa: {m}");
+    assert_eq!(side, (usize::from(qr.size) + 2 * QUIET_ZONE) as f32 * m);
+    assert!(side <= super::wizard::QR_MAX);
+    // the white square first, then only dark runs: each module covered as the matrix says
+    assert_eq!(shapes[0].color, [1.0; 4]);
+    let n = usize::from(qr.size);
+    let mut grid = vec![false; n * n];
+    for s in &shapes[1..] {
+        assert_eq!(s.color, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(s.radius, 0.0);
+        assert_eq!((s.x, s.y, s.w, s.h), (s.x.round(), s.y.round(), s.w, m));
+        let col = ((s.x - 100.0) / m) as usize - QUIET_ZONE;
+        let row = ((s.y - 200.0) / m) as usize - QUIET_ZONE;
+        for c in col..col + (s.w / m) as usize {
+            assert!(!grid[row * n + c], "drawn once");
+            grid[row * n + c] = true;
+        }
+    }
+    for y in 0..n {
+        for x in 0..n {
+            assert_eq!(grid[y * n + x], qr.dark(x, y), "module {x},{y}");
+        }
+    }
+    assert!(shapes.len() < 400, "runs, not modules: {}", shapes.len());
+}
+
+#[test]
+fn the_wizard_s_phone_screen_says_the_address_code_time_and_saves() {
+    let f = fonts();
+    let h = wizard_on_phone();
+    let words = said(&h, &f);
+    for w in [
+        "Set up from your phone",
+        tern_api::setup::fake::FAKE_URL,
+        "482 916",
+        "10:00 left",
+        "Saved and checked",
+        "Saved, but Radarr doesn't answer",
+        "Done",
+        "Continue on the TV",
+    ] {
+        assert!(words.iter().any(|s| s == w), "{w}: {words:?}");
+    }
+    // Home's bar and rows fade out under it; the QR code's quads lie in one layer
+    let v = settled(&h);
+    let scene = scene(&h, &v, &f, NOW, Transfer::Sdr);
+    let qr = scene
+        .layers
+        .iter()
+        .find(|l| {
+            l.shapes
+                .iter()
+                .filter(|s| s.color == [0.0, 0.0, 0.0, 1.0])
+                .count()
+                > 50
+        })
+        .expect("the code's layer");
+    assert!(
+        qr.shapes.iter().all(|s| s.kind == Kind::Fill),
+        "no glass in it"
+    );
+}
+
+#[test]
+fn the_wizard_never_draws_a_password_and_the_summary_warns_while_the_default_stands() {
+    use tern_api::input::Key as K;
+    use tern_api::setup::{SetupEvent, SetupId, SshPassword, SshStatus};
+    let f = fonts();
+    let mut h = home(4);
+    h.open_wizard(false);
+    if let Some(w) = h.wizard.as_mut() {
+        w.step = crate::wizard::Step::SshChange;
+    }
+    h.key(K::Select, false, NOW);
+    for d in [1, 2, 3, 4, 5, 6, 7, 8] {
+        if let Some(k) = K::number(d) {
+            h.key(k, false, NOW);
+        }
+    }
+    let words = said(&h, &f);
+    assert!(!words.iter().any(|w| w.contains("1234")), "{words:?}");
+    assert!(
+        words.iter().any(|w| w == "\u{2022}".repeat(8).as_str()),
+        "dots only"
+    );
+    assert!(
+        words
+            .iter()
+            .any(|w| w == "New SSH password (at least 8 characters)")
+    );
+    // the summary with SSH on and the image's password
+    if let Some(w) = h.wizard.as_mut() {
+        w.step = crate::wizard::Step::Summary;
+    }
+    h.on_setup(
+        &SetupEvent::Ssh {
+            id: SetupId(77),
+            status: Ok(SshStatus {
+                on: true,
+                password: SshPassword::Default,
+            }),
+        },
+        NOW,
+    );
+    let words = said(&h, &f);
+    assert!(
+        words.iter().any(|w| w.contains("Anyone on your network")),
+        "{words:?}"
+    );
+    assert!(
+        words
+            .iter()
+            .any(|w| w == "On, with Tern's default password")
+    );
+}

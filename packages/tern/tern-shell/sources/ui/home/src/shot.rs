@@ -22,6 +22,7 @@ use tern_api::plane::Transfer;
 use tern_api::playback::status::{Counters, Monotonic, PlayState, Progress};
 use tern_api::playback::{PlaybackEvent, SessionId};
 use tern_api::settings::Snapshot;
+use tern_api::setup::SetupSession;
 use tern_api::sources::{
     SourceInfo, SourceKind, SourceName, SourceState, SourcesEvent, SourcesRequest,
 };
@@ -218,6 +219,33 @@ pub enum Shot {
     /// The Search tab without a TMDB key: the library's titles alone, the line saying so,
     /// the focus on the keyboard.
     SearchNoKey,
+    /// The first-start wizard, or Settings' SSH rows (`SetupShot`).
+    Setup(SetupShot),
+}
+
+/// What of the setup `Shot::Setup` shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupShot {
+    /// The wizard's Welcome.
+    Welcome,
+    /// "How would you like to set up Tern?", the phone focused.
+    Choice,
+    /// The phone's screen: the QR code (the API's fake's made-up address), the code, the time
+    /// left, two sections the phone saved (TMDB's checked, Radarr's not answering).
+    Phone,
+    /// A part on the TV: the media sources, Settings' rows scoped, Next last.
+    Tv,
+    /// SSH: Off or On (on now, with the image's password).
+    Ssh,
+    /// SSH on: change the password or keep the default.
+    Change,
+    /// The new password typed (as dots) on the keyboard.
+    Password,
+    /// The summary: what is set and skipped, SSH on with the default password, warned.
+    Summary,
+    /// Settings > LibreELEC: Services: SSH on with the default password, the warning, the
+    /// focus on "Change SSH password".
+    Services,
 }
 
 impl Shot {
@@ -269,6 +297,15 @@ impl Shot {
             "explore-detail-show" => Some(Shot::ExploreDetailShow),
             "search" => Some(Shot::Search),
             "search-nokey" => Some(Shot::SearchNoKey),
+            "wizard-welcome" => Some(Shot::Setup(SetupShot::Welcome)),
+            "wizard-choice" => Some(Shot::Setup(SetupShot::Choice)),
+            "wizard-phone" => Some(Shot::Setup(SetupShot::Phone)),
+            "wizard-tv" => Some(Shot::Setup(SetupShot::Tv)),
+            "wizard-ssh" => Some(Shot::Setup(SetupShot::Ssh)),
+            "wizard-change" => Some(Shot::Setup(SetupShot::Change)),
+            "wizard-password" => Some(Shot::Setup(SetupShot::Password)),
+            "wizard-summary" => Some(Shot::Setup(SetupShot::Summary)),
+            "settings-ssh" => Some(Shot::Setup(SetupShot::Services)),
             _ => None,
         }
     }
@@ -995,6 +1032,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::ExploreDetailShow
         | Shot::Search
         | Shot::SearchNoKey
+        | Shot::Setup(_)
         | Shot::Browser => &[Key::Select],
     };
     for k in keys {
@@ -1010,6 +1048,120 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         home.on_playback(progress(PlayState::Paused), later);
     }
     later
+}
+
+/// The setup's shots: the wizard at a step (the phone's with `session` open), or Settings'
+/// SSH rows; SSH on with the image's password, as on a new box.
+fn setup(home: &mut Home, which: SetupShot, session: Option<&SetupSession>, now: Duration) {
+    use crate::wizard::Step;
+    use tern_api::setup::{
+        CheckFailure, Section, SectionResult, SetupEvent, SetupId, SetupRequest, SshPassword,
+        SshStatus,
+    };
+    let ssh = SetupEvent::Ssh {
+        id: SetupId(900),
+        status: Ok(SshStatus {
+            on: true,
+            password: SshPassword::Default,
+        }),
+    };
+    if which == SetupShot::Services {
+        open_sources(home, now);
+        home.key(Key::Back, false, now);
+        if let Some(i) = home
+            .settings
+            .sections()
+            .iter()
+            .position(|s| s.name == crate::ssh::SECTION)
+        {
+            home.settings.section = i;
+        }
+        home.key(Key::Right, false, now);
+        home.on_setup(&ssh, now);
+        let live = home.frost_now();
+        if let Some(i) = home
+            .settings
+            .rows(live)
+            .iter()
+            .position(|r| r.id == crate::settings::RowId::SshPassword)
+        {
+            home.settings.row = i;
+        }
+        return;
+    }
+    // the sources listed (the summary and the TV's part say them)
+    open_sources(home, now);
+    home.overlay = None;
+    home.open_wizard(false);
+    let to = |home: &mut Home, step: Step| {
+        if let Some(w) = home.wizard.as_mut() {
+            w.step = step;
+            w.focus = 0;
+        }
+    };
+    match which {
+        SetupShot::Welcome | SetupShot::Services => {}
+        SetupShot::Choice => {
+            home.key(Key::Select, false, now);
+        }
+        SetupShot::Phone => {
+            home.key(Key::Select, false, now);
+            let asked = home.key(Key::Select, false, now);
+            let start = asked.iter().find_map(|a| {
+                if let Action::Setup(SetupRequest::Start { id }) = a {
+                    Some(*id)
+                } else {
+                    None
+                }
+            });
+            if let (Some(id), Some(session)) = (start, session) {
+                home.on_setup(
+                    &SetupEvent::Started {
+                        id,
+                        session: session.clone(),
+                    },
+                    now - Duration::from_secs(19),
+                );
+                for (section, result) in [
+                    (Section::Tmdb, SectionResult::Saved),
+                    (
+                        Section::Radarr,
+                        SectionResult::CheckFailed(CheckFailure::Unreachable),
+                    ),
+                ] {
+                    home.on_setup(&SetupEvent::Section { section, result }, now);
+                }
+            }
+        }
+        SetupShot::Tv => {
+            home.key(Key::Select, false, now);
+            home.key(Key::Down, false, now);
+            home.key(Key::Select, false, now);
+        }
+        SetupShot::Ssh => {
+            to(home, Step::Ssh);
+            home.on_setup(&ssh, now);
+        }
+        SetupShot::Change => {
+            to(home, Step::SshChange);
+            home.on_setup(&ssh, now);
+        }
+        SetupShot::Password => {
+            to(home, Step::SshChange);
+            home.key(Key::Select, false, now);
+            for d in [3, 1, 4, 1, 5, 9] {
+                if let Some(k) = Key::number(d) {
+                    home.key(k, false, now);
+                }
+            }
+            home.key(Key::Down, false, now);
+            home.key(Key::Right, false, now);
+        }
+        SetupShot::Summary => {
+            to(home, Step::Summary);
+            home.on_setup(&ssh, now);
+        }
+    }
 }
 
 /// The browser's shot: from a media source's Browse, its folder, a series' folder, then its
@@ -1088,6 +1240,7 @@ pub fn png(
     frost: Option<u8>,
     settings: Snapshot,
     playback: &[PlaybackEvent],
+    setup_session: Option<&SetupSession>,
     pictures: PictureSource,
 ) -> Result<(Vec<u8>, String), String> {
     let fonts = Fonts::load()?;
@@ -1135,7 +1288,8 @@ pub fn png(
         | Shot::ExploreTv
         | Shot::ExploreDetailShow
         | Shot::Search
-        | Shot::SearchNoKey => None,
+        | Shot::SearchNoKey
+        | Shot::Setup(_) => None,
     };
     if let Some(make) = reference {
         let p = frost.unwrap_or(crate::frost::DEFAULT_PERCENT);
@@ -1224,7 +1378,8 @@ pub fn png(
         | Shot::ExploreTv
         | Shot::ExploreDetailShow
         | Shot::Search
-        | Shot::SearchNoKey => &[],
+        | Shot::SearchNoKey
+        | Shot::Setup(_) => &[],
         Shot::ArtRow => &[Key::Down, Key::Down, Key::Right, Key::Right],
         Shot::ArtTv => &[Key::Up, Key::Right, Key::Down, Key::Down, Key::Right],
         Shot::ArtShow | Shot::ArtShowBubble | Shot::ArtShowEpisode => {
@@ -1334,6 +1489,7 @@ pub fn png(
             }
         }
         Shot::Browser => browse(&mut home, now),
+        Shot::Setup(which) => setup(&mut home, which, setup_session, now),
         Shot::Sources => {
             open_sources(&mut home, now);
             for _ in 0..3 {

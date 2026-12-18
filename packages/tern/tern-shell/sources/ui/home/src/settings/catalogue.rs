@@ -189,11 +189,11 @@ mod tests {
     fn the_whole_catalogue_parses_with_its_counts() {
         let (c, problems) = Catalogue::parse(TEXT);
         assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(c.rows.len(), 430);
+        assert_eq!(c.rows.len(), 428);
         assert_eq!(c.sections().len(), 12);
         assert_eq!(c.sections()[0], "Player");
         assert_eq!(c.rows.iter().filter(|r| r.tern.is_some()).count(), 19);
-        assert_eq!(Catalogue::builtin().rows.len(), 430);
+        assert_eq!(Catalogue::builtin().rows.len(), 428);
         assert_eq!(
             c.categories("Interface"),
             ["Skin", "Regional", "Screensaver", "Master lock", "Startup"]

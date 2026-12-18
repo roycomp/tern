@@ -187,6 +187,10 @@ impl Front {
             home.take_frost(f);
         }
         home.take_orders(&start.settings);
+        // a box not set up yet: the wizard first
+        if crate::home::wants_wizard(&start.settings) {
+            home.open_wizard(false);
+        }
         let view = View::new(&home);
         Front {
             home,
@@ -324,6 +328,11 @@ impl Front {
                     self.say(&format!("arr: {} entry, {ask:?} asked", arr.name()));
                     self.library.ask_hook(arr.app(), ask);
                 }
+                Action::Setup(r) => {
+                    // its kind only: never a password, nor the page's code
+                    self.say(&format!("setup: {} asked", setup_word(&r)));
+                    self.requests.push(Request::Setup(r));
+                }
                 Action::Frost(p) => {
                     // a core without the setting: kept in memory only
                     if self.core_frost.is_some() {
@@ -404,6 +413,11 @@ impl Front {
                 if self.home.on_sources(e, now) {
                     self.dirty = true;
                 }
+            }
+            CoreEvent::Setup(e) => {
+                self.say(&format!("setup: {}", setup_news(&e)));
+                let actions = self.home.on_setup(&e, now);
+                self.act(actions);
             }
         }
     }
@@ -1216,6 +1230,36 @@ impl Front {
 
 /// A number that differs from one start to the next (std's own random hash keys).
 /// A kind in a journal line.
+/// A setup request's kind, for the journal.
+fn setup_word(r: &tern_api::setup::SetupRequest) -> &'static str {
+    use tern_api::setup::SetupRequest as R;
+    match r {
+        R::Start { .. } => "a setup page",
+        R::End { .. } => "the setup page's end",
+        R::Finish { .. } => "set up",
+        R::Again { .. } => "the setup again",
+        R::SshStatus { .. } => "SSH's status",
+        R::SshSwitch { on: true, .. } => "SSH on",
+        R::SshSwitch { on: false, .. } => "SSH off",
+        R::SshPassword { .. } => "a new SSH password",
+    }
+}
+
+/// The setup's news, for the journal: never the page's address or code.
+fn setup_news(e: &tern_api::setup::SetupEvent) -> String {
+    use tern_api::setup::SetupEvent as E;
+    match e {
+        E::Started { session, .. } => {
+            format!("the setup page open for {} s", session.expires_in.as_secs())
+        }
+        E::Ended { reason, .. } => format!("the setup page ended: {reason:?}"),
+        E::Section { section, result } => format!("{section:?} saved: {result:?}"),
+        E::Done { done, .. } => format!("set up: {done}"),
+        E::Ssh { status, .. } => format!("SSH: {status:?}"),
+        E::Refused { error, .. } => format!("refused: {error:?}"),
+    }
+}
+
 fn kind_word(kind: tern_api::library::Kind) -> &'static str {
     match kind {
         tern_api::library::Kind::Films => "film",

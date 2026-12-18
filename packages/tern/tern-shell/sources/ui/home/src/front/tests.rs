@@ -103,8 +103,23 @@ impl Rig {
         Rig::with(FakeCore::new().settings())
     }
 
-    /// A rig whose core starts with these settings.
-    fn with(settings: tern_api::settings::Snapshot) -> Rig {
+    /// A rig whose core starts with these settings, the box set up (no wizard).
+    fn with(mut settings: tern_api::settings::Snapshot) -> Rig {
+        for s in &mut settings.settings {
+            if s.key.as_str() == tern_api::setup::SETUP_DONE {
+                s.value = Value::Switch(true);
+            }
+        }
+        Rig::starting(settings)
+    }
+
+    /// A rig on a box not set up yet: the wizard shows.
+    fn first_start() -> Rig {
+        Rig::starting(FakeCore::new().settings())
+    }
+
+    /// A rig whose core starts with exactly these settings.
+    fn starting(settings: tern_api::settings::Snapshot) -> Rig {
         let display = FakeDisplay::new(output(HZ60, Transfer::Sdr));
         let plane: Box<dyn Plane> = Box::new(display.plane());
         let log = Rc::new(RefCell::new(Log::default()));
@@ -1792,3 +1807,5 @@ fn terns_entry_is_added_and_removed_only_at_the_users_word() {
     r.key(Key::Back);
     assert!(r.front.home.settings.hook.is_none());
 }
+
+mod wizard;

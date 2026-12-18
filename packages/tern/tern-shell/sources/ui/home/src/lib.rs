@@ -23,6 +23,8 @@
 //! followed, its words), `pictures` (the library's pictures: asked, uploaded a few a frame,
 //! kept within a budget, as data), `show` (a show's seasons and episodes, as decisions),
 //! `options` (a title's Options menu: a film's, a series', a season's, an episode's),
+//! `wizard` (the first-start wizard's decisions, ADR-0017), `ssh` (SSH's choice and the new
+//! password typed twice, the wizard's and Settings'),
 //! `folders` (the browser's listings), `view` and `motion` (what
 //! glides, on springs), `layout` (where
 //! everything goes, as data: `scene`), `levels` (what each piece of glass has beneath it:
@@ -73,6 +75,7 @@ mod shaders;
 pub mod shot;
 mod show;
 mod sources;
+mod ssh;
 mod stats;
 mod still;
 #[allow(unsafe_code, dead_code)]
@@ -82,6 +85,7 @@ mod system;
 mod testing;
 mod text;
 mod view;
+mod wizard;
 
 use std::io::Write;
 use std::time::Duration;

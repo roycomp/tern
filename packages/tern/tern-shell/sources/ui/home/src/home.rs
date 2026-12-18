@@ -56,6 +56,10 @@
 //! tab shown before it, the query cleared. A file plays under
 //! the player's keys (`crate::player`); when it ends Home is back where it was, the full list
 //! or the browser included.
+//!
+//! The first-start wizard (`crate::wizard`) lies over everything while it shows and takes
+//! the keys (its parts on the TV are Settings' rows, scoped); Home carries out what it asks
+//! (`home/setup.rs`).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -468,6 +472,9 @@ pub enum Action {
     /// Tern's entry on an instance: what an install would add, or the user's Add, Update or
     /// Remove (`crate::requests::HookDialog`).
     Hook(crate::requests::Arr, crate::requests::HookAsk),
+    /// A setup request, as it goes to the core (the wizard's, Settings' SSH and "Setup
+    /// wizard"); never logged with its password.
+    Setup(tern_api::setup::SetupRequest),
 }
 
 /// What was asked removed from the library: items (a film, a show's item, an episode), or a
@@ -551,6 +558,10 @@ pub struct Home {
     /// Where the focus was in each shelf's content, for Down from the bar.
     last_content: [Option<Focus>; 2],
     next_session: u64,
+    /// The first-start wizard, while it shows (`crate::wizard`).
+    pub wizard: Option<crate::wizard::Wizard>,
+    /// The setup's request ids.
+    setup_ids: crate::ssh::SetupIds,
 }
 
 impl Default for Home {
@@ -708,6 +719,8 @@ impl Home {
             going_down: None,
             last_content: [None; 2],
             next_session: 1,
+            wizard: None,
+            setup_ids: crate::ssh::SetupIds::default(),
         }
     }
 
@@ -1429,11 +1442,17 @@ impl Home {
             changed = true;
         }
         let mut out = Vec::new();
-        // the media sources' states followed while their section shows
-        let open = self.overlay == Some(Overlay::Settings) && self.settings.on_sources();
+        // the media sources' states followed while their section shows (and the wizard's
+        // summary, which says how many there are)
+        let open = (self.overlay == Some(Overlay::Settings) && self.settings.on_sources())
+            || self
+                .wizard
+                .as_ref()
+                .is_some_and(|w| w.step == crate::wizard::Step::Summary);
         if let Some(r) = self.settings.sources.poll(open, now) {
             out.push(Action::Sources(r));
         }
+        out.extend(self.setup_tick(now, &mut changed));
         // Radarr's and Sonarr's states the same, while Requests shows
         let open = self.overlay == Some(Overlay::Settings) && self.settings.on_requests();
         let setup = crate::requests::setup(&self.settings.snap);
@@ -1508,6 +1527,7 @@ impl Home {
         };
         let sources = self.settings.sources.deadline();
         let arr = self.settings.arr.deadline();
+        let wizard = self.wizard.as_ref().and_then(|w| w.deadline(now));
         [
             toast,
             player,
@@ -1516,6 +1536,7 @@ impl Home {
             typed,
             sources,
             arr,
+            wizard,
         ]
         .into_iter()
         .flatten()
@@ -1644,6 +1665,10 @@ impl Home {
     fn key_on(&mut self, key: Key, repeat: bool, now: Duration) -> Vec<Action> {
         if self.going_down.is_some() {
             return Vec::new();
+        }
+        // the wizard's own steps take every key (its parts on the TV are Settings')
+        if self.wizard.as_ref().is_some_and(|w| !w.on_tv()) {
+            return self.key_wizard(key, repeat, now);
         }
         if let Some(p) = self.playing.as_mut() {
             let out = p.key(key, repeat, now);
@@ -1825,12 +1850,22 @@ impl Home {
         };
         let live = self.frost_now();
         let out = self.settings.key_at(nav, live, now);
+        if let Some(t) = &out.toast {
+            self.toast(t, now);
+        }
+        if self.settings.scope.is_some() && (out.leave || out.next) {
+            // a wizard's part on the TV: Back is a step back, Skip or Next a step on
+            return self.wizard_moved(out.next);
+        }
         if out.leave {
             self.overlay = None;
             self.focus = Focus::Bar(Item::Settings);
         }
-        if let Some(t) = &out.toast {
-            self.toast(t, now);
+        if out.wizard {
+            return self.wizard_again();
+        }
+        if let Some(ask) = out.setup {
+            return vec![self.ssh_ask(ask)];
         }
         if let Some(name) = out.browse {
             // the source's folder, Settings behind it until the browser closes
@@ -2784,6 +2819,9 @@ impl Home {
         self.player_out(out, now)
     }
 }
+
+mod setup;
+pub use setup::wants_wizard;
 
 #[cfg(test)]
 mod tests;

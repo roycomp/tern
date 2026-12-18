@@ -108,7 +108,7 @@ fn height(r: &Row) -> f32 {
     match r.kind {
         RowKind::Heading => 64.0,
         RowKind::Category => 46.0,
-        RowKind::Group => 46.0,
+        RowKind::Group | RowKind::Warn => 46.0,
         RowKind::Setting | RowKind::Auto | RowKind::Old => ROW_PITCH,
     }
 }
@@ -202,7 +202,7 @@ pub fn targets(home: &Home, scroll: f32, col_scroll: f32, pop_scroll: f32) -> Ta
 }
 
 /// A source state's dot colour.
-fn dot_color(d: Dot) -> [f32; 4] {
+pub(super) fn dot_color(d: Dot) -> [f32; 4] {
     match d {
         Dot::Mounted => ON,
         Dot::Waiting => [0.42, 0.62, 0.96, 1.0],
@@ -212,7 +212,7 @@ fn dot_color(d: Dot) -> [f32; 4] {
 }
 
 /// A refusal's ink on the editor.
-const WARN: [f32; 4] = [1.0, 0.60, 0.54, 1.0];
+pub(super) const WARN: [f32; 4] = [1.0, 0.60, 0.54, 1.0];
 /// The editor: its width, a row's height and pitch, its head's height, the room under its
 /// rows (the refusal's line and the hint's), its corner.
 const ED_W: f32 = 860.0;
@@ -676,11 +676,35 @@ fn keyboard(fonts: &Fonts, home: &Home, view: &View, dy: f32, a: f32) -> Option<
     let kb = typing.kb;
     let columns = kb.layout.columns();
     let rows = kb.layout.rows.len();
-    let (w, h) = keyboard_size(columns, rows);
     let (x, y0) = keyboard_at(columns, rows, dy);
-    let y = y0 + 8.0 * (1.0 - t);
+    let springs = &view.set;
+    Some(keyboard_panel(
+        fonts,
+        &typing,
+        (x, y0 + 8.0 * (1.0 - t)),
+        (
+            springs.kb_col.value,
+            springs.kb_row.value,
+            springs.kb_w.value,
+        ),
+        a * t,
+    ))
+}
+
+/// A keyboard's glass panel with its top left at `(x, y)`: its title (in the warm red when it
+/// says what was wrong), the field with the text typed (a secret as dots) and a caret, the
+/// keys, the lens over the key at `lens` (first column, row, width in columns).
+pub(super) fn keyboard_panel(
+    fonts: &Fonts,
+    typing: &crate::settings::Typing,
+    (x, y): (f32, f32),
+    lens: (f32, f32, f32),
+    alpha: f32,
+) -> Layer {
+    let kb = typing.kb;
+    let (w, h) = keyboard_size(kb.layout.columns(), kb.layout.rows.len());
     let mut l = Layer {
-        alpha: a * t,
+        alpha,
         ..Layer::new()
     };
     l.shapes
@@ -695,7 +719,7 @@ fn keyboard(fonts: &Fonts, home: &Home, view: &View, dy: f32, a: f32) -> Option<
         x + KB_PAD,
         y + 38.0,
         w - 2.0 * KB_PAD,
-        grey(1.0, 0.62),
+        if typing.warn { WARN } else { grey(1.0, 0.62) },
     );
     // the field: the text typed (a key as dots), a caret after it
     let fx = x + KB_PAD;
@@ -727,25 +751,20 @@ fn keyboard(fonts: &Fonts, home: &Home, view: &View, dy: f32, a: f32) -> Option<
             .color(grey(1.0, 0.85)),
     );
     // the keys, the lens over the focused one
-    let springs = &view.set;
     keys(
         &mut l,
         fonts,
         kb,
         (x + KB_PAD, fy + KB_FIELD + 24.0),
-        (
-            springs.kb_col.value,
-            springs.kb_row.value,
-            springs.kb_w.value,
-        ),
+        lens,
         1.0,
     );
-    Some(l)
+    l
 }
 
 /// Text cut to `max` pixels, at `x`.
 #[allow(clippy::too_many_arguments)]
-fn fitted(
+pub(super) fn fitted(
     layer: &mut Layer,
     fonts: &Fonts,
     face: Face,
@@ -760,7 +779,7 @@ fn fitted(
 }
 
 /// Text ending at `right`; its width.
-fn right_aligned(
+pub(super) fn right_aligned(
     layer: &mut Layer,
     fonts: &Fonts,
     face: Face,
@@ -854,21 +873,43 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
     ));
     pane.shapes
         .push(glass(PANE_X, y, PANE_W, PANE_H, R_PANE, 0.0, TINT));
+    // a wizard's part on the TV: the wizard's title, its steps as the column (this one
+    // chosen, the rows focused), the part's name over its rows
+    let scope = s.scope;
     text(
         &mut pane,
         fonts,
         Face::Title,
-        "Settings",
+        if scope.is_some() {
+            "Set up Tern"
+        } else {
+            "Settings"
+        },
         COL_X + 20.0,
         y + 84.0,
         WHITE,
     );
-    if let Some(sec) = sections.get(s.section) {
+    let sections: Vec<crate::settings::Section> = match scope {
+        Some(_) => crate::wizard::TV_STEPS
+            .iter()
+            .map(|n| crate::settings::Section {
+                name: (*n).to_string(),
+                active: 0,
+                inactive: 0,
+            })
+            .collect(),
+        None => sections,
+    };
+    let chosen_at = scope.map_or(s.section, |sc| sc.part.index());
+    if let Some(name) = scope
+        .map(|sc| sc.part.name().to_string())
+        .or_else(|| sections.get(s.section).map(|sec| sec.name.clone()))
+    {
         fitted(
             &mut pane,
             fonts,
             Face::Title,
-            &sec.name,
+            &name,
             LIST_X + 20.0,
             y + 84.0,
             LIST_W - 40.0,
@@ -878,7 +919,7 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
     let col_scroll = springs.col_scroll.value;
     let item_y = |i: f32| COL_TOP + dy + (i - col_scroll) * COL_PITCH;
     // the chosen section: a faint capsule; the lens over it while the column has the focus
-    let chosen = item_y(s.section as f32);
+    let chosen = item_y(chosen_at as f32);
     pane.shapes.push(
         Shape::new(Kind::Fill, COL_X, chosen, COL_W, COL_ITEM, COL_ITEM * 0.5)
             .color(grey(1.0, 0.10 * side)),
@@ -901,7 +942,9 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
         if iy < COL_TOP + dy - 1.0 || iy + COL_ITEM > COL_BOTTOM + dy + 1.0 {
             continue;
         }
-        let ink = if sec.active > 0 || sec.name == media::SECTION {
+        let ink = if scope.is_some_and(|sc| i <= sc.part.index())
+            || (scope.is_none() && (sec.active > 0 || sec.name == media::SECTION))
+        {
             WHITE
         } else {
             grey(1.0, 0.55)
@@ -1042,6 +1085,18 @@ pub fn layers(fonts: &Fonts, home: &Home, view: &View, y: f32, a: f32) -> Vec<La
                         grey(1.0, 0.45 * f),
                     );
                 }
+            }
+            RowKind::Warn => {
+                fitted(
+                    &mut list,
+                    fonts,
+                    Face::Small,
+                    &r.label,
+                    LIST_X + 28.0,
+                    ry + 32.0,
+                    LIST_W - 56.0,
+                    scale(WARN, f),
+                );
             }
             RowKind::Setting | RowKind::Auto | RowKind::Old => {
                 let x = LIST_X + if r.indent { INDENT } else { 0.0 };
