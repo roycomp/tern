@@ -85,6 +85,11 @@ with the key it already has. Facts of their APIs (Radarr v5+, Sonarr v4.0.5+):
    Events a Sonarr names by a TVDB id alone get their TMDB id from TMDB's
    `/3/find/<id>?external_source=tvdb_id`; the ids an instance gave are kept with each file
    so a later recognition keeps them.
+8. **The UIs hear of it too:** each event naming a title's TMDB id (a show's found by its
+   TVDB id first) sends `LibraryEvent::ArrTitleGone` (the title deleted) or
+   `ArrTitleChanged` (a file imported or deleted), and each hourly reading of the titles
+   sends them for the titles missing, new or whose file came or went since the last reading
+   of the run (at most 50 a time), so a UI showing a title's state (ADR-0015, 6) asks again.
 
 ## Consequences
 

@@ -35,6 +35,20 @@ shares Tern reads; they take a title by its id over an HTTP API (v3) with an API
    only; never the key, a URL's path, a title or an instance's message.
 5. **The library doesn't change** when a title is requested: it shows up once the instance
    has fetched it and a scan finds its files. Tern still never writes to a share.
+6. **A title's state is the instance's own** (the user, 2026-12-18: "show radarr's real
+   state"), asked each time a UI shows it, never Tern's memory of a request:
+   `LibraryRequest::ArrTitleState { id, kind, tmdb_id }` answered once by
+   `LibraryEvent::ArrTitleState`, a `TitleState` (not there, unmonitored, wanted,
+   downloading with its percentage and time left, downloaded; a show's episode files of its
+   episodes) or a `RequestError`. One or two GETs (Radarr: `/movie?tmdbId=`, then
+   `/queue/details?movieId=` when it has no file; Sonarr: `/series?tvdbId=`, then
+   `/queue/details?seriesId=`); one state asked at a time (another: `Busy`), a
+   `RequestTitle` going first. `ArrTitleGone` and `ArrTitleChanged` (ADR-0016) tell a UI
+   to ask again.
+7. **Pick lists for the profile and folder settings** (the user, 2026-12-18): when the user
+   edits `*.quality_profile` or `*.root_folder`, a UI asks `LibraryRequest::ArrChoices`
+   (`GET /qualityprofile`, `GET /rootfolder`) and shows them as a list; the setting still
+   keeps the name or path chosen, empty for the instance's first.
 
 ## Consequences
 
@@ -42,4 +56,6 @@ shares Tern reads; they take a title by its id over an HTTP API (v3) with an API
   unreachable (the certificate is checked by name against the CA bundle): such a setup uses
   `http://` on the LAN or a name with a valid certificate.
 - A title Radarr or Sonarr already has is `AlreadyThere`, not an error, so a UI can mark it.
+- A title removed in the instance (while downloading or after) shows as not there the next
+  time a UI asks, and at once when the instance told the box (ADR-0016).
 - The UIs place the settings and the request action; the GPU UI follows the API.
