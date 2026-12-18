@@ -766,3 +766,18 @@ After trying image `bac9910-home`:
   full plot summary. the detailed information panel should fade in on the right hand side,
   leaving the left hand side for the full description. remove the cast row altogether."
 - "when everything is done build and flash"
+- "i meant i want the details page to come up immediately when i press details instead of when
+  i press down when already on the details page. also, forget the side to side split. do top
+  and bottom instead. with the further details under the full description. you can also remove
+  the functionality that wraps the info line under the clearlogo as it can use the full width
+  of the movie. keep the play and options buttons visible on the details page though."
+- "when scrolling through any titles, instead of going to an intermediate black screen for the
+  background before the new background downloads, just hold the old background till the new
+  one is ready and then fade to it instead of fading to black and then from black to the new
+  background"
+- "when requesting series, is it possible to only request a specific season? ... it would be
+  good to just be able to request one specific season if i just want to try it out first. if
+  a series doesnt have all seasons, it should show a 'request more' button both in the explore
+  and tv views. it should also have the play button though. when 'request more' is clicked it
+  should give options of any seasons which are not fully downloaded. there should also be an
+  'all' options there. if none of this is easily possible then forget about it."

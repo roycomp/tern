@@ -2960,3 +2960,24 @@ for a new session now says `CLAUDE.md` is already loaded.
 - Read-only checks: tern-shell active, 0 restarts, 0 panics; ssh=on, password=changed; the
   hooks' listener open, the setup page closed; the start scan clean, no TMDB failures this
   start; the box idle; no kernel errors.
+
+## 2026-12-18 — Details as one page; the backdrop held until the next is ready; season requests
+
+- Asked: Details opens the full page at once, stacked top to bottom, the info line full
+  width, Play and Options kept; hold the old backdrop until the new one is ready and fade
+  straight to it; request a show's seasons one by one, with "Request more" (incomplete
+  seasons plus "All") on Explore and TV, Play kept.
+- UI 636bb44, b5356d5 (a lint fix and the arms main needed): one column: logo, info line,
+  full plot (12 lines at most, the last two fading), Play/Options, then the information
+  panel (film | file) whose top edge shows at the foot until Down scrolls the page.
+- UI 1cd14ca: the old backdrop stays until the focused title's is ready, then cross-fades;
+  late arrivals for titles that lost the focus are never drawn; no backdrop at all fades to
+  the plain background.
+- Core 00b3cb3, 06c10bc: `LibraryRequest::RequestSeasons { seasons: SeasonPick }` (adds
+  with only the picked seasons monitored and `monitorNewItems: none`, or flips only those
+  seasons' flags on an existing series, read back; SeasonSearch, or SeriesSearch past 5;
+  never an unmonitor or a delete; an unmonitored series is set monitored); `ArrTitleState`
+  gains per-season state. UI 0718bbf: the season chooser on a new show's Request;
+  "Request more" on Explore's title screen and as a bubble on the TV show's season bar.
+- Tests: workspace 1795 (UI 381); fmt and clippy clean. Logs: 2026-12-18-details-rework.md,
+  -season-requests-core.md, -season-requests-ui.md.

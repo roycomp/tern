@@ -133,3 +133,4 @@ Logs are named `docs/logs/YYYY-MM-DD-<topic>-<what>.md` (or `.log`), local only,
 | Review f3b9076..3c38393; arrivals spin fixed, told imports during playback | `journal.md:2932` 2026-12-18 — Review of f3b9076..3c38393 | [0016](decisions/0016-radarr-and-sonarr-tell-tern.md) | `docs/logs/2026-12-18-review-batch-3c38393.md` |
 | A film's information state reworked (logo up, wrap at half width, info right, no cast) | `journal.md:2944` 2026-12-18 — A film's information state reworked | [design](ui/design.md) | `docs/logs/2026-12-18-details-rework.md` |
 | 276f96a-home built and installed | `journal.md:2955` 2026-12-18 — 276f96a-home built and installed | — | `docs/logs/2026-12-18-pi-update-276f96a.log` |
+| Details one page; backdrop held until ready; per-season Sonarr requests, Request more | `journal.md:2964` 2026-12-18 — Details as one page; … | [0015](decisions/0015-requests-to-radarr-and-sonarr.md) | `docs/logs/2026-12-18-season-requests-ui.md` |
