@@ -900,7 +900,9 @@ impl Server {
         })
     }
 
-    /// SSH on or off, and root's password when one is given (typed twice).
+    /// SSH on or off, and root's password when one is given (typed twice). The password is
+    /// set first, and SSH switched on only once it is: a password that fails leaves SSH as it
+    /// was (never on with the old one because of this form).
     fn ssh(&mut self, form: &Form) -> SectionResult {
         let refused = |e| SectionResult::Refused(SectionRefusal::Ssh(e));
         let Some(gate) = self.ssh.clone() else {
@@ -919,14 +921,14 @@ impl Server {
                 return refused(SshError::Refused(p));
             }
         }
-        if let Err(e) = gate.switch(on) {
-            return refused(e);
-        }
         if on && !password.is_empty() {
             let secret = Wiped::from_str(password);
             if let Err(e) = gate.set_password(&secret) {
                 return refused(e);
             }
+        }
+        if let Err(e) = gate.switch(on) {
+            return refused(e);
         }
         SectionResult::Saved
     }

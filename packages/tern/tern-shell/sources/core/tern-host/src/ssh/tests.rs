@@ -13,6 +13,8 @@ pub(crate) struct FakeHelper {
 pub(crate) struct FakeState {
     pub(crate) status: SshStatus,
     pub(crate) fail: Option<SshError>,
+    /// `set-password` alone fails so.
+    pub(crate) fail_password: Option<SshError>,
     pub(crate) calls: Vec<String>,
     /// Held up until the test lets it go (a slow helper).
     pub(crate) gate: Option<Receiver<()>>,
@@ -26,6 +28,7 @@ impl Default for FakeState {
                 password: SshPassword::Default,
             },
             fail: None,
+            fail_password: None,
             calls: Vec::new(),
             gate: None,
         }
@@ -59,9 +62,11 @@ impl SshHelper for Arc<FakeHelper> {
     }
 
     fn set_password(&self, password: &[u8]) -> Result<(), SshError> {
-        self.call(format!("set-password ({} bytes)", password.len()))?
-            .status
-            .password = SshPassword::Changed;
+        let mut s = self.call(format!("set-password ({} bytes)", password.len()))?;
+        if let Some(e) = &s.fail_password {
+            return Err(e.clone());
+        }
+        s.status.password = SshPassword::Changed;
         Ok(())
     }
 }

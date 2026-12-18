@@ -581,6 +581,62 @@ fn each_section_is_saved_checked_told_and_no_secret_comes_back() {
     assert!(bodies.iter().all(|b| b.len() < 10 * 1024));
 }
 
+/// SSH asked on with a new password: the password first, SSH on only once it is set; a
+/// password that fails leaves SSH off.
+#[test]
+fn ssh_is_switched_on_only_after_its_new_password() {
+    const PASSWORD: &str = "a+new+root+password";
+    let form = format!("code=482916&section=ssh&ssh=on&password={PASSWORD}&password2={PASSWORD}");
+    let helper = Arc::new(FakeHelper::default());
+    {
+        let mut h = helper.state.lock().expect("helper");
+        h.status.on = false;
+        h.fail_password = Some(SshError::Failed);
+    }
+    let s = stand(config(), Some(SshGate::new(Box::new(helper.clone()))));
+    let (status, _, _) = post(s.port(), &form);
+    assert_eq!(status, "HTTP/1.0 200 OK");
+    {
+        let mut h = helper.state.lock().expect("helper");
+        assert!(!h.status.on, "SSH stays off when its password fails");
+        assert!(
+            !h.calls.iter().any(|c| c.starts_with("switch")),
+            "{:?}",
+            h.calls
+        );
+        h.fail_password = None;
+        h.calls.clear();
+    }
+    let (status, _, _) = post(s.port(), &form);
+    assert_eq!(status, "HTTP/1.0 200 OK");
+    let h = helper.state.lock().expect("helper");
+    assert!(h.status.on && h.status.password == SshPassword::Changed);
+    let order: Vec<&str> = h
+        .calls
+        .iter()
+        .map(String::as_str)
+        .filter(|c| *c != "status")
+        .collect();
+    assert_eq!(order, ["set-password (19 bytes)", "switch true"]);
+    drop(h);
+    let told: Vec<SectionResult> = s
+        .state()
+        .told
+        .iter()
+        .filter_map(|e| match e {
+            SetupEvent::Section { result, .. } => Some(result.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            SectionResult::Refused(SectionRefusal::Ssh(SshError::Failed)),
+            SectionResult::Saved
+        ]
+    );
+}
+
 #[test]
 fn stopping_closes_the_port_at_once() {
     let mut s = stand(config(), None);
