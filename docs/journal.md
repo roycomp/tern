@@ -2893,3 +2893,27 @@ for a new session now says `CLAUDE.md` is already loaded.
   checksum OK); installed at 20:05 UTC, back on 5add860 at 20:06 (no hang). Read-only: tern-
   shell active, 0 restarts, no panics; tern-ssh status ssh=on password=changed (correct: the
   user's own password); 8376 listening (both entries installed), 8377 closed.
+
+## 2026-12-18 — Hero and details aligned; player fades only; arrival notices; a film's information; Top rated by window; carets
+
+- Asked (several messages): wording ("The instance's default", "Queued"); the hero card and
+  the details screen aligned with Details morphing into Options; Resume/Continue/Play; the
+  OSD logo's shadow by its shape and a shorter bar; fades only over video; an import notice
+  ("Downloaded: Name" for a title requested through Tern); a film's information below its
+  details with a cast row; Movies' Top row like Explore's with a time scale; no peeking rows;
+  fixed caret icons. The first row under the hero keeps its peek (the user).
+- UI (b664578, 7daefdd, a60b88f, 9e8baca): hero and details shared rectangles equal (a 9 px
+  drop and a 5% Play growth before), one capsule morphs Details to Options; Resume/Continue
+  from the core's Continue row; the clearlogo's shadow from its own alpha; the OSD bar 210 to
+  174 px; everything over video fades only (tested). 63cba5e, 13c6cbc: rows below draw
+  nothing until near, Phosphor carets fixed bottom-left.
+- Core (38f5fd2, 4fc50bf, 6bfd0c6, 3e49201, cd33b03, 3a88ddf, fa8d5b1, eff4c58, b2be492):
+  writers/creators and 20 cast with portraits; `Arrived` notices (bursts coalesced after
+  8 s; requests kept 30 days, 0600); a read-only file probe (nice 19, one at a time, 20 s,
+  cached) giving container, video, HDR/DV, audio, subtitles; `Row::TopRated(Window)`.
+- UI (3b22f4d, 18325f7, 60a92c7): Top rated by window on Movies and TV (replaces "Top of the
+  last 12 months"); the notice capsule (fade only, never focus; "N titles added" when
+  queued); the film's information section and cast row. A show's screen has no such section
+  yet (open: where its creators and cast go).
+- Tests: workspace pass (core 1749, UI 370); fmt and clippy clean. Logs:
+  2026-12-18-hero-details.md, -rows-arrows.md, -arrived-info-core.md, -arrived-info-ui.md.

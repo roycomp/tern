@@ -718,3 +718,41 @@ After trying image `bac9910-home`:
 - "i added mu public keys from this machine to tern so you should be able to connect to it
   again. when its done build and flash it."
 - (build and install once that is done, as asked above)
+
+## 2026-12-18 — Wording; the hero card and the details screen aligned, Details morphs to Options
+
+- "- The instance's default - Yes queued - The alignment of all the elements of the hero card
+  on the home screen and those after you click details on the hero card is off. Make sure all
+  the text and logo and everything is in the same place between the two. The button name will
+  change from details to option and this should be a nice morph of the buttons rather than a
+  simple fade between them"
+- "If the hero card is a movie in progress or series of which an episode is in progress it
+  should say resume instead of play. If it's a series that in progress but no a episode is
+  mid playing then it should say continue and play the next episode after the last watched."
+- "Also change the shadow of the clear logo in the player osd such that it dynamically adapts
+  to the shape of the clear logo. And make the osd bottom bar less tall. There's a lot of
+  dead space."
+- "does tern show an on screen notification when a file is imported? both when other content
+  is playing and when on the home screen? if not, add one. something fairly discreet. also in
+  the player ui, remove all the motion from animations, only keep the fading. motion looks bad
+  at 24hz, fading is better."
+- "if the notification comes from a movie which was recently requested from tern, the
+  notification should say "Downloaded: Movie Name" without the year."
+
+## 2026-12-18 — A film's details: more information below (crew, cast, file)
+
+- "when on a movie's details page, pressing down should show a bunch of info about the movie.
+  things like the director, the cast, the source file name, the specs of the file like hdr
+  formats, resolution, audio formats, language, runtime. the cast can be a row at the bottom
+  you can scroll through."
+
+## 2026-12-18 — Movies' "Top of" row like Explore's; no peeking title; fixed arrow icons
+
+- "in the movies view the "top of ..." section should look like the one in the explore view,
+  with the time scale selectable. also when that row is off screen at the bottom before its
+  brought up, you can just barely see the top of the"top of the last 12 months" title. it would
+  be nicer if it was not visible. The arrow on the left should be indication enough. also
+  everywhere there are those indicator arrows, i want proper arrow icons in the bottom left
+  corner that dont move with the screen, they just fade in and out as appropriate."
+- "leave it as is" (the first row under the hero keeps showing its top fifth).
+- "when its done build and flash it"
