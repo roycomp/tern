@@ -114,7 +114,9 @@ fetched at `w185` only when a UI asks; a film's directors and writers, the jobs 
 and Writer; a show's creators), and `FileInfo` answers what FFmpeg reads of an item's file
 (container, size, duration, video with Dolby Vision, HDR10, HDR10+, HLG or SDR, audio with
 Atmos and DTS:X, subtitles), probed read-only on a thread of its own at nice 19, one at a
-time, `TimedOut` past 20 s, kept per file, size and time.
+time, `TimedOut` past 20 s, kept per file, size and time. `Row::TopRated(Window)` is the
+library's "Top rated" with Explore's time scale (7, 30, 365 days, all time), ranked by
+`explore.top_rated_by` as Explore is; `TopOfYear` stays as it was (12 months, IMDb's).
 
 ### 8. When it works
 
