@@ -16,6 +16,9 @@ PKG_TOOLCHAIN="manual"
 # storage-network-<name>.mount and .automount units into /run/systemd/system, at boot and
 # whenever either file changes (docs/decisions/0014-media-sources-in-settings.md). The
 # tool's docstring has the file formats and the rules.
+# The mounts come after tern-network-wait.service, which waits 10 s at most for connman to
+# have a connection (the binary is connman's, part of every image), unless
+# /storage/.config/tern-no-network-wait is there.
 
 makeinstall_target() {
   mkdir -p ${INSTALL}/usr/bin
@@ -26,6 +29,7 @@ makeinstall_target() {
 post_install() {
   # the service runs once at boot, wanted by tern.target (which tern-shell installs, as
   # the automounts it replaces were); the path unit starts it again at each change
+  enable_service tern-network-wait.service
   enable_service tern-sources.service
   enable_service tern-sources.path
 }

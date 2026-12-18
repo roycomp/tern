@@ -1,8 +1,8 @@
 [Unit]
 Description=Set up the media sources' read-only network mounts
 # the units it writes only name /storage/network/<name>, so /storage must be there; no
-# wait for the network (a share is mounted on first access, never at boot); before the
-# program, so its folders are there when it looks
+# wait for the network here (a share is mounted on first access, and only that mount waits,
+# for tern-network-wait.service); before the program, so its folders are there when it looks
 After=local-fs.target
 Before=tern-shell.service
 

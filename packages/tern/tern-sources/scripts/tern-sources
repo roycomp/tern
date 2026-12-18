@@ -365,15 +365,16 @@ def unit_texts(source):
     cred = cred_path(name) if source["cred_text"] is not None else None
     kind = "nfs" if source["type"] == "nfs" else "cifs"
     # Mounted on first access, not at boot: a server that is down never holds up the boot
-    # or tern-shell, and each access tries again. No wait for the network (connman's
-    # network-online.service can take 30 s): without it the mount fails at once and the
-    # next access retries. TimeoutSec bounds an access that triggers the mount; never
-    # refused for too many starts, so the automount doesn't give up. Unmounted after
-    # 10 minutes unused.
+    # or tern-shell, and each access tries again. The mount alone comes after
+    # tern-network-wait.service (10 s at most, once in a boot), so that an access in the
+    # first seconds of a boot doesn't fail before the box has an address. TimeoutSec
+    # bounds the mount itself; never refused for too many starts, so the automount doesn't
+    # give up. Unmounted after 10 minutes unused.
     mount = """[Unit]
 Description=Network media share %(name)s, read-only %(mark)s
 DefaultDependencies=no
-After=network.target
+Wants=tern-network-wait.service
+After=network.target tern-network-wait.service
 Conflicts=umount.target
 Before=umount.target
 StartLimitIntervalSec=0

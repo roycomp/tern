@@ -151,13 +151,32 @@ check("Where=/storage/network/films\n" in films, "Where")
 check("Type=nfs\n" in films and "Options=" + NFS + "\n" in films, "nfs Type, Options")
 check("Description=Network media share films, read-only (tern-sources)\n" in films, "desc")
 check("TimeoutSec=10\n" in films and "StartLimitIntervalSec=0\n" in films, "timeouts")
-check("DefaultDependencies=no\n" in films and "After=network.target\n" in films, "deps")
+check("DefaultDependencies=no\n" in films
+      and "After=network.target tern-network-wait.service\n" in films, "deps")
+check("Wants=tern-network-wait.service\n" in films, "mount wants the network wait")
 box = text(m.UNITDIR + "/storage-network-box\\x2dsets.mount")
 check("What=//files.example/media/box-sets\n" in box, "smb What")
 check("Type=cifs\n" in box and "Options=" + SMB % "guest" + "\n" in box, "smb guest")
 auto = text(m.UNITDIR + "/storage-network-films.automount")
 check("Where=/storage/network/films\n" in auto and "TimeoutIdleSec=600\n" in auto, "automount")
 check("[Install]\nWantedBy=tern.target\n" in auto, "automount install")
+check("tern-network-wait" not in auto, "automount doesn't wait for the network")
+
+# --- the wait itself, and that only the mounts are ordered after it
+units_dir = os.path.join(here, "..", "system.d")
+wait = text(os.path.join(units_dir, "tern-network-wait.service")).split("\n")
+for line in ("DefaultDependencies=no", "After=connman.service",
+             "Before=network-online.target", "Conflicts=shutdown.target",
+             "ConditionPathExists=!/dev/.kernel_ipconfig",
+             "ConditionPathExists=!/storage/.config/tern-no-network-wait",
+             "Type=oneshot", "RemainAfterExit=yes",
+             "ExecStart=-/usr/sbin/connmand-wait-online --timeout=10",
+             "WantedBy=tern.target"):
+    check(line in wait, "network wait: " + line)
+for other in (os.path.join(units_dir, "tern-sources.service"),
+              os.path.join(here, "..", "..", "tern-shell", "system.d", "tern-shell.service")):
+    directives = [l for l in text(other).split("\n") if not l.startswith("#")]
+    check("tern-network-wait" not in "\n".join(directives), "no network wait in " + other)
 check("Description=Network media share films, mounted on first access (tern-sources)\n"
       in auto, "automount desc")
 check(calls == [["daemon-reload"], ["start", "storage-network-films.automount",

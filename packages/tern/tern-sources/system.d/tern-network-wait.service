@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) Team LibreELEC (https://libreelec.tv)
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+# Adapted from LibreELEC's packages/network/connman/system.d/network-online.service.
+# That file has no licence header of its own; LibreELEC as a whole is under the GPL v2.
+
+[Unit]
+Description=Wait for the network before the media shares are mounted
+# the generated storage-network-*.mount units want this and come after it; nothing else
+# waits (tern-shell doesn't). Once it has ended it stays active, so a box without a
+# network waits once in a boot, not at every access
+DefaultDependencies=no
+After=connman.service
+Before=network-online.target
+Conflicts=shutdown.target
+ConditionPathExists=!/dev/.kernel_ipconfig
+# the setting: this file there turns the wait off
+ConditionPathExists=!/storage/.config/tern-no-network-wait
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# ends when connman has a connection with an address (state ready or online, no internet
+# check), or after 10 s: "-" so that giving up is no failed unit
+ExecStart=-/usr/sbin/connmand-wait-online --timeout=10
+
+[Install]
+WantedBy=tern.target

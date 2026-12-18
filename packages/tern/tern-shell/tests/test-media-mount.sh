@@ -320,7 +320,8 @@ if command -v systemd-analyze >/dev/null; then
     mapfile -t files < <(generated "${case}")
     check_dir="${scratch}/${case}.verify"
     mkdir -p "${check_dir}"
-    cp "$(units "${case}")"/* "${pkg}/system.d/tern.target" "${check_dir}/"
+    cp "$(units "${case}")"/* "${pkg}/system.d/tern.target" \
+      "${pkg}/../tern-sources/system.d/tern-network-wait.service" "${check_dir}/"
     check "${case}: systemd-analyze verify" \
       eval '(cd "${check_dir}" && systemd-analyze verify "${files[@]/#/./}")'
   done
