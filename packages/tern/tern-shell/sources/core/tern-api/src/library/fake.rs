@@ -31,6 +31,11 @@
 //! the row is empty) until [`FakeLibrary::set_today`] moves it;
 //! [`FakeLibrary::set_rated`]`(false)` makes them "not yet", as before any ratings came.
 //!
+//! Requests to Radarr and Sonarr, answered at once: a film's [`REQUEST_THERE`] (an Explore
+//! film's) and a library film's are [`RequestOutcome::AlreadyThere`], any other film is
+//! [`RequestOutcome::Added`], a show is [`RequestError::NotConfigured`] (no Sonarr set up);
+//! `ArrStatus` says Radarr is connected ([`RADARR_VERSION`]) and Sonarr off.
+//!
 //! Search (`search`): the library's films and show by their titles, TMDB's half from the
 //! Explore catalogues, one of them a title of the library's (given as the library's entry).
 
@@ -43,11 +48,11 @@ use std::time::Duration;
 use std::sync::Arc;
 
 use super::{
-    Artwork, ArtworkChoice, ArtworkChoices, CastMember, Date, Details, ExploreList, Image, Item,
-    ItemId, ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest, List, MAX_ITEMS, MAX_ROW,
-    MAX_TOP_OF_YEAR, MatchState, NotYet, PictureId, PlaceId, PlaceInfo, PlaceSetting, RatingSource,
-    Ratings, Recording, Row, SAVE_EVERY, ScanCounts, Score, Season, ShowId, Sort, Title, UserState,
-    start_at,
+    ArrState, Artwork, ArtworkChoice, ArtworkChoices, CastMember, Date, Details, ExploreList,
+    Image, Item, ItemId, ItemKind, Kind, LibraryError, LibraryEvent, LibraryRequest, List,
+    MAX_ITEMS, MAX_ROW, MAX_TOP_OF_YEAR, MatchState, NotYet, PictureId, PlaceId, PlaceInfo,
+    PlaceSetting, RatingSource, Ratings, Recording, RequestError, RequestOutcome, Row, SAVE_EVERY,
+    ScanCounts, Score, Season, ShowId, Sort, Title, UserState, start_at,
 };
 use crate::CoreEvent;
 use crate::playback::fake::FakeSessions;
@@ -166,6 +171,12 @@ fn of_the_year(d: &Details, today: Date) -> bool {
 
 /// The fake's one show.
 pub const SHOW: ShowId = ShowId(1);
+
+/// A film Radarr has already (an Explore film not in the library): `RequestTitle` answers
+/// [`RequestOutcome::AlreadyThere`].
+pub const REQUEST_THERE: u64 = 910_003;
+/// The fake Radarr's version, as `ArrStatus` gives it.
+pub const RADARR_VERSION: &str = "5.0.0.1";
 /// Its item's id in `All` of shows ([`show_item`]).
 const SHOW_ITEM: u64 = 1001;
 /// Its item in `All` of shows.
@@ -1321,6 +1332,41 @@ impl FakeLibrary {
             LibraryRequest::ExploreDetails { id, kind, tmdb_id } => {
                 vec![self.explore_details(*id, *kind, *tmdb_id).into()]
             }
+            LibraryRequest::RequestTitle { id, kind, tmdb_id } => {
+                let in_library = self.entries.iter().any(|e| {
+                    e.kind == *kind
+                        && e.item
+                            .details
+                            .as_ref()
+                            .is_some_and(|d| d.tmdb_id == Some(*tmdb_id))
+                });
+                let result = match kind {
+                    Kind::Shows => Err(RequestError::NotConfigured),
+                    Kind::Films if in_library || *tmdb_id == REQUEST_THERE => {
+                        Ok(RequestOutcome::AlreadyThere)
+                    }
+                    Kind::Films => Ok(RequestOutcome::Added),
+                };
+                vec![
+                    LibraryEvent::TitleRequested {
+                        id: *id,
+                        kind: *kind,
+                        tmdb_id: *tmdb_id,
+                        result,
+                    }
+                    .into(),
+                ]
+            }
+            LibraryRequest::ArrStatus { id } => vec![
+                LibraryEvent::ArrStatus {
+                    id: *id,
+                    radarr: ArrState::Connected {
+                        version: RADARR_VERSION.into(),
+                    },
+                    sonarr: ArrState::Off,
+                }
+                .into(),
+            ],
         }
     }
 
@@ -2181,6 +2227,55 @@ mod tests {
         assert_eq!(
             core.library().item(orbit).and_then(|i| i.state.resume),
             Some(at)
+        );
+    }
+
+    #[test]
+    fn a_title_asked_of_radarr_or_sonarr_and_their_states() {
+        let mut lib = FakeLibrary::new();
+        let mut s = FakeSessions::new();
+        let mut ask = |kind, tmdb_id| {
+            let out = lib.request(
+                &LibraryRequest::RequestTitle {
+                    id: QueryId(5),
+                    kind,
+                    tmdb_id,
+                },
+                &mut s,
+            );
+            match out.as_slice() {
+                [
+                    CoreEvent::Library(LibraryEvent::TitleRequested {
+                        id: QueryId(5),
+                        kind: k,
+                        tmdb_id: t,
+                        result,
+                    }),
+                ] if *k == kind && *t == tmdb_id => result.clone(),
+                other => panic!("not the answer: {other:?}"),
+            }
+        };
+        assert_eq!(ask(Kind::Films, 910_001), Ok(RequestOutcome::Added));
+        assert_eq!(
+            ask(Kind::Films, REQUEST_THERE),
+            Ok(RequestOutcome::AlreadyThere)
+        );
+        assert_eq!(
+            ask(Kind::Films, 900_101),
+            Ok(RequestOutcome::AlreadyThere),
+            "a library film"
+        );
+        assert_eq!(ask(Kind::Shows, 920_001), Err(RequestError::NotConfigured));
+        let out = lib.request(&LibraryRequest::ArrStatus { id: QueryId(6) }, &mut s);
+        assert_eq!(
+            out,
+            vec![CoreEvent::Library(LibraryEvent::ArrStatus {
+                id: QueryId(6),
+                radarr: ArrState::Connected {
+                    version: RADARR_VERSION.into()
+                },
+                sonarr: ArrState::Off,
+            })]
         );
     }
 }

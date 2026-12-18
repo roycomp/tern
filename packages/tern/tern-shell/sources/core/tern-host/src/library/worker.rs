@@ -298,10 +298,13 @@ impl Worker {
             LibraryRequest::ExploreDetails { id, kind, tmdb_id } => {
                 self.explore_details(id, kind, tmdb_id);
             }
-            // the scanner's, the pictures' thread's and the search's, never sent here
+            // the scanner's, the pictures' thread's, the search's and the requests' thread's,
+            // never sent here
             LibraryRequest::Scan
             | LibraryRequest::Picture { .. }
-            | LibraryRequest::Search { .. } => {}
+            | LibraryRequest::Search { .. }
+            | LibraryRequest::RequestTitle { .. }
+            | LibraryRequest::ArrStatus { .. } => {}
         }
     }
 
@@ -598,6 +601,9 @@ impl Worker {
                 id,
                 results: Err(refusal),
             }),
+            LibraryRequest::RequestTitle { id, kind, tmdb_id } => {
+                self.tell(super::arr::refused(id, kind, tmdb_id, refusal))
+            }
             LibraryRequest::Play { session, item } => (self.notify)(LibraryNote::Resolved {
                 session,
                 item,
@@ -611,7 +617,8 @@ impl Worker {
             | LibraryRequest::SetArtwork { .. }
             | LibraryRequest::ResetArtwork
             | LibraryRequest::Scan
-            | LibraryRequest::SetPlace { .. } => {
+            | LibraryRequest::SetPlace { .. }
+            | LibraryRequest::ArrStatus { .. } => {
                 self.tell(LibraryEvent::Refused { request, refusal })
             }
         }
@@ -813,7 +820,9 @@ impl Worker {
             | LibraryRequest::Episodes { .. }
             | LibraryRequest::Details { .. }
             | LibraryRequest::Explore { .. }
-            | LibraryRequest::ExploreDetails { .. } => return,
+            | LibraryRequest::ExploreDetails { .. }
+            | LibraryRequest::RequestTitle { .. }
+            | LibraryRequest::ArrStatus { .. } => return,
         };
         // a show's: every episode of it on the box
         if let Some(group) = conv::show_of_item(item) {

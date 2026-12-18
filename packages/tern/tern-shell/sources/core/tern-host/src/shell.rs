@@ -771,6 +771,7 @@ impl<S: EventSource> Shell<S> {
                 Ok(host) => {
                     // the first settings: nothing changed for a UI
                     let _ = host.set_prefs(settings.prefs().library());
+                    host.set_arr(settings.prefs().arr());
                     Some(host)
                 }
                 Err(e) => {
@@ -1909,7 +1910,10 @@ impl<S: EventSource> Shell<S> {
             self.send(event.into());
         }
         let changed = match &self.library {
-            Some(lib) => lib.set_prefs(self.settings.prefs().library()),
+            Some(lib) => {
+                lib.set_arr(self.settings.prefs().arr());
+                lib.set_prefs(self.settings.prefs().library())
+            }
             None => Vec::new(),
         };
         for e in changed {
@@ -2131,7 +2135,9 @@ impl<S: EventSource> Shell<S> {
             | LibraryRequest::Details { .. }
             | LibraryRequest::Explore { .. }
             | LibraryRequest::ExploreDetails { .. }
-            | LibraryRequest::Search { .. } => {
+            | LibraryRequest::Search { .. }
+            | LibraryRequest::RequestTitle { .. }
+            | LibraryRequest::ArrStatus { .. } => {
                 if let Err(e) = lib.ask(r.clone()) {
                     self.library_refused(r, e);
                 }
@@ -2192,6 +2198,9 @@ impl<S: EventSource> Shell<S> {
                 id,
                 results: Err(refusal),
             },
+            LibraryRequest::RequestTitle { id, kind, tmdb_id } => {
+                crate::library::arr::refused(id, kind, tmdb_id, refusal)
+            }
             LibraryRequest::Play { .. }
             | LibraryRequest::SetWatched { .. }
             | LibraryRequest::ClearResume { .. }
@@ -2201,7 +2210,8 @@ impl<S: EventSource> Shell<S> {
             | LibraryRequest::SetArtwork { .. }
             | LibraryRequest::ResetArtwork
             | LibraryRequest::Scan
-            | LibraryRequest::SetPlace { .. } => LibraryEvent::Refused {
+            | LibraryRequest::SetPlace { .. }
+            | LibraryRequest::ArrStatus { .. } => LibraryEvent::Refused {
                 request: r,
                 refusal,
             },
@@ -2391,7 +2401,9 @@ impl<S: EventSource> Shell<S> {
                 results: Err(_), ..
             }
             | LibraryEvent::Playing { .. }
-            | LibraryEvent::Refused { .. } => {}
+            | LibraryEvent::Refused { .. }
+            | LibraryEvent::TitleRequested { .. }
+            | LibraryEvent::ArrStatus { .. } => {}
         }
     }
 

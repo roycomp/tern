@@ -275,8 +275,10 @@ impl ExplorePage {
             | LibraryEvent::ArtworkReset { .. }
             | LibraryEvent::Matching { .. }
             | LibraryEvent::RatingsChanged { .. }
-            // the text UI has no search (the GPU UI's)
-            | LibraryEvent::Search { .. } => Step::Nothing,
+            // the text UI has no search (the GPU UI's), nor asks Radarr or Sonarr
+            | LibraryEvent::Search { .. }
+            | LibraryEvent::TitleRequested { .. }
+            | LibraryEvent::ArrStatus { .. } => Step::Nothing,
         }
     }
 }

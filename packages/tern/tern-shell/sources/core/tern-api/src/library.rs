@@ -199,6 +199,27 @@
 //! the core never writes it down, never keeps it past the run's memory of the last queries,
 //! and never puts it in its journal ([`SearchQuery`]'s `Debug` gives its length only).
 //!
+//! # Requests to Radarr and Sonarr
+//!
+//! (docs/decisions/0015-requests-to-radarr-and-sonarr.md) A film or a show not in the library
+//! (an Explore entry's, a search's remote entry's) can be asked of the user's own Radarr
+//! (films) or Sonarr (shows), as the settings name them (`crate::settings`' comment,
+//! "Requests"): [`LibraryRequest::RequestTitle`] by its kind and TMDB id, answered once by
+//! [`LibraryEvent::TitleRequested`]: [`RequestOutcome::Added`] (added, monitored, and
+//! searched for when the setting says so) or [`RequestOutcome::AlreadyThere`] (the instance
+//! has it already), or why not ([`RequestError`]). Radarr is told the film's TMDB id; Sonarr
+//! the show's TVDB id, which the core asks TMDB for. Nothing else leaves the box: no title, no
+//! path. The library doesn't change: a title asked for shows up in it once the instance has
+//! fetched it and a scan finds its files.
+//!
+//! The requests run on a thread of their own, one at a time (each a few calls to the
+//! instance, each within 10 s): a `RequestTitle` while another waits or runs is answered
+//! [`RequestError::Busy`].
+//!
+//! [`LibraryRequest::ArrStatus`] asks each instance whether it answers with its URL and key
+//! (a cheap call), for a settings page to show beside them: [`LibraryEvent::ArrStatus`], an
+//! [`ArrState`] for each. It waits behind a `RequestTitle` under way.
+//!
 //! # What the core records
 //!
 //! For every file played (through the library or the browser), the core keeps where it
@@ -944,6 +965,73 @@ pub struct SearchResults {
     pub tmdb: TmdbSearch,
 }
 
+/// What a request to Radarr or Sonarr did ([`LibraryEvent::TitleRequested`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RequestOutcome {
+    /// Added, monitored, and searched for if `radarr.search_on_add` (`sonarr.search_on_add`)
+    /// is on.
+    Added,
+    /// The instance has the title already (added before, by Tern or otherwise).
+    AlreadyThere,
+}
+
+/// Why a request to Radarr or Sonarr wasn't carried out.
+///
+/// Its `Debug` gives [`RequestError::Refused`]'s text by its length only: an instance's
+/// message may name a title or a path.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum RequestError {
+    /// The instance's URL or key isn't set, or the quality profile or root folder the
+    /// settings name isn't one the instance has (or it has none at all).
+    NotConfigured,
+    /// The instance can't be reached, gives no answer in time, or answers as no Radarr or
+    /// Sonarr would (a redirect, a page that isn't its API); for a show, TMDB couldn't be
+    /// asked for its TVDB id either.
+    Unreachable,
+    /// The instance refused the key (`401`, `403`).
+    KeyRefused,
+    /// The instance knows no title by that id (for a show: TMDB knows no TVDB id of it).
+    NoMatch,
+    /// The instance refused to add it, with its own message (its first, at most 120
+    /// characters, control characters taken out; the status code's digits when it gave
+    /// none). A UI shows it as the instance's words.
+    Refused(String),
+    /// Another request is waiting or under way: ask again once it is answered.
+    Busy,
+    /// The core never saw the request (as [`LibraryError::Backlog`]).
+    Backlog,
+}
+
+impl std::fmt::Debug for RequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RequestError::NotConfigured => f.write_str("NotConfigured"),
+            RequestError::Unreachable => f.write_str("Unreachable"),
+            RequestError::KeyRefused => f.write_str("KeyRefused"),
+            RequestError::NoMatch => f.write_str("NoMatch"),
+            RequestError::Refused(m) => write!(f, "Refused(<{} characters>)", m.chars().count()),
+            RequestError::Busy => f.write_str("Busy"),
+            RequestError::Backlog => f.write_str("Backlog"),
+        }
+    }
+}
+
+/// Whether an instance answers ([`LibraryEvent::ArrStatus`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ArrState {
+    /// Its URL or its key isn't set.
+    Off,
+    /// It answered with its key: its version, as it gives it (at most 32 characters).
+    Connected { version: String },
+    /// No answer, or none in time.
+    Unreachable,
+    /// It refused the key.
+    KeyRefused,
+    /// Something answers there, but not as that instance would (another program, a Sonarr
+    /// where the Radarr should be, a redirect).
+    Invalid,
+}
+
 /// What a UI asks of the library.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LibraryRequest {
@@ -1031,6 +1119,18 @@ pub enum LibraryRequest {
     /// Films and shows by what the user typed, in the library and on TMDB (the module's
     /// comment, "Search"); a newer one supersedes it.
     Search { id: QueryId, query: SearchQuery },
+    /// Ask the user's Radarr (a film) or Sonarr (a show) for a title by its TMDB id (the
+    /// module's comment, "Requests to Radarr and Sonarr"). Answered once by
+    /// [`LibraryEvent::TitleRequested`].
+    RequestTitle {
+        id: QueryId,
+        kind: Kind,
+        tmdb_id: u64,
+    },
+    /// Whether Radarr and Sonarr answer with the settings' URLs and keys. Answered once by
+    /// [`LibraryEvent::ArrStatus`] (refused [`LibraryError::Backlog`] or
+    /// [`LibraryError::Busy`] when it can't be asked).
+    ArrStatus { id: QueryId },
 }
 
 /// What the library tells a UI.
@@ -1145,6 +1245,19 @@ pub enum LibraryEvent {
     Search {
         id: QueryId,
         results: Result<SearchResults, LibraryError>,
+    },
+    /// The answer to [`LibraryRequest::RequestTitle`], with what it asked.
+    TitleRequested {
+        id: QueryId,
+        kind: Kind,
+        tmdb_id: u64,
+        result: Result<RequestOutcome, RequestError>,
+    },
+    /// The answer to [`LibraryRequest::ArrStatus`]: each instance's state.
+    ArrStatus {
+        id: QueryId,
+        radarr: ArrState,
+        sonarr: ArrState,
     },
 }
 

@@ -184,3 +184,42 @@ fn random_inputs_never_panic() {
         let _ = parse(&raw);
     }
 }
+
+#[test]
+fn written_text_reads_back_as_the_same_value() {
+    let cases = [
+        r#"{"a":1,"b":[true,false,null],"c":"x\"y\\z\n\t\u0001é","d":-2.5,"e":{}}"#,
+        r#"[9007199254740992,-9007199254740992,0.1,1e300,-0,"",[]]"#,
+        r#"{"title":"Ça va","year":1999,"images":[{"url":"/a.jpg"}]}"#,
+    ];
+    for c in cases {
+        let v = ok(c);
+        let text = v.to_text();
+        assert_eq!(ok(&text), v, "{c} -> {text}");
+    }
+    assert_eq!(
+        ok(r#"{ "a" : 1 , "b" : "c" }"#).to_text(),
+        r#"{"a":1,"b":"c"}"#
+    );
+    assert_eq!(
+        Value::String("\u{1f}".into()).to_text(),
+        "\"\\u001f\"",
+        "a control character as \\u"
+    );
+    assert_eq!(Value::Number(f64::NAN).to_text(), "null");
+}
+
+#[test]
+fn set_replaces_the_first_member_and_drops_its_twins_and_remove_takes_all() {
+    let mut v = ok(r#"{"id":0,"a":1,"id":5}"#);
+    v.set("id", Value::Number(7.0));
+    assert_eq!(v.to_text(), r#"{"id":7,"a":1}"#);
+    v.set("new", Value::Bool(true));
+    assert_eq!(v.to_text(), r#"{"id":7,"a":1,"new":true}"#);
+    v.remove("id");
+    assert_eq!(v.to_text(), r#"{"a":1,"new":true}"#);
+    let mut a = ok("[1]");
+    a.set("x", Value::Null);
+    a.remove("x");
+    assert_eq!(a.to_text(), "[1]", "not an object: nothing");
+}

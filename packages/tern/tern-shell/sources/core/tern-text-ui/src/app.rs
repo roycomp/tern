@@ -411,7 +411,9 @@ impl App {
                 | LibraryRequest::Details { .. }
                 | LibraryRequest::Explore { .. }
                 | LibraryRequest::ExploreDetails { .. }
-                | LibraryRequest::Search { .. } => {
+                | LibraryRequest::Search { .. }
+                | LibraryRequest::RequestTitle { .. }
+                | LibraryRequest::ArrStatus { .. } => {
                     self.message = Some((why, now + MESSAGE_TIMEOUT));
                 }
             }

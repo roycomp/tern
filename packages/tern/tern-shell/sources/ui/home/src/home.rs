@@ -1046,6 +1046,8 @@ impl Home {
             | LibraryRequest::SetPlace { .. }
             // a search refused is answered as a failed search (`crate::library`)
             | LibraryRequest::Search { .. } => {}
+            // placeholder for the arr requests
+            LibraryRequest::RequestTitle { .. } | LibraryRequest::ArrStatus { .. } => {}
             // said under Settings' rows, on the reset's row
             LibraryRequest::ResetArtwork => self.settings.reset_refused(words::refusal(refusal)),
         }

@@ -37,9 +37,11 @@
 //! (`store::load`), hands the TV's detection over as it comes, saves [`Prefs::store_text`]
 //! when a change says so, and gives the player [`Prefs::settings`] before each file.
 
+mod arr;
 pub mod detect;
 mod journal;
 
+pub use arr::{ArrInstance, ArrPrefs, ArrUrl, MAX_ARR_URL, MAX_PLAIN, arr_url_text, valid_plain};
 pub use detect::{Detected, FORMATS, Formats, detect};
 
 use std::time::Duration;
@@ -133,6 +135,26 @@ pub const EXPLORE_ENGLISH_ONLY: &str = "explore.english_only";
 pub const UI_SORT_FILMS: &str = "ui.sort.films";
 /// The same for the shows' list.
 pub const UI_SORT_SHOWS: &str = "ui.sort.shows";
+
+/// Where the user's Radarr answers ([`TextRule::ArrUrl`]): empty, off
+/// (docs/decisions/0015-requests-to-radarr-and-sonarr.md).
+pub const RADARR_URL: &str = "radarr.url";
+/// Radarr's API key; a secret.
+pub const RADARR_API_KEY: &str = "radarr.api_key";
+/// The quality profile a film is added with, by its name ([`TextRule::Plain`]); empty: the
+/// instance's first.
+pub const RADARR_QUALITY_PROFILE: &str = "radarr.quality_profile";
+/// The root folder a film is added under, by its path ([`TextRule::Plain`]); empty: the
+/// instance's first.
+pub const RADARR_ROOT_FOLDER: &str = "radarr.root_folder";
+/// Whether Radarr searches for a film as it is added: on by default.
+pub const RADARR_SEARCH_ON_ADD: &str = "radarr.search_on_add";
+/// The same five for Sonarr (shows).
+pub const SONARR_URL: &str = "sonarr.url";
+pub const SONARR_API_KEY: &str = "sonarr.api_key";
+pub const SONARR_QUALITY_PROFILE: &str = "sonarr.quality_profile";
+pub const SONARR_ROOT_FOLDER: &str = "sonarr.root_folder";
+pub const SONARR_SEARCH_ON_ADD: &str = "sonarr.search_on_add";
 
 /// The library's language when nothing sets it.
 pub const DEFAULT_LIBRARY_LANGUAGE: &str = "en-US";
@@ -469,6 +491,10 @@ pub enum TextRule {
     TimeZone,
     /// A country ([`parse_region`]): two letters, kept in upper case; empty for automatic.
     Region,
+    /// A Radarr's or a Sonarr's URL ([`arr_url_text`]); empty for off.
+    ArrUrl,
+    /// Plain text ([`valid_plain`]), kept trimmed; empty for the default.
+    Plain,
 }
 
 /// What a setting is and what it can take now (stored values).
@@ -648,7 +674,7 @@ const AUDIO: Option<Group> = Some(Group::Audio);
 const NEXT: Option<Applies> = Some(Applies::NextPlayback);
 
 /// Tern's settings, the Auto groups' switches among them, in their order.
-const DEFS: [Def; 42] = [
+const DEFS: [Def; 52] = [
     def(VIDEO_AUTO, VIDEO, Shape::Switch, None, NEXT),
     def(
         VIDEO_RESOLUTION,
@@ -897,6 +923,78 @@ const DEFS: [Def; 42] = [
         None,
         Some(Applies::Now),
     ),
+    // the requests to the user's Radarr and Sonarr
+    // (docs/decisions/0015-requests-to-radarr-and-sonarr.md): taken at once by their thread
+    def(
+        RADARR_URL,
+        None,
+        Shape::Text(TextRule::ArrUrl),
+        None,
+        Some(Applies::Now),
+    ),
+    def(
+        RADARR_API_KEY,
+        None,
+        Shape::Secret,
+        None,
+        Some(Applies::Now),
+    ),
+    def(
+        RADARR_QUALITY_PROFILE,
+        None,
+        Shape::Text(TextRule::Plain),
+        None,
+        Some(Applies::Now),
+    ),
+    def(
+        RADARR_ROOT_FOLDER,
+        None,
+        Shape::Text(TextRule::Plain),
+        None,
+        Some(Applies::Now),
+    ),
+    def(
+        RADARR_SEARCH_ON_ADD,
+        None,
+        Shape::Switch,
+        None,
+        Some(Applies::Now),
+    ),
+    def(
+        SONARR_URL,
+        None,
+        Shape::Text(TextRule::ArrUrl),
+        None,
+        Some(Applies::Now),
+    ),
+    def(
+        SONARR_API_KEY,
+        None,
+        Shape::Secret,
+        None,
+        Some(Applies::Now),
+    ),
+    def(
+        SONARR_QUALITY_PROFILE,
+        None,
+        Shape::Text(TextRule::Plain),
+        None,
+        Some(Applies::Now),
+    ),
+    def(
+        SONARR_ROOT_FOLDER,
+        None,
+        Shape::Text(TextRule::Plain),
+        None,
+        Some(Applies::Now),
+    ),
+    def(
+        SONARR_SEARCH_ON_ADD,
+        None,
+        Shape::Switch,
+        None,
+        Some(Applies::Now),
+    ),
     // a UI's own memory of its full lists' order: packed, on no settings page (the unit says
     // nothing)
     def(
@@ -1023,8 +1121,10 @@ impl Prefs {
                 // them) is an unknown one, kept and not used
                 let Some(d) = def_of(key) else { continue };
                 if !prefs.value_ok(key, value) {
-                    // a key's text is never echoed, even one it doesn't take ("Bearer …")
-                    let shown = if d.shape == Shape::Secret {
+                    // a key's text is never echoed, even one it doesn't take ("Bearer …"), nor
+                    // an instance's URL
+                    let shown = if matches!(d.shape, Shape::Secret | Shape::Text(TextRule::ArrUrl))
+                    {
                         "<hidden>"
                     } else {
                         value
@@ -1086,6 +1186,8 @@ impl Prefs {
             (Shape::Text(TextRule::Locale), _) => parse_locale(value).is_some(),
             (Shape::Text(TextRule::TimeZone), _) => valid_time_zone(value.trim()),
             (Shape::Text(TextRule::Region), _) => parse_region(value).is_some(),
+            (Shape::Text(TextRule::ArrUrl), _) => arr_url_text(value).is_some(),
+            (Shape::Text(TextRule::Plain), _) => valid_plain(value.trim()),
             _ => false,
         }
     }
@@ -1150,6 +1252,45 @@ impl Prefs {
             .into_iter()
             .find(|o| Some(*o) == v)
             .unwrap_or(RATINGS_ICONS[0])
+    }
+
+    /// A text setting's value as kept ([`TextRule::ArrUrl`], [`TextRule::Plain`]): the
+    /// files', else empty.
+    fn plain_text(&self, key: &str) -> String {
+        let Some(v) = self.layered(key) else {
+            return String::new();
+        };
+        match def_of(key).map(|d| d.shape) {
+            Some(Shape::Text(TextRule::ArrUrl)) => arr_url_text(v).unwrap_or_default(),
+            _ => v.trim().to_string(),
+        }
+    }
+
+    /// What the requests to Radarr and Sonarr take from the settings.
+    pub fn arr(&self) -> ArrPrefs {
+        let instance = |url, key, profile, folder, search| ArrInstance {
+            url: ArrUrl::parse(&self.plain_text(url)),
+            api_key: self.secret(key).map(str::to_string),
+            quality_profile: self.plain_text(profile),
+            root_folder: self.plain_text(folder),
+            search_on_add: self.bool_value(search),
+        };
+        ArrPrefs {
+            radarr: instance(
+                RADARR_URL,
+                RADARR_API_KEY,
+                RADARR_QUALITY_PROFILE,
+                RADARR_ROOT_FOLDER,
+                RADARR_SEARCH_ON_ADD,
+            ),
+            sonarr: instance(
+                SONARR_URL,
+                SONARR_API_KEY,
+                SONARR_QUALITY_PROFILE,
+                SONARR_ROOT_FOLDER,
+                SONARR_SEARCH_ON_ADD,
+            ),
+        }
     }
 
     /// What the library takes from the settings.
@@ -1655,6 +1796,14 @@ impl Prefs {
                 },
                 Value::Text(self.explore_region()),
             ),
+            // nothing to suggest: an instance's URL and names are the user's
+            Shape::Text(rule @ (TextRule::ArrUrl | TextRule::Plain)) => (
+                Kind::Text {
+                    rule,
+                    suggestions: Vec::new(),
+                },
+                Value::Text(self.plain_text(d.key)),
+            ),
             Shape::Text(rule) => {
                 let value = match d.key {
                     PLAYER_SUBTITLE_LANGUAGE => self.subtitle_language_value(),
@@ -1844,6 +1993,30 @@ impl Prefs {
                 Some(r) => Ok(self.store.set(d.key, &r)),
                 None => Err(Refusal::Invalid),
             },
+            (
+                Kind::Text {
+                    rule: TextRule::ArrUrl,
+                    ..
+                },
+                Value::Text(t),
+            ) => match arr_url_text(t) {
+                Some(u) => Ok(self.store.set(d.key, &u)),
+                None => Err(Refusal::Invalid),
+            },
+            (
+                Kind::Text {
+                    rule: TextRule::Plain,
+                    ..
+                },
+                Value::Text(t),
+            ) => {
+                let t = t.trim();
+                if valid_plain(t) && crate::store::valid_value(t) {
+                    Ok(self.store.set(d.key, t))
+                } else {
+                    Err(Refusal::Invalid)
+                }
+            }
             (Kind::Text { .. }, Value::Text(t)) => {
                 let text = canonical_languages(t);
                 if self.value_ok(d.key, &text) && crate::store::valid_value(&text) {

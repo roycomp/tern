@@ -711,6 +711,16 @@ fn the_schema_names_every_setting_with_its_kind_and_group() {
             LIBRARY_ADULT,
             LIBRARY_BACKDROP_SIZE,
             LIBRARY_PICTURE_CACHE,
+            RADARR_URL,
+            RADARR_API_KEY,
+            RADARR_QUALITY_PROFILE,
+            RADARR_ROOT_FOLDER,
+            RADARR_SEARCH_ON_ADD,
+            SONARR_URL,
+            SONARR_API_KEY,
+            SONARR_QUALITY_PROFILE,
+            SONARR_ROOT_FOLDER,
+            SONARR_SEARCH_ON_ADD,
             UI_SORT_FILMS,
             UI_SORT_SHOWS,
         ]
@@ -1247,13 +1257,13 @@ fn a_store_written_by_today_s_code_keeps_every_value() {
 
 // --- what today's code (before ADR-0011's step 6) wrote and logged ---
 
-const DEFAULTS_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), explore.region=Automatic (default), explore.english_only=On (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
-const TV_LINE: &str = r#"detected from Test TV; video.auto=On (default), video.resolution=1920×1080 (auto), video.refresh_rate=60 Hz (auto), video.modes=All 5 (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), explore.region=Automatic (default), explore.english_only=On (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
-const ENV_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (default), video.refresh_rate=60 Hz (default), video.modes=All 5 (default), video.hdr10=Off (TERN_HDR), video.hlg=Off (TERN_HDR), video.adjust_refresh_rate=Off (store), video.match_resolution=On (default), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (TERN_PASSTHROUGH), audio.ac3=On (TERN_PASSTHROUGH), audio.eac3=Off (TERN_PASSTHROUGH), audio.truehd=Off (TERN_PASSTHROUGH), audio.dts=On (TERN_PASSTHROUGH), audio.dtshd=Off (TERN_PASSTHROUGH), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (TERN_CEC_DEVICE_TYPE), player.audio_language=Spanish, English (TERN_AUDIO_LANG), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), explore.region=Automatic (default), explore.english_only=On (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
-const FORCE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (forced) (TERN_HDR), video.hlg=On (forced) (TERN_HDR), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), explore.region=Automatic (default), explore.english_only=On (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
-const IMAGE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=French, German (image), player.subtitles=Forced only (default), player.subtitle_language=French, German (image), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), explore.region=Automatic (default), explore.english_only=On (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
-const EDITED_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), explore.region=Automatic (default), explore.english_only=On (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
-const RELOADED_LINE: &str = r#"last detected from Test TV (cached); video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), explore.region=Automatic (default), explore.english_only=On (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default)"#;
+const DEFAULTS_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), explore.region=Automatic (default), explore.english_only=On (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default), radarr.url=off (default), radarr.api_key=not set (default), radarr.quality_profile=the first (default), radarr.root_folder=the first (default), radarr.search_on_add=On (default), sonarr.url=off (default), sonarr.api_key=not set (default), sonarr.quality_profile=the first (default), sonarr.root_folder=the first (default), sonarr.search_on_add=On (default)"#;
+const TV_LINE: &str = r#"detected from Test TV; video.auto=On (default), video.resolution=1920×1080 (auto), video.refresh_rate=60 Hz (auto), video.modes=All 5 (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), explore.region=Automatic (default), explore.english_only=On (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default), radarr.url=off (default), radarr.api_key=not set (default), radarr.quality_profile=the first (default), radarr.root_folder=the first (default), radarr.search_on_add=On (default), sonarr.url=off (default), sonarr.api_key=not set (default), sonarr.quality_profile=the first (default), sonarr.root_folder=the first (default), sonarr.search_on_add=On (default)"#;
+const ENV_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (default), video.refresh_rate=60 Hz (default), video.modes=All 5 (default), video.hdr10=Off (TERN_HDR), video.hlg=Off (TERN_HDR), video.adjust_refresh_rate=Off (store), video.match_resolution=On (default), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (TERN_PASSTHROUGH), audio.ac3=On (TERN_PASSTHROUGH), audio.eac3=Off (TERN_PASSTHROUGH), audio.truehd=Off (TERN_PASSTHROUGH), audio.dts=On (TERN_PASSTHROUGH), audio.dtshd=Off (TERN_PASSTHROUGH), audio.channels=8 (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (TERN_CEC_DEVICE_TYPE), player.audio_language=Spanish, English (TERN_AUDIO_LANG), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), explore.region=Automatic (default), explore.english_only=On (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default), radarr.url=off (default), radarr.api_key=not set (default), radarr.quality_profile=the first (default), radarr.root_folder=the first (default), radarr.search_on_add=On (default), sonarr.url=off (default), sonarr.api_key=not set (default), sonarr.quality_profile=the first (default), sonarr.root_folder=the first (default), sonarr.search_on_add=On (default)"#;
+const FORCE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (forced) (TERN_HDR), video.hlg=On (forced) (TERN_HDR), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=Any (default), player.subtitles=Forced only (default), player.subtitle_language=None (the audio's) (default), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), explore.region=Automatic (default), explore.english_only=On (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default), radarr.url=off (default), radarr.api_key=not set (default), radarr.quality_profile=the first (default), radarr.root_folder=the first (default), radarr.search_on_add=On (default), sonarr.url=off (default), sonarr.api_key=not set (default), sonarr.quality_profile=the first (default), sonarr.root_folder=the first (default), sonarr.search_on_add=On (default)"#;
+const IMAGE_LINE: &str = r#"nothing detected yet; video.auto=On (default), video.resolution=Best up to 1080p60 (auto), video.refresh_rate=Best up to 1080p60 (auto), video.modes=Not detected yet (auto), video.hdr10=On (auto), video.hlg=On (auto), video.adjust_refresh_rate=On (auto), video.match_resolution=On (auto), video.refresh_change_delay_ms=2.0 s (default), audio.auto=On (default), audio.passthrough=On (auto), audio.ac3=On (auto), audio.eac3=On (auto), audio.truehd=On (auto), audio.dts=Off (auto), audio.dtshd=Off (auto), audio.channels=Not detected yet (detected), audio.offset_ms=0 ms (default), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Playback device (default), player.audio_language=French, German (image), player.subtitles=Forced only (default), player.subtitle_language=French, German (image), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), explore.region=Automatic (default), explore.english_only=On (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default), radarr.url=off (default), radarr.api_key=not set (default), radarr.quality_profile=the first (default), radarr.root_folder=the first (default), radarr.search_on_add=On (default), sonarr.url=off (default), sonarr.api_key=not set (default), sonarr.quality_profile=the first (default), sonarr.root_folder=the first (default), sonarr.search_on_add=On (default)"#;
+const EDITED_LINE: &str = r#"detected from Test TV; video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), explore.region=Automatic (default), explore.english_only=On (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default), radarr.url=off (default), radarr.api_key=not set (default), radarr.quality_profile=the first (default), radarr.root_folder=the first (default), radarr.search_on_add=On (default), sonarr.url=off (default), sonarr.api_key=not set (default), sonarr.quality_profile=the first (default), sonarr.root_folder=the first (default), sonarr.search_on_add=On (default)"#;
+const RELOADED_LINE: &str = r#"last detected from Test TV (cached); video.auto=Off (store), video.resolution=1920×1080 (store), video.refresh_rate=50 Hz (store), video.modes=4 of 5 (default), video.hdr10=On (store), video.hlg=Off (store), video.adjust_refresh_rate=On (store), video.match_resolution=On (store), video.refresh_change_delay_ms=1.5 s (store), audio.auto=Off (store), audio.passthrough=Off (store), audio.ac3=On (store), audio.eac3=On (store), audio.truehd=On (store), audio.dts=On (store), audio.dtshd=Off (store), audio.channels=8 (detected), audio.offset_ms=+50 ms (store), audio.keep_alive=Always (default), audio.idle_pcm=Low-volume noise (default), audio.idle_truehd=Empty MAT frames (default), cec.device_type=Recording device (store), player.audio_language=Japanese (store), player.subtitles=On (store), player.subtitle_language=German (store), ui.glass_frost=30 % (default), ui.glass_blur=On (default), ui.debug_overlay=Off (default), ui.ratings.icons=Colour (default), interface.hero_seconds=8 s (default), interface.time_zone=Automatic (default), library.tmdb_key=not set (default), library.mdblist_key=not set (default), explore.top_rated_by=IMDb (default), explore.region=Automatic (default), explore.english_only=On (default), library.language=en-US (default), library.adult=Off (default), library.backdrop_size=1080p (default), library.picture_cache_mb=2048 MB (default), radarr.url=off (default), radarr.api_key=not set (default), radarr.quality_profile=the first (default), radarr.root_folder=the first (default), radarr.search_on_add=On (default), sonarr.url=off (default), sonarr.api_key=not set (default), sonarr.quality_profile=the first (default), sonarr.root_folder=the first (default), sonarr.search_on_add=On (default)"#;
 /// The store as today's code (before ADR-0011's step 6) wrote it after the edits in
 /// `a_store_written_by_today_s_code_keeps_every_value`.
 const STORE_OF_TODAY: &str = r#"# Tern's settings, written by tern-shell's settings screen: key=value, one a line.
@@ -2041,4 +2051,199 @@ fn explore_s_region_and_english_switch() {
     assert_eq!(q.explore_region(), "");
     assert_eq!(p.reset(EXPLORE_REGION), Ok(true));
     assert_eq!(p.explore_region(), "");
+}
+
+/// The URL of a Radarr or a Sonarr: off when empty, else `http://` or `https://`, a host, a
+/// port, a base path; kept as typed less a trailing `/`; everything else refused.
+#[test]
+fn an_instance_s_url_by_its_rule() {
+    for (typed, kept) in [
+        ("", ""),
+        ("  ", ""),
+        ("http://192.0.2.10:7878", "http://192.0.2.10:7878"),
+        ("http://192.0.2.10:7878/", "http://192.0.2.10:7878"),
+        (
+            " HTTPS://radarr.example.test/ ",
+            "https://radarr.example.test",
+        ),
+        (
+            "https://media.example.test:8443/radarr/",
+            "https://media.example.test:8443/radarr",
+        ),
+        (
+            "http://[2001:db8::10]:8989/sonarr",
+            "http://[2001:db8::10]:8989/sonarr",
+        ),
+        (
+            "http://sonarr:8989/a/b_c-d.e~f",
+            "http://sonarr:8989/a/b_c-d.e~f",
+        ),
+    ] {
+        assert_eq!(arr_url_text(typed).as_deref(), Some(kept), "{typed:?}");
+    }
+    for bad in [
+        "192.0.2.10:7878",
+        "ftp://192.0.2.10",
+        "http://",
+        "http://user:pass@192.0.2.10:7878",
+        "http://192.0.2.10:7878/?apikey=x",
+        "http://192.0.2.10:7878/#x",
+        "http://192.0.2.10:7878/a b",
+        "http://192.0.2.10 :7878",
+        "http://192.0.2.10:0",
+        "http://192.0.2.10:65536",
+        "http://192.0.2.10:+80",
+        "http://192.0.2.10:",
+        "http://999.0.2.10",
+        "http://-radarr.example.test",
+        "http://radarr..example.test",
+        "http://[2001:db8::zz]:8989",
+        "http://2001:db8::10:8989",
+        "http://192.0.2.10/../etc",
+        "http://192.0.2.10//x",
+        "http://192.0.2.10/a%20b",
+        "http://192.0.2.10\\x",
+        "http://radärr.example.test",
+        "http://192.0.2.10/\u{200b}",
+        "http://192.0.2.10/a\nb",
+    ] {
+        assert_eq!(arr_url_text(bad), None, "{bad:?}");
+    }
+    let long = format!("http://{}.example.test", "a".repeat(190));
+    assert!(long.len() > MAX_ARR_URL);
+    assert_eq!(arr_url_text(&long), None);
+    let u = ArrUrl::parse("https://[2001:db8::10]/sonarr").expect("a URL");
+    assert_eq!(
+        (u.tls, u.host.as_str(), u.port, u.base.as_str()),
+        (true, "2001:db8::10", 443, "/sonarr")
+    );
+    assert_eq!(u.authority(), "[2001:db8::10]");
+    assert_eq!(
+        format!("{u:?}"),
+        "ArrUrl([2001:db8::10])",
+        "never the base path"
+    );
+    let u = ArrUrl::parse("http://radarr.example.test").expect("a URL");
+    assert_eq!(
+        (u.port, u.authority().as_str()),
+        (80, "radarr.example.test")
+    );
+}
+
+/// The requests' settings: the URL by its rule, the key a secret, the profile and folder
+/// plain text, the search switch on by default; what the requests take; the journal says
+/// whether each is set, never what.
+#[test]
+fn the_requests_settings_and_what_the_requests_take() {
+    let mut p = prefs();
+    assert_eq!(p.arr(), ArrPrefs::default());
+    assert!(p.arr().radarr.search_on_add && p.arr().sonarr.search_on_add);
+    for key in [RADARR_URL, SONARR_URL] {
+        let s = setting(&p, key);
+        assert_eq!(
+            s.kind,
+            Kind::Text {
+                rule: TextRule::ArrUrl,
+                suggestions: Vec::new()
+            }
+        );
+        assert_eq!(
+            (s.value, s.applies),
+            (Value::Text(String::new()), Some(Applies::Now))
+        );
+    }
+    for key in [
+        RADARR_QUALITY_PROFILE,
+        RADARR_ROOT_FOLDER,
+        SONARR_QUALITY_PROFILE,
+        SONARR_ROOT_FOLDER,
+    ] {
+        let s = setting(&p, key);
+        assert_eq!(
+            s.kind,
+            Kind::Text {
+                rule: TextRule::Plain,
+                suggestions: Vec::new()
+            }
+        );
+    }
+    assert_eq!(setting(&p, RADARR_API_KEY).kind, Kind::Secret);
+    assert_eq!(value(&p, SONARR_SEARCH_ON_ADD), Value::Switch(true));
+    const KEY: &str = "0123456789abcdef0123456789abcdef";
+    assert_eq!(
+        p.set(RADARR_URL, &Value::Text("http://192.0.2.10:7878/".into())),
+        Ok(true)
+    );
+    assert_eq!(
+        p.set(RADARR_URL, &Value::Text("http://192.0.2.10:7878".into())),
+        Ok(false),
+        "the same, kept less its trailing slash"
+    );
+    assert_eq!(
+        p.set(SONARR_URL, &Value::Text("192.0.2.10:8989".into())),
+        Err(Refusal::Invalid)
+    );
+    assert_eq!(p.set(RADARR_API_KEY, &Value::Text(KEY.into())), Ok(true));
+    assert_eq!(
+        p.set(RADARR_QUALITY_PROFILE, &Value::Text(" HD-1080p ".into())),
+        Ok(true)
+    );
+    assert_eq!(
+        p.set(RADARR_ROOT_FOLDER, &Value::Text("/data/a\u{202e}b".into())),
+        Err(Refusal::Invalid)
+    );
+    assert_eq!(
+        p.set(RADARR_ROOT_FOLDER, &Value::Text("x".repeat(MAX_PLAIN + 1))),
+        Err(Refusal::Invalid)
+    );
+    assert_eq!(
+        p.set(RADARR_ROOT_FOLDER, &Value::Text("D:\\Films".into())),
+        Ok(true)
+    );
+    assert_eq!(p.set(RADARR_SEARCH_ON_ADD, &Value::Switch(false)), Ok(true));
+    assert_eq!(
+        value(&p, RADARR_URL),
+        Value::Text("http://192.0.2.10:7878".into())
+    );
+    assert_eq!(
+        value(&p, RADARR_API_KEY),
+        Value::Secret {
+            set: true,
+            last4: "cdef".into()
+        }
+    );
+    let radarr = p.arr().radarr;
+    assert_eq!(radarr.url, ArrUrl::parse("http://192.0.2.10:7878"));
+    assert_eq!(radarr.api_key.as_deref(), Some(KEY));
+    assert_eq!(radarr.quality_profile, "HD-1080p");
+    assert_eq!(radarr.root_folder, "D:\\Films");
+    assert!(!radarr.search_on_add);
+    assert_eq!(radarr.endpoint().map(|(_, k)| k), Some(KEY));
+    assert_eq!(p.arr().sonarr, ArrInstance::default());
+    let shown = format!("{:?}", p.arr());
+    for hidden in [KEY, "HD-1080p", "Films"] {
+        assert!(!shown.contains(hidden), "{shown}");
+    }
+    let line = p.describe();
+    assert!(line.contains("radarr.url=set (store)"), "{line}");
+    assert!(line.contains("radarr.api_key=set (store)"), "{line}");
+    assert!(
+        line.contains("radarr.quality_profile=set (store)"),
+        "{line}"
+    );
+    assert!(line.contains("sonarr.url=off (default)"), "{line}");
+    assert!(
+        line.contains("sonarr.root_folder=the first (default)"),
+        "{line}"
+    );
+    for hidden in [KEY, "192.0.2.10", "HD-1080p", "Films"] {
+        assert!(!line.contains(hidden), "{line}");
+    }
+    // a bad URL in a file: off, and a warning that doesn't show it
+    let (q, w) = prefs_with(&[], "", "radarr.url=radarr:7878\n");
+    assert_eq!((q.arr().radarr.url, w.len()), (None, 1));
+    assert!(w[0].contains("radarr.url=<hidden>"), "{w:?}");
+    assert_eq!(p.reset(RADARR_URL), Ok(true));
+    assert_eq!(p.arr().radarr.url, None);
+    assert_eq!(p.arr().radarr.endpoint(), None);
 }

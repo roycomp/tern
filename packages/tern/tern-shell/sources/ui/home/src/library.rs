@@ -115,6 +115,8 @@ impl Asked {
             | LibraryRequest::RemoveSeason { .. }
             | LibraryRequest::ResetArtwork
             | LibraryRequest::Search { .. } => None,
+            // placeholder for the arr requests
+            LibraryRequest::RequestTitle { .. } | LibraryRequest::ArrStatus { .. } => None,
         }
     }
 }
@@ -488,6 +490,10 @@ impl Library {
                         | LibraryRequest::RemoveSeason { .. }
                         | LibraryRequest::ResetArtwork
                         | LibraryRequest::Search { .. } => return Vec::new(),
+                        // placeholder for the arr requests
+                        LibraryRequest::RequestTitle { .. } | LibraryRequest::ArrStatus { .. } => {
+                            return Vec::new();
+                        }
                     };
                     if self.answered(id).is_some() {
                         self.later(what, refusal, now);
@@ -568,6 +574,8 @@ impl Library {
                     Vec::new()
                 }
             }
+            // placeholder for the arr requests
+            LibraryEvent::TitleRequested { .. } | LibraryEvent::ArrStatus { .. } => Vec::new(),
         }
     }
 

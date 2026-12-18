@@ -42,6 +42,7 @@ unsafe extern "C" {
     fn tern_net_init() -> c_int;
     fn tern_tls_open(
         host: *const c_char,
+        port: c_int,
         ca_file: *const c_char,
         timeout_us: i64,
         interrupt: extern "C" fn(*mut c_void) -> c_int,
@@ -159,7 +160,8 @@ impl io::Write for TlsStream {
     }
 }
 
-/// TLS through FFmpeg, to [`HOSTS`] only.
+/// TLS through FFmpeg: to [`HOSTS`] only as a [`Connector`]; to another host only through
+/// [`Tls::open`], which the requests to the user's Radarr or Sonarr use.
 pub struct Tls {
     ca_file: CString,
 }
@@ -180,6 +182,24 @@ impl Connector for Tls {
         if !HOSTS.contains(&host) {
             return Err(NetError::Refused);
         }
+        self.open(host, 443, deadline)
+    }
+}
+
+impl Tls {
+    /// A TLS connection to `host` (a name or an address; an IPv6 one without brackets) on
+    /// `port`, its certificate checked as [`Tls`] says. TMDB's hosts on 443 through
+    /// [`Connector`]; the user's Radarr or Sonarr (`crate::arr::http`) on the port its URL
+    /// names.
+    pub fn open(
+        &mut self,
+        host: &str,
+        port: u16,
+        deadline: Instant,
+    ) -> Result<Box<dyn Stream>, NetError> {
+        if host.is_empty() || port == 0 {
+            return Err(NetError::Refused);
+        }
         let host_c = CString::new(host).map_err(|_| NetError::Refused)?;
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -191,12 +211,13 @@ impl Connector for Tls {
         let mut err: [c_char; 160] = [0; 160];
         let opaque: *mut Deadline = &mut *deadline;
         // SAFETY: `host_c` and `ca_file` are NUL-ended and live through the call (FFmpeg
-        // copies the options); `interrupted` reads `opaque`, a `Deadline` boxed in the
+        // copies the options; the shim checks `port`'s range); `interrupted` reads `opaque`, a `Deadline` boxed in the
         // `TlsStream` that owns the context it is given to (or dropped here after the
         // context failed to open); `io` and `err` are writable, `err` of the length passed.
         let ret = unsafe {
             tern_tls_open(
                 host_c.as_ptr(),
+                c_int::from(port),
                 self.ca_file.as_ptr(),
                 timeout_us,
                 interrupted,

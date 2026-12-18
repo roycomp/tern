@@ -68,6 +68,10 @@ enum Shape {
     TimeZone,
     /// Explore's country (`explore.region`): empty by default (automatic).
     Region,
+    /// A Radarr's or a Sonarr's URL (`radarr.url`): empty by default (off).
+    ArrUrl,
+    /// Plain text (`radarr.quality_profile`): empty by default.
+    Plain,
 }
 
 /// The library's languages offered, as the core offers them.
@@ -86,7 +90,7 @@ type Row = (&'static str, Option<AutoGroup>, Shape, Option<Applies>);
 
 /// The core's settings in its order: key, Auto group, shape (a number's range, step, default
 /// and unit; a choice's options and default), when a change applies.
-const BOX: [Row; 40] = {
+const BOX: [Row; 50] = {
     use AutoGroup::{Audio, Video};
     const NEXT: Option<Applies> = Some(Applies::NextFile);
     [
@@ -228,6 +232,36 @@ const BOX: [Row; 40] = {
             Shape::Number(64, 16_384, 64, 2048, Unit::Megabytes),
             Some(Applies::Now),
         ),
+        ("radarr.url", None, Shape::ArrUrl, Some(Applies::Now)),
+        ("radarr.api_key", None, Shape::Secret, Some(Applies::Now)),
+        (
+            "radarr.quality_profile",
+            None,
+            Shape::Plain,
+            Some(Applies::Now),
+        ),
+        ("radarr.root_folder", None, Shape::Plain, Some(Applies::Now)),
+        (
+            "radarr.search_on_add",
+            None,
+            Shape::Switch,
+            Some(Applies::Now),
+        ),
+        ("sonarr.url", None, Shape::ArrUrl, Some(Applies::Now)),
+        ("sonarr.api_key", None, Shape::Secret, Some(Applies::Now)),
+        (
+            "sonarr.quality_profile",
+            None,
+            Shape::Plain,
+            Some(Applies::Now),
+        ),
+        ("sonarr.root_folder", None, Shape::Plain, Some(Applies::Now)),
+        (
+            "sonarr.search_on_add",
+            None,
+            Shape::Switch,
+            Some(Applies::Now),
+        ),
         (
             "ui.sort.films",
             None,
@@ -295,6 +329,99 @@ fn time_zone(v: &str) -> bool {
             && !v.starts_with('/')
             && !v.ends_with('/')
             && !v.contains("//"))
+}
+
+/// A Radarr's or a Sonarr's URL as the core keeps it (`TextRule::ArrUrl`): empty, or the URL
+/// as typed less a trailing `/`, the scheme in lower case; none for one the rule doesn't
+/// take.
+fn arr_url(v: &str) -> Option<String> {
+    let v = v.trim();
+    if v.is_empty() {
+        return Some(String::new());
+    }
+    if v.len() > 200 || !v.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    let lower = v.to_ascii_lowercase();
+    let (scheme, rest) = if lower.starts_with("https://") {
+        ("https", &v[8..])
+    } else if lower.starts_with("http://") {
+        ("http", &v[7..])
+    } else {
+        return None;
+    };
+    if rest.contains(['?', '#', '@', '\\']) {
+        return None;
+    }
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
+        let (addr, after) = inner.split_once(']')?;
+        addr.parse::<std::net::Ipv6Addr>().ok()?;
+        let port = match after {
+            "" => None,
+            p => Some(p.strip_prefix(':')?),
+        };
+        (format!("[{addr}]"), port)
+    } else {
+        let (h, p) = match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        };
+        let ok = if h.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            h.parse::<std::net::Ipv4Addr>().is_ok()
+        } else {
+            h.len() <= 253
+                && h.split('.').all(|l| {
+                    !l.is_empty()
+                        && l.len() <= 63
+                        && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                        && !l.starts_with('-')
+                        && !l.ends_with('-')
+                })
+        };
+        if h.is_empty() || !ok {
+            return None;
+        }
+        (h.to_string(), p)
+    };
+    let port = match port {
+        None => String::new(),
+        Some(p) => {
+            if p.is_empty() || p.len() > 5 || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            format!(":{}", p.parse::<u16>().ok().filter(|n| *n > 0)?)
+        }
+    };
+    let base = path.strip_suffix('/').unwrap_or(path);
+    let safe = |seg: &str| {
+        !seg.is_empty()
+            && seg != "."
+            && seg != ".."
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+    };
+    if !base.is_empty()
+        && !base
+            .strip_prefix('/')
+            .is_some_and(|r| r.split('/').all(safe))
+    {
+        return None;
+    }
+    Some(format!("{scheme}://{host}{port}{base}"))
+}
+
+/// Whether the core takes `v` as plain text (`TextRule::Plain`): at most 200 characters, no
+/// control or format character.
+fn plain(v: &str) -> bool {
+    v.chars().count() <= 200
+        && !v.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}'
+                    | '\u{FFF9}'..='\u{FFFB}')
+        })
 }
 
 const RESOLUTION: &str = "video.resolution";
@@ -647,6 +774,21 @@ impl FakeSettings {
                 };
                 (kind, Value::Text(v.clone()), Value::Text(v))
             }
+            Shape::ArrUrl | Shape::Plain => {
+                let v = match user {
+                    Some(Value::Text(v)) => v,
+                    _ => String::new(),
+                };
+                let kind = Kind::Text {
+                    rule: if shape == Shape::ArrUrl {
+                        TextRule::ArrUrl
+                    } else {
+                        TextRule::Plain
+                    },
+                    suggestions: Vec::new(),
+                };
+                (kind, Value::Text(v.clone()), Value::Text(v))
+            }
         };
         let lock = match (shape, group) {
             (Shape::Channels, _) => Lock::ReadOnly,
@@ -748,6 +890,29 @@ impl FakeSettings {
             ) => {
                 let r = region(t).ok_or(Refusal::Invalid)?;
                 self.user.insert(key, Value::Text(r));
+            }
+            (
+                Kind::Text {
+                    rule: TextRule::ArrUrl,
+                    ..
+                },
+                Value::Text(t),
+            ) => {
+                let u = arr_url(t).ok_or(Refusal::Invalid)?;
+                self.user.insert(key, Value::Text(u));
+            }
+            (
+                Kind::Text {
+                    rule: TextRule::Plain,
+                    ..
+                },
+                Value::Text(t),
+            ) => {
+                let t = t.trim();
+                if !plain(t) {
+                    return Err(Refusal::Invalid);
+                }
+                self.user.insert(key, Value::Text(t.to_string()));
             }
             (Kind::Text { .. }, Value::Text(t)) => {
                 let mut codes: Vec<String> = Vec::new();
@@ -875,7 +1040,9 @@ impl FakeSettings {
                 | Shape::Secret
                 | Shape::Locale(_)
                 | Shape::TimeZone
-                | Shape::Region => {}
+                | Shape::Region
+                | Shape::ArrUrl
+                | Shape::Plain => {}
             }
         }
         self.auto_off.insert(group);
@@ -941,7 +1108,7 @@ mod tests {
     #[test]
     fn with_nothing_detected_the_core_s_defaults() {
         let s = FakeSettings::new().snapshot();
-        assert_eq!(s.settings.len(), 40);
+        assert_eq!(s.settings.len(), 50);
         assert_eq!(s.detection, Detection::Nothing);
         assert!(s.groups.iter().all(|g| g.auto));
         assert_eq!(

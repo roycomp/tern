@@ -114,6 +114,28 @@
 //!   [`Kind::Switch`], on by default (films and shows alike; search is not filtered).
 //!   A change of either says every Explore list changed (`LibraryEvent::ExploreChanged`),
 //!   each fetched again when asked.
+//!
+//! # Requests
+//!
+//! (docs/decisions/0015-requests-to-radarr-and-sonarr.md) The user's own Radarr (films) and
+//! Sonarr (shows), which a title not in the library is asked of
+//! (`LibraryRequest::RequestTitle`). All apply at once; nothing to suggest.
+//! - `radarr.url`, `sonarr.url`: where each answers, [`TextRule::ArrUrl`]
+//!   (`http://192.0.2.10:7878`, `https://media.example.test/sonarr`); empty (the default):
+//!   off. A UI shows it to the user as kept, and never logs it.
+//! - `radarr.api_key`, `sonarr.api_key`: each one's API key (its Settings, General), a
+//!   [`Kind::Secret`] as the library's keys are.
+//! - `radarr.quality_profile`, `sonarr.quality_profile`: the quality profile a title is added
+//!   with, by its name as the instance shows it ([`TextRule::Plain`], any case); empty (the
+//!   default): the instance's first.
+//! - `radarr.root_folder`, `sonarr.root_folder`: the root folder a title is added under, by
+//!   its path as the instance shows it ([`TextRule::Plain`]); empty (the default): the
+//!   instance's first.
+//! - `radarr.search_on_add`, `sonarr.search_on_add`: the instance starts searching for the
+//!   title as it is added, a [`Kind::Switch`], on by default; off, it is only added (and
+//!   monitored).
+//!
+//! Whether each answers with its URL and key: `LibraryRequest::ArrStatus`.
 
 use crate::display::{Mode, UiModeOutcome};
 
@@ -186,6 +208,15 @@ pub enum TextRule {
     /// A country as ISO 3166-1 has it, two letters (`GB`), any case; kept and shown in upper
     /// case. Empty for automatic.
     Region,
+    /// Where a Radarr or a Sonarr answers: empty for off, else `http://` or `https://`, a
+    /// host (a DNS name, an IPv4 address, or an IPv6 one in brackets), an optional `:port`
+    /// and an optional base path (`/radarr`: segments of `A-Z a-z 0-9 - . _ ~`); no user name
+    /// or password, query or fragment, no space; at most 200 characters, all ASCII. Kept as
+    /// typed less a trailing `/` (the scheme in lower case).
+    ArrUrl,
+    /// Plain text: at most 200 characters, no control or format character; kept trimmed.
+    /// Empty for the default the setting names.
+    Plain,
 }
 
 /// What a setting is, and what it can take now (the options of a mode choice come from the

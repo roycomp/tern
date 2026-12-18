@@ -172,6 +172,21 @@ fn shown(p: &Prefs, d: &Def, detected: Option<&Detected>) -> String {
             }
         }
         (Shape::Text(super::TextRule::Locale), _) => p.library_language(),
+        // never an instance's URL nor a name the user typed: whether one is set
+        (Shape::Text(super::TextRule::ArrUrl), key) => {
+            if p.plain_text(key).is_empty() {
+                "off".into()
+            } else {
+                "set".into()
+            }
+        }
+        (Shape::Text(super::TextRule::Plain), key) => {
+            if p.plain_text(key).is_empty() {
+                "the first".into()
+            } else {
+                "set".into()
+            }
+        }
         (Shape::Text(super::TextRule::Region), _) => {
             let region = p.explore_region();
             if region.is_empty() {

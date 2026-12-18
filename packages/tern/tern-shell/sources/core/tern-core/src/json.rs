@@ -110,6 +110,80 @@ impl Value {
     pub fn is_null(&self) -> bool {
         matches!(self, Value::Null)
     }
+
+    /// The value as JSON text, compact (no white space), for a request's body: strings
+    /// escaped as RFC 8259 asks (the quote, the backslash and the control characters; the
+    /// rest as UTF-8), a whole number within ±2^53 without a fraction, any other number as
+    /// Rust writes an `f64` (never an exponent; a value the reader made is never NaN nor
+    /// infinite: `null` if one is).
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        self.write(&mut out);
+        out
+    }
+
+    fn write(&self, out: &mut String) {
+        match self {
+            Value::Null => out.push_str("null"),
+            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Value::Number(n) if !n.is_finite() => out.push_str("null"),
+            Value::Number(n) => match self.as_i64() {
+                Some(i) => out.push_str(&i.to_string()),
+                None => out.push_str(&n.to_string()),
+            },
+            Value::String(s) => write_string(s, out),
+            Value::Array(items) => {
+                out.push('[');
+                for (i, v) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    v.write(out);
+                }
+                out.push(']');
+            }
+            Value::Object(members) => {
+                out.push('{');
+                for (i, (k, v)) in members.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write_string(k, out);
+                    out.push(':');
+                    v.write(out);
+                }
+                out.push('}');
+            }
+        }
+    }
+
+    /// An object's member `key` set to `value`: the first of that name replaced (the others
+    /// of it taken out), else added at the end. Nothing for anything but an object.
+    pub fn set(&mut self, key: &str, value: Value) {
+        if let Value::Object(members) = self {
+            match members.iter().position(|(k, _)| k == key) {
+                Some(i) => {
+                    members[i].1 = value;
+                    let mut seen = 0;
+                    members.retain(|(k, _)| {
+                        if k != key {
+                            return true;
+                        }
+                        seen += 1;
+                        seen == 1
+                    });
+                }
+                None => members.push((key.to_string(), value)),
+            }
+        }
+    }
+
+    /// An object's members named `key` taken out. Nothing for anything but an object.
+    pub fn remove(&mut self, key: &str) {
+        if let Value::Object(members) = self {
+            members.retain(|(k, _)| k != key);
+        }
+    }
 }
 
 /// How much a parse takes at most.
@@ -531,6 +605,23 @@ impl Parser<'_> {
             }
         }
     }
+}
+
+/// `s` as a JSON string, quoted and escaped.
+fn write_string(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 #[cfg(test)]

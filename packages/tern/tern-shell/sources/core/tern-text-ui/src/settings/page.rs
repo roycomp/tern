@@ -10,7 +10,7 @@
 
 use tern_api::display::{Mode, UiModeOutcome};
 use tern_api::settings::{
-    Applies, AutoGroup, Detection, Kind, Lock, Setting, Snapshot, Unit, Value,
+    Applies, AutoGroup, Detection, Kind, Lock, Setting, Snapshot, TextRule, Unit, Value,
 };
 
 /// How a number reads.
@@ -54,7 +54,7 @@ const fn entry(
 }
 
 /// The core's settings by key, in its order.
-pub const PAGE: [Entry; 38] = [
+pub const PAGE: [Entry; 48] = [
     entry("video.resolution", "System", "Display", "Resolution"),
     entry("video.refresh_rate", "System", "Display", "Refresh rate"),
     entry("video.modes", "System", "Display", "Allowed modes"),
@@ -166,6 +166,47 @@ pub const PAGE: [Entry; 38] = [
         "Media",
         "Library",
         "Explore English titles only",
+    ),
+    // the requests to the user's Radarr and Sonarr, beside the library's services
+    entry("radarr.url", "Media", "Library", "Radarr URL"),
+    entry("radarr.api_key", "Media", "Library", "Radarr API key"),
+    entry(
+        "radarr.quality_profile",
+        "Media",
+        "Library",
+        "Radarr quality profile",
+    ),
+    entry(
+        "radarr.root_folder",
+        "Media",
+        "Library",
+        "Radarr root folder",
+    ),
+    entry(
+        "radarr.search_on_add",
+        "Media",
+        "Library",
+        "Radarr: search when added",
+    ),
+    entry("sonarr.url", "Media", "Library", "Sonarr URL"),
+    entry("sonarr.api_key", "Media", "Library", "Sonarr API key"),
+    entry(
+        "sonarr.quality_profile",
+        "Media",
+        "Library",
+        "Sonarr quality profile",
+    ),
+    entry(
+        "sonarr.root_folder",
+        "Media",
+        "Library",
+        "Sonarr root folder",
+    ),
+    entry(
+        "sonarr.search_on_add",
+        "Media",
+        "Library",
+        "Sonarr: search when added",
     ),
 ];
 
@@ -388,9 +429,34 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
             }
         }
         Value::Text(t) if key == LIBRARY_LANGUAGE => t.clone(),
-        Value::Text(t) if key == TIME_ZONE => option_label(key, t),
-        Value::Text(t) if key == SUBTITLE_LANGUAGE && t == "any" => option_label(key, t),
-        Value::Text(t) => languages(t),
+        // an instance's URL, a profile's name, a folder's path: as kept
+        Value::Text(t) => match &s.kind {
+            Kind::Text {
+                rule: TextRule::ArrUrl,
+                ..
+            } if t.is_empty() => "Off".into(),
+            Kind::Text {
+                rule: TextRule::Plain,
+                ..
+            } if t.is_empty() => "The instance's first".into(),
+            Kind::Text {
+                rule: TextRule::ArrUrl | TextRule::Plain,
+                ..
+            } => t.clone(),
+            Kind::Text { .. }
+            | Kind::Switch
+            | Kind::Choice { .. }
+            | Kind::Number { .. }
+            | Kind::List { .. }
+            | Kind::Info
+            | Kind::Secret => {
+                if key == TIME_ZONE || (key == SUBTITLE_LANGUAGE && t == "any") {
+                    option_label(key, t)
+                } else {
+                    languages(t)
+                }
+            }
+        },
         Value::Choice(_) if is_mode_part(key) && snap.detection == Detection::Nothing => {
             "Best up to 1080p60".into()
         }

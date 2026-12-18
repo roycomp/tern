@@ -295,6 +295,12 @@ impl Context {
         )
     }
 
+    /// A show's ids elsewhere (`/3/tv/<id>/external_ids`): its TVDB id, for Sonarr
+    /// ([`read_tvdb_id`]).
+    pub fn tv_external_ids(&self, id: u64) -> Request {
+        self.api(&format!("/3/tv/{id}/external_ids"), &[])
+    }
+
     /// Every poster and backdrop of a film or a show (in the library's language, English
     /// and without words): asked only when the user chooses artwork.
     pub fn images(&self, kind: TitleKind, id: i64) -> Request {
@@ -1030,6 +1036,14 @@ pub fn read_season(body: &[u8], ctx: &Context) -> Result<SeasonRecord, ReadError
             .map(|path| PictureRef { path, size: POSTER }),
         episodes,
     })
+}
+
+/// A show's TVDB id from its `external_ids` (TMDB's answer to [`Context::tv_external_ids`],
+/// or a details' appended one); none when TMDB has none.
+pub fn read_tvdb_id(body: &[u8]) -> Option<u32> {
+    let v = json::parse(body).ok()?;
+    let ids = v.get("external_ids").unwrap_or(&v);
+    ids.get("tvdb_id")?.as_u32().filter(|n| *n > 0)
 }
 
 #[cfg(test)]

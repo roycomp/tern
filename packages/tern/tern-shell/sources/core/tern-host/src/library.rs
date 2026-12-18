@@ -36,6 +36,9 @@
 //! memory, on a connection of its own, answered at once; TMDB's merged in when they come)
 //! and `library-search-tmdb` (TMDB's search, one request at a time).
 //!
+//! Requests to the user's Radarr and Sonarr add one more ([`arr`]): `library-arr`, one
+//! request at a time over the LAN, never touching the store.
+//!
 //! The loop keeps the items it has passed to the UI (their files and resume points), so a
 //! `Play` of one opens at once, in order with the requests after it; only an item it hasn't
 //! seen in this run is looked up by the worker first (`tern_api::library`'s comment).
@@ -44,6 +47,7 @@ macro_rules! log {
     ($($arg:tt)*) => { eprintln!("tern-shell: {}", format!($($arg)*)) };
 }
 
+pub(crate) mod arr;
 mod fetcher;
 mod pictures;
 pub(crate) mod recorder;
@@ -62,7 +66,7 @@ use std::time::Duration;
 use tern_api::library::{Item, ItemId, LibraryError, LibraryEvent, LibraryRequest};
 use tern_api::playback::SessionId;
 use tern_core::browse::Root;
-use tern_core::prefs::LibraryPrefs;
+use tern_core::prefs::{ArrPrefs, LibraryPrefs};
 use tern_library::pictures::{Cache, Decoder};
 use tern_library::scan::{ReadOnly, Source};
 use tern_library::tmdb::http::Transport;
@@ -164,6 +168,8 @@ pub(crate) struct LibraryConfig {
     /// Where the box's time zone and the zones' countries are read, for Explore's country
     /// when it is automatic ([`region`]).
     pub(crate) zone: region::ZoneFiles,
+    /// Makes the HTTP to the user's Radarr or Sonarr ([`arr`]).
+    pub(crate) arr: arr::MakeArr,
 }
 
 impl LibraryConfig {
@@ -190,6 +196,7 @@ impl LibraryConfig {
             search_wait: tern_api::library::SEARCH_WAIT,
             search_retry: search::SEARCH_RETRY,
             zone: region::ZoneFiles::on_the_box(),
+            arr: arr::box_arr(),
         }
     }
 }
@@ -273,9 +280,11 @@ pub(crate) struct LibraryHost {
     fetcher: Option<JoinHandle<()>>,
     decoder: Option<JoinHandle<()>>,
     searcher: Option<JoinHandle<()>>,
+    arrer: Option<JoinHandle<()>>,
     shared: Arc<Shared>,
     fetch: Arc<fetcher::FetchShared>,
     search: Arc<search::SearchShared>,
+    arr: Arc<arr::ArrShared>,
     /// Explore's country worked out from these when it is automatic.
     zone: region::ZoneFiles,
 }
@@ -313,9 +322,11 @@ impl LibraryHost {
             fetcher: None,
             decoder: None,
             searcher: None,
+            arrer: None,
             shared: shared.clone(),
             fetch: fetch.clone(),
             search: Arc::new(search::SearchShared::default()),
+            arr: Arc::new(arr::ArrShared::default()),
             zone: cfg.zone.clone(),
         };
         let cache = Cache::new(cfg.pictures.clone());
@@ -358,6 +369,14 @@ impl LibraryHost {
         host.searcher = Some(threads::spawn("library-search", move || {
             q.run(search_ready_rx)
         })?);
+        let a = arr::ArrThread {
+            shared: host.arr.clone(),
+            make: cfg.arr.clone(),
+            tmdb: (cfg.transport)(),
+            fetch: fetch.clone(),
+            notify: notify.clone(),
+        };
+        host.arrer = Some(threads::spawn("library-arr", move || a.run())?);
         let s = scanner::Scanner {
             path: cfg.path,
             roots: cfg.roots,
@@ -377,9 +396,15 @@ impl LibraryHost {
     }
 
     /// A UI's library request for the worker (not `Scan`, which is the scanner's:
-    /// [`LibraryHost::scan`]; nor `Picture` and `Search`, which have threads of their own);
-    /// `Busy` when [`JOBS`] wait already.
+    /// [`LibraryHost::scan`]; nor `Picture`, `Search`, `RequestTitle` and `ArrStatus`, which
+    /// have threads of their own); `Busy` when [`JOBS`] wait already.
     pub(crate) fn ask(&self, r: LibraryRequest) -> Result<(), LibraryError> {
+        if matches!(
+            r,
+            LibraryRequest::RequestTitle { .. } | LibraryRequest::ArrStatus { .. }
+        ) {
+            return self.arr.ask(&r);
+        }
         if let LibraryRequest::Picture {
             id,
             picture,
@@ -417,6 +442,11 @@ impl LibraryHost {
     pub(crate) fn set_prefs(&self, prefs: LibraryPrefs) -> Vec<LibraryEvent> {
         let region = self.zone.region(&prefs);
         self.fetch.set_prefs(prefs, region)
+    }
+
+    /// The settings of the requests to Radarr and Sonarr, from now on.
+    pub(crate) fn set_arr(&self, prefs: ArrPrefs) {
+        self.arr.set_prefs(prefs);
     }
 
     /// A record for the worker. One the queue has no room for is lost (logged): the next
@@ -480,6 +510,7 @@ impl Drop for LibraryHost {
         self.shared.set(|w| w.stop = true);
         self.fetch.stop();
         self.search.stop();
+        self.arr.stop();
         // the worker carries out what waits, then ends; the pictures' thread too
         drop(self.jobs.take());
         drop(self.pictures.take());
@@ -499,6 +530,10 @@ impl Drop for LibraryHost {
         // between two searches, or waiting for its TMDB thread's request (bounded)
         if let Some(t) = self.searcher.take() {
             join_within(t, 2 * SCANNER_PATIENCE, "search thread");
+        }
+        // between two jobs, or in a call to an instance (bounded by its timeout)
+        if let Some(t) = self.arrer.take() {
+            join_within(t, SCANNER_PATIENCE, "requests' thread");
         }
     }
 }

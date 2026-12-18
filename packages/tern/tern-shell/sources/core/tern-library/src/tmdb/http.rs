@@ -308,6 +308,15 @@ pub fn exchange(
     }
     stream.write_all(&request_bytes(req)).map_err(io_error)?;
     stream.flush().map_err(io_error)?;
+    read_response(stream, max_body)
+}
+
+/// An answer read from `stream` to its end (or once whole: by its length or its last
+/// chunk), at most `max_body` of body: the answer and its `Location`.
+pub fn read_response(
+    stream: &mut dyn Stream,
+    max_body: usize,
+) -> Result<(Response, Option<String>), NetError> {
     // the whole answer, at most its head and body's limits
     let cap = MAX_HEAD + max_body + 64 * 1024;
     let mut raw = Vec::new();

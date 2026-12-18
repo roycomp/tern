@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+
+//! The requests' thread with a tiny HTTP server on 127.0.0.1 standing in for Radarr or
+//! Sonarr (invented answers): a film added, the settings missing, a second request while one
+//! runs, the instances' states, a show by its TVDB id from a fake TMDB; and nothing of the
+//! key, the URL's base path or a title in what the thread says.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::*;
+use tern_api::library::{ArrState, Kind, QueryId, RequestError, RequestOutcome};
+use tern_core::prefs::{ArrInstance, ArrPrefs, ArrUrl};
+use tern_library::arr::http::{Lan, Tcp};
+use tern_library::tmdb::http::{NetError, Request, Response, Transport};
+
+/// An invented key, of the instances' shape.
+const KEY: &str = "fedcba9876543210fedcba9876543210";
+/// The base path the stand-in answers under.
+const BASE: &str = "/hidden-base";
+
+/// Answers a request's method and path with a status and a body; none: holds it unanswered.
+type Answer = Arc<dyn Fn(&str, &str) -> Option<(u16, String)> + Send + Sync>;
+
+/// The stand-in: one request per connection, answered by `answer`, its raw text kept.
+struct StandIn {
+    addr: SocketAddr,
+    seen: Arc<Mutex<Vec<String>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StandIn {
+    fn start(answer: Answer) -> StandIn {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let addr = listener.local_addr().expect("its address");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (s, st) = (seen.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                if st.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut stream) = stream else { continue };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 8192];
+                // the head, then the body by its length
+                let text = loop {
+                    let Ok(n) = stream.read(&mut buf) else {
+                        break None;
+                    };
+                    if n == 0 {
+                        break None;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length = text[..end]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= end + 4 + length {
+                            break Some(text);
+                        }
+                    }
+                };
+                let Some(text) = text else { continue };
+                let line = text.lines().next().unwrap_or_default().to_string();
+                let mut parts = line.split(' ');
+                let method = parts.next().unwrap_or_default().to_string();
+                let path = parts.next().unwrap_or_default().to_string();
+                s.lock().expect("seen").push(text);
+                match answer(&method, &path) {
+                    Some((status, body)) => {
+                        let out = format!(
+                            "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(out.as_bytes());
+                    }
+                    None => held.push(stream),
+                }
+            }
+        });
+        StandIn {
+            addr,
+            seen,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn instance(&self) -> ArrInstance {
+        ArrInstance {
+            url: ArrUrl::parse(&format!("http://{}{BASE}/", self.addr)),
+            api_key: Some(KEY.into()),
+            ..ArrInstance::default()
+        }
+    }
+}
+
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+const PROFILES: &str = r#"[{"id":2,"name":"Any"}]"#;
+const FOLDERS: &str = r#"[{"id":1,"path":"/data/media"}]"#;
+
+/// A Radarr and a Sonarr in one: `/system/status` says `app`.
+fn instance_answers(app: &'static str) -> Answer {
+    Arc::new(move |method, path| {
+        let Some(api) = path.strip_prefix(BASE) else {
+            return Some((404, String::new()));
+        };
+        let body = match (method, api) {
+            ("GET", "/api/v3/system/status") => {
+                format!(r#"{{"appName":"{app}","version":"4.0.0.700"}}"#)
+            }
+            ("GET", p) if p.starts_with("/api/v3/movie/lookup/tmdb?tmdbId=603") => {
+                r#"{"title":"An Invented Film","tmdbId":603,"year":1999}"#.into()
+            }
+            ("GET", p) if p.starts_with("/api/v3/series/lookup?term=tvdb%3A81189") => {
+                r#"[{"title":"An Invented Show","tvdbId":81189,"seasons":[]}]"#.into()
+            }
+            ("GET", "/api/v3/qualityprofile") => PROFILES.into(),
+            ("GET", "/api/v3/rootfolder") => FOLDERS.into(),
+            ("GET", "/api/v3/languageprofile") => return Some((404, String::new())),
+            ("POST", "/api/v3/movie" | "/api/v3/series") => return Some((201, "{}".into())),
+            _ => return Some((404, String::new())),
+        };
+        Some((200, body))
+    })
+}
+
+impl Rig {
+    fn request(&mut self, kind: Kind, tmdb_id: u64) -> QueryId {
+        let id = self.id();
+        self.host
+            .ask(LibraryRequest::RequestTitle { id, kind, tmdb_id })
+            .expect("taken");
+        id
+    }
+
+    fn requested(&mut self, id: QueryId) -> Result<RequestOutcome, RequestError> {
+        self.wait("the request's answer", |n| match n {
+            LibraryNote::Event(LibraryEvent::TitleRequested { id: i, result, .. }, _)
+                if *i == id =>
+            {
+                Some(result.clone())
+            }
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        })
+    }
+}
+
+/// What the requests' thread said since `from`, and every line said ever (other tests'
+/// too: none may carry the key).
+fn said() -> Vec<String> {
+    crate::library::arr::SAID
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default()
+}
+
+fn nothing_private_said() {
+    for line in said() {
+        for hidden in [KEY, BASE, "Invented", "603", "81189", "1396"] {
+            assert!(!line.contains(hidden), "{line:?} carries {hidden}");
+        }
+    }
+}
+
+#[test]
+fn a_film_is_asked_of_radarr_and_the_answer_comes_back() {
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let server = StandIn::start(instance_answers("Radarr"));
+    let mut r = Rig::start(config(&scratch, &fs));
+    r.host.set_arr(ArrPrefs {
+        radarr: server.instance(),
+        ..ArrPrefs::default()
+    });
+    let id = r.request(Kind::Films, 603);
+    assert_eq!(r.requested(id), Ok(RequestOutcome::Added));
+    let seen = server.seen.lock().expect("seen").clone();
+    assert_eq!(seen.len(), 4, "lookup, profiles, folders, the add");
+    assert!(seen[3].starts_with(&format!("POST {BASE}/api/v3/movie HTTP/1.1\r\n")));
+    assert!(
+        seen.iter()
+            .all(|s| s.contains(&format!("X-Api-Key: {KEY}\r\n")))
+    );
+    nothing_private_said();
+}
+
+#[test]
+fn a_title_with_its_instance_not_set_up_is_not_configured_and_nothing_is_asked() {
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let server = StandIn::start(instance_answers("Radarr"));
+    let mut r = Rig::start(config(&scratch, &fs));
+    // a URL and no key: not set up either
+    r.host.set_arr(ArrPrefs {
+        radarr: ArrInstance {
+            api_key: None,
+            ..server.instance()
+        },
+        ..ArrPrefs::default()
+    });
+    let film = r.request(Kind::Films, 603);
+    assert_eq!(r.requested(film), Err(RequestError::NotConfigured));
+    let show = r.request(Kind::Shows, 1396);
+    assert_eq!(r.requested(show), Err(RequestError::NotConfigured));
+    assert!(server.seen.lock().expect("seen").is_empty());
+}
+
+#[test]
+fn a_second_request_while_one_runs_is_busy_and_a_silent_instance_is_unreachable() {
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let server = StandIn::start(Arc::new(|_, _| None));
+    let mut cfg = config(&scratch, &fs);
+    cfg.arr = Arc::new(|_, url, key| {
+        Box::new(
+            Lan::new(url, key, Tcp::new(std::path::Path::new("/none")))
+                .with_timeout(Duration::from_millis(400)),
+        )
+    });
+    let mut r = Rig::start(cfg);
+    r.host.set_arr(ArrPrefs {
+        radarr: server.instance(),
+        sonarr: server.instance(),
+    });
+    let first = r.request(Kind::Films, 603);
+    let id = r.id();
+    assert_eq!(
+        r.host.ask(LibraryRequest::RequestTitle {
+            id,
+            kind: Kind::Shows,
+            tmdb_id: 1396,
+        }),
+        Err(LibraryError::Busy)
+    );
+    // the status waits its turn
+    let status = r.id();
+    r.host
+        .ask(LibraryRequest::ArrStatus { id: status })
+        .expect("taken");
+    assert_eq!(r.requested(first), Err(RequestError::Unreachable));
+    let states = r.wait("the states", |n| match n {
+        LibraryNote::Event(
+            LibraryEvent::ArrStatus {
+                id, radarr, sonarr, ..
+            },
+            _,
+        ) if *id == status => Some((radarr.clone(), sonarr.clone())),
+        LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+    });
+    assert_eq!(states, (ArrState::Unreachable, ArrState::Unreachable));
+    // answered: another may come
+    let again = r.request(Kind::Films, 603);
+    assert_eq!(r.requested(again), Err(RequestError::Unreachable));
+    let lines = said();
+    let authority = server.addr.to_string();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("Radarr at") && l.contains(&authority)),
+        "a failure names the host and port: {lines:?}"
+    );
+    nothing_private_said();
+}
+
+#[test]
+fn the_states_say_connected_off_and_a_wrong_instance() {
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let radarr = StandIn::start(instance_answers("Radarr"));
+    let mut r = Rig::start(config(&scratch, &fs));
+    r.host.set_arr(ArrPrefs::default());
+    let ask = |r: &mut Rig| {
+        let id = r.id();
+        r.host.ask(LibraryRequest::ArrStatus { id }).expect("taken");
+        r.wait("the states", |n| match n {
+            LibraryNote::Event(
+                LibraryEvent::ArrStatus {
+                    id: i,
+                    radarr,
+                    sonarr,
+                },
+                _,
+            ) if *i == id => Some((radarr.clone(), sonarr.clone())),
+            LibraryNote::Event(..) | LibraryNote::Resolved { .. } => None,
+        })
+    };
+    assert_eq!(ask(&mut r), (ArrState::Off, ArrState::Off));
+    // the Radarr where the Sonarr should be too
+    r.host.set_arr(ArrPrefs {
+        radarr: radarr.instance(),
+        sonarr: radarr.instance(),
+    });
+    assert_eq!(
+        ask(&mut r),
+        (
+            ArrState::Connected {
+                version: "4.0.0.700".into()
+            },
+            ArrState::Invalid
+        )
+    );
+    nothing_private_said();
+}
+
+/// TMDB, for a show's external ids only.
+struct ExternalIds;
+
+impl Transport for ExternalIds {
+    fn get(&mut self, req: &Request) -> Result<Response, NetError> {
+        let body = if req.target.starts_with("/3/tv/1396/external_ids") {
+            r#"{"id":1396,"tvdb_id":81189}"#
+        } else if req.target.starts_with("/3/tv/1397/external_ids") {
+            r#"{"id":1397,"tvdb_id":null}"#
+        } else {
+            return Ok(Response {
+                status: 404,
+                ..Response::default()
+            });
+        };
+        Ok(Response {
+            status: 200,
+            body: body.as_bytes().to_vec(),
+            ..Response::default()
+        })
+    }
+}
+
+#[test]
+fn a_show_is_asked_of_sonarr_by_the_tvdb_id_tmdb_gives() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let sonarr = StandIn::start(instance_answers("Sonarr"));
+    let mut cfg = config(&scratch, &fs);
+    cfg.transport = Arc::new(|| Some(Box::new(ExternalIds) as Box<dyn Transport>));
+    let mut r = Rig::start(cfg);
+    r.host.set_prefs(super::tmdb::prefs());
+    r.host.set_arr(ArrPrefs {
+        sonarr: sonarr.instance(),
+        ..ArrPrefs::default()
+    });
+    let id = r.request(Kind::Shows, 1396);
+    assert_eq!(r.requested(id), Ok(RequestOutcome::Added));
+    let seen = sonarr.seen.lock().expect("seen").clone();
+    assert!(
+        seen[0].starts_with(&format!(
+            "GET {BASE}/api/v3/series/lookup?term=tvdb%3A81189 HTTP/1.1"
+        )),
+        "{:?}",
+        seen[0]
+    );
+    let post = seen.last().expect("the add");
+    assert!(post.starts_with(&format!("POST {BASE}/api/v3/series HTTP/1.1")));
+    assert!(post.contains("\"seasonFolder\":true"));
+    assert!(!post.contains("languageProfileId"), "v4: none");
+    // no TVDB id at TMDB: no match, Sonarr not asked
+    let before = seen.len();
+    let id = r.request(Kind::Shows, 1397);
+    assert_eq!(r.requested(id), Err(RequestError::NoMatch));
+    assert_eq!(sonarr.seen.lock().expect("seen").len(), before);
+    nothing_private_said();
+}

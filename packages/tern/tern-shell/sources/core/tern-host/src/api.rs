@@ -255,6 +255,8 @@ fn kind(k: prefs::Kind) -> api_settings::Kind {
                 prefs::TextRule::Locale => api_settings::TextRule::Locale,
                 prefs::TextRule::TimeZone => api_settings::TextRule::TimeZone,
                 prefs::TextRule::Region => api_settings::TextRule::Region,
+                prefs::TextRule::ArrUrl => api_settings::TextRule::ArrUrl,
+                prefs::TextRule::Plain => api_settings::TextRule::Plain,
             },
             suggestions,
         },
@@ -1229,6 +1231,20 @@ mod tests {
             } => [K::Text {
                 rule: prefs::TextRule::Region,
                 suggestions: vec![String::new(), "GB".into()]
+            }],
+            K::Text {
+                rule: prefs::TextRule::ArrUrl,
+                ..
+            } => [K::Text {
+                rule: prefs::TextRule::ArrUrl,
+                suggestions: Vec::new()
+            }],
+            K::Text {
+                rule: prefs::TextRule::Plain,
+                ..
+            } => [K::Text {
+                rule: prefs::TextRule::Plain,
+                suggestions: Vec::new()
             }],
             K::Number {
                 unit: prefs::Unit::Megabytes,

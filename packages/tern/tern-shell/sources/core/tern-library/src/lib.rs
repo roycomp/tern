@@ -16,6 +16,8 @@
 //!   lists (TMDB's popular films, the best rated in a window), fetched in the same rounds;
 //! - [`search`]: the library's half of a search, from an index in memory of the store's
 //!   titles;
+//! - [`arr`]: a title not in the library asked of the user's Radarr or Sonarr, over HTTP to
+//!   the configured host only;
 //! - `sqlite`: the binding to the system's SQLite, and `ff` (the Pi's build only): FFmpeg's
 //!   TLS for HTTPS and its decoders for pictures; the crate's only `unsafe` (its binding
 //!   modules).
@@ -24,6 +26,7 @@
 //! `tern_core::readonly`, and the database's path is refused under the shares
 //! (docs/tern-shell/architecture.md, "Read-only media" and "The library").
 
+pub mod arr;
 pub mod explore;
 #[cfg(tern_hw)]
 pub mod ff;

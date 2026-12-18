@@ -261,6 +261,8 @@ pub(crate) fn config(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
             zoneinfo: scratch.0.join("no-zoneinfo"),
             table: scratch.0.join("no-zoneinfo/zone1970.tab"),
         },
+        // the box's: an instance only a test sets up, on 127.0.0.1
+        arr: crate::library::arr::box_arr(),
     }
 }
 
@@ -1517,5 +1519,6 @@ fn a_season_is_all_or_nothing() {
     assert_eq!(lib.files_of_season(group, None).expect("by date"), []);
 }
 
+mod arr;
 mod search;
 mod tmdb;

@@ -985,6 +985,38 @@ fn the_fake_core_s_settings_are_the_core_s() {
         set(76, "interface.time_zone", Value::Text(String::new())),
         set(77, "interface.time_zone", Value::Text("UTC".into())),
         reset(78, "interface.time_zone"),
+        set(
+            79,
+            "radarr.url",
+            Value::Text(" HTTP://192.0.2.10:7878/radarr/ ".into()),
+        ),
+        set(80, "radarr.url", Value::Text("192.0.2.10:7878".into())),
+        set(
+            81,
+            "sonarr.url",
+            Value::Text("https://[2001:db8::10]:8989".into()),
+        ),
+        set(
+            82,
+            "sonarr.url",
+            Value::Text("http://a@sonarr.example.test".into()),
+        ),
+        set(83, "radarr.api_key", Value::Text("0123456789abcdef".into())),
+        set(
+            84,
+            "radarr.quality_profile",
+            Value::Text(" HD-1080p ".into()),
+        ),
+        set(
+            85,
+            "radarr.root_folder",
+            Value::Text("/data/\u{202e}x".into()),
+        ),
+        set(86, "sonarr.root_folder", Value::Text("D:\\Shows".into())),
+        set(87, "radarr.search_on_add", Value::Switch(false)),
+        set(88, "radarr.url", Value::Choice("x".into())),
+        reset(89, "radarr.url"),
+        reset(90, "radarr.api_key"),
     ];
     for r in &requests {
         assert_eq!(k.request(r).event, Some(fake.request(r)), "{r:?}");

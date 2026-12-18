@@ -225,7 +225,9 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
             | LibraryEvent::Explore { .. }
             | LibraryEvent::ExploreChanged { .. }
             | LibraryEvent::ExploreDetails { .. }
-            | LibraryEvent::Search { .. },
+            | LibraryEvent::Search { .. }
+            | LibraryEvent::TitleRequested { .. }
+            | LibraryEvent::ArrStatus { .. },
             _,
         ) => false,
     }
@@ -406,6 +408,12 @@ fn library_backlog(request: LibraryRequest) -> CoreEvent {
             id,
             results: Err(refusal),
         },
+        LibraryRequest::RequestTitle { id, kind, tmdb_id } => LibraryEvent::TitleRequested {
+            id,
+            kind,
+            tmdb_id,
+            result: Err(crate::library::RequestError::Backlog),
+        },
         LibraryRequest::Play { .. }
         | LibraryRequest::SetWatched { .. }
         | LibraryRequest::ClearResume { .. }
@@ -415,7 +423,8 @@ fn library_backlog(request: LibraryRequest) -> CoreEvent {
         | LibraryRequest::SetArtwork { .. }
         | LibraryRequest::ResetArtwork
         | LibraryRequest::Scan
-        | LibraryRequest::SetPlace { .. } => LibraryEvent::Refused { request, refusal },
+        | LibraryRequest::SetPlace { .. }
+        | LibraryRequest::ArrStatus { .. } => LibraryEvent::Refused { request, refusal },
     }
     .into()
 }
@@ -1034,6 +1043,59 @@ mod tests {
             ]
         );
         assert_eq!(link.take_requests().len(), REQUESTS);
+    }
+
+    #[test]
+    fn a_request_to_radarr_with_no_room_is_answered_backlog_and_a_status_refused() {
+        use crate::library::{Kind, QueryId, RequestError};
+        let (_link, core, _, _) = link();
+        for i in 0..REQUESTS {
+            core.ask(
+                PlaybackRequest::SeekBy {
+                    session: S1,
+                    millis: i as i64,
+                }
+                .into(),
+            );
+        }
+        core.ask(
+            LibraryRequest::RequestTitle {
+                id: QueryId(3),
+                kind: Kind::Films,
+                tmdb_id: 603,
+            }
+            .into(),
+        );
+        let status = LibraryRequest::ArrStatus { id: QueryId(4) };
+        core.ask(status.clone().into());
+        assert_eq!(
+            drain(&core),
+            vec![
+                Next::Event(
+                    LibraryEvent::TitleRequested {
+                        id: QueryId(3),
+                        kind: Kind::Films,
+                        tmdb_id: 603,
+                        result: Err(RequestError::Backlog),
+                    }
+                    .into()
+                ),
+                Next::Event(
+                    LibraryEvent::Refused {
+                        request: status,
+                        refusal: LibraryError::Backlog,
+                    }
+                    .into()
+                ),
+            ]
+        );
+        assert_eq!(
+            format!(
+                "{:?}",
+                RequestError::Refused("Path /x/A Film exists".into())
+            ),
+            "Refused(<21 characters>)"
+        );
     }
 
     #[test]

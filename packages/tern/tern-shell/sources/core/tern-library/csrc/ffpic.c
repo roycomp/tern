@@ -5,7 +5,8 @@
 // target's compiler against the sysroot's FFmpeg headers; no FFmpeg struct is declared in
 // Rust, so none can drift from the real layout.
 //
-// - TLS: a connection to one of TMDB's hosts through FFmpeg's `tls` protocol (OpenSSL in the
+// - TLS: a connection to one of TMDB's hosts (port 443), or to the user's Radarr or Sonarr
+//   (the port its URL names), through FFmpeg's `tls` protocol (OpenSSL in the
 //   image): only `tls` and `tcp` allowed, the peer's certificate verified against the CA
 //   bundle given and its name checked against the host (FFmpeg's defaults, set outright), a
 //   timeout on every read and write and an interrupt callback for the whole exchange. The
@@ -39,7 +40,7 @@ static void err_text(int ret, char *err, int errlen) {
 
 // --- TLS ---
 
-int tern_tls_open(const char *host, const char *ca_file, int64_t timeout_us,
+int tern_tls_open(const char *host, int port, const char *ca_file, int64_t timeout_us,
                   int (*interrupt)(void *), void *opaque, AVIOContext **out,
                   char *err, int errlen) {
     char url[300];
@@ -49,7 +50,11 @@ int tern_tls_open(const char *host, const char *ca_file, int64_t timeout_us,
     int ret;
 
     *out = NULL;
-    if (snprintf(url, sizeof url, "tls://%s:443", host) >= (int)sizeof url)
+    if (port <= 0 || port > 65535)
+        return AVERROR(EINVAL);
+    // an IPv6 address in brackets, as a URL has it
+    if (snprintf(url, sizeof url, strchr(host, ':') ? "tls://[%s]:%d" : "tls://%s:%d",
+                 host, port) >= (int)sizeof url)
         return AVERROR(EINVAL);
     snprintf(timeout, sizeof timeout, "%lld", (long long)timeout_us);
     av_dict_set(&opts, "protocol_whitelist", "tls,tcp", 0);
