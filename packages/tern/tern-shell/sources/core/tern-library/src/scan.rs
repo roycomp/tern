@@ -662,6 +662,11 @@ fn apply_hinted(
                         {
                             continue;
                         }
+                        // added since this scan began (an import an instance told, scanned
+                        // on its own thread): the walk may have passed its folder before it
+                        if lib.first_seen(id)?.is_some_and(|t| t >= now) {
+                            continue;
+                        }
                         lib.set_missing(id, now)?;
                         counts.missing += 1;
                     }

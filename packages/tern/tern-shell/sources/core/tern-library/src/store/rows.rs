@@ -402,6 +402,13 @@ impl Library {
             .query_one(&[Value::Int(id.0)], |r| r.blob(0))?)
     }
 
+    /// When the file's row was added (s since the epoch; a first scan's file: its own time).
+    pub(crate) fn first_seen(&mut self, id: FileId) -> Result<Option<i64>> {
+        Ok(self
+            .stmt("SELECT first_seen FROM files WHERE id = ?1")?
+            .query_one(&[Value::Int(id.0)], |r| r.int(0))?)
+    }
+
     /// Every place, with what it holds and how many files.
     pub fn place_summaries(&mut self) -> Result<Vec<PlaceSummary>> {
         Ok(self

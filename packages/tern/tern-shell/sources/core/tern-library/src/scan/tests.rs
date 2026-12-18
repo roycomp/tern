@@ -1188,3 +1188,32 @@ fn a_hint_fills_only_what_the_name_left_open() {
     assert_eq!(film.on(ep.clone()), ep);
     assert_eq!(format!("{show:?}"), "Hint { film: false }");
 }
+
+/// A whole scan's plan made before an import an instance told was scanned on its own
+/// (`scan_folder`, the told thread's, while the whole scan waited): its row, added since the
+/// whole scan began, isn't marked missing by it; a later scan that doesn't find it does.
+#[test]
+fn a_row_added_since_a_scan_began_is_not_missing_by_it() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("scan-told-meanwhile");
+    let mut lib = Library::open(&s.0).expect("open");
+    let mut fake = media();
+    run(&mut lib, &mut fake, 10_000);
+    let place = lib.place(Path::new(ROOT)).expect("place");
+    // the told thread's row, added at 20 000 while a whole scan begun at 19 999 waited
+    let rel = "Films/Paper Boat (2009).mkv";
+    let id = lib
+        .add_file(place, rel.as_bytes(), 4000, 600 * 1_000_000_000, 20_000)
+        .expect("added");
+    let plan = Plan {
+        missing: vec![id],
+        ..Plan::default()
+    };
+    let r = apply(&mut lib, place, &plan, 19_999, false, &STILL).expect("apply");
+    assert_eq!(r.missing, 0);
+    assert!(lib.item(id).expect("read").is_some_and(|(_, m)| !m));
+    let r = apply(&mut lib, place, &plan, 20_001, false, &STILL).expect("apply");
+    assert_eq!(r.missing, 1, "a scan begun after it, not finding it");
+}
