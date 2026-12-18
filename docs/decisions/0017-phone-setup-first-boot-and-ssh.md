@@ -17,12 +17,18 @@ which anyone can look up; nothing in Tern turns it off or changes the password.
 ## Decision
 
 1. **The setup page.** On request of a UI (a setup session), the core serves one small page
-   on the box's existing HTTP port (ADR-0016's listener, 8376) at `/setup`, for a phone or
-   computer on the LAN:
-   - The session lives while the UI's setup screen is open, at most 10 minutes; then
-     `/setup` answers nothing (404, as before). One session at a time.
+   at `/setup` for a phone or computer on the LAN, from a server of its own, as light as it
+   can be (the user: "ultrlightweight, bare minimum, and make sure it only ever runs when
+   invoked from the frist boot wizard, or from a setup-wizard button in the settings"):
+   - Its own thread and socket on port 8377, apart from ADR-0016's listener (8376, unchanged):
+     bound only when a session starts, closed when it ends; nothing of it exists otherwise.
+     Only the wizard and Settings' "Setup wizard" button start a session; no other path.
+   - Bare minimum: GET the page, POST a form; one connection at a time, closed after each
+     answer; the page small (under 10 KB), no assets, no script beyond one inline line.
+   - The session lives while the UI's setup screen is open, at most 10 minutes; then the
+     server is gone. One session at a time.
    - A one-time code: 6 digits from the OS's random source, new per session, in the QR
-     code's URL (`http://<box>:8376/setup?code=NNNNNN`) and shown on the TV for typing.
+     code's URL (`http://<box>:8377/setup?code=NNNNNN`) and shown on the TV for typing.
      Every request carries it; 5 wrong codes end the session.
    - Only private source addresses (IPv4 RFC 1918, IPv6 ULA/link-local); bodies at most
      64 KiB; `Cache-Control: no-store`; no outside resource (no CDN, font or script from
@@ -45,7 +51,7 @@ which anyone can look up; nothing in Tern turns it off or changes the password.
 3. **The first-boot wizard** (GPU UI over the core's API):
    - Shown at start until setup is done (`setup.done` in the box's settings). A box that
      already has settings or media sources when this version first starts is taken as set
-     up (no wizard on an update). Settings › System offers "Run setup again".
+     up (no wizard on an update). Settings › System offers a "Setup wizard" button that runs it again.
    - Steps: welcome; "How would you like to set up Tern?": **Use your phone (recommended)**
      (focused) or **Continue on the TV**; then the setup, by phone (the QR screen, with the
      results arriving as the phone saves; "Continue on the TV" stays offered) or on the TV
@@ -77,6 +83,5 @@ which anyone can look up; nothing in Tern turns it off or changes the password.
 - No key, address or password needs the remote unless the user chooses the TV.
 - Anyone on the LAN who can see the TV during setup could use the page while it is open;
   that is the same trust as the remote.
-- The port 8376 now also serves `/setup`, but only during a session; ADR-0016's rules for
-  the listener otherwise hold.
+- Port 8377 is open only during a setup session; ADR-0016's listener (8376) is unchanged.
 - Existing boxes (the developer's) see no wizard; "Run setup again" shows it.
