@@ -195,9 +195,9 @@ pub enum Shot {
     /// The arrival notice: on Home's hero, or over a file playing (its overlay up when the
     /// title wasn't asked for); a title asked for through Tern ("Downloaded: …") or not.
     Notice { player: bool, requested: bool },
-    /// A film's screen scrolled down to its information, its file read (Dolby Vision over
-    /// HDR10 with HDR10+, TrueHD Atmos and more); `along`: the focus moved along its cast.
-    DetailInfo { along: bool },
+    /// A film's screen turned to its information, its file read (Dolby Vision over HDR10
+    /// with HDR10+, TrueHD Atmos and more): [`InfoShot`] says which film and how far.
+    DetailInfo(InfoShot),
     /// The hero's card with Details focused (0), the film's screen it opens (100), or the
     /// change between them that far (percent of the morph: its Details becoming Options).
     HeroMorph(u8),
@@ -316,8 +316,12 @@ impl Shot {
             "art-show-bubble" => Some(Shot::ArtShowBubble),
             "art-show-episode" => Some(Shot::ArtShowEpisode),
             "art-detail" => Some(Shot::ArtDetail),
-            "art-detail-info" => Some(Shot::DetailInfo { along: false }),
-            "art-detail-cast" => Some(Shot::DetailInfo { along: true }),
+            "art-detail-info" => Some(Shot::DetailInfo(InfoShot::Wraps)),
+            "art-detail-info-short" => Some(Shot::DetailInfo(InfoShot::Short)),
+            "art-detail-info-plot" => Some(Shot::DetailInfo(InfoShot::LongPlot)),
+            "art-detail-info-25" => Some(Shot::DetailInfo(InfoShot::Mid(25))),
+            "art-detail-info-50" => Some(Shot::DetailInfo(InfoShot::Mid(50))),
+            "art-detail-info-75" => Some(Shot::DetailInfo(InfoShot::Mid(75))),
             "notice-home" => Some(Shot::Notice {
                 player: false,
                 requested: false,
@@ -1105,7 +1109,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::ArtShowEpisode
         | Shot::ArtDetail
         | Shot::Notice { .. }
-        | Shot::DetailInfo { .. }
+        | Shot::DetailInfo(_)
         | Shot::HeroMorph(_)
         | Shot::ArtChoose
         | Shot::ArtAll
@@ -1389,7 +1393,7 @@ pub fn png(
         | Shot::ArtShowEpisode
         | Shot::ArtDetail
         | Shot::Notice { .. }
-        | Shot::DetailInfo { .. }
+        | Shot::DetailInfo(_)
         | Shot::HeroMorph(_)
         | Shot::ArtChoose
         | Shot::ArtAll
@@ -1452,7 +1456,7 @@ pub fn png(
             | Shot::ArtShowEpisode
             | Shot::ArtDetail
             | Shot::Notice { .. }
-            | Shot::DetailInfo { .. }
+            | Shot::DetailInfo(_)
             | Shot::HeroMorph(_)
             | Shot::ArtChoose
             | Shot::ArtAll
@@ -1509,7 +1513,8 @@ pub fn png(
         }
         Shot::ArtDetail => &[Key::Right, Key::Select, Key::Right, Key::Select],
         Shot::Notice { .. } => &[],
-        Shot::DetailInfo { .. } => &[Key::Right, Key::Select, Key::Down],
+        Shot::DetailInfo(InfoShot::Mid(_)) => &[Key::Right, Key::Select],
+        Shot::DetailInfo(_) => &[Key::Right, Key::Select, Key::Down],
         Shot::HeroMorph(_) => &[Key::Right],
         Shot::ArtChoose => &[
             Key::Right,
@@ -1684,21 +1689,22 @@ pub fn png(
             }
         }
         Shot::ArtRow(_) | Shot::ArtHero | Shot::ArtTv | Shot::ArtDetail | Shot::HeroMorph(_) => {}
-        Shot::DetailInfo { along } => {
-            if let Some(d) = home.detail.as_mut()
-                && let Some(details) = d.item.details.as_mut()
-            {
-                people(details);
-                let id = d.item.id;
-                let name = crate::library::words::hero_title(&d.item);
-                home.file_answered(id, Ok(Box::new(dolby_vision_file(&name))));
-            }
-            if along {
-                // along the cast, past the first screenful
-                for _ in 0..13 {
-                    home.key(Key::Right, false, now);
+        Shot::DetailInfo(which) => {
+            if let Some(d) = home.detail.as_mut() {
+                if let Some(details) = d.item.details.as_mut() {
+                    people(details);
+                    match which {
+                        InfoShot::Short => details.genres.truncate(1),
+                        InfoShot::LongPlot => details.overview = Some(LONG_PLOT.to_string()),
+                        InfoShot::Wraps | InfoShot::Mid(_) => {}
+                    }
+                }
+                if which == InfoShot::Short {
+                    // not started: no resume point on its line
+                    d.item.state = lib::UserState::default();
                 }
             }
+            read_file(&mut home);
         }
         Shot::Notice { player, requested } => {
             if player {
@@ -2077,6 +2083,27 @@ pub fn png(
         ));
         pics.resolve(&mut scene);
     }
+    if let Shot::DetailInfo(InfoShot::Mid(p)) = shot {
+        // its buttons as shown, then Down: the view's clock stepped a millisecond at a time
+        // until the words have risen `p` percent of the way
+        view.step(at);
+        home.key(Key::Down, false, at);
+        read_file(&mut home);
+        view.sync(&home, at);
+        let want =
+            home.detail.as_ref().map_or(0.0, layout::detail_rise) * f32::from(p.min(100)) / 100.0;
+        let mut t = at;
+        for _ in 0..5000 {
+            if view.detail_rise.value >= want {
+                break;
+            }
+            t += Duration::from_millis(1);
+            view.step(t);
+        }
+        fetch(&mut pics, &home, &view, &fonts, at, pictures, &mut r)?;
+        scene = layout::scene_with(&home, &view, &fonts, &pics, at, Transfer::Sdr);
+        pics.resolve(&mut scene);
+    }
     if home.playing.is_some() {
         scene.layers.insert(0, picture());
     }
@@ -2358,45 +2385,50 @@ pub fn glass_reference_2(fonts: &Fonts, frost: f32, transfer: Transfer) -> Scene
 #[cfg(test)]
 mod tests;
 
-/// A film's made-up people: two directors, writers, a release date and twenty of a cast,
-/// most with a portrait (the API's fake's pictures 71 to 87).
+/// Which film's information [`Shot::DetailInfo`] shows, and how far turned to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InfoShot {
+    /// The made-up film in progress: its facts line, resume point and scores, too long for
+    /// the half, wraps.
+    Wraps,
+    /// Not started, one genre: its facts line fits the half.
+    Short,
+    /// An overview longer than the half has room for.
+    LongPlot,
+    /// From its buttons, that percent of the way.
+    Mid(u8),
+}
+
+/// A made-up overview longer than a film's screen's left half holds.
+const LONG_PLOT: &str = "Two lighthouse keepers on opposite shores signal to each other for \
+    thirty years and never meet. Ellis keeps the northern light on a rock that the sea \
+    covers twice a day; Maren keeps the southern one above a town that has forgotten \
+    why it needs her. Their lamps were built to answer one another, and in the long \
+    winter nights they begin to: a pause held a beat too long, a flash out of turn, a \
+    pattern that is not in any book. Over the years the code grows into a language and \
+    the language into a life, with its quarrels and jokes and a silence of a whole \
+    season when one of the lamps goes dark. When the harbour board decides that one \
+    light is enough and sends an engineer to choose which, both keepers must decide \
+    what they are willing to give up for someone they have only ever seen as a point \
+    of light across the water. The engineer, who came to measure and to leave, finds \
+    himself carrying letters between the two shores, and learning that some distances \
+    are kept on purpose. Told across three decades, through storms, a shipwreck, a war \
+    that takes the town's young men and a peace that brings the tourists, it is a story \
+    of patience, of the strange intimacy of strangers, and of what it costs to keep a \
+    promise no one else remembers was ever made. Filmed on two coasts over four \
+    winters, with the lamps' code worked out by the keepers' own descendants.";
+
+/// The made-up file answered to the film screen's ask, as the core would.
+fn read_file(home: &mut Home) {
+    if let Some(d) = home.detail.as_ref() {
+        let id = d.item.id;
+        let name = crate::library::words::hero_title(&d.item);
+        home.file_answered(id, Ok(Box::new(dolby_vision_file(&name))));
+    }
+}
+
+/// A film's made-up people: two directors, writers and a release date.
 fn people(d: &mut Details) {
-    const CAST: [(&str, &str); 20] = [
-        ("Ada Brightwater", "Iris"),
-        ("Tom Fenwick", "The Lamplighter"),
-        ("Mira Solberg", "Agnes"),
-        ("Jonah Peel", "The Mayor"),
-        ("Rosa Kettering", "Widow Hale"),
-        ("Ilan Moor", "Young Tom"),
-        ("Bea Arkwright", "The Schoolteacher"),
-        ("Cass Ondine", "Ferry Captain"),
-        ("Pell Hart", "Constable Rook"),
-        ("Wen Ashby", "The Glassblower"),
-        ("Noa Fitch", "Innkeeper"),
-        ("Dov Larkin", "The Stranger"),
-        ("Esme Quill", "Choir Girl"),
-        ("Hal Brandt", "Night Watchman"),
-        ("Lio Marsh", "Coal Merchant"),
-        ("Tova Wren", "The Doctor"),
-        ("Gus Penhale", "Ticket Seller"),
-        ("Rhea Coyle", "Lantern Maker's Wife"),
-        ("Saul Dennet", "Old Fisherman"),
-        ("Ivy Prentice", "The Girl at the Window"),
-    ];
-    let mut portraits = 71..=87u64;
-    d.cast = CAST
-        .iter()
-        .enumerate()
-        .map(|(i, (name, part))| lib::CastMember {
-            name: (*name).to_string(),
-            character: Some((*part).to_string()),
-            profile: if matches!(i, 5 | 11 | 17) {
-                None
-            } else {
-                portraits.next().map(PictureId)
-            },
-        })
-        .collect();
     d.directors = vec!["Petra Vale".into(), "Anselm Rook".into()];
     d.writers = vec!["Petra Vale".into(), "Marguerite Okonkwo-Hale".into()];
     d.date = Some(Date {

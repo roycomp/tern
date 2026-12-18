@@ -1467,32 +1467,46 @@ pub(crate) fn ratings(
         if n > 0 {
             pen += RATING_SPACE;
         }
-        // the icon's middle on the figures' middle
-        let top = (baseline - 9.5 - RATING_ICON * 0.5).round();
-        layer.shapes.push(
-            Shape::new(
-                Kind::Rating,
-                pen.round(),
-                top,
-                RATING_ICON,
-                RATING_ICON,
-                0.0,
-            )
-            .params(m.glyph.code(), if mono { 1.0 } else { 0.0 })
-            .color(scale(WHITE, a)),
-        );
-        pen += RATING_ICON + RATING_GAP;
-        pen += text(
-            layer,
-            fonts,
-            face,
-            m.text.as_str(),
-            pen,
-            baseline,
-            grey(1.0, 0.92 * a),
-        );
+        pen += rating_mark(layer, fonts, &m, mono, face, pen, baseline, a);
     }
     pen - x
+}
+
+/// One score of [`ratings`] from `x`: its icon, its figures; its width.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rating_mark(
+    layer: &mut Layer,
+    fonts: &Fonts,
+    m: &crate::ratings::Mark,
+    mono: bool,
+    face: Face,
+    x: f32,
+    baseline: f32,
+    a: f32,
+) -> f32 {
+    // the icon's middle on the figures' middle
+    let top = (baseline - 9.5 - RATING_ICON * 0.5).round();
+    layer.shapes.push(
+        Shape::new(Kind::Rating, x.round(), top, RATING_ICON, RATING_ICON, 0.0)
+            .params(m.glyph.code(), if mono { 1.0 } else { 0.0 })
+            .color(scale(WHITE, a)),
+    );
+    let pen = x + RATING_ICON + RATING_GAP;
+    let w = text(
+        layer,
+        fonts,
+        face,
+        m.text.as_str(),
+        pen,
+        baseline,
+        grey(1.0, 0.92 * a),
+    );
+    pen + w - x
+}
+
+/// The width [`rating_mark`] takes.
+pub(crate) fn rating_mark_width(fonts: &Fonts, m: &crate::ratings::Mark, face: Face) -> f32 {
+    RATING_ICON + RATING_GAP + fonts.measure(face, m.text.as_str())
 }
 
 /// The width [`ratings`] takes.
@@ -2208,9 +2222,10 @@ fn toast(fonts: &Fonts, view: &View, over_video: bool, lift: f32) -> Option<Laye
     Some(l)
 }
 
-/// A film screen's scroll down to its information and its cast row's along, for the view.
-pub fn detail_scrolls(d: &crate::detail::DetailView) -> (f32, f32) {
-    detail::scrolls(d)
+/// How far a film screen's words rise toward its information (none on its buttons), for
+/// the view.
+pub fn detail_rise(d: &crate::detail::DetailView) -> f32 {
+    detail::rise(d)
 }
 
 /// The arrival notice's capsule: its height, the room round its words, its words' widest.

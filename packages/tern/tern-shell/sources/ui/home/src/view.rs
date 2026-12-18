@@ -32,8 +32,6 @@ pub const EPISODES: usize = 5;
 pub const EXPLORE: usize = 6;
 /// The Search tab's results: (`SEARCH`, 0, the result's index).
 pub const SEARCH: usize = 7;
-/// A film's cast, on its screen: (`CAST`, 0, the member's index).
-pub const CAST: usize = 8;
 
 /// The Search tab's springs: the keyboard's lens (its first column, row and width in
 /// columns) and whether the keys have the focus (0 to 1); the results' scroll, in pixels.
@@ -531,10 +529,9 @@ pub struct View {
     /// A show's episodes: its list's scroll (pixels); the season chooser's lens (the
     /// season's index) and whether the chooser has the focus (0 to 1).
     pub show_list: Spring,
-    /// A film's screen scrolled down to its information (0: its buttons), and its cast's
-    /// row scrolled along, in pixels.
-    pub detail_scroll: Spring,
-    pub cast_scroll: Spring,
+    /// How far a film screen's words have risen toward its information (0: on its
+    /// buttons), in pixels.
+    pub detail_rise: Spring,
     pub season_lens: Spring,
     pub season_focus: Spring,
     /// The series' Options bubble's focus (0 to 1).
@@ -630,8 +627,7 @@ impl View {
             sort_lens: Spring::new(0.0, speed::MOVE),
             sort_focus: Spring::new(0.0, speed::FADE),
             show_list: Spring::new(0.0, speed::MOVE),
-            detail_scroll: Spring::new(0.0, speed::MOVE),
-            cast_scroll: Spring::new(0.0, speed::MOVE),
+            detail_rise: Spring::new(0.0, speed::MOVE),
             season_lens: Spring::new(0.0, speed::MOVE),
             season_focus: Spring::new(0.0, speed::FADE),
             bubble_focus: Spring::new(0.0, speed::FADE),
@@ -702,8 +698,7 @@ impl View {
                 &mut self.sort_lens,
                 &mut self.sort_focus,
                 &mut self.show_list,
-                &mut self.detail_scroll,
-                &mut self.cast_scroll,
+                &mut self.detail_rise,
                 &mut self.season_lens,
                 &mut self.season_focus,
                 &mut self.bubble_focus,
@@ -908,39 +903,28 @@ impl View {
             (!v.chooser && !v.bubble && !v.episodes().is_empty())
                 .then_some((EPISODES, v.season, v.focus))
         });
-        // a film's cast, on its information
-        let cast = home.detail.as_ref().and_then(|d| {
-            (d.part == crate::detail::Part::Info
-                && d.menu.is_none()
-                && d.art.is_none()
-                && d.cast_len() > 0)
-                .then_some((CAST, 0, d.cast))
-        });
-        let focused =
-            cast.or(browsing)
-                .or(episodes)
-                .or(listing)
-                .or(match (home.focus, home.tab.shelf()) {
-                    (Focus::Row { row, col }, Some(k)) if home.overlay.is_none() => {
-                        Some((k, row, col))
-                    }
-                    (Focus::Explore(ExploreAt::Tile { row, col }), _) if home.overlay.is_none() => {
-                        Some((EXPLORE, row, col))
-                    }
-                    (Focus::Search, _) if home.overlay.is_none() => match home.search.at {
-                        crate::search::At::Result(i) => Some((SEARCH, 0, i)),
-                        crate::search::At::Keys => None,
-                    },
-                    (
-                        Focus::Row { .. }
-                        | Focus::Window
-                        | Focus::Bar(_)
-                        | Focus::Hero(_)
-                        | Focus::Explore(_)
-                        | Focus::Search,
-                        _,
-                    ) => None,
-                });
+        let focused = browsing
+            .or(episodes)
+            .or(listing)
+            .or(match (home.focus, home.tab.shelf()) {
+                (Focus::Row { row, col }, Some(k)) if home.overlay.is_none() => Some((k, row, col)),
+                (Focus::Explore(ExploreAt::Tile { row, col }), _) if home.overlay.is_none() => {
+                    Some((EXPLORE, row, col))
+                }
+                (Focus::Search, _) if home.overlay.is_none() => match home.search.at {
+                    crate::search::At::Result(i) => Some((SEARCH, 0, i)),
+                    crate::search::At::Keys => None,
+                },
+                (
+                    Focus::Row { .. }
+                    | Focus::Window
+                    | Focus::Bar(_)
+                    | Focus::Hero(_)
+                    | Focus::Explore(_)
+                    | Focus::Search,
+                    _,
+                ) => None,
+            });
         for (id, s) in self.tiles.iter_mut() {
             target(s, Some(*id) == focused);
         }
@@ -1057,15 +1041,13 @@ impl View {
         }
         match &home.detail {
             Some(d) => {
-                let (down, along) = layout::detail_scrolls(d);
+                let rise = layout::detail_rise(d);
                 if !self.detail_open {
                     // opened: it comes in where it is
                     self.detail_open = true;
-                    self.detail_scroll.snap(down);
-                    self.cast_scroll.snap(along);
+                    self.detail_rise.snap(rise);
                 }
-                self.detail_scroll.to(down);
-                self.cast_scroll.to(along);
+                self.detail_rise.to(rise);
             }
             None => self.detail_open = false,
         }
@@ -1124,8 +1106,7 @@ impl View {
                 &mut self.sort_lens,
                 &mut self.sort_focus,
                 &mut self.show_list,
-                &mut self.detail_scroll,
-                &mut self.cast_scroll,
+                &mut self.detail_rise,
                 &mut self.season_lens,
                 &mut self.season_focus,
                 &mut self.bubble_focus,
@@ -1175,8 +1156,7 @@ impl View {
                 &self.sort_lens,
                 &self.sort_focus,
                 &self.show_list,
-                &self.detail_scroll,
-                &self.cast_scroll,
+                &self.detail_rise,
                 &self.season_lens,
                 &self.season_focus,
                 &self.bubble_focus,

@@ -794,8 +794,7 @@ pictures come premultiplied and are drawn so.
 
 ## Open, for the user
 
-- **A show's information** (2026-12-18): a film's screen scrolls down to its people, file
-  and cast; a show's screen is its seasons and episodes list and has no place for its
+- **A show's information** (2026-12-18): a film's screen turns to its people and file; a show's screen is its seasons and episodes list and has no place for its
   creators and cast yet. Where should they go (a part above the seasons, an Info key)?
 
 - **Hero:** ten titles back; its time is now a setting (8 s by default; the design said
@@ -952,32 +951,55 @@ cast, the source file name, the specs of the file like HDR formats, resolution, 
 formats, language, runtime. The cast can be a row at the bottom you can scroll through."
 As built (`ui/home/src/detail.rs`, `layout/detail.rs`, `detail/words.rs`):
 
-- **Down** from the film screen's buttons scrolls the screen up a whole frame (Home's
-  scroll spring, no video behind): the title's words and buttons go up and out, the
-  backdrop darkens (black at 62 %) and the information comes up. **Up** (or Back) returns
-  to the buttons; Play plays from there; Menu opens Options over its button.
-- **At the top** the film's title in large type (Light 56), then one glass pane of two
-  columns (labels Semilight 22 at 60 %, values Semilight 26; a fact a line, 36 px apart):
-  - **The film:** Director(s), Writer(s), Runtime, Released ("11 March 2016"), Rated (the
-    certification), Ratings (the hero's marks). TMDB's; those it hasn't are left out.
-  - **The file**, as the core reads it (`LibraryRequest::FileInfo`, asked the first time
-    the information shows, and again after a read that took too long): File (its name, two
-    lines at most), Container ("Matroska · 58.4 GB"), Video ("HEVC Main 10 · 10-bit"),
-    Picture ("3840×2160 · 23.976 fps"), Range ("Dolby Vision 8.1 (HDR10 base) · HDR10+",
-    "HDR10", "HLG", "SDR"), Audio (a track a line, "English · TrueHD Atmos 7.1",
-    "English · DTS:X 7.1"; past three, "and 2 more"), Subtitles ("English, English
-    (forced), French"; "None in the file"). While it is read, "Reading the file…"; a file
-    that can't be read says why in plain words ("The file isn't there any more.", "The
-    file can't be read just now. Is its share or drive offline?", "The file took too long
-    to read. Come back to it in a moment.").
-  - The pane is as tall as its longer column.
-- **At the bottom the cast**, "Cast", a row of portraits (2:3, 128 x 192 at 1080p, 150 px
-  apart, plain pictures as posters are, TMDB's in billing order, at most 20): the name and
-  the part under each. The focus starts on the first; Left and Right move along, the row
-  scrolling once the focus passes the eleventh; the focused portrait grows and is outlined
-  as a poster is. A portrait is asked only once the row is near view (the screen more
-  than a third of the way down) and on screen; one without a picture shows the person's
-  initials on the generated pattern.
+Reworked the same day (the user: "the clearlogo should slide up to the top, along with the
+info line as it exists now. if the line that has the year, runtime, rating etc is too long
+to fit into exactly half the width of the screen then whatever does not fit should slide
+down and to the left right under the line to form a new line. the plot summary should
+expand to show the full plot summary. the detailed information panel should fade in on the
+right hand side, leaving the left hand side for the full description. remove the cast row
+altogether."):
+
+- **Down** from the film screen's buttons turns the screen to its information in place, one
+  spring (Home's move spring, no video behind) driving everything; the screen's first state
+  (the hero's cluster, shared to the pixel with the hero's card) is untouched. **Up** (or
+  Back) runs it backwards to the buttons; Play plays from there; Menu opens Options over its
+  button. Nothing on the information takes the focus: Left, Right and Down do nothing.
+- **Two halves**, 64 px apart: the left from the margin (96) to the centre less 32 (928 at
+  1080p), the right from the centre plus 32 (992) to the margin (1824). The backdrop darkens
+  (black at 62 %) as the words rise; the hero's haze goes with it.
+- **The logo (or title) and the facts line rise together**, keeping their sizes, the logo's
+  box to the top bars' band's foot (104 px; 492.8 px of travel).
+- **The facts line fits the left half exactly** (832 px at 1080p, 1664 at 2160p). Its
+  parts (year, length, certification, genres, resume point or Watched, each score with its
+  icon) stay whole and in order: those that don't fit leave the line and slide down and
+  left into a second line under it (42 px down, the overview's pitch; a third if the second
+  is full too). A wrapping part drops first and goes left a little later (down on a quartic
+  ease-out, along on a smoothstep from 10 % to 80 % of the way, both on the one spring), so
+  it never passes through the words that stay and is off the right half before the pane
+  shows; the dot before a part that starts a line fades.
+- **The overview opens to its whole** under the line, wrapped to the left half: the hero's
+  two lines (wrapped wider) cross-fade into the half's within the first third of the way,
+  the rest coming line by line as its height grows. An overview too long for the half's
+  height (its last descenders at 1016 px) is **capped with a fade**: its last line cut with
+  an ellipsis at 35 % of its ink, the one before at 70 %. It doesn't scroll (nothing there
+  takes the focus).
+- **The buttons fade out** (gone half way), leaving the left half to the overview; Up
+  brings them back with the focus where it was.
+- **The pane fades in on the right half** (opacity only, in place, from 30 % of the way):
+  one glass pane, its top on the logo's box's (104), labels Semilight 22 at 60 %, values
+  Semilight 26, a fact a line 36 px apart; **the film** (Director(s), Writer(s), Runtime,
+  Released "11 March 2016", Rated, Ratings: TMDB's, those it hasn't left out; seven facts
+  at most) over **the file**, as the core reads it (`LibraryRequest::FileInfo`, asked the
+  first time the information shows, and again after a read that took too long): File (its
+  name, two lines at most), Container ("Matroska · 58.4 GB"), Video ("HEVC Main 10 ·
+  10-bit"), Picture ("3840×2160 · 23.976 fps"), Range ("Dolby Vision 8.1 (HDR10 base) ·
+  HDR10+", "HDR10", "HLG", "SDR"), Audio (a track a line; past three, "and 2 more"),
+  Subtitles ("English, English (forced), French"; "None in the file"). While it is read,
+  "Reading the file…"; a file that can't be read says why in plain words ("The file isn't
+  there any more.", …). The pane is as tall as its blocks and **tightened, never
+  scrolled**: it ends by 1016 px, the file's facts cut to the room left.
+- **No cast row**: the core's credits are left as they are (Explore's people line names the
+  cast), but the screen shows no portraits and asks for none.
 - **A show's screen** has no information part yet: its screen is the seasons and episodes
   list, with no buttons to scroll down from; its creators and cast would need a place of
   their own there (open, below).

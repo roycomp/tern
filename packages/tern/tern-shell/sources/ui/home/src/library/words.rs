@@ -161,6 +161,12 @@ fn about(item: &Item) -> (Option<&Details>, Option<&Details>) {
 /// length, the certification and the genres (TMDB's, once matched; the rating comes with
 /// ratings), and where the user is, apart by dots.
 pub fn hero_facts(item: &Item) -> String {
+    hero_fact_parts(item).join("  \u{b7}  ")
+}
+
+/// [`hero_facts`]'s parts, each whole (a film's screen wraps its line between them): the
+/// year, the length, the certification, the genres, the user's state.
+pub fn hero_fact_parts(item: &Item) -> Vec<String> {
     let (title, own) = about(item);
     let mut parts = Vec::new();
     if let Title::Episode { .. } = item.title
@@ -197,9 +203,9 @@ pub fn hero_facts(item: &Item) -> String {
     }
     parts.extend(state(&item.state));
     if parts.is_empty() {
-        return "Not recognised: shown by its file's name".to_string();
+        parts.push("Not recognised: shown by its file's name".to_string());
     }
-    parts.join("  \u{b7}  ")
+    parts
 }
 
 /// An Explore title's facts line: a film's year, length, certification and first genres

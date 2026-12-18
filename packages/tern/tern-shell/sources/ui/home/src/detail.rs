@@ -15,10 +15,10 @@
 //! [`crate::options`]'s, a show's and its seasons' and episodes' too; the artwork chooser
 //! ([`ArtView`]) a show's too.
 //!
-//! Down from the buttons scrolls the screen to the film's information ([`Part::Info`]): who
-//! made it, its length, its date and ratings, then its file as the core reads it (asked the
-//! first time the part shows: [`FileState`]), and at the bottom its cast, a row of portraits
-//! Left and Right move along. Up (or Back) returns to the buttons.
+//! Down from the buttons turns the screen to the film's information ([`Part::Info`]): its
+//! words rise to the top, its overview whole on the left half, and on the right who made
+//! it, its length, its date and ratings, then its file as the core reads it (asked the first
+//! time the part shows: [`FileState`]). Up (or Back) returns to the buttons.
 
 use tern_api::input::Key;
 use tern_api::library::{
@@ -37,8 +37,7 @@ pub enum Button {
     Options,
 }
 
-/// Which part of the screen shows: the title and its buttons, or (scrolled down) its
-/// information and cast.
+/// Which part of the screen shows: the title and its buttons, or its information.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Buttons,
@@ -53,9 +52,6 @@ pub enum FileState {
     Ready(Box<FileInfo>),
     Failed(LibraryError),
 }
-
-/// Cast portraits shown whole at once: the focus moves across them before the row scrolls.
-pub const CAST_VISIBLE: usize = 11;
 
 /// What a key on the screen asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,11 +86,8 @@ pub struct DetailView {
     /// Opened by the hero's Details: the hero's cluster stays where it was and its Details
     /// button becomes Options, which keeps the focus (`crate::view::Morph`).
     pub from_hero: bool,
-    /// The buttons, or the information scrolled into view.
+    /// The buttons, or the information.
     pub part: Part,
-    /// The cast member focused, and the first shown.
-    pub cast: usize,
-    pub cast_first: usize,
     /// The file as the core read it; none until the information first shows.
     pub file: Option<FileState>,
 }
@@ -222,15 +215,8 @@ impl DetailView {
             art: None,
             from_hero: false,
             part: Part::Buttons,
-            cast: 0,
-            cast_first: 0,
             file: None,
         }
-    }
-
-    /// How many of the cast there are.
-    pub fn cast_len(&self) -> usize {
-        self.item.details.as_deref().map_or(0, |d| d.cast.len())
     }
 
     /// The core's answer to the file asked for `item`; whether it was this screen's.
@@ -249,7 +235,7 @@ impl DetailView {
         true
     }
 
-    /// The information scrolled into view: the file asked the first time (again after it
+    /// The information shown: the file asked the first time (again after it
     /// took too long, which the core may have read since).
     fn show_info(&mut self) -> Step {
         self.part = Part::Info;
@@ -265,13 +251,10 @@ impl DetailView {
         }
     }
 
-    /// The keys on the information: Left and Right along the cast, Up or Back to the
+    /// The keys on the information (nothing on it takes the focus): Up or Back to the
     /// buttons, Play plays; Menu opens the menu over its button.
     fn key_info(&mut self, key: Key) -> Step {
-        let n = self.cast_len();
         match key {
-            Key::Left => self.cast = self.cast.saturating_sub(1),
-            Key::Right if self.cast + 1 < n => self.cast += 1,
             Key::Up | Key::Back | Key::Exit => self.part = Part::Buttons,
             Key::Play | Key::PlayPause => return Step::Play(self.item.clone()),
             Key::Menu => {
@@ -279,7 +262,8 @@ impl DetailView {
                 self.button = Button::Options;
                 self.open_menu();
             }
-            Key::Right
+            Key::Left
+            | Key::Right
             | Key::Down
             | Key::Select
             | Key::Info
@@ -302,11 +286,6 @@ impl DetailView {
             | Key::Audio
             | Key::Power => {}
         }
-        // the row scrolled so the focused one shows
-        self.cast_first = self
-            .cast_first
-            .min(self.cast)
-            .max((self.cast + 1).saturating_sub(CAST_VISIBLE));
         Step::Nothing
     }
 
@@ -584,37 +563,18 @@ mod tests {
         assert!(v.art.is_none());
     }
 
-    /// A film with `n` of a cast.
-    fn with_cast(n: usize) -> DetailView {
-        let mut item = films(1, 1).remove(0);
-        item.details = Some(Box::new(tern_api::library::Details {
-            cast: (0..n)
-                .map(|i| tern_api::library::CastMember {
-                    name: format!("Person {i}"),
-                    character: None,
-                    profile: None,
-                })
-                .collect(),
-            ..tern_api::library::Details::default()
-        }));
-        DetailView::open(item)
-    }
-
     #[test]
     fn down_shows_the_information_reads_the_file_once_and_up_returns() {
-        let mut v = with_cast(20);
+        let mut v = view();
         let id = v.item.id;
         assert_eq!(v.key(Key::Down, false), Step::AskFileInfo(id));
         assert_eq!(v.part, Part::Info);
         assert_eq!(v.file, Some(FileState::Reading));
-        // along the cast, the row scrolled so the focus shows; no further than the last
-        for _ in 0..30 {
-            v.key(Key::Right, true);
+        // nothing there takes the focus: the arrows and Down again leave it as it is
+        for k in [Key::Left, Key::Right, Key::Down] {
+            assert_eq!(v.key(k, false), Step::Nothing);
+            assert_eq!(v.part, Part::Info);
         }
-        assert_eq!(v.cast, 19);
-        assert_eq!(v.cast_first, 20 - CAST_VISIBLE);
-        v.key(Key::Left, false);
-        assert_eq!((v.cast, v.cast_first), (18, 20 - CAST_VISIBLE));
         // Play plays from here; OK does nothing; Up returns to the buttons
         assert_eq!(v.key(Key::Play, false), Step::Play(v.item.clone()));
         assert_eq!(v.key(Key::Select, false), Step::Nothing);
@@ -634,10 +594,5 @@ mod tests {
         // Back from the information returns to the buttons, Back again leaves
         assert_eq!(v.key(Key::Back, false), Step::Nothing);
         assert_eq!(v.key(Key::Back, false), Step::Close);
-        // no cast: Left and Right do nothing there
-        let mut v = view();
-        v.key(Key::Down, false);
-        v.key(Key::Right, false);
-        assert_eq!(v.cast, 0);
     }
 }

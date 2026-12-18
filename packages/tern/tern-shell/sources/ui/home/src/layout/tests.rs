@@ -2637,8 +2637,109 @@ fn the_arrival_notice_sits_clear_of_the_bars_and_only_fades_never_over_the_wizar
     assert_eq!(notice_glass(&s, "Added:", &f), None);
 }
 
+/// A film with details: three genres, every score, a resume point (`long`: its facts line
+/// too long for the half) or not started with one genre.
+fn film_with_line(long: bool) -> tern_api::library::Item {
+    use std::time::Duration;
+    let mut item = films(1, 1).remove(0);
+    let s = |value: u8| Some(tern_api::library::Score { value, votes: None });
+    item.details = Some(Box::new(tern_api::library::Details {
+        year: Some(2016),
+        runtime: Some(Duration::from_secs(2 * 3600)),
+        certification: Some("PG-13".into()),
+        genres: if long {
+            vec!["Mystery".into(), "Drama".into(), "Thriller".into()]
+        } else {
+            vec!["Drama".into()]
+        },
+        ratings: tern_api::library::Ratings {
+            imdb: s(78),
+            rt_critics: s(92),
+            rt_audience: s(86),
+        },
+        ..tern_api::library::Details::default()
+    }));
+    if long {
+        item.state.resume = Some(Duration::from_secs(5520));
+        item.state.duration = Some(Duration::from_secs(8400));
+    }
+    item
+}
+
 #[test]
-fn a_film_s_information_reads_its_file_and_its_cast_s_pictures_wait_until_near() {
+fn the_facts_line_wraps_whole_parts_in_order_to_exactly_half_the_frame() {
+    use super::detail::{GUTTER, HALF_END, HALF_W, info_line, wrap_line};
+    // exactly half the frame, less half the gutter between the halves: at 1080p, and at
+    // 2160p every 1080p pixel two
+    assert_eq!(HALF_END, VIEW_W * 0.5 - GUTTER * 0.5);
+    assert_eq!(HALF_W, HALF_END - MARGIN);
+    assert_eq!(2.0 * HALF_END, 2.0 * VIEW_W * 0.5 - GUTTER);
+    // the wrap alone: what fits stays one line; what doesn't goes whole, in order
+    assert_eq!(
+        wrap_line(&[100.0, 100.0, 100.0], &[0.0, 10.0, 10.0], 320.0),
+        vec![(0, 0.0), (0, 110.0), (0, 220.0)]
+    );
+    assert_eq!(
+        wrap_line(
+            &[100.0, 100.0, 100.0, 50.0],
+            &[0.0, 10.0, 10.0, 10.0],
+            250.0
+        ),
+        vec![(0, 0.0), (0, 110.0), (1, 0.0), (1, 110.0)]
+    );
+    // one wider than the room is alone on its line, never split
+    assert_eq!(
+        wrap_line(&[50.0, 400.0, 50.0], &[0.0, 10.0, 10.0], 300.0),
+        vec![(0, 0.0), (1, 0.0), (2, 0.0)]
+    );
+    let f = fonts();
+    // a line that fits the half stays one line, where the hero has it
+    let short = info_line(&f, &film_with_line(false));
+    assert!(short.len() >= 6, "{short:?}");
+    for k in &short {
+        assert_eq!(k.line, 0);
+        assert!((k.x - k.rest).abs() < 0.01, "{k:?}");
+        assert!(k.x + k.w <= HALF_END + 0.01);
+    }
+    // a long one: on the buttons one line past the half; with the information, its parts
+    // whole on lines inside the half, in order, a part only on the next line when it
+    // wouldn't fit the one before
+    let long = info_line(&f, &film_with_line(true));
+    assert!(long.iter().any(|k| k.rest + k.w > HALF_END));
+    assert!(
+        long.iter().all(|k| k.x + k.w <= HALF_END + 0.01),
+        "{long:?}"
+    );
+    assert!(long.last().is_some_and(|k| k.line >= 1));
+    for (a, b) in long.iter().zip(long.iter().skip(1)) {
+        assert!(b.line == a.line || b.line == a.line + 1, "{a:?} {b:?}");
+        if b.line == a.line {
+            assert!(b.x >= a.x + a.w, "{a:?} {b:?}");
+        } else {
+            assert_eq!(b.x, MARGIN);
+            // it would have gone past the half on the line before
+            assert!(a.x + a.w + 1.0 + b.w > HALF_END, "{a:?} {b:?}");
+        }
+        assert!(b.rest > a.rest);
+    }
+    // the parts as the hero writes them, the scores after
+    let facts: Vec<&str> = long
+        .iter()
+        .filter_map(|k| match &k.piece {
+            super::detail::Piece::Fact(s) => Some(s.as_str()),
+            super::detail::Piece::Score(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        facts.join("  \u{b7}  "),
+        crate::library::words::hero_facts(&film_with_line(true))
+    );
+    assert_eq!(long.len() - facts.len(), 3);
+}
+
+#[test]
+fn a_film_s_information_rises_into_two_halves_reads_its_file_and_has_no_cast() {
+    use super::detail::{HALF_END, INFO_FOOT, PANEL_X};
     use crate::detail::{FileState, Part};
     let f = fonts();
     let mut h = home(8);
@@ -2646,17 +2747,22 @@ fn a_film_s_information_reads_its_file_and_its_cast_s_pictures_wait_until_near()
     h.focus = Focus::Row { row: 1, col: 0 };
     h.key(Key::Select, false, NOW);
     let d = h.detail.as_mut().expect("its screen");
-    d.item.details = Some(Box::new(tern_api::library::Details {
-        directors: vec!["Petra Vale".into()],
-        cast: (0..20)
+    let mut item = film_with_line(true);
+    item.id = d.item.id;
+    if let Some(details) = item.details.as_mut() {
+        details.directors = vec!["Petra Vale".into()];
+        details.overview =
+            Some("Two keepers signal across the water for thirty years. ".repeat(40));
+        // a cast the core has: none of it shown, no portrait asked
+        details.cast = (0..20)
             .map(|i| tern_api::library::CastMember {
                 name: format!("Person {i}"),
                 character: Some("A part".into()),
                 profile: Some(PictureId(500 + i)),
             })
-            .collect(),
-        ..tern_api::library::Details::default()
-    }));
+            .collect();
+    }
+    d.item = item;
     let id = d.item.id;
     let portraits = |s: &Scene| {
         s.layers
@@ -2666,9 +2772,13 @@ fn a_film_s_information_reads_its_file_and_its_cast_s_pictures_wait_until_near()
             .filter(|p| p.0 >= 500)
             .count()
     };
-    // on the buttons: nothing of the information, no portrait asked
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
     assert_eq!(portraits(&s), 0);
+    assert!(!s.layers.iter().any(|l| {
+        l.shapes
+            .iter()
+            .any(|s| s.kind == Kind::Glass && s.x >= PANEL_X)
+    }));
     assert_eq!(
         h.key(Key::Down, false, NOW),
         vec![crate::home::Action::AskFileInfo(id)]
@@ -2679,21 +2789,45 @@ fn a_film_s_information_reads_its_file_and_its_cast_s_pictures_wait_until_near()
         "The film",
         "The file",
         "Reading the file\u{2026}",
-        "Cast",
         "Petra Vale",
     ] {
         assert!(words.iter().any(|t| t == w), "{w}: {words:?}");
     }
-    // in view: the portraits on screen asked, not the rest of the row
+    for w in ["Cast", "Person 0", "Resume", "Options"] {
+        assert!(!words.iter().any(|t| t == w), "{w}: {words:?}");
+    }
     let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
-    let n = portraits(&s);
-    assert!(n > 0 && n < 20, "{n}");
-    // every word and portrait inside the frame's foot, whatever the row's scroll
+    assert_eq!(portraits(&s), 0);
+    // the pane on the right half; everything else on the left, never past its middle;
+    // nothing below the foot
+    let pane = |l: &Layer| l.shapes.iter().any(|s| s.kind == Kind::Glass);
+    let panes: Vec<&Layer> = s.layers.iter().filter(|l| pane(l)).collect();
+    assert_eq!(panes.len(), 1);
+    let mut left = 0;
     for l in &s.layers {
         for g in &l.glyphs {
-            assert!(g.y + g.h <= VIEW_H - 24.0, "{}", g.y);
+            assert!(g.y + g.h <= INFO_FOOT, "{}", g.y);
+            if pane(l) {
+                assert!(g.x >= PANEL_X, "{}", g.x);
+            } else {
+                assert!(g.x + g.w <= HALF_END + 1.0, "{} {}", g.x, g.w);
+                left += 1;
+            }
+        }
+        for s in l.shapes.iter().filter(|s| s.kind == Kind::Rating) {
+            if !pane(l) {
+                assert!(s.x + s.w <= HALF_END + 1.0, "{}", s.x);
+            }
+        }
+        if pane(l) {
+            for s in l.shapes.iter().filter(|s| s.kind == Kind::Glass) {
+                assert!(s.x >= PANEL_X && s.x + s.w <= VIEW_W - MARGIN + 0.01);
+                assert!(s.y + s.h <= INFO_FOOT + 0.01);
+            }
         }
     }
+    // the long overview opened (far more than the hero's two lines), cut at the foot
+    assert!(left > 600, "{left}");
     // a file that can't be read says why in plain words
     assert!(h.file_answered(id, Err(tern_api::library::LibraryError::Missing)));
     assert!(said(&h, &f).iter().any(|t| t.starts_with("The file isn")));
@@ -2704,4 +2838,45 @@ fn a_film_s_information_reads_its_file_and_its_cast_s_pictures_wait_until_near()
     // Up: the buttons again
     h.key(Key::Up, false, NOW);
     assert_eq!(h.detail.as_ref().map(|d| d.part), Some(Part::Buttons));
+    assert!(said(&h, &f).iter().any(|t| t == "Options"));
+}
+
+#[test]
+fn the_rise_moves_wrapping_parts_down_before_left_and_fades_the_pane_in_place() {
+    use super::detail::{RISE, slide};
+    // down leads along until along is done; both at their ends at the ends
+    assert_eq!(slide(0.0), (0.0, 0.0));
+    assert_eq!(slide(1.0), (1.0, 1.0));
+    for i in 1..16 {
+        let (along, down) = slide(i as f32 / 20.0);
+        assert!(down > along, "{i}: {along} {down}");
+    }
+    // mid-way: the pane where it ends up, fainter; the words between their two places
+    let f = fonts();
+    let mut h = home(8);
+    h.focus = Focus::Row { row: 1, col: 0 };
+    h.key(Key::Select, false, NOW);
+    let mut v = settled(&h);
+    h.key(Key::Down, false, NOW);
+    let end = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    v.sync(&h, NOW);
+    v.detail_rise.snap(RISE * 0.6);
+    let mid = scene(&h, &v, &f, NOW, Transfer::Sdr);
+    let pane = |s: &Scene| {
+        s.layers
+            .iter()
+            .find(|l| l.shapes.iter().any(|s| s.kind == Kind::Glass))
+            .map(|l| {
+                let g = l
+                    .shapes
+                    .iter()
+                    .find(|s| s.kind == Kind::Glass)
+                    .map(|s| (s.x, s.y, s.w, s.h));
+                (l.alpha, g)
+            })
+    };
+    let (a_mid, g_mid) = pane(&mid).expect("the pane mid-way");
+    let (a_end, g_end) = pane(&end).expect("the pane");
+    assert!(a_mid > 0.0 && a_mid < a_end, "{a_mid} {a_end}");
+    assert_eq!(g_mid, g_end);
 }
