@@ -234,8 +234,10 @@ pub enum Shot {
 /// Where `Shot::ArtRow` has the focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowAt {
-    /// The last row (Top of the last 12 months), a few posters in: more above.
+    /// The last row ("Top rated"), a few posters in: more above.
     Last,
+    /// "Top rated"'s window chooser at its title, focused.
+    TopWindow,
     /// The first row, its third tile: Top waits below unseen, more below.
     First,
     /// As `First` with both of the corner's carets shown (no shelf has three rows now: the
@@ -301,6 +303,7 @@ impl Shot {
             "art-row" => Some(Shot::ArtRow(RowAt::Last)),
             "art-row-first" => Some(Shot::ArtRow(RowAt::First)),
             "art-carets-both" => Some(Shot::ArtRow(RowAt::Both)),
+            "art-top" => Some(Shot::ArtRow(RowAt::TopWindow)),
             "art-hero" => Some(Shot::ArtHero),
             "art-tv" => Some(Shot::ArtTv),
             "art-show" => Some(Shot::ArtShow),
@@ -920,9 +923,17 @@ fn stock(home: &mut Home, kind: lib::Kind, items: Vec<Item>) {
             | lib::Title::Unknown { .. } => true,
         })
         .collect();
-    home.rows_answered(kind, crate::library::row_order(kind)[0], Ok(resume));
+    home.rows_answered(
+        kind,
+        crate::library::row_order(kind, crate::library::DEFAULT_TOP)[0],
+        Ok(resume),
+    );
     home.rows_answered(kind, lib::Row::RecentlyAdded, Ok(recent));
-    home.rows_answered(kind, lib::Row::TopOfYear, Ok(top));
+    home.rows_answered(
+        kind,
+        lib::Row::TopRated(crate::library::DEFAULT_TOP),
+        Ok(top),
+    );
 }
 
 /// The full list of films by title, as the core would answer it.
@@ -1461,6 +1472,7 @@ pub fn png(
         | Shot::Setup(_) => &[],
         Shot::ArtRow(RowAt::Last) => &[Key::Down, Key::Down, Key::Right, Key::Right],
         Shot::ArtRow(RowAt::First | RowAt::Both) => &[Key::Down, Key::Right, Key::Right],
+        Shot::ArtRow(RowAt::TopWindow) => &[Key::Down, Key::Down, Key::Right, Key::Up],
         Shot::ArtTv => &[Key::Up, Key::Right, Key::Down, Key::Down, Key::Right],
         Shot::ArtShow | Shot::ArtShowBubble | Shot::ArtShowEpisode => {
             &[Key::Up, Key::Right, Key::Select]

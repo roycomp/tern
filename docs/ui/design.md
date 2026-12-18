@@ -117,9 +117,19 @@ Top to bottom:
    - Left and Right there step back and forward through the titles shown recently.
 2. **Resume:** movies in progress; the row is absent when there are none.
 3. **Recently added.**
-4. **Top of the last 12 months:** movies released in that time, ranked by the ratings
-   provider chosen in Settings. As built (2026-12-17): the core ranks by IMDb users' score
-   (0-100), ties by votes then title; titles without a score are left out of the row.
+4. **Top rated** (was "Top of the last 12 months" until 2026-12-18): the library's best
+   rated released in a window chosen at the row's title, as Explore's Top rated row (the
+   user, 2026-12-18): the same window chooser (This week, This month, This year, All time;
+   This year first), the same "by IMDb" note of the score it is ranked by (Settings'
+   `explore.top_rated_by`). Driven by the core's `Row::TopRated(window)`; titles without
+   the score are left out. Up from the row's posters reaches the chooser, where Left and
+   Right change the window at once (the row asked again; what it showed stays until the
+   answer comes, then from its start), Down returns to the posters, Up goes to the row
+   above. The window is kept for the session, each shelf its own (Movies', TV's), as
+   Explore's halves keep theirs; it is a UI choice, not a setting. A window with nothing
+   rated keeps the row, its chooser and a line ("No films from the last 7 days are
+   rated."), the focus on the chooser; the row is left out while the core can't rank yet
+   (no ratings fetched) or the shelf has nothing else. TV's shelf has the same row.
 
 Each row scrolls to the right through about 50 titles.
 

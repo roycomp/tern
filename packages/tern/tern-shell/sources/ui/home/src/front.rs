@@ -288,6 +288,7 @@ impl Front {
                     self.library.ask_explore_details(kind, tmdb)
                 }
                 Action::AskItem(item) => self.library.ask_item(item),
+                Action::AskTop(kind, w) => self.library.set_top(kind, w),
                 Action::Search(query) => self.library.ask_search(query),
                 Action::Power(r) => {
                     self.say(&format!("power: {r:?} asked"));
@@ -624,6 +625,8 @@ impl Front {
                     return;
                 }
             }
+            // shown in the next rounds
+            Update::FileInfo { .. } | Update::Arrived(_) => return,
             Update::Refused { request, refusal } => {
                 self.say(&format!("library: refused ({refusal:?})"));
                 self.home.library_refused(&request, refusal, now);

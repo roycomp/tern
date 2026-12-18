@@ -543,6 +543,9 @@ pub struct View {
     pub explore_rows: [[Spring; crate::explore::ROWS]; 2],
     pub window_lens: [Spring; 2],
     pub window_focus: Spring,
+    /// Movies' and TV's "Top rated" window chooser: its lens (a window's index) and focus.
+    pub top_lens: [Spring; 2],
+    pub top_focus: Spring,
     pub switch_lens: Spring,
     pub switch_focus: Spring,
     pub half_in: Spring,
@@ -623,6 +626,10 @@ impl View {
                 speed::MOVE,
             ); 2],
             window_focus: Spring::new(0.0, speed::FADE),
+            top_lens: home
+                .top
+                .map(|w| Spring::new(crate::explore::window_index(w) as f32, speed::MOVE)),
+            top_focus: Spring::new(0.0, speed::FADE),
             switch_lens: Spring::new(home.explore.half as f32, speed::MOVE),
             switch_focus: Spring::new(0.0, speed::FADE),
             half_in: Spring::new(1.0, speed::FADE),
@@ -681,12 +688,14 @@ impl View {
                 &mut self.turn,
                 &mut self.morph,
                 &mut self.window_focus,
+                &mut self.top_focus,
                 &mut self.switch_lens,
                 &mut self.switch_focus,
                 &mut self.half_in,
                 &mut self.explore_mix,
             ])
             .chain(&mut self.window_lens)
+            .chain(&mut self.top_lens)
             .chain(self.explore_rows.iter_mut().flatten())
             .chain(&mut self.hero_mix)
             .chain(self.play.all_mut())
@@ -823,7 +832,11 @@ impl View {
         }
         let in_bar = match home.focus {
             Focus::Bar(i) => Some(i),
-            Focus::Hero(_) | Focus::Row { .. } | Focus::Explore(_) | Focus::Search => None,
+            Focus::Hero(_)
+            | Focus::Row { .. }
+            | Focus::Window
+            | Focus::Explore(_)
+            | Focus::Search => None,
         };
         let menu_open = matches!(home.overlay, Some(Overlay::Power(_)));
         for item in Item::ALL {
@@ -887,6 +900,7 @@ impl View {
                 },
                 (
                     Focus::Row { .. }
+                    | Focus::Window
                     | Focus::Bar(_)
                     | Focus::Hero(_)
                     | Focus::Explore(_)
@@ -915,6 +929,13 @@ impl View {
         target(
             &mut self.window_focus,
             home.focus == Focus::Explore(ExploreAt::Window) && home.overlay.is_none(),
+        );
+        for (k, w) in home.top.iter().enumerate() {
+            self.top_lens[k].to(crate::explore::window_index(*w) as f32);
+        }
+        target(
+            &mut self.top_focus,
+            home.focus == Focus::Window && home.overlay.is_none(),
         );
         self.switch_lens.to(home.explore.half as f32);
         target(
@@ -1054,12 +1075,14 @@ impl View {
                 &mut self.turn,
                 &mut self.morph,
                 &mut self.window_focus,
+                &mut self.top_focus,
                 &mut self.switch_lens,
                 &mut self.switch_focus,
                 &mut self.half_in,
                 &mut self.explore_mix,
             ])
             .chain(&mut self.window_lens)
+            .chain(&mut self.top_lens)
             .chain(self.explore_rows.iter_mut().flatten())
             .chain(&mut self.hero_mix)
             .chain(self.play.all_mut())
@@ -1100,12 +1123,14 @@ impl View {
                 &self.turn,
                 &self.morph,
                 &self.window_focus,
+                &self.top_focus,
                 &self.switch_lens,
                 &self.switch_focus,
                 &self.half_in,
                 &self.explore_mix,
             ])
             .chain(&self.window_lens)
+            .chain(&self.top_lens)
             .chain(self.explore_rows.iter().flatten())
             .chain(&self.hero_mix)
             .chain(self.play.all())

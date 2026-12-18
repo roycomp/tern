@@ -191,9 +191,18 @@ pub fn row_title(row: lib::Row) -> &'static str {
         lib::Row::RecentlyAdded => "Recently added",
         lib::Row::TopOfYear => "Top of the last 12 months",
         lib::Row::Continue => "Continue",
-        // not asked yet (the core's new row; its words are ui-dev's)
         lib::Row::TopRated(_) => "Top rated",
     }
+}
+
+/// Whether a row is a shelf's "Top rated" (whatever its window).
+pub fn is_top(row: lib::Row) -> bool {
+    matches!(row, lib::Row::TopRated(_))
+}
+
+/// Whether two rows are the same row of a shelf ("Top rated" in any window is one row).
+fn same_row(a: lib::Row, b: lib::Row) -> bool {
+    a == b || (is_top(a) && is_top(b))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -210,6 +219,9 @@ pub enum Focus {
         row: usize,
         col: usize,
     },
+    /// The window chooser at the title of the "Top rated" row of the shelf shown (Movies,
+    /// TV).
+    Window,
     /// The Explore tab's switch, rows of titles or window chooser (its hero's buttons are
     /// [`Focus::Hero`], as on Movies and TV).
     Explore(ExploreAt),
@@ -465,6 +477,9 @@ pub enum Action {
     AskEpisodes(lib::ShowId),
     /// Ask an Explore list (again).
     AskExplore(lib::ExploreList),
+    /// A shelf's "Top rated" row in another window: asked (the library's bookkeeping keeps
+    /// the window, `crate::library::Library::set_top`).
+    AskTop(Kind, lib::Window),
     /// Ask an Explore title's fuller details, by its kind and TMDB id.
     AskExploreDetails(Kind, u64),
     /// Ask a library item as it is now (an Explore title's in the library).
@@ -580,6 +595,9 @@ pub struct Home {
     pub going_down: Option<PowerItem>,
     /// Where the focus was in each shelf's content, for Down from the bar.
     last_content: [Option<Focus>; 2],
+    /// The window each shelf's "Top rated" row shows: chosen at its title, kept for the
+    /// session (as Explore's are).
+    pub top: [lib::Window; 2],
     next_session: u64,
     /// The first-start wizard, while it shows (`crate::wizard`).
     pub wizard: Option<crate::wizard::Wizard>,
@@ -741,6 +759,7 @@ impl Home {
             requests: crate::requests::Requests::default(),
             going_down: None,
             last_content: [None; 2],
+            top: [crate::library::DEFAULT_TOP; 2],
             next_session: 1,
             wizard: None,
             setup_ids: crate::ssh::SetupIds::default(),
@@ -761,10 +780,11 @@ impl Home {
         row: lib::Row,
         items: Result<Vec<lib::Item>, LibraryError>,
     ) -> bool {
-        let Some(at) = row_order(kind).iter().position(|r| *r == row) else {
+        let k = shelf_of(kind);
+        // an answer for a window no longer shown is dropped
+        let Some(at) = row_order(kind, self.top[k]).iter().position(|r| *r == row) else {
             return false;
         };
-        let k = shelf_of(kind);
         let answer = match items {
             Ok(i) => Answer::Items(i),
             Err(e) => Answer::Failed(e),
@@ -781,15 +801,36 @@ impl Home {
     /// Where the focus `f` (on shelf `k`'s rows as they were, `old`) goes in its rows as they
     /// are now: the same row and item, else the same row at the same column, else the hero.
     fn remap(&self, k: usize, old: &[Row], f: Focus) -> Focus {
-        let Focus::Row { row, col } = f else {
-            return f;
-        };
         let rows = &self.content[k].rows;
+        let top = rows.iter().position(|r| is_top(r.which));
+        let Focus::Row { row, col } = f else {
+            // the chooser goes with its row: else the row above it, the hero, the bar
+            return match (f, top) {
+                (Focus::Window, None) => match rows.len() {
+                    0 if self.content[k].hero.is_some() => Focus::Hero(HeroButton::Play),
+                    0 => Focus::Bar(self.tab.item()),
+                    n => Focus::Row {
+                        row: n - 1,
+                        col: rows[n - 1]
+                            .col
+                            .min(rows[n - 1].items.len().saturating_sub(1)),
+                    },
+                },
+                _ => f,
+            };
+        };
         let Some(was) = old.get(row) else {
             return f;
         };
+        // the "Top rated" row emptied (another window): its chooser
+        if is_top(was.which)
+            && let Some(t) = top
+            && rows[t].items.is_empty()
+        {
+            return Focus::Window;
+        }
         let item = was.items.get(col).map(|i| i.id);
-        let Some(r) = rows.iter().position(|r| r.which == was.which) else {
+        let Some(r) = rows.iter().position(|r| same_row(r.which, was.which)) else {
             // its row went (Resume, emptied): the row now in its place, else the one above
             return match rows.len() {
                 0 if self.content[k].hero.is_some() => Focus::Hero(HeroButton::Play),
@@ -804,6 +845,9 @@ impl Home {
             };
         };
         let to = &rows[r];
+        if to.items.is_empty() {
+            return Focus::Window;
+        }
         let c = item
             .and_then(|id| to.items.iter().position(|i| i.id == id))
             .unwrap_or(col)
@@ -816,7 +860,14 @@ impl Home {
     fn make_rows(&mut self, k: usize) {
         let c = &self.content[k];
         let old = c.rows.clone();
-        let order = row_order(c.kind);
+        let order = row_order(c.kind, self.top[k]);
+        // "Top rated" shows, its chooser at its title, even with nothing in its window, while
+        // the shelf has anything else to show (left out while the core can't rank yet)
+        let others = c
+            .answers
+            .iter()
+            .take(2)
+            .any(|a| matches!(a, Answer::Items(i) if !i.is_empty()));
         // what is in progress leads the recently added, in one row
         let lead: Vec<lib::Item> = match &c.answers[0] {
             Answer::Items(items) => items.iter().take(ROW_TILES).cloned().collect(),
@@ -836,12 +887,24 @@ impl Home {
                     Answer::Items(items) => &items[..items.len().min(ROW_TILES)],
                     Answer::Waiting | Answer::Failed(_) => &[],
                 };
-                if lead.is_empty() && own.is_empty() {
+                let keep = is_top(*which) && others && matches!(a, Answer::Items(_));
+                if lead.is_empty() && own.is_empty() && !keep {
                     return None;
                 }
                 let items: Vec<lib::Item> = lead.iter().chain(own).cloned().collect();
                 let n = lead.len();
                 let was = old.iter().find(|r| r.which == *which);
+                if items.is_empty() {
+                    return Some(Row {
+                        which: *which,
+                        title: row_title(*which),
+                        items,
+                        first: 0,
+                        col: 0,
+                        span: span(c.kind, *which),
+                        lead: 0,
+                    });
+                }
                 // the focus on its item, in the part of the row it was in
                 let col = was.map_or(0, |w| {
                     let id = w.items.get(w.col).map(|i| i.id);
@@ -1465,6 +1528,7 @@ impl Home {
                 .shown()
                 .and_then(|c| c.rows.get(row))
                 .is_some_and(|r| col < r.items.len()),
+            Focus::Window => self.top_row().is_some(),
             Focus::Explore(ExploreAt::Window | ExploreAt::Switch) => self.tab == Tab::Explore,
             Focus::Explore(ExploreAt::Tile { row, col }) => {
                 self.tab == Tab::Explore && col < self.explore.items(row).len()
@@ -1811,6 +1875,7 @@ impl Home {
             Focus::Bar(item) => self.key_bar(cmd, item),
             Focus::Hero(b) => self.key_hero(cmd, b, now),
             Focus::Row { row, col } => self.key_row(cmd, row, col, now),
+            Focus::Window => self.key_window(cmd),
             Focus::Explore(at) => self.key_explore(cmd, at, now),
             Focus::Search => self.key_search(cmd, now),
         }
@@ -2391,6 +2456,8 @@ impl Home {
                     self.set_content_focus(Focus::Row { row, col: col + 1 });
                 }
             }
+            // from "Top rated" its chooser, at its title
+            Cmd::Up if is_top(r.which) => self.set_content_focus(Focus::Window),
             Cmd::Up => match row
                 .checked_sub(1)
                 .and_then(|up| rows.get(up).map(|to| (up, to)))
@@ -2402,14 +2469,15 @@ impl Home {
                 None if self.has_hero() => self.set_content_focus(Focus::Hero(HeroButton::Play)),
                 None => self.focus_bar(),
             },
-            Cmd::Down => {
-                if let Some(to) = rows.get(row + 1) {
-                    self.set_content_focus(Focus::Row {
-                        row: row + 1,
-                        col: into(to),
-                    });
-                }
-            }
+            Cmd::Down => match rows.get(row + 1) {
+                // nothing in "Top rated"'s window: its chooser
+                Some(to) if to.items.is_empty() => self.set_content_focus(Focus::Window),
+                Some(to) => self.set_content_focus(Focus::Row {
+                    row: row + 1,
+                    col: into(to),
+                }),
+                None => {}
+            },
             // from the row's own items, Back returns to what is in progress
             Cmd::Back if r.lead > 0 && col >= r.lead => {
                 self.set_content_focus(Focus::Row { row, col: 0 });
@@ -2432,6 +2500,72 @@ impl Home {
             Cmd::Pause | Cmd::Stop | Cmd::Forward | Cmd::Rewind | Cmd::Other => {}
         }
         Vec::new()
+    }
+
+    /// The shelf shown's "Top rated" row: its place among the rows.
+    pub fn top_row(&self) -> Option<usize> {
+        self.tab.shelf()?;
+        self.shown()?.rows.iter().position(|r| is_top(r.which))
+    }
+
+    /// The keys on "Top rated"'s window chooser (as Explore's): Left and Right change the
+    /// window at once (its row asked), Down to its titles, Up to the row above (else the
+    /// hero, else the bar), Back to the bar.
+    fn key_window(&mut self, cmd: Cmd) -> Vec<Action> {
+        let (Some(k), Some(t)) = (self.tab.shelf(), self.top_row()) else {
+            return Vec::new();
+        };
+        let rows = &self.content[k].rows;
+        match cmd {
+            Cmd::Left | Cmd::Right => {
+                let all = lib::Window::ALL;
+                let at = explore::window_index(self.top[k]);
+                let to = if cmd == Cmd::Left {
+                    at.checked_sub(1)
+                } else {
+                    Some(at + 1).filter(|i| *i < all.len())
+                };
+                if let Some(w) = to.map(|i| all[i]) {
+                    return self.set_top(k, w);
+                }
+            }
+            Cmd::Down => {
+                let r = &rows[t];
+                if !r.items.is_empty() {
+                    let col = r.col.min(r.items.len() - 1);
+                    self.set_content_focus(Focus::Row { row: t, col });
+                }
+            }
+            Cmd::Up => match t.checked_sub(1) {
+                Some(up) => {
+                    let col = rows[up].col.min(rows[up].items.len().saturating_sub(1));
+                    self.set_content_focus(Focus::Row { row: up, col });
+                }
+                None if self.has_hero() => self.set_content_focus(Focus::Hero(HeroButton::Play)),
+                None => self.focus_bar(),
+            },
+            Cmd::Back => self.focus_bar(),
+            Cmd::Ok
+            | Cmd::PlayPause
+            | Cmd::Play
+            | Cmd::Pause
+            | Cmd::Stop
+            | Cmd::Forward
+            | Cmd::Rewind
+            | Cmd::Other => {}
+        }
+        Vec::new()
+    }
+
+    /// Shelf `k`'s "Top rated" in the window `w`: its row asked; what it showed stays until
+    /// the answer comes, from its start.
+    fn set_top(&mut self, k: usize, w: lib::Window) -> Vec<Action> {
+        if self.top[k] == w {
+            return Vec::new();
+        }
+        self.top[k] = w;
+        self.make_rows(k);
+        vec![Action::AskTop(self.content[k].kind, w)]
     }
 
     /// The Explore lists shown, asked (the core answers at once from what it keeps, and
@@ -2500,7 +2634,11 @@ impl Home {
                     .filter(|f| self.focus_valid(*f));
                 let to = remembered.unwrap_or_else(|| match self.explore_top() {
                     Focus::Hero(b) => Focus::Hero(b),
-                    Focus::Bar(_) | Focus::Row { .. } | Focus::Explore(_) | Focus::Search => {
+                    Focus::Bar(_)
+                    | Focus::Row { .. }
+                    | Focus::Window
+                    | Focus::Explore(_)
+                    | Focus::Search => {
                         Focus::Explore(self.explore_tile(pop).unwrap_or(ExploreAt::Window))
                     }
                 });
@@ -2840,7 +2978,7 @@ impl Home {
             Focus::Hero(_) | Focus::Explore(_) | Focus::Bar(_) | Focus::Row { .. } => {
                 return;
             }
-            Focus::Search => return,
+            Focus::Search | Focus::Window => return,
         };
         if to != self.focus {
             self.set_content_focus(to);

@@ -21,10 +21,10 @@ use std::time::Duration;
 
 use tern_api::Request;
 use tern_api::library::{
-    ArrApp, Details, Explore, ExploreError, ExploreList, HookAction, HookFailure, HookPreview,
-    InstanceChoices, Item, ItemId, Kind, LibraryError, LibraryEvent, LibraryRequest, List,
-    MatchProgress, QueryId, RequestError, RequestOutcome, Row, ScanCounts, SearchQuery,
-    SearchResults, Season, ShowId, Sort, TitleState,
+    ArrApp, Arrival, Details, Explore, ExploreError, ExploreList, FileInfo, HookAction,
+    HookFailure, HookPreview, InstanceChoices, Item, ItemId, Kind, LibraryError, LibraryEvent,
+    LibraryRequest, List, MatchProgress, QueryId, RequestError, RequestOutcome, Row, ScanCounts,
+    SearchQuery, SearchResults, Season, ShowId, Sort, TitleState, Window,
 };
 
 use crate::requests::{HookAsk, Statuses};
@@ -33,17 +33,19 @@ pub mod words;
 
 /// The items a row is asked for (the design's "about 50").
 pub const ROW_LIMIT: u16 = 50;
+/// The window a shelf's "Top rated" row opens on (Explore's own: `crate::explore`).
+pub const DEFAULT_TOP: Window = Window::Year;
 /// The rows a shelf shows, top to bottom (an empty one, or one the core can't answer yet, is
-/// left out).
-pub const ROW_ORDER: [Row; 3] = [Row::Resume, Row::RecentlyAdded, Row::TopOfYear];
+/// left out), "Top rated" in its first window.
+pub const ROW_ORDER: [Row; 3] = [Row::Resume, Row::RecentlyAdded, Row::TopRated(DEFAULT_TOP)];
 
-/// The rows of a shelf, top to bottom: TV's first is the core's Continue (one tile per
-/// series: its episode in progress, or the next after the one watched last), the films'
-/// their Resume.
-pub fn row_order(kind: Kind) -> [Row; 3] {
+/// The rows of a shelf, top to bottom, "Top rated" in the window `top`: TV's first is the
+/// core's Continue (one tile per series: its episode in progress, or the next after the one
+/// watched last), the films' their Resume.
+pub fn row_order(kind: Kind, top: Window) -> [Row; 3] {
     match kind {
-        Kind::Films => ROW_ORDER,
-        Kind::Shows => [Row::Continue, Row::RecentlyAdded, Row::TopOfYear],
+        Kind::Films => [Row::Resume, Row::RecentlyAdded, Row::TopRated(top)],
+        Kind::Shows => [Row::Continue, Row::RecentlyAdded, Row::TopRated(top)],
     }
 }
 /// The shelves, in the tabs' order: Movies, TV.
@@ -72,6 +74,8 @@ enum Asked {
     ExploreDetails(Kind, u64),
     /// A library item as it is now, by its id.
     Details(ItemId),
+    /// What a library item's file is (read from it).
+    FileInfo(ItemId),
 }
 
 impl Asked {
@@ -90,6 +94,7 @@ impl Asked {
                 LibraryRequest::ExploreDetails { id, kind, tmdb_id }
             }
             Asked::Details(item) => LibraryRequest::Details { id, item },
+            Asked::FileInfo(item) => LibraryRequest::FileInfo { id, item },
         }
     }
 
@@ -103,6 +108,7 @@ impl Asked {
                 Some(Asked::ExploreDetails(*kind, *tmdb_id))
             }
             LibraryRequest::Details { item, .. } => Some(Asked::Details(*item)),
+            LibraryRequest::FileInfo { item, .. } => Some(Asked::FileInfo(*item)),
             // a search is kept apart (its query isn't `Copy`): `Library::search`
             LibraryRequest::Play { .. }
             | LibraryRequest::SetWatched { .. }
@@ -117,9 +123,7 @@ impl Asked {
             | LibraryRequest::SetSeasonWatched { .. }
             | LibraryRequest::RemoveSeason { .. }
             | LibraryRequest::ResetArtwork
-            | LibraryRequest::Search { .. }
-            // not asked yet (ui-dev's next round)
-            | LibraryRequest::FileInfo { .. } => None,
+            | LibraryRequest::Search { .. } => None,
             // kept apart, each answered once: `Library::ask_request`, `Library::ask_arr_status`,
             // `Library::ask_hook`, `Library::ask_arr_state`, `Library::ask_choices`
             LibraryRequest::RequestTitle { .. }
@@ -241,6 +245,13 @@ pub enum Update {
         kind: Kind,
         tmdb_id: u64,
     },
+    /// What a library item's file is, or why it can't be read.
+    FileInfo {
+        item: ItemId,
+        info: Result<Box<FileInfo>, LibraryError>,
+    },
+    /// Something Radarr or Sonarr fetched is in the library now (the arrival notice's).
+    Arrived(Arrival),
     /// A request of Home's own the core didn't carry out (a play, a scan).
     Refused {
         request: LibraryRequest,
@@ -308,6 +319,8 @@ pub struct Library {
     arr_titles: HashMap<QueryId, (Kind, u64)>,
     /// The last instance's choices asked, not answered yet.
     choices: Option<QueryId>,
+    /// The window each shelf's "Top rated" row shows (none: [`DEFAULT_TOP`]).
+    top: [Option<Window>; 2],
 }
 
 impl Library {
@@ -336,7 +349,7 @@ impl Library {
     /// Every row of every shelf, asked (again).
     pub fn ask_rows(&mut self) {
         for kind in KINDS {
-            for row in row_order(kind) {
+            for row in self.order(kind) {
                 self.ask(Asked::Row(kind, row));
             }
         }
@@ -365,6 +378,31 @@ impl Library {
     /// A library item as it is now.
     pub fn ask_item(&mut self, item: ItemId) {
         self.ask(Asked::Details(item));
+    }
+
+    /// The window `kind`'s "Top rated" row shows.
+    pub fn top(&self, kind: Kind) -> Window {
+        self.top[shelf_of(kind)].unwrap_or(DEFAULT_TOP)
+    }
+
+    /// The rows of `kind`'s shelf as it shows them now.
+    fn order(&self, kind: Kind) -> [Row; 3] {
+        row_order(kind, self.top(kind))
+    }
+
+    /// `kind`'s "Top rated" row in the window `w` from now on: asked (the other window's
+    /// answer, still on its way, dropped).
+    pub fn set_top(&mut self, kind: Kind, w: Window) {
+        if self.top(kind) == w {
+            return;
+        }
+        let old = Asked::Row(kind, Row::TopRated(self.top(kind)));
+        self.retry.retain(|(a, _)| *a != old);
+        if let Some(id) = self.latest.remove(&old) {
+            self.asked.remove(&id);
+        }
+        self.top[shelf_of(kind)] = Some(w);
+        self.ask(Asked::Row(kind, Row::TopRated(w)));
     }
 
     /// A search for `query` under a new id (the earlier ones' answers dropped); none: an
@@ -574,7 +612,7 @@ impl Library {
                 vec![Update::Item(item)]
             }
             LibraryEvent::RowChanged { row, kind } => {
-                let order = row_order(kind);
+                let order = self.order(kind);
                 if order.contains(&row) {
                     self.ask(Asked::Row(kind, row));
                 }
@@ -700,7 +738,8 @@ impl Library {
                         | LibraryRequest::Episodes { id, .. }
                         | LibraryRequest::Explore { id, .. }
                         | LibraryRequest::ExploreDetails { id, .. }
-                        | LibraryRequest::Details { id, .. } => *id,
+                        | LibraryRequest::Details { id, .. }
+                        | LibraryRequest::FileInfo { id, .. } => *id,
                         LibraryRequest::Play { .. }
                         | LibraryRequest::SetWatched { .. }
                         | LibraryRequest::ClearResume { .. }
@@ -714,8 +753,7 @@ impl Library {
                         | LibraryRequest::SetSeasonWatched { .. }
                         | LibraryRequest::RemoveSeason { .. }
                         | LibraryRequest::ResetArtwork
-                        | LibraryRequest::Search { .. }
-                        | LibraryRequest::FileInfo { .. } => return Vec::new(),
+                        | LibraryRequest::Search { .. } => return Vec::new(),
                         // answered above
                         LibraryRequest::RequestTitle { .. }
                         | LibraryRequest::ArrStatus { .. }
@@ -790,10 +828,20 @@ impl Library {
             LibraryEvent::Places { .. }
             | LibraryEvent::Place { .. }
             | LibraryEvent::Picture { .. }
-            | LibraryEvent::PictureReady { .. }
-            // not shown yet (ui-dev's next round)
-            | LibraryEvent::FileInfo { .. }
-            | LibraryEvent::Arrived { .. } => Vec::new(),
+            | LibraryEvent::PictureReady { .. } => Vec::new(),
+            LibraryEvent::FileInfo { id, item, info } => {
+                let Some(what) = self.answered(id) else {
+                    return Vec::new();
+                };
+                match info {
+                    Err(e) if passes(e) => {
+                        self.later(what, e, now);
+                        Vec::new()
+                    }
+                    info => vec![Update::FileInfo { item, info }],
+                }
+            }
+            LibraryEvent::Arrived { arrival } => vec![Update::Arrived(arrival)],
             // the rows and lists come again with `RowChanged`, `ListChanged`, `ExploreChanged`
             LibraryEvent::ArtworkReset { titles, pictures } => {
                 vec![Update::ArtworkReset { titles, pictures }]

@@ -383,6 +383,22 @@ pub fn progress(s: &UserState) -> Option<f32> {
     Some((r.as_secs_f32() / d.as_secs_f32()).clamp(0.02, 1.0))
 }
 
+/// What a shelf's "Top rated" row says when nothing of its window is rated: `No films
+/// rated from this week`, `No shows rated yet` (all time).
+pub fn top_empty(kind: Kind, w: tern_api::library::Window) -> String {
+    use tern_api::library::Window;
+    let what = match kind {
+        Kind::Films => "films",
+        Kind::Shows => "shows",
+    };
+    match w {
+        Window::Week => format!("No {what} from the last 7 days are rated."),
+        Window::Month => format!("No {what} from the last 30 days are rated."),
+        Window::Year => format!("No {what} from the last 12 months are rated."),
+        Window::AllTime => format!("No {what} are rated yet."),
+    }
+}
+
 /// What an Explore list or title of `kind` that can't be had says, as a sentence that says
 /// what to do.
 pub fn explore_refusal(kind: Kind, e: tern_api::library::ExploreError) -> String {

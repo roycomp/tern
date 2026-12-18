@@ -365,7 +365,15 @@ fn the_library_fills_the_tabs_ok_plays_an_item_and_back_stops() {
     r.stock();
     let rows = &r.front.home.content[0].rows;
     let which: Vec<LibRow> = rows.iter().map(|r| r.which).collect();
-    assert_eq!(which, vec![LibRow::RecentlyAdded]);
+    // "Top rated" with nothing of its window rated: there, for its chooser
+    assert_eq!(
+        which,
+        vec![
+            LibRow::RecentlyAdded,
+            LibRow::TopRated(crate::library::DEFAULT_TOP)
+        ]
+    );
+    assert!(rows[1].items.is_empty());
     assert_eq!(rows[0].lead, 2);
     // the last played first; the films' items, the last added first
     let ids = |row: &crate::home::Row| row.items.iter().map(|i| i.id.0).collect::<Vec<_>>();

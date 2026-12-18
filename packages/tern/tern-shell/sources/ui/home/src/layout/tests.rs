@@ -2505,10 +2505,13 @@ fn the_corner_s_carets_say_more_above_and_below_and_stay_put_as_the_page_scrolls
     places.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     places.dedup();
     assert_eq!(places.len(), 2, "{places:?}");
-    // they fade at the design's fade pace: Up from the second row hides "more above"
+    // they fade at the design's fade pace: Up from the second row ("Top rated") reaches its
+    // chooser, still its row's; Up again hides "more above"
     let mut h = home(ROW_TILES);
     to_first_row(&mut h);
     h.key(Key::Down, false, NOW);
+    h.key(Key::Up, false, NOW);
+    assert_eq!(h.focus, Focus::Window);
     let mut v = settled(&h);
     v.step(NOW);
     assert!(v.more[0].value > 0.99);

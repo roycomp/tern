@@ -278,7 +278,14 @@ pub fn row_tops(rows: &[crate::home::Row]) -> Vec<f32> {
 /// tiles (the focused one grown) and a poster's caption to end [`BOTTOM_ROOM`] above the
 /// bottom.
 pub fn page_scroll(home: &Home) -> f32 {
-    match home.focus {
+    // the window chooser at "Top rated"'s title: as its row
+    let at = match home.focus {
+        Focus::Window => home.top_row().map(|row| Focus::Row { row, col: 0 }),
+        Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Explore(_) | Focus::Search => {
+            Some(home.focus)
+        }
+    };
+    match at.unwrap_or(home.focus) {
         Focus::Row { row, .. } if home.tab.shelf().is_some() => {
             let Some(c) = home.shown() else {
                 return 0.0;
@@ -293,7 +300,7 @@ pub fn page_scroll(home: &Home) -> f32 {
             (bottom - (VIEW_H - BOTTOM_ROOM)).max(0.0)
         }
         Focus::Explore(_) => explore::page_scroll(home),
-        Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Search => 0.0,
+        Focus::Row { .. } | Focus::Window | Focus::Bar(_) | Focus::Hero(_) | Focus::Search => 0.0,
     }
 }
 
@@ -311,6 +318,7 @@ pub const ROWS_PEEK: f32 = VIEW_H - (TILE_TOP + POSTER_H) * 0.2 - ROW_TOP;
 pub fn rows_peek(home: &Home) -> f32 {
     match home.focus {
         Focus::Row { .. }
+        | Focus::Window
         | Focus::Explore(ExploreAt::Tile { .. } | ExploreAt::Window)
         | Focus::Search => 0.0,
         // a bare Explore page (no title to show) doesn't peek
@@ -449,6 +457,10 @@ pub fn more(home: &Home) -> (bool, bool) {
     match home.focus {
         Focus::Row { row, .. } => match home.tab.shelf().and_then(|_| home.shown()) {
             Some(c) => (row > 0, row + 1 < c.rows.len().min(ROWS)),
+            None => (false, false),
+        },
+        Focus::Window => match home.top_row() {
+            Some(row) => (row > 0, row + 1 < home.shown().map_or(0, |c| c.rows.len())),
             None => (false, false),
         },
         Focus::Explore(ExploreAt::Tile { row, .. }) => (row > 0, row + 1 < crate::explore::ROWS),
@@ -1820,7 +1832,7 @@ fn shelf(
     art: Art,
     k: usize,
     c: &Content,
-) -> Option<Layer> {
+) -> Vec<Layer> {
     if let Some((title, detail)) = empty_words(c.kind, c.state(home.scan.as_ref())) {
         let top = HERO_TOP;
         text(layer, fonts, Face::Title, &title, MARGIN, top + 60.0, WHITE);
@@ -1839,7 +1851,7 @@ fn shelf(
                 grey(1.0, 0.72),
             );
         }
-        return None;
+        return Vec::new();
     }
     // the hero in a layer of its own: held, with the focus on it, through the change to
     // its film's screen, which draws it in the same place
@@ -1872,15 +1884,21 @@ fn shelf(
     });
     let focused = match home.focus {
         Focus::Row { row, col } if home.overlay.is_none() => Some((row, col)),
-        Focus::Row { .. } | Focus::Bar(_) | Focus::Hero(_) | Focus::Explore(_) | Focus::Search => {
-            None
-        }
+        Focus::Row { .. }
+        | Focus::Window
+        | Focus::Bar(_)
+        | Focus::Hero(_)
+        | Focus::Explore(_)
+        | Focus::Search => None,
     };
     let tops = row_tops(&c.rows);
     let peek = view.peek.value;
+    // what scrolls with the rows in layers of their own ("Top rated"'s chooser)
+    let mut riders = Vec::new();
     // the row the page is at: the focused one, else the first (peeking, or the focus above)
     let anchor = match home.focus {
         Focus::Row { row, .. } => row,
+        Focus::Window => home.top_row().unwrap_or(0),
         Focus::Bar(_) | Focus::Hero(_) | Focus::Explore(_) | Focus::Search => 0,
     };
     for (r, (row, ry)) in c.rows.iter().zip(tops).enumerate().take(ROWS) {
@@ -1924,7 +1942,55 @@ fn shelf(
                 grey(1.0, 1.0 - past),
             );
         }
-        if row.items.len() > lead {
+        if crate::home::is_top(row.which) {
+            // "Top rated": its window chooser at its title, the score it is ranked by, and a
+            // line when nothing of its window is rated
+            let tw = text(
+                layer,
+                fonts,
+                Face::Heading,
+                row.title,
+                MARGIN,
+                ry + 32.0,
+                WHITE,
+            );
+            let (mut l, end) = explore::capsule(
+                fonts,
+                &lib::Window::ALL.map(crate::explore::window_word),
+                crate::explore::window_index(home.top[k]),
+                view.top_lens[k].value,
+                view.top_focus.value,
+                MARGIN + tw + explore::CAP_GAP,
+                ry + 22.0,
+            );
+            l.fade = Some(FADE);
+            l.alpha *= a;
+            riders.push(l);
+            {
+                let s = home.explore.by_setting;
+                let note = format!("by {}", crate::ratings::source_word(s));
+                text(
+                    layer,
+                    fonts,
+                    Face::Small,
+                    &note,
+                    end + 20.0,
+                    ry + 30.0,
+                    grey(1.0, 0.62),
+                );
+            }
+            if row.items.is_empty() {
+                text(
+                    layer,
+                    fonts,
+                    Face::Body,
+                    &words::top_empty(c.kind, home.top[k]),
+                    MARGIN,
+                    ty + 30.0,
+                    grey(1.0, 0.82),
+                );
+            }
+        } else if row.items.len() > lead {
             // its title stays at the left once its tiles are there, an arrow before it:
             // more lies to the left
             let tx = (MARGIN + own_x - strip).max(MARGIN);
@@ -1999,7 +2065,8 @@ fn shelf(
             dim_since(layer, shapes0, glyphs0, a);
         }
     }
-    held
+    riders.extend(held);
+    riders
 }
 
 /// The targets of Settings' springs (`crate::view`): `scroll` and `col_scroll` their last.

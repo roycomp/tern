@@ -170,14 +170,12 @@ fn the_focus_keeps_its_column_on_screen_between_rows() {
         }
     );
     press(&mut h, &[Key::Left; 2]);
+    // Up from "Top rated": its window chooser at its title, then the row above, where its
+    // focus was
     press(&mut h, &[Key::Up]);
-    assert_eq!(
-        h.focus,
-        Focus::Row {
-            row: 0,
-            col: h.content[0].rows[0].first + VISIBLE - 3
-        }
-    );
+    assert_eq!(h.focus, Focus::Window);
+    press(&mut h, &[Key::Up]);
+    assert_eq!(h.focus, Focus::Row { row: 0, col: 8 });
 }
 
 #[test]
@@ -1321,6 +1319,7 @@ fn a_shows_options_send_the_core_its_requests() {
                 | Action::AskAll { .. }
                 | Action::CloseAll
                 | Action::AskExplore(_)
+                | Action::AskTop(..)
                 | Action::AskExploreDetails(..)
                 | Action::AskItem(_)
                 | Action::Search(_)
@@ -1695,4 +1694,94 @@ fn a_series_not_played_says_play_and_plays_its_hero() {
         h.hero_play().map(|(w, i)| (w, i.id)),
         Some((CONTINUE, ItemId(506)))
     );
+}
+
+#[test]
+fn top_rated_s_window_is_chosen_at_its_title_and_kept_for_the_session() {
+    use lib::Window;
+    let mut h = Home::with_settings(tern_api::fake::FakeCore::new().settings());
+    stock(
+        &mut h,
+        Kind::Films,
+        Vec::new(),
+        films(100, 12),
+        Some(films(200, 12)),
+    );
+    let top = lib::Row::TopRated(Window::Year);
+    assert_eq!(h.content[0].rows[1].which, top);
+    assert_eq!(h.content[0].rows[1].title, "Top rated");
+    // Down to the first row, Down to Top rated, Up to its chooser
+    press(&mut h, &[Key::Down, Key::Down, Key::Right, Key::Up]);
+    assert_eq!(h.focus, Focus::Window);
+    // Right: the next window, its row asked; Right past the last does nothing
+    assert_eq!(
+        press(&mut h, &[Key::Right]),
+        vec![Action::AskTop(Kind::Films, Window::AllTime)]
+    );
+    assert!(press(&mut h, &[Key::Right]).is_empty());
+    assert_eq!(h.top[0], Window::AllTime);
+    // what the row showed stays, from its start, until the answer comes
+    assert_eq!(h.content[0].rows[1].items.len(), 12);
+    assert_eq!(h.content[0].rows[1].first, 0);
+    // a late answer of the window left is dropped
+    assert!(!h.rows_answered(Kind::Films, top, Ok(films(300, 3))));
+    assert!(h.rows_answered(
+        Kind::Films,
+        lib::Row::TopRated(Window::AllTime),
+        Ok(films(400, 30))
+    ));
+    assert_eq!(h.content[0].rows[1].items[0].id, ItemId(400));
+    // Down to its titles, Up to the chooser, Up to the row above, Back to the bar
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, Focus::Row { row: 1, col: 0 });
+    press(&mut h, &[Key::Up, Key::Up]);
+    assert!(matches!(h.focus, Focus::Row { row: 0, .. }));
+    // a window with nothing rated: the row stays, the focus on its chooser
+    press(&mut h, &[Key::Down, Key::Up]);
+    assert_eq!(h.focus, Focus::Window);
+    assert_eq!(
+        press(&mut h, &[Key::Left, Key::Left, Key::Left]),
+        vec![
+            Action::AskTop(Kind::Films, Window::Year),
+            Action::AskTop(Kind::Films, Window::Month),
+            Action::AskTop(Kind::Films, Window::Week),
+        ]
+    );
+    h.key(Key::Down, false, NOW);
+    assert!(h.rows_answered(
+        Kind::Films,
+        lib::Row::TopRated(Window::Week),
+        Ok(Vec::new())
+    ));
+    assert!(h.content[0].rows[1].items.is_empty());
+    assert_eq!(h.focus, Focus::Window);
+    // Down does nothing there; Up leaves it; Down from the row above lands on it
+    press(&mut h, &[Key::Down]);
+    assert_eq!(h.focus, Focus::Window);
+    press(&mut h, &[Key::Up, Key::Down]);
+    assert_eq!(h.focus, Focus::Window);
+    press(&mut h, &[Key::Back]);
+    assert_eq!(h.focus, Focus::Bar(Item::Movies));
+    // TV keeps its own window; Movies' stays as chosen
+    press(&mut h, &[Key::Right]);
+    assert_eq!(h.top, [Window::Week, crate::library::DEFAULT_TOP]);
+}
+
+#[test]
+fn top_rated_is_left_out_while_the_core_can_t_rank_or_the_shelf_is_empty() {
+    let mut h = Home::with_settings(tern_api::fake::FakeCore::new().settings());
+    // not yet: left out
+    stock(&mut h, Kind::Films, Vec::new(), films(100, 5), None);
+    assert_eq!(h.content[0].rows.len(), 1);
+    // an empty shelf with an empty Top rated: nothing to show but that
+    let mut h = Home::with_settings(tern_api::fake::FakeCore::new().settings());
+    stock(
+        &mut h,
+        Kind::Films,
+        Vec::new(),
+        Vec::new(),
+        Some(Vec::new()),
+    );
+    assert!(h.content[0].rows.is_empty());
+    assert_eq!(h.content[0].state(None), ShelfState::Empty);
 }

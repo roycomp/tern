@@ -72,6 +72,8 @@ fn ids(u: &Update) -> Option<(Kind, Row, Result<Vec<ItemId>, LibraryError>)> {
         | Update::ArrTitleState { .. }
         | Update::ArrChoices { .. }
         | Update::ArrNews { .. }
+        | Update::FileInfo { .. }
+        | Update::Arrived(_)
         | Update::Refused { .. } => None,
     }
 }
@@ -98,7 +100,7 @@ fn every_shelf_s_rows_are_asked_at_the_start_with_fifty_each() {
     assert!(got.contains(&(Kind::Films, Row::Resume, Ok(vec![ItemId(4), ItemId(1)]))));
     assert!(got.contains(&(Kind::Shows, Row::RecentlyAdded, Ok(vec![ItemId(7)]))));
     // rated, but nothing of the fake's came out in the 12 months before its today
-    assert!(got.contains(&(Kind::Films, Row::TopOfYear, Ok(vec![]))));
+    assert!(got.contains(&(Kind::Films, Row::TopRated(Window::Year), Ok(vec![]))));
     assert_eq!(l.next_deadline(), None);
 }
 
@@ -133,7 +135,11 @@ fn the_year_s_best_is_passed_on_and_not_yet_before_any_ratings() {
     });
     let mut l = Library::new();
     let got = rows_from(&mut l, &mut lib);
-    assert!(got.contains(&(Kind::Films, Row::TopOfYear, Ok(vec![ItemId(1)]))));
+    assert!(got.contains(&(
+        Kind::Films,
+        Row::TopRated(Window::Year),
+        Ok(vec![ItemId(1)])
+    )));
     // no ratings fetched yet: "not yet" is passed on (Home leaves the row out), never asked
     // again by itself
     let mut lib = FakeLibrary::new();
@@ -143,7 +149,7 @@ fn the_year_s_best_is_passed_on_and_not_yet_before_any_ratings() {
     for kind in [Kind::Films, Kind::Shows] {
         assert!(got.contains(&(
             kind,
-            Row::TopOfYear,
+            Row::TopRated(Window::Year),
             Err(LibraryError::NotYet(NotYet::Ratings))
         )));
     }
@@ -481,4 +487,56 @@ fn a_search_the_core_was_too_busy_for_is_asked_again_and_the_text_never_logged()
     assert_eq!(l.on_event(ok, NOW).len(), 1);
     let lines = l.take_lines().join("\n");
     assert!(!lines.contains("private"), "{lines}");
+}
+
+#[test]
+fn top_rated_is_asked_in_the_window_chosen_the_other_s_answer_dropped() {
+    let mut l = Library::new();
+    l.take_requests();
+    l.set_top(Kind::Films, Window::Week);
+    // the same window again asks nothing
+    l.set_top(Kind::Films, Window::Week);
+    let asked = l.take_requests();
+    let [
+        Request::Library(LibraryRequest::Row {
+            id,
+            row: Row::TopRated(Window::Week),
+            kind: Kind::Films,
+            ..
+        }),
+    ] = asked.as_slice()
+    else {
+        panic!("{asked:?}");
+    };
+    let id = *id;
+    assert_eq!(l.top(Kind::Films), Window::Week);
+    assert_eq!(l.top(Kind::Shows), crate::library::DEFAULT_TOP);
+    // a change of another window's row isn't asked; this window's is
+    l.on_event(
+        LibraryEvent::RowChanged {
+            row: Row::TopRated(Window::Year),
+            kind: Kind::Films,
+        },
+        Duration::ZERO,
+    );
+    assert!(l.take_requests().is_empty());
+    l.on_event(
+        LibraryEvent::RowChanged {
+            row: Row::TopRated(Window::Week),
+            kind: Kind::Films,
+        },
+        Duration::ZERO,
+    );
+    assert_eq!(l.take_requests().len(), 1);
+    // the first ask's answer (superseded) is dropped
+    let got = l.on_event(
+        LibraryEvent::Row {
+            id,
+            row: Row::TopRated(Window::Week),
+            kind: Kind::Films,
+            items: Ok(Vec::new()),
+        },
+        Duration::ZERO,
+    );
+    assert!(got.is_empty());
 }

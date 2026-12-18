@@ -50,7 +50,7 @@ const SHORT: f32 = TILE_TOP + 64.0 + ROW_GAP;
 const CAP_H: f32 = 46.0;
 const CHOICE_H: f32 = 36.0;
 const CHOICE_PAD: f32 = 18.0;
-const CAP_GAP: f32 = 26.0;
+pub(super) const CAP_GAP: f32 = 26.0;
 
 /// Whether no row shows posters (both lists refused or empty): no hero, the rows go up,
 /// nothing peeks.
@@ -110,6 +110,7 @@ pub fn page_scroll(home: &Home) -> f32 {
         | Focus::Bar(_)
         | Focus::Hero(_)
         | Focus::Row { .. }
+        | Focus::Window
         | Focus::Search => {
             return 0.0;
         }
@@ -266,9 +267,12 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
     hero(layer, fonts, home, view, art, peek);
     let focused = match home.focus {
         Focus::Explore(ExploreAt::Tile { row, col }) if home.overlay.is_none() => Some((row, col)),
-        Focus::Explore(_) | Focus::Bar(_) | Focus::Hero(_) | Focus::Row { .. } | Focus::Search => {
-            None
-        }
+        Focus::Explore(_)
+        | Focus::Bar(_)
+        | Focus::Hero(_)
+        | Focus::Row { .. }
+        | Focus::Window
+        | Focus::Search => None,
     };
     // the row the page is at: the focused one (Top rated's with its chooser), else the first
     let anchor = match home.focus {
@@ -278,6 +282,7 @@ pub fn content(layer: &mut Layer, fonts: &Fonts, home: &Home, view: &View, art: 
         | Focus::Bar(_)
         | Focus::Hero(_)
         | Focus::Row { .. }
+        | Focus::Window
         | Focus::Search => 0,
     };
     for row in 0..explore::ROWS {
@@ -538,7 +543,7 @@ fn chooser(fonts: &Fonts, home: &Home, view: &View, x: f32, cy: f32) -> (Layer, 
 /// A capsule of choices at (`x`, centred on `cy`), `words` left to right, the one `shown`
 /// on a faint fill; while it has the focus (`focus`, 0 to 1) a lens of brighter glass at
 /// `lens` (a choice's index, gliding between them). Its own layer and where it ends.
-fn capsule(
+pub(super) fn capsule(
     fonts: &Fonts,
     words: &[&str],
     shown: usize,

@@ -49,11 +49,15 @@ pub fn stock(
     recent: Vec<Item>,
     top: Option<Vec<Item>>,
 ) {
-    h.rows_answered(kind, crate::library::row_order(kind)[0], Ok(resume));
+    h.rows_answered(
+        kind,
+        crate::library::row_order(kind, crate::library::DEFAULT_TOP)[0],
+        Ok(resume),
+    );
     h.rows_answered(kind, Row::RecentlyAdded, Ok(recent));
     h.rows_answered(
         kind,
-        Row::TopOfYear,
+        Row::TopRated(crate::library::DEFAULT_TOP),
         top.ok_or(LibraryError::NotYet(NotYet::Ratings)),
     );
     // as after one Down from the bar at the start: the tests begin on the hero
