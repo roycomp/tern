@@ -217,15 +217,18 @@ pub(crate) fn details(t: &TitleMeta) -> Details {
             .map(|c| CastMember {
                 name: c.name.clone(),
                 character: c.character.clone(),
-                profile: None,
+                profile: c.profile.map(picture_id),
             })
             .collect(),
         // a show's people of role 1 are its creators
         directors: match t.kind {
-            TitleKind::Film => t.directors.clone(),
+            TitleKind::Film => t.directors.iter().take(api::MAX_CREW).cloned().collect(),
             TitleKind::Show => Vec::new(),
         },
-        writers: Vec::new(),
+        writers: match t.kind {
+            TitleKind::Film => t.writers.iter().take(api::MAX_CREW).cloned().collect(),
+            TitleKind::Show => Vec::new(),
+        },
         creators: match t.kind {
             TitleKind::Film => Vec::new(),
             TitleKind::Show => t.directors.clone(),
@@ -558,9 +561,11 @@ mod tests {
                 .map(|i| meta::Credit {
                     name: format!("Actor {i}"),
                     character: None,
+                    profile: (i == 0).then_some(meta::PictureId(9)),
                 })
                 .collect(),
             directors: vec!["Fen Hale".into()],
+            writers: Vec::new(),
             ratings: RatingsRecord {
                 imdb: Some(ScoreRecord {
                     value: 82,
@@ -633,6 +638,10 @@ mod tests {
             ("Harbour Lights", Some(701), api::MAX_CAST)
         );
         assert_eq!(s.creators, ["Fen Hale"]);
+        assert_eq!(
+            (s.cast[0].profile, s.cast[1].profile),
+            (Some(api::PictureId(9)), None)
+        );
         assert!(s.directors.is_empty());
         // an episode's ratings are its show's
         let r = i_ratings(&item(&ep));

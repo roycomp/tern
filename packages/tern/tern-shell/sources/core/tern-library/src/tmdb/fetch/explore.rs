@@ -298,6 +298,14 @@ impl Fetcher<'_> {
         let poster = self.lib.picture_ref(rec.poster.as_ref())?;
         let backdrop = self.lib.picture_ref(rec.backdrop.as_ref())?;
         let logo = self.lib.picture_ref(rec.logo.as_ref())?;
+        let mut cast = Vec::with_capacity(rec.cast.len());
+        for (_, name, character, portrait) in rec.cast {
+            cast.push(Credit {
+                name,
+                character,
+                profile: self.lib.picture_ref(portrait.as_ref())?,
+            });
+        }
         let meta = TitleMeta {
             id: 0,
             kind,
@@ -314,12 +322,9 @@ impl Fetcher<'_> {
             poster,
             backdrop,
             logo,
-            cast: rec
-                .cast
-                .into_iter()
-                .map(|(_, name, character)| Credit { name, character })
-                .collect(),
+            cast,
             directors: rec.directors.into_iter().map(|(_, name)| name).collect(),
+            writers: rec.writers.into_iter().map(|(_, name)| name).collect(),
             ratings,
         };
         Ok(Ok(Box::new(ExploreTitle {

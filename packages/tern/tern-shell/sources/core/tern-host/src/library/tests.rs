@@ -624,6 +624,7 @@ fn the_year_s_best_and_the_order_by_rating_once_ratings_came() {
                 logo: None,
                 cast: Vec::new(),
                 directors: Vec::new(),
+                writers: Vec::new(),
             };
             let title = lib.put_title(kind, &rec, "en-US", now).expect("title");
             lib.set_matched(t.id, title, now).expect("matched");

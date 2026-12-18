@@ -46,10 +46,21 @@ fn film_record(tmdb: i64) -> TitleRecord {
         poster: pic("/p.jpg", "w342"),
         backdrop: pic("/b.jpg", "original"),
         logo: None,
-        cast: (0..12)
-            .map(|i| (100 + i, format!("Actor {i}"), Some(format!("Role {i}"))))
+        cast: (0..25)
+            .map(|i| {
+                (
+                    100 + i,
+                    format!("Actor {i}"),
+                    Some(format!("Role {i}")),
+                    (i % 2 == 0).then(|| PictureRef {
+                        path: format!("/actor{i}.jpg"),
+                        size: crate::tmdb::api::PROFILE,
+                    }),
+                )
+            })
             .collect(),
         directors: vec![(200, "Dara Quill".into())],
+        writers: vec![(201, "Eli Stone".into()), (200, "Dara Quill".into())],
     }
 }
 
@@ -319,13 +330,31 @@ fn titles_people_and_items() {
     assert_eq!(t.certification.as_deref(), Some("PG"));
     assert_eq!(t.cast.len(), CAST_KEPT, "the top billed only");
     assert_eq!(
-        t.cast[0],
-        Credit {
-            name: "Actor 0".into(),
-            character: Some("Role 0".into())
-        }
+        (&t.cast[0].name, t.cast[0].character.as_deref()),
+        (&"Actor 0".to_string(), Some("Role 0"))
     );
+    assert_eq!(t.cast[1].profile, None, "TMDB has none of Actor 1");
     assert_eq!(t.directors, ["Dara Quill"]);
+    assert_eq!(t.writers, ["Eli Stone", "Dara Quill"]);
+    // the portraits are rows of their own, not fetched until a UI asks
+    let Some(portrait) = t.cast[0].profile else {
+        panic!("Actor 0's portrait")
+    };
+    let row = lib.picture(portrait).expect("read").expect("its row");
+    assert_eq!(
+        (row.path.as_str(), row.size.as_str(), row.file.as_deref()),
+        ("/actor0.jpg", "w185", None)
+    );
+    let due = lib
+        .pictures_to_fetch(NOW, 100)
+        .expect("due")
+        .into_iter()
+        .map(|p| p.id)
+        .collect::<Vec<_>>();
+    assert!(!due.contains(&portrait), "not wanted yet");
+    // named by its credit: not dropped as unused
+    lib.drop_unused_pictures(&[]).expect("swept");
+    assert!(lib.picture(portrait).expect("read").is_some());
     assert!(t.poster.is_some() && t.backdrop.is_some() && t.logo.is_none());
     // fetched again: replaced, its credits rewritten, the same id
     let mut again = film_record(501);
@@ -864,12 +893,17 @@ fn schema_11_chooses_backdrops_again_keeping_the_old_until_the_new_comes() {
     let later = NOW + DAY / 2;
     let mut lib = Library::open(&s.0).expect("migrated");
     assert_eq!(lib.schema_version(), Ok(MIGRATIONS.len() as i64));
-    // only the boat is due (fetched within the day), by its id
+    // step 11 makes only the boat due (the meadow's backdrop is the user's); step 15 then
+    // every matched title (its writers and portraits), each by its id
     let due = lib.groups_to_match(later, "en-US", 10).expect("tasks");
     assert_eq!(
         due.iter().map(|t| t.need).collect::<Vec<_>>(),
-        [Need::Refresh { tmdb: 501 }]
+        [Need::Refresh { tmdb: 501 }, Need::Refresh { tmdb: 502 }]
     );
+    // the meadow fetched again keeps the backdrop the user picked
+    lib.put_title(TitleKind::Film, &film_record(502), "en-US", later)
+        .expect("title");
+    lib.set_matched(due[1].id, meadow, later).expect("matched");
     // its old backdrop there until it is fetched again
     assert_eq!(backdrop_of(&mut lib, boat), Some(old));
     let mut record = film_record(501);

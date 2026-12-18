@@ -4,7 +4,7 @@
 //! The library's store: one SQLite database on the box's own storage ([`DEFAULT_PATH`], beside
 //! the settings store), never on a share.
 //!
-//! Tables (schema version 14, [`MIGRATIONS`]: one step per version):
+//! Tables (schema version 15, [`MIGRATIONS`]: one step per version):
 //! - `places`: a place's root folder on the box (bytes, as the file system has it, its
 //!   components normalised: no trailing or doubled `/`), what it holds as the user said
 //!   ([`PlaceKind`], `kind`), what its files mostly are (`detected`, counted after each whole
@@ -53,6 +53,11 @@
 //! - Step 14 (ADR-0016): `arr_hints`, the ids a Radarr or Sonarr gave for a file (whether a
 //!   film's, its TMDB id, its TVDB id), kept with its row so that a later recognition of the
 //!   file (changed, moved, new rules) keeps them ([`crate::scan::Hint`]).
+//! - Step 15: a title's people are its cast (`credits.role` 0), directors or a show's
+//!   creators (1) and a film's writers (2), each of the cast with their portrait
+//!   (`credits.profile`, a picture row fetched only when a UI asks); the table made anew, and
+//!   every matched title due to be fetched again (as step 11) for its 20 of the cast and its
+//!   writers.
 //!
 //! **The user's state survives** because it hangs on the file's row (`files.id`), and the
 //! scanner keeps that row: a rescan finds the same place and path (a changed size or time
@@ -362,6 +367,23 @@ pub const MIGRATIONS: &[&str] = &[
         tmdb INTEGER,
         tvdb INTEGER
     ) STRICT;",
+    // 15: writers (role 2) and the cast's portraits; every matched title fetched again for
+    // them, due at once (a refresh tried within the day included), its pictures kept
+    "CREATE TABLE credits_new (
+        title INTEGER NOT NULL REFERENCES titles (id) ON DELETE CASCADE,
+        role INTEGER NOT NULL CHECK (role IN (0, 1, 2)),
+        ord INTEGER NOT NULL,
+        person INTEGER NOT NULL REFERENCES people (id),
+        character TEXT,
+        profile INTEGER REFERENCES pictures (id) ON DELETE SET NULL,
+        PRIMARY KEY (title, role, ord)
+    ) STRICT;
+    INSERT INTO credits_new (title, role, ord, person, character)
+        SELECT title, role, ord, person, character FROM credits;
+    DROP TABLE credits;
+    ALTER TABLE credits_new RENAME TO credits;
+    UPDATE groups SET tried = NULL WHERE state = 1;
+    UPDATE titles SET fetched = 0;",
 ];
 
 /// The connection's settings, at every open.

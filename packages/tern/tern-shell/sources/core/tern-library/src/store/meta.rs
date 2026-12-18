@@ -44,7 +44,7 @@ pub const PICTURE_KEPT_AT_MOST: Duration = Duration::from_secs(180 * 24 * 3600);
 /// A picture whose fetch failed this many times isn't fetched again until its title is.
 pub const PICTURE_TRIES: i64 = 3;
 /// The cast kept for a title, in billing order.
-pub const CAST_KEPT: usize = 10;
+pub const CAST_KEPT: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct GroupId(pub i64);
@@ -157,11 +157,36 @@ pub fn group_key(what: &Recognised) -> Option<GroupKey> {
     })
 }
 
+/// `credits.role`: the cast, a director (a show's creator), a writer.
+const ROLE_CAST: i64 = 0;
+const ROLE_DIRECTOR: i64 = 1;
+const ROLE_WRITER: i64 = 2;
+
+/// A title's people, as the store keeps them ([`Library::credits`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Credits {
+    pub cast: Vec<Credit>,
+    /// A film's directors; a show's creators.
+    pub directors: Vec<String>,
+    pub writers: Vec<String>,
+}
+
+impl Credits {
+    /// Into `t`'s people.
+    pub fn fill(self, t: &mut TitleMeta) {
+        t.cast = self.cast;
+        t.directors = self.directors;
+        t.writers = self.writers;
+    }
+}
+
 /// One of a title's people.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Credit {
     pub name: String,
     pub character: Option<String>,
+    /// Their portrait's row ([`crate::tmdb::api::PROFILE`]), fetched only when a UI asks.
+    pub profile: Option<PictureId>,
 }
 
 /// A film or show as TMDB has it, read back.
@@ -186,7 +211,10 @@ pub struct TitleMeta {
     pub logo: Option<PictureId>,
     /// Filled by [`Library::with_credits`].
     pub cast: Vec<Credit>,
+    /// A film's directors; a show's creators.
     pub directors: Vec<String>,
+    /// A film's writers.
+    pub writers: Vec<String>,
     /// MDBList's, once fetched (none of each before).
     pub ratings: super::ratings::RatingsRecord,
 }
@@ -282,6 +310,7 @@ pub(crate) fn read_title(
         kind: TitleKind::from_code(r.int(at + 14)?),
         cast: Vec::new(),
         directors: Vec::new(),
+        writers: Vec::new(),
         ratings: super::ratings::read_ratings(r, ratings_at)?,
     }))
 }
@@ -309,8 +338,8 @@ pub struct PictureRef {
     pub size: &'static str,
 }
 
-/// A member of a cast: TMDB's person id, the name, the character played.
-pub type CastRecord = (i64, String, Option<String>);
+/// A member of a cast: TMDB's person id, the name, the character played, the portrait.
+pub type CastRecord = (i64, String, Option<String>, Option<PictureRef>);
 /// A director (or a show's creator): TMDB's person id, the name.
 pub type PersonRecord = (i64, String);
 
@@ -334,6 +363,8 @@ pub struct TitleRecord {
     pub cast: Vec<CastRecord>,
     /// Directors (a show: its creators): person id, name.
     pub directors: Vec<PersonRecord>,
+    /// A film's writers (screenplay, writer): person id, name.
+    pub writers: Vec<PersonRecord>,
 }
 
 /// A season to keep, with its episodes.
@@ -437,7 +468,8 @@ macro_rules! pictures_named {
      UNION SELECT poster FROM seasons WHERE poster IS NOT NULL \
      UNION SELECT still FROM episodes WHERE still IS NOT NULL \
      UNION SELECT poster FROM explore_items WHERE poster IS NOT NULL \
-     UNION SELECT backdrop FROM explore_items WHERE backdrop IS NOT NULL)"
+     UNION SELECT backdrop FROM explore_items WHERE backdrop IS NOT NULL \
+     UNION SELECT profile FROM credits WHERE profile IS NOT NULL)"
     };
 }
 
@@ -763,10 +795,20 @@ impl Library {
                 .cast
                 .iter()
                 .take(CAST_KEPT)
-                .map(|(p, n, c)| (0, *p, n, c.as_deref()))
-                .chain(t.directors.iter().map(|(p, n)| (1, *p, n, None)));
+                .map(|(p, n, c, pic)| (ROLE_CAST, *p, n, c.as_deref(), pic.as_ref()))
+                .chain(
+                    t.directors
+                        .iter()
+                        .map(|(p, n)| (ROLE_DIRECTOR, *p, n, None, None)),
+                )
+                .chain(
+                    t.writers
+                        .iter()
+                        .map(|(p, n)| (ROLE_WRITER, *p, n, None, None)),
+                );
             let mut ord: HashMap<i64, i64> = HashMap::new();
-            for (role, person, name, character) in people {
+            for (role, person, name, character, portrait) in people {
+                let profile = lib.picture_ref(portrait)?;
                 lib.stmt(
                     "INSERT INTO people (id, name) VALUES (?1, ?2) \
                      ON CONFLICT (id) DO UPDATE SET name = excluded.name",
@@ -774,8 +816,8 @@ impl Library {
                 .execute(&[Value::Int(person), Value::Text(name)])?;
                 let n = ord.entry(role).or_insert(0);
                 lib.stmt(
-                    "INSERT INTO credits (title, role, ord, person, character) \
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    "INSERT INTO credits (title, role, ord, person, character, profile) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 )?
                 .execute(&[
                     Value::Int(id),
@@ -783,6 +825,7 @@ impl Library {
                     Value::Int(*n),
                     Value::Int(person),
                     character.map_or(Value::Null, Value::Text),
+                    profile.map_or(Value::Null, |p| Value::Int(p.0)),
                 ])?;
                 *n += 1;
             }
@@ -832,7 +875,8 @@ impl Library {
                 "SELECT (SELECT count(*) FROM titles WHERE poster = ?1 OR backdrop = ?1 \
                  OR logo = ?1) + (SELECT count(*) FROM seasons WHERE poster = ?1) \
                  + (SELECT count(*) FROM episodes WHERE still = ?1) \
-                 + (SELECT count(*) FROM explore_items WHERE poster = ?1 OR backdrop = ?1)",
+                 + (SELECT count(*) FROM explore_items WHERE poster = ?1 OR backdrop = ?1) \
+                 + (SELECT count(*) FROM credits WHERE profile = ?1)",
             )?
             .query_one(&[Value::Int(old)], |r| r.int(0))?
             .unwrap_or(0);
@@ -941,43 +985,50 @@ impl Library {
             })?)
     }
 
-    /// Fills the cast and directors of the items' titles (one read per title).
+    /// Fills the cast, directors and writers of the items' titles (one read per title).
     pub fn with_credits(&mut self, mut items: Vec<Item>) -> Result<Vec<Item>> {
-        let mut seen: HashMap<i64, (Vec<Credit>, Vec<String>)> = HashMap::new();
+        let mut seen: HashMap<i64, Credits> = HashMap::new();
         for item in &mut items {
             let Some(t) = item.title.as_mut() else {
                 continue;
             };
-            let (cast, directors) = match seen.entry(t.id) {
+            let c = match seen.entry(t.id) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => e.insert(self.credits(t.id)?),
             };
-            t.cast = cast.clone();
-            t.directors = directors.clone();
+            c.clone().fill(t);
         }
         Ok(items)
     }
 
-    /// A title's cast and directors, in order.
-    pub fn credits(&mut self, title: i64) -> Result<(Vec<Credit>, Vec<String>)> {
+    /// A title's cast, directors (a show's creators) and writers, in order.
+    pub fn credits(&mut self, title: i64) -> Result<Credits> {
         let rows = self
             .stmt(
-                "SELECT c.role, p.name, c.character FROM credits c \
+                "SELECT c.role, p.name, c.character, c.profile FROM credits c \
                  JOIN people p ON p.id = c.person WHERE c.title = ?1 ORDER BY c.role, c.ord",
             )?
             .query(&[Value::Int(title)], |r| {
-                Ok((r.int(0)?, r.text(1)?, r.opt_text(2)?))
+                Ok((
+                    r.int(0)?,
+                    r.text(1)?,
+                    r.opt_text(2)?,
+                    r.opt_int(3)?.map(PictureId),
+                ))
             })?;
-        let mut cast = Vec::new();
-        let mut directors = Vec::new();
-        for (role, name, character) in rows {
-            if role == 0 {
-                cast.push(Credit { name, character });
-            } else {
-                directors.push(name);
+        let mut c = Credits::default();
+        for (role, name, character, profile) in rows {
+            match role {
+                ROLE_CAST => c.cast.push(Credit {
+                    name,
+                    character,
+                    profile,
+                }),
+                ROLE_DIRECTOR => c.directors.push(name),
+                _ => c.writers.push(name),
             }
         }
-        Ok((cast, directors))
+        Ok(c)
     }
 
     // ---- shows grouped ----
@@ -1020,9 +1071,7 @@ impl Library {
         let mut out = Vec::with_capacity(shows.len());
         for mut s in shows {
             if let Some(t) = s.title.as_mut() {
-                let (cast, directors) = self.credits(t.id)?;
-                t.cast = cast;
-                t.directors = directors;
+                self.credits(t.id)?.fill(t);
             }
             out.push(s);
         }

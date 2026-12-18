@@ -38,14 +38,18 @@ pub(crate) const MOVIE: &str = r#"{
    {"iso_3166_1":"DE","release_dates":[{"type":5,"certification":"6"}]}
  ]},
  "credits":{"cast":[
-   {"id":91,"name":"Ada Marlow","character":"Pilot","order":1},
-   {"id":90,"name":"Ben Ortiz","character":"The Child","order":0},
-   {"id":90,"name":"Ben Ortiz","character":"Older Child","order":2},
-   {"id":92,"name":"Cleo Vance","order":3}
+   {"id":91,"name":"Ada Marlow","character":"Pilot","order":1,"profile_path":null},
+   {"id":90,"name":"Ben Ortiz","character":"The Child","order":0,"profile_path":"/ben.jpg"},
+   {"id":90,"name":"Ben Ortiz","character":"Older Child","order":2,"profile_path":"/ben.jpg"},
+   {"id":92,"name":"Cleo Vance","order":3,"profile_path":"/cleo.jpg"}
  ],"crew":[
    {"id":95,"name":"Dara Quill","job":"Director"},
    {"id":96,"name":"Eli Stone","job":"Writer"},
-   {"id":95,"name":"Dara Quill","job":"Director"}
+   {"id":95,"name":"Dara Quill","job":"Director"},
+   {"id":93,"name":"Hana Roe","job":"Novel"},
+   {"id":94,"name":"Ivo Lund","job":"Screenplay"},
+   {"id":95,"name":"Dara Quill","job":"Screenplay"},
+   {"id":96,"name":"Eli Stone","job":"Screenplay"}
  ]},
  "images":{
    "posters":[
@@ -262,15 +266,40 @@ fn a_film_s_details_people_certification_and_pictures() {
         "the theatrical one"
     );
     // billing order, each person once
+    let portrait = |p: &str| {
+        Some(PictureRef {
+            path: p.into(),
+            size: PROFILE,
+        })
+    };
     assert_eq!(
         t.cast,
         vec![
-            (90, "Ben Ortiz".to_string(), Some("The Child".to_string())),
-            (91, "Ada Marlow".to_string(), Some("Pilot".to_string())),
-            (92, "Cleo Vance".to_string(), None),
+            (
+                90,
+                "Ben Ortiz".to_string(),
+                Some("The Child".to_string()),
+                portrait("/ben.jpg")
+            ),
+            (
+                91,
+                "Ada Marlow".to_string(),
+                Some("Pilot".to_string()),
+                None
+            ),
+            (92, "Cleo Vance".to_string(), None, portrait("/cleo.jpg")),
         ]
     );
     assert_eq!(t.directors, vec![(95, "Dara Quill".to_string())]);
+    // the screenplay's and the writers', each once, in TMDB's order; not a novel's
+    assert_eq!(
+        t.writers,
+        vec![
+            (96, "Eli Stone".to_string()),
+            (94, "Ivo Lund".to_string()),
+            (95, "Dara Quill".to_string()),
+        ]
+    );
     // English (the best voted), the one without text, then the details' own
     assert_eq!(
         t.poster.as_ref().map(|p| (p.path.as_str(), p.size)),
@@ -311,7 +340,12 @@ fn a_show_and_its_season() {
     assert_eq!(t.original_title, None, "the same as the title");
     assert_eq!(t.runtime, Some(42));
     assert_eq!(t.certification.as_deref(), Some("PG12"));
-    assert_eq!(t.directors, vec![(97, "Fen Hale".to_string())]);
+    assert_eq!(
+        t.directors,
+        vec![(97, "Fen Hale".to_string())],
+        "its creators"
+    );
+    assert!(t.writers.is_empty());
     assert_eq!(t.poster.map(|p| p.path), Some("/tvposter.jpg".into()));
     assert_eq!(t.logo, None);
     assert_eq!(t.imdb.as_deref(), Some("tt0000701"));

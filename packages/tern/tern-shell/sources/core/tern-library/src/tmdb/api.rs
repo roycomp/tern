@@ -17,7 +17,11 @@
 //!   first (TMDB tags a backdrop with a language when the title is drawn on it), then the
 //!   language's, then English; the best voted within each; the details' own path when the
 //!   list has none. Fetched at [`POSTER`], the backdrop size the settings say
-//!   ([`backdrop`], in [`Context::backdrop`]), [`LOGO`], [`STILL`].
+//!   ([`backdrop`], in [`Context::backdrop`]), [`LOGO`], [`STILL`]; the cast's portraits at
+//!   [`PROFILE`], only once a UI asks for one.
+//! - **People:** the top [`CAST`] of the cast in billing order with their portraits; a
+//!   film's directors and writers ([`WRITER_JOBS`]); a show's creators (`created_by`); at
+//!   most [`CREW`] of each.
 //! - **The certification** is the one for the language's country (`en-US`: US; `fr`: FR),
 //!   else the US one: a film's theatrical release first, then the others; a show's content
 //!   rating.
@@ -36,6 +40,8 @@ pub const POSTER: &str = "w342";
 pub const BACKDROP_PREVIEW: &str = "w780";
 pub const LOGO: &str = "w500";
 pub const STILL: &str = "w300";
+/// A cast member's portrait (TMDB's profile sizes: w45, w185, h632, original).
+pub const PROFILE: &str = "w185";
 /// Backdrops 1280 wide (720p): one of TMDB's documented sizes.
 pub const BACKDROP_720: &str = "w1280";
 /// Backdrops 1920 wide (1080p): a size TMDB's image server answers but doesn't document
@@ -48,11 +54,12 @@ pub const BACKDROP_4K: &str = "w3840_and_h2160_bestv2";
 /// The file as it was uploaded (a backdrop: 1280 to 3840 wide).
 pub const ORIGINAL: &str = "original";
 /// Every size a picture is asked at: nothing else is sent.
-pub const SIZES: [&str; 8] = [
+pub const SIZES: [&str; 9] = [
     POSTER,
     BACKDROP_PREVIEW,
     LOGO,
     STILL,
+    PROFILE,
     BACKDROP_720,
     BACKDROP_1080,
     BACKDROP_4K,
@@ -76,7 +83,12 @@ pub fn may_refuse(size: &str) -> bool {
     size == BACKDROP_1080 || size == BACKDROP_4K
 }
 /// The cast kept, in billing order.
-pub const CAST: usize = 10;
+pub const CAST: usize = 20;
+/// The directors, or the writers, kept.
+pub const CREW: usize = 10;
+/// The crew's jobs that make a film's writers (TMDB's "Writing" department has more: story,
+/// novel, characters; those are left out).
+pub const WRITER_JOBS: [&str; 2] = ["Screenplay", "Writer"];
 
 /// A TMDB key, by its shape.
 #[derive(Clone, PartialEq, Eq)]
@@ -796,12 +808,14 @@ fn choose(
         .map(|path| PictureRef { path, size })
 }
 
-/// The cast (billing order) and the directors of `credits`.
-fn people(credits: Option<&Value>, crew_job: &str) -> (Vec<CastRecord>, Vec<PersonRecord>) {
+/// The cast (billing order, each with their portrait), and of the crew those of the jobs
+/// `directing` and those of the jobs `writing`, each once, in TMDB's order, at most [`CREW`].
+fn people(credits: Option<&Value>, directing: &[&str], writing: &[&str]) -> People {
     let Some(c) = credits else {
-        return (Vec::new(), Vec::new());
+        return People::default();
     };
-    let mut cast: Vec<(i64, i64, String, Option<String>)> = c
+    type Billed = (i64, i64, String, Option<String>, Option<PictureRef>);
+    let mut cast: Vec<Billed> = c
         .get("cast")
         .map(Value::items)
         .unwrap_or_default()
@@ -812,6 +826,12 @@ fn people(credits: Option<&Value>, crew_job: &str) -> (Vec<CastRecord>, Vec<Pers
                 p.get("id")?.as_i64()?,
                 text(p, "name")?,
                 text(p, "character"),
+                text(p, "profile_path")
+                    .filter(|path| picture(PROFILE, path).is_some())
+                    .map(|path| PictureRef {
+                        path,
+                        size: PROFILE,
+                    }),
             ))
         })
         .collect();
@@ -825,18 +845,38 @@ fn people(credits: Option<&Value>, crew_job: &str) -> (Vec<CastRecord>, Vec<Pers
             new
         })
         .take(CAST)
-        .map(|(_, id, name, character)| (id, name, character))
+        .map(|(_, id, name, character, profile)| (id, name, character, profile))
         .collect();
-    let mut directors: Vec<PersonRecord> = Vec::new();
-    for p in c.get("crew").map(Value::items).unwrap_or_default() {
-        if p.get("job").and_then(Value::as_str) == Some(crew_job)
-            && let (Some(id), Some(name)) = (p.get("id").and_then(Value::as_i64), text(p, "name"))
-            && !directors.iter().any(|(d, _)| *d == id)
-        {
-            directors.push((id, name));
+    let crew = c.get("crew").map(Value::items).unwrap_or_default();
+    let of = |jobs: &[&str]| {
+        let mut out: Vec<PersonRecord> = Vec::new();
+        for p in crew.iter() {
+            if p.get("job")
+                .and_then(Value::as_str)
+                .is_some_and(|j| jobs.contains(&j))
+                && let (Some(id), Some(name)) =
+                    (p.get("id").and_then(Value::as_i64), text(p, "name"))
+                && !out.iter().any(|(d, _)| *d == id)
+                && out.len() < CREW
+            {
+                out.push((id, name));
+            }
         }
+        out
+    };
+    People {
+        cast,
+        directors: of(directing),
+        writers: of(writing),
     }
-    (cast, directors)
+}
+
+/// A title's people as [`people`] reads them.
+#[derive(Default)]
+struct People {
+    cast: Vec<CastRecord>,
+    directors: Vec<PersonRecord>,
+    writers: Vec<PersonRecord>,
 }
 
 fn genres(v: &Value) -> Vec<String> {
@@ -906,7 +946,11 @@ pub fn read_movie(body: &[u8], ctx: &Context) -> Result<TitleRecord, ReadError> 
     let title = text(&v, "title").ok_or(ReadError::Shape("no title"))?;
     let images = v.get("images");
     let release = date(v.get("release_date"));
-    let (cast, directors) = people(v.get("credits"), "Director");
+    let People {
+        cast,
+        directors,
+        writers,
+    } = people(v.get("credits"), &["Director"], &WRITER_JOBS);
     Ok(TitleRecord {
         tmdb,
         imdb: imdb(&v),
@@ -941,6 +985,7 @@ pub fn read_movie(body: &[u8], ctx: &Context) -> Result<TitleRecord, ReadError> 
         ),
         cast,
         directors,
+        writers,
     })
 }
 
@@ -954,13 +999,14 @@ pub fn read_tv(body: &[u8], ctx: &Context) -> Result<TitleRecord, ReadError> {
     let title = text(&v, "name").ok_or(ReadError::Shape("no name"))?;
     let images = v.get("images");
     let first = date(v.get("first_air_date"));
-    let (cast, _) = people(v.get("credits"), "");
+    let cast = people(v.get("credits"), &[], &[]).cast;
     let creators = v
         .get("created_by")
         .map(Value::items)
         .unwrap_or_default()
         .iter()
         .filter_map(|p| Some((p.get("id")?.as_i64()?, text(p, "name")?)))
+        .take(CREW)
         .collect();
     let runtime = v
         .get("episode_run_time")
@@ -1003,6 +1049,7 @@ pub fn read_tv(body: &[u8], ctx: &Context) -> Result<TitleRecord, ReadError> {
         ),
         cast,
         directors: creators,
+        writers: Vec::new(),
     })
 }
 

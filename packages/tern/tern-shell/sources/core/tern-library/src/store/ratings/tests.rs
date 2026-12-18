@@ -39,6 +39,7 @@ fn record(tmdb: i64, title: &str) -> TitleRecord {
         logo: None,
         cast: Vec::new(),
         directors: Vec::new(),
+        writers: Vec::new(),
     }
 }
 
@@ -705,6 +706,7 @@ fn the_past_year_runs_from_the_same_day_a_year_before() {
         logo: None,
         cast: Vec::new(),
         directors: Vec::new(),
+        writers: Vec::new(),
         ratings: RatingsRecord::default(),
     };
     assert!(feb29.holds(&title(Some("2031-03-01"), 2031)));

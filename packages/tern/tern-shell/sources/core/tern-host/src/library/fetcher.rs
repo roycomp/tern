@@ -737,6 +737,7 @@ impl Control for Ctl<'_> {
                             details: d.clone(),
                             pictures: [meta.poster, meta.backdrop, meta.logo]
                                 .into_iter()
+                                .chain(meta.cast.iter().map(|c| c.profile))
                                 .flatten()
                                 .collect(),
                         });
@@ -1766,6 +1767,7 @@ mod tests {
                 logo: None,
                 cast: Vec::new(),
                 directors: Vec::new(),
+                writers: Vec::new(),
                 ratings: Default::default(),
             }))
         };
