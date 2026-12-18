@@ -35,11 +35,14 @@
 //! with its root folders ([`title_list`]: `GET /api/v3/rootfolder`, then `GET /api/v3/movie`
 //! or `GET /api/v3/series`), for the titles taken out whole, which leave no history. Both
 //! lists may be large: they alone are read up to [`http::LARGE_BODY`] ([`LARGE_JSON`]).
+//!
+//! **A title's state there** and **the settings' choices** ([`state`]): GETs only.
 
 pub mod events;
 pub mod hook;
 pub mod http;
 pub mod paths;
+pub mod state;
 
 use tern_core::json::{self, Value};
 use tern_core::prefs::ArrInstance;
