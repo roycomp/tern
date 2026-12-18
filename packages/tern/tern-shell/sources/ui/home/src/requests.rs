@@ -434,7 +434,7 @@ impl Requests {
     }
 
     /// A title's state, as its instance answered (a busy core: asked again shortly): whether
-    /// its screen's button changed.
+    /// its screen's button changed (the same answer again draws nothing).
     pub fn state(
         &mut self,
         kind: Kind,
@@ -442,12 +442,13 @@ impl Requests {
         result: Result<TitleState, RequestError>,
         now: Duration,
     ) -> bool {
+        if !self.watched(kind, tmdb).is_some_and(|w| w.asking) {
+            return false;
+        }
+        let before = self.button(kind, tmdb);
         let Some(w) = self.watched(kind, tmdb) else {
             return false;
         };
-        if !w.asking {
-            return false;
-        }
         w.asking = false;
         if let Err(e) = &result
             && busy(e)
@@ -462,7 +463,7 @@ impl Requests {
         if std::mem::take(&mut w.again) {
             w.next = Some(now);
         }
-        true
+        self.button(kind, tmdb) != before
     }
 
     /// The core says a title's state changed on its instance (taken out, a file imported):
@@ -1482,7 +1483,7 @@ mod tests {
             "before the instance answers too"
         );
         assert_eq!(r.poll(true, S), Some((Kind::Films, 1)));
-        assert!(r.state(Kind::Films, 1, Ok(TitleState::NotThere), S));
+        r.state(Kind::Films, 1, Ok(TitleState::NotThere), S);
         assert!(r.ask(Kind::Films, 1));
         assert!(!r.ask(Kind::Films, 1), "blocked while pending");
         // another title, or the same id as a show, is its own
@@ -1501,7 +1502,7 @@ mod tests {
         // the state asked again at once after the request
         assert_eq!(r.deadline(), Some(Duration::ZERO));
         assert_eq!(r.poll(true, 2 * S), Some((Kind::Films, 1)));
-        assert!(r.state(Kind::Films, 1, Ok(TitleState::Wanted), 2 * S));
+        r.state(Kind::Films, 1, Ok(TitleState::Wanted), 2 * S);
         assert_eq!(r.button(Kind::Films, 1).label, REQUESTED);
         assert_eq!(r.deadline(), None, "nothing downloading: not again");
         assert!(!r.ask(Kind::Films, 1));
@@ -1509,7 +1510,7 @@ mod tests {
         assert!(r.news(Kind::Films, 1));
         assert!(!r.news(Kind::Films, 2), "not this screen's");
         assert_eq!(r.poll(true, 3 * S), Some((Kind::Films, 1)));
-        assert!(r.state(Kind::Films, 1, Ok(TitleState::NotThere), 3 * S));
+        r.state(Kind::Films, 1, Ok(TitleState::NotThere), 3 * S);
         assert!(r.ask(Kind::Films, 1));
         assert!(
             !r.answered(Kind::Films, 2, Ok(RequestOutcome::Added)),
@@ -1528,10 +1529,10 @@ mod tests {
         assert_eq!(r.deadline(), None);
         // news while asked: again once it comes
         r.news(Kind::Shows, 7);
-        assert!(r.state(Kind::Shows, 7, Err(RequestError::Busy), t));
+        r.state(Kind::Shows, 7, Err(RequestError::Busy), t);
         assert_eq!(r.deadline(), Some(t));
         assert_eq!(r.poll(true, t), Some((Kind::Shows, 7)));
-        assert!(r.state(Kind::Shows, 7, Err(RequestError::Busy), t));
+        r.state(Kind::Shows, 7, Err(RequestError::Busy), t);
         assert_eq!(r.deadline(), Some(t + BUSY_AGAIN));
         assert_eq!(r.poll(true, t + BUSY_AGAIN), Some((Kind::Shows, 7)));
         let down = TitleState::Downloading {
@@ -1539,11 +1540,16 @@ mod tests {
             eta: None,
             episodes: None,
         };
-        assert!(r.state(Kind::Shows, 7, Ok(down), t + BUSY_AGAIN));
+        r.state(Kind::Shows, 7, Ok(down.clone()), t + BUSY_AGAIN);
         assert_eq!(r.deadline(), Some(t + BUSY_AGAIN + DOWNLOAD_EVERY));
+        // the same answer again: nothing to draw
+        let again = t + BUSY_AGAIN + DOWNLOAD_EVERY;
+        assert_eq!(r.poll(true, again), Some((Kind::Shows, 7)));
+        assert!(!r.state(Kind::Shows, 7, Ok(down), again));
         // an answer not asked for, or for another title, is dropped
         assert!(!r.state(Kind::Shows, 7, Ok(TitleState::Wanted), t));
         assert!(!r.state(Kind::Films, 7, Ok(TitleState::Wanted), t));
+        assert_eq!(r.button(Kind::Shows, 7).label, "Downloading 10%");
         // the same title followed keeps its state; another, or none, starts over
         r.follow(Some((Kind::Shows, 7)));
         assert_eq!(r.button(Kind::Shows, 7).label, "Downloading 10%");
