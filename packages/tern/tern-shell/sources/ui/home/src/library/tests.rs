@@ -63,6 +63,8 @@ fn ids(u: &Update) -> Option<(Kind, Row, Result<Vec<ItemId>, LibraryError>)> {
         | Update::Search(_)
         | Update::ArtworkReset { .. }
         | Update::Playing { .. }
+        | Update::TitleRequested { .. }
+        | Update::ArrStatus(_)
         | Update::Refused { .. } => None,
     }
 }

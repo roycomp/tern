@@ -63,6 +63,7 @@ mod player;
 mod png;
 mod ratings;
 mod render;
+mod requests;
 mod rotation;
 mod scene;
 mod search;

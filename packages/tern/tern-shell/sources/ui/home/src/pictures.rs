@@ -515,7 +515,7 @@ impl Pictures {
             | LibraryEvent::EpisodesChanged { .. }
             // a result's pictures are asked as any other's, once drawn
             | LibraryEvent::Search { .. } => false,
-            // placeholder for the arr requests
+            // a request's answer, the instances' states: no picture
             LibraryEvent::TitleRequested { .. } | LibraryEvent::ArrStatus { .. } => false,
             // every picture known is gone: all let go (the textures freed at the next
             // eviction), what shows asked again by its new ids as it is drawn

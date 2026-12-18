@@ -878,7 +878,14 @@ fn settings_opens_a_pane_that_back_closes() {
 }
 
 /// From Settings' column: Interface, onto its first row, the glass frost.
-const TO_FROST: [Key; 5] = [Key::Down, Key::Down, Key::Down, Key::Down, Key::Right];
+const TO_FROST: [Key; 6] = [
+    Key::Down,
+    Key::Down,
+    Key::Down,
+    Key::Down,
+    Key::Down,
+    Key::Right,
+];
 
 #[test]
 fn in_settings_ok_adjusts_the_frost_and_left_and_right_step_it_in_tens() {
@@ -1320,7 +1327,9 @@ fn a_shows_options_send_the_core_its_requests() {
                 | Action::Frost(_)
                 | Action::Setting(_)
                 | Action::Browse(_)
-                | Action::Sources(_) => panic!("not asked here: {a:?}"),
+                | Action::Sources(_)
+                | Action::RequestTitle(..)
+                | Action::ArrStatus => panic!("not asked here: {a:?}"),
             };
             core.send(tern_api::Request::Library(r));
             // the fake answers artwork for an episode's or a film's item only: the show's

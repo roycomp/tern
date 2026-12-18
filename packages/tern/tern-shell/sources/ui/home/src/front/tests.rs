@@ -213,12 +213,13 @@ fn core_frost() -> u8 {
 }
 
 /// From Home: the gear, Settings, Interface, onto its first row (the glass frost).
-const TO_FROST: [Key; 10] = [
+const TO_FROST: [Key; 11] = [
     Key::Up,
     Key::Right,
     Key::Right,
     Key::Right,
     Key::Select,
+    Key::Down,
     Key::Down,
     Key::Down,
     Key::Down,
@@ -1432,4 +1433,218 @@ fn search_asks_as_it_is_typed_shows_both_halves_and_opens_a_result_s_screen() {
     assert_eq!(r.front.home.tab, Tab::Movies);
     assert!(r.front.home.search.entries.is_empty());
     r.rest();
+}
+
+/// A made-up TMDB title of `kind` not in the library.
+fn not_ours(kind: Kind, tmdb: u64) -> tern_api::library::ExploreItem {
+    tern_api::library::ExploreItem {
+        kind,
+        tmdb_id: tmdb,
+        title: format!("Explored {tmdb}"),
+        year: Some(2026),
+        overview: None,
+        poster: None,
+        backdrop: None,
+        ratings: tern_api::library::Ratings::default(),
+        rank: 1,
+        in_library: None,
+    }
+}
+
+/// The titles asked of Radarr or Sonarr so far.
+fn titles_asked(r: &Rig) -> Vec<(Kind, u64)> {
+    r.core
+        .requests()
+        .iter()
+        .filter_map(|q| {
+            if let Request::Library(LibraryRequest::RequestTitle { kind, tmdb_id, .. }) = q {
+                Some((*kind, *tmdb_id))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// The Request button of the title on screen.
+fn request_button(r: &Rig) -> crate::requests::Button {
+    let d = r.front.home.explore_detail.as_ref().expect("its screen");
+    crate::requests::button(
+        d.item.kind,
+        r.front.home.requests.get(d.item.kind, d.item.tmdb_id),
+    )
+}
+
+#[test]
+fn request_asks_once_while_pending_and_each_answer_stays_on_its_title() {
+    use crate::requests::{REQUEST, REQUESTED, REQUESTING};
+    use tern_api::library::fake::REQUEST_THERE;
+    let mut r = Rig::new();
+    r.stock();
+    let open = |r: &mut Rig, kind, tmdb| {
+        r.front.home.explore_detail =
+            Some(crate::explore::ExploreDetail::open(not_ours(kind, tmdb)));
+    };
+    // a film: OK twice before the core answers asks once, the button inactive meanwhile
+    open(&mut r, Kind::Films, 910_001);
+    assert_eq!(request_button(&r).label, REQUEST);
+    assert!(request_button(&r).hint.contains("Radarr"));
+    r.key(Key::Select);
+    assert_eq!(request_button(&r).label, REQUESTING);
+    assert!(!request_button(&r).active);
+    r.key(Key::Select);
+    r.turn();
+    assert_eq!(titles_asked(&r), vec![(Kind::Films, 910_001)]);
+    // the fake's Radarr added it: Requested, inactive for the session
+    let b = request_button(&r);
+    assert_eq!((b.label.as_str(), b.active), (REQUESTED, false));
+    r.key(Key::Select);
+    r.turn();
+    assert_eq!(titles_asked(&r).len(), 1, "never asked again");
+    // Back and in again: still requested
+    r.key(Key::Back);
+    assert!(r.front.home.explore_detail.is_none());
+    open(&mut r, Kind::Films, 910_001);
+    assert_eq!(request_button(&r).label, REQUESTED);
+    // one Radarr has already
+    open(&mut r, Kind::Films, REQUEST_THERE);
+    r.key(Key::Select);
+    r.turn();
+    let b = request_button(&r);
+    assert_eq!((b.label.as_str(), b.active), ("Already in Radarr", false));
+    // a show, no Sonarr set up: how to, and OK asks again (once set up, it may answer)
+    open(&mut r, Kind::Shows, 920_001);
+    r.key(Key::Select);
+    r.turn();
+    let b = request_button(&r);
+    assert_eq!(
+        (b.label.as_str(), b.active, b.hint.as_str()),
+        (REQUEST, true, "Set up Sonarr in Settings \u{203a} Requests")
+    );
+    r.key(Key::Select);
+    r.turn();
+    assert_eq!(
+        titles_asked(&r),
+        vec![
+            (Kind::Films, 910_001),
+            (Kind::Films, REQUEST_THERE),
+            (Kind::Shows, 920_001),
+            (Kind::Shows, 920_001),
+        ]
+    );
+    // an answer for a title not waited for changes nothing
+    assert!(!r.front.home.title_requested(
+        Kind::Films,
+        1,
+        Ok(tern_api::library::RequestOutcome::Added)
+    ));
+    assert!(r.front.home.requests.get(Kind::Films, 1).is_none());
+}
+
+#[test]
+fn a_request_the_core_refused_says_try_again_and_can_be_asked_again() {
+    let mut r = Rig::new();
+    r.stock();
+    r.front.home.explore_detail = Some(crate::explore::ExploreDetail::open(not_ours(
+        Kind::Films,
+        910_002,
+    )));
+    r.key(Key::Select);
+    let asked = r.front.take_requests();
+    let Some(Request::Library(q @ LibraryRequest::RequestTitle { .. })) = asked
+        .iter()
+        .find(|q| matches!(q, Request::Library(LibraryRequest::RequestTitle { .. })))
+        .cloned()
+    else {
+        panic!("asked: {asked:?}");
+    };
+    r.events(vec![CoreEvent::Library(
+        tern_api::library::LibraryEvent::Refused {
+            request: q,
+            refusal: tern_api::library::LibraryError::Backlog,
+        },
+    )]);
+    let b = request_button(&r);
+    assert_eq!(
+        (b.label.as_str(), b.active, b.hint.as_str()),
+        ("Request", true, "Try again in a moment")
+    );
+}
+
+/// How often the instances' states were asked.
+fn statuses_asked(r: &Rig) -> usize {
+    r.core
+        .requests()
+        .iter()
+        .filter(|q| matches!(q, Request::Library(LibraryRequest::ArrStatus { .. })))
+        .count()
+}
+
+#[test]
+fn requests_status_is_asked_on_open_every_ten_seconds_after_a_change_and_stops_on_close() {
+    use crate::requests::{Arr, POLL, SETTLE};
+    use tern_api::settings::{SettingKey, SettingsId, SettingsRequest, Value};
+    let mut r = Rig::new();
+    r.stock();
+    assert_eq!(statuses_asked(&r), 0);
+    // the gear, Settings, down the column to Requests (after Media sources)
+    for k in [Key::Up, Key::Right, Key::Right, Key::Right, Key::Select] {
+        r.key(k);
+    }
+    r.turn();
+    assert_eq!(statuses_asked(&r), 0, "not on Player");
+    r.key(Key::Down);
+    r.key(Key::Down);
+    assert!(r.front.home.settings.on_requests());
+    r.turn();
+    assert_eq!(statuses_asked(&r), 1, "asked as it shows");
+    r.turn();
+    let arr = &r.front.home.settings.arr;
+    assert_eq!(
+        arr.state(Arr::Radarr),
+        Some(&tern_api::library::ArrState::Connected {
+            version: tern_api::library::fake::RADARR_VERSION.into()
+        })
+    );
+    let live = r.front.home.frost_now();
+    let rows = r.front.home.settings.rows(live);
+    let status = |a| {
+        rows.iter()
+            .find(|x| x.id == crate::settings::RowId::ArrState(a))
+            .map(|x| x.value.clone())
+    };
+    assert_eq!(
+        status(Arr::Radarr).as_deref(),
+        Some("Connected (Radarr 5.0.0.1)")
+    );
+    assert_eq!(status(Arr::Sonarr).as_deref(), Some("Off"));
+    // every ten seconds while it shows; the loop wakes for it
+    r.rest();
+    assert!(r.front.wait(r.now()) <= POLL);
+    r.display.advance(POLL);
+    r.turn();
+    assert_eq!(statuses_asked(&r), 2);
+    // a URL changed (here, elsewhere): asked a second later
+    r.core.send(Request::Settings(SettingsRequest::Set {
+        id: SettingsId(77),
+        key: SettingKey::new("sonarr.url"),
+        value: Value::Text("http://192.0.2.10:8989".to_string()),
+    }));
+    for e in r.core.take_ready() {
+        r.next(Next::Event(e));
+    }
+    r.turn();
+    assert_eq!(statuses_asked(&r), 2);
+    r.display.advance(SETTLE);
+    r.turn();
+    assert_eq!(statuses_asked(&r), 3, "a second after the change");
+    // closed: never again, however long
+    r.key(Key::Back);
+    assert_eq!(r.front.home.overlay, None);
+    for _ in 0..4 {
+        r.display.advance(POLL);
+        r.turn();
+    }
+    assert_eq!(statuses_asked(&r), 3);
+    assert!(!r.front.home.settings.arr.polling());
 }

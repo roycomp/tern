@@ -41,7 +41,9 @@
 //! a title the library has (a film from where it stopped, a show its next episode) and is
 //! dimmed for one it hasn't (OK on it says so); Details and OK on a poster open the
 //! library's film screen or series view, or a screen of the title's own when the library
-//! hasn't it. Each half keeps its own focus, scroll and window.
+//! hasn't it. Each half keeps its own focus, scroll and window. A title's screen of its own
+//! (not in the library: from Explore or from a search) has a Request button where Play would
+//! be: OK asks the user's Radarr (a film) or Sonarr (a show) for it (`crate::requests`).
 //!
 //! The folder browser (`crate::browser`) opens on a media source's folder from its editor in
 //! Settings (Browse, `crate::sources`), so every file is still reached as in the text UI;
@@ -458,6 +460,11 @@ pub enum Action {
     Browse(PathBuf),
     /// A media sources' request, as it goes to the core (Settings' Media sources).
     Sources(tern_api::sources::SourcesRequest),
+    /// Ask Radarr (a film) or Sonarr (a show) for a title, by its kind and TMDB id (its id is
+    /// the front's to mint).
+    RequestTitle(Kind, u64),
+    /// Ask whether Radarr and Sonarr answer (Settings › Requests).
+    ArrStatus,
 }
 
 /// What was asked removed from the library: items (a film, a show's item, an episode), or a
@@ -532,6 +539,8 @@ pub struct Home {
     pub debug_overlay: bool,
     /// Settings' view: the core's settings, its focus, the changes on their way.
     pub settings: SettingsView,
+    /// The titles asked of Radarr and Sonarr this session, as their Request buttons show.
+    pub requests: crate::requests::Requests,
     /// How long the hero stays (`interface.hero_seconds`, followed as it changes).
     hero_every: Duration,
     /// The core took a reboot or a shutdown: Home says so and takes no more keys.
@@ -692,6 +701,7 @@ impl Home {
             debug_overlay,
             hero_every: crate::frost::hero_every(&settings),
             settings: SettingsView::new(settings),
+            requests: crate::requests::Requests::default(),
             going_down: None,
             last_content: [None; 2],
             next_session: 1,
@@ -1046,8 +1056,14 @@ impl Home {
             | LibraryRequest::SetPlace { .. }
             // a search refused is answered as a failed search (`crate::library`)
             | LibraryRequest::Search { .. } => {}
-            // placeholder for the arr requests
-            LibraryRequest::RequestTitle { .. } | LibraryRequest::ArrStatus { .. } => {}
+            // answered as a failed request (`crate::library`); here should one come anyway
+            LibraryRequest::RequestTitle { kind, tmdb_id, .. } => {
+                self.requests
+                    .answered(*kind, *tmdb_id, Err(lib::RequestError::Backlog));
+            }
+            LibraryRequest::ArrStatus { .. } => {
+                self.settings.arr.answered(None);
+            }
             // said under Settings' rows, on the reset's row
             LibraryRequest::ResetArtwork => self.settings.reset_refused(words::refusal(refusal)),
         }
@@ -1397,6 +1413,12 @@ impl Home {
         if let Some(r) = self.settings.sources.poll(open, now) {
             out.push(Action::Sources(r));
         }
+        // Radarr's and Sonarr's states the same, while Requests shows
+        let open = self.overlay == Some(Overlay::Settings) && self.settings.on_requests();
+        let setup = crate::requests::setup(&self.settings.snap);
+        if self.settings.arr.poll(open, setup, now) {
+            out.push(Action::ArrStatus);
+        }
         if let Some(p) = self.playing.as_mut() {
             let (moved, asks) = p.tick(now);
             changed |= moved;
@@ -1464,10 +1486,19 @@ impl Home {
             Some(Overlay::Power(_)) | None => None,
         };
         let sources = self.settings.sources.deadline();
-        [toast, player, self.hero_deadline(), follow, typed, sources]
-            .into_iter()
-            .flatten()
-            .min()
+        let arr = self.settings.arr.deadline();
+        [
+            toast,
+            player,
+            self.hero_deadline(),
+            follow,
+            typed,
+            sources,
+            arr,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn new_session(&mut self) -> SessionId {
@@ -1605,10 +1636,16 @@ impl Home {
             let step = v.key(key, repeat);
             return self.detail_step(step, now);
         }
-        if self.explore_detail.is_some() {
-            // only Back: the film isn't the library's, nothing plays
-            if !repeat && matches!(Cmd::of(key), Cmd::Back) {
+        if let Some(d) = &self.explore_detail {
+            // Back, and OK on Request: the title isn't the library's, nothing plays
+            let (kind, tmdb) = (d.item.kind, d.item.tmdb_id);
+            if repeat {
+                return Vec::new();
+            }
+            if matches!(Cmd::of(key), Cmd::Back) {
                 self.explore_detail = None;
+            } else if matches!(Cmd::of(key), Cmd::Ok) && self.requests.ask(kind, tmdb) {
+                return vec![Action::RequestTitle(kind, tmdb)];
             }
             return Vec::new();
         }
@@ -2500,6 +2537,28 @@ impl Home {
         let ask = self.explore.changed(list, error);
         self.explore_focus_valid();
         ask.into_iter().map(Action::AskExplore).collect()
+    }
+
+    /// The answer to a title asked of Radarr or Sonarr: whether its screen shows it.
+    pub fn title_requested(
+        &mut self,
+        kind: Kind,
+        tmdb: u64,
+        result: Result<lib::RequestOutcome, lib::RequestError>,
+    ) -> bool {
+        let waited = self.requests.answered(kind, tmdb, result);
+        waited
+            && self
+                .explore_detail
+                .as_ref()
+                .is_some_and(|d| (d.item.kind, d.item.tmdb_id) == (kind, tmdb))
+    }
+
+    /// Radarr's and Sonarr's states (none: not asked now): whether Settings shows a change.
+    pub fn arr_status(&mut self, states: Option<(lib::ArrState, lib::ArrState)>) -> bool {
+        self.settings.arr.answered(states)
+            && self.overlay == Some(Overlay::Settings)
+            && self.settings.on_requests()
     }
 
     /// An Explore title's fuller details; whether its screen shows them.

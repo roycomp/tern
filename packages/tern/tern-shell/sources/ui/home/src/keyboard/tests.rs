@@ -44,7 +44,7 @@ fn typed(k: &mut Keyboard, s: &str) {
 
 #[test]
 fn the_layouts_fill_their_rows_and_carry_what_a_key_needs() {
-    for layout in [KEY, TEXT] {
+    for layout in [KEY, TEXT, URL] {
         assert_eq!(layout.columns(), 10);
         for row in layout.rows {
             assert_eq!(row.iter().map(|(_, w)| *w).sum::<u8>(), 10);
@@ -201,4 +201,27 @@ fn a_password_shows_no_character_in_the_clear() {
     assert_eq!(k.shown(), format!("{DOT}{DOT}"));
     assert_eq!(k.deadline(), None);
     assert!(!format!("{k:?}").contains("qw"));
+}
+
+#[test]
+fn the_url_layout_types_every_character_an_address_takes() {
+    let mut k = Keyboard::new(URL, false, "");
+    for ch in [
+        ':', '/', '.', '-', '_', '?', '=', '&', '%', '~', '@', '[', ']',
+    ] {
+        assert_eq!(tap(&mut k, &ch.to_string(), T0), Step::Stay);
+    }
+    assert_eq!(k.text(), ":/.-_?=&%~@[]");
+    let url = "http://192.0.2.10:7878/radarr";
+    let mut k = Keyboard::new(URL, false, "");
+    for ch in url.chars() {
+        tap(&mut k, &ch.to_string(), T0);
+    }
+    assert_eq!(tap(&mut k, "done", T0), Step::Done(url.to_string()));
+    // no space in a URL
+    assert!(
+        !URL.rows
+            .iter()
+            .any(|r| r.iter().any(|(c, _)| *c == Cap::Space))
+    );
 }

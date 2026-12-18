@@ -3,7 +3,8 @@
 
 //! An on-screen keyboard, as decisions, no drawing (docs/ui/design.md, "Settings"): a grid of
 //! keys from a [`Layout`], the text typed, the focus on a key, Shift, and a mask for a secret.
-//! Settings uses it for a service's key and for a text with nothing to suggest, a media
+//! Settings uses it for a service's key and for a text with nothing to suggest (a Radarr's or
+//! a Sonarr's URL with its own layout, [`URL`]), a media
 //! source's editor for its host, path, name, user and password ([`SOURCE`]); Search with
 //! its own layout ([`SEARCH`]: the letters, then the digits, no Done: what is typed is searched
 //! as it is typed). Where it is drawn is `layout::settings_pane`'s and `layout::search`'s.
@@ -183,6 +184,31 @@ pub const SOURCE: Layout = Layout {
             (Cap::Cancel, 2),
             (Cap::Done, 2),
         ],
+    ],
+};
+
+/// A Radarr's or a Sonarr's URL: [`KEY`]'s letters and digits with `-`, `_`, `.` and `:`,
+/// a row of the other characters an address takes (`/ ? = & % ~ @`, and `[ ]` around an
+/// IPv6 one); no Space (a URL has none).
+pub const URL: Layout = Layout {
+    rows: &[
+        KEY.rows[0],
+        KEY.rows[1],
+        KEY.rows[2],
+        KEY.rows[3],
+        &[
+            c('/'),
+            c('?'),
+            c('='),
+            c('&'),
+            c('%'),
+            c('~'),
+            c('@'),
+            c('['),
+            c(']'),
+            c('+'),
+        ],
+        KEY.rows[4],
     ],
 };
 

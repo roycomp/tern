@@ -9,7 +9,8 @@
 //!     [row|bar|power|player-overlay|player-audio|player-skip|browser|library-row|library-all|
 //!      library-scanning|settings|settings-choice|settings-system|settings-adjust|
 //!      settings-keyboard|settings-zones|sources|sources-editor|glass-ref|glass-ref2|art-row|art-hero|art-tv|art-show|art-show-bubble|art-show-episode|art-all|explore|explore-mono|
-//!      explore-window|explore-nokey|explore-detail|explore-tv|explore-detail-show|search|search-nokey]
+//!      explore-window|explore-nokey|explore-detail|explore-requested|explore-tv|explore-detail-show|search|
+//!      search-nokey|settings-requests]
 //!     [out.png] [frost percent]
 //! ```
 //!
@@ -206,8 +207,8 @@ fn main() -> ExitCode {
         eprintln!(
             "usage: shot [row|bar|power|player-overlay|player-audio|player-skip|player-episode|player-info|browser|\
              library-row|library-all|library-scanning|settings|settings-choice|settings-system|\
-             settings-adjust|settings-library|glass-ref|glass-ref2|art-row|art-hero|art-tv|art-show|art-show-bubble|art-show-episode|art-all|\
-             explore|explore-mono|explore-window|explore-nokey|explore-detail|explore-tv|\
+             settings-adjust|settings-library|settings-requests|glass-ref|glass-ref2|art-row|art-hero|art-tv|art-show|art-show-bubble|art-show-episode|art-all|\
+             explore|explore-mono|explore-window|explore-nokey|explore-detail|explore-requested|explore-tv|\
              explore-detail-show] \
              [out.png] [frost percent]"
         );

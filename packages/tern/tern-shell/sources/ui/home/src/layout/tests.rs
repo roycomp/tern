@@ -580,6 +580,7 @@ fn the_scene_carries_the_frost_and_settings_shows_it() {
         Key::Down,
         Key::Down,
         Key::Down,
+        Key::Down,
         Key::Right,
     ] {
         h.key(k, false, NOW);
@@ -1675,4 +1676,147 @@ fn the_hero_s_words_have_a_soft_haze_under_them_that_fades_with_them() {
     let mut l = Layer::new();
     hero_text(&mut l, &f, art, &Words::of(item), 0.0, 0.0, false, 2);
     assert!(l.shapes.is_empty());
+}
+
+#[test]
+fn a_title_not_in_the_library_draws_request_its_state_and_its_line_inside_the_frame() {
+    use tern_api::library::{ExploreItem, Ratings, RequestError, RequestOutcome};
+    let f = fonts();
+    let mut h = home(4);
+    let film = ExploreItem {
+        kind: Shelf::Films,
+        tmdb_id: 910_001,
+        title: "Explored 910001".to_string(),
+        year: Some(2026),
+        overview: Some("A made-up title whose overview runs long enough to wrap. ".repeat(6)),
+        poster: None,
+        backdrop: None,
+        ratings: Ratings::default(),
+        rank: 1,
+        in_library: None,
+    };
+    h.explore_detail = Some(crate::explore::ExploreDetail::open(film));
+    let has = |h: &Home, want: &str| said(h, &f).iter().any(|w| w == want);
+    assert!(has(&h, "Request"));
+    assert!(has(&h, "Not in your library"));
+    assert!(has(&h, "Asks Radarr to add this film"));
+    // the words and the button whole inside the frame, so at 2160p too (scaled)
+    let s = scene(&h, &settled(&h), &f, NOW, Transfer::Sdr);
+    let low = s
+        .layers
+        .iter()
+        .flat_map(|l| l.glyphs.iter().map(|g| g.y + g.h))
+        .fold(0.0, f32::max);
+    assert!(low < VIEW_H - 24.0, "{low}");
+    // OK: Requesting…, then each answer
+    let asked = h.key(Key::Select, false, NOW);
+    assert_eq!(
+        asked,
+        vec![crate::home::Action::RequestTitle(Shelf::Films, 910_001)]
+    );
+    assert!(has(&h, "Requesting\u{2026}"));
+    assert!(
+        h.key(Key::Select, false, NOW).is_empty(),
+        "inactive meanwhile"
+    );
+    assert!(h.title_requested(
+        Shelf::Films,
+        910_001,
+        Err(RequestError::Refused("Root folder is missing".into()))
+    ));
+    assert!(has(&h, "Radarr said: Root folder is missing"));
+    assert!(has(&h, "Request"));
+    h.key(Key::Select, false, NOW);
+    assert!(h.title_requested(Shelf::Films, 910_001, Ok(RequestOutcome::Added)));
+    assert!(has(&h, "Requested"));
+    assert!(has(
+        &h,
+        "Added to Radarr: it shows in your library once its files are found"
+    ));
+}
+
+#[test]
+fn settings_requests_shows_both_instances_and_a_key_is_never_drawn() {
+    use crate::settings::{Nav, RowId};
+    let f = fonts();
+    let mut h = home(4);
+    h.overlay = Some(crate::home::Overlay::Settings);
+    h.settings.open();
+    h.settings.section = h
+        .settings
+        .sections()
+        .iter()
+        .position(|s| s.name == crate::requests::SECTION)
+        .expect("the section");
+    let live = h.frost_now();
+    let key = |h: &mut Home, n: Nav| h.settings.key_at(n, live, NOW);
+    key(&mut h, Nav::Right);
+    let words = said(&h, &f);
+    for want in [
+        "Requests",
+        "Radarr (films)",
+        "Sonarr (shows)",
+        "URL",
+        "Status",
+        "Checking\u{2026}",
+        "API key",
+        "Not set",
+        "Quality profile",
+        "Root folder",
+        "The instance's first",
+        "Search when added",
+        "Off",
+        "Where Radarr runs on your network, e.g. http://192.0.2.10:7878; empty: off",
+    ] {
+        assert!(words.iter().any(|w| w == want), "{want} drawn: {words:?}");
+    }
+    // the rows in order, a status under each URL
+    let ids: Vec<RowId> = h
+        .settings
+        .rows(live)
+        .into_iter()
+        .filter(|r| r.focusable())
+        .map(|r| r.id)
+        .collect();
+    let s = |k: &str| RowId::Setting(k.to_string());
+    assert_eq!(
+        ids,
+        vec![
+            s("radarr.url"),
+            RowId::ArrState(crate::requests::Arr::Radarr),
+            s("radarr.api_key"),
+            s("radarr.quality_profile"),
+            s("radarr.root_folder"),
+            s("radarr.search_on_add"),
+            s("sonarr.url"),
+            RowId::ArrState(crate::requests::Arr::Sonarr),
+            s("sonarr.api_key"),
+            s("sonarr.quality_profile"),
+            s("sonarr.root_folder"),
+            s("sonarr.search_on_add"),
+        ]
+    );
+    // the URL opens the URL keyboard with http:// typed
+    key(&mut h, Nav::Ok);
+    let kb = h.settings.typing().expect("the keyboard");
+    assert_eq!(kb.title, "Radarr URL");
+    assert_eq!(kb.kb.text(), "http://");
+    assert_eq!(kb.kb.layout, crate::keyboard::URL);
+    key(&mut h, Nav::Back);
+    // Radarr's key typed: dots and at most its last character, never the key
+    key(&mut h, Nav::Down);
+    key(&mut h, Nav::Down);
+    key(&mut h, Nav::Ok);
+    let secret = "abc123def456abc123def456";
+    for c in secret.chars() {
+        key(&mut h, Nav::Char(c));
+    }
+    let words = said(&h, &f);
+    assert!(words.iter().any(|w| w == "Radarr API key"), "{words:?}");
+    assert!(
+        words
+            .iter()
+            .all(|w| !w.contains("abc123") && !w.contains("def456"))
+    );
+    assert!(h.settings.typing().is_some_and(|t| t.kb.mask));
 }

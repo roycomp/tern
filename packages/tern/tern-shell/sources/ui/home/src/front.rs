@@ -314,6 +314,12 @@ impl Front {
                 Action::Browse(dir) => self.folders.browse(dir),
                 // never logged: a draft's password is hidden, its host and path are the user's
                 Action::Sources(r) => self.requests.push(Request::Sources(r)),
+                // never the title: its kind only, as the core's own lines
+                Action::RequestTitle(kind, tmdb) => {
+                    self.say(&format!("requests: a {} asked", kind_word(kind)));
+                    self.library.ask_request(kind, tmdb);
+                }
+                Action::ArrStatus => self.library.ask_arr_status(),
                 Action::Frost(p) => {
                     // a core without the setting: kept in memory only
                     if self.core_frost.is_some() {
@@ -524,6 +530,25 @@ impl Front {
                     self.act(actions);
                 }
                 if !changed {
+                    return;
+                }
+            }
+            Update::TitleRequested {
+                kind,
+                tmdb_id,
+                result,
+            } => {
+                // the instance's own message by its length only (`RequestError`'s Debug)
+                self.say(&format!(
+                    "requests: a {} answered {result:?}",
+                    kind_word(kind)
+                ));
+                if !self.home.title_requested(kind, tmdb_id, result) {
+                    return;
+                }
+            }
+            Update::ArrStatus(states) => {
+                if !self.home.arr_status(states) {
                     return;
                 }
             }
@@ -1166,6 +1191,14 @@ impl Front {
 }
 
 /// A number that differs from one start to the next (std's own random hash keys).
+/// A kind in a journal line.
+fn kind_word(kind: tern_api::library::Kind) -> &'static str {
+    match kind {
+        tern_api::library::Kind::Films => "film",
+        tern_api::library::Kind::Shows => "show",
+    }
+}
+
 fn seed() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     std::collections::hash_map::RandomState::new()

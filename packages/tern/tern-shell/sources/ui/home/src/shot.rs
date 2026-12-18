@@ -125,6 +125,9 @@ pub enum Shot {
     /// Settings on Media, Library: Explore's switch and country, the focus on Reset artwork
     /// (its line under the rows).
     SettingsLibrary,
+    /// Settings on Requests: a made-up Radarr set up and connected, Sonarr off, the focus on
+    /// Radarr's URL (its line under the rows).
+    SettingsRequests,
     /// Settings on Media sources: made-up sources in each state, the focus on the invalid
     /// one (the line under the rows says why).
     Sources,
@@ -166,6 +169,8 @@ pub enum Shot {
     ExploreNoKey,
     /// An Explore film not in the library, on its own screen, its details come.
     ExploreDetail,
+    /// The same film requested: Radarr added it (the button says so, inactive).
+    ExploreRequested,
     /// The Explore tab's TV half, the focus on its switch; the hero a show the library
     /// hasn't (its Play dimmed).
     ExploreTv,
@@ -202,6 +207,7 @@ impl Shot {
             "settings-keyboard" => Some(Shot::SettingsKeyboard),
             "settings-zones" => Some(Shot::SettingsZones),
             "settings-library" => Some(Shot::SettingsLibrary),
+            "settings-requests" => Some(Shot::SettingsRequests),
             "sources" => Some(Shot::Sources),
             "sources-editor" => Some(Shot::SourcesEditor),
             "glass-ref" => Some(Shot::GlassRef),
@@ -220,6 +226,7 @@ impl Shot {
             "explore-window" => Some(Shot::ExploreWindow),
             "explore-nokey" => Some(Shot::ExploreNoKey),
             "explore-detail" => Some(Shot::ExploreDetail),
+            "explore-requested" => Some(Shot::ExploreRequested),
             "explore-tv" => Some(Shot::ExploreTv),
             "explore-detail-show" => Some(Shot::ExploreDetailShow),
             "search" => Some(Shot::Search),
@@ -923,6 +930,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::SettingsKeyboard
         | Shot::SettingsZones
         | Shot::SettingsLibrary
+        | Shot::SettingsRequests
         | Shot::Sources
         | Shot::SourcesEditor
         | Shot::GlassRef
@@ -932,6 +940,7 @@ fn play(home: &mut Home, shot: Shot, playback: &[PlaybackEvent], now: Duration) 
         | Shot::ExploreWindow
         | Shot::ExploreNoKey
         | Shot::ExploreDetail
+        | Shot::ExploreRequested
         | Shot::ExploreTv
         | Shot::ExploreDetailShow
         | Shot::Search
@@ -1054,6 +1063,7 @@ pub fn png(
         | Shot::SettingsKeyboard
         | Shot::SettingsZones
         | Shot::SettingsLibrary
+        | Shot::SettingsRequests
         | Shot::Sources
         | Shot::SourcesEditor
         | Shot::ArtRow
@@ -1070,6 +1080,7 @@ pub fn png(
         | Shot::ExploreWindow
         | Shot::ExploreNoKey
         | Shot::ExploreDetail
+        | Shot::ExploreRequested
         | Shot::ExploreTv
         | Shot::ExploreDetailShow
         | Shot::Search
@@ -1127,6 +1138,7 @@ pub fn png(
             | Shot::ExploreWindow
             | Shot::ExploreNoKey
             | Shot::ExploreDetail
+            | Shot::ExploreRequested
             | Shot::ExploreTv
             | Shot::ExploreDetailShow
             | Shot::Search
@@ -1157,6 +1169,7 @@ pub fn png(
         | Shot::ExploreWindow
         | Shot::ExploreNoKey
         | Shot::ExploreDetail
+        | Shot::ExploreRequested
         | Shot::ExploreTv
         | Shot::ExploreDetailShow
         | Shot::Search
@@ -1222,20 +1235,23 @@ pub fn png(
             Key::Down,
             Key::Down,
             Key::Down,
+            Key::Down,
             Key::Right,
             Key::Select,
             Key::Right,
         ],
         Shot::Sources | Shot::SourcesEditor => &[],
-        Shot::SettingsKeyboard | Shot::SettingsZones | Shot::SettingsLibrary => {
-            &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Select]
-        }
+        Shot::SettingsKeyboard
+        | Shot::SettingsZones
+        | Shot::SettingsLibrary
+        | Shot::SettingsRequests => &[Key::Up, Key::Right, Key::Right, Key::Right, Key::Select],
         Shot::SettingsSystem => &[
             Key::Up,
             Key::Right,
             Key::Right,
             Key::Right,
             Key::Select,
+            Key::Down,
             Key::Down,
             Key::Down,
             Key::Down,
@@ -1411,7 +1427,7 @@ pub fn png(
             home.key(Key::Down, false, now);
             home.key(Key::Down, false, now);
         }
-        Shot::ExploreDetail => {
+        Shot::ExploreDetail | Shot::ExploreRequested => {
             explore(
                 &mut home,
                 &art_films(),
@@ -1442,6 +1458,14 @@ pub fn png(
                     ..Details::default()
                 };
                 home.explore_details_answered(lib::Kind::Films, tmdb, Ok(Box::new(details)));
+                if shot == Shot::ExploreRequested {
+                    // OK on Request, Radarr's answer
+                    for a in home.key(Key::Select, false, now) {
+                        if let Action::RequestTitle(kind, t) = a {
+                            home.title_requested(kind, t, Ok(lib::RequestOutcome::Added));
+                        }
+                    }
+                }
             }
         }
         Shot::ArtChoose => {
@@ -1498,6 +1522,35 @@ pub fn png(
                 Key::Select,
             ] {
                 home.key(k, false, now);
+            }
+        }
+        Shot::SettingsRequests => {
+            use tern_api::settings::Value;
+            // a made-up Radarr set up (a documentation address, a made-up key's end)
+            let mut snap = home.settings.snap.clone();
+            for s in &mut snap.settings {
+                match s.key.as_str() {
+                    "radarr.url" => s.value = Value::Text("http://192.0.2.10:7878".to_string()),
+                    "radarr.api_key" => {
+                        s.value = Value::Secret {
+                            set: true,
+                            last4: "c0de".to_string(),
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            home.follow_settings(snap, None);
+            settings_row(&mut home, "radarr.url");
+            home.overlay = Some(crate::home::Overlay::Settings);
+            let (_, asked) = home.tick(now);
+            if asked.contains(&Action::ArrStatus) {
+                home.arr_status(Some((
+                    lib::ArrState::Connected {
+                        version: "5.14.0.9383".to_string(),
+                    },
+                    lib::ArrState::Off,
+                )));
             }
         }
         Shot::SettingsLibrary => {

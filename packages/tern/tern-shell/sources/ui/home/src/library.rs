@@ -21,9 +21,9 @@ use std::time::Duration;
 
 use tern_api::Request;
 use tern_api::library::{
-    Details, Explore, ExploreError, ExploreList, Item, ItemId, Kind, LibraryError, LibraryEvent,
-    LibraryRequest, List, MatchProgress, QueryId, Row, ScanCounts, SearchQuery, SearchResults,
-    Season, ShowId, Sort,
+    ArrState, Details, Explore, ExploreError, ExploreList, Item, ItemId, Kind, LibraryError,
+    LibraryEvent, LibraryRequest, List, MatchProgress, QueryId, RequestError, RequestOutcome, Row,
+    ScanCounts, SearchQuery, SearchResults, Season, ShowId, Sort,
 };
 
 pub mod words;
@@ -115,7 +115,7 @@ impl Asked {
             | LibraryRequest::RemoveSeason { .. }
             | LibraryRequest::ResetArtwork
             | LibraryRequest::Search { .. } => None,
-            // placeholder for the arr requests
+            // kept apart, each answered once: `Library::ask_request`, `Library::ask_arr_status`
             LibraryRequest::RequestTitle { .. } | LibraryRequest::ArrStatus { .. } => None,
         }
     }
@@ -191,6 +191,15 @@ pub enum Update {
         session: tern_api::playback::SessionId,
         item: Item,
     },
+    /// The answer to a title asked of Radarr or Sonarr (a refused request as `Busy` or
+    /// `Backlog`).
+    TitleRequested {
+        kind: Kind,
+        tmdb_id: u64,
+        result: Result<RequestOutcome, RequestError>,
+    },
+    /// Radarr's and Sonarr's states; none: the core couldn't ask them now.
+    ArrStatus(Option<(ArrState, ArrState)>),
     /// A request of Home's own the core didn't carry out (a play, a scan).
     Refused {
         request: LibraryRequest,
@@ -229,6 +238,10 @@ pub struct Library {
     search: Option<(QueryId, SearchQuery)>,
     /// The core was too busy for it: asked again then.
     search_retry: Option<Duration>,
+    /// Titles asked of Radarr or Sonarr, not answered yet.
+    titles: HashMap<QueryId, (Kind, u64)>,
+    /// The instances' states asked, not answered yet.
+    arr_status: Option<QueryId>,
 }
 
 impl Library {
@@ -300,6 +313,32 @@ impl Library {
             query: query.clone().unwrap_or_else(|| SearchQuery::new("")),
         }));
         self.search = query.map(|query| (id, query));
+    }
+
+    /// Ask Radarr (a film) or Sonarr (a show) for a title by its TMDB id.
+    pub fn ask_request(&mut self, kind: Kind, tmdb_id: u64) {
+        let id = self.id();
+        self.titles.insert(id, (kind, tmdb_id));
+        self.requests
+            .push(Request::Library(LibraryRequest::RequestTitle {
+                id,
+                kind,
+                tmdb_id,
+            }));
+    }
+
+    /// Whether Radarr and Sonarr answer (only the last asked is kept).
+    pub fn ask_arr_status(&mut self) {
+        let id = self.id();
+        self.arr_status = Some(id);
+        self.requests
+            .push(Request::Library(LibraryRequest::ArrStatus { id }));
+    }
+
+    fn id(&mut self) -> QueryId {
+        let id = QueryId(self.next_id);
+        self.next_id += 1;
+        id
     }
 
     /// Whether `id` is the last search's.
@@ -466,6 +505,35 @@ impl Library {
                     Vec::new()
                 }
             }
+            LibraryEvent::Refused {
+                request: LibraryRequest::RequestTitle { id, .. },
+                refusal,
+            } => match self.titles.remove(&id) {
+                Some((kind, tmdb_id)) => {
+                    let e = if refusal == LibraryError::Busy {
+                        RequestError::Busy
+                    } else {
+                        RequestError::Backlog
+                    };
+                    vec![Update::TitleRequested {
+                        kind,
+                        tmdb_id,
+                        result: Err(e),
+                    }]
+                }
+                None => Vec::new(),
+            },
+            LibraryEvent::Refused {
+                request: LibraryRequest::ArrStatus { id },
+                ..
+            } => {
+                if self.arr_status == Some(id) {
+                    self.arr_status = None;
+                    vec![Update::ArrStatus(None)]
+                } else {
+                    Vec::new()
+                }
+            }
             LibraryEvent::Refused { request, refusal } => match Asked::of(&request) {
                 Some(what) => {
                     // a row or a list the core never saw: asked again, if still wanted
@@ -490,7 +558,7 @@ impl Library {
                         | LibraryRequest::RemoveSeason { .. }
                         | LibraryRequest::ResetArtwork
                         | LibraryRequest::Search { .. } => return Vec::new(),
-                        // placeholder for the arr requests
+                        // answered above
                         LibraryRequest::RequestTitle { .. } | LibraryRequest::ArrStatus { .. } => {
                             return Vec::new();
                         }
@@ -574,8 +642,29 @@ impl Library {
                     Vec::new()
                 }
             }
-            // placeholder for the arr requests
-            LibraryEvent::TitleRequested { .. } | LibraryEvent::ArrStatus { .. } => Vec::new(),
+            // a title asked of Radarr or Sonarr: answered once
+            LibraryEvent::TitleRequested {
+                id,
+                kind,
+                tmdb_id,
+                result,
+            } => match self.titles.remove(&id) {
+                Some(_) => vec![Update::TitleRequested {
+                    kind,
+                    tmdb_id,
+                    result,
+                }],
+                None => Vec::new(),
+            },
+            // only the last asked: an older one's dropped
+            LibraryEvent::ArrStatus { id, radarr, sonarr } => {
+                if self.arr_status == Some(id) {
+                    self.arr_status = None;
+                    vec![Update::ArrStatus(Some((radarr, sonarr)))]
+                } else {
+                    Vec::new()
+                }
+            }
         }
     }
 

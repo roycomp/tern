@@ -23,9 +23,10 @@ use crate::text::{Face, Fonts};
 use crate::view::{EXPLORE, View};
 
 use super::{
-    Art, BOTTOM_ROOM, CAPTION, COL, HERO_BUTTONS, LENS, MARGIN, POSTER_ASK, POSTER_H, POSTER_W,
-    ROW_GAP, ROWS_PEEK, TILE_GROW, TINT, WHITE, Words, backdrop_fade, glass, grey, hero_buttons,
-    hero_text, plain_ground_seeded, plain_picture, play_word, row_arrows, shadow, text, tile_state,
+    Art, BOTTOM_ROOM, BUTTON_H, CAPTION, COL, DIMMED, HERO_BUTTONS, LENS, MARGIN, POSTER_ASK,
+    POSTER_H, POSTER_W, ROW_GAP, ROWS_PEEK, TILE_GROW, TINT, WHITE, Words, backdrop_fade,
+    button_ink, glass, grey, hero_buttons, hero_text, plain_ground_seeded, plain_picture,
+    play_word, row_arrows, shadow, text, tile_state,
 };
 
 /// The switch's top: a small gap under the quad-bar (whose glass ends at 120), just wider
@@ -587,12 +588,13 @@ fn capsule(
 
 /// How far below the hero's place an Explore title's screen's words sit.
 const DETAIL_DOWN: f32 = 330.0;
-/// Its overview's lines (there are no buttons under it).
+/// Its overview's lines (Request and the line under it below them).
 const DETAIL_LINES: usize = 3;
 
 /// An Explore title not in the library, on its own screen (`crate::explore::ExploreDetail`):
 /// the look of a film's screen (its backdrop, its title, facts and ratings, its overview)
-/// with no Play and no Options, marked "Not in your library"; who it is by and with once its
+/// with Request where Play would be (`crate::requests`: the line under it says how the
+/// request stands) and no Options, marked "Not in your library"; who it is by and with once its
 /// details came (a show's creators). A show's facts: its
 /// seasons, its years ("2019–2023", "2019–" while it runs), its genres.
 pub fn detail_layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer> {
@@ -631,20 +633,35 @@ pub fn detail_layers(fonts: &Fonts, home: &Home, art: Art, a: f32) -> Vec<Layer>
         text(&mut l, fonts, Face::Body, &p, MARGIN, base, grey(1.0, 0.62));
     }
     let y = (base + 30.0).max(HERO_BUTTONS + DETAIL_DOWN);
-    // where the buttons would be: what it is, in a small dark capsule
+    // where Play would be: Request, the screen's one button (focused), what it is beside it,
+    // the request's state on the line under them
+    let b = crate::requests::button(v.item.kind, home.requests.get(v.item.kind, v.item.tmdb_id));
+    let ink = if b.active { 1.0 } else { DIMMED };
+    let bw = button_ink(&mut l, fonts, None, &b.label, MARGIN, y, 1.0, ink);
     let word = "Not in your library";
     let ww = fonts.measure(Face::Label, word) + 48.0;
     let h = 52.0;
+    let (cx, cy) = (MARGIN + bw + 22.0, y + (BUTTON_H - h) * 0.5);
     l.shapes
-        .push(Shape::new(Kind::Fill, MARGIN, y, ww, h, h * 0.5).color(grey(0.0, 0.5)));
+        .push(Shape::new(Kind::Fill, cx, cy, ww, h, h * 0.5).color(grey(0.0, 0.5)));
     text(
         &mut l,
         fonts,
         Face::Label,
         word,
-        MARGIN + 24.0,
-        y + h * 0.5 + 9.0,
+        cx + 24.0,
+        cy + h * 0.5 + 9.0,
         grey(1.0, 0.9),
+    );
+    let hint = fonts.fit(Face::Body, &b.hint, 1500.0);
+    text(
+        &mut l,
+        fonts,
+        Face::Body,
+        &hint,
+        MARGIN,
+        y + BUTTON_H + 40.0,
+        grey(1.0, 0.72),
     );
     vec![l]
 }

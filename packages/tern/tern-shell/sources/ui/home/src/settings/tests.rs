@@ -171,9 +171,22 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
     let mut seen = Vec::new();
     let mut old = 0;
     let sections = r.view.sections();
-    // placeholder for the arr requests: their settings show under "Tern" until placed
-    assert_eq!(sections.len(), 14, "the catalogue's and Media sources");
+    assert_eq!(
+        sections.len(),
+        14,
+        "the catalogue's, Media sources and Requests"
+    );
     assert_eq!(sections[1].name, crate::sources::SECTION, "before Media");
+    assert_eq!(
+        sections[2].name,
+        crate::requests::SECTION,
+        "after Media sources"
+    );
+    assert_eq!(sections[3].name, "Media");
+    assert!(
+        sections.iter().all(|s| s.name != "Tern"),
+        "nothing unplaced"
+    );
     for (i, sec) in sections.iter().enumerate() {
         if sec.name == crate::sources::SECTION {
             continue;
@@ -216,7 +229,8 @@ fn every_setting_of_the_core_shows_once_and_every_old_one_under_inactive() {
                 | RowId::Heading(_)
                 | RowId::Source(_)
                 | RowId::AddSource
-                | RowId::ResetArtwork => {}
+                | RowId::ResetArtwork
+                | RowId::ArrState(_) => {}
             }
         }
     }

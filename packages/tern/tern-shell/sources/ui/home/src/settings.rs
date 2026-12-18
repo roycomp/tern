@@ -41,6 +41,10 @@
 //! The section Media sources is the network shares' ([`crate::sources`]): a row per source
 //! with its state, then "Add a source"; OK on either opens the source's editor over the
 //! rows, which takes the keys until Back closes it.
+//!
+//! The section Requests (after Media sources) holds the core's settings for the user's
+//! Radarr and Sonarr, a status row under each URL ([`crate::requests`]: the instances asked
+//! while the section shows); a URL is typed on its own layout, `http://` to start.
 
 pub mod catalogue;
 pub mod words;
@@ -55,6 +59,7 @@ use tern_api::sources::{SourceName, SourcesEvent, SourcesRequest};
 
 use crate::frost::{self, Frost};
 use crate::keyboard::{self, Keyboard, Press, Step};
+use crate::requests::{self, Arr, ArrPoll};
 use crate::sources::{self as media, Dot, SourcesView};
 pub use catalogue::Catalogue;
 
@@ -105,6 +110,8 @@ pub enum RowId {
     AddSource,
     /// Settings › Library's "Reset artwork and download it again".
     ResetArtwork,
+    /// Requests' status of an instance, under its URL.
+    ArrState(Arr),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -281,6 +288,8 @@ pub struct SettingsView {
     pub sources: SourcesView,
     /// The reset of the artwork, as its row shows it.
     pub reset: Reset,
+    /// Requests' instances, as their status rows show them, asked while the section shows.
+    pub arr: ArrPoll,
     pending: Vec<Pending>,
 }
 
@@ -451,6 +460,7 @@ impl SettingsView {
             keyboard: None,
             sources: SourcesView::new(),
             reset: Reset::Idle,
+            arr: ArrPoll::default(),
             pending: Vec::new(),
         }
     }
@@ -474,13 +484,26 @@ impl SettingsView {
             .is_some_and(|s| s.name == media::SECTION)
     }
 
-    /// The sections: the catalogue's, in its order (Media sources before Media), then any of
-    /// the core's it lacks.
+    /// Whether the section shown is Requests.
+    pub fn on_requests(&self) -> bool {
+        self.sections()
+            .get(self.section)
+            .is_some_and(|s| s.name == requests::SECTION)
+    }
+
+    /// The sections: the catalogue's, in its order (Media sources, then Requests when the
+    /// core has its settings, before Media), then any of the core's it lacks.
     pub fn sections(&self) -> Vec<Section> {
         let c = Catalogue::builtin();
         let mut names: Vec<String> = c.sections().iter().map(|s| s.to_string()).collect();
         let at = names.iter().position(|n| n == "Media").unwrap_or(0);
         names.insert(at, media::SECTION.to_string());
+        if places(&self.snap)
+            .iter()
+            .any(|(s, _)| *s == requests::SECTION)
+        {
+            names.insert(at + 1, requests::SECTION.to_string());
+        }
         for (section, _) in places(&self.snap) {
             if !names.iter().any(|n| n == section) {
                 names.push(section.to_string());
@@ -612,6 +635,10 @@ impl SettingsView {
             }
             let shown = self.shown(s.key.as_str()).unwrap_or_else(|| s.clone());
             out.push(self.setting_row(&shown, live));
+            // an instance's status under its URL
+            if let Some(arr) = Arr::ALL.into_iter().find(|a| a.url_key() == s.key.as_str()) {
+                out.push(self.arr_row(arr));
+            }
         }
         if (section, category) == RESET_PLACE && !out.is_empty() {
             out.push(self.reset_row());
@@ -635,6 +662,22 @@ impl SettingsView {
             detail: String::new(),
             control: Control::None,
             dim: self.reset == Reset::Running,
+            indent: false,
+            note,
+        }
+    }
+
+    /// An instance's status: whether it answers with the URL and key set.
+    fn arr_row(&self, arr: Arr) -> Row {
+        let (dot, value, note) = requests::status(arr, self.arr.state(arr));
+        Row {
+            id: RowId::ArrState(arr),
+            kind: RowKind::Setting,
+            label: "Status".to_string(),
+            value,
+            detail: String::new(),
+            control: dot.map_or(Control::Text, Control::State),
+            dim: false,
             indent: false,
             note,
         }
@@ -854,9 +897,12 @@ impl SettingsView {
     /// The keyboard open, a setting's or a media source's.
     pub fn typing(&self) -> Option<Typing<'_>> {
         if let Some(e) = &self.keyboard {
+            let label = words::label(&e.key);
             return Some(Typing {
                 kb: &e.kb,
-                title: words::label(&e.key),
+                // which instance's, on the keyboard alone
+                title: Arr::of_key(&e.key)
+                    .map_or_else(|| label.clone(), |a| format!("{} {label}", a.name())),
                 empty: if e.kb.mask { "Type the key" } else { "" },
             });
         }
@@ -1053,7 +1099,8 @@ impl SettingsView {
             | RowId::Heading(_)
             | RowId::Source(_)
             | RowId::AddSource
-            | RowId::ResetArtwork => false,
+            | RowId::ResetArtwork
+            | RowId::ArrState(_) => false,
         }
     }
 
@@ -1181,10 +1228,10 @@ impl SettingsView {
                         }
                         // a text with nothing to suggest is typed
                         _ => {
-                            if let (Kind::Text { .. }, Value::Text(v)) = (&s.kind, &s.value) {
+                            if let (Kind::Text { rule, .. }, Value::Text(v)) = (&s.kind, &s.value) {
                                 self.keyboard = Some(Entry {
                                     key: key.clone(),
-                                    kb: Keyboard::new(keyboard::TEXT, false, v),
+                                    kb: text_keyboard(*rule, v),
                                 });
                             }
                         }
@@ -1202,8 +1249,9 @@ impl SettingsView {
             }
             RowId::Source(name) => self.sources.edit(Some(name.as_str())),
             RowId::AddSource => self.sources.edit(None),
-            // the old settings and the headings: nothing to change; the reset is `act_reset`'s
-            RowId::Old(_) | RowId::Heading(_) | RowId::ResetArtwork => {}
+            // the old settings, the headings and a status: nothing to change; the reset is
+            // `act_reset`'s
+            RowId::Old(_) | RowId::Heading(_) | RowId::ResetArtwork | RowId::ArrState(_) => {}
         }
         out
     }
@@ -1462,6 +1510,22 @@ impl SettingsView {
                 .map(|r| r.note.clone())
                 .unwrap_or_default(),
             Pane::Sections => String::new(),
+        }
+    }
+}
+
+/// The keyboard for a text of `rule`, `v` typed already: a Radarr's or a Sonarr's URL with
+/// the characters a URL takes (`http://` to start an empty one), a profile's name or a
+/// folder's path with a space and `/`, any other text the plain one.
+fn text_keyboard(rule: TextRule, v: &str) -> Keyboard {
+    match rule {
+        TextRule::ArrUrl if v.is_empty() => {
+            Keyboard::new(keyboard::URL, false, requests::URL_START)
+        }
+        TextRule::ArrUrl => Keyboard::new(keyboard::URL, false, v),
+        TextRule::Plain => Keyboard::new(keyboard::SOURCE, false, v),
+        TextRule::Languages | TextRule::Locale | TextRule::TimeZone | TextRule::Region => {
+            Keyboard::new(keyboard::TEXT, false, v)
         }
     }
 }

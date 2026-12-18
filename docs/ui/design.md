@@ -367,11 +367,27 @@ show: OK on its poster and the hero's Details open its seasons and episodes (the
 series view); Play plays its next episode. A title the library hasn't opens **its own
 screen** (OK on its poster, or Details), in the film screen's look (backdrop, logo or title,
 facts with ratings, overview, who directed and who is in it, once TMDB's fuller details
-come; what the list carried until then), with no Play and no Options, a dark capsule saying
+come; what the list carried until then), with no Options, a dark capsule saying
 **"Not in your library"**. A show's facts there: its
 seasons, its years ("2019–2023", or "2019–" while it runs), certification and genres; "Created
 by" its creators. Back returns to where it was opened from. The Play key on such a poster
-says it isn't in the library.
+says it isn't in the library. A TMDB search result opens the same screen.
+
+**Request (ADR-0015, 2026-12-18).** Where Play would be, the screen's one button, a glass
+**Request**, always focused, the capsule beside it; a line under them names the target
+("Asks Radarr to add this film", "Asks Sonarr to add this show"). OK asks the core
+(`RequestTitle`, by kind and TMDB id: Radarr for a film, Sonarr for a show). While the answer
+comes the button reads **"Requesting…"**, its word dimmed, and takes no OK (a second press
+asks nothing). Then, kept for the title until Tern restarts (`ui/home/src/requests.rs`):
+- Added: **"Requested"**, dimmed and inactive; the line "Added to Radarr: it shows in your
+  library once its files are found".
+- Already there: **"Already in Radarr"** (or Sonarr), inactive; the line says so.
+- Otherwise the button is Request again (OK asks again) and the line says why: "Set up
+  Radarr in Settings › Requests", "Radarr isn't answering", "Radarr refused the API key",
+  "Radarr couldn't match this title", "Radarr said: <its words, cleaned by the core>", "Try
+  again in a moment" (busy, or the core never saw it). Sonarr for a show.
+The button shows whether or not an instance is set up: without one, OK explains how. It is
+on this screen only, not on a poster or a search result.
 
 ## Ratings (2026-12-17)
 
@@ -554,6 +570,21 @@ Tern has nothing for yet, where they used to be (Home's copy of the settings cat
     folder browser on the source's folder; Back from its first folder returns here.
   - **Back** closes the panel without saving and asks nothing (the keyboard or the type's
     list first, when open).
+- **Requests** (ADR-0015; third in the column, after Media sources, before Media; only when
+  the core has its settings): **Radarr (films)** then **Sonarr (shows)**, each **URL** (Off
+  when empty; the line under the rows: "Where Radarr runs on your network, e.g.
+  http://192.0.2.10:7878; empty: off", a documentation address), a **Status** row under it,
+  **API key** (typed afresh, masked, "Set (…last 4)" or "Not set", never the key), **Quality
+  profile** and **Root folder** ("The instance's first" when empty; the line says to leave it
+  empty for that), **Search when added** (a switch). The URL opens the keyboard with
+  `http://` typed and a URL's layout: the key's letters, digits, `-` `_` `.` `:`, a row of
+  `/ ? = & % ~ @ [ ] +`, no Space; a profile or a folder the source layout (with Space and
+  `/`). The Status row says what the core's `ArrStatus` answered: **Connected (Radarr
+  5.x)** after a green dot, **Not answering** (amber), **API key refused** and **Not
+  Radarr** (red: something else answers there), **Off** (no dot), "Checking…" before the
+  first answer; its line says what to do. Both are asked when the section shows, every 10 s
+  while it shows, and 1 s after a URL or a key changed (a few changes in a row: once);
+  never once Settings closes or another section shows.
 - **The library's keys** (TMDB, MDBList) show as "Set (…last 4)" or "Not set", as the core
   gives them, never the key. No notice or credit of TMDB's or MDBList's is shown anywhere
   in the UI (the user, 2026-12-17): the credit is kept in the source, at the top of
@@ -595,6 +626,10 @@ pictures come premultiplied and are drawn so.
   reached by Up from Top rated. Play for a title not in the library is dimmed and still
   focusable (OK says why): to confirm, or skip it. The rating icons' look (the IMDb badge especially) to
   confirm on the TV at 10 feet.
+- **Requests:** OK on Request after "Set up Radarr in Settings › Requests" asks again rather
+  than opening Settings there (Settings over a title's screen would need the screen to give
+  up its keys while it shows): to confirm. A title requested shows nothing on its poster in
+  Explore or Search, only on its screen.
 - **TMDB text in other scripts:** the baked fonts cover Latin; titles and overviews in
   other scripts would show missing glyphs.
 - **Watched mark and progress bar:** a word in a capsule and a white bar, to be confirmed

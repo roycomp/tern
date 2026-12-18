@@ -13,6 +13,8 @@ use tern_api::settings::{
     Applies, AutoGroup, Detection, Kind, Lock, Refusal, Setting, Snapshot, Unit, Value,
 };
 
+use crate::requests::{self, Arr};
+
 /// How a number reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shown {
@@ -48,7 +50,7 @@ const fn at(
     }
 }
 
-const PLACES: [Place; 38] = [
+const PLACES: [Place; 48] = [
     at("video.resolution", "System", "Display", "Resolution"),
     at("video.refresh_rate", "System", "Display", "Refresh rate"),
     at("video.modes", "System", "Display", "Allowed modes"),
@@ -145,6 +147,47 @@ const PLACES: [Place; 38] = [
         "English-language titles only",
     ),
     at("explore.region", "Media", "Library", "Explore's country"),
+    // the user's Radarr and Sonarr (ADR-0015): a section of their own, after Media sources
+    at("radarr.url", "Requests", "Radarr (films)", "URL"),
+    at("radarr.api_key", "Requests", "Radarr (films)", "API key"),
+    at(
+        "radarr.quality_profile",
+        "Requests",
+        "Radarr (films)",
+        "Quality profile",
+    ),
+    at(
+        "radarr.root_folder",
+        "Requests",
+        "Radarr (films)",
+        "Root folder",
+    ),
+    at(
+        "radarr.search_on_add",
+        "Requests",
+        "Radarr (films)",
+        "Search when added",
+    ),
+    at("sonarr.url", "Requests", "Sonarr (shows)", "URL"),
+    at("sonarr.api_key", "Requests", "Sonarr (shows)", "API key"),
+    at(
+        "sonarr.quality_profile",
+        "Requests",
+        "Sonarr (shows)",
+        "Quality profile",
+    ),
+    at(
+        "sonarr.root_folder",
+        "Requests",
+        "Sonarr (shows)",
+        "Root folder",
+    ),
+    at(
+        "sonarr.search_on_add",
+        "Requests",
+        "Sonarr (shows)",
+        "Search when added",
+    ),
 ];
 
 /// Where a setting the table doesn't name shows.
@@ -456,6 +499,16 @@ pub fn value(s: &Setting, snap: &Snapshot) -> String {
         Value::Text(t) if key == SUBTITLE_LANGUAGE && t == "any" => option(key, t),
         Value::Text(t) if key == "interface.time_zone" => zone(t),
         Value::Text(t) if key == REGION => country(t),
+        // a Radarr's or a Sonarr's: as kept; empty, what that means
+        Value::Text(t) if Arr::of_key(key).is_some() => {
+            if !t.is_empty() {
+                t.clone()
+            } else if key.ends_with(".url") {
+                "Off".to_string()
+            } else {
+                "The instance's first".to_string()
+            }
+        }
         Value::Text(t) => languages(t),
         Value::Choice(_)
             if (key == RESOLUTION || key == REFRESH) && snap.detection == Detection::Nothing =>
@@ -556,6 +609,10 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
         "explore.english_only" => {
             "Explore shows only titles whose original language is English".to_string()
         }
+        _ if key.ends_with(".url") && Arr::of_key(key).is_some() => {
+            Arr::of_key(key).map(requests::url_note).unwrap_or_default()
+        }
+        _ if Arr::of_key(key).is_some() => arr_note(key),
         REGION => "The country whose streaming, rental and purchase listings Explore uses; \
                    Automatic follows the language, then the time zone"
             .to_string(),
@@ -567,6 +624,23 @@ pub fn note(s: &Setting, snap: &Snapshot) -> String {
             format!("{when}; with the refresh rate not matched, at the screen's rate")
         }
         _ => when.to_string(),
+    }
+}
+
+/// A Radarr's or a Sonarr's setting's note (not its URL's: `requests::url_note`).
+fn arr_note(key: &str) -> String {
+    let Some(arr) = Arr::of_key(key) else {
+        return String::new();
+    };
+    let n = arr.name();
+    match key.split_once('.').map_or("", |(_, k)| k) {
+        "api_key" => format!("{n}'s Settings \u{203a} General \u{203a} API Key; never shown here"),
+        "quality_profile" => "Leave empty to use the instance's first profile".to_string(),
+        "root_folder" => "Leave empty to use the instance's first folder".to_string(),
+        "search_on_add" => {
+            format!("{n} starts searching as soon as a title is added; Off: only added")
+        }
+        _ => String::new(),
     }
 }
 
