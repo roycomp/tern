@@ -19,6 +19,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use tern_core::prefs::ArrUrl;
@@ -187,18 +188,48 @@ fn tcp(url: &ArrUrl, deadline: Instant) -> Result<TcpStream, NetError> {
     Err(last)
 }
 
+/// Name lookups under way at most ([`resolve`]): past it a lookup is refused at once.
+pub const MAX_LOOKUPS: usize = 4;
+
+/// Name lookups under way (their threads not yet ended).
+static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+/// A lookup counted in [`LOOKUPS`] while its thread runs.
+struct Lookup;
+
+impl Lookup {
+    fn take() -> Option<Lookup> {
+        LOOKUPS
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < MAX_LOOKUPS).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Lookup)
+    }
+}
+
+impl Drop for Lookup {
+    fn drop(&mut self) {
+        LOOKUPS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// The addresses of `host`: an address as it is, a name asked of the resolver on a thread of
-/// its own, given up at `deadline` (the resolver can't be stopped: a lookup that outlives it
-/// ends on its own, holding nothing but its answer's channel).
+/// its own, given up at `deadline`. A lookup that answers in time is joined; the resolver
+/// can't be stopped, so one that outlives `deadline` is left to end on its own, holding
+/// nothing but its answer's channel, and counted until it does: at most [`MAX_LOOKUPS`]
+/// are under way (an unanswering resolver can't pile threads up), more refused at once.
 pub fn resolve(host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketAddr>, NetError> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
+    let lookup = Lookup::take().ok_or_else(|| NetError::Connect("too many name lookups".into()))?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let name = host.to_string();
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("arr-resolve".into())
         .spawn(move || {
+            let _counted = lookup;
             let found = (name.as_str(), port)
                 .to_socket_addrs()
                 .map(|a| a.collect::<Vec<_>>())
@@ -207,7 +238,12 @@ pub fn resolve(host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketAdd
         })
         .map_err(|e| NetError::Connect(e.kind().to_string()))?;
     let left = deadline.saturating_duration_since(Instant::now());
-    match rx.recv_timeout(left) {
+    let found = rx.recv_timeout(left);
+    if found.is_ok() {
+        // it has answered: it ends at once
+        let _ = thread.join();
+    }
+    match found {
         Ok(Ok(addrs)) => Ok(addrs),
         Ok(Err(kind)) => Err(NetError::Connect(kind.to_string())),
         Err(_) => Err(NetError::Timeout),
@@ -365,4 +401,32 @@ impl<C: LanConnector> ArrTransport for Lan<C> {
 /// against `ca_file` on the Pi.
 pub fn box_transport(url: ArrUrl, key: &str, ca_file: &std::path::Path) -> Box<dyn ArrTransport> {
     Box::new(Lan::new(url, key, Tcp::new(ca_file)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// At most [`MAX_LOOKUPS`] name lookups are counted at once; one ended frees its place.
+    /// An address is never looked up.
+    #[test]
+    fn name_lookups_are_bounded() {
+        let mut held = Vec::new();
+        while let Some(l) = Lookup::take() {
+            held.push(l);
+            assert!(held.len() <= MAX_LOOKUPS);
+        }
+        assert!(!held.is_empty());
+        let far = Instant::now() + Duration::from_secs(5);
+        assert!(matches!(
+            resolve("media.example.test", 7878, far),
+            Err(NetError::Connect(_))
+        ));
+        assert_eq!(
+            resolve("192.0.2.10", 7878, far).ok(),
+            Some(vec![SocketAddr::from(([192, 0, 2, 10], 7878))])
+        );
+        held.pop();
+        assert!(Lookup::take().is_some(), "a place freed");
+    }
 }
