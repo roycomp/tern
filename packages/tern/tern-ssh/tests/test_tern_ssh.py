@@ -67,7 +67,7 @@ def shadow_text(root_hash):
 class Box:
     """A scratch root: the files the script reads and writes, and the two fakes."""
 
-    def __init__(self, root_hash=DEFAULT_HASH, default_file=None, ssh=None, shadow=True):
+    def __init__(self, root_hash=DEFAULT_HASH, image_hash=DEFAULT_HASH, ssh=None, shadow=True):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = os.path.join(self.tmp.name, "root")
         self.bin = os.path.join(self.tmp.name, "bin")
@@ -79,10 +79,8 @@ class Box:
         os.makedirs(self.bin)
         with open(self.root + "/usr/share/services/sshd.conf", "w") as f:
             f.write("# sshd options\nSSH_ARGS=\"\"\n")
-        if default_file is not None:
-            os.makedirs(self.root + "/usr/share/tern-ssh")
-            with open(self.root + "/usr/share/tern-ssh/default-password", "w") as f:
-                f.write(default_file)
+        if image_hash is not None:
+            self.put(self.root + "/usr/cache/shadow", shadow_text(image_hash))
         if ssh == "on":
             self.put(self.services + "/sshd.conf", "SSH_ARGS=\"\"\n")
         elif ssh == "disabled":
@@ -163,26 +161,30 @@ for shell in shells:
         check(r.returncode == 0, t("status exits 0 (%s)" % ssh))
         check(out(r) == "ssh=%s\npassword=default\n" % want, t("status %s: %r" % (ssh, out(r))))
         check(err(r) == "", t("status is silent on stderr"))
-        check(b.calls() == ["cryptpw -m sha512 -S " + SALT], t("status asks cryptpw by salt only"))
+        check(b.calls() == [], t("status runs nothing"))
 
     b = Box(root_hash=crypt(OTHER))
     r = b.run(shell, "status")
     check(out(r) == "ssh=off\npassword=changed\n" and r.returncode == 0, t("changed password"))
     check(OTHER.encode() not in r.stdout + r.stderr, t("status never prints a password"))
 
-    # the same hash with another salt is another password
+    # the same password with another salt is another hash: changed
     b = Box(root_hash=crypt("tern", "ZZZZZZZZZZZZZZZZ"))
-    check(out(b.run(shell, "status")).endswith("password=default\n"), t("default with another salt"))
+    check(out(b.run(shell, "status")).endswith("password=changed\n"), t("another salt"))
     for odd in ("*", "!", "", "$1$abc$xyz", "$6$rounds=5000$salt$abc", "$6$$abc", "$6$noend", "x"):
         b = Box(root_hash=odd)
         r = b.run(shell, "status")
         check(r.returncode == 0 and out(r).endswith("password=changed\n"), t("odd hash %r" % odd))
 
-    # a build with another ROOT_PASSWORD: the default is the file's
-    b = Box(root_hash=crypt("other-root"), default_file="other-root\n")
-    check(out(b.run(shell, "status")).endswith("password=default\n"), t("default from the file"))
-    b = Box(root_hash=DEFAULT_HASH, default_file="other-root\n")
-    check(out(b.run(shell, "status")).endswith("password=changed\n"), t("file overrides tern"))
+    # a build with another ROOT_PASSWORD: the image's shadow hash is the default
+    b = Box(root_hash=crypt("other-root"), image_hash=crypt("other-root"))
+    check(out(b.run(shell, "status")).endswith("password=default\n"), t("default from the image"))
+    b = Box(root_hash=DEFAULT_HASH, image_hash=crypt("other-root"))
+    check(out(b.run(shell, "status")).endswith("password=changed\n"), t("image's hash decides"))
+    # no image shadow, or an image hash that is no hash: never default
+    for img in (None, "*", "", "!"):
+        b = Box(root_hash=img or "*", image_hash=img)
+        check(out(b.run(shell, "status")).endswith("password=changed\n"), t("image hash %r" % img))
 
     # no shadow, or no root line
     b = Box(shadow=False)
@@ -254,12 +256,12 @@ for shell in shells:
             check(all(pw not in c for c in b.calls()), t("password not in any fake's argv"))
             check(pw.encode() not in r.stdout + r.stderr + b.everything(), t("password nowhere"))
 
-    # the default back again counts as default
+    # setting the default's text again is a new salt, so it is not the image's hash
     b = Box(root_hash=crypt(OTHER))
     check(b.run(shell, "set-password", stdin="tern\n").returncode == 3, t("'tern' is too short to set"))
-    b = Box(root_hash=crypt(OTHER), default_file="default-pass\n")
-    check(b.run(shell, "set-password", stdin="default-pass\n").returncode == 0, t("set the default again"))
-    check(out(b.run(shell, "status")).endswith("password=default\n"), t("default again"))
+    b = Box(root_hash=crypt(OTHER), image_hash=crypt("default-pass"))
+    check(b.run(shell, "set-password", stdin="default-pass\n").returncode == 0, t("set it again"))
+    check(out(b.run(shell, "status")).endswith("password=changed\n"), t("a new hash is changed"))
 
     # refusals: nothing changes, exit 3, a reason on stderr
     refused = (

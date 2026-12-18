@@ -22,10 +22,4 @@ makeinstall_target() {
   mkdir -p ${INSTALL}/usr/bin
     cp ${PKG_DIR}/scripts/tern-ssh ${INSTALL}/usr/bin/tern-ssh
     chmod 0755 ${INSTALL}/usr/bin/tern-ssh
-
-  # the image's root password, for "is it still the default?" (the tool never stores a
-  # password a user sets; this one is public, it is in distributions/Tern/options)
-  mkdir -p ${INSTALL}/usr/share/tern-ssh
-    printf '%s\n' "${ROOT_PASSWORD}" >${INSTALL}/usr/share/tern-ssh/default-password
-    chmod 0644 ${INSTALL}/usr/share/tern-ssh/default-password
 }
