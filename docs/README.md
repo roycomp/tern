@@ -82,8 +82,12 @@ No Kodi since 2026-12-12 ([ADR-0008](decisions/0008-tern-shell-no-kodi.md)): Ter
 ([ADR-0011](decisions/0011-core-and-ui-apart.md)), the GPU UI behind `TERN_UI`
 ([ADR-0012](decisions/0012-gpu-prerequisites.md)), settings kept on the box
 ([ADR-0010](decisions/0010-settings-store-and-auto.md)), the library
-([ADR-0013](decisions/0013-the-library.md)). Tern's repository is MIT with seven files under the GPL
-version 2 ([README](../README.md#licence)). What has run on the Pi, what has not and what is
+([ADR-0013](decisions/0013-the-library.md)), media sources set in Settings
+([ADR-0014](decisions/0014-media-sources-in-settings.md)), requests sent to Radarr and Sonarr
+([ADR-0015](decisions/0015-requests-to-radarr-and-sonarr.md)), and Radarr and Sonarr telling Tern
+about imports and deletions, being built
+([ADR-0016](decisions/0016-radarr-and-sonarr-tell-tern.md)). Tern's repository is MIT with eight
+files under the GPL version 2 ([README](../README.md#licence)). What has run on the Pi, what has not and what is
 next: [handoff.md](handoff.md); the history: [journal.md](journal.md) via [topics.md](topics.md).
 
 ## How much checking a change gets
