@@ -8,6 +8,7 @@
 use super::*;
 use tern_api::library::{
     Image, ItemKind, MatchActivity, MatchCounts, MatchState, NotYet, PictureId, Season, ShowId,
+    Title,
 };
 use tern_library::pictures::{Decoder, Format, Rgba};
 use tern_library::tmdb::http::{NetError, Request, Response, Transport};
@@ -193,9 +194,16 @@ fn shows_grouped_their_episodes_details_and_the_next_episode() {
     assert_eq!(r.details(eps[0]).map(|i| i.id), Ok(eps[0]));
     assert_eq!(r.details(show.id).map(|i| i.title), Ok(show.title.clone()));
     assert_eq!(r.details(ItemId(9999)), Err(LibraryError::NoSuchItem));
-    // a show plays its first episode not watched
-    let (first, _) = r.resolve(show.id).expect("found");
+    // a show plays its first episode not watched, and says which
+    let (first, episode) = r.resolve_item(show.id).expect("found");
     assert!(first.ends_with("Harbour Lights - S01E01.mkv"), "{first:?}");
+    assert_eq!(episode.id, eps[0]);
+    assert_eq!(episode.show, Some(sid));
+    assert!(
+        matches!(&episode.title, Title::Episode { season: Some(1), episodes, .. } if episodes == &[1]),
+        "{:?}",
+        episode.title
+    );
     r.host
         .ask(LibraryRequest::SetWatched {
             item: eps[0],

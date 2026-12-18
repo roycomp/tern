@@ -998,6 +998,10 @@ impl FakeLibrary {
                     return refused(LibraryError::NoSuchItem);
                 };
                 let (path, resume) = (e.path.clone(), e.item.state.resume);
+                let playing = LibraryEvent::Playing {
+                    session: *session,
+                    item: e.item.clone(),
+                };
                 let open = PlaybackRequest::Open {
                     session: *session,
                     path,
@@ -1019,6 +1023,11 @@ impl FakeLibrary {
                 }
                 self.begin(*session, *item, start.is_some());
                 let mut out: Vec<CoreEvent> = out.into_iter().map(CoreEvent::from).collect();
+                // the item that plays, just before its session's `Opening` (after the end of
+                // the session it replaces)
+                let opening = CoreEvent::from(PlaybackEvent::Opening { session: *session });
+                let at = out.iter().position(|e| *e == opening).unwrap_or(0);
+                out.insert(at, playing.into());
                 out.extend(recorded);
                 out
             }
@@ -1696,13 +1705,33 @@ mod tests {
             },
             &mut s,
         );
-        assert!(out.contains(&CoreEvent::from(PlaybackEvent::Opening {
-            session: SessionId(1)
-        })));
         assert_eq!(
             lib.playing.map(|p| p.item),
             Some(ItemId(6)),
             "Harbour Lights S01E02, in progress"
+        );
+        // and says so, the episode as the lists give it, just before the `Opening`
+        let episode = lib.item(ItemId(6)).expect("the episode");
+        assert!(matches!(
+            &episode.title,
+            Title::Episode {
+                season: Some(1),
+                episodes,
+                ..
+            } if episodes == &[2]
+        ));
+        assert_eq!(
+            out[..2],
+            [
+                LibraryEvent::Playing {
+                    session: SessionId(1),
+                    item: episode
+                }
+                .into(),
+                CoreEvent::from(PlaybackEvent::Opening {
+                    session: SessionId(1)
+                })
+            ]
         );
         let d = one(
             &mut lib,
@@ -1741,13 +1770,21 @@ mod tests {
             item: ItemId(3),
         };
         let out = lib.request(&play, &mut s);
+        // a film's item says itself
         assert_eq!(
             out,
-            [CoreEvent::from(PlaybackEvent::Opening {
-                session: SessionId(1)
-            })]
+            [
+                LibraryEvent::Playing {
+                    session: SessionId(1),
+                    item: lib.item(ItemId(3)).expect("Paper Boat")
+                }
+                .into(),
+                CoreEvent::from(PlaybackEvent::Opening {
+                    session: SessionId(1)
+                })
+            ]
         );
-        // the same session again: refused as an Open would be
+        // the same session again: refused as an Open would be, and nothing said playing
         assert_eq!(
             lib.request(&play, &mut s),
             [LibraryEvent::Refused {
@@ -1756,6 +1793,28 @@ mod tests {
             }
             .into()]
         );
+        // an episode's item says itself, after the end of the session it replaces
+        let out = lib.request(
+            &LibraryRequest::Play {
+                session: SessionId(2),
+                item: ItemId(5),
+            },
+            &mut s,
+        );
+        let playing: Vec<&CoreEvent> = out
+            .iter()
+            .filter(|e| matches!(e, CoreEvent::Library(LibraryEvent::Playing { .. })))
+            .collect();
+        let said = CoreEvent::from(LibraryEvent::Playing {
+            session: SessionId(2),
+            item: lib.item(ItemId(5)).expect("an episode"),
+        });
+        assert_eq!(playing, [&said]);
+        let at = |e: &CoreEvent| out.iter().position(|o| o == e);
+        let opening = CoreEvent::from(PlaybackEvent::Opening {
+            session: SessionId(2),
+        });
+        assert_eq!(at(&said).map(|i| i + 1), at(&opening));
     }
 
     /// The library's events among `events`.
@@ -1993,7 +2052,14 @@ mod tests {
         core.send(PlaybackRequest::Play { session }.into());
         assert_eq!(
             core.take_ready(),
-            [CoreEvent::from(PlaybackEvent::Opening { session })]
+            [
+                LibraryEvent::Playing {
+                    session,
+                    item: core.library().item(ItemId(1)).expect("Ten Lanterns")
+                }
+                .into(),
+                CoreEvent::from(PlaybackEvent::Opening { session })
+            ]
         );
         let started = core.advance(OPEN_TIME);
         assert!(started.contains(&PlaybackEvent::Seeked { session }.into()));

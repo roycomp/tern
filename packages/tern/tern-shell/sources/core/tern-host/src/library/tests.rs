@@ -310,6 +310,15 @@ impl Rig {
     }
 
     fn resolve(&mut self, item: ItemId) -> Result<(PathBuf, Option<Duration>), LibraryError> {
+        self.resolve_item(item)
+            .map(|(path, item)| (path, item.state.resume))
+    }
+
+    /// The file a `Play` of `item` opens, and the item that plays.
+    fn resolve_item(
+        &mut self,
+        item: ItemId,
+    ) -> Result<(PathBuf, tern_api::library::Item), LibraryError> {
         let session = SessionId(7);
         self.host
             .ask(LibraryRequest::Play { session, item })

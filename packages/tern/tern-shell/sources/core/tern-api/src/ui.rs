@@ -210,6 +210,7 @@ fn library_covers(waiting: &Next, new: &LibraryEvent) -> bool {
             | LibraryEvent::ListChanged { .. }
             | LibraryEvent::Scanning { .. }
             | LibraryEvent::Scanned { .. }
+            | LibraryEvent::Playing { .. }
             | LibraryEvent::Refused { .. }
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. }

@@ -552,7 +552,10 @@ impl Shelves {
             | LibraryEvent::ExploreChanged { .. }
             | LibraryEvent::ExploreDetails { .. }
             // the text UI asks no search (the GPU UI's)
-            | LibraryEvent::Search { .. } => Vec::new(),
+            | LibraryEvent::Search { .. }
+            // its player shows the name of the item it asked to play (a show's own, for a
+            // show's item)
+            | LibraryEvent::Playing { .. } => Vec::new(),
         }
     }
 

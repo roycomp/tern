@@ -504,6 +504,8 @@ impl Pictures {
             | LibraryEvent::Search { .. } => false,
             // placeholder for the availability work
             LibraryEvent::ArtworkReset { .. } => false,
+            // placeholder for the playing episode
+            LibraryEvent::Playing { .. } => false,
         }
     }
 

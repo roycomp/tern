@@ -985,10 +985,7 @@ fn ms(d: Duration) -> i64 {
 }
 
 /// An item's file and resume point, for a `Play`; or why it can't be played.
-pub(super) fn resolve(
-    lib: &mut Library,
-    item: ItemId,
-) -> Result<(PathBuf, Option<Duration>), LibraryError> {
+pub(super) fn resolve(lib: &mut Library, item: ItemId) -> Result<(PathBuf, Item), LibraryError> {
     if let Some(group) = conv::show_of_item(item) {
         return next_episode(lib, group);
     }
@@ -997,7 +994,7 @@ pub(super) fn resolve(
         Ok(Some((_, true))) => Err(LibraryError::Missing),
         Ok(Some((i, false))) => {
             let api: Item = conv::item(&i);
-            Ok((i.path, api.state.resume))
+            Ok((i.path, api))
         }
         Ok(None) => Err(LibraryError::NoSuchItem),
         Err(e) => Err(conv::error(&e)),
@@ -1005,11 +1002,11 @@ pub(super) fn resolve(
 }
 
 /// A show's next episode on the box: the one in progress (the last played), else the first
-/// not watched, else the first; its file and resume point.
+/// not watched, else the first; its file and item.
 fn next_episode(
     lib: &mut Library,
     group: tern_library::store::meta::GroupId,
-) -> Result<(PathBuf, Option<Duration>), LibraryError> {
+) -> Result<(PathBuf, Item), LibraryError> {
     let eps = lib.episodes_of(group).map_err(|e| conv::error(&e))?;
     let started = eps
         .iter()
@@ -1019,8 +1016,7 @@ fn next_episode(
         .or_else(|| eps.iter().find(|e| !e.state.watched))
         .or_else(|| eps.first())
         .ok_or(LibraryError::NoSuchItem)?;
-    let api: Item = conv::item(pick);
-    Ok((pick.path.clone(), api.state.resume))
+    Ok((pick.path.clone(), conv::item(pick)))
 }
 
 /// Every kind (for the changes a scan makes).

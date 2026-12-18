@@ -59,7 +59,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use tern_api::library::{ItemId, LibraryError, LibraryEvent, LibraryRequest};
+use tern_api::library::{Item, ItemId, LibraryError, LibraryEvent, LibraryRequest};
 use tern_api::playback::SessionId;
 use tern_core::browse::Root;
 use tern_core::prefs::LibraryPrefs;
@@ -201,12 +201,12 @@ pub(crate) enum LibraryNote {
     /// For the UI, with the files of the items in it (which the UI never sees: the loop keeps
     /// them, so a `Play` of one opens at once).
     Event(LibraryEvent, Vec<(ItemId, PathBuf)>),
-    /// A `Play` of an item the loop didn't know, looked up: its file and resume point, or
-    /// why it can't be played.
+    /// A `Play` of an item the loop didn't know, looked up: the file that plays and its item
+    /// (a show's: its next episode's), or why it can't be played.
     Resolved {
         session: SessionId,
         item: ItemId,
-        found: Result<(PathBuf, Option<Duration>), LibraryError>,
+        found: Result<(PathBuf, Item), LibraryError>,
     },
 }
 

@@ -20,8 +20,11 @@
 //!   session under the UI's [`SessionId`], as a `PlaybackRequest::Open` would, at the item's
 //!   resume point less [`RESUME_BACK`]; the session's events follow as for any `Open`
 //!   (`crate::playback`'s comment), a seek to the resume point among them (its `Seeking` and
-//!   `Seeked`, which no `SeekBy` asked). A UI never handles a library item's path. Refused,
-//!   it is answered [`LibraryEvent::Refused`] (no session begins): an item the core doesn't
+//!   `Seeked`, which no `SeekBy` asked). Just before the session's `Opening`, the core says
+//!   which item plays ([`LibraryEvent::Playing`]): the item asked, or for a show's item the
+//!   episode it chose (its next: the one in progress, else the first not watched, else the
+//!   first). A UI never handles a library item's path. Refused, it is answered
+//!   [`LibraryEvent::Refused`] (no session begins, no `Playing`): an item the core doesn't
 //!   know or whose file is missing, or the playback refusal an `Open` would get
 //!   ([`LibraryError::Playback`]). A playback request for the session may follow the `Play` at
 //!   once, as after an `Open`. Rarely, for an item the core hasn't answered in this run (an id
@@ -1064,6 +1067,10 @@ pub enum LibraryEvent {
     Scanning { counts: ScanCounts },
     /// A scan has been through every place: its counts.
     Scanned { counts: ScanCounts },
+    /// The item a [`LibraryRequest::Play`] plays under `session`, as the lists give it: the
+    /// item asked, or for a show's item the episode the core chose. Sent once per `Play` that
+    /// opens, just before the session's `Opening`; never for a refused `Play`.
+    Playing { session: SessionId, item: Item },
     /// A request not carried out, and why.
     Refused {
         request: LibraryRequest,

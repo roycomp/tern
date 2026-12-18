@@ -547,6 +547,8 @@ impl Library {
             | LibraryEvent::PictureReady { .. } => Vec::new(),
             // placeholder for the availability work
             LibraryEvent::ArtworkReset { .. } => Vec::new(),
+            // placeholder for the playing episode
+            LibraryEvent::Playing { .. } => Vec::new(),
             // a season marked or removed: the show's view, if open, asks again
             LibraryEvent::EpisodesChanged { show } => vec![Update::EpisodesChanged(show)],
             // only the last search's answers: an older one's (late, or still asking TMDB) dropped

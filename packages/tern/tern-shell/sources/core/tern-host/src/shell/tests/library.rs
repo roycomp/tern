@@ -58,6 +58,23 @@ impl Rig {
     fn position(&self) -> Duration {
         self.shell.status().position
     }
+
+    /// The items said to play under `session`, and whether each came just before the
+    /// session's `Opening`.
+    fn playing(&self, session: SessionId) -> Vec<(Item, bool)> {
+        let events = self.core_events();
+        let opening = CoreEvent::from(PlaybackEvent::Opening { session });
+        events
+            .iter()
+            .enumerate()
+            .filter_map(|(at, e)| match e {
+                CoreEvent::Library(LibraryEvent::Playing { session: s, item }) if *s == session => {
+                    Some((item.clone(), events.get(at + 1) == Some(&opening)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 #[test]
@@ -102,6 +119,8 @@ fn an_item_plays_from_where_it_stopped_less_5_s() {
     r.until("playing", |r| {
         r.heard(&PlaybackEvent::Started { session: s1 })
     });
+    // the item said to play, as the row gave it, just before its `Opening`
+    assert_eq!(r.playing(s1), [(items[0].clone(), true)]);
     // no resume point: no seek of the core's
     assert!(!r.heard(&PlaybackEvent::Seeking { session: s1 }));
     r.ask(PlaybackRequest::SeekBy {
@@ -189,6 +208,11 @@ fn an_item_plays_from_where_it_stopped_less_5_s() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(seeks(&r), 1, "no seek of the file playing");
+    assert_eq!(
+        r.playing(s2).len(),
+        1,
+        "the refused Play said nothing playing"
+    );
 
     // an item the core doesn't know: looked up, refused; the request after it waited for it
     // and is refused as its session never began
@@ -211,6 +235,98 @@ fn an_item_plays_from_where_it_stopped_less_5_s() {
     });
     // the file playing goes on
     assert_eq!(r.shell.sessions.current(), Some(s2));
+    assert!(r.playing(s3).is_empty());
+}
+
+/// A show's item plays its next episode and says which, as the lists give it; an episode's
+/// item says itself.
+#[test]
+fn a_shows_item_says_the_episode_it_plays() {
+    use tern_api::library::{ItemKind, Sort, Title};
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[
+        (
+            "/media/videos/Harbour Lights/Season 01/Harbour Lights - S01E01.mkv",
+            900_000_000,
+        ),
+        (
+            "/media/videos/Harbour Lights/Season 01/Harbour Lights - S01E02.mkv",
+            900_000_000,
+        ),
+    ]);
+    let mut r = Rig::new(Options {
+        library: Some(config_for_shell(&scratch, &fs)),
+        ..Options::default()
+    });
+    r.ready();
+    r.until("the first scan", |r| {
+        r.library_told()
+            .iter()
+            .any(|e| matches!(e, LibraryEvent::Scanned { .. }))
+    });
+    let id = QueryId(1);
+    r.ask(LibraryRequest::All {
+        id,
+        kind: Kind::Shows,
+        sort: Sort::Title,
+    });
+    let shows = |r: &Rig| {
+        r.library_told().into_iter().find_map(|e| match e {
+            LibraryEvent::All {
+                id: i,
+                list: Ok(list),
+                ..
+            } if i == id => Some(list.items),
+            _ => None,
+        })
+    };
+    r.until("the shows", |r| shows(r).is_some());
+    let show = shows(&r).and_then(|s| s.first().cloned()).expect("a show");
+    assert_eq!(show.kind(), ItemKind::Show);
+    let sid = show.show.expect("its show");
+    r.ask(LibraryRequest::Episodes {
+        id: QueryId(2),
+        show: sid,
+    });
+    let episodes = |r: &Rig| {
+        r.library_told().into_iter().find_map(|e| match e {
+            LibraryEvent::Episodes {
+                id: QueryId(2),
+                seasons: Ok(seasons),
+                ..
+            } => Some(seasons),
+            _ => None,
+        })
+    };
+    r.until("the episodes", |r| episodes(r).is_some());
+    let first = episodes(&r)
+        .and_then(|s| s.first().and_then(|s| s.episodes.first().cloned()))
+        .expect("an episode");
+    assert!(
+        matches!(&first.title, Title::Episode { season: Some(1), episodes, .. } if episodes == &[1])
+    );
+
+    // the show's item: its first episode not watched, said just before the `Opening`
+    let s1 = SessionId(1);
+    r.play_item(s1, show.id);
+    r.until("playing", |r| {
+        r.heard(&PlaybackEvent::Started { session: s1 })
+    });
+    assert_eq!(r.playing(s1), [(first.clone(), true)]);
+
+    // the episode's own item: itself
+    let s2 = SessionId(2);
+    r.play_item(s2, first.id);
+    r.until("playing", |r| {
+        r.heard(&PlaybackEvent::Started { session: s2 })
+    });
+    let said = r.playing(s2);
+    assert_eq!(said.len(), 1);
+    assert_eq!(said[0].0.id, first.id);
+    assert!(said[0].1);
 }
 
 #[test]

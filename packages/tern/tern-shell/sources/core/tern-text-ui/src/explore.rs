@@ -264,6 +264,7 @@ impl ExplorePage {
             | LibraryEvent::ListChanged { .. }
             | LibraryEvent::Scanning { .. }
             | LibraryEvent::Scanned { .. }
+            | LibraryEvent::Playing { .. }
             | LibraryEvent::Refused { .. }
             | LibraryEvent::Picture { .. }
             | LibraryEvent::PictureReady { .. }

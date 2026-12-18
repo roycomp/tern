@@ -580,11 +580,13 @@ pub(crate) struct Shell<S: EventSource> {
     /// When the library scans after a source added or changed (`SCAN_AFTER` after the
     /// latest: close changes give one scan).
     sources_scan: Option<Duration>,
-    /// The library's items the UI was told of: their files and resume points, so a `Play`
-    /// opens at once.
-    items: HashMap<ItemId, (PathBuf, Option<Duration>)>,
+    /// The library's items the UI was told of, with their files, so a `Play` opens at once
+    /// (from the item's resume point) and says what plays.
+    items: HashMap<ItemId, (PathBuf, tern_api::library::Item)>,
     /// A library `Play` being opened: its refusal is the `Play`'s.
     library_open: Option<(SessionId, ItemId)>,
+    /// The item it plays (a show's: the episode chosen), said just before its `Opening`.
+    library_playing: Option<(SessionId, tern_api::library::Item)>,
     /// A library `Play` of an item the loop didn't know, being looked up, and the playback
     /// requests for its session that came meanwhile (asked once it opens).
     looking_up: Option<(SessionId, ItemId, Vec<PlaybackRequest>)>,
@@ -801,6 +803,7 @@ impl<S: EventSource> Shell<S> {
             sources_scan: None,
             items: HashMap::new(),
             library_open: None,
+            library_playing: None,
             looking_up: None,
             recorder: Recorder::default(),
             clock: Duration::ZERO,
@@ -1232,6 +1235,12 @@ impl<S: EventSource> Shell<S> {
                 refusal: LibraryError::Playback(*refusal),
             };
             return self.send(event.into());
+        }
+        // a library Play's open begins: the item it plays first
+        if let PlaybackEvent::Opening { session } = &e
+            && let Some((s, item)) = self.library_playing.take_if(|(s, _)| *s == *session)
+        {
+            self.send(LibraryEvent::Playing { session: s, item }.into());
         }
         if let Some(save) = self.recorder.event(&e, self.clock) {
             self.record(save);
@@ -1818,10 +1827,12 @@ impl<S: EventSource> Shell<S> {
                         None => {
                             out.extend(self.sessions.opened(*session, true));
                             if let PlaybackRequest::Open { path, .. } = &r {
+                                // the item that plays (a show's item: its episode)
                                 let item = self
-                                    .library_open
+                                    .library_playing
+                                    .as_ref()
                                     .filter(|(s, _)| s == session)
-                                    .map(|(_, i)| i);
+                                    .map(|(_, i)| i.id);
                                 // the file it replaces, where it was (read before the
                                 // open): its end reaches the recorder only after this
                                 let replaced =
@@ -2082,7 +2093,7 @@ impl<S: EventSource> Shell<S> {
                 lib.scan();
             }
             LibraryRequest::Play { session, item } => match self.items.get(&item).cloned() {
-                Some((path, resume)) => self.play_item(session, item, path, resume, now),
+                Some((path, playing)) => self.play_item(session, item, path, playing, now),
                 None => {
                     log!("library: item {} not seen in this run: looked up", item.0);
                     match lib.ask(r.clone()) {
@@ -2205,14 +2216,25 @@ impl<S: EventSource> Shell<S> {
         session: SessionId,
         item: ItemId,
         path: PathBuf,
-        resume: Option<Duration>,
+        playing: tern_api::library::Item,
         now: Duration,
     ) {
-        log!("library: playing item {}", item.0);
+        if playing.id == item {
+            log!("library: playing item {}", item.0);
+        } else {
+            log!(
+                "library: playing item {} (of item {})",
+                playing.id.0,
+                item.0
+            );
+        }
         let before = self.sessions.current_open();
+        let resume = playing.state.resume;
         self.library_open = Some((session, item));
+        self.library_playing = Some((session, playing));
         self.playback(PlaybackRequest::Open { session, path }, now);
         self.library_open = None;
+        self.library_playing = None;
         let start = resume.map(start_at).filter(|s| !s.is_zero());
         // a new open began under the session (not refused, as a `Play` under the session that
         // plays is, nor failed at once by the stand-in for a player)
@@ -2257,10 +2279,8 @@ impl<S: EventSource> Shell<S> {
     fn library_note(&mut self, n: LibraryNote) {
         match n {
             LibraryNote::Event(e, files) => {
-                for (id, path) in files {
-                    self.items.insert(id, (path, None));
-                }
-                self.learn(&e);
+                let files: HashMap<ItemId, PathBuf> = files.into_iter().collect();
+                self.learn(&e, &files);
                 if let LibraryEvent::Scanned { counts } = &e {
                     log!(
                         "library: scan done: {} of {} places ({} offline), {} files, {} new, {} missing",
@@ -2291,12 +2311,12 @@ impl<S: EventSource> Shell<S> {
                 };
                 let now = self.clock;
                 match found {
-                    Ok((path, resume)) => {
+                    Ok((path, playing)) => {
                         // a show's item plays its next episode: looked up each time
                         if crate::api::library::show_of_item(item).is_none() {
-                            self.items.insert(item, (path.clone(), resume));
+                            self.items.insert(item, (path.clone(), playing.clone()));
                         }
-                        self.play_item(session, item, path, resume, now);
+                        self.play_item(session, item, path, playing, now);
                     }
                     Err(refusal) => {
                         self.library_refused(LibraryRequest::Play { session, item }, refusal);
@@ -2311,25 +2331,26 @@ impl<S: EventSource> Shell<S> {
         }
     }
 
-    /// What the loop keeps of the items the UI is told of.
-    fn learn(&mut self, e: &LibraryEvent) {
+    /// What the loop keeps of the items the UI is told of (`files`: the files of those in
+    /// `e`).
+    fn learn(&mut self, e: &LibraryEvent, files: &HashMap<ItemId, PathBuf>) {
         match e {
             LibraryEvent::Row {
                 items: Ok(items), ..
-            } => self.keep(items),
-            LibraryEvent::All { list: Ok(list), .. } => self.keep(&list.items),
+            } => self.keep(items, files),
+            LibraryEvent::All { list: Ok(list), .. } => self.keep(&list.items, files),
             LibraryEvent::Item { item } | LibraryEvent::ItemChanged { item } => {
-                self.keep(std::slice::from_ref(item))
+                self.keep(std::slice::from_ref(item), files)
             }
             LibraryEvent::Details {
                 details: Ok(item), ..
-            } => self.keep(std::slice::from_ref(item)),
+            } => self.keep(std::slice::from_ref(item), files),
             LibraryEvent::Episodes {
                 seasons: Ok(seasons),
                 ..
             } => {
                 for s in seasons {
-                    self.keep(&s.episodes);
+                    self.keep(&s.episodes, files);
                 }
             }
             // files came, went or moved: what was kept may be stale
@@ -2339,7 +2360,7 @@ impl<S: EventSource> Shell<S> {
             } => {
                 for e in &found.entries {
                     if let tern_api::library::SearchEntry::Local(item) = e {
-                        self.keep(std::slice::from_ref(item));
+                        self.keep(std::slice::from_ref(item), files);
                     }
                 }
             }
@@ -2369,15 +2390,19 @@ impl<S: EventSource> Shell<S> {
             | LibraryEvent::Search {
                 results: Err(_), ..
             }
+            | LibraryEvent::Playing { .. }
             | LibraryEvent::Refused { .. } => {}
         }
     }
 
-    /// Keeps the resume points of `items` (their files came with them).
-    fn keep(&mut self, items: &[tern_api::library::Item]) {
+    /// Keeps `items` as they are now, with their files (those that came with them, else
+    /// those kept).
+    fn keep(&mut self, items: &[tern_api::library::Item], files: &HashMap<ItemId, PathBuf>) {
         for item in items {
-            if let Some(entry) = self.items.get_mut(&item.id) {
-                entry.1 = item.state.resume;
+            if let Some(path) = files.get(&item.id) {
+                self.items.insert(item.id, (path.clone(), item.clone()));
+            } else if let Some(entry) = self.items.get_mut(&item.id) {
+                entry.1 = item.clone();
             }
         }
     }
