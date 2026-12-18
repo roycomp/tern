@@ -119,7 +119,7 @@ it for a reason of its own. Name in the log what you learned from where (`file:l
 - Never `git push`; commit only when the caller asks. Never touch the user's Pi.
 - Package builds follow the `package-builder` agent's rules (worktree `BUILD_DIR`, logs);
   never a full image unless the caller says the user asked.
-- Never open the gitignored `.libreelec/options` (the developer's private options) or
+- Never open the gitignored `build-options` (the developer's private options) or
   `docs/private.md`; nothing you write needs them. No addresses, share paths or other personal
   details in code, tests, comments or logs.
 - Stop what you start: no test binary, build or player left running.

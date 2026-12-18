@@ -37,7 +37,7 @@ pinned commit", "Moving the pin") wins over this summary; follow it.
 - A patch may only change LibreELEC's files as its header says, and each keeps its "why"
   header. Prefer an option, `distributions/Tern/late-options` or a Tern package to a new
   patch; if LibreELEC now offers a way that needs no patch, say so and propose dropping it.
-- Never open the gitignored `.libreelec/options` (the developer's private options) or
+- Never open the gitignored `build-options` (the developer's private options) or
   `docs/private.md`; a sync needs neither. Never touch the user's Pi.
 
 ## The sync

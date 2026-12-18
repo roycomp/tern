@@ -10,7 +10,7 @@
 /target
 
 # the developer's own build options (private, never committed)
-/.libreelec
+/build-options
 
 # private working directory: cargo output, rust tools, locks, reference sources
 /.work

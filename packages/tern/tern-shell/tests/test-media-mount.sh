@@ -8,7 +8,9 @@
 # Then runs tern-sources (packages/tern/tern-sources) on each seed, in a scratch tree with
 # a fake systemctl, and checks the storage-network-<name> units it writes: read-only in
 # every one, the names, the options. Also checks the image defaults file post_install
-# writes from TERN_AUDIO_LANG, and that the patched linux recipe builds the kernel
+# writes from TERN_AUDIO_LANG, TERN_RADARR_URL and TERN_SONARR_URL (refused URLs, and no
+# value in any output, also under set -x), the keys file (mode 0600) it writes from
+# TERN_RADARR_KEY and TERN_SONARR_KEY, and that the patched linux recipe builds the kernel
 # without NFSv2. Not installed into the image.
 #
 #   packages/tern/tern-shell/tests/test-media-mount.sh
@@ -40,8 +42,9 @@ check() {
   fi
 }
 
-# generate <case> <TERN_MEDIA_MOUNT> [TERN_AUDIO_LANG]: post_install into
-# ${scratch}/<case>, with its status
+# generate <case> <TERN_MEDIA_MOUNT> [TERN_AUDIO_LANG [RADARR_URL SONARR_URL RADARR_KEY
+# SONARR_KEY]]: post_install into ${scratch}/<case>, with its status; its output (stdout
+# and stderr, traced with set -x when TRACE is set) is in ${scratch}/<case>.out
 generate() {
   local install="${scratch}/$1"
   mkdir -p "${install}/usr/lib/systemd/system"
@@ -55,7 +58,14 @@ generate() {
     INSTALL="${install}"
     TERN_MEDIA_MOUNT="$2"
     TERN_AUDIO_LANG="${3:-}"
-    post_install
+    TERN_RADARR_URL="${4:-}"
+    TERN_SONARR_URL="${5:-}"
+    TERN_RADARR_KEY="${6:-}"
+    TERN_SONARR_KEY="${7:-}"
+    {
+      if [ -n "${TRACE:-}" ]; then set -x; fi
+      post_install
+    } >"${install}.out" 2>&1
   ) && run "$1"
 }
 
@@ -312,6 +322,97 @@ done
 # the value is never printed: not in the messages of the duplicate and bad-second cases
 check "refused: no value in the message" eval \
   "! grep -q -e films -e nas.example -e files.example '${scratch}'/bad2[1-6].died"
+
+# TERN_RADARR_URL, TERN_SONARR_URL: lines in the defaults file, with or without the audio
+# language; invented values
+keys_file() { echo "${scratch}/$1/usr/share/tern-shell/keys.conf"; }
+rurl="http://arr.example:7878"
+surl="https://arr.example:8989/sonarr"
+# defaults_are <case> <line>...: the defaults file, mode 644, has exactly these lines
+defaults_are() {
+  local case="$1" f want
+  shift
+  f="$(defaults_file "${case}")"
+  want="$(printf '%s\n' "$@")"
+  [ -f "${f}" ] && [ ! -L "${f}" ] && [ "$(stat -c %a "${f}")" = "644" ] &&
+    [ "$(grep -v '^#' "${f}")" = "${want}" ]
+}
+check "urls: generated" generate urls "" "" "${rurl}" "${surl}"
+check "urls: defaults lines only" defaults_are urls "radarr.url=${rurl}" "sonarr.url=${surl}"
+check "urls: no keys file" test ! -e "$(keys_file urls)"
+check "radarr url alone: generated" generate urlr "" "" "${rurl}"
+check "radarr url alone: defaults" defaults_are urlr "radarr.url=${rurl}"
+check "sonarr url alone: generated" generate urls1 "" "" "" "${surl}"
+check "sonarr url alone: defaults" defaults_are urls1 "sonarr.url=${surl}"
+check "audio and urls: generated" generate audurl "" ger,eng "${rurl}" "${surl}"
+check "audio and urls: defaults" defaults_are audurl "player.audio_language=ger,eng" \
+  "radarr.url=${rurl}" "sonarr.url=${surl}"
+# refused URLs: the build stops, nothing is written, the value is in no output
+n=0
+for bad in "http://arr.example:7878/a b" "ftp://arr.example/x" \
+  "http://$(printf 'a%.0s' {1..194})" "http://arr.example"$'\n'"x=1" "arr.example:7878"; do
+  for which in 4 5; do
+    n=$((n + 1))
+    args=("" "" "" "")
+    args[$((which - 4))]="${bad}"
+    for t in "" 1; do
+      export TRACE="${t}"
+      check "url refused: case ${n}${t:+ traced}" eval \
+        "! generate urlbad${n}${t} '' '' \"\${args[0]}\" \"\${args[1]}\""
+      check "url refused: case ${n}${t:+ traced} died" test -s "${scratch}/urlbad${n}${t}.died"
+      check "url refused: case ${n}${t:+ traced} no defaults file" \
+        no_lang "urlbad${n}${t}"
+      check "url refused: case ${n}${t:+ traced} no value in output" eval \
+        "! grep -qF -e arr.example -e aaaaaaaa '${scratch}/urlbad${n}${t}.died' \
+          '${scratch}/urlbad${n}${t}.out'"
+    done
+  done
+done
+unset TRACE
+# 201 characters is refused, 200 is taken
+url200="http://$(printf 'a%.0s' {1..193})"
+url201="${url200}a"
+check "url 200: generated" generate url200 "" "" "${url200}"
+check "url 200: defaults" defaults_are url200 "radarr.url=${url200}"
+check "url 201: refused" eval "! generate url201 '' '' '${url201}'"
+
+# TERN_RADARR_KEY, TERN_SONARR_KEY (with the others): keys.conf, mode 0600
+rkey="0123abcd0123abcd0123abcd0123abcd"
+skey="fedc9876fedc9876fedc9876fedc9876"
+keys_are() {
+  local case="$1" f want
+  shift
+  f="$(keys_file "${case}")"
+  want="$(printf '%s\n' "$@")"
+  [ -f "${f}" ] && [ ! -L "${f}" ] && [ "$(stat -c %a "${f}")" = "600" ] &&
+    [ "$(cat "${f}")" = "${want}" ]
+}
+for t in "" 1; do
+  export TRACE="${t}"
+  check "keys${t}: generated" generate "keys${t}" "" "" "" "" "${rkey}" "${skey}"
+  check "keys${t}: keys.conf" keys_are "keys${t}" "radarr.api_key=${rkey}" \
+    "sonarr.api_key=${skey}"
+  check "keys${t}: no defaults file" no_lang "keys${t}"
+  check "keys${t}: no key in the output" eval \
+    "! grep -qF -e '${rkey}' -e '${skey}' '${scratch}/keys${t}.out'"
+  check "keys${t}: sonarr alone" generate "keys1${t}" "" "" "" "" "" "${skey}"
+  check "keys${t}: sonarr alone, keys.conf" keys_are "keys1${t}" "sonarr.api_key=${skey}"
+  check "keys${t}: with urls and audio" generate "keysall${t}" "" ger "${rurl}" "${surl}" \
+    "${rkey}" "${skey}"
+  check "keys${t}: with urls, keys.conf" keys_are "keysall${t}" "radarr.api_key=${rkey}" \
+    "sonarr.api_key=${skey}"
+  check "keys${t}: with urls, no key in the defaults file" eval \
+    "! grep -qF -e '${rkey}' -e '${skey}' '$(defaults_file "keysall${t}")'"
+  check "keys${t}: with urls, no key in the output" eval \
+    "! grep -qF -e '${rkey}' -e '${skey}' -e arr.example '${scratch}/keysall${t}.out'"
+  check "keys${t}: control character refused" eval \
+    "! generate keysbad${t} '' '' '' '' \"\$(printf 'ab\\ncd')\""
+  check "keys${t}: refused, no keys file" test ! -e "$(keys_file "keysbad${t}")"
+done
+unset TRACE
+
+# nothing set: neither file
+check "nothing: no keys file" test ! -e "$(keys_file none)"
 
 # systemd's own check of the generated units (with tern.target, which the automounts
 # are wanted by, beside them)

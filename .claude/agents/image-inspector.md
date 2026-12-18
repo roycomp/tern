@@ -20,7 +20,7 @@ program, `tern-shell`, runs on LibreELEC (`docs/decisions/0008-tern-shell-no-kod
 
 ## The MDBList key (personal images)
 
-The main checkout's gitignored `.libreelec/options` may set `TERN_MDBLIST_KEY` and
+The main checkout's gitignored `build-options` may set `TERN_MDBLIST_KEY` and
 `TERN_TMDB_KEY`, the user's keys for a ratings service and a metadata service. When set,
 `tern-shell`'s recipe writes them into one file of the image, `/usr/share/tern-shell/keys.conf`,
 as the library's starting values, and nowhere else. A key's value and its length must never
@@ -28,7 +28,7 @@ appear in a tool result, the log or your reply. Report only whether each is set,
 matches. Everything below is written for `TERN_MDBLIST_KEY`; do the same for `TERN_TMDB_KEY`.
 
 - Read it only inside one Bash command, into a variable, and `unset K` at the end of that
-  command: `K=$(. <main checkout>/.libreelec/options; printf %s "$TERN_MDBLIST_KEY")`,
+  command: `K=$(. <main checkout>/build-options; printf %s "$TERN_MDBLIST_KEY")`,
   then `[ -n "$K" ] || exit 1` (an empty pattern matches every file). Shell state does not
   carry over, so read it again in each command that needs it.
 - Pass it only to `command grep -aoF -- "$K" <file> | wc -l` (a count) or

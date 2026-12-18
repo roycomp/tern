@@ -76,7 +76,7 @@ the one exception).
   or LibreELEC's checkout. The reference copy in `.work/reference/xbmc` is the one thing you
   may create or move to another commit.
 - Never touch the user's Pi. Never open `docs/private.md` or the gitignored
-  `.libreelec/options` (the developer's private options).
+  `build-options` (the developer's private options).
 - Stop what you start; no process left behind.
 
 ## Report back

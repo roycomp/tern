@@ -26,7 +26,7 @@ is a summary.
 - Never build as root, never use `sudo`. A missing host package is reported back for the user
   to install.
 - Never `git push`. Never touch the user's Pi.
-- Never print, search or log the gitignored `.libreelec/options`: it holds the developer's
+- Never print, search or log the gitignored `build-options`: it holds the developer's
   private options. No build of yours needs it.
 - Permanent source changes to a Tern package go in its `packages/tern/<pkg>/` (patches in
   its `patches/`); to a LibreELEC package, as a patch in `patches/libreelec/` that adds the
@@ -48,7 +48,7 @@ is a summary.
   run every `make` with `BUILD_DIR=<main checkout> SOURCES_DIR=<main checkout>/sources`
   (see `libreelec/config/path`), and `tools/tern/cargo.sh` with
   `TERN_BUILD_DIR=<main checkout>/build.Tern-RPi5.aarch64-<version>`. Without them a worktree
-  starts a cold build that takes hours. The build reads the gitignored `.libreelec/options`
+  starts a cold build that takes hours. The build reads the gitignored `build-options`
   from the current checkout's own root by itself; leave it alone (above).
 - Builds outlast the 10-minute foreground limit. Run them with `run_in_background`, then
   read the logs while you wait.

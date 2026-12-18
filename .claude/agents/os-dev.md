@@ -103,7 +103,7 @@ services on (`/storage/.cache/services/`) to see what must happen without it.
   `libreelec/` itself: `make` refuses to build with changes there it didn't make.
 - Defaults carry no one's setup: region, timezone, keyboard, languages, shares, services
   (requirement of 2026-12-08). Never open `docs/private.md` or the gitignored
-  `.libreelec/options` (the developer's private options); nothing you do needs it.
+  `build-options` (the developer's private options); nothing you do needs it.
 - Tern never writes to a network share (`CLAUDE.md`): every share mount is `ro`, fixed in the
   recipe with no setting that changes it (build.md, "Test media"; `tests/test-media-mount.sh`).
 - Check with the `package-builder` agent's rules: `make package PKG=<pkg>`,

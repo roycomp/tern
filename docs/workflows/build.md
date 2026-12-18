@@ -38,7 +38,7 @@ defaults there, and Tern's generated options refuse it.
   `<file>.url` (where it came from) next to it, then re-run. (`get` trusts the `.sha256` file
   without re-hashing, so never skip the check.)
 - **Personal images** (private settings preset): put them in the gitignored
-  `.libreelec/options` at the repository root, never in git or the knowledge base. The build
+  `build-options` at the repository root, never in git or the knowledge base. The build
   reads it in place (see [Options](#options)). An image built with one contains it, so it is
   for its owner only. A change takes effect at the next `make image`.
   - `TERN_MEDIA_MOUNT="nfs://host/path smb://host/share/path …"`: the test media
@@ -67,6 +67,16 @@ defaults there, and Tern's generated options refuse it.
     the build. The recipe never prints a value, its length, or a refused value, even with
     `set -x` tracing on (it turns tracing off around them). Written at install
     (`post_install`), like the shares: in an image, not in `install_pkg/`.
+  - `TERN_RADARR_URL`, `TERN_SONARR_URL` (`http://host:port`, plus a base path if the
+    instance has one) and `TERN_RADARR_KEY`, `TERN_SONARR_KEY`: the user's Radarr and
+    Sonarr ([ADR-0015](../decisions/0015-requests-to-radarr-and-sonarr.md)). The URLs go
+    into `defaults.conf` as `radarr.url=`/`sonarr.url=` (checked: `http://` or `https://`,
+    no space or control character, at most 200; the program checks them again), the keys
+    into `keys.conf` as `radarr.api_key=`/`sonarr.api_key=`, like the library's keys. All
+    are starting values: the box's Settings › Requests changes them. Never printed.
+  - The file moved here from `.libreelec/options` on 2026-12-18; a file left at the old
+    place stops the build (`write_options` in `tools/tern/libreelec.sh`) rather than be
+    ignored without a word.
 - Output in `target/`, named `Tern-RPi5.aarch64-<version>`:
   - `….img.gz` (+ `.sha256`): the **SD card image**, for a fresh install.
   - `….tar` (+ `.sha256`): the **update file**, for an installed system.
@@ -124,7 +134,7 @@ LibreELEC's distro options), `projects/RPi/options`, `projects/RPi/devices/RPi5/
 `libreelec/.libreelec/options` reads:
 - `distributions/Tern/late-options`: the few values Tern must set over the project's or the
   device's (today: no `dvb-firmware` in `FIRMWARE`);
-- then the developer's own `.libreelec/options` from Tern's root, in place: never copied,
+- then the developer's own `build-options` from Tern's root, in place: never copied,
   never printed.
 
 ### The patches
@@ -253,7 +263,7 @@ fetch); to read what LibreELEC changed between two pins, use a full clone of Lib
 `TERN_UI` names the front end `tern-shell` is built with
 ([ADR-0011](../decisions/0011-core-and-ui-apart.md), point 5;
 [ADR-0012](../decisions/0012-gpu-prerequisites.md)); nothing is chosen at run time. Set it in
-the environment (`TERN_UI=spike make image`) or in the gitignored `.libreelec/options`, which
+the environment (`TERN_UI=spike make image`) or in the gitignored `build-options`, which
 wins over the environment; unset, it is `text`. Any other value stops the build
 (`TERN_UI: text, spike, probe or home`). A change rebuilds `tern-shell` (its `PKG_STAMP`).
 
@@ -479,7 +489,7 @@ Nothing is set up on the Pi by hand. `tern-shell` looks in three places:
   source). To edit them by hand: change `/storage/.config/tern-sources.conf` (copy the seed
   to start from it) and `systemctl status tern-sources.service` shows the run (a run that
   changes nothing prints nothing); `tern-shell`'s Settings does the same.
-- **`TERN_MEDIA_MOUNT`** in `.libreelec/options`: one or more URLs separated by spaces, each
+- **`TERN_MEDIA_MOUNT`** in `build-options`: one or more URLs separated by spaces, each
   `nfs://host/path` or `smb://host/share/path`, letters, digits and `. _ - /` only
   (no commas, ports or credentials; the host starts with a letter or digit). It writes the
   seed, one source per URL: `<name>` being the URL's last path component, `type`, `host`

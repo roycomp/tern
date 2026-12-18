@@ -31,7 +31,7 @@ branch tracks one, else `git log origin/main..HEAD`, or the range the caller giv
 - Also search for generic patterns: private IPv4/IPv6 addresses, MAC addresses, `/home/`,
   e-mail addresses other than GitHub no-reply ones, and anything that looks like a password,
   token, API key or Wi-Fi key.
-- The gitignored `.libreelec/options` holds the developer's private options and may hold a key
+- The gitignored `build-options` holds the developer's private options and may hold a key
   (an API key). Never print the file or any line of it. To count matches of a key in a diff or
   in commit messages you may read it into a shell variable inside one command and print only
   counts; never its value or length. If the file, or anything under `.libreelec/`, is tracked,

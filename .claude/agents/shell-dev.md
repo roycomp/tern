@@ -121,7 +121,7 @@ copied or translated line by line. Name in the log what you learned from where (
 - Never `git push`; commit only when the caller asks. Never touch the user's Pi.
 - Package builds follow the `package-builder` agent's rules; never a full image unless the
   caller says the user asked.
-- Never open the gitignored `.libreelec/options` (the developer's private options) or
+- Never open the gitignored `build-options` (the developer's private options) or
   `docs/private.md`. No addresses, regions, account names or other personal details in code,
   defaults, tests, comments or logs; defaults carry no one's setup.
 - Stop what you start: no test binary or build left running.
