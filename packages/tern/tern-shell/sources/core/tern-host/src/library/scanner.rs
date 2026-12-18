@@ -248,7 +248,7 @@ impl Scanner {
                 .filter_map(|p| due.get(p).map(|d| d.at))
                 .min()
                 .unwrap_or(now + self.daily);
-            let arriving = self.arrivals.next_due();
+            let arriving = self.arrivals.next_due(Instant::now());
             let next = arriving.map_or(next, |a| a.min(next));
             let mut wish = self.shared.lock();
             while !wish.stop && !wish.requested {

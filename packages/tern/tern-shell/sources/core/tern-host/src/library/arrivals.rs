@@ -36,6 +36,9 @@ use crate::api::library as conv;
 
 /// The most rows waiting to be said (past it, the oldest is let go).
 pub(crate) const ARRIVALS_WAITING: usize = 256;
+/// A row settled and still waiting (its title not matched yet, or the store busy) is looked
+/// at again this often, besides after each match.
+pub(crate) const RECHECK: Duration = Duration::from_secs(30);
 
 /// A row an import added, waiting to be said.
 #[derive(Clone, Copy, Debug)]
@@ -107,12 +110,24 @@ impl Arrivals {
         }
     }
 
-    /// When a row waiting is due to be looked at again (to settle, or to be said unmatched);
-    /// none while none waits.
-    pub(crate) fn next_due(&self) -> Option<Instant> {
+    /// When a row waiting is next due to be looked at after `now`: its title's rows settled
+    /// ([`ArrTiming::settle`] after it came), then its wait over (said unmatched) or
+    /// [`RECHECK`] on, whichever is first; always later than `now`; none while none waits.
+    pub(crate) fn next_due(&self, now: Instant) -> Option<Instant> {
         self.lock()
             .iter()
-            .map(|w| (w.came + self.settle).min(w.came + self.wait))
+            .map(|w| {
+                let settled = w.came + self.settle;
+                if settled > now {
+                    return settled;
+                }
+                let unmatched = w.came + self.wait;
+                if unmatched > now {
+                    unmatched.min(now + RECHECK)
+                } else {
+                    now + RECHECK
+                }
+            })
             .min()
     }
 
@@ -386,7 +401,7 @@ mod tests {
         );
         r.arrivals.check(&mut r.lib, t0 + Duration::from_secs(3));
         assert!(r.said().is_empty(), "said once");
-        assert_eq!(r.arrivals.next_due(), None);
+        assert_eq!(r.arrivals.next_due(t0), None);
     }
 
     /// A film not asked for through Tern is said not requested; one never matched is said
@@ -461,6 +476,44 @@ mod tests {
         );
     }
 
+    /// A row waiting for its title is next due always after now: at its settling, then at
+    /// its wait's end or [`RECHECK`] on (never at once: the scanner would spin).
+    #[test]
+    fn a_row_waiting_unmatched_is_due_later_never_now() {
+        let Some(mut r) = Rig::new(line!(), 600_000) else {
+            return;
+        };
+        let f = add(&mut r, "Heat (1995)/Heat (1995).mkv", true, Some(949));
+        let t0 = Instant::now();
+        r.arrivals.came(&[f], t0);
+        assert_eq!(r.arrivals.next_due(t0), Some(t0 + TEST_SETTLE));
+        let wait = Duration::from_millis(600_000);
+        for after in [
+            TEST_SETTLE,
+            TEST_SETTLE + Duration::from_millis(1),
+            Duration::from_secs(9),
+            Duration::from_secs(60),
+            wait - Duration::from_secs(10),
+            wait,
+            wait + Duration::from_secs(5),
+        ] {
+            let now = t0 + after;
+            // checked as the scanner does: still unmatched, it waits
+            r.arrivals
+                .check(&mut r.lib, now.min(t0 + wait - Duration::from_millis(1)));
+            let due = r.arrivals.next_due(now).expect("it waits");
+            assert!(due > now, "{after:?}: due at once");
+            assert!(due <= now + RECHECK, "{after:?}: too far");
+            assert!(due <= (t0 + wait).max(now + RECHECK));
+        }
+        assert_eq!(
+            r.arrivals.next_due(t0 + wait - Duration::from_secs(10)),
+            Some(t0 + wait),
+            "its wait's end, sooner than a recheck"
+        );
+        assert!(r.said().is_empty());
+    }
+
     /// A row gone before it is said is never said.
     #[test]
     fn a_row_gone_is_not_said() {
@@ -473,6 +526,6 @@ mod tests {
         r.arrivals
             .check(&mut r.lib, Instant::now() + Duration::from_secs(1));
         assert!(r.said().is_empty());
-        assert_eq!(r.arrivals.next_due(), None);
+        assert_eq!(r.arrivals.next_due(Instant::now()), None);
     }
 }
