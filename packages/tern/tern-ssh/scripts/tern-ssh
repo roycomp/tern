@@ -1,0 +1,220 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026-present Tern (https://github.com/roycomp/tern)
+#
+# tern-ssh: switches SSH on or off and changes root's password, for the program (ADR-0017,
+# point 4). Run as root (tern-shell does); busybox sh, so the new password only ever lives
+# in a shell variable, in the shell's own printf (a builtin: no process, no command line)
+# and on busybox's cryptpw's standard input.
+#
+#   tern-ssh status        stdout, two lines, in this order, then exit 0:
+#                              ssh=on|off
+#                              password=default|changed
+#                          ssh=on when /storage/.cache/services/sshd.conf exists (what
+#                          LibreELEC's sshd.service starts on), else off. password=default
+#                          when root's hash in /storage/.cache/shadow is the SHA-512 hash of
+#                          the image's default (/usr/share/tern-ssh/default-password,
+#                          ROOT_PASSWORD at build time, else "tern") made with the hash's
+#                          own salt; anything else (another password, a locked or empty
+#                          field, an unknown hash type) is changed. When the shadow file has
+#                          no readable root entry the second line is password=unknown and
+#                          the exit code is 1.
+#   tern-ssh enable        copies the image's sshd.conf into /storage/.cache/services/ (the
+#                          file LibreELEC's settings wrote), removes sshd.disabled and
+#                          starts sshd.service. Prints "ok". Exit 0; 1 when a step failed.
+#   tern-ssh disable       renames sshd.conf to sshd.disabled (or creates it), which
+#                          tern-sshd-defaults.service honours (it never copies the default
+#                          back), and stops sshd.service. Prints "ok". Exit 0; 1 on failure.
+#   tern-ssh set-password  reads the new password from the standard input only: the
+#                          password, then at most one newline, then end of input. Never from
+#                          the command line or the environment; it is never printed, logged
+#                          or stored (only its salted SHA-512 hash, in the shadow file's
+#                          root line, replaced whole through a file renamed over it, mode
+#                          000 as LibreELEC keeps it). A running sshd needs no restart.
+#                          Prints "ok". Exit 0.
+#                          Refused with nothing changed (exit 3, one line on stderr,
+#                          "tern-ssh: refused: " and the reason): too-short (fewer than 8
+#                          bytes), too-long (more than 128 bytes), bad-character (a
+#                          control character, a tab or a carriage return included, or a
+#                          newline anywhere but the end).
+#
+# Exit codes: 0 done; 1 failed (a file or command failed, or password=unknown; a line on
+# stderr says what, never the password); 2 unknown command or arguments; 3 password refused.
+# Lengths are in bytes (the script runs with LC_ALL=C), so a password of 8 accented letters
+# counts as 16.
+#
+# For tests only: TERN_SSH_ROOT is put before every path ("" on the box) and, when set, the
+# caller's PATH is kept (the box's is fixed here), so a fake systemctl or cryptpw is found.
+
+LC_ALL=C
+export LC_ALL
+umask 077
+
+ROOT=${TERN_SSH_ROOT-}
+if [ -z "$ROOT" ]; then
+	PATH=/usr/sbin:/usr/bin:/sbin:/bin
+	export PATH
+fi
+SERVICES=$ROOT/storage/.cache/services
+SHADOW=$ROOT/storage/.cache/shadow
+DEFAULT_CONF=$ROOT/usr/share/services/sshd.conf
+DEFAULT_PW_FILE=$ROOT/usr/share/tern-ssh/default-password
+
+MIN=8
+MAX=128
+
+fail() {
+	echo "tern-ssh: $*" >&2
+	exit 1
+}
+
+ssh_state() {
+	if [ -f "$SERVICES/sshd.conf" ]; then echo on; else echo off; fi
+}
+
+# root's hash field from the shadow file; empty and failing when there is no root entry
+root_hash() {
+	[ -r "$SHADOW" ] || return 1
+	while IFS= read -r line || [ -n "$line" ]; do
+		case $line in
+		root:*)
+			rest=${line#root:}
+			echo "${rest%%:*}"
+			return 0
+			;;
+		esac
+	done <"$SHADOW"
+	return 1
+}
+
+default_password() {
+	dp=
+	[ -r "$DEFAULT_PW_FILE" ] && IFS= read -r dp <"$DEFAULT_PW_FILE"
+	[ -n "$dp" ] || dp=tern
+	printf '%s' "$dp"
+}
+
+# default, changed or unknown
+password_state() {
+	hash=$(root_hash) || {
+		echo unknown
+		return
+	}
+	case $hash in
+	'$6$'*'$'*)
+		salt=${hash#'$6$'}
+		salt=${salt%%'$'*}
+		case $salt in
+		'' | rounds=*)
+			echo changed
+			return
+			;;
+		esac
+		dp=$(default_password)
+		check=$(printf '%s\n' "$dp" | cryptpw -m sha512 -S "$salt" 2>/dev/null)
+		if [ -n "$check" ] && [ "$check" = "$hash" ]; then echo default; else echo changed; fi
+		;;
+	*) echo changed ;;
+	esac
+}
+
+cmd_status() {
+	echo "ssh=$(ssh_state)"
+	state=$(password_state)
+	echo "password=$state"
+	[ "$state" != unknown ]
+}
+
+cmd_enable() {
+	[ -f "$DEFAULT_CONF" ] || fail "missing $DEFAULT_CONF"
+	mkdir -p "$SERVICES" || fail "cannot create $SERVICES"
+	cp "$DEFAULT_CONF" "$SERVICES/sshd.conf.tern-new" || fail "cannot write sshd.conf"
+	mv "$SERVICES/sshd.conf.tern-new" "$SERVICES/sshd.conf" || fail "cannot write sshd.conf"
+	rm -f "$SERVICES/sshd.disabled" || fail "cannot remove sshd.disabled"
+	systemctl start sshd.service >/dev/null 2>&1 || fail "sshd.service did not start"
+	echo ok
+}
+
+cmd_disable() {
+	mkdir -p "$SERVICES" || fail "cannot create $SERVICES"
+	if [ -f "$SERVICES/sshd.conf" ]; then
+		mv "$SERVICES/sshd.conf" "$SERVICES/sshd.disabled" || fail "cannot write sshd.disabled"
+	else
+		: >"$SERVICES/sshd.disabled" || fail "cannot write sshd.disabled"
+	fi
+	systemctl stop sshd.service >/dev/null 2>&1 || fail "sshd.service did not stop"
+	echo ok
+}
+
+refuse() {
+	pw=
+	echo "tern-ssh: refused: $1" >&2
+	exit 3
+}
+
+cmd_set_password() {
+	# the password is the first line; any further input, even an empty line, refuses
+	pw=
+	IFS= read -r pw || [ -n "$pw" ] || refuse too-short
+	extra=
+	if IFS= read -r extra || [ -n "$extra" ]; then
+		refuse bad-character
+	fi
+	case $pw in
+	*[[:cntrl:]]*) refuse bad-character ;;
+	esac
+	[ ${#pw} -ge $MIN ] || refuse too-short
+	[ ${#pw} -le $MAX ] || refuse too-long
+
+	[ -f "$SHADOW" ] || fail "no shadow file"
+	hash=$(printf '%s\n' "$pw" | cryptpw -m sha512 2>/dev/null)
+	pw=
+	case $hash in
+	'$6$'*) ;;
+	*) fail "could not hash the password" ;;
+	esac
+	case $hash in
+	*[!A-Za-z0-9./\$]*) fail "unexpected hash" ;;
+	esac
+
+	tmp=$SHADOW.tern-new
+	found=
+	: >"$tmp" || fail "cannot write the shadow file"
+	while IFS= read -r line || [ -n "$line" ]; do
+		case $line in
+		root:*)
+			found=1
+			printf '%s\n' "root:$hash:${line#root:*:}"
+			;;
+		*) printf '%s\n' "$line" ;;
+		esac
+	done <"$SHADOW" >"$tmp"
+	if [ -z "$found" ]; then
+		rm -f "$tmp"
+		fail "no root entry in the shadow file"
+	fi
+	chmod 000 "$tmp" || {
+		rm -f "$tmp"
+		fail "cannot protect the shadow file"
+	}
+	mv "$tmp" "$SHADOW" || {
+		rm -f "$tmp"
+		fail "cannot replace the shadow file"
+	}
+	sync
+	echo ok
+}
+
+usage() {
+	echo "usage: tern-ssh status|enable|disable|set-password (password on stdin)" >&2
+	exit 2
+}
+
+[ $# -eq 1 ] || usage
+case $1 in
+status) cmd_status ;;
+enable) cmd_enable ;;
+disable) cmd_disable ;;
+set-password) cmd_set_password ;;
+*) usage ;;
+esac

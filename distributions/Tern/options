@@ -69,6 +69,9 @@
 # Sleep with the TV: the bootloader's HDMI wake sources (packages/tern/tern-sleep)
   ADDITIONAL_PACKAGES+=" tern-sleep"
 
+# SSH on or off and root's password, run by the program as root (packages/tern/tern-ssh)
+  ADDITIONAL_PACKAGES+=" tern-ssh"
+
 # The media sources as read-only network mounts, mounted on first access
 # (packages/tern/tern-sources)
   ADDITIONAL_PACKAGES+=" tern-sources"

@@ -183,7 +183,9 @@ fetch); to read what LibreELEC changed between two pins, use a full clone of Lib
   `python3 -I -B packages/tern/tern-sources/tests/test_tern_sources.py`), `tern-timezone` (the time zone
   set by itself from where the box's public address is: what it sends and how to stop it
   in [the considerations](../considerations.md#time-zone-lookups-2026-12-16); its checks,
-  `python3 -I -B packages/tern/tern-timezone/tests/test_tern_timezone.py`) and
+  `python3 -I -B packages/tern/tern-timezone/tests/test_tern_timezone.py`), `tern-ssh` (the root
+  helper for SSH's choice, [below](#ssh-network-time); its checks,
+  `python3 -I -B packages/tern/tern-ssh/tests/test_tern_ssh.py`) and
   `tern-system` (what the settings add-on brought and the boot still needs: the
   backup-restore and factory-reset targets; the default hostname; and a 32 MB journal in
   RAM, see
@@ -423,6 +425,31 @@ With no settings screen yet, the image is for development:
   - An **updated box** keeps what its `/storage` says: SSH on with its own options and
     password where it was on; **off where it was switched off** (`sshd.disabled`). Then add
     `ssh` to `cmdline.txt`, which starts sshd whatever `/storage` says.
+- **`tern-ssh`** (package `packages/tern/tern-ssh`, ADR-0017 point 4) is the root helper the
+  program runs (`tern-shell` is root) to switch SSH and change root's password. It is
+  called directly, one command per run, not through a file and a `.path` unit, because the
+  new password must arrive on standard input and never sit in a file or on a command line.
+  The interface is in the header of `/usr/bin/tern-ssh`:
+  - `tern-ssh status`: prints `ssh=on|off` then `password=default|changed` (exit 0; the
+    second line is `password=unknown` and the exit code 1 when the shadow file has no
+    root entry). `on` means `/storage/.cache/services/sshd.conf` exists. `default` means
+    root's SHA-512 hash is the one of the image's default password
+    (`/usr/share/tern-ssh/default-password`, `ROOT_PASSWORD` at build time) made with the
+    hash's own salt (busybox `cryptpw -m sha512 -S <salt>`); nothing is stored.
+  - `tern-ssh enable` / `disable`: copy the image's `sshd.conf` in (remove `sshd.disabled`)
+    and start `sshd.service`, or rename `sshd.conf` to `sshd.disabled` (which
+    `tern-sshd-defaults.service` honours) and stop it. Print `ok`; exit 1 on failure.
+  - `tern-ssh set-password`: the new password on standard input only, one line (8 to 128
+    bytes, no control character, no newline but the last); only its salted hash goes into
+    root's line of `/storage/.cache/shadow` (renamed over the file, mode 000). Prints `ok`;
+    exit 3 with `tern-ssh: refused: too-short|too-long|bad-character` on stderr and
+    nothing changed. Exit 2 is a wrong command line.
+  - busybox in this build has `cryptpw` (SHA-512) and `passwd` but not `chpasswd`
+    (`CONFIG_CHPASSWD` is off in LibreELEC's `busybox-target.conf`), hence `cryptpw`. The
+    hash lives in `/storage/.cache/shadow`, which LibreELEC's `usercache-setup` keeps
+    across updates (it only re-merges root's line), so a changed password survives them.
+  - A `ssh` word on the kernel command line starts sshd whatever `sshd.conf` says (see
+    above); `tern-ssh` knows nothing of it.
 - **Wired network:** connman brings Ethernet up with DHCP by itself. Hostname `tern`
   (`DISTRO_HOSTNAME`, set by `tern-system` just before LibreELEC's `network-base.service`; the
   kernel's default is `Tern`), or `/storage/.cache/hostname` where a box has one; avahi announces
