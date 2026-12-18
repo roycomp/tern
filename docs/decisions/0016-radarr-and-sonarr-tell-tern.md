@@ -1,0 +1,80 @@
+# 0016: Radarr and Sonarr tell Tern about imports and deletions
+
+Status: accepted 2026-12-18 (the user: Radarr and Sonarr "tell tern when a movie has been
+downloaded and imported ... so tern can automatically add the title to its library too. same
+goes for if i delete a title"; "the simplest config requiring the least manual
+configuration"; "this should require confirmation from the user to allow tern to install the
+connection helpers on sonarr and radarr. it should not happen automatically when
+radarr/sonarr addresses and apis are entered into tern ... tern should also add as many
+checks to make sure its adding the connection addons as safely as possible").
+
+## Context
+
+ADR-0015 lets Tern request titles; the library only learns of a fetched title at its next
+scan (daily, at start, or "Update library"). Radarr and Sonarr can call an HTTP URL on their
+events (a "Webhook" connection under Settings → Connect), and keep a history Tern can read
+with the key it already has. Facts of their APIs (Radarr v5+, Sonarr v4.0.5+):
+`docs/logs/2026-12-18-arr-webhooks-reference.md` (local).
+
+## Decision
+
+1. **The files on the share stay the truth.** An event never deletes or writes anything on a
+   share and never adds a row by itself: it makes Tern look at the folder it names (a
+   targeted scan). The worst a forged event can do is cause a rescan of a folder.
+2. **Catch-up, read-only, always on** while an instance is set up (address and key): at
+   start, at wake and every 5 minutes, `GET /api/v3/history/since` for imports, renames and
+   file deletions after the last one handled (kept on the box; the first time: from now, no
+   replay of old history). Whole titles deleted leave no history: once an hour (and at
+   start) Tern compares the instance's titles (`GET /movie`, `/series`: ids and whether a
+   file is there) with its own, and looks at the folders of those gone.
+3. **The notification ("Tern" connection), only after the user confirms.** Entering an
+   address and key changes nothing on the instance. Settings offers "Let Radarr tell Tern
+   about new and deleted files"; picking it shows exactly what will be added (an entry named
+   for the box, a Webhook to the box's address, the events) and adds it only on "Add".
+   Updating it (the box's address changed, the entry was altered) and removing it are asked
+   the same way. No code path in the core installs, updates or removes an entry except an
+   explicit request from a UI.
+4. **Checks before anything is written to an instance** (each must pass, else nothing is
+   written and the reason is shown):
+   1. `GET /system/status`: the key is accepted and `appName` is the app the setting is for
+      (Radarr for `radarr.url`), at least the minimum version.
+   2. The box's address for the URL is the local address of Tern's own connection to the
+      instance, and must be a private one (IPv4 RFC 1918 or IPv6 ULA).
+   3. `GET /notification`: Tern's own entry is found by the marker in its URL (the box's id,
+      random, kept on the box), never by name alone. An entry that isn't Tern's is never
+      changed or removed; a name clash with one stops the install.
+   4. The entry is built from the instance's own `GET /notification/schema` Webhook template:
+      only the name, URL, method (POST), username and password, and the event switches are
+      set (films: import, upgrade, rename, file deleted, film deleted; shows: likewise with
+      series deleted; everything else off, `onImportComplete` included); other fields keep
+      the template's values; `tags: []`.
+   5. `POST /notification/test` first: the instance must answer success **and** Tern must
+      have received that authenticated Test event.
+   6. Create (or update Tern's own entry by its id), then read it back and compare; if it
+      differs, Tern removes the entry it has just made and reports it.
+   7. Removal reads the entry by id first and deletes it only if the marker is Tern's.
+5. **The listener on the box** runs only while an entry is installed or an install is under
+   way: HTTP on one fixed port, `POST` to the path of its marker only; HTTP Basic with a
+   random password per instance (a secret on the box, never shown or logged); the sender's
+   address must be the one the confirmed Test came from; body at most 1 MiB, 5 s per
+   request, one at a time; anything else is refused without detail. Only the events above
+   are read; others (and `Test` outside an install) are ignored.
+6. **What an event does.** The instance's path is mapped to a place by matching its last
+   folders and file name against the places (learnt once per instance, checked each time).
+   Import: the folder is scanned a few seconds later (again later if the share doesn't show
+   the file yet), the title matched by the instance's TMDB id (Sonarr: TVDB/TMDB). Upgrade and
+   rename: the new file is added and the old one's watched mark, play count, last played
+   and resume point are carried over to it (`user_state` is per file). File or title
+   deleted: a row goes at once (not after the 30 days kept for offline places) only if its
+   place is reachable and the file is really gone. A title removed with its files kept stays
+   in Tern.
+
+## Consequences
+
+- Without the notification, new titles show up within about 5 minutes (catch-up); with it,
+  within seconds.
+- Events the instance couldn't deliver (box off or asleep) are not resent; the catch-up and
+  the scans cover them.
+- A box that changes address shows "Needs updating" for its entry until the user confirms.
+- An instance whose webhooks come from a different address than the confirmed Test (a
+  container network change) is refused until the entry is updated.
