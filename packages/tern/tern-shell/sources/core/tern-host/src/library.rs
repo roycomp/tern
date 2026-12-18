@@ -39,8 +39,10 @@
 //! Requests to the user's Radarr and Sonarr add one more ([`arr`]): `library-arr`, one
 //! request at a time over the LAN. It also reads what they tell (ADR-0016: their history
 //! every [`told::ArrTiming::catch_up`], their titles hourly), keeping only its place in
-//! each history in the store; what they told is carried out by the scanner ([`told`]),
-//! which alone writes the files' rows.
+//! each history in the store; what they told is carried out by `library-told`
+//! ([`scanner::ToldScanner`], [`told`]): a folder scanned alone, at nice 19, also while a
+//! file plays (when the whole scans wait), so an import's arrival is said over the video
+//! too. It and the scanner alone write the files' rows.
 //!
 //! The loop keeps the items it has passed to the UI (their files and resume points), so a
 //! `Play` of one opens at once, in order with the requests after it; only an item it hasn't
@@ -269,7 +271,10 @@ struct Wish {
     /// folder or batch and writes nothing more. Emptied as the next round begins, before it
     /// reads the sources' list (which no longer names them).
     forgotten: std::collections::BTreeSet<PathBuf>,
-    /// What Radarr and Sonarr told, for the scanner ([`told`]; at most
+    /// How many media sources were removed so far: the told thread's scan stops when it
+    /// moves on (that thread keeps no rounds to empty `forgotten` by).
+    forgets: u64,
+    /// What Radarr and Sonarr told, for the told thread ([`told`]; at most
     /// [`told::TOLD_QUEUE`]).
     told: std::collections::VecDeque<told::Told>,
 }
@@ -290,7 +295,7 @@ impl Shared {
         self.changed.notify_all();
     }
 
-    /// What `service` told, for the scanner in `wait` (`false`: the queue is full, or the
+    /// What `service` told, for the told thread in `wait` (`false`: the queue is full, or the
     /// library ends).
     pub(crate) fn tell(
         &self,
@@ -325,6 +330,8 @@ pub(crate) struct LibraryHost {
     pictures: Option<SyncSender<pictures::PictureJob>>,
     worker: Option<JoinHandle<()>>,
     scanner: Option<JoinHandle<()>>,
+    /// What Radarr and Sonarr told, carried out also while a file plays ([`scanner`]).
+    teller: Option<JoinHandle<()>>,
     fetcher: Option<JoinHandle<()>>,
     decoder: Option<JoinHandle<()>>,
     searcher: Option<JoinHandle<()>>,
@@ -348,6 +355,7 @@ impl LibraryHost {
         let (fetch_ready_tx, fetch_ready_rx) = mpsc::channel::<bool>();
         let (pictures_ready_tx, pictures_ready_rx) = mpsc::channel::<bool>();
         let (search_ready_tx, search_ready_rx) = mpsc::channel::<bool>();
+        let (told_ready_tx, told_ready_rx) = mpsc::channel::<bool>();
         let (arr_ready_tx, arr_ready_rx) = mpsc::channel::<bool>();
         let shared = Arc::new(Shared::default());
         let fetch = Arc::new(fetcher::FetchShared::default());
@@ -369,6 +377,7 @@ impl LibraryHost {
                     pictures_ready_tx,
                     search_ready_tx,
                     arr_ready_tx,
+                    told_ready_tx,
                 ],
             )
         })?;
@@ -377,6 +386,7 @@ impl LibraryHost {
             pictures: Some(pictures_tx),
             worker: Some(worker),
             scanner: None,
+            teller: None,
             fetcher: None,
             decoder: None,
             searcher: None,
@@ -454,6 +464,22 @@ impl LibraryHost {
             asked,
         };
         host.arrer = Some(threads::spawn("library-arr", move || a.run(arr_ready_rx))?);
+        let t = scanner::ToldScanner {
+            path: cfg.path.clone(),
+            roots: cfg.roots.clone(),
+            sources: cfg.sources.clone(),
+            source: (cfg.source)(),
+            wall: cfg.wall.clone(),
+            shared: shared.clone(),
+            fetch: fetch.clone(),
+            notify: notify.clone(),
+            teller: told::Teller::default(),
+            told_retry: cfg.arr_timing.retry.clone(),
+            arrivals,
+        };
+        host.teller = Some(threads::spawn("library-told", move || {
+            t.run(told_ready_rx)
+        })?);
         let s = scanner::Scanner {
             path: cfg.path,
             roots: cfg.roots,
@@ -467,9 +493,6 @@ impl LibraryHost {
             shared,
             fetch,
             notify,
-            teller: told::Teller::default(),
-            told_retry: cfg.arr_timing.retry,
-            arrivals,
         };
         host.scanner = Some(threads::spawn("library-scan", move || s.run(ready_rx))?);
         Ok(host)
@@ -565,6 +588,7 @@ impl LibraryHost {
         self.shared.set(|w| {
             w.offline.retain(|p| !p.starts_with(&root));
             w.forgotten.insert(root.clone());
+            w.forgets += 1;
         });
         self.send(Job::ForgetPlace(root))
     }
@@ -606,6 +630,9 @@ impl Drop for LibraryHost {
         }
         if let Some(t) = self.scanner.take() {
             join_within(t, SCANNER_PATIENCE, "scanner");
+        }
+        if let Some(t) = self.teller.take() {
+            join_within(t, SCANNER_PATIENCE, "told thread");
         }
         // between two requests, or in one (bounded by its timeout): left after a while
         if let Some(t) = self.fetcher.take() {

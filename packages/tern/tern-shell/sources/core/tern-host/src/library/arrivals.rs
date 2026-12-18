@@ -110,6 +110,11 @@ impl Arrivals {
         }
     }
 
+    /// Whether a row waits to be said (its title's match goes on while a file plays).
+    pub(crate) fn waiting(&self) -> bool {
+        !self.lock().is_empty()
+    }
+
     /// When a row waiting is next due to be looked at after `now`: its title's rows settled
     /// ([`ArrTiming::settle`] after it came), then its wait over (said unmatched) or
     /// [`RECHECK`] on, whichever is first; always later than `now`; none while none waits.

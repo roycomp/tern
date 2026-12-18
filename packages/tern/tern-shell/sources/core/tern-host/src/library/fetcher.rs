@@ -622,8 +622,10 @@ impl Control for Ctl<'_> {
         !w.stop
     }
 
+    /// A file plays and no import waits for its title: an arrival's match goes on while
+    /// one plays (said over the video), the rest of the round with it until it is said.
     fn playing(&self) -> bool {
-        self.shared.lock().playing
+        self.shared.lock().playing && !self.arrivals.waiting()
     }
 
     fn interrupted(&self) -> bool {
@@ -1668,6 +1670,22 @@ mod tests {
         assert_eq!(offline_after(0, false, true), 1, "retried soon");
         assert_eq!(offline_after(3, false, true), 3, "not further out");
         assert_eq!(offline_after(3, true, true), 1);
+    }
+
+    /// While a file plays the round waits, unless an import waits for its title: its match
+    /// goes on (said over the video).
+    #[test]
+    fn an_import_waiting_lets_the_round_go_on_while_a_file_plays() {
+        let shared = Arc::new(FetchShared::default());
+        let (t, _heard) = thread(&shared);
+        let mut r = report();
+        let c = ctl(&t, &mut r);
+        assert!(!c.playing());
+        shared.playing(true);
+        assert!(c.playing(), "the round waits");
+        t.arrivals
+            .came(&[tern_library::store::FileId(7)], std::time::Instant::now());
+        assert!(!c.playing(), "an arrival's match goes on");
     }
 
     /// The round's world as the thread makes it, for a test of its parts.

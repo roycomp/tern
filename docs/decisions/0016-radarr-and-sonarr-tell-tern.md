@@ -96,6 +96,9 @@ with the key it already has. Facts of their APIs (Radarr v5+, Sonarr v4.0.5+):
    8 s of each other are one arrival with a count and the first episode; `requested` when
    the title was asked for through Tern in the last 30 days (`RequestTitle`, kept in
    `arr-requested.conf` beside the entries' state, mode 0600). Ordinary scans say nothing.
+   What an instance tells is carried out on a thread of its own at nice 19, also while a
+   file plays (the whole scans still wait), and the TMDB thread goes on while an arrival
+   waits for its title, so the notice comes over the video too.
 
 ## Consequences
 

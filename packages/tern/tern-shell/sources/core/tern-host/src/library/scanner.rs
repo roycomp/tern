@@ -11,9 +11,14 @@
 //! while its place is scanned stops that scan at its next folder or batch
 //! (`LibraryHost::forget_place`), and nothing of it is written after.
 //!
-//! Between rounds it carries out what Radarr and Sonarr told, once due ([`super::told`]):
-//! a folder scanned alone, a state carried, a row dropped; the rows changed told the same
-//! way as a round's, and the TMDB thread woken for what is new.
+//! What Radarr and Sonarr told is carried out on a thread of its own, `library-told`
+//! ([`ToldScanner`], [`super::told`]), once due: a folder scanned alone, a state carried, a
+//! row dropped; the rows changed told the same way as a round's, and the TMDB thread woken
+//! for what is new. It runs at the lowest priority (nice 19) and goes on while a file plays
+//! (an import's arrival is said over the video too; one folder, not a round), and says the
+//! arrivals once due ([`super::arrivals`]). A whole scan's walk that passed the folder
+//! before keeps the row (`tern_library::scan`: a row added since a scan began isn't
+//! missing by it).
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -43,6 +48,18 @@ pub(super) struct Scanner {
     pub(super) progress_every: Duration,
     pub(super) shared: Arc<Shared>,
     /// Woken after each round: what it found is matched.
+    pub(super) fetch: Arc<super::fetcher::FetchShared>,
+    pub(super) notify: Notify,
+}
+
+/// The thread that carries out what the instances told (the module's comment).
+pub(super) struct ToldScanner {
+    pub(super) path: PathBuf,
+    pub(super) roots: Vec<Root>,
+    pub(super) sources: SourceFolders,
+    pub(super) source: Box<dyn Source + Send>,
+    pub(super) wall: WallClock,
+    pub(super) shared: Arc<Shared>,
     pub(super) fetch: Arc<super::fetcher::FetchShared>,
     pub(super) notify: Notify,
     /// What the instances told, and their mappings.
@@ -143,20 +160,20 @@ fn wait_while_playing(shared: &Shared) {
 
 /// A scan for what an instance told: stops at the program's end, or when a media source is
 /// removed meanwhile (its place may be the one scanned: tried again later, among the
-/// places then); waits while a file plays.
+/// places then); goes on while a file plays (one folder, at the lowest priority).
 struct ToldPace<'a> {
     shared: &'a Shared,
+    /// [`super::Wish::forgets`] as the places were read.
+    forgets: u64,
 }
 
 impl Control for ToldPace<'_> {
     fn cancelled(&self) -> bool {
         let wish = self.shared.lock();
-        wish.stop || !wish.forgotten.is_empty()
+        wish.stop || wish.forgets != self.forgets
     }
 
-    fn step(&self) {
-        wait_while_playing(self.shared);
-    }
+    fn step(&self) {}
 }
 
 /// The places in the core's roots: the SD card's videos itself; each folder of the shares'
@@ -239,21 +256,14 @@ impl Scanner {
                 }
             }
             self.shared.set(|w| w.full_round = false);
-            self.told(&mut lib, &found);
-            self.arrivals.check(&mut lib, Instant::now());
-            // until the next place is due, a scan is asked, what an instance told is due, or
-            // the end
+            // until the next place is due, a scan is asked, or the end
             let next = found
                 .iter()
                 .filter_map(|p| due.get(p).map(|d| d.at))
                 .min()
                 .unwrap_or(now + self.daily);
-            let arriving = self.arrivals.next_due(Instant::now());
-            let next = arriving.map_or(next, |a| a.min(next));
             let mut wish = self.shared.lock();
             while !wish.stop && !wish.requested {
-                let told = wish.told.iter().map(|t| t.due).min();
-                let next = told.map_or(next, |t| t.min(next));
                 let left = next.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     break;
@@ -267,84 +277,6 @@ impl Scanner {
             }
             if wish.stop {
                 return;
-            }
-        }
-    }
-
-    /// What the instances told, due now, carried out among the places `found` (each once;
-    /// a file not there yet looked for again later); the rows changed told.
-    fn told(&mut self, lib: &mut Library, found: &[PathBuf]) {
-        let now = Instant::now();
-        let due: Vec<super::told::Told> = {
-            let mut wish = self.shared.lock();
-            let (ready, later): (Vec<_>, Vec<_>) = wish.told.drain(..).partition(|t| t.due <= now);
-            wish.told.extend(later);
-            ready
-        };
-        if due.is_empty() {
-            return;
-        }
-        let pace = ToldPace {
-            shared: &self.shared,
-        };
-        let mut batch = super::told::Batch::default();
-        let mut changed = false;
-        for t in due {
-            if self.shared.lock().stop {
-                return;
-            }
-            let places: Vec<PathBuf> = {
-                let wish = self.shared.lock();
-                found
-                    .iter()
-                    .filter(|p| !forgotten(&wish, p))
-                    .cloned()
-                    .collect()
-            };
-            let done = self.teller.carry_out(
-                &t,
-                lib,
-                self.source.as_mut(),
-                &places,
-                (self.wall)(),
-                &pace,
-                &mut batch,
-            );
-            match done {
-                Ok(d) => changed |= d.changed(),
-                Err(()) => match self.told_retry.get(t.tries) {
-                    Some(wait) => {
-                        let again = super::told::Told {
-                            due: Instant::now() + *wait,
-                            tries: t.tries + 1,
-                            ..t
-                        };
-                        let mut wish = self.shared.lock();
-                        if !super::told::push(&mut wish.told, again) {
-                            log!("library: an instance's event is lost: too many wait");
-                        }
-                    }
-                    None => log!(
-                        "library: a file {} named isn't found on the box: left to the scans",
-                        t.service.name()
-                    ),
-                },
-            }
-        }
-        self.arrivals.came(&batch.arrived, Instant::now());
-        if changed {
-            self.fetch.kick();
-            for kind in KINDS {
-                for row in [Row::RecentlyAdded, Row::Resume] {
-                    (self.notify)(LibraryNote::Event(
-                        LibraryEvent::RowChanged { row, kind },
-                        Vec::new(),
-                    ));
-                }
-                (self.notify)(LibraryNote::Event(
-                    LibraryEvent::ListChanged { kind },
-                    Vec::new(),
-                ));
             }
         }
     }
@@ -477,6 +409,139 @@ impl Scanner {
         share_listed
     }
 }
+
+impl ToldScanner {
+    pub(super) fn run(mut self, ready: Receiver<bool>) {
+        // the worker opens the store first (and brings its schema up to date)
+        if !ready.recv().unwrap_or(false) {
+            return;
+        }
+        if let Err(e) = crate::nice::set_this_thread(crate::nice::LOWEST) {
+            log!("library: the told thread keeps its priority: {e}");
+        }
+        let Some(mut lib) = super::open(&self.path) else {
+            return;
+        };
+        loop {
+            // until what an instance told is due, an arrival is, or the end
+            let arriving = self.arrivals.next_due(Instant::now());
+            {
+                let mut wish = self.shared.lock();
+                loop {
+                    if wish.stop {
+                        return;
+                    }
+                    let now = Instant::now();
+                    let told = wish.told.iter().map(|t| t.due).min();
+                    let next = [told, arriving]
+                        .into_iter()
+                        .flatten()
+                        .min()
+                        .unwrap_or(now + IDLE);
+                    let left = next.saturating_duration_since(now);
+                    if left.is_zero() {
+                        break;
+                    }
+                    wish = self
+                        .shared
+                        .changed
+                        .wait_timeout(wish, left)
+                        .map(|(g, _)| g)
+                        .unwrap_or_else(|p| p.into_inner().0);
+                    if wish.told.iter().any(|t| t.due <= Instant::now()) {
+                        break;
+                    }
+                }
+            }
+            self.told(&mut lib);
+            self.arrivals.check(&mut lib, Instant::now());
+        }
+    }
+
+    /// What the instances told, due now, carried out among the places (each once; a file
+    /// not there yet looked for again later); the rows changed told.
+    fn told(&mut self, lib: &mut Library) {
+        let now = Instant::now();
+        let due: Vec<super::told::Told> = {
+            let mut wish = self.shared.lock();
+            let (ready, later): (Vec<_>, Vec<_>) = wish.told.drain(..).partition(|t| t.due <= now);
+            wish.told.extend(later);
+            ready
+        };
+        if due.is_empty() {
+            return;
+        }
+        // a source removed from here on stops the scans; the list read after names it not
+        let forgets = self.shared.lock().forgets;
+        let sources = match (self.sources)() {
+            Ok(s) => s,
+            Err(e) => {
+                log!("library: the media sources' list can't be read ({e}): no share scanned");
+                Vec::new()
+            }
+        };
+        let found = places(self.source.as_mut(), &self.roots, &sources);
+        let pace = ToldPace {
+            shared: &self.shared,
+            forgets,
+        };
+        let mut batch = super::told::Batch::default();
+        let mut changed = false;
+        for t in due {
+            if self.shared.lock().stop {
+                return;
+            }
+            let done = self.teller.carry_out(
+                &t,
+                lib,
+                self.source.as_mut(),
+                &found,
+                (self.wall)(),
+                &pace,
+                &mut batch,
+            );
+            match done {
+                Ok(d) => changed |= d.changed(),
+                Err(()) => match self.told_retry.get(t.tries) {
+                    Some(wait) => {
+                        let again = super::told::Told {
+                            due: Instant::now() + *wait,
+                            tries: t.tries + 1,
+                            ..t
+                        };
+                        let mut wish = self.shared.lock();
+                        if !super::told::push(&mut wish.told, again) {
+                            log!("library: an instance's event is lost: too many wait");
+                        }
+                    }
+                    None => log!(
+                        "library: a file {} named isn't found on the box: left to the scans",
+                        t.service.name()
+                    ),
+                },
+            }
+        }
+        self.arrivals.came(&batch.arrived, Instant::now());
+        if changed {
+            self.fetch.kick();
+            for kind in KINDS {
+                for row in [Row::RecentlyAdded, Row::Resume] {
+                    (self.notify)(LibraryNote::Event(
+                        LibraryEvent::RowChanged { row, kind },
+                        Vec::new(),
+                    ));
+                }
+                (self.notify)(LibraryNote::Event(
+                    LibraryEvent::ListChanged { kind },
+                    Vec::new(),
+                ));
+            }
+        }
+    }
+}
+
+/// How long the told thread sleeps with nothing due (woken when something is told).
+const IDLE: Duration = Duration::from_secs(3600);
 
 fn add(c: &mut ScanCounts, r: &Report) {
     let n = |v: usize| v as u64;

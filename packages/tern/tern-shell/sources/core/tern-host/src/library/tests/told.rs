@@ -689,3 +689,66 @@ fn an_upgrade_is_not_said_arrived() {
     r.comes(Duration::from_millis(500), |_| false);
     assert!(arrivals(&r.heard).is_empty(), "{:?}", arrivals(&r.heard));
 }
+
+/// While a file plays, an import Radarr told is scanned and said arrived (the notice over
+/// the video); a whole scan asked meanwhile waits until the file stops.
+#[test]
+fn an_import_is_said_arrived_while_a_file_plays_and_a_whole_scan_waits() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = Fs::with(&[(
+        "/media/network/films/Old Film (2019)/Old Film (2019).mkv",
+        5,
+    )]);
+    let stand = Stand::new();
+    let mut cfg = told_config(&scratch, &fs, &stand);
+    cfg.arr_timing.arrival_wait = Duration::from_millis(100);
+    let mut r = Rig::start(cfg);
+    r.scanned();
+    let before = r.heard.len();
+    r.host.playing(true);
+    r.host.scan();
+    let new = "/media/network/films/New Film (2021)/New Film (2021).mkv";
+    fs.add(new, 7);
+    stand.history(&[row(
+        3,
+        "downloadFolderImported",
+        r#""importedPath":"/data/movies/New Film (2021)/New Film (2021).mkv""#,
+        "x",
+        "New Film (2021)",
+    )]);
+    r.comes(Duration::from_millis(300), |_| false);
+    r.host.set_arr(radarr());
+    assert!(
+        r.comes(Duration::from_secs(5), |n| matches!(
+            n,
+            LibraryNote::Event(LibraryEvent::Arrived { .. }, _)
+        )),
+        "{:?}",
+        r.heard
+    );
+    let said = arrivals(&r.heard);
+    assert_eq!(
+        said.iter().map(|a| a.title.as_str()).collect::<Vec<_>>(),
+        ["New Film"]
+    );
+    // the whole scan asked before still waits for the file to stop
+    assert!(
+        !r.heard[before..]
+            .iter()
+            .any(|n| matches!(n, LibraryNote::Event(LibraryEvent::Scanned { .. }, _))),
+        "{:?}",
+        r.heard
+    );
+    r.host.playing(false);
+    r.scanned();
+    let mut lib = Library::open(&scratch.db()).expect("the store");
+    let id = row_id(&mut lib, new).expect("its row");
+    assert!(
+        lib.item(id)
+            .expect("read")
+            .is_some_and(|(_, missing)| !missing)
+    );
+}
