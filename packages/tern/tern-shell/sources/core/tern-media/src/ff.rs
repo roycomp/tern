@@ -388,6 +388,9 @@ unsafe extern "C" {
     fn tern_ff_par_mastering(p: *const AVCodecParameters, o: *mut RawMastering) -> c_int;
     fn tern_ff_par_cll(p: *const AVCodecParameters, cll: *mut c_uint, fall: *mut c_uint) -> c_int;
     fn tern_ff_par_dovi(p: *const AVCodecParameters) -> c_int;
+    fn tern_ff_par_dovi_level(p: *const AVCodecParameters) -> c_int;
+    fn tern_ff_packet_data(p: *const AVPacket, size: *mut c_int) -> *const u8;
+    fn tern_ff_packet_hdr10plus(p: *const AVPacket) -> c_int;
     fn tern_ff_frame_mastering(f: *const AVFrame, o: *mut RawMastering) -> c_int;
     fn tern_ff_frame_cll(f: *const AVFrame, cll: *mut c_uint, fall: *mut c_uint) -> c_int;
     fn tern_ff_packet_info(p: *const AVPacket, o: *mut PacketInfo);
@@ -509,6 +512,7 @@ unsafe extern "C" {
     fn av_strerror(errnum: c_int, buf: *mut c_char, size: usize) -> c_int;
     fn av_get_pix_fmt_name(fmt: c_int) -> *const c_char;
     fn avcodec_get_name(id: c_int) -> *const c_char;
+    fn avcodec_profile_name(id: c_int, profile: c_int) -> *const c_char;
     fn avformat_find_stream_info(
         ic: *mut AVFormatContext,
         options: *mut *mut AVDictionary,
@@ -659,6 +663,13 @@ pub fn codec_name(id: c_int) -> String {
     cstr_or(unsafe { avcodec_get_name(id) }, "unknown")
 }
 
+/// A codec's profile's name ("Main 10", "DTS-HD MA + DTS:X"); none for an unknown profile.
+pub fn profile_name(id: c_int, profile: c_int) -> Option<String> {
+    // SAFETY: looks up a static table; returns a static name or null for any id and profile.
+    let p = unsafe { avcodec_profile_name(id, profile) };
+    (!p.is_null()).then(|| cstr_or(p, ""))
+}
+
 /// Whether this FFmpeg has a decoder for the codec id.
 pub fn has_decoder(id: c_int) -> bool {
     // SAFETY: looks up a static codec table; any id is fine.
@@ -771,6 +782,16 @@ pub fn flush_log() {
 }
 
 /// The constants, once [`init`] succeeded.
+/// [`init`] for a part that may come first (a file's probe): FFmpeg made ready, its log
+/// level `warning`, unless it is already (the player's call sets its own).
+pub fn ready() -> Result<Consts, String> {
+    match CONSTS.get() {
+        Some(Ok(c)) => Ok(*c),
+        Some(Err(e)) => Err(e.clone()),
+        None => init("warning"),
+    }
+}
+
 pub fn consts() -> Consts {
     match CONSTS.get() {
         Some(Ok(c)) => *c,
@@ -883,6 +904,13 @@ impl Params {
         // SAFETY: as above.
         let v = unsafe { tern_ff_par_dovi(self.ptr) };
         (v >= 0).then_some(v as u32)
+    }
+
+    /// Dolby Vision's level, when the configuration record gives one.
+    pub fn dovi_level(&self) -> Option<u8> {
+        // SAFETY: as above.
+        let v = unsafe { tern_ff_par_dovi_level(self.ptr) };
+        u8::try_from(v).ok().filter(|l| *l > 0)
     }
 }
 
@@ -1158,6 +1186,27 @@ impl Packet {
         // SAFETY: `ptr` is a valid packet; the shim writes `i` only.
         unsafe { tern_ff_packet_info(self.ptr, &mut i) };
         i
+    }
+
+    /// The packet's bytes (borrowed: valid while the packet is).
+    pub fn data(&self) -> &[u8] {
+        let mut n: c_int = 0;
+        // SAFETY: `ptr` is a valid packet; the shim writes `n` and returns its data pointer
+        // (null when `n` is 0).
+        let p = unsafe { tern_ff_packet_data(self.ptr, &mut n) };
+        if p.is_null() || n <= 0 {
+            return &[];
+        }
+        // SAFETY: FFmpeg's packet owns `n` bytes at `p` (a reference-counted buffer) for as
+        // long as the packet is neither changed nor freed; the slice borrows `self`, which
+        // only `&mut self` or a drop could change or free.
+        unsafe { std::slice::from_raw_parts(p, n as usize) }
+    }
+
+    /// Whether the container gave HDR10+ metadata with the packet.
+    pub fn has_hdr10_plus(&self) -> bool {
+        // SAFETY: `ptr` is a valid packet; the shim only reads its side data.
+        unsafe { tern_ff_packet_hdr10plus(self.ptr) == 1 }
     }
 }
 

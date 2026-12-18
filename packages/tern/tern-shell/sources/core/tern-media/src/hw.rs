@@ -554,6 +554,67 @@ fn audio_codec(s: &ff::StreamInfo) -> Option<Codec> {
     }
 }
 
+/// A file's facts (`crate::probe`): opened as the player opens it, the profiles read, and
+/// the video's first packets looked through for HDR10+.
+pub(crate) fn probe_file(
+    path: &Path,
+) -> Result<crate::probe::FileFacts, crate::probe::ProbeFailure> {
+    use crate::probe::{PROBE_PACKETS, PROBE_READS, ProbeFailure, hevc_has_hdr10_plus};
+    let c = ff::ready().map_err(|e| {
+        log!("library: no FFmpeg for a probe: {e}");
+        ProbeFailure::NoProbe
+    })?;
+    let mut d = HwDemuxer::open(path).map_err(|e| match e.kind {
+        Some(FailureKind::NotFound) => ProbeFailure::NotFound,
+        Some(FailureKind::NotMedia) => ProbeFailure::NotMedia,
+        _ => ProbeFailure::Unreadable,
+    })?;
+    let streams = d.input.streams();
+    let video = d.info.video.as_ref().map(|v| (v.index, v.hevc));
+    let of = |i: usize| streams.iter().find(|s| s.index as usize == i);
+    let video_profile = video
+        .and_then(|(i, _)| of(i))
+        .and_then(|s| ff::profile_name(s.codec_id, s.profile));
+    let dovi_level = video
+        .and_then(|(i, _)| d.input.params(i))
+        .and_then(|p| p.dovi_level());
+    let dts_x = streams
+        .iter()
+        .filter(|s| {
+            s.codec_type == c.media_audio
+                && (s.profile == c.profile_dts_hd_ma_x || s.profile == c.profile_dts_hd_ma_x_imax)
+        })
+        .map(|s| s.index as usize)
+        .collect();
+    let mut hdr10_plus = false;
+    if let Some((index, hevc)) = video {
+        d.select(Some(index), None);
+        let (mut seen, mut reads) = (0, 0);
+        while seen < PROBE_PACKETS && reads < PROBE_READS {
+            reads += 1;
+            // the end, or a read error: what was found is the answer
+            let Ok(Some(pkt)) = d.input.read() else {
+                break;
+            };
+            if pkt.info().stream_index.max(0) as usize != index {
+                continue;
+            }
+            seen += 1;
+            if pkt.has_hdr10_plus() || (hevc && hevc_has_hdr10_plus(pkt.data())) {
+                hdr10_plus = true;
+                break;
+            }
+        }
+    }
+    Ok(crate::probe::FileFacts {
+        media: d.info.clone(),
+        video_profile,
+        dovi_level,
+        hdr10_plus,
+        dts_x,
+    })
+}
+
 impl HwDemuxer {
     fn open(path: &Path) -> Result<HwDemuxer, MediaError> {
         let input = ff::Input::open(path).map_err(open_err)?;

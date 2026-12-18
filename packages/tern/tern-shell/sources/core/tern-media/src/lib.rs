@@ -17,6 +17,7 @@ pub mod fake;
 pub mod fflog;
 mod outbox;
 mod player;
+pub mod probe;
 mod queue;
 pub mod soft;
 pub mod subs;

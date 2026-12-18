@@ -423,6 +423,32 @@ int tern_ff_par_dovi(const AVCodecParameters *p)
     return d->dv_profile * 100 + d->dv_bl_signal_compatibility_id;
 }
 
+// Dolby Vision configuration: the level (1 to 13), or -1 without a record.
+int tern_ff_par_dovi_level(const AVCodecParameters *p)
+{
+    const AVPacketSideData *sd = av_packet_side_data_get(p->coded_side_data, p->nb_coded_side_data,
+                                                         AV_PKT_DATA_DOVI_CONF);
+    if (!sd || sd->size < sizeof(AVDOVIDecoderConfigurationRecord))
+        return -1;
+    return ((const AVDOVIDecoderConfigurationRecord *)sd->data)->dv_level;
+}
+
+// A packet's bytes: its data (null when none) and their count in *size. They stay the
+// packet's, valid while it is neither changed nor freed.
+const uint8_t *tern_ff_packet_data(const AVPacket *p, int *size)
+{
+    *size = p->data && p->size > 0 ? p->size : 0;
+    return *size > 0 ? p->data : NULL;
+}
+
+// Whether a packet carries HDR10+ metadata from its container (Matroska's BlockAdditional,
+// which the demuxer gives as side data): 1 or 0.
+int tern_ff_packet_hdr10plus(const AVPacket *p)
+{
+    size_t n = 0;
+    return av_packet_get_side_data(p, AV_PKT_DATA_DYNAMIC_HDR10_PLUS, &n) != NULL && n > 0;
+}
+
 // The frame's side data (SEI): when the container has none.
 int tern_ff_frame_mastering(const AVFrame *f, struct tern_ff_mastering *o)
 {
