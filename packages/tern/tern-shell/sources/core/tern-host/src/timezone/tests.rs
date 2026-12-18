@@ -36,7 +36,7 @@ fn zoneinfo(dir: &Path) -> PathBuf {
         "America/Argentina/Buenos_Aires",
         "Etc/GMT+5",
         "UTC",
-        "GB",
+        "Japan",
         "Factory",
         "posixrules",
         "posix/Europe/Paris",

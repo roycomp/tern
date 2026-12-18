@@ -1230,7 +1230,7 @@ mod tests {
                 ..
             } => [K::Text {
                 rule: prefs::TextRule::Region,
-                suggestions: vec![String::new(), "GB".into()]
+                suggestions: vec![String::new(), "JP".into()]
             }],
             K::Text {
                 rule: prefs::TextRule::ArrUrl,

@@ -65,7 +65,7 @@ pub(crate) const TV: &str = r#"{
  "id":701,"name":"Harbour Lights","original_name":"Harbour Lights","first_air_date":"2019-01-15",
  "overview":"A lighthouse keeper and her neighbours.","episode_run_time":[0,42],
  "genres":[{"name":"Drama"}],"created_by":[{"id":97,"name":"Fen Hale"}],
- "content_ratings":{"results":[{"iso_3166_1":"US","rating":"TV-14"},{"iso_3166_1":"GB","rating":"12"}]},
+ "content_ratings":{"results":[{"iso_3166_1":"US","rating":"TV-14"},{"iso_3166_1":"JP","rating":"PG12"}]},
  "credits":{"cast":[{"id":98,"name":"Gil Park","character":"Keeper","order":0}]},
  "images":{"posters":[],"backdrops":[],"logos":[]},
  "poster_path":"/tvposter.jpg",
@@ -303,19 +303,19 @@ fn a_film_s_details_people_certification_and_pictures() {
 
 #[test]
 fn a_show_and_its_season() {
-    let t = read_tv(TV.as_bytes(), &ctx("en-GB")).expect("read");
+    let t = read_tv(TV.as_bytes(), &ctx("ja-JP")).expect("read");
     assert_eq!(
         (t.tmdb, t.title.as_str(), t.year),
         (701, "Harbour Lights", Some(2019))
     );
     assert_eq!(t.original_title, None, "the same as the title");
     assert_eq!(t.runtime, Some(42));
-    assert_eq!(t.certification.as_deref(), Some("12"));
+    assert_eq!(t.certification.as_deref(), Some("PG12"));
     assert_eq!(t.directors, vec![(97, "Fen Hale".to_string())]);
     assert_eq!(t.poster.map(|p| p.path), Some("/tvposter.jpg".into()));
     assert_eq!(t.logo, None);
     assert_eq!(t.imdb.as_deref(), Some("tt0000701"));
-    let s = read_season(SEASON.as_bytes(), &ctx("en-GB")).expect("season");
+    let s = read_season(SEASON.as_bytes(), &ctx("ja-JP")).expect("season");
     assert_eq!((s.number, s.name.as_deref()), (1, Some("Season 1")));
     assert_eq!(s.episodes.len(), 2);
     assert_eq!(
@@ -399,28 +399,28 @@ fn target(r: &Request) -> String {
 #[test]
 fn explore_s_discover_calls_ask_what_is_available_in_the_country() {
     use crate::explore::Source;
-    let gb = Context {
-        region: "GB".into(),
-        ..ctx("en-GB")
+    let jp = Context {
+        region: "JP".into(),
+        ..ctx("ja-JP")
     };
     assert_eq!(
-        target(&gb.discover(TitleKind::Film, Source::Watch, Discover::Popular, DAY, 1)),
-        "/3/discover/movie?language=en-GB&sort_by=popularity.desc&include_adult=false\
-         &include_video=false&watch_region=GB\
+        target(&jp.discover(TitleKind::Film, Source::Watch, Discover::Popular, DAY, 1)),
+        "/3/discover/movie?language=ja-JP&sort_by=popularity.desc&include_adult=false\
+         &include_video=false&watch_region=JP\
          &with_watch_monetization_types=flatrate%7Cfree%7Cads%7Crent%7Cbuy\
          &with_original_language=en&page=1"
     );
     assert_eq!(
-        target(&gb.discover(TitleKind::Film, Source::Release, Discover::Popular, DAY, 2)),
-        "/3/discover/movie?language=en-GB&sort_by=popularity.desc&include_adult=false\
-         &include_video=false&region=GB&with_release_type=5%7C4\
+        target(&jp.discover(TitleKind::Film, Source::Release, Discover::Popular, DAY, 2)),
+        "/3/discover/movie?language=ja-JP&sort_by=popularity.desc&include_adult=false\
+         &include_video=false&region=JP&with_release_type=5%7C4\
          &release_date.gte=2025-06-17&release_date.lte=2026-12-17\
          &with_original_language=en&page=2"
     );
     assert_eq!(
-        target(&gb.discover(TitleKind::Show, Source::Watch, Discover::Popular, DAY, 1)),
-        "/3/discover/tv?language=en-GB&sort_by=popularity.desc&include_adult=false\
-         &include_null_first_air_dates=false&watch_region=GB\
+        target(&jp.discover(TitleKind::Show, Source::Watch, Discover::Popular, DAY, 1)),
+        "/3/discover/tv?language=ja-JP&sort_by=popularity.desc&include_adult=false\
+         &include_null_first_air_dates=false&watch_region=JP\
          &with_watch_monetization_types=flatrate%7Cfree%7Cads%7Crent%7Cbuy\
          &with_original_language=en&page=1"
     );
@@ -430,19 +430,19 @@ fn explore_s_discover_calls_ask_what_is_available_in_the_country() {
         votes: 20,
     };
     assert_eq!(
-        target(&gb.discover(TitleKind::Film, Source::Watch, week, DAY, 1)),
-        "/3/discover/movie?language=en-GB&sort_by=vote_average.desc&vote_count.gte=20\
+        target(&jp.discover(TitleKind::Film, Source::Watch, week, DAY, 1)),
+        "/3/discover/movie?language=ja-JP&sort_by=vote_average.desc&vote_count.gte=20\
          &without_genres=99%2C10755&include_adult=false&include_video=false\
          &primary_release_date.lte=2026-12-17&primary_release_date.gte=2026-12-10\
-         &watch_region=GB&with_watch_monetization_types=flatrate%7Cfree%7Cads%7Crent%7Cbuy\
+         &watch_region=JP&with_watch_monetization_types=flatrate%7Cfree%7Cads%7Crent%7Cbuy\
          &with_original_language=en&page=1"
     );
     assert_eq!(
-        target(&gb.discover(TitleKind::Film, Source::Release, week, DAY, 1)),
-        "/3/discover/movie?language=en-GB&sort_by=vote_average.desc&vote_count.gte=20\
+        target(&jp.discover(TitleKind::Film, Source::Release, week, DAY, 1)),
+        "/3/discover/movie?language=ja-JP&sort_by=vote_average.desc&vote_count.gte=20\
          &without_genres=99%2C10755&include_adult=false&include_video=false\
          &primary_release_date.lte=2026-12-17&primary_release_date.gte=2026-12-10\
-         &region=GB&with_release_type=5%7C4&release_date.gte=2025-06-17\
+         &region=JP&with_release_type=5%7C4&release_date.gte=2025-06-17\
          &release_date.lte=2026-12-17&with_original_language=en&page=1"
     );
     // all time, shows, every language, another country, adult titles
@@ -469,7 +469,7 @@ fn explore_s_discover_calls_ask_what_is_available_in_the_country() {
             .target
             .contains("with_original_language")
     );
-    assert_eq!(gb.explore_scope(), "en-GB/GB/en");
+    assert_eq!(jp.explore_scope(), "ja-JP/JP/en");
     assert_eq!(any.explore_scope(), "de-DE/DE/any");
 }
 

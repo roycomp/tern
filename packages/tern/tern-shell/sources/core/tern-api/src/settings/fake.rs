@@ -1478,10 +1478,10 @@ mod tests {
             value,
         };
         assert!(matches!(
-            s.request(&set(1, Value::Text("gb".into()))),
+            s.request(&set(1, Value::Text("jp".into()))),
             SettingsEvent::Changed { .. }
         ));
-        assert_eq!(value(&s, "explore.region"), Value::Text("GB".into()));
+        assert_eq!(value(&s, "explore.region"), Value::Text("JP".into()));
         assert_eq!(
             s.request(&set(2, Value::Text("GBR".into()))),
             SettingsEvent::Refused {

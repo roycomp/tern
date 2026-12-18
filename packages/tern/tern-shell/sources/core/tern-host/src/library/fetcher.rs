@@ -1587,24 +1587,24 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            lists(shared.set_prefs(prefs("k"), "GB".into())),
+            lists(shared.set_prefs(prefs("k"), "JP".into())),
             ExploreList::ALL
         );
         assert_eq!(shared.lock().generation, generation + 1);
-        assert_eq!(shared.explore_state().scope, "en-US/GB/en");
+        assert_eq!(shared.explore_state().scope, "en-US/JP/en");
         let (ctx, _) = shared.search_context().expect("a context");
-        assert_eq!((ctx.region.as_str(), ctx.english_only), ("GB", true));
+        assert_eq!((ctx.region.as_str(), ctx.english_only), ("JP", true));
         let every = LibraryPrefs {
             english_only: false,
             ..prefs("k")
         };
         assert_eq!(
-            lists(shared.set_prefs(every.clone(), "GB".into())).len(),
+            lists(shared.set_prefs(every.clone(), "JP".into())).len(),
             10
         );
-        assert_eq!(shared.explore_state().scope, "en-US/GB/any");
+        assert_eq!(shared.explore_state().scope, "en-US/JP/any");
         assert!(
-            shared.set_prefs(every.clone(), "GB".into()).is_empty(),
+            shared.set_prefs(every.clone(), "JP".into()).is_empty(),
             "the same"
         );
         let generation = shared.lock().generation;
@@ -1612,7 +1612,7 @@ mod tests {
             top_rated_by: tern_core::prefs::RatingSource::RtCritics,
             ..every
         };
-        let top = lists(shared.set_prefs(by, "GB".into()));
+        let top = lists(shared.set_prefs(by, "JP".into()));
         assert_eq!(top.len(), 8);
         assert!(top.iter().all(|l| l.window().is_some()));
         assert_eq!(shared.lock().generation, generation, "no new round");

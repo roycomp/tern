@@ -2011,9 +2011,9 @@ fn the_time_zone_is_a_text_kept_in_the_store() {
 /// refused. Its English switch: on by default. Both in what the library takes.
 #[test]
 fn explore_s_region_and_english_switch() {
-    assert_eq!(parse_region(" gb "), Some("GB".into()));
+    assert_eq!(parse_region(" jp "), Some("JP".into()));
     assert_eq!(parse_region(""), Some(String::new()));
-    for bad in ["G", "GBR", "G1", "É", "en-GB", "U S"] {
+    for bad in ["J", "JPN", "G1", "É", "ja-JP", "U S"] {
         assert_eq!(parse_region(bad), None, "{bad:?}");
     }
     let mut p = prefs();

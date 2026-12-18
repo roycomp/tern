@@ -136,7 +136,7 @@
 //! on a streaming service there (with a subscription, free, or with ads) or to rent or buy as
 //! a download, or, for films, released there on disc or as a download in the last 18 months
 //! (TMDB's data; its streaming and rental offers come from JustWatch). The country is the
-//! setting `explore.region`, or, automatic, the country of `library.language` (`en-GB`: GB),
+//! setting `explore.region`, or, automatic, the country of `library.language` (`ja-JP`: JP),
 //! else the country of the box's time zone, else the US. With `explore.english_only` (on by
 //! default) the lists hold only titles first made in English. A change of either says every
 //! list changed ([`LibraryEvent::ExploreChanged`] for each of [`ExploreList::ALL`]). Each [`ExploreItem`] carries its kind, TMDB id, title, year, overview, poster and

@@ -457,12 +457,12 @@ fn explore_lists_come_with_the_library_s_film() {
     assert_eq!(r.explore_changed(week), None);
     // another country: every list said changed; the one kept is of the old country, so
     // it is fetched again, in the new one
-    let gb = LibraryPrefs {
+    let jp = LibraryPrefs {
         top_rated_by: RatingSource::RtCritics,
-        explore_region: "GB".into(),
+        explore_region: "JP".into(),
         ..keyed()
     };
-    let changed = r.host.set_prefs(gb.clone());
+    let changed = r.host.set_prefs(jp.clone());
     assert_eq!(changed.len(), ExploreList::ALL.len());
     let (again, _) = r.explore(ExploreList::Popular);
     assert!(matches!(again, Err(ExploreError::Loading)), "{again:?}");
@@ -472,11 +472,11 @@ fn explore_lists_come_with_the_library_s_film() {
         .into_iter()
         .rfind(|t| t.starts_with("/3/discover/movie?"))
         .expect("asked");
-    assert!(last.contains("&region=GB&"), "{last}");
+    assert!(last.contains("&region=JP&"), "{last}");
     // every language
     let every = LibraryPrefs {
         english_only: false,
-        ..gb
+        ..jp
     };
     assert_eq!(r.host.set_prefs(every).len(), ExploreList::ALL.len());
     let (again, _) = r.explore(ExploreList::Popular);

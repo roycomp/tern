@@ -113,7 +113,7 @@
 //!   (`LibraryEvent::ExploreChanged`), each fetched again in the new order when asked.
 //! - `explore.region`: the country whose streaming services, rentals and shops Explore's
 //!   lists are what is available in, [`TextRule::Region`]: empty (the default) for
-//!   automatic: the country of `library.language` (`en-GB`: GB), else the country of the
+//!   automatic: the country of `library.language` (`ja-JP`: JP), else the country of the
 //!   box's time zone, else `US`. Its suggestions are the empty one first, then the countries
 //!   of the library's languages.
 //! - `explore.english_only`: Explore's lists hold only titles first made in English, a
@@ -211,7 +211,7 @@ pub enum TextRule {
     /// `A-Z a-z 0-9 _ + - /`, no leading or trailing `/`, no empty part; empty for automatic.
     /// Kept trimmed.
     TimeZone,
-    /// A country as ISO 3166-1 has it, two letters (`GB`), any case; kept and shown in upper
+    /// A country as ISO 3166-1 has it, two letters (`JP`), any case; kept and shown in upper
     /// case. Empty for automatic.
     Region,
     /// Where a Radarr or a Sonarr answers: empty for off, else `http://` or `https://`, a

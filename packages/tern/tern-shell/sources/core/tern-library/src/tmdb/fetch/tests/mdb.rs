@@ -503,7 +503,7 @@ fn the_country_and_the_english_switch_go_into_every_call() {
         return;
     }
     let mut w = matched("mdb-region", false);
-    w.region = "GB".into();
+    w.region = "JP".into();
     w.english_only = false;
     let full: Vec<i64> = (1..=20).map(|i| 930_000 + i).collect();
     w.net.queued.push(Ok(ok(results(&full).as_bytes())));
@@ -518,12 +518,12 @@ fn the_country_and_the_english_switch_go_into_every_call() {
         3,
         "a full page, then its next; then the other source"
     );
-    assert!(tmdb[0].contains("&watch_region=GB&") && tmdb[0].ends_with("&page=1"));
-    assert!(tmdb[1].contains("&watch_region=GB&") && tmdb[1].ends_with("&page=2"));
-    assert!(tmdb[2].contains("&region=GB&with_release_type=5%7C4&"));
+    assert!(tmdb[0].contains("&watch_region=JP&") && tmdb[0].ends_with("&page=1"));
+    assert!(tmdb[1].contains("&watch_region=JP&") && tmdb[1].ends_with("&page=2"));
+    assert!(tmdb[2].contains("&region=JP&with_release_type=5%7C4&"));
     assert!(tmdb.iter().all(|t| !t.contains("with_original_language")));
     let kept = w.lib.explore_list("popular").expect("read").expect("kept");
-    assert_eq!(kept.language, "en-US/GB/any");
+    assert_eq!(kept.language, "en-US/JP/any");
     assert_eq!(kept.items.len(), 24, "20 + 3 + 1 new, each once");
 }
 

@@ -98,7 +98,7 @@ pub(crate) fn has_zone(zoneinfo: &Path, name: &str) -> bool {
 }
 
 /// The system's zones to offer, sorted: every zone ([`has_zone`]) named `Region/City` (up to
-/// [`MAX_DEPTH`] parts), and `UTC`; the old single names (`GB`, `EST5EDT`) and [`SKIPPED`]
+/// [`MAX_DEPTH`] parts), and `UTC`; the old single names (`Japan`, `EST5EDT`) and [`SKIPPED`]
 /// left out. At most [`MAX_ZONES`]; none when the folder can't be read.
 pub(crate) fn zones(zoneinfo: &Path) -> Vec<String> {
     let mut out = Vec::new();

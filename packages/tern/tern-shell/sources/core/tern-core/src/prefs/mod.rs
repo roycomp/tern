@@ -128,7 +128,7 @@ pub const DEFAULT_PICTURE_CACHE_MB: u64 = 2048;
 /// ([`RatingSource`]).
 pub const EXPLORE_TOP_RATED_BY: &str = "explore.top_rated_by";
 /// The country Explore's lists are what is available in ([`TextRule::Region`]): two letters
-/// (ISO 3166-1, `GB`), or empty for automatic (the library's language's country, else the
+/// (ISO 3166-1, `JP`), or empty for automatic (the library's language's country, else the
 /// time zone's, else [`DEFAULT_EXPLORE_REGION`]; `tern-host` works it out).
 pub const EXPLORE_REGION: &str = "explore.region";
 /// The country Explore falls back to when nothing names one.
