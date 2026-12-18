@@ -672,3 +672,5 @@ After trying image `bac9910-home`:
 - "all these keys should pre-populate the settings in tern during a build if their value are
   populated in the build-options file. if they are empty then those fields in the settings
   should be left blank and for the user to fill in on-device."
+- "keys are in" (the Radarr and Sonarr keys, in `build-options`): taken as the go for the
+  read-only checks from this machine against their instances.

@@ -2808,3 +2808,11 @@ for a new session now says `CLAUDE.md` is already loaded.
 - Tests: core 1309 + UI 310 pass (one known-flaky tern-host test passed on rerun); fmt and
   clippy clean. Not tried on the Pi; no image built. Logs: 2026-12-18-arr-events-core-a.md,
   -core-b.md, 2026-12-18-arr-hook-ui.md, 2026-12-18-arr-webhooks-reference.md.
+
+## 2026-12-18 — Radarr and Sonarr checked read-only from the workstation
+
+- With the keys in `build-options`: GETs only (status, entries, root folders, history, titles,
+  schema). Both instances are above ADR-0016's minimums; no entry clashes with Tern's name;
+  Radarr's title list (over 1 MiB) needs the raised 32 MiB cap, which it has. Tern's parsers,
+  run over the real answers in a scratch test (not committed), read two upgrades correctly
+  and every title's ids. Details: `docs/logs/2026-12-18-arr-real-check.md` (local).
