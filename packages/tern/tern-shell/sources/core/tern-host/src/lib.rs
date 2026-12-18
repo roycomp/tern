@@ -180,8 +180,13 @@ pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
         }
     };
     let roots = tern_core::browse::default_roots();
+    let sources_cfg = sources::SourcesConfig::on_the_box();
+    let folders = sources_cfg.clone();
     let cfg = shell::ShellConfig {
-        library: Some(library::LibraryConfig::on_the_box(roots.clone())),
+        library: Some(library::LibraryConfig::on_the_box(
+            roots.clone(),
+            Arc::new(move || folders.folders()),
+        )),
         roots,
         display_retry: DISPLAY_RETRY.to_vec(),
         display_min_gap: Duration::from_secs(1),
@@ -196,9 +201,7 @@ pub fn normal(stop: &StopSignals, ui: Box<dyn Ui>) -> ExitCode {
         front: front::FrontConfig::default(),
         power: Some(power::systemctl()),
         time_zone: Some(time_zone),
-        sources: Some(sources::SourcesKeeper::new(
-            sources::SourcesConfig::on_the_box(),
-        )),
+        sources: Some(sources::SourcesKeeper::new(sources_cfg)),
     };
     match shell::Shell::start(input, open, make, ui, cfg) {
         Ok(shell) => shell.run(&signals),

@@ -127,6 +127,9 @@ const WORKER_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else {
 pub(crate) type MakeSource = Arc<dyn Fn() -> Box<dyn Source + Send> + Send + Sync>;
 /// The time of day, in seconds since the epoch: what the store dates by.
 pub(crate) type WallClock = Arc<dyn Fn() -> i64 + Send + Sync>;
+/// The folders of the media sources the effective list names (the sources keeper's,
+/// `SourcesConfig::folders`): the only places under the shares' folder the scanner scans.
+pub(crate) type SourceFolders = Arc<dyn Fn() -> Result<Vec<PathBuf>, String> + Send + Sync>;
 /// Makes the HTTPS to TMDB (FFmpeg's TLS on the box; a fake in tests; none without FFmpeg).
 pub(crate) type MakeTransport = Arc<dyn Fn() -> Option<Box<dyn Transport>> + Send + Sync>;
 /// Makes the pictures' decoder (FFmpeg's on the box).
@@ -138,6 +141,8 @@ pub(crate) struct LibraryConfig {
     pub(crate) path: PathBuf,
     /// The core's places: what the scanner finds its places in.
     pub(crate) roots: Vec<Root>,
+    /// The media sources' folders: of the shares' folder's folders, only these are places.
+    pub(crate) sources: SourceFolders,
     pub(crate) source: MakeSource,
     pub(crate) wall: WallClock,
     pub(crate) daily: Duration,
@@ -162,11 +167,13 @@ pub(crate) struct LibraryConfig {
 }
 
 impl LibraryConfig {
-    /// The box's: the store at [`DEFAULT_PATH`], the core's listing, the system's clock.
-    pub(crate) fn on_the_box(roots: Vec<Root>) -> LibraryConfig {
+    /// The box's: the store at [`DEFAULT_PATH`], the core's listing, the system's clock,
+    /// the media sources the keeper's list names.
+    pub(crate) fn on_the_box(roots: Vec<Root>, sources: SourceFolders) -> LibraryConfig {
         LibraryConfig {
             path: PathBuf::from(DEFAULT_PATH),
             roots,
+            sources,
             source: Arc::new(|| Box::new(ReadOnly::new()) as Box<dyn Source + Send>),
             wall: Arc::new(wall_now),
             daily: DAILY,
@@ -231,6 +238,11 @@ struct Wish {
     /// The places the last scan of each couldn't list (a share offline), for the media
     /// sources' states ([`LibraryHost::offline_places`]).
     offline: std::collections::BTreeSet<PathBuf>,
+    /// The media sources' folders removed since the scanner's round began
+    /// ([`LibraryHost::forget_place`]): a scan of a place at or below one stops at its next
+    /// folder or batch and writes nothing more. Emptied as the next round begins, before it
+    /// reads the sources' list (which no longer names them).
+    forgotten: std::collections::BTreeSet<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -349,6 +361,7 @@ impl LibraryHost {
         let s = scanner::Scanner {
             path: cfg.path,
             roots: cfg.roots,
+            sources: cfg.sources,
             source: (cfg.source)(),
             wall: cfg.wall,
             daily: cfg.daily,
@@ -427,10 +440,15 @@ impl LibraryHost {
     /// A media source removed: the places at `root` and below taken out of the library at
     /// once (the worker's `Library::forget_place`: their files' rows and the user's state of
     /// them; the files never touched), then every kind's rows and lists said changed. Not a
-    /// UI's request: the sources keeper asks it after the list was written. `Busy` when the
+    /// UI's request: the sources keeper asks it after the list was written. A scan of the
+    /// place in progress is told first, so it stops and writes nothing more (its writes check
+    /// in their transaction, so none lands after the worker's removal). `Busy` when the
     /// worker's queue is full.
     pub(crate) fn forget_place(&self, root: PathBuf) -> Result<(), LibraryError> {
-        self.shared.lock().offline.retain(|p| !p.starts_with(&root));
+        self.shared.set(|w| {
+            w.offline.retain(|p| !p.starts_with(&root));
+            w.forgotten.insert(root.clone());
+        });
         self.send(Job::ForgetPlace(root))
     }
 

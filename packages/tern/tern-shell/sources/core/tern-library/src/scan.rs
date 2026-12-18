@@ -78,7 +78,9 @@ pub trait Source {
 /// got. The program's steps back while a file plays (`step` waits); a plain `AtomicBool` only
 /// cancels.
 pub trait Control {
-    /// Stop at the next step: between folders, between batches.
+    /// Stop at the next step: between folders, between batches. Asked again inside each
+    /// write transaction (the place's own, each batch's) before anything is written: once it
+    /// says yes, nothing more of the scan is written (the program's place removed meanwhile).
     fn cancelled(&self) -> bool;
     /// Called before each folder and each batch; may wait.
     fn step(&self) {}
@@ -502,7 +504,12 @@ pub fn apply(
             break;
         }
         let mut counts = Report::default();
-        lib.transaction(|lib| {
+        let written = lib.transaction(|lib| {
+            // asked again with the write lock held: a removal of the place that comes after
+            // this is a later transaction, and takes what this one writes
+            if ctl.cancelled() {
+                return Ok(false);
+            }
             for op in batch {
                 match *op {
                     Op::Changed(id, rel, st) => {
@@ -562,8 +569,12 @@ pub fn apply(
                     }
                 }
             }
-            Ok(())
+            Ok(true)
         })?;
+        if !written {
+            report.cancelled = true;
+            break;
+        }
         report.changed += counts.changed;
         report.back += counts.back;
         report.moved += counts.moved;
@@ -599,7 +610,17 @@ pub fn scan(
     if walked.cancelled {
         return Ok(head);
     }
-    let place = lib.place(root)?;
+    // the place made (at its first scan) only if the scan still goes on, the lock held
+    let Some(place) = lib.transaction(|lib| {
+        if ctl.cancelled() {
+            return Ok(None);
+        }
+        lib.place(root).map(Some)
+    })?
+    else {
+        head.cancelled = true;
+        return Ok(head);
+    };
     let known = lib.known_files(place)?;
     let planned = plan(&known, &walked);
     let first_scan = !lib.place_scanned(place)?;

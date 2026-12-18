@@ -633,3 +633,60 @@ fn a_list_that_can_t_be_read_is_refused_failed() {
     let a = s.ask(|id| SourcesRequest::List { id });
     assert!(matches!(sources(&a), Err(SourcesError::Failed(_))));
 }
+
+/// The passwords file's `Debug` (a block's and the file's) shows the names and the keys,
+/// never a value nor a line that holds one.
+#[test]
+fn the_passwords_debug_shows_no_password() {
+    let text = format!("# kept\n[tv]\npassword={PASSWORD}\n[films]\npassword = {PASSWORD}\n");
+    let ini = Ini::parse(&text, false);
+    for shown in [
+        format!("{ini:?}"),
+        format!("{ini:#?}"),
+        format!("{:?}", ini.blocks[1]),
+    ] {
+        assert!(!shown.contains(PASSWORD), "{shown}");
+        assert!(!shown.contains("Invented"), "{shown}");
+    }
+    let shown = format!("{ini:?}");
+    assert!(
+        shown.contains("\"tv\"") && shown.contains("\"password\""),
+        "{shown}"
+    );
+}
+
+/// The library's places under the shares' folder: the folders the effective list names
+/// (the seed's while the box has no list of its own), each once, a name the list doesn't
+/// take left out; none from a list that can't be read.
+#[test]
+fn the_sources_folders_are_the_effective_list_s() {
+    let mut s = Scratch::new(line!());
+    s.put(
+        "image/sources.conf",
+        "[seeded]\ntype=nfs\nhost=h\npath=/p\n",
+    );
+    assert_eq!(
+        s.keeper.cfg.folders(),
+        Ok(vec![PathBuf::from("/storage/network/seeded")])
+    );
+    s.put(
+        "config/tern-sources.conf",
+        "[films]\ntype=nfs\n[Bad Name]\ntype=nfs\n[tv]\ntype=smb\n[films]\ntype=nfs\n",
+    );
+    assert_eq!(
+        s.keeper.cfg.folders(),
+        Ok(["/storage/network/films", "/storage/network/tv"]
+            .map(PathBuf::from)
+            .to_vec())
+    );
+    s.ask(|id| SourcesRequest::Remove {
+        id,
+        name: name("tv"),
+    });
+    assert_eq!(
+        s.keeper.cfg.folders(),
+        Ok(vec![PathBuf::from("/storage/network/films")])
+    );
+    s.put("config/tern-sources.conf", "[a]\ntype=nfs\0\n");
+    assert!(s.keeper.cfg.folders().is_err());
+}

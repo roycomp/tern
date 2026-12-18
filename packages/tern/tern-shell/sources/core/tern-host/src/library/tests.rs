@@ -20,12 +20,61 @@ use tern_core::browse::{self, Entry, ListError, ListErrorKind, Listed, Listing, 
 use tern_library::scan::Stat;
 
 /// A file system in memory: files by absolute path, folders that fail to list (for a number
-/// of tries, or always), and how often each was listed.
+/// of tries, or always), and how often each was listed; a folder whose listing waits at a
+/// gate; and the media sources' list (none: [`SOURCES`]).
 #[derive(Default)]
 pub(crate) struct Disk {
     files: BTreeMap<PathBuf, Stat>,
     offline: BTreeMap<PathBuf, u32>,
     lists: BTreeMap<PathBuf, u32>,
+    gate: Option<Gate>,
+    sources: Option<Vec<&'static str>>,
+}
+
+/// The media sources the tests' list names unless a test says otherwise.
+const SOURCES: [&str; 4] = ["films", "tv", "tv2", "gone"];
+
+/// A folder whose listing waits until the test opens the gate (a scan held inside a place).
+#[derive(Clone)]
+pub(crate) struct Gate {
+    dir: PathBuf,
+    /// (a listing is at the gate, the gate is open)
+    state: Arc<(Mutex<(bool, bool)>, Condvar)>,
+}
+
+impl Gate {
+    fn new(dir: &str) -> Gate {
+        Gate {
+            dir: PathBuf::from(dir),
+            state: Arc::default(),
+        }
+    }
+
+    fn hold(&self) {
+        let (lock, cv) = &*self.state;
+        let mut st = lock.lock().expect("the gate");
+        st.0 = true;
+        cv.notify_all();
+        while !st.1 {
+            st = cv.wait(st).expect("the gate");
+        }
+    }
+
+    /// Waits (10 s at most) for a listing to reach the gate.
+    fn reached(&self) {
+        let (lock, cv) = &*self.state;
+        let st = lock.lock().expect("the gate");
+        let (st, _) = cv
+            .wait_timeout_while(st, Duration::from_secs(10), |s| !s.0)
+            .expect("the gate");
+        assert!(st.0, "the scan reached the gate");
+    }
+
+    fn open(&self) {
+        let (lock, cv) = &*self.state;
+        lock.lock().expect("the gate").1 = true;
+        cv.notify_all();
+    }
 }
 
 #[derive(Clone, Default)]
@@ -68,6 +117,10 @@ impl Fs {
 
 impl Source for Fs {
     fn list(&mut self, dir: &Path) -> Listing {
+        let gate = self.lock().gate.clone().filter(|g| g.dir == dir);
+        if let Some(g) = gate {
+            g.hold();
+        }
         let mut disk = self.lock();
         *disk.lists.entry(dir.to_path_buf()).or_default() += 1;
         if let Some(left) = disk.offline.get_mut(dir)
@@ -176,9 +229,18 @@ pub(crate) fn config_for_shell(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
 
 pub(crate) fn config(scratch: &Scratch, fs: &Fs) -> LibraryConfig {
     let fs = fs.clone();
+    let named = fs.clone();
     LibraryConfig {
         path: scratch.db(),
         roots: roots(),
+        sources: Arc::new(move || {
+            let names = named.lock().sources.clone();
+            Ok(names
+                .unwrap_or_else(|| SOURCES.to_vec())
+                .into_iter()
+                .map(|n| Path::new(SHARES).join(n))
+                .collect())
+        }),
         source: Arc::new(move || Box::new(fs.clone()) as Box<dyn Source + Send>),
         wall: Arc::new(|| 1_800_000_000),
         daily: Duration::from_secs(3600),
@@ -378,11 +440,15 @@ fn library() -> Fs {
     ])
 }
 
+/// The places: the videos, each drive, and each share the sources' list names (a folder
+/// there it doesn't name, a source removed whose mount lingers, isn't one; nor is a source
+/// named whose folder isn't there yet).
 #[test]
 fn the_places_are_the_videos_and_each_share_and_drive() {
     let fs = Fs::with(&[
         ("/media/videos/a.mkv", 1),
         ("/media/network/films/b.mkv", 1),
+        ("/media/network/removed/f.mkv", 1),
         ("/media/network/tv/c/d.mkv", 1),
         ("/media/usb/stick/e.mkv", 1),
     ]);
@@ -392,7 +458,13 @@ fn the_places_are_the_videos_and_each_share_and_drive() {
         path: PathBuf::from("/media/usb"),
     });
     let mut src: Box<dyn Source + Send> = Box::new(fs.clone());
-    let found = scanner::places(src.as_mut(), &roots);
+    let sources = [
+        "/media/network/films",
+        "/media/network/new",
+        "/media/network/tv",
+    ]
+    .map(PathBuf::from);
+    let found = scanner::places(src.as_mut(), &roots, &sources);
     assert_eq!(
         found,
         [
@@ -1101,6 +1173,47 @@ fn a_source_removed_takes_its_place_s_titles_out_at_once() {
         .forget_place(PathBuf::from("/media/network/gone"))
         .expect("asked");
     assert!(r.host.offline_places().is_empty());
+}
+
+/// A media source removed while its place is scanned: the scan stops at its next folder and
+/// writes nothing of it; the round goes on with the other places; the place, gone from the
+/// list, isn't scanned again (its mount still there); added again, it is.
+#[test]
+fn a_source_removed_while_its_place_is_scanned_is_not_scanned_back_in() {
+    if no_sqlite() {
+        return;
+    }
+    let scratch = Scratch::new(line!());
+    let fs = library();
+    let gate = Gate::new("/media/network/tv/Harbour Lights");
+    fs.lock().gate = Some(gate.clone());
+    let mut r = Rig::start(config(&scratch, &fs));
+    gate.reached();
+    fs.lock().sources = Some(vec!["films"]);
+    r.host
+        .forget_place(PathBuf::from("/media/network/tv"))
+        .expect("asked");
+    gate.open();
+    let counts = r.scanned();
+    assert_eq!((counts.places, counts.places_done), (2, 2));
+    assert_eq!(counts.new, 2, "the videos' files only");
+    let shows = |r: &mut Rig| r.all(Kind::Shows, Sort::Title).expect("shows").items.len();
+    assert_eq!(shows(&mut r), 0);
+    assert_eq!(
+        titles(&r.all(Kind::Films, Sort::Title).expect("films").items),
+        ["Paper Boat", "Ten Lanterns"]
+    );
+    // asked again: the share's folder is still there, but not in the list
+    let listed = fs.listed("/media/network/tv");
+    r.host.scan();
+    assert_eq!(r.scanned().places, 1);
+    assert_eq!(fs.listed("/media/network/tv"), listed);
+    assert_eq!(shows(&mut r), 0);
+    // added again: scanned in again
+    fs.lock().sources = None;
+    r.host.scan();
+    assert_eq!(r.scanned().places, 2);
+    assert_eq!(shows(&mut r), 1);
 }
 
 /// A show with specials (season 0) and two seasons, for the season requests.

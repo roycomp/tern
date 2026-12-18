@@ -87,6 +87,38 @@ pub(crate) struct SourcesConfig {
 }
 
 impl SourcesConfig {
+    /// The effective list ([`CONF`], else [`SEED`]) and whether it is the image's.
+    fn effective(&self) -> Result<(Ini, bool), String> {
+        match read_text(&self.conf)? {
+            Some(text) => Ok((Ini::parse(&text, true), false)),
+            None => {
+                let text = read_text(&self.seed)?.unwrap_or_default();
+                Ok((Ini::parse(&text, true), true))
+            }
+        }
+    }
+
+    /// The folders of the sources the effective list names (a name the list doesn't take
+    /// left out): the library's places under the shares' folder are these and no others, so
+    /// a source removed is never scanned back in, even while its mount lingers.
+    pub(crate) fn folders(&self) -> Result<Vec<PathBuf>, String> {
+        let (list, _) = self.effective()?;
+        let mut out: Vec<PathBuf> = Vec::new();
+        for b in &list.blocks {
+            let Some(name) = b.name.as_deref() else {
+                continue;
+            };
+            if SourceName::new(name).is_err() {
+                continue;
+            }
+            let folder = self.root.join(name);
+            if !out.contains(&folder) {
+                out.push(folder);
+            }
+        }
+        Ok(out)
+    }
+
     pub(crate) fn on_the_box() -> SourcesConfig {
         SourcesConfig {
             conf: PathBuf::from(CONF),
@@ -108,13 +140,32 @@ fn wipe(text: &mut String) {
 
 /// A `[name]` section (or the lines before the first, or after a header the helper doesn't
 /// take: `name` none), its lines as read, its keys and values, and whether a line of it is
-/// one the helper doesn't take (not `key=value`, a key set twice).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// one the helper doesn't take (not `key=value`, a key set twice). It may hold a password:
+/// not `Clone` (a copy nothing wipes), and its `Debug` shows the name and the keys only.
+#[derive(Default, PartialEq, Eq)]
 struct Block {
     name: Option<String>,
     lines: Vec<String>,
     pairs: Vec<(String, String)>,
     problem: bool,
+}
+
+impl std::fmt::Debug for Block {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Block")
+            .field("name", &self.name)
+            .field(
+                "keys",
+                &self
+                    .pairs
+                    .iter()
+                    .map(|(k, _)| k.as_str())
+                    .collect::<Vec<_>>(),
+            )
+            .field("lines", &self.lines.len())
+            .field("problem", &self.problem)
+            .finish()
+    }
 }
 
 impl Block {
@@ -149,7 +200,8 @@ impl Block {
 }
 
 /// An INI file as the helper reads it (its `parse`), every line kept for writing it back.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Its `Debug` is its sections' (no value shown); not `Clone`, as [`Block`].
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Ini {
     blocks: Vec<Block>,
 }
@@ -462,13 +514,7 @@ impl SourcesKeeper {
 
     /// The effective list and whether it is the image's.
     fn effective(&self) -> Result<(Ini, bool), SourcesError> {
-        match read_text(&self.cfg.conf).map_err(fail)? {
-            Some(text) => Ok((Ini::parse(&text, true), false)),
-            None => {
-                let text = read_text(&self.cfg.seed).map_err(fail)?.unwrap_or_default();
-                Ok((Ini::parse(&text, true), true))
-            }
-        }
+        self.cfg.effective().map_err(fail)
     }
 
     fn secrets(&self) -> Result<Secrets, SourcesError> {

@@ -565,6 +565,66 @@ fn cancelled_scans_write_nothing_or_whole_batches() {
     assert_eq!(r.new, BATCH + 7);
 }
 
+/// A scan told to stop from its `at`-th question on (counting from 0), as the program's
+/// is when the place's source is removed while it runs.
+struct StopsAt {
+    asked: std::cell::Cell<usize>,
+    at: usize,
+}
+
+impl Control for StopsAt {
+    fn cancelled(&self) -> bool {
+        let n = self.asked.get();
+        self.asked.set(n + 1);
+        n >= self.at
+    }
+}
+
+/// A scan stopped at any of its questions, the last ones inside the write transactions
+/// included (the place's making, a batch's): either it goes through whole, or nothing of
+/// the place is written after it was told; told before the place was made, the place isn't.
+#[test]
+fn a_scan_told_to_stop_writes_nothing_after_even_inside_a_transaction() {
+    if no_sqlite() {
+        return;
+    }
+    let s = Scratch::new("scan-stops-at");
+    // how often a whole scan asks
+    let count = StopsAt {
+        asked: std::cell::Cell::new(0),
+        at: usize::MAX,
+    };
+    let walked = {
+        let mut lib = Library::open(&s.0).expect("open");
+        let r = scan(&mut lib, &mut media(), Path::new(ROOT), 10_000, &count).expect("scan");
+        assert!(!r.cancelled && r.new > 0);
+        r.folders
+    };
+    let asked = count.asked.get();
+    // the walk asks once per folder; then the place's transaction, then a batch's check
+    // outside and inside its transaction
+    assert_eq!(asked, walked + 3, "one batch");
+    for at in 0..=asked {
+        let s = Scratch::new(&format!("scan-stops-at-{at}"));
+        let mut lib = Library::open(&s.0).expect("open");
+        let ctl = StopsAt {
+            asked: std::cell::Cell::new(0),
+            at,
+        };
+        let r = scan(&mut lib, &mut media(), Path::new(ROOT), 10_000, &ctl).expect("scan");
+        let places = lib.places().expect("places");
+        if at == asked {
+            assert!(!r.cancelled && r.new > 0, "{at}");
+            continue;
+        }
+        assert!(r.cancelled && r.new == 0, "{at}: {r:?}");
+        assert_eq!(places.len(), usize::from(at > walked), "{at}");
+        for p in places {
+            assert!(lib.known_files(p.id).expect("files").is_empty(), "{at}");
+        }
+    }
+}
+
 #[test]
 fn the_real_listing_reads_a_tree_and_leaves_it_as_it_was() {
     if no_sqlite() {

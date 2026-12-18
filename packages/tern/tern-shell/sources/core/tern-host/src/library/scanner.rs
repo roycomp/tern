@@ -4,10 +4,16 @@
 //! The library's scanner thread: the places found from the core's roots, each scanned when
 //! due (at start, at a `Scan`, a day after its last scan, a while after it was offline),
 //! stepping back while a file plays; the counts and the rows changed sent to the loop.
+//!
+//! Under the shares' folder the places are the media sources the effective list names
+//! (`SourcesConfig::folders`), never merely the folders there: a source removed whose mount
+//! lingers (busy, or not yet stopped by the helper) is not scanned back in. A source removed
+//! while its place is scanned stops that scan at its next folder or batch
+//! (`LibraryHost::forget_place`), and nothing of it is written after.
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -18,11 +24,13 @@ use tern_library::scan::{self, Control, Report, ScanError, Source};
 use tern_library::store::Library;
 
 use super::worker::{KINDS, Notify};
-use super::{LibraryNote, Shared, WallClock};
+use super::{LibraryNote, Shared, SourceFolders, WallClock};
 
 pub(super) struct Scanner {
     pub(super) path: PathBuf,
     pub(super) roots: Vec<Root>,
+    /// The media sources' folders, read at each round.
+    pub(super) sources: SourceFolders,
     pub(super) source: Box<dyn Source + Send>,
     pub(super) wall: WallClock,
     pub(super) daily: Duration,
@@ -42,10 +50,12 @@ struct Due {
     offline: usize,
 }
 
-/// The scan's answers to the loop's wishes: stop at the program's end, wait while a file
-/// plays, say the counts now and then.
+/// The scan's answers to the loop's wishes: stop at the program's end or when the place's
+/// source is removed, wait while a file plays, say the counts now and then.
 struct Pace<'a> {
     shared: &'a Shared,
+    /// The place scanned.
+    place: &'a Path,
     notify: &'a Notify,
     every: Duration,
     last: Cell<Instant>,
@@ -55,6 +65,11 @@ struct Pace<'a> {
 }
 
 impl Pace<'_> {
+    /// Whether the place's media source was removed since the round began.
+    fn forgotten(&self) -> bool {
+        forgotten(&self.shared.lock(), self.place)
+    }
+
     fn counts(&self) -> ScanCounts {
         let (folders, files) = self.walked.get();
         ScanCounts {
@@ -65,9 +80,17 @@ impl Pace<'_> {
     }
 }
 
+/// Whether `place` is at or below a media source removed since the round began.
+fn forgotten(wish: &super::Wish, place: &Path) -> bool {
+    wish.forgotten.iter().any(|root| place.starts_with(root))
+}
+
 impl Control for Pace<'_> {
+    /// The program's end, or the place's source removed: asked before each folder, before
+    /// each batch and inside each batch's write transaction.
     fn cancelled(&self) -> bool {
-        self.shared.lock().stop
+        let wish = self.shared.lock();
+        wish.stop || forgotten(&wish, self.place)
     }
 
     fn step(&self) {
@@ -105,25 +128,27 @@ impl Control for Pace<'_> {
 }
 
 /// The places in the core's roots: the SD card's videos itself; each folder of the shares'
-/// folder (listed without mounting a share) and of the USB drives' folder. A root that can't
-/// be listed has none this time.
-pub(super) fn places(src: &mut dyn Source, roots: &[Root]) -> Vec<PathBuf> {
+/// folder (listed without mounting a share) that is a media source's of `sources` (the
+/// effective list's); each folder of the USB drives' folder. A root that can't be listed has
+/// none this time.
+pub(super) fn places(src: &mut dyn Source, roots: &[Root], sources: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for root in roots {
-        match root.kind {
-            RootKind::Videos => out.push(root.path.clone()),
-            RootKind::Shares | RootKind::Usb => {
-                if let Ok(listed) = src.list(&root.path) {
-                    out.extend(
-                        listed
-                            .entries
-                            .iter()
-                            .filter(|e| e.is_dir)
-                            .map(|e| root.path.join(&e.file_name)),
-                    );
-                }
-            }
+        if root.kind == RootKind::Videos {
+            out.push(root.path.clone());
+            continue;
         }
+        let Ok(listed) = src.list(&root.path) else {
+            continue;
+        };
+        out.extend(
+            listed
+                .entries
+                .iter()
+                .filter(|e| e.is_dir)
+                .map(|e| root.path.join(&e.file_name))
+                .filter(|p| root.kind == RootKind::Usb || sources.contains(p)),
+        );
     }
     out
 }
@@ -140,7 +165,17 @@ impl Scanner {
         let mut due: HashMap<PathBuf, Due> = HashMap::new();
         loop {
             let now = Instant::now();
-            let found = places(self.source.as_mut(), &self.roots);
+            // the sources removed before now are out of the list read next: forgotten first,
+            // then read, so a removal in between still stops its place's scan
+            self.shared.lock().forgotten.clear();
+            let sources = match (self.sources)() {
+                Ok(s) => s,
+                Err(e) => {
+                    log!("library: the media sources' list can't be read ({e}): no share scanned");
+                    Vec::new()
+                }
+            };
+            let found = places(self.source.as_mut(), &self.roots, &sources);
             for p in &found {
                 due.entry(p.clone()).or_insert(Due {
                     at: now,
@@ -220,6 +255,7 @@ impl Scanner {
         for place in todo {
             let pace = Pace {
                 shared: &self.shared,
+                place,
                 notify: &notify,
                 every: self.progress_every,
                 last: Cell::new(Instant::now()),
@@ -227,8 +263,18 @@ impl Scanner {
                 walked: Cell::new((0, 0)),
             };
             let result = scan::scan(lib, self.source.as_mut(), place, (self.wall)(), &pace);
-            if pace.cancelled() {
+            if self.shared.lock().stop {
                 return share_listed;
+            }
+            if pace.forgotten() {
+                // removed as a source meanwhile: what it wrote goes with the place's rows
+                log!(
+                    "library: {} removed as a source: its scan stopped",
+                    place.display()
+                );
+                due.remove(place);
+                counts.places_done += 1;
+                continue;
             }
             let entry = due.entry(place.clone()).or_insert(Due {
                 at: Instant::now(),
