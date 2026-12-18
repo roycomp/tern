@@ -1,0 +1,82 @@
+# 0017: Setup from a phone, the first-boot wizard, and SSH's choice
+
+Status: accepted 2026-12-18 (the user: "lets do the phone setup. this should also be the
+default setup method in the first boot wizard. with an option to continue on-tv. it should
+also include choosing if ssh is turned on or off, and if on, ask if the default password
+should be changed. default ssh user/pass should remain root/tern and should not be forced to
+be changed, but should be highly encouraged.")
+
+## Context
+
+Keys (TMDB 32 characters, MDBList, Radarr and Sonarr 32 each), share addresses and passwords
+are long to type with a TV remote, and images built by others carry none of the user's. The
+box has no first-boot flow: it starts on Home with whatever the image seeded. SSH is on by
+default (`tern-sshd-defaults`) with LibreELEC's root login and Tern's `ROOT_PASSWORD="tern"`,
+which anyone can look up; nothing in Tern turns it off or changes the password.
+
+## Decision
+
+1. **The setup page.** On request of a UI (a setup session), the core serves one small page
+   on the box's existing HTTP port (ADR-0016's listener, 8376) at `/setup`, for a phone or
+   computer on the LAN:
+   - The session lives while the UI's setup screen is open, at most 10 minutes; then
+     `/setup` answers nothing (404, as before). One session at a time.
+   - A one-time code: 6 digits from the OS's random source, new per session, in the QR
+     code's URL (`http://<box>:8376/setup?code=NNNNNN`) and shown on the TV for typing.
+     Every request carries it; 5 wrong codes end the session.
+   - Only private source addresses (IPv4 RFC 1918, IPv6 ULA/link-local); bodies at most
+     64 KiB; `Cache-Control: no-store`; no outside resource (no CDN, font or script from
+     elsewhere); works without JavaScript (forms posted), a little inline script at most.
+   - **Write-only for secrets:** a key or password is never sent back to the page, the TV,
+     a log or the API: the page shows "set (…last 4)" or "not set". Addresses and other
+     plain settings are shown and editable.
+   - Sections: media sources (add/edit/remove, as Settings › Media sources), TMDB key,
+     MDBList key (optional), Radarr and Sonarr (address, key; optional), SSH (point 4). Each
+     save is checked at once (TMDB answers with the key, Radarr's status, a source mounts)
+     and the result shows on the page and on the TV.
+   - Plain `http` on the LAN: each value crosses the network once, as Tern's own calls to
+     Radarr already do; a certificate on a LAN box would only bring browser warnings.
+2. **The QR code** is Tern's own encoder (byte mode, error correction M, versions 1 to 10,
+   the mask chosen by the standard's penalty rules), in the core as plain Rust: the workspace
+   depends on `libc` only and the image's build fetches no crates. Its output is checked
+   against reference matrices made once with a reference generator and kept as fixtures.
+   The UI draws the matrix it is given (with its quiet zone), large enough to scan from a
+   sofa.
+3. **The first-boot wizard** (GPU UI over the core's API):
+   - Shown at start until setup is done (`setup.done` in the box's settings). A box that
+     already has settings or media sources when this version first starts is taken as set
+     up (no wizard on an update). Settings › System offers "Run setup again".
+   - Steps: welcome; "How would you like to set up Tern?": **Use your phone (recommended)**
+     (focused) or **Continue on the TV**; then the setup, by phone (the QR screen, with the
+     results arriving as the phone saves; "Continue on the TV" stays offered) or on the TV
+     (the same sections as screens of the existing settings rows and on-screen keyboard);
+     then SSH (point 4) unless done on the phone; then a summary and Finish.
+   - Every section but SSH's choice can be skipped and done later in Settings.
+4. **SSH's choice**, in the wizard (TV or phone) and in Settings › Services:
+   - "SSH lets a computer on your network control this box. Most people don't need it."
+     **Off** or **On**.
+   - On: "SSH's login is root / tern, which anyone can look up. Change the password?
+     (strongly recommended)" **Change password (recommended)** (focused) or **Keep the
+     default**. Never forced. A new password: at least 8 characters, typed twice (on the
+     phone, or the TV's keyboard).
+   - While SSH is on with the default password, Settings › Services shows a warning line
+     and the action to change it; the wizard's summary says so too.
+   - The user and default stay root / tern (`ROOT_PASSWORD`); the image's SSH default stays
+     as it is until the wizard's choice.
+   - Applied by a root helper, `tern-ssh` (package `tern-ssh`, like `tern-timezone` and
+     `tern-sources`): SSH on or off through LibreELEC's own files
+     (`/storage/.cache/services/sshd.conf` / `sshd.disabled`) and `sshd.service`; a new root
+     password through busybox's `chpasswd` (SHA-512) into LibreELEC's
+     `/storage/.cache/shadow`; the password reaches the helper on its standard input or a
+     0600 file in `/run` deleted at once, never on a command line or in a log. The helper
+     reports whether SSH is on and whether the password is still the default (by checking
+     the shadow entry against the default, without storing the password).
+
+## Consequences
+
+- No key, address or password needs the remote unless the user chooses the TV.
+- Anyone on the LAN who can see the TV during setup could use the page while it is open;
+  that is the same trust as the remote.
+- The port 8376 now also serves `/setup`, but only during a session; ADR-0016's rules for
+  the listener otherwise hold.
+- Existing boxes (the developer's) see no wizard; "Run setup again" shows it.
