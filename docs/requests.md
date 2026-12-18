@@ -589,3 +589,18 @@ After trying image `bac9910-home`:
   TMDB instead of just the series/snnenn, with the series clearlogo shown in the top left of
   the pause screen. for movies, it should just be the clearlogo in the top left, nothing in
   the player osd bottom bubble"
+
+## 2026-12-18 — Request titles from Radarr/Sonarr; Explore switch alignment; hero haze; missing Rotten Tomatoes
+
+- "did a background task get stuck? do this: * from the discover page, or from the search
+  results, any items which are not in my library, I want to be able to request them from my
+  radarr/sonarr instances. the path to the radarr/sonarr instances should be something the user
+  sets in the settings. i suppose this would need the radarr/sonarr lan ip addresses as well as
+  their api keys to allow tern to make a request to add titles to the library? and i suppose
+  that either the tmdb or imdb id would be used to tell sonarr/radarr which title to fetch.
+  * also on the discover page, the movies/tv selector should be centre-aligned with the quad
+  bubble when the quad bubble is in its 'resting' state, ie when its just icons, un-highlighted,
+  no text. * Also add a dark cast behind the text description of media in the hero view so it
+  stands out from the backdrop image. It should be like a 20% shadow/haze. * some movies dont
+  seem to have a rotten tomatoes rating for some reason. they only have imdb. check why this is
+  the case. one example i saw was matrix reloaded."
