@@ -4,7 +4,7 @@
     TERN_PLUG=switch.<id> tools/tern/plug.py state
     TERN_PLUG=switch.<id> tools/tern/plug.py cycle
 
-HA_TOKEN (and optionally HA_URL) come from ~/.config/tern-ha.env, never from the command
+HA_TOKEN (and optionally HA_URL) come from ~/.config/home-assistant.env, never from the command
 line. The only writes it can make are switch.turn_off and switch.turn_on of TERN_PLUG.
 """
 import json
@@ -18,7 +18,7 @@ OFF_SECONDS = 10
 
 def config():
     values = {}
-    with open(os.path.expanduser("~/.config/tern-ha.env"), encoding="utf-8") as f:
+    with open(os.path.expanduser("~/.config/home-assistant.env"), encoding="utf-8") as f:
         for line in f:
             key, sep, value = line.strip().removeprefix("export ").partition("=")
             if sep:
@@ -26,7 +26,7 @@ def config():
     url = os.environ.get("HA_URL") or values.get("HA_URL")
     plug = os.environ.get("TERN_PLUG", "")
     if not url or not values.get("HA_TOKEN") or not plug.startswith("switch."):
-        sys.exit("need HA_URL, HA_TOKEN (~/.config/tern-ha.env) and TERN_PLUG=switch.<id>")
+        sys.exit("need HA_URL, HA_TOKEN (~/.config/home-assistant.env) and TERN_PLUG=switch.<id>")
     return url.rstrip("/"), values["HA_TOKEN"], plug
 
 
